@@ -406,7 +406,16 @@ impl RouteProcess {
             (_, Stopped::JumpHost(jump_host)) => SshTransportError::JumpHostFailed(jump_host),
             (_, Stopped::Unclear) => SshTransportError::RouteUnclear { target },
             (Some(detail), _) => SshTransportError::Connect { target, detail },
-            (None, _) => nothing_came(target, waiting),
+            (None, _) => match (nothing_came(target, waiting), self.last_words()) {
+                // A `ProxyCommand` may be waiting for the person, and say so.
+                (SshTransportError::Connect { target, detail }, Some(said))
+                    if self.0.hops.is_empty() =>
+                {
+                    let detail = self.with_reason(detail, Some(said));
+                    SshTransportError::Connect { target, detail }
+                }
+                (error, _) => error,
+            },
         }
     }
 
@@ -428,6 +437,10 @@ impl RouteProcess {
         } else {
             self.stopped(!self.0.stderr_reader.is_finished()).why()
         };
+        self.with_reason(failure, why)
+    }
+
+    fn with_reason(&self, failure: impl fmt::Display, why: Option<String>) -> String {
         match why {
             Some(why) => format!("{failure} ({}: {why})", self.0.description),
             None => failure.to_string(),

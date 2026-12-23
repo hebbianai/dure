@@ -101,10 +101,10 @@ pub use managed_broker::{
 pub use route::{
     AcceptedKeys, AcceptedKeysLock, ConnectCommand, Destination, HostKey, JumpHost, KnownHost,
     LearnedRoute, Located, NotLocated, OnFile, OpenSsh, OtherHostKey, Place, Presentation,
-    PrintedConfig, ProxyRoute, ProxyStream, RejectedKey, RejectedKeyReport, RouteChange,
-    RouteDigest, RouteProcess, SavedAlias, SavedHost, ShownKey, SshRoute, Untrusted,
-    UntrustedJumpHost, filed_in, forget_known_host_lookups, report_rejected_keys_to,
-    tell_learned_routes_to, trusted_fingerprints, trusted_keys, types_of,
+    PrintedConfig, ProxyRoute, RejectedKey, RejectedKeyReport, RouteChange, RouteDigest,
+    SavedAlias, SavedHost, ShownKey, SshRoute, Untrusted, UntrustedJumpHost, filed_in,
+    forget_known_host_lookups, report_rejected_keys_to, tell_learned_routes_to,
+    trusted_fingerprints, trusted_keys, types_of,
 };
 #[cfg(unix)]
 pub use route::{Joined, Joint, RouteFolders, Stopper, end_routes};
