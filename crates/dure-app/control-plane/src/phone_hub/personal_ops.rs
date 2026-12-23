@@ -116,6 +116,9 @@ pub(super) async fn serve(
             };
             if let Decided::Done(Answer::Recent(page)) = &mut asked {
                 personal_direct::name_parties(state, &opened, page).await?;
+                if request.agent.is_none() {
+                    super::personal_delivery::annotate_recent(state, &opened, &home, page).await?;
+                }
             }
             if let Decided::Done(Answer::Messages(page)) = &mut asked {
                 super::personal_delivery::annotate(state, &opened, page).await?;

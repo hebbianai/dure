@@ -15,7 +15,7 @@ import { exitedOnItsOwn } from "@/lib/agents/needsPerson";
 import { t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { saidUnreachable } from "@/lib/platform/backendStatus";
-import { newestIsReaders, waitsForPerson } from "@/lib/team/recentConversations";
+import { newestIsReaders, readerMessageWaits, waitsForPerson } from "@/lib/team/recentConversations";
 import { dayLabel } from "@/lib/team/teamTime";
 import { clockTime, daysBefore } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
@@ -24,16 +24,11 @@ import { rowAgentNow } from "@/lib/work/rowAgentNow";
 import { useFailedStart, useFailedStarts } from "@/lib/work/failedStartStore";
 import type { WorkListChoices } from "@/lib/work/workSections";
 
-/** The newest words are the person's own. */
-function newestIsMine(row: WorkRow): boolean {
-	return row.direct !== undefined && newestIsReaders(row.direct);
-}
-
 /** The newest words, "You: …" when they are the person's own. */
 function rowWords(row: WorkRow): string | undefined {
-	const newest = row.direct?.newest;
-	if (!newest) return undefined;
-	return newestIsMine(row)
+	if (!row.direct) return undefined;
+	const { newest } = row.direct;
+	return newestIsReaders(row.direct)
 		? t("work.conversations.yours", { text: newest.text })
 		: newest.text;
 }
@@ -65,7 +60,7 @@ function useAgentWords(
 	row: WorkRow,
 	markedUnread: boolean,
 ): { words?: string; state?: string; ended?: true } {
-	const mine = newestIsMine(row);
+	const messageWaits = row.direct !== undefined && readerMessageWaits(row.direct);
 	const wordsWait =
 		markedUnread || (row.direct !== undefined && waitsForPerson(row.direct));
 	const unreachable = useBackendCompatibilityStore(
@@ -75,11 +70,11 @@ function useAgentWords(
 	const now = rowAgentNow(
 		useAppAgentNow(
 			row.agent?.id,
-			mine ? row.direct?.newest.atMs : undefined,
+			messageWaits ? row.direct?.newest.atMs : undefined,
 		),
 		{
 			words: row.direct !== undefined,
-			mine,
+			messageWaits,
 			wordsWait,
 			unreachable,
 			exitedAlone:

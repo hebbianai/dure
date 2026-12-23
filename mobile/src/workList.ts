@@ -19,7 +19,7 @@
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { exitedOnItsOwn } from "@/lib/agents/needsPerson";
 import {
-	newestIsReaders,
+	readerMessageWaits,
 	type RecentListRow,
 	type RecentSource,
 	recentAgent,
@@ -284,7 +284,7 @@ export function workItemAway(item: WorkItem): WorkItemAway | undefined {
 		{ kind: "away", display: session === "ended" ? "exited" : "unknown" },
 		{
 			words: true,
-			mine: newestIsReaders(talk.row),
+			messageWaits: readerMessageWaits(talk.row),
 			wordsWait: waitsForPerson(talk.row),
 			unreachable: !(view ? view.row.source.reachable : talk.source.reachable),
 			exitedAlone: exitedOnItsOwn(view?.need),

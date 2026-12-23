@@ -266,6 +266,21 @@ describe("a Work row whose agent isn't running (#3407)", () => {
 		expect(words("quiet")).toBe(t("work.conversations.notRunning"));
 	});
 
+	it("keeps authorship but drops the wait after a queue withdrawal", () => {
+		const withdrawn = { ...mine, messagesWithdrawn: true as const };
+		useBackendCompatibilityStore.setState({ backends: [server("studio", "unreachable")] });
+		rows([
+			["stopped", "exited", 0, withdrawn],
+			["away", "unknown", 0, withdrawn, "studio"],
+			["waiting", "exited", 0, mine],
+		]);
+		render(<WorkConversationList />);
+		expect(words("stopped")).toBe(t("work.conversations.yours", { text: "do it" }));
+		expect(said("stopped")).toContain(t("work.conversations.notRunning"));
+		expect(words("away")).toBe(t("work.conversations.unreachable"));
+		expect(words("waiting")).toBe(t("work.conversations.notRunningMessageWaits"));
+	});
+
 	it("says an agent whose provider exited on its own exited unexpectedly, and still offers Resume", () => {
 		rows([
 			["asked", "exited", 0, mine],

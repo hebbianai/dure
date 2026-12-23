@@ -98,10 +98,7 @@ async fn work_keeps_its_delivery_notice_when_a_drain_is_unconfirmed_after_recove
     }
 }
 
-/// The person took the message back from the queue and discarded it: the Work
-/// conversation stops saying that it waits.
-#[tokio::test]
-async fn an_edited_queued_message_that_is_discarded_no_longer_waits_in_work() {
+async fn chat_with_work_queue() -> Chat {
     let chat = Chat::working().await;
     let binding = &chat.conversation.binding;
     chat.state
@@ -114,6 +111,15 @@ async fn an_edited_queued_message_that_is_discarded_no_longer_waits_in_work() {
         .await
         .unwrap();
     personal::switch(&chat.state, true).await;
+    chat
+}
+
+/// The person took the message back from the queue and discarded it: the Work
+/// conversation stops saying that it waits.
+#[tokio::test]
+async fn an_edited_queued_message_that_is_discarded_no_longer_waits_in_work() {
+    let chat = chat_with_work_queue().await;
+    let binding = &chat.conversation.binding;
     let notes = personal::notes(&chat.state).await;
     let principal = personal::add(&chat.state, binding.agent_id.as_str(), &notes).await;
     let mut post = personal::post(&notes, TEXT, "work-discarded");
@@ -148,4 +154,63 @@ async fn an_edited_queued_message_that_is_discarded_no_longer_waits_in_work() {
     let message = message().await;
     assert_eq!(message["body"], TEXT);
     assert!(message["notDelivered"].get(0).is_none(), "{message}");
+}
+
+#[tokio::test]
+async fn work_lists_a_wait_until_the_last_queued_direct_message_is_withdrawn() {
+    let chat = chat_with_work_queue().await;
+    let binding = &chat.conversation.binding;
+    let direct = personal::request(
+        &chat.state,
+        "team.personal_open",
+        json!({ "schemaVersion": 1, "agentId": binding.agent_id }),
+    )
+    .await
+    .unwrap();
+    let dm = serde_json::from_value(direct["conversation"].clone()).unwrap();
+    let opened = crate::phone_hub::personal_ops::opened_at_home(&chat.state).await;
+    let recent = || async {
+        let query = dure_team::host::Query::Recent {
+            kinds: vec![dure_team::conversation::ConversationKind::Dm],
+            after: None,
+            limit: 10,
+        };
+        personal::query(&chat.state, None, &query).await.unwrap()["answer"]["with"]["items"][0]
+            .clone()
+    };
+    for id in ["first", "second"] {
+        personal::command(&chat.state, None, &personal::post(&dm, TEXT, id))
+            .await
+            .unwrap();
+        pass(&chat.state, &opened, &mut Route::default(), &Runtimes)
+            .await
+            .unwrap();
+    }
+    let queue = chat.queue().await;
+    assert_eq!(queue.len(), 2);
+    let before = recent().await;
+    assert_eq!(before["newest"]["text"], TEXT);
+    for id in queue.iter().rev() {
+        assert!(recent().await.get("messagesWithdrawn").is_none());
+        chat.state
+            .agent_conversations
+            .cancel_queued(&AgentCancelQueuedTurnV1 {
+                schema_version: 1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                client_message_id: AgentClientMessageIdV1::new(id.as_str()).unwrap(),
+                notice_revision: None,
+            })
+            .await
+            .unwrap();
+    }
+    let after = recent().await;
+    assert_eq!(after["messagesWithdrawn"], true, "{after}");
+    assert_eq!(after["newest"], before["newest"]);
+
+    // A separate Chat input is unrelated. Sending an edit puts the
+    // original Work message back in play under the edited input's ID.
+    chat.person("another-input").await;
+    assert_eq!(recent().await["messagesWithdrawn"], true);
+    chat.person(&format!("{}-edited-1", queue[1])).await;
+    assert!(recent().await.get("messagesWithdrawn").is_none());
 }

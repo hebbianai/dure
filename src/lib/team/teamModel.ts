@@ -420,6 +420,8 @@ export interface TeamRecentConversation {
 	conversation: ConversationId;
 	kind: TeamConversation["kind"];
 	with: readonly TeamParty[];
+	/** The person took back their queued messages in this conversation. */
+	messagesWithdrawn?: true;
 	newest: {
 		seq: number;
 		atMs: number;
