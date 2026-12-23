@@ -391,7 +391,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.answers.waiting": "还不能代你回答。",
 	"settings.mobile.answers.failed": "Dure 无法处理你的回答。{error}",
 	"settings.mobile.answers.otherApp": "{server} 已在接受另一台电脑上 Dure 的回答。请在那台电脑上回答。",
-	"settings.mobile.answers.otherAppReplace": "{server} 已在接受另一台电脑上 Dure 的回答。请在那台电脑上回答，或将其替换；替换后，{server} 只接受这台电脑的回答。",
+	"settings.mobile.answers.otherAppReplace": "{server} 已在接受另一台电脑上 Dure 的回答。请在那台电脑上回答，或用这台电脑替换它。替换后，另一台电脑就不能在 {server} 上代你回答。",
 	"settings.mobile.answers.replace": "替换并允许",
 	"settings.mobile.answers.clockBehind": "这台电脑的时钟比 {server} 最后接受的回答慢。请校准时钟，然后重新回答。",
 	"settings.mobile.devices.revoke": "解除登记",

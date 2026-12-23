@@ -391,7 +391,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.answers.waiting": "아직 대신 답할 수 없습니다.",
 	"settings.mobile.answers.failed": "답을 처리하지 못했습니다. {error}",
 	"settings.mobile.answers.otherApp": "{server}에서는 이미 다른 컴퓨터의 Dure에서 한 답을 받고 있습니다. 그 컴퓨터에서 답하세요.",
-	"settings.mobile.answers.otherAppReplace": "{server}에서는 이미 다른 컴퓨터의 Dure에서 한 답을 받고 있습니다. 그 컴퓨터에서 답하거나 교체하세요. 교체하면 {server}에서는 이 컴퓨터의 답만 받습니다.",
+	"settings.mobile.answers.otherAppReplace": "{server}에서는 이미 다른 컴퓨터의 Dure에서 한 답을 받고 있습니다. 그 컴퓨터에서 답하거나, 그 컴퓨터를 이 컴퓨터로 교체하세요. 교체하면 다른 컴퓨터에서는 {server}의 일에 대신 답할 수 없습니다.",
 	"settings.mobile.answers.replace": "교체하고 허용",
 	"settings.mobile.answers.clockBehind": "이 컴퓨터의 시계가 {server}에서 마지막으로 받은 답보다 늦습니다. 시계를 맞춘 뒤 다시 답하세요.",
 	"settings.mobile.devices.revoke": "등록 해제",

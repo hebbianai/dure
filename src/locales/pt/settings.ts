@@ -391,7 +391,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.answers.waiting": "Ainda não pode responder por você.",
 	"settings.mobile.answers.failed": "O Dure não conseguiu aplicar sua resposta. {error}",
 	"settings.mobile.answers.otherApp": "{server} já aceita respostas do Dure em outro computador. Responda nele.",
-	"settings.mobile.answers.otherAppReplace": "{server} já aceita respostas do Dure em outro computador. Responda nele ou substitua-o, e {server} só aceitará respostas deste computador.",
+	"settings.mobile.answers.otherAppReplace": "{server} já aceita respostas do Dure em outro computador. Responda nele ou substitua aquele computador por este. Depois disso, o outro computador não poderá responder por você em {server}.",
 	"settings.mobile.answers.replace": "Substituir e permitir",
 	"settings.mobile.answers.clockBehind": "O relógio deste computador está atrasado em relação à última resposta que {server} aceitou. Acerte o relógio e responda de novo.",
 	"settings.mobile.devices.revoke": "Remover",

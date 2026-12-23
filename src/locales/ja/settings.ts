@@ -391,7 +391,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.answers.waiting": "まだ代わりに答えられません。",
 	"settings.mobile.answers.failed": "回答を処理できませんでした。{error}",
 	"settings.mobile.answers.otherApp": "{server} は、すでに別のコンピューターの Dure からの回答を受け付けています。そのコンピューターで答えてください。",
-	"settings.mobile.answers.otherAppReplace": "{server} は、すでに別のコンピューターの Dure からの回答を受け付けています。そのコンピューターで答えるか、置き換えてください。置き換えると、{server} はこのコンピューターからの回答だけを受け付けます。",
+	"settings.mobile.answers.otherAppReplace": "{server} は、すでに別のコンピューターの Dure からの回答を受け付けています。そのコンピューターで答えるか、そのコンピューターをこのコンピューターに置き換えてください。置き換えると、別のコンピューターからは {server} であなたの代わりに答えられなくなります。",
 	"settings.mobile.answers.replace": "置き換えて許可",
 	"settings.mobile.answers.clockBehind": "このコンピューターの時計は、{server} が最後に受け付けた回答より遅れています。時計を合わせてから、もう一度答えてください。",
 	"settings.mobile.devices.revoke": "登録解除",

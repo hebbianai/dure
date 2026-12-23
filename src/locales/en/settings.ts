@@ -394,7 +394,7 @@ export const settingsEnglishTranslations = {
 	"settings.mobile.answers.waiting": "Can't answer for you yet.",
 	"settings.mobile.answers.failed": "Dure couldn't carry out your answer. {error}",
 	"settings.mobile.answers.otherApp": "{server} already takes answers from Dure on another computer. Answer there.",
-	"settings.mobile.answers.otherAppReplace": "{server} already takes answers from Dure on another computer. Answer there, or replace it, and {server} takes answers only from this computer.",
+	"settings.mobile.answers.otherAppReplace": "{server} already takes answers from Dure on another computer. Answer there, or replace that computer with this one. The other computer then can't answer for you on {server}.",
 	"settings.mobile.answers.replace": "Replace and allow",
 	"settings.mobile.answers.clockBehind": "This computer's clock is behind the last answer {server} took. Correct the clock, then answer again.",
 	"settings.mobile.devices.revoke": "Remove",
