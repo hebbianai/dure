@@ -396,7 +396,7 @@ const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubPr
 		question: {
 			attentionId: "attention-2",
 			request: {
-				questions: [{ question: "Which fix should I make?", options: [{ label: "Keep the old tokens for a week" }, { label: "Sign everyone out once" }] }],
+				questions: [{ question: "Which fix should I make?", options: [{ label: "Keep the old tokens for a week" }, { label: "Sign everyone out once" }], otherAnswer: true }],
 				dialogName: "Which fix should I make?",
 			},
 		},

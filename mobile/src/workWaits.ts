@@ -353,6 +353,8 @@ interface AskedInRow {
 	readonly header?: string | null;
 	readonly question: string;
 	readonly options: Parameters<typeof hasOptionDescriptions>[0];
+	/** The terminal takes an answer in the person's own words too. */
+	readonly otherAnswer?: boolean;
 	readonly sending: boolean;
 	readonly problem?: string;
 	/** What picking option `index` does, where it can be picked. */
@@ -437,9 +439,18 @@ export function renderQuestionRow(
 	item.append(options);
 
 	const buttons = element("div", "needs-you__actions");
+	// In the agent's own conversation the terminal is no third answer: it
+	// stands apart at the end, under what it is for, as on the chat's card.
+	const inTalk = actions.openLabel !== undefined;
+	if (inTalk && asked.otherAnswer && !asked.problem)
+		buttons.append(element("p", "needs-you__words", t("chat.question.wordsInTerminal")));
 	const open = element(
 		"button",
-		picks.some(Boolean) ? "needs-you__action needs-you__action--aside" : "needs-you__action needs-you__action--primary",
+		!picks.some(Boolean)
+			? "needs-you__action needs-you__action--primary"
+			: inTalk
+				? "needs-you__action"
+				: "needs-you__action needs-you__action--aside",
 		actions.openLabel ?? t("home.needsYou.open"),
 	);
 	open.type = "button";

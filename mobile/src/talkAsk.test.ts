@@ -224,6 +224,7 @@ describe("the card above the box (#3113)", () => {
 					{
 						question: "Which environment?",
 						options: [{ label: "Staging" }, { label: "Production" }],
+						otherAnswer: true,
 					},
 				],
 				dialogName: "Which environment?",
@@ -234,6 +235,10 @@ describe("the card above the box (#3113)", () => {
 		const act = { ...actions(), answerQuestion: vi.fn<NonNullable<WaitActions["answerQuestion"]>>() };
 		const node = renderTalkAsk(card, {}, act)!;
 		expect(buttons(node)).toEqual(["Staging", "Production", t("chat.openTerminal")]);
+		// The terminal stands apart, under what it is for, and is no answer.
+		expect(node.querySelector(".needs-you__actions")?.textContent).toBe(
+			t("chat.question.wordsInTerminal") + t("chat.openTerminal"),
+		);
 		const production = node.querySelectorAll("button")[1];
 		await vi.waitFor(() => expect(production.disabled).toBe(false), { timeout: 2 * NEW_CARD_HOLD_MS });
 		production.click();

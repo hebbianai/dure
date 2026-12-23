@@ -79,6 +79,11 @@
   -webkit-tap-highlight-color: transparent;
 }
 
+.needs-you__words {
+  flex: 1 1 120px;
+  margin: 0;
+}
+
 .needs-you__action--aside {
   margin-right: auto;
 }
