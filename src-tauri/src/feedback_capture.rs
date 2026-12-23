@@ -7,13 +7,7 @@
 
 use tauri::{AppHandle, Runtime};
 
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CapturedPng {
-    pub png_b64: String,
-    pub width: i64,
-    pub height: i64,
-}
+use crate::screen_capture::CapturedPng;
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,7 +31,7 @@ pub async fn feedback_capture_main_window<R: Runtime>(
 fn capture_main_window<R: Runtime>(app: AppHandle<R>) -> Result<CapturedPng, String> {
     use tauri::Manager;
 
-    use crate::screen_capture::window_number;
+    use crate::screen_capture::{read_png, window_number, RemoveOnDrop};
 
     const MAIN_WINDOW_LABEL: &str = "main"; // tauri.conf.json declares no window label, so this is Tauri's default.
 
@@ -56,11 +50,13 @@ fn capture_main_window<R: Runtime>(app: AppHandle<R>) -> Result<CapturedPng, Str
     std::fs::create_dir_all(&dir).map_err(|e| format!("cache_dir_create_failed: {e}"))?;
     let path = dir.join("feedback-capture.png");
     // Deletes `path` on every exit from this point on — success, the
-    // permission-denied early return, or any failure inside
-    // `read_and_downscale` — including a partial file `screencapture` wrote
-    // before failing. A guard tied to the whole function's scope means a
-    // future added branch cannot reopen this gap by forgetting a second
-    // `remove_file` call the way the single end-of-function one did.
+    // permission-denied early return, or any failure inside `read_png` —
+    // including a partial file `screencapture` wrote before failing. A guard
+    // tied to the whole function's scope means a future added branch cannot
+    // reopen this gap by forgetting a second `remove_file` call the way the
+    // single end-of-function one did. The fixed capture filename is
+    // overwritten by the next report regardless, so a rare deletion failure
+    // is a transient leak, not a durable one.
     let _cleanup = RemoveOnDrop(&path);
 
     // Capture the window itself, never the screen region (`-R`) — a region
@@ -78,21 +74,7 @@ fn capture_main_window<R: Runtime>(app: AppHandle<R>) -> Result<CapturedPng, Str
         return Err("screen_recording_permission".to_string());
     }
 
-    read_and_downscale(&path)
-}
-
-/// Best-effort `remove_file` on drop, ignoring failures. The fixed capture
-/// filename is overwritten by the next report regardless, so a rare
-/// deletion failure here is a transient leak, not a durable one — and it
-/// must never override the `Result` a caller already produced.
-#[cfg(target_os = "macos")]
-struct RemoveOnDrop<'a>(&'a std::path::Path);
-
-#[cfg(target_os = "macos")]
-impl Drop for RemoveOnDrop<'_> {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(self.0);
-    }
+    read_png(&path, fit)
 }
 
 /// Long edge bound (physical px) a capture must not exceed. The PNG travels
@@ -101,41 +83,11 @@ impl Drop for RemoveOnDrop<'_> {
 #[cfg(target_os = "macos")]
 const MAX_LONG_EDGE_PX: i64 = 1800;
 
-/// `sips -Z <bound>` arguments to shrink a capture whose long edge exceeds
-/// `MAX_LONG_EDGE_PX`, applied in place; `None` when the capture already fits.
+/// The long edge to shrink a capture of this size to: `MAX_LONG_EDGE_PX` when
+/// its long edge exceeds that, none when the capture already fits.
 #[cfg(target_os = "macos")]
-fn scale_args(width: i64, height: i64) -> Option<Vec<String>> {
-    if width.max(height) > MAX_LONG_EDGE_PX {
-        Some(vec!["-Z".to_string(), MAX_LONG_EDGE_PX.to_string()])
-    } else {
-        None
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn read_and_downscale(path: &std::path::Path) -> Result<CapturedPng, String> {
-    use base64::Engine;
-
-    use crate::screen_capture::png_size;
-
-    let (mut width, mut height) = png_size(path)?;
-    if let Some(args) = scale_args(width, height) {
-        let sips = std::process::Command::new("/usr/bin/sips")
-            .args(args)
-            .arg(path)
-            .output()
-            .map_err(|e| format!("sips_spawn_failed: {e}"))?;
-        if !sips.status.success() {
-            return Err("downscale_failed".to_string());
-        }
-        (width, height) = png_size(path)?;
-    }
-    let bytes = std::fs::read(path).map_err(|e| format!("png_read_failed: {e}"))?;
-    Ok(CapturedPng {
-        png_b64: base64::engine::general_purpose::STANDARD.encode(bytes),
-        width,
-        height,
-    })
+fn fit(width: i64, height: i64) -> Option<i64> {
+    (width.max(height) > MAX_LONG_EDGE_PX).then_some(MAX_LONG_EDGE_PX)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -156,42 +108,11 @@ pub fn feedback_environment() -> FeedbackEnvironment {
 mod tests {
     #[test]
     fn downscales_only_when_the_capture_exceeds_the_long_edge_bound() {
-        assert_eq!(
-            super::scale_args(3024, 1890),
-            Some(vec!["-Z".to_string(), "1800".to_string()])
-        );
-        assert_eq!(super::scale_args(1440, 900), None);
+        assert_eq!(super::fit(3024, 1890), Some(1800));
+        assert_eq!(super::fit(1440, 900), None);
         // Portrait capture: the long edge is the height, not the width.
-        assert_eq!(
-            super::scale_args(1200, 2400),
-            Some(vec!["-Z".to_string(), "1800".to_string()])
-        );
+        assert_eq!(super::fit(1200, 2400), Some(1800));
         // Exactly at the bound does not count as exceeding it.
-        assert_eq!(super::scale_args(1800, 1200), None);
-    }
-
-    // Regression for the gap a review caught: an early return from
-    // `capture_main_window` (e.g. `screen_recording_permission`) used to skip
-    // the single end-of-function `remove_file`, leaving a partial capture on
-    // disk. This exercises the actual `RemoveOnDrop` guard — not a fake
-    // `screencapture` — by returning early from a scope holding the guard,
-    // the same shape as the permission-denied branch.
-    #[test]
-    fn temporary_capture_is_removed_even_when_the_holding_scope_returns_early() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("partial-capture.png");
-        std::fs::write(&path, b"partial").expect("write partial capture");
-
-        fn returns_early_while_holding_the_guard(path: &std::path::Path) -> Result<(), &'static str> {
-            let _cleanup = super::RemoveOnDrop(path);
-            Err("simulated screen_recording_permission")
-        }
-
-        assert!(path.exists(), "fixture setup: the partial file must exist first");
-        assert!(returns_early_while_holding_the_guard(&path).is_err());
-        assert!(
-            !path.exists(),
-            "RemoveOnDrop must delete the file on an early return, not only when the function runs to completion"
-        );
+        assert_eq!(super::fit(1800, 1200), None);
     }
 }

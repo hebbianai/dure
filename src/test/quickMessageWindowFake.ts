@@ -6,6 +6,7 @@
 // move it with `focusQuickWindow`.
 import { act } from "@testing-library/react";
 import { vi } from "vitest";
+import type { QuickPicture, QuickPictureOf, QuickPictureRefusal } from "@/lib/quickMessage/quickMessagePicture";
 import type {
 	QuickMessageAsk,
 	QuickMessageIntent,
@@ -25,7 +26,20 @@ export const quickWindow = {
 	/** Whether the box's window has the focus, and who hears it change. */
 	focused: false,
 	focusHeard: new Set<(focused: boolean) => void>(),
+	/** The system's part of the box's picture: what a press would take (none:
+	 * this system takes no picture), what a taking answers, and whether the
+	 * system allows it once asked. */
+	picture: {
+		of: null as QuickPictureOf | null,
+		take: vi.fn(async (): Promise<QuickPicture | QuickPictureRefusal> => "failed"),
+		ask: vi.fn(async () => false),
+		openSettings: vi.fn(),
+	},
 	reset() {
+		quickWindow.picture.of = null;
+		quickWindow.picture.take.mockReset().mockResolvedValue("failed");
+		quickWindow.picture.ask.mockReset().mockResolvedValue(false);
+		quickWindow.picture.openSettings.mockReset();
 		quickWindow.told.length = 0;
 		quickWindow.heard = undefined;
 		quickWindow.shown = undefined;
@@ -56,6 +70,12 @@ export const fakeQuickMessageIpc = {
 	quickMessageHide: () => quickWindow.hide(),
 	quickMessageResize: (height: number) => quickWindow.resize(height),
 	quickMessageTakeFocus: () => quickWindow.takeFocus(),
+	quickMessagePicture: {
+		target: async () => quickWindow.picture.of,
+		take: () => quickWindow.picture.take(),
+		ask: () => quickWindow.picture.ask(),
+		openSettings: () => quickWindow.picture.openSettings(),
+	},
 };
 
 export const fakeWindowFocus = {

@@ -181,7 +181,7 @@ describe("trusted SSH target", () => {
 	});
 
 	it("sends one-shot SSH work with the alias, for the backend to resolve and pin", () => {
-		// No fingerprints: the libssh2 connection pins the endpoint itself,
+		// No fingerprints: the app's connection pins the endpoint itself,
 		// under the name `ssh -G` gives it.
 		expect(hostToOpts(routed)).toEqual({
 			host: "db.corp",

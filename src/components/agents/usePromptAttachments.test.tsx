@@ -111,3 +111,138 @@ it("keeps the whole draft within one save's limits across drops, and names repea
 		"shot.png:AQI=,shot-2.png:AQI=,shot-3.png:AQI=,shot-4.png:AQI=,shot-5.png:AQI=",
 	);
 });
+
+it("takes a file its caller reads itself as a file read in: within the draft's limits, named apart, held for by a Send, or not at all", async () => {
+	const screenshot = { fileName: "screen.png", dataB64: "AQI=" };
+	let reading: Promise<DroppedFilePayload[] | null> = Promise.resolve([screenshot]);
+	const submitted = vi.fn();
+	function Reader({ scope = "input", unavailable }: { scope?: string | null; unavailable?: string }) {
+		const [attachments, setAttachments] = useState<DroppedFilePayload[]>([]);
+		const { takeRead, deferSubmit } = usePromptAttachments({
+			attachments, setAttachments, scope, unavailable,
+			onError: ports.onError, onAttach: ports.onAttach, onReadyToSubmit: submitted,
+		});
+		return (
+			<>
+				<button type="button" onClick={() => takeRead(reading)}>take</button>
+				<button type="button" onClick={() => deferSubmit() || submitted()}>send</button>
+				<output>{attachments.map((file) => `${file.fileName}:${file.dataB64}`).join(",")}</output>
+			</>
+		);
+	}
+	const view = render(<Reader />);
+	const take = async () => {
+		fireEvent.click(screen.getByRole("button", { name: "take" }));
+		await act(async () => {});
+	};
+	const send = () => fireEvent.click(screen.getByRole("button", { name: "send" }));
+	await take();
+	await take();
+	expect(screen.getByRole("status").textContent).toBe("screen.png:AQI=,screen-2.png:AQI=");
+	expect(ports.onAttach).toHaveBeenCalledTimes(2);
+	for (let more = 0; more < 4; more += 1) await take();
+	expect(ports.onError).toHaveBeenCalledWith(t("files.transfer.tooManyFiles"));
+	expect(screen.getByRole("status").textContent?.split(",")).toHaveLength(5);
+
+	// A Send asked for while the caller still reads waits, and goes once the
+	// file is in.
+	view.unmount();
+	vi.resetAllMocks();
+	let answer: (files: DroppedFilePayload[] | null) => void = () => {};
+	const slow = () => {
+		reading = new Promise((resolve) => {
+			answer = resolve;
+		});
+	};
+	slow();
+	const held = render(<Reader />);
+	await take();
+	send();
+	expect(submitted).not.toHaveBeenCalled();
+	await act(async () => answer([screenshot]));
+	expect(screen.getByRole("status").textContent).toBe("screen.png:AQI=");
+	expect(submitted).toHaveBeenCalledTimes(1);
+	// A reading that came to nothing takes that Send with it.
+	slow();
+	await take();
+	send();
+	await act(async () => answer(null));
+	expect(submitted).toHaveBeenCalledTimes(1);
+	expect(ports.onError).not.toHaveBeenCalled();
+	// With nothing on its way, a Send goes at once.
+	send();
+	expect(submitted).toHaveBeenCalledTimes(2);
+
+	// Where the draft takes no files, it says why and takes none.
+	held.unmount();
+	vi.resetAllMocks();
+	reading = Promise.resolve([screenshot]);
+	render(<Reader unavailable="No files here" />);
+	await take();
+	expect(ports.onError).toHaveBeenCalledWith("No files here");
+	expect(screen.getByRole("status").textContent).toBe("");
+	cleanup();
+	vi.resetAllMocks();
+	render(<Reader scope={null} />);
+	await take();
+	expect(ports.onAttach).not.toHaveBeenCalled();
+	expect(screen.getByRole("status").textContent).toBe("");
+});
+
+it("leaves out a file read for a draft that no longer takes it, and says whether a Send still waits for a file", async () => {
+	let takes = true;
+	let answer: (files: DroppedFilePayload[] | null) => void = () => {};
+	const reading = () =>
+		new Promise<DroppedFilePayload[] | null>((resolve) => {
+			answer = resolve;
+		});
+	const held: boolean[] = [];
+	const submitted = vi.fn();
+	function Reader() {
+		const [attachments, setAttachments] = useState<DroppedFilePayload[]>([]);
+		const { takeRead, deferSubmit, submitHeld } = usePromptAttachments({
+			attachments, setAttachments, scope: "input", accepts: () => takes,
+			onError: ports.onError, onAttach: ports.onAttach, onReadyToSubmit: submitted,
+		});
+		return (
+			<>
+				<button type="button" onClick={() => void takeRead(reading())}>take</button>
+				<button type="button" onClick={() => deferSubmit() || submitted()}>send</button>
+				<button type="button" onClick={() => held.push(submitHeld())}>held</button>
+				<output>{attachments.map((file) => file.fileName).join(",")}</output>
+			</>
+		);
+	}
+	render(<Reader />);
+	const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+	const file = { fileName: "screen.png", dataB64: "AQI=" };
+	click("take");
+	click("held");
+	click("send");
+	click("held");
+	expect(held).toEqual([false, true]);
+	expect(submitted).not.toHaveBeenCalled();
+	// The draft takes nothing more: the file is left out, with no word of it,
+	takes = false;
+	await act(async () => answer([file]));
+	expect(screen.getByRole("status").textContent).toBe("");
+	expect(ports.onAttach).not.toHaveBeenCalled();
+	expect(ports.onError).not.toHaveBeenCalled();
+	// and the Send that waited for it waits no longer.
+	expect(submitted).toHaveBeenCalledTimes(1);
+	click("held");
+	expect(held).toEqual([false, true, false]);
+	// A draft that takes files again takes the next one.
+	takes = true;
+	click("take");
+	await act(async () => answer([file]));
+	expect(screen.getByRole("status").textContent).toBe("screen.png");
+	// A reading that came to nothing ends the wait of the Send it held.
+	click("take");
+	click("send");
+	click("held");
+	await act(async () => answer(null));
+	click("held");
+	expect(held.slice(3)).toEqual([true, false]);
+	expect(submitted).toHaveBeenCalledTimes(1);
+});

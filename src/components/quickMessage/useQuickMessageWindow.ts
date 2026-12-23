@@ -41,6 +41,20 @@ export function useQuickMessageWindow(me: string): {
 	shown: number;
 	/** The main window has not answered this showing yet. */
 	opening: boolean;
+	/** A picture is being taken for the draft, or that ended, the picture in
+	 * the draft or none taken: the box does not close under it meanwhile,
+	 * and closes then if its window lost the focus (quickMessageFocus.ts). */
+	taking(on: boolean): void;
+	/** Whether the box's draft still takes what was read or taken for it: a
+	 * box the person closed takes nothing more, but for one that hid with a
+	 * Send on its way. */
+	takesIn(): boolean;
+	/** A Send the person pressed waits for a file or a picture on its way to
+	 * the draft, or that wait is over: the Send went into the mirror, or
+	 * will not go. Until then the box is as with a Send on its way: it does
+	 * not close under it, and hidden it still takes the file in and tells
+	 * the main window. */
+	held(on: boolean): void;
 } {
 	/** Not shown: before its first showing, and from each time it hides. */
 	const hidden = useRef(true);
@@ -60,6 +74,11 @@ export function useQuickMessageWindow(me: string): {
 	const wordsOn = useRef((): QuickStateRef => ({ host: "", rev: 0 }));
 	/** Whether a Send of the box is on its way, as its mirror has it now. */
 	const sendingNow = useRef((): boolean => false);
+	/** A Send the person pressed that waits for a file on its way to the
+	 * draft: not in the mirror yet (`held`). */
+	const heldSend = useRef(false);
+	/** Whether a Send of the box is on its way, held or in its mirror. */
+	const onItsWay = useCallback(() => heldSend.current || sendingNow.current(), []);
 	/** Hidden with a Send on its way: it has not said it closed yet, and
 	 * hears and asks the main window until that Send is over (`goHidden`). */
 	const leaving = useRef(false);
@@ -104,13 +123,14 @@ export function useQuickMessageWindow(me: string): {
 		// that waits for the main window's answer to this showing, or for the
 		// main window to take it in hand, still ends as it would have with
 		// the box shown, and only then does the box say it closed (`left`).
-		if (sendingNow.current()) leaving.current = true;
+		// So does one that waits for a file still being read.
+		if (onItsWay()) leaving.current = true;
 		else sayClosed();
-	}, [sayClosed, step]);
+	}, [sayClosed, step, onItsWay]);
 	/** The Send it hid with is over, sent or not: now it closed. */
 	const left = useCallback(() => {
-		if (leaving.current && !sendingNow.current()) sayClosed();
-	}, [sayClosed]);
+		if (leaving.current && !onItsWay()) sayClosed();
+	}, [sayClosed, onItsWay]);
 
 	const session = useQuickMessageMirror({
 		me,
@@ -143,8 +163,9 @@ export function useQuickMessageWindow(me: string): {
 			if (!awaits) {
 				waited = undefined;
 				// Hidden, with a Send the main window has in hand: nothing is left
-				// to ask for, and the box only hears how it ends.
-				if (hidden.current) stopAsking();
+				// to ask for, and the box only hears how it ends. One still held
+				// for a file has yet to be told.
+				if (hidden.current && !heldSend.current) stopAsking();
 				return;
 			}
 			if (waited?.seq !== awaits.seq) waited = { seq: awaits.seq, since: at };
@@ -186,13 +207,13 @@ export function useQuickMessageWindow(me: string): {
 				if (!mirrorUnanswered(now.current.latest())) setOpening(false);
 				// Its words landed after its window lost the focus: it closes now,
 				// the one way Esc closes it.
-				if (step({ kind: "state", sending: now.current.sending() })) now.current.hide();
+				if (step({ kind: "state", sending: onItsWay() })) now.current.hide();
 			}),
 		);
 		const stopShown = disposableListener(onQuickMessageShown(() => open("native")));
 		const linux = detectDesktopPlatform() === "linux";
 		const focusIs = (focused: boolean) => {
-			if (step({ kind: "focus", focused, sending: now.current.sending() })) now.current.hide();
+			if (step({ kind: "focus", focused, sending: onItsWay() })) now.current.hide();
 		};
 		// The box's own window's focus, from the native side: a move between
 		// the field and the list stays inside it.
@@ -252,7 +273,25 @@ export function useQuickMessageWindow(me: string): {
 			document.removeEventListener("visibilitychange", visibility);
 			stopAsking();
 		};
-	}, [say, goHidden, left, step, stopAsking]);
+	}, [say, goHidden, left, step, stopAsking, onItsWay]);
 
-	return { session, shown, opening };
+	const taking = useCallback(
+		(on: boolean) => {
+			if (step({ kind: "taking", on, sending: onItsWay() })) now.current.hide();
+		},
+		[step, onItsWay],
+	);
+	const takesIn = useCallback(() => !hidden.current || leaving.current, []);
+	const held = useCallback(
+		(on: boolean) => {
+			heldSend.current = on;
+			if (on) return;
+			// Over: hidden, it closed now unless the Send went; shown, it closes
+			// as after a Send that landed, where its window lost the focus.
+			if (hidden.current) left();
+			else if (step({ kind: "state", sending: onItsWay() })) now.current.hide();
+		},
+		[left, step, onItsWay],
+	);
+	return { session, shown, opening, taking, takesIn, held };
 }
