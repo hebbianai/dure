@@ -272,6 +272,29 @@ impl CursorRow {
                 .all(|cell| cell.is_blank() || cell.is_faint_text())
     }
 
+    /// The first empty prompt after a startup panel, as Codex draws it.
+    /// Without a known frame, require its marker and a space, the cursor
+    /// immediately after them, a faint hint and blank rows or rules on
+    /// both sides. A search field in another panel can have a hint too.
+    pub(super) fn empty_prompt_with_placeholder(&self) -> Option<LineAnchor> {
+        let separated =
+            |row: &[RowCell]| row.iter().all(RowCell::is_blank) || drawn_rule(row).is_some();
+        let [RowCell::Text { text, faint: false }, RowCell::Blank] =
+            self.cells.get(..usize::from(self.column))?
+        else {
+            return None;
+        };
+        if text != "›"
+            || !self.after_cursor().first()?.is_faint_text()
+            || !self.suggestion_follows_cursor()
+            || !separated(self.above.as_ref()?)
+            || !separated(self.below.as_ref()?)
+        {
+            return None;
+        }
+        LineAnchor::at(self)
+    }
+
     /// The person's line, read from `anchor` to the cursor, when this
     /// screen shows all of it: the cursor stands on the anchor's row, at or
     /// after it and short of its last column; the prompt marker before the

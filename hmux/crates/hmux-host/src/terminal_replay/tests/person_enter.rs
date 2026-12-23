@@ -400,6 +400,63 @@ fn an_enter_away_from_the_prompt_waits_for_the_one_the_host_knows() {
     assert!(!holds(&replay), "back at the prompt");
 }
 
+/// Codex starts the brief behind the hook list. Enter opens a detail panel
+/// before any typed turn has shown the Host the prompt (#3757).
+#[test]
+fn an_enter_in_a_startup_panel_releases_messages_at_the_first_empty_prompt() {
+    use crate::local_protocol::{AgentRuntimeActivity, AgentRuntimeAttention};
+
+    let replay = TerminalReplay::new(fence(), 30, 100, TerminalReplayLimits::default()).unwrap();
+    let (mut replay, _) = provider_ready(replay);
+    let list = b"\x1b[H\x1b[2JHooks\r\n  Review hooks\r\n  Enter to review, Esc to close\x1b[3;100H\x1b[?25l";
+    draws(&mut replay, list);
+    reports(
+        &mut replay,
+        AgentRuntimeObservation::working(AgentRuntimeStateSource::ProviderEvent),
+    );
+    presses_enter(&mut replay);
+    draws(
+        &mut replay,
+        b"\x1b[H\x1b[2JDetails\r\n  Esc to go back\x1b[?25l",
+    );
+    replay.record_controller_interrupt_request().unwrap();
+    draws(&mut replay, list);
+    replay
+        .apply_agent_state_report(state_report(
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::None,
+            true,
+        ))
+        .unwrap();
+    let start = Instant::now();
+    ticks_from(&mut replay, start, LONG);
+    assert!(holds(&replay), "the turn ended behind the list");
+    message_arrives(&mut replay, b"next turn", start + LONG);
+    let due = start + LONG + HELD_PROMPTS_GRACE;
+    ticks_from(&mut replay, due, Duration::ZERO);
+    assert_eq!(
+        published(&replay),
+        (Some((1, true)), Some(AgentInputReason::TerminalDialog))
+    );
+
+    replay.record_controller_interrupt_request().unwrap();
+    draws(&mut replay, &codex("a recalled line"));
+    ticks_from(&mut replay, due, LONG);
+    assert!(holds(&replay), "the prompt contains text");
+    draws(&mut replay, &codex(""));
+    draws(&mut replay, b"\x1b[?25l");
+    ticks_from(&mut replay, due + LONG, LONG);
+    assert!(holds(&replay), "the cursor is still hidden");
+    let back = due + LONG * 2;
+    draws(&mut replay, &codex(""));
+    ticks_from(&mut replay, back, TURNLESS_SUBMIT_SETTLE / 2);
+    assert!(holds(&replay), "a transient prompt is not enough");
+    ticks_from(&mut replay, back + TURNLESS_SUBMIT_SETTLE, LONG);
+    assert!(!holds(&replay), "the panel closed");
+    assert_eq!(published(&replay), NOTHING_HELD);
+    assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
+}
+
 /// A turn that ran at the Enter stays that turn, whenever its provider tells
 /// of it: late, after an approval in its middle, or while its end settles.
 #[test]
