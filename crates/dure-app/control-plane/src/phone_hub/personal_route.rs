@@ -81,10 +81,14 @@ pub(crate) enum AgentTurns {
     Asleep,
     /// `finished` turns have finished in the count `epoch` names, and one
     /// runs now, or waits for its person's answer, when `working`.
+    /// `background_work` is true when the foreground turn ended with
+    /// background work still running so automatic Work replies can still be
+    /// checked even before the first fully idle completion count increments.
     Counted {
         epoch: String,
         finished: u64,
         working: bool,
+        background_work: bool,
     },
 }
 
@@ -170,6 +174,7 @@ async fn read_runtime(
                     ConversationAttention::Error => false,
                     ConversationAttention::None => !activity.quiescent,
                 },
+                background_work: false,
             }
         }
     })
@@ -192,6 +197,7 @@ fn terminal_turns(epoch: &str, inspection: &HmuxSessionInspection) -> AgentTurns
             AgentRuntimeAttention::Error => false,
             AgentRuntimeAttention::None => !inspection.is_agent_quiescent(),
         },
+        background_work: inspection.has_background_work(),
     }
 }
 
@@ -293,6 +299,7 @@ impl Route {
                 epoch,
                 finished,
                 working,
+                ..
             } => (epoch, finished, working),
         };
         let reading = if working {
@@ -593,6 +600,13 @@ pub(crate) async fn pass(
             continue;
         };
         let turns = reader.read(state, &agent_id).await;
+        let has_background_work = matches!(
+            turns,
+            AgentTurns::Counted {
+                background_work: true,
+                ..
+            }
+        );
         let Some((reading, count)) = route.reading(agent, turns) else {
             passed.waiting = true;
             continue;
@@ -608,6 +622,7 @@ pub(crate) async fn pass(
             passed.waiting = true;
         }
         if matches!(&count, Count::Set(_, finished) if *finished > 0)
+            || has_background_work
             || matches!(&reading, Reading::Exited | Reading::Waiting { .. })
         {
             match super::personal_replies::finish(state, opened, &home, &agent_id).await {
