@@ -53,7 +53,7 @@ describe("quickTargets", () => {
 			conversation: place,
 			place: draftPlace(conversationKey("org-1", "cnv-1")),
 		});
-		expect(ray).toMatchObject({ recipient: { kind: "first", files: false }, place: writeFirstPlace("local", "ray") });
+		expect(ray).toMatchObject({ recipient: { kind: "first", files: true }, place: writeFirstPlace("local", "ray") });
 		expect(pi?.recipient.kind).toBe("opensInDure");
 		expect(pi?.place).toBeUndefined();
 	});

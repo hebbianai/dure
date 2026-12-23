@@ -307,6 +307,7 @@ describe("the Work screen, for an agent that never wrote to the person", () => {
 		useWorkConversationStore.setState({ selected: "local\nagy", all: false });
 		render(<WorkMain />);
 		expect(screen.getByText(t("work.conversation.nothingYet"))).toBeTruthy();
+		expect(screen.getByRole("button", { name: t("team.composer.attach") })).toBeTruthy();
 		expect(mocks.terminal).not.toHaveBeenCalled();
 		expect(
 			screen.getByPlaceholderText(
