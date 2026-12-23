@@ -28,6 +28,7 @@ function setup(overrides: Partial<NewAgentPorts> = {}) {
 		browse: vi.fn(),
 		createFolder: vi.fn(),
 		opened: vi.fn(),
+		showQuestion: vi.fn(),
 		moveToLead: vi.fn(async () => {}),
 		close: vi.fn(),
 		changed: () => {
@@ -44,7 +45,7 @@ function setup(overrides: Partial<NewAgentPorts> = {}) {
 		input().value = text;
 		input().dispatchEvent(new Event("input"));
 	};
-	return { root, ports, input, send, write };
+	return { root, ports, input, send, write, view };
 }
 
 beforeEach(() => {
@@ -442,6 +443,141 @@ describe("phone New", () => {
 		expect(root.querySelector(".new-agent__details pre")?.textContent).toBe(
 			"structured_launch\nsome_code\nthe evidence",
 		);
+	});
+	it("shows the folder question, and goes on by itself once it is answered", async () => {
+		const waits = newFailed("structured_launch", "agent_spawn_waiting_for_folder_trust");
+		const { root, write, send, ports } = setup({
+			start: vi.fn(async () => answered(waits)),
+			status: vi.fn(async () => answered(waits)),
+		});
+		await settle();
+		write("Look at the cache");
+		vi.useFakeTimers();
+		try {
+			send().click();
+			await settle();
+			const actions = () =>
+				[...root.querySelectorAll<HTMLButtonElement>(".new-agent__feedback button")];
+			expect(actions().map((node) => node.textContent)).toEqual([t("new.showQuestion")]);
+			actions()[0]?.click();
+			expect(ports.showQuestion).toHaveBeenCalledWith("computer", "operation-demo");
+
+			await vi.advanceTimersByTimeAsync(4_000);
+			expect(ports.status).toHaveBeenCalledTimes(2);
+			expect(root.textContent).toContain(t("new.folderWaiting"));
+			// The computer starts it: New waits for the end, and can be asked too.
+			const applying = { ...waits, receipt: { ...waits.receipt!, state: "applying" } };
+			vi.mocked(ports.status).mockResolvedValue(answered(applying));
+			await vi.advanceTimersByTimeAsync(4_000);
+			expect(root.textContent).toContain(t("new.pending"));
+			expect(actions().map((node) => node.textContent)).toEqual([t("new.checkAgain")]);
+			vi.mocked(ports.status).mockResolvedValue(answered(newResult));
+			await vi.advanceTimersByTimeAsync(2_000);
+			await settle();
+			expect(ports.opened).toHaveBeenCalledWith("computer", newResult);
+			expect(ports.start).toHaveBeenCalledOnce();
+
+			const read = vi.mocked(ports.status).mock.calls.length;
+			await vi.advanceTimersByTimeAsync(10_000);
+			expect(ports.status).toHaveBeenCalledTimes(read);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+	it("shows the question again when the start waits once more", async () => {
+		const waits = newFailed("structured_launch", "agent_spawn_waiting_for_folder_trust");
+		const { root, write, send, ports } = setup({ start: vi.fn(async () => answered(waits)) });
+		await settle();
+		write("Look at the cache");
+		vi.useFakeTimers();
+		try {
+			send().click();
+			await settle();
+			const applying = { ...waits, receipt: { ...waits.receipt!, state: "applying" } };
+			vi.mocked(ports.status).mockResolvedValue(answered(applying));
+			await vi.advanceTimersByTimeAsync(2_000);
+			expect(root.textContent).toContain(t("new.pending"));
+			vi.mocked(ports.status).mockResolvedValue(answered(waits));
+			await vi.advanceTimersByTimeAsync(2_000);
+			expect(root.textContent).toContain(t("new.showQuestion"));
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+	it("says how a start ended that went on while it was asked again", async () => {
+		const waits = newFailed("structured_launch", "agent_spawn_waiting_for_folder_trust");
+		const applying = { ...waits, receipt: { ...waits.receipt!, state: "applying" } };
+		const conflict = {
+			hub_agent_spawn_version: 1 as const,
+			error: {
+				code: "agent_spawn_revision_conflict",
+				message: "agent_spawn_revision_conflict",
+				disposition: "terminal" as const,
+			},
+		};
+		keepNew(localStorage, {
+			version: 1,
+			draft: { hubId: "computer", note: "Look at the cache", place: { kind: "no_project" } },
+			attempt: {
+				hubId: "computer",
+				input: { schemaVersion: 1, idempotencyKey: "key", note: "Look at the cache", place: { kind: "no_project" } },
+				uncertain: true,
+				result: waits,
+			},
+		});
+		let reads = 0;
+		const { root } = setup({
+			start: vi.fn(async () => conflict),
+			// Read by New as it opens, then before and after it asks again.
+			status: vi.fn(async () =>
+				answered(++reads < 3 ? applying : newFailed("structured_launch", "some_code")),
+			),
+		});
+		await settle();
+		expect(root.textContent).toContain(t("new.runBlocked"));
+		expect(root.textContent).not.toContain("agent_spawn_revision_conflict");
+	});
+	it("is free for the next agent once the start left in it runs", async () => {
+		const waits = newFailed("structured_launch", "agent_spawn_waiting_for_folder_trust");
+		const { root, write, send, ports, input, view } = setup({
+			start: vi.fn(async () => answered(waits)),
+			status: vi.fn(async () => answered(waits)),
+		});
+		await settle();
+		write("Look at the cache");
+		send().click();
+		await settle();
+		view.release();
+		view.open();
+		await settle();
+		expect(root.textContent).toContain(t("new.folderWaiting"));
+		expect(input().readOnly).toBe(true);
+
+		view.release();
+		vi.mocked(ports.status).mockResolvedValue(answered(newResult));
+		view.open();
+		await settle();
+		expect(ports.opened).not.toHaveBeenCalled();
+		expect(readNew(localStorage)?.attempt).toBeUndefined();
+		expect(root.textContent).not.toContain(t("new.folderWaiting"));
+		expect(input().value).toBe("");
+		expect(input().readOnly).toBe(false);
+	});
+	it("stops asking after a waiting start once New is left", async () => {
+		const waits = newFailed("structured_launch", "agent_spawn_waiting_for_folder_trust");
+		const { root, write, send, ports } = setup({ start: vi.fn(async () => answered(waits)) });
+		await settle();
+		write("Look at the cache");
+		vi.useFakeTimers();
+		try {
+			send().click();
+			await settle();
+			root.replaceChildren();
+			await vi.advanceTimersByTimeAsync(10_000);
+			expect(ports.status).not.toHaveBeenCalled();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 	it("sends nothing if the attempt cannot be saved", async () => {
 		const { write, send, ports, root } = setup({

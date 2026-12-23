@@ -167,6 +167,40 @@ async fn a_registered_project_uses_run_and_keeps_the_persons_first_note_once() {
 }
 
 #[tokio::test]
+async fn an_agent_nobody_named_is_called_by_its_task() {
+    let launches = vec![LaunchOutcome::Succeed, LaunchOutcome::Succeed];
+    let (_root, state, _, _) = backend_launching(launches).await;
+    let given = async |sent: &Value| {
+        let agent = sent["receipt"]["plan"]["agentId"].as_str().unwrap();
+        let agent = dure_app::AgentIdV1::new(agent).unwrap();
+        let asked = std::slice::from_ref(&agent);
+        let named = state.store.given_agent_names(asked).await;
+        (agent, named.unwrap().remove(0).1)
+    };
+    let request = note("untitled", json!({"kind":"no_project"}));
+    let sent = start(&state, request.clone()).await.unwrap();
+    let (agent, title) = given(&sent).await;
+    assert_eq!(title.as_deref(), Some("Write release notes"));
+
+    // Whoever names it later is heard, and a retry of the start undoes nothing.
+    let renamed = dure_app::AgentNameInputV1::new("Notes").unwrap();
+    let person = dure_app::AgentNamedByV1::Person;
+    let store = &state.store;
+    store
+        .rename_agent(&agent, Some(&renamed), person, false)
+        .await
+        .unwrap();
+    let again = start(&state, request).await.unwrap();
+    assert_eq!(given(&again).await.1.as_deref(), Some("Notes"));
+
+    // A name the caller gave is its name already.
+    let mut named = note("titled", json!({"kind":"no_project"}));
+    named["name"] = json!("release-notes");
+    let sent = start(&state, named).await.unwrap();
+    assert_eq!(given(&sent).await.1, None);
+}
+
+#[tokio::test]
 async fn a_nested_plain_folder_is_registered_exactly_when_sent() {
     let (root, state, _, _) = backend().await;
     let selected = root.path().join("chosen/nested");

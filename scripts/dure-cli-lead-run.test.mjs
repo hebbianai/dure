@@ -55,6 +55,17 @@ describe("leadRunPrompt", () => {
     expect(prompt.indexOf(goal)).toBeGreaterThan(0);
   });
 
+  it("starts with the goal's first words, which name a Run nobody named", () => {
+    for (const [goal, title] of [
+      ["Close the open issues.\nCap: 2 workers.", "Close the open issues."],
+      ["\n/ship the release", "ship the release"],
+      ["g".repeat(200), "g".repeat(80)],
+    ]) {
+      expect(leadRunPrompt(goal).split("\n\n")[0]).toBe(title);
+    }
+    expect(leadRunPrompt("!!!")).toMatch(/^You are the lead agent/);
+  });
+
   it("trims only the goal's surrounding whitespace", () => {
     expect(leadRunPrompt("  ship it \n")).toBe(leadRunPrompt("ship it"));
     expect(leadRunPrompt("a  b")).toContain("a  b");

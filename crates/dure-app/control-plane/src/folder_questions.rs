@@ -6,21 +6,23 @@
 //! reads that record again. So whoever asks this backend to go on, an Agent
 //! included, gets no further than the person's answer.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use dure_app::{
     AgentIdV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1, AgentSpawnJournalStore,
-    AgentSpawnRecoveryDirectiveV1, HeldAgentStartV1, OperationIdV1,
+    AgentSpawnLaunchPlanV1, AgentSpawnRecoveryDirectiveV1, AgentTimelineStore, DomainStore,
+    HeldAgentStartV1, OperationIdV1,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::agent_change_feed::AgentChangeTopic;
-use crate::agent_spawn_discard::{discard_as, terminal_left};
+use crate::agent_spawn_discard::{discard_as, left_nothing};
 use crate::agent_spawn_parents::run_parents;
 use crate::agent_spawn_support::store_error;
-use crate::managed_launch_left::LaunchLeft;
-use crate::{BackendDispatchError, BackendRequestAuthority, ServiceState, agent_spawn_apply};
+use crate::{
+    BackendDispatchError, BackendRequestAuthority, ServiceState, agent_spawn_apply, agent_start,
+};
 
 pub(crate) const LIST: &str = "agent_spawn.folder_questions";
 pub(crate) const SETTLE: &str = "agent_spawn.folder_question.settle";
@@ -48,6 +50,26 @@ impl Default for FolderQuestions {
     }
 }
 
+/// Where a start waits for the person's answer.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum FolderHold {
+    Nowhere,
+    Anywhere,
+    /// In every folder but this one, a canonical path: what makes the person's
+    /// answer needless there says nothing of another folder.
+    AnywhereBut(PathBuf),
+}
+
+impl FolderHold {
+    pub(crate) fn holds(&self, folder: &str) -> bool {
+        match self {
+            Self::Nowhere => false,
+            Self::Anywhere => true,
+            Self::AnywhereBut(except) => except != Path::new(folder),
+        }
+    }
+}
+
 /// What a start does in a folder its provider doesn't trust.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum UntrustedFolder {
@@ -62,30 +84,74 @@ impl FolderQuestions {
         &self.changes
     }
 
-    /// Whether this start waits if its folder isn't trusted: an app can ask the
+    /// Where this start waits if its folder isn't trusted: an app can ask the
     /// person now, or it waits already, and their answer can be written. One
-    /// whose provider may run already goes on with it instead.
+    /// whose provider may run already goes on with it instead, in the folder
+    /// that try was recorded in.
     pub(crate) async fn hold(
         &self,
         state: &ServiceState,
         receipt: &AgentSpawnJournalReceiptV1,
-    ) -> Result<bool, String> {
-        let cut_off = matches!(
+    ) -> Result<FolderHold, String> {
+        let request = &receipt.plan.request;
+        let asks = (self.changes.followed() || held(state, &receipt.operation_id).await?.is_some())
+            && state
+                .credential_profiles
+                .takes_folder_trust(&request.provider_id, &request.execution_profile)
+                .await;
+        if !asks {
+            return Ok(FolderHold::Nowhere);
+        }
+        let tried = matches!(
             receipt.recovery,
             AgentSpawnRecoveryDirectiveV1::InspectBeforeRetry { .. }
+                | AgentSpawnRecoveryDirectiveV1::RetryRequired { .. }
         );
-        if cut_off && terminal_left(state, receipt).await != Some(LaunchLeft::Nothing) {
-            return Ok(false);
+        if tried && !waits(receipt) && !left_nothing(state, receipt).await {
+            let same = tried_folder(state, receipt).await?;
+            return Ok(same.map_or(FolderHold::Anywhere, FolderHold::AnywhereBut));
         }
-        let request = &receipt.plan.request;
-        Ok(
-            (self.changes.followed() || held(state, &receipt.operation_id).await?.is_some())
-                && state
-                    .credential_profiles
-                    .takes_folder_trust(&request.provider_id, &request.execution_profile)
-                    .await,
-        )
+        // In the folder Dure made for this one Chat there is nothing yet to ask
+        // about; a terminal there would stop at its provider's own dialog.
+        let chat = matches!(
+            receipt.plan.launch,
+            AgentSpawnLaunchPlanV1::StructuredProtocol
+        );
+        let own = chat
+            .then(|| agent_start::own_folder(state, receipt))
+            .flatten();
+        Ok(own.map_or(FolderHold::Anywhere, FolderHold::AnywhereBut))
     }
+}
+
+/// The folder an earlier try of this start was recorded in before it launched,
+/// if it was with the same provider and account. A terminal's launch is found by
+/// its Run, whose plan keeps both. The path is read as it was recorded: a link
+/// put in its place since leads somewhere else.
+async fn tried_folder(
+    state: &ServiceState,
+    receipt: &AgentSpawnJournalReceiptV1,
+) -> Result<Option<PathBuf>, String> {
+    let plan = &receipt.plan;
+    let agent = state.store.agent(&plan.agent_id).await;
+    let agent = agent.map_err(store_error)?;
+    if agent.is_none_or(|agent| agent.provider_id != plan.request.provider_id) {
+        return Ok(None);
+    }
+    let chat = state
+        .store
+        .agent_interaction_for_agent(&plan.agent_id)
+        .await;
+    if chat.map_err(store_error)?.is_some_and(|chat| {
+        chat.provider_id != plan.request.provider_id
+            || chat.execution_profile != plan.request.execution_profile
+    }) {
+        return Ok(None);
+    }
+    let workspace = state.store.workspace(&plan.workspace_id).await;
+    Ok(workspace
+        .map_err(store_error)?
+        .map(|workspace| workspace.root_path.into()))
 }
 
 /// The folder as the person has to see it, and as the provider records it.

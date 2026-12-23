@@ -19,8 +19,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dure_provider_profile::usage_check::collector::{
-    now_millis, now_secs, validate_accounts, AccountUsageProfileInput, AccountUsageReader,
-    ProviderAccounts, ScheduleSignals, UsageHome,
+    collect_capability, now_millis, now_secs, validate_accounts, AccountUsageProfileInput,
+    AccountUsageReader, ProviderAccounts, ScheduleSignals, UsageHome,
 };
 
 use crate::antigravity_usage_reader::AntigravityUsage;
@@ -103,12 +103,6 @@ pub struct AccountUsageCollector {
     shared: Arc<CollectorShared>,
 }
 
-/// The capability of a backend that checks its own Dure home's accounts of
-/// `R`'s provider.
-fn collects<R: AccountUsageReader>() -> String {
-    format!("account_usage.collect.{}.v1", R::PROVIDER)
-}
-
 /// Whether the app checks its accounts of `R`'s provider itself beside
 /// `local`, the backend it runs here: unless that backend checks the same
 /// Dure home's accounts of the provider. A backend on another machine checks
@@ -117,7 +111,10 @@ fn collects<R: AccountUsageReader>() -> String {
 fn checks_beside<R: AccountUsageReader>(local: Option<&BackendProfile>) -> bool {
     local.is_none_or(|profile| {
         !matches!(profile.transport, ProfileTransport::Local { .. })
-            || !profile.expected.capabilities.contains(&collects::<R>())
+            || !profile
+                .expected
+                .capabilities
+                .contains(&collect_capability::<R>())
     })
 }
 
@@ -906,10 +903,13 @@ mod tests {
     /// for every provider an earlier plan had, and the app does not act on it.
     #[test]
     fn the_app_checks_each_providers_accounts_unless_its_backend_here_checks_them() {
-        assert_eq!(collects::<CodexUsage>(), "account_usage.collect.codex.v1");
-        assert_eq!(collects::<ClaudeUsage>(), COLLECTS_CLAUDE);
         assert_eq!(
-            collects::<AntigravityUsage>(),
+            collect_capability::<CodexUsage>(),
+            "account_usage.collect.codex.v1"
+        );
+        assert_eq!(collect_capability::<ClaudeUsage>(), COLLECTS_CLAUDE);
+        assert_eq!(
+            collect_capability::<AntigravityUsage>(),
             "account_usage.collect.antigravity.v1"
         );
         assert_eq!(checked_beside(None), [true; 3]);

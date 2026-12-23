@@ -46,6 +46,7 @@ use crate::{ControlPlaneError, ensure_owner_subdirectory, owner_file, private_re
 use dure_phone_hub::app_host::app_data::MOVED_SUFFIX;
 use dure_phone_hub::devices::DeviceRegistry;
 use dure_phone_hub::identity::{self, CERTIFICATE_FILE, HubCertificate, IdentityError};
+use dure_phone_hub::listener::{ServerConfig, server_config};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io;
@@ -212,6 +213,8 @@ struct AppRecord {
 pub(crate) struct HostedIdentity {
     pub(crate) directory: PathBuf,
     pub(crate) certificate: Arc<HubCertificate>,
+    /// What serves with that certificate.
+    pub(crate) tls: Arc<ServerConfig>,
     pub(crate) server_id: String,
     pub(crate) registry: Arc<DeviceRegistry>,
     /// What to restore. None when nothing was turned on, or when the record
@@ -264,6 +267,10 @@ impl HubHome {
         self.dure_home.join(DIRECTORY)
     }
 
+    pub(crate) fn lock_file(&self) -> PathBuf {
+        self.dure_home.join(LOCK_FILE)
+    }
+
     /// Whether the desktop app has used this Dure home, on any channel.
     pub(crate) fn app_has_used(&self) -> Result<bool, ControlPlaneError> {
         Ok(dure_session_runtime::app_instance_marker::app_has_used(
@@ -277,7 +284,7 @@ impl HubHome {
     /// task can cancel, and a backend whose hub waits there could not exit
     /// (#1750): the caller tries again at its own pace instead.
     pub(crate) fn try_lock_host(&self) -> Result<Option<HostLock>, ControlPlaneError> {
-        let file = owner_file(&self.dure_home.join(LOCK_FILE))?;
+        let file = owner_file(&self.lock_file())?;
         loop {
             // SAFETY: flock takes the descriptor this function owns.
             if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
@@ -575,6 +582,9 @@ impl HubHome {
 fn open(directory: &Path, devices: &Arc<DeviceRegistry>) -> Result<HostedIdentity, String> {
     crate::assert_owner_directory(directory).map_err(|error| error.to_string())?;
     let certificate = identity::load_certificate(directory).map_err(|error| error.to_string())?;
+    // One that can't serve would leave every phone out with nothing said.
+    let tls = server_config(&certificate)
+        .map_err(|error| format!("The saved certificate can't be used: {error}"))?;
     let server_id = identity::load_server_id(directory).map_err(|error| error.to_string())?;
     devices
         .recorded()
@@ -595,6 +605,7 @@ fn open(directory: &Path, devices: &Arc<DeviceRegistry>) -> Result<HostedIdentit
     Ok(HostedIdentity {
         directory: directory.to_path_buf(),
         certificate: Arc::new(certificate),
+        tls,
         server_id,
         registry: Arc::clone(devices),
         owner: record.as_ref().map(HostRecord::owner),

@@ -11,6 +11,7 @@ import { sendFolderAnswer } from "./approvalAnswers";
 import { element } from "./dom";
 import type { HubFolderQuestion } from "./folderQuestionWire";
 import type { HomeAsk, HomeAskAnswer } from "./homeAsk";
+import { showRequest } from "./homeScroll";
 import { t } from "./i18n";
 import type { createRequestPresses } from "./requestPress";
 import "./homeFolderQuestion.css";
@@ -40,6 +41,30 @@ export function folderCardKey({ hubId, question }: FolderCard): string {
 		question.provider_id,
 		question.account ?? null,
 	]);
+}
+
+/** Brings the question of start `operationId` into view in the Work list, after
+ * another read of the computers when they haven't told it yet. */
+export async function showFolderQuestion(
+	hubId: string,
+	operationId: string,
+	list: {
+		root: HTMLElement;
+		hubs(): readonly HubSessions[];
+		read(): Promise<void>;
+		shown(): boolean;
+	},
+): Promise<void> {
+	const show = () =>
+		folderCards(list.hubs()).some(
+			(card) =>
+				card.hubId === hubId &&
+				card.question.operation_id === operationId &&
+				showRequest(list.root, folderCardKey(card)),
+		);
+	if (show()) return;
+	await list.read();
+	if (list.shown()) show();
 }
 
 /** `ended` hears of a start the person ended, to say which folder it was. */

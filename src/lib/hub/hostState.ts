@@ -15,12 +15,15 @@
  */
 type HubRoute = "waiting" | "backend";
 
-/** Why phones cannot connect. Each cause has one action (`HUB_NOTICE_ACTION`). */
+/** Why phones cannot connect. Each cause has one action, or none while the
+ *  backend goes on trying by itself (`HUB_NOTICE_ACTION`). */
 export type HubHostNotice =
 	| { cause: "copied" }
 	| { cause: "broken"; reason: string }
 	| { cause: "backend_unsupported" }
-	| { cause: "handover_failed"; reason: string };
+	| { cause: "handover_failed"; reason: string }
+	| { cause: "lock_failed"; file: string; reason: string }
+	| { cause: "mutes_unreadable"; reason: string };
 
 export interface HubHostState {
 	route: HubRoute;
@@ -34,12 +37,14 @@ export type HubHostAction =
 	| "use_this_apps_backend"
 	| "try_again";
 
-export const HUB_NOTICE_ACTION: Record<HubHostNotice["cause"], HubHostAction> =
+export const HUB_NOTICE_ACTION: Record<HubHostNotice["cause"], HubHostAction | null> =
 	{
 		copied: "turn_on_here",
 		broken: "start_over",
 		backend_unsupported: "use_this_apps_backend",
 		handover_failed: "try_again",
+		lock_failed: null,
+		mutes_unreadable: null,
 	};
 
 /** The state before the host task says anything. */
@@ -61,14 +66,23 @@ export function readHubHostState(payload: unknown): HubHostState {
 
 function readNotice(notice: unknown): HubHostNotice | null {
 	if (typeof notice !== "object" || notice === null) return null;
-	const { cause, reason } = notice as { cause?: unknown; reason?: unknown };
+	const { cause, reason, file } = notice as {
+		cause?: unknown;
+		reason?: unknown;
+		file?: unknown;
+	};
 	switch (cause) {
 		case "copied":
 		case "backend_unsupported":
 			return { cause };
 		case "broken":
 		case "handover_failed":
+		case "mutes_unreadable":
 			return typeof reason === "string" ? { cause, reason } : null;
+		case "lock_failed":
+			return typeof reason === "string" && typeof file === "string"
+				? { cause, file, reason }
+				: null;
 		default:
 			return null;
 	}

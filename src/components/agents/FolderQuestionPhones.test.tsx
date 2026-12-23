@@ -34,7 +34,7 @@ describe("a Trust pressed on the person's phone", () => {
 	it("says on the computer which agent started, for which folder and from which phone", async () => {
 		await trusted({ state: "succeeded", plan: { agentId: "agent-1" } });
 		const said = t("agents.folderTrust.startedFromPhone", { agent, folder, phone });
-		expect(mocks.note.mock.calls.map(([text]) => text)).toEqual([said]);
+		expect(mocks.note.mock.calls).toEqual([[said, { ms: 6_000, path: folder }]]);
 		for (const name of [agent, folder, phone]) expect(said).toContain(name);
 		expect(mocks.error).not.toHaveBeenCalled();
 	});

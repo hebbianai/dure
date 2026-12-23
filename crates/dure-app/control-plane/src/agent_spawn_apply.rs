@@ -29,6 +29,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::agent_spawn_support::{random_nonce, store_error};
+use crate::folder_questions::FolderHold;
 use crate::project_catalog::ProjectAuthority;
 use crate::provider_credential_profile::ProviderCredentialProfileRegistry;
 use crate::workflow_launch::{
@@ -59,9 +60,9 @@ pub(crate) struct AgentSpawnExecution<'a> {
     pub(crate) project_root: PathBuf,
     pub(crate) project_display_name: String,
     pub(crate) workspace_acquirer: &'a dyn WorkspaceAcquirer,
-    /// Whether a start in a folder its provider doesn't trust waits for the
+    /// Where a start whose provider doesn't trust the folder waits for the
     /// person's answer in Dure instead of stopping at the provider's dialog.
-    pub(crate) hold_untrusted_folder: bool,
+    pub(crate) hold_untrusted_folder: FolderHold,
     pub(crate) launch: AgentSpawnLaunchExecution<'a>,
 }
 
@@ -209,6 +210,76 @@ async fn startup_gate_before_launch(
     }
 }
 
+/// What the folder leaves of a launch.
+enum FolderTrust {
+    /// It waits for the person's answer.
+    Held(Box<AgentSpawnJournalReceiptV1>),
+    /// It goes on, to the prompt its provider stops at, if any.
+    Launch(Option<AgentSpawnStartupGateKindV1>),
+}
+
+/// Records the trust this launch may take on, and holds it where the provider
+/// still doesn't trust the folder and the person can be asked. A terminal and a
+/// Chat pass here alike: a provider that runs a Chat may ask nobody.
+async fn folder_trust_before_launch(
+    store: &SqliteDomainStore,
+    receipt: &AgentSpawnJournalReceiptV1,
+    attempt: u32,
+    body: &AgentSpawnApplyBody,
+    hold: &FolderHold,
+    preparer: &dyn AgentSpawnProviderStatePreparer,
+    workspace_root: &str,
+) -> Result<FolderTrust, String> {
+    let request = &receipt.plan.request;
+    let (provider, profile) = (&request.provider_id, &request.execution_profile);
+    let folder = Path::new(workspace_root);
+    let _ = preparer
+        .carry_account_trust(provider, profile, folder)
+        .await;
+    // Only a worktree Dure made takes on its repository's trust. When it
+    // cannot, the provider asks as before, which the gate names.
+    if matches!(
+        request.worktree,
+        AgentSpawnWorktreePolicyV1::Dedicated { .. }
+    ) {
+        let _ = preparer
+            .carry_repository_trust(provider, profile, folder)
+            .await;
+    }
+    let gate = startup_gate_before_launch(preparer, receipt, workspace_root).await;
+    if gate != Some(AgentSpawnStartupGateKindV1::WorkspaceTrust) {
+        return Ok(FolderTrust::Launch(gate));
+    }
+    let Some(folder) = crate::folder_questions::whole_path(workspace_root) else {
+        return Ok(FolderTrust::Launch(gate));
+    };
+    if !hold.holds(&folder) {
+        return Ok(FolderTrust::Launch(gate));
+    }
+    store
+        .hold_agent_start(&dure_app::HeldAgentStartV1 {
+            operation_id: receipt.operation_id.clone(),
+            folder: folder.clone(),
+            prompt: body.prompt.clone(),
+            held_at_ms: clock_ms()?,
+        })
+        .await
+        .map_err(store_error)?;
+    let held = AgentSpawnJournalEventBodyV1::StageFailed {
+        stage: match receipt.plan.launch {
+            AgentSpawnLaunchPlanV1::NativeCli { .. } => AgentSpawnStageV1::RuntimeLaunch,
+            AgentSpawnLaunchPlanV1::StructuredProtocol => AgentSpawnStageV1::StructuredLaunch,
+        },
+        attempt,
+        error_code: crate::folder_questions::WAITING.into(),
+        error_detail: crate::folder_questions::waiting_detail(&folder),
+        may_have_written: None,
+    };
+    append(store, receipt, held)
+        .await
+        .map(|receipt| FolderTrust::Held(Box::new(receipt)))
+}
+
 /// How long Claude's first turn has to stand before the Hub believes it got
 /// past sign-in. Claude opens the turn before it reads its login and ends it
 /// with a sign-in failure: 0.1 s later with no login and 3.2 s later with a
@@ -338,7 +409,23 @@ pub(crate) enum AgentSpawnLaunchExecution<'a> {
     },
     StructuredProtocol {
         launcher: &'a dyn StructuredAgentSessionLauncher,
+        provider_state_preparer: &'a dyn AgentSpawnProviderStatePreparer,
     },
+}
+
+impl<'a> AgentSpawnLaunchExecution<'a> {
+    fn provider_state_preparer(&self) -> &'a dyn AgentSpawnProviderStatePreparer {
+        match self {
+            Self::NativeCli {
+                provider_state_preparer,
+                ..
+            }
+            | Self::StructuredProtocol {
+                provider_state_preparer,
+                ..
+            } => *provider_state_preparer,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -656,6 +743,25 @@ async fn execute_prepared_stage(
             execution.ok_or_else(|| "agent_spawn_execution_context_required".to_string())?;
         let workspace_root =
             workspace_root.ok_or_else(|| "agent_spawn_execution_context_required".to_string())?;
+        // The records say where an earlier try ran. A retry somewhere else
+        // rewrites them only once it may launch there.
+        let recorded = store.workspace(&receipt.plan.workspace_id).await;
+        if recorded
+            .map_err(store_error)?
+            .is_some_and(|recorded| recorded.root_path != workspace_root)
+            && let FolderTrust::Held(held) = folder_trust_before_launch(
+                store,
+                &receipt,
+                attempt,
+                body,
+                &execution.hold_untrusted_folder,
+                execution.launch.provider_state_preparer(),
+                workspace_root,
+            )
+            .await?
+        {
+            return Ok(*held);
+        }
         if let Err(error_code) = crate::agent_spawn_records::prepare(
             store,
             &receipt,
@@ -777,66 +883,27 @@ async fn execute_prepared_stage(
                     &receipt.plan.request.execution_profile,
                 )
                 .await?;
-            let _ = provider_state_preparer
-                .carry_account_trust(
-                    &receipt.plan.request.provider_id,
-                    &receipt.plan.request.execution_profile,
-                    Path::new(workspace_root),
-                )
-                .await;
-            // Only a worktree Dure made takes on its repository's trust. When
-            // it cannot, the provider asks as before, which the gate names.
-            if matches!(
-                receipt.plan.request.worktree,
-                AgentSpawnWorktreePolicyV1::Dedicated { .. }
-            ) {
-                let _ = provider_state_preparer
-                    .carry_repository_trust(
-                        &receipt.plan.request.provider_id,
-                        &receipt.plan.request.execution_profile,
-                        Path::new(workspace_root),
-                    )
-                    .await;
-            }
             // Behind a gate the provider reads nothing until the person
             // answers, so a prompt the launch command carries is queued, not
             // accepted; the receipt says so instead of claiming delivery.
             let mut hook_review = false;
-            let mut startup_gate =
-                startup_gate_before_launch(*provider_state_preparer, &receipt, workspace_root)
-                    .await
-                    .map(|kind| AgentSpawnStartupGateV1 {
-                        kind,
-                        launch_prompt_carried,
-                    });
-            let untrusted = startup_gate
-                .as_ref()
-                .is_some_and(|gate| gate.kind == AgentSpawnStartupGateKindV1::WorkspaceTrust);
-            if untrusted && execution.hold_untrusted_folder {
-                if let Some(folder) = crate::folder_questions::whole_path(workspace_root) {
-                    store
-                        .hold_agent_start(&dure_app::HeldAgentStartV1 {
-                            operation_id: receipt.operation_id.clone(),
-                            folder: folder.clone(),
-                            prompt: body.prompt.clone(),
-                            held_at_ms: clock_ms()?,
-                        })
-                        .await
-                        .map_err(store_error)?;
-                    return append(
-                        store,
-                        &receipt,
-                        AgentSpawnJournalEventBodyV1::StageFailed {
-                            stage: AgentSpawnStageV1::RuntimeLaunch,
-                            attempt,
-                            error_code: crate::folder_questions::WAITING.into(),
-                            error_detail: crate::folder_questions::waiting_detail(&folder),
-                            may_have_written: None,
-                        },
-                    )
-                    .await;
-                }
-            }
+            let mut startup_gate = match folder_trust_before_launch(
+                store,
+                &receipt,
+                attempt,
+                body,
+                &execution.hold_untrusted_folder,
+                *provider_state_preparer,
+                workspace_root,
+            )
+            .await?
+            {
+                FolderTrust::Held(receipt) => return Ok(*receipt),
+                FolderTrust::Launch(gate) => gate.map(|kind| AgentSpawnStartupGateV1 {
+                    kind,
+                    launch_prompt_carried,
+                }),
+            };
             match launcher
                 .launch_with_provider_state(launch.clone(), provider_state_environment, None)
                 .await
@@ -1137,10 +1204,28 @@ async fn execute_prepared_stage(
         AgentSpawnStageV1::StructuredLaunch => {
             let execution =
                 execution.ok_or_else(|| "agent_spawn_execution_context_required".to_string())?;
-            let AgentSpawnLaunchExecution::StructuredProtocol { launcher } = &execution.launch
+            let AgentSpawnLaunchExecution::StructuredProtocol {
+                launcher,
+                provider_state_preparer,
+            } = &execution.launch
             else {
                 return Err("agent_spawn_execution_context_mismatch".into());
             };
+            let workspace_root = workspace_root
+                .ok_or_else(|| "agent_spawn_execution_context_required".to_string())?;
+            if let FolderTrust::Held(receipt) = folder_trust_before_launch(
+                store,
+                &receipt,
+                attempt,
+                body,
+                &execution.hold_untrusted_folder,
+                *provider_state_preparer,
+                workspace_root,
+            )
+            .await?
+            {
+                return Ok(*receipt);
+            }
             let request = StructuredAgentLaunchRequest {
                 agent_id: receipt.plan.agent_id.clone(),
                 execution_profile: receipt.plan.request.execution_profile.clone(),
@@ -1211,7 +1296,7 @@ async fn execute_prepared_stage(
         AgentSpawnStageV1::StructuredPromptDelivery => {
             let execution =
                 execution.ok_or_else(|| "agent_spawn_execution_context_required".to_string())?;
-            let AgentSpawnLaunchExecution::StructuredProtocol { launcher } = &execution.launch
+            let AgentSpawnLaunchExecution::StructuredProtocol { launcher, .. } = &execution.launch
             else {
                 return Err("agent_spawn_execution_context_mismatch".into());
             };

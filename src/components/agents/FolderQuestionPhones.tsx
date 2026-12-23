@@ -20,7 +20,10 @@ export function FolderQuestionPhones({ waiting }: { waiting: readonly FolderQues
 			const { provider } = folderTrustNames({ provider: asked.provider, account: null }, []);
 			followTrust(outcome, { provider, folder, agent });
 			if (outcome.kind === "started")
-				showToast(t("agents.folderTrust.startedFromPhone", { agent, folder, phone }), FOLDER_NOTE_MS);
+				showToast(t("agents.folderTrust.startedFromPhone", { agent, folder, phone }), {
+					ms: FOLDER_NOTE_MS,
+					path: folder,
+				});
 		}).catch((error) => console.error("[folder trust]", error));
 		return () => {
 			void listening.then((stop) => stop?.());

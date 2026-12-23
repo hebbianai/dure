@@ -1211,6 +1211,34 @@ async fn starting_over_sets_a_broken_home_aside() {
     service.shutdown().await;
 }
 
+/// A saved certificate that can't serve leaves every phone out, so the home
+/// reads as broken: the person is told, and may start over. Before, the hub
+/// said that it hosted and only the log knew that no link ran.
+#[tokio::test]
+async fn a_certificate_that_cannot_serve_is_a_broken_home() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting(dure_home.path()).await;
+    turn_on(&service, &relay()).await;
+    Phone::pair(&service).await;
+    service.shutdown().await;
+
+    // Another identity's key: whole, and not this certificate's.
+    let other = tempfile::tempdir().unwrap();
+    let other = identity::load_or_create_certificate(other.path()).unwrap();
+    let key = dure_home.path().join("phone-hub/hub-certificate-key.der");
+    std::fs::write(&key, &other.private_key_der).unwrap();
+    let service = hosting(dure_home.path()).await;
+    let status = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
+    assert_eq!(status["home"], "broken");
+    assert!(status["detail"].as_str().unwrap().contains("certificate"));
+    assert_eq!(status["relay"]["running"], false);
+
+    let begin = json!({ "schemaVersion": 1, "ownerChannel": "stable" });
+    let begun = operation(&service, START_OVER, begin).await;
+    assert_eq!(begun["home"], "hosted");
+    service.shutdown().await;
+}
+
 /// Make `directory` refuse new names while `run` runs.
 async fn read_only<T>(directory: &Path, run: impl Future<Output = T>) -> T {
     use std::os::unix::fs::PermissionsExt as _;

@@ -2667,15 +2667,20 @@ async fn apply_agent_spawn_once(
                 let launcher = structured_launcher
                     .as_ref()
                     .ok_or_else(|| "agent_spawn_structured_runtime_unavailable".to_string())?;
-                agent_spawn_apply::AgentSpawnLaunchExecution::StructuredProtocol { launcher }
+                agent_spawn_apply::AgentSpawnLaunchExecution::StructuredProtocol {
+                    launcher,
+                    provider_state_preparer: state.credential_profiles.as_ref(),
+                }
             }
         };
         Some(agent_spawn_apply::AgentSpawnExecution {
             project_root: project.root().to_path_buf(),
             project_display_name: project.projection().display_name.clone(),
             workspace_acquirer: state.workspace_acquirer.as_ref(),
-            hold_untrusted_folder: untrusted_folder == UntrustedFolder::Ask
-                && state.folder_questions.hold(state, &receipt).await?,
+            hold_untrusted_folder: match untrusted_folder {
+                UntrustedFolder::Ask => state.folder_questions.hold(state, &receipt).await?,
+                UntrustedFolder::Launch => folder_questions::FolderHold::Nowhere,
+            },
             launch,
         })
     } else {

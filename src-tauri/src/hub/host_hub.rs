@@ -818,6 +818,23 @@ mod tests {
         assert_eq!(older.operations(), ["phone_hub.status"]);
     }
 
+    /// What keeps a Host's backend from hosting is for the app on that computer.
+    /// This one drops it: what it passes on is as from a Host that gave none.
+    #[tokio::test]
+    async fn what_keeps_a_host_from_hosting_goes_no_further_than_this_app() {
+        use dure_phone_hub::app_host::CannotHost;
+        let told = BackendHubError::CannotHost(CannotHost::Lock {
+            file: "/home/dure_runner/.dure/phone-hub.lock".into(),
+            reason: "Permission denied".into(),
+        });
+        let plain = HostHubFailure::from(BackendHubError::NotHosted);
+        let asked = || ScriptedBackend::default().then("phone_hub.status", Err(told.clone()));
+        let listed = HostHub(&asked()).phones().await.unwrap_err();
+        assert_eq!(listed.to_string(), plain.message);
+        assert_eq!(HostHubFailure::from(listed), plain);
+        assert_eq!(refused(&asked()).await, plain);
+    }
+
     /// A phone of an app's hub has keys on servers too, which only that app
     /// takes back, so it is not removed past the app.
     #[tokio::test]

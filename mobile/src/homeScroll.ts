@@ -65,6 +65,19 @@ function restoreReading(
 	if (first && first.begins < 0) body.scrollTop += first.begins;
 }
 
+/** Brings the card of `request` into view on home; says whether it is there. */
+export function showRequest(root: HTMLElement, request: string): boolean {
+	const body = root.querySelector(".home__body");
+	const card = [
+		...(body?.querySelectorAll<HTMLElement>("[data-request]") ?? []),
+	].find(({ dataset }) => dataset.request === request);
+	if (!body || !card) return false;
+	const view = body.getBoundingClientRect();
+	const { top, bottom } = card.getBoundingClientRect();
+	if (top < view.top || bottom > view.bottom) body.scrollTop += top - view.top;
+	return true;
+}
+
 /** What a press on `button` is about, which its look does not say: the request
  * of its card, and the chat, the open session or the list it stands in. */
 function aboutOf(button: Element) {

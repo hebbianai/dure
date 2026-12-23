@@ -36,9 +36,18 @@ It covers the whole loop: settle the project and repository, split the goal into
 
 `;
 
-/** The full prompt for a lead Run: the brief above, the merge-policy
- *  paragraph when the policy is not the default, then the goal verbatim
- *  (surrounding whitespace trimmed). Throws on a blank goal or an unknown
+/** The goal's first words, ahead of the brief: a Run nobody named is called by
+ *  the first line of its prompt. It starts with a word, so that a goal's
+ *  leading `/` never makes the prompt a provider command. */
+function leadTitle(goal) {
+  const line = goal.split("\n").find((each) => /[\p{L}\p{N}]/u.test(each)) ?? "";
+  const words = [...line.replace(/^[^\p{L}\p{N}]+/u, "")].slice(0, 80).join("").trim();
+  return words && `${words}\n\n`;
+}
+
+/** The full prompt for a lead Run: the goal's first words, the brief above,
+ *  the merge-policy paragraph when the policy is not the default, then the goal
+ *  verbatim (surrounding whitespace trimmed). Throws on a blank goal or an unknown
  *  policy so cmdRun's usage refusal, not a malformed brief, is what the
  *  user sees. */
 export function leadRunPrompt(goal, { mergePolicy = "auto" } = {}) {
@@ -50,5 +59,5 @@ export function leadRunPrompt(goal, { mergePolicy = "auto" } = {}) {
       `dure run --lead --merge-policy takes ${LEAD_MERGE_POLICIES.join(" or ")}.`,
     );
   }
-  return `${LEAD_BRIEF}${MERGE_POLICY_LINES[mergePolicy]}Goal:\n${goal.trim()}`;
+  return `${leadTitle(goal)}${LEAD_BRIEF}${MERGE_POLICY_LINES[mergePolicy]}Goal:\n${goal.trim()}`;
 }

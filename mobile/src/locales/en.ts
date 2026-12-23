@@ -1,5 +1,7 @@
 /** Canonical English copy. New messages use semantic IDs; legacy source keys remain supported. */
 export const en: Record<string, string> = {
+  "new.folderWaiting": "The agent starts once you answer whether to trust its folder, on this phone or in Dure on the computer.",
+  "new.showQuestion": "Show the question",
   "new.runBlocked": "The note is saved, but the run needs attention. Check its recovery on the computer, then check again here.",
   "new.errorDetails": "Error details",
   "agents.quickDispatch.claudeChanged": "Claude's program on {host} was changed after Dure installed it, so Dure won't run it. To download it again, delete this folder there and start again:\n{folder}",

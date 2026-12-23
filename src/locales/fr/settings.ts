@@ -456,6 +456,8 @@ export const settings: Record<string, string> = {
 	"settings.mobile.connection.broken": "La connexion des téléphones à cet ordinateur est désactivée : ses réglages enregistrés sont illisibles.",
 	"settings.mobile.connection.backendUnsupported": "La connexion des téléphones à cet ordinateur est désactivée, car le backend Dure en cours d’exécution ne la prend pas en charge.",
 	"settings.mobile.connection.handoverFailed": "La connexion des téléphones à cet ordinateur est désactivée : son transfert vers le backend Dure ne s’est pas terminé.",
+	"settings.mobile.connection.lockFailed": "La connexion des téléphones à cet ordinateur est désactivée : le backend Dure ne peut pas utiliser {file}. Ce doit être un fichier que seul votre compte peut lire et modifier, sur un disque qui n’est pas plein. Dure continue d’essayer tout seul.",
+	"settings.mobile.connection.mutesUnreadable": "La connexion des téléphones à cet ordinateur est désactivée : le backend Dure ne peut pas lire quels agents vous avez mis en sourdine. Dure continue d’essayer tout seul.",
 	"settings.mobile.connection.waiting": "Préparation de la connexion des téléphones…",
 	"settings.mobile.connection.actionFailed": "Cela n’a pas fonctionné.",
 	"settings.mobile.connectionOff": "La connexion des téléphones à cet ordinateur est désactivée. Elle s’active quand vous lui appairez un téléphone et se désactive quand vous retirez le dernier.",

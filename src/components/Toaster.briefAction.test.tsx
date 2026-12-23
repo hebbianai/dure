@@ -33,6 +33,19 @@ describe("a brief toast's action", () => {
 		expect(screen.queryByText("The backend needs an update.")).toBeNull();
 	});
 
+	it("sets a report's file path to break only after a folder", () => {
+		const path = "/Users/dev/integration-prototypes/warehouse-sync";
+		render(<BriefToasts className="" />);
+		act(() => {
+			shown.push(showToast(`review started in ${path} now.`, { path }));
+			shown.push(showToast("Copied", { path }));
+		});
+		const [report, other] = screen.getAllByRole("status");
+		expect(report.textContent).toBe(`review started in ${path} now.`);
+		expect(report.querySelector("code")?.textContent).toBe(path);
+		expect(other.querySelector("code")).toBeNull();
+	});
+
 	it("draws no action for a report without one", () => {
 		render(<BriefToasts className="" />);
 		act(() => {
