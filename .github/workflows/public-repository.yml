@@ -734,8 +734,6 @@ jobs:
             New-Item -ItemType File -Force -Path "src-tauri/binaries/$program-x86_64-pc-windows-msvc.exe" | Out-Null
           }
       - name: Compile the desktop app's Windows program
-        # In PowerShell, the default here: the vendored OpenSSL's build needs
-        # Strawberry Perl, and Git Bash would put its own perl first.
         run: pnpm app:windows:check
 
   # The process sampler's own formatting, tests and lints

@@ -17,12 +17,11 @@
 //!
 //! # Authentication
 //!
-//! `src-tauri/src/ssh.rs` authenticates with a four-rung ladder — none-auth
-//! (Tailscale SSH), ssh-agent, the default `~/.ssh/id_*` keys, or an explicit
-//! key file — through `ssh2`/libssh2. That code cannot be called from here:
-//! it lives in the Tauri app crate, in a different Cargo workspace, behind
-//! `tauri` and the macOS Keychain. Reimplementing the ladder against `russh`
-//! would be a *new* auth path with its own bugs, which the brief rules out.
+//! The app (`src-tauri/src/ssh/command.rs`) authenticates with a four-rung
+//! ladder: none-auth (Tailscale SSH), ssh-agent, the default `~/.ssh/id_*`
+//! keys, or an explicit key file. Its choice of keys and passwords cannot be
+//! called from here: it lives in the Tauri app crate, in a different Cargo
+//! workspace, behind `tauri` and the macOS Keychain.
 //!
 //! What is reused instead is the ladder itself, by delegating to the system
 //! `ssh` binary, which implements the same rungs natively (`none`, agent,
