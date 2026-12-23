@@ -620,7 +620,7 @@ pub(super) async fn execute_occurrence(
         _ => spawn_occurrence(state, authority, preview_body, template.prompt).await,
     };
 
-    let completed_at_ms = now_ms().unwrap_or(observed_at_ms);
+    let completed_at_ms = || now_ms().unwrap_or(observed_at_ms);
     let completion = match outcome {
         Ok(None) => return Execution::WaitsForPerson,
         Ok(Some(operation_id)) => {
@@ -630,13 +630,13 @@ pub(super) async fn execute_occurrence(
                     &occurrence.idempotency_key,
                     Some(operation_id.as_str()),
                     None,
-                    completed_at_ms,
+                    completed_at_ms(),
                 )
                 .await
         }
         Err((operation_id, code)) => {
             let code = bounded_error_code(&code);
-            // Before the run is over, so that it stays pending where the
+            // Before the run is over, which its later time tells, so that it stays pending where the
             // schedule can't be paused now, and none starts in between.
             if let Some(operation_id) = operation_id
                 .as_ref()
@@ -651,7 +651,7 @@ pub(super) async fn execute_occurrence(
                     &occurrence.idempotency_key,
                     operation_id.as_ref().map(OperationIdV1::as_str),
                     Some(&code),
-                    completed_at_ms,
+                    completed_at_ms(),
                 )
                 .await
         }

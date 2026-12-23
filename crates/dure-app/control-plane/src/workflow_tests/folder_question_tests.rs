@@ -837,6 +837,8 @@ async fn a_scheduled_run_ends_when_the_person_does_not_trust_its_folder() {
     assert_eq!((paused.revision, &*paused.name), (2, "Every minute"));
     let ended = store.schedule_occurrences(None, 10).await.unwrap();
     assert_eq!(ended[0].error_code.as_deref(), Some(DECLINED), "{ended:?}");
+    // By which the apps tell why it is paused.
+    assert!(ended[0].updated_at_ms >= paused.updated_at_ms);
     let ended = ran(state, 180_000).await;
     assert_eq!(ended.len(), 1, "a paused schedule starts nothing");
     assert!(questions(state).await.is_empty());

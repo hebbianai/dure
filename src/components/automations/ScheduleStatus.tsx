@@ -9,7 +9,8 @@ export function ScheduleStatus({ enabled, note }: { enabled: boolean; note?: Sch
 	if (note?.kind === "waits")
 		return (
 			<>
-				{t("automations.folderWaitsHere")} <FilePath path={visiblePath(note.folder)} />
+				<span className="text-status-warn">{t("automations.folderWaitsHere")}</span>{" "}
+				<FilePath path={visiblePath(note.folder)} />
 			</>
 		);
 	if (enabled) return t("automations.active");
