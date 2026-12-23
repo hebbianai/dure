@@ -69,11 +69,11 @@ async fn a_chat_child_waiting_on_its_login_needs_attention_and_settles_nothing()
             .len()
     };
     let fails_on_login = async || {
-        assert!(
-            state
-                .agent_conversation_runtimes
-                .keep_login_failure(&binding, "claude_conversation_credential_unavailable")
-        );
+        assert!(state.agent_conversation_runtimes.keep_login_failure(
+            &binding,
+            "claude_conversation_credential_unavailable",
+            None
+        ));
         state
             .agent_conversations
             .publish_recovery_change(&agent)

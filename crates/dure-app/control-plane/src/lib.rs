@@ -1135,10 +1135,15 @@ impl From<&str> for BackendDispatchError {
 /// A login a switch would launch on and can't prepare, refused before
 /// anything changed. The code stays the registry's, which recovery and
 /// clients classify; the message is the check a start names, when there is
-/// one, so the refusal says what to fix (#2733).
+/// one, so the refusal says what to fix (#2733). A check from the closed
+/// list the clients word goes beside the code as `reasonCheck` too, so a
+/// client that reads it says what to fix in its own words (#2662).
 impl From<provider_credential_profile::ProviderCredentialLaunchFailureV1> for BackendDispatchError {
     fn from(failure: provider_credential_profile::ProviderCredentialLaunchFailureV1) -> Self {
-        let refused = Self::from(failure.error.code());
+        let mut refused = Self::from(failure.error.code());
+        if let Some(check) = runtime_login_failures::preparation_check(failure.detail.as_deref()) {
+            refused = refused.with_details(json!({ "reasonCheck": check }));
+        }
         match failure.public_check() {
             Some(check) => refused.with_message(check),
             None => refused,
@@ -4876,9 +4881,14 @@ fn agent_conversation_api_error(
             AgentConversationApiErrorV1::ProviderFailed(provider) => {
                 Some(json!({ "providerCode": provider.code }))
             }
-            AgentConversationApiErrorV1::OwnLogin { reason_code, .. } => {
-                Some(json!({ "reasonCode": reason_code }))
-            }
+            AgentConversationApiErrorV1::OwnLogin {
+                reason_code,
+                reason_check,
+                ..
+            } => Some(match reason_check {
+                Some(check) => json!({ "reasonCode": reason_code, "reasonCheck": check }),
+                None => json!({ "reasonCode": reason_code }),
+            }),
             _ => None,
         },
         disposition,

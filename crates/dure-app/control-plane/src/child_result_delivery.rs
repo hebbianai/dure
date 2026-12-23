@@ -87,6 +87,7 @@ use crate::child_result_notices::{NoticeOutcome, NoticeUpdate};
 use crate::hmux_session_inspection::{AgentRuntimeAttention, HmuxSessionInspection};
 use crate::limit_stop::{LimitRecovery, LimitStop, limit_stop};
 use crate::run_links::{ChildRuntime, LinkedParent, child_runtime, terminal_exited};
+use crate::runtime_login_failures::LoginWait;
 use crate::structured_provider_runtime::{BACKGROUND_WORK_READ, ProviderWork};
 use crate::{BackendDispatchError, ServiceState, now_ms};
 
@@ -691,10 +692,11 @@ struct ObservedOutcome {
     marker: String,
     /// Where a finished turn's answer is kept.
     result: Option<AnswerSource>,
-    /// The runtime's code for the own login a chat child's queued input
-    /// waits on, as its runtime could not be reattached on it (#2662): the
-    /// error is that login. No turn failed, so no limit stopped it.
-    login: Option<String>,
+    /// The own login a chat child's queued input waits on, as its runtime
+    /// could not be reattached on it (#2662): the runtime's code for it, and
+    /// the check of its account's folder that failed, if one did. The error
+    /// is that login. No turn failed, so no limit stopped it.
+    login: Option<LoginWait>,
 }
 
 /// What a child reports now.
@@ -795,7 +797,7 @@ async fn deliver_outcome(
             // what this backend knows of the limit, the login or the question.
             let said = match (&limit, &observed.login) {
                 (Some(stop), _) => Some(stop.summary()),
-                (None, Some(code)) => Some(login_wait_summary(code)),
+                (None, Some(wait)) => Some(login_wait_summary(&wait.reason_code, wait.check)),
                 (None, None) if at_first_run_prompt => Some(format!("It {AT_FIRST_RUN_PROMPT}.")),
                 (None, None) => answer.await,
             };
@@ -841,7 +843,13 @@ async fn deliver_outcome(
     };
     let final_response = answer.await;
     let (title, markdown) = match &observed.login {
-        Some(code) => login_wait_message(&child.name, &child.agent_id, operation_id, code),
+        Some(wait) => login_wait_message(
+            &child.name,
+            &child.agent_id,
+            operation_id,
+            &wait.reason_code,
+            wait.check,
+        ),
         None => result_message(
             &child.name,
             &child.agent_id,
@@ -1360,9 +1368,7 @@ fn chat_outcome(
             interaction_session_id.as_str()
         ),
         result,
-        login: login
-            .filter(|_| reading.provider_exit.is_none())
-            .map(|wait| wait.reason_code.clone()),
+        login: login.filter(|_| reading.provider_exit.is_none()).cloned(),
     })
 }
 
@@ -1694,9 +1700,9 @@ pub(crate) fn result_message(
 /// A chat child's queued input waits on its own login, which its runtime
 /// could not be reattached on (#2662): why, in the words the CLI says for it,
 /// and that sending it more won't run.
-fn login_wait_state(code: &str) -> String {
+fn login_wait_state(code: &str, check: Option<&str>) -> String {
     let mut state = "is waiting for its account to be signed in again, with a prompt queued that it has not started. Sending it more won't run: what you send waits behind that prompt.".to_owned();
-    if let Some(words) = crate::runtime_login_failures::own_login_words(code) {
+    if let Some(words) = crate::runtime_login_failures::login_words(code, check) {
         state = format!("{state} {words}");
     }
     state
@@ -1704,8 +1710,8 @@ fn login_wait_state(code: &str) -> String {
 
 /// What a computer's parent hears of [`login_wait_state`]: its backend's
 /// words, which the computer quotes.
-fn login_wait_summary(code: &str) -> String {
-    format!("It {}", login_wait_state(code))
+fn login_wait_summary(code: &str, check: Option<&str>) -> String {
+    format!("It {}", login_wait_state(code, check))
 }
 
 /// The Message a parent hears of a chat child whose queued input waits on
@@ -1716,10 +1722,17 @@ fn login_wait_message(
     agent_id: &AgentIdV1,
     operation_id: &OperationIdV1,
     code: &str,
+    check: Option<&str>,
 ) -> (String, String) {
-    use crate::runtime_login_failures::{clears_by_switching_again, comes_back_by_itself};
+    use crate::runtime_login_failures::{
+        clears_by_switching_again, comes_back_by_itself, preparation_check_words,
+    };
     let agent = agent_id.as_str();
-    let next = if comes_back_by_itself(code) {
+    // Nothing tells the backend that a folder was fixed, so a Resume is what
+    // tries that login again.
+    let next = if check.and_then(preparation_check_words).is_some() {
+        format!("Once that is fixed, resume it: `dure runs resume {agent}`.")
+    } else if comes_back_by_itself(code) {
         "Once that account can be used again, it goes on with that prompt by itself.".to_owned()
     } else if clears_by_switching_again(code) {
         format!(
@@ -1735,7 +1748,7 @@ fn login_wait_message(
 Read its conversation with `dure transcript {agent}`. {next}
 Agent `{agent}` · Run `{}` · outcome `{}`.
 ",
-        login_wait_state(code),
+        login_wait_state(code, check),
         operation_id.as_str(),
         ChildOutcomeV1::Error.code()
     );
@@ -2203,6 +2216,7 @@ mod tests {
             &agent,
             &operation,
             "codex_app_server_credential_unavailable",
+            None,
         );
         assert_eq!(
             title,
@@ -2215,7 +2229,7 @@ mod tests {
              Agent `agent-1` · Run `operation-1` · outcome `error`.\n"
         );
         assert!(!body.contains("dure send"));
-        let next = |code| login_wait_message("fix-12", &agent, &operation, code).1;
+        let next = |code| login_wait_message("fix-12", &agent, &operation, code, None).1;
         assert!(next("claude_conversation_credential_stale").contains(
             "The session's account was registered again since the session started, so the session no longer runs on the login it names.\n\
              \nRead its conversation with `dure transcript agent-1`. Switch it to that account again to resume with it: `dure runs switch-account agent-1 --account ACCOUNT --confirm-restart`.\n"
@@ -2229,9 +2243,23 @@ mod tests {
         assert!(unknown.contains("waits behind that prompt.\n"), "{unknown}");
         assert!(!unknown.contains("provider_login_v9"));
         assert_eq!(
-            login_wait_summary("codex_app_server_credential_unavailable"),
+            login_wait_summary("codex_app_server_credential_unavailable", None),
             "It is waiting for its account to be signed in again, with a prompt queued that it has not started. Sending it more won't run: what you send waits behind that prompt. The session's provider says nobody is signed in to its account."
         );
+        // A login refused by a check of its account's folder names that
+        // check and its fix, and a Resume as what tries the login again.
+        let (_, linked) = login_wait_message(
+            "fix-12",
+            &agent,
+            &operation,
+            "managed_provider_credential_unavailable",
+            Some("provider_account_login_untrusted"),
+        );
+        assert!(linked.contains(
+            "The session's account can't be used on this backend: its sign-in is not a private file of this user, a link for example, so remove the account and add it again.\n\
+             \nRead its conversation with `dure transcript agent-1`. Once that is fixed, resume it: `dure runs resume agent-1`.\n"
+        ), "{linked}");
+        assert!(!linked.contains("folder is missing"));
     }
 
     #[test]
@@ -2597,11 +2625,16 @@ mod tests {
         let mut login = reading(ConversationAttention::Error, false, None);
         login.activity.login_wait = Some(crate::runtime_login_failures::LoginWait {
             reason_code: "managed_provider_credential_stale".into(),
+            check: None,
             attention_id: "login:managed_provider_credential_stale:message-3".into(),
         });
         let waits = chat_outcome(&session, &login).unwrap();
         assert_eq!(
-            (waits.outcome, waits.marker.as_str(), waits.login.as_deref()),
+            (
+                waits.outcome,
+                waits.marker.as_str(),
+                waits.login.as_ref().map(|wait| wait.reason_code.as_str())
+            ),
             (
                 ChildOutcomeV1::Error,
                 "error:interaction-1:login:managed_provider_credential_stale:message-3",

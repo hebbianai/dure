@@ -98,6 +98,11 @@ pub(crate) struct AgentActivityV1 {
     /// row's state (`session_chat_runtime`).
     #[serde(skip)]
     pub(crate) reason_code: Option<String>,
+    /// The check of the account's folder that login failed, if one did,
+    /// which a Session listing names beside its code. The feed leaves it out
+    /// as it does the code.
+    #[serde(skip)]
+    pub(crate) reason_check: Option<&'static str>,
 }
 
 impl AgentActivityV1 {
@@ -391,8 +396,7 @@ async fn activity(
     binding: AgentInteractionBindingV1,
 ) -> Result<AgentActivityV1, String> {
     let unavailable = |_| "agent_activity_unavailable".to_string();
-    let (working, attention, attention_id, reason_code) = if lifecycle == ActivityLifecycle::Running
-    {
+    let (working, attention, attention_id, login) = if lifecycle == ActivityLifecycle::Running {
         let page = read_tail(store, &binding, 1)
             .await
             .map_err(unavailable)?
@@ -409,11 +413,12 @@ async fn activity(
             outcome.activity.working,
             outcome.activity.attention,
             attention_id,
-            outcome.activity.login_wait.map(|wait| wait.reason_code),
+            outcome.activity.login_wait,
         )
     } else {
         (false, ConversationAttention::None, None, None)
     };
+    let reason_check = login.as_ref().and_then(|wait| wait.check);
     // `0` before the first finished turn, as a Host's count starts.
     let completed = latest_turn_completed(store, &binding)
         .await
@@ -434,7 +439,8 @@ async fn activity(
         timeline_epoch: binding.timeline_epoch,
         turn_completed_sequence: completed.to_string(),
         background_work: None,
-        reason_code,
+        reason_code: login.map(|wait| wait.reason_code),
+        reason_check,
     })
 }
 
@@ -527,6 +533,7 @@ mod tests {
             turn_completed_sequence: "0".into(),
             background_work: None,
             reason_code: None,
+            reason_check: None,
         };
         assert_eq!(
             event_body("request-1", ActivityEvent::Snapshot(vec![activity.clone()])),
@@ -575,6 +582,7 @@ mod tests {
             turn_completed_sequence: "3".into(),
             background_work: None,
             reason_code: Some("managed_provider_credential_stale".into()),
+            reason_check: None,
         };
         let body = event_body(
             "request-1",

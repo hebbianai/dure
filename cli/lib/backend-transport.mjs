@@ -869,6 +869,9 @@ export function backendTransportErrorReport(error, profile) {
       ...(validToken(typed.details?.reasonCode)
         ? { reasonCode: typed.details.reasonCode }
         : {}),
+      ...(validToken(typed.details?.reasonCheck)
+        ? { reasonCheck: typed.details.reasonCheck }
+        : {}),
       ...(validToken(typed.details?.providerCode)
         ? { providerCode: typed.details.providerCode }
         : {}),

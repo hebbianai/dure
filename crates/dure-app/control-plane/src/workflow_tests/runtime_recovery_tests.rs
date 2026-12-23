@@ -544,6 +544,7 @@ async fn assert_credential_authority_failure_parks(
         state.agent_conversation_runtimes.login_failure(&binding),
         Some(crate::runtime_login_failures::LoginFailure {
             reason_code: "counting_structured_runtime_recovery_required".into(),
+            check: None,
         })
     );
     assert_eq!(

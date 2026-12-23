@@ -64,6 +64,88 @@ pub(crate) fn own_login_words(code: &str) -> Option<&'static str> {
     })
 }
 
+/// The checks of an account's folder a launch prepares it by, which a
+/// refusal of that login names beside its code as `reasonCheck`, and the
+/// clients word (`PREPARATION_CHECK_WORDS` in the same contract): a closed
+/// list, so a refusal never carries more of the check than its code, such
+/// as a path or what a login file holds (#2662).
+const PREPARATION_CHECKS: [&str; 9] = [
+    "credential_overlay_wrong_type",
+    "credential_overlay_wrong_target",
+    "credential_overlay_io",
+    "credential_overlay_source_untrusted",
+    "credential_overlay_home_unreadable",
+    "credential_overlay_unwritable",
+    "provider_account_login_exposed",
+    "provider_account_login_untrusted",
+    "provider_account_login_unreadable",
+];
+
+/// The check a launch preparation's refusal names in its `detail`, as
+/// `ProviderCredentialLaunchFailureV1` keeps it ("code: sentence", the
+/// account in front of it or not), when it is one a person can do something
+/// about, as a start names it, and one of [`PREPARATION_CHECKS`]. A folder
+/// that couldn't be inspected is one; any other operation that failed on it
+/// is not, as its words would say the wrong cause.
+pub(crate) fn preparation_check(detail: Option<&str>) -> Option<&'static str> {
+    let check = crate::provider_credential_profile::public_check_in(detail?)?;
+    let code = check.split(':').next()?;
+    PREPARATION_CHECKS
+        .iter()
+        .copied()
+        .find(|known| *known == code)
+}
+
+/// Why an account can't be used when preparing its folder failed `check`,
+/// and what fixes it, in the CLI's words for that check
+/// (`PREPARATION_CHECK_WORDS`): the end of a sentence that says whose
+/// account can't be used on this backend. They name what to fix, never
+/// where.
+pub(crate) fn preparation_check_words(check: &str) -> Option<&'static str> {
+    Some(match check {
+        "credential_overlay_wrong_type" | "credential_overlay_wrong_target" => {
+            "its folder has its own files, folders or links where Dure shares the provider's, so move them out of that folder."
+        }
+        "credential_overlay_io" => {
+            "Dure couldn't inspect its shared folders, so check that the backend's user can read and enter the provider's folder and the account's."
+        }
+        "credential_overlay_source_untrusted" => {
+            "Dure couldn't verify the provider's shared files, so check that the backend's user owns them and that each shared folder in the provider's home is a real folder."
+        }
+        "credential_overlay_home_unreadable" => {
+            "the provider's own settings file, which its settings come from, has a mistake in it, so correct that file."
+        }
+        "credential_overlay_unwritable" => {
+            "Dure couldn't write its settings files, so free some disk space or let the backend's user write in the account's folder."
+        }
+        "provider_account_login_exposed" => {
+            "other users of this computer can read its sign-in, so sign the account in again."
+        }
+        "provider_account_login_untrusted" => {
+            "its sign-in is not a private file of this user, a link for example, so remove the account and add it again."
+        }
+        "provider_account_login_unreadable" => {
+            "Dure couldn't check that its sign-in is private, so check that the backend's user can read the account's folder."
+        }
+        _ => return None,
+    })
+}
+
+/// Why the session's own login failed with `code`, the check its folder
+/// failed, `check`, named instead when there is one: only a login that
+/// can't be used names one, as `ownLoginWords` says it.
+pub(crate) fn login_words(code: &str, check: Option<&str>) -> Option<String> {
+    match (
+        own_login_failure(code),
+        check.and_then(preparation_check_words),
+    ) {
+        (Some("managed_provider_credential_unavailable"), Some(words)) => Some(format!(
+            "The session's account can't be used on this backend: {words}"
+        )),
+        _ => own_login_words(code).map(str::to_owned),
+    }
+}
+
 /// Whether switching the Agent to its own account again clears this
 /// failure, as `clearsBySwitchingAgain` says: only a login registered again
 /// since the session started does.
@@ -88,6 +170,9 @@ pub(crate) struct LoginFailure {
     /// the same login names as its `reasonCode`
     /// (`cli/lib/contracts/agent-login-failures.mjs`).
     pub(crate) reason_code: String,
+    /// The check of the account's folder that failed, when preparing it
+    /// refused the login: one of [`PREPARATION_CHECKS`].
+    pub(crate) check: Option<&'static str>,
 }
 
 impl LoginFailure {
@@ -96,6 +181,7 @@ impl LoginFailure {
         LoginWait {
             attention_id: format!("login:{}:{}", self.reason_code, first.as_str()),
             reason_code: self.reason_code,
+            check: self.check,
         }
     }
 }
@@ -105,6 +191,8 @@ impl LoginFailure {
 pub(crate) struct LoginWait {
     /// The runtime's code for the login.
     pub(crate) reason_code: String,
+    /// The check of the account's folder that failed, if one did.
+    pub(crate) check: Option<&'static str>,
     /// What the error attention waits on, as a failed turn's row names a
     /// turn's: the runtime's code and the input queued first, which the store
     /// keeps. Retries that fail the same way are one wait, whatever runtime
@@ -120,6 +208,7 @@ pub(crate) struct LoginWait {
 struct Kept {
     binding: AgentInteractionBindingV1,
     reason_code: String,
+    check: Option<&'static str>,
 }
 
 #[derive(Default)]
@@ -144,6 +233,7 @@ impl LoginFailures {
         &self,
         binding: &AgentInteractionBindingV1,
         reason_code: &str,
+        check: Option<&'static str>,
         taken: impl FnOnce() -> bool,
     ) -> bool {
         let Ok(mut failures) = self.0.lock() else {
@@ -153,7 +243,9 @@ impl LoginFailures {
             .kept
             .get(&binding.interaction_session_id)
             .is_some_and(|kept| {
-                kept.binding.same_runtime_authority(binding) && kept.reason_code == reason_code
+                kept.binding.same_runtime_authority(binding)
+                    && kept.reason_code == reason_code
+                    && kept.check == check
             });
         if known || taken() {
             return false;
@@ -163,6 +255,7 @@ impl LoginFailures {
             Kept {
                 binding: binding.clone(),
                 reason_code: reason_code.to_owned(),
+                check,
             },
         );
         true
@@ -178,6 +271,7 @@ impl LoginFailures {
         if kept.binding.same_runtime_authority(binding) {
             return Some(LoginFailure {
                 reason_code: kept.reason_code.clone(),
+                check: kept.check,
             });
         }
         if kept.binding.binding_revision < binding.binding_revision {
@@ -248,6 +342,7 @@ mod tests {
     fn failure(code: &str) -> Option<LoginFailure> {
         Some(LoginFailure {
             reason_code: code.into(),
+            check: None,
         })
     }
 
@@ -257,14 +352,19 @@ mod tests {
         let failed = binding("runtime-1");
         assert_eq!(failures.of(&failed), None);
 
-        assert!(failures.keep(&failed, "managed_provider_credential_stale", || false));
+        assert!(failures.keep(&failed, "managed_provider_credential_stale", None, || false));
         assert_eq!(
             failures.of(&failed),
             failure("managed_provider_credential_stale")
         );
         // The same failure again tells readers nothing new; another code does.
-        assert!(!failures.keep(&failed, "managed_provider_credential_stale", || false));
-        assert!(failures.keep(&failed, "managed_provider_credential_unavailable", || false));
+        assert!(!failures.keep(&failed, "managed_provider_credential_stale", None, || false));
+        assert!(failures.keep(
+            &failed,
+            "managed_provider_credential_unavailable",
+            None,
+            || false
+        ));
 
         // A later revision of the same runtime is the same binding.
         let mut revised = failed.clone();
@@ -290,7 +390,7 @@ mod tests {
         assert!(failures.take_cleared().is_empty());
 
         // A stop clears it without a word.
-        assert!(failures.keep(&failed, "managed_provider_credential_stale", || false));
+        assert!(failures.keep(&failed, "managed_provider_credential_stale", None, || false));
         failures.forget(&failed.interaction_session_id);
         assert_eq!(failures.of(&failed), None);
         assert!(failures.take_cleared().is_empty());
@@ -304,12 +404,12 @@ mod tests {
         let failed = binding("runtime-1");
         let mut newer = binding("runtime-2");
         newer.binding_revision = 2;
-        assert!(failures.keep(&newer, "managed_provider_credential_stale", || false));
+        assert!(failures.keep(&newer, "managed_provider_credential_stale", None, || false));
         assert_eq!(failures.of(&failed), None);
         assert!(failures.of(&newer).is_some());
 
         let failures = LoginFailures::default();
-        assert!(failures.keep(&failed, "managed_provider_credential_stale", || false));
+        assert!(failures.keep(&failed, "managed_provider_credential_stale", None, || false));
         assert_eq!(failures.of(&newer), None);
         assert_eq!(failures.of(&failed), None, "the newer binding dropped it");
     }
@@ -326,16 +426,138 @@ mod tests {
             wait,
             LoginWait {
                 reason_code: "managed_provider_credential_stale".into(),
+                check: None,
                 attention_id: "login:managed_provider_credential_stale:message-1".into(),
             }
         );
+    }
+
+    /// A login refused by a check of its account's folder keeps that check,
+    /// and the same login with another check, or none, tells readers
+    /// something new.
+    #[test]
+    fn a_failed_check_of_the_folder_is_kept_with_the_login() {
+        let failures = LoginFailures::default();
+        let failed = binding("runtime-1");
+        let unavailable = "managed_provider_credential_unavailable";
+        let linked = Some("provider_account_login_untrusted");
+        assert!(failures.keep(&failed, unavailable, linked, || false));
+        assert!(!failures.keep(&failed, unavailable, linked, || false));
+        assert_eq!(
+            failures.of(&failed).unwrap().check,
+            Some("provider_account_login_untrusted")
+        );
+        assert!(failures.keep(&failed, unavailable, None, || false));
+        assert_eq!(failures.of(&failed).unwrap().check, None);
+    }
+
+    /// A refusal names a check only from the closed list, read from the
+    /// detail as a launch preparation reports it, with the account in front
+    /// of it or not; nothing else of the detail is kept.
+    #[test]
+    fn only_a_listed_check_is_read_from_the_detail() {
+        for (detail, check) in [
+            (
+                Some(
+                    "codex account acc-1 could not be prepared for launch: provider_account_login_untrusted: This account's sign-in is not a private file of this user",
+                ),
+                Some("provider_account_login_untrusted"),
+            ),
+            (
+                Some("credential_overlay_io: inspect shared folder: Permission denied"),
+                Some("credential_overlay_io"),
+            ),
+            (
+                Some(
+                    "claude account acc-2 could not be prepared for launch: credential_overlay_unwritable: write the new file: No space left on device",
+                ),
+                Some("credential_overlay_unwritable"),
+            ),
+            // Only a folder that couldn't be inspected names that check.
+            (
+                Some(
+                    "codex account acc-1 could not be prepared for launch: credential_overlay_io: create shared link: No space left on device",
+                ),
+                None,
+            ),
+            (
+                Some(
+                    "codex account acc-1 could not be prepared for launch: provider_account_login_v9: later",
+                ),
+                None,
+            ),
+            (
+                Some(
+                    "codex account acc-1 could not be prepared for launch: provider_profile_prepare_failed",
+                ),
+                None,
+            ),
+            (Some("credential_overlay_io_v2: later"), None),
+            (None, None),
+        ] {
+            assert_eq!(preparation_check(detail), check, "{detail:?}");
+        }
+        assert_eq!(
+            PREPARATION_CHECKS.len(),
+            map("PREPARATION_CHECK_WORDS").len()
+        );
+    }
+
+    /// The words for each check are the clients' own, and only a login that
+    /// can't be used is worded by its check.
+    #[test]
+    fn each_check_is_worded_as_the_clients_word_it() {
+        let expected: Vec<(String, String)> = PREPARATION_CHECKS
+            .iter()
+            .map(|check| {
+                (
+                    (*check).to_owned(),
+                    preparation_check_words(check).unwrap().to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(map("PREPARATION_CHECK_WORDS"), expected);
+        for words in PREPARATION_CHECKS
+            .iter()
+            .map(|check| preparation_check_words(check))
+        {
+            let words = words.unwrap();
+            assert!(!words.contains('/') && !words.contains('~'), "{words}");
+        }
+        let linked = Some("provider_account_login_untrusted");
+        for code in [
+            "managed_provider_credential_unavailable",
+            "claude_conversation_credential_unavailable",
+        ] {
+            assert_eq!(
+                login_words(code, linked).as_deref(),
+                Some(
+                    "The session's account can't be used on this backend: its sign-in is not a private file of this user, a link for example, so remove the account and add it again."
+                )
+            );
+        }
+        for code in [
+            "managed_provider_credential_stale",
+            "codex_app_server_credential_unavailable",
+        ] {
+            assert_eq!(login_words(code, linked).as_deref(), own_login_words(code));
+        }
+        assert_eq!(
+            login_words(
+                "managed_provider_credential_unavailable",
+                Some("credential_overlay_v9")
+            )
+            .as_deref(),
+            own_login_words("managed_provider_credential_unavailable")
+        );
+        assert_eq!(login_words("provider_login_v9", linked), None);
     }
 
     #[test]
     fn a_runtime_that_took_the_conversation_meanwhile_keeps_none() {
         let failures = LoginFailures::default();
         let failed = binding("runtime-1");
-        assert!(!failures.keep(&failed, "managed_provider_credential_stale", || true));
+        assert!(!failures.keep(&failed, "managed_provider_credential_stale", None, || true));
         assert_eq!(failures.of(&failed), None);
     }
 

@@ -58,6 +58,12 @@ struct SessionChatRuntimeV1 {
     /// that doesn't know it, or the code, reads the error as before.
     #[serde(skip_serializing_if = "Option::is_none")]
     reason_code: Option<String>,
+    /// Beside that code, the check of the account's folder the login failed,
+    /// if one did: one of a closed list the clients word, so a listing says
+    /// what to fix rather than that the folder is missing. A reader that
+    /// doesn't know it reads the code as before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason_check: Option<&'static str>,
 }
 
 /// Adds the Chat runtime that runs in each row, where one does: also one
@@ -139,6 +145,7 @@ async fn chat_runtime(
         .reason_code
         .clone()
         .filter(|code| wire_reason_code(code));
+    let reason_check = activity.reason_check.filter(|_| reason_code.is_some());
     serde_json::to_value(SessionChatRuntimeV1 {
         activity,
         name: name.map(|agent| agent.display_name),
@@ -146,6 +153,7 @@ async fn chat_runtime(
         turn_failure: failure.map(|failure| failure.reason.as_token()),
         limit_resets_at_ms,
         reason_code,
+        reason_check,
     })
     .ok()
 }

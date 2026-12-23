@@ -3,7 +3,7 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import {
   INSPECT_INPUT, READ, READ_CAPABILITY, conversationRequest, providerFailure, sendChatInput,
 } from "./chat-input.mjs";
-import { OWN_LOGIN_WORDS, resumeLoginFailure } from "./contracts/agent-login-failures.mjs";
+import { OWN_LOGIN_WORDS, ownLoginWords, preparationCheck, resumeLoginFailure } from "./contracts/agent-login-failures.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { OUTCOME_UNKNOWN, SendFailure } from "./send-failure.mjs";
@@ -113,7 +113,8 @@ export function chatInputObserver(tracking, {
       ours).catch(() => null);
     const chat = listed?.kind === "dure.sessions.list" ? listed.sessions.find(ours)?.chatRuntime : undefined;
     const login = resumeLoginFailure(chat?.reasonCode);
-    return login ? { login, name: chat.name } : {};
+    const check = preparationCheck(chat?.reasonCheck);
+    return login ? { login, name: chat.name, ...(check ? { check } : {}) } : {};
   };
   return async ({ backend, deadlineMs, signal }) => {
     if (backend.profile.id !== tracking.backendId) throw new Error("Message receipt belongs to a different backend.");
@@ -195,7 +196,7 @@ const DROPPED = {
 export function chatInputOutcome(observation, { agentId }) {
   if (observation.state === "queued" && Object.hasOwn(OWN_LOGIN_WORDS, observation.login ?? "")) {
     return { unknown: ["wait_response_attention_required", `${observation.name ?? agentId} is waiting for its ` +
-      `account to be signed in again, so the message stays queued until it is. ${OWN_LOGIN_WORDS[observation.login]} ` +
+      `account to be signed in again, so the message stays queued until it is. ${ownLoginWords(observation.login, observation.check)} ` +
       "Do not resend it: it runs once the agent can."] };
   }
   switch (observation.state) {

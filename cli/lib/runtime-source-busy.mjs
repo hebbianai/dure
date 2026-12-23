@@ -2,7 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { formatBackgroundWork } from "./background-work-summary.mjs";
 import { isSourceBusyRefusal as isBusyRefusal } from "./contracts/agent-busy-reasons.mjs";
 import {
-  clearsBySwitchingAgain, OWN_LOGIN_WORDS, ownLoginFailure, resumeLoginFailure,
+  clearsBySwitchingAgain, OWN_LOGIN_WORDS, ownLoginFailure, ownLoginWords, resumeLoginFailure,
 } from "./contracts/agent-login-failures.mjs";
 import { agentRuntimeTerminalSession } from "./contracts/agent-runtime.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
@@ -141,10 +141,11 @@ export function withSourceBusyGuidance(error, providerId, interactionProfile, ne
 }
 
 /** Why a change that restarts the session on its own login was refused, when
- * that login can't be used; undefined for any other error (#2662). */
+ * that login can't be used, by the check of its account's folder that failed
+ * when the refusal names one; undefined for any other error (#2662). */
 export function ownLoginReason(error) {
   const failure = ownLoginFailure(error?.remoteCode ?? error?.code);
-  return failure && LOGIN_FAILURES[failure];
+  return failure && ownLoginWords(failure, error.reasonCheck);
 }
 
 /** A Resume the backend refused for the session's own login, in its words:
@@ -163,7 +164,7 @@ export function withResumeLoginGuidance(error) {
   const again = clearsBySwitchingAgain(failure);
   const next = again ? ["Switch it to that account again to resume with it."]
     : Object.hasOwn(OWN_LOGIN_NEXT, failure) ? [OWN_LOGIN_NEXT[failure]] : [];
-  return { ...error, message: [LOGIN_FAILURES[failure], "Nothing was restarted.", ...next].join(" "),
+  return { ...error, message: [ownLoginWords(failure, error.reasonCheck), "Nothing was restarted.", ...next].join(" "),
     ...(again ? { switchesAccountAgain: true } : {}) };
 }
 

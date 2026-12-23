@@ -1896,7 +1896,7 @@ describe("Run account switching", () => {
   /** A switch the backend refused with `code`, and `message` when given,
    * then read once: as the runtime was before it, or as `after(f)` shows it
    * then. */
-  async function switchRefused(code, after, message) {
+  async function switchRefused(code, after, message, details = {}) {
     const f = accountFixture("claude");
     const request = f.requestBackend.getMockImplementation();
     const operations = [];
@@ -1905,7 +1905,7 @@ describe("Run account switching", () => {
       if (r.operation === "agent_runtime.transition") {
         // As the transport keeps a backend's refusal.
         throw new BackendTransportError("backend_transport_remote_error", { details: message
-          ? remoteRefusalDetails(undefined, { code, message, details: { disposition: "retry_same" } })
+          ? remoteRefusalDetails(undefined, { code, message, details: { disposition: "retry_same", ...details } })
           : { code, disposition: "retry_same" } });
       }
       if (r.operation === "agent_runtime.projection.inspect" && after && operations.includes("agent_runtime.transition")) {
@@ -1959,6 +1959,25 @@ describe("Run account switching", () => {
       "again. Nothing was stopped or switched.");
     expect(text).toContain(`Try again: dure runs switch-account ${f.entry.name} --account work --confirm-restart`);
     expect(text).not.toContain("may have happened");
+  });
+
+  it("names any other check of the new account's folder a switch was refused for, and what fixes it (#2662)", async () => {
+    const code = "provider_credential_profile_unavailable";
+    const message = "provider_account_login_untrusted: This account's sign-in is not a private file of this user";
+    const { f, report, text } = await switchRefused(code, undefined, message,
+      { reasonCheck: "provider_account_login_untrusted" });
+    expect(report.accountSwitch).toMatchObject({ state: "refused", execution: "refused",
+      error: { remoteCode: code, reasonCheck: "provider_account_login_untrusted" } });
+    expect(text).toContain(`${code}: The login of work can't be used on this backend: its sign-in is not a private ` +
+      "file of this user, a link for example, so remove the account and add it again. Nothing was stopped or switched.");
+    expect(text).toContain(`Try again: dure runs switch-account ${f.entry.name} --account work --confirm-restart`);
+    expect(text).not.toContain("provider_account_login_untrusted");
+    // A check this client doesn't word reads as the code alone did.
+    for (const reasonCheck of ["provider_account_login_v9", "toString"]) {
+      const other = await switchRefused(code, undefined, message, { reasonCheck });
+      expect(other.text, reasonCheck).toContain(`${code}: The login of work can't be used on this backend, so ` +
+        "nothing was stopped or switched.");
+    }
   });
 
   it("says a switch whose login was refused is under way when the runtime shows it admitted (#2662, #2877)", async () => {
@@ -4245,6 +4264,39 @@ describe("Chat Agents", () => {
       expect(text).not.toContain("Retry after checking status");
       expect(text).not.toContain("Resume again:");
     });
+
+  it("words a Resume refused for a check of the session's account folder by that check and its fix (#2662)", async () => {
+    const check = (reasonCode, reasonCheck) => chatFixture(() => {
+      throw new BackendTransportError("backend_transport_remote_error", { details: {
+        code: "agent_conversation_runtime_unavailable", reasonCode, reasonCheck } });
+    });
+    const resumed = async (f) => {
+      const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
+      return { report, text: formatRunsCommand(report) };
+    };
+    const LINKED = "The session's account can't be used on this backend: its sign-in is not a private file of " +
+      "this user, a link for example, so remove the account and add it again. Nothing was restarted. " +
+      "Once that account can be used again, run the same command again.";
+    for (const reasonCode of ["managed_provider_credential_unavailable", "claude_conversation_credential_unavailable"]) {
+      const { report, text } = await resumed(check(reasonCode, "provider_account_login_untrusted"));
+      expect(report, reasonCode).toMatchObject({ ok: false, recovery: { state: "refused" } });
+      expect(text, reasonCode).toContain(LINKED);
+      expect(text, reasonCode).not.toContain(MISSING);
+      expect(text, reasonCode).not.toContain("provider_account_login_untrusted");
+    }
+    // Only a login that can't be used names a check, and only one this
+    // client words: any other reads as the code alone did.
+    for (const [reasonCode, reasonCheck, why] of [
+      ["managed_provider_credential_unavailable", "provider_account_login_v9", MISSING],
+      ["managed_provider_credential_unavailable", "constructor", MISSING],
+      ["codex_app_server_credential_unavailable", "provider_account_login_untrusted", "nobody is signed in"],
+      ["managed_provider_credential_stale", "provider_account_login_untrusted", STALE],
+    ]) {
+      const { text } = await resumed(check(reasonCode, reasonCheck));
+      expect(text, `${reasonCode} ${reasonCheck}`).toContain(why);
+      expect(text, `${reasonCode} ${reasonCheck}`).not.toContain("a link for example");
+    }
+  });
 
   it.each(["agent_conversation_conflict", "agent_conversation_runtime_unavailable"])(
     "reads a %s Resume refused for a reason it doesn't know as it read before", async (code) => {

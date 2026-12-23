@@ -139,6 +139,9 @@ pub enum AgentConversationApiErrorV1 {
     OwnLogin {
         failure: OwnLoginFailureV1,
         reason_code: String,
+        /// The check of the account's folder that failed, if one did: one
+        /// of a closed list, named beside the code as `reasonCheck`.
+        reason_check: Option<&'static str>,
     },
 }
 
@@ -280,15 +283,18 @@ impl AgentConversationRuntimeRegistry {
     }
 
     /// Keeps that recovery or a Resume could not reattach `binding`'s runtime
-    /// on its own login, with the runtime's code, until a runtime registers for its
-    /// conversation (#2662). A runtime that took the conversation meanwhile
-    /// keeps none. True when readers of the conversation read something new.
+    /// on its own login, with the runtime's code and the check of its
+    /// account's folder that failed, if one did, until a runtime registers
+    /// for its conversation (#2662). A runtime that took the conversation
+    /// meanwhile keeps none. True when readers of the conversation read
+    /// something new.
     pub(crate) fn keep_login_failure(
         &self,
         binding: &AgentInteractionBindingV1,
         reason_code: &str,
+        check: Option<&'static str>,
     ) -> bool {
-        self.login_failures.keep(binding, reason_code, || {
+        self.login_failures.keep(binding, reason_code, check, || {
             self.runtimes.read().is_ok_and(|runtimes| {
                 runtimes
                     .get(&binding.interaction_session_id)
@@ -1613,7 +1619,7 @@ mod tests {
     fn a_registration_clears_the_login_recovery_could_not_reattach_on() {
         let registry = AgentConversationRuntimeRegistry::default();
         let binding = binding();
-        assert!(registry.keep_login_failure(&binding, "codex_app_server_credential_stale"));
+        assert!(registry.keep_login_failure(&binding, "codex_app_server_credential_stale", None));
         assert_eq!(
             registry
                 .login_failure(&binding)
@@ -1629,7 +1635,7 @@ mod tests {
             registry.take_cleared_logins(),
             std::slice::from_ref(&binding.agent_id)
         );
-        assert!(!registry.keep_login_failure(&binding, "codex_app_server_credential_stale"));
+        assert!(!registry.keep_login_failure(&binding, "codex_app_server_credential_stale", None));
         assert_eq!(registry.login_failure(&binding), None);
         // Registering again clears nothing more.
         registry
