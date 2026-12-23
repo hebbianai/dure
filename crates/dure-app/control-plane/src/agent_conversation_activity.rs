@@ -397,8 +397,7 @@ async fn activity(
             .await
             .map_err(unavailable)?
             .ok_or_else(|| "agent_activity_binding_changed".to_string())?;
-        let login = runtimes.login_failure(&page.binding);
-        let outcome = ConversationOutcome::from_page(&page).waiting_on_login(&page, login);
+        let outcome = ConversationOutcome::read(&page, runtimes);
         let attention_id = match (outcome.activity.attention, &outcome.activity.login_wait) {
             (ConversationAttention::Error, Some(wait)) => Some(wait.attention_id.clone()),
             (ConversationAttention::Error, None) => outcome

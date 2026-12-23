@@ -93,16 +93,15 @@ pub(crate) async fn agent_runtime(
             let page = super::conversation::read(state, &binding).await?;
             // Input behind a login recovery could not reattach it on waits
             // on that error, and stays queued (#2662).
-            let login = state
-                .agent_conversation_runtimes
-                .login_failure(&page.binding);
+            let conversation = crate::agent_conversation_outcome::ConversationOutcome::read(
+                &page,
+                &state.agent_conversation_runtimes,
+            )
+            .activity;
             return Ok(json!({
                 "state": "unavailable",
                 "errorCode": "schedule_runtime_not_native",
-                "conversation":
-                    crate::agent_conversation_outcome::ConversationActivity::from_page(&page)
-                        .waiting_on_login(&page, login)
-                        .observation(),
+                "conversation": conversation.observation(),
             }));
         }
     };

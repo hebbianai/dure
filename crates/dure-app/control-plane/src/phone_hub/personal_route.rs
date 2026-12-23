@@ -155,7 +155,7 @@ async fn read_runtime(
             let finished = latest_turn_completed(&state.store, &page.binding)
                 .await
                 .map_err(unavailable)?;
-            let reading = ConversationOutcome::from_page(&page);
+            let reading = ConversationOutcome::read(&page, &state.agent_conversation_runtimes);
             if reading.provider_exit.is_some() {
                 return Ok(AgentTurns::Ended);
             }

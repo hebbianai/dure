@@ -892,6 +892,62 @@ async fn the_backends_reader_tells_a_removed_agent_from_a_stopped_one() {
     assert_eq!(Runtimes.read(&state, &never).await, AgentTurns::Removed);
 }
 
+/// A Chat agent whose prompt waits on a login its runtime could not be
+/// reattached on reads as its turn ended, as a terminal agent's failed turn
+/// does, no longer as one that runs (#2662): nothing takes that prompt until
+/// someone signs in again, so what waits for the agent's turn goes to its
+/// inbox, behind it. The count stays as it was: no turn finished.
+#[tokio::test]
+async fn the_backends_reader_reads_a_chat_waiting_on_its_login_as_its_turn_ended() {
+    let (_root, state, _launcher, _wakes) = fixture(Vec::new()).await;
+    let (chat, _) = chat_coordinator(&state).await;
+    let binding = chat.binding.clone();
+    state
+        .agent_conversation_runtimes
+        .retire(&binding.interaction_session_id, &binding.runtime)
+        .unwrap();
+    state
+        .agent_conversations
+        .deliver_input(
+            &dure_app::AgentStartTurnIntentV1 {
+                schema_version: dure_app::AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                runtime: binding.runtime.clone(),
+                turn_id: dure_app::AgentTurnIdV1::new("turn-queued").unwrap(),
+                client_message_id: dure_app::AgentClientMessageIdV1::new("message-queued").unwrap(),
+                input: "continue the work".into(),
+                requested_at_ms: binding.updated_at_ms + 1,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let AgentTurns::Counted {
+        epoch,
+        finished,
+        working: true,
+        background_work: false,
+    } = Runtimes.read(&state, &binding.agent_id).await
+    else {
+        panic!("a queued prompt did not read as a turn that runs");
+    };
+
+    assert!(
+        state
+            .agent_conversation_runtimes
+            .keep_login_failure(&binding, "codex_app_server_credential_unavailable")
+    );
+    assert_eq!(
+        Runtimes.read(&state, &binding.agent_id).await,
+        AgentTurns::Counted {
+            epoch,
+            finished,
+            working: false,
+            background_work: false,
+        }
+    );
+}
+
 /// Two agents whose turns can't be told have the oldest 64 waiting
 /// deliveries, 32 each. A pass decides none of them, and the next goes on
 /// past them to the coordinator's mention. A pass that went on past a
