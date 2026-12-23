@@ -24,6 +24,17 @@ pub(crate) async fn ask_local<R: tauri::Runtime>(
     operation: &'static str,
     body: Value,
 ) -> Option<Value> {
+    ask_local_within(app, operation, body, WITHIN).await
+}
+
+/// The local backend's answer to `operation`, or none within `within`: for
+/// a question asked of it outside a launch too, such as a usage refresh.
+pub(crate) async fn ask_local_within<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    operation: &'static str,
+    body: Value,
+    within: Duration,
+) -> Option<Value> {
     // A dropped request would leave its answer unread on the connection the
     // app's other requests share, so it finishes by itself past the limit.
     let answer = tauri::async_runtime::spawn(async move {
@@ -31,7 +42,7 @@ pub(crate) async fn ask_local<R: tauri::Runtime>(
             .request_result(LOCAL_PROFILE, operation, body, None)
             .await
     });
-    match tokio::time::timeout(WITHIN, answer).await {
+    match tokio::time::timeout(within, answer).await {
         Ok(Ok(Ok(answer))) => Some(answer),
         _ => None,
     }

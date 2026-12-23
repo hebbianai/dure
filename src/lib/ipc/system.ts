@@ -24,6 +24,7 @@ import type { HubStartAgentReply } from "@/lib/hub/startAgentBridge";
 import type { ProvStats } from "@/lib/usage/providerStats";
 import {
 	createRecentUsageClient,
+	type UsageRefreshOutcome,
 	type UsageRefreshProvider,
 } from "@/lib/usage/recentUsageClient";
 import type { Provider } from "@/types";
@@ -191,6 +192,7 @@ interface UsageRecentSnapshot {
 	fiveHours: UsageRecentReport;
 	twentyFourHours: UsageRecentReport;
 	telemetry: UsageScanTelemetry;
+	refresh?: UsageRefreshOutcome;
 }
 
 const recentUsageClient = createRecentUsageClient<
