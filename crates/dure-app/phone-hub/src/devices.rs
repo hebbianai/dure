@@ -185,8 +185,8 @@ pub struct PairedDevice {
     /// When it was paired. Absent for one paired before Dure kept it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paired_at_ms: Option<u64>,
-    /// Whether the person allowed it to answer for them. Absent from a hub
-    /// that takes every paired phone's answers.
+    /// Whether the person allowed it to answer for them. Absent while no phone
+    /// has connected as it, and from a hub that takes every phone's answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answers_allowed: Option<bool>,
 }
@@ -296,12 +296,15 @@ impl DeviceRegistry {
             .load()?
             .into_iter()
             .map(|device| PairedDevice {
+                answers_allowed: match device.answers_allowed_at_ms {
+                    Some(_) => Some(true),
+                    None => device.has_connected().then_some(false),
+                },
                 alerts: device.alert_state(now, push_origin),
                 paired_at_ms: device
                     .redeemed
                     .map(|redeemed| redeemed.at_ms)
                     .or(device.paired_at_ms),
-                answers_allowed: Some(device.answers_allowed_at_ms.is_some()),
                 device_id: device.device_id,
                 label: device.label,
                 redeemed: device.redeemed,
@@ -350,18 +353,20 @@ impl DeviceRegistry {
         Ok(device)
     }
 
-    /// Record that the phone that redeemed a code has connected with its
-    /// token. Nothing to do for a device that was removed meanwhile.
-    pub(super) fn record_connection(&self, device_id: &str) -> Result<(), IdentityError> {
+    /// Record that a phone has connected with this device's token. Nothing to
+    /// do for a device that was removed meanwhile.
+    pub fn record_connection(&self, device_id: &str) -> Result<(), IdentityError> {
         let _guard = self.writer()?;
         let mut list = self.snapshot()?;
         match list
             .devices
             .iter_mut()
             .find(|device| device.device_id == device_id)
-            .and_then(|device| device.redeemed.as_mut())
         {
-            Some(redeemed) if !redeemed.connected => redeemed.connected = true,
+            Some(device) if !device.has_connected() => match device.redeemed.as_mut() {
+                Some(redeemed) => redeemed.connected = true,
+                None => device.connected = true,
+            },
             _ => return Ok(()),
         }
         self.save(&list)
@@ -369,14 +374,15 @@ impl DeviceRegistry {
 
     /// The person allowed this phone to answer for them. Only the app's main
     /// window calls it: no operation of the backend and no request of a phone
-    /// does. False when the phone is not on the list.
+    /// does. False when no phone is known by it: it was removed, or its code was
+    /// never read, and then whoever reads it is not whom the person allowed.
     pub fn allow_answers(&self, device_id: &str) -> Result<bool, IdentityError> {
         let _guard = self.writer()?;
         let mut list = self.snapshot()?;
         let Some(device) = list
             .devices
             .iter_mut()
-            .find(|device| device.device_id == device_id)
+            .find(|device| device.device_id == device_id && device.has_connected())
         else {
             return Ok(false);
         };
@@ -1042,7 +1048,7 @@ mod tests {
                 known_as: None,
                 held_hosts: Vec::new(),
                 paired_at_ms: None,
-                answers_allowed: Some(false),
+                answers_allowed: None,
             }]
         );
         let rendered = serde_json::to_string(&listed).unwrap();
@@ -1061,6 +1067,12 @@ mod tests {
             let devices = DeviceRegistry::new(root.path()).list(None).unwrap();
             devices.into_iter().map(|one| one.answers_allowed).collect()
         };
+        // Its code may never have been read, so nobody is asked about it.
+        assert_eq!(allowed(), [None, None]);
+        assert!(!registry.allow_answers(&phone.device_id).unwrap());
+        for paired in registry.list(None).unwrap() {
+            registry.record_connection(&paired.device_id).unwrap();
+        }
         assert_eq!(allowed(), [Some(false), Some(false)]);
         assert!(registry.allow_answers(&phone.device_id).unwrap());
         assert_eq!(allowed(), [Some(true), Some(false)]);

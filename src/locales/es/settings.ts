@@ -383,7 +383,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.answers.allow": "Permitir",
 	"settings.mobile.answers.remove": "Quitar",
 	"settings.mobile.answers.more": "{count} más en espera",
-	"settings.mobile.answers.waiting": "Aún no puede responder por ti. Dure te lo pregunta en la ventana principal.",
+	"settings.mobile.answers.waiting": "Aún no puede responder por ti. Cierra Configuración y Dure te preguntará si lo permites.",
 	"settings.mobile.answers.failed": "Dure no pudo aplicar tu respuesta. {error}",
 	"settings.mobile.devices.revoke": "Quitar",
 	"settings.mobile.devices.revoking": "Quitando…",

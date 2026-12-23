@@ -31,8 +31,17 @@ export function usePhonesToAllow(asking: boolean) {
 	);
 	useEffect(() => {
 		if (!watching) return;
-		void read();
-		const timer = setMaintenanceLaneInterval(() => void read(), READ_EVERY_MS, "phones-to-allow");
+		// One at a time: a slow answer is not asked for again.
+		let reading = false;
+		const next = () => {
+			if (reading) return;
+			reading = true;
+			void read().finally(() => {
+				reading = false;
+			});
+		};
+		next();
+		const timer = setMaintenanceLaneInterval(next, READ_EVERY_MS, "phones-to-allow");
 		return () => clearMaintenanceLaneInterval(timer);
 	}, [watching, read]);
 	return { phones: asking ? phones : NONE, read };

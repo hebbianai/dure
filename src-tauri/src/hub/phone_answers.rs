@@ -48,6 +48,9 @@ mod tests {
         assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
 
         let phone = phones.register("Phone".into()).unwrap();
+        // Nobody has read its code yet.
+        assert!(allow(&phones, &phone.device_id).is_err());
+        phones.record_connection(&phone.device_id).unwrap();
         allow(&phones, &phone.device_id).unwrap();
         assert_eq!(phones.list(None).unwrap()[0].answers_allowed, Some(true));
         phones.revoke(&phone.device_id).unwrap();

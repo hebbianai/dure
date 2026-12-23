@@ -3,7 +3,7 @@
 import { sendKeyAnswer } from "./approvalAnswers";
 import type { ApprovalGate } from "./approvalGate";
 import { type KeyAskAnswer, type KeyAskCard, keyAskKey } from "./homeKeyAsk";
-import type { HubKeyAnswerOutcome } from "./keyAskWire";
+import type { HubKeyAnswerResult } from "./keyAskWire";
 
 /** Home's latest answers, each under the card it answers (`keyAskKey`). */
 export type HomeKeyAskAnswers = Readonly<Record<string, KeyAskAnswer>>;
@@ -20,8 +20,8 @@ export interface HomeKeyAskPort {
 
 /** What an outcome leaves on the card: `sent` takes it away, a problem says
  * why it stays, and none leaves the card as it was. */
-function keyAnswerAfter(outcome: HubKeyAnswerOutcome, accept: boolean): KeyAskAnswer | undefined {
-	switch (outcome) {
+function keyAnswerAfter(result: HubKeyAnswerResult, accept: boolean): KeyAskAnswer | undefined {
+	switch (result.outcome) {
 		case "accepted":
 		case "already_trusted":
 		case "declined":
@@ -32,7 +32,10 @@ function keyAnswerAfter(outcome: HubKeyAnswerOutcome, accept: boolean): KeyAskAn
 		case "unknown":
 			return undefined;
 		case "check_on_computer":
-			return { state: "failed", problem: "home.keyAsk.onComputer" };
+			return {
+				state: "failed",
+				problem: result.phone_not_allowed ? "answer.phoneNotAllowed" : "home.keyAsk.onComputer",
+			};
 		case "not_unknown":
 		case "refused":
 			return {
@@ -66,7 +69,7 @@ export async function answerHomeKeyAsk(
 	try {
 		const result = await sendKeyAnswer(port.gate(accept), key, card.hubId, card.ask, accept);
 		if (result) {
-			next = keyAnswerAfter(result.outcome, accept);
+			next = keyAnswerAfter(result, accept);
 			readAgain = next?.state !== "failed" || result.outcome === "check_on_computer";
 		}
 	} catch {

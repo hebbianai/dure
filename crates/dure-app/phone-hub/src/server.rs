@@ -1617,11 +1617,7 @@ pub(super) fn serve_one(
     if !takes_a_phones_place(connection, registry, hello.device) {
         return;
     }
-    if hello
-        .device
-        .redeemed
-        .is_some_and(|redeemed| !redeemed.connected)
-    {
+    if !hello.device.has_connected() {
         // Once per pairing. A failure keeps no phone out: its next connection
         // records it.
         let _ = registry.record_connection(&hello.device.device_id);

@@ -659,6 +659,20 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
         assert_eq!(ask(example).len(), 1, "{kind} of a paired phone");
     }
     assert!(ask_as(&other.token, question()).is_empty());
+    // Each refusal says why, so the phone sends the person to the app.
+    let (request, body) = question();
+    let mut phone = hub.ask_as(&other.token, request);
+    phone.write_all(&body).and_then(|()| phone.flush()).unwrap();
+    let mut told = vec![Vec::new()];
+    let _ = phone.read_to_end(&mut told[0]);
+    let refused = examples(home.path()).into_iter();
+    let refused = refused.filter_map(|(request, _)| may_answer::refusal(&request));
+    told.extend(refused.map(|(frame, _)| frame.unwrap()));
+    assert_eq!(told.len(), 4);
+    for frame in told {
+        let told = String::from_utf8_lossy(&frame);
+        assert!(told.contains("phone_not_allowed"), "{told}");
+    }
     assert_eq!(ask(question()).len(), 1);
     hub.registry().allow_answers(&other.device_id).unwrap();
     assert_eq!(ask_as(&other.token, question()).len(), 1, "from then on");

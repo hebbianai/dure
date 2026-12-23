@@ -383,7 +383,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.answers.allow": "허용",
 	"settings.mobile.answers.remove": "제거",
 	"settings.mobile.answers.more": "{count}개 더 기다리는 중",
-	"settings.mobile.answers.waiting": "아직 대신 답할 수 없습니다. 메인 창에서 허용할지 묻습니다.",
+	"settings.mobile.answers.waiting": "아직 대신 답할 수 없습니다. 설정을 닫으면 허용할지 묻습니다.",
 	"settings.mobile.answers.failed": "답을 처리하지 못했습니다. {error}",
 	"settings.mobile.devices.revoke": "등록 해제",
 	"settings.mobile.devices.revoking": "해제하는 중…",

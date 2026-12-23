@@ -18,7 +18,8 @@ use dure_hub_protocol::hello::HubRequest;
 use dure_hub_protocol::personal::PersonalCommand;
 use dure_hub_protocol::ssh_key_ask::{self, HubSshKeyAnswerResult, SshKeyAnswerOutcome};
 
-/// For a phone that has no words of its own for it.
+/// For the hub's log, and for a phone that shows the hub's sentence with a
+/// reason it does not know, as an older one does in a chat.
 const ALLOW_IT_FIRST: &str =
     "Open Dure on the computer and allow this phone to answer for you, then answer again.";
 
@@ -41,12 +42,12 @@ pub(crate) fn refusal(request: &HubRequest) -> Option<(Result<Vec<u8>, FrameErro
             ),
             "chat_answer",
         )),
-        // Every phone sends the person to the computer for this one.
+        // An older phone too sends the person to the computer for this one.
         HubRequest::SshKeyAnswerV1 { .. } => Some((
-            ssh_key_ask::encode(&HubSshKeyAnswerResult::with_advice(
-                SshKeyAnswerOutcome::CheckOnComputer,
-                ALLOW_IT_FIRST,
-            )),
+            ssh_key_ask::encode(&HubSshKeyAnswerResult {
+                phone_not_allowed: true,
+                ..HubSshKeyAnswerResult::new(SshKeyAnswerOutcome::CheckOnComputer)
+            }),
             "key_answer",
         )),
         _ => None,

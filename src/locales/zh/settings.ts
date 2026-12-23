@@ -383,7 +383,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.answers.allow": "允许",
 	"settings.mobile.answers.remove": "移除",
 	"settings.mobile.answers.more": "还有 {count} 个在等待",
-	"settings.mobile.answers.waiting": "还不能代你回答。Dure 会在主窗口中询问你。",
+	"settings.mobile.answers.waiting": "还不能代你回答。关闭设置后，Dure 会询问是否允许。",
 	"settings.mobile.answers.failed": "Dure 无法处理你的回答。{error}",
 	"settings.mobile.devices.revoke": "解除登记",
 	"settings.mobile.devices.revoking": "正在解除…",

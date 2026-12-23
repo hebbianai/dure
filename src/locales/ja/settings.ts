@@ -383,7 +383,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.answers.allow": "許可",
 	"settings.mobile.answers.remove": "削除",
 	"settings.mobile.answers.more": "ほか {count} 件が待機中",
-	"settings.mobile.answers.waiting": "まだ代わりに答えられません。メインウィンドウで許可するか尋ねます。",
+	"settings.mobile.answers.waiting": "まだ代わりに答えられません。設定を閉じると、許可するか尋ねます。",
 	"settings.mobile.answers.failed": "回答を処理できませんでした。{error}",
 	"settings.mobile.devices.revoke": "登録解除",
 	"settings.mobile.devices.revoking": "解除中…",

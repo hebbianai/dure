@@ -48,6 +48,9 @@ export interface HubKeyAnswerResult {
 	hub_ssh_key_answer_version: number;
 	outcome: HubKeyAnswerOutcome;
 	advice?: string;
+	/** With `check_on_computer`: the person has not allowed this phone to answer
+	 * for them. Once they do, it may answer the same ask. */
+	phone_not_allowed?: boolean;
 }
 
 export const keyAskCommands = {

@@ -386,7 +386,7 @@ export const settingsEnglishTranslations = {
 	"settings.mobile.answers.allow": "Allow",
 	"settings.mobile.answers.remove": "Remove",
 	"settings.mobile.answers.more": "{count} more waiting",
-	"settings.mobile.answers.waiting": "Can't answer for you yet. Dure asks you in the main window.",
+	"settings.mobile.answers.waiting": "Can't answer for you yet. Close Settings, and Dure asks whether to allow it.",
 	"settings.mobile.answers.failed": "Dure couldn't carry out your answer. {error}",
 	"settings.mobile.devices.revoke": "Remove",
 	"settings.mobile.devices.revoking": "Removing…",

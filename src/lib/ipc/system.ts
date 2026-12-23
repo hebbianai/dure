@@ -458,8 +458,8 @@ export interface PairedDevice {
 	held_hosts?: { box_id: string; device_id: string }[];
 	/** When it was paired (Unix ms). Absent for one paired before Dure kept it. */
 	paired_at_ms?: number;
-	/** Whether the person allowed it to answer for them. Absent from a hub that
-	 *  takes every paired phone's answers. */
+	/** Whether the person allowed it to answer for them. Absent while no phone
+	 *  has connected as it, and from a hub that takes every phone's answers. */
 	answers_allowed?: boolean;
 }
 
