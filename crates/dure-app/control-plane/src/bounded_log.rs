@@ -83,6 +83,7 @@ impl BoundedLog {
         };
         if written + line.len() as u64 > MAX_LOG_BYTES {
             self.file = None;
+            ensure_owner_subdirectory(&self.backend_root, LOGS_DIRECTORY)?;
             match fs::rename(&self.path, self.previous_path()) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}

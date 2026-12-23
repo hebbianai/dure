@@ -208,7 +208,7 @@ fn report_if_low(raised: std::io::Result<OpenFileLimit>) {
         Err(error) => {
             // What it could not raise may be enough as it is.
             let soft = current().ok().map(|limit| limit.rlim_cur);
-            if soft.is_none_or(|soft| soft < NEEDED) {
+            if soft.is_none_or(|soft| LowLimit::of(soft).is_some()) {
                 report(low(soft), error.raw_os_error(), &error);
             }
         }

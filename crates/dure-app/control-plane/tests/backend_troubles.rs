@@ -20,37 +20,13 @@ fn answer(root: &Path) -> Value {
 }
 
 #[test]
-fn a_hub_says_that_its_log_is_off_until_it_can_write_it() {
-    let home = served_hub::home("dure-log-off-");
+fn a_hub_says_that_its_log_is_off_and_its_open_file_limit_too_low() {
+    let home = served_hub::home("dure-troubles-");
     let root = home.path();
-    let backend = root.join("backend");
-    fs::DirBuilder::new().mode(0o700).create(&backend).unwrap();
-    let logs = backend.join("logs");
+    let private = |path: &Path| fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+    private(&root.join("backend"));
+    let logs = root.join("backend/logs");
     fs::write(&logs, "in the way").unwrap();
-
-    let mut hub = served_hub::start(root, &mut served_hub::serve_command(root));
-    let said = answer(root);
-    assert_eq!(said["logOff"], true, "{said}");
-    assert_eq!(said["openFilesLow"], Value::Null, "{said}");
-
-    // A file that others may read is refused too.
-    fs::remove_file(&logs).unwrap();
-    fs::DirBuilder::new().mode(0o700).create(&logs).unwrap();
-    let log = logs.join("backend.log");
-    fs::write(&log, "").unwrap();
-    fs::set_permissions(&log, fs::Permissions::from_mode(0o644)).unwrap();
-    assert_eq!(answer(root)["logOff"], true);
-
-    // Once nothing is in the way, the log goes on without a restart.
-    fs::set_permissions(&log, fs::Permissions::from_mode(0o600)).unwrap();
-    assert_eq!(answer(root)["logOff"], false);
-    served_hub::stop(root, &mut hub);
-}
-
-#[test]
-fn a_hub_says_that_its_open_file_limit_is_too_low_for_the_phones() {
-    let home = served_hub::home("dure-files-low-");
-    let root = home.path();
     let mut command = served_hub::serve_command(root);
     // SAFETY: setrlimit is safe between fork and exec, and only reads its limit.
     unsafe {
@@ -65,10 +41,25 @@ fn a_hub_says_that_its_open_file_limit_is_too_low_for_the_phones() {
             }
         });
     }
+
     let mut hub = served_hub::start(root, &mut command);
     let said = answer(root);
     assert_eq!(said["openFilesLow"]["limit"], 512, "{said}");
     assert!(said["openFilesLow"]["needed"].as_u64().unwrap() > 512);
-    assert_eq!(said["logOff"], false, "{said}");
+    assert_eq!(said["logOff"], true, "{said}");
+
+    // A file that others may read is refused too.
+    fs::remove_file(&logs).unwrap();
+    private(&logs);
+    let log = logs.join("backend.log");
+    fs::write(&log, "").unwrap();
+    fs::set_permissions(&log, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(answer(root)["logOff"], true);
+
+    // Once nothing is in the way, the log goes on without a restart.
+    fs::set_permissions(&log, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(answer(root)["logOff"], false);
+    let written = fs::read_to_string(&log).unwrap();
+    assert!(written.contains("events_not_written"), "{written}");
     served_hub::stop(root, &mut hub);
 }
