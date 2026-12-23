@@ -325,6 +325,12 @@ pub(crate) fn release(dure_home: &Path, folder: &str) -> Result<(), String> {
     TrustLedger::existing(dure_home)?.map_or(Ok(()), |ledger| ledger.release(folder))
 }
 
+/// Whether a folder with this owner and mode is the user's own and closed to
+/// writes by others.
+pub(crate) fn only_the_user_writes(owner: u32, mode: u32) -> bool {
+    owner == unsafe { libc::geteuid() } && mode & 0o022 == 0
+}
+
 /// Whether `worktree` may take on the trust in `repository`, both canonical:
 /// it is in that folder, or only the user can put a folder there.
 pub(crate) fn may_take_on_trust(repository: &Path, worktree: &Path) -> Result<(), String> {

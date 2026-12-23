@@ -754,6 +754,8 @@ fn commit_repository(folder: &Path) {
         "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
         "commit", "--quiet", "--allow-empty", "-m", "Initial",
     ]);
+    let mode = fs::metadata(folder).unwrap().permissions().mode() & !0o022;
+    fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
 }
 
 fn terminal(key: &str) -> Value {

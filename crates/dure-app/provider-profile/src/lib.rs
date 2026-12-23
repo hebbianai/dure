@@ -231,14 +231,17 @@ pub fn asks_in_each_worktree(provider: &str) -> bool {
         .any(|record| record.provider == provider && record.carry.is_some())
 }
 
-/// The main folder of the repository `worktree` is linked to, when trust there
-/// lets `provider` start in `worktree`.
+/// The main folder of the repository `worktree` was made in for `project`,
+/// when trust there lets `provider` start in `worktree`. None where the folder
+/// is not sure to be the repository's checkout.
 ///
-/// None for the home folder and those above it, whose trust would cover almost
-/// everything, as when a person adds a project.
+/// None also for the home folder and those above it, whose trust would cover
+/// almost everything, as when a person adds a project; and for a folder that
+/// isn't the user's own or that others can write to.
 pub fn repository_to_trust(
     provider: &str,
     platform_home: &Path,
+    project: &Path,
     worktree: &Path,
 ) -> Option<PathBuf> {
     let record = WORKSPACE_TRUST_RECORDS
@@ -246,7 +249,11 @@ pub fn repository_to_trust(
         .find(|record| record.provider == provider)?;
     let resolve = |path: &Path| path.canonicalize().ok();
     let worktree = resolve(worktree)?;
-    let repository = resolve(&dure_git_checkout::linked_worktree_repository(&worktree)?)?;
+    let repository = dure_git_checkout::main_checkout_of_worktree(&worktree, project)?;
+    let metadata = repository.symlink_metadata().ok()?;
+    if !antigravity_trust::only_the_user_writes(metadata.uid(), metadata.mode()) {
+        return None;
+    }
     let covers = record.carry.is_none()
         || antigravity_trust::may_take_on_trust(&repository, &worktree).is_ok();
     (covers && !resolve(platform_home)?.starts_with(&repository)).then_some(repository)

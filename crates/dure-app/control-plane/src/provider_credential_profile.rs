@@ -1700,16 +1700,18 @@ where
             })
     }
 
-    /// The main folder of the repository `worktree` is linked to, when the
-    /// person's trust there lets the provider start in `worktree`.
+    /// The main folder of the repository `worktree` was made in for `project`,
+    /// when the person's trust there lets the provider start in `worktree`.
     pub(crate) fn repository_to_trust(
         &self,
         provider_id: &ProviderIdV1,
+        project: &Path,
         worktree: &Path,
     ) -> Option<PathBuf> {
         dure_provider_profile::repository_to_trust(
             provider_id.as_str(),
             self.launch_preparer.platform_home()?,
+            project,
             worktree,
         )
     }
