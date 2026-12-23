@@ -403,6 +403,7 @@ export const ko: Record<string, string> = {
   "home.keyAsk.ownerReason": "이 서버의 키를 신뢰하려면 본인 확인이 필요합니다",
   "home.keyAsk.noOwnerCheck": "이 폰에 암호를 설정해야 여기서 키를 수락할 수 있습니다. 아니면 컴퓨터에서 수락하세요.",
   "home.keyAsk.onComputer": "이 키는 컴퓨터에서 답하세요.",
+  "answer.phoneNotAllowed": "이 휴대폰은 아직 대신 답할 수 없습니다. 컴퓨터에서 Dure를 열어 허용한 뒤 다시 답하세요.",
   "home.keyAsk.notKept": "Dure가 답을 남기지 못했습니다. 컴퓨터에서 확인하세요.",
   "home.keyAsk.ownerCancelled": "확인을 취소해 키를 수락하지 않았습니다.",
   "home.keyAsk.ownerFailed": "본인 확인에 실패해 키를 수락하지 않았습니다.",

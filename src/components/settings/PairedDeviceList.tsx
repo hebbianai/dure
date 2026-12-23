@@ -79,6 +79,9 @@ export function DeviceRow({
 					{device.redeemed && <RedeemedAt redeemed={device.redeemed} />}
 				</span>
 				<DeviceAlerts alerts={device.alerts} />
+				{device.answers_allowed === false && (
+					<span className="text-xs text-status-warn">{t("settings.mobile.answers.waiting")}</span>
+				)}
 			</span>
 			{remove && (
 				<button

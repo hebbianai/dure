@@ -87,6 +87,7 @@ const REFUSED_TEXT: ReadonlyMap<string | undefined, string | undefined> = new Ma
 	[undefined, "talk.question.unreachable"],
 	...[...UNSURE].map((reason) => [reason, "talk.question.unconfirmed"] as const),
 	["computer.invalid_request", UPDATE],
+	["computer.phone_not_allowed", "answer.phoneNotAllowed"],
 	["invalid_answer.settled", undefined],
 ]);
 

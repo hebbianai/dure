@@ -28,6 +28,10 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+/// The phone hub's folder in the Dure home. The backend hosts it; the app
+/// writes one thing there ([`DeviceRegistry::allow_answers`]).
+pub const HOME_DIRECTORY: &str = "phone-hub";
+
 const DEVICES_FILE: &str = "hub-devices.json";
 
 /// Held, exclusively, for each load-modify-save of the device list.
@@ -178,6 +182,13 @@ pub struct PairedDevice {
     /// each before it alerts the phone too (#2247).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held_hosts: Vec<HeldHost>,
+    /// When it was paired. Absent for one paired before Dure kept it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paired_at_ms: Option<u64>,
+    /// Whether the person allowed it to answer for them. Absent from a hub
+    /// that takes every paired phone's answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers_allowed: Option<bool>,
 }
 
 impl PairedDevice {
@@ -191,6 +202,15 @@ impl PairedDevice {
                 && now_ms.saturating_sub(redeemed.at_ms) > FIRST_CONNECTION_WITHIN_MS
         })
     }
+}
+
+/// Now, by this computer's clock.
+pub(super) fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        })
 }
 
 /// 기기 목록 파일과 그 위의 쓰기 직렬화.
@@ -277,6 +297,11 @@ impl DeviceRegistry {
             .into_iter()
             .map(|device| PairedDevice {
                 alerts: device.alert_state(now, push_origin),
+                paired_at_ms: device
+                    .redeemed
+                    .map(|redeemed| redeemed.at_ms)
+                    .or(device.paired_at_ms),
+                answers_allowed: Some(device.answers_allowed_at_ms.is_some()),
                 device_id: device.device_id,
                 label: device.label,
                 redeemed: device.redeemed,
@@ -340,6 +365,26 @@ impl DeviceRegistry {
             _ => return Ok(()),
         }
         self.save(&list)
+    }
+
+    /// The person allowed this phone to answer for them. Only the app's main
+    /// window calls it: no operation of the backend and no request of a phone
+    /// does. False when the phone is not on the list.
+    pub fn allow_answers(&self, device_id: &str) -> Result<bool, IdentityError> {
+        let _guard = self.writer()?;
+        let mut list = self.snapshot()?;
+        let Some(device) = list
+            .devices
+            .iter_mut()
+            .find(|device| device.device_id == device_id)
+        else {
+            return Ok(false);
+        };
+        if device.answers_allowed_at_ms.is_none() {
+            device.answers_allowed_at_ms = Some(now_ms());
+            self.save(&list)?;
+        }
+        Ok(true)
     }
 
     /// 기기 하나를 지운다. 없던 기기면 `false` — 오류가 아니다. 취소 버튼을 두
@@ -984,8 +1029,9 @@ mod tests {
         let registry = DeviceRegistry::new(root.path());
         let phone = registry.register("내 폰".into()).unwrap();
 
-        let listed = registry.list(None).unwrap();
+        let mut listed = registry.list(None).unwrap();
 
+        assert!(listed[0].paired_at_ms.take().is_some());
         assert_eq!(
             listed,
             vec![PairedDevice {
@@ -995,10 +1041,32 @@ mod tests {
                 alerts: Some(AlertState::Off),
                 known_as: None,
                 held_hosts: Vec::new(),
+                paired_at_ms: None,
+                answers_allowed: Some(false),
             }]
         );
         let rendered = serde_json::to_string(&listed).unwrap();
         assert!(!rendered.contains(&phone.token), "{rendered}");
+    }
+
+    /// It holds for that phone alone, is kept, and goes with the pairing: the
+    /// same phone paired anew is asked about anew.
+    #[test]
+    fn only_the_phone_the_person_allowed_may_answer() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeviceRegistry::new(root.path());
+        let phone = registry.register("Phone".into()).unwrap();
+        registry.register("Phone".into()).unwrap();
+        let allowed = || -> Vec<Option<bool>> {
+            let devices = DeviceRegistry::new(root.path()).list(None).unwrap();
+            devices.into_iter().map(|one| one.answers_allowed).collect()
+        };
+        assert_eq!(allowed(), [Some(false), Some(false)]);
+        assert!(registry.allow_answers(&phone.device_id).unwrap());
+        assert_eq!(allowed(), [Some(true), Some(false)]);
+        registry.revoke(&phone.device_id).unwrap();
+        assert!(!registry.allow_answers(&phone.device_id).unwrap());
+        assert_eq!(allowed(), [Some(false)]);
     }
 
     /// The whole list each time, kept with the phone and gone with it.
@@ -1049,6 +1117,8 @@ mod tests {
             alerts: None,
             known_as: None,
             held_hosts: Vec::new(),
+            paired_at_ms: None,
+            answers_allowed: None,
         };
         let redeemed = |ago_ms: u64, connected| {
             device(Some(Redeemed {

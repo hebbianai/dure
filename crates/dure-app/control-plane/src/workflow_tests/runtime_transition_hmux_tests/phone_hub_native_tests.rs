@@ -195,6 +195,21 @@ exec cat > "$typed"
         choice: "approve".into(),
         shown,
     };
+    // Nor is one of a phone the person has not allowed to answer in the app,
+    // which writes that to the phone's entry of the device list.
+    let early: HubAgentPromptResult = phone.ask(allow(None)).await;
+    assert_eq!(
+        early.code,
+        Some(dure_hub_protocol::conversation::ConversationRefusal::PhoneNotAllowed),
+        "{early:?}"
+    );
+    let phones = dure_phone_hub::devices::DeviceRegistry::new(
+        &dure_home.join(dure_phone_hub::devices::HOME_DIRECTORY),
+    );
+    for paired in phones.list(None).unwrap() {
+        assert_eq!(paired.answers_allowed, Some(false));
+        assert!(phones.allow_answers(&paired.device_id).unwrap());
+    }
     // An Allow under another scope than the request's is not typed.
     let refused: HubAgentPromptResult = phone
         .ask(allow(Some(dure_hub_protocol::allow::AllowShown {

@@ -214,10 +214,11 @@ fn only_the_main_windows_own_page_answers_a_key_card() {
 /// only: no page from elsewhere reaches either command in any window, and the
 /// app's own page in another window is refused by the command itself (#3460).
 #[test]
-fn only_the_main_windows_own_page_trusts_a_folder() {
+fn only_the_main_windows_own_page_answers_for_the_person() {
     let app = test_support::app(tauri::test::mock_builder().invoke_handler(tauri::generate_handler![
         crate::folder_trust::folder_trust_give,
         crate::folder_trust::folder_trust_take_back,
+        crate::hub::phone_answers::hub_phone_allow,
     ]));
     let main = app.get_webview_window("main").unwrap();
     let pages = [
@@ -232,6 +233,7 @@ fn only_the_main_windows_own_page_trusts_a_folder() {
     let calls = [
         ("folder_trust_give", json!({ "question": question }), "this app has no backend"),
         ("folder_trust_take_back", json!({ "grant": grant }), "keeps no folder trust"),
+        ("hub_phone_allow", json!({ "deviceId": "device_none" }), "no longer paired"),
     ];
     for (command, body, reaches) in &calls {
         for page in &pages {

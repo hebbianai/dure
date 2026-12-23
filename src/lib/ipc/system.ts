@@ -456,6 +456,11 @@ export interface PairedDevice {
 	/** The servers the phone says it reaches by itself, by the SSH Host this
 	 *  computer lists each as (`box_id`). */
 	held_hosts?: { box_id: string; device_id: string }[];
+	/** When it was paired (Unix ms). Absent for one paired before Dure kept it. */
+	paired_at_ms?: number;
+	/** Whether the person allowed it to answer for them. Absent from a hub that
+	 *  takes every paired phone's answers. */
+	answers_allowed?: boolean;
 }
 
 /** `AlertState` in dure-phone-hub: alerts `on`, of every kind or approvals
@@ -475,6 +480,10 @@ export type DeviceAlerts =
 export const hubResume = () => invoke<void>("hub_resume");
 
 export const hubDevices = () => invoke<PairedDevice[]>("hub_devices");
+
+/** The person allows a paired phone to answer for them. Only the main window
+ * may. */
+export const hubPhoneAllow = (deviceId: string) => invoke<void>("hub_phone_allow", { deviceId });
 
 /** The push service phone alerts go to now (#660): the official one, a custom
  * one a file in the Dure home names, or none when that file (`file`, an

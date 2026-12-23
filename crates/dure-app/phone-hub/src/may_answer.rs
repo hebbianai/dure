@@ -1,0 +1,65 @@
+//! Whether a phone may answer for the person: an approval, a question of a chat
+//! or of a message, a server's key.
+//!
+//! Pairing lets a phone read and write to agents. Its answers count only once
+//! the person allowed that phone in the app's main window, which writes it to the
+//! phone's entry of the device list ([`DeviceRegistry::allow_answers`]). Nothing a
+//! phone or the backend can be asked does that. Until then each answer is refused
+//! here, before any side hears of it, and the refusal sends the person to the app.
+//!
+//! [`DeviceRegistry::allow_answers`]: crate::devices::DeviceRegistry::allow_answers
+
+use dure_hub_protocol::agent_chat::{
+    self, AgentChatRefusal, AgentChatRefusalReason, HubAgentChatActionResult,
+};
+use dure_hub_protocol::conversation::{self, ConversationRefusal, HubAgentPromptResult};
+use dure_hub_protocol::frame::FrameError;
+use dure_hub_protocol::hello::HubRequest;
+use dure_hub_protocol::personal::PersonalCommand;
+use dure_hub_protocol::ssh_key_ask::{self, HubSshKeyAnswerResult, SshKeyAnswerOutcome};
+
+/// For a phone that has no words of its own for it.
+const ALLOW_IT_FIRST: &str =
+    "Open Dure on the computer and allow this phone to answer for you, then answer again.";
+
+/// What an answer is refused with, as a frame and its name in the log. None: the
+/// request answers nothing. A message's question is [`answers`]' to tell, since
+/// its command follows the greeting.
+pub(crate) fn refusal(request: &HubRequest) -> Option<(Result<Vec<u8>, FrameError>, &'static str)> {
+    match request {
+        HubRequest::AgentApprovalAnswerV1 { .. } => Some((
+            conversation::encode_prompt(&HubAgentPromptResult::refused(
+                ConversationRefusal::PhoneNotAllowed,
+                ALLOW_IT_FIRST,
+            )),
+            "answer_result",
+        )),
+        HubRequest::AgentChatAnswerV1 { .. } => Some((
+            agent_chat::encode_action(
+                &HubAgentChatActionResult::refused(AgentChatRefusal::Rejected, ALLOW_IT_FIRST)
+                    .because(AgentChatRefusalReason::PhoneNotAllowed),
+            ),
+            "chat_answer",
+        )),
+        // Every phone sends the person to the computer for this one.
+        HubRequest::SshKeyAnswerV1 { .. } => Some((
+            ssh_key_ask::encode(&HubSshKeyAnswerResult::with_advice(
+                SshKeyAnswerOutcome::CheckOnComputer,
+                ALLOW_IT_FIRST,
+            )),
+            "key_answer",
+        )),
+        _ => None,
+    }
+}
+
+/// Whether a command answers a message's question. Plain words do not.
+pub(crate) fn answers(command: &PersonalCommand) -> bool {
+    matches!(
+        command,
+        PersonalCommand::Post {
+            answers: Some(_),
+            ..
+        }
+    )
+}

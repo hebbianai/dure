@@ -947,6 +947,7 @@ describe("a pending approval in the chat", () => {
     expect(approvalAnswerProblem({ state: "unknown" })).toBe("chat.approval.unconfirmed");
     expect(approvalAnswerProblem({ state: "refused", code: "attention_changed" })).toBe("chat.approval.changed");
     expect(approvalAnswerProblem({ state: "refused", code: "unsupported_runtime" })).toBe("chat.approval.unavailable");
+    expect(approvalAnswerProblem({ state: "refused", code: "phone_not_allowed" })).toBe("answer.phoneNotAllowed");
     expect(approvalAnswerProblem({ state: "refused", code: "probe_timeout" })).toBe("chat.approval.failed");
   });
 });

@@ -867,6 +867,8 @@ mod tests {
                 alerts: None,
                 known_as: None,
                 held_hosts: Vec::new(),
+                paired_at_ms: None,
+                answers_allowed: None,
             }])
         );
     }

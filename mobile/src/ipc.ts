@@ -142,6 +142,8 @@ export type ConversationRefusal =
   | "probe_timeout"
   | "unavailable"
   | "rate_limited"
+  /** The person has not allowed this phone to answer for them yet. */
+  | "phone_not_allowed"
   | "unknown";
 
 /** Rust `HubConversationImageResult`. */

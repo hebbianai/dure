@@ -15,6 +15,7 @@ use super::devices::DeviceRegistry;
 use super::git_status::{GitStatusIntent, GitStatusRequest};
 use super::identity::DeviceToken;
 use super::listener::TlsConnection;
+use super::may_answer;
 use super::server::ServedHub;
 use super::start_agent::{LaunchOfferState, StartAgentRequest};
 use super::trouble::{HubTrouble, report};
@@ -27,7 +28,9 @@ use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::held_hosts::{self, HubHeldHostsResult};
 use dure_hub_protocol::hello::{GitStatusWant, HubRequest};
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
-use dure_hub_protocol::personal::{self as personal_wire, HubPersonal};
+use dure_hub_protocol::personal::{
+    self as personal_wire, HubPersonal, HubPersonalAnswer, PersonalFailure,
+};
 use dure_hub_protocol::session_file::SessionFileResult;
 use dure_hub_protocol::start_agent::HubStartAgentResult;
 use std::io::Write;
@@ -40,6 +43,11 @@ pub(super) fn serve(
     request: HubRequest,
     hub: &ServedHub<'_>,
 ) {
+    let may_answer = hub.takes_every_answer || device.answers_allowed_at_ms.is_some();
+    if !may_answer && let Some((framed, name)) = may_answer::refusal(&request) {
+        write_frame(&mut tls, framed, name);
+        return;
+    }
     match request {
         // 이 빌드가 모르는 질문. 답할 말은 하나뿐이고, 그 하나를 **말하는** 것이
         // 요점이다: 아래로 흘려보내면 폰은 자기가 물은 것과 다른 문서(목록)를
@@ -570,12 +578,16 @@ pub(super) fn serve(
         HubRequest::PersonalCommandV1 { box_id } => {
             if let Some(own) = hub.personal {
                 let command = personal_wire::read_command(&mut tls);
-                let keeper = hub.messages_of(own, &box_id);
-                let answer = personal::answer_command(
-                    keeper.as_deref().map_err(|why| *why),
-                    command,
-                    &hub.permission,
-                );
+                let answer = if !may_answer && command.as_ref().is_ok_and(may_answer::answers) {
+                    HubPersonalAnswer::failed(PersonalFailure::PhoneNotAllowed)
+                } else {
+                    let keeper = hub.messages_of(own, &box_id);
+                    personal::answer_command(
+                        keeper.as_deref().map_err(|why| *why),
+                        command,
+                        &hub.permission,
+                    )
+                };
                 write_frame(&mut tls, personal_wire::encode_answer(&answer), "message");
             }
         }
