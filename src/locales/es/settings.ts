@@ -450,7 +450,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.connection.broken": "La conexión del teléfono con este ordenador está desactivada: no se puede leer su configuración guardada.",
 	"settings.mobile.connection.backendUnsupported": "La conexión del teléfono con este ordenador está desactivada porque el backend de Dure en ejecución no la admite.",
 	"settings.mobile.connection.handoverFailed": "La conexión del teléfono con este ordenador está desactivada: el traslado de la conexión al backend de Dure no terminó.",
-	"settings.mobile.connection.lockFailed": "La conexión del teléfono con este ordenador está desactivada: el backend de Dure no puede usar {file}. Comprueba que tu cuenta puede escribir en ese archivo y que el disco no está lleno. Dure lo sigue intentando por sí solo.",
+	"settings.mobile.connection.lockFailed": "La conexión del teléfono con este ordenador está desactivada: el backend de Dure no puede usar {file}. Tiene que ser un archivo que solo tu cuenta pueda leer y escribir, en un disco con espacio libre. Dure lo sigue intentando por sí solo.",
 	"settings.mobile.connection.mutesUnreadable": "La conexión del teléfono con este ordenador está desactivada: el backend de Dure no puede leer qué agentes silenciaste. Dure lo sigue intentando por sí solo.",
 	"settings.mobile.connection.waiting": "Preparando la conexión del teléfono…",
 	"settings.mobile.connection.actionFailed": "No funcionó.",

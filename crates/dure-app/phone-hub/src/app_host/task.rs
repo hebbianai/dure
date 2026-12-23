@@ -291,10 +291,6 @@ impl<E: AppEffects> Work<E> {
     async fn follow(&mut self, decision: Decision, backend: BackendHub) {
         match &decision {
             Decision::AskAgain => {
-                // Nothing says any more that the backend can't host.
-                if self.state.notice.is_some() && self.offered().is_none() {
-                    self.publish(self.state.route, None);
-                }
                 self.later();
                 return;
             }
