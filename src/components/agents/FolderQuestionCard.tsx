@@ -20,12 +20,15 @@ const EFFECTS: Record<string, string> = {
 	codex: "agents.folderTrust.effectCodex",
 };
 
-/** Codex's accounts take their trust from the person's own login. */
+/** What to add for the person's own login, where accounts take their trust from it. */
+const OWN_LOGIN_EFFECTS: Record<string, string> = {
+	codex: "agents.folderTrust.effectCodexOwnLogin",
+};
+
 function trustEffect({ provider, account }: FolderQuestion, label: string): string {
 	const effect = t(EFFECTS[provider] ?? "agents.folderTrust.effect", { provider: label });
-	return provider === "codex" && account === null
-		? t("agents.folderTrust.effectCodexOwnLogin", { effect })
-		: effect;
+	const ownLogin = account === null ? OWN_LOGIN_EFFECTS[provider] : undefined;
+	return ownLogin ? t(ownLogin, { effect }) : effect;
 }
 
 /** Long enough to read a whole path. */

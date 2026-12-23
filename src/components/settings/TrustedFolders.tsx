@@ -16,6 +16,11 @@ import { formatMoment } from "@/lib/ui/moment";
 import { visiblePath } from "@/lib/ui/visibleText";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 
+/** The person's own login, where accounts take their trust from it. */
+const OWN_LOGINS: Record<string, string> = {
+	codex: "settings.trustedFolders.codexOwnLogin",
+};
+
 /** The folders the person trusted on Dure's card, each with its way back.
  *  Nothing where there are none. */
 export function TrustedFolders() {
@@ -59,9 +64,6 @@ function TrustedFolder({
 	const [busy, setBusy] = useState(false);
 	const names = useFolderTrustNames(grant);
 	const folder = visiblePath(grant.folder);
-	// Codex's accounts take their trust from the person's own login.
-	const ownLogin =
-		grant.provider === "codex" ? "settings.trustedFolders.codexOwnLogin" : "agents.folderTrust.ownLogin";
 	const date = formatMoment("dateTime", { dateStyle: "medium", timeStyle: "short" }, grant.atMs);
 	const takeBack = async () => {
 		setBusy(true);
@@ -85,7 +87,7 @@ function TrustedFolder({
 						names.provider,
 						names.account
 							? t("agents.folderTrust.account", { account: names.account })
-							: t(ownLogin),
+							: t(OWN_LOGINS[grant.provider] ?? "agents.folderTrust.ownLogin"),
 						grant.phone
 							? t("settings.trustedFolders.onPhone", { date, phone: grant.phone.name })
 							: t("settings.trustedFolders.on", { date }),

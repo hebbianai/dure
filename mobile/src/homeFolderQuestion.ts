@@ -113,12 +113,15 @@ const EFFECTS: Readonly<Record<string, string>> = {
 	codex: "home.folderAsk.effectCodex",
 };
 
-/** Codex's accounts take their trust from the person's own login. */
+/** What to add for the person's own login, where accounts take their trust from it. */
+const OWN_LOGIN_EFFECTS: Readonly<Record<string, string>> = {
+	codex: "home.folderAsk.effectCodexOwnLogin",
+};
+
 function trustEffect({ provider_id, account }: HubFolderQuestion, provider: string): string {
 	const effect = t(EFFECTS[provider_id] ?? "home.folderAsk.effect", { provider });
-	return provider_id === "codex" && !account
-		? t("home.folderAsk.effectCodexOwnLogin", { effect })
-		: effect;
+	const ownLogin = account ? undefined : OWN_LOGIN_EFFECTS[provider_id];
+	return ownLogin ? t(ownLogin, { effect }) : effect;
 }
 
 /** The path whole, on a new line only after a folder, not inside a name. */
