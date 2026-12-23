@@ -602,7 +602,9 @@ describe("headless runtime command", () => {
       reasonCode: "controller_input_pending" });
     const output = formatAgentRuntimeCommand(report);
     expect(output).toContain("agent_runtime_source_busy (controller_input_pending): The session has typed input that was not submitted.");
-    expect(output).toContain("Nothing was stopped or switched.");
+    // Each change says what it didn't do (#2662).
+    expect(output).toContain(action === "switch" ? "Nothing was stopped or switched." : "Nothing was stopped. ");
+    if (action === "hibernate") expect(output).not.toContain("switched");
     expect(output).not.toContain("the backend rejected the request");
   });
 
