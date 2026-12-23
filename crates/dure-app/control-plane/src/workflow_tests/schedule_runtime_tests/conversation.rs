@@ -171,6 +171,7 @@ async fn queued_input_behind_a_failed_login_waits_on_that_error() {
     let login = || {
         Some(crate::runtime_login_failures::LoginFailure {
             reason_code: "managed_provider_credential_unavailable".into(),
+            check: None,
         })
     };
     let mut queued = idle.clone();
@@ -191,6 +192,7 @@ async fn queued_input_behind_a_failed_login_waits_on_that_error() {
             attention: ConversationAttention::Error,
             login_wait: Some(crate::runtime_login_failures::LoginWait {
                 reason_code: "managed_provider_credential_unavailable".into(),
+                check: None,
                 attention_id: "login:managed_provider_credential_unavailable:message-2".into(),
             }),
             ..before.clone()

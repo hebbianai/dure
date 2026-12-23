@@ -490,6 +490,7 @@ async fn an_old_failure_of_an_agent_seen_starting_is_not_announced() {
         turn_completed_sequence: "0".to_owned(),
         background_work: None,
         reason_code: None,
+        reason_check: None,
     };
     let starting = shows(ActivityLifecycle::Starting, None);
     let old = shows(ActivityLifecycle::Running, Some("h-1"));

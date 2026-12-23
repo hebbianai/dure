@@ -85,6 +85,7 @@ fn reading(
         turn_completed_sequence: turn_completed_sequence.into(),
         background_work: None,
         reason_code: None,
+        reason_check: None,
     }
 }
 
