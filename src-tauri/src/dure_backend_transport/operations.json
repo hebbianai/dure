@@ -123,6 +123,7 @@
 		"phone_hub.notice_receipt": "phone_hub.v1",
 		"phone_hub.notify": "phone_hub.v1",
 		"phone_hub.pair": "phone_hub.v1",
+		"phone_hub.phone_answers": "phone_hub.v1",
 		"phone_hub.revoke": "phone_hub.v1",
 		"phone_hub.start_over": "phone_hub.v1",
 		"phone_hub.status": "phone_hub.v1",

@@ -91,6 +91,7 @@ mod recovery;
 mod registrations;
 mod removals;
 mod screen;
+mod signed_answers;
 mod team_ops;
 mod team_switch;
 #[cfg(test)]
@@ -249,6 +250,9 @@ const TEAM_TRIAL: &str = "phone_hub.team_trial";
 /// A computer tells a full Host's own hub the person's alert rules, which no
 /// screen tells it (#2247).
 const ALERT_RULES: &str = "phone_hub.alert_rules";
+/// A computer tells a full Host's own hub whether one of its phones may answer
+/// for the person, signed by that computer's app (`signed_answers.rs`, #3460).
+const PHONE_ANSWERS: &str = "phone_hub.phone_answers";
 
 /// Refused: a full Host's own hub where an app's home is, or in a Dure home
 /// an app has used, whose identity its phones may already trust. That app
@@ -260,11 +264,12 @@ const HOST_HOME: &str = "phone_hub_home_is_a_host_hub";
 const CODES_ONLY: &str = "phone_hub_pairs_by_code";
 /// Refused: giving up the phones of a hub whose device list is lost.
 const PHONES_UNKNOWN: &str = "phone_hub_phones_unknown";
-/// Refused: alert choices told to a hub that its screen tells them.
+/// Refused: alert choices, or whom the person allows to answer, told to a hub
+/// whose app says so itself.
 const CHOICES_FROM_SCREEN: &str = "phone_hub_choices_from_screen";
 
 /// The operations this service answers.
-pub(crate) const OPERATIONS: [&str; 20] = [
+pub(crate) const OPERATIONS: [&str; 21] = [
     STATUS,
     ENABLE,
     DISABLE,
@@ -279,6 +284,7 @@ pub(crate) const OPERATIONS: [&str; 20] = [
     TEAM_LINK_SET,
     TEAM_TRIAL,
     ALERT_RULES,
+    PHONE_ANSWERS,
     team_ops::CREATE,
     team_ops::SEAL,
     team_ops::LIST,
@@ -1151,16 +1157,19 @@ impl PhoneHubService {
             }
             DEVICES => {
                 expect_schema(body)?;
-                let mut devices = hosted(hosting)?
+                let devices = hosted(hosting)?
                     .registry
                     .list(self.push.origin().as_deref())
                     .map_err(|error| BackendDispatchError::from(error.to_string()))?;
-                if hosting.is_host() {
-                    for device in &mut devices {
-                        device.answers_allowed = None;
-                    }
-                }
                 Ok(json!({ "schemaVersion": 1, "devices": devices }))
+            }
+            PHONE_ANSWERS => {
+                let answer: signed_answers::SignedAnswer = parse(body)?;
+                if !hosting.is_host() {
+                    return Err(BackendDispatchError::from(CHOICES_FROM_SCREEN));
+                }
+                signed_answers::follow(self.home.dure_home(), hosted(hosting)?, &answer)?;
+                Ok(json!({ "schemaVersion": 1 }))
             }
             ALERT_RULES => {
                 let request: AlertRulesRequest = parse(body)?;
@@ -1643,12 +1652,6 @@ impl PhoneHubService {
         .telling_removed(Arc::clone(&hosting.untold))
         .registering_push_with(Arc::clone(&self.push))
         .saving_attachments_in(self.attachments.clone());
-        // A Host's phones are allowed by no app yet.
-        let services = if hosting.is_host() {
-            services.taking_every_phones_answers()
-        } else {
-            services
-        };
         // Dark until `notices.v1`: a phone's question reads as unknown.
         let services = if self.notices.on() {
             services.keeping_notices(Arc::clone(&self.notices.store))
@@ -2029,6 +2032,7 @@ versioned!(
     TeamTrialRequest,
     PairRequest,
     RevokeRequest,
+    signed_answers::SignedAnswer,
     AlertRequest,
     AlertToldRequest,
     AlertRulesRequest
