@@ -4,7 +4,8 @@
 //! of the app on their computer, which signs the answer with a key of its own
 //! and sends it over SSH. This hub pins the first key that tells it anything,
 //! and goes by no other from then on. An answer holds for this hub alone, and
-//! only when it is newer than the last one, so none counts twice.
+//! only when it is newer than the last one, or is that one sent again because its
+//! reply was lost: that says nothing new.
 //!
 //! Where the system can't keep a key to one app, the computer keeps it in a file
 //! only its account reads, and any program of that account could sign with it.
@@ -23,8 +24,9 @@ const FILE: &str = "hub-answers-key.json";
 
 /// Refused: it isn't signed by the key it names, or is no newer than the last.
 const INVALID: &str = "phone_answers_not_signed";
-/// Refused: another computer's app is the one this hub goes by.
-const OTHER_COMPUTER: &str = "phone_answers_other_computer";
+/// Refused: this hub goes by another app: another computer's, or this one's
+/// from before it lost its key.
+const OTHER_APP: &str = "phone_answers_other_app";
 /// Refused: no phone has connected as that device, or it was removed.
 const NO_PHONE: &str = "phone_answers_phone_unknown";
 
@@ -45,6 +47,7 @@ struct Pinned {
     key: PublicKey,
     /// When the last answer was signed, by that computer's clock.
     last_at_ms: u64,
+    last_signature: Signature,
 }
 
 pub(super) fn follow(
@@ -71,7 +74,8 @@ pub(super) fn follow(
         .transpose()
         .map_err(|error| BackendDispatchError::from(error.to_string()))?;
     match pinned {
-        Some(pinned) if pinned.key != *key => return Err(OTHER_COMPUTER.into()),
+        Some(pinned) if pinned.key != *key => return Err(OTHER_APP.into()),
+        Some(pinned) if pinned.last_signature == *signature => {}
         Some(pinned) if pinned.last_at_ms >= *at_ms => return Err(INVALID.into()),
         _ => {}
     }
@@ -79,22 +83,26 @@ pub(super) fn follow(
     let failed = |error: dure_phone_hub::identity::IdentityError| {
         BackendDispatchError::from(error.to_string())
     };
+    let no_phone = || {
+        BackendDispatchError::from(NO_PHONE).with_message("This phone is no longer paired there.")
+    };
     let phones = registry.load().map_err(failed)?;
     if !phones
         .iter()
         .any(|phone| phone.device_id == *device_id && phone.has_connected())
     {
-        return Err(NO_PHONE.into());
+        return Err(no_phone());
     }
     // First, so that an answer that was followed never counts again.
     let pinned = Pinned {
         key: *key,
         last_at_ms: *at_ms,
+        last_signature: *signature,
     };
     private_record::write(&path, &pinned).map_err(storage_failure)?;
     if registry.decide_answers(device_id, *allow).map_err(failed)? {
         Ok(())
     } else {
-        Err(NO_PHONE.into())
+        Err(no_phone())
     }
 }

@@ -390,7 +390,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.answers.more": "{count}개 더 기다리는 중",
 	"settings.mobile.answers.waiting": "아직 대신 답할 수 없습니다.",
 	"settings.mobile.answers.failed": "답을 처리하지 못했습니다. {error}",
-	"settings.mobile.answers.otherComputer": "{server}에서 어떤 폰이 답할 수 있는지는 이미 다른 컴퓨터에서 정합니다. 그 컴퓨터에서 답하세요.",
+	"settings.mobile.answers.otherApp": "{server}에서는 처음 답한 앱의 답만 받습니다. 그 앱에서 답하세요. 또는 {server}에서 {file} 파일을 지운 뒤 여기서 답하세요.",
 	"settings.mobile.devices.revoke": "등록 해제",
 	"settings.mobile.devices.revoking": "해제하는 중…",
 	"settings.mobile.removals.title": "해제 중",

@@ -123,9 +123,11 @@ async fn a_hosts_own_hub_pairs_phones_by_code_alone() {
         devices["devices"][0]["known_as"],
         serde_json::to_value(at_the_laptop()).unwrap()
     );
-    // The person's own computer asks about it, and tells this hub.
-    assert_eq!(devices["devices"][0]["answers_allowed"], false);
     assert_eq!(phone.catalog().await.layout, None);
+    // The person's own computer asks about it once it has connected, and tells
+    // this hub.
+    let devices = operation(&service, DEVICES, json!({ "schemaVersion": 1 })).await;
+    assert_eq!(devices["devices"][0]["answers_allowed"], false);
 
     for channel in ["stable", "dev"] {
         let refused = attach(&service, channel).await.expect_err("no app's");
@@ -171,7 +173,8 @@ async fn a_hosts_phone_answers_once_the_persons_app_signed_for_it() {
         refused(&service, PHONE_ANSWERS, signed(1, &server, device, true, 5)).await,
         "phone_answers_phone_unknown"
     );
-    let _phone = Phone::redeeming_as(&code, "Pixel", None).await.unwrap();
+    let phone = Phone::redeeming_as(&code, "Pixel", None).await.unwrap();
+    phone.catalog().await;
 
     let mut changed = signed(2, &server, device, false, 5);
     changed["allow"] = json!(true);
@@ -185,8 +188,11 @@ async fn a_hosts_phone_answers_once_the_persons_app_signed_for_it() {
     assert_eq!(allowed().await, false);
 
     let allow = signed(1, &server, device, true, 5);
-    operation(&service, PHONE_ANSWERS, allow.clone()).await;
-    assert_eq!(allowed().await, true);
+    // The second is the first sent again, as when its reply was lost.
+    for _ in 0..2 {
+        operation(&service, PHONE_ANSWERS, allow.clone()).await;
+        assert_eq!(allowed().await, true);
+    }
     assert_eq!(
         refused(
             &service,
@@ -194,7 +200,7 @@ async fn a_hosts_phone_answers_once_the_persons_app_signed_for_it() {
             signed(2, &server, device, false, 9)
         )
         .await,
-        "phone_answers_other_computer"
+        "phone_answers_other_app"
     );
     operation(
         &service,

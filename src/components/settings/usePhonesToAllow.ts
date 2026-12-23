@@ -67,21 +67,27 @@ export function usePhonesToAllow(asking: boolean) {
 			...refused.filter((phone) => phone.device_id !== wanted && !phone.answers_declined),
 		];
 	}, [asking, refused, wanted, onServer]);
+	// Another may have been asked about while a server took its time.
+	const takeOff = useCallback(
+		(phone: PhoneToAllow) => setOnServer((now) => (now === phone ? undefined : now)),
+		[],
+	);
 	const answered = useCallback(
-		async ({ device_id: deviceId, server }: PhoneToAllow) => {
-			if (server) return setOnServer(undefined);
+		async (phone: PhoneToAllow) => {
+			if (phone.server) return takeOff(phone);
+			const deviceId = phone.device_id;
 			// Off the card at once, whatever becomes of the next read.
 			setRefused((before) => before.filter((phone) => phone.device_id !== deviceId));
 			setWanted((now) => (now === deviceId ? undefined : now));
 			return read();
 		},
-		[read],
+		[read, takeOff],
 	);
 	/** The answer didn't get through: the phone may be gone. A server's phone is
 	 *  asked about again from Settings, which then reads the server. */
 	const failed = useCallback(
-		async ({ server }: PhoneToAllow) => (server ? setOnServer(undefined) : read()),
-		[read],
+		async (phone: PhoneToAllow) => (phone.server ? takeOff(phone) : read()),
+		[read, takeOff],
 	);
 	return { phones, answered, failed };
 }

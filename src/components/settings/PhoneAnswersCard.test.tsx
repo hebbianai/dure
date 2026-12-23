@@ -152,10 +152,15 @@ describe("the card that asks whether a phone may answer", () => {
 			t("settings.mobile.answers.titleOnServer", { phone: "Dev's phone", server: "build-box" }),
 		);
 		await pastTheHold();
-		ipc.answerOnServer.mockRejectedValueOnce({ code: "phone_answers_other_computer", message: "" });
+		ipc.answerOnServer.mockRejectedValueOnce({ code: "phone_answers_other_app", message: "" });
 		await act(async () => press(button("settings.mobile.answers.allow")));
 		expect(ipc.toast.mock.calls).toEqual([
-			[t("settings.mobile.answers.otherComputer", { server: "build-box" })],
+			[
+				t("settings.mobile.answers.otherApp", {
+					server: "build-box",
+					file: "~/.dure/phone-hub/hub-answers-key.json",
+				}),
+			],
 		]);
 		expect(failed.mock.calls).toEqual([[onServer()]]);
 		await act(async () => press(button("settings.mobile.answers.allow")));
@@ -237,7 +242,11 @@ describe("the phones that wait", () => {
 			});
 			unmount();
 			expect(result.current.phones).toEqual([{ ...device, server }, phone()]);
-			await act(async () => result.current[outcome]({ ...device, server }));
+			const [asked] = result.current.phones;
+			// Of a phone the card no longer asks about.
+			await act(async () => result.current[outcome](onServer()));
+			expect(result.current.phones[0]).toBe(asked);
+			await act(async () => result.current[outcome](asked));
 			expect(result.current.phones).toEqual([phone()]);
 		}
 	});

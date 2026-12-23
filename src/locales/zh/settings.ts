@@ -390,7 +390,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.answers.more": "还有 {count} 个在等待",
 	"settings.mobile.answers.waiting": "还不能代你回答。",
 	"settings.mobile.answers.failed": "Dure 无法处理你的回答。{error}",
-	"settings.mobile.answers.otherComputer": "哪些手机可以在 {server} 上回答，已由另一台电脑决定。请在那台电脑上回答。",
+	"settings.mobile.answers.otherApp": "{server} 只接受最先作出回答的应用的回答。请在那个应用中回答。或者在 {server} 上删除 {file}，然后在这里回答。",
 	"settings.mobile.devices.revoke": "解除登记",
 	"settings.mobile.devices.revoking": "正在解除…",
 	"settings.mobile.removals.title": "正在解除",

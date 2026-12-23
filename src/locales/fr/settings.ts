@@ -390,7 +390,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.answers.more": "{count} de plus en attente",
 	"settings.mobile.answers.waiting": "Ne peut pas encore répondre à ta place.",
 	"settings.mobile.answers.failed": "Dure n’a pas pu appliquer ta réponse. {error}",
-	"settings.mobile.answers.otherComputer": "Un autre ordinateur décide déjà quels téléphones peuvent répondre sur {server}. Réponds depuis cet autre ordinateur.",
+	"settings.mobile.answers.otherApp": "{server} n’accepte que les réponses de l’app qui a donné la première. Réponds dans cette app. Ou supprime {file} sur {server}, puis réponds ici.",
 	"settings.mobile.devices.revoke": "Retirer",
 	"settings.mobile.devices.revoking": "Retrait…",
 	"settings.mobile.removals.title": "Retrait en cours",

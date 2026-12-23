@@ -18,6 +18,7 @@ use dure_phone_hub::signed_answers::signed_bytes;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 use tauri::Manager as _;
 
 /// The phones whose codes this app drew, so the card can say where a phone came
@@ -110,6 +111,8 @@ pub(super) struct SignedAnswer {
     pub(super) signature: String,
 }
 
+static SIGNING: Mutex<()> = Mutex::new(());
+
 /// Sign, for the hub `server_id` alone, what the person answered at `now_ms`.
 fn sign(
     app_data: &Path,
@@ -118,6 +121,8 @@ fn sign(
     allow: bool,
     now_ms: u64,
 ) -> Result<SignedAnswer, String> {
+    // Of two first answers at once, both go by the one key.
+    let _one_at_a_time = SIGNING.lock().unwrap_or_else(PoisonError::into_inner);
     let kept = Kept::<Signer>::new(app_data, KEY_FILE, "the key for servers' phones");
     let known = kept.read()?.keys;
     let key = AppKey::open_or_make(app_data, |class| known.get(class).cloned())
@@ -202,6 +207,19 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(listed()[0]["drawn_here"], false, "the oldest went");
+    }
+
+    #[test]
+    fn the_first_answers_at_once_are_signed_by_one_key() {
+        let app_data = tempfile::tempdir().unwrap();
+        let first = || sign(app_data.path(), "server-1", "device_1", true, 1).unwrap();
+        let (one, other) = std::thread::scope(|scope| {
+            let one = scope.spawn(first);
+            let other = scope.spawn(first);
+            (one.join().unwrap(), other.join().unwrap())
+        });
+        assert_eq!(one.key, other.key);
+        assert_ne!(one.at_ms, other.at_ms);
     }
 
     #[test]

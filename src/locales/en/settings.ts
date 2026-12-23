@@ -393,7 +393,7 @@ export const settingsEnglishTranslations = {
 	"settings.mobile.answers.more": "{count} more waiting",
 	"settings.mobile.answers.waiting": "Can't answer for you yet.",
 	"settings.mobile.answers.failed": "Dure couldn't carry out your answer. {error}",
-	"settings.mobile.answers.otherComputer": "Another computer already decides which phones may answer on {server}. Answer there.",
+	"settings.mobile.answers.otherApp": "{server} takes answers only from the app that gave it the first one. Answer in that app. Or delete {file} on {server}, then answer here.",
 	"settings.mobile.devices.revoke": "Remove",
 	"settings.mobile.devices.revoking": "Removing…",
 	"settings.mobile.removals.title": "Still being removed",
