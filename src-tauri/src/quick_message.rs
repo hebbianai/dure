@@ -1002,6 +1002,7 @@ mod tests {
                 quick_message_resize,
                 capture::quick_message_capture,
                 capture::quick_message_capture_ask,
+                capture::quick_message_capture_settings,
                 capture::quick_message_capture_target,
             ],
         )))
@@ -1098,6 +1099,7 @@ mod tests {
                 "quick_message_capture_target",
                 "quick_message_capture",
                 "quick_message_capture_ask",
+                "quick_message_capture_settings",
             ] {
                 assert_eq!(
                     invoke(page, command, json!({})),
@@ -1115,7 +1117,11 @@ mod tests {
                 answer(&quick, "quick_message_capture_target", json!({})),
                 Ok(json!(null))
             );
-            for command in ["quick_message_capture", "quick_message_capture_ask"] {
+            for command in [
+                "quick_message_capture",
+                "quick_message_capture_ask",
+                "quick_message_capture_settings",
+            ] {
                 assert_eq!(
                     invoke(&quick, command, json!({})),
                     Err("\"unsupported_platform\"".to_owned()),

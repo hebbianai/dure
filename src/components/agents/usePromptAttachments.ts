@@ -107,11 +107,24 @@ export function usePromptAttachments<Kept extends DraftFile = DroppedFilePayload
 		/** Files brought some other way than to the field: its file picker, or
 		 * a drop elsewhere on the conversation. */
 		take,
-		/** Files the caller already read, such as a picture it took: they join
-		 * the draft at once, as files read in do, or the error says why not. */
-		takeRead(files: Kept[]) {
+		/** Files the caller reads itself, such as a picture it takes: on their
+		 * way while it does, so a Send asked for meanwhile waits for them as
+		 * for files read in, and they join the draft the same way. `null`:
+		 * the reading came to nothing, and that Send does not go; the caller
+		 * says why. */
+		takeRead(reading: Promise<Kept[] | null>) {
 			if (unavailable) onError(unavailable);
-			else if (capture.current) add(files);
+			const ticket = capture.current;
+			if (!ticket || unavailable) return;
+			ticket.pending++;
+			const settled = (files: Kept[] | null) => {
+				if (capture.current !== ticket) return;
+				if (files) add(files);
+				else ticket.submitRequested = false;
+				ticket.pending--;
+				settle((current) => current + 1);
+			};
+			void reading.then(settled, () => settled(null));
 		},
 		inputProps: broughtFiles<HTMLTextAreaElement>(take),
 	};

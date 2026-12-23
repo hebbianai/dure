@@ -116,6 +116,20 @@ pub(super) fn ask() -> bool {
     unsafe { CGRequestScreenCaptureAccess() }
 }
 
+/// Opens the system's settings on its list of the apps that may record the
+/// screen.
+pub(super) fn open_settings() -> Result<(), String> {
+    let status = Command::new("/usr/bin/open")
+        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+        .status()
+        .map_err(|error| format!("settings_open_failed: {error}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("settings_open_failed".to_owned())
+    }
+}
+
 /// Runs the system's tool, silent (`-x`), with `what` to take, into `path`.
 /// Whether it wrote a picture. Of a window (`-l`) it writes none without
 /// the permission, and says so no other way. Of a display (`-R`) macOS 15

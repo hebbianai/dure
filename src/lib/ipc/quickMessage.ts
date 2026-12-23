@@ -7,7 +7,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { emit, emitTo } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { openPrivacyPane } from "@/lib/ipc/system";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import {
 	type QuickPicture,
@@ -145,8 +144,9 @@ export const quickMessagePicture: QuickPicturePort = {
 	target: quickMessageCaptureTarget,
 	take: quickMessageCapture,
 	ask: quickMessageCaptureAsk,
+	// The box's own command: the app's general one answers full windows only.
 	openSettings: () => {
-		openPrivacyPane("Privacy_ScreenCapture").catch((error) =>
+		invoke("quick_message_capture_settings").catch((error) =>
 			console.warn("[quick-message] could not open the system's settings", error),
 		);
 	},

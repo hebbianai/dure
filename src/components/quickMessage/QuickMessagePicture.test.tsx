@@ -78,8 +78,20 @@ function slowTake() {
 	};
 }
 
+/** The box's page is hidden, or shown again, as when its window is. */
+let visibility: DocumentVisibilityState = "visible";
+async function becomes(next: DocumentVisibilityState) {
+	visibility = next;
+	await act(async () => {
+		document.dispatchEvent(new Event("visibilitychange"));
+	});
+	await settleQuickWindow();
+}
+
 beforeEach(() => {
 	rev = 0;
+	visibility = "visible";
+	vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
 	quickWindow.reset();
 	quickWindow.picture.of = timetable;
 	// Where a loss of the window's focus counts at once.
@@ -227,6 +239,51 @@ describe("the quick message box's picture (#3098)", () => {
 		expect(quickWindow.picture.take).toHaveBeenCalledTimes(1);
 		expect(quickAsks()).toEqual([{ kind: "choose", seq: 1, id: fixer.id }]);
 		expect(button()).toHaveProperty("disabled", false);
+	});
+
+	it("holds a Send pressed while the picture is taken, and sends it with the picture", async () => {
+		await show();
+		fireEvent.change(field(), { target: { value: "See this" } });
+		const answer = slowTake();
+		await press();
+		fireEvent.keyDown(field(), { key: "Enter" });
+		await settleQuickWindow();
+		expect(quickAsks().map((ask) => ask.kind)).not.toContain("send");
+		await answer(taken);
+		const kinds = quickAsks().map((ask) => ask.kind);
+		expect(kinds).toContain("attach");
+		expect(kinds.indexOf("attach")).toBeLessThan(kinds.indexOf("send"));
+		expect(kinds.filter((kind) => kind === "send")).toHaveLength(1);
+	});
+
+	it("sends nothing by itself where the picture a Send waited for was not taken", async () => {
+		await show();
+		fireEvent.change(field(), { target: { value: "See this" } });
+		const answer = slowTake();
+		await press();
+		fireEvent.keyDown(field(), { key: "Enter" });
+		await answer("failed");
+		expect(said()).toContain(t("app.quickMessage.picture.failed"));
+		expect(quickAsks().map((ask) => ask.kind)).not.toContain("send");
+		expect(quickAsks().map((ask) => ask.kind)).not.toContain("attach");
+		// The words are still the person's to send.
+		expect(field().value).toBe("See this");
+		expect(field()).toHaveProperty("readOnly", false);
+	});
+
+	it("takes no picture into the draft of a box the person closed meanwhile", async () => {
+		await show();
+		const answer = slowTake();
+		await press();
+		// Closed by the key that summons it, or by Esc.
+		await becomes("hidden");
+		await answer(taken);
+		expect(quickAsks().map((ask) => ask.kind)).not.toContain("attach");
+		// Shown again, it holds no file the main window never heard of.
+		await becomes("visible");
+		await answerQuickWindow(state({ applied: { from: quickBoxRun(), seq: 0 } }));
+		expect(screen.queryByRole("img")).toBeNull();
+		expect(screen.queryByText(/^screen-/)).toBeNull();
 	});
 
 	it("shows an image file it holds a small picture of as itself, by its name, and lets that go with the file", async () => {

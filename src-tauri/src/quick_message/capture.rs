@@ -88,30 +88,36 @@ fn ordinary(window: &Listed) -> bool {
     window.layer == 0 && window.alpha > 0.0 && window.width >= SLIVER && window.height >= SLIVER
 }
 
-/// Whether `bar` is the bar of `window`: the same app's, as wide, shorter,
-/// and laid along its top. An app in full screen keeps its title bar as a
-/// window of its own in front of the one it belongs to (72 points high on
-/// macOS 15, 68 on 26 and 27).
+/// In points: a window taller than this is no bar. An app in full screen
+/// keeps its title bar as a window of its own in front of the one it belongs
+/// to, 72 points high on macOS 15 and 68 on 26 and 27; a toolbar under it
+/// still fits.
+#[cfg(any(target_os = "macos", test))]
+const BAR: f64 = 120.0;
+
+/// Whether `bar` is the bar of `window`: the same app's, as wide, no taller
+/// than a bar, and laid along its top.
 #[cfg(any(target_os = "macos", test))]
 fn bar_of(bar: &Listed, window: &Listed) -> bool {
     let near = |a: f64, b: f64| (a - b).abs() < 1.0;
     bar.pid == window.pid
         && near(bar.x, window.x)
         && near(bar.width, window.width)
+        && bar.height <= BAR
         && bar.height < window.height
         && bar.y < window.y + 1.0
 }
 
 /// The window a person would call the one in front: the first ordinary one,
-/// or the window whose bar that is.
+/// or the window right behind it whose bar that is.
 #[cfg(any(target_os = "macos", test))]
 fn in_front(listed: &[Listed]) -> Option<&Listed> {
-    let at = listed.iter().position(ordinary)?;
-    let first = &listed[at];
-    listed[at + 1..]
-        .iter()
-        .find(|window| ordinary(window) && bar_of(first, window))
-        .or(Some(first))
+    let mut ordinary = listed.iter().filter(|window| ordinary(window));
+    let first = ordinary.next()?;
+    match ordinary.next() {
+        Some(behind) if bar_of(first, behind) => Some(behind),
+        _ => Some(first),
+    }
 }
 
 /// Whether a picture may be tried now, or why not. `said`: what the system
@@ -145,17 +151,21 @@ fn not_taken(said: bool) -> &'static str {
     }
 }
 
-/// A picture longer than this on its long edge (physical px) is halved: a 2x
-/// display's picture at 1x, still sharp, and small enough to travel to the
+/// A 2x display's picture longer than this on its long edge (physical px)
+/// is halved: at 1x it is still sharp, and small enough to travel to the
 /// main window and to an agent.
 #[cfg(any(target_os = "macos", test))]
 const HALVED_ABOVE_PX: i64 = 2560;
 
 /// The long edge to shrink a picture of this size to, or none to keep it.
+/// `points`: the long edge of what it shows, in points. A picture with
+/// about one pixel a point comes from a 1x display and is kept whatever its
+/// size: halved, its text could not be read.
 #[cfg(any(target_os = "macos", test))]
-fn fit(width: i64, height: i64) -> Option<i64> {
+fn fit(width: i64, height: i64, points: f64) -> Option<i64> {
     let long = width.max(height);
-    (long > HALVED_ABOVE_PX).then_some(long / 2)
+    let dense = long as f64 >= points * 1.5;
+    (dense && long > HALVED_ABOVE_PX).then_some(long / 2)
 }
 
 /// What a press of the box's picture button would take now, for the button
@@ -215,6 +225,26 @@ pub(crate) fn quick_message_capture_ask<R: Runtime>(
     #[cfg(target_os = "macos")]
     {
         Ok(macos::ask())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err(NOT_HERE.to_owned())
+    }
+}
+
+/// Opens the system's settings where the person allows the box's picture.
+/// Only the box itself may ask: the app's general command for the system's
+/// settings answers full windows only, and this opens the one place.
+#[tauri::command]
+pub(crate) fn quick_message_capture_settings<R: Runtime>(
+    window: WebviewWindow<R>,
+) -> Result<(), String> {
+    if !is_box(window.as_ref()) {
+        return Err(BOX_ONLY.to_owned());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::settings()
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -294,10 +324,17 @@ mod tests {
         assert_eq!(in_front(&[bar.clone(), elsewhere]), Some(&bar));
         let narrower = at_the_corner(3, 900.0, 960.0);
         assert_eq!(in_front(&[bar.clone(), narrower]), Some(&bar));
-        // A window in front of a bigger one of its app is itself in front.
+        // A window in front of a bigger one of its app is itself in front,
         let small = listed(4, 0, 400.0, 300.0);
         let big = listed(5, 0, 1200.0, 900.0);
         assert_eq!(in_front(&[small.clone(), big]), Some(&small));
+        // also one as wide along the same top that is taller than any bar,
+        let half = at_the_corner(6, 1440.0, 450.0);
+        let whole = at_the_corner(7, 1440.0, 875.0);
+        assert_eq!(in_front(&[half.clone(), whole.clone()]), Some(&half));
+        // and a bar is the bar of the window right behind it only.
+        let between = listed(8, 0, 500.0, 400.0);
+        assert_eq!(in_front(&[bar.clone(), between, document]), Some(&bar));
     }
 
     #[test]
@@ -320,15 +357,18 @@ mod tests {
     }
 
     #[test]
-    fn a_picture_past_the_bound_is_halved_and_others_are_kept() {
+    fn a_2x_picture_past_the_bound_is_halved_and_others_are_kept() {
         // A 5K display at 2x comes down to its size in points.
-        assert_eq!(fit(5120, 2880), Some(2560));
+        assert_eq!(fit(5120, 2880, 2560.0), Some(2560));
         // A window on a 2x laptop display.
-        assert_eq!(fit(3024, 1964), Some(1512));
+        assert_eq!(fit(3024, 1964, 1512.0), Some(1512));
         // A tall one: the long edge is its height.
-        assert_eq!(fit(1200, 3000), Some(1500));
-        assert_eq!(fit(2560, 1440), None);
-        assert_eq!(fit(1280, 800), None);
+        assert_eq!(fit(1200, 3000, 1500.0), Some(1500));
+        assert_eq!(fit(2560, 1440, 1280.0), None);
+        assert_eq!(fit(1280, 800, 1280.0), None);
+        // A wide display at 1x has no pixels to spare: kept, however long.
+        assert_eq!(fit(3440, 1440, 3440.0), None);
+        assert_eq!(fit(3840, 2160, 3840.0), None);
     }
 
     #[test]

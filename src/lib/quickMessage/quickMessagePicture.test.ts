@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	boxPictures,
 	quickPictureFile,
@@ -9,6 +10,11 @@ import {
 } from "@/lib/quickMessage/quickMessagePicture";
 
 const picture = { pngB64: "AQID", width: 1200, height: 800, of: { kind: "window", app: "Timetable" } };
+
+afterEach(() => {
+	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
+});
 
 describe("the quick message box's picture (#3098)", () => {
 	it("reads what a press would take: a window by its app's name, or the screen", () => {
@@ -57,10 +63,49 @@ describe("the quick message box's picture (#3098)", () => {
 		expect(quickPictureFile(read, new Date(2027, 0, 2, 0, 0, 0)).fileName).toBe("screen-2027-01-02-000000.png");
 	});
 
-	it("draws no small picture of a file that is no image the page draws", async () => {
-		await expect(smallPicture("AQID", "text/plain")).resolves.toBeUndefined();
-		await expect(smallPicture("AQID", "image/svg+xml")).resolves.toBeUndefined();
-		await expect(smallPicture("AQID", "")).resolves.toBeUndefined();
+	it("draws an image file small, its long side 256 pixels at most, and no other kind of file", async () => {
+		// The page's own image and canvas, stood in for: jsdom draws nothing.
+		const sizes = [
+			[1200, 800],
+			[90, 120],
+			[0, 0],
+		];
+		const decoded: string[] = [];
+		vi.stubGlobal(
+			"Image",
+			class {
+				src = "";
+				naturalWidth = 0;
+				naturalHeight = 0;
+				async decode() {
+					if (this.src.endsWith("broken")) throw new Error("no image");
+					decoded.push(this.src);
+					[this.naturalWidth, this.naturalHeight] = sizes[decoded.length - 1] as [number, number];
+				}
+			},
+		);
+		const drawImage = vi.fn();
+		vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage } as never);
+		vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockImplementation(function (this: HTMLCanvasElement) {
+			return `drawn:${this.width}x${this.height}`;
+		});
+
+		// Its shape kept, its long side brought down.
+		await expect(smallPicture("AQID", "image/png")).resolves.toBe("drawn:256x171");
+		expect(decoded).toEqual(["data:image/png;base64,AQID"]);
+		expect(drawImage).toHaveBeenLastCalledWith(expect.anything(), 0, 0, 256, 171);
+		// One already small is not made larger.
+		await expect(smallPicture("AQID", "image/jpeg")).resolves.toBe("drawn:90x120");
+		// One with no size, or that does not read as an image, shows by its name.
+		await expect(smallPicture("AQID", "image/webp")).resolves.toBeUndefined();
+		await expect(smallPicture("broken", "image/png")).resolves.toBeUndefined();
+		// No other kind of file is even looked at.
+		const looked = decoded.length;
+		for (const other of ["text/plain", "image/svg+xml", "application/pdf", ""]) {
+			await expect(smallPicture("AQID", other)).resolves.toBeUndefined();
+		}
+		expect(decoded).toHaveLength(looked);
+		expect(drawImage).toHaveBeenCalledTimes(2);
 	});
 
 	it("keeps a file's small picture by its id until it is dropped, and tells those who follow it", () => {

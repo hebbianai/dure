@@ -439,6 +439,7 @@ pub fn run() {
             crate::quick_message::quick_message_resize,
             crate::quick_message::capture::quick_message_capture,
             crate::quick_message::capture::quick_message_capture_ask,
+            crate::quick_message::capture::quick_message_capture_settings,
             crate::quick_message::capture::quick_message_capture_target,
             crate::dropped_files::save_temp_file,
             crate::dropped_files::save_temp_files,

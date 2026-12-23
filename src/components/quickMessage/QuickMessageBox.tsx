@@ -63,6 +63,7 @@ export function QuickMessageBox({
 	opening = false,
 	picture,
 	onTaking,
+	showing,
 }: {
 	session: QuickMessageSession;
 	/** Counts the times the box was shown: each takes the focus. */
@@ -73,6 +74,8 @@ export function QuickMessageBox({
 	picture?: QuickPicturePort;
 	/** A picture is being taken for the draft, or that ended. */
 	onTaking?(on: boolean): void;
+	/** Whether the box is on screen now. */
+	showing?(): boolean;
 }) {
 	const { mirror, state } = session;
 	const [picking, setPicking] = useState(false);
@@ -171,7 +174,8 @@ export function QuickMessageBox({
 		shown,
 		offered: recipient?.files === true,
 		to: () => session.latest().to,
-		attach: (file) => attachments.takeRead([file]),
+		showing,
+		attach: attachments.takeRead,
 		onTaking,
 	});
 

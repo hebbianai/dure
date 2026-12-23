@@ -18,6 +18,7 @@ export function useQuickMessagePicture({
 	shown,
 	offered,
 	to,
+	showing = () => true,
 	attach,
 	onTaking,
 }: {
@@ -29,8 +30,11 @@ export function useQuickMessagePicture({
 	offered: boolean;
 	/** Whom the box writes to now. */
 	to(): string | null;
-	/** Puts a picture, read already, in the draft the way a file read in goes. */
-	attach(file: ReturnType<typeof quickPictureFile>): void;
+	/** Whether the box is on screen now. */
+	showing?(): boolean;
+	/** Puts the picture being taken in the draft the way a file being read
+	 * in goes: a Send waits for it. `null`: none was taken. */
+	attach(taking: Promise<ReturnType<typeof quickPictureFile>[] | null>): void;
 	/** A picture is being taken, or that ended, the picture in the draft or
 	 * none taken. */
 	onTaking?(on: boolean): void;
@@ -43,8 +47,8 @@ export function useQuickMessagePicture({
 		setSeen(shown);
 		setNotice(undefined);
 	}
-	const now = useRef({ to, attach, onTaking });
-	now.current = { to, attach, onTaking };
+	const now = useRef({ to, showing, attach, onTaking });
+	now.current = { to, showing, attach, onTaking };
 	const busy = useRef(false);
 
 	const askOf = useCallback(() => {
@@ -55,7 +59,8 @@ export function useQuickMessagePicture({
 	}, [shown, offered, askOf]);
 
 	/** Takes the picture for the one written to now. It joins their draft,
-	 * unless the person chose another meanwhile. */
+	 * unless the person chose another or closed the box meanwhile: a
+	 * picture is for the message they are looking at. */
 	const take = useCallback(async () => {
 		const whom = now.current.to();
 		if (!port || busy.current || whom === null) return;
@@ -64,9 +69,16 @@ export function useQuickMessagePicture({
 		setNotice(undefined);
 		now.current.onTaking?.(true);
 		try {
-			const taken = await port.take();
+			const taking = port.take();
+			now.current.attach(
+				taking.then((taken) => {
+					if (typeof taken === "string") return null;
+					const theirs = now.current.to() === whom && now.current.showing();
+					return theirs ? [quickPictureFile(taken, new Date())] : [];
+				}),
+			);
+			const taken = await taking;
 			if (typeof taken === "string") setNotice(taken);
-			else if (now.current.to() === whom) now.current.attach(quickPictureFile(taken, new Date()));
 		} finally {
 			busy.current = false;
 			setTaking(false);

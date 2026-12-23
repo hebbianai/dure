@@ -43,7 +43,7 @@ impl Drop for RemoveOnDrop<'_> {
 #[cfg(target_os = "macos")]
 pub(crate) fn read_png(
     path: &std::path::Path,
-    fit: fn(i64, i64) -> Option<i64>,
+    fit: impl Fn(i64, i64) -> Option<i64>,
 ) -> Result<CapturedPng, String> {
     use base64::Engine;
 

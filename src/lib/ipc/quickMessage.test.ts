@@ -157,9 +157,11 @@ describe("quickMessagePicture", () => {
 		expect(mocks.invoke.mock.calls).toEqual(Array(3).fill(["quick_message_capture_ask"]));
 	});
 
-	it("opens the system's settings where screen recording is allowed", async () => {
+	it("opens the system's settings by the box's own command, which answers the box", async () => {
 		mocks.invoke.mockResolvedValueOnce(undefined);
 		quickMessagePicture.openSettings();
-		expect(mocks.invoke.mock.calls).toEqual([["open_privacy_pane", { pane: "Privacy_ScreenCapture" }]]);
+		// Not the app's general command for the system's settings: that one
+		// answers full windows only, and the box is none.
+		expect(mocks.invoke.mock.calls).toEqual([["quick_message_capture_settings"]]);
 	});
 });

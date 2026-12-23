@@ -264,5 +264,7 @@ export function useQuickMessageWindow(me: string): {
 		},
 		[step],
 	);
-	return { session, shown, opening, taking };
+	/** Whether the box is on screen now. */
+	const showing = useCallback(() => !hidden.current, []);
+	return { session, shown, opening, taking, showing };
 }

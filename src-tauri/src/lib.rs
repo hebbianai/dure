@@ -2342,6 +2342,7 @@ pub fn run() {
             quick_message::quick_message_resize,
             quick_message::capture::quick_message_capture,
             quick_message::capture::quick_message_capture_ask,
+            quick_message::capture::quick_message_capture_settings,
             quick_message::capture::quick_message_capture_target,
             mobile_pairing::mobile_pairing_networks,
             mobile_pairing::mobile_pairing_qr,

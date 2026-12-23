@@ -33,6 +33,11 @@ pub(super) fn ask() -> bool {
     system::ask()
 }
 
+/// Opens the system's settings where the person allows the picture.
+pub(super) fn settings() -> Result<(), String> {
+    system::open_settings()
+}
+
 fn box_number<R: Runtime>(window: &WebviewWindow<R>) -> Result<u32, String> {
     u32::try_from(window_number(window)?).map_err(|_| "window_not_ordered_in".to_owned())
 }
@@ -91,9 +96,9 @@ fn set_alpha<R: Runtime>(window: &WebviewWindow<R>, alpha: f64) -> Result<(), St
     }
 }
 
-/// The box's display as `screencapture -R` reads it: in points, from the top
-/// left of the main display.
-fn display<R: Runtime>(window: &WebviewWindow<R>) -> Result<String, String> {
+/// The box's display as `screencapture -R` reads it, in points from the top
+/// left of the main display, and its long edge in points.
+fn display<R: Runtime>(window: &WebviewWindow<R>) -> Result<(String, f64), String> {
     let monitor = window
         .current_monitor()
         .map_err(|error| format!("monitor_failed: {error}"))?
@@ -101,13 +106,14 @@ fn display<R: Runtime>(window: &WebviewWindow<R>) -> Result<String, String> {
     let scale = monitor.scale_factor();
     let at = monitor.position().to_logical::<f64>(scale);
     let size = monitor.size().to_logical::<f64>(scale);
-    Ok(format!(
+    let rect = format!(
         "{},{},{},{}",
         at.x.round(),
         at.y.round(),
         size.width.round(),
         size.height.round()
-    ))
+    );
+    Ok((rect, size.width.max(size.height)))
 }
 
 pub(super) fn take<R: Runtime>(window: &WebviewWindow<R>) -> Result<QuickPicture, String> {
@@ -120,7 +126,7 @@ pub(super) fn take<R: Runtime>(window: &WebviewWindow<R>) -> Result<QuickPicture
     let path = scratch(window)?;
     // Gone on every way out from here, a partial file included.
     let _cleanup = RemoveOnDrop(&path);
-    let of = match front {
+    let (of, points) = match front {
         // The window alone, without its shadow (`-o`): the box over it is
         // not in a window's own picture.
         Some(front) => {
@@ -128,25 +134,30 @@ pub(super) fn take<R: Runtime>(window: &WebviewWindow<R>) -> Result<QuickPicture
             if !screencapture(&what, &path)? {
                 return Err(not_taken(said).to_owned());
             }
-            CaptureTarget::Window {
+            let of = CaptureTarget::Window {
                 app: front.app.clone(),
-            }
+            };
+            (of, front.width.max(front.height))
         }
         // The display shows the box too: it is see-through for that
         // instant, and keeps its place and the keys.
         None => {
-            let rect = display(window)?;
-            set_alpha(window, 0.0)?;
-            std::thread::sleep(BOX_OUT_OF_THE_WAY);
-            let taken = screencapture(&["-R".to_owned(), rect], &path);
-            set_alpha(window, 1.0)?;
+            let (rect, points) = display(window)?;
+            let taken = set_alpha(window, 0.0).and_then(|()| {
+                std::thread::sleep(BOX_OUT_OF_THE_WAY);
+                screencapture(&["-R".to_owned(), rect], &path)
+            });
+            // Back whatever happened: a change the main thread was too busy
+            // to make in time is still on its way, and this one follows it.
+            let back = set_alpha(window, 1.0);
             if !taken? {
                 return Err(NOT_TAKEN.to_owned());
             }
-            CaptureTarget::Screen
+            back?;
+            (CaptureTarget::Screen, points)
         }
     };
-    let png = read_png(&path, fit)?;
+    let png = read_png(&path, |width, height| fit(width, height, points))?;
     Ok(QuickPicture {
         png_b64: png.png_b64,
         width: png.width,
