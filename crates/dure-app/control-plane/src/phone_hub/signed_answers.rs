@@ -8,7 +8,7 @@
 //! reply was lost: that says nothing new.
 //!
 //! Where the system can't keep a key to one app, the computer keeps it in a file
-//! only its account reads, and any program of that account could sign with it.
+//! that only its account reads.
 //!
 //! No operation changes the pinned key. A person who moves to another computer
 //! deletes [`FILE`] on the Host.
