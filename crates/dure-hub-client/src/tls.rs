@@ -62,6 +62,21 @@ pub struct TimedStream(StreamOwned<ClientConnection, TimedSocket>);
 ///     HubStream(StreamOwned::new(connection, socket))
 /// }
 /// ```
+///
+/// Here too only the type refuses:
+///
+/// ```
+/// use dure_hub_client::HubStream;
+/// use rustls::{ClientConnection, StreamOwned};
+/// use std::net::TcpStream;
+///
+/// fn unchecked(
+///     connection: ClientConnection,
+///     socket: TcpStream,
+/// ) -> (StreamOwned<ClientConnection, TcpStream>, Option<HubStream>) {
+///     (StreamOwned::new(connection, socket), None)
+/// }
+/// ```
 #[derive(Debug)]
 pub struct HubStream(StreamOwned<ClientConnection, TcpStream>);
 

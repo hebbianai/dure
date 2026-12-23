@@ -74,18 +74,20 @@ fn the_pinned_hub_reads_the_hello_and_acknowledges_it() {
     assert_eq!(seen.version, Some(ProtocolVersion::TLSv1_3));
 }
 
-/// The read that waits ends at once, not at the end of its own 20 seconds.
+/// The read that waits ends at once, not at the end of its own 20 seconds, and
+/// so does the hub's: it serves nobody who has gone.
 #[test]
 fn a_waiting_read_can_be_ended_from_another_thread() {
     let identity = Identity::generate();
     let tls = identity.serving(HUB_VERSIONS);
-    let hub = Hub::start(&start_relay(), &identity, tls, |mut tls| {
+    let (ended, end) = channel();
+    let hub = Hub::start(&start_relay(), &identity, tls, move |mut tls| {
         hello::read_hello(&mut tls).expect("a hello");
         tls.write_all(&hello::encode_ack("device-1", "").expect("encodes"))
             .and_then(|()| tls.flush())
             .expect("acknowledged");
-        // Until the client's end is gone.
         let _ = tls.read(&mut [0; 1]);
+        let _ = ended.send(());
     });
     let (mut stream, _) = greet(&hub.address);
     let closer = stream.closer().expect("a second handle");
@@ -97,7 +99,10 @@ fn a_waiting_read_can_be_ended_from_another_thread() {
 
     let outcome = waiting.join().expect("no panic");
     assert_eq!(outcome, Err(HubClientError::ConnectionLost));
+    end.recv_timeout(Duration::from_secs(10))
+        .expect("the hub's read ended while the closer is kept");
     assert!(started.elapsed() < Duration::from_secs(10));
+    drop(closer);
 }
 
 /// Whoever answers in the hub's place gets no hello to read.
