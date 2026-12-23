@@ -11,6 +11,7 @@ export const ko: Record<string, string> = {
   "agents.startFailure.notRepository": "워크트리를 만들지 못했습니다. 프로젝트 폴더를 Git 저장소로 읽을 수 없습니다.",
   "agents.startFailure.signInSameAccount": "그 계정의 로그인을 사용할 수 없습니다. 다시 로그인하세요.",
   "agents.startFailure.folderGone": "에이전트의 폴더가 더 이상 없습니다.",
+  "agents.startFailure.folderWaiting": "에이전트가 실행될 컴퓨터의 Dure에서 폴더를 신뢰할지 답하면 에이전트가 시작됩니다.",
   "agents.startFailure.chatThere": "{host}에서 {provider} 채팅 프로그램이 시작되지 않았습니다.",
   "agents.startFailure.terminalThere": "{host}의 터미널에서 {provider} 에이전트가 시작되지 않았습니다.",
   "agents.startFailure.notConnected": "{provider} 에이전트는 시작됐지만 Dure가 연결하지 못했습니다.",

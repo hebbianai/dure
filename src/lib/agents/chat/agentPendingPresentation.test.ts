@@ -6,10 +6,13 @@ import {
 	parsePendingPermissionPresentation,
 	parsePendingQuestions,
 	parsePendingReconnect,
+	pendingRequestHeading,
+	pendingRequestLine,
 	permissionSaysMore,
 	presentPendingAnswer,
 	questionSaysMore,
 } from "@/lib/agents/chat/agentPendingPresentation";
+import { t } from "@/lib/i18n";
 
 describe("agent pending-request presentation", () => {
 	it("marks every pending request with the needs-you state its agent's row shows", () => {
@@ -329,5 +332,61 @@ describe("agent pending-request presentation", () => {
 				input: { questions: [{ options: [], question: "" }] },
 			}),
 		).toBeUndefined();
+	});
+
+	it("heads a waiting request with what it asks for", () => {
+		const heading = (kind: "permission" | "question", payload: unknown) =>
+			pendingRequestHeading({ kind, payload });
+		expect(heading("permission", { toolName: "ExitPlanMode", input: {} })).toBe(
+			t("agents.chat.planApprovalTitle"),
+		);
+		expect(
+			heading("permission", {
+				presentation: { title: "Read file" },
+				toolName: "Read",
+			}),
+		).toBe("Read file");
+		// Its tool's name where its provider gave no title, and where the
+		// request names neither, that a permission is needed.
+		expect(heading("permission", { toolName: "Read" })).toBe("Read");
+		expect(heading("permission", { input: { path: "/workspace" } })).toBe(
+			t("agents.chat.permissionRequired"),
+		);
+		expect(
+			heading("question", {
+				reconnect: {
+					connector: "GitHub",
+					url: "https://chatgpt.com/apps/github/connector_1",
+				},
+			}),
+		).toBe(t("agents.chat.reconnect.title", { connector: "GitHub" }));
+		expect(
+			heading("question", {
+				input: { questions: [{ options: [], question: "Which one?" }] },
+			}),
+		).toBe(t("agents.chat.questionRequired"));
+	});
+
+	it("says that a permission is required before the title of one, where no card shows the request", () => {
+		const line = (kind: "permission" | "question", payload: unknown) => pendingRequestLine({ kind, payload });
+		const required = t("agents.chat.permissionRequired");
+		// A title alone says nothing without the card's buttons.
+		expect(line("permission", { toolName: "Bash" })).toBe(`${required} · Bash`);
+		expect(line("permission", { presentation: { title: "Read file" }, toolName: "Read" })).toBe(
+			`${required} · Read file`,
+		);
+		// Those words once where the request names nothing.
+		expect(line("permission", { input: { path: "/workspace" } })).toBe(required);
+	});
+
+	it("calls a plan, a question and a reconnection by their card's heading where no card shows them", () => {
+		const line = (kind: "permission" | "question", payload: unknown) => pendingRequestLine({ kind, payload });
+		expect(line("permission", { toolName: "ExitPlanMode", input: {} })).toBe(t("agents.chat.planApprovalTitle"));
+		expect(line("question", { input: { questions: [{ options: [], question: "Which one?" }] } })).toBe(
+			t("agents.chat.questionRequired"),
+		);
+		expect(
+			line("question", { reconnect: { connector: "GitHub", url: "https://chatgpt.com/apps/github/connector_1" } }),
+		).toBe(t("agents.chat.reconnect.title", { connector: "GitHub" }));
 	});
 });

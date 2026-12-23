@@ -37,6 +37,8 @@ const LOGIN_CODES: ReadonlySet<string> = new Set([
 const RUNTIME_NO_ROOM = "claude_conversation_runtime_no_room";
 const BRANCH_OPEN = "workspace_branch_already_checked_out";
 const FOLDER_GONE = "agent_runtime_workspace_unavailable";
+/** The start waits for the person to trust its folder (#3460). */
+export const FOLDER_WAITING = "agent_spawn_waiting_for_folder_trust";
 const NOT_A_REPOSITORY: ReadonlySet<string> = new Set([
 	"workspace_project_root_invalid",
 	"workspace_repository_unavailable",
@@ -118,6 +120,7 @@ export function startStepSentence(step: StartStepFailure, hostName: string | nul
 		return t(step.sameAccount ? "agents.startFailure.signInSameAccount" : "agents.startFailure.signIn");
 	}
 	if (errorCode === FOLDER_GONE) return t("agents.startFailure.folderGone");
+	if (errorCode === FOLDER_WAITING) return t("agents.startFailure.folderWaiting");
 	if (stage === "worktree") return worktreeSentence(step, t);
 	if (stage === "prompt_delivery" || stage === "structured_prompt_delivery") {
 		return t("agents.startFailure.messageNotDelivered");

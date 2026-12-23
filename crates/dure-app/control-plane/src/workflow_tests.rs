@@ -1608,6 +1608,7 @@ async fn fixture_with_source_launch_authority(
         pull_requests: crate::pull_requests::PullRequestService::on_path(),
         hmux_identity,
         agent_mutes: crate::agent_mute::AgentMutes::new(Arc::clone(&store)),
+        folder_questions: Default::default(),
         store,
         credential_profiles,
         structured_runtimes: Arc::new(
@@ -1907,6 +1908,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         pull_requests: crate::pull_requests::PullRequestService::on_path(),
         hmux_identity: state.hmux_identity.clone(),
         agent_mutes: crate::agent_mute::AgentMutes::new(Arc::clone(&store)),
+        folder_questions: Default::default(),
         store,
         credential_profiles,
         structured_runtimes: Arc::new(

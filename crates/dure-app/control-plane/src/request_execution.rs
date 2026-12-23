@@ -8,7 +8,7 @@ use tokio::time::{sleep, timeout};
 
 use crate::{
     account_usage, agent_conversation_api, agent_spawn_discard, client_link, client_outbox,
-    storage_api,
+    folder_questions, storage_api,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -101,6 +101,7 @@ pub(super) fn policy_for(
         | "agent_spawn.start"
         | "agent_spawn.apply"
         | agent_spawn_discard::OPERATION
+        | folder_questions::SETTLE
         | "agent_runtime.native_rehost.reconcile"
         | "agent_runtime.native_resume.publish"
         | "agent_runtime.project_move.apply.v1"
@@ -315,6 +316,7 @@ mod tests {
             "dispatch.stop.apply",
             "agent_spawn.apply",
             agent_spawn_discard::OPERATION,
+            folder_questions::SETTLE,
             "agent_runtime.native_rehost.reconcile",
             "agent_runtime.native_resume.publish",
             "agent_runtime.project_move.apply.v1",

@@ -1,11 +1,12 @@
 // A Run that never got its agent running (#3532): what its record on the
 // backend says, and its two ways out. Trying again goes on with the same Run;
 // removing ends it, and its worktree and branch stay.
-import type { StartStepFailure } from "@/lib/agents/startStepWords";
+import { FOLDER_WAITING, type StartStepFailure } from "@/lib/agents/startStepWords";
 import { t } from "@/lib/i18n";
 import { createRunRequester, invalidRunReceipt, parseReceiptLifecycle } from "@/lib/ipc/dureAgentRun";
 import { dureBackendCapabilityMissing, dureBackendRefused } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import { FOLDER_TRUST_DECLINED } from "@/lib/ipc/dureFolderQuestions";
 import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord } from "@/lib/payloadGuards";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
@@ -39,9 +40,9 @@ type StartReading =
  * a provider can download that provider's program, which takes minutes. */
 const CUT_OFF_MS = 10 * 60_000;
 
-/** How a Run ends that was removed. Removing it again finishes what an
- * interrupted removal left. */
-const DISCARDED = "agent_spawn_discarded";
+/** How a Run ends that was removed, or whose folder the person didn't trust.
+ * Removing it again finishes what an interrupted removal left. */
+const ENDED: ReadonlySet<unknown> = new Set(["agent_spawn_discarded", FOLDER_TRUST_DECLINED]);
 
 /** The steps before the agent's runtime is recorded. A later one failed with
  * the agent running. */
@@ -95,13 +96,15 @@ function readingOf(
 	let step: StartStepFailure | undefined;
 	if (lifecycle.state === "retry_required") {
 		if (!BEFORE_RUNTIME.has(lifecycle.recovery.stage)) return { is: "other" };
+		// Its card asks the person (#3460), and their answer starts or ends it.
+		if (lifecycle.recovery.errorCode === FOLDER_WAITING) return { is: "starting" };
 		step = failedStep(lifecycle.recovery, request);
 	} else if (lifecycle.state === "applying" || lifecycle.state === "inspect_before_retry") {
 		if (nowMs - Number(receipt.updatedAtMs) < CUT_OFF_MS) return { is: "starting" };
 		const completed = Array.isArray(receipt.completed) ? receipt.completed : [];
 		// Past its launch, its agent has a runtime.
 		if (completed.some((each) => /^(runtime|structured)_launch$/.test(String(asRecord(each)?.stage)))) return { is: "other" };
-	} else if (lifecycle.state !== "failed" || lifecycle.terminalCode !== DISCARDED) return { is: "other" };
+	} else if (lifecycle.state !== "failed" || !ENDED.has(lifecycle.terminalCode)) return { is: "other" };
 	const kept = asRecord(result.conversation);
 	const note =
 		typeof kept?.conversation === "string" && position(kept.seq) ? { conversation: kept.conversation, seq: kept.seq } : undefined;

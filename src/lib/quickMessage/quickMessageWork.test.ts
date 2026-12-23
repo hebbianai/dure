@@ -28,20 +28,35 @@ vi.mock("@/lib/team/direct/appDirectConversations", () => {
 	};
 });
 
+/** What bringing an agent's pane forward did, in order. */
+const forward = vi.hoisted(() => ({ did: [] as string[], revealed: true }));
+vi.mock("@/lib/workspace/window/bringWindowForward", () => ({
+	bringWindowForward: async () => void forward.did.push("window forward"),
+}));
+vi.mock("@/lib/agents/nextUpNavigation", async (original) => ({
+	...(await original<object>()),
+	revealAgent: (agentId: string) => {
+		forward.did.push(`pane of ${agentId}`);
+		return forward.revealed;
+	},
+}));
+
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { agentPinKey } from "@/lib/agents/agentPin";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { agentTitle } from "@/lib/agents/agentTitle";
+import { publishConversationPlace } from "@/lib/agents/chat/conversationPresentationState";
 import { nativeAgentChatDraftIdentity } from "@/lib/agents/chat/nativeAgentChat";
 import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
 import { useQuickPrompt } from "@/lib/quickMessage/quickMessagePrompt";
-import { followQuickTargets, readQuickTargets } from "@/lib/quickMessage/quickMessageWork";
+import { followQuickTargets, openAgentPane, readQuickTargets } from "@/lib/quickMessage/quickMessageWork";
 import { draftPlace } from "@/lib/team/composerDrafts";
 import { conversationKey } from "@/lib/team/teamModel";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { useStore } from "@/store";
 import { agentFixture, managedAgentFixture, managedBindingFixture, stopFenceFixture } from "@/test/agentFixtures";
-import type { Agent } from "@/types";
+import type { Agent, Project } from "@/types";
 
 /** The agent `id` as the backend `profile` runs it. */
 function agent(id: string, profile: string): Agent {
@@ -298,5 +313,164 @@ describe("the quick message box's recipients (#3098)", () => {
 		stop();
 		useStore.setState({ sessionAgentRuntimeState: { [codex.sessionId]: running } });
 		expect(changed).toHaveBeenCalledOnce();
+	});
+});
+
+/** A local Chat agent the person has no conversation with: Work shows its
+ * own work, and its column there is its Chat composer. */
+const chatty = agentFixture({
+	id: "chatty",
+	name: "chatty",
+	provider: "claude",
+	sessionId: "session-chatty",
+	interactionProfile: {
+		schemaVersion: 1,
+		kind: "structured_protocol",
+		backendProfileId: "local",
+		interactionSessionId: "interaction-chatty",
+	},
+});
+const CHATTY = "local\nchatty";
+/** The project it runs in, on this computer. */
+const project = { id: chatty.projectId, name: "api", path: "/repo", kind: "local" } as Project;
+/** Chatty as the app's watcher shows it; nothing while it is unobserved. */
+const chattyIs = (state?: AgentDisplayState) => useAgentAttention.setState({ displayStates: state ? { chatty: state } : {} });
+/** Its recipient, as the box that writes to `chosen` lists it. */
+const chattyTarget = (chosen?: string) => readQuickTargets(chosen).find((each) => each.agentId === "chatty");
+
+describe("a Chat agent among the quick message box's recipients (#3098)", () => {
+	const initial = useStore.getState();
+	beforeEach(() => {
+		useStore.setState({ agents: [chatty], projects: [project] });
+		chattyIs("waiting");
+	});
+	afterEach(() => {
+		useStore.setState({ projects: initial.projects, sshHosts: initial.sshHosts, pinnedPanes: initial.pinnedPanes });
+		publishConversationPlace("chatty", undefined);
+	});
+
+	it("is written to through its Chat composer, whatever its session says of Send, and reads no session to be listed", () => {
+		// Waiting, working, waiting on an approval or an answer, a turn that
+		// failed, signed out, connecting: its column in Work shows the Chat
+		// composer for each, and only that composer says whether it sends.
+		for (const state of ["waiting", "working", "blocked", "input", "error", "signedOut", "connecting"] as const) {
+			chattyIs(state);
+			expect(chattyTarget()).toMatchObject({
+				recipient: { id: CHATTY, kind: "prompt", files: true },
+				prompt: {
+					agentId: "chatty",
+					sessionId: "session-chatty",
+					draft: { agentId: "chatty", backendProfileId: "local", interactionSessionId: "interaction-chatty" },
+					read: "",
+					files: true,
+					chat: true,
+				},
+			});
+			expect(chattyTarget()?.place).toBeUndefined();
+		}
+		// No read of a conversation refuses it: it has no terminal to show alone.
+		useQuickPrompt.getState().refuse(CHATTY, "");
+		expect(chattyTarget()?.recipient.kind).toBe("prompt");
+	});
+
+	it("opens in Dure once its runtime ended, where Work still lists it, also for the box that wrote to it", () => {
+		// Work leaves an ended agent out of its list, but for one the person
+		// pinned.
+		chattyIs("exited");
+		expect(chattyTarget()).toBeUndefined();
+		expect(chattyTarget(CHATTY)).toBeUndefined();
+		useStore.setState({ pinnedPanes: { [agentPinKey("local", "chatty")]: true } });
+		for (const chosen of [undefined, CHATTY]) {
+			expect(chattyTarget(chosen)).toMatchObject({ recipient: { id: CHATTY, kind: "opensInDure", files: false } });
+			expect(chattyTarget(chosen)?.prompt).toBeUndefined();
+		}
+		// Started again, it is the recipient it was.
+		chattyIs("waiting");
+		expect(chattyTarget()?.recipient.kind).toBe("prompt");
+	});
+
+	it("is kept by the box that writes to it while nothing says how it is, and offered to nobody else", () => {
+		for (const state of [undefined, "unknown"] as const) {
+			chattyIs(state);
+			expect(chattyTarget()).toMatchObject({ recipient: { kind: "opensInDure", files: false } });
+			expect(chattyTarget()?.prompt).toBeUndefined();
+			expect(chattyTarget(CHATTY)).toMatchObject({
+				recipient: { kind: "prompt", files: true },
+				prompt: { agentId: "chatty", chat: true },
+			});
+			// Another's box keeps nothing of it.
+			expect(chattyTarget("local\nlead")?.recipient.kind).toBe("opensInDure");
+		}
+	});
+
+	it("opens in Dure once its draft left this window with its pane, also for the box that wrote to it", () => {
+		const transfer = {} as never;
+		// On its way, the draft is still this window's composer's.
+		useStore.setState({ chatDraftMoves: { chatty: { role: "source", transfer } } });
+		expect(chattyTarget()?.recipient.kind).toBe("prompt");
+		useStore.setState({ chatDraftMoves: { chatty: { role: "departed", transfer } } });
+		for (const chosen of [undefined, CHATTY]) {
+			expect(chattyTarget(chosen)).toMatchObject({ recipient: { kind: "opensInDure", files: false } });
+			expect(chattyTarget(chosen)?.prompt).toBeUndefined();
+		}
+	});
+
+	it("takes files where it runs, and none in a cloud or where nothing says where it runs", () => {
+		expect(chattyTarget()).toMatchObject({ recipient: { kind: "prompt", files: true }, prompt: { files: true } });
+		// Its conversation runs in a cloud, as its session said once read.
+		publishConversationPlace("chatty", "cloud");
+		expect(chattyTarget()).toMatchObject({ recipient: { kind: "prompt", files: false }, prompt: { files: false } });
+		publishConversationPlace("chatty", undefined);
+		// The app has no project of it.
+		useStore.setState({ projects: [] });
+		expect(chattyTarget()).toMatchObject({ recipient: { kind: "prompt", files: false }, prompt: { files: false } });
+	});
+
+	it("is followed as its composer comes or goes: with how it is, with its draft, and with where its files go", () => {
+		const changed = vi.fn();
+		const stop = followQuickTargets(changed);
+		const told = (change: () => void) => {
+			changed.mockClear();
+			change();
+			return changed.mock.calls.length > 0;
+		};
+		// Its runtime ended; nothing says how it is; it is back.
+		expect(told(() => chattyIs("exited"))).toBe(true);
+		expect(told(() => chattyIs())).toBe(true);
+		expect(told(() => chattyIs("working"))).toBe(true);
+		// Its draft left with its pane.
+		const transfer = {} as never;
+		expect(told(() => useStore.setState({ chatDraftMoves: { chatty: { role: "source", transfer } } }))).toBe(false);
+		expect(told(() => useStore.setState({ chatDraftMoves: { chatty: { role: "departed", transfer } } }))).toBe(true);
+		expect(told(() => useStore.setState({ chatDraftMoves: {} }))).toBe(true);
+		// Its conversation turned out to run in a cloud, which takes no files.
+		expect(told(() => publishConversationPlace("chatty", "cloud"))).toBe(true);
+		expect(chattyTarget()?.recipient.files).toBe(false);
+		// The Hosts changed, and nothing of where its files go did.
+		expect(told(() => useStore.setState({ sshHosts: [] }))).toBe(false);
+		publishConversationPlace("chatty", undefined);
+		// Gone with how it is and back with its draft: told both times.
+		chattyIs("exited");
+		useStore.setState({ chatDraftMoves: { chatty: { role: "departed", transfer } } });
+		chattyIs("waiting");
+		expect(chattyTarget()?.recipient.kind).toBe("opensInDure");
+		expect(told(() => useStore.setState({ chatDraftMoves: {} }))).toBe(true);
+		expect(chattyTarget()?.recipient.kind).toBe("prompt");
+		stop();
+		expect(told(() => chattyIs("exited"))).toBe(false);
+	});
+});
+
+describe("an agent's pane, opened from the quick message box (#3098)", () => {
+	it("brings this window forward first, then shows the agent's pane, and says whether there was a place for one", async () => {
+		forward.did = [];
+		expect(await openAgentPane("chatty")).toBe(true);
+		expect(forward.did).toEqual(["window forward", "pane of chatty"]);
+		forward.revealed = false;
+		try {
+			expect(await openAgentPane("gone")).toBe(false);
+		} finally {
+			forward.revealed = true;
+		}
 	});
 });

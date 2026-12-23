@@ -407,6 +407,8 @@ mod tests {
             [
                 "agent_runtime.native_session.resolve.v1",
                 "agent_spawn.cloud_environments",
+                "agent_spawn.folder_question.settle",
+                "agent_spawn.folder_questions",
                 "client_link.consent.ask",
                 "client_link.consent.put",
                 "client_link.consent.remove",

@@ -19,8 +19,9 @@ export const QUICK_MESSAGE_SHOWN_EVENT = "quick-message:shown";
 /** How the box writes to an agent, as Work's screen decides it
  * (workRowBox): into their conversation (`message`), with the first words
  * that open it (`first`), as a prompt through the agent's own composer,
- * which the main window runs for it (`prompt`), or not at all: Work shows
- * that agent no composer, or one the box can't run (`opensInDure`). */
+ * which the main window runs for it (`prompt`: a terminal agent's, or a
+ * Chat agent's), or not at all: Work shows that agent no composer, or one
+ * the box can't run (`opensInDure`). */
 export type QuickRecipientKind = "message" | "first" | "prompt" | "opensInDure";
 
 /** One of Work's rows, as the box's picker lists it. */
@@ -60,12 +61,22 @@ export interface QuickDraft {
 	 * the draft stays, and Send comes back by itself. In the composer's own
 	 * words; empty where it says so elsewhere, or has not said yet. */
 	held?: string;
+	/** The words `held` is said of, where it is said of the words alone (they
+	 * name what is not sent as a message): other words the person types in
+	 * the box go to the composer with a Send, and it answers for those. */
+	heldForWords?: string;
 	/** What that composer says of a send, or of files, that failed. */
 	failure?: QuickFailure;
 	/** That composer's draft takes no edit for now (it is on its way between
 	 * this window and another): the box's field is read-only and Send is
 	 * off, as the composer's are, with no words for it. */
 	readOnly?: true;
+	/** What only Dure can do for this recipient now, in words: the box shows
+	 * that one line with a button that opens Dure on the recipient
+	 * (`openInDure`). Send is on or off by `held`, as without it: on while the
+	 * agent waits for an approval or an answer, off where the composer takes
+	 * nothing until Dure has acted. */
+	inDure?: string;
 }
 
 /** A failure as the agent's composer words it (ActionErrorPresentation):
@@ -104,8 +115,11 @@ export interface QuickMessageState {
 	 * box wrote since are not in `draft` yet, and `draft` is what stands after
 	 * it, also where it took none of that edit's words (`readOnly`, or a send
 	 * of it on its way). `unwritten` where those words had nobody to be kept
-	 * for, the one they were for no longer chosen: only the box has them. */
-	applied: { from: string; seq: number; unwritten?: true };
+	 * for, the one they were for no longer chosen: only the box has them.
+	 * `refused` where none were written because another changed the draft's
+	 * words since the state they were typed on: the box takes the draft as it
+	 * stands at once, though the person typed on. */
+	applied: { from: string; seq: number; unwritten?: true; refused?: true };
 }
 
 /** A file the box read in, with its bytes, by the box's own id for it: the
@@ -130,14 +144,19 @@ export interface QuickStateRef {
  * done, so nothing lands in another's draft. `on` is the state the box had
  * taken its words from when it was done: what was done on a state from
  * before the box was last shown, or on another main window's, was done to
- * what the box still showed of then, and changes no draft. `opening`
+ * what the box still showed of then, and changes no draft. Nor do words
+ * typed on a state from before another than the box changed the draft's
+ * words: written, they would take that change away. A write `after` is of
+ * words typed for one just chosen, before the box was told what that one's
+ * draft holds: they go after whatever it holds, on a line of their own,
+ * which takes nothing away whatever state they were typed on. `opening`
  * counts the box's showings: it says that it opened once more while a
  * showing goes unanswered, with the same number. */
 export type QuickMessageIntent = { from: string; on: QuickStateRef } & (
 	| { kind: "opened"; opening: number }
 	| { kind: "closed" }
 	| { kind: "choose"; seq: number; id: string }
-	| { kind: "write"; seq: number; to: string; body: string }
+	| { kind: "write"; seq: number; to: string; body: string; after?: true }
 	| { kind: "send"; seq: number; to: string; body: string }
 	| { kind: "attach"; seq: number; to: string; files: QuickFileAdded[] }
 	| { kind: "detach"; to: string; id: string }
@@ -146,6 +165,13 @@ export type QuickMessageIntent = { from: string; on: QuickStateRef } & (
 	| { kind: "openInDure"; id: string }
 	| { kind: "newAgent" }
 );
+
+/** Words typed without sight of a draft, put after what it holds, on a line
+ * of their own. */
+export function quickWordsAfter(held: string, typed: string): string {
+	if (held === "") return typed;
+	return `${held}${held.endsWith("\n") ? "" : "\n"}${typed}`;
+}
 
 type Unnamed<Intent> = Intent extends unknown ? Omit<Intent, "from" | "on"> : never;
 /** What the box asks, before it names its run and the state it asks on. */
@@ -239,9 +265,11 @@ function readDraft(value: unknown): QuickDraft | undefined {
 	const quote = draft.quote === undefined ? undefined : readQuote(draft.quote);
 	if ((draft.notice !== undefined && !notice) || (draft.quote !== undefined && !quote)) return undefined;
 	if (draft.held !== undefined && !text(draft.held)) return undefined;
+	if (draft.heldForWords !== undefined && !text(draft.heldForWords)) return undefined;
 	const failure = draft.failure === undefined ? undefined : readFailure(draft.failure);
 	if (draft.failure !== undefined && !failure) return undefined;
 	if (draft.readOnly !== undefined && draft.readOnly !== true) return undefined;
+	if (draft.inDure !== undefined && !text(draft.inDure)) return undefined;
 	return {
 		body: draft.body,
 		files,
@@ -249,8 +277,12 @@ function readDraft(value: unknown): QuickDraft | undefined {
 		...(notice ? { notice } : {}),
 		...(quote ? { quote } : {}),
 		...(draft.held === undefined ? {} : { held: draft.held }),
+		// Of no hold, it says nothing.
+		...(draft.held !== undefined && draft.heldForWords !== undefined ? { heldForWords: draft.heldForWords } : {}),
 		...(failure ? { failure } : {}),
 		...(draft.readOnly ? { readOnly: true as const } : {}),
+		// A line with no words is no line: the button says nothing alone.
+		...(draft.inDure ? { inDure: draft.inDure } : {}),
 	};
 }
 
@@ -262,6 +294,7 @@ export function readQuickMessageState(value: unknown): QuickMessageState | undef
 	const applied = fields(state.applied);
 	if (!recipients || !applied || !text(applied.from) || !count(applied.seq)) return undefined;
 	if (applied.unwritten !== undefined && applied.unwritten !== true) return undefined;
+	if (applied.refused !== undefined && applied.refused !== true) return undefined;
 	if (state.chosen !== null && !text(state.chosen)) return undefined;
 	const draft = state.draft === null ? null : readDraft(state.draft);
 	if (draft === undefined) return undefined;
@@ -274,7 +307,12 @@ export function readQuickMessageState(value: unknown): QuickMessageState | undef
 		recipients,
 		chosen: state.chosen,
 		draft,
-		applied: { from: applied.from, seq: applied.seq, ...(applied.unwritten ? { unwritten: true as const } : {}) },
+		applied: {
+			from: applied.from,
+			seq: applied.seq,
+			...(applied.unwritten ? { unwritten: true as const } : {}),
+			...(applied.refused ? { refused: true as const } : {}),
+		},
 	};
 }
 
@@ -304,10 +342,14 @@ export function readQuickMessageIntent(value: unknown): QuickMessageIntent | und
 				? { from, on, kind: "choose", seq: intent.seq, id: intent.id }
 				: undefined;
 		case "write":
-		case "send":
-			return count(intent.seq) && text(intent.to) && text(intent.body)
-				? { from, on, kind: intent.kind, seq: intent.seq, to: intent.to, body: intent.body }
-				: undefined;
+		case "send": {
+			if (!count(intent.seq) || !text(intent.to) || !text(intent.body)) return undefined;
+			const words = { from, on, seq: intent.seq, to: intent.to, body: intent.body };
+			if (intent.kind === "send" || intent.after === undefined) return { ...words, kind: intent.kind };
+			// Words to go after a draft are not written in its place: one that
+			// does not say plainly which it is, is dropped.
+			return intent.after === true ? { ...words, kind: "write", after: true } : undefined;
+		}
 		case "attach": {
 			const files = every(intent.files, readAdded);
 			return count(intent.seq) && text(intent.to) && files
