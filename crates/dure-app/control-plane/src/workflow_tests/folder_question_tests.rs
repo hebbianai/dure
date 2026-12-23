@@ -633,8 +633,10 @@ async fn a_codex_start_waits_on_its_own_settings() {
     let launched = settle(state, &asked[0], "go_on").await.unwrap();
     assert_eq!(launched["receipt"]["state"], "succeeded", "{launched}");
     choice("untrusted");
+    *on.launcher.outcomes.lock().unwrap() = [LaunchOutcome::Succeed].into();
     start(state, codex("chosen")).await.unwrap();
     assert!(questions(state).await.is_empty());
+    assert_eq!(on.launcher.requests().len(), 2);
 }
 
 /// Nobody is asked about a folder Dure just made: only that one is trusted, and
