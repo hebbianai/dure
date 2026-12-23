@@ -1,4 +1,5 @@
 import {
+	EXPLICIT_RUNTIME_INSPECTION_LIMIT,
 	observeRuntimeChange,
 	observeRuntimeConvergence,
 	sendOnceMoreForANewLogin,
@@ -588,8 +589,6 @@ type RestartableClosedAgentRuntimeInspection = ClosedAgentRuntimeInspection & {
 	stage: "stopped";
 	source: NonNullable<ClosedAgentRuntimeInspection["source"]>;
 };
-
-const EXPLICIT_RUNTIME_INSPECTION_LIMIT = 4;
 
 export const recoverStructuredAgentRuntimeProjection =
 	createStructuredAgentRuntimeProjectionRecovery({

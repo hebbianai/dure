@@ -1,3 +1,7 @@
+import {
+	EXPLICIT_RUNTIME_INSPECTION_LIMIT,
+	observeRuntimeChange,
+} from "@/lib/agents/agentRuntimeConvergence";
 import { agentRuntimeWorkspaceRepairMatches } from "@/lib/agents/agentRuntimeReplacementTarget";
 import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
 import {
@@ -9,18 +13,14 @@ import {
 	createAgentProjectMoveClient,
 } from "@/lib/ipc/dureAgentProjectMove";
 import { createDureAgentRuntimeClient } from "@/lib/ipc/dureAgentRuntime";
-import {
-	DureBackendRequestError,
-	resolveSelectedDureBackendRouteAuthority,
-} from "@/lib/ipc/dureBackend";
+import { resolveSelectedDureBackendRouteAuthority } from "@/lib/ipc/dureBackend";
 import { sameDureBackendRouteTarget } from "@/lib/ipc/dureBackendRoute";
 import type { PreparedAgentProjectMove } from "./agentProjectMoveTypes";
 import { convergeManagedAgentRehost } from "@/lib/sessions/managed/managedAgentRehostConvergence";
 import { useStore } from "@/store";
 import { agentProjectMoveChange } from "../../../cli/lib/contracts/agent-project-move.mjs";
 
-/** A refusal known not to have submitted the reviewed operation: a local one,
- * or the backend's own when the Agent's runtime then read as it was. */
+/** A local refusal, known not to have submitted the reviewed operation. */
 class AgentProjectMoveRefusal extends Error {
 	readonly submitted = false;
 	constructor(
@@ -181,16 +181,18 @@ export async function prepareAgentProjectMove(
 			try {
 				await client.apply(plan, mutationAuthority);
 			} catch (error) {
-				const { outcome } = await check(plan).catch(() => ({ outcome: "unknown" as const }));
-				if (outcome === "completed") return;
-				// Only the backend's own answer says no request is still on its way.
-				if (
-					outcome === "not_changed" &&
-					error instanceof DureBackendRequestError &&
-					error.failure.kind === "operation"
-				)
-					throw new AgentProjectMoveRefusal(error.code, error.details);
-				throw error;
+				// What became of the move, by the classifier `dure runs move`
+				// reads it with: done, or refused with the runtime still as it
+				// was, which started nothing (#2662). `check` makes each read on
+				// the route it resolves, with the move's own change.
+				await observeRuntimeChange(
+					{ inspectChange: () => check(plan) },
+					{ agentId, routeAuthority: authority },
+					agentProjectMoveChange(plan),
+					error,
+					EXPLICIT_RUNTIME_INSPECTION_LIMIT,
+				);
+				return;
 			}
 			if ((await check(plan)).outcome !== "completed")
 				throw new Error("client_project_move_unconfirmed");
