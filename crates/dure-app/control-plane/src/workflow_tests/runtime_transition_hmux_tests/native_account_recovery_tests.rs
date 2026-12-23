@@ -25,14 +25,7 @@ pub(super) struct NativeRecovery {
 /// A running terminal Agent on account A of a recovery pool [A, B], whose
 /// Host knows its conversation.
 async fn native_recovery(key: &str) -> NativeRecovery {
-    native_recovery_claiming(key, Some(CONVERSATION)).await
-}
-
-/// `native_recovery` whose source session was launched resuming `claimed`,
-/// which makes it that conversation's writer; with `None` it claims none,
-/// and its Host still learns the conversation from the provider's report.
-async fn native_recovery_claiming(key: &str, claimed: Option<&str>) -> NativeRecovery {
-    native_recovery_adopted(key, claimed, Adopted::WithItsLogin).await
+    native_recovery_adopted(key, Adopted::WithItsLogin).await
 }
 
 /// How the fixture's Agent came to own its terminal on account A.
@@ -47,12 +40,8 @@ pub(super) enum Adopted {
     ByItsIdAlone,
 }
 
-pub(super) async fn native_recovery_adopted(
-    key: &str,
-    claimed: Option<&str>,
-    adopted: Adopted,
-) -> NativeRecovery {
-    native_recovery_running(key, claimed, adopted, "#!/bin/sh\nexec sleep 300\n").await
+pub(super) async fn native_recovery_adopted(key: &str, adopted: Adopted) -> NativeRecovery {
+    native_recovery_running(key, adopted, "#!/bin/sh\nexec sleep 300\n").await
 }
 
 /// The provider of `native_recovery_reporting_status`: it also writes to its
@@ -70,13 +59,7 @@ done
 /// `native_recovery` whose provider reports its own status when told to
 /// (`program_reports`).
 async fn native_recovery_reporting_status(key: &str) -> NativeRecovery {
-    native_recovery_running(
-        key,
-        Some(CONVERSATION),
-        Adopted::WithItsLogin,
-        STATUS_REPORTING_PROVIDER,
-    )
-    .await
+    native_recovery_running(key, Adopted::WithItsLogin, STATUS_REPORTING_PROVIDER).await
 }
 
 /// Has the provider of `native_recovery_reporting_status` write `program`
@@ -112,12 +95,7 @@ fn program_reports(
     });
 }
 
-async fn native_recovery_running(
-    key: &str,
-    claimed: Option<&str>,
-    adopted: Adopted,
-    provider: &str,
-) -> NativeRecovery {
+async fn native_recovery_running(key: &str, adopted: Adopted, provider: &str) -> NativeRecovery {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     write_fixture_executable(root.path().join("codex-fixture"), provider);
     make_fixture_mutation_authority(&mut state);
@@ -172,9 +150,7 @@ async fn native_recovery_running(
     state.workflow_prompt_deliverer = Arc::new(prompts.clone());
     let agent_id = AgentIdV1::new(format!("{key}-agent")).unwrap();
     let source = match adopted {
-        Adopted::WithItsLogin => {
-            launch_conversation(&state, &hmux, &format!("{key}-source"), claimed).await
-        }
+        Adopted::WithItsLogin => launch(&state, &hmux, &format!("{key}-source")).await,
         Adopted::ByFirstBinding | Adopted::ByItsIdAlone => {
             launch_on_account(&state, &hmux, &format!("{key}-source"), &accounts[0]).await
         }
@@ -667,7 +643,7 @@ async fn a_terminal_agent_moves_from_the_login_it_was_started_on_uses_real_hmux(
             source,
             accounts,
             prompts,
-        } = native_recovery_adopted(key, Some(CONVERSATION), adopted).await;
+        } = native_recovery_adopted(key, adopted).await;
         let stored = state
             .store
             .agent_runtime_selection(&agent_id)
@@ -1408,8 +1384,10 @@ async fn a_writer_conflict_stops_recovery_without_setting_accounts_aside() {
         source,
         accounts,
         prompts,
-    } = native_recovery_claiming("native-writer-conflict", None).await;
-    let holder = launch(&state, &hmux, "native-writer-conflict-holder").await;
+    } = native_recovery("native-writer-conflict").await;
+    let holder =
+        continue_into_a_held_conversation(&state, &hmux, &source, "native-writer-conflict-holder")
+            .await;
     let held = hmux.session(&holder);
     let original = hmux.session(&source);
     state_reporter::report_turn_failure(&hmux, &source, Some(AgentTurnFailure::RateLimit));
