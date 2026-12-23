@@ -2,7 +2,14 @@ import { describe, expect, it } from "vitest";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { nativeConversationRecord } from "@/lib/agents/nativeConversationView";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
-import { workPromptAway, workPromptListed, workPromptRecord, workPromptShown, workRowBox } from "@/lib/work/workRowBox";
+import {
+	workChatPrompt,
+	workPromptAway,
+	workPromptListed,
+	workPromptRecord,
+	workPromptShown,
+	workRowBox,
+} from "@/lib/work/workRowBox";
 import { agentFixture, managedAgentFixture, managedBindingFixture, stopFenceFixture } from "@/test/agentFixtures";
 
 /** A local terminal agent whose provider's conversation is recorded for the
@@ -96,6 +103,19 @@ describe("workPromptAway", () => {
 		// Also one that ended, or signed out, with no conversation to show.
 		expect(workPromptAway(undefined, "exited")).toBe(false);
 		expect(workPromptAway(undefined, "signedOut")).toBe(false);
+	});
+});
+
+describe("workChatPrompt", () => {
+	it("offers a Chat agent's composer whatever its session says of Send", () => {
+		for (const state of ["waiting", "working", "blocked", "input", "error", "signedOut", "connecting"] as const) {
+			expect(workChatPrompt(state)).toBe("listed");
+		}
+	});
+
+	it("offers none once its runtime ended, and only keeps it while nothing says how it is", () => {
+		expect(workChatPrompt("exited")).toBeUndefined();
+		expect(workChatPrompt("unknown")).toBe("away");
 	});
 });
 

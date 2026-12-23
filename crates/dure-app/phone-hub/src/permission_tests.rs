@@ -9,8 +9,8 @@ use crate::agent_mute::AgentMutes;
 use crate::agent_read::{AgentReads, Marks};
 use crate::agent_remove::{AgentRemoval, AgentRemovals};
 use crate::conversation::{
-    ApprovalAnswerRequest, ConversationSink, ImageRequest, PromptRequest, Refusal, SessionRequest,
-    TranscriptRequest,
+    ApprovalAnswerRequest, ConversationSink, ImageRequest, PromptRequest, QuestionAnswerRequest,
+    Refusal, SessionRequest, TranscriptRequest,
 };
 use crate::host::remote_box_tests::{RowsOnly, sessions_reaching};
 use crate::personal::PersonalBackend;
@@ -112,6 +112,7 @@ kinds! {
     PersonalCommandV1 => Write,
     PersonalWatchV1 => Read,
     AgentApprovalAnswerV1 => Write,
+    AgentQuestionAnswerV1 => Write,
     SshKeyAnswerV1 => Write,
     SetAgentSettingV1 => Write,
     RemoveAgentV1 => Write,
@@ -128,7 +129,7 @@ kinds! {
 /// Every side that writes for a phone. It writes as the real ones do, only with the
 /// permission, and keeps what it wrote.
 #[derive(Default)]
-struct Sides(Mutex<Vec<String>>);
+struct Sides(Mutex<Vec<String>>, Mutex<Vec<String>>);
 
 impl Sides {
     fn write(&self, what: impl Into<String>, permission: &PhonePermission) {
@@ -183,6 +184,19 @@ impl ConversationSink for Sides {
     ) -> HubAgentPromptResult {
         self.write(request.choice, permission);
         HubAgentPromptResult::refused(ConversationRefusal::Unavailable, "no")
+    }
+
+    fn question_answer(
+        &self,
+        request: QuestionAnswerRequest,
+        permission: &PhonePermission,
+    ) -> HubAgentPromptResult {
+        self.write(request.option, permission);
+        HubAgentPromptResult::refused(ConversationRefusal::Unavailable, "no")
+    }
+
+    fn answered(&self, answer: crate::conversation::PhoneAnswered<'_>) {
+        self.1.lock().unwrap().push(format!("{answer:?}"));
     }
 
     fn image(&self, _: ImageRequest) -> HubConversationImageResult {
@@ -508,6 +522,18 @@ fn examples(home: &std::path::Path) -> Vec<(HubRequest, Vec<u8>)> {
             &[],
         ),
         with(
+            HubRequest::AgentQuestionAnswerV1 {
+                box_id: BOX_ID.into(),
+                workspace_id: id("workspace"),
+                session_id: id("session"),
+                expected_terminal_epoch: id("terminal"),
+                attention_id: id("attention"),
+                question: id("which"),
+                option: id("this one"),
+            },
+            &[],
+        ),
+        with(
             HubRequest::PersonalCommandV1 {
                 box_id: BOX_ID.into(),
             },
@@ -626,6 +652,14 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
     for example in examples(home.path()) {
         let kind = kind(&example.0);
         assert_eq!(ask(example).len(), 1, "{kind} of a paired phone");
+    }
+    // Both answers are on record, by the phone that gave them.
+    let answered = std::mem::take(&mut *sides.1.lock().unwrap());
+    assert_eq!(answered.len(), 2, "{answered:?}");
+    for (answer, kind) in answered.iter().zip(["Approval", "Question"]) {
+        assert!(answer.contains(hub.phone_id()), "{answer}");
+        assert!(answer.contains(kind), "{answer}");
+        assert!(!answer.contains("this one"), "{answer}");
     }
     hub.connections().permit_nothing(true);
     for example in examples(home.path()) {

@@ -48,7 +48,7 @@ import {
 } from "./workList";
 import {
 	renderApprovalRow,
-	renderChatQuestionRow,
+	renderQuestionRow,
 	type WaitActions,
 	waitExited,
 	waitParts,
@@ -252,7 +252,7 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 		if (when) head.append(when);
 		return approval
 			? renderApprovalRow(card, model.approvalAnswers, actions, head, chatAnswers)
-			: renderChatQuestionRow(card, chatAnswers, actions, head);
+			: renderQuestionRow(card, model.approvalAnswers, actions, head, chatAnswers);
 	}
 	const waits = item.waits;
 	const item$ = element("li", waits ? "work-row work-row--waits" : "work-row");

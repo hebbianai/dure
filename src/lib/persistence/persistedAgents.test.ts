@@ -171,6 +171,21 @@ describe("normalizePersistedAgents", () => {
 		expect("nameSupplied" in unread).toBe(false);
 	});
 
+	it("keeps a schedule label only for a Run with a generated name", () => {
+		const scheduled = {
+			...agent, nameSupplied: false, scheduleName: "Morning triage",
+			canonicalSpawn: { schemaVersion: 1, backendProfileId: "local", operationId: "spawn-1" },
+		};
+		const [kept, supplied, malformed, other] = normalizePersistedAgents([
+			scheduled,
+			{ ...scheduled, id: "agent-2", nameSupplied: true },
+			{ ...scheduled, id: "agent-3", scheduleName: 1 },
+			{ ...agent, id: "agent-4", nameSupplied: false, scheduleName: "Wrong run" },
+		]);
+		expect(kept.scheduleName).toBe("Morning triage");
+		for (const row of [supplied, malformed, other]) expect(row.scheduleName).toBeUndefined();
+	});
+
 	it("keeps the title Dure suggested and drops anything else", () => {
 		const [kept, malformed] = normalizePersistedAgents([
 			{ ...agent, displayName: "Login", suggestedName: "Fix the login" },

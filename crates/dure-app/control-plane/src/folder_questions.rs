@@ -1,0 +1,306 @@
+//! The person's question whether to trust the folder a start waits on (#3460).
+//!
+//! A start in a folder its provider doesn't trust waits here instead of
+//! stopping at the provider's own dialog. Nothing in this backend trusts a
+//! folder: the person's own app writes the provider's record, and going on
+//! reads that record again. So whoever asks this backend to go on, an Agent
+//! included, gets no further than the person's answer.
+
+use std::path::Path;
+
+use dure_app::{
+    AgentIdV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1, AgentSpawnJournalStore,
+    AgentSpawnRecoveryDirectiveV1, HeldAgentStartV1, OperationIdV1,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::agent_change_feed::AgentChangeTopic;
+use crate::agent_spawn_discard::{discard_as, terminal_left};
+use crate::agent_spawn_parents::run_parents;
+use crate::agent_spawn_support::store_error;
+use crate::managed_launch_left::LaunchLeft;
+use crate::{BackendDispatchError, BackendRequestAuthority, ServiceState, agent_spawn_apply};
+
+pub(crate) const LIST: &str = "agent_spawn.folder_questions";
+pub(crate) const SETTLE: &str = "agent_spawn.folder_question.settle";
+pub(crate) const SUBSCRIBE: &str = "agent_spawn.folder_questions.changes.subscribe";
+/// Why a start that waits hasn't launched.
+pub(crate) const WAITING: &str = "agent_spawn_waiting_for_folder_trust";
+/// Why a start ended when the person answered Don't trust.
+pub(crate) const DECLINED: &str = "agent_spawn_folder_not_trusted";
+
+/// The questions' feed. An app that shows them follows it; while none does, a
+/// start launches as before, since nobody could answer.
+pub(crate) struct FolderQuestions {
+    changes: AgentChangeTopic,
+}
+
+impl Default for FolderQuestions {
+    fn default() -> Self {
+        Self {
+            changes: AgentChangeTopic::new(
+                "agent_spawn.folder_questions.changes",
+                "agent_spawn_folder_questions_changes_request_invalid",
+                "agent_spawn_folder_questions_changes_closed",
+            ),
+        }
+    }
+}
+
+/// What a start does in a folder its provider doesn't trust.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum UntrustedFolder {
+    /// Waits for the person's answer, where an app can ask them.
+    Ask,
+    /// Launches, and the provider asks in its own dialog.
+    Launch,
+}
+
+impl FolderQuestions {
+    pub(crate) fn changes(&self) -> &AgentChangeTopic {
+        &self.changes
+    }
+
+    /// Whether this start waits if its folder isn't trusted: an app can ask the
+    /// person now, or it waits already, and their answer can be written. One
+    /// whose provider may run already goes on with it instead.
+    pub(crate) async fn hold(
+        &self,
+        state: &ServiceState,
+        receipt: &AgentSpawnJournalReceiptV1,
+    ) -> Result<bool, String> {
+        let cut_off = matches!(
+            receipt.recovery,
+            AgentSpawnRecoveryDirectiveV1::InspectBeforeRetry { .. }
+        );
+        if cut_off && terminal_left(state, receipt).await != Some(LaunchLeft::Nothing) {
+            return Ok(false);
+        }
+        let request = &receipt.plan.request;
+        Ok(
+            (self.changes.followed() || held(state, &receipt.operation_id).await?.is_some())
+                && state
+                    .credential_profiles
+                    .takes_folder_trust(&request.provider_id, &request.execution_profile)
+                    .await,
+        )
+    }
+}
+
+/// The folder as the person has to see it, and as the provider records it.
+pub(crate) fn whole_path(folder: &str) -> Option<String> {
+    let folder = Path::new(folder).canonicalize().ok()?;
+    folder.to_str().map(str::to_string)
+}
+
+/// The receipt's own sentence, which has to be one line of at most 1 KiB. A
+/// folder that doesn't fit is left to the question, which names it whole.
+pub(crate) fn waiting_detail(folder: &str) -> Option<String> {
+    let breaks =
+        |character: char| character.is_control() || matches!(character, '\u{2028}' | '\u{2029}');
+    let detail = format!("waiting for the person to answer in Dure whether to trust {folder}");
+    (detail.len() <= 1024 && !detail.contains(breaks)).then_some(detail)
+}
+
+/// Whether this start waits for the person's answer now.
+pub(crate) fn waits(receipt: &AgentSpawnJournalReceiptV1) -> bool {
+    receipt.state == AgentSpawnJournalStateV1::RetryRequired
+        && receipt.failure_code() == Some(WAITING)
+}
+
+async fn held(
+    state: &ServiceState,
+    operation_id: &OperationIdV1,
+) -> Result<Option<HeldAgentStartV1>, String> {
+    let held = state.store.held_agent_starts().await.map_err(store_error)?;
+    Ok(held
+        .into_iter()
+        .find(|start| start.operation_id == *operation_id))
+}
+
+/// Tells the apps of a start that waits, and forgets the prompt of one that is
+/// over here.
+pub(crate) async fn settle_held(
+    state: &ServiceState,
+    receipt: &AgentSpawnJournalReceiptV1,
+) -> Result<(), String> {
+    let changed = if over(receipt) {
+        forget(state, &receipt.operation_id).await?
+    } else {
+        held(state, &receipt.operation_id).await?.is_some()
+    };
+    if changed {
+        state
+            .folder_questions
+            .changes
+            .announce(&receipt.plan.agent_id);
+    }
+    Ok(())
+}
+
+async fn forget(state: &ServiceState, operation_id: &OperationIdV1) -> Result<bool, String> {
+    let forgotten = state.store.release_agent_start(operation_id).await;
+    forgotten.map_err(store_error)
+}
+
+/// At the backend's start: forgets the prompt of every start that ended, or
+/// whose record is gone, while no backend ran to do it.
+pub(crate) async fn forget_ended(state: &ServiceState) -> Result<(), String> {
+    for start in state.store.held_agent_starts().await.map_err(store_error)? {
+        let receipt = state.store.agent_spawn_receipt(&start.operation_id).await;
+        match receipt.map_err(store_error)? {
+            Some(receipt) => settle_held(state, &receipt).await?,
+            None => drop(forget(state, &start.operation_id).await?),
+        }
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ListBody {
+    schema_version: u16,
+}
+
+/// Tells the apps of a start that broke off before its journal said how: its
+/// question still stands.
+pub(crate) async fn broke_off(state: &ServiceState, operation_id: &OperationIdV1) {
+    if let Ok(Some(_)) = held(state, operation_id).await {
+        if let Ok(Some(receipt)) = state.store.agent_spawn_receipt(operation_id).await {
+            state
+                .folder_questions
+                .changes
+                .announce(&receipt.plan.agent_id);
+        }
+    }
+}
+
+/// Every start that waits, oldest first, with what the person needs to answer
+/// it. One stays here until it is over, also when going on broke off or this
+/// backend stopped meanwhile. The prompt is never told.
+pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, String> {
+    let body: ListBody = serde_json::from_value(body.clone())
+        .map_err(|_| "agent_spawn_request_invalid".to_string())?;
+    if body.schema_version != 1 {
+        return Err("agent_spawn_request_invalid".into());
+    }
+    let mut questions = Vec::new();
+    for start in state.store.held_agent_starts().await.map_err(store_error)? {
+        let receipt = state
+            .store
+            .agent_spawn_receipt(&start.operation_id)
+            .await
+            .map_err(store_error)?;
+        let Some(receipt) = receipt else {
+            forget(state, &start.operation_id).await?;
+            continue;
+        };
+        if !waits(&receipt) {
+            let agent = &receipt.plan.agent_id;
+            let going_on = state.agent_operations.try_acquire(agent).is_none();
+            // The backend stopped between the start's end and forgetting it.
+            if !going_on && over(&receipt) {
+                settle_held(state, &receipt).await?;
+            }
+            if going_on || over(&receipt) {
+                continue;
+            }
+        }
+        let request = &receipt.plan.request;
+        // As the launch looks it up. A start whose account is gone, or signed
+        // in anew, can't launch any more: the person can only end it.
+        let profile = state
+            .credential_profiles
+            .resolve(&request.provider_id, &request.execution_profile)
+            .await;
+        let account = profile.as_ref().ok().and_then(|profile| {
+            let directory = profile.as_ref()?.directory();
+            directory.file_name()?.to_str()
+        });
+        questions.push(json!({
+            "operationId": start.operation_id,
+            "folder": start.folder,
+            "providerId": request.provider_id,
+            // The account's folder in the Dure home; none is the person's own
+            // login.
+            "account": account,
+            "accountGone": profile.is_err(),
+            "agentId": receipt.plan.agent_id,
+            "agentName": request.agent_name,
+            // Who asked for this start: an Agent or its Session, or nobody
+            // where the person did.
+            "parent": parent(state, &receipt.plan.agent_id).await,
+            "askedAtMs": start.held_at_ms,
+        }));
+    }
+    Ok(json!({ "schemaVersion": 1, "questions": questions }))
+}
+
+/// Whether the question is over: the Agent runs, the start ended, or it failed
+/// for a reason it records, as any start can.
+fn over(receipt: &AgentSpawnJournalReceiptV1) -> bool {
+    match receipt.recovery {
+        AgentSpawnRecoveryDirectiveV1::None
+        | AgentSpawnRecoveryDirectiveV1::Finish
+        | AgentSpawnRecoveryDirectiveV1::DoNotReplayPrompt { .. } => true,
+        AgentSpawnRecoveryDirectiveV1::RetryRequired { .. } => !waits(receipt),
+        AgentSpawnRecoveryDirectiveV1::Continue { .. }
+        | AgentSpawnRecoveryDirectiveV1::InspectBeforeRetry { .. } => false,
+    }
+}
+
+async fn parent(state: &ServiceState, agent_id: &AgentIdV1) -> Option<Value> {
+    let read = run_parents(&state.store, [agent_id.clone()]).await.ok()?;
+    read.parents.first().map(|(_, parent)| parent.to_json())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SettleBody {
+    schema_version: u16,
+    operation_id: OperationIdV1,
+    outcome: Outcome,
+}
+
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum Outcome {
+    /// Reads the provider's record again and starts the Agent if it trusts the
+    /// folder now. Otherwise the start goes on waiting.
+    GoOn,
+    /// Ends this one start. The same start made again asks again.
+    End,
+}
+
+pub(crate) async fn settle(
+    state: &ServiceState,
+    authority: &BackendRequestAuthority,
+    body: &Value,
+) -> Result<Value, BackendDispatchError> {
+    let body: SettleBody = serde_json::from_value(body.clone())
+        .map_err(|_| "agent_spawn_request_invalid".to_string())?;
+    if body.schema_version != 1 {
+        return Err("agent_spawn_request_invalid".into());
+    }
+    let start = held(state, &body.operation_id)
+        .await?
+        .ok_or_else(|| "agent_spawn_operation_not_found".to_string())?;
+    if body.outcome == Outcome::End {
+        return discard_as(state, authority, &body.operation_id, DECLINED).await;
+    }
+    let receipt = state
+        .store
+        .agent_spawn_receipt(&body.operation_id)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| "agent_spawn_operation_not_found".to_string())?;
+    let apply = agent_spawn_apply::AgentSpawnApplyBody {
+        schema_version: 1,
+        operation_id: receipt.operation_id,
+        plan_token: receipt.plan.plan_token,
+        expected_last_sequence: receipt.last_sequence,
+        prompt: start.prompt,
+    };
+    crate::apply_agent_spawn_in(state, authority, apply, UntrustedFolder::Ask).await
+}

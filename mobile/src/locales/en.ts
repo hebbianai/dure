@@ -11,6 +11,7 @@ export const en: Record<string, string> = {
   "agents.startFailure.notRepository": "The worktree couldn't be created: the project's folder can't be read as a Git repository.",
   "agents.startFailure.signInSameAccount": "That account's sign-in can't be used. Sign in again.",
   "agents.startFailure.folderGone": "The agent's folder is no longer there.",
+  "agents.startFailure.folderWaiting": "The agent starts once you answer, in Dure on the computer it runs on, whether to trust its folder.",
   "agents.startFailure.chatThere": "{provider}'s chat program didn't start on {host}.",
   "agents.startFailure.terminalThere": "{provider} didn't start in its terminal on {host}.",
   "agents.startFailure.notConnected": "{provider} started, but Dure couldn't connect to it.",
@@ -377,7 +378,7 @@ export const en: Record<string, string> = {
   "settings.security.disableApprovalBiometricReason":
     "Confirm to stop requiring biometric authentication for approvals",
   "approval.biometricRequired":
-    "Biometric authentication is required before answering this approval",
+    "Biometric authentication is required before answering",
   "approval.biometricCancelled":
     "Biometric authentication was cancelled, so the input was not sent",
   "approval.biometricUnavailable":
@@ -677,6 +678,7 @@ export const en: Record<string, string> = {
   "chat.attention.heldPrompts.other": "Unsent text in the terminal is holding {n} messages.",
   "chat.question.title": "The agent asks a question",
   "chat.question.inTerminal": "Answer this question in the terminal.",
+  "chat.question.wordsInTerminal": "To type something else, open the terminal.",
   "chat.question.ownWords": "Type something else",
   "chat.question.more.one": "1 more question",
   "chat.question.more.other": "{n} more questions",
@@ -692,7 +694,7 @@ export const en: Record<string, string> = {
   "chat.approval.changed": "Not sent: this request was already answered, or the terminal shows something else. Check the terminal.",
   "chat.approval.unavailable": "This request can't be answered from here. Answer it in the terminal.",
   "chat.approval.unconfirmed": "The answer could not be confirmed. Check the terminal before answering again.",
-  "chat.approval.failed": "The answer could not be delivered. Answer it in the terminal.",
+  "chat.approval.failed": "The answer could not be delivered. Try again, or answer it in the terminal.",
   "home.silentComputer": "{computer} isn't sending its agents' state. Open Dure on that computer.",
   "home.phoneUpdate.one": "{computer} has features this version of Dure can't show.",
   "home.phoneUpdate.two": "{first} and {second} have features this version of Dure can't show.",

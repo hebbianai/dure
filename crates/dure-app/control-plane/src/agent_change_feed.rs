@@ -63,6 +63,11 @@ impl AgentChangeTopic {
         let _ = self.sender.send(agent_id.clone());
     }
 
+    /// Whether any subscriber listens now.
+    pub(crate) fn followed(&self) -> bool {
+        self.sender.receiver_count() > 0
+    }
+
     /// A new subscriber's queue, from now on.
     pub(crate) fn feed(&self) -> AgentChangeFeed {
         self.feed_with_coalesce(COALESCE)

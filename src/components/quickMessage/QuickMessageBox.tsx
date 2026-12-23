@@ -1,5 +1,5 @@
 import { Paperclip } from "lucide-react";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
@@ -14,6 +14,7 @@ import { QuickMessageQuote, QuickMessageTo } from "@/components/quickMessage/Qui
 import { QuickMessagePicker } from "@/components/quickMessage/QuickMessagePicker";
 import type { QuickMessageSession } from "@/components/quickMessage/useQuickMessageMirror";
 import { TeamNoticeText } from "@/components/team/TeamNotice";
+import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { t } from "@/lib/i18n";
 import {
@@ -42,6 +43,8 @@ interface QuickChip {
  * and tells it what the person did. For an agent whose box in Work is its
  * own composer, that state is the composer's: while it takes no prompt the
  * box says why in the composer's words, with Send off and the words kept.
+ * What only Dure can do for that agent (an approval it waits for, a session
+ * that ended) is the same one line, with a button that opens Dure on it.
  * As it comes up it shows what its last showing left and takes keys at
  * once; what they changed goes once the main window has answered. */
 export function QuickMessageBox({
@@ -59,6 +62,11 @@ export function QuickMessageBox({
 	const [picking, setPicking] = useState(false);
 	const [attachError, setAttachError] = useState<string>();
 	const field = useRef<HTMLTextAreaElement>(null);
+	/** The words the field holds: those drawn last, or typed since. */
+	const fieldHolds = useRef(mirror.body);
+	useLayoutEffect(() => {
+		fieldHolds.current = mirror.body;
+	}, [mirror.body]);
 	const search = useRef<HTMLInputElement>(null);
 	const fileInput = useRef<HTMLInputElement>(null);
 	const recipient = state?.recipients.find((each) => each.id === mirror.to);
@@ -75,9 +83,20 @@ export function QuickMessageBox({
 	// does the box, of its words or its files. Another can still be chosen.
 	const fixed = locked || draft?.readOnly === true;
 	// The one line under the field: an agent's own composer's, where it has
-	// one to say; else, for anyone, that the words are on their way.
-	const line = held ?? (locked ? t("agents.nativeChat.reason.sending") : undefined);
-	const readOnly = !state || !recipient || mirrorWaits(mirror) || sending || fixed;
+	// one to say; else, for anyone, that the words are on their way; else
+	// what only Dure can do for the agent, which the composer says with Send
+	// on or off, beside the way there.
+	const said = held ?? (locked ? t("agents.nativeChat.reason.sending") : undefined);
+	const inDure = said ? undefined : draft?.inDure;
+	const line = said || inDure;
+	// The main window has not said yet what the draft of the one just chosen
+	// holds, or has a Send of the box to answer: no Send goes meanwhile. The
+	// field takes words all the same while a choice waits (`mirrorState`).
+	const waits = mirrorWaits(mirror);
+	const readOnly = !state || !recipient || sending || fixed;
+	// The composer takes no prompt of what the field holds: not where it said
+	// so only of other words (one of Dure's own commands, typed over since).
+	const holds = held !== undefined && (draft?.heldForWords === undefined || draft.heldForWords === mirror.body);
 	const chips: QuickChip[] = mirrorFiles(mirror, draft?.files ?? []);
 	const pickerShown = state !== undefined && !locked && (picking || mirror.to === null);
 	// The one written to went away under the person's hands: the list opened
@@ -127,7 +146,14 @@ export function QuickMessageBox({
 
 	const send = () => {
 		const now = session.latest();
-		if (readOnly || now.to === null || held !== undefined) return;
+		if (readOnly || mirrorWaits(now) || now.to === null) return;
+		// The box took other words and has not drawn them yet: an Enter of
+		// now is no Send of words the person has not seen.
+		if (fieldHolds.current !== now.body) return;
+		// The composer takes no prompt. Where it said so only of the words the
+		// draft held (one of Dure's own commands) and the field holds others
+		// by now, they go to it with the Send, and it answers for them.
+		if (held !== undefined && (draft?.heldForWords === undefined || draft.heldForWords === now.body)) return;
 		// A file still being read goes with it: this comes back once it is in.
 		if (attachments.deferSubmit()) return;
 		// Files the box shows count, the main window's and its own on their way.
@@ -275,7 +301,20 @@ export function QuickMessageBox({
 					"aria-busy": sending || undefined,
 					"aria-describedby": line ? reasonId : undefined,
 					onValueChange: (body) => {
-						if (!readOnly) session.write(body);
+						if (readOnly) return;
+						const held = fieldHolds.current;
+						const now = session.latest().body;
+						if (held === now) {
+							fieldHolds.current = body;
+							return session.write(body);
+						}
+						// The box took other words (the main window's, or none for
+						// one just chosen) and has not drawn them yet: this key was
+						// typed on the words before them. Written whole, it would
+						// put those back as if typed on the new ones. Typed at their
+						// end, it goes at the end of the new ones; anywhere else it
+						// has no place in them, and the field is drawn as they are.
+						if (body.length > held.length && body.startsWith(held)) session.write(now + body.slice(held.length));
 					},
 					onKeyDown: (event) => {
 						// Tab goes to the list of whom to write to.
@@ -298,17 +337,30 @@ export function QuickMessageBox({
 							</IconButton>
 						)}
 						{line && (
-							// Only a send on its way moves, as in the composer.
-							<ChatComposerReason id={reasonId} active={locked}>
+							// What is on its way moves, and is said only once it has
+							// lasted: a send, as in the composer, and a draft that goes
+							// to another window with its pane.
+							<ChatComposerReason id={reasonId} active={fixed}>
 								{line}
 							</ChatComposerReason>
+						)}
+						{inDure && to !== null && (
+							// In the line's own row: the box keeps its height.
+							<Button
+								type="button"
+								variant="outline"
+								size="xs"
+								onClick={() => session.tell({ kind: "openInDure", id: to })}
+							>
+								{t("app.menuBar.open")}
+							</Button>
 						)}
 					</>
 				}
 				action={
 					<ChatComposerSendButton
 						label={t("agents.chat.send")}
-						disabled={readOnly || held !== undefined || (!mirror.body.trim() && chips.length === 0)}
+						disabled={readOnly || waits || holds || (!mirror.body.trim() && chips.length === 0)}
 					/>
 				}
 			/>

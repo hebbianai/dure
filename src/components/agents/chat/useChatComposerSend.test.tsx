@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { useSyncExternalStore } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useChatComposerSend } from "@/components/agents/chat/useChatComposerSend";
 import { AgentChatSessionController } from "@/lib/agents/chat/agentChatSessionController";
@@ -14,6 +15,7 @@ import { CHAT_ATTACHMENTS_UNAVAILABLE } from "@/lib/agents/chat/chatAttachmentTa
 import type { DroppedFilePayload } from "@/lib/files/externalFileDrop";
 import { t } from "@/lib/i18n";
 import { saveChatAttachments } from "@/lib/ipc";
+import type { AgentConversationInvalidationV1 } from "@/lib/ipc/dureAgentConversation";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { track } from "@/lib/ipc/telemetry";
 import { useStore } from "@/store";
@@ -22,6 +24,7 @@ import {
 	memorySubmissionStore,
 } from "@/test/agentConversationClientFixture";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { pastedPictureLater } from "@/test/webkitPaste";
 import workMessages from "../../../../crates/dure-app/testdata/work-message-v1.json";
 
@@ -646,6 +649,238 @@ describe("useChatComposerSend after the provider exited", () => {
 		});
 		expect(session.editRetryableTurn).toHaveBeenCalledTimes(2);
 		expect(mounted.send.draft).toBe("original input\noriginal input");
+	});
+});
+
+/** The hook over a real session controller, as each composer of a window
+ * runs it over the window's one session. */
+function ControlledSend({
+	controller,
+	base,
+	into,
+}: {
+	controller: AgentChatSessionController;
+	base: AgentChatSessionView;
+	into: { send?: Send };
+}) {
+	const snapshot = useSyncExternalStore(
+		controller.subscribe,
+		controller.getSnapshot,
+	);
+	into.send = useChatComposerSend({
+		disabled: false,
+		session: {
+			...base,
+			...snapshot,
+			send: (input, restore) => controller.send(input, restore),
+			editRetryableTurn: (restore, exit) =>
+				controller.editRetryableTurn(restore, exit),
+		},
+	});
+	return null;
+}
+
+/** One session controller for the fixture's conversation, and composers over
+ * it. `startTurn` is the provider's answer to a turn; `exits` lands the
+ * provider's exit on the timeline the session follows. */
+async function sharedSession(
+	startTurn: () => Promise<"accepted">,
+	{ failedRemovals = 0 }: { failedRemovals?: number } = {},
+) {
+	const routeAuthority = testDureBackendRouteAuthority("backend", "one");
+	const base = chatComposerSessionFixture("claude");
+	const page: AgentTimelinePageV1 = {
+		...base.page!,
+		liveText: [],
+		rows: [sessionLifecycleRow(1, "session_ready", null)],
+		finalCursor: { epoch: "timeline-1", sequence: 1 },
+	};
+	let invalidate: (event: AgentConversationInvalidationV1) => void = () => {};
+	const client = conversationClientFixture(() => page, {
+		read: async (request) => ({
+			backend: routeAuthority.backend,
+			routeAuthority,
+			read: {
+				type: "page",
+				page: {
+					...page,
+					rows: page.rows.filter(
+						(row) => row.cursor.sequence > (request.cursor?.sequence ?? 0),
+					),
+				},
+			},
+		}),
+		subscribe: async (_request, onInvalidation) => {
+			invalidate = onInvalidation;
+			return {
+				backend: routeAuthority.backend,
+				routeAuthority,
+				initial: { type: "page", page },
+				subscriptionId: "test",
+				close: async () => {},
+			};
+		},
+		startTurn: vi.fn(startTurn),
+	});
+	const { store, stored } = memorySubmissionStore();
+	// The record of a kept send is not always retired at the first try.
+	let failing = failedRemovals;
+	const remove = store.remove;
+	store.remove = async (input) => {
+		if (failing > 0) {
+			failing -= 1;
+			throw new Error("The record could not be removed");
+		}
+		await remove(input);
+	};
+	const controller = new AgentChatSessionController({
+		agentId: "agent-1",
+		interactionSessionId: "interaction-1",
+		client,
+		submissionStore: store,
+	});
+	controller.start();
+	await vi.waitFor(() => expect(controller.getSnapshot().phase).toBe("ready"));
+	return {
+		controller,
+		client,
+		stored,
+		/** One more composer over the session, as a surface that opens. */
+		composer() {
+			const into: { send?: Send } = {};
+			render(<ControlledSend controller={controller} base={base} into={into} />);
+			return {
+				get send() {
+					return into.send as Send;
+				},
+			};
+		},
+		async exits() {
+			page.rows = [
+				...page.rows,
+				sessionLifecycleRow(2, "session_exited", '{"code":143,"signal":null}'),
+			];
+			page.finalCursor = { epoch: "timeline-1", sequence: 2 };
+			await act(async () => {
+				invalidate({
+					kind: "changed",
+					interactionSessionId: "interaction-1",
+					timelineCursor: page.finalCursor,
+					kinds: ["timeline"],
+				});
+			});
+		},
+	};
+}
+
+/** The provider process is gone: the host refuses the turn, and the session
+ * keeps the send as one it could not confirm. */
+const refusedByExitedProvider = async (): Promise<"accepted"> => {
+	throw new DureBackendRequestError(
+		"agent_conversation_provider_failed",
+		"remote_query_exited",
+		{ kind: "operation", disposition: "terminal" },
+	);
+};
+
+// The pane's composer, Work's and the quick message box's sender (#3098) can
+// each run the hook over the window's one session and the one draft.
+describe("useChatComposerSend with two composers on one session", () => {
+	it("sends one draft once when both are asked at the same time", async () => {
+		const shared = await sharedSession(async () => "accepted");
+		try {
+			const first = shared.composer();
+			const second = shared.composer();
+			writeDraft("hello");
+
+			let said: Sent[] = [];
+			await act(async () => {
+				said = await Promise.all([first.send.submit(), second.send.submit()]);
+			});
+
+			expect(said).toEqual(["sent", undefined]);
+			expect(shared.client.startTurn).toHaveBeenCalledTimes(1);
+			expect(first.send.draft).toBe("");
+			expect(second.send.draft).toBe("");
+		} finally {
+			shared.controller.stop();
+		}
+	});
+
+	it("sends one draft with its files once when both are asked at the same time", async () => {
+		const shared = await sharedSession(async () => "accepted");
+		try {
+			const first = shared.composer();
+			const second = shared.composer();
+			writeDraft("look", [PICTURE]);
+
+			let said: Sent[] = [];
+			await act(async () => {
+				said = await Promise.all([first.send.submit(), second.send.submit()]);
+			});
+
+			expect(said).toEqual(["sent", undefined]);
+			expect(shared.client.startTurn).toHaveBeenCalledTimes(1);
+			expect(first.send.draft).toBe("");
+			expect(first.send.attachments).toEqual([]);
+		} finally {
+			shared.controller.stop();
+		}
+	});
+
+	it("returns a send the exit left unconfirmed to the draft once, whichever composer asks", async () => {
+		const shared = await sharedSession(refusedByExitedProvider);
+		try {
+			const first = shared.composer();
+			const second = shared.composer();
+			writeDraft("hello");
+			expect(await submit(first)).toBe("unconfirmed");
+			expect(shared.stored.size).toBe(1);
+
+			await shared.exits();
+
+			await vi.waitFor(() =>
+				expect(shared.controller.getSnapshot().retryTurnAvailable).toBe(false),
+			);
+			expect(first.send.draft).toBe("hello");
+			expect(second.send.draft).toBe("hello");
+			expect(shared.stored.size).toBe(0);
+		} finally {
+			shared.controller.stop();
+		}
+	});
+
+	it("does not return it again for a composer that opens after a return that failed", async () => {
+		const shared = await sharedSession(refusedByExitedProvider, {
+			failedRemovals: 1,
+		});
+		try {
+			const first = shared.composer();
+			writeDraft("hello");
+			expect(await submit(first)).toBe("unconfirmed");
+			await shared.exits();
+			// The words reached the draft, and the session still keeps the send:
+			// its record could not be retired.
+			await vi.waitFor(() =>
+				expect(shared.controller.getSnapshot().actionError).toBe(
+					"The record could not be removed",
+				),
+			);
+			expect(first.send.draft).toBe("hello");
+			expect(shared.controller.getSnapshot().retryTurnAvailable).toBe(true);
+
+			// Another surface opens on the conversation, as the quick message
+			// box does each time it is shown.
+			const second = shared.composer();
+			await act(async () => {});
+
+			expect(second.send.draft).toBe("hello");
+			// The person can still return it themselves.
+			expect(shared.controller.getSnapshot().retryTurnAvailable).toBe(true);
+			expect(shared.stored.size).toBe(1);
+		} finally {
+			shared.controller.stop();
+		}
 	});
 });
 

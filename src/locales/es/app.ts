@@ -40,6 +40,7 @@ export const app: Record<string, string> = {
 	"app.quickMessage.opening": "Abriendo Dure…",
 	"app.quickMessage.opensInDure": "Se abre en Dure",
 	"app.quickMessage.title": "Mensaje rápido",
+	"app.quickMessage.commandInDure": "{command} se ejecuta en Dure",
 	"app.renderFailure.description": "Se produjo un error de renderizado. Tus sesiones siguen en ejecución — inténtalo de nuevo.",
 	"app.renderFailure.reportError": "Informar error",
 	"app.renderFailure.reportLoadFailed": "No se pudo cargar la vista de informe de error: {error}",
