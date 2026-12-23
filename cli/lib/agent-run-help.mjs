@@ -68,8 +68,8 @@ its scope. Omit --env to reuse the last successful choice for this project and l
 Local worktree, setup, permission, model, effort, terminal and inbox options do not apply.
 --worktree NAME starts a new branch in its own checkout: agent/NAME, or the name --branch gives.
 A branch that already exists is refused before anything starts.
---name NAME names the agent, and the app titles its pane and rows with that name ahead of the
-provider's title; --worktree NAME without --name names it the same. Without either, Dure makes a
+--name NAME names the agent, in plain words if you like ("Phone messages", whose handle becomes
+phone-messages), and the app titles its pane and rows with that name ahead of the provider's title; --worktree NAME without --name names it the same. Without either, Dure makes a
 short kebab-case name from the note, unique among live agents on that backend, and titles the agent
 with the note's first line until someone renames it.
 An agent started by another agent opens no pane and appears in Work under its lead; pass --space to open one. Closing a pane never stops its agent. When a person omits --space inside a plain Hmux terminal pane, the new pane opens in that Space.

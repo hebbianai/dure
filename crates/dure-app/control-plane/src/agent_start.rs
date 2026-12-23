@@ -114,8 +114,8 @@ fn title_from_note(note: &str, occupied: &BTreeSet<String>) -> Option<AgentNameI
     AgentNameInputV1::new(&unoccupied(title, ' ', occupied)).ok()
 }
 
-/// A draft can show the same naming rule without planning or launching a
-/// Run. Send resolves uniqueness again against the current live names.
+/// A draft can show what its Agent will be called without planning or launching
+/// a Run. Send resolves uniqueness again against the current live names.
 pub(crate) async fn suggest_name(
     state: &ServiceState,
     body: &Value,
@@ -135,7 +135,11 @@ pub(crate) async fn suggest_name(
         .occupied_agent_names()
         .await
         .map_err(crate::agent_spawn_support::store_error)?;
-    Ok(json!({"schemaVersion":1,"name":name_from_note(&request.note, &occupied)}))
+    let name = title_from_note(&request.note, &occupied).map_or_else(
+        || name_from_note(&request.note, &occupied),
+        |title| title.as_str().to_owned(),
+    );
+    Ok(json!({"schemaVersion":1,"name":name}))
 }
 
 /// Mirrors the existing provider prompt attachment contract. Work keeps the
@@ -231,8 +235,26 @@ pub(crate) async fn start(
             "agent_spawn_idempotency_conflict",
         ));
     }
-    let (name, title) = match &incoming.name {
-        Some(name) => (name.clone(), None),
+    // A name that can be the handle is one. Any other names the Agent in plain
+    // words, and its handle is made from them as from a task.
+    let handle = incoming
+        .name
+        .as_deref()
+        .filter(|name| dure_app::valid_agent_name(name));
+    let by_agent = ["parent", "parentAgent", "parentClient", "parentClaim"]
+        .iter()
+        .any(|parent| {
+            incoming
+                .launch
+                .get(*parent)
+                .is_some_and(|parent| !parent.is_null())
+        });
+    let titled_by = match incoming.name {
+        Some(_) if !by_agent => AgentNamedByV1::Person,
+        _ => AgentNamedByV1::Agent,
+    };
+    let (name, title) = match handle {
+        Some(name) => (name.to_owned(), None),
         None => {
             let occupied = state
                 .store
@@ -241,9 +263,16 @@ pub(crate) async fn start(
                 .map_err(crate::agent_spawn_support::store_error)?;
             let name = match &existing {
                 Some(existing) => existing.plan.request.agent_name.clone(),
-                None => name_from_note(&incoming.note, &occupied),
+                None => name_from_note(incoming.name.as_ref().unwrap_or(&incoming.note), &occupied),
             };
-            (name, title_from_note(&incoming.note, &occupied))
+            let title = match &incoming.name {
+                Some(words) => Some(
+                    AgentNameInputV1::new(words)
+                        .map_err(|_| invalid().with_message("Give the agent a name with words."))?,
+                ),
+                None => title_from_note(&incoming.note, &occupied),
+            };
+            (name, title)
         }
     };
     let resolved = place::resolve(state, &incoming.place, &agent_id, &name).await?;
@@ -372,7 +401,7 @@ pub(crate) async fn start(
     if let Some(title) = title
         && let Ok(AgentRenameV1::Renamed { changed: true }) = state
             .store
-            .rename_agent(agent_id, Some(&title), AgentNamedByV1::Agent, true)
+            .rename_agent(agent_id, Some(&title), titled_by, true)
             .await
     {
         state.agent_manager_changes.announce(agent_id);
