@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { spawnSync } from "./program-launch.mjs";
 import { backendReleaseNotice } from "./backend-release.mjs";
-import { inspectSelectedControlPlane } from "./backend-status-control-plane.mjs";
+import { inspectSelectedControlPlane, logLine, openFilesLine } from "./backend-status-control-plane.mjs";
 import { appHome } from "./backend-profiles.mjs";
 
 export const BACKEND_STATUS_SCHEMA_VERSION = 1;
@@ -853,26 +853,6 @@ function computerLoad({ level, oneMinuteLoad, logicalCores }) {
     : `${level} (${measured}; dure ls --backend local shows the CPU each session uses)`;
 }
 
-/** That the phones can need more open files than the backend may hold. It
- * raises its own limit as far as the account's hard limit lets it. */
-function openFilesLine({ target, controlPlane: { openFilesLow } }) {
-  if (!openFilesLow) return [];
-  const { limit, needed } = openFilesLow;
-  const [account, computer] = target.kind === "remote"
-    ? [`the account's hard limit on ${target.id}`, "that server"]
-    : ["your account's hard limit", "this computer"];
-  return [`  open files: the backend may open ${limit}, and phones can need ${needed}, so their connections can fail. ` +
-    `Raise ${account} (ulimit -Hn) to at least ${needed}, then restart ${computer}`];
-}
-
-/** Where the backend's log is, or that it can't be written. */
-function logLine({ target, backendLog, controlPlane: { logOff } }) {
-  if (!logOff) return backendLog ? [`  log: ${backendLog}`] : [];
-  const file = backendLog ?? `backend/logs/backend.log in the Dure home on ${target.id}`;
-  return [`  log: off, because the backend can't write ${file}. Make that file and its folder the account's own, ` +
-    "with access for nobody else (chmod 600 and 700), then run this again"];
-}
-
 export function formatBackendStatus(report) {
   const sessions = report.sessionHosts.complete
     ? `${report.sessionHosts.active}/${report.sessionHosts.total} active`
@@ -893,8 +873,8 @@ export function formatBackendStatus(report) {
       : []),
     `  sessions: ${sessions}`,
     `  computer load: ${computerLoad(report.resourcePressure)}`,
-    ...openFilesLine(report),
-    ...logLine(report),
+    ...openFilesLine(report.controlPlane),
+    ...logLine(report.controlPlane, report.backendLog),
     `  duration: ${report.durationMs}ms`,
     `  reasons: ${report.reasonCodes.join(",") || "none"}`,
   ].join("\n");

@@ -254,3 +254,23 @@ export async function inspectSelectedControlPlane({
     );
   }
 }
+
+/** That the phones can need more open files than the backend may hold. It
+ * raises its own limit as far as the account's hard limit lets it. */
+export function openFilesLine({ target, openFilesLow }) {
+  if (!openFilesLow) return [];
+  const { limit, needed } = openFilesLow;
+  const [account, computer] = target.kind === "remote"
+    ? [`the account's hard limit on ${target.id}`, "that server"]
+    : ["your account's hard limit", "this computer"];
+  return [`  open files: the backend may open ${limit}, and phones can need ${needed}, so their connections can fail. ` +
+    `Raise ${account} (ulimit -Hn) to at least ${needed}, then restart ${computer}`];
+}
+
+/** Where the backend's log is, or that it can't be written. */
+export function logLine({ target, logOff }, backendLog) {
+  if (!logOff) return backendLog ? [`  log: ${backendLog}`] : [];
+  const file = backendLog ?? `backend/logs/backend.log in the Dure home on ${target.id}`;
+  return [`  log: off, because the backend can't write ${file}. Make that file and its folder the account's own, ` +
+    "with access for nobody else (chmod 600 and 700), then run this again"];
+}

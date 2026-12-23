@@ -656,7 +656,8 @@ describe("Dure backend status CLI", () => {
           "with access for nobody else (chmod 600 and 700), then run this again",
       ] : [`  log: ${log}`]);
       if (!logOff) return;
-      const server = { ...report, backendLog: null, target: { kind: "remote", id: "build-box", transport: "ssh" } };
+      const target = { kind: "remote", id: "build-box", transport: "ssh" };
+      const server = { ...report, backendLog: null, target, controlPlane: { ...report.controlPlane, target } };
       expect(formatBackendStatus(server)).toContain(
         "Raise the account's hard limit on build-box (ulimit -Hn) to at least 1438, then restart that server\n");
       expect(formatBackendStatus(server)).toContain(
