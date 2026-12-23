@@ -141,7 +141,7 @@ export async function agentProjectName(scope, run, observation) {
 /** `project/name` as the backend's records resolve it: what an Agent goes by
  * after the last slash, and its project's name before it. Null for any other
  * selector. */
-export function projectQualifiedName(selector) {
+function projectQualifiedName(selector) {
   const at = typeof selector === "string" ? selector.lastIndexOf("/") : -1;
   const name = selector?.slice(at + 1);
   return at > 0 && name.trim() ? { project: selector.slice(0, at), name } : null;

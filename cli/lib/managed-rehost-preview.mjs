@@ -198,7 +198,7 @@ export async function collectManagedRehostPreview({
     return failure(backendRequestFailure(backend?.error, backend?.profile), { agentId: matches[0].id });
   }
   const choice = durableAgentId !== undefined ? { agent: matches[0] } : await checkedChoice({ selector: name, agent: matches[0],
-    resolveBackend: async () => backend, requestBackend, strict: true,
+    resolveBackend: async () => backend, requestBackend,
     retry: (id) => ["hmux", "rehost", id, "--backend", backend.profile.id] });
   if (choice.error) return failure(choice.error);
   const agentId = choice.agent?.id ?? name;
