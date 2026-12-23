@@ -294,7 +294,9 @@ fn pinned(
     }
 }
 
-/// This app has just set the server up: pin what it says, where nothing was.
+/// This app has just set the server up: pin what it says, where nothing was. The IDs
+/// were read over `machine`, the connection whose host key was checked, and never
+/// through a hub or the relay.
 pub(super) fn pin_at_set_up(
     app_data: &Path,
     (profile_id, machine): (&str, &OneMachine),
@@ -507,6 +509,37 @@ mod tests {
         let copy = said("dev key-2", &[(PHONES, "one")]);
         assert_eq!(sign_for("birch", &copy), refused("server_id_shared"));
         assert_eq!(sign_for("cedar", &one), refused("server_id_shared"));
+    }
+
+    /// Birch was set up first, with an ID that is cedar's.
+    #[test]
+    fn an_id_pinned_first_by_another_server_counts_for_neither_until_that_is_settled() {
+        let home = tempfile::tempdir().unwrap();
+        let both = |_: &str| true;
+        let cedar = said("dev key-1", &[(PHONES, "one")]);
+        let birch = said("dev key-2", &[(PHONES, "one")]);
+        let set_up = |profile: &str, said: &Said| {
+            change(home.path(), both, |ids| ids.said(profile, said, true)).unwrap()
+        };
+        let sign_for = |profile: &str, said: &Said| {
+            pinned(home.path(), both, profile, said).map_err(|failure| failure.code)
+        };
+        let shared = || Err("server_id_shared".to_owned());
+        assert_eq!(set_up("birch", &birch), Ok(()));
+        assert_eq!(sign_for("birch", &birch), Ok(()));
+        assert!(set_up("cedar", &cedar).is_err());
+        let elsewhere = said("dev key-2", &[(PHONES, "two")]);
+        for _ in 0..2 {
+            assert_eq!(sign_for("birch", &birch), shared());
+            assert_eq!(sign_for("cedar", &cedar), shared());
+            // Another ID by now settles nothing by itself.
+            assert!(sign_for("birch", &elsewhere).is_err());
+        }
+        // The person removes birch, then confirms cedar.
+        let left = |profile: &str| profile == "cedar";
+        let confirmed = change(home.path(), left, |ids| ids.confirm("cedar", &cedar));
+        assert!(confirmed.unwrap());
+        assert_eq!(sign_for("cedar", &cedar), Ok(()));
     }
 
     #[test]
