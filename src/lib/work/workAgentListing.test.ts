@@ -375,10 +375,9 @@ describe("an agent with nothing to list (#3532)", () => {
 		await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
 		const named = { agentId: "agent-a", name: "review" };
 		for (const [reading, kept] of [[2, named], [3, undefined], [4, named]] as const) {
-			await vi.waitFor(() => {
-				useFailedStarts.getState().questionsChanged();
-				expect(read.mock.calls.length).toBeGreaterThanOrEqual(reading);
-			});
+			// Once is enough, also while the read before it is still at it.
+			useFailedStarts.getState().questionsChanged();
+			await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(reading));
 			await vi.waitFor(() => expect(waits()).toEqual(kept));
 		}
 		expect(shown()).toBeUndefined();

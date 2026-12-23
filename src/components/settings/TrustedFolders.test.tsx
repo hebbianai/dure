@@ -14,7 +14,8 @@ vi.mock("@/lib/ipc", async (original) => ({
 	...(await original<typeof import("@/lib/ipc")>()),
 	backendSupports: vi.fn(async () => true),
 }));
-vi.mock("@/lib/ipc/dureFolderQuestions", () => ({
+vi.mock("@/lib/ipc/dureFolderQuestions", async (original) => ({
+	...(await original<typeof import("@/lib/ipc/dureFolderQuestions")>()),
 	folderTrustGiven: ipc.given,
 	takeBackFolderTrust: ipc.takeBack,
 }));
