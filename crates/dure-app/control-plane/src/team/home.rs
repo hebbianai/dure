@@ -383,13 +383,13 @@ impl TeamHome {
 fn owner_only(directory: &Path) -> Result<(), NotKept> {
     match assert_owner_directory(directory) {
         Ok(()) => Ok(()),
-        Err(ControlPlaneError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+        Err(NotOwnerOnly::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
             Err(NotKept::Missing)
         }
-        Err(ControlPlaneError::Invalid(_)) => Err(NotKept::Refused(format!(
+        Err(NotOwnerOnly::Refused(_)) => Err(NotKept::Refused(format!(
             "{} is a link, not a directory, or open to others",
             directory.display()
         ))),
-        Err(error) => Err(NotKept::Refused(error.to_string())),
+        Err(NotOwnerOnly::Io(error)) => Err(NotKept::Refused(error.to_string())),
     }
 }

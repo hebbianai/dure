@@ -1,7 +1,7 @@
 //! Explicit, backend-owned installation. Requests start or observe one task;
 //! a lost response never starts another download or creates a browser resource.
 use super::*;
-use crate::browser_engine::require_platform;
+use dure_browser_engine::{ENGINE_DISTRIBUTION, require_platform};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
@@ -118,7 +118,7 @@ async fn install(path: &Path) -> Result<(), &'static str> {
         .prefix(".install-")
         .tempdir_in(&versions)
         .map_err(|_| "browser_installation_storage_failed")?;
-    let engine = pin(include_str!("../../resources/browser-engine.json"));
+    let engine = pin(ENGINE_DISTRIBUTION);
     let chromium = pin(include_str!("../../resources/browser-chromium.json"));
     let executable = staging.path().join("engine");
     let archive = staging.path().join("chromium.zip");
@@ -148,7 +148,7 @@ async fn install(path: &Path) -> Result<(), &'static str> {
     // exact upstream downloads with each immutable installed generation.
     std::fs::write(
         staging.path().join("engine-source.json"),
-        include_str!("../../resources/browser-engine.json"),
+        ENGINE_DISTRIBUTION,
     )
     .map_err(|_| "browser_installation_storage_failed")?;
     std::fs::write(
