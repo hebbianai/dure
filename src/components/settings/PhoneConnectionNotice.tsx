@@ -39,9 +39,12 @@ export function PhoneConnectionNotice({ notice }: { notice: HubHostNotice }) {
 	const copy = HUB_NOTICES[notice.cause];
 	const act = HUB_NOTICE_ACTION[notice.cause];
 	const hosted = useOptionalTeamFlows()?.snapshot.hosted ?? [];
+	const file = "file" in notice ? notice.file : null;
 	// The home only shortens a file's path; without it the path is whole.
 	const [home, setHome] = useState<string | null>(null);
+	const namesFile = file !== null;
 	useEffect(() => {
+		if (!namesFile) return;
 		let alive = true;
 		homeDir().then(
 			(dir) => alive && setHome(dir),
@@ -50,12 +53,12 @@ export function PhoneConnectionNotice({ notice }: { notice: HubHostNotice }) {
 		return () => {
 			alive = false;
 		};
-	}, []);
+	}, [namesFile]);
 	return (
 		<MobileNotice
 			sentence={t(
 				copy.sentence,
-				"file" in notice ? { file: pathFromHome(notice.file, home) } : undefined,
+				file !== null ? { file: pathFromHome(file, home) } : undefined,
 			)}
 			details={"reason" in notice ? notice.reason : undefined}
 			action={act !== null && copy.action !== undefined ? {

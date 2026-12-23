@@ -271,8 +271,8 @@ async fn a_backend_that_cannot_host_yet_tries_again() {
             if file == in_the_way.to_string_lossy() && !reason.is_empty()
     ));
     // No other operation's refusal carries that.
-    let other = service.dispatch(DEVICES, &json!({ "schemaVersion": 1 }));
-    let other = other.await.unwrap_err();
+    let asked = json!({ "schemaVersion": 1 });
+    let other = service.dispatch(DEVICES, &asked).await.unwrap_err();
     assert_eq!(other.code, "phone_hub_not_hosted");
     assert!(other.details.is_none());
     assert!(!hosts_now(&service).await);
