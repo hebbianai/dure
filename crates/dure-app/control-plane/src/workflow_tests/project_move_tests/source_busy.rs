@@ -830,12 +830,19 @@ async fn a_restart_stopping_background_work_rejects_invalid_and_conflicting_atte
     assert_eq!(active_switch(&state).await, None);
 
     // Same attempt ID with and without stopBackgroundWork is a conflict.
-    let _ = dispatch(&state, &stop_background_update_request(&state, "bg-conflict")).await;
+    let _ = dispatch(
+        &state,
+        &stop_background_update_request(&state, "bg-conflict"),
+    )
+    .await;
     let admitted = active_switch(&state).await.expect("first attempt admitted");
     let conflict = dispatch(&state, &update_request(&state, "bg-conflict", false))
         .await
         .unwrap_err();
-    assert_eq!(conflict.code, "agent_runtime_transition_idempotency_conflict");
+    assert_eq!(
+        conflict.code,
+        "agent_runtime_transition_idempotency_conflict"
+    );
     assert_eq!(active_switch(&state).await, Some(admitted));
 }
 

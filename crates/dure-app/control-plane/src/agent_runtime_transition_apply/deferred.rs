@@ -209,7 +209,10 @@ pub(crate) async fn hibernate_locked(
             _ => return Err("agent_runtime_hibernate_source_unavailable".into()),
         };
     if body.stop_background_work
-        && !matches!(&*authority, AgentRuntimeBindingAuthorityV1::NativeCli { .. })
+        && !matches!(
+            &*authority,
+            AgentRuntimeBindingAuthorityV1::NativeCli { .. }
+        )
     {
         return Err("agent_runtime_hibernate_request_invalid".into());
     }

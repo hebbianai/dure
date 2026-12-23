@@ -263,8 +263,7 @@ fn admit_stop(
     // at stop time that no foreground turn, open attention, or unsent text
     // appeared in between (including across recovery).
     if transition.deferred_target == Some(dure_app::AgentRuntimeDeferredTargetV1::WakeAfterStop)
-        && transition.intent.source_stop_policy
-            == dure_app::AgentRuntimeSourceStopPolicyV1::Discard
+        && transition.intent.source_stop_policy == dure_app::AgentRuntimeSourceStopPolicyV1::Discard
         && !inspection.is_exited_exact()
         && !inspection.is_stop_boundary()
         && !inspection.is_settled_with_background_work()
