@@ -12,7 +12,7 @@ import { isSessionUnavailable, sessionUnavailableFailure } from "./send-target-s
 import { callerSession } from "./contracts/caller-session.mjs";
 import { callerAgent } from "./caller-agent.mjs";
 import { successorNote } from "./agent-current-session.mjs";
-import { listedAgentsAmbiguity } from "./run-agent-selection.mjs";
+import { listedAgentsAmbiguity, listedNameClash } from "./run-agent-selection.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { refusedForNow } from "./backend-admission.mjs";
 import { appBackendContext, backendProfileQueryContext } from "./backend-query-context.mjs";
@@ -544,6 +544,9 @@ async function followingSuccessor(agent, { first, successor }, { registry, opts,
  * them runs now (listedAgentsAmbiguity). */
 async function sendTargetAgent(registry, query, { environment, targetBackend, requestBackend }) {
   const matches = matchingAgents(registry, query, { callerSessionId: environment.HMUX_SESSION_ID });
+  const clash = matches.length === 1 && await listedNameClash({ selector: query, registry, resolveBackend: targetBackend,
+    requestBackend, retry: (agentId) => ["send", agentId] });
+  if (clash) throw ambiguousSendTarget(clash);
   if (matches.length < 2) return matches[0] ?? query;
   throw ambiguousSendTarget(await listedAgentsAmbiguity({ selector: query, registry, agents: matches,
     retry: (agentId) => ["send", agentId], backendOf: targetBackend, requestBackend }));

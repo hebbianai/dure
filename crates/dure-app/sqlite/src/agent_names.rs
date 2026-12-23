@@ -2,7 +2,9 @@
 //! display name stays the one it is registered and addressed by: link
 //! delivery and the client outbox take it as a token.
 
-use dure_app::{AgentIdV1, AgentNameInputV1, AgentNamedByV1, AgentRenameV1, DomainStoreErrorV1};
+use dure_app::{
+    AgentIdV1, AgentNameInputV1, AgentNamedByV1, AgentRenameV1, DomainStoreErrorV1, agent_name_key,
+};
 use sqlx::{QueryBuilder, Row, Sqlite};
 
 use crate::SqliteDomainStore;
@@ -138,6 +140,31 @@ impl SqliteDomainStore {
             .map_err(|error| map_sqlx(OPERATION, error))?;
         Ok(AgentRenameV1::Renamed { changed })
     }
+}
+
+/// The present Agents whose given name is `words`, as people type names. None
+/// when `words` is an Agent's own ID: that Agent is the one meant.
+pub(crate) async fn agents_called_on(
+    connection: &mut sqlx::SqliteConnection,
+    words: &str,
+) -> Result<Vec<String>, DomainStoreErrorV1> {
+    let named: Vec<(String, String)> = sqlx::query_as(
+        "SELECT agent_id, given_name FROM agents WHERE given_name IS NOT NULL \
+         AND NOT EXISTS (SELECT 1 FROM agents AS exact WHERE exact.agent_id = ?1) \
+         AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes AS closed \
+             WHERE closed.agent_id = agents.agent_id \
+             AND json_extract(closed.removal_json, '$.completedAtMs') IS NOT NULL)",
+    )
+    .bind(words)
+    .fetch_all(connection)
+    .await
+    .map_err(|error| map_sqlx("read_agents_called", error))?;
+    let key = agent_name_key(words);
+    Ok(named
+        .into_iter()
+        .filter(|(_, name)| agent_name_key(name) == key)
+        .map(|(agent_id, _)| agent_id)
+        .collect())
 }
 
 #[cfg(test)]

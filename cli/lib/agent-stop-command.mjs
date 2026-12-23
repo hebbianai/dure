@@ -3,7 +3,8 @@ import { collectAgentRemoval, formatAgentRemovalReport, parseAgentEndOptions } f
 import { describeAgentStake, readAgentStake } from "./agent-stake.mjs";
 import { backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { agentDisplayName, agentNamedBackend, agentPlacement, matchingAgents, placedOnHostOnly } from "./client-registry.mjs";
+import { agentDisplayName, agentNamedBackend, agentPlacement, candidateDetails, matchingAgents, placedOnHostOnly }
+  from "./client-registry.mjs";
 import { exactKeys } from "./contracts/wire-validation.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { inspectAgentRuntime, resolveRunAgent, wholeAgentId } from "./run-agent-selection.mjs";
@@ -87,6 +88,7 @@ const ambiguous = (selector, listed, retry) =>
     candidates: listed.map((agent) => ({ agentId: agent.id, name: agentDisplayName(agent) ?? null,
       project: typeof agent.project === "string" ? agent.project : null,
       providerId: typeof agent.provider === "string" ? agent.provider : null, state: "not_inspected",
+      ...candidateDetails(agent),
       retry: retry(agent.id, agentNamedBackend(agent)) })) });
 
 /** The Agent a selector names, on the backend that runs it, by its exact ID

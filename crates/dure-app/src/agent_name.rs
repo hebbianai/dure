@@ -36,17 +36,7 @@ pub struct AgentNameInputV1(String);
 
 impl AgentNameInputV1 {
     pub fn new(name: &str) -> Result<Self, DomainStoreErrorV1> {
-        let spaced: String = name
-            .chars()
-            .map(|character| {
-                if character.is_control() || breaks_quoting(character) {
-                    ' '
-                } else {
-                    character
-                }
-            })
-            .collect();
-        let words = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
+        let words = in_words(name);
         let kept: String = words.chars().take(MAX_AGENT_NAME_CHARS).collect();
         let kept = kept.trim_end();
         if kept.is_empty() {
@@ -62,6 +52,28 @@ impl AgentNameInputV1 {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// One line, with what breaks a line or turns words around as a space.
+fn in_words(name: &str) -> String {
+    let spaced: String = name
+        .chars()
+        .map(|character| {
+            if character.is_control() || breaks_quoting(character) {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect();
+    spaced.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A name as people type it, to compare: letters in any case, spaces as a
+/// name keeps them. The CLI and the app compare the same way (`agentNameKey`).
+#[must_use]
+pub fn agent_name_key(name: &str) -> String {
+    in_words(name).to_lowercase()
 }
 
 /// What a rename did.

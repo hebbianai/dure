@@ -140,7 +140,8 @@ pub(crate) async fn append_event(
 #[derive(Clone, Copy, Debug)]
 pub enum AgentSpawnListing<'a> {
     All,
-    /// Runs whose operation ID, Agent ID or name equals this selector.
+    /// Runs whose operation ID, Agent ID or name equals this selector, or whose
+    /// Agent somebody gave that name.
     Selected(&'a str),
     /// Runs that recorded this exact Session as their parent.
     ChildrenOfSession(&'a AgentSpawnParentV1),
@@ -168,11 +169,18 @@ pub(crate) async fn list_receipts(
         .map_err(|error| map_sqlx("list_agent_spawn_receipts", error))?;
     begin_read(&mut connection, "list_agent_spawn_receipts").await?;
     let result = async {
+        let called = match selector {
+            Some(selector) => {
+                crate::agent_names::agents_called_on(&mut connection, selector).await?
+            }
+            None => Vec::new(),
+        };
         let ids: Vec<String> = sqlx::query_scalar(
             r#"SELECT operation_id FROM agent_spawn_receipts
                WHERE (?1 IS NULL OR operation_id > ?1)
                  AND (?2 IS NULL OR operation_id = ?2 OR json_extract(receipt_json, '$.plan.agentId') = ?2
-                      OR json_extract(receipt_json, '$.plan.request.agentName') = ?2)
+                      OR json_extract(receipt_json, '$.plan.request.agentName') IN (?2, ?6)
+                      OR json_extract(receipt_json, '$.plan.agentId') IN (SELECT value FROM json_each(?7)))
                  AND (?3 IS NULL OR (json_extract(receipt_json, '$.plan.request.parent.sessionId') = ?3
                       AND json_extract(receipt_json, '$.plan.request.parent.workspaceId') = ?4))
                  AND (?5 IS NULL OR json_extract(receipt_json, '$.plan.request.parentAgent.agentId') = ?5
@@ -190,6 +198,8 @@ pub(crate) async fn list_receipts(
         .bind(parent.map(|parent| parent.session_id.as_str()))
         .bind(parent.map(|parent| parent.workspace_id.as_str()))
         .bind(parent_agent)
+        .bind(selector.map(str::to_lowercase))
+        .bind(serde_json::json!(called).to_string())
         .fetch_all(&mut *connection).await
         .map_err(|error| map_sqlx("list_agent_spawn_receipts", error))?;
         let mut receipts = Vec::with_capacity(ids.len());

@@ -9,6 +9,12 @@ export interface AgentNameQuery {
 	agentName: string;
 }
 
+/** A name as people type it: letters in any case, any run of spaces as one.
+ * The CLI compares names the same way (agentNameKey in cli/lib/client-registry.mjs). */
+export function agentNameKey(name: string): string {
+	return name.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
 /** Parse an exact agent query of the form `name` or `project/name`. */
 export function parseAgentNameQuery(name: string): AgentNameQuery {
 	const query = name.trim();

@@ -2,14 +2,14 @@ import { randomUUID } from "node:crypto";
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { backendRequestFailure, CAPABILITY_MISSING } from "./backend-request-failure.mjs";
 import { BackendTransportError, performBackendProfileRequest } from "./backend-transport.mjs";
+import { agentNamedBackend } from "./client-registry.mjs";
 import {
   canonicalAgentStopApplyRevisionV1,
   parseCanonicalAgentStopResultV1,
   projectCanonicalAgentStopV1,
 } from "./contracts/agent-dispatch-stop.mjs";
-import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { loopbackFetch } from "./loopback-fetch.mjs";
-import { listRunRecords, selectRunRecord, wholeAgentId } from "./run-agent-selection.mjs";
+import { listRunRecords, listedNameClash, selectRunRecord, wholeAgentId } from "./run-agent-selection.mjs";
 import { formatRunCandidates } from "./run-candidates.mjs";
 import { shortForm } from "./short-id.mjs";
 
@@ -95,7 +95,7 @@ export function appServerMissingReceipt() {
  * there. */
 export function removesRunRecord(receipt, { selector, targetPanelId }) {
   return receipt?.ok === false && NO_APP_PRESENTATION.has(receipt.error?.code) &&
-    !targetPanelId && isDureDomainIdV1(selector);
+    !targetPanelId && selector.trim() !== "";
 }
 
 /** The app's stop receipt. The app owns an Agent it presents: it stops it and
@@ -126,11 +126,13 @@ export async function collectAgentRemoval({ selector: typed, targetPanelId, appS
   // becomes the whole ID it selects among the app's list and the records. A
   // backend that can't be reached leaves it as typed, and the removal below
   // reports that backend as it does for any selector.
+  const retry = (agentId) => [command, agentId, ...(backendId ? ["--backend", backendId] : []), "--yes"];
   const whole = targetPanelId || !shortForm(typed) ? {} : await resolveBackend().then((backend) => wholeAgentId({
-    selector: typed, registry, backend, requestBackend,
-    retry: (agentId) => [command, agentId, ...(backendId ? ["--backend", backendId] : []), "--yes"] }))
+    selector: typed, registry, backend, requestBackend, retry }))
     .catch(() => ({}));
-  if (whole.error) return agentStopReport({ ok: false, error: whole.error }, true);
+  const refusal = whole.error ?? (whole.agentId || targetPanelId ? null : await listedNameClash({ selector: typed, registry,
+    resolveBackend: (agent) => resolveBackend(agentNamedBackend(agent)), requestBackend, retry }));
+  if (refusal) return agentStopReport({ ok: false, error: refusal }, true);
   const selector = whole.agentId ?? typed;
   const request = { selector, targetPanelId };
   const { receipt, httpOk } = appServer

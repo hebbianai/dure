@@ -97,6 +97,7 @@ it("finds an Agent by a name with a slash, and still reads project/name", () => 
 		],
 	});
 	expect(resolveHmuxAgentTarget("Fix login/logout").agent).toBe(named);
+	expect(resolveHmuxAgentTarget("fix  LOGIN/logout").agent).toBe(named);
 	expect(resolveHmuxAgentTarget("app/logout").agent).toBe(inProject);
 	expect(() => resolveHmuxAgentTarget("other/logout")).toThrowError(
 		expect.objectContaining({ code: "pane_not_found" }),

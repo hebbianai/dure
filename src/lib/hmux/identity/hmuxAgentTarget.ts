@@ -2,6 +2,7 @@ import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import {
 	agentInProjectNamed,
+	agentNameKey,
 	parseAgentNameQuery,
 	uniqueAgentMatch,
 } from "@/lib/agents/agentNameQuery";
@@ -53,23 +54,24 @@ export function resolveHmuxAgentTarget(name: string): HmuxAgentTarget {
 export function resolveAgentByName(name: string): Agent {
 	const { query, projectName, agentName } = parseAgentNameQuery(name);
 	const state = useStore.getState();
+	const byId = state.agents.filter(
+		(agent) => agent.id === query || agent.sessionId === query,
+	);
+	const called = (words: string) => {
+		const key = agentNameKey(words);
+		return state.agents.filter(
+			(agent) =>
+				agentNameKey(agent.name) === key ||
+				agentNameKey(agentDisplayName(agent)) === key,
+		);
+	};
 	// A name in plain words can hold a slash: the whole one comes first, as
 	// the CLI's matchingAgents reads it.
-	const whole = state.agents.filter(
-		(agent) =>
-			agent.id === query ||
-			agent.sessionId === query ||
-			agent.name === query ||
-			agentDisplayName(agent) === query,
-	);
-	const matches =
-		whole.length || !projectName
-			? whole
-			: state.agents.filter(
-					(agent) =>
-						(agent.name === agentName ||
-							agentDisplayName(agent) === agentName) &&
-						agentInProjectNamed(agent, projectName, state.projects),
-				);
+	let matches = byId.length ? byId : called(query);
+	if (matches.length === 0 && projectName) {
+		matches = called(agentName).filter((agent) =>
+			agentInProjectNamed(agent, projectName, state.projects),
+		);
+	}
 	return uniqueAgentMatch(matches, "Hmux agent", query);
 }
