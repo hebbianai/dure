@@ -1083,11 +1083,13 @@ export function createDureAgentRuntimeClient(options?: {
 			expectedOperationId,
 			targetExecutionProfile,
 			targetLaunchSelection,
+			targetProviderId,
 			sourceStopPolicy = "preserve",
 			shareConversations,
 			routeAuthority,
 		}) {
 			if (
+				(targetProviderId !== undefined && !provider(targetProviderId)) ||
 				!isDureDomainIdV1(agentId) ||
 				(expectedSourceRevision !== undefined &&
 					!positiveInteger(expectedSourceRevision)) ||
@@ -1126,6 +1128,7 @@ export function createDureAgentRuntimeClient(options?: {
 					shareConversations,
 					targetExecutionProfile,
 					targetLaunchSelection,
+					targetProviderId,
 				}),
 				{ kind: "exact", authority: routeAuthority },
 			).catch((error: unknown) => {

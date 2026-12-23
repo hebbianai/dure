@@ -1,4 +1,5 @@
 import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
+import type { Provider } from "@/types";
 import type {
 	AgentTimelineFailureV1,
 	TurnFailureReason,
@@ -141,10 +142,12 @@ export interface AgentRemoteMessageNoticeV1 {
 
 /** Dure's notice that the conversation moved to another account, which
  * continues the turn a stop ended (#2790, `agent_conversation.read.v10`):
- * why, when the app knows the reason. It names no account. */
+ * why, when the app knows the reason. It names no account; only the
+ * provider, when the move went on with another one (#2857). */
 export interface AgentAccountMoveNoticeV1 {
 	kind: "account_move";
 	stoppedBy?: TurnFailureReason;
+	provider?: Provider;
 	revision: string;
 }
 

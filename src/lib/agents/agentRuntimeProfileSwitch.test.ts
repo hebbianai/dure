@@ -619,6 +619,58 @@ describe("agent runtime profile switch", () => {
 		expect(replaced.accountId).toBe("account-b");
 	});
 
+	it("follows a Chat agent to the provider the backend moved it to, and never a Terminal agent", () => {
+		const chat = projectStructuredChatTransition(
+			nativeClaude(),
+			{
+				agentId: "agent-1",
+				providerId: "claude",
+				interactionProfile: "structured_protocol",
+				launchSelection: defaultLaunchSelection,
+				executionProfile: { kind: "provider_default" },
+				interactionSessionId: "interaction-1",
+				providerConversationRef: "conversation-1",
+			},
+			"local",
+		);
+		// The same agent and Chat, now on Codex's own conversation (#2857).
+		const onCodex = {
+			agentId: "agent-1",
+			providerId: "codex" as const,
+			interactionProfile: "structured_protocol" as const,
+			launchSelection: defaultLaunchSelection,
+			executionProfile: {
+				kind: "credential_reference" as const,
+				reference_id: "codex-login",
+				credential_generation: "codex-login-1",
+			},
+			interactionSessionId: "interaction-1",
+			providerConversationRef: "codex-thread",
+		};
+		const moved = projectStructuredChatTransition(chat, onCodex, "local");
+		expect(moved.provider).toBe("codex");
+		expect(moved.id).toBe(chat.id);
+		expect(moved.interactionProfile).toEqual(chat.interactionProfile);
+		expect(moved.conversationId).toBe("codex-thread");
+		expect(moved.credentialId).toBe("codex-login");
+
+		// The receipt of the app's own move, read against what it saw before.
+		const answered = projectRuntimeTransition(
+			chat,
+			{ ...onCodex, selectionRevision: 4 },
+			"local",
+			project,
+			localRecoveryOptions(),
+		);
+		expect(answered.provider).toBe("codex");
+		expect(answered.conversationId).toBe("codex-thread");
+
+		// A Terminal agent never changes provider, into Chat or not.
+		expect(() =>
+			projectStructuredChatTransition(nativeClaude(), onCodex, "local"),
+		).toThrow("client_agent_runtime_transition_conflict");
+	});
+
 	it("projects the backend-learned conversation onto the same Terminal pane", () => {
 		const source = projectStructuredChatTransition(
 			nativeClaude(),

@@ -445,6 +445,45 @@ describe("a failed turn's actions", () => {
 		expect(button(t("common.retry"))).toBeTruthy();
 	});
 
+	it("offer another provider beside managing accounts, saying what the press means, once no account has room", () => {
+		const run = vi.fn();
+		render(
+			<AgentChatSurface
+				session={failedSession(failedTurns({ reason: "usage_limit" }))}
+				recovery={{
+					...recoveryHandlers(false),
+					goOnWith: { provider: "codex", run },
+				}}
+			/>,
+		);
+		const goOn = button(
+			t("agents.chat.recovery.goOnWith", { provider: "Codex" }),
+		);
+		const actions = document.querySelector("[data-turn-failure-actions]");
+		expect(actions?.contains(goOn)).toBe(true);
+		expect(button(t("agents.chat.recovery.manageAccounts"))).toBeTruthy();
+		// The line beside it says what it means before the press.
+		expect(goOn?.nextElementSibling?.textContent).toBe(
+			t("agents.chat.recovery.goOnWithNote"),
+		);
+		fireEvent.click(goOn!);
+		expect(run).toHaveBeenCalledOnce();
+		cleanup();
+
+		// Once a move answered the failure, it is gone with the rest.
+		render(
+			<AgentChatSurface
+				session={failedSession(failedTurns({ reason: "usage_limit" }))}
+				recovery={{
+					manageAccounts: vi.fn(),
+					answered: true,
+					goOnWith: { provider: "codex", run },
+				}}
+			/>,
+		);
+		expect(document.querySelector("[data-turn-failure-actions]")).toBeNull();
+	});
+
 	it("offer nothing more once a move to another account answered the failure", () => {
 		render(
 			<AgentChatSurface

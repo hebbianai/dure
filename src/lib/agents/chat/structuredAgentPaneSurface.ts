@@ -15,6 +15,7 @@ import {
 	AGENT_RUNTIME_REPAIR_STEPS,
 	type AgentRuntimeRepairPresentationV1,
 } from "@/lib/agents/agentRuntimeRepair";
+import { PROVIDER_IDS } from "@/lib/agents/providerCatalog";
 import {
 	type DureAgentRuntimeSourceStopPolicyV1,
 	type DureAgentRuntimeTransitionRefusalV1,
@@ -25,6 +26,7 @@ import {
 	nonNegativeInteger,
 	asRecord as record,
 } from "@/lib/payloadGuards";
+import type { Provider } from "@/types";
 
 import { t } from "@/lib/i18n";
 
@@ -49,6 +51,9 @@ interface StructuredAgentPaneRecoveryV1 {
 	/** Every account move recovery made for the conversation, on the failed
 	 * item it answered, oldest first. */
 	readonly moves: readonly StructuredAgentPaneMoveV1[];
+	/** Another provider the failed turn can go on with, as the same agent,
+	 * once no account of its own has room (#2857). */
+	readonly goOnWith: Provider | null;
 }
 
 /** Why recovery keeps a conversation on its own account, and that
@@ -142,6 +147,7 @@ export type StructuredAgentPaneCommand =
 	| { readonly kind: "new_conversation" }
 	| { readonly kind: "dismiss_conversation_failure" }
 	| { readonly kind: "recovery_switch_account" }
+	| { readonly kind: "recovery_move_provider" }
 	| { readonly kind: "sign_in" }
 	| { readonly kind: "resume_runtime_repair" };
 
@@ -213,7 +219,12 @@ function parseRecovery(
 			"continuesAtMs",
 			"held",
 			"moves",
+			"goOnWith",
 		]) ||
+		!(
+			candidate.goOnWith === null ||
+			PROVIDER_IDS.some((id) => id === candidate.goOnWith)
+		) ||
 		!nullableText(candidate.switchAccountTarget, ID_LIMIT) ||
 		!nullableText(candidate.signIn) ||
 		typeof candidate.answered !== "boolean" ||
@@ -233,6 +244,7 @@ function parseRecovery(
 		continuesAtMs: candidate.continuesAtMs as number | null,
 		held,
 		moves,
+		goOnWith: candidate.goOnWith as Provider | null,
 	};
 }
 
@@ -388,6 +400,7 @@ const PLAIN_COMMANDS = new Set([
 	"new_conversation",
 	"dismiss_conversation_failure",
 	"recovery_switch_account",
+	"recovery_move_provider",
 	"sign_in",
 	"resume_runtime_repair",
 ]);

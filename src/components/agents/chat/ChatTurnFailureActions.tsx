@@ -1,5 +1,6 @@
 import {
 	createContext,
+	Fragment,
 	type ReactNode,
 	useContext,
 	useMemo,
@@ -16,10 +17,12 @@ import type {
 	TurnFailurePresentation,
 	TurnFailureRecovery,
 } from "@/lib/agents/chat/turnFailureReason";
+import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import { currentLang, t } from "@/lib/i18n";
 import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
 import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
+import type { Provider } from "@/types";
 
 /** Credential recoveries the owning pane can perform. Offered only for a
  * turn whose provider-reported failure justifies them; never inferred from a
@@ -48,6 +51,10 @@ export interface ChatTurnFailureRecovery {
 	readonly held?: StructuredAgentPaneRecoveryHeld;
 	/** Every account move recovery made, by the failed item it answered. */
 	readonly moves?: ReadonlyMap<string, StructuredAgentPaneMoveV1>;
+	/** Goes on with another provider's login as the same agent, once no
+	 * account of its own has room (#2857). The person's press moves this
+	 * agent alone. */
+	readonly goOnWith?: { readonly provider: Provider; readonly run: () => void };
 }
 
 /** Requests to open the composer's model picker: a count that grows by one
@@ -154,6 +161,8 @@ const HELD_CHAT_TEXT: Readonly<Record<RecoveryHold, string>> = {
 interface RecoveryAction {
 	readonly label: string;
 	readonly run: () => void;
+	/** What the press means, in a quiet line beside it before the press. */
+	readonly note?: string;
 }
 
 function accountActions(
@@ -213,12 +222,27 @@ export function ChatTurnFailureActions({
 			run: checkForAppUpdatesInSettings,
 		},
 	};
+	const goOnWith = recovery?.goOnWith;
 	const actions = recovery?.answered
 		? []
-		: failure.recoveries.flatMap((kind) => {
-				const action = available[kind];
-				return action ? [{ kind, ...action }] : [];
-			});
+		: [
+				...failure.recoveries.flatMap((kind) => {
+					const action = available[kind];
+					return action ? [{ kind, ...action }] : [];
+				}),
+				...(goOnWith
+					? [
+							{
+								kind: "go_on_with",
+								label: t("agents.chat.recovery.goOnWith", {
+									provider: PROVIDERS[goOnWith.provider].label,
+								}),
+								run: goOnWith.run,
+								note: t("agents.chat.recovery.goOnWithNote"),
+							},
+						]
+					: []),
+			];
 	const held = recovery?.held;
 	const notes = [
 		held &&
@@ -238,18 +262,20 @@ export function ChatTurnFailureActions({
 			{notes.map((note) => (
 				<span key={note}>{note}</span>
 			))}
-			{actions.map((action) => (
-				<Button
-					key={action.kind}
-					type="button"
-					size="xs"
-					variant="outline"
-					wrap
-					className={CHAT_QUIET_ACTION}
-					onClick={action.run}
-				>
-					{action.label}
-				</Button>
+			{actions.map((action: RecoveryAction & { readonly kind: string }) => (
+				<Fragment key={action.kind}>
+					<Button
+						type="button"
+						size="xs"
+						variant="outline"
+						wrap
+						className={CHAT_QUIET_ACTION}
+						onClick={action.run}
+					>
+						{action.label}
+					</Button>
+					{action.note && <span>{action.note}</span>}
+				</Fragment>
 			))}
 		</div>
 	);

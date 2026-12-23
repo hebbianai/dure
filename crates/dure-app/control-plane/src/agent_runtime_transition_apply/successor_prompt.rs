@@ -57,8 +57,10 @@ struct SuccessorNotice {
     /// takes the text alone.
     title: &'static str,
     text: String,
-    /// Why the turn it continues stopped, when it continues one.
-    stopped_turn: Option<AgentTurnFailureReasonV1>,
+    /// The line a Chat shows for it instead of the person's message: a
+    /// move's notice, when it continues a turn a stop ended or hands the
+    /// work to another provider.
+    chat_notice: Option<dure_app::AgentNoticeV1>,
 }
 
 /// The notice of everything `intent` recorded for its target, in this
@@ -117,7 +119,7 @@ fn notice_of(
     Some(SuccessorNotice {
         title,
         text: parts.map(|(_, text)| text).collect::<Vec<_>>().join("\n\n"),
-        stopped_turn,
+        chat_notice: stopped_turn.map(dure_app::AgentNoticeV1::account_move),
     })
 }
 
@@ -206,38 +208,48 @@ async fn tell_moved_target(state: &ServiceState, committed: &AgentRuntimeTransit
         return;
     };
     let rows = provider_handover::read(state, binding).await;
-    let intent = &committed.intent;
-    let notice = SuccessorNotice {
-        title: "Your work goes on here",
-        text: provider_handover::text(
-            intent.source.provider_id.as_str(),
-            intent.target_provider_id().as_str(),
-            intent.source.agent_id.as_str(),
-            rows.as_deref(),
-        ),
-        stopped_turn: None,
-    };
     tell_conversation(
         state,
         binding,
-        notice,
+        moved_target_notice(&committed.intent, rows.as_deref()),
         target_attempt_operation_id(committed),
     )
     .await;
 }
 
-/// Gives `notice` to the Chat as Dure's own input, read as a move's notice
-/// when it continues a stopped turn; the backend's log says when it could
-/// not.
+/// The handover `intent` gives the provider it moved the Agent to, which the
+/// person sees as one line naming that provider: a move's notice, with why
+/// the turn it continues stopped when it continues one.
+fn moved_target_notice(
+    intent: &AgentRuntimeTransitionIntentV1,
+    rows: Option<&[dure_app::AgentTimelineRowV1]>,
+) -> SuccessorNotice {
+    SuccessorNotice {
+        title: "Your work goes on here",
+        text: provider_handover::text(
+            intent.source.provider_id.as_str(),
+            intent.target_provider_id().as_str(),
+            intent.source.agent_id.as_str(),
+            rows,
+        ),
+        chat_notice: Some(dure_app::AgentNoticeV1::provider_move(
+            intent.target_provider_id().clone(),
+            intent.continues_turn_stopped_by,
+        )),
+    }
+}
+
+/// Gives `notice` to the Chat as Dure's own input, read as its move's notice
+/// when it has one; the backend's log says when it could not.
 async fn tell_conversation(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
-    notice: SuccessorNotice,
+    mut notice: SuccessorNotice,
     operation_id: &OperationIdV1,
 ) {
-    let stopped_turn = notice.stopped_turn;
+    let chat_notice = notice.chat_notice.take();
     let mut message = inbox_message(notice, operation_id);
-    message.chat_notice = stopped_turn.map(dure_app::AgentNoticeV1::account_move);
+    message.chat_notice = chat_notice;
     if AgentInbox::Conversation(binding.clone())
         .deliver(state, message)
         .await

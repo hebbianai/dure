@@ -281,3 +281,102 @@ it.each(["failed", "uncertain"] as const)(
 		expect(props.performAccountSwitch).not.toHaveBeenCalled();
 	},
 );
+
+/** A Claude agent whose only account is at its limit, which can go on with
+ * a Codex login (#2857). */
+function claudeInput(
+	failureReason: LatestTurnFailure["reason"] = "usage_limit",
+	perform = vi.fn().mockResolvedValue({
+		kind: "completed",
+		conversationId: "codex-thread",
+		runtime: { continuesTurnStoppedBy: "usage_limit" },
+	}),
+) {
+	return {
+		...input(),
+		provider: "claude" as const,
+		currentCredentialId: "claude-only",
+		pool: [
+			{
+				id: "claude-only",
+				provider: "claude" as const,
+				name: "Claude",
+				dir: "/fixture/claude",
+			},
+		],
+		failure: {
+			itemId: "failed-row",
+			createdAtMs: Date.now() + 60_000,
+			reason: failureReason,
+		} satisfies LatestTurnFailure,
+		moveTo: {
+			provider: "codex" as const,
+			pool: [
+				{
+					id: "account-next",
+					provider: "codex" as const,
+					name: "Next",
+					dir: "/fixture/next",
+				},
+			],
+			perform,
+		},
+	};
+}
+
+it("offers another provider's login once no account of its own has room, and moves only on the press", async () => {
+	const props = claudeInput();
+	const first = renderHook(() => useUsageLimitHandoff(props));
+	await waitFor(() =>
+		expect(first.result.current.providerMove).toEqual({
+			provider: "codex",
+			targetCredentialId: "account-next",
+			targetName: "Next",
+		}),
+	);
+	expect(first.result.current.view).toMatchObject({
+		kind: "decided",
+		decision: { kind: "refused" },
+	});
+	expect(props.moveTo.perform).not.toHaveBeenCalled();
+	await act(async () => first.result.current.requestProviderMove());
+	expect(props.moveTo.perform).toHaveBeenCalledExactlyOnceWith("account-next");
+	expect(props.performAccountSwitch).not.toHaveBeenCalled();
+	// The move answered the failure, as an account move does.
+	expect(first.result.current.view).toEqual({ kind: "handled", answered: true });
+	expect(first.result.current.providerMove).toBeUndefined();
+});
+
+it("offers no other provider where an account of its own has room, or for a sign-in that expired", async () => {
+	const roomHere = {
+		...claudeInput(),
+		pool: [
+			...claudeInput().pool,
+			{
+				id: "claude-second",
+				provider: "claude" as const,
+				name: "Second",
+				dir: "/fixture/second",
+			},
+		],
+	};
+	const withRoom = renderHook(() => useUsageLimitHandoff(roomHere));
+	await waitFor(() =>
+		expect(withRoom.result.current.view).toMatchObject({
+			kind: "decided",
+			decision: { kind: "handoff", targetCredentialId: "claude-second" },
+		}),
+	);
+	expect(withRoom.result.current.providerMove).toBeUndefined();
+
+	const expired = renderHook(() =>
+		useUsageLimitHandoff(claudeInput("authentication_failed")),
+	);
+	await waitFor(() =>
+		expect(expired.result.current.view).toMatchObject({
+			kind: "decided",
+			decision: { kind: "refused" },
+		}),
+	);
+	expect(expired.result.current.providerMove).toBeUndefined();
+});

@@ -8,6 +8,7 @@ import {
 	resolveAgentRuntimeCredentialPreparation,
 } from "@/lib/agents/agentRuntimeCredentialSwitch";
 import type { AgentRuntimeLaunchPresentation } from "@/lib/agents/agentRuntimeLaunchPresentation";
+import type { Provider } from "@/types";
 import {
 	type AgentRuntimeLaunchSelectionUpdateV1,
 	resolveAgentRuntimeLaunchSelectionUpdate,
@@ -85,6 +86,9 @@ export interface AgentRuntimeTransitionRequest {
 	targetLaunchSelection?: DureAgentRuntimeLaunchSelectionTargetV1;
 	targetLaunchSelectionUpdate?: AgentRuntimeLaunchSelectionUpdateV1;
 	credentialAction?: AgentRuntimeCredentialAction;
+	/** Another provider a Chat agent goes on with, as the same agent: the
+	 * login `credentialAction` names is that provider's (#2857). */
+	targetProviderId?: Provider;
 	/** The person agreed that the accounts share their conversations. */
 	shareConversations?: true;
 	/** Recheck a queued UI request after preparation, immediately before dispatch. */
@@ -121,6 +125,7 @@ async function transitionOnce(
 		targetLaunchSelection,
 		targetLaunchSelectionUpdate,
 		credentialAction,
+		targetProviderId,
 		shareConversations,
 		beforeTransition,
 	}: AgentRuntimeTransitionRequest,
@@ -253,6 +258,7 @@ async function transitionOnce(
 			: undefined);
 	const targetCredentialPreparation = targetCredentialAction
 		? resolveAgentRuntimeCredentialPreparation({
+				...(targetProviderId ? { provider: targetProviderId } : {}),
 				backendProfileId: observation.backendProfileId,
 				routeAuthority: observation.routeAuthority,
 				action: targetCredentialAction,
@@ -371,6 +377,7 @@ async function transitionOnce(
 			expectedSourceRevision: sourceRevision,
 			targetExecutionProfile: executionProfile,
 			targetLaunchSelection: resolvedTargetLaunchSelection,
+			targetProviderId,
 			sourceStopPolicy,
 			shareConversations,
 			routeAuthority: observation.routeAuthority,
@@ -411,6 +418,7 @@ export function switchAgentRuntimeCredential(
 		sourceStopPolicy?: DureAgentRuntimeSourceStopPolicyV1;
 		expectedSourceRevision?: number;
 		shareConversations?: true;
+		targetProviderId?: Provider;
 		beforeTransition?(): void;
 	},
 ) {

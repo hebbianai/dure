@@ -66,6 +66,38 @@ describe("Dure's notice in a v10 read", () => {
 		).toEqual({ kind: "account_move", revision: "account-move" });
 	});
 
+	it("reads a move to another provider with the provider, and one it doesn't know by its summary", () => {
+		const summary = "Moved to Codex after a usage limit. The agent continues.";
+		expect(
+			parseAgentNoticeV1({
+				kind: "account_move",
+				parts: [],
+				revision: "account-move",
+				stoppedBy: "usage_limit",
+				provider: "codex",
+				summary,
+			}),
+		).toEqual({
+			kind: "account_move",
+			revision: "account-move",
+			stoppedBy: "usage_limit",
+			provider: "codex",
+		});
+		expect(
+			parseAgentNoticeV1({
+				kind: "account_move",
+				parts: [],
+				revision: "account-move",
+				provider: "a-later-provider",
+				summary: "Moved to Later. The agent continues.",
+			}),
+		).toEqual({
+			kind: "other",
+			revision: "account-move",
+			summary: "Moved to Later. The agent continues.",
+		});
+	});
+
 	it("draws a kind or shape it doesn't know by its summary, and nothing without one", () => {
 		const summary = "Something a later Dure says.";
 		for (const notice of [
