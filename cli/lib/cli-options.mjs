@@ -60,6 +60,7 @@ export function parseOpts(args, { run = false } = {}) {
     else if (a === "--parent-workspace") opts.parentWorkspace = take("");
     else if (a === "--no-parent") opts.noParent = true;
     else if (a === "--no-recovery") opts.noRecovery = true;
+    else if (a === "--ephemeral") opts.ephemeral = true;
     else if (a === "--notify") opts.notify = take("");
     else if (a === "--merge-policy") opts.mergePolicy = take("");
     else if (a === "--permission-override") opts.permissionOverride = take("");

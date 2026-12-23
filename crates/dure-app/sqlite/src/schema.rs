@@ -2246,6 +2246,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::remote_message_notices::CREATE_ALL[0],
     crate::remote_servers::CREATE_ALL[0],
     crate::remote_servers::CREATE_ALL[1],
+    crate::agent_lifecycle::CREATE_AGENT_LIFECYCLES,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3911,6 +3912,18 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     91,
                     &[crate::held_agent_starts::CREATE_HELD_STARTS],
                     "migrate_v90_to_v91",
+                )
+                .await?;
+            }
+            91 => {
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    91,
+                    92,
+                    &[crate::agent_lifecycle::CREATE_AGENT_LIFECYCLES],
+                    "migrate_v91_to_v92",
                 )
                 .await?;
             }

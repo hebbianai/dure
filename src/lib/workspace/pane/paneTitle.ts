@@ -51,7 +51,7 @@ export type TitledAgent = Pick<
 
 /** Older computers know only the generated Run slug and worktree. They
  * share the first twelve digits of the same digest (schedule_runtime.rs). */
-export function scheduledRunDigest(agent: TitledAgent): string | undefined {
+function scheduledRunDigest(agent: TitledAgent): string | undefined {
   if (agent.nameSupplied || agent.runParent) return undefined;
   return /^scheduled-([0-9a-f]{12})$/.exec(agent.name)?.[1];
 }

@@ -8,7 +8,8 @@
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import type { AllowShown } from "./approvalUnshown";
 import { invoke } from "./invokeCommand";
-import type { ConversationRefusal, ConversationSession } from "./ipc";
+import type { ConversationRefusal } from "./conversationRefusalWire";
+import type { ConversationSession } from "./ipc";
 import type { RemoteSession } from "./sessions";
 
 /** Rust `HubAgentPromptResult` (plus phone-local `ssh_agent_prompt` fields). */

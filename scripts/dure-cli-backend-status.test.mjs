@@ -429,7 +429,7 @@ function installControlPlaneProfile(fx, socketPath) {
 }
 
 /** A backend that answers a ping and, unless `release` is null, its release. */
-function backendPingServer({ generation = "local-v1-status-fixture", release = CLI_VERSION, waitsForPrevious = null } = {}) {
+function backendPingServer({ generation = "local-v1-status-fixture", release = CLI_VERSION, waitsForPrevious = null, troubles = {} } = {}) {
   const requests = [];
   const server = createServer((socket) => {
     let source = "";
@@ -455,7 +455,7 @@ function backendPingServer({ generation = "local-v1-status-fixture", release = C
           result: !reportsRelease
             ? { schemaVersion: 1, status: "ready" }
             : observedRequest.body.waitsForPrevious
-              ? { schemaVersion: 1, version: release, waitsForPrevious }
+              ? { schemaVersion: 1, version: release, waitsForPrevious, ...troubles }
               : { schemaVersion: 1, version: release },
         })}\n`,
       );
@@ -624,6 +624,44 @@ describe("Dure backend status CLI", () => {
         : { state: "degraded", reasonCode: "backend_waits_for_previous", lastTypedError: { message: sentence } });
       expect(formatBackendStatus(report).includes("has been waiting")).toBe(sentence !== null);
       if (sentence !== null) expect(formatBackendStatus(report)).toContain(`\n  ${sentence}\n`);
+    } finally {
+      await closeServer(backend.server);
+    }
+  });
+
+  test.each([
+    ["a backend from before the report", {}, null, false],
+    ["one that is fine", { openFilesLow: null, logOff: false }, null, false],
+    ["one with both", { openFilesLow: { limit: 256, needed: 1438 }, logOff: true }, { limit: 256, needed: 1438 }, true],
+    ["one with an unreadable limit", { openFilesLow: { limit: "256" }, logOff: "yes" }, null, false],
+  ])("says that the open-file limit is too low and the log is off: %s", async (_name, troubles, openFilesLow, logOff) => {
+    const fx = fixture();
+    const socketPath = path.join(fx.root, "troubled-control-plane.sock");
+    installControlPlaneProfile(fx, socketPath);
+    const backend = backendPingServer({ troubles });
+    await listen(backend.server, socketPath);
+
+    try {
+      const result = await runAsync(fx, "health", { payload: payloadForHostState("healthy") });
+      const report = JSON.parse(result.stdout);
+      // It still does all its work, so it stays ready.
+      expect(result.code, result.stderr).toBe(0);
+      expect(report.controlPlane).toMatchObject({ state: "ready", openFilesLow, logOff });
+      const log = path.join(fx.appHome, "backend", "logs", "backend.log");
+      const lines = formatBackendStatus(report).split("\n").filter((line) => /^ {2}(open files|log):/.test(line));
+      expect(lines).toEqual(logOff ? [
+        "  open files: the backend may hold 256 files open, and phones can need 1438, so their connections can fail. " +
+          "Raise your account's hard limit (ulimit -Hn shows it) to at least 1438, then restart this computer",
+        `  log: off, because the backend can't write ${log}. Check that the disk has room, and that ` +
+          "logs is a folder and backend.log a file, both owned by the account the backend runs as and closed to others (chmod 700 logs, chmod 600 logs/backend.log)",
+      ] : [`  log: ${log}`]);
+      if (!logOff) return;
+      const target = { kind: "remote", id: "build-box", transport: "ssh" };
+      const server = { ...report, backendLog: null, target, controlPlane: { ...report.controlPlane, target } };
+      expect(formatBackendStatus(server)).toContain(
+        "Raise the account's hard limit on build-box (ulimit -Hn shows it) to at least 1438, then restart that server\n");
+      expect(formatBackendStatus(server)).toContain(
+        "can't write backend/logs/backend.log in the Dure home on build-box. ");
     } finally {
       await closeServer(backend.server);
     }

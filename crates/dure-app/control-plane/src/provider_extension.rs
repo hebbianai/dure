@@ -39,7 +39,9 @@ mod launch;
 #[cfg(test)]
 mod launch_tests;
 
-pub(crate) use backend_integration::{BackendIntegration, publish_backend_integrations};
+pub(crate) use backend_integration::{
+    BackendIntegration, LeftOutProviders, publish_backend_integrations,
+};
 
 pub(crate) trait ProviderRuntimeIntegrationSource: Send + Sync {
     fn app_channel(&self) -> Option<&str> {
@@ -111,17 +113,29 @@ impl ProviderRuntimeIntegrationRequirement {
 }
 
 /// What a refused native launch can tell its caller about the managed
-/// integration: the unmet requirement and the document's path relative to
-/// the Dure home. Absolute host paths stay on the host.
+/// integration: the unmet requirement, the document's path relative to the
+/// Dure home and, when this backend left the provider out, the file that made
+/// it do so. Absolute host paths stay on the host.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ProviderRuntimeIntegrationRefusal {
     pub(crate) requirement: ProviderRuntimeIntegrationRequirement,
     pub(crate) document: String,
+    pub(crate) fault: Option<IntegrationFaultV1>,
+}
+
+/// The file that keeps a provider's integration unpublished, named from the
+/// Dure home or as `~/.codex/config.toml`, and what is wrong with it.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+pub(crate) struct IntegrationFaultV1 {
+    pub(crate) file: String,
+    pub(crate) problem: &'static str,
 }
 
 struct ChannelProviderRuntimeIntegrationSource {
     channel: Option<String>,
     control_dir: Option<PathBuf>,
+    /// The providers this backend left out when it started.
+    left_out: LeftOutProviders,
 }
 
 impl ChannelProviderRuntimeIntegrationSource {
@@ -144,6 +158,7 @@ impl ChannelProviderRuntimeIntegrationSource {
         Self {
             channel,
             control_dir,
+            left_out: LeftOutProviders::new(),
         }
     }
 
@@ -152,17 +167,39 @@ impl ChannelProviderRuntimeIntegrationSource {
         Self {
             channel: Some(channel.into()),
             control_dir: Some(control_dir),
+            left_out: LeftOutProviders::new(),
         }
     }
 
-    /// The integration document's path relative to the Dure home.
-    fn document_reference(&self) -> String {
+    /// The path of `name` in the channel's directory, relative to the Dure
+    /// home.
+    fn home_relative(&self, name: &str) -> String {
         match self.channel.as_deref() {
-            Some(channel) if channel != STABLE_CHANNEL => {
-                format!("channels/{channel}/{PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1}")
-            }
-            _ => PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1.into(),
+            Some(channel) if channel != STABLE_CHANNEL => format!("channels/{channel}/{name}"),
+            _ => name.into(),
         }
+    }
+
+    /// Why this backend's start left `provider_id` out, when that is why its
+    /// launch is refused: not when an app's document is the one in force.
+    fn fault(
+        &self,
+        provider_id: &ProviderIdV1,
+        requirement: ProviderRuntimeIntegrationRequirement,
+    ) -> Option<IntegrationFaultV1> {
+        use ProviderRuntimeIntegrationRequirement as Requirement;
+        let backends = match requirement {
+            Requirement::DocumentMissing => true,
+            Requirement::Provider | Requirement::Reference => self
+                .load()
+                .is_ok_and(|document| backend_integration::is_backends(&document)),
+            _ => false,
+        };
+        let fault = self.left_out.get(provider_id).filter(|_| backends)?;
+        Some(IntegrationFaultV1 {
+            file: fault.file.shown(|name| self.home_relative(name)),
+            problem: fault.problem.as_str(),
+        })
     }
 
     pub(crate) fn document_path(&self) -> Option<PathBuf> {
@@ -259,12 +296,12 @@ impl ProviderRuntimeIntegrationSource for ChannelProviderRuntimeIntegrationSourc
     }
 
     fn refusal(&self, provider_id: &ProviderIdV1) -> Option<ProviderRuntimeIntegrationRefusal> {
-        self.inspect(provider_id)
-            .err()
-            .map(|requirement| ProviderRuntimeIntegrationRefusal {
-                requirement,
-                document: self.document_reference(),
-            })
+        let requirement = self.inspect(provider_id).err()?;
+        Some(ProviderRuntimeIntegrationRefusal {
+            requirement,
+            document: self.home_relative(PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1),
+            fault: self.fault(provider_id, requirement),
+        })
     }
 }
 
@@ -491,17 +528,22 @@ pub(crate) fn local_agent_provider_registry(
     structured_sessions: Arc<dyn StructuredSessionSource>,
 ) -> AgentProviderRegistry {
     provider_registry(
-        local_provider_runtime_integrations(app_root),
+        local_provider_runtime_integrations(app_root, LeftOutProviders::new()),
         structured_sessions,
     )
 }
 
 /// The managed integrations this host's native launches read, for naming a
-/// refused requirement. Reads the same channel and document as the registry.
+/// refused requirement, and the file that made this backend's start leave a
+/// provider out. Reads the same channel and document as the registry.
 pub(crate) fn local_provider_runtime_integrations(
     app_root: &Path,
+    left_out: LeftOutProviders,
 ) -> Arc<dyn ProviderRuntimeIntegrationSource> {
-    Arc::new(ChannelProviderRuntimeIntegrationSource::new(app_root))
+    Arc::new(ChannelProviderRuntimeIntegrationSource {
+        left_out,
+        ..ChannelProviderRuntimeIntegrationSource::new(app_root)
+    })
 }
 
 /// `dure doctor`'s view of the managed integration document: the same checks
@@ -552,6 +594,31 @@ pub(crate) fn test_provider_runtime_integrations(
         channel,
         control_dir,
     ))
+}
+
+/// The stable integrations of a backend that started in `home` with a Codex
+/// config it can't use.
+#[cfg(test)]
+pub(crate) fn test_left_out_integrations(
+    home: PathBuf,
+    codex_home: PathBuf,
+) -> Arc<dyn ProviderRuntimeIntegrationSource> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
+    fs::create_dir_all(&codex_home).unwrap();
+    fs::write(codex_home.join("config.toml"), "notify = \"one string\"\n").unwrap();
+    let mut source = ChannelProviderRuntimeIntegrationSource::at(STABLE_CHANNEL, home);
+    let mut left_out = LeftOutProviders::new();
+    backend_integration::publish_at(
+        &source,
+        Path::new("/fixture/dure-control-plane"),
+        Path::new("/fixture/hmux-runtime"),
+        Ok(codex_home),
+        &mut left_out,
+    )
+    .unwrap();
+    source.left_out = left_out;
+    Arc::new(source)
 }
 
 #[cfg(test)]

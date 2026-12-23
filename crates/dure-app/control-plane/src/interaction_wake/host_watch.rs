@@ -340,4 +340,39 @@ mod tests {
             BTreeSet::from([SessionWatchKey::of_session(&target)])
         );
     }
+
+    #[tokio::test]
+    async fn turn_ending_with_background_work_flushes_queued_wakes_immediately() {
+        let mut hosts = FakeHosts::new().await;
+        hosts.add("g", "antigravity").await;
+        hosts.show("g", state("g", 1, "working", 0, Some("provider_event")));
+
+        let watch = Arc::new(QueuedWakeWatch::default());
+        let mut reader = watch.reader();
+        let target = session("g", "antigravity");
+        watch.watch_session(&target);
+
+        let mut host_pass = HostPass::default();
+        host_pass
+            .read(&hosts.state, &mut [&mut reader as &mut dyn HostReader])
+            .await
+            .unwrap();
+        assert!(!notified(&watch).await);
+        assert!(watch.take_flush_due().is_empty());
+
+        // Turn ends with a background timer/command still running: Host projects
+        // activity="working" with background_work=true beside the ready prompt.
+        let mut background = state("g", 2, "working", 0, Some("provider_event"));
+        background["background_work"] = json!(true);
+        hosts.show("g", background);
+        host_pass
+            .read_working(&hosts.state, &mut [&mut reader as &mut dyn HostReader])
+            .await
+            .unwrap();
+        assert!(notified(&watch).await);
+        assert_eq!(
+            watch.take_flush_due(),
+            BTreeSet::from([SessionWatchKey::of_session(&target)])
+        );
+    }
 }

@@ -12,6 +12,7 @@ import { useRecentUsage } from "@/components/usage/useRecentUsage";
 import { t } from "@/lib/i18n";
 import { claudeCollectorInstall } from "@/lib/ipc";
 import { usageProviders } from "@/lib/usage/accountUsageProfiles";
+import { providerLastCheckAt } from "@/lib/usage/accountUsageSnapshots";
 import type { UsageRefreshProvider } from "@/lib/usage/recentUsageClient";
 import { useStore } from "@/store";
 
@@ -25,6 +26,7 @@ export function UsageBadge() {
 		setCollector,
 		refreshing,
 		refreshError,
+		showedLast,
 		refresh,
 		checkWhenBehind,
 	} = useRecentUsage(accounts);
@@ -63,6 +65,10 @@ export function UsageBadge() {
 							busy: refreshing === provider,
 							disabled: refreshing != null,
 							failed: refreshError === provider,
+							showedLast:
+								showedLast === provider
+									? { checked: providerLastCheckAt(u5, provider) !== null }
+									: null,
 							onRefresh: () => void refresh(provider),
 							onShown: () => void checkWhenBehind([provider]),
 						}}

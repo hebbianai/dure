@@ -28,28 +28,57 @@ pub fn effective_codex_config_root_v1(
         .ok_or_else(|| "managed_codex_notify_config_unavailable: HOME is not set".to_string())
 }
 
+/// Why a Codex config's `notify` chain can't be kept.
+#[derive(Debug)]
+pub enum CodexNotifyConfigErrorV1 {
+    /// The config is there and can't be read.
+    Unreadable(PathBuf, std::io::Error),
+    /// The config is not TOML, or its `notify` is not a list of strings.
+    Invalid(String),
+}
+
+impl std::fmt::Display for CodexNotifyConfigErrorV1 {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unreadable(path, error) => write!(
+                formatter,
+                "managed_codex_notify_config_unavailable: read {}: {error}",
+                path.display()
+            ),
+            Self::Invalid(why) => {
+                write!(formatter, "managed_codex_notify_config_invalid: {why}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for CodexNotifyConfigErrorV1 {}
+
+impl From<CodexNotifyConfigErrorV1> for String {
+    fn from(error: CodexNotifyConfigErrorV1) -> Self {
+        error.to_string()
+    }
+}
+
 /// The `notify` argv of the Codex config in `config_root`, without the app's
 /// managed notify hook; empty when there is no config or no `notify`.
-pub fn codex_notify_chain_v1(config_root: &Path) -> Result<Vec<String>, String> {
+pub fn codex_notify_chain_v1(config_root: &Path) -> Result<Vec<String>, CodexNotifyConfigErrorV1> {
     let path = config_root.join("config.toml");
     match std::fs::read_to_string(&path) {
         Ok(current) => notify_chain(&current, &path),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) => Err(format!(
-            "managed_codex_notify_config_unavailable: read {}: {error}",
-            path.display()
-        )),
+        // Text that is not UTF-8 is no TOML either.
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => Err(
+            CodexNotifyConfigErrorV1::Invalid(format!("read {}: {error}", path.display())),
+        ),
+        Err(error) => Err(CodexNotifyConfigErrorV1::Unreadable(path, error)),
     }
 }
 
-fn notify_chain(config: &str, path: &Path) -> Result<Vec<String>, String> {
-    let invalid =
-        || "managed_codex_notify_config_invalid: notify must be a string array".to_string();
+fn notify_chain(config: &str, path: &Path) -> Result<Vec<String>, CodexNotifyConfigErrorV1> {
+    let invalid = || CodexNotifyConfigErrorV1::Invalid("notify must be a string array".to_string());
     let document: toml::Table = toml::from_str(config).map_err(|error| {
-        format!(
-            "managed_codex_notify_config_invalid: parse {}: {error}",
-            path.display()
-        )
+        CodexNotifyConfigErrorV1::Invalid(format!("parse {}: {error}", path.display()))
     })?;
     match document.get("notify") {
         None => Ok(Vec::new()),
@@ -108,6 +137,7 @@ mod tests {
         assert!(
             notify_chain("notify = \"one string\"\n", path)
                 .unwrap_err()
+                .to_string()
                 .starts_with("managed_codex_notify_config_invalid")
         );
         assert!(

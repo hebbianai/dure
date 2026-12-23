@@ -113,6 +113,11 @@ pub struct HubSshKeyAnswerResult {
     /// The app's sentence for a person, with `NotUnknown` and `Refused`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub advice: Option<String>,
+    /// With `CheckOnComputer`: the person has not allowed this phone to answer
+    /// for them. Once they do, on the computer, it may answer the same ask. An
+    /// older phone reads the outcome alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub phone_not_allowed: bool,
 }
 
 impl HubSshKeyAnswerResult {
@@ -122,6 +127,7 @@ impl HubSshKeyAnswerResult {
             hub_ssh_key_answer_version: HUB_SSH_KEY_ANSWER_VERSION,
             outcome,
             advice: None,
+            phone_not_allowed: false,
         }
     }
 

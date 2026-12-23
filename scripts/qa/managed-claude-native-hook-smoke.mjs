@@ -89,7 +89,7 @@ async function runProvider(scope, companion, claude, { existingHooks = false, ul
     ? JSON.parse(await readFile(publishedSettings, "utf8"))
     : { hooks: { SessionStart: [{ hooks: [{
       type: "command", command: "managed-hook.sh",
-      args: ["claude", "--managed-direct", "--terminal-events"], timeout: 3,
+      args: ["claude", "--managed-direct", "--terminal-events"], timeout: 30,
     }] }] } };
   for (const groups of Object.values(document.hooks)) {
     for (const group of groups) for (const handler of group.hooks) handler.command = hook;

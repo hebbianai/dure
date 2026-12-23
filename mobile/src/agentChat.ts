@@ -400,7 +400,10 @@ const REFUSAL_TEXT: Record<string, string> = {
 
 /** A refusal's reason, said in the phone's own words. One it does not know
  * yet is said by the computer's `detail`. */
-const REASON_TEXT: ReadonlyMap<string, string> = new Map([["answer_on_computer", "agentChat.refused.answerOnComputer"]]);
+const REASON_TEXT: ReadonlyMap<string, string> = new Map([
+  ["answer_on_computer", "agentChat.refused.answerOnComputer"],
+  ["phone_not_allowed", "answer.phoneNotAllowed"],
+]);
 
 /** What the screen says about one action's answer. `undefined`: nothing to say. */
 export function actionNotice(

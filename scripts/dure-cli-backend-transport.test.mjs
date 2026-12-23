@@ -981,6 +981,43 @@ describe("Dure backend profile transport", () => {
     expect(JSON.stringify(report)).not.toContain("/Users/name");
   });
 
+  it.each([
+    [{ file: "~/.codex/config.toml", problem: "invalid" }, true],
+    [{ file: "managed-backend-hooks", problem: "unsafe" }, true],
+    [{ file: "channels/dev-a1/managed-backend-hooks/managed-pi-launch.sh", problem: "unwritable" }, true],
+    [{ file: "/Users/name/.codex/config.toml", problem: "invalid" }, false],
+    [{ file: "managed-backend-hooks/../../private", problem: "unwritable" }, false],
+    [{ file: "~/.codex/config.toml", problem: "private /Users/name" }, false],
+  ])("only exposes the file a backend left a provider out for by a known name: %j", (integrationFault, kept) => {
+    const profile = localProfile();
+    const response = responseFor(profile, "request-integration-fault", {
+      kind: "dure.backend.error",
+      error: {
+        code: "agent_spawn_provider_preflight_failed",
+        message: "private backend diagnostic",
+        details: {
+          reasonCode: "provider_runtime_integration_unavailable",
+          requirement: "integration_provider_unpublished",
+          integrationFault: { ...integrationFault, extra: "private" },
+          disposition: "retry_same",
+        },
+      },
+    });
+    delete response.result;
+    let refusal;
+    try {
+      parseBackendTransportResponse(Buffer.from(JSON.stringify(response)), {
+        nowMs: 1_000, profile, requestId: "request-integration-fault",
+      });
+    } catch (error) {
+      refusal = error;
+    }
+    const report = backendTransportErrorReport(refusal, profile).error;
+    expect(report.requirement).toBe("integration_provider_unpublished");
+    expect(report.integrationFault).toEqual(kept ? integrationFault : undefined);
+    expect(JSON.stringify(report)).not.toContain("private");
+  });
+
   it.each([["build-box-lan", true], ["a server\nname", false], [7, false]])(
     "keeps the profile a second consent is refused for only as a profile ID: %s", (throughProfileId, kept) => {
       const profile = localProfile();

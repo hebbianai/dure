@@ -1,3 +1,4 @@
+import { PROVIDER_IDS } from "@/lib/agents/providerCatalog";
 import { hasOnlyKeys, asRecord as record } from "@/lib/payloadGuards";
 import type {
 	AgentNoticePartV1,
@@ -108,8 +109,17 @@ function parseKnownNotice(
 		return { kind: "remote_message", sender, revision: notice.revision };
 	}
 	if (notice.kind === "account_move") {
+		// A provider this app doesn't know reads by the summary, which names it.
+		const provider = PROVIDER_IDS.find((id) => id === notice.provider);
 		if (
-			!hasOnlyKeys(notice, ["kind", "parts", "revision", "stoppedBy"]) ||
+			!hasOnlyKeys(notice, [
+				"kind",
+				"parts",
+				"revision",
+				"stoppedBy",
+				"provider",
+			]) ||
+			(notice.provider !== undefined && !provider) ||
 			!token(notice.revision) ||
 			!Array.isArray(notice.parts) ||
 			notice.parts.length !== 0
@@ -122,6 +132,7 @@ function parseKnownNotice(
 			kind: "account_move",
 			revision: notice.revision,
 			...(stoppedBy ? { stoppedBy } : {}),
+			...(provider ? { provider } : {}),
 		};
 	}
 	return parseChildResultsNotice(notice);

@@ -8,6 +8,12 @@ export interface PromptAttachmentReference {
 export function buildPromptWithAttachments(text: string, attachmentPaths: readonly string[]): string;
 export function splitPromptAttachments(text: string): { readonly body: string; readonly attachments: readonly PromptAttachmentReference[] };
 
+/** The quoted message a Work reply answers. */
+export interface WorkMessageReplyQuote {
+  readonly whose: "agent" | "user" | "other";
+  readonly words: string;
+}
+
 /** A message the person wrote in Work, in its parts. */
 export interface WorkMessageParts {
   /** All that stands before the person's words. */
@@ -16,6 +22,8 @@ export interface WorkMessageParts {
   readonly attachments: readonly PromptAttachmentReference[];
   /** The lines of the files that could not be put on the agent's computer. */
   readonly missing: readonly string[];
+  /** The message this Work reply quotes, when it answers one. */
+  readonly replyTo?: WorkMessageReplyQuote;
 }
 export function openWorkMessage(text: string): WorkMessageParts | undefined;
 export function writeWorkMessage(

@@ -814,6 +814,7 @@ export const en: Record<string, string> = {
   "home.keyAsk.ownerReason": "Confirm it's you to trust this server's key",
   "home.keyAsk.noOwnerCheck": "Set a passcode on this phone to accept keys here, or accept it on the computer.",
   "home.keyAsk.onComputer": "Answer this key on the computer.",
+  "answer.phoneNotAllowed": "This phone can't answer for you yet. In Dure on the computer, allow it under Settings → Phone, then answer again.",
   "home.keyAsk.notKept": "Dure couldn't keep the answer. Check it on the computer.",
   "home.keyAsk.ownerCancelled": "The check was cancelled, so the key wasn't accepted.",
   "home.keyAsk.ownerFailed": "The phone couldn't confirm it's you, so the key wasn't accepted.",

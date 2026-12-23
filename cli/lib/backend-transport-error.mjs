@@ -94,13 +94,28 @@ export function validIntegrationFile(value) {
   return typeof value === "string" && INTEGRATION_FILE.test(value);
 }
 
-/** A refused managed integration names its unmet requirement and document. */
+// The file that made the backend leave a provider out: the person's Codex
+// config, or one of Dure's own relative to the execution host's Dure home.
+const INTEGRATION_FAULT_FILE =
+  /^(?:~\/\.codex\/config\.toml|(?:channels\/[a-z0-9-]{1,64}\/)?managed-[a-z0-9.-]{1,120}(?:\/managed-[a-z0-9.-]{1,120})?)$/;
+
+/** That file and what is wrong with it, or null for anything else. */
+export function parseIntegrationFault(value) {
+  return typeof value?.file === "string" && INTEGRATION_FAULT_FILE.test(value.file) && validTransportToken(value.problem)
+    ? { file: value.file, problem: value.problem }
+    : null;
+}
+
+/** A refused managed integration names its unmet requirement and document, and
+ * the file that made the backend leave the provider out. */
 export function integrationRefusalDetails(details) {
+  const integrationFault = parseIntegrationFault(details?.integrationFault);
   return {
     ...(validTransportToken(details?.requirement) ? { requirement: details.requirement } : {}),
     ...(validIntegrationFile(details?.integrationFile)
       ? { integrationFile: details.integrationFile }
       : {}),
+    ...(integrationFault ? { integrationFault } : {}),
   };
 }
 

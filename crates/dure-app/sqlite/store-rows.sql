@@ -403,3 +403,7 @@ VALUES ('agent_interaction_sessions.interaction_session_id', 'agent_timeline_row
 -- step 90 -> 91
 INSERT INTO held_agent_starts (operation_id, folder, prompt, held_at_ms)
 VALUES ('held_agent_starts.operation_id', 'held_agent_starts.folder', 'held_agent_starts.prompt', 1699999980000);
+
+-- step 91 -> 92
+INSERT INTO agent_lifecycles (agent_id, mode, auto_remove_after_merge_ms, updated_at_ms)
+VALUES ('agent_lifecycles.agent_id', 'ephemeral', 1800000, 1699999980000);

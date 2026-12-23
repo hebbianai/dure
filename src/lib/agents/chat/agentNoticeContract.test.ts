@@ -1,5 +1,51 @@
 import { describe, expect, it } from "vitest";
+import { hasOnlyKeys, asRecord as record } from "@/lib/payloadGuards";
+import { token } from "./agentConversationGuards";
 import { parseAgentNoticeV1 } from "./agentNoticeContract";
+import { parseTurnFailureReason } from "./turnFailureReason";
+
+/** A move to Codex as the backend writes it (#2857): the same JSON the Rust
+ * test `a_move_to_another_provider_names_the_provider_and_no_account` pins. */
+const PROVIDER_MOVE = {
+	kind: "account_move",
+	parts: [],
+	revision: "account-move",
+	stoppedBy: "usage_limit",
+	provider: "codex",
+	summary: "Moved to Codex after a usage limit. The agent continues.",
+} as const;
+
+/** The released app's reading of a notice: `parseAgentNoticeV1` as main had
+ * it at 271ba7b179, copied as a fixture with its account-move branch (other
+ * kinds read as unknown here). */
+function releasedParseAgentNoticeV1(value: unknown) {
+	const notice = record(value);
+	if (!notice) return undefined;
+	const { summary, ...rest } = notice;
+	let known: object | undefined;
+	if (
+		rest.kind === "account_move" &&
+		hasOnlyKeys(rest, ["kind", "parts", "revision", "stoppedBy"]) &&
+		token(rest.revision) &&
+		Array.isArray(rest.parts) &&
+		rest.parts.length === 0
+	) {
+		const stoppedBy = parseTurnFailureReason(
+			typeof rest.stoppedBy === "string" ? rest.stoppedBy : undefined,
+		);
+		known = {
+			kind: "account_move",
+			revision: rest.revision,
+			...(stoppedBy ? { stoppedBy } : {}),
+		};
+	}
+	if (known || !token(summary)) return known;
+	return {
+		kind: "other",
+		summary,
+		revision: token(notice.revision) ? notice.revision : "unknown",
+	};
+}
 
 const remote = {
 	kind: "remote_message",
@@ -64,6 +110,62 @@ describe("Dure's notice in a v10 read", () => {
 				summary: "Moved to another account. The agent continues.",
 			}),
 		).toEqual({ kind: "account_move", revision: "account-move" });
+	});
+
+	it("reads a move to another provider with the provider, and one it doesn't know by its summary", () => {
+		expect(parseAgentNoticeV1(PROVIDER_MOVE)).toEqual({
+			kind: "account_move",
+			revision: "account-move",
+			stoppedBy: "usage_limit",
+			provider: "codex",
+		});
+		expect(
+			parseAgentNoticeV1({
+				kind: "account_move",
+				parts: [],
+				revision: "account-move",
+				provider: "a-later-provider",
+				summary: "Moved to Later. The agent continues.",
+			}),
+		).toEqual({
+			kind: "other",
+			revision: "account-move",
+			summary: "Moved to Later. The agent continues.",
+		});
+		// A provider belongs to an account move alone; elsewhere the notice
+		// reads by its summary, never as its kind.
+		expect(
+			parseAgentNoticeV1({
+				kind: "child_results",
+				parts: [{ agentId: null, name: "builder", outcome: "turn_completed" }],
+				revision: "child-result",
+				provider: "codex",
+				summary: "builder finished.",
+			}),
+		).toEqual({
+			kind: "other",
+			revision: "child-result",
+			summary: "builder finished.",
+		});
+	});
+
+	it("is read by the released app as its summary, which every provider move keeps", () => {
+		expect(releasedParseAgentNoticeV1(PROVIDER_MOVE)).toEqual({
+			kind: "other",
+			revision: "account-move",
+			summary: PROVIDER_MOVE.summary,
+		});
+		// The fixture is main's reading: a plain account move still reads as one.
+		const { provider: _provider, ...accountMove } = PROVIDER_MOVE;
+		expect(releasedParseAgentNoticeV1(accountMove)).toEqual({
+			kind: "account_move",
+			revision: "account-move",
+			stoppedBy: "usage_limit",
+		});
+		// Without its summary the released app would drop it: the backend
+		// writes none such (`validate_written`).
+		const { summary: _summary, ...unsummarized } = PROVIDER_MOVE;
+		expect(releasedParseAgentNoticeV1(unsummarized)).toBeUndefined();
 	});
 
 	it("draws a kind or shape it doesn't know by its summary, and nothing without one", () => {

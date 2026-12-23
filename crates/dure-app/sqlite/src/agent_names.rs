@@ -44,16 +44,17 @@ impl SqliteDomainStore {
         Ok(rows.into_iter().collect())
     }
 
-    /// The names somebody gave those of `agent_ids` that have one.
+    /// Those of `agent_ids` this store knows, each with the name somebody
+    /// gave it, if anybody did.
     pub async fn given_agent_names(
         &self,
         agent_ids: &[AgentIdV1],
-    ) -> Result<Vec<(AgentIdV1, String)>, DomainStoreErrorV1> {
+    ) -> Result<Vec<(AgentIdV1, Option<String>)>, DomainStoreErrorV1> {
         if agent_ids.is_empty() {
             return Ok(Vec::new());
         }
         let mut query = QueryBuilder::<Sqlite>::new(
-            "SELECT agent_id, given_name FROM agents WHERE given_name IS NOT NULL AND agent_id IN (",
+            "SELECT agent_id, given_name FROM agents WHERE agent_id IN (",
         );
         {
             let mut ids = query.separated(", ");
@@ -78,13 +79,17 @@ impl SqliteDomainStore {
             .collect()
     }
 
-    /// Gives the Agent `name`, as `by` asks. An Agent this store does not know,
-    /// or whose removal finished, is not found.
+    /// Gives the Agent `name`, as `by` asks, or takes the given one back
+    /// (None). An agent's leaves one a person gave, and an `initial` one any
+    /// that is held: both are judged in the write's own transaction, so a
+    /// rename at the same moment stands. An Agent this store does not know, or
+    /// whose removal finished, is not found.
     pub async fn rename_agent(
         &self,
         agent_id: &AgentIdV1,
-        name: &AgentNameInputV1,
+        name: Option<&AgentNameInputV1>,
         by: AgentNamedByV1,
+        initial: bool,
     ) -> Result<AgentRenameV1, DomainStoreErrorV1> {
         const OPERATION: &str = "rename_agent";
         let mut transaction = self.begin_immediate_with_retry(OPERATION).await?;
@@ -106,18 +111,23 @@ impl SqliteDomainStore {
                 .await
                 .map_err(|error| map_sqlx(OPERATION, error))?;
         let held_by = held_by.as_deref();
+        if initial && held.is_some() {
+            return Ok(AgentRenameV1::Named);
+        }
         if by == AgentNamedByV1::Agent && held_by == Some(AgentNamedByV1::Person.as_str()) {
             return Ok(AgentRenameV1::NamedByPerson);
         }
         // A person giving an agent's words again only takes them over.
-        let changed = held.as_deref() != Some(name.as_str());
-        if changed || held_by != Some(by.as_str()) {
+        let name = name.map(AgentNameInputV1::as_str);
+        let by = name.map(|_| by.as_str());
+        let changed = held.as_deref() != name;
+        if changed || held_by != by {
             // `updated_at_ms` stays the registration's: upsert refuses a
             // registration older than it.
             sqlx::query("UPDATE agents SET given_name = ?2, named_by = ?3 WHERE agent_id = ?1")
                 .bind(agent_id.as_str())
-                .bind(name.as_str())
-                .bind(by.as_str())
+                .bind(name)
+                .bind(by)
                 .execute(&mut *transaction)
                 .await
                 .map_err(|error| map_sqlx(OPERATION, error))?;

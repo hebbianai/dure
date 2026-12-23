@@ -34,6 +34,7 @@ use sqlx::SqlitePool;
 mod agent_bootstrap;
 mod agent_dispatch_stop;
 mod agent_goals;
+mod agent_lifecycle;
 mod agent_manager_choices;
 mod agent_mutes;
 mod agent_names;

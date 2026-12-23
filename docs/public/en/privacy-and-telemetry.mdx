@@ -62,7 +62,7 @@ Phone alerts go through the official Dure push service, `https://push.dureai.dev
 - A signed `v2` request names the service it is for, so your service must list its own base URL, as the file names it and ending in `/`, in its `DURE_PUSH_AUDIENCE`.
 - The file must be a plain file you own that no other account can change, at most 4 KB. A link counts as a file that can't be used.
 - Dure reads the file each time it registers a phone or sends an alert, so a change applies without a restart. Dure never writes the file.
-- While the file is in effect, **Settings → Mobile** names the service. If the file can't be read or is invalid, Dure sends no phone alerts at all, and Settings names the file so you can fix or remove it. Dure never falls back to the official service.
+- While the file is in effect, **Settings → Phone** names the service. If the file can't be read or is invalid, Dure sends no phone alerts at all, and Settings names the file so you can fix or remove it. Dure never falls back to the official service.
 - The service you name receives what the official one would: the Apple push tokens of every phone paired with this computer, the events described above and this computer's certificate.
 - Apple delivers an alert only with a key from the team that signed the app, so your service also needs your own iPhone build of Dure, with your own APNs key and app identifier. The service's source is in `mobile/push-service` in the repository.
 

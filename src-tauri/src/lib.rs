@@ -1352,13 +1352,26 @@ fn ssh_find_file_candidates(
 /// 최근 N시간 Claude/Codex 토큰 사용량 (로컬 세션 로그 집계).
 #[tauri::command]
 async fn usage_recent_snapshot(
+    app: tauri::AppHandle,
     runtime: tauri::State<'_, usage_recent_runtime::UsageRecentRuntime>,
     collector: tauri::State<'_, account_usage_collector::AccountUsageCollector>,
     refresh: Option<usage_recent_runtime::UsageRefreshProvider>,
 ) -> Result<usage::UsageRecentSnapshot, String> {
-    if let Some(provider) = refresh {
-        collector.refresh(provider).await;
-    }
+    let refreshed = match refresh {
+        Some(provider) => {
+            collector
+                .refresh(provider, |body| {
+                    launch_answers::ask_local_within(
+                        app,
+                        account_usage_collector::REFRESH_OPERATION,
+                        body,
+                        account_usage_collector::REFRESH_WITHIN,
+                    )
+                })
+                .await
+        }
+        None => None,
+    };
     let runtime = runtime.inner().clone();
     let mut snapshot = tauri::async_runtime::spawn_blocking(move || {
         if refresh.is_some() {
@@ -1372,6 +1385,7 @@ async fn usage_recent_snapshot(
     collector
         .attach_logins(&mut [&mut snapshot.five_hours, &mut snapshot.twenty_four_hours])
         .await;
+    snapshot.refresh = refreshed;
     Ok(snapshot)
 }
 
@@ -2331,6 +2345,7 @@ pub fn run() {
             hub::commands::hub_resume,
             hub::commands::hub_terminal_widths,
             hub::commands::hub_devices,
+            hub::phone_answers::hub_phone_answers,
             hub::commands::hub_team_space,
             hub::team_switch::hub_team_link,
             hub::personal::hub_personal,

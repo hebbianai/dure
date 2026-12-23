@@ -12,6 +12,7 @@ import type { ServerEntry } from "./servers";
 import type { HostAccount, ListedBoxes, RunsOn } from "./hostAccounts";
 import type { RemoteSession } from "./sessions";
 import type { SessionAccountOutcome } from "./sessionAccountWire";
+import type { ConversationRefusal } from "./conversationRefusalWire";
 import type { ConversationEntry, ConversationImage, ConversationToolsWire } from "./conversationEntryWire";
 import type { AgentChatAnswer } from "./agentChatPendingWire";
 import type { AgentChatTimeline } from "./agentChatTimelineWire";
@@ -125,24 +126,6 @@ export interface AgentSettingOutcome {
   detail: string | null;
   code: HubAgentSettingRefusal | null;
 }
-
-/** Rust `ConversationRefusal`: why the computer answered without a transcript or did not write a prompt. */
-export type ConversationRefusal =
-  | "session_not_found"
-  | "remote_unsupported"
-  | "unsupported_runtime"
-  | "conversation_unknown"
-  | "transcript_unavailable"
-  | "not_idle"
-  | "attention_pending"
-  | "identity_changed"
-  | "input_draft_pending"
-  | "invalid_request"
-  | "attention_changed"
-  | "probe_timeout"
-  | "unavailable"
-  | "rate_limited"
-  | "unknown";
 
 /** Rust `HubConversationImageResult`. */
 export interface ConversationImageAnswer {

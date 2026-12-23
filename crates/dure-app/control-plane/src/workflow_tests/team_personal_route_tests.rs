@@ -69,6 +69,7 @@ fn counted(finished: u64, working: bool) -> AgentTurns {
         epoch: "epoch-1".to_owned(),
         finished,
         working,
+        background_work: false,
     }
 }
 

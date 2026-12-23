@@ -208,4 +208,13 @@ export const work: Record<string, string> = {
 	"work.list.view.reset": "表示をリセット",
 	"work.list.view.clearFilter": "フィルターを解除",
 	"work.list.view.noFilterMatches": "このフィルターに一致する会話はありません。",
+	"work.list.finished.label": "完了済み",
+	"work.list.finished.cleanUp": "整理",
+	"work.list.finished.cleanUpLabel": "完了済みのエージェントを整理",
+	"work.list.finished.confirmTitle": "完了済みのエージェントを整理",
+	"work.list.finished.confirmDescriptionOne": "完了済みのエージェント 1 件を Dure から削除しますか？ワークスペース、ワークツリー、会話履歴は保持されます。",
+	"work.list.finished.confirmDescription": "完了済みのエージェント {count} 件を Dure から削除しますか？ワークスペース、ワークツリー、会話履歴は保持されます。",
+	"work.list.finished.confirmAction": "整理する",
+	"work.list.finished.cleaning": "{total} 件中 {done} 件を整理中…",
+	"work.list.finished.cleanUpPartialFailed": "完了済みのエージェント {total} 件中 {failed} 件を削除できませんでした。もう一度お試しください。",
 };

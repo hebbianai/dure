@@ -69,13 +69,14 @@ const WORK_MESSAGE_INSTRUCTIONS = WORK_MESSAGE_FORMS.map((form) => {
 const MAX_CHANNEL_NAME_BYTES = 80;
 const WORK_MESSAGE_TITLE = /^The user wrote to you in (?:a direct conversation|#(?<name>[^\n]+))\n\n/;
 /** The message a reply answers, at most `dure_team::ask::MAX_QUOTED` long. */
-const WORK_MESSAGE_ANSWERED = /^In reply to (?:your |their own )?"[^\n]{1,200}":\n/u;
+const WORK_MESSAGE_ANSWERED =
+	/^In reply to (?<whose>your |their own )?"(?<words>[^\n]{1,200})":\n/u;
 const WORK_MESSAGE_FILES = "\nFiles sent with it, on this computer:\n\n";
 const FILE_NOT_PUT = ": it could not be put on this computer";
 const ABSOLUTE_PATH = /^(?:\/|[A-Za-z]:[\\/]|\\\\)./;
 
 /** What follows Dure's instructions in `text`, when they are word for word
- * one of its forms. */
+ * one of its forms, together with the quoted message a reply answers. */
 function afterWorkInstructions(text) {
 	const title = WORK_MESSAGE_TITLE.exec(text);
 	const message = title ? text.slice(title[0].length) : text;
@@ -87,7 +88,19 @@ function afterWorkInstructions(text) {
 		// The title names the same place, where a backtick needs no care.
 		if (title && title.groups.name?.replaceAll("`", "'") !== match.groups.name) return undefined;
 		const rest = message.slice(match[0].length);
-		return match.groups.reply ? rest.replace(WORK_MESSAGE_ANSWERED, "") : rest;
+		if (!match.groups.reply) return { rest, replyTo: undefined };
+		const answered = WORK_MESSAGE_ANSWERED.exec(rest);
+		if (!answered) return { rest, replyTo: undefined };
+		const whose =
+			answered.groups.whose === "your "
+				? "agent"
+				: answered.groups.whose === "their own "
+					? "user"
+					: "other";
+		return {
+			rest: rest.slice(answered[0].length),
+			replyTo: { whose, words: answered.groups.words },
+		};
 	}
 	return undefined;
 }
@@ -119,8 +132,9 @@ function workMessageFiles(after) {
  * sentence names who wrote it. `dure_app::work_message_preview` reads the same
  * text, and both are held to `crates/dure-app/testdata/work-message-v1.json`. */
 export function openWorkMessage(text) {
-	const message = afterWorkInstructions(text);
-	if (message === undefined) return undefined;
+	const opened = afterWorkInstructions(text);
+	if (opened === undefined) return undefined;
+	const { rest: message, replyTo } = opened;
 	const lines = message.split("\n");
 	const end = lines.findIndex((line) => line !== ">" && !line.startsWith("> "));
 	const quoted = end === -1 ? lines : lines.slice(0, end);
@@ -138,6 +152,7 @@ export function openWorkMessage(text) {
 				received: true,
 			})),
 		missing: files.filter((file) => !ABSOLUTE_PATH.test(file)),
+		...(replyTo ? { replyTo } : {}),
 	};
 }
 

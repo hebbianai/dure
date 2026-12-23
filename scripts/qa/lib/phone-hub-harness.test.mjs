@@ -77,6 +77,7 @@ describe("phone hub harness", () => {
       device_id: first.deviceId,
       label: "first",
       token: first.token,
+      answers_allowed_at_ms: expect.any(Number),
     });
     // A token is 32 random bytes, base64url without padding, as the hub mints.
     expect(Buffer.from(first.token, "base64url")).toHaveLength(32);

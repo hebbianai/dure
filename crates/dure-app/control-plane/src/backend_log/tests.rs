@@ -126,6 +126,7 @@ fn a_write_that_fails_loses_the_line_and_says_how_many_later() {
         lines.take(gone(2), SystemTime::now(), Instant::now());
     }
     lines.settle(None);
+    assert!(!lines.land(SystemTime::now()));
     mode(0o700);
     assert!(written(&lines).is_empty());
     lines.take(gone(9), SystemTime::now(), Instant::now());
@@ -136,6 +137,7 @@ fn a_write_that_fails_loses_the_line_and_says_how_many_later() {
         (&"events_not_written".into(), &7.into())
     );
     assert_eq!(written[1]["code"], 9);
+    assert!(lines.land(SystemTime::now()));
 }
 
 #[test]

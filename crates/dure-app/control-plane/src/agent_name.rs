@@ -2,7 +2,9 @@
 //! but only a person changes a name a person gave. Who asks is what the
 //! request says, as for the `dure send` header: this keeps agents from
 //! undoing a person's choice by mistake, and is no security check. Who
-//! manages an Agent grants nothing (`agent_manager`).
+//! manages an Agent grants nothing (`agent_manager`). Clients read the name
+//! beside each Agent's manager (`agent_manager.links`), and its feed names the
+//! Agent when that changed.
 use std::collections::BTreeMap;
 
 use dure_app::{
@@ -13,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::caller_agent_claim::CallerAgentClaimV1;
-use crate::{BackendDispatchError, ServiceState};
+use crate::{BackendDispatchError, ServiceState, agent_spawn_parents};
 
 pub(crate) const SET_OPERATION: &str = "agent_name.set";
 
@@ -22,7 +24,9 @@ pub(crate) const SET_OPERATION: &str = "agent_name.set";
 struct SetBodyV1 {
     schema_version: u16,
     agent_id: AgentIdV1,
-    name: String,
+    /// None takes the given name back. It has to be said.
+    #[serde(deserialize_with = "Option::deserialize")]
+    name: Option<String>,
     /// The agent that asks, as its environment claims it. None for a person.
     #[serde(default)]
     caller: Option<CallerAgentClaimV1>,
@@ -30,11 +34,19 @@ struct SetBodyV1 {
     /// claim up: an agent on another computer. Nothing said is a person.
     #[serde(default)]
     by: Option<AgentNamedByV1>,
+    /// A client kept it from before it knew the name here, or made it up. It
+    /// counts only where nobody named the Agent.
+    #[serde(default)]
+    initial: bool,
 }
 
-/// Renames the Agent, and answers with its name as kept (`AgentNameInputV1`).
+/// Renames the Agent, and answers with what it is called now: its name as kept
+/// (`AgentNameInputV1`), or what [`called`] says after one was taken back or
+/// an initial one did not count.
 pub(crate) async fn set(state: &ServiceState, body: &Value) -> Result<Value, BackendDispatchError> {
-    let request_invalid = || BackendDispatchError::terminal("backend_request_invalid");
+    // Not the generic code: from that the app knows a backend too old for
+    // `initial` or a null name (v0.3.28, `agentNameSync.ts`).
+    let request_invalid = || BackendDispatchError::terminal("agent_manager_request_invalid");
     let body: SetBodyV1 = serde_json::from_value(body.clone()).map_err(|_| request_invalid())?;
     if body.schema_version != 1
         || body
@@ -44,7 +56,12 @@ pub(crate) async fn set(state: &ServiceState, body: &Value) -> Result<Value, Bac
     {
         return Err(request_invalid());
     }
-    let name = AgentNameInputV1::new(&body.name).map_err(|_| request_invalid())?;
+    let name = body
+        .name
+        .as_deref()
+        .map(AgentNameInputV1::new)
+        .transpose()
+        .map_err(|_| request_invalid())?;
     // A Session no Agent is bound to is a person in a Dure terminal pane.
     let by_agent = body.by == Some(AgentNamedByV1::Agent)
         || match &body.caller {
@@ -56,9 +73,24 @@ pub(crate) async fn set(state: &ServiceState, body: &Value) -> Result<Value, Bac
     } else {
         AgentNamedByV1::Person
     };
-    match state.store.rename_agent(&body.agent_id, &name, by).await {
+    let renamed = state
+        .store
+        .rename_agent(&body.agent_id, name.as_ref(), by, body.initial)
+        .await;
+    match renamed {
         Ok(AgentRenameV1::Renamed { changed }) => {
-            Ok(json!({ "schemaVersion": 1, "name": name.as_str(), "changed": changed }))
+            if changed {
+                state.agent_manager_changes.announce(&body.agent_id);
+            }
+            let name = match name {
+                Some(name) => Some(name.as_str().to_owned()),
+                None => called_now(&state.store, &body.agent_id).await?,
+            };
+            Ok(json!({ "schemaVersion": 1, "name": name, "changed": changed }))
+        }
+        Ok(AgentRenameV1::Named) => {
+            let name = called_now(&state.store, &body.agent_id).await?;
+            Ok(json!({ "schemaVersion": 1, "name": name, "changed": false }))
         }
         Ok(AgentRenameV1::NamedByPerson) => {
             Err(BackendDispatchError::terminal("agent_name_named_by_person"))
@@ -68,6 +100,53 @@ pub(crate) async fn set(state: &ServiceState, body: &Value) -> Result<Value, Bac
         }
         Err(_) => Err(BackendDispatchError::from("agent_name_store_failed")),
     }
+}
+
+/// What the Agent is called now.
+async fn called_now(
+    store: &SqliteDomainStore,
+    agent_id: &AgentIdV1,
+) -> Result<Option<String>, BackendDispatchError> {
+    let failed = || BackendDispatchError::from("agent_name_store_failed");
+    let run = agent_spawn_parents::run_parents(store, [agent_id.clone()])
+        .await
+        .map_err(|_| failed())?;
+    let mut called = called(store, std::slice::from_ref(agent_id), run.names)
+        .await
+        .map_err(|_| failed())?;
+    Ok(called.remove(agent_id).flatten())
+}
+
+/// What each of these Agents this backend knows is called: the name somebody
+/// gave it, else the one in `run_names`, which its Run was given at its start.
+/// None for one nobody named.
+pub(crate) async fn called(
+    store: &SqliteDomainStore,
+    agent_ids: &[AgentIdV1],
+    mut run_names: BTreeMap<AgentIdV1, String>,
+) -> Result<BTreeMap<AgentIdV1, Option<String>>, DomainStoreErrorV1> {
+    let given = store.given_agent_names(agent_ids).await?;
+    Ok(given
+        .into_iter()
+        .map(|(agent_id, given)| {
+            let name = given.or_else(|| run_names.remove(&agent_id));
+            (agent_id, name)
+        })
+        .collect())
+}
+
+/// The schedule that began each of these Runs, by its Agent. The recorded
+/// operation, never the made-up name, identifies it.
+pub(crate) async fn schedules(
+    store: &SqliteDomainStore,
+    scheduled: Vec<(AgentIdV1, OperationIdV1)>,
+) -> Result<BTreeMap<AgentIdV1, String>, DomainStoreErrorV1> {
+    let operations: Vec<_> = scheduled.iter().map(|(_, run)| run.clone()).collect();
+    let mut names = store.schedule_run_names(&operations).await?;
+    Ok(scheduled
+        .into_iter()
+        .filter_map(|(agent_id, run)| Some((agent_id, names.remove(run.as_str())?)))
+        .collect())
 }
 
 /// Adds `givenName` to the Run entries whose Agent somebody renamed. A store
@@ -83,7 +162,7 @@ pub(crate) async fn attach_to_runs(store: &SqliteDomainStore, runs: &mut [Value]
     };
     let given: BTreeMap<String, String> = given
         .into_iter()
-        .map(|(agent_id, name)| (agent_id.as_str().to_owned(), name))
+        .filter_map(|(agent_id, name)| Some((agent_id.as_str().to_owned(), name?)))
         .collect();
     for run in &mut *runs {
         if let Some(name) = run["agentId"].as_str().and_then(|id| given.get(id)) {

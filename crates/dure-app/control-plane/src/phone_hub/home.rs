@@ -54,7 +54,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub(crate) const DIRECTORY: &str = "phone-hub";
+pub(crate) const DIRECTORY: &str = dure_phone_hub::devices::HOME_DIRECTORY;
 const LOCK_FILE: &str = "phone-hub.lock";
 const STAGING_DIRECTORY: &str = ".phone-hub.adopting";
 const MINTING_DIRECTORY: &str = ".phone-hub.minting";
