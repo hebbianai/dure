@@ -376,10 +376,10 @@ export function StructuredAgentPanel({
         const recoveryAttempt = turnFailure
             ? usageLimitHandoffState.begin(agent.id, turnFailure.createdAtMs)
             : undefined;
-		return switchCredential(
-			agent.id,
-			accountId,
-			targetProviderId ? { targetProviderId } : undefined,
+		return (
+			targetProviderId
+				? switchCredential(agent.id, accountId, { targetProviderId })
+				: switchCredential(agent.id, accountId)
 		)
 			.then((result) => {
 				// Manual toolbar/CLI recovery consumes the same failed attempt.
