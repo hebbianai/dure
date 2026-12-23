@@ -53,7 +53,7 @@ pub fn execute_bounded_with_input_over_ssh(
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(SshTransportError::Runtime)?;
+        .map_err(SshTransportError::runtime)?;
     let deadline = std::time::Instant::now() + timeout;
     let outcome = runtime.block_on(async {
         tokio::time::timeout_at(

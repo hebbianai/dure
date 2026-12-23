@@ -101,7 +101,7 @@ impl Joint {
     /// A handle that ends this joint's connection from another thread.
     pub fn stopper(&self) -> Result<Stopper, SshTransportError> {
         Ok(Stopper {
-            wire: self.wire.try_clone().map_err(SshTransportError::Runtime)?,
+            wire: self.wire.try_clone().map_err(SshTransportError::runtime)?,
             tell: self.tell.clone(),
         })
     }
@@ -119,8 +119,8 @@ impl Joint {
         output: impl Write + Send + 'static,
         limit: Duration,
     ) -> Result<Joined, SshTransportError> {
-        let to_server = self.wire.try_clone().map_err(SshTransportError::Runtime)?;
-        let from_server = self.wire.try_clone().map_err(SshTransportError::Runtime)?;
+        let to_server = self.wire.try_clone().map_err(SshTransportError::runtime)?;
+        let from_server = self.wire.try_clone().map_err(SshTransportError::runtime)?;
         let client = self.tell.clone();
         let server = self.tell;
         spawn("hmux-ssh-route-up", move || {
@@ -213,7 +213,7 @@ fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> Result<(), SshTran
         .name(name.to_string())
         .spawn(work)
         .map(drop)
-        .map_err(SshTransportError::Runtime)
+        .map_err(SshTransportError::runtime)
 }
 
 /// `host, port N`, and the proxy it is reached through.

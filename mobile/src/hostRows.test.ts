@@ -444,7 +444,7 @@ describe("a computer's rows on a full Host's account", () => {
       getItem: (key: string) => storage.get(key) ?? null,
       setItem: (key: string, value: string) => void storage.set(key, value),
     };
-    const presentation = { displayState: "working", pinned: true, projectId: "p-7" } as const;
+    const presentation = { displayState: "working", pinned: true, pinOrder: 0, projectId: "p-7" } as const;
     const said = (session: Partial<HubProbeSession>) =>
       arrangementsOf({ census: [], hubs: [laptop([onBox("s-1", session)])], held });
     const paired = [{ id: "SHA256:laptop" }, { id: HOST.hubId }];
@@ -459,7 +459,7 @@ describe("a computer's rows on a full Host's account", () => {
           arranged: createHostArrangements(memory).current(),
         },
       ).rows[0];
-    expect(started("s-1")).toMatchObject({ pinned: true, projectId: "p-7" });
+    expect(started("s-1")).toMatchObject({ pinned: true, pinOrder: 0, projectId: "p-7" });
     expect(started("s-2").pinned).toBeUndefined();
     // The same session id elsewhere is another agent: nothing is lent it.
     const { rows } = homeRows(
@@ -471,6 +471,7 @@ describe("a computer's rows on a full Host's account", () => {
     record.keep(said({ presentation: { displayState: "working", projectId: "p-7" } }), paired);
     expect(started("s-1")).toMatchObject({ projectId: "p-7" });
     expect(started("s-1").pinned).toBeUndefined();
+    expect(started("s-1").pinOrder).toBeUndefined();
     const [stored] = storage.keys();
     storage.set(stored, '[["k",7],3,["m",{"pinned":true}],["l",{"from":"a","pinned":"yes"}]]');
     expect([...record.current()]).toEqual([["l", { from: "a" }]]);

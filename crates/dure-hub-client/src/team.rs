@@ -14,15 +14,14 @@
 //! - a watch from its last cursor.
 
 use crate::hello::{frame_name, greet, next_answer};
-use crate::{HubAddress, HubClientError, TimedStream, connect};
+use crate::{Closer, HubAddress, HubClientError, TimedStream, connect};
 use dure_hub_protocol::frame;
 use dure_hub_protocol::hello::HubRequest;
 use dure_hub_protocol::team::{
-    HELLO_EXPORTER_LABEL, MAX_TEAM_PAGE_BYTES, MAX_TEAM_REQUEST_BYTES, MAX_TEAM_SMALL_BYTES,
-    SessionValue, TEAM_CALL_DEADLINE, TEAM_PING_INTERVAL,
+    MAX_TEAM_PAGE_BYTES, MAX_TEAM_REQUEST_BYTES, MAX_TEAM_SMALL_BYTES, SessionValue,
+    TEAM_CALL_DEADLINE, TEAM_PING_INTERVAL,
 };
 use std::io;
-use std::net::{Shutdown, TcpStream};
 use std::time::{Duration, Instant};
 
 /// One organization at its host.
@@ -81,13 +80,10 @@ impl Session {
         sign: impl FnOnce(&SessionValue) -> Result<String, String>,
     ) -> Result<Self, HubClientError> {
         let mut stream = connect(&host.address)?;
-        let value = stream
-            .conn
-            .export_keying_material(SessionValue::default(), HELLO_EXPORTER_LABEL, None)
-            .map_err(|error| HubClientError::Protocol(error.to_string()))?;
+        let value = stream.session_value()?;
         let token = sign(&value).map_err(HubClientError::NotSigned)?;
         greet(&mut stream, &token, request)?;
-        stream.sock.allow(host.clocks.call());
+        stream.allow(host.clocks.call());
         let mut session = Self {
             stream,
             open: Vec::new(),
@@ -353,7 +349,7 @@ impl Watch {
     pub fn next_frame(&mut self) -> Result<WatchFrame, HubClientError> {
         let stream = &mut self.session.stream;
         loop {
-            stream.sock.allow(self.clocks.call());
+            stream.allow(self.clocks.call());
             if self.pinged.elapsed() >= self.clocks.ping() {
                 write_frames(stream, &[(PING, MAX_TEAM_SMALL_BYTES)])?;
                 self.pinged = Instant::now();
@@ -368,34 +364,25 @@ impl Watch {
         }
     }
 
-    /// A handle that ends this watch from another thread.
+    /// A handle that ends this watch from another thread. The waiting
+    /// [`Watch::next_frame`] returns [`HubClientError::ConnectionLost`].
     ///
     /// # Errors
     /// When the system gives no second handle to the socket.
-    pub fn closer(&self) -> io::Result<WatchCloser> {
-        self.session.stream.sock.second_handle().map(WatchCloser)
+    pub fn closer(&self) -> io::Result<Closer> {
+        self.session.stream.closer()
     }
 }
 
-/// A [`WatchCloser`] is a second handle to the socket, and would keep the host
+/// A [`Closer`] is a second handle to the socket, and would keep the host
 /// serving a watch that nobody reads.
 impl Drop for Watch {
     fn drop(&mut self) {
-        self.session.stream.sock.close();
+        self.session.stream.close();
     }
 }
 
 const PING: &[u8] = br#"{"frame":"ping"}"#;
-
-/// Ends a [`Watch`] that another thread waits in.
-pub struct WatchCloser(TcpStream);
-
-impl WatchCloser {
-    /// The waiting [`Watch::next_frame`] returns [`HubClientError::ConnectionLost`].
-    pub fn close(&self) {
-        let _ = self.0.shutdown(Shutdown::Both);
-    }
-}
 
 #[cfg(test)]
 mod tests {

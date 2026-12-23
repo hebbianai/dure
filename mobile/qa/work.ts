@@ -12,6 +12,9 @@
  *   brings not answering since an hour ago (#2824), `&away=<name>` its name,
  *   or with `&down=laptop` the laptop itself not answering, and so its servers;
  * - `some`: the list with that server not answering, as the foot says it;
+ * - `asks`: the list alone with a terminal agent's question (#2011), or with
+ *   `&answer=sending|failed` its answer on the way or not sent, or with
+ *   `&lines=1` a question of several lines;
  * - `open`: login-fix's conversation itself, its back counting what waits on the list.
  * The page lays the list out as `app.ts` does, in the same workspace.
  */
@@ -29,8 +32,9 @@ import { watchTextSize } from "../src/textSize";
 import { placeId } from "../src/personalPlaces";
 import { drawerParts, waitingElsewhere } from "../src/workDrawer";
 import { projectWork, workItemName, workItems } from "../src/workList";
+import { needsYouKey } from "../src/workWaits";
 import { applyQaLanguage } from "./language";
-import { OPEN_TALK, workFixture } from "./workFixture";
+import { ASKING, LIMITED, OPEN_TALK, workFixture } from "./workFixture";
 
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
@@ -55,7 +59,7 @@ function onServer(box: string, label: string, agent: string, minutes: number, wo
 	};
 	return { id: placeId("laptop", box), label, reachable: true, readAtMs: now, rows: [row] };
 }
-const fixture = workFixture(ko, now, scene === "limited");
+const fixture = workFixture(ko, now, scene === "limited" ? LIMITED : scene === "asks" ? ASKING : {});
 const servers = [
 	onServer("build", "build-01", "eval-run", 2, ko ? "평가가 끝났어요. 보류 세트에서 92.4%예요." : "The eval finished: 92.4% on the held-out set."),
 	onServer("gpu", "gpu-runner-eu-west-1.corp.example", "index-rebuild", 5, ko ? "검색 인덱스를 다시 만들었어요." : "Rebuilt the search index."),
@@ -80,7 +84,7 @@ const open = { talk: recentKey(OPEN_TALK.hub, OPEN_TALK.conversation) };
 let model: CensusModel = {
 	...fixture,
 	...(scene === "servers" ? { said: [...(fixture.said ?? []), ...servers] } : {}),
-	...(scene === "first" ? {} : { current: { talk: recentKey(OPEN_TALK.hub, OPEN_TALK.conversation) } }),
+	...(scene === "first" || scene === "asks" ? {} : { current: { talk: recentKey(OPEN_TALK.hub, OPEN_TALK.conversation) } }),
 	...(scene === "search"
 		? {
 				search: {
@@ -91,6 +95,28 @@ let model: CensusModel = {
 		: {}),
 	...(scene === "computers" || scene === "some" ? { computers: footComputers(sheet) } : {}),
 };
+
+if (scene === "asks" && query.has("lines")) {
+	const asked = fixture.hubs?.flatMap((hub) => hub.sessions).find((session) => session.presentation?.question);
+	const [question] = asked?.presentation?.question?.request.questions ?? [];
+	if (question)
+		Object.assign(question, {
+			question: ko ? "날짜를 어떻게 쓸까요?\n- 화면과 PDF에 모두 적용돼요\n- 지난 청구서는 그대로예요" : "How should dates be written?\n- It applies to the screen and the PDF\n- Past invoices stay as they are",
+		});
+}
+const answered = query.get("answer");
+if (scene === "asks" && (answered === "sending" || answered === "failed")) {
+	const card = workItems(projectWork(model).list).find((item) => item.card?.question)?.card;
+	if (!card?.question) throw new Error("no question to answer");
+	const { attentionId } = card.question;
+	model = {
+		...model,
+		approvalAnswers: {
+			[needsYouKey(card)]:
+				answered === "sending" ? { attentionId, state: answered } : { attentionId, state: answered, problem: "chat.approval.failed" },
+		},
+	};
+}
 
 /** login-fix's conversation, which the list stands over. */
 function conversation(): HTMLElement {
@@ -156,6 +182,7 @@ const actions: CensusActions = {
 	open: () => {},
 	openTalk: () => {},
 	answerApproval: () => {},
+	answerQuestion: () => {},
 	answerKey: () => {},
 	pair: () => {},
 	settings: () => {},
@@ -186,7 +213,7 @@ function draw(): void {
 		root.replaceChildren(view);
 		return;
 	}
-	const under = scene !== "first";
+	const under = scene !== "first" && scene !== "asks";
 	const workspace = element("div", under ? "workspace workspace--drawer" : "workspace");
 	const sidebar = element("aside", "workspace__list");
 	sidebar.append(renderHomeScreen(model, actions));

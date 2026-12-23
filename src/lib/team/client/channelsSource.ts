@@ -18,6 +18,7 @@ import {
 	type PrincipalId,
 	type TeamChannelsActions,
 	type TeamChannelsSnapshot,
+	type TeamConversationProgress,
 	type TeamAttachment,
 	type TeamDraftFile,
 	type TeamListedConversation,
@@ -46,6 +47,7 @@ export function channelsSnapshot(
 	const members = new Map<ConversationKey, readonly PrincipalId[]>();
 	const moreMembers = new Set<ConversationKey>();
 	const messages = new Map<ConversationKey, readonly TeamMessage[]>();
+	const progress = new Map<ConversationKey, TeamConversationProgress>();
 	const earlier = new Set<ConversationKey>();
 	const missing = new Map<ConversationKey, readonly TeamMissingMessages[]>();
 	const organizationMembers = new Map<OrganizationId, readonly PrincipalId[]>();
@@ -84,9 +86,11 @@ export function channelsSnapshot(
 		for (const [conversation, list] of held.members) members.set(keyOf(conversation), list.filter(isIn));
 		for (const conversation of held.moreMembers.keys()) moreMembers.add(keyOf(conversation));
 		for (const [conversation, window] of held.timelines) {
-			messages.set(keyOf(conversation), window.messages);
-			if (window.older) earlier.add(keyOf(conversation));
-			if (window.missing !== undefined) missing.set(keyOf(conversation), [{ seq: window.missing }]);
+			const key = keyOf(conversation);
+			messages.set(key, window.messages);
+			if (window.progress) progress.set(key, window.progress);
+			if (window.older) earlier.add(key);
+			if (window.missing !== undefined) missing.set(key, [{ seq: window.missing }]);
 		}
 		for (const [key, window] of held.threads) {
 			const [id, root] = key.split("\u0000");
@@ -144,6 +148,7 @@ export function channelsSnapshot(
 		moreMembers,
 		earlier,
 		messages,
+		progress,
 		missing,
 		// Milestones are not in the contract at the people-only milestone.
 		milestones: new Map(),
@@ -163,7 +168,39 @@ export interface ChannelsFiles {
 /** The most files one message carries, as the core counts them. */
 const MOST_FILES = 10;
 
-/** The view's requests, sent through the store as the contract's commands. */
+/** The files of a post, each sent before it in the order the person
+ * picked them, under names its client id gives, so an upload's own tries
+ * are one file. One a message that did not go out carried goes as it is. */
+export async function sendPostFiles(
+	files: WorkspaceFiles | undefined,
+	conversation: ConversationId,
+	drafts: readonly TeamDraftFile[],
+	clientId: string,
+): Promise<readonly TeamAttachment[] | TeamRefused> {
+	if (drafts.length === 0) return [];
+	if (!files) return { refused: { reason: "files" } };
+	if (drafts.length > MOST_FILES) return { refused: { reason: "too_many_attachments" } };
+	const sent: TeamAttachment[] = [];
+	for (const [at, draft] of drafts.entries()) {
+		if (draft.sent) {
+			sent.push(draft.sent);
+			continue;
+		}
+		if (draft.dataB64 === undefined) return { refused: { reason: "unknown_attachment" } };
+		// Not decoded at all past what a workspace keeps.
+		if (draft.bytes > MAX_FILE_BYTES) return { refused: { reason: "invalid_file.too_large" } };
+		const one = await files.send(conversation, {
+			name: draft.fileName,
+			mediaType: draft.mediaType,
+			bytes: base64ToBytes(draft.dataB64),
+			clientId: `${clientId}-f${at}`,
+		});
+		if ("refused" in one) return one;
+		sent.push(one);
+	}
+	return sent;
+}
+
 /** What the view asks of `store`; `client` signs again what a host that went
  * back lost (#1402), which the store holds nothing of. A team workspace's
  * hosts take no files from a person: no signature covers them yet. */
@@ -172,37 +209,6 @@ export function channelsActions(
 	client?: TeamClient,
 	files?: ChannelsFiles,
 ): TeamChannelsActions {
-	/** The files of a post, each sent before it in the order the person
-	 * picked them, under names its client id gives, so an upload's own tries
-	 * are one file. One a message that did not go out carried goes as it is. */
-	const sendFiles = async (
-		conversation: ConversationId,
-		drafts: readonly TeamDraftFile[],
-		clientId: string,
-	): Promise<readonly TeamAttachment[] | TeamRefused> => {
-		if (drafts.length === 0) return [];
-		if (!files) return { refused: { reason: "files" } };
-		if (drafts.length > MOST_FILES) return { refused: { reason: "too_many_attachments" } };
-		const sent: TeamAttachment[] = [];
-		for (const [at, draft] of drafts.entries()) {
-			if (draft.sent) {
-				sent.push(draft.sent);
-				continue;
-			}
-			if (draft.dataB64 === undefined) return { refused: { reason: "unknown_attachment" } };
-			// Not decoded at all past what a workspace keeps.
-			if (draft.bytes > MAX_FILE_BYTES) return { refused: { reason: "invalid_file.too_large" } };
-			const one = await files.files.send(conversation, {
-				name: draft.fileName,
-				mediaType: draft.mediaType,
-				bytes: base64ToBytes(draft.dataB64),
-				clientId: `${clientId}-f${at}`,
-			});
-			if ("refused" in one) return one;
-			sent.push(one);
-		}
-		return sent;
-	};
 	/** One file's bytes at a time: each takes memory for the whole file. */
 	let reading: Promise<unknown> = Promise.resolve();
 	const readFile = async (key: ConversationKey, attachment: TeamAttachment, seq: number) => {
@@ -269,7 +275,7 @@ export function channelsActions(
 				const root = threadRoot === undefined ? undefined : shownMessage(organization, conversation, threadRoot);
 				if (threadRoot !== undefined && !root) return unknownMessage;
 				const clientId = crypto.randomUUID();
-				const attachments = await sendFiles(conversation, draft.files, clientId);
+				const attachments = await sendPostFiles(files?.files, conversation, draft.files, clientId);
 				if ("refused" in attachments) return { taken: false, notice: attachments.refused };
 				const outcome = await store.send(organization, {
 					do: "post",

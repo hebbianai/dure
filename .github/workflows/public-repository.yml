@@ -596,8 +596,10 @@ jobs:
       # product gets, so the library is linted without them as well.
       - name: Check hub client formatting
         run: cargo fmt --manifest-path crates/dure-hub-client/Cargo.toml --all --check
+      # Without --all-targets, which leaves out the documentation tests: they
+      # hold that no caller can make a session whose certificate was not checked.
       - name: Test the hub client through a real relay
-        run: cargo test --locked --manifest-path crates/dure-hub-client/Cargo.toml --all-targets
+        run: cargo test --locked --manifest-path crates/dure-hub-client/Cargo.toml
       - name: Lint hub client
         run: cargo clippy --locked --manifest-path crates/dure-hub-client/Cargo.toml --all-targets -- -D warnings
       - name: Lint hub client as a product links it

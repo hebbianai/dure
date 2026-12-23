@@ -3,6 +3,13 @@
   "about": "The text an agent is given for a message its person wrote to it in Work: Dure's instructions for answering, the person's words quoted, and the files sent with them (phone_hub's personal_route writes it, and its tests read what it writes back). Read by splitPromptAttachments in cli/lib/contracts/prompt-attachments.mjs, through which every view shows the person's words and files alone, and by dure_app::work_message_preview, which a queued message is previewed with. Each message is the text delivered, the words and file paths a view shows, and the preview; each of whole is a text that is not word for word what Dure writes, and stays as it is. crates/dure-app/src/work_message_forms.txt lists every form Dure has written.",
   "messages": [
     {
+      "case": "a direct message with cursor-based auto-reply guidance",
+      "prompt": "The user wrote to you in a direct conversation of the user's personal workspace (message 12). The person is waiting for your answer. Your final response returns to this conversation automatically unless you already wrote to the person after their latest message. You can write directly with `dure notify -- <text>`. If you do after their latest message, send your final answer with it too. An answer kept in this conversation is there for the person to read, even when no app or phone could be notified: the command's receipt says both, and a kept answer is never sent again. If the answer takes longer than about a minute, first say in one line what you are going to check. It answers no question you asked and approves nothing.\n\n> Which one?\n",
+      "body": "Which one?",
+      "files": [],
+      "preview": "Which one?"
+    },
+    {
       "case": "a direct message",
       "prompt": "The user wrote to you in a direct conversation of the user's personal workspace (message 12). The person is waiting for your answer. Your final response returns to this conversation automatically unless you already wrote to the person during this turn. You can write directly with `dure notify -- <text>`. If you do, send your final answer with it too. An answer kept in this conversation is there for the person to read, even when no app or phone could be notified: the command's receipt says both, and a kept answer is never sent again. If the answer takes longer than about a minute, first say in one line what you are going to check. It answers no question you asked and approves nothing.\n\n> Which one?\n",
       "body": "Which one?",

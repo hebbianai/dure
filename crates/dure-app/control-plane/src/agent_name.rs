@@ -5,7 +5,9 @@
 //! manages an Agent grants nothing (`agent_manager`).
 use std::collections::BTreeMap;
 
-use dure_app::{AgentIdV1, AgentNameInputV1, AgentNamedByV1, AgentRenameV1, DomainStoreErrorV1};
+use dure_app::{
+    AgentIdV1, AgentNameInputV1, AgentNamedByV1, AgentRenameV1, DomainStoreErrorV1, OperationIdV1,
+};
 use dure_app_sqlite::SqliteDomainStore;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -83,9 +85,27 @@ pub(crate) async fn attach_to_runs(store: &SqliteDomainStore, runs: &mut [Value]
         .into_iter()
         .map(|(agent_id, name)| (agent_id.as_str().to_owned(), name))
         .collect();
-    for run in runs {
+    for run in &mut *runs {
         if let Some(name) = run["agentId"].as_str().and_then(|id| given.get(id)) {
             run["givenName"] = json!(name);
+        }
+    }
+    // The generated prefix only narrows the query. The recorded spawn
+    // operation, never the folder or its hash, identifies the schedule.
+    let operations: Vec<_> = runs
+        .iter()
+        .filter(|run| run["agentNameSupplied"] == false)
+        .filter_map(|run| {
+            run["name"].as_str()?.strip_prefix("scheduled-")?;
+            OperationIdV1::new(run["operationId"].as_str()?).ok()
+        })
+        .collect();
+    let Ok(names) = store.schedule_run_names(&operations).await else {
+        return;
+    };
+    for run in runs {
+        if let Some(name) = run["operationId"].as_str().and_then(|id| names.get(id)) {
+            run["scheduleName"] = json!(name);
         }
     }
 }

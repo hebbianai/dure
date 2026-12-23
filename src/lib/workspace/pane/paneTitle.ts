@@ -1,4 +1,5 @@
 import { normalizeAgentDisplayName } from "@/lib/agents/agentDisplayName";
+import { t } from "@/lib/i18n";
 import type { Agent } from "@/types";
 
 export function cwdName(cwd?: string): string | undefined {
@@ -45,8 +46,24 @@ export function paneTitleFromObservedTitle(
 
 export type TitledAgent = Pick<
   Agent,
-  "name" | "displayName" | "runParent" | "nameSupplied"
+  "name" | "displayName" | "runParent" | "nameSupplied" | "scheduleName"
 >;
+
+/** Older computers know only the generated Run slug and worktree. They
+ * share the first twelve digits of the same digest (schedule_runtime.rs). */
+export function scheduledRunDigest(agent: TitledAgent): string | undefined {
+  if (agent.nameSupplied || agent.runParent) return undefined;
+  return /^scheduled-([0-9a-f]{12})$/.exec(agent.name)?.[1];
+}
+
+function readableTitle(agent: TitledAgent, title: string): string {
+  const digest = scheduledRunDigest(agent);
+  if (!digest) return title;
+  const folder = /^automation-([0-9a-f]{64})$/.exec(title)?.[1];
+  return title === agent.name || folder?.startsWith(digest)
+    ? t("automations.runTitle", { id: digest.slice(0, 8) })
+    : title;
+}
 
 /** The title an Agent carries whatever its runtime reports: a name the user
  * chose, the name its Run was given (`dure run --name lead-auth`), or a
@@ -59,6 +76,12 @@ export function chosenAgentTitle(agent: TitledAgent): string | undefined {
     normalizeAgentDisplayName(agent.name, agent.displayName) ??
     (agent.nameSupplied || agent.runParent ? agent.name : undefined)
   );
+}
+
+/** A schedule describes this occurrence. Unlike a chosen name it must not
+ * move to another agent when the conversation is continued. */
+function runTitle(agent: TitledAgent): string | undefined {
+  return chosenAgentTitle(agent) ?? agent.scheduleName;
 }
 
 /** One authority for the Agent title rendered by Dockview, PaneChrome, and
@@ -76,11 +99,14 @@ export function resolveAgentPaneTitle({
   directoryCandidates?: readonly (string | undefined)[];
 }): string {
   return (
-    chosenAgentTitle(agent) ??
-    paneTitleFromObservedTitle(
-      runtimeTitle,
-      agentPaneTitle(agent.name, ...directoryCandidates),
-      opaqueConversationId,
+    runTitle(agent) ??
+    readableTitle(
+      agent,
+      paneTitleFromObservedTitle(
+        runtimeTitle,
+        agentPaneTitle(agent.name, ...directoryCandidates),
+        opaqueConversationId,
+      ),
     )
   );
 }
@@ -100,7 +126,8 @@ export function savedPaneTitle({
   agent?: TitledAgent;
   savedTitle?: string;
 }): string | undefined {
-  return paneTitle ?? (agent && chosenAgentTitle(agent)) ?? savedTitle;
+  return paneTitle ?? (agent && runTitle(agent)) ??
+    (agent && savedTitle ? readableTitle(agent, savedTitle) : savedTitle);
 }
 
 /** Keep the effective title in diagnostics without repeating it when the
