@@ -366,3 +366,73 @@ async fn the_catalog_follows_the_registry_and_survives_a_failed_read() {
         test,
     );
 }
+
+/// A refresh runs a round now and answers with its state, and one right
+/// after answers with that round; a backend that does not check the
+/// provider here refuses it and reads nothing.
+#[tokio::test]
+async fn a_refresh_checks_now_and_only_where_the_provider_is_checked() {
+    let root = tempfile::tempdir().unwrap();
+    let accounts = Arc::new(accounts_in(root.path()));
+    let (key, work) = account(root.path(), "acc-work");
+    let directory = work.directory.clone().unwrap();
+    accounts.sync(BTreeMap::from([(key, work)])).1.unwrap();
+    accounts.check_here(false);
+    let not_here = Err("account_usage_not_checked_here");
+    assert_eq!(
+        refresh_now(Some(&accounts), REFRESH_DEADLINE).await,
+        not_here
+    );
+    assert_eq!(
+        refresh_now::<CountingUsage>(None, REFRESH_DEADLINE).await,
+        not_here
+    );
+    assert_eq!(reads(&directory), 0);
+
+    accounts.check_here(true);
+    for _ in 0..2 {
+        assert_eq!(
+            refresh_now(Some(&accounts), REFRESH_DEADLINE).await,
+            Ok(Round::Read)
+        );
+    }
+    assert_eq!(reads(&directory), 1);
+}
+
+/// Past its deadline a refresh answers `unreachable`, never hanging, and its
+/// round goes on to its end: what it reads lands in the file.
+#[tokio::test]
+async fn a_refresh_past_its_deadline_is_unreachable_and_its_round_goes_on() {
+    let root = tempfile::tempdir().unwrap();
+    let accounts = Arc::new(accounts_in(root.path()));
+    let (key, work) = account(root.path(), "acc-work");
+    let directory = work.directory.clone().unwrap();
+    std::fs::write(directory.join("hold"), b"").unwrap();
+    accounts.sync(BTreeMap::from([(key, work)])).1.unwrap();
+    assert_eq!(
+        refresh_now(Some(&accounts), Duration::from_millis(200)).await,
+        Ok(Round::Unreachable)
+    );
+    assert!(directory.join("started").exists());
+    std::fs::remove_file(directory.join("hold")).unwrap();
+    until("the round's read", || reads(&directory) == 1).await;
+    until("the reading in the file", || {
+        accounts
+            .snapshots()
+            .iter()
+            .any(|snapshot| snapshot.reading.reads == 1)
+    })
+    .await;
+}
+
+/// The answer carries the round's state alone.
+#[test]
+fn a_refresh_answers_with_the_rounds_state_alone() {
+    for (round, word) in [
+        (Round::Read, "read"),
+        (Round::Failed, "failed"),
+        (Round::Unreachable, "unreachable"),
+    ] {
+        assert_eq!(answer(round), json!({ "schemaVersion": 1, "round": word }));
+    }
+}

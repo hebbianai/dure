@@ -4,7 +4,8 @@
 //! as the app checks its own, and the app beside it defers to it
 //! (`src-tauri/src/account_usage_collector.rs`). The check runs
 //! in the shared engine (`dure_provider_profile::usage_check`); this module
-//! gives it the backend's home, catalog and authority.
+//! gives it the backend's home, catalog and authority. The app beside it
+//! asks it to check now with [`REFRESH_OPERATION`].
 
 mod claude_host;
 
@@ -15,21 +16,36 @@ use std::time::Duration;
 
 use dure_app::ProviderIdV1;
 use dure_provider_profile::usage_check::collector::{
-    AccountUsageReader, MAX_PROFILES, ProviderAccounts, UsageAccount, UsageHome, credential_key,
+    AccountUsageReader, MAX_PROFILES, ProviderAccounts, Round, UsageAccount, UsageHome,
+    credential_key,
 };
+use serde::Deserialize;
+use serde_json::{Value, json};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use crate::ServiceState;
 use crate::backend_log::{
     self,
     event::{FileStep, OwnFile, own_file_failed},
 };
+use crate::{BackendDispatchError, ServiceState};
 pub(crate) use claude_host::BackendHttp;
 use claude_host::ClaudeUsage;
 
 /// What a backend that checks its Claude accounts says.
 pub(crate) const CAPABILITY: &str = "account_usage.collect.claude.v1";
+
+/// Asks the backend to check one provider's accounts now, as the app's
+/// refresh does (#3202). Every build serves it as
+/// `account_usage.refresh.v1`; one that does not check that provider refuses
+/// it.
+pub(crate) const REFRESH_OPERATION: &str = "account_usage.refresh";
+/// A refresh within this of a round's end answers with that round.
+const REFRESH_WITHIN: Duration = Duration::from_secs(30);
+/// How long a refresh waits for its round. Past it the answer is
+/// `unreachable`, and the round goes on to its end: a login renewal in it is
+/// never cut, and what it reads lands in the file.
+const REFRESH_DEADLINE: Duration = Duration::from_secs(60);
 
 /// How often the backend looks again whether it is the authority, as the
 /// phone hub does, and reads its registry again: nothing tells it of a
@@ -53,6 +69,33 @@ pub(crate) fn checks() -> bool {
     crate::control_plane_capabilities()
         .iter()
         .any(|capability| capability == CAPABILITY)
+}
+
+/// The backend's check of its Claude accounts, which a refresh asks for too.
+pub(crate) struct AccountUsage {
+    /// `None` in a build that does not check them ([`checks`]).
+    claude: Option<Arc<ProviderAccounts<ClaudeUsage>>>,
+    /// The person's home it was started with (`ServeOptions::person_home`).
+    person_home: Option<PathBuf>,
+}
+
+impl AccountUsage {
+    pub(crate) fn new(home: &Path, person_home: Option<PathBuf>) -> Self {
+        let claude = checks().then(|| {
+            let accounts = ProviderAccounts::new(Arc::new(BackendHome {
+                root: home.to_path_buf(),
+                person: person_home.clone(),
+            }));
+            // It checks once it is the authority (`follow`), and no refresh
+            // runs a round before.
+            accounts.check_here(false);
+            Arc::new(accounts)
+        });
+        Self {
+            claude,
+            person_home,
+        }
+    }
 }
 
 /// The backend's Dure home, where the app beside it reads the readings, and
@@ -138,23 +181,16 @@ async fn claude_catalog(state: Arc<ServiceState>, person_home: Option<&Path>) ->
     Some(catalog_of::<ClaudeUsage>(registered, person_home))
 }
 
-/// Checks the Claude accounts, the login in `person_home` among them, while
-/// this backend is the authority, until `closing` says to stop. With no
-/// `person_home` each account reads as the home unavailable. Not among the
+/// Checks the Claude accounts, the login in the person's home among them,
+/// while this backend is the authority, until `closing` says to stop. With no
+/// person's home each account reads as the home unavailable. Not among the
 /// tasks that are cut off: it is told to close and ends once a login renewal
 /// under way has, so a renewal it began is never cut.
-pub(crate) async fn check_when_active(
-    state: Arc<ServiceState>,
-    person_home: Option<PathBuf>,
-    closing: watch::Receiver<bool>,
-) {
-    if !checks() {
+pub(crate) async fn check_when_active(state: Arc<ServiceState>, closing: watch::Receiver<bool>) {
+    let Some(accounts) = state.account_usage.claude.clone() else {
         return;
-    }
-    let accounts = ProviderAccounts::<ClaudeUsage>::new(Arc::new(BackendHome {
-        root: state.home.clone(),
-        person: person_home.clone(),
-    }));
+    };
+    let person_home = state.account_usage.person_home.clone();
     follow(
         &accounts,
         || claude_catalog(Arc::clone(&state), person_home.as_deref()),
@@ -231,6 +267,67 @@ async fn follow<R: AccountUsageReader, Read: Future<Output = Option<Catalog>>>(
         () = &mut run => {}
         () = accounts.renewal_ended() => {}
     }
+}
+
+/// `{"schemaVersion": 1, "provider": "claude"}`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct RefreshBodyV1 {
+    schema_version: u32,
+    provider: String,
+}
+
+/// [`REFRESH_OPERATION`]: checks the provider's accounts now and answers with
+/// the round's state alone, `{"schemaVersion": 1, "round": "read" |
+/// "failed" | "unreachable"}`. The app then reads the readings as it always
+/// does.
+pub(crate) async fn refresh(
+    state: &ServiceState,
+    body: &Value,
+) -> Result<Value, BackendDispatchError> {
+    let body = serde_json::from_value::<RefreshBodyV1>(body.clone())
+        .ok()
+        .filter(|body| body.schema_version == 1)
+        // Refused as `provider_recovery.get` refuses a body it can't read:
+        // the readings it serves are the ones this checks (#2877).
+        .ok_or("provider_recovery_request_invalid")?;
+    let accounts = state
+        .account_usage
+        .claude
+        .as_ref()
+        .filter(|_| body.provider == ClaudeUsage::PROVIDER);
+    Ok(answer(refresh_now(accounts, REFRESH_DEADLINE).await?))
+}
+
+/// The round's state, and nothing the provider said.
+fn answer(round: Round) -> Value {
+    let round = match round {
+        Round::Read => "read",
+        Round::Failed => "failed",
+        Round::Unreachable => "unreachable",
+    };
+    json!({ "schemaVersion": 1, "round": round })
+}
+
+/// Runs a round of `accounts` now, or answers with one under way or just
+/// ended ([`REFRESH_WITHIN`]), within `deadline`, else `Unreachable`. The
+/// round runs in a task of its own, so a refresh that stops waiting never
+/// cuts it.
+async fn refresh_now<R: AccountUsageReader>(
+    accounts: Option<&Arc<ProviderAccounts<R>>>,
+    deadline: Duration,
+) -> Result<Round, &'static str> {
+    let Some(accounts) = accounts.filter(|accounts| accounts.checks_here()) else {
+        // Refusal harm (data): a backend that does not check the provider here would answer as if it had, and the app would show its last round as a new check.
+        return Err("account_usage_not_checked_here");
+    };
+    let accounts = Arc::clone(accounts);
+    let round = tokio::spawn(async move { accounts.refresh_unless_within(REFRESH_WITHIN).await });
+    Ok(tokio::time::timeout(deadline, round)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or(Round::Unreachable))
 }
 
 #[cfg(test)]

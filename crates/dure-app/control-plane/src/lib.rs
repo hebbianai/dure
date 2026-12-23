@@ -804,6 +804,7 @@ struct ServiceDescriptor {
 
 struct ServiceState {
     scope_id: String,
+    account_usage: account_usage::AccountUsage,
     browser: browser_service::BrowserService,
     phone_hub: phone_hub::PhoneHubService,
     descriptor: ServiceDescriptor,
@@ -4408,6 +4409,9 @@ async fn dispatch_authorized(
         }
         agent_read::MARK_OPERATION => {
             boxed_operation(|| agent_read::mark(state, &request.body)).await
+        }
+        account_usage::REFRESH_OPERATION => {
+            boxed_operation(|| account_usage::refresh(state, &request.body)).await
         }
         "backend.scope" => {
             if request.body != json!({ "schemaVersion": 1 }) {

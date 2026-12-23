@@ -329,10 +329,16 @@ impl ScheduleSignals {
     }
 }
 
+/// The latest round's result, and when it ended.
+struct LastRound {
+    round: Round,
+    ended: Option<std::time::Instant>,
+}
+
 /// One provider's accounts and readings inside the shared owner.
 pub struct ProviderAccounts<R: AccountUsageReader> {
     inner: Mutex<AccountsInner<R::Reading>>,
-    refresh: AsyncMutex<Round>,
+    refresh: AsyncMutex<LastRound>,
     signals: ScheduleSignals,
     /// The service could not be reached at the latest check that found out:
     /// a reading clears it, a check that could not reach the service sets
@@ -356,7 +362,10 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
     pub fn new(dure_home: Arc<dyn UsageHome>) -> Self {
         Self {
             inner: Mutex::new(AccountsInner::default()),
-            refresh: AsyncMutex::new(Round::Failed),
+            refresh: AsyncMutex::new(LastRound {
+                round: Round::Failed,
+                ended: None,
+            }),
             signals: ScheduleSignals::default(),
             unreachable: AtomicBool::new(false),
             checks_here: watch::Sender::new(true),
@@ -597,18 +606,33 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
     /// shares that collection's result instead of starting another. A host
     /// that defers checks nothing: its readings are the other host's.
     pub async fn refresh(&self) -> Round {
+        self.refresh_unless_within(Duration::ZERO).await
+    }
+
+    /// [`Self::refresh`], unless a round ended less than `within` ago: that
+    /// round's result answers instead. However many refreshes are asked for,
+    /// as by a button pressed again and again, at most one round runs per
+    /// `within` (#3202).
+    pub async fn refresh_unless_within(&self, within: Duration) -> Round {
         if !self.checks_here() {
             return Round::Read;
         }
-        let mut result = match self.refresh.try_lock() {
+        let mut last = match self.refresh.try_lock() {
             Ok(guard) => guard,
-            Err(_) => return *self.refresh.lock().await,
+            Err(_) => return self.refresh.lock().await.round,
         };
-        *result = self.collect().await;
+        if last.ended.is_some_and(|ended| ended.elapsed() < within) {
+            return last.round;
+        }
+        let round = self.collect().await;
+        *last = LastRound {
+            round,
+            ended: Some(std::time::Instant::now()),
+        };
         self.signals
             .failing
-            .store(*result != Round::Read, Ordering::Relaxed);
-        *result
+            .store(round != Round::Read, Ordering::Relaxed);
+        round
     }
 
     /// Returns once a login renewal under way, if any, has ended. A host that

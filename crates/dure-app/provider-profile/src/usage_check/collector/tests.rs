@@ -165,7 +165,7 @@ async fn concurrent_refresh_joins_the_running_collection_result() {
     let root = tempfile::tempdir().unwrap();
     let accounts = in_home::<ClaudeShaped>(root.path());
     let mut running = accounts.refresh.lock().await;
-    *running = Round::Unreachable;
+    running.round = Round::Unreachable;
     let joined = accounts.refresh();
     tokio::pin!(joined);
     tokio::select! {
@@ -177,6 +177,29 @@ async fn concurrent_refresh_joins_the_running_collection_result() {
     // An extra pass over the empty catalog would find nothing to read.
     assert_eq!(joined.await, Round::Unreachable);
     assert_eq!(accounts.refresh().await, Round::Read);
+}
+
+/// However many refreshes come, at once or one after another, as a button
+/// pressed again and again sends, one round runs per window: each joins the
+/// round under way or answers with the one that just ended. Past the
+/// window, a refresh checks again.
+#[tokio::test]
+async fn ten_quick_refreshes_run_one_round() {
+    let root = tempfile::tempdir().unwrap();
+    let (accounts, directories) = counting_accounts(root.path(), &["counting-a"]);
+    let within = Duration::from_secs(30);
+    let refresh = || accounts.refresh_unless_within(within);
+    let (a, b, c, d, e) = tokio::join!(refresh(), refresh(), refresh(), refresh(), refresh());
+    assert_eq!([a, b, c, d, e], [Round::Read; 5]);
+    for _ in 0..5 {
+        assert_eq!(refresh().await, Round::Read);
+    }
+    assert_eq!(reads(&directories), [1]);
+
+    let short = Duration::from_millis(100);
+    tokio::time::sleep(short * 2).await;
+    assert_eq!(accounts.refresh_unless_within(short).await, Round::Read);
+    assert_eq!(reads(&directories), [2]);
 }
 
 /// A round that could not reach the service runs again in a minute,
