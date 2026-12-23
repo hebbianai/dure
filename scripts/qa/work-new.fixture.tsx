@@ -13,7 +13,8 @@ import "@/index.css";
 const scene = new URLSearchParams(location.search).get("scene") ?? "project";
 const provider = new URLSearchParams(location.search).get("provider") === "claude" || scene === "failed" ? "claude" : "codex";
 const accountId = provider + "-personal";
-const narrow = scene === "narrow" || scene === "name-narrow";
+const narrow = scene === "narrow" || scene.endsWith("-narrow");
+const waits = scene.startsWith("waits");
 if (scene === "cloud") setLang("en");
 const bridge = (window as unknown as { __TAURI_INTERNALS__: { invoke(command: string, args?: Record<string, unknown>): Promise<unknown> } }).__TAURI_INTERNALS__;
 const original = bridge.invoke.bind(bridge);
@@ -53,10 +54,10 @@ useStore.setState((state) => ({ projects: scene === "empty" ? [] : [project], ag
   installedAgents: [provider], activeAccounts: { [provider]: accountId },
   uiPrefs: { ...state.uiPrefs, defaultProvider: provider },
 }));
-useWorkNewStore.setState({ open: true, choices: { projectId: scene === "empty" ? null : project.id, hostId: null,
+useWorkNewStore.setState({ open: true, folderWaits: waits, choices: { projectId: scene === "empty" ? null : project.id, hostId: null,
   provider, accountId: scene === "failed" ? null : accountId, model: null, effort: null, permission: "inherit", name: null, reportsTo: null,
 } });
-useComposerDrafts.getState().change(NEW_AGENT_DRAFT, () => ({ body: scene === "empty" ? "" : "Review the cache and explain why the refresh is slow." }));
+useComposerDrafts.getState().change(NEW_AGENT_DRAFT, () => ({ sending: waits, body: scene === "empty" ? "" : "Review the cache and explain why the refresh is slow." }));
 createRoot(document.getElementById("root")!).render(
   <div className="flex h-screen bg-background text-foreground" style={narrow ? { width: 440, margin: "auto" } : undefined}>
     {!narrow && <WorkConversationList className="w-60 shrink-0 border-r border-glass-hairline bg-sidebar pt-2" />}
