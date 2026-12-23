@@ -72,6 +72,46 @@ fn conflict(id: &AgentClientMessageIdV1, reason: &str) -> DomainStoreErrorV1 {
 }
 
 impl SqliteDomainStore {
+    /// A canceled input (including a refused steer's fallback) stays withdrawn
+    /// unless an edit is in the queue or has reached a turn. Read only indexed
+    /// IDs and states, even when the provider has stopped. Domain IDs cannot
+    /// contain GLOB metacharacters.
+    pub async fn agent_input_withdrawn(
+        &self,
+        agent: &AgentIdV1,
+        original: &AgentClientMessageIdV1,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        sqlx::query_scalar(
+            r#"
+            SELECT EXISTS (
+                SELECT 1 FROM agent_interaction_sessions AS session
+                JOIN agent_queued_turns AS queued USING (interaction_session_id)
+                WHERE session.agent_id = ?1 AND queued.client_message_id IN (?2, ?3)
+                  AND queued.state = 'canceled'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM agent_queued_turns AS edit
+                      WHERE edit.interaction_session_id = session.interaction_session_id
+                        AND edit.client_message_id GLOB ?4 AND edit.state = 'queued'
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM agent_turn_effects AS effect
+                      WHERE effect.interaction_session_id = session.interaction_session_id
+                        AND effect.client_message_id GLOB ?4
+                        AND (effect.state != 'failed' OR json_extract(effect.provider_receipt_json, '$.errorCode') = ?5)
+                  )
+            )
+            "#,
+        )
+        .bind(agent.as_str())
+        .bind(original.as_str())
+        .bind(dure_app::refused_steer_queue_id(original.as_str()))
+        .bind(format!("{}*", dure_app::edited_input_prefix(original.as_str())))
+        .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_agent_input_withdrawal", error))
+    }
+
     /// The effect behind an input, including one taken from the queue.
     /// The queue receipt alone proves admission, not provider acceptance.
     pub async fn agent_input_effect(

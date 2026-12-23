@@ -1,3 +1,4 @@
+import { sshProfileReferences } from "./backend-profiles.mjs";
 import {
   describeSshFailure,
   exchangeOverSshProfile,
@@ -813,11 +814,7 @@ export async function performBackendProfileRequest(
     }
     let references;
     try {
-      references = resolveSshReferences({
-        auth: { ...profile.auth },
-        profileId: profile.id,
-        trust: { ...profile.trust },
-      });
+      references = resolveSshReferences(sshProfileReferences(profile));
     } catch (error) {
       // A profile that pins no host key says so, with the way to pin one
       // again (#2232); any other failure to read its material stays opaque.

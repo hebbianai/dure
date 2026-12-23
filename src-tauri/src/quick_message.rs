@@ -192,6 +192,11 @@ pub(crate) fn quick_message_shortcut_set<R: Runtime>(
             Err(error) => (QuickMessageShortcut::Off, Err(error)),
         },
     };
+    let next = QuickMessageShortcutState {
+        accelerator,
+        answer,
+    };
+    let goes = hidden_box_goes(&lock(&state.said), &next);
     if answer == QuickMessageShortcut::Registered {
         // Built now, hidden, the first press shows it at once.
         if let Err(error) = state.window(app).and_then(|shown| match shown {
@@ -200,18 +205,20 @@ pub(crate) fn quick_message_shortcut_set<R: Runtime>(
         }) {
             eprintln!("[quick-message] the box is built at the first press instead: {error}");
         }
-    } else {
+    } else if goes {
         put_away(app, &state);
     }
-    say(
-        app,
-        &state,
-        QuickMessageShortcutState {
-            accelerator,
-            answer,
-        },
-    );
+    say(app, &state, next);
     result
+}
+
+/// Whether a hidden box goes after a setting. Without a shortcut it only
+/// holds memory, so it goes when a setting leaves none held. A setting that
+/// came to what the last one did changes nothing: a key another app holds is
+/// asked for again each time the person comes back, and while it is still
+/// taken, the box the menu bar's row built stays, with what it is sending.
+fn hidden_box_goes(said: &QuickMessageShortcutState, next: &QuickMessageShortcutState) -> bool {
+    next.answer != QuickMessageShortcut::Registered && said != next
 }
 
 /// Holds what was asked for in place of the shortcut held before, and says
@@ -756,6 +763,34 @@ mod tests {
         ] {
             assert_eq!(serde_json::to_value(shortcut).unwrap(), json!(word));
         }
+    }
+
+    #[test]
+    fn a_hidden_box_goes_only_when_a_setting_that_holds_none_changed_something() {
+        let state = |accelerator: Option<&str>, answer| QuickMessageShortcutState {
+            accelerator: accelerator.map(str::to_owned),
+            answer,
+        };
+        let taken = state(Some("Control+Alt+KeyK"), QuickMessageShortcut::Taken);
+        // Asked again and still taken: the box stays.
+        assert!(!hidden_box_goes(&taken, &taken));
+        // The first refusal, another key refused and a clear each let it go.
+        assert!(hidden_box_goes(
+            &QuickMessageShortcutState::default(),
+            &taken
+        ));
+        assert!(hidden_box_goes(
+            &taken,
+            &state(Some("Control+Alt+KeyJ"), QuickMessageShortcut::Taken)
+        ));
+        assert!(hidden_box_goes(
+            &taken,
+            &state(None, QuickMessageShortcut::Off)
+        ));
+        // A held shortcut keeps the box, whatever was said before.
+        let held = state(Some("Control+Alt+KeyK"), QuickMessageShortcut::Registered);
+        assert!(!hidden_box_goes(&taken, &held));
+        assert!(!hidden_box_goes(&held, &held));
     }
 
     #[test]

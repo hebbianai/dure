@@ -129,16 +129,17 @@ async fn until(what: &str, done: impl Fn() -> bool) {
     .unwrap_or_else(|_| panic!("{what} never happened"));
 }
 
-/// A Linux build checks its Claude accounts, now that the app registers
-/// every account it lists and the registry is the one list (#3202). A build
-/// for another platform leaves them to the app beside it, and every build
-/// still leaves Codex's and Antigravity's.
+/// A Linux build checks its Claude and Codex accounts, now that the app
+/// registers every account it lists and the registry is the one list
+/// (#3202). A build for another platform leaves them to the app beside it,
+/// and every build still leaves Antigravity's.
 #[test]
-fn a_linux_build_checks_its_claude_accounts_and_no_build_its_others_yet() {
+fn a_linux_build_checks_its_claude_and_codex_accounts_and_no_build_its_antigravity_ones_yet() {
     assert_eq!(checks::<ClaudeUsage>(), cfg!(target_os = "linux"));
     // Each platform's entry comes after a real run of the provider's
-    // program there (#3202).
-    assert!(!checks::<CodexUsage>());
+    // program there (#3202): `a_real_codex_app_server_answers_a_profile_with_no_login`
+    // for Codex.
+    assert_eq!(checks::<CodexUsage>(), cfg!(target_os = "linux"));
     assert!(!checks::<AntigravityUsage>());
 }
 

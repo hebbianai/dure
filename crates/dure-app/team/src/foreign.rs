@@ -82,6 +82,7 @@ impl Foreign<'_> {
                 kind: _,
                 with,
                 newest,
+                messages_withdrawn: _,
                 unread,
                 asking,
                 last_read_seq: _,

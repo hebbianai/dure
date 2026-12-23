@@ -110,6 +110,14 @@ export function chooseQuickMessageShortcut(
 interface FollowerDeps extends AskDeps {
 	/** Starts following what the native side holds in this window. */
 	followNative?: () => void;
+	/** Calls `back` each time the person comes back to this window, until the
+	 * returned function is called. */
+	whenBack?: (back: () => void) => () => void;
+}
+
+function whenWindowTakesFocus(back: () => void): () => void {
+	window.addEventListener("focus", back);
+	return () => window.removeEventListener("focus", back);
 }
 
 /** Keeps what the native side holds equal to the saved shortcut until the
@@ -119,12 +127,16 @@ interface FollowerDeps extends AskDeps {
  * lands after a clear shows up as a state that differs, and is asked away).
  * The native side answers with the text it was given, so after one ask the
  * two are equal and it asks no more; at a reload it already holds the saved
- * key, and nothing is asked. Stopping lets nothing go: as with the badge and
- * the menu bar item, the window that alerts next keeps the same key. */
+ * key, and nothing is asked. A key another program held is the exception:
+ * that program may let go, and nothing says so, so the key is asked for
+ * again each time the person comes back to this window. Stopping lets
+ * nothing go: as with the badge and the menu bar item, the window that
+ * alerts next keeps the same key. */
 export function installQuickMessageShortcut({
 	available = isTauri,
 	set = quickMessageShortcutSet,
 	followNative = followQuickMessageShortcutState,
+	whenBack = whenWindowTakesFocus,
 }: FollowerDeps = {}): () => void {
 	if (!available()) return () => undefined;
 	let asking = false;
@@ -132,11 +144,7 @@ export function installQuickMessageShortcut({
 	/** How many times the native side has said what it holds. An ask that
 	 * settles before its word arrives waits for that word to compare. */
 	let heard = 0;
-	const sync = () => {
-		const { native } = useQuickMessageShortcutState.getState();
-		const saved = useStore.getState().quickMessageShortcut;
-		// Until the native side says what it holds, there is nothing to compare.
-		if (stopped || asking || !native || native.accelerator === saved) return;
+	const ask = (saved: string | null) => {
 		asking = true;
 		const heardBefore = heard;
 		set(saved)
@@ -145,6 +153,19 @@ export function installQuickMessageShortcut({
 				asking = false;
 				if (heard !== heardBefore) sync();
 			});
+	};
+	const sync = () => {
+		const { native } = useQuickMessageShortcutState.getState();
+		const saved = useStore.getState().quickMessageShortcut;
+		// Until the native side says what it holds, there is nothing to compare.
+		if (stopped || asking || !native || native.accelerator === saved) return;
+		ask(saved);
+	};
+	const askAgainIfTaken = () => {
+		const { native } = useQuickMessageShortcutState.getState();
+		const saved = useStore.getState().quickMessageShortcut;
+		if (stopped || asking || savedShortcutAnswer(saved, native) !== "taken") return;
+		ask(saved);
 	};
 	const stops = [
 		useQuickMessageShortcutState.subscribe((state, previous) => {
@@ -155,6 +176,7 @@ export function installQuickMessageShortcut({
 		useStore.subscribe((state, previous) => {
 			if (state.quickMessageShortcut !== previous.quickMessageShortcut) sync();
 		}),
+		whenBack(askAgainIfTaken),
 	];
 	followNative();
 	sync();

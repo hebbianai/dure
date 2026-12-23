@@ -89,6 +89,12 @@ describe("finishedAgents", () => {
 		expect(isFinishedWorkRow(unreached, noChoices, {}, leads)).toBe(false);
 	});
 
+	it("lets an ended agent finish after the person withdraws their last message", () => {
+		const row = makeRow("removed", { newestAuthor: "person-me" });
+		const withdrawn = { ...row, direct: { ...row.direct!, messagesWithdrawn: true as const } };
+		expect(isFinishedWorkRow(withdrawn, noChoices, {}, new Set())).toBe(true);
+	});
+
 	it("never classifies pinned, urgent, unread, sectioned, waiting-on-person, or active-lead agents as finished", () => {
 		const pinned = makeRow("pinned", { pinned: 0 });
 		const waits = makeRow("waits", { waits: true });

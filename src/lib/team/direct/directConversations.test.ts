@@ -15,6 +15,8 @@ interface Row {
 	unread?: number;
 	asking?: number;
 	kind?: string;
+	mine?: boolean;
+	messagesWithdrawn?: boolean;
 }
 
 /** A backend with a list, as `hub_personal` passes
@@ -69,12 +71,19 @@ function backend(name: string, rows: Row[] = []) {
 				answer: {
 					answer: "recent",
 					with: {
-						items: page.map(({ conversation, atMs, seq = 1, unread = 0, asking, kind = "dm" }) => ({
+						items: page.map(({ conversation, atMs, seq = 1, unread = 0, asking, kind = "dm", mine, messagesWithdrawn }) => ({
 							conversation,
 							kind,
 							with: [{ principal: `prn-${conversation}`, kind: "agent", agentId: `agent-${conversation}`, name: conversation }],
-							newest: { seq, atMs: Math.min(atMs, there.shownBy), author: `prn-${conversation}`, text: "hi", files: 0 },
+							newest: {
+								seq,
+								atMs: Math.min(atMs, there.shownBy),
+								author: mine ? `prn-me-${name}` : `prn-${conversation}`,
+								text: "hi",
+								files: 0,
+							},
 							unread,
+							messagesWithdrawn,
 							lastReadSeq: 0,
 							...(asking === undefined ? {} : { asking }),
 						})),
@@ -326,6 +335,27 @@ describe("the conversations with the person's agents", () => {
 		await vi.advanceTimersByTimeAsync(1_000);
 		expect(made.getState().rows.map((row) => row.conversation)).toEqual(["e", "d", "c"]);
 		expect(build.held).toBe(held + 1);
+		stop();
+	});
+
+	it("refresh a withdrawal and a resend after a newer conversation pushes the row past page one", async () => {
+		const mine = { conversation: "mine", atMs: 1, mine: true, messagesWithdrawn: false };
+		const others = Array.from({ length: 49 }, (_, i) => ({ conversation: `c${i}`, atMs: i + 2 }));
+		const build = backend("build", [...others, mine]);
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await settle();
+		build.rows.unshift({ conversation: "new", atMs: 100 });
+		await build.tell();
+		expect(made.getState().rows[50]?.conversation).toBe("mine");
+		expect(build.queries).toHaveLength(2);
+		mine.messagesWithdrawn = true;
+		await build.tell(true);
+		expect(made.getState().rows[50]?.messagesWithdrawn).toBe(true);
+		mine.messagesWithdrawn = false;
+		await build.tell(true);
+		expect(made.getState().rows[50]?.messagesWithdrawn).toBeUndefined();
 		stop();
 	});
 

@@ -855,8 +855,10 @@ describe("Dure Hmux IDE CLI", () => {
       .toEqual(["agent_spawn.list"]);
   });
 
-  it.each([[["remove", "project/worker"]], [["remove", "agent-scheduled-1", "--target-panel-id", "pane-1"]]])(
-    "still requires the app for %j and contacts no backend", async (args) => {
+  // A name can hold a slash, so the Run records are asked for it as a whole.
+  it.each([[["remove", "project/worker"], ["agent_spawn.list"]],
+    [["remove", "agent-scheduled-1", "--target-panel-id", "pane-1"], []]])(
+    "still requires the app for %j and changes nothing on the backend", async (args, asked) => {
       const root = scheduledRunBackendFixture();
       const result = await runCli([...args, "--yes", "--json"], isolatedEnvironment({
         HOME: root.root, DURE_HOME: root.root, DURE_BACKEND_PROFILE: "remote-a",
@@ -864,7 +866,8 @@ describe("Dure Hmux IDE CLI", () => {
       }));
       expect(result.code).toBe(1);
       expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: { code: "app_server_not_found" } });
-      expect(existsSync(root.log)).toBe(false);
+      expect(existsSync(root.log) ? readFileSync(root.log, "utf8").trim().split("\n").map((line) => JSON.parse(line).operation) : [])
+        .toEqual(asked);
     },
   );
 

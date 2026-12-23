@@ -914,12 +914,14 @@ fn code(text: &str) -> String {
     words(text).replace('`', "'")
 }
 
+pub(crate) const WORK_INPUT_PREFIX: &str = "team-mention-";
+
 /// The IDs the Message of one delivery takes, in either kind of inbox.
 pub(crate) fn mention_ids(organization: &OrgId, delivery: &DeliveryId) -> InboxMessageIds {
     let key = digest(&[organization.as_str(), delivery.as_str()]);
     InboxMessageIds {
         interaction_id: format!("message.team-mention.{key}"),
-        input_id: format!("team-mention-{key}"),
+        input_id: format!("{WORK_INPUT_PREFIX}{key}"),
     }
 }
 

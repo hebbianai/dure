@@ -397,7 +397,8 @@ test.each([
   const { result } = observe([], { args: ["970661"], registry: { state: "available", agents: [] },
     runBackend: async () => chatBackend, listRuns, observeRun: sequence(["3", "3", "4"].map(chatConversation)) });
   expect(await result).toMatchObject(expected ?? { exitCode: 2, error: { code: "wait_arguments_invalid",
-    message: `2 Runs match 970661. Retry with one of them: agent-970661a0${"0".repeat(24)}, agent-970661ff${"0".repeat(24)}` } });
+    message: expect.stringMatching(new RegExp(`^2 Runs match 970661\\. Retry with one of them:\n[^]*dure wait agent-970661a0${"0".repeat(24)}\n` +
+      `[^]*dure wait agent-970661ff${"0".repeat(24)}\n`)) } });
   // The page after the beginning is read within the wait's request deadline, as the first one.
   expect(listRuns.mock.calls.map(([{ selector, cursor, deadlineMs }]) => [selector, cursor, deadlineMs]))
     .toEqual([["970661", undefined, 2500], [undefined, "spawn-970661", 2500]]);

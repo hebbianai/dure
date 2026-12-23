@@ -157,7 +157,7 @@ async function agentRun(selector, { backend, listRuns, deadlineMs }) {
     listAfter: (cursor) => listRuns({ backend, cursor, deadlineMs }) });
   // Reading the page a beginning selects on can fail as the first read can.
   if (selected.error && !selected.error.candidates) throw runsUnavailable(selected.error);
-  if (selected.error) invalid(selected.error.message + " " + selected.error.candidates.map((run) => run.agentId).join(", "));
+  if (selected.error) invalid(ambiguousSelectionText(selected.error));
   return selected.run;
 }
 

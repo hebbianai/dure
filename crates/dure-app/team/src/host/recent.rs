@@ -47,6 +47,10 @@ pub struct Recent {
     /// Its newest message, when it is still there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub newest: Option<Newest>,
+    /// The person's backend confirmed a withdrawal with no other message
+    /// still queued for this conversation. The preview stays as written.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub messages_withdrawn: bool,
     /// How many messages came after the reader's read mark.
     pub unread: u64,
     /// How many questions there wait for an answer, at most
@@ -147,6 +151,7 @@ impl Host<'_> {
                     kind: listed.conversation.kind,
                     with,
                     newest,
+                    messages_withdrawn: false,
                     unread: listed.unread,
                     asking,
                     last_read_seq: listed.last_read_seq,

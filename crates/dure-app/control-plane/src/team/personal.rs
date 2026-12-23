@@ -27,8 +27,9 @@ use dure_team::home::{
     for_person, outgoing,
 };
 use dure_team::host::{
-    Acting, Answer, Caller, Change, Command, Deliver, Host, HostFacts, IdSource, PERSONAL_FEATURES,
-    Query, Refusal, Reply, Route, Served, found_personal, serve_command, serve_query,
+    Acting, Answer, Caller, Change, Command, CursorFor, Deliver, Host, HostFacts, IdSource,
+    PERSONAL_FEATURES, Query, Refusal, Reply, Route, Served, found_personal, serve_command,
+    serve_query,
 };
 use dure_team::id::{AgentRef, HomeId, OrgId, PrincipalId};
 use dure_team::policy::{Attested, Context};
@@ -576,6 +577,7 @@ impl Opened {
         cursor: Option<Cursor>,
         limit: usize,
         wait: Duration,
+        invalidated_at: i64,
     ) -> Result<Decided<Answer>, PersonalError> {
         let until = Instant::now() + wait;
         let began = self.wake.count();
@@ -583,14 +585,34 @@ impl Opened {
             // Read before asking, so that what is logged while the page is
             // read wakes the wait below.
             let seen = self.wake.count();
-            let query = Query::Watch {
-                cursor: cursor.clone(),
-                limit,
+            let from = cursor.clone();
+            let read = move |host: &Host<'_>, caller: &Caller, _: &mut dyn IdSource| {
+                // Queue and progress changes have no log event. A window may
+                // have been between watches when the annotation changed.
+                let missed = invalidated_at > 0
+                    && from.as_ref().is_some_and(|cursor| {
+                        let whose = CursorFor::caller(host.organization, caller);
+                        host.cursors
+                            .open(&whose, cursor)
+                            .is_some_and(|at| at.at_ms <= invalidated_at)
+                    });
+                let mut served = serve_query(
+                    host,
+                    caller,
+                    &Query::Watch {
+                        cursor: from,
+                        limit,
+                    },
+                );
+                if missed && let Ok(Answer::Watched(watched)) = &mut served.answer {
+                    watched.gap = true;
+                }
+                served
             };
             let who = Who::Person {
                 present: BTreeSet::new(),
             };
-            let mut asked = self.ask(home, who, query).await?;
+            let mut asked = self.serve_as(home, &who, read, Vec::new()).await?;
             // Delivery settlement changes the page's wait lines without
             // adding a message event. A watch must still invalidate it.
             if self.wake.count() != began

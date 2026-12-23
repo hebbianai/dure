@@ -14,7 +14,7 @@ import { isDureBackendProfileIdV1, isDureDomainIdV1 } from "./contracts/protocol
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { ManagedRuntimeRecoveryIncompleteError } from "./managed-runtime-recovery.mjs";
 import {
-  agentProjectName, ambiguousSelectionText, inspectAgentRuntime, liveAgentsInCallerProject, projectQualifiedName,
+  agentProjectName, ambiguousSelectionText, inspectAgentRuntime, liveAgentsInCallerProject,
   resolveRunAgent, runtimeStateLabel,
 } from "./run-agent-selection.mjs";
 import { refusalLabel } from "./runtime-source-busy.mjs";
@@ -163,7 +163,7 @@ function inputTarget({ agentId, observation, ...named }, backend) {
 export async function findUnlistedTarget(target, { workspace, backendSpecified }, {
   backend, pickBackend, onBackend, requestBackend = performBackendProfileRequest, environment = process.env, pause,
 }) {
-  if (hasNoSendBackend(backend) || !(isDureDomainIdV1(target) || projectQualifiedName(target))) {
+  if (hasNoSendBackend(backend)) {
     return { agent: target };
   }
   try {
