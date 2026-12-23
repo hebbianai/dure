@@ -43,10 +43,22 @@ resolver = "2"
 # so. This workspace's members keep line tables only: backtraces and
 # breakpoints still name file and line, and the address ranges of every
 # variable's scope no longer take about 23 MB of the bound. To inspect locals
-# in a debugger, build with CARGO_PROFILE_DEV_DEBUG=full.
+# in a debugger, build with CARGO_PROFILE_DEV_DEBUG=full, and with
+# CARGO_PROFILE_DEV_OPT_LEVEL=0 to step through a member's code line by line.
+#
+# They are optimized for size too: unoptimized, every small generic function
+# stays in the executable with its long symbol name, and the debug control
+# plane on macOS grew past the 240 MiB its size test allows (#3769).
 [profile.dev]
 split-debuginfo = "unpacked"
 debug = "line-tables-only"
+opt-level = "s"
+
+# All but the control plane itself. Optimized, its own test binary takes more
+# than 10 GB of memory to compile. Non-generic code moved from it into another
+# member is optimized there.
+[profile.dev.package.dure-control-plane]
+opt-level = 0
 
 # Dependencies, including first-party path crates outside this workspace such
 # as Hmux's and orchestration's, carry no debug info, which took the debug

@@ -1,7 +1,9 @@
 //! A schedule-started agent on the chat runtime sleeps after confirmed idle
 //! and reports its conversation state, like a terminal one (#566).
 use super::*;
-use crate::agent_conversation_outcome::{ConversationActivity, ConversationAttention};
+use crate::agent_conversation_outcome::{
+    ConversationActivity, ConversationAttention, ConversationOutcome,
+};
 use dure_app::{
     AgentClientMessageIdV1, AgentInteractionRequestIdV1, AgentPendingRequestDraftV1,
     AgentPendingRequestKindV1, AgentPendingRequestV1, AgentTimelineActiveTurnV1,
@@ -203,6 +205,14 @@ async fn queued_input_behind_a_failed_login_waits_on_that_error() {
         waiting.observation(),
         json!({"activity": "waiting", "attention": "error"})
     );
+    assert_eq!(
+        waiting.schedule_observation(),
+        json!({
+            "activity": "waiting",
+            "attention": "error",
+            "reasonCode": "managed_provider_credential_unavailable",
+        })
+    );
     // Without the failure, or without input that waits, nothing changes.
     assert_eq!(before.clone().waiting_on_login(&queued, None), before);
     assert_eq!(
@@ -216,6 +226,77 @@ async fn queued_input_behind_a_failed_login_waits_on_that_error() {
     assert_eq!(
         (asked.working, asked.attention, asked.login_wait),
         (false, ConversationAttention::InputRequired, None)
+    );
+}
+
+/// A scheduled chat whose queued prompt waits on its own login names that
+/// login beside the error in its schedule observation, so a schedule says
+/// it is signed out, not that a turn failed (#2662). Only an own-login code
+/// is named, and `dure wait`'s observation, whose reader takes only the
+/// fields it knows, names none.
+#[tokio::test]
+async fn a_scheduled_chat_waiting_on_its_login_names_it_beside_the_error() {
+    let chat = chat_agent().await;
+    chat.state
+        .agent_conversations
+        .deliver_input(
+            &dure_app::AgentStartTurnIntentV1 {
+                schema_version: dure_app::AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: chat.binding.interaction_session_id.clone(),
+                runtime: chat.binding.runtime.clone(),
+                turn_id: AgentTurnIdV1::new("turn-queued").unwrap(),
+                client_message_id: AgentClientMessageIdV1::new("message-queued").unwrap(),
+                input: "continue the work".into(),
+                requested_at_ms: chat.binding.updated_at_ms + 1,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let schedule = async || {
+        observation::agent_runtime(&chat.state, &chat.agent)
+            .await
+            .unwrap()["conversation"]
+            .clone()
+    };
+    assert_eq!(
+        schedule().await,
+        json!({"activity": "working", "attention": "none"})
+    );
+
+    assert!(
+        chat.state
+            .agent_conversation_runtimes
+            .keep_login_failure(&chat.binding, "codex_app_server_credential_stale")
+    );
+    assert_eq!(
+        schedule().await,
+        json!({
+            "activity": "waiting",
+            "attention": "error",
+            "reasonCode": "codex_app_server_credential_stale",
+        })
+    );
+    let page = conversation::read(&chat.state, &chat.binding)
+        .await
+        .unwrap();
+    let status = ConversationOutcome::read(&page, &chat.state.agent_conversation_runtimes)
+        .observation(&chat.binding, None);
+    assert_eq!(
+        (&status["attention"], status.get("reasonCode")),
+        (&json!("error"), None),
+        "{status}"
+    );
+
+    // A code that isn't an own login is never named.
+    assert!(
+        chat.state
+            .agent_conversation_runtimes
+            .keep_login_failure(&chat.binding, "managed_provider_recovery_required")
+    );
+    assert_eq!(
+        schedule().await,
+        json!({"activity": "waiting", "attention": "error"})
     );
 }
 

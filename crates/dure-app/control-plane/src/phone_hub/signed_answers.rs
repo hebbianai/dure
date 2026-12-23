@@ -58,6 +58,31 @@ struct Last {
     signature: Signature,
 }
 
+/// Whose answers this server takes, as the app with `key` sees it.
+pub(crate) enum GoesBy {
+    ThisApp,
+    OtherApp,
+    Nobody,
+}
+
+pub(crate) fn goes_by(dure_home: &Path, key: &PublicKey) -> GoesBy {
+    let pinned = match private_record::read(&dure_home.join(KEY_FILE)) {
+        Ok(None) => return GoesBy::Nobody,
+        Ok(pinned) => pinned,
+        Err(_) => None,
+    };
+    // One that can't be read, or that others may write, is not this app's
+    // either, which can replace it.
+    let pinned = pinned
+        .and_then(|bytes| serde_json::from_slice::<KeyFile>(&bytes).ok())
+        .and_then(|file| PublicKey::parse(&file.key).ok());
+    if pinned == Some(*key) {
+        GoesBy::ThisApp
+    } else {
+        GoesBy::OtherApp
+    }
+}
+
 pub(super) fn follow(
     dure_home: &Path,
     identity: &HostedIdentity,
@@ -73,23 +98,17 @@ pub(super) fn follow(
     } = answer;
     let refused =
         |code: &str, message: &str| BackendDispatchError::from(code).with_message(message);
-    let pinned = match private_record::read(&dure_home.join(KEY_FILE)) {
-        Ok(None) => {
+    match goes_by(dure_home, key) {
+        GoesBy::ThisApp => {}
+        GoesBy::OtherApp => {
+            return Err(refused(OTHER_APP, "This server goes by another Dure app."));
+        }
+        GoesBy::Nobody => {
             return Err(refused(
                 NO_KEY,
                 "No Dure app put its key on this server yet.",
             ));
         }
-        Ok(pinned) => pinned,
-        Err(_) => None,
-    };
-    // One that can't be read, or that others may write, is not this app's
-    // either, which can replace it.
-    let goes_by = pinned
-        .and_then(|bytes| serde_json::from_slice::<KeyFile>(&bytes).ok())
-        .and_then(|file| PublicKey::parse(&file.key).ok());
-    if goes_by != Some(*key) {
-        return Err(refused(OTHER_APP, "This server goes by another Dure app."));
     }
     let signed = signed_bytes(&identity.server_id, device_id, *allow, *at_ms);
     if !team::holds(key, &signed, signature) {

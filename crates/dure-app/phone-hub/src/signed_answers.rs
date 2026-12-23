@@ -1,6 +1,8 @@
-//! What the desktop app signs when the person says, on its card, whether a
-//! phone of a full Host's own hub may answer for them (#3460). The app signs
-//! these bytes and the Host's backend checks them, so both have them from here.
+//! What the desktop app signs when the person answers, on its card, for a full
+//! Host (#3460): whether a phone of its own hub may answer for them, and whether
+//! a provider there may trust a folder. The app signs these bytes and the Host's
+//! backend checks them, so both have them from here. Each kind of answer begins
+//! with a tag of its own, so one is never taken for another.
 
 use serde::{Deserialize, Serialize};
 
@@ -17,12 +19,64 @@ pub struct KeyFile {
 /// `at_ms` puts it after the one before.
 #[must_use]
 pub fn signed_bytes(server_id: &str, device_id: &str, allow: bool, at_ms: u64) -> Vec<u8> {
-    let mut bytes = b"dure-phone-answers:1\0".to_vec();
-    for text in [server_id, device_id] {
+    let mut bytes = tagged(b"dure-phone-answers:1\0", &[server_id, device_id]);
+    bytes.push(u8::from(allow));
+    bytes.extend(at_ms.to_be_bytes());
+    bytes
+}
+
+/// Each text after its length, so that none runs into the next.
+fn tagged(tag: &[u8], texts: &[&str]) -> Vec<u8> {
+    let mut bytes = tag.to_vec();
+    for text in texts {
         bytes.extend((text.len() as u64).to_be_bytes());
         bytes.extend(text.as_bytes());
     }
-    bytes.push(u8::from(allow));
+    bytes
+}
+
+/// What a provider trusts: a folder, in one of the person's accounts there.
+#[derive(Clone, Copy, Debug)]
+pub struct TrustedFolder<'a> {
+    pub folder: &'a str,
+    pub provider: &'a str,
+    /// The account's folder in the Dure home; none is the person's own login.
+    pub account: Option<&'a str>,
+}
+
+impl TrustedFolder<'_> {
+    fn signed(&self, tag: &[u8], server: &str, about: &str) -> Vec<u8> {
+        let account = self.account.unwrap_or_default();
+        let mut bytes = tagged(tag, &[server, about, self.folder, self.provider, account]);
+        bytes.push(u8::from(self.account.is_some()));
+        bytes
+    }
+}
+
+/// The person trusts `folder` for the start `operation_id`, which waits for it
+/// on `server`, the scope of the Host's backend.
+#[must_use]
+pub fn folder_trust_bytes(
+    server: &str,
+    operation_id: &str,
+    folder: &TrustedFolder<'_>,
+    at_ms: u64,
+) -> Vec<u8> {
+    let mut bytes = folder.signed(b"dure-folder-trust:1\0", server, operation_id);
+    bytes.extend(at_ms.to_be_bytes());
+    bytes
+}
+
+/// The person takes back the trust they gave at `given_at_ms`.
+#[must_use]
+pub fn folder_take_back_bytes(
+    server: &str,
+    folder: &TrustedFolder<'_>,
+    given_at_ms: u64,
+    at_ms: u64,
+) -> Vec<u8> {
+    let mut bytes = folder.signed(b"dure-folder-take-back:1\0", server, "");
+    bytes.extend(given_at_ms.to_be_bytes());
     bytes.extend(at_ms.to_be_bytes());
     bytes
 }
@@ -43,5 +97,44 @@ mod tests {
         ] {
             assert_ne!(signed, other);
         }
+    }
+
+    #[test]
+    fn each_part_of_a_folder_answer_changes_what_is_signed() {
+        let folder = TrustedFolder {
+            folder: "/work/a",
+            provider: "claude",
+            account: None,
+        };
+        let given = [
+            folder_trust_bytes("host", "start", &folder, 7),
+            folder_trust_bytes("hosts", "tart", &folder, 7),
+            folder_trust_bytes("host", "other", &folder, 7),
+            folder_trust_bytes("host", "start", &folder, 8),
+            folder_take_back_bytes("host", &folder, 7, 8),
+            folder_take_back_bytes("host", &folder, 8, 7),
+            signed_bytes("host", "start", true, 7),
+        ];
+        let others = [
+            TrustedFolder {
+                folder: "/work/b",
+                ..folder
+            },
+            TrustedFolder {
+                provider: "codex",
+                ..folder
+            },
+            TrustedFolder {
+                account: Some("claude-work"),
+                ..folder
+            },
+            TrustedFolder {
+                account: Some(""),
+                ..folder
+            },
+        ]
+        .map(|other| folder_trust_bytes("host", "start", &other, 7));
+        let signed: std::collections::BTreeSet<_> = given.iter().chain(&others).collect();
+        assert_eq!(signed.len(), given.len() + others.len());
     }
 }

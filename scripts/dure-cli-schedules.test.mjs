@@ -226,6 +226,13 @@ describe("dure schedule", () => {
       [{ activity: "waiting", attention: "input_required" }, "Waiting for input on the chat runtime"],
       [{ activity: "working", attention: "approval_required" }, "Waiting for approval on the chat runtime"],
       [{ activity: "waiting", attention: "error" }, "Turn failed on the chat runtime"],
+      // An error beside the own login its queued prompt waits on (#2662);
+      // a code this client doesn't know reads as before.
+      [{ activity: "waiting", attention: "error", reasonCode: "codex_app_server_credential_stale" },
+        "Signed out on the chat runtime"],
+      [{ activity: "waiting", attention: "error", reasonCode: "claude_conversation_credential_stale" },
+        "Signed out on the chat runtime"],
+      [{ activity: "waiting", attention: "error", reasonCode: "provider_login_v9" }, "Turn failed on the chat runtime"],
     ]) {
       const status = formatScheduleCommand({ kind: "dure.schedules.inspect",
         occurrence: { ...occurrence, runtime: { ...occurrence.runtime, conversation } } });

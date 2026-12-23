@@ -1,10 +1,11 @@
 //! The person's question whether to trust the folder a start waits on (#3460).
 //!
 //! A start in a folder its provider doesn't trust waits here instead of
-//! stopping at the provider's own dialog. Nothing in this backend trusts a
-//! folder: the person's own app writes the provider's record, and going on
-//! reads that record again. So whoever asks this backend to go on, an Agent
-//! included, gets no further than the person's answer.
+//! stopping at the provider's own dialog. Nothing here trusts a folder: the
+//! person's own app writes the provider's record, or signs their answer for a
+//! server (`signed_folder_trust`), and going on reads that record again. So
+//! whoever asks this backend to go on, an Agent included, gets no further than
+//! the person's answer.
 
 use std::path::{Path, PathBuf};
 
@@ -20,6 +21,7 @@ use crate::agent_change_feed::AgentChangeTopic;
 use crate::agent_spawn_discard::{discard_as, left_nothing};
 use crate::agent_spawn_parents::run_parents;
 use crate::agent_spawn_support::store_error;
+use crate::asked_folders::AskedFolders;
 use crate::{BackendDispatchError, BackendRequestAuthority, ServiceState, agent_spawn_apply};
 
 pub(crate) const LIST: &str = "agent_spawn.folder_questions";
@@ -34,6 +36,9 @@ pub(crate) const DECLINED: &str = "agent_spawn_folder_not_trusted";
 /// start launches as before, since nobody could answer.
 pub(crate) struct FolderQuestions {
     changes: AgentChangeTopic,
+    /// One signed answer at a time, so that each counts once.
+    pub(crate) signed: tokio::sync::Mutex<()>,
+    pub(crate) folders: AskedFolders,
 }
 
 impl Default for FolderQuestions {
@@ -44,6 +49,8 @@ impl Default for FolderQuestions {
                 "agent_spawn_folder_questions_changes_request_invalid",
                 "agent_spawn_folder_questions_changes_closed",
             ),
+            signed: tokio::sync::Mutex::default(),
+            folders: AskedFolders::default(),
         }
     }
 }
@@ -233,6 +240,11 @@ pub(crate) async fn settle_held(
 
 async fn forget(state: &ServiceState, operation_id: &OperationIdV1) -> Result<bool, String> {
     let forgotten = state.store.release_agent_start(operation_id).await;
+    // Left behind, it vouches for a start that is over.
+    let _ = state
+        .folder_questions
+        .folders
+        .forget(&state.home, operation_id);
     forgotten.map_err(store_error)
 }
 
@@ -300,16 +312,7 @@ pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, St
             }
         }
         let request = &receipt.plan.request;
-        // As the launch looks it up. A start whose account is gone, or signed
-        // in anew, can't launch any more: the person can only end it.
-        let profile = state
-            .credential_profiles
-            .resolve(&request.provider_id, &request.execution_profile)
-            .await;
-        let account = profile.as_ref().ok().and_then(|profile| {
-            let directory = profile.as_ref()?.directory();
-            directory.file_name()?.to_str()
-        });
+        let account = account(state, &receipt).await;
         let schedule = crate::schedule_runtime::asking_schedule(state, &start.operation_id).await?;
         questions.push(json!({
             "operationId": start.operation_id,
@@ -317,8 +320,8 @@ pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, St
             "providerId": request.provider_id,
             // The account's folder in the Dure home; none is the person's own
             // login.
-            "account": account,
-            "accountGone": profile.is_err(),
+            "account": account.as_ref().ok(),
+            "accountGone": account.is_err(),
             "agentId": receipt.plan.agent_id,
             "agentName": request.agent_name,
             // Who asked for this start: an Agent or its Session, or nobody
@@ -333,6 +336,58 @@ pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, St
         }));
     }
     Ok(json!({ "schemaVersion": 1, "questions": questions }))
+}
+
+/// The account's folder this start launches with, or none for the person's own
+/// login, as the launch looks it up. A start whose account is gone, or signed in
+/// anew, can't launch any more: the person can only end it.
+async fn account(
+    state: &ServiceState,
+    receipt: &AgentSpawnJournalReceiptV1,
+) -> Result<Option<String>, AccountGone> {
+    let request = &receipt.plan.request;
+    let profile = state
+        .credential_profiles
+        .resolve(&request.provider_id, &request.execution_profile)
+        .await
+        .map_err(|_| AccountGone)?;
+    let Some(profile) = profile else {
+        return Ok(None);
+    };
+    let name = profile
+        .directory()
+        .file_name()
+        .and_then(|name| name.to_str());
+    name.map(|name| Some(name.to_string())).ok_or(AccountGone)
+}
+
+struct AccountGone;
+
+/// What the person is asked about a start, as far as their answer goes.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct Asked {
+    pub(crate) folder: String,
+    pub(crate) provider: String,
+    pub(crate) account: Option<String>,
+}
+
+/// The question of this start, if Trust can answer it now. The Agent's lock is
+/// the caller's.
+pub(crate) async fn asked(
+    state: &ServiceState,
+    receipt: &AgentSpawnJournalReceiptV1,
+) -> Result<Option<Asked>, String> {
+    let Some(start) = held(state, &receipt.operation_id).await? else {
+        return Ok(None);
+    };
+    if over(receipt) {
+        return Ok(None);
+    }
+    Ok(account(state, receipt).await.ok().map(|account| Asked {
+        folder: start.folder,
+        provider: receipt.plan.request.provider_id.as_str().into(),
+        account,
+    }))
 }
 
 /// Whether the question is over: the Agent runs, the start ended, or it failed

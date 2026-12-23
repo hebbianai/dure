@@ -62,6 +62,7 @@ mod agent_spawn_apply;
 mod agent_spawn_records;
 mod agent_spawn_structured;
 mod agent_spawn_support;
+mod asked_folders;
 mod attach_progress;
 pub mod backend_log;
 mod backend_runtime_root;
@@ -168,6 +169,7 @@ mod client_outbox;
 mod replacement;
 mod service_lifecycle;
 mod session_chat_runtime;
+mod signed_folder_trust;
 mod start_gate;
 mod stdio_connection_driver;
 mod storage_api;
@@ -2587,6 +2589,10 @@ async fn apply_agent_spawn_once(
                 Arc::clone(&state.agent_conversations),
             )
         });
+    let keep_folder = |operation_id: &dure_app::OperationIdV1, folder| {
+        let folders = &state.folder_questions.folders;
+        folders.keep(&state.home, operation_id, folder)
+    };
     let execution = if requires_external_context {
         // Only the plan is recorded, under the locked authorization: no stage
         // has been prepared, so a catalog replaced while it was read is read
@@ -2687,6 +2693,7 @@ async fn apply_agent_spawn_once(
                 UntrustedFolder::Decided(hold) => hold,
                 UntrustedFolder::Launch => folder_questions::FolderHold::Nowhere,
             },
+            keep_folder: &keep_folder,
             launch,
         })
     } else {
@@ -4604,6 +4611,15 @@ async fn dispatch_authorized(
             .map_err(Into::into),
         folder_questions::SETTLE => {
             boxed_operation(|| folder_questions::settle(state, &authority, &request.body)).await
+        }
+        signed_folder_trust::GIVE => {
+            boxed_operation(|| signed_folder_trust::give(state, &request.body)).await
+        }
+        signed_folder_trust::GIVEN => {
+            boxed_operation(|| signed_folder_trust::given(state, &request.body)).await
+        }
+        signed_folder_trust::TAKE_BACK => {
+            boxed_operation(|| signed_folder_trust::take_back(state, &request.body)).await
         }
         agent_spawn_host_check::OPERATION => {
             boxed_operation(|| agent_spawn_host_check::read(state, &request.body)).await

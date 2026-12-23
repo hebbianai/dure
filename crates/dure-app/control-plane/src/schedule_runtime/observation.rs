@@ -119,7 +119,8 @@ pub(crate) async fn agent_runtime(
         AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
             let page = super::conversation::read(state, &binding).await?;
             // Input behind a login its runtime could not be reattached on
-            // waits on that error, and stays queued (#2662).
+            // waits on that error, which names that login, and stays queued
+            // (#2662).
             let conversation = crate::agent_conversation_outcome::ConversationOutcome::read(
                 &page,
                 &state.agent_conversation_runtimes,
@@ -128,7 +129,7 @@ pub(crate) async fn agent_runtime(
             return Ok(json!({
                 "state": "unavailable",
                 "errorCode": "schedule_runtime_not_native",
-                "conversation": conversation.observation(),
+                "conversation": conversation.schedule_observation(),
             }));
         }
     };

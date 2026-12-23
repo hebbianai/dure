@@ -91,7 +91,7 @@ mod recovery;
 mod registrations;
 mod removals;
 mod screen;
-mod signed_answers;
+pub(crate) mod signed_answers;
 mod team_ops;
 mod team_switch;
 #[cfg(test)]
