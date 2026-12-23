@@ -111,6 +111,9 @@ describe("schedule contracts", () => {
 		expect(said({ runtime: { ...unavailable, errorCode: "agent_spawn_waiting_for_folder_trust" } })).toBe(
 			t("automations.folderWaits"),
 		);
+		expect(said({ launchState: "failed", errorCode: "schedule_skipped_folder_question" })).toBe(
+			t("automations.folderSkipped"),
+		);
 		expect(said({ launchState: "failed", errorCode: "agent_spawn_folder_not_trusted" })).toBe(
 			t("automations.folderNotTrusted"),
 		);

@@ -239,9 +239,11 @@ its ID and its revision history, and the backend refuses a stale revision.
 
 A scheduled run whose provider doesn't trust its folder waits for the person's
 answer in Dure while the app is open on the backend's computer. `dure schedule
-runs` says so, the schedule starts no other run meanwhile, and only the person can
-answer. After Trust the run starts; after Don't trust it ends with
-`agent_spawn_folder_not_trusted`. Where no app can ask, a Claude run needs an
+runs` names the folder, and only the person can answer. Runs of the schedule that
+come due meanwhile are recorded as skipped (`schedule_skipped_folder_question`) and
+never start later. After Trust the waiting run starts. After Don't trust it ends with
+`agent_spawn_folder_not_trusted` and the schedule is paused, as with
+`dure schedule set --disabled`; enabling it asks again at the next due run. Where no app can ask, a Claude run needs an
 existing trust decision in the selected account: for that folder, for its
 repository's main folder or, outside any repository, for a parent. Without one it
 fails with `schedule_claude_project_trust_required`; Dure does not accept trust

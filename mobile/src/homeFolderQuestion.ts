@@ -183,7 +183,9 @@ export function renderFolderCard(
 			"folder-ask__line",
 			question.asked_by
 				? t("home.folderAsk.askedBy", { asker: question.asked_by, agent })
-				: t("home.folderAsk.forAgent", { agent }),
+				: question.schedule
+					? t("home.folderAsk.forSchedule", { schedule: question.schedule })
+					: t("home.folderAsk.forAgent", { agent }),
 		),
 		element(
 			"p",
@@ -193,6 +195,8 @@ export function renderFolderCard(
 				: trustEffect(question, provider),
 		),
 	);
+	if (question.schedule && !gone)
+		item.append(element("p", "folder-ask__effect", t("home.folderAsk.pausesSchedule")));
 	if (answer?.problem) {
 		const problem = element("p", "needs-you__problem", t(answer.problem));
 		problem.setAttribute("role", "alert");

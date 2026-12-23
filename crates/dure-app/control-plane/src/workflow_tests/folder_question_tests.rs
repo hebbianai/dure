@@ -742,12 +742,20 @@ async fn an_antigravity_worktree_starts_once_its_repository_is_trusted() {
 
 /// A schedule that starts Claude every minute, and its first run.
 async fn scheduled(on: &Untrusting) -> dure_app::ScheduleOccurrenceRecordV2 {
+    scheduled_as(on, AgentExecutionProfileV1::ProviderDefault).await
+}
+
+async fn scheduled_as(
+    on: &Untrusting,
+    account: AgentExecutionProfileV1,
+) -> dure_app::ScheduleOccurrenceRecordV2 {
     schedule_runtime_tests::prepare_project(&on._root, &on.state).await;
     let request = serde_json::from_value(json!({
         "schemaVersion": 1, "scheduleId": "every-minute", "expectedRevision": 0,
         "idempotencyKey": "schedule-create", "name": "Every minute", "enabled": true,
         "expression": "* * * * *", "timezone": "UTC",
-        "runTemplate": {"projectId": "project-1", "providerId": "claude", "prompt": "Run the task"},
+        "runTemplate": {"projectId": "project-1", "providerId": "claude", "prompt": "Run the task",
+            "executionProfile": account},
     }));
     let store = &on.state.store;
     store.put_schedule(&request.unwrap(), 60_000).await.unwrap();
@@ -775,20 +783,33 @@ async fn a_scheduled_run_waits_for_the_answer_and_starts_with_it() {
     let body = json!({"schemaVersion":1, "maxItems":10, "includeRuntime":true});
     let shown = schedule_runtime::invoke(state, "schedule.occurrences", &body).await;
     let shown = shown.unwrap();
-    assert_eq!(shown["occurrences"][0]["runtime"]["errorCode"], WAITING);
-    // The next minutes start no other run that would ask the same.
+    let runtime = &shown["occurrences"][0]["runtime"];
+    assert_eq!(runtime["errorCode"], WAITING);
+    assert_eq!(runtime["folder"], asked[0]["folder"]);
+    let schedule = json!({"scheduleId": "every-minute", "name": "Every minute"});
+    assert_eq!(asked[0]["schedule"], schedule);
+    // A run that comes due or is asked for meanwhile would only ask the same.
+    let store = &state.store;
+    let by_hand = store.run_schedule_once(&run.schedule_id, 1, "by-hand", 130_000);
+    by_hand.await.unwrap();
     let later = ran(state, 180_000).await;
-    assert_eq!(later.len(), 1);
-    assert_eq!(later[0].launch_state, pending);
+    assert_eq!(later.len(), 3);
+    assert_eq!(later[2].launch_state, pending);
+    for skipped in &later[..2] {
+        let why = skipped.error_code.as_deref();
+        assert_eq!(why, Some(schedule_runtime::SKIPPED), "{skipped:?}");
+        assert_eq!(skipped.operation_id, None);
+    }
     assert_eq!(questions(state).await.len(), 1);
 
     on.given.store(true, Ordering::SeqCst);
     settle(state, &asked[0], "go_on").await.unwrap();
     assert_eq!(on.launcher.requests().len(), 1);
-    let started = ran(state, 120_000).await;
-    assert_eq!(started.len(), 1);
+    // None of the skipped runs starts afterwards.
+    let started = ran(state, 180_000).await;
+    assert_eq!(started.len(), 3);
     assert_eq!(
-        started[0].launch_state,
+        started[2].launch_state,
         dure_app::ScheduleLaunchStateV1::Started,
         "{started:?}"
     );
@@ -800,32 +821,67 @@ async fn a_scheduled_run_ends_when_the_person_does_not_trust_its_folder() {
     let on = untrusting().await;
     let state = &on.state;
     let _app = state.folder_questions.changes().feed();
-    scheduled(&on).await;
+    let run = scheduled(&on).await;
     settle(state, &questions(state).await[0], "end")
         .await
         .unwrap();
-    let ended = ran(state, 120_000).await;
+    let ended = ran(state, 180_000).await;
+    assert_eq!(ended.len(), 1, "a paused schedule starts nothing");
     assert_eq!(ended[0].error_code.as_deref(), Some(DECLINED), "{ended:?}");
-    // The next run asks again, as any start made again does.
-    assert_eq!(ran(state, 180_000).await.len(), 2);
+    assert!(questions(state).await.is_empty());
+
+    // Its own pause: only that it is enabled changed, and enabling it asks
+    // again.
+    let store = &state.store;
+    let paused = store.schedule(&run.schedule_id).await.unwrap().unwrap();
+    assert!(!paused.enabled);
+    assert_eq!((paused.revision, &*paused.name), (2, "Every minute"));
+    let resumed = serde_json::from_value(json!({
+        "schemaVersion": 1, "scheduleId": "every-minute", "expectedRevision": 2,
+        "idempotencyKey": "schedule-resume", "name": paused.name, "enabled": true,
+        "expression": paused.expression, "timezone": paused.timezone,
+        "runTemplate": paused.run_template,
+    }));
+    store
+        .put_schedule(&resumed.unwrap(), 190_000)
+        .await
+        .unwrap();
+    assert_eq!(ran(state, 240_000).await.len(), 2);
     assert_eq!(questions(state).await.len(), 1);
     assert!(on.launcher.requests().is_empty());
 }
 
-/// One more run would only ask the same.
+/// Ending a start whose account is gone says nothing about its folder.
+#[cfg(unix)]
 #[tokio::test]
-async fn a_run_asked_for_by_hand_stays_queued_behind_one_that_waits() {
+async fn ending_a_run_whose_account_is_gone_leaves_its_schedule_on() {
+    use std::os::unix::fs::PermissionsExt as _;
+
     let on = untrusting().await;
     let state = &on.state;
     let _app = state.folder_questions.changes().feed();
-    let run = scheduled(&on).await;
-    let store = &state.store;
-    let by_hand = store.run_schedule_once(&run.schedule_id, 1, "by-hand", 130_000);
-    by_hand.await.unwrap();
-    let runs = ran(state, 130_000).await;
-    assert_eq!(runs[0].idempotency_key, "by-hand");
-    assert_eq!(runs[0].operation_id, None);
-    assert_eq!(questions(state).await.len(), 1);
+    let accounts = on._root.path().join("accounts");
+    let login = accounts.join("claude-work");
+    fs::create_dir_all(&login).unwrap();
+    for folder in [&accounts, &login] {
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let register = serde_json::from_value(json!({
+        "schemaVersion": 1, "providerId": "claude", "referenceId": "acc-work",
+        "profileDirectoryName": "claude-work",
+    }));
+    let account = state.credential_profiles.register(register.unwrap()).await;
+    let account = AgentExecutionProfileV1::CredentialReference {
+        reference_id: "acc-work".into(),
+        credential_generation: Some(account.unwrap().credential_generation),
+    };
+    let run = scheduled_as(&on, account).await;
+    fs::remove_dir_all(&login).unwrap();
+    let asked = questions(state).await;
+    assert_eq!(asked[0]["accountGone"], true);
+    settle(state, &asked[0], "end").await.unwrap();
+    let schedule = state.store.schedule(&run.schedule_id).await;
+    assert!(schedule.unwrap().unwrap().enabled);
 }
 
 /// The record of a start says how it stands, also where a new one couldn't be
@@ -838,9 +894,8 @@ async fn a_scheduled_run_whose_project_is_gone_can_still_be_ended() {
     scheduled(&on).await;
     fs::remove_file(&state.projects_catalog_path).unwrap();
     let waits = ran(state, 180_000).await;
-    assert_eq!(waits.len(), 1);
     assert_eq!(
-        waits[0].launch_state,
+        waits[1].launch_state,
         dure_app::ScheduleLaunchStateV1::Pending,
         "{waits:?}"
     );
@@ -848,8 +903,7 @@ async fn a_scheduled_run_whose_project_is_gone_can_still_be_ended() {
         .await
         .unwrap();
     let ended = ran(state, 120_000).await;
-    assert_eq!(ended.len(), 1);
-    assert_eq!(ended[0].error_code.as_deref(), Some(DECLINED), "{ended:?}");
+    assert_eq!(ended[1].error_code.as_deref(), Some(DECLINED), "{ended:?}");
 }
 
 /// A Chat that runs is not refused for its folder once no app is there.

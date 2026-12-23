@@ -10,6 +10,8 @@ export type ScheduleRuntime = { observedAtMs: number } & ({
   state: "unavailable";
   session?: Session;
   errorCode: string;
+  /** Where the run waits for the person to answer whether to trust it. */
+  folder?: string;
   /** Chat-runtime runs only, next to `schedule_runtime_not_native`. */
   conversation?: {
     activity: "working" | "waiting";

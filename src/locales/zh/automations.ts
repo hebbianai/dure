@@ -196,4 +196,7 @@ export const automations: Record<string, string> = {
 		"启动已阻止：请在 Claude 中检查并信任已注册的项目文件夹，然后重新运行",
 	"automations.folderWaits": "正在等待你回答是否信任其文件夹",
 	"automations.folderNotTrusted": "未启动：你没有信任其文件夹",
+	"automations.folderWaitsHere": "正在等待你回答是否信任此文件夹：",
+	"automations.folderSkipped": "已跳过：之前的运行正在等待你回答是否信任其文件夹",
+	"automations.pausedNotTrusted": "已暂停：你没有信任其文件夹",
 };

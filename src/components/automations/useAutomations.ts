@@ -2,6 +2,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import { scheduleErrorMessage } from "@/lib/automations/scheduleContract";
 import {
+	readScheduleFolderNotes,
+	type ScheduleFolderNotes,
+} from "@/lib/automations/scheduleFolders";
+import {
 	DureBackendRequestError,
 	dureBackendRefused,
 } from "@/lib/ipc/dureBackend";
@@ -10,6 +14,7 @@ import {
 	createScheduleClient,
 	type ScheduleSnapshot,
 } from "@/lib/ipc/dureSchedule";
+import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { agentSpawnInteractionPreference } from "@/lib/workspace/pane/interfaceMode";
 import { useStore } from "@/store";
 
@@ -24,6 +29,8 @@ export function readScheduleInteractionPreference(): "native_cli" | undefined {
 	return agentSpawnInteractionPreference(useStore.getState().uiPrefs);
 }
 
+const NO_NOTES: ScheduleFolderNotes = new Map();
+
 export function useAutomations() {
 	const [client] = useState(() => createScheduleClient());
 	const [graphClient] = useState(() => createGraphClient());
@@ -32,6 +39,10 @@ export function useAutomations() {
 	const [error, setError] = useState<string>();
 	const [revision, refresh] = useState(0);
 	const pro = useInterfaceMode() === "pro";
+	const [folderNotes, setFolderNotes] = useState(NO_NOTES);
+	// Changes when a question about a folder came or was answered, which can
+	// pause a schedule.
+	const questions = useFailedStarts((state) => state.questions);
 	useEffect(() => {
 		let current = true;
 		setLoading(true);
@@ -69,13 +80,25 @@ export function useAutomations() {
 		return () => {
 			current = false;
 		};
-	}, [client, graphClient, revision]);
+	}, [client, graphClient, revision, questions]);
+	const snapshot = catalog?.snapshot;
+	useEffect(() => {
+		if (!snapshot) return;
+		let current = true;
+		void readScheduleFolderNotes(client, snapshot).then((notes) => {
+			if (current) setFolderNotes(notes);
+		});
+		return () => {
+			current = false;
+		};
+	}, [client, snapshot]);
 	return {
 		client,
 		graphClient,
 		graphs: catalog?.graphs,
 		graphError: catalog?.graphError,
-		snapshot: catalog?.snapshot,
+		snapshot,
+		folderNotes,
 		loading,
 		error,
 		pro,

@@ -910,8 +910,10 @@ an older backend is refused before mutation. Existing schedules with no worktree
 field retain isolated mode. Use the same backend for registration and schedules.
 
 A scheduled run whose provider doesn't trust its folder waits for the person's
-answer in Dure while the app is open there; `dure schedule runs` says so, and the
-schedule starts no other run meanwhile. Only the person can answer: never try to.
+answer in Dure while the app is open there; `dure schedule runs` names the folder.
+Runs that come due meanwhile are recorded as skipped, and Don't trust pauses the
+schedule. Only the person can answer: never try to, and never enable a schedule
+that they paused so.
 Where no app can ask, a Claude run without a trust decision in its account fails
 with `schedule_claude_project_trust_required`; bypass approvals does not grant
 folder trust. Never automatically answer a trust or arbitrary startup prompt.

@@ -35,7 +35,7 @@ import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./setting
 import { renderComputerAsks } from "./workWaits";
 
 /** What a computer serves, as the shared vector has it. */
-const [asked, gone] = vector.catalog.folder_questions as HubFolderQuestion[];
+const [asked, gone, scheduled] = vector.catalog.folder_questions as HubFolderQuestion[];
 
 function hub(id: string, folderQuestions: HubFolderQuestion[], reachable = true): HubSessions {
 	return { hubId: id, hubLabel: `Mac ${id}`, reachable, sessions: [], folderQuestions };
@@ -90,6 +90,14 @@ describe("the folder card", () => {
 		expect(card.textContent).toContain(t("home.folderAsk.ownLogin"));
 		expect(card.textContent).toContain(t("home.folderAsk.forAgent", { agent: "report-builder" }));
 		expect(card.textContent).toContain(t("home.folderAsk.effect", { provider: "Other" }));
+	});
+
+	it("says Don't trust pauses the schedule whose run it is", () => {
+		const card = draw([scheduled]);
+		expect(card.textContent).toContain(t("home.folderAsk.forSchedule", { schedule: "Nightly review" }));
+		expect(card.textContent).toContain(t("home.folderAsk.pausesSchedule"));
+		expect(draw([asked]).textContent).not.toContain(t("home.folderAsk.pausesSchedule"));
+		expect(draw([{ ...scheduled, account_gone: true }]).textContent).not.toContain(t("home.folderAsk.pausesSchedule"));
 	});
 
 	it("only ends a start whose account is gone", () => {

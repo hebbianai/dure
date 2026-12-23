@@ -166,7 +166,7 @@ pub(crate) fn waits(receipt: &AgentSpawnJournalReceiptV1) -> bool {
         && receipt.failure_code() == Some(WAITING)
 }
 
-async fn held(
+pub(crate) async fn held(
     state: &ServiceState,
     operation_id: &OperationIdV1,
 ) -> Result<Option<HeldAgentStartV1>, String> {
@@ -310,6 +310,8 @@ pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, St
             let directory = profile.as_ref()?.directory();
             directory.file_name()?.to_str()
         });
+        let schedule = state.store.schedule_of_start(&start.operation_id).await;
+        let schedule = schedule.map_err(store_error)?;
         questions.push(json!({
             "operationId": start.operation_id,
             "folder": start.folder,
@@ -323,6 +325,11 @@ pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, St
             // Who asked for this start: an Agent or its Session, or nobody
             // where the person did.
             "parent": parent(state, &receipt.plan.agent_id).await,
+            // The schedule whose run this is: Don't trust pauses it.
+            "schedule": schedule.map(|schedule| json!({
+                "scheduleId": schedule.schedule_id,
+                "name": schedule.name,
+            })),
             "askedAtMs": start.held_at_ms,
         }));
     }
@@ -361,7 +368,8 @@ enum Outcome {
     /// Reads the provider's record again and starts the Agent if it trusts the
     /// folder now. Otherwise the start goes on waiting.
     GoOn,
-    /// Ends this one start. The same start made again asks again.
+    /// Ends this one start, and pauses the schedule whose run it is. The same
+    /// start made again asks again.
     End,
 }
 
@@ -378,15 +386,23 @@ pub(crate) async fn settle(
     let start = held(state, &body.operation_id)
         .await?
         .ok_or_else(|| "agent_spawn_operation_not_found".to_string())?;
-    if body.outcome == Outcome::End {
-        return discard_as(state, authority, &body.operation_id, DECLINED).await;
-    }
     let receipt = state
         .store
         .agent_spawn_receipt(&body.operation_id)
         .await
         .map_err(store_error)?
         .ok_or_else(|| "agent_spawn_operation_not_found".to_string())?;
+    if body.outcome == Outcome::End {
+        // One whose account is gone was not asked about its folder.
+        let request = &receipt.plan.request;
+        let account = state
+            .credential_profiles
+            .resolve(&request.provider_id, &request.execution_profile);
+        if account.await.is_ok() {
+            crate::schedule_runtime::pause_schedule_of(state, &body.operation_id).await?;
+        }
+        return discard_as(state, authority, &body.operation_id, DECLINED).await;
+    }
     let apply = agent_spawn_apply::AgentSpawnApplyBody {
         schema_version: 1,
         operation_id: receipt.operation_id,

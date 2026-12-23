@@ -540,6 +540,7 @@ export function occurrenceStatus(occurrence) {
   if (occurrence.launchState === "failed") {
     if (occurrence.errorCode === "schedule_claude_project_trust_required") return "Start blocked: review and trust the registered project folder in Claude, then run again";
     if (occurrence.errorCode === "agent_spawn_folder_not_trusted") return "Not started: the person didn't trust its folder in Dure";
+    if (occurrence.errorCode === "schedule_skipped_folder_question") return "Skipped: an earlier run was waiting for the person's answer about its folder";
     if (PROVIDER_LOGIN_UNAVAILABLE.has(occurrence.errorCode)) {
       return "Start blocked: the provider is not signed in on the backend host; sign in there with the provider's CLI (see dure accounts --help), then run again";
     }
@@ -548,7 +549,9 @@ export function occurrenceStatus(occurrence) {
   }
   const runtimeStatus = scheduleRuntimeStatus(occurrence.runtime);
   if (occurrence.launchState === "pending") {
-    return runtimeStatus === "folderWaits" ? "Waiting for the person to answer in Dure whether to trust its folder" : "Queued";
+    if (runtimeStatus !== "folderWaits") return "Queued";
+    const { folder } = occurrence.runtime;
+    return `Waiting for the person to answer in Dure whether to trust ${folder === undefined ? "its folder" : JSON.stringify(folder)}`;
   }
   if (isScheduleChatRuntime(occurrence.runtime)) {
     const inspect = `inspect with dure runs show ${occurrence.operationId}`;

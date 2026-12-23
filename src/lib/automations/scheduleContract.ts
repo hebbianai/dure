@@ -186,6 +186,7 @@ export function parseOccurrence(value: unknown): ScheduleOccurrence {
 const START_FAILURES: Record<string, string> = {
 	schedule_claude_project_trust_required: "automations.projectTrustRequired",
 	[FOLDER_TRUST_DECLINED]: "automations.folderNotTrusted",
+	schedule_skipped_folder_question: "automations.folderSkipped",
 };
 
 export function occurrenceStatus(occurrence: ScheduleOccurrence): string {

@@ -463,6 +463,26 @@ impl crate::SqliteDomainStore {
         get(&self.pool, schedule_id).await
     }
 
+    /// The schedule whose run made this start, while there is one.
+    pub async fn schedule_of_start(
+        &self,
+        operation_id: &dure_app::OperationIdV1,
+    ) -> Result<Option<dure_app::ScheduleRecordV1>, DomainStoreErrorV1> {
+        let schedule_id: Option<String> = sqlx::query_scalar(
+            "SELECT schedule_id FROM schedule_occurrences WHERE operation_id = ?1",
+        )
+        .bind(operation_id.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_schedule_of_start", error))?;
+        let Some(schedule_id) = schedule_id else {
+            return Ok(None);
+        };
+        let schedule_id = ScheduleIdV1::new(schedule_id)
+            .map_err(|error| corrupt_identifier("schedule_id", error))?;
+        get(&self.pool, &schedule_id).await
+    }
+
     pub async fn schedules(
         &self,
         maximum: usize,

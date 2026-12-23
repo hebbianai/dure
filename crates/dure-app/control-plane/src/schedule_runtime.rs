@@ -364,8 +364,8 @@ pub(crate) async fn tick(
     let mut waiting = BTreeSet::new();
     for (occurrence, template) in pending {
         let schedule_id = occurrence.schedule_id.clone();
-        // Another run would only ask the person the same.
         if waiting.contains(&schedule_id) && occurrence.operation_id.is_none() {
+            skip(state, &occurrence, observed_at_ms).await;
             continue;
         }
         if execute_occurrence(state, occurrence, template, observed_at_ms).await
@@ -382,10 +382,7 @@ pub(crate) async fn tick(
         .await
         .map_err(schedule_store_error)?;
     for schedule in schedules {
-        if !schedule.enabled
-            || waiting.contains(&schedule.schedule_id)
-            || !is_due(&schedule, minute_ms)?
-        {
+        if !schedule.enabled || !is_due(&schedule, minute_ms)? {
             continue;
         }
         let idempotency_key = occurrence_idempotency_key(&schedule.schedule_id, minute_ms);
@@ -403,9 +400,60 @@ pub(crate) async fn tick(
         else {
             continue;
         };
-        execute_occurrence(state, occurrence, template, observed_at_ms).await;
+        if waiting.contains(&schedule.schedule_id) {
+            skip(state, &occurrence, observed_at_ms).await;
+        } else {
+            execute_occurrence(state, occurrence, template, observed_at_ms).await;
+        }
     }
     Ok(())
+}
+
+/// Why a run never started: an earlier one of its schedule waited for the
+/// person's answer about its folder, and this one would only ask the same.
+pub(crate) const SKIPPED: &str = "schedule_skipped_folder_question";
+
+/// Records a run as skipped, so that none is left to start later. One that
+/// can't be recorded now is skipped by the next tick.
+async fn skip(state: &ServiceState, occurrence: &ScheduleOccurrenceRecordV2, observed_at_ms: i64) {
+    let key = &occurrence.idempotency_key;
+    let at_ms = now_ms().unwrap_or(observed_at_ms);
+    let _ = state
+        .store
+        .finish_schedule_launch(key, None, Some(SKIPPED), at_ms)
+        .await;
+}
+
+/// Pauses the schedule whose run made this start, as the person can: it would
+/// ask about the same folder each time it is due.
+pub(crate) async fn pause_schedule_of(
+    state: &ServiceState,
+    operation_id: &OperationIdV1,
+) -> Result<(), BackendDispatchError> {
+    let read = state.store.schedule_of_start(operation_id).await;
+    let Some(schedule) = read.map_err(schedule_store_error)? else {
+        return Ok(());
+    };
+    if !schedule.enabled {
+        return Ok(());
+    }
+    let request = SchedulePutRequestV1 {
+        schema_version: SCHEDULE_SCHEMA_VERSION_V1,
+        schedule_id: schedule.schedule_id,
+        expected_revision: schedule.revision,
+        idempotency_key: format!(
+            "folder-not-trusted:{}:{}",
+            operation_id.as_str(),
+            schedule.revision
+        ),
+        name: schedule.name,
+        enabled: false,
+        expression: schedule.expression,
+        timezone: schedule.timezone,
+        run_template: schedule.run_template,
+    };
+    let paused = state.store.put_schedule(&request, now_ms()?).await;
+    paused.map(drop).map_err(schedule_store_error)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

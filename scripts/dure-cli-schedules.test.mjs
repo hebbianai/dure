@@ -246,6 +246,10 @@ describe("dure schedule", () => {
     expect(said({})).toBe("run — Queued");
     expect(said({ runtime: { state: "unavailable", observedAtMs: 2, errorCode: "agent_spawn_waiting_for_folder_trust" } }))
       .toBe("run — Waiting for the person to answer in Dure whether to trust its folder");
+    expect(said({ runtime: { state: "unavailable", observedAtMs: 2, errorCode: "agent_spawn_waiting_for_folder_trust", folder: "/work/a\tb" } }))
+      .toBe('run — Waiting for the person to answer in Dure whether to trust "/work/a\\tb"');
+    expect(said({ launchState: "failed", errorCode: "schedule_skipped_folder_question" }))
+      .toBe("run — Skipped: an earlier run was waiting for the person's answer about its folder");
     expect(said({ launchState: "failed", errorCode: "agent_spawn_folder_not_trusted" }))
       .toBe("run — Not started: the person didn't trust its folder in Dure");
   });

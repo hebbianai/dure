@@ -17,10 +17,11 @@ pub(super) async fn occurrences(
     let values: Vec<Value> = stream::iter(occurrences.to_vec())
         .map(|occurrence| async move {
             let mut value = json!(occurrence);
-            if waits_for_person(state, &occurrence).await {
+            if let Some(folder) = waits_about(state, &occurrence).await {
                 value["runtime"] = json!({
                     "state": "unavailable",
                     "errorCode": crate::folder_questions::WAITING,
+                    "folder": folder,
                     "observedAtMs": now_ms().unwrap_or(0),
                 });
                 return value;
@@ -45,19 +46,22 @@ pub(super) async fn occurrences(
     json!(values)
 }
 
-/// Whether a run has not started because the person has yet to answer whether
-/// to trust its folder.
-async fn waits_for_person(state: &ServiceState, occurrence: &ScheduleOccurrenceRecordV2) -> bool {
+/// The folder a run has not started in because the person has yet to answer
+/// whether to trust it.
+async fn waits_about(
+    state: &ServiceState,
+    occurrence: &ScheduleOccurrenceRecordV2,
+) -> Option<String> {
     if occurrence.launch_state != ScheduleLaunchStateV1::Pending {
-        return false;
+        return None;
     }
-    let operation = occurrence.operation_id.clone().map(OperationIdV1::new);
-    let Some(Ok(operation)) = operation else {
-        return false;
-    };
-    crate::folder_questions::standing(state, &operation)
-        .await
-        .is_ok_and(|(standing, _)| standing != crate::folder_questions::Standing::Settled)
+    let operation = OperationIdV1::new(occurrence.operation_id.clone()?).ok()?;
+    let (standing, _) = folder_questions::standing(state, &operation).await.ok()?;
+    if standing == Standing::Settled {
+        return None;
+    }
+    let start = folder_questions::held(state, &operation).await.ok()??;
+    Some(start.folder)
 }
 
 async fn runtime(

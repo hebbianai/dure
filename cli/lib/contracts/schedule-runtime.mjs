@@ -19,6 +19,7 @@ export function isScheduleRuntime(value) {
       ["sessionId", "workspaceId", "providerId", "runnerPrincipal", "runnerInstance", "channelEpoch", "hostInstanceId", "terminalEpoch"]
         .some((key) => typeof value.session[key] !== "string" || !/^[A-Za-z0-9._:+-]{1,256}$/.test(value.session[key])) ||
       !/^[1-9][0-9]*$/.test(value.session.channelEpoch))) return false;
+  if (value.folder !== undefined && typeof value.folder !== "string") return false;
   return value.state === "unavailable"
     ? typeof value.errorCode === "string" && /^[A-Za-z0-9._:-]{1,160}$/.test(value.errorCode)
     : value.state === "observed" && value.session !== undefined &&
