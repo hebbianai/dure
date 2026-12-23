@@ -99,6 +99,7 @@ async function update({
 	agentId,
 	sessionId,
 	scheduledWorkHolds = false,
+	stopBackgroundWork = false,
 }: AgentUpdateCandidate): Promise<AgentUpdateRowState> {
 	// Moved to a new session since it was counted, as by Resume in its pane:
 	// that one started on the installed build.
@@ -127,6 +128,7 @@ async function update({
 			routeAuthority: source.routeAuthority,
 			wakeAfterStop: true,
 			scheduledWorkHolds,
+			...(stopBackgroundWork ? { stopBackgroundWork: true } : {}),
 		});
 		if (result.state === "stable") {
 			follow(agentId, result);

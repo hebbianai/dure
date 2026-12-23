@@ -41,6 +41,7 @@ async fn deferred_api_reuses_stop_recovery_and_observation_only_replay() {
         expected_source_revision: 1,
         wake_after_stop: false,
         scheduled_work_holds: false,
+        stop_background_work: false,
         expected_idle: None,
     };
     let mut stale = body.clone();
@@ -225,6 +226,7 @@ async fn a_hibernation_that_wakes_after_its_stop_restarts_the_same_conversation_
         expected_idle: None,
         wake_after_stop: true,
         scheduled_work_holds: false,
+        stop_background_work: false,
     };
 
     let mut without_program =
@@ -412,6 +414,7 @@ async fn a_restart_whose_wake_is_refused_says_so_again_on_a_replay() {
         expected_idle: None,
         wake_after_stop: true,
         scheduled_work_holds: false,
+        stop_background_work: false,
     };
     for attempt in ["first answer", "replay"] {
         assert_eq!(
@@ -485,6 +488,7 @@ async fn hibernate_names_a_source_without_a_resumable_conversation() {
         expected_source_revision: 1,
         wake_after_stop: false,
         scheduled_work_holds: false,
+        stop_background_work: false,
         expected_idle: None,
     };
     // A Chat restarts only the conversation it has (#2821 starts only a
