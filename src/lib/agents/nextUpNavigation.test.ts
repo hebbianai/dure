@@ -221,9 +221,9 @@ describe("goToNextUp", () => {
 		useAgentAttention.setState({ displayStates: { b: "input" }, waitingSince: { b: 2 } });
 		expect(goToNextUp()).toBe(true);
 		expect(useWindowSidebarStore.getState().tab).toBe("automations");
-		expect(mocks.openAgentPanelOnDesktop).not.toHaveBeenCalled();
+		expect(mocks.navigateToPanel).not.toHaveBeenCalled();
 		goToNextUp();
-		expect(mocks.openAgentPanelOnDesktop).toHaveBeenCalledTimes(1);
+		expect(mocks.navigateToPanel).toHaveBeenLastCalledWith("space-a", "pane-b");
 		useFailedStarts.setState(useFailedStarts.getInitialState(), true);
 	});
 });
