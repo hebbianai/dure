@@ -96,6 +96,8 @@ pub(super) struct ServedHub<'a> {
     pub connection: Option<&'a ConnectionRegistration>,
     /// What anything needs to write for the phone on it.
     pub permission: PhonePermission,
+    /// [`HubServices::taking_every_phones_answers`].
+    pub takes_every_answer: bool,
     pub source: &'a dyn CatalogSource,
     pub gateway: Option<&'a GatewayProcess>,
     /// 세션의 변경 목록을 읽어 줄 수 있는 쪽. 답과 무관하게 없을 수 있다.
@@ -260,9 +262,18 @@ pub struct HubServices {
     pub(crate) notices: Option<Arc<super::notice::NoticeStore>>,
     /// The server keys that wait on the person, and who answers them.
     pub(crate) key_asks: Option<super::ssh_key_asks::KeyAsks>,
+    pub(crate) takes_every_answer: bool,
 }
 
 impl HubServices {
+    /// Take each paired phone's answers without the person having allowed it: on
+    /// a full Host's own hub, where no app could ask them yet.
+    #[must_use]
+    pub fn taking_every_phones_answers(mut self) -> Self {
+        self.takes_every_answer = true;
+        self
+    }
+
     pub fn observing_terminal_widths(mut self, widths: Arc<TerminalWidths>) -> Self {
         self.terminal_widths = Some(widths);
         self
@@ -311,6 +322,7 @@ impl HubServices {
             untold: None,
             notices: None,
             key_asks: None,
+            takes_every_answer: false,
         }
     }
 
@@ -334,6 +346,7 @@ impl HubServices {
         ServedHub {
             connection: None,
             permission,
+            takes_every_answer: self.takes_every_answer,
             source: self.source.as_ref(),
             gateway: self.gateway.as_ref(),
             statuses: self.statuses.as_deref(),
@@ -1604,11 +1617,7 @@ pub(super) fn serve_one(
     if !takes_a_phones_place(connection, registry, hello.device) {
         return;
     }
-    if hello
-        .device
-        .redeemed
-        .is_some_and(|redeemed| !redeemed.connected)
-    {
+    if !hello.device.has_connected() {
         // Once per pairing. A failure keeps no phone out: its next connection
         // records it.
         let _ = registry.record_connection(&hello.device.device_id);

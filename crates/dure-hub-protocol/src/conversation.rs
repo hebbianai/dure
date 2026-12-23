@@ -468,6 +468,9 @@ pub enum ConversationRefusal {
     /// This phone has attached as many prompt pictures as this computer takes
     /// for now; nothing was read or saved. Ask again later.
     RateLimited,
+    /// The person has not allowed this phone to answer for them yet, which they
+    /// do in the app on the computer; nothing was written.
+    PhoneNotAllowed,
     #[serde(other)]
     Unknown,
 }

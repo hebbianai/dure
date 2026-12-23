@@ -23,7 +23,7 @@ import {
 } from "./chatQueue";
 import { noteText } from "./chatCopy";
 import { t } from "./i18n";
-import type { ConversationRefusal } from "./ipc";
+import type { ConversationRefusal } from "./conversationRefusalWire";
 import type { AgentPromptAnswer } from "./agentPromptCommands";
 import type { PromptPicture } from "./promptPictures";
 

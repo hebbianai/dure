@@ -27,7 +27,7 @@ pub(crate) struct FolderQuestion {
     account: Option<String>,
 }
 
-fn main_window_only<R: tauri::Runtime>(
+pub(crate) fn main_window_only<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,
     command: &str,
 ) -> Result<(), String> {

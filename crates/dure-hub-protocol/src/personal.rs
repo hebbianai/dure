@@ -265,6 +265,9 @@ pub enum PersonalFailure {
     /// The upload a part or an end names is none that is coming in: it waited
     /// too long, or the backend started again. The phone begins it again.
     UploadLost,
+    /// The person has not allowed this phone to answer for them yet, which they
+    /// do in the app on the computer.
+    PhoneNotAllowed,
     #[serde(other)]
     Unknown,
 }

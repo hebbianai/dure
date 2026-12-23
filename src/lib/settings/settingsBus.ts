@@ -6,6 +6,7 @@ import type { Provider } from "@/types";
 
 const OPEN_SETTINGS_EVENT = "dure:open-settings";
 const CLOSE_SETTINGS_EVENT = "dure:close-settings";
+const ASK_ABOUT_PHONE_EVENT = "dure:ask-about-phone";
 
 export interface OpenSettingsTarget {
   readonly server?: string;
@@ -35,6 +36,20 @@ export function onOpenSettings(
  * elsewhere in the window. */
 export function closeSettings(): void {
   window.dispatchEvent(new CustomEvent(CLOSE_SETTINGS_EVENT));
+}
+
+/** Closes Settings and has the main window's card ask whether this phone may
+ * answer for the person. The card alone writes the answer. */
+export function askAboutPhone(deviceId: string): void {
+  closeSettings();
+  window.dispatchEvent(new CustomEvent(ASK_ABOUT_PHONE_EVENT, { detail: deviceId }));
+}
+
+/** Subscribes the card to what {@link askAboutPhone} asks; returns the unsubscribe. */
+export function onAskAboutPhone(cb: (deviceId: string) => void): () => void {
+  const handler = (e: Event) => cb((e as CustomEvent<string>).detail);
+  window.addEventListener(ASK_ABOUT_PHONE_EVENT, handler);
+  return () => window.removeEventListener(ASK_ABOUT_PHONE_EVENT, handler);
 }
 
 /** Subscribes to close requests; returns the unsubscribe. */
