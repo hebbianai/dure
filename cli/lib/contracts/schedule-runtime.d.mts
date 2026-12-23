@@ -16,8 +16,9 @@ export type ScheduleRuntime = { observedAtMs: number } & ({
   conversation?: {
     activity: "working" | "waiting";
     attention: "none" | "input_required" | "approval_required" | "error";
-    /** Beside `error`, the own login its queued input waits on (#2662). */
-    reasonCode?: string;
+    /** Beside `error`, the own login its queued input waits on (#2662).
+     * Not validated: an unknown or malformed one reads as before. */
+    reasonCode?: unknown;
   };
 });
 export function isScheduleRuntime(value: unknown): value is ScheduleRuntime;
