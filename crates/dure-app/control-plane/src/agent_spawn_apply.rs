@@ -250,12 +250,15 @@ async fn folder_trust_before_launch(
     if gate != Some(AgentSpawnStartupGateKindV1::WorkspaceTrust) {
         return Ok(FolderTrust::Launch(gate));
     }
-    let Some(folder) = crate::folder_questions::whole_path(workspace_root) else {
+    let Some(own) = crate::folder_questions::whole_path(workspace_root) else {
         return Ok(FolderTrust::Launch(gate));
     };
-    if !hold.holds(&folder) {
+    if !hold.holds(&own) {
         return Ok(FolderTrust::Launch(gate));
     }
+    let folder = untrusted_repository(preparer, receipt, folder)
+        .await
+        .unwrap_or(own);
     store
         .hold_agent_start(&dure_app::HeldAgentStartV1 {
             operation_id: receipt.operation_id.clone(),
@@ -278,6 +281,23 @@ async fn folder_trust_before_launch(
     append(store, receipt, held)
         .await
         .map(|receipt| FolderTrust::Held(Box::new(receipt)))
+}
+
+/// The repository's main folder, to ask about in place of a worktree Dure made
+/// of it: trust there covers this worktree and the next ones. None where the
+/// provider trusts it already, as asking again would change nothing.
+async fn untrusted_repository(
+    preparer: &dyn AgentSpawnProviderStatePreparer,
+    receipt: &AgentSpawnJournalReceiptV1,
+    worktree: &Path,
+) -> Option<String> {
+    let AgentSpawnWorktreePolicyV1::Dedicated { .. } = receipt.plan.request.worktree else {
+        return None;
+    };
+    let repository = dure_git_checkout::linked_worktree_repository(worktree)?;
+    let repository = crate::folder_questions::whole_path(repository.to_str()?)?;
+    let gate = startup_gate_before_launch(preparer, receipt, &repository).await;
+    gate.map(|_| repository)
 }
 
 /// How long Claude's first turn has to stand before the Hub believes it got

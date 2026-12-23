@@ -584,6 +584,115 @@ fn trusted(on: &Untrusting) -> Vec<String> {
         .collect()
 }
 
+/// A worktree is new with every start, so the person is asked about its
+/// repository, whose trust covers this worktree and the next ones.
+#[tokio::test]
+async fn a_worktree_start_asks_once_about_its_repository() {
+    let mut on = untrusting().await;
+    with_claudes_record(&mut on);
+    commit_repository(Path::new(&on.folder));
+    *on.launcher.outcomes.lock().unwrap() = [LaunchOutcome::Succeed, LaunchOutcome::Succeed].into();
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    let worktree = |key: &str| {
+        let mut request = claude(key, &on.folder);
+        request.as_object_mut().unwrap().remove("worktree");
+        request
+    };
+    let first = start(state, worktree("first")).await.unwrap();
+    let error = &first["receipt"]["recovery"]["error_code"];
+    assert_eq!(error, WAITING, "{first}");
+    start(state, worktree("second")).await.unwrap();
+    let asked = questions(state).await;
+    let folders: Vec<_> = asked.iter().map(|question| &question["folder"]).collect();
+    assert_eq!(folders, [&json!(on.folder), &json!(on.folder)]);
+    // Looking again before the answer still waits.
+    settle(state, &asked[0], "go_on").await.unwrap();
+    assert!(on.launcher.requests().is_empty());
+
+    let record = json!({"projects":{(on.folder.as_str()):{"hasTrustDialogAccepted":true}}});
+    fs::write(on._root.path().join(".claude.json"), record.to_string()).unwrap();
+    for question in &asked {
+        let launched = settle(state, question, "go_on").await.unwrap();
+        assert_eq!(launched["receipt"]["state"], "succeeded", "{launched}");
+    }
+    let launched = on.launcher.requests();
+    assert_ne!(launched[0].working_directory, launched[1].working_directory);
+    assert_ne!(launched[0].working_directory, on.folder);
+    assert_eq!(trusted(&on), [on.folder.as_str()]);
+}
+
+/// Where trust in the repository doesn't reach the worktree, the person is
+/// asked about the worktree itself.
+#[tokio::test]
+async fn a_worktree_its_repository_does_not_cover_is_asked_about_itself() {
+    let on = untrusting().await;
+    commit_repository(Path::new(&on.folder));
+    let mut state = on.state;
+    state.credential_profiles = Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
+        on._root.path().to_path_buf(),
+        Arc::clone(&state.store),
+        Arc::new(TrustsOnly(PathBuf::from(&on.folder))),
+    ));
+    let _app = state.folder_questions.changes().feed();
+    let mut request = claude("uncovered", &on.folder);
+    request.as_object_mut().unwrap().remove("worktree");
+    start(&state, request).await.unwrap();
+    let asked = questions(&state).await;
+    let folder = asked[0]["folder"].as_str().unwrap();
+    assert_ne!(folder, on.folder);
+    assert!(Path::new(folder).join(".git").is_file());
+}
+
+/// A provider record that trusts one folder and nothing in or beside it.
+struct TrustsOnly(PathBuf);
+
+impl ProviderCredentialProfileLaunchPreparer for TrustsOnly {
+    fn prepare(
+        &self,
+        _provider_id: &ProviderIdV1,
+        _directory: &Path,
+    ) -> Result<
+        dure_provider_profile::PreparedProviderProfileLaunch,
+        ProviderCredentialLaunchFailureV1,
+    > {
+        unreachable!("the person's own login prepares no account")
+    }
+
+    fn takes_folder_trust(&self, _provider_id: &ProviderIdV1, _directory: Option<&Path>) -> bool {
+        true
+    }
+
+    fn workspace_trusted(
+        &self,
+        _provider_id: &ProviderIdV1,
+        _directory: Option<&Path>,
+        workspace: &Path,
+    ) -> Result<bool, &'static str> {
+        Ok(workspace == self.0)
+    }
+}
+
+fn commit_repository(folder: &Path) {
+    let git = |args: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        assert!(
+            git.args(args)
+                .current_dir(folder)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    git(&["init", "--quiet", "--initial-branch=main"]);
+    #[rustfmt::skip]
+    git(&[
+        "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+        "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+        "commit", "--quiet", "--allow-empty", "-m", "Initial",
+    ]);
+}
+
 fn terminal(key: &str) -> Value {
     let mut request = note(key, json!({"kind":"no_project"}));
     request["providerId"] = json!("claude");
