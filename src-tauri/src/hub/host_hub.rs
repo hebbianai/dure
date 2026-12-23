@@ -846,7 +846,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_answer_about_a_phone_is_signed_for_the_hosts_own_hub() {
-        let answer = |server_id: &str| {
+        let answer = |server_id: String| async move {
             assert_eq!(server_id, "server-1");
             Ok(SignedAnswer {
                 at_ms: 7,
