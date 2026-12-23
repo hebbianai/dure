@@ -440,8 +440,8 @@ impl<'a> From<&'a LearnedRoute> for RouteLearned<'a> {
     }
 }
 
-/// Tells the windows of `app` each route a connection, libssh2 or russh,
-/// learns for a Host saved before Dure kept one.
+/// Tells the windows of `app` each route a connection learns for a Host saved
+/// before Dure kept one.
 pub(crate) fn tell_windows_of_learned_routes(app: &tauri::AppHandle) {
     use tauri::Emitter as _;
     let app = app.clone();

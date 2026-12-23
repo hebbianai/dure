@@ -570,6 +570,21 @@ mod tests {
     }
 
     /// What the hub does on a Host for a phone is no work of the person's agent.
+    /// Also where two machines share an address behind their own jump hosts.
+    #[test]
+    fn the_keys_found_are_kept_for_the_machine_they_were_found_for() {
+        let asked = |alias: &str, name: &str| {
+            let opts = serde_json::json!({
+                "host": "10.0.0.5", "user": "ops",
+                "sshConfigAlias": alias, "knownHostsName": name,
+            });
+            Asked::of(&serde_json::from_value(opts).unwrap())
+        };
+        assert_eq!(asked("db", "site-a"), asked("db", "site-a"));
+        assert_ne!(asked("db", "site-a"), asked("db", "site-b"));
+        assert_ne!(asked("db", "site-a"), asked("web", "site-a"));
+    }
+
     #[cfg(unix)]
     #[test]
     fn nothing_done_for_a_phone_signs_with_the_agent() {

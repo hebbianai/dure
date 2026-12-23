@@ -7,7 +7,7 @@
 
 use super::accepted::DureKeys;
 use super::command::{config_from, converse_with, run_with, Runs};
-use super::files::Files;
+use super::files::{string, Files};
 use super::refusal::ssh_host_refusal;
 use super::route::{saved_alias, saved_host, Local, RouteLearned, SshConfigAliasHost};
 use super::target::SshTargetRequest;
@@ -95,7 +95,8 @@ impl Lab {
                  AuthorizedKeysFile {d}/authorized_keys\nPasswordAuthentication no\n\
                  KbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\n\
                  AllowTcpForwarding yes\nLogLevel VERBOSE\n\
-                 Subsystem sftp internal-sftp\n",
+                 Subsystem sftp internal-sftp\nSubsystem said /bin/cat {d}/said; cat >/dev/null\n\
+                 Subsystem cut /bin/cat {d}/said; head -c 52 >/dev/null\n",
                 d = path.display()
             ),
         )
@@ -683,6 +684,58 @@ fn folders_and_files_are_read_as_they_are() {
     }
     assert_eq!(lab.run_shared(&lab.direct()).unwrap(), "routed");
     assert_eq!(lab.logins(), 1);
+}
+
+/// Servers that answer as OpenSSH's never does. Requests are numbered from 0.
+#[test]
+fn answers_are_taken_for_what_they_are() {
+    let lab = Lab::start();
+    lab.trust(&[(&format!("[127.0.0.1]:{}", lab.port), "host_key")]);
+    let packet =
+        |kind: u8, id: u32, body: &[u8]| string(&[&[kind][..], &id.to_be_bytes(), body].concat());
+    // The version in an answer without a number, and the handle of the first.
+    let opened = [string(&[2, 0, 0, 0, 3]), packet(102, 0, &string(b"h"))].concat();
+    let ended = |id| packet(101, id, &1_u32.to_be_bytes());
+    let named = |id, name: &[u8], times: u32| {
+        let entry = [string(name), string(b""), vec![0; 4]].concat();
+        let entries = entry.repeat(times as usize);
+        packet(104, id, &[&times.to_be_bytes()[..], &entries].concat())
+    };
+    let data = |id, bytes: &[u8]| packet(103, id, &string(bytes));
+    let served_by = |server: &str, answers: &[Vec<u8>]| {
+        std::fs::write(lab.path("said"), [&opened[..], &answers.concat()].concat()).unwrap();
+        let config = config_from(&lab.direct(), &lab.local()).unwrap();
+        let open = converse_with(config, Runs::Subsystem(server), Duration::from_secs(20));
+        Files::over(open.unwrap()).unwrap()
+    };
+    let served = |answers: &[Vec<u8>]| served_by("said", answers);
+    let (path, block) = (Path::new("/x"), 32 * 1024);
+
+    let listed = served(&[named(1, b"a", 1), ended(2)]).names(path).unwrap();
+    assert_eq!(listed.len(), 1);
+    // Cut off after the second question, a listing is not a shorter one.
+    let cut = served_by("cut", &[named(1, b"a", 1)]);
+    cut.names(path).unwrap_err();
+    assert!(cut.stat(path).is_err(), "nothing more is asked");
+    let endless = (1..60).map(|id| named(id, b".", 2_000)).collect::<Vec<_>>();
+    let endless = served(&endless).names(path).unwrap_err();
+    assert!(endless.to_string().contains("too many"), "{endless}");
+
+    let (first, second) = (vec![1; block], vec![2; block]);
+    let swapped = served(&[data(2, &second), data(1, &first), ended(3)]);
+    assert!(swapped.read(path, 0, 2 * block).unwrap() == [first, second].concat());
+    // The rest of a short answer is asked for again, up to the end.
+    let short = served(&[data(1, b"abc"), data(2, b"de"), ended(3), ended(4)]);
+    assert_eq!(short.read(path, 0, 10).unwrap(), b"abcde");
+    for wrong in [
+        data(9, b"abc"),
+        data(0, b"abc"),
+        data(1, b"longer than asked"),
+    ] {
+        assert!(served(&[wrong]).read(path, 0, 3).is_err());
+    }
+    let twice = served(&[data(1, b"abc"), data(1, b"abc")]);
+    assert!(twice.read(path, 0, 2 * block).is_err());
 }
 
 /// The server has an ed25519 key as well, which a client asks for first by

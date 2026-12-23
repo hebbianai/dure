@@ -16,7 +16,9 @@ const SILENCE_LIMIT: Duration = Duration::from_secs(20);
 const LARGEST_PACKET: usize = 256 * 1024;
 /// What every server answers at least in one packet.
 const LARGEST_READ: usize = 32 * 1024;
+/// What a folder's listing may hold.
 const MOST_ENTRIES: usize = 100_000;
+const LARGEST_LISTING: usize = 64 * 1024 * 1024;
 
 const INIT: u8 = 1;
 const VERSION: u8 = 2;
@@ -64,9 +66,8 @@ pub(crate) struct Files(RefCell<Talk>);
 
 impl Files {
     pub(crate) fn of(opts: &SshOptions) -> std::result::Result<Self, String> {
-        converse(opts, Runs::Subsystem("sftp"), SILENCE_LIMIT)
-            .and_then(|conversation| Self::over(conversation).map_err(|error| error.to_string()))
-            .map_err(|error| format!("Open SFTP: {error}"))
+        let conversation = converse(opts, Runs::Subsystem("sftp"), SILENCE_LIMIT)?;
+        Self::over(conversation).map_err(|error| format!("Open SFTP: {error}"))
     }
 
     pub(super) fn over(conversation: Conversation) -> Result<Self> {
@@ -103,6 +104,7 @@ impl Files {
     pub(crate) fn names(&self, folder: &Path) -> Result<Vec<(Vec<u8>, Facts)>> {
         self.opened(OPENDIR, &[&sent(folder)], |handle| {
             let mut entries = Vec::new();
+            let (mut listed, mut length) = (0, 0);
             loop {
                 let mut answer = match self.ask(READDIR, &[handle], NAME) {
                     Err(end) if end.kind() == ErrorKind::UnexpectedEof => return Ok(entries),
@@ -112,6 +114,11 @@ impl Files {
                 if count == 0 {
                     return Ok(entries);
                 }
+                listed += count as usize;
+                length += answer.body.len();
+                if listed > MOST_ENTRIES || length > LARGEST_LISTING {
+                    return Err(Error::other("the folder contains too many entries"));
+                }
                 for _ in 0..count {
                     let name = answer.string()?.to_vec();
                     answer.string()?;
@@ -119,9 +126,6 @@ impl Files {
                     if name != b"." && name != b".." {
                         entries.push((name, facts));
                     }
-                }
-                if entries.len() > MOST_ENTRIES {
-                    return Err(Error::other("the folder contains too many entries"));
                 }
             }
         })
@@ -254,14 +258,19 @@ struct Answer {
 
 impl Answer {
     fn read(reader: &mut impl Read) -> Result<Self> {
+        // Never read as the end of a file or folder, which the server states.
+        let cut = |error: Error| match error.kind() {
+            ErrorKind::UnexpectedEof => Error::other("the server ended the SFTP connection"),
+            _ => error,
+        };
         let mut length = [0; 4];
-        reader.read_exact(&mut length)?;
+        reader.read_exact(&mut length).map_err(cut)?;
         let length = u32::from_be_bytes(length) as usize;
         if length == 0 || length > LARGEST_PACKET {
             return Err(malformed());
         }
         let mut body = vec![0; length];
-        reader.read_exact(&mut body)?;
+        reader.read_exact(&mut body).map_err(cut)?;
         Ok(Self {
             kind: body[0],
             body,
@@ -339,7 +348,7 @@ fn malformed() -> Error {
 }
 
 /// `bytes` as SSH writes a string: its length first.
-fn string(bytes: &[u8]) -> Vec<u8> {
+pub(super) fn string(bytes: &[u8]) -> Vec<u8> {
     let length = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
     [&length.to_be_bytes(), bytes].concat()
 }
@@ -373,7 +382,8 @@ mod tests {
             let refused = Answer::read(&mut packet.as_slice()).err().unwrap();
             assert_eq!(refused.kind(), ErrorKind::InvalidData);
         }
-        assert!(Answer::read(&mut &string(b"cut")[..5]).is_err());
+        let cut = Answer::read(&mut &string(b"cut")[..5]).err().unwrap();
+        assert_ne!(cut.kind(), ErrorKind::UnexpectedEof, "a file ends so");
     }
 
     #[test]

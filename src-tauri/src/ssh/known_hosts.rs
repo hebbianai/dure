@@ -1,7 +1,6 @@
 //! The SSH host keys this machine already trusts, as
 //! `hmux_ssh_transport::trusted_fingerprints` reads them for the desktop.
-//! Every connection, libssh2 or russh, direct or through a route, is pinned to
-//! these keys.
+//! Every connection, direct or through a route, is pinned to these keys.
 
 use super::refusal::{record, HostRefusal, Reason};
 use hmux_ssh_transport::{KnownHost, Untrusted};

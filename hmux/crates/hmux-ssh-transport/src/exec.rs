@@ -11,10 +11,11 @@ use crate::dialer::{OpenDeadline, OpenFailure, run_on_shared_connection};
 use crate::error::SshTransportError;
 use crate::halt::Halt;
 use crate::session::{
-    AuthenticatedSession, OpenExecError, SshExecConfig, classify, open_exec_channel, start_exec,
+    AuthenticatedSession, SshExecConfig, classify, open_session_channel, start_exec,
 };
 use russh::client::Msg;
 use russh::{ChannelReadHalf, ChannelWriteHalf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
@@ -22,9 +23,6 @@ use std::time::{Duration, Instant};
 
 /// What a command prints at most where its caller names no other limit.
 const MAX_OUTPUT_BYTES: usize = 256 * 1024;
-/// How long a connection may take to open a command's channel before the
-/// command goes to another one: a server that went away silently says nothing.
-const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The phase a [`SshTransportError::Timeout`] names when a command that was
 /// sent did not end within its budget.
@@ -104,14 +102,11 @@ impl Claim {
 /// Runs one command on `session` and reports how it went. Answers whether the
 /// connection is still usable.
 pub(crate) async fn serve_command(
-    session: &AuthenticatedSession,
+    session: &Rc<AuthenticatedSession>,
     request: CommandRequest,
     deadline: OpenDeadline,
     connection: &Halt,
 ) -> bool {
-    let opening = open_exec_channel(session, &request.config);
-    tokio::pin!(opening);
-    let give_up = deadline.at.min(Instant::now() + OPEN_TIMEOUT);
     let opened = tokio::select! {
         () = connection.halted() => {
             let _ = request.report.send(Err(OpenFailure::connection_gone(
@@ -119,35 +114,14 @@ pub(crate) async fn serve_command(
             )));
             return false;
         }
-        opened = tokio::time::timeout_at(give_up.into(), &mut opening) => opened,
+        opened = open_session_channel(session, &request.config, deadline) => opened,
     };
     let (mut read, write) = match opened {
-        Ok(Ok(halves)) => halves,
-        Ok(Err(OpenExecError::Full(error))) => {
-            let _ = request.report.send(Err(OpenFailure::Full(error)));
-            return true;
-        }
-        Ok(Err(OpenExecError::ChannelOpen(error) | OpenExecError::Exec(error))) => {
-            let _ = request.report.send(Err(OpenFailure::ConnectionGone(error)));
-            return false;
-        }
-        Err(_) => {
-            let late = deadline.expired("opening the SSH exec channel");
-            let _ = request.report.send(Err(if Instant::now() < deadline.at {
-                OpenFailure::Silent(late)
-            } else {
-                OpenFailure::Refused(late)
-            }));
-            // One the server still opens is closed again.
-            tokio::select! {
-                () = connection.halted() => {}
-                late = &mut opening => {
-                    if let Ok((_, write)) = late {
-                        let _ = write.close().await;
-                    }
-                }
-            }
-            return true;
+        Ok(halves) => halves,
+        Err(failure) => {
+            let usable = !matches!(failure, OpenFailure::ConnectionGone(_));
+            let _ = request.report.send(Err(failure));
+            return usable;
         }
     };
     if !request.sending.take() {

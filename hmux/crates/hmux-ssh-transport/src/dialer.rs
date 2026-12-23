@@ -17,7 +17,7 @@ use crate::forward::{ForwardRequest, ForwardTarget, Spliced, splice};
 use crate::halt::Halt;
 use crate::pump;
 use crate::session::{
-    AuthenticatedSession, OpenExecError, SshExecConfig, connect_authenticated, open_exec,
+    AuthenticatedSession, SshExecConfig, connect_authenticated, open_exec, open_session_channel,
 };
 use crate::shared::{PumpOwner, SessionLifetime, SessionShared};
 use crate::transport::{SshFrameReader, SshFrameWriter, SshInterrupt};
@@ -845,33 +845,29 @@ async fn serve_channel(
     deadline: OpenDeadline,
     events: UnboundedSender<ChannelEvent>,
 ) {
-    let opened =
-        tokio::time::timeout_at(deadline.at.into(), open_exec(&session, &request.config)).await;
-    let channel = match opened {
-        Ok(Ok(channel)) => channel,
-        Ok(Err(OpenExecError::Full(error))) => {
-            let _ = request.report.send(Err(OpenFailure::Full(error)));
-            let _ = events.send(ChannelEvent::Ended(id));
-            return;
-        }
-        Ok(Err(OpenExecError::Exec(error))) if !session.is_closed() => {
-            let _ = request.report.send(Err(OpenFailure::Refused(error)));
-            let _ = events.send(ChannelEvent::Ended(id));
-            return;
-        }
-        Ok(Err(OpenExecError::Exec(error) | OpenExecError::ChannelOpen(error))) => {
-            let _ = request.report.send(Err(OpenFailure::ConnectionGone(error)));
-            let _ = events.send(ChannelEvent::ConnectionGone);
-            let _ = events.send(ChannelEvent::Ended(id));
-            return;
-        }
-        Err(_) => {
-            // A caller's remaining budget can be shorter than a healthy
-            // channel open. Expiry cancels only this request, not other panes
-            // already using the authenticated connection.
-            let _ = request.report.send(Err(OpenFailure::Refused(
+    // A caller's remaining budget can be shorter than a healthy channel open.
+    // Expiry cancels only this request, not other panes already using the
+    // authenticated connection.
+    let opening = async {
+        let channel = open_session_channel(&session, &request.config, deadline).await?;
+        let started = open_exec(channel, &request.config);
+        match tokio::time::timeout_at(deadline.at.into(), started).await {
+            Ok(Ok(channel)) => Ok(channel),
+            Ok(Err(error)) if session.is_closed() => Err(OpenFailure::ConnectionGone(error)),
+            Ok(Err(error)) => Err(OpenFailure::Refused(error)),
+            Err(_) => Err(OpenFailure::Refused(
                 deadline.expired("opening the SSH exec channel"),
-            )));
+            )),
+        }
+    };
+    let channel = match opening.await {
+        Ok(channel) => channel,
+        Err(failure) => {
+            let gone = matches!(failure, OpenFailure::ConnectionGone(_));
+            let _ = request.report.send(Err(failure));
+            if gone {
+                let _ = events.send(ChannelEvent::ConnectionGone);
+            }
             let _ = events.send(ChannelEvent::Ended(id));
             return;
         }
