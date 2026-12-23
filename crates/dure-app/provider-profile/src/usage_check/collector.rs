@@ -53,8 +53,9 @@ const MAX_RETRY_JITTER: Duration = Duration::from_secs(15);
 /// longer outage, or a service Dure is never let through to, waits the poll
 /// interval instead.
 const UNREACHABLE_RETRIES: u32 = 60;
-/// The least time between the starts of two reads in a round, so a round
-/// asks a provider about one account each 2 s at most.
+/// The least time between the starts of two accounts' checks in a round.
+/// A check's second read, after the login changed under the first or after
+/// a renewal, follows at once.
 const READ_SPACING: Duration = Duration::from_secs(2);
 /// How many of a round's reads run at once. A read mostly waits on its
 /// provider (a Codex read starts an App Server and takes about 3.5 s), so
@@ -671,8 +672,8 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
     /// Returns once a login renewal under way, if any, has ended. A host that
     /// stops checking says [`Self::check_here`]`(false)` first and keeps
     /// [`Self::run`] polled meanwhile: a round then starts no renewal and
-    /// reads nothing after one, so dropping the run once this returns cuts a
-    /// read at most, never a renewal.
+    /// reads nothing after one, so dropping the run once this returns cuts
+    /// the reads under way at most, never a renewal.
     pub async fn renewal_ended(&self) {
         drop(self.renewal.lock().await);
     }
@@ -767,6 +768,11 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
                 let _slot = slots.acquire().await.ok()?;
                 {
                     let mut next = next_start.lock().await;
+                    // A host that stopped checking gives every turn left
+                    // back at once.
+                    if !self.checks_here() {
+                        return None;
+                    }
                     tokio::time::sleep_until(*next).await;
                     *next = tokio::time::Instant::now() + READ_SPACING;
                 }
@@ -828,15 +834,16 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
                 return read;
             }
         };
-        // Preparing can take seconds (a login shell starts): a program that
-        // started on the login meanwhile would race the renewal.
-        if R::login_in_use(home, account, directory).await {
-            return read;
-        }
         // A host that stopped checking starts no renewal: it waits only for
         // one under way.
         let renewing = self.renewal.lock().await;
         if !self.checks_here() {
+            return read;
+        }
+        // Preparing can take seconds (a login shell starts), and so can
+        // another account's renewal this one waited for: a program that
+        // started on the login meanwhile would race the renewal.
+        if R::login_in_use(home, account, directory).await {
             return read;
         }
         let started = LoginRenewal {

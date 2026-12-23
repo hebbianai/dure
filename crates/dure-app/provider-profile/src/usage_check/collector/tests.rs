@@ -1554,6 +1554,35 @@ async fn a_rounds_reads_overlap_a_spacing_apart_and_three_at_most() {
     run_until(&mut run, || reads(&directories) == [1, 1, 1, 1]).await;
 }
 
+/// A host that stops checking gives the rest of its round's turns back at
+/// once: the round ends once the read under way and the turn already
+/// waiting have, never a spacing for each account left.
+#[tokio::test]
+async fn a_round_whose_host_stops_checking_ends_without_waiting_out_its_turns() {
+    let root = tempfile::tempdir().unwrap();
+    let names: Vec<String> = (0..8).map(|index| format!("counting-{index}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (accounts, directories) = counting_accounts(root.path(), &names);
+    let hold = directories[0].join("hold");
+    std::fs::write(&hold, b"").unwrap();
+    let began = std::time::Instant::now();
+    let stop = async {
+        while starts(&directories)[0] == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        accounts.check_here(false);
+        std::fs::remove_file(&hold).unwrap();
+    };
+    let (cut, ()) = tokio::join!(accounts.refresh_unless_within(Duration::ZERO), stop);
+    assert_eq!(cut, None);
+    assert!(
+        began.elapsed() < READ_SPACING * 2,
+        "the round ended after {:?}",
+        began.elapsed()
+    );
+    assert_eq!(starts(&directories), [1, 0, 0, 0, 0, 0, 0, 0]);
+}
+
 /// A round under way when its host begins to defer reads no further account.
 #[tokio::test]
 async fn a_round_stops_before_its_next_account_when_its_host_defers() {
