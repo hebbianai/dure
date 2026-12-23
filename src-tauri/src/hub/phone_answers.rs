@@ -153,8 +153,7 @@ pub(crate) async fn hub_host_phone_answers<R: tauri::Runtime>(
     allow: bool,
 ) -> Result<(), HostHubFailure> {
     crate::folder_trust::main_window_only(&window, "hub_host_phone_answers")
-        // Refusal harm (access): a phone answered for the person before they allowed it (#3697).
-        .map_err(|why| HostHubFailure::new("phone_answers_refused", why))?;
+        .map_err(|why| HostHubFailure::new("full_window_required", why))?;
     let app = window.app_handle();
     let app_data = super::commands::hub_root(app)
         .map_err(|why| HostHubFailure::new("host_hub_computer_not_ready", why))?;
