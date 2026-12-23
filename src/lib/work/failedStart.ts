@@ -1,7 +1,9 @@
 // A Run that never got its agent running (#3532): what its record on the
 // backend says, and its two ways out. Trying again goes on with the same Run;
 // removing ends it, and its worktree and branch stay.
-import type { StartStepFailure } from "@/lib/agents/startStepWords";
+import { parseAgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
+import { PROVIDER_IDS } from "@/lib/agents/providerCatalog";
+import { START_LOGIN_CODES, type StartStepFailure } from "@/lib/agents/startStepWords";
 import { t } from "@/lib/i18n";
 import { createRunRequester, invalidRunReceipt, parseReceiptLifecycle } from "@/lib/ipc/dureAgentRun";
 import { dureBackendCapabilityMissing, dureBackendRefused } from "@/lib/ipc/dureBackend";
@@ -22,6 +24,8 @@ export interface FailedStart {
 	readonly onlyRemove?: true;
 	/** The step that failed. A start that was cut off names none. */
 	readonly step?: StartStepFailure;
+	/** Only a login named by the original Run. An absent profile is unknown. */
+	readonly login?: { readonly provider: Provider; readonly referenceId?: string };
 	readonly authority: DureBackendRouteAuthorityV1;
 	readonly planToken: string;
 	readonly lastSequence: number;
@@ -106,6 +110,10 @@ function readingOf(
 	const note =
 		typeof kept?.conversation === "string" && position(kept.seq) ? { conversation: kept.conversation, seq: kept.seq } : undefined;
 	const wordsLost = typeof request.promptDigest === "string" && !note;
+	const provider = step && !step.cloud && START_LOGIN_CODES.has(step.errorCode)
+		? PROVIDER_IDS.find((id) => id === step.providerId)
+		: undefined;
+	const login = provider && parseAgentExecutionProfileV1(request.executionProfile);
 	return {
 		is: "failed",
 		start: {
@@ -114,6 +122,9 @@ function readingOf(
 			operationId: receipt.operationId,
 			...(lifecycle.state === "failed" || wordsLost ? { onlyRemove: true } : {}),
 			...(step ? { step } : {}),
+			...(provider && login && !wordsLost ? {
+				login: { provider, ...(login.kind === "credential_reference" ? { referenceId: login.reference_id } : {}) },
+			} : {}),
 			authority,
 			planToken: plan.planToken,
 			lastSequence: receipt.lastSequence,
@@ -140,6 +151,20 @@ export async function readStart(
 		{ kind: "exact", authority: listed.routeAuthority },
 	);
 	return readingOf(agentId, result, routeAuthority, nowMs);
+}
+
+/** Check the exact Run before opening an account on a possibly reconfigured server. */
+export async function confirmStartLogin(start: FailedStart, request = createRunRequester()) {
+	const { result, routeAuthority } = await request(
+		"agent_spawn.status",
+		{ schemaVersion: 1, operationId: start.operationId, includeStart: true },
+		{ kind: "exact", authority: start.authority },
+	);
+	const current = readingOf(start.agentId, result, routeAuthority, Date.now());
+	if (current.is !== "failed" || current.start.operationId !== start.operationId ||
+		current.start.planToken !== start.planToken || !current.start.login ||
+		current.start.login.provider !== start.login?.provider ||
+		current.start.login.referenceId !== start.login.referenceId) throw invalidRunReceipt();
 }
 
 /** Its first message, as the backend started it with. A start with files was
