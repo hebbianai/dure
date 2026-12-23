@@ -4,17 +4,20 @@
 use super::accepted::Said;
 use super::known_hosts;
 use super::route::{saved_alias, saved_host, Local};
-use super::{ExecResult, PoolKey, SshOptions, POOL_IDLE_TTL};
+use super::{ExecResult, SshOptions};
 use crate::{secrets, shell_words};
+use hmux_client::transport::FrameReader as _;
 pub(crate) use hmux_ssh_transport::ExecBudget;
 use hmux_ssh_transport::{
     execute_bounded_with_input_over_ssh, GatewayLogin, HostKeyPolicy, SshAuthentication,
-    SshEndpoint, SshExecConfig, SshRoute, SshTransportError, REMOTE_COMMAND,
+    SshEndpoint, SshExecConfig, SshExecDialer, SshFrameReader, SshFrameWriter, SshRoute,
+    SshTransportError, REMOTE_COMMAND,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
+use std::io::{self, BufReader, Read};
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -196,10 +199,42 @@ fn trusted_pins(opts: &SshOptions, local: &Local) -> Result<Vec<String>, String>
     Ok(pins)
 }
 
-/// The keys found for each Host, for as long as a poller would ask again:
-/// finding them can start `ssh -G`. A failure asks anew, since the person may
-/// have accepted another key meanwhile.
-type FoundPins = HashMap<PoolKey, (Instant, Vec<String>)>;
+/// What the keys of a Host are found by.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+struct Asked {
+    host: String,
+    port: u16,
+    user: String,
+    auth: Option<String>,
+    given: Vec<String>,
+    /// Two private networks can each have a box at the same address.
+    ssh_config_alias: Option<String>,
+    known_hosts_name: Option<String>,
+    route_digest: Option<String>,
+}
+
+impl Asked {
+    fn of(opts: &SshOptions) -> Self {
+        let SshEndpoint { host, port } = endpoint(opts);
+        Self {
+            host,
+            port,
+            user: opts.user.clone(),
+            auth: opts.auth.clone(),
+            given: opts.host_key_fingerprints.clone(),
+            ssh_config_alias: opts.ssh_config_alias.clone(),
+            known_hosts_name: opts.known_hosts_name.clone(),
+            route_digest: opts.route_digest.clone(),
+        }
+    }
+}
+
+/// How long the keys found for a Host are taken again: longer than any poller
+/// waits, since finding them can start `ssh -G`. A failure asks anew, as the
+/// person may have accepted another key meanwhile.
+const PINS_KEPT: Duration = Duration::from_secs(90);
+
+type FoundPins = HashMap<Asked, (Instant, Vec<String>)>;
 static PINS: LazyLock<Mutex<FoundPins>> = LazyLock::new(Mutex::default);
 
 fn pins() -> MutexGuard<'static, FoundPins> {
@@ -207,12 +242,12 @@ fn pins() -> MutexGuard<'static, FoundPins> {
 }
 
 /// How this app connects to the Host of `opts`, once it is known by which keys.
-pub(crate) fn config_for(opts: &SshOptions) -> Result<SshExecConfig, String> {
+fn config_for(opts: &SshOptions) -> Result<SshExecConfig, String> {
     let local = Local::of_user();
-    let key = PoolKey::of(opts);
+    let key = Asked::of(opts);
     let found = {
         let mut pins = pins();
-        pins.retain(|_, (found, _)| found.elapsed() < POOL_IDLE_TTL);
+        pins.retain(|_, (found, _)| found.elapsed() < PINS_KEPT);
         pins.get(&key).map(|(_, pins)| pins.clone())
     };
     let trusted = match found {
@@ -226,20 +261,81 @@ pub(crate) fn config_for(opts: &SshOptions) -> Result<SshExecConfig, String> {
     config(opts, &trusted, &local)
 }
 
+fn connected<T>(
+    opts: &SshOptions,
+    work: impl FnOnce(SshExecConfig) -> Result<T, String>,
+) -> Result<T, String> {
+    let result = config_for(opts).and_then(work);
+    if result.is_err() {
+        pins().remove(&Asked::of(opts));
+    }
+    result
+}
+
 fn run(
     opts: &SshOptions,
     cmd: &str,
     input: &[u8],
     budget: ExecBudget,
 ) -> Result<ExecResult, String> {
-    let result = config_for(opts).and_then(|config| run_with(config, cmd, input, budget));
-    if result.is_err() {
-        pins().remove(&PoolKey::of(opts));
-    }
-    result
+    connected(opts, |config| run_with(config, cmd, input, budget))
 }
 
-fn run_with(
+/// What a server starts for a conversation.
+pub(crate) enum Runs<'a> {
+    Command(&'a str),
+    Subsystem(&'a str),
+}
+
+/// The input and output of something on a Host that answers for as long as it
+/// is asked, on the shared connection. It ends when this is dropped.
+pub(crate) struct Conversation {
+    pub(crate) reader: BufReader<Listening>,
+    pub(crate) writer: SshFrameWriter,
+}
+
+/// Waits for each next word no longer than `silence`.
+pub(crate) struct Listening {
+    reader: SshFrameReader,
+    silence: Duration,
+}
+
+impl Read for Listening {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let ready = self.reader.wait_readable(Some(self.silence));
+        ready.map_err(io::Error::other)?;
+        self.reader.read(buffer)
+    }
+}
+
+pub(crate) fn converse(
+    opts: &SshOptions,
+    runs: Runs<'_>,
+    silence: Duration,
+) -> Result<Conversation, String> {
+    connected(opts, |config| converse_with(config, runs, silence))
+}
+
+pub(super) fn converse_with(
+    mut config: SshExecConfig,
+    runs: Runs<'_>,
+    silence: Duration,
+) -> Result<Conversation, String> {
+    config.subsystem = matches!(runs, Runs::Subsystem(_));
+    let (Runs::Command(name) | Runs::Subsystem(name)) = runs;
+    config.command = name.to_string();
+    config.write_admission_timeout = Some(silence);
+    let halves = SshExecDialer::open_halves(config).map_err(|error| worded(&error))?;
+    Ok(Conversation {
+        reader: BufReader::new(Listening {
+            reader: halves.reader,
+            silence,
+        }),
+        writer: halves.writer,
+    })
+}
+
+pub(super) fn run_with(
     mut config: SshExecConfig,
     cmd: &str,
     input: &[u8],
@@ -255,7 +351,13 @@ fn run_with(
     })
 }
 
-/// One command with the client `local` instead of the person's own.
+/// [`config_for`] with the client `local` instead of the person's own.
+#[cfg(test)]
+pub(super) fn config_from(opts: &SshOptions, local: &Local) -> Result<SshExecConfig, String> {
+    config(opts, &trusted_pins(opts, local)?, local)
+}
+
+/// One command with that client.
 #[cfg(test)]
 pub(super) fn exec_from(
     opts: &SshOptions,
@@ -263,8 +365,7 @@ pub(super) fn exec_from(
     cmd: &str,
     budget: ExecBudget,
 ) -> Result<ExecResult, String> {
-    let config = config(opts, &trusted_pins(opts, local)?, local)?;
-    run_with(config, cmd, &[], budget)
+    run_with(config_from(opts, local)?, cmd, &[], budget)
 }
 
 /// A failure, telling callers by its code when the command was sent: it may
@@ -469,6 +570,21 @@ mod tests {
     }
 
     /// What the hub does on a Host for a phone is no work of the person's agent.
+    /// Also where two machines share an address behind their own jump hosts.
+    #[test]
+    fn the_keys_found_are_kept_for_the_machine_they_were_found_for() {
+        let asked = |alias: &str, name: &str| {
+            let opts = serde_json::json!({
+                "host": "10.0.0.5", "user": "ops",
+                "sshConfigAlias": alias, "knownHostsName": name,
+            });
+            Asked::of(&serde_json::from_value(opts).unwrap())
+        };
+        assert_eq!(asked("db", "site-a"), asked("db", "site-a"));
+        assert_ne!(asked("db", "site-a"), asked("db", "site-b"));
+        assert_ne!(asked("db", "site-a"), asked("web", "site-a"));
+    }
+
     #[cfg(unix)]
     #[test]
     fn nothing_done_for_a_phone_signs_with_the_agent() {

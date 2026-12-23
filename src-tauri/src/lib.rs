@@ -2136,8 +2136,8 @@ pub fn run() {
     // Room for the phone hub's links beside everything else this app opens.
     // macOS starts an app with 256, which the hub alone can use up.
     dure_phone_hub::open_files::raise_at_startup();
-    // A key a remote Hmux connection refused is kept before the refusal prints
-    // it, as libssh2's are, so it never stands for one a person gave.
+    // A key a connection refused is kept before the refusal prints it, so it
+    // never stands for one a person gave.
     hmux_ssh_transport::report_rejected_keys_to(ssh::accepted::keep_rejected_key);
     // Before a window can register a Host: the SSH Hosts an earlier release
     // left start seen, so no fingerprint it printed is taken.
