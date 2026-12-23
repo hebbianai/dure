@@ -520,14 +520,20 @@ describe("QuickMessageChatSender", () => {
 		deliverInput.mockResolvedValue("steered" as never);
 		want(chat);
 		await composer();
-		expect(says()).toMatchObject({ held: undefined, inDure: "Read file", sending: false });
+		// The card's heading is the title alone; with no card, the line says
+		// first that a permission is required.
+		expect(says()).toMatchObject({
+			held: undefined,
+			inDure: `${t("agents.chat.permissionRequired")} · Read file`,
+			sending: false,
+		});
 		// Work answers it: the way to Dure leads to the agent's row there.
 		expect(port()?.inDurePane).toBeUndefined();
 		write(chat, "Use the other file");
 		expect(await sendBy((port() as QuickPromptPort).submit)).toBe("sent");
 		expect(deliverInput).toHaveBeenCalledOnce();
 		expect(delivered()).toContain("Use the other file");
-		// A question it asks instead, then nothing: the line follows the card.
+		// A question it asks instead, in its card's own heading; then nothing.
 		await changed({ pendingRequests: [pending(chat, "question", { toolName: "AskUserQuestion", input: { questions: [] } })] });
 		await waitFor(() => expect(says().inDure).toBe(t("agents.chat.questionRequired")));
 		await changed({ pendingRequests: [], activeTurn: null });

@@ -36,7 +36,8 @@ export interface QuickChatComposer {
 	/** A send the provider's exit left unconfirmed is due back in the draft,
 	 * or on its way there. */
 	exitedSendReturning: boolean;
-	/** What the agent waits for the person to answer, as its card is headed. */
+	/** What the agent waits for the person to answer, in the words of its
+	 * card (`pendingRequestLine`). */
 	waitsFor?: string;
 	/** The one of Dure's own commands the draft names, as typed, and the
 	 * draft's words that name it. */

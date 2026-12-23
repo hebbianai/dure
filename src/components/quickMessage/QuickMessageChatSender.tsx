@@ -6,7 +6,7 @@ import { useQuickPromptPortReturned, useQuickPromptSubmit } from "@/components/q
 import { useAgentLaunchPaneId } from "@/components/work/useAgentLaunchPaneId";
 import { useWorkChatComposerInputs } from "@/components/work/useWorkChatComposerInputs";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
-import { pendingRequestHeading } from "@/lib/agents/chat/agentPendingPresentation";
+import { pendingRequestLine } from "@/lib/agents/chat/agentPendingPresentation";
 import { dureCommandNamed } from "@/lib/agents/chat/slashCommands";
 import { usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import { quickChatSays } from "@/lib/quickMessage/quickMessageChat";
@@ -76,7 +76,7 @@ export function QuickMessageChatSender({
 		lostThreadIn: disabled && cloud ? cloud.reviewIn : undefined,
 		uploadingHost: send.uploadingHost,
 		exitedSendReturning: send.exitedSendReturning,
-		waitsFor: waits && pendingRequestHeading(waits),
+		waitsFor: waits && pendingRequestLine(waits),
 		command: named === undefined ? undefined : { named, words: send.draft },
 		editsWorkMessage: send.editsWorkMessage,
 	});

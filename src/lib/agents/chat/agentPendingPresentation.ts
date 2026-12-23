@@ -119,10 +119,9 @@ export function parsePendingPlanApproval(
 	};
 }
 
-/** What a waiting request is called in one line: the heading of its card,
- * and what a surface that shows no card says is waiting (the quick message
- * box, #3098). A plan to review, a permission by the title its provider gave
- * it, the connector to reconnect, or that the agent needs an answer. */
+/** What a waiting request is called in one line: the heading of its card.
+ * A plan to review, a permission by the title its provider gave it, the
+ * connector to reconnect, or that the agent needs an answer. */
 export function pendingRequestHeading(
 	request: Pick<AgentPendingRequestV1["request"], "kind" | "payload">,
 ): string {
@@ -136,4 +135,18 @@ export function pendingRequestHeading(
 	return reconnect
 		? t("agents.chat.reconnect.title", { connector: reconnect.connector })
 		: t("agents.chat.questionRequired");
+}
+
+/** What a waiting request is called where no card shows it (the quick
+ * message box, #3098): its card's heading, which says what is waiting in
+ * every case but one. A permission's heading is only the title its provider
+ * gave it ("Bash"), which the card's buttons explain; alone on a line it
+ * follows the words that a permission is required. */
+export function pendingRequestLine(
+	request: Pick<AgentPendingRequestV1["request"], "kind" | "payload">,
+): string {
+	const heading = pendingRequestHeading(request);
+	if (request.kind !== "permission" || parsePendingPlanApproval(request.payload)) return heading;
+	const required = t("agents.chat.permissionRequired");
+	return heading === required ? heading : `${required} · ${heading}`;
 }
