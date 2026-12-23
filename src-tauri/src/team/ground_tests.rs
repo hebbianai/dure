@@ -26,6 +26,7 @@ fn messages_on(messages: Vec<Message>, more: bool) -> Value {
         receipts: Vec::new(),
         more,
         following: None,
+        progress: None,
     }))
 }
 

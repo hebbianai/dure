@@ -787,6 +787,7 @@ fn a_direct_conversation_between_two_others_is_never_listed_counted_alerted_or_s
         receipts: Vec::new(),
         more: false,
         following: None,
+        progress: None,
     });
     let served = json!({ "frame": "answer", "document": serde_json::to_value(page).unwrap() });
     let posted: Arc<Mutex<usize>> = Arc::default();

@@ -871,6 +871,7 @@ fn a_page_with_more_than_was_asked_keeps_the_end_its_range_reads_from() {
                 receipts: Vec::new(),
                 more: false,
                 following: None,
+                progress: None,
             })),
         ));
         let read = client

@@ -779,6 +779,7 @@ pub(super) fn messages_page(messages: Vec<Message>) -> Value {
         receipts: Vec::new(),
         more: true,
         following: None,
+        progress: None,
     }))
 }
 
