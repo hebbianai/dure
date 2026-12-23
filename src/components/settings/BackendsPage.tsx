@@ -13,7 +13,10 @@ import { BackendRelays } from "@/components/settings/BackendRelays";
 import { BackendSetupDialog } from "@/components/settings/BackendSetupDialog";
 import { PageTitle } from "@/components/settings/PageTitle";
 import { ServerIdLine, useServerIds } from "@/components/settings/ServerIds";
-import { SettingRow, SettingsSection } from "@/components/settings/SettingsSection";
+import {
+	SettingRow,
+	SettingsSection,
+} from "@/components/settings/SettingsSection";
 import { ThisComputerRow } from "@/components/settings/ThisComputerRow";
 import { useBackendsPageState } from "@/components/settings/useBackendsPageState";
 import { useClockValue } from "@/components/spaces/useNowTick";
@@ -36,12 +39,22 @@ import {
 	useBackendActionStore,
 	useBackendSetupRequestStore,
 } from "@/lib/platform/backendActions";
-import type { BackendHostRow, HostSetup, HostSetupNote } from "@/lib/platform/backendHostRows";
+import type {
+	BackendHostRow,
+	HostSetup,
+	HostSetupNote,
+} from "@/lib/platform/backendHostRows";
 import type { BackendFailedCheck } from "@/lib/platform/backendReleaseWatch";
-import { type BackendStatus, MINIMUM_BACKEND_RELEASE } from "@/lib/platform/backendStatus";
+import {
+	type BackendStatus,
+	MINIMUM_BACKEND_RELEASE,
+} from "@/lib/platform/backendStatus";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
 import { usePreviousBackendStore } from "@/lib/platform/previousBackend";
-import { type PublicDocsSection, publicDocsSectionUrl } from "@/lib/platform/publicDocs";
+import {
+	type PublicDocsSection,
+	publicDocsSectionUrl,
+} from "@/lib/platform/publicDocs";
 import { momentLabel } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 import type { Provider, SshHostConfig } from "@/types";
@@ -97,7 +110,9 @@ export function BackendsPage({
 		(state) => state.shown.backend !== null || state.shown.updatingData,
 	);
 	const read: ClientLinkConsentsRead =
-		inTheWay && consents.read.kind === "unreadable" ? { kind: "reading" } : consents.read;
+		inTheWay && consents.read.kind === "unreadable"
+			? { kind: "reading" }
+			: consents.read;
 	const [settingUp, setSettingUp] = useState<{
 		readonly host: SshHostConfig;
 		readonly profileId: string;
@@ -107,7 +122,9 @@ export function BackendsPage({
 	const asked = useBackendSetupRequestStore((state) => state.hostId);
 	useEffect(() => {
 		if (asked === null || !settled) return;
-		const row = rows.find((candidate) => candidate.kind === "host" && candidate.host.id === asked);
+		const row = rows.find(
+			(candidate) => candidate.kind === "host" && candidate.host.id === asked,
+		);
 		if (row?.kind === "host" && row.setup.kind === "offer")
 			setSettingUp({ host: row.host, profileId: row.setup.profileId });
 		useBackendSetupRequestStore.setState({ hostId: null });
@@ -127,7 +144,9 @@ export function BackendsPage({
 			<SettingsSection first>
 				<ThisComputerRow />
 				{rows.length === 0 ? (
-					<p className="font-mono text-xs text-muted-foreground">{t("settings.backends.empty")}</p>
+					<p className="font-mono text-xs text-muted-foreground">
+						{t("settings.backends.empty")}
+					</p>
 				) : (
 					rows.map((row) =>
 						row.kind === "backend" ? (
@@ -169,15 +188,23 @@ export function BackendsPage({
 										/>
 									</>
 								)}
-								<BackendLaunchFeatures backend={row.backend} name={nameOf(row.backend.profileId)} />
-								<BackendRecoverySummary backend={row.backend} onOpenAccounts={onOpenAccounts} />
+								<BackendLaunchFeatures
+									backend={row.backend}
+									name={nameOf(row.backend.profileId)}
+								/>
+								<BackendRecoverySummary
+									backend={row.backend}
+									onOpenAccounts={onOpenAccounts}
+								/>
 							</BackendRow>
 						) : (
 							<HostRow
 								key={row.host.id}
 								host={row.host}
 								setup={row.setup}
-								onSetUp={(profileId) => setSettingUp({ host: row.host, profileId })}
+								onSetUp={(profileId) =>
+									setSettingUp({ host: row.host, profileId })
+								}
 							/>
 						),
 					)
@@ -205,7 +232,11 @@ function rowOf(profileId: string, rows: readonly BackendHostRow[]): string | und
 	for (const row of rows) {
 		if (row.kind === "backend" && row.backend.profileId === profileId)
 			return `[data-backend-row="${CSS.escape(profileId)}"]`;
-		if (row.kind === "host" && row.setup.kind === "offer" && row.setup.profileId === profileId)
+		if (
+			row.kind === "host" &&
+			row.setup.kind === "offer" &&
+			row.setup.profileId === profileId
+		)
 			return `[data-backend-host-row="${CSS.escape(row.host.id)}"]`;
 	}
 	return undefined;
@@ -213,7 +244,8 @@ function rowOf(profileId: string, rows: readonly BackendHostRow[]): string | und
 
 /** Whether a backend can be used here only once its profile is pinned again:
  * another generation replaced it, or the profile pins no host key. */
-const mustPinAgain = ({ kind }: BackendStatus) => kind === "replaced" || kind === "notPinned";
+const mustPinAgain = ({ kind }: BackendStatus) =>
+	kind === "replaced" || kind === "notPinned";
 
 /** A link to the docs section that says what to do. */
 interface StepsLink {
@@ -239,7 +271,9 @@ interface RowLine {
 const actionSteps = (action: BackendAction, label: string): StepsLink => ({
 	label: t(label),
 	section:
-		action === "setup" || action === "pinAgain" ? "add-a-remote-backend" : "update-a-backend",
+		action === "setup" || action === "pinAgain"
+			? "add-a-remote-backend"
+			: "update-a-backend",
 });
 
 /** Refusals whose fix is a command to run on the host. */
@@ -293,7 +327,10 @@ const ACTION_UI = {
 
 /** Where this window's action for the backend stands, once one started.
  * `user` is the account the backend runs as on its host. */
-function actionLine(run: BackendActionRun | undefined, user: string): RowLine | null {
+function actionLine(
+	run: BackendActionRun | undefined,
+	user: string,
+): RowLine | null {
 	if (!run) return null;
 	const ui = ACTION_UI[run.action];
 	switch (run.phase) {
@@ -316,7 +353,8 @@ function actionLine(run: BackendActionRun | undefined, user: string): RowLine | 
 				text: t(`settings.backends.${run.action}.failed.${run.failure}`, {
 					user,
 				}),
-				link: FAILURE_STEPS[run.failure]?.() ?? actionSteps(run.action, ui.steps),
+				link:
+					FAILURE_STEPS[run.failure]?.() ?? actionSteps(run.action, ui.steps),
 				command: FAILURE_COMMANDS[run.failure],
 				// What the host is, said plainly: nothing failed that a retry fixes.
 				tone: backendActionFailureIsFact(run.failure)
@@ -333,7 +371,10 @@ function actionLine(run: BackendActionRun | undefined, user: string): RowLine | 
 function replacedLine(failed: BackendFailedCheck | undefined): string {
 	if (!failed) return t("settings.backends.next.replaced");
 	if (failed.check === "olderRelease" && failed.releases)
-		return t("settings.backends.next.replacedCheck.olderReleaseNamed", failed.releases);
+		return t(
+			"settings.backends.next.replacedCheck.olderReleaseNamed",
+			failed.releases,
+		);
 	return t(`settings.backends.next.replacedCheck.${failed.check}`);
 }
 
@@ -346,7 +387,10 @@ function jumpHostLine(jumpHost: FailedJumpHost): RowLine {
 }
 
 /** What to do about a backend. */
-function nextStep(backend: BackendStatus, appVersion: string | undefined): RowLine | null {
+function nextStep(
+	backend: BackendStatus,
+	appVersion: string | undefined,
+): RowLine | null {
 	const update = actionSteps("update", "settings.backends.updateSteps");
 	switch (backend.kind) {
 		case "outdated":
@@ -391,7 +435,8 @@ function nextStep(backend: BackendStatus, appVersion: string | undefined): RowLi
 
 /** How long, in whole minutes, or hours from the second one on. */
 function waitLabel(minutes: number): string {
-	const [value, unit] = minutes < 120 ? [minutes, "minute"] : [Math.floor(minutes / 60), "hour"];
+	const [value, unit] =
+		minutes < 120 ? [minutes, "minute"] : [Math.floor(minutes / 60), "hour"];
 	return new Intl.NumberFormat(currentLang(), {
 		style: "unit",
 		unit,
@@ -408,7 +453,9 @@ function WaitingLine({
 	server: string;
 }) {
 	const waited = waitLabel(
-		useClockValue((now) => Math.max(1, Math.floor((now - backend.sinceMs) / 60_000))),
+		useClockValue((now) =>
+			Math.max(1, Math.floor((now - backend.sinceMs) / 60_000)),
+		),
 	);
 	const { previousRelease: release } = backend;
 	return (
@@ -439,7 +486,11 @@ function WaitingLine({
 							name={server}
 						/>
 					</span>
-					<CopyableCommand command="dure backend previous" wrap className="self-stretch" />
+					<CopyableCommand
+						command="dure backend previous"
+						wrap
+						className="self-stretch"
+					/>
 				</span>
 			</details>
 		</>
@@ -455,7 +506,9 @@ function StepLine({ step }: { step: RowLine }) {
 		<button
 			type="button"
 			className="text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
-			onClick={() => void openExternalUrl(publicDocsSectionUrl(currentLang(), link.section))}
+			onClick={() =>
+				void openExternalUrl(publicDocsSectionUrl(currentLang(), link.section))
+			}
 		>
 			{link.label}
 		</button>
@@ -472,7 +525,10 @@ function StepLine({ step }: { step: RowLine }) {
 			<KeepWhole
 				text={step.text}
 				name={step.code ?? step.host}
-				className={step.code && "rounded-sm bg-surface-sunken px-1 font-mono text-[0.88em]"}
+				className={
+					step.code &&
+					"rounded-sm bg-surface-sunken px-1 font-mono text-[0.88em]"
+				}
 			/>
 			{docs && !command && <> {docs}</>}
 		</span>
@@ -578,14 +634,20 @@ function BackendRow({
 	);
 	const kind = shownBackendStatusKind(backend, run);
 	// A backend being checked anew has no release to show yet.
-	const version = kind !== "checking" && "version" in backend ? backend.version : null;
-	const step = actionLine(run, remote?.user ?? "") ?? nextStep(backend, appVersion);
+	const version =
+		kind !== "checking" && "version" in backend ? backend.version : null;
+	const step =
+		actionLine(run, remote?.user ?? "") ?? nextStep(backend, appVersion);
 	// The row that warns is the call to action: the backend lacks what this
 	// app needs, or can't be used here until it is pinned again.
-	const warns = kind === "outdated" || kind === "replaced" || kind === "notPinned";
+	const warns =
+		kind === "outdated" || kind === "replaced" || kind === "notPinned";
 	// Pin again… asks about the key of the Host the profile is linked to, so
 	// only that Host's row offers it.
-	const linkedHost = backend.kind === "notPinned" && host?.id === backend.hostId ? host : undefined;
+	const linkedHost =
+		backend.kind === "notPinned" && host?.id === backend.hostId
+			? host
+			: undefined;
 	const offered = offeredBackendAction(backend, run);
 	const action = offered === "pinAgain" && !linkedHost ? null : offered;
 	return (
@@ -603,7 +665,9 @@ function BackendRow({
 					<span className="flex flex-col gap-1.5">
 						{(version || remote) && (
 							<span className="flex min-w-0 flex-wrap gap-x-1.5 font-mono">
-								{version && <span>{t("settings.backends.release", { version })}</span>}
+								{version && (
+									<span>{t("settings.backends.release", { version })}</span>
+								)}
 								{version && remote && <span aria-hidden>·</span>}
 								{remote && (
 									<span className="min-w-0">
@@ -631,14 +695,18 @@ function BackendRow({
 			>
 				<RowControls
 					// Its line says it all, with how long.
-					status={kind === "waiting" ? null : t(`settings.backends.status.${kind}`)}
+					status={
+						kind === "waiting" ? null : t(`settings.backends.status.${kind}`)
+					}
 					warns={warns}
 					action={action}
 					running={run?.phase === "running"}
 					onAct={(action) => {
 						if (action === "pinAgain") {
-							if (linkedHost) void startBackendPinAgain(backend, linkedHost, onKeyCard);
-						} else if (action !== "setup") void startBackendAction(backend, action);
+							if (linkedHost)
+								void startBackendPinAgain(backend, linkedHost, onKeyCard);
+						} else if (action !== "setup")
+							void startBackendAction(backend, action);
 					}}
 				/>
 			</SettingRow>
@@ -658,7 +726,10 @@ function BackendRow({
 /** The key of a Host row's state word; none where its line says it all:
  * while it is set up and once it is (the button, the stage and the result say
  * so), and when the catalog can't be read (no one can tell whether it has a backend). */
-function hostStatus(setup: HostSetup, run: BackendActionRun | undefined): string | null {
+function hostStatus(
+	setup: HostSetup,
+	run: BackendActionRun | undefined,
+): string | null {
 	if (run?.phase === "running" || run?.phase === "done") return null;
 	switch (setup.kind) {
 		case "checking":
@@ -666,7 +737,9 @@ function hostStatus(setup: HostSetup, run: BackendActionRun | undefined): string
 		case "offer":
 			return `settings.backends.status.${setup.note?.reason ?? "none"}`;
 		case "blocked":
-			return setup.reason === "unreadable" ? null : "settings.backends.status.none";
+			return setup.reason === "unreadable"
+				? null
+				: "settings.backends.status.none";
 	}
 }
 
@@ -683,9 +756,18 @@ function HostRow({
 		undefined,
 		useBackendActionStore((state) => state.runs[hostRunKey(host.id)]),
 	);
-	const stopsAtLogout = useBackendActionStore((state) => state.stopsAtLogout[host.id] === true);
-	const note: HostSetupNote | Extract<HostSetup, { kind: "blocked" }> | undefined =
-		setup.kind === "blocked" ? setup : setup.kind === "offer" ? setup.note : undefined;
+	const stopsAtLogout = useBackendActionStore(
+		(state) => state.stopsAtLogout[host.id] === true,
+	);
+	const note:
+		| HostSetupNote
+		| Extract<HostSetup, { kind: "blocked" }>
+		| undefined =
+		setup.kind === "blocked"
+			? setup
+			: setup.kind === "offer"
+				? setup.note
+				: undefined;
 	const step =
 		(setup.kind === "offer" ? actionLine(run, host.user) : null) ??
 		(note
@@ -719,7 +801,9 @@ function HostRow({
 				<RowControls
 					status={status && t(status)}
 					warns={false}
-					action={setup.kind === "offer" ? offeredBackendAction(undefined, run) : null}
+					action={
+						setup.kind === "offer" ? offeredBackendAction(undefined, run) : null
+					}
 					running={run?.phase === "running"}
 					onAct={() => {
 						if (setup.kind === "offer") onSetUp(setup.profileId);

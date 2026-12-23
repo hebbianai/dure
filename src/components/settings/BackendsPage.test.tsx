@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import {
+	act,
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	within,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLang } from "@/lib/i18n";
 import {
@@ -10,12 +17,18 @@ import {
 	setupDureBackend,
 	updateDureBackend,
 } from "@/lib/ipc/dureBackendActions";
-import { askBackendSetup, useBackendActionStore } from "@/lib/platform/backendActions";
+import {
+	askBackendSetup,
+	useBackendActionStore,
+} from "@/lib/platform/backendActions";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import type { ServerIdNotice } from "@/lib/ipc/serverIds";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
-import { NO_PREVIOUS_BACKEND, usePreviousBackendStore } from "@/lib/platform/previousBackend";
+import {
+	NO_PREVIOUS_BACKEND,
+	usePreviousBackendStore,
+} from "@/lib/platform/previousBackend";
 import { useStore } from "@/store";
 import type { SshHostConfig } from "@/types";
 import { BackendsPage } from "./BackendsPage";
@@ -229,9 +242,15 @@ describe("BackendsPage", () => {
 			["new", "Checking…"],
 		]);
 		expect(row("build-vm")?.textContent).toContain("Dure 0.2.90");
-		expect(row("build-vm")?.textContent).toContain("dure@build.example.test:2222");
-		expect(row("build-vm")?.textContent).toContain("It lacks features this app uses.");
-		expect(row("old-box")?.textContent).toContain("Dure 0.2.95 has a fix it lacks.");
+		expect(row("build-vm")?.textContent).toContain(
+			"dure@build.example.test:2222",
+		);
+		expect(row("build-vm")?.textContent).toContain(
+			"It lacks features this app uses.",
+		);
+		expect(row("old-box")?.textContent).toContain(
+			"Dure 0.2.95 has a fix it lacks.",
+		);
 		expect(row("gpu-box")?.textContent).toContain("Dure 0.2.117 is out.");
 		expect(row("staging")?.textContent).toContain(
 			"If it was updated from another computer, pin it again on this one.",
@@ -241,7 +260,9 @@ describe("BackendsPage", () => {
 				button.textContent?.trim(),
 			),
 		).toEqual(["How to pin it again"]);
-		expect(row("lab")?.textContent).toContain("A new backend runs on its host now");
+		expect(row("lab")?.textContent).toContain(
+			"A new backend runs on its host now",
+		);
 		expect(row("ci")?.querySelector("button")).toBeNull();
 		// Not linked to a Host: the line and how to pin it again, no button.
 		expect(row("keys")?.textContent).toContain(
@@ -288,9 +309,12 @@ describe("BackendsPage", () => {
 
 	it("names the jump host that stopped the way to a backend, and why, instead of the pin", () => {
 		const reasons = {
-			refused: "Couldn't reach the server through ops@bastion-2: the connection was refused.",
-			timedOut: "Couldn't reach the server through ops@bastion-2: it didn't answer in time.",
-			notFound: "no address was found for that name. Check the name in your SSH config.",
+			refused:
+				"Couldn't reach the server through ops@bastion-2: the connection was refused.",
+			timedOut:
+				"Couldn't reach the server through ops@bastion-2: it didn't answer in time.",
+			notFound:
+				"no address was found for that name. Check the name in your SSH config.",
 			// What to do names the machine, never the server's by mistake.
 			untrusted: "Connect to ops@bastion-2 once with ssh",
 			hostKey: "Ask whoever runs ops@bastion-2 whether the key was changed.",
@@ -354,7 +378,9 @@ describe("BackendsPage", () => {
 		expect(row("gpu-box")?.textContent).toContain(
 			"This host ends dure's processes at logout, and only an administrator can let them keep running. Run this there once as dure, then try again:",
 		);
-		expect(within(row("gpu-box")!).getByRole("button", { name: COPY_LINGERING })).toBeTruthy();
+		expect(
+			within(row("gpu-box")!).getByRole("button", { name: COPY_LINGERING }),
+		).toBeTruthy();
 		expect(row("gpu-box")?.querySelector(".text-destructive")).not.toBeNull();
 		expect(screen.getByRole("button", { name: "Update" })).toBeTruthy();
 	});
@@ -379,13 +405,19 @@ describe("BackendsPage", () => {
 
 		expect(repinDureBackend).toHaveBeenCalledWith("lab");
 		expect(row("lab")?.getAttribute("data-action")).toBe("repin");
-		expect(row("lab")?.textContent).toContain("Connecting to the backend running on its host…");
+		expect(row("lab")?.textContent).toContain(
+			"Connecting to the backend running on its host…",
+		);
 		expect(screen.getByRole("button", { name: "Pinning again…" })).toBeTruthy();
 		await act(async () => finish());
-		expect(row("lab")?.textContent).toContain("Pinned again to the backend running on its host.");
+		expect(row("lab")?.textContent).toContain(
+			"Pinned again to the backend running on its host.",
+		);
 		// Until the watch reads it anew, the backend is being checked, not
 		// still replaced.
-		expect(row("lab")?.querySelector('[role="status"]')?.textContent).toBe("Checking…");
+		expect(row("lab")?.querySelector('[role="status"]')?.textContent).toBe(
+			"Checking…",
+		);
 		expect(row("lab")?.querySelector("button")).toBeNull();
 	});
 
@@ -428,7 +460,12 @@ describe("BackendsPage", () => {
 		expect(lines("unchecked")).toContain(
 			"A new backend runs on its host now, for example after an update from another computer.",
 		);
-		for (const profileId of ["other-install", "older-release", "older-unnamed", "unchecked"]) {
+		for (const profileId of [
+			"other-install",
+			"older-release",
+			"older-unnamed",
+			"unchecked",
+		]) {
 			expect(
 				within(row(profileId) as HTMLElement).getByRole("button", {
 					name: "Pin again",
@@ -460,7 +497,9 @@ describe("BackendsPage", () => {
 		expect(note?.textContent).toBe(
 			`Updated elsewhere to 0.2.141 · ${new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit" }).format(atMs)}`,
 		);
-		expect(row("own-pin")?.querySelector("[data-updated-elsewhere]")).toBeNull();
+		expect(
+			row("own-pin")?.querySelector("[data-updated-elsewhere]"),
+		).toBeNull();
 	});
 
 	it("points a different backend to adding it again, and keeps Pin again to retry a failed connection", async () => {
@@ -489,7 +528,9 @@ describe("BackendsPage", () => {
 		]);
 		// Rows sort by name within a status, so lab's comes first.
 		await act(async () => {
-			fireEvent.click(screen.getAllByRole("button", { name: "Pin again" })[0] as HTMLElement);
+			fireEvent.click(
+				screen.getAllByRole("button", { name: "Pin again" })[0] as HTMLElement,
+			);
 		});
 		await act(async () => {
 			fireEvent.click(screen.getByRole("button", { name: "Pin again" }));
@@ -498,16 +539,23 @@ describe("BackendsPage", () => {
 		expect(row("lab")?.textContent).toContain(
 			"The host now runs a different backend. If you trust it, add it again.",
 		);
-		const labButtons = Array.from(row("lab")?.querySelectorAll("button") ?? [], (button) =>
-			button.textContent?.trim(),
+		const labButtons = Array.from(
+			row("lab")?.querySelectorAll("button") ?? [],
+			(button) => button.textContent?.trim(),
 		);
 		expect(labButtons).toEqual(["How to add it again"]);
-		fireEvent.click(screen.getByRole("button", { name: "How to add it again" }));
+		fireEvent.click(
+			screen.getByRole("button", { name: "How to add it again" }),
+		);
 		expect(openExternalUrl).toHaveBeenLastCalledWith(
 			"https://docs.dureai.dev/en/cli-and-automation#add-a-remote-backend",
 		);
-		expect(row("vm")?.textContent).toContain("The connection to the host failed.");
-		expect(row("vm")?.querySelector('button[aria-busy="false"]')?.textContent).toBe("Pin again");
+		expect(row("vm")?.textContent).toContain(
+			"The connection to the host failed.",
+		);
+		expect(
+			row("vm")?.querySelector('button[aria-busy="false"]')?.textContent,
+		).toBe("Pin again");
 	});
 
 	it("offers Pin again anew when the backend is replaced once more", async () => {
@@ -565,7 +613,10 @@ describe("BackendsPage with SSH Hosts", () => {
 		version: "0.2.117",
 	};
 	/** Shows the page over `profiles`, once the catalog is read. */
-	async function showRead(profiles: unknown[], ...args: Parameters<typeof show>) {
+	async function showRead(
+		profiles: unknown[],
+		...args: Parameters<typeof show>
+	) {
 		catalog.read.mockResolvedValue(profiles);
 		const view = show(...args);
 		await act(async () => {});
@@ -577,11 +628,15 @@ describe("BackendsPage with SSH Hosts", () => {
 			"This app can't read what this computer's backend holds now. It tries again by itself.";
 		const { container } = await showRead([pinned()], [linked], [build]);
 		expect(container.textContent).toContain(unreadable);
-		act(() => usePreviousBackendStore.setState({ shown: previousBackendFixture() }));
+		act(() =>
+			usePreviousBackendStore.setState({ shown: previousBackendFixture() }),
+		);
 		expect(container.textContent).not.toContain(unreadable);
 		expect(container.textContent).toContain("so 0.2.144 can't take over");
 		expect(row("build")?.textContent).toContain("Up to date");
-		act(() => usePreviousBackendStore.setState({ shown: NO_PREVIOUS_BACKEND }));
+		act(() =>
+			usePreviousBackendStore.setState({ shown: NO_PREVIOUS_BACKEND }),
+		);
 		expect(container.textContent).toContain(unreadable);
 	});
 
@@ -623,7 +678,9 @@ describe("BackendsPage with SSH Hosts", () => {
 		const onClose = vi.fn();
 		await showRead([pinned()], [keyless], [build], onClose);
 
-		expect(row("build")?.querySelector('[role="status"]')?.textContent).toBe("No host key");
+		expect(row("build")?.querySelector('[role="status"]')?.textContent).toBe(
+			"No host key",
+		);
 		expect(row("build")?.textContent).toContain(
 			"Accept the server's key on its Host, then pin the backend again.",
 		);
@@ -637,7 +694,9 @@ describe("BackendsPage with SSH Hosts", () => {
 		expect(sshKeyCardAnswered).toHaveBeenCalledWith(build.id, fingerprint);
 		expect(onClose).toHaveBeenCalledTimes(1);
 		expect(pinDureBackendAgain).not.toHaveBeenCalled();
-		expect(row("build")?.textContent).toContain("Waiting for your answer on Build box's key card…");
+		expect(row("build")?.textContent).toContain(
+			"Waiting for your answer on Build box's key card…",
+		);
 		await act(async () => answer("accepted"));
 
 		expect(pinDureBackendAgain).toHaveBeenCalledWith(build.id, "build");
@@ -672,10 +731,12 @@ describe("BackendsPage with SSH Hosts", () => {
 
 		expect(pinDureBackendAgain).not.toHaveBeenCalled();
 		expect(row("build")?.getAttribute("data-action")).toBeNull();
-		expect(row("build")?.querySelector('[role="status"]')?.textContent).toBe("No host key");
-		expect(row("build")?.querySelector('button[aria-busy="false"]')?.textContent).toBe(
-			"Pin again…",
+		expect(row("build")?.querySelector('[role="status"]')?.textContent).toBe(
+			"No host key",
 		);
+		expect(
+			row("build")?.querySelector('button[aria-busy="false"]')?.textContent,
+		).toBe("Pin again…");
 	});
 
 	it("says why the CLI refused, and keeps Pin again… to try once more", async () => {
@@ -696,9 +757,9 @@ describe("BackendsPage with SSH Hosts", () => {
 			"Dure doesn't trust a key for this server yet. Accept its key on its Host, then try again.",
 		);
 		expect(row("build")?.textContent).toContain("no key is trusted for that SSH host");
-		expect(row("build")?.querySelector('button[aria-busy="false"]')?.textContent).toBe(
-			"Pin again…",
-		);
+		expect(
+			row("build")?.querySelector('button[aria-busy="false"]')?.textContent,
+		).toBe("Pin again…");
 	});
 
 	it("offers Set up again where the backend was set up for the Host's earlier address", async () => {
@@ -731,7 +792,9 @@ describe("BackendsPage with SSH Hosts", () => {
 		// A profile of no Host here says the same, with the steps instead.
 		expect(row("stray")?.textContent).toContain("No backend there any more");
 		expect(row("stray")?.textContent).not.toContain("essages");
-		expect(within(row("stray") as HTMLElement).getAllByRole("button")).toHaveLength(1);
+		expect(
+			within(row("stray") as HTMLElement).getAllByRole("button"),
+		).toHaveLength(1);
 
 		fireEvent.click(screen.getByRole("button", { name: "Set up…" }));
 		expect(checkDureBackendSetup).toHaveBeenCalledWith("ssh-build", "build");
@@ -829,16 +892,15 @@ describe("BackendsPage with SSH Hosts", () => {
 		});
 		await showRead(
 			[pinned(), second],
-			["build", "build-2"].map(
-				(profileId): BackendStatus => ({
-					...linked,
-					profileId,
-					remote: { host: build.host, port: 22, user: "dure" },
-				}),
-			),
+			["build", "build-2"].map((profileId): BackendStatus => ({
+				...linked,
+				profileId,
+				remote: { host: build.host, port: 22, user: "dure" },
+			})),
 			[build, twin],
 		);
-		const line = (profileId: string) => row(profileId)?.querySelector("[data-backend-messages]");
+		const line = (profileId: string) =>
+			row(profileId)?.querySelector("[data-backend-messages]");
 
 		expect(line("build")?.textContent).toContain("Agents there may message any of your agents.");
 		expect(line("build")?.textContent).toContain("Also on for Build 2 (same backend).");
@@ -902,10 +964,11 @@ describe("BackendsPage with SSH Hosts", () => {
 
 		fireEvent.click(screen.getByRole("button", { name: "Set up…" }));
 		await act(async () => {});
-		const refusal =
-			"This host is a Mac. Install the Dure app there and open it: it runs its own backend.";
+		const refusal = "This host is a Mac. Install the Dure app there and open it: it runs its own backend.";
 		expect(screen.getByRole("dialog").textContent).toContain(refusal);
-		expect(screen.getByRole("button", { name: "Set up" }).hasAttribute("disabled")).toBe(true);
+		expect(
+			screen.getByRole("button", { name: "Set up" }).hasAttribute("disabled"),
+		).toBe(true);
 
 		// What the host is, said plainly: no error tone and nothing to retry.
 		expect(screen.getByRole("dialog").querySelector(".text-destructive")).toBeNull();
@@ -957,7 +1020,9 @@ describe("BackendsPage with SSH Hosts", () => {
 			within(screen.getByRole("dialog")).getByRole("button", { name: COPY_LINGERING }),
 		).toBeTruthy();
 		// The install asks the host first, so Set up goes ahead.
-		expect(screen.getByRole("button", { name: "Set up" }).hasAttribute("disabled")).toBe(false);
+		expect(
+			screen.getByRole("button", { name: "Set up" }).hasAttribute("disabled"),
+		).toBe(false);
 
 		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 		expect(hostRow("ssh-gpu")?.textContent).toContain(
@@ -965,8 +1030,12 @@ describe("BackendsPage with SSH Hosts", () => {
 		);
 		// The quiet line names the command inline, and never breaks inside it.
 		const inline = [...hostRow("ssh-gpu")!.querySelectorAll(".whitespace-nowrap")];
-		expect(inline.map((node) => node.textContent)).toContain("sudo loginctl enable-linger $USER");
-		expect(within(hostRow("ssh-gpu")!).queryByRole("button", { name: COPY_LINGERING })).toBeNull();
+		expect(inline.map((node) => node.textContent)).toContain(
+			"sudo loginctl enable-linger $USER",
+		);
+		expect(
+			within(hostRow("ssh-gpu")!).queryByRole("button", { name: COPY_LINGERING }),
+		).toBeNull();
 		expect(hostRow("ssh-gpu")?.querySelector(".text-destructive")).toBeNull();
 		expect(screen.getByRole("button", { name: "Set up…" })).toBeTruthy();
 	});
@@ -1056,7 +1125,9 @@ describe("BackendsPage with SSH Hosts", () => {
 		await act(async () => {});
 		expect(checkDureBackendSetup).toHaveBeenCalledTimes(2);
 		expect(onClose).not.toHaveBeenCalled();
-		expect(screen.getByRole("button", { name: "Set up" }).hasAttribute("disabled")).toBe(false);
+		expect(
+			screen.getByRole("button", { name: "Set up" }).hasAttribute("disabled"),
+		).toBe(false);
 	});
 
 	it("opens the confirmation Add Host asked for", async () => {
@@ -1064,7 +1135,9 @@ describe("BackendsPage with SSH Hosts", () => {
 		askBackendSetup("ssh-gpu");
 		await showRead([], [], [build, gpu]);
 
-		expect(screen.getByRole("dialog").textContent).toContain("Set up a Dure backend on GPU?");
+		expect(screen.getByRole("dialog").textContent).toContain(
+			"Set up a Dure backend on GPU?",
+		);
 		expect(checkDureBackendSetup).toHaveBeenCalledWith("ssh-gpu", "gpu");
 	});
 

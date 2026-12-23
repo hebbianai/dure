@@ -176,7 +176,9 @@ describe("a refused pairing", () => {
 	});
 
 	it("keeps what the server said in the details", () => {
-		expect(refusalDetails({ code: "backend_x", message: "No route" })).toBe("No route (backend_x)");
+		expect(refusalDetails({ code: "backend_x", message: "No route" })).toBe(
+			"No route (backend_x)",
+		);
 		expect(refusalDetails("plain text")).toBe("plain text");
 	});
 });

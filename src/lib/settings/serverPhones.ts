@@ -5,7 +5,10 @@
  */
 
 import { t } from "@/lib/i18n";
-import { type DureBackendProfileSummary, hostNamedByBackend } from "@/lib/ipc/dureBackendProfiles";
+import {
+	type DureBackendProfileSummary,
+	hostNamedByBackend,
+} from "@/lib/ipc/dureBackendProfiles";
 import type { HostPhones } from "@/lib/ipc/hostPhones";
 import type { AskedServer, PairedDevice } from "@/lib/ipc/system";
 import type { SshHostConfig } from "@/types";
@@ -74,7 +77,8 @@ export function serversToAsk(
 	return rows.flatMap(({ server: { profileId, name, hostId }, read }) => {
 		const heldAs = phone.held_hosts?.find(({ box_id }) => box_id === hostId)?.device_id;
 		const listed = phonesOf(read).some(
-			({ device_id, known_as }) => known_as?.device_id === phone.device_id || device_id === heldAs,
+			({ device_id, known_as }) =>
+				known_as?.device_id === phone.device_id || device_id === heldAs,
 		);
 		if (read.kind === "read" && !listed) return [];
 		const holds = listed || heldAs !== undefined;
@@ -152,7 +156,8 @@ export function serverRowCopy(read: ServerPhonesRead, gone = false): ServerRowCo
 				failed: true,
 				offer: "retry",
 			};
-		if (code === "backend_transport_host_key_not_pinned") return { ...NO_HOST_KEY, failed: true };
+		if (code === "backend_transport_host_key_not_pinned")
+			return { ...NO_HOST_KEY, failed: true };
 		if (code === "phone_hub_home_unknown")
 			return { id: "settings.mobile.servers.appTooOld", failed: true };
 		return {
@@ -218,5 +223,8 @@ const PAIRING_REFUSALS: ReadonlyMap<string | undefined, string> = new Map([
 
 /** The sentence, as a translation ID, for why no code is shown. */
 export function pairingRefusalLine(cause: unknown): string {
-	return PAIRING_REFUSALS.get(refusal(cause).code) ?? "settings.mobile.servers.pair.failed";
+	return (
+		PAIRING_REFUSALS.get(refusal(cause).code) ??
+		"settings.mobile.servers.pair.failed"
+	);
 }
