@@ -1255,6 +1255,16 @@ mod tests {
     }
 
     #[test]
+    fn refuses_a_folder_of_another_user() {
+        let root = Path::new("/");
+        let owner = fs::metadata(root).unwrap();
+        let accounts = Accounts::private_group(owner.uid(), owner.gid());
+        // Only a run as its owner may take it for its own.
+        let own = owner.uid() == unsafe { libc::geteuid() };
+        assert_eq!(only_the_user_writes(root, &accounts), own);
+    }
+
+    #[test]
     fn refuses_folders_other_users_can_write() {
         let fixture = tempdir().unwrap();
         let path = fixture.path().join("backend-projects.json");
