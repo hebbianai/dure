@@ -1,3 +1,4 @@
+import { quickDispatchFailureMessage } from "@/lib/agents/quickDispatch/quickDispatchFailure";
 import { t } from "@/lib/i18n";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -379,7 +380,9 @@ describe("New's shared start adapter", () => {
 				const started = startNewAgent(request({ hostId: "box-1" }));
 				const ended = waits
 					? expect(started).resolves.toMatchObject({ agentId: "agent-1" })
-					: expect(started).rejects.toThrow(t("agents.startFailure.folderWaiting"));
+					: expect(
+							started.catch((cause: unknown) => quickDispatchFailureMessage(cause, "box-1")),
+						).resolves.toBe(t("agents.startFailure.folderWaiting"));
 				await vi.advanceTimersByTimeAsync(1_400);
 				expect(useWorkNewStore.getState().folderWaits).toBe(waits);
 				await vi.advanceTimersByTimeAsync(1_600);
