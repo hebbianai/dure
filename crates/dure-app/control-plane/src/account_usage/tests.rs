@@ -133,8 +133,10 @@ async fn until(what: &str, done: impl Fn() -> bool) {
 /// every account it lists and the registry is the one list (#3202). A build
 /// for another platform leaves them to the app beside it.
 #[test]
-fn a_linux_build_checks_its_accounts_and_no_other_does() {
-    assert_eq!(checks(), cfg!(target_os = "linux"));
+fn a_linux_build_checks_its_claude_accounts_and_no_build_its_codex_ones_yet() {
+    assert_eq!(checks::<ClaudeUsage>(), cfg!(target_os = "linux"));
+    // Each platform's entry comes after a real Codex run there (#3202).
+    assert!(!checks::<CodexUsage>());
 }
 
 /// The catalog is the registered accounts, a folder once under its first
@@ -177,6 +179,13 @@ fn the_catalog_is_the_registry_with_each_folder_once_and_the_persons_own_login()
         })
         .collect();
     assert_eq!(catalog_of::<CountingUsage>(many, None).len(), MAX_PROFILES);
+    // The person's own Codex login is their `~/.codex`.
+    assert_eq!(
+        catalog_of::<CodexUsage>(Vec::new(), Some(Path::new("/home/person")))
+            [&credential_key(None)]
+            .directory,
+        Some(PathBuf::from("/home/person/.codex"))
+    );
 }
 
 /// It checks only while it is the authority, once as it starts, and stops
@@ -185,6 +194,7 @@ fn the_catalog_is_the_registry_with_each_folder_once_and_the_persons_own_login()
 async fn it_checks_only_while_this_backend_is_the_authority() {
     let root = tempfile::tempdir().unwrap();
     let accounts = accounts_in(root.path());
+    let providers = [accounts.signals()];
     let (key, work) = account(root.path(), "acc-work");
     let directory = work.directory.clone().unwrap();
     let catalog = BTreeMap::from([(key, work)]);
@@ -211,6 +221,7 @@ async fn it_checks_only_while_this_backend_is_the_authority() {
     tokio::join!(
         follow(
             &accounts,
+            &providers,
             || {
                 listings.fetch_add(1, Ordering::SeqCst);
                 std::future::ready(Some(catalog.clone()))
@@ -229,6 +240,7 @@ async fn it_checks_only_while_this_backend_is_the_authority() {
 async fn one_look_that_it_is_not_the_authority_changes_nothing() {
     let root = tempfile::tempdir().unwrap();
     let accounts = accounts_in(root.path());
+    let providers = [accounts.signals()];
     let answers = Mutex::new(VecDeque::from([true, false, true, false, false]));
     let seen = Mutex::new(Vec::new());
     let (close, closing) = watch::channel(false);
@@ -243,6 +255,7 @@ async fn one_look_that_it_is_not_the_authority_changes_nothing() {
     };
     follow(
         &accounts,
+        &providers,
         || std::future::ready(Some(BTreeMap::new())),
         current,
         closing,
@@ -261,6 +274,7 @@ async fn one_look_that_it_is_not_the_authority_changes_nothing() {
 async fn closing_drops_a_read_under_way() {
     let root = tempfile::tempdir().unwrap();
     let accounts = accounts_in(root.path());
+    let providers = [accounts.signals()];
     let (key, work) = account(root.path(), "acc-work");
     let directory = work.directory.clone().unwrap();
     std::fs::write(directory.join("hold"), b"").unwrap();
@@ -274,6 +288,7 @@ async fn closing_drops_a_read_under_way() {
         tokio::join!(
             follow(
                 &accounts,
+                &providers,
                 || std::future::ready(Some(catalog.clone())),
                 || true,
                 closing,
@@ -294,6 +309,7 @@ async fn closing_drops_a_read_under_way() {
 async fn closing_waits_for_a_renewal_under_way() {
     let root = tempfile::tempdir().unwrap();
     let accounts = accounts_in(root.path());
+    let providers = [accounts.signals()];
     let (key, work) = account(root.path(), "acc-work");
     let directory = work.directory.clone().unwrap();
     std::fs::write(directory.join("expired"), b"").unwrap();
@@ -302,6 +318,7 @@ async fn closing_waits_for_a_renewal_under_way() {
     let (close, closing) = watch::channel(false);
     let following = follow(
         &accounts,
+        &providers,
         || std::future::ready(Some(catalog.clone())),
         || true,
         closing,
@@ -334,6 +351,7 @@ async fn closing_waits_for_a_renewal_under_way() {
 async fn the_catalog_follows_the_registry_and_survives_a_failed_read() {
     let root = tempfile::tempdir().unwrap();
     let accounts = accounts_in(root.path());
+    let providers = [accounts.signals()];
     let (work_key, work) = account(root.path(), "acc-work");
     let (home_key, home) = account(root.path(), "acc-home");
     let work_directory = work.directory.clone().unwrap();
@@ -358,6 +376,7 @@ async fn the_catalog_follows_the_registry_and_survives_a_failed_read() {
     tokio::join!(
         follow(
             &accounts,
+            &providers,
             || std::future::ready(registry.lock().unwrap().clone()),
             || true,
             closing,
@@ -426,24 +445,11 @@ async fn a_refresh_past_its_deadline_is_unreachable_and_its_round_goes_on() {
 /// A refresh's body names the provider, and one this build does not check
 /// asks for no accounts; a body it can't read is refused.
 #[test]
-fn a_refresh_asks_for_the_accounts_its_body_names() {
-    let root = tempfile::tempdir().unwrap();
-    let checking = AccountUsage {
-        claude: Some(Arc::new(ProviderAccounts::new(Arc::new(BackendHome {
-            root: root.path().into(),
-            person: None,
-        })))),
-        person_home: None,
-    };
-    let other_build = AccountUsage {
-        claude: None,
-        person_home: None,
-    };
-    let claude = json!({ "schemaVersion": 1, "provider": "claude" });
-    assert!(requested(&checking, &claude).unwrap().is_some());
-    assert!(requested(&other_build, &claude).unwrap().is_none());
-    let codex = json!({ "schemaVersion": 1, "provider": "codex" });
-    assert!(requested(&checking, &codex).unwrap().is_none());
+fn a_refresh_names_the_provider_its_body_asks_for() {
+    for provider in ["claude", "codex"] {
+        let body = json!({ "schemaVersion": 1, "provider": provider });
+        assert_eq!(requested(&body), Ok(provider.to_owned()));
+    }
     for unreadable in [
         json!({}),
         json!({ "schemaVersion": 2, "provider": "claude" }),
@@ -451,11 +457,59 @@ fn a_refresh_asks_for_the_accounts_its_body_names() {
         json!({ "schemaVersion": 1 }),
     ] {
         assert_eq!(
-            requested(&checking, &unreadable).err(),
+            requested(&unreadable).err(),
             Some("provider_recovery_request_invalid"),
             "{unreadable}"
         );
     }
+}
+
+/// A refresh checks the accounts of the provider it names, and is refused
+/// for a provider this build does not check. No program runs: Claude has no
+/// account to read, and Codex's account has no person's home to read in.
+#[tokio::test]
+async fn a_refresh_checks_the_provider_it_names_and_no_other() {
+    let root = tempfile::tempdir().unwrap();
+    let home = Arc::new(BackendHome {
+        root: root.path().into(),
+        person: None,
+    });
+    let claude = Arc::new(ProviderAccounts::<ClaudeUsage>::new(home.clone()));
+    let codex = Arc::new(ProviderAccounts::<CodexUsage>::new(home));
+    let (key, work) = account(root.path(), "acc-work");
+    codex.sync(BTreeMap::from([(key, work)])).1.unwrap();
+    let both = AccountUsage {
+        claude: Some(claude),
+        codex: Some(Arc::clone(&codex)),
+        person_home: None,
+    };
+    assert_eq!(
+        both.refresh("claude", REFRESH_DEADLINE).await,
+        Ok(Round::Read)
+    );
+    assert_eq!(
+        both.refresh("codex", REFRESH_DEADLINE).await,
+        Ok(Round::Failed)
+    );
+    assert_eq!(
+        codex.snapshots()[0].error.as_deref(),
+        Some("codex_usage_home_unavailable")
+    );
+    assert_eq!(
+        both.refresh("antigravity", REFRESH_DEADLINE).await,
+        Err("account_usage_not_checked_here")
+    );
+    // Each schedule wakes every other one.
+    assert_eq!(both.signals().len(), 2);
+    let claude_only = AccountUsage {
+        codex: None,
+        ..both
+    };
+    assert_eq!(
+        claude_only.refresh("codex", REFRESH_DEADLINE).await,
+        Err("account_usage_not_checked_here")
+    );
+    assert_eq!(claude_only.signals().len(), 1);
 }
 
 /// A backend that stops being the authority during a refresh's round

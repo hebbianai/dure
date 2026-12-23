@@ -1064,6 +1064,12 @@ pub fn apply_check<T>(
     }
 }
 
+/// The capability of a backend that checks its own Dure home's accounts of
+/// `R`'s provider: `account_usage.collect.<provider>.v1` (#3202).
+pub fn collect_capability<R: AccountUsageReader>() -> String {
+    format!("account_usage.collect.{}.v1", R::PROVIDER)
+}
+
 /// The catalog key of an account: its credential, or the default login.
 pub fn credential_key(credential_id: Option<&str>) -> String {
     credential_id
