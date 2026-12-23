@@ -212,7 +212,6 @@ fn a_repository_is_asked_about_only_where_its_trust_covers_the_worktree() {
     let homes = Homes::new();
     let inside = homes.worktree();
     let project = homes.project.as_path();
-    chmod(project, 0o755);
     let shared = homes.home.join("shared");
     std::fs::create_dir(&shared).unwrap();
     let outside = shared.join("task");
@@ -240,33 +239,11 @@ fn a_repository_is_asked_about_only_where_its_trust_covers_the_worktree() {
 }
 
 #[test]
-fn a_repository_others_could_change_is_not_asked_about() {
-    let homes = Homes::new();
-    let worktree = homes.worktree();
-    let project = homes.project.as_path();
-    for (mode, asked) in [
-        (0o755, true),
-        (0o700, true),
-        (0o775, false),
-        (0o757, false),
-        (0o1777, false),
-    ] {
-        chmod(project, mode);
-        let repository = repository_to_trust("claude", &homes.home, project, &worktree);
-        assert_eq!(repository.is_some(), asked, "{mode:o}");
-    }
-    let user = std::fs::metadata(project).unwrap().uid();
-    assert!(antigravity_trust::only_the_user_writes(user, 0o755));
-    assert!(!antigravity_trust::only_the_user_writes(user + 1, 0o755));
-}
-
-#[test]
 fn a_folder_that_only_holds_the_repository_is_not_asked_about() {
     let homes = Homes::new();
     let folder = |name: &str| {
         let folder = homes.home.join("code").join(name);
         std::fs::create_dir_all(&folder).unwrap();
-        chmod(&folder, 0o755);
         folder
     };
     let asked = |project: &Path, worktree: &Path| {
@@ -294,7 +271,6 @@ fn a_folder_that_only_holds_the_repository_is_not_asked_about() {
 
     // A project that is a worktree itself can't say where the main files are.
     let first = homes.worktree();
-    chmod(&homes.project, 0o755);
     let second = add(&first, "second");
     assert_eq!(asked(&first, &second), None);
     assert_eq!(asked(&homes.project, &second), Some(homes.project.clone()));

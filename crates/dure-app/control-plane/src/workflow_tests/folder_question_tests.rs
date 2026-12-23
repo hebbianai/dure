@@ -1,7 +1,9 @@
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::folder_questions::{DECLINED, FolderHold, LIST, SETTLE, WAITING};
+use crate::owner_write_access::tests::Accounts;
 use crate::provider_credential_profile::{
     NativeProviderCredentialProfileLaunchPreparer, ProviderCredentialLaunchFailureV1,
     ProviderCredentialProfileLaunchPreparer, ProviderCredentialProfileRegistry,
@@ -653,6 +655,41 @@ async fn a_worktree_its_repository_does_not_cover_is_asked_about_itself() {
     let folder = asked[0]["folder"].as_str().unwrap();
     assert_ne!(folder, on.folder);
     assert!(Path::new(folder).join(".git").is_file());
+}
+
+/// A repository others could change is never named: the person's own private
+/// group is not others.
+#[tokio::test]
+async fn a_worktree_start_names_a_repository_only_its_owner_can_write() {
+    let mut on = untrusting().await;
+    with_claudes_record(&mut on);
+    let repository = Path::new(&on.folder);
+    commit_repository(repository);
+    let worktree = repository.join("task");
+    let added = std::process::Command::new("git")
+        .args(["worktree", "add", "--quiet", "--detach"])
+        .arg(&worktree)
+        .current_dir(repository)
+        .status();
+    assert!(added.unwrap().success());
+    let folder = fs::metadata(repository).unwrap();
+    let private = Accounts::private_group(folder.uid(), folder.gid());
+    let shared = Accounts::shared_group(folder.uid(), folder.gid());
+    let claude = ProviderIdV1::new("claude").unwrap();
+    for (mode, accounts, named) in [
+        (0o755, &shared, true),
+        (0o775, &private, true),
+        (0o775, &shared, false),
+        (0o757, &private, false),
+        (0o1777, &private, false),
+    ] {
+        fs::set_permissions(repository, fs::Permissions::from_mode(mode)).unwrap();
+        let asked = on
+            .state
+            .credential_profiles
+            .repository_to_trust(&claude, repository, &worktree, accounts);
+        assert_eq!(asked.is_some(), named, "{mode:o}");
+    }
 }
 
 /// Trust in the home folder would cover almost everything.

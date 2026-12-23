@@ -236,8 +236,8 @@ pub fn asks_in_each_worktree(provider: &str) -> bool {
 /// is not sure to be the repository's checkout.
 ///
 /// None also for the home folder and those above it, whose trust would cover
-/// almost everything, as when a person adds a project; and for a folder that
-/// isn't the user's own or that others can write to.
+/// almost everything, as when a person adds a project. Who can write to the
+/// folder is the caller's to check.
 pub fn repository_to_trust(
     provider: &str,
     platform_home: &Path,
@@ -250,10 +250,6 @@ pub fn repository_to_trust(
     let resolve = |path: &Path| path.canonicalize().ok();
     let worktree = resolve(worktree)?;
     let repository = dure_git_checkout::main_checkout_of_worktree(&worktree, project)?;
-    let metadata = repository.symlink_metadata().ok()?;
-    if !antigravity_trust::only_the_user_writes(metadata.uid(), metadata.mode()) {
-        return None;
-    }
     let covers = record.carry.is_none()
         || antigravity_trust::may_take_on_trust(&repository, &worktree).is_ok();
     (covers && !resolve(platform_home)?.starts_with(&repository)).then_some(repository)
