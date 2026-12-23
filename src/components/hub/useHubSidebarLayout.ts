@@ -40,6 +40,7 @@ import { agentNameGiven } from "@/lib/agents/agentNameGiven";
 import { pinKeyOfPane } from "@/lib/agents/agentPin";
 import { useContinuedConversations } from "@/lib/sessions/recovery/continuedConversations";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
+import { pendingQuestion } from "@/lib/agents/questionRequest";
 import { hostWaitOf } from "@/lib/agents/inputReason";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
 import { agentAccountName } from "@/lib/agents/agentLaunchCredential";
@@ -140,8 +141,8 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 	const readMarks = useAgentAttention((state) => state.readMarks);
 	const readMarksKnown = useAgentAttention((state) => state.readMarksKnown);
 	const activity = useStore((state) => state.agentActivity);
-	// The Host's runtime state, for the approval a row waits on: the phone's
-	// home answers it beside the row's `displayState`.
+	// The Host's runtime state, for the approval a row waits on, which the
+	// phone's home answers beside the row's `displayState`, or its question.
 	const runtimeStates = useStore((state) => state.sessionAgentRuntimeState);
 	// The same history the Spaces pane reads for its unopened rows, and the
 	// same live-title revision counter `useSpaces` subscribes to.
@@ -253,6 +254,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 					detail: agentRowPrompt(sessionActivity[agent.sessionId], conversationPrompt(agent.id, managedConversationId(agent))),
 					detailSource: "activity",
 					approval: pendingApproval(runtimeStates[agent.sessionId]),
+					question: pendingQuestion(runtimeStates[agent.sessionId]),
 					notificationsMuted: agentNotificationsMuted(agent),
 					titleGiven: agentNameGiven(agent, agents, continued),
 					...recoveryOf(agent),
@@ -281,6 +283,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 					...listed,
 					pinned: isPanePinned(pinnedPanes, pinKeyOfPane(space.desktopId, space.key, agent)),
 					approval: agent && pendingApproval(runtimeStates[agent.sessionId]),
+					question: agent && pendingQuestion(runtimeStates[agent.sessionId]),
 					titleGiven: agent && agentNameGiven(agent, agents, continued),
 					...(agent && recoveryOf(agent)),
 					...(agent && readOf(agent)),

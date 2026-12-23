@@ -39,6 +39,7 @@ use super::conversation_files::{
     same_content, size, stamps,
 };
 use super::conversation_projects;
+use super::left_undone::{self, LeftUndone};
 use super::{
     create_or_require_owned_directory, lock_profile, overlay_topology::reserve_directory,
     require_owned_real_directory, sync_parent_directory, typed_error, unique_sidecar_path,
@@ -1121,7 +1122,7 @@ pub(super) fn share_new_account(provider: &str, home: &Path, account: &Path) {
         }
         _ => Ok(()),
     });
-    report(shared, "a new account keeps its own conversations");
+    report(shared, LeftUndone::NewAccountConversations);
 }
 
 /// Makes the projects of `account` known to the person's own provider, and
@@ -1133,7 +1134,7 @@ pub fn introduce_projects(provider: &str, home: &Path, account: &Path) {
     {
         report(
             account.introduce_projects(),
-            "a conversation's project is unknown to another account",
+            LeftUndone::ConversationProjects,
         );
     }
 }
@@ -1147,27 +1148,21 @@ pub(super) fn prepare_launch(provider: &str, home: &Path, directory: &Path) {
         return;
     };
     if account.marker().exists() {
-        report(
-            account.share(&|_| {}),
-            "shared conversations are not finished",
-        );
+        report(account.share(&|_| {}), LeftUndone::Conversations);
     }
     let dangles = |name| {
         account.place(name) == Ok(Place::Linked)
             && std::fs::metadata(account.shared.join(name)).is_err()
     };
     if account.names().any(dangles) {
-        report(account.reserve_shared(), "a shared folder is missing");
+        report(account.reserve_shared(), LeftUndone::ConversationFolder);
     }
     introduce_projects(provider, home, directory);
 }
 
-fn report(result: Result<(), String>, what: &str) {
+fn report(result: Result<(), String>, undone: LeftUndone) {
     if let Err(error) = result {
-        let code = error
-            .split_once(':')
-            .map_or(error.as_str(), |(code, _)| code);
-        eprintln!("{what}: {code}");
+        left_undone::report(undone, &error);
     }
 }
 

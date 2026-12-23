@@ -55,6 +55,9 @@ export interface WorkConversationRow<A extends ListAgent = ListAgent, D extends 
 	/** Something waits for the person: words not read yet, a question still
 	 * open, or a question or approval in the agent's own dialog. */
 	waits: boolean;
+	/** Its agent never started, and the person's message waits for another try
+	 * (#3532). */
+	startWaits?: boolean;
 	/** When its newest word came. */
 	atMs?: number;
 }
@@ -108,6 +111,8 @@ export function workConversationList<A extends ListAgent, D extends ListDirect>(
 	agents: readonly A[],
 	directs: readonly D[],
 	startedKey?: string,
+	/** The rows whose agent never started and whose message waits, by key. */
+	failedStarts?: { has(key: string): boolean },
 ): WorkConversationList<A, D> {
 	const byAgent = new Map<string, D>();
 	const unmatched: D[] = [];
@@ -130,7 +135,8 @@ export function workConversationList<A extends ListAgent, D extends ListDirect>(
 	// chosen when the agent comes or goes.
 	for (const direct of unmatched) {
 		const agentId = partyAgentId(direct);
-		rows.push(row<A, D>(agentId === undefined ? direct.key : agentKey(direct.source.profile, agentId), undefined, direct));
+		const key = agentId === undefined ? direct.key : agentKey(direct.source.profile, agentId);
+		rows.push(row<A, D>(key, undefined, direct, failedStarts?.has(key)));
 	}
 	rows.sort((a, b) => compareRows(a, b, startedKey));
 	return {
@@ -208,14 +214,16 @@ function row<A extends ListAgent, D extends ListDirect>(
 	key: string,
 	agent: A | undefined,
 	direct: D | undefined,
+	startWaits = false,
 ): WorkConversationRow<A, D> {
-	const waits = agent?.needsPerson === true || (direct !== undefined && waitsForPerson(direct));
+	const waits = startWaits || agent?.needsPerson === true || (direct !== undefined && waitsForPerson(direct));
 	const atMs = direct?.newest.atMs;
 	return {
 		key,
 		...(agent ? { agent } : {}),
 		...(direct ? { direct } : {}),
 		waits,
+		...(startWaits ? { startWaits } : {}),
 		...(atMs === undefined ? {} : { atMs }),
 	};
 }

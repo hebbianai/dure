@@ -32,6 +32,7 @@ use std::sync::Arc;
 use dure_app::AgentCheckpointBindingAuthorityV1;
 use dure_app_sqlite::NativeTerminalAgentV1;
 use dure_phone_hub::attention::Reading;
+use dure_phone_hub::questions;
 use dure_phone_hub::watched_rows::{self, Read, WatchedRows, Writer};
 use serde::Deserialize;
 
@@ -134,6 +135,7 @@ impl RowsWriter {
         };
         let approval = watched_rows::pending(&reading, &host.reported)
             .map(|(attention_id, request)| watched_rows::approval(attention_id, &request));
+        let question = questions::question(&reading, &host.reported);
         rows.read(Read {
             key,
             agent_id: host.agent_id.as_str(),
@@ -142,6 +144,7 @@ impl RowsWriter {
             revision,
             reading,
             approval,
+            question,
             now_ms: rows.now_ms(),
         });
     }

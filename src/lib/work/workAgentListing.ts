@@ -3,6 +3,8 @@ import { createKeyedConcurrencyLimit } from "@/lib/scheduling/keyedConcurrencyLi
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import type { DirectConversations } from "@/lib/team/direct/directConversations";
 import { agentKey } from "@/lib/work/conversationList";
+import { readStart } from "@/lib/work/failedStart";
+import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useStore } from "@/store";
@@ -12,22 +14,34 @@ interface Attempt {
 	seq: number;
 	busy: boolean;
 	retry: boolean;
+	/** Reads that failed in a row. */
+	missed: number;
 }
+
+/** How soon a start that may still be at it, or one that couldn't be read, is
+ * read again. It ends with the start, or once the start counts as cut off. */
+const READ_AGAIN_MS = 30_000;
+/** After this many failed reads in a row, only a new message, selection or
+ * reconnection reads again. */
+const MOST_MISSED = 5;
 
 /**
  * New and the existing direct conversation feed can arrive in either order.
  * Only the main window fills in the missing app agents. No new watch, pane,
- * message or launch is needed.
+ * message or launch is needed. An agent that has none to list may have failed
+ * to start, which its row then says (#3532).
  */
 export function installWorkAgentListing(
 	direct: Pick<DirectConversations, "getState" | "subscribe"> = directConversations(),
 	list = listUnlistedAgent,
+	start = readStart,
 ): () => void {
 	// A new conversation need not wait behind a page of older ones.
 	const limit = createKeyedConcurrencyLimit(1);
 	const attempts = new Map<string, Attempt>();
 	let pending = useWorkNewStore.getState().started;
 	let stopped = false;
+	const timers = new Set<ReturnType<typeof setTimeout>>();
 
 	const sync = (picked?: string) => {
 		const { rows, sources } = direct.getState();
@@ -36,6 +50,8 @@ export function installWorkAgentListing(
 		// In particular, never overwrite an agent on a different backend.
 		const listed = new Set(useStore.getState().agents.map((agent) => agent.id));
 		const wanted = new Set<string>();
+		// Rows of a backend that is away. What was read of them stands.
+		const away = new Set<string>();
 		const consider = (profile: string, agentId: string, conversation: string, seq: number) => {
 			if (listed.has(agentId)) return;
 			const key = agentKey(profile, agentId);
@@ -50,7 +66,7 @@ export function installWorkAgentListing(
 				}
 			}
 
-			const attempt: Attempt = { conversation, seq, busy: true, retry: false };
+			const attempt: Attempt = { conversation, seq, busy: true, retry: false, missed: previous?.missed ?? 0 };
 			attempts.set(key, attempt);
 			const current = () => !stopped && attempts.get(key) === attempt &&
 				!useStore.getState().agents.some((agent) => agent.id === agentId);
@@ -59,13 +75,28 @@ export function installWorkAgentListing(
 				return latest?.profile === profile && latest.agentId === agentId &&
 					latest.conversation === conversation && latest.place === path;
 			};
+			const readLater = () => {
+				const timer = setTimeout(() => {
+					timers.delete(timer);
+					if (current()) sync(key);
+				}, READ_AGAIN_MS);
+				timers.add(timer);
+			};
 			const priority = picked === key || useWorkConversationStore.getState().selected === key;
 			void limit(priority ? `selected\n${profile}` : profile, async () => {
 				if (!current()) return;
 				try {
-					await list(agentId, { work: { profile, current, startedHere } });
+					const { keep } = useFailedStarts.getState();
+					if (await list(agentId, { work: { profile, current, startedHere } })) return keep(key, undefined);
+					if (!current()) return;
+					const read = await start(profile, agentId);
+					if (!current()) return;
+					keep(key, read.is === "failed" ? read.start : undefined);
+					attempt.missed = 0;
+					if (read.is === "starting") readLater();
 				} catch {
-					// A new message, selection or reconnection retries only this read.
+					attempt.missed += 1;
+					if (current() && attempt.missed < MOST_MISSED) readLater();
 				} finally {
 					attempt.busy = false;
 					if (attempt.retry && current()) sync(key);
@@ -76,13 +107,20 @@ export function installWorkAgentListing(
 		for (const row of rows) {
 			const { profile } = row.source;
 			if (pending?.profile === profile && pending.conversation === row.conversation) pending = null;
-			if (row.kind !== "dm" || !ready.has(profile)) continue;
+			if (row.kind !== "dm") continue;
 			const [party, other] = row.with.filter((member) => member.kind === "agent");
 			if (other || !party?.agentId || party.here === false) continue;
+			if (!ready.has(profile)) {
+				if (!listed.has(party.agentId)) away.add(agentKey(profile, party.agentId));
+				continue;
+			}
 			consider(profile, party.agentId, row.conversation, row.newest.seq);
 		}
 		if (pending) consider(pending.profile, pending.agentId, pending.conversation, pending.seq);
 		for (const key of attempts.keys()) if (!wanted.has(key)) attempts.delete(key);
+		// Listed since, by any way, or its conversation is gone.
+		const { starts, keep } = useFailedStarts.getState();
+		for (const key of starts.keys()) if (!wanted.has(key) && !away.has(key)) keep(key, undefined);
 	};
 
 	const stops = [
@@ -96,10 +134,14 @@ export function installWorkAgentListing(
 		useWorkConversationStore.subscribe(({ selected }, before) => {
 			if (selected && selected !== before.selected) sync(selected);
 		}),
+		useFailedStarts.subscribe(({ again }, before) => {
+			if (again && again !== before.again) sync(again.key);
+		}),
 	];
 	sync();
 	return () => {
 		stopped = true;
 		for (const stop of stops) stop();
+		for (const timer of timers) clearTimeout(timer);
 	};
 }

@@ -18,6 +18,7 @@
 
 use super::identity::{self, DeviceToken, IdentityError, Redeemed};
 use super::push::{AlertState, PushApi};
+use super::trouble::{HubTrouble, ListStep, report};
 use dure_hub_protocol::held_hosts::HeldHost;
 use dure_hub_protocol::push::{PushGrant, PushSubscription};
 use dure_hub_protocol::redemption::KnownAs;
@@ -121,6 +122,17 @@ fn paired<'a>(
         .iter_mut()
         .find(|device| Some(&device.device_id) == id.as_ref())
         .ok_or(IdentityError::Corrupt("Device pairing was revoked"))
+}
+
+/// Report that reading or writing the list failed, whoever asked for it.
+fn failed_to(step: ListStep) -> impl Fn(&IdentityError) {
+    move |error| {
+        let errno = match error {
+            IdentityError::Io(error) => error.raw_os_error(),
+            _ => None,
+        };
+        report(HubTrouble::PairedPhones(step), errno, error);
+    }
 }
 
 /// A removed token is kept only as this digest. It no longer opens anything,
@@ -228,6 +240,10 @@ impl DeviceRegistry {
     /// file, so a missing file means nothing was ever paired here, or the list
     /// moved away (the backend takes it, #1246) or was lost.
     pub fn recorded(&self) -> Result<Option<DeviceList>, IdentityError> {
+        self.read().inspect_err(failed_to(ListStep::Read))
+    }
+
+    fn read(&self) -> Result<Option<DeviceList>, IdentityError> {
         let bytes = match std::fs::read(&self.path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -347,15 +363,10 @@ impl DeviceRegistry {
         &self,
         whom: impl Fn(&DeviceToken) -> bool,
     ) -> Result<Vec<DeviceToken>, IdentityError> {
-        self.remove_saved(&whom).or_else(|error| {
+        self.remove_saved(&whom).or_else(|_| {
             let removed = self.snapshot()?.remove(whom);
             let mut unsaved = self.unsaved();
             unsaved.extend(removed.iter().map(|device| token_digest(&device.token)));
-            if !unsaved.is_empty() {
-                eprintln!(
-                    "[hub] The device list keeps removed devices until it can be saved: {error}"
-                );
-            }
             Ok(removed)
         })
     }
@@ -608,6 +619,10 @@ impl DeviceRegistry {
     /// take no lock: each reads the one file whole, and a write replaces it
     /// atomically (`save`).
     pub fn writer(&self) -> Result<std::fs::File, IdentityError> {
+        self.lock().inspect_err(failed_to(ListStep::Write))
+    }
+
+    fn lock(&self) -> Result<std::fs::File, IdentityError> {
         std::fs::create_dir_all(self.root())?;
         let lock = std::fs::OpenOptions::new()
             .read(true)
@@ -623,6 +638,10 @@ impl DeviceRegistry {
     /// Every writer saves the list it loaded under the writer lock, removals
     /// included, so no write forgets one.
     fn save(&self, list: &DeviceList) -> Result<(), IdentityError> {
+        self.write(list).inspect_err(failed_to(ListStep::Write))
+    }
+
+    fn write(&self, list: &DeviceList) -> Result<(), IdentityError> {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -660,6 +679,7 @@ pub(super) fn new_device_id() -> Result<String, IdentityError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::trouble::take_reported;
 
     const CHILD_ROOT: &str = "DURE_TEST_DEVICE_WRITER_ROOT";
     const CHILD_TOKEN: &str = "DURE_TEST_DEVICE_WRITER_TOKEN";
@@ -840,10 +860,15 @@ mod tests {
         // No write begins while this is no file, whoever runs the test.
         std::fs::remove_file(&lock).unwrap();
         std::fs::create_dir(&lock).unwrap();
+        let _ = take_reported();
         assert_eq!(
             registry.revoke(&gone.device_id).unwrap(),
             Some(gone.clone())
         );
+        let [(trouble, Some(_))] = take_reported()[..] else {
+            panic!("one trouble, with the system's number");
+        };
+        assert_eq!(trouble, HubTrouble::PairedPhones(ListStep::Write));
         let list = registry.snapshot().unwrap();
         assert_eq!(list.devices, std::slice::from_ref(&kept));
         assert!(
@@ -1073,10 +1098,13 @@ mod tests {
         std::fs::write(root.path().join(DEVICES_FILE), "{ 이건 JSON 이 아니다").unwrap();
         let registry = DeviceRegistry::new(root.path());
 
+        let _ = take_reported();
         assert!(matches!(
             registry.load().unwrap_err(),
             IdentityError::Corrupt(_)
         ));
+        let read = (HubTrouble::PairedPhones(ListStep::Read), None);
+        assert_eq!(take_reported(), [read]);
         assert!(registry.register("폰".into()).is_err());
     }
 

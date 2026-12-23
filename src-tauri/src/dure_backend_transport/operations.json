@@ -42,6 +42,7 @@
 		"agent_runtime.transition": "agent_runtime.transition",
 		"agent_runtime.wake": "agent_runtime.wake",
 		"agent_spawn.apply": "agent_spawn.apply",
+		"agent_spawn.discard": "agent_spawn.discard.v1",
 		"agent_spawn.list": "agent_spawn.list",
 		"agent_spawn.parents": "agent_spawn.parents.v1",
 		"agent_spawn.preview": "agent_spawn.preview.v2",

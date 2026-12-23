@@ -7,6 +7,7 @@ import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { NeedsPersonMap } from "@/lib/agents/needsPerson";
 import { readNeedsPerson } from "@/lib/agents/needsPersonFacts";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { readWorkNeedsPerson } from "@/lib/work/workRows";
 import { useStore } from "@/store";
 
@@ -26,9 +27,11 @@ export function useNeedsPerson(): NeedsPersonMap {
 function subscribeWork(listener: () => void): () => void {
 	const stopNeeds = subscribe(listener);
 	const stopDirect = directConversations().subscribe(listener);
+	const stopStarts = useFailedStarts.subscribe(listener);
 	return () => {
 		stopNeeds();
 		stopDirect();
+		stopStarts();
 	};
 }
 

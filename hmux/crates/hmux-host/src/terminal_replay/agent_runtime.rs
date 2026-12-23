@@ -1134,9 +1134,11 @@ impl TerminalReplay {
     /// usage or rate limit, or it waits at its sign-in. Background work it
     /// started on that login meets the same stop, so its reports never move
     /// the foreground on. After any other failure that work can still run,
-    /// and it keeps the session busy.
+    /// and it keeps the session busy. Reads the observed projection, as the
+    /// fold it decides does: the confirmation of a sign-in may stand over the
+    /// limit in the published one.
     pub(super) fn stopped_on_its_login(&self) -> bool {
-        self.agent_runtime_state().is_some_and(|state| {
+        self.agent_runtime_state.as_ref().is_some_and(|state| {
             state.is_settled_at_provider_limit()
                 || (state.is_settled_startup_gate()
                     && state.startup_gate == Some(AgentStartupGate::Login))
@@ -1217,7 +1219,7 @@ impl TerminalReplay {
     }
 
     /// Folds a report that `signs_in_at_no_gate`: its confirmation opens,
-    /// raised as a terminal dialog unless a provider attention stands, and
+    /// raised as a terminal dialog unless an approval or a question stands, and
     /// the submit nothing acknowledged yet was taken up.
     pub(super) fn open_sign_in_confirmation(
         &mut self,

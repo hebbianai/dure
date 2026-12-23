@@ -35,7 +35,7 @@
 //! those its own watch raises for this computer's terminal agents
 //! (`watch.rs`). On the rows no screen holds, while a paired phone looks,
 //! its catalog shows what each of those agents' Hosts showed in the last two
-//! passes: its state and the approval it waits on, and when a turn the hub
+//! passes: its state, the approval or question it waits on, and when a turn the hub
 //! saw move ended or began. Beside them it says what recovery does for the
 //! agent, from recovery's records (`live_states.rs`).
 //!
@@ -67,6 +67,7 @@ mod inbox_wakes;
 mod kept_boxes;
 mod kept_file;
 mod kept_layout;
+mod library_troubles;
 mod live_states;
 mod local_box;
 mod mutes;
@@ -134,6 +135,7 @@ use home::{Adoption, HomeOwner, HomeState, HostedIdentity, HubHome};
 use kept_boxes::{BoxesOfPhones, KeptBoxes};
 use kept_file::Switch;
 use kept_layout::KeptLayout;
+pub(crate) use library_troubles::record_library_troubles;
 pub(crate) use live_states::LiveStates;
 use local_box::NudgedConversations;
 use registrations::Registrations;
@@ -709,6 +711,7 @@ impl Hosting {
             live_states: true,
             recovery,
             reads: None,
+            questions: Default::default(),
         }
     }
 }

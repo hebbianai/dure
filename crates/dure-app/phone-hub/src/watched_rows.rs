@@ -3,7 +3,7 @@
 //!
 //! While no screen holds a row, the catalog serves from here the approval
 //! the agent waits on, which Allow once and Deny on its alert answer (S3
-//! design 5.5). In a build that lists `live_states.v1` it serves the row's
+//! design 5.5), or the question it asks. In a build that lists `live_states.v1` it serves the row's
 //! state and its last activity time too, by the same rule the desktop runs
 //! (`row_state`). A row the attached screen's published layout seats is the
 //! screen's, whole: nothing here is merged into it. Once the screen leaves,
@@ -43,6 +43,7 @@ use dure_hub_protocol::catalog::{
     HubCatalogEntry, SessionApproval, SessionApprovalRequest, SessionPresentation,
 };
 use dure_hub_protocol::push::PushId;
+use dure_hub_protocol::question::SessionQuestion;
 use hmux_session_protocol::{
     AgentApprovalRequest, AgentRuntimeAttention, AgentRuntimeLifecycle,
     is_program_status_format_char,
@@ -98,6 +99,8 @@ struct Row {
     activity_at_ms: Option<u64>,
     /// The request Allow once and Deny answer, as that reading holds it.
     approval: Option<SessionApproval>,
+    /// The question it waits on, as that reading holds it.
+    question: Option<SessionQuestion>,
     /// The attached screen held the row at that reading.
     screen_held: bool,
     /// How many layouts a screen had published by that reading: if it moved
@@ -122,6 +125,8 @@ pub struct Read<'a> {
     /// The request it holds that Allow once and Deny answer ([`pending`],
     /// [`approval`]).
     pub approval: Option<SessionApproval>,
+    /// The question it holds ([`crate::questions::question`]).
+    pub question: Option<SessionQuestion>,
     pub now_ms: u64,
 }
 
@@ -326,6 +331,7 @@ impl WatchedRows {
                 }
                 row.read_at_ms = read.now_ms;
                 row.approval = read.approval;
+                row.question = read.question;
                 row.screen_held = screen_held;
                 row.publishes = screen.publishes;
                 row.order = order;
@@ -356,6 +362,7 @@ impl WatchedRows {
                 read_at_ms: read.now_ms,
                 activity_at_ms,
                 approval: read.approval,
+                question: read.question,
                 screen_held,
                 publishes: screen.publishes,
                 order,
@@ -585,14 +592,14 @@ impl WatchedRows {
 
     /// Gives each of this box's `rows` that `screen` does not hold what its
     /// Host showed, from a fresh reading of the row's own Host generation:
-    /// the approval it waits on, and with `states` its state, the flags
+    /// the approval or the question it waits on, and with `states` its state, the flags
     /// beside it and its last activity time, when the reading is of that
     /// generation by its own word too. Beside a state, `recovery` says
     /// whether recovery is moving its sign-out, counted from the readers'
     /// first sight of it, and when recovery continues it. With the backend's
     /// `marks`, a row with a state says how far it was read in that
     /// generation ([`read_of`]). Without states, a row whose reading holds
-    /// no approval is left as it is. `screen` is read with the layout the
+    /// neither is left as it is. `screen` is read with the layout the
     /// rows were presented by.
     pub fn serve(
         &self,
@@ -616,13 +623,14 @@ impl WatchedRows {
                 continue;
             };
             let states = states && watched.reading.terminal_epoch == row.terminal_epoch;
-            if !states && watched.approval.is_none() {
+            if !states && watched.approval.is_none() && watched.question.is_none() {
                 continue;
             }
             let presentation = row
                 .presentation
                 .get_or_insert_with(SessionPresentation::default);
             presentation.approval.clone_from(&watched.approval);
+            presentation.question.clone_from(&watched.question);
             if !states {
                 continue;
             }
@@ -680,6 +688,14 @@ pub fn pending<'a>(
     request.is_valid().then_some((attention_id, request))
 }
 
+/// `text` without the characters that only format it (Unicode Cf), so no Host
+/// can reorder what a person reads.
+pub(crate) fn shown(text: &str) -> String {
+    text.chars()
+        .filter(|&character| !is_program_status_format_char(character))
+        .collect()
+}
+
 /// What the desktop publishes of the valid `request` the Host holds as
 /// `attention_id` (`pendingApproval` in `src/lib/agents/approvalRequest.ts`):
 /// the tool, the summary, the choices that can be given now and the dialog
@@ -689,11 +705,6 @@ pub fn pending<'a>(
 /// `AgentApprovalRequest::is_valid` holds the desktop's bounds.
 #[must_use]
 pub fn approval(attention_id: &str, request: &AgentApprovalRequest) -> SessionApproval {
-    let shown = |text: &str| -> String {
-        text.chars()
-            .filter(|&character| !is_program_status_format_char(character))
-            .collect()
-    };
     let tool_name = shown(&request.tool_name);
     let summary = shown(&request.summary);
     let whole = request.whole && tool_name == request.tool_name && summary == request.summary;

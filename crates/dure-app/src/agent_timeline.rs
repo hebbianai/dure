@@ -401,6 +401,9 @@ pub enum AgentPromptStateV1 {
 mod prompt_take_up;
 pub use prompt_take_up::waiting_prompts;
 
+mod failed_turn_resend;
+pub use failed_turn_resend::failed_turn_holds_only_its_message;
+
 mod conversation_summary;
 pub use conversation_summary::{
     AGENT_CONVERSATION_SUMMARY_EVIDENCE_KIND_V1, AgentCompactionTriggerV1,

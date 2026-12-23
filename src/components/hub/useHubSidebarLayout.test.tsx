@@ -280,6 +280,29 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		expect(approval()).toBeUndefined();
 	});
 
+	/** #2011: the phone's alert says what the agent asks. */
+	it("publishes the Host's pending question and drops it once answered", () => {
+		const questionRequest = {
+			questions: [{ question: "Which database?", options: [{ label: "PostgreSQL" }, { label: "SQLite" }] }],
+		};
+		const waiting = {
+			terminalEpoch: "terminal-1", revision: "4", observedThroughOutputSeq: "9",
+			lifecycle: "running", activity: "waiting", attention: "input_required",
+			attentionId: "attention-8", source: "provider_event", questionRequest,
+		} as const;
+		useStore.setState({ sessionAgentRuntimeState: { [agent.sessionId]: waiting } });
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const question = () => lastSent(send).placements["hmux-1"].presentation?.question;
+		expect(question()).toEqual({ attentionId: "attention-8", request: questionRequest });
+		act(() => useStore.setState({
+			sessionAgentRuntimeState: {
+				[agent.sessionId]: { ...waiting, revision: "5", activity: "working", attention: "none", attentionId: undefined, questionRequest: undefined },
+			},
+		}));
+		expect(question()).toBeUndefined();
+	});
+
 	/** #882: the phone says a dialog is open in the agent's terminal while
 	 * the Host waits on one, and drops it once the dialog is answered. */
 	it("publishes the Host's wait for a terminal dialog and drops it once answered", () => {
