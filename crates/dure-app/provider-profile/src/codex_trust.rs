@@ -17,6 +17,11 @@ pub(crate) fn settings_file(path: &Path) -> TrustFile<'_> {
         path,
         name: "Codex settings",
         max_bytes: MAX_CONFIG_BYTES,
+        takes_entries: |source| {
+            // One more table finds no place where `projects` is written inline.
+            std::str::from_utf8(source)
+                .is_ok_and(|source| parse(&format!("{source}\n[projects.\"\"]\n")).is_ok())
+        },
     }
 }
 
@@ -71,6 +76,9 @@ pub(crate) fn trust_folder(config: &Path, folder: &str) -> Result<bool, String> 
             .as_table_mut()
             .ok_or("a Codex project is not a table")?
             .insert(LEVEL.into(), "trusted".into());
+        if source.lines().any(|line| names(line, folder)) {
+            return only(with_level(source, folder), &wanted).map(Some);
+        }
         let gap = match source {
             "" => "",
             source if source.ends_with('\n') => "\n",
@@ -108,6 +116,21 @@ pub(crate) fn untrust_folder(config: &Path, folder: &str) -> Result<bool, String
     })
 }
 
+/// `source` with the trust line right below this folder's own header.
+fn with_level(source: &str, folder: &str) -> String {
+    source
+        .split_inclusive('\n')
+        .flat_map(|line| {
+            let level = match (names(line, folder), line.ends_with('\n')) {
+                (false, _) => "",
+                (true, true) => "trust_level = \"trusted\"\n",
+                (true, false) => "\ntrust_level = \"trusted\"\n",
+            };
+            [line, level]
+        })
+        .collect()
+}
+
 /// `source` without the trust line below this folder's own header, and without
 /// that header when nothing else is below it.
 fn without_level(source: &str, folder: &str, emptied: bool) -> String {
@@ -139,7 +162,8 @@ fn names(line: &str, folder: &str) -> bool {
 /// `next` when it says exactly what `wanted` does. An entry written in another
 /// shape, such as an inline table, is left to the person.
 fn only(next: String, wanted: &Table) -> Result<String, String> {
-    let mut said = parse(&next)?;
+    const KEPT: &str = "Codex settings keep this folder in a way Dure doesn't edit";
+    let mut said = parse(&next).map_err(|_| KEPT)?;
     let mut wanted = wanted.clone();
     for document in [&mut said, &mut wanted] {
         if projects(document)?.is_empty() {
@@ -149,7 +173,7 @@ fn only(next: String, wanted: &Table) -> Result<String, String> {
     if said == wanted {
         Ok(next)
     } else {
-        Err("Codex settings keep this folder in a way Dure doesn't edit".into())
+        Err(KEPT.into())
     }
 }
 

@@ -23,6 +23,12 @@ pub(crate) struct TrustFile<'a> {
     pub(crate) path: &'a Path,
     pub(crate) name: &'static str,
     pub(crate) max_bytes: u64,
+    /// Whether an entry can be added to these contents.
+    pub(crate) takes_entries: fn(&[u8]) -> bool,
+}
+
+pub(crate) fn is_json(source: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(source).is_ok()
 }
 
 impl TrustFile<'_> {
@@ -34,16 +40,7 @@ impl TrustFile<'_> {
             && matches!(read_settings_file(self.path), Ok(Some((source, generation)))
                 if source.len() as u64 <= self.max_bytes
                     && generation.link_count == 1
-                    && self.is_document(&source))
-    }
-
-    /// JSON, but for a provider that keeps TOML.
-    fn is_document(self, source: &[u8]) -> bool {
-        if self.path.extension().is_some_and(|kind| kind == "toml") {
-            std::str::from_utf8(source).is_ok_and(|text| text.parse::<toml::Table>().is_ok())
-        } else {
-            serde_json::from_slice::<Value>(source).is_ok()
-        }
+                    && (self.takes_entries)(&source))
     }
 
     /// `edit` for settings that aren't JSON: `change` makes the next text of the
@@ -136,6 +133,7 @@ impl TrustFile<'_> {
             path,
             name,
             max_bytes,
+            takes_entries: _,
         } = self;
         let Some(before) = read_settings_file(path)? else {
             return Ok(false);

@@ -372,6 +372,7 @@ pub(crate) fn settings_file(path: &Path) -> TrustFile<'_> {
         path,
         name: "agy settings",
         max_bytes: MAX_SETTINGS_BYTES,
+        takes_entries: crate::trust_file::is_json,
     }
 }
 

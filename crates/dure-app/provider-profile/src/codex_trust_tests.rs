@@ -62,6 +62,18 @@ fn what_else_the_person_keeps_about_the_folder_stays() {
     assert_eq!(untrust_folder(&on.path, &on.folder), Ok(true));
     assert!(on.text().ends_with("]\nnote = 1 # mine\n"), "{}", on.text());
     assert_eq!(on.trusted(), Ok(false));
+
+    // An answer goes below the header that is there, on its last line too.
+    let kept = format!("{}\n[tui]\nb = 2\n", on.text());
+    let header = on.text().replace("\nnote = 1 # mine\n", "");
+    for source in [kept, header] {
+        std::fs::write(&on.path, &source).unwrap();
+        assert!(settings_file(&on.path).takes_edits());
+        assert_eq!(trust_folder(&on.path, &on.folder), Ok(true), "{source}");
+        assert_eq!(on.trusted(), Ok(true));
+        let left = on.text().replace("trust_level = \"trusted\"\n", "");
+        assert_eq!(left.trim_end(), source.trim_end());
+    }
 }
 
 #[test]
@@ -82,6 +94,13 @@ fn another_answer_or_shape_is_left_as_it_is() {
     std::fs::write(&on.path, &inline).unwrap();
     assert!(untrust_folder(&on.path, &on.folder).is_err());
     assert_eq!(on.text(), inline);
+    // Nobody is asked for an answer that could not be kept.
+    let other = "projects = { \"/theirs\" = { trust_level = \"trusted\" } }\n";
+    std::fs::write(&on.path, other).unwrap();
+    assert_eq!(on.trusted(), Ok(false));
+    assert!(!settings_file(&on.path).takes_edits());
+    assert!(trust_folder(&on.path, &on.folder).is_err());
+    assert_eq!(on.text(), other);
 }
 
 /// As Codex 0.179.0 does: the folder, the top of its checkout, the main folder.

@@ -651,7 +651,7 @@ export const agents: Record<string, string> = {
 	"agents.folderTrust.effect": "之后 {provider} 可以读取、更改和运行此文件夹中的内容。",
 	"agents.folderTrust.effectAntigravity": "之后 Antigravity 可以读取、更改和运行此文件夹以及 Dure 为它创建的工作树中的内容，这台电脑上你的其他 Antigravity 账户也一样。对于其中的其他文件夹，它会再次询问。",
 	"agents.folderTrust.effectClaude": "之后 Claude Code 可以读取、更改和运行此文件夹、其中的文件夹及其工作树中的内容，这台电脑上你的其他 Claude 账户也一样。对于其中的其他 Git 仓库，它会再次询问。",
-	"agents.folderTrust.effectCodex": "之后 Codex 可以读取、更改和运行此文件夹中的内容。如果它是 Git 仓库，也包括其中的文件夹及其工作树。对于其他文件夹，它会再次询问。用你自己的登录作答时，也适用于这台电脑上你的 Codex 账户。",
+	"agents.folderTrust.effectCodex": "之后 Codex 可以读取、更改和运行此文件夹中的内容。如果它是 Git 仓库或工作树，也包括其中的文件夹。如果是仓库，还包括它的工作树。对于其他文件夹，它会再次询问。用你自己的登录作答时，也适用于这台电脑上你的 Codex 账户。",
 	"agents.folderTrust.goneTitle": "{agent} 无法启动",
 	"agents.folderTrust.goneEffect": "此次启动所用的账户已被移除或重新登录。请结束此次启动，然后重新启动智能体。",
 	"agents.folderTrust.endStart": "结束此次启动",

@@ -828,7 +828,7 @@ export const en: Record<string, string> = {
   "home.folderAsk.effect": "{provider} can then read, change and run what is in this folder.",
   "home.folderAsk.effectAntigravity": "Antigravity can then read, change and run what is in this folder and in the worktrees Dure makes of it, for your other Antigravity accounts on that computer too. It asks again for other folders inside it.",
   "home.folderAsk.effectClaude": "Claude Code can then read, change and run what is in this folder, the folders inside it and its worktrees, for your other Claude accounts on that computer too. It asks again for other Git repositories inside it.",
-  "home.folderAsk.effectCodex": "Codex can then read, change and run what is in this folder. If it is a Git repository, that includes the folders inside it and its worktrees. It asks again for other folders. An answer for your own login also counts for your Codex accounts on that computer.",
+  "home.folderAsk.effectCodex": "Codex can then read, change and run what is in this folder. If it is a Git repository or a worktree, that includes the folders inside it. For a repository, it includes its worktrees too. It asks again for other folders. An answer for your own login also counts for your Codex accounts on that computer.",
   "home.folderAsk.goneTitle": "{agent} can't start",
   "home.folderAsk.goneEffect": "The account for this start was removed or signed in again since. End this start, then start the agent again.",
   "home.folderAsk.endStart": "End this start",

@@ -418,7 +418,7 @@ export const ko: Record<string, string> = {
   "home.folderAsk.effect": "{provider}가 이 폴더에 있는 것을 읽고, 바꾸고, 실행할 수 있게 됩니다.",
   "home.folderAsk.effectAntigravity": "Antigravity가 이 폴더와 Dure가 만드는 이 폴더의 워크트리에 있는 것을 읽고, 바꾸고, 실행할 수 있게 됩니다. 그 컴퓨터의 다른 Antigravity 계정에도 적용됩니다. 안쪽의 다른 폴더는 다시 묻습니다.",
   "home.folderAsk.effectClaude": "Claude Code가 이 폴더와 그 안쪽 폴더, 이 폴더의 워크트리에 있는 것을 읽고, 바꾸고, 실행할 수 있게 됩니다. 그 컴퓨터의 다른 Claude 계정에도 적용됩니다. 안쪽의 다른 Git 저장소는 다시 묻습니다.",
-  "home.folderAsk.effectCodex": "Codex가 이 폴더에 있는 것을 읽고, 바꾸고, 실행할 수 있게 됩니다. Git 저장소라면 그 안쪽 폴더와 워크트리에도 적용됩니다. 다른 폴더는 다시 묻습니다. 내 기본 로그인으로 답하면 그 컴퓨터의 Codex 계정에도 적용됩니다.",
+  "home.folderAsk.effectCodex": "Codex가 이 폴더에 있는 것을 읽고, 바꾸고, 실행할 수 있게 됩니다. Git 저장소나 워크트리라면 그 안쪽 폴더에도 적용됩니다. 저장소라면 그 워크트리에도 적용됩니다. 다른 폴더는 다시 묻습니다. 내 기본 로그인으로 답하면 그 컴퓨터의 Codex 계정에도 적용됩니다.",
   "home.folderAsk.goneTitle": "{agent} 에이전트를 시작할 수 없습니다",
   "home.folderAsk.goneEffect": "이 시작에 쓰려던 계정이 그 사이 제거되었거나 다시 로그인되었습니다. 이 시작을 끝낸 뒤 에이전트를 다시 시작하세요.",
   "home.folderAsk.endStart": "이 시작 끝내기",

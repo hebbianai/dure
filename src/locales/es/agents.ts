@@ -650,7 +650,7 @@ export const agents: Record<string, string> = {
 	"agents.folderTrust.effect": "{provider} podrá leer, cambiar y ejecutar lo que hay en esta carpeta.",
 	"agents.folderTrust.effectAntigravity": "Antigravity podrá leer, cambiar y ejecutar lo que hay en esta carpeta y en los worktrees que Dure cree de ella, también con tus otras cuentas de Antigravity en este equipo. Vuelve a preguntar por otras carpetas que contiene.",
 	"agents.folderTrust.effectClaude": "Claude Code podrá leer, cambiar y ejecutar lo que hay en esta carpeta, en las que contiene y en sus worktrees, también con tus otras cuentas de Claude en este equipo. Vuelve a preguntar por otros repositorios Git que contiene.",
-	"agents.folderTrust.effectCodex": "Codex podrá leer, cambiar y ejecutar lo que hay en esta carpeta. Si es un repositorio Git, también lo que hay en las carpetas que contiene y en sus worktrees. Vuelve a preguntar por otras carpetas. Si respondes con tu propio inicio de sesión, también vale para tus cuentas de Codex en este equipo.",
+	"agents.folderTrust.effectCodex": "Codex podrá leer, cambiar y ejecutar lo que hay en esta carpeta. Si es un repositorio Git o un worktree, también lo que hay en las carpetas que contiene. Si es un repositorio, también en sus worktrees. Vuelve a preguntar por otras carpetas. Si respondes con tu propio inicio de sesión, también vale para tus cuentas de Codex en este equipo.",
 	"agents.folderTrust.goneTitle": "{agent} no puede iniciarse",
 	"agents.folderTrust.goneEffect": "La cuenta de este inicio se quitó o volvió a iniciar sesión. Finaliza este inicio y vuelve a iniciar el agente.",
 	"agents.folderTrust.endStart": "Finalizar este inicio",

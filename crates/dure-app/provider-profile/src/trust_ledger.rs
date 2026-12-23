@@ -291,6 +291,7 @@ fn file(path: &Path) -> TrustFile<'_> {
         path,
         name: "Dure's trust ledger entries",
         max_bytes: MAX_LEDGER_BYTES,
+        takes_entries: crate::trust_file::is_json,
     }
 }
 
