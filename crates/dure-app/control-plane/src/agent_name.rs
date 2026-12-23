@@ -42,7 +42,7 @@ struct SetBodyV1 {
 
 /// Renames the Agent, and answers with what it is called now: its name as kept
 /// (`AgentNameInputV1`), or what [`called`] says after one was taken back or
-/// an initial one did not count.
+/// an initial one did not count: null for an Agent that is not registered yet.
 pub(crate) async fn set(state: &ServiceState, body: &Value) -> Result<Value, BackendDispatchError> {
     // Not the generic code: from that the app knows a backend too old for
     // `initial` or a null name (v0.3.28, `agentNameSync.ts`).

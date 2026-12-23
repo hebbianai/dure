@@ -359,8 +359,8 @@ async function folderAnswered(
 /** The backend takes the agent a new one reports to for the one who named it.
  * A person did, and only a person changes that name, so it is recorded as
  * theirs once the start is planned and before it launches. A name that is kept
- * already stands. The agent runs under the name either way: a backend that
- * can't record this, or refuses the plan, says so in the start itself. */
+ * already stands. The start itself reports a refused plan. Where only this
+ * can't be recorded, the agent runs under the name as one an agent gave. */
 async function claimPlannedName({ body, route }: PreparedNewAgent) {
 	const { name, parentClaim } = body;
 	if (!name || !parentClaim) return;

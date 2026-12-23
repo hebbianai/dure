@@ -55,9 +55,10 @@ export async function requestAgentRename({ backend, requestBackend, agentId, nam
 
 /** Records a person's `--name` as theirs before the planned Run starts: with
  * `--parent` the backend takes the parent for the one who named it (#3745).
- * It never replaces a name that is kept already. A backend that can't record
- * it starts the agent under the name all the same, and so does one that can't
- * look this shell's claim up: no agent's name is ever said to be a person's. */
+ * It never replaces a name that is kept already. Where it can't be recorded, the
+ * agent starts under the name all the same, as one an agent gave. So does one
+ * on a server from any Dure pane, a person's too: a server can't look the pane
+ * up, and an agent's name must never count as a person's. */
 export async function claimPlannedName({ backend, requestBackend, agentId, name, environment = process.env }) {
   if (!localBackend(backend) && callerClaim(environment)) return;
   await requestAgentRename({ backend, requestBackend, agentId, name, called: name, environment, initial: true })
