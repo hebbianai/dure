@@ -539,7 +539,7 @@ describe("installAgentManagerLinkSync", () => {
 		const known = new Map([["new", null]]);
 		says(known);
 		await f.tick();
-		expect(take.mock.calls).toEqual([[new Map()], [known]]);
+		expect(take.mock.calls.map(([names]) => names)).toEqual([new Map(), known]);
 		await f.tick(60 * MINUTE);
 		expect(f.read).toHaveBeenCalledTimes(2);
 		stop();
