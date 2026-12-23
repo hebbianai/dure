@@ -5,7 +5,7 @@
 // providerLaunchDefaultsStoreSlice); implementations moved verbatim so update
 // and no-op semantics are unchanged.
 
-import type { AgentScheduleNotice } from "@/lib/agents/agentRuntimeStoreProjection";
+import type { ScheduleNotice } from "@/lib/ipc/dureAgentRuntimeTypes";
 import { pageWork } from "@/lib/workspace/performance/pageWork";
 import type { AgentRuntimeLaunchPresentation } from "@/lib/agents/agentRuntimeLaunchPresentation";
 import {
@@ -44,6 +44,9 @@ export function hasSessionAgentRuntimeObservation(
 		Object.values(observers).includes(state.terminalEpoch)
 	);
 }
+
+type AgentScheduleNotice = ScheduleNotice &
+	Pick<AgentRuntimeLaunchPresentation, "ownerKey" | "selectionRevision" | "routeAuthority">;
 
 export interface SessionRuntimeStoreSlice {
 	// runtime (not persisted)

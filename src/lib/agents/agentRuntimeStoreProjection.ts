@@ -1,16 +1,12 @@
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
-import type { ScheduleNotice } from "@/lib/ipc/dureAgentRuntimeTypes";
 import { withAgentPinCarried } from "@/lib/agents/agentPin";
-import { type AgentRuntimeLaunchPresentation, projectAgentRuntimeLaunchPresentation } from "@/lib/agents/agentRuntimeLaunchPresentation";
+import { projectAgentRuntimeLaunchPresentation } from "@/lib/agents/agentRuntimeLaunchPresentation";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import type { AgentRuntimeActionProjectionV1 } from "@/lib/agents/agentRuntimeProfileSwitch";
 import type { useStore } from "@/store";
 import type { Agent } from "@/types";
 
 type AgentRuntimeStoreState = ReturnType<typeof useStore.getState>;
-
-export type AgentScheduleNotice = ScheduleNotice &
-	Pick<AgentRuntimeLaunchPresentation, "ownerKey" | "selectionRevision" | "routeAuthority">;
 
 /** Work can show the same agent id on two backends. Keep each warning
  * with its own selection, including on a reconnect to the same terminal. */
