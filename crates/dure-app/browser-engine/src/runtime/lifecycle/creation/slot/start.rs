@@ -159,7 +159,7 @@ impl BrowserRuntime {
         .await
     }
 
-    pub async fn attach_shared_from(
+    pub(crate) async fn attach_shared_from(
         &self,
         source: &BrowserRuntime,
         instance: &BrowserInstanceId,

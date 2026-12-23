@@ -82,7 +82,7 @@ impl BrowserRuntime {
     }
 
     /// The caller retains this resource before the first native child starts.
-    pub async fn initialize(
+    pub(crate) async fn initialize(
         &self,
         config: &NativeBrowserEngineConfig,
         profile: Option<&dure_app::BrowserProfileSpecV1>,
