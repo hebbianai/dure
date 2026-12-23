@@ -78,24 +78,25 @@ fn listed(info: &WindowInfo) -> Option<Listed> {
     }
 }
 
+/// The system's list of windows as it hands it over, one dictionary a
+/// window, from the front to the back.
+fn copied(option: u32, relative_to: u32) -> Vec<Retained<WindowInfo>> {
+    // SAFETY: the system hands over one reference to a new array, or null.
+    // A `CFArray` of `CFDictionary` is an `NSArray` of `NSDictionary`.
+    let windows: Option<Retained<NSArray<WindowInfo>>> =
+        unsafe { Retained::from_raw(CGWindowListCopyWindowInfo(option, relative_to).cast()) };
+    windows.map(|windows| windows.to_vec()).unwrap_or_default()
+}
+
 /// The windows on screen under the window `above`, from the front to the
 /// back. The system gives their owners, layers and frames to any app, with
 /// or without its permission to see what they show.
 pub(super) fn under(above: u32) -> Vec<Listed> {
     let option = ON_SCREEN_ONLY | ON_SCREEN_BELOW_WINDOW | EXCLUDE_DESKTOP_ELEMENTS;
-    // SAFETY: the system hands over one reference to a new array, or null.
-    // A `CFArray` of `CFDictionary` is an `NSArray` of `NSDictionary`.
-    let windows: Option<Retained<NSArray<WindowInfo>>> =
-        unsafe { Retained::from_raw(CGWindowListCopyWindowInfo(option, above).cast()) };
-    windows
-        .map(|windows| {
-            windows
-                .to_vec()
-                .iter()
-                .filter_map(|info| listed(info))
-                .collect()
-        })
-        .unwrap_or_default()
+    copied(option, above)
+        .iter()
+        .filter_map(|info| listed(info))
+        .collect()
 }
 
 /// Whether the system lets this app see other apps' windows, asking nobody.
@@ -144,4 +145,28 @@ pub(super) fn screencapture(what: &[String], path: &Path) -> Result<bool, String
         .status()
         .map_err(|error| format!("screencapture_spawn_failed: {error}"))?;
     Ok(status.success() && path.exists())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The system's own calls, made as the app makes them, over whatever
+    /// this machine shows: nothing at all where the test runs with no
+    /// screen. They ask nobody and show nothing.
+    #[test]
+    fn every_window_the_system_lists_is_read() {
+        let all = copied(ON_SCREEN_ONLY, 0);
+        let read: Vec<Listed> = all.iter().filter_map(|info| listed(info)).collect();
+        assert_eq!(read.len(), all.len());
+        for window in &read {
+            assert!(window.id > 0, "{window:?}");
+            assert!(window.width >= 0.0 && window.height >= 0.0, "{window:?}");
+        }
+        // Under the one in front: never that window itself.
+        if let Some(front) = read.first() {
+            assert!(under(front.id).iter().all(|window| window.id != front.id));
+        }
+        let _ = allowed();
+    }
 }

@@ -1109,6 +1109,19 @@ mod tests {
                 );
             }
         }
+        // None is a command only full windows may call: the app's check of
+        // those lets the box's own calls through.
+        for command in [
+            "quick_message_capture_target",
+            "quick_message_capture",
+            "quick_message_capture_ask",
+            "quick_message_capture_settings",
+        ] {
+            assert!(
+                !crate::full_window::FULL_WINDOW_COMMANDS.contains(&command),
+                "{command}"
+            );
+        }
         // Where the system takes no picture the box hears so, and shows no
         // button. A test's window is none the system could take one under.
         #[cfg(not(target_os = "macos"))]

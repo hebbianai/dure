@@ -23,6 +23,7 @@ export function usePromptAttachments<Kept extends DraftFile = DroppedFilePayload
 	onError,
 	onAttach,
 	onReadyToSubmit,
+	accepts,
 	keep = (payload) => payload as Kept,
 }: {
 	attachments: Kept[];
@@ -32,6 +33,8 @@ export function usePromptAttachments<Kept extends DraftFile = DroppedFilePayload
 	onError: (error: string) => void;
 	onAttach?: () => void;
 	onReadyToSubmit?: () => void;
+	/** Whether the draft still takes a file read just now. Not said: it does. */
+	accepts?: () => boolean;
 	keep?: (payload: DroppedFilePayload, file: File) => Kept;
 }) {
 	const capture = useRef<{ pending: number; submitRequested: boolean } | null>(null);
@@ -75,7 +78,7 @@ export function usePromptAttachments<Kept extends DraftFile = DroppedFilePayload
 		);
 	}
 	function add(files: Kept[]) {
-		if (!files.length) return;
+		if (!files.length || accepts?.() === false) return;
 		let added: Kept[];
 		try {
 			added = draftFilesToAdd(latest.current, files);
@@ -97,6 +100,8 @@ export function usePromptAttachments<Kept extends DraftFile = DroppedFilePayload
 			ticket.submitRequested = true;
 			return true;
 		},
+		/** Whether a Send deferred so still waits for a file on its way. */
+		submitHeld: () => capture.current?.submitRequested === true,
 		clear() {
 			capture.current = scope === null ? null : { pending: 0, submitRequested: false };
 			setAttachments([]);

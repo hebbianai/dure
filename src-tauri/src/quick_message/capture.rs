@@ -90,10 +90,10 @@ fn ordinary(window: &Listed) -> bool {
 
 /// In points: a window taller than this is no bar. An app in full screen
 /// keeps its title bar as a window of its own in front of the one it belongs
-/// to, 72 points high on macOS 15 and 68 on 26 and 27; a toolbar under it
-/// still fits.
+/// to, 72 points high on macOS 15 and 68 on 26 and 27 where it holds a title
+/// alone; an app's toolbar, tabs and other bars come on top of that.
 #[cfg(any(target_os = "macos", test))]
-const BAR: f64 = 120.0;
+const BAR: f64 = 200.0;
 
 /// Whether `bar` is the bar of `window`: the same app's, as wide, no taller
 /// than a bar, and laid along its top.
@@ -109,15 +109,32 @@ fn bar_of(bar: &Listed, window: &Listed) -> bool {
 }
 
 /// The window a person would call the one in front: the first ordinary one,
-/// or the window right behind it whose bar that is.
+/// or the window behind it whose bar that is. Another of the app's windows,
+/// such as a sheet, may lie between the two.
 #[cfg(any(target_os = "macos", test))]
 fn in_front(listed: &[Listed]) -> Option<&Listed> {
-    let mut ordinary = listed.iter().filter(|window| ordinary(window));
-    let first = ordinary.next()?;
-    match ordinary.next() {
-        Some(behind) if bar_of(first, behind) => Some(behind),
-        _ => Some(first),
-    }
+    let at = listed.iter().position(ordinary)?;
+    let first = &listed[at];
+    listed[at + 1..]
+        .iter()
+        .find(|window| ordinary(window) && bar_of(first, window))
+        .or(Some(first))
+}
+
+/// Takes with the box out of the way, and brings it back whatever happened:
+/// a box left out of the way is one the person no longer sees. What the
+/// taking said comes first, then what bringing it back did.
+#[cfg(any(target_os = "macos", test))]
+fn out_of_the_way<T>(
+    away: impl FnOnce() -> Result<(), String>,
+    take: impl FnOnce() -> Result<T, String>,
+    back: impl FnOnce() -> Result<(), String>,
+) -> Result<T, String> {
+    let taken = away().and_then(|()| take());
+    let back = back();
+    let taken = taken?;
+    back?;
+    Ok(taken)
 }
 
 /// Whether a picture may be tried now, or why not. `said`: what the system
@@ -328,13 +345,63 @@ mod tests {
         let small = listed(4, 0, 400.0, 300.0);
         let big = listed(5, 0, 1200.0, 900.0);
         assert_eq!(in_front(&[small.clone(), big]), Some(&small));
-        // also one as wide along the same top that is taller than any bar,
+        // also one as wide along the same top that is taller than any bar.
         let half = at_the_corner(6, 1440.0, 450.0);
         let whole = at_the_corner(7, 1440.0, 875.0);
         assert_eq!(in_front(&[half.clone(), whole.clone()]), Some(&half));
-        // and a bar is the bar of the window right behind it only.
-        let between = listed(8, 0, 500.0, 400.0);
-        assert_eq!(in_front(&[bar.clone(), between, document]), Some(&bar));
+        // A bar with a toolbar and tabs in it is still its window's bar,
+        let tall_bar = at_the_corner(8, 1280.0, 130.0);
+        assert_eq!(in_front(&[tall_bar, document.clone()]), Some(&document));
+        // and so is one with a sheet of the app between it and its window.
+        let sheet = listed(9, 0, 500.0, 400.0);
+        assert_eq!(
+            in_front(&[bar.clone(), sheet, document.clone()]),
+            Some(&document)
+        );
+    }
+
+    #[test]
+    fn the_box_comes_back_whatever_became_of_the_picture() {
+        use std::cell::RefCell;
+        let done = RefCell::new(Vec::new());
+        let step = |name: &'static str, result: Result<(), String>| {
+            done.borrow_mut().push(name);
+            result
+        };
+        let ran = || std::mem::take(&mut *done.borrow_mut());
+        let no = |why: &str| Err(why.to_owned());
+
+        let taken = out_of_the_way(
+            || step("away", Ok(())),
+            || step("take", Ok(())).map(|()| 7),
+            || step("back", Ok(())),
+        );
+        assert_eq!(taken, Ok(7));
+        assert_eq!(ran(), ["away", "take", "back"]);
+        // It did not go out of the way in time: nothing is taken, and it is
+        // still asked back, for that change may yet come.
+        let taken = out_of_the_way(
+            || step("away", no("slow")),
+            || step("take", Ok(())),
+            || step("back", Ok(())),
+        );
+        assert_eq!(taken, no("slow"));
+        assert_eq!(ran(), ["away", "back"]);
+        // No picture: back all the same, and the taking's word is the one said,
+        let taken = out_of_the_way(
+            || step("away", Ok(())),
+            || step("take", no("none")),
+            || step("back", no("stuck")),
+        );
+        assert_eq!(taken, no("none"));
+        assert_eq!(ran(), ["away", "take", "back"]);
+        // and a box that did not come back is said even over a good picture.
+        let taken = out_of_the_way(
+            || step("away", Ok(())),
+            || step("take", Ok(())),
+            || step("back", no("stuck")),
+        );
+        assert_eq!(taken, no("stuck"));
     }
 
     #[test]

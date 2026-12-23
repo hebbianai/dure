@@ -9,6 +9,7 @@ import { setDesktopPlatform } from "@/test/desktopPlatform";
 import {
 	answerQuickWindow,
 	focusQuickWindow,
+	lastQuickKind,
 	quickAsks,
 	quickBoxRun,
 	quickWindow,
@@ -77,6 +78,30 @@ function slowTake() {
 		await act(async () => answer(with_));
 		await settleQuickWindow();
 	};
+}
+
+/** A file pasted into the field whose reading ends when the test says so. */
+function slowPaste() {
+	let read: (bytes: ArrayBuffer) => void = () => {};
+	const arrayBuffer = () =>
+		new Promise<ArrayBuffer>((resolve) => {
+			read = resolve;
+		});
+	const slow = { name: "notes.txt", type: "text/plain", size: 3, arrayBuffer };
+	fireEvent.paste(field(), { clipboardData: webkitClipboard({ files: [slow] }) });
+	return async () => {
+		await act(async () => read(new Uint8Array([1, 2, 3]).buffer));
+		await settleQuickWindow();
+	};
+}
+/** All the box told the main window, by kind. */
+const told = () => quickWindow.told.map((intent) => intent.kind);
+/** The box told of one file and then of one Send: that Send's number. */
+function sentWithItsFile(): number {
+	const kinds = quickAsks().map((ask) => ask.kind);
+	expect(kinds.filter((kind) => kind === "attach" || kind === "send")).toEqual(["attach", "send"]);
+	const sent = quickAsks().find((ask) => ask.kind === "send");
+	return sent?.kind === "send" ? sent.seq : 0;
 }
 
 /** The box's page is hidden, or shown again, as when its window is. */
@@ -278,42 +303,110 @@ describe("the quick message box's picture (#3098)", () => {
 		await press();
 		// Closed by the key that summons it, or by Esc.
 		await becomes("hidden");
+		expect(lastQuickKind()).toBe("closed");
 		await answer(taken);
-		expect(quickAsks().map((ask) => ask.kind)).not.toContain("attach");
-		// Shown again, it holds no file the main window never heard of.
+		// Shown again, before the main window answered: it shows no file the
+		// main window never heard of,
 		await becomes("visible");
-		await answerQuickWindow(state({ applied: { from: quickBoxRun(), seq: 0 } }));
 		expect(screen.queryByRole("img")).toBeNull();
 		expect(screen.queryByText(/^screen-/)).toBeNull();
+		// and its draft is the one the main window has: what is typed stands.
+		fireEvent.change(field(), { target: { value: "Typed at once" } });
+		await answerQuickWindow(state());
+		expect(field().value).toBe("Typed at once");
+		expect(quickAsks().map((ask) => ask.kind)).not.toContain("attach");
 	});
 
 	it("takes no file into the draft of a box the person closed while it was read", async () => {
 		await show();
-		let read: (bytes: ArrayBuffer) => void = () => {};
-		const slow = {
-			name: "notes.txt",
-			type: "text/plain",
-			size: 3,
-			arrayBuffer: () =>
-				new Promise<ArrayBuffer>((resolve) => {
-					read = resolve;
-				}),
-		};
-		fireEvent.paste(field(), { clipboardData: webkitClipboard({ files: [slow] }) });
-		await settleQuickWindow();
+		const read = slowPaste();
 		await becomes("hidden");
-		await act(async () => read(new Uint8Array([1, 2, 3]).buffer));
-		await settleQuickWindow();
-		expect(quickAsks().map((ask) => ask.kind)).not.toContain("attach");
+		await read();
 		await becomes("visible");
-		await answerQuickWindow(state({ applied: { from: quickBoxRun(), seq: 0 } }));
 		expect(screen.queryByText("notes.txt")).toBeNull();
+		fireEvent.change(field(), { target: { value: "Typed at once" } });
+		await answerQuickWindow(state());
+		expect(field().value).toBe("Typed at once");
+		expect(quickAsks().map((ask) => ask.kind)).not.toContain("attach");
 		// Read with the box on screen, the same file goes in.
 		fireEvent.paste(field(), { clipboardData: webkitClipboard({ files: [pastedFile("notes.txt", "text/plain", [1, 2, 3])] }) });
 		await act(async () => {});
 		await settleQuickWindow();
 		expect(quickAsks().map((ask) => ask.kind)).toContain("attach");
 		expect(screen.getByText("notes.txt")).toBeTruthy();
+	});
+
+	it("still sends an Enter pressed while the picture is taken where its window lost the focus meanwhile: with the picture, the box there until that Send is over", async () => {
+		await show();
+		await focusQuickWindow(true);
+		fireEvent.change(field(), { target: { value: "See this" } });
+		const answer = slowTake();
+		await press();
+		fireEvent.keyDown(field(), { key: "Enter" });
+		await settleQuickWindow();
+		await focusQuickWindow(false);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		await answer(taken);
+		const seq = sentWithItsFile();
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		// Taken in hand, it is still on its way; refused, the box closes.
+		const draft = { body: "See this", files: [], sending: true };
+		await answerQuickWindow(state({ draft, applied: { from: quickBoxRun(), seq } }));
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		const refused = { ...draft, sending: false, notice: { reason: "denied" as const } };
+		await answerQuickWindow(state({ draft: refused, applied: { from: quickBoxRun(), seq } }));
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+	});
+
+	it("closes a box that lost the focus once the picture its Send waited for was not taken, the words still the draft's", async () => {
+		await show();
+		await focusQuickWindow(true);
+		fireEvent.change(field(), { target: { value: "See this" } });
+		const answer = slowTake();
+		await press();
+		fireEvent.keyDown(field(), { key: "Enter" });
+		await settleQuickWindow();
+		await focusQuickWindow(false);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		await answer("failed");
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+		expect(quickAsks().map((ask) => ask.kind)).not.toContain("send");
+		expect(quickAsks()).toContainEqual(expect.objectContaining({ kind: "write", body: "See this" }));
+	});
+
+	it.each(["the picture is taken", "a file is read"] as const)("still sends an Enter pressed while %s where the person closed the box meanwhile: hidden, it takes that in, sends, and says only then that it closed", async (what) => {
+		await show();
+		fireEvent.change(field(), { target: { value: "See this" } });
+		const picture = what === "the picture is taken";
+		const answer = picture ? slowTake() : undefined;
+		if (picture) await press();
+		const read = picture ? undefined : slowPaste();
+		fireEvent.keyDown(field(), { key: "Enter" });
+		await settleQuickWindow();
+		await becomes("hidden");
+		expect(told()).not.toContain("closed");
+		await answer?.(taken);
+		await read?.();
+		const seq = sentWithItsFile();
+		expect(told()).not.toContain("closed");
+		// Over, sent or not: now it closed.
+		const refused = { body: "See this", files: [], sending: false, notice: { reason: "denied" as const } };
+		await answerQuickWindow(state({ draft: refused, applied: { from: quickBoxRun(), seq } }));
+		expect(lastQuickKind()).toBe("closed");
+	});
+
+	it("says it closed once the picture a hidden box's Send waited for was not taken, and sends nothing", async () => {
+		await show();
+		fireEvent.change(field(), { target: { value: "See this" } });
+		const answer = slowTake();
+		await press();
+		fireEvent.keyDown(field(), { key: "Enter" });
+		await settleQuickWindow();
+		await becomes("hidden");
+		expect(told()).not.toContain("closed");
+		await answer("failed");
+		expect(lastQuickKind()).toBe("closed");
+		expect(quickAsks().map((ask) => ask.kind)).not.toContain("send");
 	});
 
 	it("shows an image file it holds a small picture of as itself, by its name, and lets that go with the file", async () => {

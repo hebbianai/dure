@@ -63,7 +63,8 @@ export function QuickMessageBox({
 	opening = false,
 	picture,
 	onTaking,
-	showing,
+	takesIn,
+	onSendHeld,
 }: {
 	session: QuickMessageSession;
 	/** Counts the times the box was shown: each takes the focus. */
@@ -74,8 +75,12 @@ export function QuickMessageBox({
 	picture?: QuickPicturePort;
 	/** A picture is being taken for the draft, or that ended. */
 	onTaking?(on: boolean): void;
-	/** Whether the box is on screen now. Not said: it is. */
-	showing?(): boolean;
+	/** Whether the box's draft still takes what was read or taken for it:
+	 * a box the person closed takes nothing more. Not said: it does. */
+	takesIn?(): boolean;
+	/** A Send waits for a file or a picture on its way to the draft, or
+	 * that wait is over: the Send went, or will not go. */
+	onSendHeld?(on: boolean): void;
 }) {
 	const { mirror, state } = session;
 	const [picking, setPicking] = useState(false);
@@ -139,14 +144,8 @@ export function QuickMessageBox({
 		attachments: chips,
 		setAttachments: (next) => {
 			const now = typeof next === "function" ? next(chips) : next;
-			// What was still being read or taken when the person closed the box
-			// is not for its draft: the main window hears nothing from a closed
-			// box, and the file would show at the next showing only to go.
-			const closed = showing?.() === false;
 			const added = now.flatMap(({ dataB64, fileName, mediaType, bytes }, at) =>
-				closed || dataB64 === undefined || chips.includes(now[at] as QuickChip)
-					? []
-					: [{ fileName, mediaType, bytes, dataB64 }],
+				dataB64 === undefined || chips.includes(now[at] as QuickChip) ? [] : [{ fileName, mediaType, bytes, dataB64 }],
 			);
 			// An image shows as itself, small, once the page has drawn it so.
 			session.attach(added).forEach((id, at) => {
@@ -164,7 +163,19 @@ export function QuickMessageBox({
 		onError: setAttachError,
 		onAttach: () => setAttachError(undefined),
 		onReadyToSubmit: () => send(),
+		// What was still being read or taken when the person closed the box
+		// is not for its draft: the main window hears nothing from a closed
+		// box, and the file would show at the next showing only to go.
+		accepts: takesIn,
 		keep: (payload, file) => ({ ...payload, mediaType: file.type, bytes: file.size }),
+	});
+	// A Send that waits for a file is on its way as far as the person sees:
+	// the box's window is told while it waits, and once it went or will not.
+	const sendHeld = useRef(false);
+	useEffect(() => {
+		if (!sendHeld.current || attachments.submitHeld()) return;
+		sendHeld.current = false;
+		onSendHeld?.(false);
 	});
 	useAreaFileDrops(
 		recipient?.files && !fixed
@@ -195,7 +206,11 @@ export function QuickMessageBox({
 		// by now, they go to it with the Send, and it answers for them.
 		if (held !== undefined && (draft?.heldForWords === undefined || draft.heldForWords === now.body)) return;
 		// A file still being read goes with it: this comes back once it is in.
-		if (attachments.deferSubmit()) return;
+		if (attachments.deferSubmit()) {
+			sendHeld.current = true;
+			onSendHeld?.(true);
+			return;
+		}
 		// Files the box shows count, the main window's and its own on their way.
 		if (!now.body.trim() && (draft?.files.length ?? 0) + now.files.length === 0) return;
 		setPicking(false);

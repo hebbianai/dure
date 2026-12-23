@@ -188,3 +188,61 @@ it("takes a file its caller reads itself as a file read in: within the draft's l
 	expect(ports.onAttach).not.toHaveBeenCalled();
 	expect(screen.getByRole("status").textContent).toBe("");
 });
+
+it("leaves out a file read for a draft that no longer takes it, and says whether a Send still waits for a file", async () => {
+	let takes = true;
+	let answer: (files: DroppedFilePayload[] | null) => void = () => {};
+	const reading = () =>
+		new Promise<DroppedFilePayload[] | null>((resolve) => {
+			answer = resolve;
+		});
+	const held: boolean[] = [];
+	const submitted = vi.fn();
+	function Reader() {
+		const [attachments, setAttachments] = useState<DroppedFilePayload[]>([]);
+		const { takeRead, deferSubmit, submitHeld } = usePromptAttachments({
+			attachments, setAttachments, scope: "input", accepts: () => takes,
+			onError: ports.onError, onAttach: ports.onAttach, onReadyToSubmit: submitted,
+		});
+		return (
+			<>
+				<button type="button" onClick={() => void takeRead(reading())}>take</button>
+				<button type="button" onClick={() => deferSubmit() || submitted()}>send</button>
+				<button type="button" onClick={() => held.push(submitHeld())}>held</button>
+				<output>{attachments.map((file) => file.fileName).join(",")}</output>
+			</>
+		);
+	}
+	render(<Reader />);
+	const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+	const file = { fileName: "screen.png", dataB64: "AQI=" };
+	click("take");
+	click("held");
+	click("send");
+	click("held");
+	expect(held).toEqual([false, true]);
+	expect(submitted).not.toHaveBeenCalled();
+	// The draft takes nothing more: the file is left out, with no word of it,
+	takes = false;
+	await act(async () => answer([file]));
+	expect(screen.getByRole("status").textContent).toBe("");
+	expect(ports.onAttach).not.toHaveBeenCalled();
+	expect(ports.onError).not.toHaveBeenCalled();
+	// and the Send that waited for it waits no longer.
+	expect(submitted).toHaveBeenCalledTimes(1);
+	click("held");
+	expect(held).toEqual([false, true, false]);
+	// A draft that takes files again takes the next one.
+	takes = true;
+	click("take");
+	await act(async () => answer([file]));
+	expect(screen.getByRole("status").textContent).toBe("screen.png");
+	// A reading that came to nothing ends the wait of the Send it held.
+	click("take");
+	click("send");
+	click("held");
+	await act(async () => answer(null));
+	click("held");
+	expect(held.slice(3)).toEqual([true, false]);
+	expect(submitted).toHaveBeenCalledTimes(1);
+});

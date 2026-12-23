@@ -11,7 +11,9 @@ use objc2::msg_send;
 use objc2::runtime::AnyObject;
 use tauri::{Manager, Runtime, WebviewWindow};
 
-use super::{fit, in_front, may_try, not_taken, CaptureTarget, QuickPicture, NOT_TAKEN};
+use super::{
+    fit, in_front, may_try, not_taken, out_of_the_way, CaptureTarget, QuickPicture, NOT_TAKEN,
+};
 use crate::screen_capture::{read_png, window_number, RemoveOnDrop};
 
 mod system;
@@ -143,17 +145,19 @@ pub(super) fn take<R: Runtime>(window: &WebviewWindow<R>) -> Result<QuickPicture
         // instant, and keeps its place and the keys.
         None => {
             let (rect, points) = display(window)?;
-            let taken = set_alpha(window, 0.0).and_then(|()| {
-                std::thread::sleep(BOX_OUT_OF_THE_WAY);
-                screencapture(&["-R".to_owned(), rect], &path)
-            });
             // Back whatever happened: a change the main thread was too busy
             // to make in time is still on its way, and this one follows it.
-            let back = set_alpha(window, 1.0);
-            if !taken? {
+            let taken = out_of_the_way(
+                || set_alpha(window, 0.0),
+                || {
+                    std::thread::sleep(BOX_OUT_OF_THE_WAY);
+                    screencapture(&["-R".to_owned(), rect], &path)
+                },
+                || set_alpha(window, 1.0),
+            )?;
+            if !taken {
                 return Err(NOT_TAKEN.to_owned());
             }
-            back?;
             (CaptureTarget::Screen, points)
         }
     };
