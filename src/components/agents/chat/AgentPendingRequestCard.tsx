@@ -28,6 +28,7 @@ import {
 	parsePendingPlanApproval,
 	parsePendingQuestions,
 	parsePendingReconnect,
+	pendingRequestHeading,
 	permissionSaysMore,
 	questionSaysMore,
 } from "@/lib/agents/chat/agentPendingPresentation";
@@ -499,15 +500,7 @@ function RequestCard({
 				</span>
 				<div className="min-w-0">
 					<h3 id={headingId} className="font-medium text-foreground">
-						{planApproval
-							? t("agents.chat.planApprovalTitle")
-							: pending.request.kind === "permission"
-								? (permission.title ?? t("agents.chat.permissionRequired"))
-								: reconnect
-									? t("agents.chat.reconnect.title", {
-											connector: reconnect.connector,
-										})
-									: t("agents.chat.questionRequired")}
+						{pendingRequestHeading(pending.request)}
 						{pending.request.kind === "question" && questions?.[0] && (
 							<span className="sr-only">: {questions[0].question}</span>
 						)}

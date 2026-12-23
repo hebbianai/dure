@@ -3,6 +3,7 @@ import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationCont
 import { observedProviderCommands } from "@/lib/agents/chat/observedRuntimeFacts";
 import {
 	chatSlashCommands,
+	dureCommandNamed,
 	matchSlashCommands,
 	parseSlashCommandDraft,
 	resolveSlashCommand,
@@ -122,5 +123,22 @@ describe("chat slash commands", () => {
 			name: "nope",
 		});
 		expect(resolveSlashCommand("plain text", commands)).toEqual({ kind: "text" });
+	});
+
+	it("names the one of Dure's own commands a draft asks for, where no surface runs it", () => {
+		expect(dureCommandNamed("/clear")).toBe("/clear");
+		expect(dureCommandNamed("  /Model sonnet")).toBe("/model");
+		// A provider's command, a name still being typed, a path and plain text.
+		expect(dureCommandNamed("/compact")).toBeUndefined();
+		expect(dureCommandNamed("/cle")).toBeUndefined();
+		expect(dureCommandNamed("/clear/now")).toBeUndefined();
+		expect(dureCommandNamed("clear the list")).toBeUndefined();
+		// Whichever commands a surface offers, these two are never sent on as
+		// a provider's: the box reads the same names the composer reserves.
+		const offered = chatSlashCommands(provider, { clear: false, model: false });
+		for (const draft of ["/clear", "/model"]) {
+			expect(resolveSlashCommand(draft, offered).kind).toBe("unknown");
+			expect(dureCommandNamed(draft)).toBe(draft);
+		}
 	});
 });

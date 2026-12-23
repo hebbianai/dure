@@ -234,7 +234,7 @@ export function useQuickMessageWindow(me: string): {
 			if (document.visibilityState === "visible") {
 				open("page");
 			} else {
-				now.current.flush();
+				now.current.leave();
 				goHidden();
 			}
 		};

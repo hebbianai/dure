@@ -32,7 +32,7 @@ export interface QuickTarget {
 	/** The app's agent, when the app runs it. */
 	agentId?: string;
 	/** The agent whose own composer takes the box's words, for a `prompt`
-	 * recipient. */
+	 * recipient: a terminal agent's, or a Chat agent's. */
 	prompt?: QuickPromptAgent;
 }
 
@@ -60,7 +60,9 @@ export function quickTargets(
 		 * agent's own composer; none where it shows the terminal alone, an
 		 * ended or signed-out session, or a composer the box does not run,
 		 * and none for an agent whose Host has finished no turn or whose
-		 * draft left this window. */
+		 * draft left this window. A Chat agent's column shows its Chat
+		 * composer: none once its runtime ended, or while nothing says how it
+		 * is and the box does not write to it already. */
 		promptOf(row: WorkListedRow): QuickPromptAgent | undefined;
 		/** The backend keeps files sent with messages. */
 		filesOn(profile: string): boolean;
