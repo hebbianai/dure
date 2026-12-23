@@ -27,9 +27,10 @@ fn the_backend_executable_stays_well_under_the_identity_bound() {
     );
 }
 
-/// A Linux debug build links its debug sections compressed (build.rs), which
-/// a backtrace must still read to name the file and line.
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
+/// A Linux debug build links its debug sections compressed (build.rs), and a
+/// macOS one leaves its line tables in the object files; a backtrace must still
+/// read them to name the function, file and line.
+#[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
 #[test]
 fn a_backtrace_still_names_the_file_and_line() {
     let (backtrace, line) = (std::backtrace::Backtrace::force_capture(), line!());
@@ -38,5 +39,9 @@ fn a_backtrace_still_names_the_file_and_line() {
     assert!(
         backtrace.contains(&here),
         "a backtrace should name {here}, and reads:\n{backtrace}"
+    );
+    assert!(
+        backtrace.contains("a_backtrace_still_names_the_file_and_line"),
+        "a backtrace should name this test's function, and reads:\n{backtrace}"
     );
 }
