@@ -467,7 +467,9 @@ it("says a working Agent was not restarted, that nothing waits, and how to resta
   expect(text.code).toBe(1);
   expect(text.stderr).toContain("agent_runtime_source_busy: Dure didn't restart this Agent, and nothing waits to " +
     "try again. The session reports work in progress");
-  expect(text.stderr).toContain("Nothing was stopped or switched.");
+  // A restart is a hibernate that wakes: it says what a hibernate didn't do.
+  expect(text.stderr).toContain("Nothing was stopped. ");
+  expect(text.stderr).not.toContain("switched");
   expect(text.stderr).toContain("Restart now, stopping its current step: dure hmux rehost start runtime-native-1 ");
   expect(text.stderr).toContain("Then publish its new session: dure hmux rehost publish agent-1 ");
   expect(text.stderr).not.toContain("Retry the original request");

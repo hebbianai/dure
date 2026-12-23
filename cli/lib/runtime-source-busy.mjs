@@ -127,11 +127,14 @@ const sourceKeptMessage = (reasonCode) => {
 
 /** Replace the transport's generic text on a busy refusal or a kept source;
  * other errors pass. `interactionProfile` is the refused source's mode, when
- * the caller knows it; `next` names one of NEXT_STEPS. */
-export function withSourceBusyGuidance(error, providerId, interactionProfile, next = "retry") {
+ * the caller knows it; `next` names one of NEXT_STEPS; `known` says what a
+ * busy refusal didn't do, for the change the caller asked: a switch unless
+ * it says otherwise (#2662). */
+export function withSourceBusyGuidance(error, providerId, interactionProfile, next = "retry",
+  known = "Nothing was stopped or switched.") {
   if (isSourceBusyRefusal(error)) {
     return { ...error, message: sourceBusyMessage({ reasonCode: error.reasonCode, providerId,
-      interactionProfile, backgroundWork: error.backgroundWork,
+      interactionProfile, backgroundWork: error.backgroundWork, known,
       next: next === "retry" && isSourceRetained(error) ? "renew" : next }) };
   }
   return isSourceRetained(error) ? { ...error, message: sourceKeptMessage(error.reasonCode) } : error;
@@ -197,10 +200,10 @@ export function withOwnLoginGuidance(error, known = "Nothing was stopped.") {
 const AFTER_LIMIT = "Run the same command again after its next turn, which it takes when it continues after " +
   "the limit resets or when you message it.";
 
-function sourceBusyMessage({ reasonCode, providerId, interactionProfile, backgroundWork, next }) {
+function sourceBusyMessage({ reasonCode, providerId, interactionProfile, backgroundWork, known, next }) {
   return [[
     REASONS[reasonCode] ?? "The session is busy or has unsent input.",
-    "Nothing was stopped or switched.",
+    known,
     reasonCode === "agent_provider_limit" ? AFTER_LIMIT : NEXT_STEPS[next],
     // Exiting and its background option exist only in Claude Code's terminal.
     ...(providerId === "claude" && interactionProfile !== "structured_protocol" &&

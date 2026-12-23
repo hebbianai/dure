@@ -21,6 +21,10 @@ interface RuntimeConvergenceOptions {
 	wait?: (milliseconds: number) => Promise<void>;
 }
 
+/** The reads an explicit change makes of a runtime still transitioning before
+ * it calls the change's outcome not confirmed. */
+export const EXPLICIT_RUNTIME_INSPECTION_LIMIT = 4;
+
 const defaultWait = (milliseconds: number) =>
 	new Promise<void>((resolve) => globalThis.setTimeout(resolve, milliseconds));
 

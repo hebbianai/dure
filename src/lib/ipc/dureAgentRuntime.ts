@@ -140,8 +140,10 @@ export class DureAgentRuntimeSourceActiveError extends Error {
 /** The backend refused a change, and a read of the runtime after it found
  * the revision the change was asked from: nothing stopped or changed, and the
  * same change can be asked again (#2662, #2877). The code, message and
- * details are the backend's. */
+ * details are the backend's; `submitted` says, across a window bridge too,
+ * that nothing it asked for still runs. */
 export class DureAgentRuntimeChangeRefusal extends DureBackendRequestError {
+	readonly submitted = false;
 	constructor(refusal: DureBackendRequestError) {
 		super(refusal.code, refusal.message, refusal.failure, refusal.details);
 		this.name = "DureAgentRuntimeChangeRefusal";
