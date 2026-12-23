@@ -49,6 +49,25 @@ fn codex(line: &str) -> Vec<u8> {
     between_rules("› ", line, "Ask Codex to do anything")
 }
 
+/// Codex with a full-width rule above its prompt and a blank row below it.
+fn codex_top_rule(line: &str) -> Vec<u8> {
+    codex_top_rule_wide(100, line)
+}
+
+fn codex_top_rule_wide(columns: usize, line: &str) -> Vec<u8> {
+    let rule = "─".repeat(columns);
+    let hint = if line.is_empty() {
+        "Ask Codex to do anything"
+    } else {
+        ""
+    };
+    format!(
+        "\x1b[?25h\x1b[H\x1b[2J\x1b[27;1H{rule}\r\n› {line}\x1b[2m{hint}\x1b[0m\r\n\r\n  a-model · ~/project\x1b[28;{}H",
+        3 + line.chars().count()
+    )
+    .into_bytes()
+}
+
 /// Pi 0.85.1 draws nothing left of its line.
 fn pi(line: &str) -> Vec<u8> {
     between_rules("", line, "")
@@ -63,7 +82,7 @@ fn open_prompt(line: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-const PROGRAMS: [Program; 5] = [
+const PROGRAMS: [Program; 6] = [
     Program {
         name: "Claude Code",
         screen: claude,
@@ -77,6 +96,11 @@ const PROGRAMS: [Program; 5] = [
     Program {
         name: "Codex",
         screen: codex,
+        at_rest: Some(b"\x1b]7501;state=idle:app=codex\x07"),
+    },
+    Program {
+        name: "Codex (top rule)",
+        screen: codex_top_rule,
         at_rest: Some(b"\x1b]7501;state=idle:app=codex\x07"),
     },
     Program {
@@ -376,6 +400,86 @@ fn an_enter_away_from_the_prompt_waits_for_the_one_the_host_knows() {
     assert!(!holds(&replay), "back at the prompt");
 }
 
+/// Codex starts the brief behind the hook list. Enter opens a detail panel
+/// before any typed turn has shown the Host the prompt (#3757).
+#[test]
+fn an_enter_in_a_startup_panel_releases_messages_at_the_first_empty_prompt() {
+    startup_panel(Navigation::Direct);
+}
+
+#[test]
+fn arrows_in_a_startup_panel_leave_no_draft_at_the_first_empty_prompt() {
+    startup_panel(Navigation::BeforeEnter);
+    startup_panel(Navigation::BetweenEscapes);
+}
+
+enum Navigation {
+    Direct,
+    BeforeEnter,
+    BetweenEscapes,
+}
+
+fn startup_panel(navigation: Navigation) {
+    use crate::local_protocol::{AgentRuntimeActivity, AgentRuntimeAttention};
+
+    let replay = TerminalReplay::new(fence(), 30, 100, TerminalReplayLimits::default()).unwrap();
+    let (mut replay, _) = provider_ready(replay);
+    let list = b"\x1b[H\x1b[2JHooks\r\n  Review hooks\r\n  Enter to review, Esc to close\x1b[3;100H\x1b[?25l";
+    draws(&mut replay, list);
+    reports(
+        &mut replay,
+        AgentRuntimeObservation::working(AgentRuntimeStateSource::ProviderEvent),
+    );
+    if matches!(navigation, Navigation::BeforeEnter) {
+        presses_uncounted_key(&mut replay);
+    }
+    presses_enter(&mut replay);
+    draws(
+        &mut replay,
+        b"\x1b[H\x1b[2JDetails\r\n  Esc to go back\x1b[?25l",
+    );
+    replay.record_controller_interrupt_request().unwrap();
+    draws(&mut replay, list);
+    if matches!(navigation, Navigation::BetweenEscapes) {
+        presses_uncounted_key(&mut replay);
+    }
+    replay
+        .apply_agent_state_report(state_report(
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::None,
+            true,
+        ))
+        .unwrap();
+    let start = Instant::now();
+    ticks_from(&mut replay, start, LONG);
+    assert!(holds(&replay), "the turn ended behind the list");
+    message_arrives(&mut replay, b"next turn", start + LONG);
+    let due = start + LONG + HELD_PROMPTS_GRACE;
+    ticks_from(&mut replay, due, Duration::ZERO);
+    assert_eq!(
+        published(&replay),
+        (Some((1, true)), Some(AgentInputReason::TerminalDialog))
+    );
+
+    replay.record_controller_interrupt_request().unwrap();
+    draws(&mut replay, &codex("a recalled line"));
+    ticks_from(&mut replay, due, LONG);
+    assert!(holds(&replay), "the prompt contains text");
+    draws(&mut replay, &codex(""));
+    draws(&mut replay, b"\x1b[?25l");
+    ticks_from(&mut replay, due + LONG, LONG);
+    assert!(holds(&replay), "the cursor is still hidden");
+    let back = due + LONG * 2;
+    draws(&mut replay, &codex(""));
+    ticks_from(&mut replay, back, TURNLESS_SUBMIT_SETTLE / 2);
+    assert!(holds(&replay), "a transient prompt is not enough");
+    ticks_from(&mut replay, back + TURNLESS_SUBMIT_SETTLE, LONG);
+    assert!(!holds(&replay), "the panel closed");
+    assert!(!replay.has_unsubmitted_controller_draft());
+    assert_eq!(published(&replay), NOTHING_HELD);
+    assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
+}
+
 /// A turn that ran at the Enter stays that turn, whenever its provider tells
 /// of it: late, after an approval in its middle, or while its end settles.
 #[test]
@@ -443,7 +547,7 @@ fn a_turn_that_ran_at_the_enter_never_counts_as_a_new_one() {
         report.turn_completion_id = Some(id.into());
         report
     };
-    let program = &PROGRAMS[4];
+    let program = &PROGRAMS[5];
     let mut replay = program.rests();
     replay
         .apply_agent_state_report(completed("turn-1"))
@@ -490,7 +594,7 @@ fn the_prompt_of_an_agent_that_exited_is_not_looked_for() {
 fn a_prompt_above_nothing_is_the_same_after_a_resize() {
     let at_the_bottom =
         |rows: u16| format!("\x1b[?25h\x1b[H\x1b[2J\x1b[{rows};1H› \x1b[{rows};3H").into_bytes();
-    let open = &PROGRAMS[4];
+    let open = &PROGRAMS[5];
     for (rows, columns, back) in [(30, 120, open_prompt("")), (24, 100, at_the_bottom(24))] {
         let mut replay = open.rests();
         open.opens_a_panel(&mut replay);
@@ -663,6 +767,98 @@ fn an_enter_before_the_agents_prompt_holds_no_brief() {
         ))
         .unwrap();
     assert!(!holds(&replay));
+}
+
+/// Answering a startup question such as Codex's hook review when the initial
+/// brief rode the launch command causes the provider's first report to be a
+/// running turn rather than rest. That Enter did not open a panel, so it must
+/// not keep holding later messages after the turn starts and finishes.
+#[test]
+fn an_enter_before_the_agents_first_turn_releases_held_messages() {
+    use crate::local_protocol::{AgentRuntimeActivity, AgentRuntimeAttention};
+
+    let mut replay =
+        TerminalReplay::new(fence(), 30, 100, TerminalReplayLimits::default()).unwrap();
+    reports(
+        &mut replay,
+        AgentRuntimeObservation::waiting(AgentRuntimeStateSource::ProcessLifecycle),
+    );
+    draws(&mut replay, b"\x1b]7501;state=working:app=codex\x07");
+    draws(&mut replay, b"\x1b[H\x1b[2JNew hooks\r\n\r\n> 1. Continue");
+    presses_enter(&mut replay);
+    assert!(holds(&replay));
+
+    let arrived = Instant::now();
+    message_arrives(&mut replay, b"follow-up message", arrived);
+    ticks_from(
+        &mut replay,
+        arrived + ENTER_OPENED_SOMETHING,
+        Duration::ZERO,
+    );
+    assert_eq!(published(&replay), (Some((1, true)), None));
+
+    // The launch-carried prompt runs as the provider's first reported turn.
+    let started = replay
+        .apply_agent_state_report(state_report(
+            AgentRuntimeActivity::Working,
+            AgentRuntimeAttention::None,
+            false,
+        ))
+        .unwrap();
+    assert!(matches!(started, AgentStateReportFold::Applied(_)));
+    assert!(
+        !holds(&replay),
+        "the first turn settles the pre-prompt Enter"
+    );
+    assert_eq!(published(&replay), NOTHING_HELD);
+
+    // Once that turn finishes at Codex's top-ruled prompt, nothing waits.
+    replay
+        .apply_agent_state_report(state_report(
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::None,
+            true,
+        ))
+        .unwrap();
+    draws(&mut replay, b"\x1b]7501;state=idle:app=codex\x07");
+    draws(&mut replay, &codex_top_rule(""));
+    ticks_from(&mut replay, arrived + HELD_PROMPTS_GRACE, Duration::ZERO);
+    assert!(!holds(&replay));
+    assert_eq!(published(&replay), NOTHING_HELD);
+}
+
+/// A top-ruled prompt (like Codex above a blank row) is learned from a typed
+/// turn, so an Enter pressed inside a panel opened without Enter still clears
+/// once the prompt returns, even after a resize.
+#[test]
+fn an_enter_away_from_a_top_ruled_prompt_waits_for_the_one_the_host_knows() {
+    let codex = &PROGRAMS[3];
+    let mut replay = codex.rests();
+    codex.runs(&mut replay, "Say hi.");
+    reports(
+        &mut replay,
+        AgentRuntimeObservation::working(AgentRuntimeStateSource::ProviderEvent),
+    );
+    reports(
+        &mut replay,
+        AgentRuntimeObservation::waiting(AgentRuntimeStateSource::ProviderEvent),
+    );
+    draws(&mut replay, &codex_top_rule(""));
+    assert!(!holds(&replay));
+
+    // A shortcut opens a panel without Enter; an Enter inside it anchors to the panel.
+    draws(&mut replay, PANEL);
+    presses_enter(&mut replay);
+    replay.resize(30, 120).unwrap();
+    ticks_for(&mut replay, LONG);
+    assert!(holds(&replay), "the panel is open");
+
+    draws(&mut replay, &codex_top_rule_wide(120, ""));
+    ticks_for(&mut replay, LONG);
+    assert!(
+        !holds(&replay),
+        "back at Codex's top-ruled prompt after resize"
+    );
 }
 
 /// An agent takes its panels with it, and a shell's Enter opens none.

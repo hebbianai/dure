@@ -5,6 +5,7 @@ import {
   agentSpawnQueryExitCode,
   collectAgentSpawnQuery,
 } from "./agent-spawn-query.mjs";
+import { claimPlannedName } from "./agent-name.mjs";
 import { formatRunReceipt } from "./spawn-receipt-text.mjs";
 import { wholeProjectId } from "./project-selector.mjs";
 import { resolveAppSelectedAccount, selectedAccountNotOnBackend } from "./app-selected-account.mjs";
@@ -264,6 +265,7 @@ export async function collectAgentRun({
   runtime,
   chatFallback = false,
   parent,
+  parentSource,
   sendDelivery,
   notify,
   noRecovery = false,
@@ -398,6 +400,11 @@ export async function collectAgentRun({
         interactionFallback,
       };
     }
+  }
+
+  if (parentSource === "explicit" && agentNameSupplied) {
+    await claimPlannedName({ backend, requestBackend: requestBackend ?? performBackendProfileRequest,
+      agentId: previewReport.receipt.plan.agentId, name: agentName });
   }
 
   // This computer records the Run before its child can act, so that the

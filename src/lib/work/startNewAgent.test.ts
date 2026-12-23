@@ -18,6 +18,7 @@ const fixture = vi.hoisted(() => ({
 	credential: vi.fn(),
 	open: vi.fn(),
 	listAgent: vi.fn(async () => true),
+	rename: vi.fn(async () => "edited"),
 	projects: [] as { id: string; path: string }[],
 }));
 vi.mock("@/store", () => ({
@@ -38,6 +39,9 @@ vi.mock("@/lib/team/direct/appDirectConversations", () => ({
 }));
 vi.mock("@/lib/agents/agentRuntimeCredentialSwitch", () => ({
 	resolveAgentRuntimeCredentialPreparation: () => fixture.credential,
+}));
+vi.mock("@/lib/ipc/dureAgentManager", () => ({
+	setAgentName: fixture.rename,
 }));
 vi.mock("@/lib/ipc/dureAgentStart", () => ({
 	createAgentStartClient: () => ({
@@ -267,6 +271,32 @@ describe("New's shared start adapter", () => {
 			parentClaim: { agentId: "lead-1" },
 		});
 		expect(body).not.toHaveProperty("worktree");
+	});
+	it("records a typed name as the person's before an agent that reports to another starts", async () => {
+		const named = { name: " Phone messages ", reportsTo: "lead-1" };
+		await startNewAgent(request(named));
+		expect(fixture.rename.mock.calls).toEqual([
+			[
+				route.profileId,
+				{ agentId: "agent-1", name: "Phone messages", initial: true },
+			],
+		]);
+		const [plan, start] = fixture.request.mock.calls;
+		expect(plan?.[1]).toEqual({ ...start?.[1], prepareOnly: true });
+		expect(fixture.rename.mock.invocationCallOrder[0]).toBeLessThan(
+			fixture.request.mock.invocationCallOrder[1] ?? 0,
+		);
+
+		// A backend that can't record it starts the agent all the same.
+		fixture.rename.mockRejectedValueOnce(new Error("Backend too old"));
+		await startNewAgent(request(named));
+		fixture.request.mockRejectedValueOnce(new Error("Plan refused"));
+		await startNewAgent(request(named));
+		expect(fixture.rename).toHaveBeenCalledTimes(2);
+
+		for (const other of [{ name: "Phone messages" }, { reportsTo: "lead-1" }])
+			await startNewAgent(request(other));
+		expect(fixture.rename).toHaveBeenCalledTimes(2);
 	});
 	it("retains a valid non-success receipt and its stage evidence for the same retry", async () => {
 		fixture.request.mockResolvedValueOnce(

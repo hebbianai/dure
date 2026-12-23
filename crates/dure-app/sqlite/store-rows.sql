@@ -407,3 +407,7 @@ VALUES ('held_agent_starts.operation_id', 'held_agent_starts.folder', 'held_agen
 -- step 91 -> 92
 INSERT INTO agent_lifecycles (agent_id, mode, auto_remove_after_merge_ms, updated_at_ms)
 VALUES ('agent_lifecycles.agent_id', 'ephemeral', 1800000, 1699999980000);
+
+-- step 92 -> 93
+INSERT INTO agent_start_names (agent_id, name, named_by)
+VALUES ('agent_start_names.agent_id', 'agent_start_names.name', 'person');

@@ -84,8 +84,9 @@ impl SqliteDomainStore {
     /// Gives the Agent `name`, as `by` asks, or takes the given one back
     /// (None). An agent's leaves one a person gave, and an `initial` one any
     /// that is held: both are judged in the write's own transaction, so a
-    /// rename at the same moment stands. An Agent this store does not know, or
-    /// whose removal finished, is not found.
+    /// rename at the same moment stands. One its Run has yet to register is
+    /// registered under the name. An Agent this store does not know, or whose
+    /// removal finished, is not found.
     pub async fn rename_agent(
         &self,
         agent_id: &AgentIdV1,
@@ -101,7 +102,19 @@ impl SqliteDomainStore {
             .await
             .map_err(|error| map_sqlx(OPERATION, error))?;
         if !present {
-            return Err(DomainStoreErrorV1::NotFound {
+            let planned = crate::agent_start_names::name_planned_on(
+                &mut transaction,
+                agent_id,
+                name,
+                by,
+                initial,
+            )
+            .await?;
+            transaction
+                .commit()
+                .await
+                .map_err(|error| map_sqlx(OPERATION, error))?;
+            return planned.ok_or_else(|| DomainStoreErrorV1::NotFound {
                 entity: "agent",
                 id: agent_id.as_str().to_owned(),
             });
