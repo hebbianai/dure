@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 
 use crate::agent_spawn_support::store_error;
 use crate::folder_questions::{Asked, asked};
+use crate::owner_write_access::{AccountDirectory, SystemAccounts};
 use crate::phone_hub::signed_answers::{GoesBy, goes_by};
 use crate::{BackendDispatchError, ServiceState, now_ms, private_record, team};
 
@@ -56,6 +57,9 @@ const USED: &str = "folder_trust_answer_used";
 const NOT_ASKED: &str = "folder_trust_not_asked";
 /// Refused: Dure has no such answer to take back.
 const NOT_GIVEN: &str = "folder_trust_not_given";
+/// Refused: the folder isn't as it was when the person was asked. Going on
+/// (`folder_questions::SETTLE`) asks again, about the folder as it is now.
+const CHANGED: &str = "folder_trust_folder_changed";
 /// The provider's record couldn't be changed; the message says why.
 const NOT_WRITTEN: &str = "folder_trust_not_written";
 
@@ -186,6 +190,15 @@ pub(crate) async fn give(
     state: &ServiceState,
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
+    give_by(state, body, SystemAccounts).await
+}
+
+/// `give`, where `accounts` says who else may write to a folder.
+pub(crate) async fn give_by(
+    state: &ServiceState,
+    body: &Value,
+    accounts: impl AccountDirectory + Send + 'static,
+) -> Result<Value, BackendDispatchError> {
     let GiveBody {
         operation_id,
         folder,
@@ -226,6 +239,7 @@ pub(crate) async fn give(
         return Err(not_asked());
     }
     answer.count(&signed)?;
+    let folder = state.folder_questions.folders.of(&operation_id);
     let grant = FolderTrustGrant {
         provider: question.provider,
         account: question.account,
@@ -237,13 +251,32 @@ pub(crate) async fn give(
     let written = state
         .credential_profiles
         .in_trust_homes(move |dure_home, home| {
-            dure_provider_profile::grant_folder_trust(dure_home, home, &grant, || Ok(()))
+            let unchanged = || {
+                folder
+                    .as_ref()
+                    .is_some_and(|folder| folder.still_stands(&grant.provider, home, &accounts))
+                    .then_some(())
+                    .ok_or_else(|| CHANGED.to_string())
+            };
+            unchanged()?;
+            // And once more under the locks of the record, right before the write.
+            dure_provider_profile::grant_folder_trust(dure_home, home, &grant, unchanged)
         })
         .await;
+    let changed = written.as_ref().is_err_and(|why| why == CHANGED);
+    if changed {
+        state.folder_questions.folders.forget(&operation_id);
+    }
     // An app that read the questions meanwhile may have taken this one for
     // going on.
     drop(lock);
     state.folder_questions.changes().announce(&agent_id);
+    if changed {
+        return Err(refused(
+            CHANGED,
+            "The folder changed since you were asked about it.",
+        ));
+    }
     written.map_err(not_written)?;
     Ok(json!({ "schemaVersion": 1 }))
 }

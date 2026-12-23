@@ -21,6 +21,8 @@ use crate::agent_change_feed::AgentChangeTopic;
 use crate::agent_spawn_discard::{discard_as, left_nothing};
 use crate::agent_spawn_parents::run_parents;
 use crate::agent_spawn_support::store_error;
+use crate::asked_folders::{AskedFolder, AskedFolders, MadeWorktree};
+use crate::owner_write_access::SystemAccounts;
 use crate::{BackendDispatchError, BackendRequestAuthority, ServiceState, agent_spawn_apply};
 
 pub(crate) const LIST: &str = "agent_spawn.folder_questions";
@@ -37,6 +39,7 @@ pub(crate) struct FolderQuestions {
     changes: AgentChangeTopic,
     /// One signed answer at a time, so that each counts once.
     pub(crate) signed: tokio::sync::Mutex<()>,
+    pub(crate) folders: AskedFolders,
 }
 
 impl Default for FolderQuestions {
@@ -48,6 +51,7 @@ impl Default for FolderQuestions {
                 "agent_spawn_folder_questions_changes_closed",
             ),
             signed: tokio::sync::Mutex::default(),
+            folders: AskedFolders::default(),
         }
     }
 }
@@ -235,7 +239,37 @@ pub(crate) async fn settle_held(
     Ok(())
 }
 
+/// Keeps what the folder of a start that waits is, before an app hears of it.
+pub(crate) async fn keep_asked(
+    state: &ServiceState,
+    receipt: &AgentSpawnJournalReceiptV1,
+    project: PathBuf,
+) -> Result<(), String> {
+    let Some(start) = held(state, &receipt.operation_id).await? else {
+        return Ok(());
+    };
+    if !waits(receipt) {
+        return Ok(());
+    }
+    let workspace = state.store.workspace(&receipt.plan.workspace_id).await;
+    let started_in = workspace.map_err(store_error)?.map(|it| it.root_path);
+    // Asked about its own folder, or about the repository of its worktree.
+    let worktree = started_in
+        .filter(|root| whole_path(root).as_ref() != Some(&start.folder))
+        .map(|root| MadeWorktree {
+            project,
+            path: root.into(),
+        });
+    // One that is gone meanwhile can't be answered.
+    if let Some(folder) = AskedFolder::read(Path::new(&start.folder), worktree, &SystemAccounts) {
+        let folders = &state.folder_questions.folders;
+        folders.keep(&receipt.operation_id, folder);
+    }
+    Ok(())
+}
+
 async fn forget(state: &ServiceState, operation_id: &OperationIdV1) -> Result<bool, String> {
+    state.folder_questions.folders.forget(operation_id);
     let forgotten = state.store.release_agent_start(operation_id).await;
     forgotten.map_err(store_error)
 }

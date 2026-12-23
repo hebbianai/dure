@@ -62,6 +62,7 @@ mod agent_spawn_apply;
 mod agent_spawn_records;
 mod agent_spawn_structured;
 mod agent_spawn_support;
+mod asked_folders;
 mod attach_progress;
 pub mod backend_log;
 mod backend_runtime_root;
@@ -2583,6 +2584,7 @@ async fn apply_agent_spawn_once(
                 Arc::clone(&state.agent_conversations),
             )
         });
+    let mut project_root = None;
     let execution = if requires_external_context {
         // Only the plan is recorded, under the locked authorization: no stage
         // has been prepared, so a catalog replaced while it was read is read
@@ -2674,6 +2676,7 @@ async fn apply_agent_spawn_once(
                 }
             }
         };
+        project_root = Some(project.root().to_path_buf());
         Some(agent_spawn_apply::AgentSpawnExecution {
             project_root: project.root().to_path_buf(),
             project_display_name: project.projection().display_name.clone(),
@@ -2707,6 +2710,9 @@ async fn apply_agent_spawn_once(
         .agent_manager_changes
         .announce(&observed.plan.agent_id);
     let applied = applied?;
+    if let Some(project) = project_root {
+        folder_questions::keep_asked(state, &applied, project).await?;
+    }
     folder_questions::settle_held(state, &applied).await?;
     if applied.state == dure_app::AgentSpawnJournalStateV1::Succeeded {
         // Only New's deterministic identities have a first-note claim.
