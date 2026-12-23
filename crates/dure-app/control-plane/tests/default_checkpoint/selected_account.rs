@@ -162,8 +162,12 @@ fn a_run_uses_the_account_the_closed_app_last_selected() {
     );
 
     // The usage check recorded the login signed out. A backend that checks
-    // Codex itself (a Linux build) already keeps this file, with the
-    // person's own login, so the reading joins what it holds.
+    // Codex itself (a Linux build) already writes this file, so the reading
+    // joins it, and stays: that backend's own check of acc-work, at its next
+    // catalog read, finds it signed out too until `auth.json` is written. It
+    // reads acc-work at all only once the person's own `.codex` is there,
+    // which the launch on acc-work made.
+    assert!(root.join(".codex").is_dir());
     let now_s = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
