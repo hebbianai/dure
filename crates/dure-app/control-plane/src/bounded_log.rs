@@ -41,6 +41,11 @@ impl BoundedLog {
         name.into()
     }
 
+    /// Whether its file can be opened to append, which makes one if there is none.
+    pub(crate) fn opens(&self) -> bool {
+        owner_append_file(&self.path).is_ok()
+    }
+
     /// Appends one line, which ends with its line break.
     pub(crate) fn append(&mut self, line: &[u8]) -> Result<(), ControlPlaneError> {
         // Another backend generation on this home may have moved the file

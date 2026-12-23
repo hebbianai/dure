@@ -4504,10 +4504,14 @@ async fn dispatch_authorized(
             if request.body == json!({ "schemaVersion": 1 }) {
                 Ok(json!({ "schemaVersion": 1, "version": version }))
             } else if request.body == json!({ "schemaVersion": 1, "waitsForPrevious": true }) {
+                let backend_root = state.canonical_descriptor_path.parent();
+                let generation = &state.descriptor.generation;
                 Ok(json!({
                     "schemaVersion": 1,
                     "version": version,
                     "waitsForPrevious": state.wait_for_previous(),
+                    "openFilesLow": dure_phone_hub::open_files::too_low(),
+                    "logOff": backend_root.is_some_and(|root| !backend_log::is_on(root, generation)),
                 }))
             } else {
                 Err("backend_release_invalid".into())

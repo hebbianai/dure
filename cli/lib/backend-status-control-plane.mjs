@@ -9,8 +9,9 @@ import { testBackendProfile } from "./backend-profile-preflight.mjs";
 import {
   backendReleaseCurrency,
   backendReleaseNotice,
+  NO_TROUBLES,
   observeBackendRelease,
-  observeWaitForPrevious,
+  observeBackendTroubles,
 } from "./backend-release.mjs";
 import { resolveBackendSshReferencesFromEnvironment } from "./backend-ssh-references.mjs";
 import { waitsForPreviousSentence } from "./backend-transport-error.mjs";
@@ -93,6 +94,8 @@ function unavailableControlPlane({
       ageMs: null,
     },
     release: null,
+    openFilesLow: null,
+    logOff: false,
     lastTypedError: error,
     observedAtMs,
     sourceAgeMs: 0,
@@ -102,12 +105,12 @@ function unavailableControlPlane({
 }
 
 /** How the release `profile`'s backend runs stands against this CLI's, by the
- * owner `dure ls` and `dure doctor` read it through, and whether it waits for
- * an older one; `unknown` and null when there is no time left to ask. Status is
+ * owner `dure ls` and `dure doctor` read it through, and what it says is wrong
+ * with it; `unknown` and nothing when there is no time left to ask. Status is
  * a read-only check, so it caches nothing. */
-async function releaseAndWait(profile, { clientVersion, deadlineMs, environment, observe, observeWait }) {
+async function releaseAndTroubles(profile, { clientVersion, deadlineMs, environment, observe, observeTroubles }) {
   if (deadlineMs < 1) {
-    return { release: backendReleaseCurrency({ state: "unknown" }, clientVersion), waits: null };
+    return { release: backendReleaseCurrency({ state: "unknown" }, clientVersion), ...NO_TROUBLES };
   }
   const asked = {
     profile,
@@ -117,11 +120,11 @@ async function releaseAndWait(profile, { clientVersion, deadlineMs, environment,
         resolveBackendSshReferencesFromEnvironment(references, environment),
     },
   };
-  const [observation, waits] = await Promise.all([
+  const [observation, troubles] = await Promise.all([
     observe({ ...asked, environment, remember: false }),
-    observeWait(asked),
+    observeTroubles(asked),
   ]);
-  return { release: backendReleaseCurrency(observation, clientVersion), waits };
+  return { release: backendReleaseCurrency(observation, clientVersion), ...troubles };
 }
 
 function failureObservation(error, profile, observedAtMs, durationMs) {
@@ -182,7 +185,7 @@ export async function inspectSelectedControlPlane({
   selectProfile = selectBackendProfile,
   testProfile = testBackendProfile,
   observeRelease = observeBackendRelease,
-  observeWait = observeWaitForPrevious,
+  observeTroubles = observeBackendTroubles,
   clientVersion = cliPackageVersion(CLI_SCRIPT_PATH),
 } = {}) {
   const started = process.hrtime.bigint();
@@ -196,12 +199,12 @@ export async function inspectSelectedControlPlane({
     const selection = selectProfile(catalog, { environment });
     profile = selection.profile;
     const report = await testProfile(selection, { deadlineMs, environment });
-    const { release, waits } = await releaseAndWait(profile, {
+    const { release, waits, openFilesLow, logOff } = await releaseAndTroubles(profile, {
       clientVersion,
       deadlineMs: deadlineAt - Date.now(),
       environment,
       observe: observeRelease,
-      observeWait,
+      observeTroubles,
     });
     const older = release.state === "older";
     const error = waits
@@ -233,6 +236,8 @@ export async function inspectSelectedControlPlane({
         ageMs: report.backend.sourceAgeMs,
       },
       release,
+      openFilesLow,
+      logOff,
       lastTypedError: error,
       observedAtMs,
       sourceAgeMs: Math.max(0, observedAtMs - report.backend.observedAtMs),

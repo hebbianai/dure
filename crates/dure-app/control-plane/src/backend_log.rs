@@ -62,6 +62,9 @@ enum Message {
 pub fn install(backend_root: &Path) -> Result<(), ControlPlaneError> {
     let lines = Lines::new(BoundedLog::open(backend_root, LOG_FILE)?);
     let (sender, receiver) = sync_channel(QUEUE);
+    WRITER
+        .set(sender.clone())
+        .map_err(|_| ControlPlaneError::Invalid("backend log is already installed"))?;
     let waiting = std::mem::take(
         &mut *BEFORE_THE_LOG
             .lock()
@@ -74,9 +77,6 @@ pub fn install(backend_root: &Path) -> Result<(), ControlPlaneError> {
             NOT_TAKEN.fetch_add(1, Ordering::Relaxed);
         }
     }
-    WRITER
-        .set(sender)
-        .map_err(|_| ControlPlaneError::Invalid("backend log is already installed"))?;
     std::thread::Builder::new()
         .name("backend-log".into())
         .spawn(move || write_all(&receiver, lines))?;
@@ -90,6 +90,15 @@ pub fn install(backend_root: &Path) -> Result<(), ControlPlaneError> {
         previous_hook(info);
     }));
     Ok(())
+}
+
+/// Whether this backend's log can be written, as it is now. A log that could
+/// not start is started here once nothing is in its way any more.
+pub(crate) fn is_on(backend_root: &Path, generation: &str) -> bool {
+    if WRITER.get().is_none() && install(backend_root).is_ok() {
+        runs_as(generation);
+    }
+    WRITER.get().is_some() && BoundedLog::open(backend_root, LOG_FILE).is_ok_and(|log| log.opens())
 }
 
 /// Records `event`. Returns at once, and does nothing in a process without a

@@ -515,13 +515,6 @@ impl PreparedControlPlane {
     }
 }
 
-/// The one thing the backend's log can't say. It is heard where somebody
-/// started the backend by hand.
-#[allow(clippy::print_stderr)]
-fn say_that_the_log_is_off(error: &ControlPlaneError) {
-    eprintln!("Dure backend log is off: {error}");
-}
-
 /// Serves this process as the hub and keeps its durable run record.
 pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), ControlPlaneError> {
     let backend_root = options.home.join("backend");
@@ -548,9 +541,8 @@ pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
             error.system_code(),
         ));
     }
-    if let Err(error) = logging.or_else(|_| crate::backend_log::install(&backend_root)) {
-        say_that_the_log_is_off(&error);
-    }
+    // One that stays off is what `backend.release` tells who asks.
+    let _ = logging.or_else(|_| crate::backend_log::install(&backend_root));
     crate::backend_log::runs_as(&prepared.runtime.state.descriptor.generation);
     // What a Dure process that ended left of its backend connections.
     let _ = std::thread::Builder::new()

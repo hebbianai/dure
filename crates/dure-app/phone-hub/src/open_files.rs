@@ -97,6 +97,28 @@ const NEEDED: libc::rlim_t = (HUB_LINKS + REST_OF_PROCESS) as libc::rlim_t;
 // the target.
 const _: () = assert!(NEEDED * 2 <= TARGET);
 
+/// A soft limit that is lower than what a hosting process needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct LowLimit {
+    pub limit: u64,
+    pub needed: u64,
+}
+
+impl LowLimit {
+    fn of(soft: libc::rlim_t) -> Option<Self> {
+        (soft < NEEDED).then_some(Self {
+            limit: soft,
+            needed: NEEDED,
+        })
+    }
+}
+
+/// This process's limit as it is now, when it is too low for the hub's links.
+/// Nothing when the system does not tell it.
+pub fn too_low() -> Option<LowLimit> {
+    LowLimit::of(current().ok()?.rlim_cur)
+}
+
 /// A process's open-file limit, before and after [`raise`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct OpenFileLimit {
@@ -111,7 +133,7 @@ struct OpenFileLimit {
 impl OpenFileLimit {
     /// Whether the hub's links fit beside the rest of the process.
     fn covers_hub(&self) -> bool {
-        self.soft >= NEEDED
+        LowLimit::of(self.soft).is_none()
     }
 }
 
