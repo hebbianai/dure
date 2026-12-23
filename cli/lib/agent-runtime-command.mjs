@@ -358,7 +358,7 @@ export const stopUnconfirmedMessage = (error, change) => error?.remoteCode === "
   : undefined;
 
 /** What `agentId`'s runtime says about a change the backend refused with an
- * answer that leaves open whether it admitted the change, read once and
+ * answer that leaves open whether it admitted the change, read and
  * classified by agentRuntimeChangeOutcome, with the runtime it read. Only a
  * backend's own answer is read after: a request lost on the way may still
  * run. Never sends the change again (#2662, #2877). The backend works on one
