@@ -222,6 +222,28 @@ describe("a Send that waits for a file or a picture is a Send on its way (#3098)
 		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
 	});
 
+	it("does not close once that Send went into its mirror either, and closes when the Send is over", async () => {
+		const box = await windowInFront();
+		act(() => box().session.write("See this"));
+		act(() => box().taking(true));
+		act(() => box().held(true));
+		await focusQuickWindow(false);
+		act(() => box().taking(false));
+		// The Send goes, and only then is its wait said to be over.
+		act(() => {
+			box().session.send();
+			box().held(false);
+		});
+		await settleQuickWindow();
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		const sent = quickAsks().find((ask) => ask.kind === "send");
+		const seq = sent?.kind === "send" ? sent.seq : 0;
+		expect(seq).toBeGreaterThan(0);
+		const refused = { body: "See this", files: [], sending: false, notice: { reason: "denied" as const } };
+		await answerQuickWindow(state({ draft: refused, applied: { from: quickBoxRun(), seq } }));
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+	});
+
 	it("hidden with it, still takes a file in and tells the main window, and says it closed once that Send will not go", async () => {
 		const box = await windowInFront();
 		act(() => box().held(true));
