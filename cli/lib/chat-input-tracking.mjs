@@ -165,8 +165,8 @@ export function chatInputObserver(tracking, {
       }
       for (const row of read.page.rows) {
         const { item } = row;
-        // The queue receipt keeps the proposed turn. The user row names the
-        // turn the input actually joined, which may have started after send.
+        // The user row names the steer target, which may have started
+        // after send. Its provider names the end by the original prompt.
         if (item?.body?.type === "lifecycle" && item.body.state === "turn_started") {
           lastStart = { turnId: item.turnId, clientMessageId: item.clientMessageId };
         }
@@ -185,6 +185,16 @@ export function chatInputObserver(tracking, {
     }
     if (promptState === "started") return report("taken_up");
     if (promptState === "canceled") return report("dropped", { reason: "provider_dropped" });
+    // A dispatched steer is journaled before the provider takes it. Until
+    // inspection confirms the target turn, silence cannot prove acceptance.
+    // A refusal may have queued its fallback since the first lookup.
+    if (found.kind === "queued" && turn.turnId !== receipt.intent.turnId && promptState !== "waiting") {
+      const latest = await trackedInput(call, tracking);
+      if (latest?.inputId !== inputId) return report("reaching");
+      if (latest.found.receipt?.intent?.turnId !== turn.turnId) {
+        return report(turnEnd || activeTurn?.turnId !== turn.turnId ? "uncertain" : "reaching");
+      }
+    }
     // A prompt whose turn ended waits for nothing (agent-prompt-take-up.mjs):
     // a turn completes only once its provider took up every prompt it held,
     // and one that failed or stopped says nothing more of them.

@@ -475,6 +475,14 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                     receipt.intent =
                         crate::child_result_notices::as_it_reads_on(&mut tx, receipt.intent)
                             .await?;
+                } else if receipt.state == AgentQueuedTurnStateV1::Dispatched
+                    && let Some(effect) = turn_effect_on(&mut tx, session, message).await?
+                    && effect.state == dure_app::AgentTurnEffectStateV1::Accepted
+                {
+                    // A queued steer joins an existing turn. Only inspection
+                    // follows its confirmed turn. Keep the stored admission
+                    // intact for retries under the original idempotency key.
+                    receipt.intent.turn_id = effect.intent.turn_id;
                 }
                 Some(AgentInputReceiptV1::Queued { receipt })
             } else {
