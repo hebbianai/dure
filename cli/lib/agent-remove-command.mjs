@@ -2,14 +2,14 @@ import { randomUUID } from "node:crypto";
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { backendRequestFailure, CAPABILITY_MISSING } from "./backend-request-failure.mjs";
 import { BackendTransportError, performBackendProfileRequest } from "./backend-transport.mjs";
-import { agentNamedBackend, matchingAgents } from "./client-registry.mjs";
+import { agentDisplayName, agentNamedBackend, matchingAgents, severalMeanings } from "./client-registry.mjs";
 import {
   canonicalAgentStopApplyRevisionV1,
   parseCanonicalAgentStopResultV1,
   projectCanonicalAgentStopV1,
 } from "./contracts/agent-dispatch-stop.mjs";
 import { loopbackFetch } from "./loopback-fetch.mjs";
-import { listRunRecords, listedNameClash, selectRunRecord, wholeAgentId } from "./run-agent-selection.mjs";
+import { checkedChoice, listRunRecords, listedAgentsAmbiguity, selectRunRecord, wholeAgentId } from "./run-agent-selection.mjs";
 import { formatRunCandidates } from "./run-candidates.mjs";
 import { shortForm } from "./short-id.mjs";
 
@@ -130,11 +130,19 @@ export async function collectAgentRemoval({ selector: typed, targetPanelId, appS
   const whole = targetPanelId || !shortForm(typed) ? {} : await resolveBackend().then((backend) => wholeAgentId({
     selector: typed, registry, backend, requestBackend, retry }))
     .catch(() => ({}));
-  // The app refuses a name several of its Agents share.
+  if (whole.error) return agentStopReport({ ok: false, error: whole.error }, true);
+  const backendOf = (agent) => resolveBackend(agentNamedBackend(agent));
   const named = whole.agentId || targetPanelId ? [] : matchingAgents(registry, typed);
-  const refusal = whole.error ?? (named.length === 1 ? await listedNameClash({ selector: typed, agent: named[0],
-    resolveBackend: (agent) => resolveBackend(agentNamedBackend(agent)), requestBackend, retry }) : null);
-  if (refusal) return agentStopReport({ ok: false, error: refusal }, true);
+  const choice = named.length === 1
+    ? await checkedChoice({ selector: typed, agent: named[0], resolveBackend: backendOf, requestBackend, retry, strict: true })
+    : severalMeanings(named, typed, agentDisplayName)
+      ? { error: await listedAgentsAmbiguity({ selector: typed, registry, agents: named, retry, backendOf, requestBackend }) } : null;
+  if (choice?.error) return agentStopReport({ ok: false, error: choice.error }, true);
+  // Another Agent's exact ID, where the app knows only the Agent named that.
+  if (choice && !choice.agent) {
+    return agentStopReport(await collectRunRecordRemoval({ selector: typed, appReceipt: appServerMissingReceipt(),
+      resolveBackend: () => backendOf(named[0]), requestBackend, command }), true);
+  }
   const selector = whole.agentId ?? typed;
   const request = { selector, targetPanelId };
   const { receipt, httpOk } = appServer

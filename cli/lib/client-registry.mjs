@@ -81,12 +81,11 @@ export function severalMeanings(agents, word, nameOf) {
 }
 
 /** What a list of candidates says of an Agent beside its name: its handle,
- * where that differs, and the backend it runs on, where that is not this
- * computer's. */
+ * where that differs, and the backend it runs on, if its entry names one. */
 export function candidateDetails(agent) {
   const backendId = agentNamedBackend(agent);
   return { ...(agent.name && agent.name !== agentDisplayName(agent) ? { handle: agent.name } : {}),
-    ...(backendId && backendId !== "local" ? { backendId } : {}) };
+    ...(backendId ? { backendId } : {}) };
 }
 
 /** The registered Agents whose Agent or Session ID begins with `query`

@@ -7,7 +7,7 @@ import { agentDisplayName, agentNamedBackend, agentPlacement, candidateDetails, 
   from "./client-registry.mjs";
 import { exactKeys } from "./contracts/wire-validation.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
-import { inspectAgentRuntime, listedNameClash, resolveRunAgent, wholeAgentId } from "./run-agent-selection.mjs";
+import { checkedChoice, inspectAgentRuntime, resolveRunAgent, wholeAgentId } from "./run-agent-selection.mjs";
 import { shortForm } from "./short-id.mjs";
 
 /** The month from which a plain `dure stop` keeps the Agent (#2424). */
@@ -96,8 +96,9 @@ const ambiguous = (selector, listed, retry) =>
  * undefined, with the reason in `error`, when that backend runs none, and
  * `backend` is undefined when no backend runs the Agent at all. */
 async function stopTarget({ listed, selector, byPane, registry, resolveBackend, requestBackend, retry }) {
-  const { agent: entry, elsewhere = [], backendId } = listed;
-  const known = entry && { id: entry.id, name: agentDisplayName(entry) ?? selector };
+  const { elsewhere = [], backendId } = listed;
+  let entry = listed.agent;
+  let known = entry && { id: entry.id, name: agentDisplayName(entry) ?? selector };
   let backend;
   try {
     backend = await resolveBackend(backendId);
@@ -106,9 +107,12 @@ async function stopTarget({ listed, selector, byPane, registry, resolveBackend, 
     if (entry && placedOnHostOnly(entry) && NO_SUCH_PROFILE.has(error?.code)) return known;
     throw error;
   }
-  const clash = byPane ? null : await listedNameClash({ selector, agent: entry, requestBackend, resolveBackend: async () => backend,
-    retry: (agentId) => retry(agentId, backend.profile.id) });
-  if (clash) return { backend, error: clash };
+  if (entry && !byPane) {
+    const choice = await checkedChoice({ selector, agent: entry, requestBackend, resolveBackend: async () => backend, strict: true,
+      retry: (agentId) => retry(agentId, backend.profile.id) });
+    if (choice.error) throw refusal(choice.error.code, choice.error.message, { candidates: choice.error.candidates });
+    if (!choice.agent) entry = known = undefined;
+  }
   const resolved = await resolveRunAgent({ selector: entry?.id ?? selector, registry, backend, requestBackend,
     retry: (agentId) => retry(agentId, backend.profile.id) });
   const found = resolved.run ?? resolved.agent;

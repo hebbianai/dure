@@ -1,10 +1,10 @@
 // An Agent is found by the name somebody gave it, its handle or its ID (#1978).
 // A word that is one Agent's handle and another's name selects neither.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { collectAgentRemoval, formatAgentRemovalReport } from "../cli/lib/agent-remove-command.mjs";
 import { collectAgentStop } from "../cli/lib/agent-stop-command.mjs";
 import { agentNameKey, matchingAgents } from "../cli/lib/client-registry.mjs";
-import { ambiguousSelectionText, listRunRecords, listedNameClash, liveAgentsInCallerProject, resolveRunAgent }
+import { ambiguousSelectionText, checkedChoice, listRunRecords, liveAgentsInCallerProject, resolveRunAgent }
   from "../cli/lib/run-agent-selection.mjs";
 import { collectRunsCommand, parseRunsOptions } from "../cli/lib/runs-command.mjs";
 import { findUnlistedTarget } from "../cli/lib/send-unlisted-target.mjs";
@@ -54,10 +54,23 @@ describe("an Agent's name as a selector", () => {
   it("says that an older backend finds agents by handle or ID only", async () => {
     const f = sendBackend({ answers: { "agent_spawn.list": refusal("agent_spawn_list_request_invalid") } });
     expect((await select(f, "Phone messages")).error).toEqual({ code: "run_not_found",
-      message: 'No agent is named "Phone messages" on local. That backend finds agents by handle or ID only: ' +
+      message: 'No agent is named "Phone messages" on this computer. That backend finds agents by handle or ID only: ' +
         "use one of those (dure runs list shows them)." });
     await expect(select(f, "codex-7")).rejects.toThrow();
   });
+});
+
+/** The commands whose effect can't be taken back, each on "fix-login". */
+const acts = (registry, requestApp, appServer) => ({
+  "stop --keep": (f) => collectAgentStop({ selector: "fix-login", keep: true, registry, requestApp, appServer,
+    requestBackend: f.requestBackend, resolveBackend: async () => f.backend }),
+  stop: (f) => collectAgentStop({ selector: "fix-login", registry, requestApp, appServer, requestBackend: f.requestBackend,
+    resolveBackend: async () => f.backend }),
+  remove: (f) => collectAgentRemoval({ selector: "fix-login", registry, requestApp, appServer, requestBackend: f.requestBackend,
+    resolveBackend: async () => f.backend }),
+  "switch-account": (f) => collectRunsCommand({ opts: parseRunsOptions(["switch-account", "fix-login", "--account", "work", "--confirm-restart"]),
+    environment: {}, resolveBackend: async () => f.backend, requestBackend: f.requestBackend, loadRegistry: () => registry,
+    callerBackend: async () => null }),
 });
 
 describe("a word that is one Agent's handle and another's name", () => {
@@ -67,7 +80,7 @@ describe("a word that is one Agent's handle and another's name", () => {
     expect(error.candidates.map(({ agentId, name, givenName }) => [agentId, name, givenName])).toEqual([
       ["agent-handle", "fix-login", undefined], ["agent-named", "fix-login-2", "fix-login"]]);
     expect(ambiguousSelectionText(error).split("\n")).toEqual([
-      '2 Agents on local match "fix-login": fix-login is the handle of one and the name of another. Retry with one of them:',
+      '2 Agents on this computer match "fix-login": fix-login is the handle of one and the name of another. Retry with one of them:',
       "  fix-login\tqa\tstable", "    dure runs show agent-handle",
       "  fix-login (handle fix-login-2)\tqa\tstable", "    dure runs show agent-named",
       "No Agent was selected."]);
@@ -106,32 +119,23 @@ describe("a word that is one Agent's handle and another's name", () => {
     const { error } = await select(clashing(options), "fix-login");
     expect(ambiguousSelectionText(error)).toContain("  fix-login\tqa-app\tstable\n    dure runs show agent-handle\n");
     const f = clashing(options);
-    expect(await listedNameClash({ selector: "qa/fix-login", agent: listed.agents[0], requestBackend: f.requestBackend,
-      resolveBackend: async () => f.backend, retry })).toBeNull();
+    expect(await checkedChoice({ selector: "qa/fix-login", agent: listed.agents[0], requestBackend: f.requestBackend,
+      resolveBackend: async () => f.backend, retry })).toEqual({ agent: listed.agents[0] });
   });
 
   const listed = { state: "available", agents: [{ id: "agent-handle", name: "fix-login", project: "qa", provider: "claude",
     sessionId: "session-handle", runtimeBinding: { source: "local", hostId: "local" } }] };
 
+  const both = { ...listed, agents: [listed.agents[0], { ...listed.agents[0], id: "agent-named", name: "fix-login-2",
+    displayName: "fix-login", sessionId: "session-named" }] };
+  const appServer = { port: 4321, token: "t" };
+
   // The app's list knows only the Agents it shows; its backend knows the rest.
-  it.each([["neither in the app's list", none], ["only one in the app's list", listed]])(
-    "changes nothing for stop, remove and switch-account: %s", async (_case, registry) => {
-      const app = [];
-      const requestApp = async (_url, init) => {
-        app.push(init.body);
-        return new Response(JSON.stringify({ ok: false, error: { code: "pane_not_found", message: "not shown" } }));
-      };
-      for (const command of [
-        (f) => collectAgentStop({ selector: "fix-login", keep: true, registry, requestApp, requestBackend: f.requestBackend,
-          resolveBackend: async () => f.backend }),
-        (f) => collectAgentStop({ selector: "fix-login", registry, requestApp, requestBackend: f.requestBackend,
-          resolveBackend: async () => f.backend }),
-        (f) => collectAgentRemoval({ selector: "fix-login", registry, requestApp, requestBackend: f.requestBackend,
-          resolveBackend: async () => f.backend }),
-        (f) => collectRunsCommand({ opts: parseRunsOptions(["switch-account", "fix-login", "--account", "work", "--confirm-restart"]),
-          environment: {}, resolveBackend: async () => f.backend, requestBackend: f.requestBackend, loadRegistry: () => registry,
-          callerBackend: async () => null }),
-      ]) {
+  it.each([["neither", none], ["one", listed], ["both", both]])(
+    "changes nothing for stop, remove and switch-account, with %s in the app's list", async (_case, registry) => {
+      const requestApp = vi.fn(async () =>
+        new Response(JSON.stringify({ ok: false, error: { code: "pane_not_found", message: "not shown" } })));
+      for (const command of Object.values(acts(registry, requestApp, registry === none ? undefined : appServer))) {
         const f = clashing();
         const report = await command(f);
         expect(report.ok).toBe(false);
@@ -139,8 +143,37 @@ describe("a word that is one Agent's handle and another's name", () => {
         expect(report.error.candidates.map(({ agentId }) => agentId).sort()).toEqual(["agent-handle", "agent-named"]);
         expect(changes(f)).toEqual([]);
       }
-      expect(app).toEqual([]);
+      expect(requestApp).not.toHaveBeenCalled();
     });
+
+  it("changes nothing where the backend can't say whether another Agent is named that, and prints the ID", async () => {
+    const requestApp = vi.fn();
+    for (const [name, command] of Object.entries(acts(listed, requestApp, appServer))) {
+      const f = clashing({ answers: { "agent_spawn.list": refusal("backend_busy") } });
+      const report = await command(f);
+      expect(report.ok, name).toBe(false);
+      expect(report.error.code).toBe("agent_list_incomplete");
+      expect(report.error.message).toContain("Couldn't check this computer for another Agent named \"fix-login\". " +
+        `To be sure, use its ID: dure ${name === "switch-account" ? "runs switch-account" : name.split(" ")[0]} agent-handle`);
+      expect(changes(f)).toEqual([]);
+    }
+    expect(requestApp).not.toHaveBeenCalled();
+    // A send, or a look, goes by the list.
+    const f = clashing({ answers: { "agent_spawn.list": refusal("backend_busy") } });
+    expect(await checkedChoice({ selector: "fix-login", agent: listed.agents[0], requestBackend: f.requestBackend,
+      resolveBackend: async () => f.backend, retry })).toEqual({ agent: listed.agents[0] });
+  });
+
+  it("gives another Agent's exact ID to that Agent, not to a listed one that is named it", async () => {
+    const registry = { ...listed, agents: [{ ...listed.agents[0], displayName: "agent-named" }] };
+    expect((await select(clashing(), "agent-named", { registry })).run.agentId).toBe("agent-named");
+    const f = clashing();
+    const requestApp = vi.fn();
+    await collectAgentRemoval({ selector: "agent-named", registry, appServer, requestApp, requestBackend: f.requestBackend,
+      resolveBackend: async () => f.backend });
+    expect(requestApp).not.toHaveBeenCalled();
+    expect(JSON.stringify(f.requests)).not.toContain("agent-handle");
+  });
 
   it("prints a removal for each", async () => {
     const f = clashing();
@@ -151,12 +184,12 @@ describe("a word that is one Agent's handle and another's name", () => {
 
   it("is found for send and send-keys to an Agent of the list, and not for its ID", async () => {
     const f = clashing();
-    const clash = (selector) => listedNameClash({ selector, agent: listed.agents[0], requestBackend: f.requestBackend,
+    const choice = (selector) => checkedChoice({ selector, agent: listed.agents[0], requestBackend: f.requestBackend,
       resolveBackend: async () => f.backend, retry: (agentId) => ["send-keys", agentId] });
-    expect((await clash("fix-login")).candidates.map((candidate) => candidate.retry)).toEqual([
+    expect((await choice("fix-login")).error.candidates.map((candidate) => candidate.retry)).toEqual([
       ["send-keys", "agent-handle"], ["send-keys", "agent-named"]]);
-    expect(await clash("agent-handle")).toBeNull();
-    expect((await clash("qa/fix-login")).candidates).toHaveLength(2);
+    expect(await choice("agent-handle")).toEqual({ agent: listed.agents[0] });
+    expect((await choice("qa/fix-login")).error.candidates).toHaveLength(2);
   });
 
   it("selects neither in the app's own list, whatever the caller's project", () => {

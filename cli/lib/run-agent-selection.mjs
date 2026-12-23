@@ -2,14 +2,16 @@ import { randomUUID } from "node:crypto";
 import { collectAgentRuntimeCommand } from "./agent-runtime-command.mjs";
 import { listedAgentBackend } from "./backend-query-context.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { agentDisplayName, agentMayRunOn, agentNameKey, agentSelector, agentsByBeginning, candidateDetails, matchingAgents,
-  severalMeanings } from "./client-registry.mjs";
+import {
+  agentDisplayName, agentMayRunOn, agentNameKey, agentNamedBackend, agentSelector, agentsByBeginning, candidateDetails,
+  matchingAgents, severalMeanings,
+} from "./client-registry.mjs";
 import { agentRuntimeWakeTarget } from "./contracts/agent-runtime.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { listProjects } from "./project-selector.mjs";
-import { formatRunCandidates } from "./run-candidates.mjs";
+import { backendPlace, formatRunCandidates } from "./run-candidates.mjs";
 import { beginsWith, idBeginning, idFits, shortForm } from "./short-id.mjs";
 
 const MAX_INSPECTED_CANDIDATES = 8;
@@ -48,7 +50,7 @@ export async function listRunRecords({ backend, requestBackend, selector, cursor
     response = await requestRunPage({ backend, requestBackend, selector, cursor });
   } catch (error) {
     if (!selector || isDureDomainIdV1(selector) || error?.details?.code !== "agent_spawn_list_request_invalid") throw error;
-    return { error: { code: "run_not_found", message: `No agent is named "${selector}" on ${backend.profile.id}. ` +
+    return { error: { code: "run_not_found", message: `No agent is named "${selector}" on ${backendPlace(backend.profile.id)}. ` +
       "That backend finds agents by handle or ID only: use one of those (dure runs list shows them)." } };
   }
   const page = response.result;
@@ -214,36 +216,46 @@ function clashRefusal({ selector, name, placed, backend, retry }) {
   if (!severalMeanings(placed.map(({ entry }) => entry), name, calledNow)) return null;
   return { code: "run_selector_ambiguous",
     candidates: liveFirst(placed).map(({ entry, state }) => runCandidate({ ...entry, state }, retry)),
-    message: `${placed.length} Agents on ${backend.profile.id} match "${selector}": ${name} is the handle of one and the ` +
+    message: `${placed.length} Agents on ${backendPlace(backend.profile.id)} match "${selector}": ${name} is the handle of one and the ` +
       "name of another. Retry with one of them:" };
 }
 
-/** The refusal (clashRefusal) of a `selector` that chose `agent` in the app's
- * list by its handle or its name, while its backend has another Agent that
- * goes by the word the other way, which the list may not have; for
- * project/name, one in the same project. Null when there is none, for an ID,
- * and where the records can't be read. */
-export async function listedNameClash({ selector, agent, retry, resolveBackend,
+/** The Agent a `selector` chose in the app's list (`agent`), checked against
+ * the records of its backend, which can have Agents the list does not:
+ * `{ agent }`; `{}` when the selector is another Agent's exact ID there; or
+ * `{ error }` when another Agent goes by the word the other way (clashRefusal),
+ * for project/name one in the same project. Only a word that can be a handle
+ * is checked. Where the records can't be read the list decides, or with
+ * `strict`, for what can't be taken back, nothing is chosen. */
+export async function checkedChoice({ selector, agent, retry, resolveBackend, strict = false,
   requestBackend = performBackendProfileRequest }) {
-  if (!agent || [agent.id, agent.sessionId].includes(selector)) return null;
+  if ([agent.id, agent.sessionId].includes(selector)) return { agent };
   const listed = { ...agent, agentId: agent.id, givenName: agentDisplayName(agent) };
   const byProject = !goesBy(listed, selector) && selector.startsWith(`${agent.project}/`);
   const name = byProject ? selector.slice(agent.project.length + 1) : selector;
-  if (!goesBy(listed, name)) return null;
+  if (!goesBy(listed, name) || !isDureDomainIdV1(name)) return { agent };
+  let backend;
   try {
-    const backend = await resolveBackend(agent);
-    if (!backend?.profile || backend.error || !agentMayRunOn(agent, backend)) return null;
+    backend = await resolveBackend(agent);
+    if (!backend?.profile || backend.error) throw backend?.error ?? new Error("No backend is available.");
+    if (!agentMayRunOn(agent, backend)) return { agent };
     const scope = { backend, requestBackend };
-    const { page } = await listRunRecords({ ...scope, selector: name });
-    const own = page?.runs.find((entry) => entry.agentId === agent.id);
-    const runs = [{ ...own, ...listed }, ...(page?.runs.filter((entry) => entry !== own) ?? [])];
-    if (!severalMeanings(runs, name, calledNow)) return null;
+    const { page, error } = await listRunRecords({ ...scope, selector: name });
+    if (error) throw error;
+    if (page.runs.some((entry) => entry.agentId !== agent.id && [entry.agentId, entry.operationId].includes(selector))) return {};
+    const own = page.runs.find((entry) => entry.agentId === agent.id);
+    const runs = [{ ...own, ...listed }, ...page.runs.filter((entry) => entry !== own)];
+    if (!severalMeanings(runs, name, calledNow)) return { agent };
     const [chosen, ...others] = await placeRuns(runs, runtimeReader(scope, runs));
     const elsewhere = ({ projectId }) => byProject && projectId && chosen.projectId && projectId !== chosen.projectId;
-    return clashRefusal({ selector, name, backend, retry,
+    const clash = clashRefusal({ selector, name, backend, retry,
       placed: [chosen, ...others.filter((run) => !isGone(run) && !elsewhere(run))] });
+    return clash ? { error: clash } : { agent };
   } catch {
-    return null;
+    if (!strict) return { agent };
+    return { error: { code: "agent_list_incomplete",
+      message: `Couldn't check ${backendPlace(backend?.profile?.id ?? agentNamedBackend(agent) ?? "its backend")} for another Agent ` +
+        `named "${name}". To be sure, use its ID: ${dureCommandLine(retry(agent.id))}` } };
   }
 }
 
@@ -568,12 +580,13 @@ function uniqueAgents(candidates) {
  * selection read, as `runtime`; the refusal of the one such Agent it
  * selected, because the backend manages no runtime for it, carries that
  * candidate as `unmanaged`, for runtimeToActOn. */
-export async function resolveRunAgent({ selector, retry, registry, backend, requestBackend, workspaceId, narrow }) {
+export async function resolveRunAgent({ selector, retry, registry, backend, requestBackend, workspaceId, narrow, strict }) {
   let projected = clientAgentCandidates(registry, selector, backend, { beginnings: false });
   if (projected.length === 1) {
-    const clash = await listedNameClash({ selector, agent: registry.agents.find(({ id }) => id === projected[0].agentId),
-      retry, requestBackend, resolveBackend: async () => backend });
-    if (clash) return { error: clash };
+    const choice = await checkedChoice({ selector, agent: registry.agents.find(({ id }) => id === projected[0].agentId),
+      retry, requestBackend, resolveBackend: async () => backend, strict });
+    if (choice.error) return { error: choice.error };
+    if (!choice.agent) projected = [];
   }
   // A listed Agent has its ID.
   const recordSelector = projected.length === 1 ? projected[0].agentId : selector;

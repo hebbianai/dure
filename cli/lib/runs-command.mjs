@@ -397,7 +397,7 @@ export async function collectRunsCommand({
         runs: (await observeRunStatuses(page.runs, { backend, requestBackend, registry }))
           .map((entry) => withSelector(registry, entry)) };
     }
-    const found = await resolveRunAgent({ selector, registry, backend, requestBackend,
+    const found = await resolveRunAgent({ selector, registry, backend, requestBackend, strict: action === "switch-account",
       retry: (agentId) => exactRunRetry({ action, agentId, opts, backendId: backend.profile.id }) });
     // Switch and resume act on the Agent's runtime, read once more where it
     // showed none.
