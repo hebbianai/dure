@@ -6,38 +6,53 @@ use dure_app::worktree_directory_name;
 use hebbian_bounded_process::without_console_window;
 use serde::{Deserialize, Serialize};
 
-/// The name that stands in for an askpass program when the person named none.
-/// It is no program, so ssh refuses a question instead of asking it.
+/// The file name of the stand-in for an askpass program. The app installs no
+/// file of this name.
 #[cfg(any(windows, test))]
 const NO_ASKPASS_PROGRAM: &str = "no-askpass-program";
 
-/// What a git on a console nobody sees is told, given the askpass program the
-/// person named, if any. A question asked on that console would wait for
-/// good, so git asks none on a terminal, and ssh asks through an askpass
-/// program only. The ssh that comes with Windows still goes to its console
-/// unless a program is named, so one always is.
+/// The stand-in for an askpass program: a file that isn't there, beside the
+/// app's own program (`own_program`), so ssh refuses a question instead of
+/// asking it. It is a full path, so nothing is looked up. Where the app's own
+/// program is not known by its full path, there is no stand-in.
 #[cfg(any(windows, test))]
-fn unseen_git_environment(
+fn no_askpass_program(own_program: &Path) -> Option<PathBuf> {
+    let beside = own_program.parent()?.join(NO_ASKPASS_PROGRAM);
+    beside.is_absolute().then_some(beside)
+}
+
+/// The askpass program a git on a console nobody sees is given: the person's
+/// own (`own_askpass`) when they gave its full path, otherwise the stand-in.
+/// One is named because the ssh that comes with Windows goes to its console
+/// unless a program is, and a question asked there would wait for good.
+#[cfg(any(windows, test))]
+fn askpass_for_unseen_git(
     own_askpass: Option<std::ffi::OsString>,
-) -> [(&'static str, std::ffi::OsString); 3] {
-    [
-        ("GIT_TERMINAL_PROMPT", "0".into()),
-        ("SSH_ASKPASS_REQUIRE", "force".into()),
-        (
-            "SSH_ASKPASS",
-            own_askpass.unwrap_or_else(|| NO_ASKPASS_PROGRAM.into()),
-        ),
-    ]
+    own_program: Option<&Path>,
+) -> Option<std::ffi::OsString> {
+    own_askpass
+        .filter(|named| Path::new(named).has_root())
+        .or_else(|| no_askpass_program(own_program?).map(Into::into))
 }
 
 /// How the app starts git on Windows; elsewhere this changes nothing. Git
 /// gets no console window: one would come to the front and take the keys at
-/// every command (#3742). Nobody sees the console it has instead, so a
-/// question fails at once with git's or ssh's own words, as it does where the
-/// app has no terminal.
+/// every command (#3742). Nobody sees the console it has instead, so git is
+/// told not to ask on a terminal, and ssh to ask through an askpass program
+/// only. A question then fails at once with git's or ssh's own words, as it
+/// does where the app has no terminal.
 pub(crate) fn unseen(command: &mut Command) -> &mut Command {
     #[cfg(windows)]
-    command.envs(unseen_git_environment(std::env::var_os("SSH_ASKPASS")));
+    {
+        command
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("SSH_ASKPASS_REQUIRE", "force");
+        let own_program = std::env::current_exe().ok();
+        match askpass_for_unseen_git(std::env::var_os("SSH_ASKPASS"), own_program.as_deref()) {
+            Some(program) => command.env("SSH_ASKPASS", program),
+            None => command.env_remove("SSH_ASKPASS"),
+        };
+    }
     without_console_window(command)
 }
 
@@ -633,19 +648,50 @@ mod status_tests;
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_git_nobody_can_answer_asks_through_the_persons_askpass_program_or_none() {
-        let told = |own: Option<&str>| unseen_git_environment(own.map(Into::into));
+    /// Where the app's own program is in these tests: a folder of its own.
+    fn the_apps_program() -> PathBuf {
+        std::env::temp_dir().join("the-apps-folder").join("dure")
+    }
 
-        assert_eq!(told(None)[2], ("SSH_ASKPASS", NO_ASKPASS_PROGRAM.into()));
-        assert_eq!(
-            told(Some("C:/tools/ask.exe"))[2],
-            ("SSH_ASKPASS", "C:/tools/ask.exe".into())
-        );
-        for own in [None, Some("C:/tools/ask.exe")] {
-            assert_eq!(told(own)[0], ("GIT_TERMINAL_PROMPT", "0".into()));
-            assert_eq!(told(own)[1], ("SSH_ASKPASS_REQUIRE", "force".into()));
-        }
+    #[test]
+    fn the_stand_in_askpass_is_a_full_path_beside_the_apps_own_program() {
+        let own_program = the_apps_program();
+        let stand_in = no_askpass_program(&own_program).expect("a stand-in");
+
+        assert!(stand_in.is_absolute());
+        assert_eq!(stand_in.parent(), own_program.parent());
+        assert!(!stand_in.exists());
+        // Not in the folder a command runs in, and not in this repository.
+        let working = std::env::current_dir().expect("the working folder");
+        let repository = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("the repository");
+        assert!(!stand_in.starts_with(working));
+        assert!(!stand_in.starts_with(repository));
+    }
+
+    #[test]
+    fn there_is_no_stand_in_askpass_where_the_apps_program_has_no_full_path() {
+        assert_eq!(no_askpass_program(Path::new("dure")), None);
+        assert_eq!(no_askpass_program(Path::new("target/debug/dure")), None);
+    }
+
+    #[test]
+    fn a_git_nobody_can_answer_gets_the_persons_askpass_program_only_by_its_full_path() {
+        let own_program = the_apps_program();
+        let stand_in = no_askpass_program(&own_program).map(PathBuf::into_os_string);
+        let given = |own: &Path| {
+            askpass_for_unseen_git(Some(own.as_os_str().to_owned()), Some(&own_program))
+        };
+        let full = std::env::temp_dir().join("tools").join("ask");
+
+        assert!(stand_in.is_some());
+        assert_eq!(given(&full), Some(full.clone().into_os_string()));
+        assert_eq!(given(Path::new("ask")), stand_in);
+        assert_eq!(given(Path::new("tools/ask")), stand_in);
+        assert_eq!(given(Path::new("")), stand_in);
+        assert_eq!(askpass_for_unseen_git(None, Some(&own_program)), stand_in);
+        assert_eq!(askpass_for_unseen_git(Some("ask".into()), None), None);
     }
 
     #[test]
