@@ -641,7 +641,7 @@ export const agents: Record<string, string> = {
 	"agents.startFailure.terminalThere": "{provider} 未能在 {host} 的终端中启动。",
 	"agents.startFailure.notConnected": "{provider} 已启动，但 Dure 无法连接到它。",
 	"agents.startFailure.messageNotDelivered": "智能体已启动，但你的消息没有送达。",
-	"agents.startFailure.folderWaiting": "请在运行该智能体的电脑上的 Dure 中回答是否信任其文件夹，之后智能体就会启动。",
+	"agents.startFailure.folderWaiting": "智能体正在等待你回答是否信任其文件夹。请在运行该智能体的电脑上的 Dure 中回答。",
 	"agents.startFailure.folderNotTrusted": "由于其文件夹未被信任，智能体没有启动。",
 	"agents.folderTrust.title": "让 {provider} 信任此文件夹吗？",
 	"agents.folderTrust.account": "账户：{account}",

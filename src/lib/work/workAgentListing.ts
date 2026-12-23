@@ -97,7 +97,7 @@ export function installWorkAgentListing(
 					if (!current()) return;
 					const read = await start(profile, agentId);
 					if (!current()) return;
-					keep(key, read.is === "failed" ? read.start : undefined, read.is === "waits");
+					keep(key, read.is === "failed" ? read.start : undefined, read.is === "waits" ? { agentId, name: read.name } : undefined);
 					attempt.missed = 0;
 					attempt.underWay = read.is === "starting" || read.is === "waits";
 					if (attempt.underWay) readLater();
@@ -127,7 +127,7 @@ export function installWorkAgentListing(
 		for (const key of attempts.keys()) if (!wanted.has(key)) attempts.delete(key);
 		// Listed since, by any way, or its conversation is gone.
 		const { starts, waits, keep } = useFailedStarts.getState();
-		for (const key of [...starts.keys(), ...waits]) if (!wanted.has(key) && !away.has(key)) keep(key, undefined);
+		for (const key of [...starts.keys(), ...waits.keys()]) if (!wanted.has(key) && !away.has(key)) keep(key, undefined);
 	};
 
 	const stops = [

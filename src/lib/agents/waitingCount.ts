@@ -47,9 +47,10 @@ export function followWaitingCount(changed: () => void): () => void {
 	// An exit counts while the person's message waits for its agent
 	// (`workNeedsPerson`): the conversations say when it does.
 	const stopDirect = directConversations().subscribe(changed);
-	// So does a start that failed with their message in it (#3532).
+	// So do a start that failed with their message in it (#3532) and one that
+	// waits for their answer (#3460).
 	const stopStarts = useFailedStarts.subscribe((state, previous) => {
-		if (state.starts !== previous.starts) changed();
+		if (state.starts !== previous.starts || state.waits !== previous.waits) changed();
 	});
 	return () => {
 		stopApp();

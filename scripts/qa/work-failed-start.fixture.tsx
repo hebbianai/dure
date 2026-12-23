@@ -93,7 +93,7 @@ const narrow = scene.endsWith("narrow");
 const waits = scene.startsWith("waits");
 useFailedStarts.setState({
 	starts: new Map(waits ? [] : [[FAILED, start]]),
-	waits: new Set(waits ? [FAILED] : []),
+	waits: new Map(waits ? [[FAILED, start]] : []),
 	busy: new Set(scene === "retrying" ? [FAILED] : []),
 	confirming: scene === "remove" ? FAILED : null,
 });

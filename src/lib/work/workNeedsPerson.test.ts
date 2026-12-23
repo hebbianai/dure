@@ -255,6 +255,24 @@ describe("Work's rows and the counts that lead to them (#3407)", () => {
 		expect([counted(), nextUp().length, waitingCount()]).toEqual([2, 2, 2]);
 	});
 
+	it("count a start that waits for the person's answer about its folder, whether or not a message waits (#3460)", () => {
+		seed();
+		mocks.rows = [...mocks.rows, talk("held", "agent")];
+		const waits = (key?: string) =>
+			useFailedStarts.setState({ starts: new Map(), waits: new Map(key ? [[key, { agentId: "held", name: "held" }]] : []) });
+		waits();
+		expect(waitingCount()).toBe(2);
+		waits("local\nheld");
+		const row = readWorkConversationList().rows.find(({ key }) => key === "local\nheld");
+		expect(row).toMatchObject({ waits: true, startWaits: true });
+		expect(readWorkNeedsPerson().get("held")).toEqual({ reason: "folder_trust", sinceMs: 5_000 });
+		expect(nextUp()).toEqual(["approval", "asked", "held"]);
+		expect(waitingCount()).toBe(3);
+		waits();
+		expect(readWorkNeedsPerson().has("held")).toBe(false);
+		expect(waitingCount()).toBe(2);
+	});
+
 	it("count every exit until the list has read a backend, which can't yet say whose words came last", () => {
 		seed();
 		for (const sources of [[], [{ profile: "local", state: "reading" }]]) {

@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { useSyncExternalStore } from "react";
 import { QuickDispatchFailureText } from "@/components/agents/quickDispatch/QuickDispatchFailureText";
 import { FailureLine } from "@/components/common/FailureLine";
+import { WaitBar } from "@/components/team/WaitBar";
 import { Button } from "@/components/ui/button";
 import { WholeWords } from "@/components/ui/whole-words";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
@@ -27,9 +28,11 @@ export function WorkFailedStart({ row, name, line }: { row: WorkRow; name: strin
 	const profile = row.direct?.source.profile;
 	if (folderWaits)
 		return (
-			<p data-slot="work-start-waits" role="status" className="m-0 shrink-0 px-2.5 pt-1 pb-1.5 text-xs text-muted-foreground @2xl/chat:px-4">
-				<WholeWords text={t(profile === "local" ? "work.new.folderWaits" : "agents.startFailure.folderWaiting")} />
-			</p>
+			<WaitBar slot="work-start-waits">
+				<span className="min-w-0 flex-1">
+					<WholeWords text={t(profile === "local" ? "work.new.folderWaits" : "agents.startFailure.folderWaiting")} />
+				</span>
+			</WaitBar>
 		);
 	if (!start || profile === undefined) return line;
 	const server = sources.find((each) => each.profile === profile)?.server ?? null;

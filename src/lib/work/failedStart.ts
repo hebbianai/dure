@@ -39,7 +39,8 @@ export interface FailedStart {
  * say anything of. */
 type StartReading =
 	| { readonly is: "failed"; readonly start: FailedStart }
-	| { readonly is: "starting" | "waits" | "other" };
+	| { readonly is: "waits"; readonly name: string }
+	| { readonly is: "starting" | "other" };
 
 /** A start that recorded nothing for this long was cut off. Its first use of
  * a provider can download that provider's program, which takes minutes. */
@@ -101,7 +102,7 @@ function readingOf(
 	let step: StartStepFailure | undefined;
 	if (lifecycle.state === "retry_required") {
 		if (!BEFORE_RUNTIME.has(lifecycle.recovery.stage)) return { is: "other" };
-		if (lifecycle.recovery.errorCode === FOLDER_WAITING) return { is: "waits" };
+		if (lifecycle.recovery.errorCode === FOLDER_WAITING) return { is: "waits", name: request.agentName };
 		step = failedStep(lifecycle.recovery, request);
 	} else if (lifecycle.state === "applying" || lifecycle.state === "inspect_before_retry") {
 		if (nowMs - Number(receipt.updatedAtMs) < CUT_OFF_MS) return { is: "starting" };

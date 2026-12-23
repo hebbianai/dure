@@ -50,10 +50,11 @@ describe("the line of a start that failed (#3532)", () => {
 		["local", "work.new.folderWaits"],
 		["server", "agents.startFailure.folderWaiting"],
 	])("says a start on %s waits for the person's answer about its folder (#3460)", (profile, words) => {
-		useFailedStarts.setState({ starts: new Map(), waits: new Set(["row"]) });
+		useFailedStarts.setState({ starts: new Map(), waits: new Map([["row", start]]) });
 		const there = { ...row, direct: { ...row.direct, source: { profile } } } as WorkRow;
 		render(<WorkFailedStart row={there} name="review" line={<p>agent line</p>} />);
 		expect(screen.getByRole("status").textContent).toBe(t(words));
+		expect(screen.getByRole("status").dataset.tone).toBe("attention");
 		expect(screen.queryByRole("button")).toBeNull();
 		cleanup();
 		render(<WorkFailedStart row={{ ...there, agent: {} } as WorkRow} name="review" line={<p>agent line</p>} />);

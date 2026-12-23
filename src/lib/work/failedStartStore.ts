@@ -6,10 +6,13 @@ import { errorMessage } from "@/lib/payloadGuards";
 import { showErrorToast } from "@/lib/toast";
 import { type FailedStart, removeStart, retryStart } from "@/lib/work/failedStart";
 
+/** An agent that has not started, as its start's record names it. */
+type StartingAgent = Pick<FailedStart, "agentId" | "name">;
+
 interface FailedStartState {
 	readonly starts: ReadonlyMap<string, FailedStart>;
 	/** Rows whose start waits for the person's answer about its folder. */
-	readonly waits: ReadonlySet<string>;
+	readonly waits: ReadonlyMap<string, StartingAgent>;
 	/** Changes when those answers may have: the starts under way are read again. */
 	readonly questions: object;
 	/** Rows whose start is being tried again or removed. */
@@ -18,7 +21,7 @@ interface FailedStartState {
 	readonly confirming: string | null;
 	/** Rows to read again now. */
 	readonly again: { readonly key: string } | null;
-	keep(key: string, start: FailedStart | undefined, waits?: boolean): void;
+	keep(key: string, start: FailedStart | undefined, waits?: StartingAgent): void;
 	questionsChanged(): void;
 	ask(key: string | null): void;
 	/** Goes on with the row's start, on the backend `profile`. */
@@ -38,6 +41,12 @@ export function useStartWaits(row: { readonly key: string; readonly agent?: unkn
 	return useFailedStarts((state) => !row.agent && state.waits.has(row.key));
 }
 
+/** The row and name of an agent that has not started, by its id. */
+export function startingAgent({ starts, waits }: Pick<FailedStartState, "starts" | "waits">, agentId: string) {
+	for (const [key, start] of [...starts, ...waits]) if (start.agentId === agentId) return { key, name: start.name };
+	return undefined;
+}
+
 export const useFailedStarts = create<FailedStartState>()((set, get) => {
 	const run = async (key: string, act: (start: FailedStart) => Promise<void>): Promise<boolean> => {
 		const start = get().starts.get(key);
@@ -55,17 +64,17 @@ export const useFailedStarts = create<FailedStartState>()((set, get) => {
 	};
 	return {
 		starts: new Map(),
-		waits: new Set(),
+		waits: new Map(),
 		questions: {},
 		questionsChanged: () => set({ questions: {} }),
 		busy: new Set(),
 		confirming: null,
 		again: null,
-		keep: (key, start, waiting = false) =>
+		keep: (key, start, waiting) =>
 			set(({ starts, waits: before, confirming }) => {
 				let waits = before;
-				if (before.has(key) !== waiting)
-					waits = new Set(waiting ? [...before, key] : [...before].filter((each) => each !== key));
+				if (before.has(key) !== (waiting !== undefined))
+					waits = new Map(waiting ? [...before, [key, waiting]] : [...before].filter(([each]) => each !== key));
 				if (!start && !starts.has(key)) return { waits };
 				const next = new Map(starts);
 				if (start) next.set(key, start);
