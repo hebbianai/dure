@@ -585,6 +585,11 @@ mod tests {
             AgentNoticeV1::provider_move(codex.clone(), None).summary,
             Some("Moved to Codex. The agent continues.".into())
         );
+        // The released app reads it by its summary, so none is written
+        // without one.
+        let mut unsummarized = moved.clone();
+        unsummarized.summary = None;
+        assert!(unsummarized.validate_written().is_err());
         let mut child_with_provider = notice(1);
         child_with_provider.provider = Some(codex);
         assert!(child_with_provider.validate().is_err());

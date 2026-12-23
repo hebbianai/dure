@@ -6,6 +6,7 @@ import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { t } from "@/lib/i18n";
 import { usageRecent } from "@/lib/ipc";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useUsageLimitHandoff } from "./useUsageLimitHandoff";
 
 vi.mock("@/lib/ipc", () => ({
@@ -347,7 +348,26 @@ it("offers another provider's login once no account of its own has room, and mov
 	expect(first.result.current.providerMove).toBeUndefined();
 });
 
-it("keeps the pressed move on screen while it moves, and says why once it didn't", async () => {
+it.each([
+	{
+		kind: "a busy backend, which another press may get past",
+		failure: { kind: "operation", disposition: "retry_same" } as const,
+		offeredAgain: true,
+	},
+	{
+		kind: "no answer from the backend",
+		failure: { kind: "transport" } as const,
+		offeredAgain: true,
+	},
+	{
+		kind: "a refusal another press can't change",
+		failure: { kind: "operation", disposition: "terminal" } as const,
+		offeredAgain: false,
+	},
+])("keeps the pressed move on screen while it moves, and says why after $kind", async ({
+	failure,
+	offeredAgain,
+}) => {
 	let refuse: (error: Error) => void = () => {};
 	const perform = vi.fn().mockImplementation(
 		() =>
@@ -378,15 +398,34 @@ it("keeps the pressed move on screen while it moves, and says why once it didn't
 	const why =
 		"Work moves to another provider only between personal logins. Nothing was stopped or changed.";
 	await act(async () => {
-		refuse(new Error(why));
+		refuse(
+			new DureBackendRequestError(
+				"agent_runtime_transition_request_invalid",
+				why,
+				failure,
+			),
+		);
 		await pressed?.catch(() => undefined);
 	});
 	expect(hook.result.current.providerMoveFailure).toEqual({
 		provider: "codex",
 		error: why,
 	});
-	// The offer comes back for another press; nothing moved by itself.
-	await waitFor(() => expect(hook.result.current.providerMove).toEqual(offer));
+	// The failure's own choices are read again either way.
+	await waitFor(() =>
+		expect(hook.result.current.view).toMatchObject({
+			kind: "failed",
+			decision: { kind: "refused" },
+		}),
+	);
+	if (offeredAgain) {
+		await waitFor(() =>
+			expect(hook.result.current.providerMove).toEqual(offer),
+		);
+	} else {
+		expect(hook.result.current.providerMove).toBeUndefined();
+	}
+	// Nothing moved by itself.
 	expect(perform).toHaveBeenCalledOnce();
 });
 

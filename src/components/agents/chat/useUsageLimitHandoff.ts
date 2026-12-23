@@ -25,6 +25,7 @@ import {
 import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import { t } from "@/lib/i18n";
 import { usageRecent } from "@/lib/ipc";
+import { dureBackendRefusedForGood } from "@/lib/ipc/dureBackend";
 import { accountUsageObservations } from "@/lib/usage/accountUsageObservations";
 import type { Provider } from "@/types";
 
@@ -84,6 +85,9 @@ interface ProviderMovePress {
 	readonly offer: ProviderMoveOffer;
 	readonly failureAtMs: number;
 	readonly error?: string;
+	/** Refused in a way another press can't change, such as the
+	 * organization rule: the offer doesn't come back for this failure. */
+	readonly final?: boolean;
 }
 
 /** Manual account suggestions and the backend's observed automatic outcome.
@@ -318,6 +322,7 @@ export function useUsageLimitHandoff({
 				offer: move,
 				failureAtMs,
 				error: error instanceof Error ? error.message : String(error),
+				final: dureBackendRefusedForGood(error),
 			});
 			throw error;
 		}
@@ -335,6 +340,9 @@ export function useUsageLimitHandoff({
 		pressed && pressed.error === undefined
 			? { ...pressed.offer, moving: true }
 			: undefined;
+	// Only a failure another press may get past (no answer, a busy backend)
+	// offers the move again.
+	const offer = pressed?.final ? undefined : move;
 
 	const view: UsageLimitHandoffView = !credentialFailure
 		? { kind: "none" }
@@ -359,7 +367,7 @@ export function useUsageLimitHandoff({
 				view: { kind: "continues", atMs: recovery.resumeAtMs, decision },
 				requestHandoff,
 				// The person may go on now rather than wait for the reset.
-				providerMove: move,
+				providerMove: offer,
 				providerMoveFailure,
 				requestProviderMove,
 			};
@@ -379,7 +387,7 @@ export function useUsageLimitHandoff({
 								),
 				},
 				requestHandoff,
-				providerMove: move,
+				providerMove: offer,
 				providerMoveFailure,
 				requestProviderMove,
 			};
@@ -395,7 +403,7 @@ export function useUsageLimitHandoff({
 	return {
 		view,
 		requestHandoff,
-		providerMove: moving ?? (handled ? undefined : move),
+		providerMove: moving ?? (handled ? undefined : offer),
 		providerMoveFailure,
 		requestProviderMove,
 	};
