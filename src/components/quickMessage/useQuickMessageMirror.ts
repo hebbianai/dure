@@ -92,14 +92,17 @@ export function useQuickMessageMirror({
 		if (to !== null) port.current.tell({ kind: "write", seq, to, body });
 	}, []);
 	useEffect(() => flush, [flush]);
-	const leave = useCallback(() => {
-		flush();
-		// Typed for one just chosen, whose draft the main window has not told.
-		const left = mirrorLeaves(latest.current);
-		if (!left.ask) return;
-		update(left.mirror);
-		port.current.tell(left.ask);
-	}, [flush, update]);
+	const leave = useCallback(
+		(forAnother = false) => {
+			flush();
+			// Typed for one just chosen, whose draft the main window has not told.
+			const left = mirrorLeaves(latest.current, forAnother);
+			if (!left.ask) return;
+			update(left.mirror);
+			port.current.tell(left.ask);
+		},
+		[flush, update],
+	);
 	/** Files added or taken away, a reply or a notice closed, before the
 	 * main window answered the showing: in order, to go once it has. */
 	const held = useRef<QuickMessageAsk[]>([]);
@@ -157,9 +160,9 @@ export function useQuickMessageMirror({
 			// by the next key: what goes is what the field holds then.
 			pending.current ??= setTimeout(flush, WRITE_MS);
 		},
-		leave,
+		leave: () => leave(),
 		choose: (id) => {
-			leave();
+			leave(true);
 			// What was kept was for the one shown before.
 			held.current = [];
 			const next = mirrorChoose(latest.current, id);

@@ -251,18 +251,24 @@ function followed(mirror: QuickMirror, next: QuickMirror, state: QuickMessageSta
 	// as it stands at once, not when the person next pauses: it loses what
 	// was typed in that instant, and no more. What it told before this is
 	// refused the same way, and is not waited for. Not while a choice or a
-	// Send waits: its answer says what the box shows.
-	if (state.applied.refused && !mirror.awaits && answered > next.settled) {
+	// Send waits: its answer says what the box shows. Nor where the one the
+	// words were for is no longer chosen: those typed since have nobody to
+	// go to, which their own answer says.
+	if (state.applied.refused && !mirror.awaits && state.chosen === mirror.to && answered > next.settled) {
 		return { mirror: { ...shown, files, settled: mirror.seq }, asks: [] };
 	}
 	if (mirror.seq > next.settled && answered < mirror.seq) return { mirror: { ...next, files }, asks: [] };
+	// A refusal shown from here on (a Send's) is done with. Every state says
+	// it again until the main window hears the next edit, and none of them
+	// takes the draft over what is typed meanwhile.
+	const settled = state.applied.refused ? Math.max(next.settled, answered) : next.settled;
 	// Words of this box that had nobody to be kept for, theirs gone: they are
 	// only here, and stay shown with nobody to go to until the person picks
 	// someone, whose own draft the box shows then.
 	if (state.applied.from === mirror.me && state.applied.unwritten && state.chosen === null) {
 		return { mirror: { ...next, files, awaits: null, to: null }, asks: [] };
 	}
-	return { mirror: { ...shown, files }, asks: [] };
+	return { mirror: { ...shown, files, settled }, asks: [] };
 }
 
 /** A main window that started again while the box was shown lost its draft
@@ -327,13 +333,22 @@ export function mirrorWrite(mirror: QuickMirror, body: string): QuickMirror {
  * another), and the write that takes along the words typed for that one:
  * they go after whatever the draft holds (`after`), which takes nothing of
  * it away. The field is empty again, as after the choice, and shows next
- * that draft with them. */
-export function mirrorLeaves(mirror: QuickMirror): {
+ * that draft with them.
+ *
+ * A box shown again for that one holds the same kind of words, typed on an
+ * empty field of a draft it has not seen. Hidden, it keeps them for its
+ * next showing; where the person chooses another (`forAnother`), they go
+ * the same way. */
+export function mirrorLeaves(
+	mirror: QuickMirror,
+	forAnother = false,
+): {
 	mirror: QuickMirror;
 	ask?: Extract<QuickMessageAsk, { kind: "write" }>;
 } {
 	const { to, body } = mirror;
-	if (!mirrorChoosing(mirror) || to === null || !body.trim()) return { mirror };
+	const unseen = forAnother && mirror.unanswered?.unseen === true;
+	if (!(mirrorChoosing(mirror) || unseen) || to === null || !body.trim()) return { mirror };
 	const seq = mirror.seq + 1;
 	return {
 		mirror: { ...mirror, seq, awaits: { seq, for: "choice" }, body: "" },

@@ -128,6 +128,27 @@ describe("the quick message box (#3098)", () => {
 		expect(quickAsks().slice(2)).toEqual([{ kind: "write", seq: 3, to: lead.id, body: "Kept\nShip it! Now." }]);
 	});
 
+	it("sends nothing for an Enter that lands before the box drew the words it just took: the person has not seen them", async () => {
+		vi.useFakeTimers();
+		await show(state({ draft: draft({ body: "" }) }));
+		fireEvent.change(field(), { target: { value: "one" } });
+		act(() => void vi.advanceTimersByTime(150));
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([{ kind: "write", seq: 1, to: lead.id, body: "one" }]);
+		const theirs = state({ draft: draft({ body: "Kept\none" }), applied: { from: quickBoxRun(), seq: 1 } });
+		act(() => {
+			quickWindow.heard?.(theirs);
+			fireEvent.keyDown(field(), { key: "Enter" });
+		});
+		await settleQuickWindow();
+		expect(field()).toHaveProperty("value", "Kept\none");
+		expect(quickAsks()).toHaveLength(1);
+		// Drawn, the same Enter sends them.
+		fireEvent.keyDown(field(), { key: "Enter" });
+		await settleQuickWindow();
+		expect(quickAsks().slice(1)).toEqual([{ kind: "send", seq: 2, to: lead.id, body: "Kept\none" }]);
+	});
+
 	it("sends the words of a person who types without a pause as they go, never waiting for the keys to stop", async () => {
 		vi.useFakeTimers();
 		await show();
@@ -326,6 +347,28 @@ describe("the quick message box (#3098)", () => {
 		expect(send().disabled).toBe(false);
 		await settleQuickWindow();
 		expect(quickAsks().slice(2)).toEqual([{ kind: "write", seq: 4, to: far.id, body: "Fixer's own\nHello\nthere" }]);
+	});
+
+	it("takes along what was typed in a box shown again for one just chosen where another is chosen before the main window answered", async () => {
+		await show(state({ draft: draft({ body: "For the lead" }) }));
+		fireEvent.keyDown(field(), { key: "Tab" });
+		fireEvent.change(search(), { target: { value: "fix" } });
+		fireEvent.keyDown(search(), { key: "ArrowDown" });
+		fireEvent.keyDown(search(), { key: "Enter" });
+		// Hidden and shown again before the main window answered the choice.
+		await act(async () => quickWindow.shown?.());
+		await act(async () => quickWindow.shown?.());
+		fireEvent.change(field("fixer"), { target: { value: "there" } });
+		fireEvent.keyDown(field("fixer"), { key: "Tab" });
+		fireEvent.change(search(), { target: { value: "lead" } });
+		fireEvent.keyDown(search(), { key: "Enter" });
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([
+			{ kind: "choose", seq: 1, id: far.id },
+			{ kind: "write", seq: 3, to: far.id, body: "there", after: true },
+			{ kind: "choose", seq: 4, id: lead.id },
+		]);
+		expect(field()).toHaveProperty("value", "");
 	});
 
 	it("tells nobody of words typed and taken away again while a choice waits, and shows the chosen one's draft once the main window answers", async () => {

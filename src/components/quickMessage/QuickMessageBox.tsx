@@ -147,6 +147,9 @@ export function QuickMessageBox({
 	const send = () => {
 		const now = session.latest();
 		if (readOnly || mirrorWaits(now) || now.to === null) return;
+		// The box took other words and has not drawn them yet: an Enter of
+		// now is no Send of words the person has not seen.
+		if (fieldHolds.current !== now.body) return;
 		// The composer takes no prompt. Where it said so only of the words the
 		// draft held (one of Dure's own commands) and the field holds others
 		// by now, they go to it with the Send, and it answers for them.
