@@ -330,6 +330,7 @@ export const settingsEnglishTranslations = {
 	"settings.trustedFolders.title": "Folders you trusted",
 	"settings.trustedFolders.desc": "Each let an agent start there. Taking one back removes only what Dure added; agents that run now go on.",
 	"settings.trustedFolders.on": "Trusted {date}",
+	"settings.trustedFolders.onPhone": "Trusted {date} from {phone}",
 	"settings.trustedFolders.takeBack": "Take back",
 	"settings.trustedFolders.takeBackFolder": "Take back trust in {folder}",
 	"settings.trustedFolders.failed": "Dure couldn't take it back. {error}",

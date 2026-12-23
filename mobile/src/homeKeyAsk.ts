@@ -10,6 +10,7 @@
 
 import type { HubSessions } from "./allSessions";
 import { element } from "./dom";
+import type { HomeAskAnswer } from "./homeAsk";
 import { t } from "./i18n";
 import type { HubKeyAsk } from "./keyAskWire";
 import type { createRequestPresses } from "./requestPress";
@@ -20,13 +21,6 @@ export interface KeyAskCard {
 	readonly hubId: string;
 	readonly hubLabel: string;
 	readonly ask: HubKeyAsk;
-}
-
-/** What became of the person's answer, under its card (`keyAskKey`). */
-export interface KeyAskAnswer {
-	readonly state: "sending" | "sent" | "failed";
-	/** Why it did not land, as a locale key. */
-	readonly problem?: string;
 }
 
 /** The keys that wait, of the computers that answer now and take an answer,
@@ -80,7 +74,7 @@ export function readableName(name: string): string {
  * may give. */
 export function renderKeyAskCard(
 	card: KeyAskCard,
-	answer: KeyAskAnswer | undefined,
+	answer: HomeAskAnswer | undefined,
 	answerKey: ((card: KeyAskCard, accept: boolean) => void) | undefined,
 	presses: KeyAskPresses,
 ): HTMLElement {

@@ -1514,7 +1514,7 @@ pub(crate) async fn resolve(state: &ServiceState, claim: &CallerAgentClaimV1) ->
         project: (!project.is_empty()).then_some(project),
         provider: Some(agent.provider_id.as_str().to_string()),
         workspace_id: Some(agent.workspace_id.clone()),
-        name: state.phone_hub.agent_name(agent),
+        name: state.phone_hub.agent_name(&state.store, agent).await,
         agent_id,
     })
 }

@@ -12,6 +12,7 @@
 //!   halves of each.
 //! - [`key_asks`]: a phone's answer to a server key that waits on the person,
 //!   both halves.
+//! - [`folder_questions`]: the same for whether a folder may be trusted.
 //!
 //! The hub answers a phone within the phone's own wait, whatever the screen
 //! does: every question has a deadline, and a screen that leaves answers every
@@ -19,6 +20,7 @@
 
 pub mod chats;
 pub mod desktop;
+pub mod folder_questions;
 pub mod hub;
 pub mod key_asks;
 pub mod remote_boxes;

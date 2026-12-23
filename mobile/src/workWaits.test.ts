@@ -1557,7 +1557,7 @@ describe("answering from home", () => {
 			}).list;
 			placeWaits(
 				workItems(list).flatMap((item) => (item.card ? [item.card] : [])),
-				[],
+				{ keys: { cards: [], answers: {} }, folders: { cards: [], answers: {} } },
 			);
 			document.body.replaceChildren(
 				...renderWorkList(

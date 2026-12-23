@@ -12,6 +12,7 @@
 import type { HubSessions } from "./allSessions";
 import { quietNotice, quietSince } from "./hubQuiet";
 import type { HubProbe, HubRow } from "./ipc";
+import type { FolderQuestionWire } from "./folderQuestionWire";
 import type { KeyAskWire } from "./keyAskWire";
 import type { PersonalWire } from "./personalCommands";
 import { t } from "./i18n";
@@ -31,7 +32,7 @@ export function hubTitle(hub: HubRow): string {
  * What a computer that has just answered lists, as Home keeps it: the one
  * shape every read of a paired computer leaves behind.
  */
-export function hubListing(hub: HubRow, probe: HubProbe & KeyAskWire & PersonalWire): HubSessions {
+export function hubListing(hub: HubRow, probe: HubProbe & KeyAskWire & FolderQuestionWire & PersonalWire): HubSessions {
   return {
     hubId: hub.id,
     hubLabel: hubTitle(hub),
@@ -43,6 +44,9 @@ export function hubListing(hub: HubRow, probe: HubProbe & KeyAskWire & PersonalW
     // is the computer's own card.
     ...(probe.ssh_key_answer && probe.ssh_key_asks?.length
       ? { keyAsks: probe.ssh_key_asks }
+      : {}),
+    ...(probe.folder_answer && probe.folder_questions?.length
+      ? { folderQuestions: probe.folder_questions }
       : {}),
     ...(probe.personal ? { personal: true as const } : {}),
     ...(probe.personal_answers ? { personalAnswers: true as const } : {}),

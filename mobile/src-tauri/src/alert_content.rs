@@ -433,6 +433,8 @@ mod tests {
             chat_sessions: Vec::new(),
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            folder_questions: Vec::new(),
+            folder_answer: false,
             personal: None,
             agent_spawn: None,
         };
@@ -1107,6 +1109,21 @@ mod tests {
         }
     }
 
+    /// Whether to trust a folder is asked in the app. No alert says the folder,
+    /// the provider or the account, with details on, or off, where
+    /// [`input_alert`] has it say nothing of its own (#3460).
+    #[test]
+    fn a_folder_question_is_in_no_alert() {
+        let vector: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../crates/dure-hub-protocol/testdata/folder-question-v1.json"
+        ))
+        .unwrap();
+        let mut catalog = catalog_asking(serde_json::Value::Null);
+        catalog["folder_questions"] = vector["catalog"]["folder_questions"].clone();
+        catalog["folder_answer"] = true.into();
+        assert_eq!(input_alert(catalog), (None, ANSWER_WANTED.into()));
+    }
+
     /// The extension writes nothing while it reads a notice: not the words,
     /// nor anything else, in the shared folder it reads its configuration
     /// from (the Dure lead's condition on #2160).
@@ -1127,6 +1144,8 @@ mod tests {
             chat_sessions: Vec::new(),
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            folder_questions: Vec::new(),
+            folder_answer: false,
             personal: None,
             agent_spawn: None,
         };

@@ -3,7 +3,9 @@ import type { AgentUpdateCandidate } from "@/lib/agents/agentUpdate";
 import {
 	automaticAgentUpdateCandidates,
 	automaticAgentUpdateSupported,
+	backendSupportsStopBackgroundWork,
 	SCHEDULED_WORK_HOLDS_CAPABILITY,
+	STOP_BACKGROUND_WORK_CAPABILITY,
 } from "@/lib/agents/agentUpdateAutomatic";
 import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 
@@ -78,5 +80,19 @@ describe("Update agents after each update", () => {
 				}),
 			]),
 		).toBe(false);
+	});
+
+	it("checks whether a backend profile supports stopping background work on restart", () => {
+		const profiles = [
+			testDureBackendProfile("local", "local"),
+			testDureBackendProfile("old", "ssh", {
+				missingCapabilities: [STOP_BACKGROUND_WORK_CAPABILITY],
+			}),
+			testDureBackendProfile("foreign", "ssh", { protocolSupported: false }),
+		];
+		expect(backendSupportsStopBackgroundWork("local", profiles)).toBe(true);
+		expect(backendSupportsStopBackgroundWork("old", profiles)).toBe(false);
+		expect(backendSupportsStopBackgroundWork("foreign", profiles)).toBe(false);
+		expect(backendSupportsStopBackgroundWork("missing", profiles)).toBe(false);
 	});
 });
