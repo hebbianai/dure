@@ -401,7 +401,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.answers.otherAppReplace": "{server} accepte déjà les réponses de Dure sur un autre ordinateur. Réponds depuis cet ordinateur-là, ou remplace-le par celui-ci. L’autre ordinateur ne pourra alors plus répondre pour toi sur {server}.",
 	"settings.mobile.answers.replace": "Remplacer et autoriser",
 	"settings.mobile.answers.clockBehind": "L’horloge de cet ordinateur retarde sur la dernière réponse acceptée par {server}. Règle l’horloge, puis réponds à nouveau.",
-	"settings.mobile.answers.serverId": "La réponse n'a pas été envoyée : {server} indique un ID que cette application n'a pas confirmé. Regarde sa ligne dans Réglages → {page}, puis réponds à nouveau.",
+	"settings.mobile.answers.serverId": "La réponse n'a pas été envoyée : {server} indique un ID que cette application n'a pas confirmé. Regarde sa ligne dans Paramètres → {page}, puis réponds à nouveau.",
 	"settings.mobile.devices.revoke": "Retirer",
 	"settings.mobile.devices.revoking": "Retrait…",
 	"settings.mobile.removals.title": "Retrait en cours",
