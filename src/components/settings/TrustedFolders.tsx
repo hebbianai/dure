@@ -60,6 +60,7 @@ function TrustedFolder({
 	const names = useFolderTrustNames(grant, server?.profileId);
 	const folder = visiblePath(grant.folder);
 	const date = formatMoment("dateTime", { dateStyle: "medium", timeStyle: "short" }, grant.atMs);
+	const ownLogin = OWN_LOGINS[grant.provider];
 	const label = t("settings.trustedFolders.takeBackFolder", { folder });
 	const takeBack = async () => {
 		setBusy(true);
@@ -84,12 +85,11 @@ function TrustedFolder({
 						text={[
 							names.provider,
 							names.account
-								? t("agents.folderTrust.account", { account: names.account })
-								: t(OWN_LOGINS[grant.provider] ?? "agents.folderTrust.ownLogin", {
-										where: trustPlace(server?.name),
-									}),
-							...(server ? [server.name] : []),
-							grant.phone
+							? t("agents.folderTrust.account", { account: names.account })
+							: t(ownLogin ?? "agents.folderTrust.ownLogin", { where: trustPlace(server?.name) }),
+						// The words for Codex's own login name the server already.
+						...(server && (names.account || !ownLogin) ? [server.name] : []),
+						grant.phone
 								? t("settings.trustedFolders.onPhone", { date, phone: grant.phone.name })
 								: t("settings.trustedFolders.on", { date }),
 						].join(" · ")}
