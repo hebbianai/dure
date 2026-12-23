@@ -2317,32 +2317,41 @@ mod tests {
     }
 
     /// A backend that takes over while turn 1 runs: attached to Codex's
-    /// snapshot of the turn, which holds `items` after its prompt.
+    /// snapshot of the turn, which holds `items` after its prompt, as a page
+    /// of turns or in the reply with the whole thread.
     async fn take_over(
-        folder: &std::path::Path,
-        name: &str,
+        (folder, name): (&std::path::Path, &str),
         binding: &AgentInteractionBindingV1,
         service: &Arc<AgentConversationService<crate::SqliteDomainStore>>,
+        paged: bool,
         items: &[Value],
-    ) -> (
-        CodexTimelineBridge<crate::SqliteDomainStore>,
-        JsonRpcSocketIncoming,
-    ) {
-        let socket_path = folder.join(name);
-        let (_server, _requests) = paged_thread_server(&socket_path, THREAD_PAGES);
-        let (bridge, incoming) = paged_bridge(&socket_path, binding, service, None).await;
+    ) -> (StoreBridge, JsonRpcSocketIncoming) {
         let mut running = answering_turn("inProgress", None);
         running["items"]
             .as_array_mut()
             .unwrap()
             .extend_from_slice(items);
-        bridge
-            .reconcile_history(
-                json!({ "thread": { "id": "thread-history", "turns": [running] } }),
-                0,
-            )
-            .await
-            .unwrap();
+        let socket_path = folder.join(name);
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        let page = json!({ "data": [&running], "nextCursor": null });
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = accept_async(stream).await.unwrap();
+            while let Some(Ok(Message::Text(source))) = socket.next().await {
+                let request: Value = serde_json::from_str(&source).unwrap();
+                assert_eq!(request["method"], "thread/turns/list");
+                let reply = json!({ "id": request["id"], "result": page });
+                let reply = Message::Text(reply.to_string().into());
+                socket.send(reply).await.unwrap();
+            }
+        });
+        let (bridge, incoming) = paged_bridge(&socket_path, binding, service, None).await;
+        let resumed = if paged {
+            paged_resume()
+        } else {
+            json!({ "thread": { "id": "thread-history", "turns": [&running] } })
+        };
+        bridge.reconcile_history(resumed, 0).await.unwrap();
         bridge.hydrate_active_turn(Some(&running)).await.unwrap();
         (bridge, incoming)
     }
@@ -2411,12 +2420,14 @@ mod tests {
             let (temporary, service, binding) =
                 conversation_fixture("codex", "thread-history").await;
             let folder = temporary.path();
-            let (ending, incoming) = take_over(folder, "a.sock", &binding, &service, &[]).await;
+            let (ending, incoming) =
+                take_over((folder, "a.sock"), &binding, &service, true, &[]).await;
             stream(&ending, "answer", "one two ").await;
             // "three four " reached this backend, which ended before storing it.
             drop((ending, incoming));
 
-            let (next, _incoming) = take_over(folder, "b.sock", &binding, &service, &[]).await;
+            let (next, _incoming) =
+                take_over((folder, "b.sock"), &binding, &service, true, &[]).await;
             stream(&next, "answer", "five six").await;
             let item = json!({ "item": answer("answer", recorded) });
             tell(&next, "item/completed", item).await;
@@ -2436,7 +2447,7 @@ mod tests {
     async fn answers_whose_ends_were_not_stored_stay_in_their_places() {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let folder = temporary.path();
-        let (ending, incoming) = take_over(folder, "a.sock", &binding, &service, &[]).await;
+        let (ending, incoming) = take_over((folder, "a.sock"), &binding, &service, true, &[]).await;
         stream(&ending, "first", "I look ").await;
         // The rest up to the end of the second answer isn't stored.
         drop((ending, incoming));
@@ -2446,7 +2457,8 @@ mod tests {
             command("command-1", "completed"),
             answer("second", "Then I fix it."),
         ];
-        let (next, _incoming) = take_over(folder, "b.sock", &binding, &service, &held).await;
+        let (next, _incoming) =
+            take_over((folder, "b.sock"), &binding, &service, true, &held).await;
         for (method, status) in [
             ("item/started", "inProgress"),
             ("item/completed", "completed"),
@@ -2474,20 +2486,35 @@ mod tests {
         );
     }
 
-    /// A snapshot of a whole thread can end with an answer Codex still
-    /// writes. It goes on, also past a command that ends beside it, until
-    /// Codex ends it.
+    /// A reply with the whole thread can end with an answer Codex still
+    /// writes. It goes on until Codex ends it, whatever the connection driver
+    /// kept of the turn's earlier items.
     #[tokio::test]
     async fn a_half_written_answer_of_the_snapshot_goes_on() {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let held = [
-            command("command-1", "inProgress"),
+            command("command-1", "completed"),
             answer("answer", "one two "),
         ];
-        let (next, _incoming) =
-            take_over(temporary.path(), "a.sock", &binding, &service, &held).await;
-        let ended = json!({ "item": command("command-1", "completed") });
-        tell(&next, "item/completed", ended).await;
+        let (next, _incoming) = take_over(
+            (temporary.path(), "a.sock"),
+            &binding,
+            &service,
+            false,
+            &held,
+        )
+        .await;
+        for (method, status) in [
+            ("item/started", "inProgress"),
+            ("item/completed", "completed"),
+        ] {
+            tell(
+                &next,
+                method,
+                json!({ "item": command("command-1", status) }),
+            )
+            .await;
+        }
         stream(&next, "answer", "three").await;
         assert_eq!(
             answers(&service, &binding).await,
@@ -2510,12 +2537,13 @@ mod tests {
     async fn a_draft_given_up_before_a_takeover_does_not_repeat_the_answer_after_it() {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let folder = temporary.path();
-        let (ending, incoming) = take_over(folder, "a.sock", &binding, &service, &[]).await;
+        let (ending, incoming) = take_over((folder, "a.sock"), &binding, &service, true, &[]).await;
         stream(&ending, "draft", "half a sen").await;
         drop((ending, incoming));
 
         let held = [answer("answer", "Done.")];
-        let (next, _incoming) = take_over(folder, "b.sock", &binding, &service, &held).await;
+        let (next, _incoming) =
+            take_over((folder, "b.sock"), &binding, &service, true, &held).await;
         // The connection driver kept these while no backend was attached.
         stream(&next, "answer", "Done.").await;
         tell(&next, "item/completed", json!({ "item": held[0] })).await;

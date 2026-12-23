@@ -171,13 +171,13 @@ where
                     );
                     let text = completed_text(item).unwrap_or_default();
                     // Codex goes on once it has ended an answer, so only the
-                    // last item of a running turn can be half-written. One
-                    // matched by its place alone may be another answer.
+                    // last item can be half-written. One matched by its place
+                    // alone may be another answer.
                     let own_answer = kind == AgentTimelineTextKindV1::Assistant
                         && canonical_provider == observed_provider;
                     let last = index + 1 == items.len();
-                    if running && own_answer && last {
-                        projection.snapshot_end = Some((observed_provider, text.clone()));
+                    if running && paged && own_answer && last {
+                        projection.page_end = Some((observed_provider, text.clone()));
                     }
                     mutations.extend(self.reconcile_text_snapshot_with_identity(
                         CodexTextIdentity {
@@ -882,9 +882,9 @@ where
         Ok(mutations)
     }
 
-    /// Finishes the answer the snapshot ended with once `method` shows that it
-    /// ended ([`CodexTimelineProjection::take_ended_answer`]), before what
-    /// `method` itself adds: the answer keeps its place in the turn.
+    /// Finishes the answer that the page ended with once `method` tells of
+    /// something else, before what `method` itself adds, so that the answer
+    /// keeps its place in the turn (#3664).
     pub(super) async fn finish_ended_answer(
         &self,
         method: &str,

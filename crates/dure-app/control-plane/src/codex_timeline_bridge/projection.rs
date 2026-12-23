@@ -156,11 +156,10 @@ pub(super) struct CodexTimelineProjection {
     pub(super) provider_items: BTreeSet<String>,
     pub(super) client_messages: BTreeSet<String>,
     pub(super) text: BTreeMap<String, ProjectedText>,
-    /// The answer a running turn's snapshot ends with, still live here. Its
-    /// end may never be told: the backend before this one can have taken that
-    /// message without storing it (#3664). What Codex does next then shows
-    /// that it ended ([`Self::take_ended_answer`]).
-    pub(super) snapshot_end: Option<(AgentProviderMessageIdV1, String)>,
+    /// The answer that a page's running turn ended with. Its own end may
+    /// never be told: the backend before this one can have taken that message
+    /// without storing it (#3664). [`Self::take_ended_answer`] ends it.
+    pub(super) page_end: Option<(AgentProviderMessageIdV1, String)>,
     text_provider_ids_by_turn: BTreeMap<String, Vec<AgentProviderMessageIdV1>>,
     pub(super) tools: BTreeMap<String, AgentTimelineItemBodyV1>,
     /// The files of the edits under way, by thread and item: also those of
@@ -199,31 +198,19 @@ impl CodexTimelineProjection {
         })
     }
 
-    /// Takes [`Self::snapshot_end`] once a notification shows that this
-    /// answer ended: Codex began something else, or ended the turn. More about
-    /// the answer itself means that its own end is still to come.
+    /// Takes [`Self::page_end`] once Codex tells of something else, or ends
+    /// the turn. More about the answer itself means that its end still comes.
     pub(super) fn take_ended_answer(
         &mut self,
         method: &str,
         params: &Value,
     ) -> Option<(AgentProviderMessageIdV1, String)> {
-        let item_id = match method {
-            "turn/completed" => return self.snapshot_end.take(),
-            "item/started" | "item/completed" => params.pointer("/item/id"),
-            method if TEXT_DELTA_METHODS.contains(&method) => params.get("itemId"),
-            _ => return None,
-        };
-        let named = provider_message_id(item_id?.as_str()?).ok()?;
-        let (answer, _) = self.snapshot_end.as_ref()?;
-        if *answer == named {
-            self.snapshot_end = None;
-            return None;
+        if method == "turn/completed" {
+            return self.page_end.take();
         }
-        // A tool that ran beside the answer can end before it.
-        if method == "item/completed" {
-            return None;
-        }
-        self.snapshot_end.take()
+        let item = params.pointer("/item/id").or_else(|| params.get("itemId"));
+        let told = provider_message_id(item?.as_str()?).ok()?;
+        self.page_end.take().filter(|(answer, _)| *answer != told)
     }
 
     /// Keeps the files of an edit that starts, until it ends.
