@@ -145,7 +145,8 @@ describe("Toaster key ask card", () => {
 			primaryAction: { label: "Open Settings", progressLabel: "Opening", completion: "retain", run: vi.fn() },
 		});
 		const { rerender } = render(<Toaster brief={false} />);
-		expect(screen.getByText("/work/outside")).toBeTruthy();
+		const path = screen.getByText((_, element) => element?.tagName === "CODE");
+		expect(path.textContent).toBe("/work/outside");
 		expect(screen.queryByRole("heading", { name: "Tooling maintenance" })).toBeNull();
 		// Answered: the notice that waited comes back.
 		mocks.folders.mockReturnValue([]);
