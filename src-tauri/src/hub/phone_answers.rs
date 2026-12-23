@@ -16,6 +16,7 @@ use super::backend_hub::BackendHubError;
 use super::host_hub::{HostHub, HostHubFailure};
 use super::host_key;
 use super::kept::Kept;
+use super::server_ids::{self, PinnedId};
 use crate::dure_backend_transport::{DureBackendTransportState, OneMachine};
 use crate::team::AppKey;
 use dure_phone_hub::devices::{DeviceRegistry, PairedDevice, HOME_DIRECTORY};
@@ -158,14 +159,26 @@ fn app_key(app_data: &Path) -> Result<AppKey, String> {
 pub(crate) async fn put_key_on_host(app: &tauri::AppHandle, profile_id: &str) {
     let put = async {
         let app_data = super::commands::hub_root(app).map_err(unprepared)?;
-        put_key(&app_data, &machine(app, profile_id).await?, false).await
+        let machine = machine(app, profile_id).await?;
+        let pinned = pin_ids(app, (profile_id, &machine)).await;
+        put_key(&app_data, &machine, false).await.and(pinned)
     };
     if let Err(failure) = put.await {
         eprintln!(
-            "[hub] this app's key was not put on a server: {}",
+            "[hub] a server is not ready for this app's answers: {}",
             failure.message
         );
     }
+}
+
+/// Pin the IDs that the server this app has just set up goes by.
+async fn pin_ids(
+    app: &tauri::AppHandle,
+    (profile_id, machine): (&str, &OneMachine),
+) -> Result<(), HostHubFailure> {
+    let app_data = super::commands::hub_root(app).map_err(unprepared)?;
+    let pin = |id| server_ids::pin_at_set_up(&app_data, (profile_id, machine), &[id]);
+    HostHub::through(machine).each_id(pin).await
 }
 
 /// Run `work`, which the system's keychain may hold up, off the async runtime.
@@ -220,13 +233,16 @@ impl Signer {
 /// Sign what the person answered: `bytes`, by when it counts as given (`at`).
 fn sign(
     app_data: &Path,
+    server: &PinnedId,
     at: impl FnOnce(&mut Signer) -> u64,
-    bytes: impl FnOnce(u64) -> Vec<u8>,
+    bytes: impl FnOnce(&str, u64) -> Vec<u8>,
 ) -> Result<SignedAnswer, String> {
     let key = app_key(app_data)?;
     let mut at_ms = 0;
     signer(app_data).change(|signer| at_ms = at(signer))?;
-    let signature = key.sign(&bytes(at_ms)).map_err(|error| error.to_string())?;
+    let signature = key
+        .sign(&bytes(server.as_str(), at_ms))
+        .map_err(|error| error.to_string())?;
     Ok(SignedAnswer {
         at_ms,
         key: key.public(),
@@ -254,12 +270,18 @@ pub(crate) async fn hub_host_phone_answers<R: tauri::Runtime>(
     let answer = || {
         hub.decide_answers(&device_id, allow, |server_id| {
             let (app_data, device_id) = (app_data.clone(), device_id.clone());
-            in_the_keystore(move || {
-                let at = |signer: &mut Signer| signer.phone_answer_at(now_ms());
-                sign(&app_data, at, |at_ms| {
-                    signed_bytes(&server_id, &device_id, allow, at_ms)
-                })
-            })
+            let server = (profile_id.as_str(), &machine);
+            let pinned = server_ids::may_sign_for(&app_data, server, server_ids::PHONES, server_id);
+            async move {
+                let server = pinned?;
+                let sign = move || {
+                    let at = |signer: &mut Signer| signer.phone_answer_at(now_ms());
+                    sign(&app_data, &server, at, |server, at_ms| {
+                        signed_bytes(server, &device_id, allow, at_ms)
+                    })
+                };
+                in_the_keystore(sign).await.map_err(unprepared)
+            }
         })
     };
     let put = || put_key(&app_data, &machine, replace);
@@ -276,14 +298,14 @@ async fn put_key(
     host_key::put(machine, &key.map_err(unprepared)?, replace).await
 }
 
-/// Sign the person's answer about a folder for the server `machine` (`bytes`, by when
-/// it counts as given), and `send` it. The server refuses with `no_key` while no
+/// Sign the person's answer about a folder for the server `machine` (`bytes`, by its
+/// ID and when it counts as given), and `send` it. The server refuses with `no_key` while no
 /// app's key is there. The caller has checked that the person gave it.
 pub(crate) async fn answer_server<R, S>(
     app: &tauri::AppHandle<R>,
-    machine: &OneMachine,
+    (profile_id, machine): (&str, &OneMachine),
     (replace, no_key): (bool, &str),
-    bytes: impl Fn(u64) -> Vec<u8> + Clone + Send + 'static,
+    bytes: impl Fn(&str, u64) -> Vec<u8> + Clone + Send + 'static,
     send: impl Fn(SignedAnswer) -> S,
 ) -> Result<(), HostHubFailure>
 where
@@ -291,10 +313,13 @@ where
     S: Future<Output = Result<(), HostHubFailure>>,
 {
     let app_data = super::commands::hub_root(app).map_err(unprepared)?;
+    let id = HostHub::through(machine).backend_id().await?;
+    let server = (profile_id, machine);
+    let server = server_ids::may_sign_for(&app_data, server, server_ids::BACKEND, id)?;
     let answer = || async {
-        let (app_data, bytes) = (app_data.clone(), bytes.clone());
+        let (app_data, server, bytes) = (app_data.clone(), server.clone(), bytes.clone());
         let at = |signer: &mut Signer| signer.folder_answer_at(now_ms());
-        let signed = in_the_keystore(move || sign(&app_data, at, bytes)).await;
+        let signed = in_the_keystore(move || sign(&app_data, &server, at, bytes)).await;
         send(signed.map_err(unprepared)?).await
     };
     let put = || put_key(&app_data, machine, replace);
@@ -409,11 +434,13 @@ mod tests {
     #[test]
     fn the_first_answers_at_once_are_signed_by_one_key() {
         let app_data = tempfile::tempdir().unwrap();
+        let server = PinnedId::of("server-1");
         let first = || {
             sign(
                 app_data.path(),
+                &server,
                 |signer| signer.phone_answer_at(1),
-                |at_ms| at_ms.to_be_bytes().to_vec(),
+                |_, at_ms| at_ms.to_be_bytes().to_vec(),
             )
             .unwrap()
         };
@@ -431,9 +458,10 @@ mod tests {
         use dure_team::identity::{PublicKey, Signature};
         let app_data = tempfile::tempdir().unwrap();
         let signed = |now_ms| {
+            let server = PinnedId::of("server-1");
             let at = |signer: &mut Signer| signer.phone_answer_at(now_ms);
-            let answer = sign(app_data.path(), at, |at_ms| {
-                signed_bytes("server-1", "device_1", true, at_ms)
+            let answer = sign(app_data.path(), &server, at, |server, at_ms| {
+                signed_bytes(server, "device_1", true, at_ms)
             })
             .unwrap();
             assert!(crate::team::verify(

@@ -20,6 +20,7 @@ use super::backend_hub::{
 use super::host_account::HostAccount;
 use super::phone_answers::SignedAnswer;
 use super::phones::{registered_by, LastFailure, PairingOffer};
+use super::server_ids;
 use dure_hub_protocol::redemption::KnownAs;
 use dure_phone_hub::app_host::Home;
 use dure_phone_hub::devices::PairedDevice;
@@ -321,6 +322,41 @@ impl<R: PhoneHubRequests> HostHub<R> {
         backend_hub::revoke(&self.0, device_id).await
     }
 
+    /// The ID that the Host's own hub says it goes by. None: it has no such hub,
+    /// or it never drew a code.
+    pub(super) async fn server_id(&self) -> Result<Option<String>, BackendHubError> {
+        Ok(self.status().await?.and_then(|status| status.hub.server_id))
+    }
+
+    /// The ID that the Host's backend says it goes by.
+    pub(super) async fn backend_id(&self) -> Result<String, BackendHubError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Scope {
+            scope_id: String,
+        }
+        let scope: Scope = ask(&self.0, "backend.scope", json!({})).await?;
+        Ok(scope.scope_id)
+    }
+
+    /// Hand `each` the IDs the Host goes by: its backend's, and its own hub's
+    /// once a phone's code was drawn there.
+    pub(super) async fn each_id(
+        &self,
+        each: impl Fn((&'static str, String)) -> Result<(), HostHubFailure>,
+    ) -> Result<(), HostHubFailure> {
+        match self.backend_id().await {
+            Ok(id) => each((server_ids::BACKEND, id))?,
+            // An older backend, which takes no answer that names it.
+            Err(BackendHubError::Unsupported) => {}
+            Err(error) => return Err(error.into()),
+        }
+        match self.server_id().await? {
+            Some(id) => each((server_ids::PHONES, id)),
+            None => Ok(()),
+        }
+    }
+
     /// Tell the Host's hub whether the person lets the phone `device_id` answer
     /// for them. `sign` signs it for that hub alone, by its server id.
     pub(super) async fn decide_answers<S>(
@@ -330,20 +366,14 @@ impl<R: PhoneHubRequests> HostHub<R> {
         sign: impl FnOnce(String) -> S,
     ) -> Result<(), HostHubFailure>
     where
-        S: Future<Output = Result<SignedAnswer, String>>,
+        S: Future<Output = Result<SignedAnswer, HostHubFailure>>,
     {
-        let server_id = match self.status().await? {
-            Some(status) => status.hub.server_id,
-            None => None,
-        }
-        .ok_or_else(not_its_own)?;
+        let server_id = self.server_id().await?.ok_or_else(not_its_own)?;
         let SignedAnswer {
             at_ms,
             key,
             signature,
-        } = sign(server_id)
-            .await
-            .map_err(|why| HostHubFailure::new("host_hub_computer_not_ready", why))?;
+        } = sign(server_id).await?;
         let body = json!({
             "deviceId": device_id,
             "allow": allow,
@@ -896,6 +926,51 @@ mod tests {
             .decide_answers("device_1", true, |_| async { panic!("signed") })
             .await;
         assert_eq!(refused.unwrap_err().code, "host_hub_not_its_own");
+        // Not signed, nothing is sent.
+        let script = ScriptedBackend::default()
+            .then("phone_hub.status", Ok(host_at("hosted", true, link(true))));
+        let unpinned = HostHubFailure::new("backend_scope_mismatch", "");
+        let refused = HostHub(&script)
+            .decide_answers("device_1", true, |_| async { Err(unpinned) })
+            .await;
+        assert_eq!(refused.unwrap_err().code, "backend_scope_mismatch");
+        assert_eq!(script.operations(), ["phone_hub.status"]);
+    }
+
+    /// Its hub's trouble doesn't keep the backend's ID from being pinned.
+    #[tokio::test]
+    async fn a_host_goes_by_its_backends_id_and_its_hubs() {
+        let backend = (server_ids::BACKEND, "data".to_owned());
+        let phones = (server_ids::PHONES, "server-1".to_owned());
+        let hosted = || Ok(host_at("hosted", true, link(true)));
+        let broken = || Err(BackendHubError::failed("phone_hub_identity_broken", ""));
+        let scope = || Ok(json!({ "schemaVersion": 1, "scopeId": "data" }));
+        for (scope, status, pinned, whole) in [
+            (
+                scope(),
+                hosted(),
+                vec![backend.clone(), phones.clone()],
+                true,
+            ),
+            (scope(), broken(), vec![backend], false),
+            (
+                Err(BackendHubError::Unsupported),
+                hosted(),
+                vec![phones],
+                true,
+            ),
+        ] {
+            let script = ScriptedBackend::default()
+                .then("backend.scope", scope)
+                .then("phone_hub.status", status);
+            let seen = Mutex::new(Vec::new());
+            let each = |id| {
+                seen.lock().unwrap().push(id);
+                Ok(())
+            };
+            assert_eq!(HostHub(&script).each_id(each).await.is_ok(), whole);
+            assert_eq!(seen.into_inner().unwrap(), pinned);
+        }
     }
 
     /// The Dure app runs on that machine: its hub is the app's.

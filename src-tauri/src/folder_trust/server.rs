@@ -13,7 +13,6 @@ use serde_json::{json, Value};
 use tauri::Manager as _;
 
 use super::{main_window_only, FolderQuestion};
-use crate::dure_backend_transport::OneMachine;
 use crate::hub::phone_answers::{answer_server, machine, SignedAnswer};
 use crate::hub::{ask, HostHubFailure};
 
@@ -23,17 +22,6 @@ const NO_KEY: &str = "folder_trust_no_key";
 /// A server takes no answer signed before the last one it took, so one is sent
 /// after another.
 static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-/// The server's own ID, which an answer is signed for.
-async fn server_id(machine: &OneMachine) -> Result<String, HostHubFailure> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Scope {
-        scope_id: String,
-    }
-    let scope: Scope = ask(&machine, "backend.scope", json!({})).await?;
-    Ok(scope.scope_id)
-}
 
 fn named(folder: &FolderQuestion) -> TrustedFolder<'_> {
     TrustedFolder {
@@ -76,17 +64,23 @@ pub(crate) async fn server_folder_trust_give<R: tauri::Runtime>(
     let app = window.app_handle();
     let _one = ONE_AT_A_TIME.lock().await;
     let machine = machine(app, &profile_id).await?;
-    let server = server_id(&machine).await?;
     let (operation, folder) = (operation_id.clone(), question.clone());
-    let bytes = move |at_ms| folder_trust_bytes(&server, &operation, &named(&folder), at_ms);
-    answer_server(app, &machine, (replace, NO_KEY), bytes, |signed| {
-        let body = request(&question, &signed, json!({ "operationId": operation_id }));
-        let machine = &machine;
-        async move {
-            ask::<Value>(&machine, "folder_trust.give", body).await?;
-            Ok(())
-        }
-    })
+    let bytes =
+        move |server: &str, at_ms| folder_trust_bytes(server, &operation, &named(&folder), at_ms);
+    answer_server(
+        app,
+        (&profile_id, &machine),
+        (replace, NO_KEY),
+        bytes,
+        |signed| {
+            let body = request(&question, &signed, json!({ "operationId": operation_id }));
+            let machine = &machine;
+            async move {
+                ask::<Value>(&machine, "folder_trust.give", body).await?;
+                Ok(())
+            }
+        },
+    )
     .await
 }
 
@@ -120,7 +114,6 @@ pub(crate) async fn server_folder_trust_take_back<R: tauri::Runtime>(
     let app = window.app_handle();
     let _one = ONE_AT_A_TIME.lock().await;
     let machine = machine(app, &profile_id).await?;
-    let server = server_id(&machine).await?;
     let given_at_ms = grant.at_ms;
     let folder = FolderQuestion {
         folder: grant.folder,
@@ -128,14 +121,22 @@ pub(crate) async fn server_folder_trust_take_back<R: tauri::Runtime>(
         account: grant.account,
     };
     let taken = folder.clone();
-    let bytes = move |at_ms| folder_take_back_bytes(&server, &named(&taken), given_at_ms, at_ms);
-    answer_server(app, &machine, (false, NO_KEY), bytes, |signed| {
-        let body = request(&folder, &signed, json!({ "givenAtMs": given_at_ms }));
-        let machine = &machine;
-        async move {
-            ask::<Value>(&machine, "folder_trust.take_back", body).await?;
-            Ok(())
-        }
-    })
+    let bytes = move |server: &str, at_ms| {
+        folder_take_back_bytes(server, &named(&taken), given_at_ms, at_ms)
+    };
+    answer_server(
+        app,
+        (&profile_id, &machine),
+        (false, NO_KEY),
+        bytes,
+        |signed| {
+            let body = request(&folder, &signed, json!({ "givenAtMs": given_at_ms }));
+            let machine = &machine;
+            async move {
+                ask::<Value>(&machine, "folder_trust.take_back", body).await?;
+                Ok(())
+            }
+        },
+    )
     .await
 }

@@ -2353,6 +2353,8 @@ pub fn run() {
             hub::commands::hub_devices,
             hub::phone_answers::hub_phone_answers,
             hub::phone_answers::hub_host_phone_answers,
+            hub::server_ids::hub_server_id_notices,
+            hub::server_ids::hub_server_id_confirm,
             hub::commands::hub_team_space,
             hub::team_switch::hub_team_link,
             hub::personal::hub_personal,
