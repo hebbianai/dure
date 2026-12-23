@@ -199,9 +199,24 @@ async function transitionOnce(
 	const movesProvider =
 		targetProviderId !== undefined &&
 		targetProviderId !== initialAgent.provider;
+	// The Chat page can take the move into the store before its receipt comes
+	// back: the store then already shows what the receipt names.
+	const storeShowsMove = (result: DureAgentRuntimeTransitionResultV1) => {
+		if (!movesProvider) return false;
+		const current = resolveTargetAgent(agentId, backendProfileId);
+		return (
+			current.provider === result.providerId &&
+			current.conversationId === (result.providerConversationRef ?? undefined)
+		);
+	};
 	const commit = async (result: DureAgentRuntimeTransitionResultV1) => {
-		if (assertSelectedAuthority) await assertSelectedAuthority();
-		checkpoint();
+		try {
+			if (assertSelectedAuthority) await assertSelectedAuthority();
+			checkpoint();
+		} catch (error) {
+			if (storeShowsMove(result)) return result;
+			throw error;
+		}
 		if (!movesProvider) assertConversation(result.providerConversationRef);
 		const projected = withAgentRuntimeProjectionContext(
 			result,

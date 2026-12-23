@@ -186,16 +186,19 @@ describe("a move to another provider (#2857)", () => {
 		providerId: "codex",
 		providerConversationRef: "codex-thread-1",
 	};
+	const chatOnClaude = agentFixture({
+		provider: "claude",
+		started: true,
+		conversationId: "claude-session-1",
+		interactionProfile: {
+			schemaVersion: 1,
+			kind: "structured_protocol",
+			backendProfileId: "local",
+			interactionSessionId: "interaction-1",
+		},
+	});
 	beforeEach(() => {
-		useStore.setState({
-			agents: [
-				agentFixture({
-					provider: "claude",
-					conversationId: "claude-session-1",
-					runtimeBinding: managedBindingFixture(),
-				}),
-			],
-		});
+		useStore.setState({ agents: [chatOnClaude] });
 		mocks.transition.mockResolvedValue(onCodex);
 	});
 
@@ -222,6 +225,29 @@ describe("a move to another provider (#2857)", () => {
 				targetInteractionProfile: "structured_protocol",
 			}),
 		).rejects.toThrow("client_agent_runtime_transition_conflict");
+		expect(mocks.project).not.toHaveBeenCalled();
+	});
+
+	it("is answered when the Chat page took the move into the store first", async () => {
+		mocks.transition.mockImplementation(async () => {
+			useStore.setState({
+				agents: [
+					{
+						...chatOnClaude,
+						provider: "codex",
+						conversationId: "codex-thread-1",
+					},
+				],
+			});
+			return onCodex;
+		});
+		await expect(
+			transitionAgentRuntime({
+				agentId: "agent-1",
+				targetInteractionProfile: "structured_protocol",
+				targetProviderId: "codex",
+			}),
+		).resolves.toEqual(onCodex);
 		expect(mocks.project).not.toHaveBeenCalled();
 	});
 });
