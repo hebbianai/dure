@@ -192,6 +192,38 @@ impl Homes {
     }
 }
 
+#[test]
+fn a_repository_is_asked_about_only_where_its_trust_covers_the_worktree() {
+    let homes = Homes::new();
+    let inside = homes.worktree();
+    let shared = homes.home.join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    let outside = shared.join("task");
+    let added = std::process::Command::new("git")
+        .args(["worktree", "add", "--quiet", "--detach"])
+        .arg(&outside)
+        .current_dir(&homes.project)
+        .status();
+    assert!(added.unwrap().success());
+    let asked = |provider, worktree: &Path| repository_to_trust(provider, &homes.home, worktree);
+    let project = Some(homes.project.clone());
+    // Others can put a folder there, which agy's copied trust would then cover.
+    for (mode, agy) in [(0o700, &project), (0o775, &None)] {
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(asked("antigravity", &inside), project);
+        assert_eq!(asked("antigravity", &outside), *agy);
+        assert_eq!(asked("claude", &outside), project);
+        assert_eq!(asked("codex", &outside), project);
+    }
+    assert_eq!(asked("cursor", &inside), None);
+    assert_eq!(asked("claude", &homes.project), None);
+    // A repository that is the home folder, or holds it.
+    for home in [&homes.project, &homes.project.join("home")] {
+        std::fs::create_dir_all(home).unwrap();
+        assert_eq!(repository_to_trust("claude", home, &inside), None);
+    }
+}
+
 fn trusted(settings: &Path) -> serde_json::Value {
     read(settings)["trustedWorkspaces"].clone()
 }

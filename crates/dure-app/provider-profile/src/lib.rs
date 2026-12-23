@@ -231,6 +231,27 @@ pub fn asks_in_each_worktree(provider: &str) -> bool {
         .any(|record| record.provider == provider && record.carry.is_some())
 }
 
+/// The main folder of the repository `worktree` is linked to, when trust there
+/// lets `provider` start in `worktree`.
+///
+/// None for the home folder and those above it, whose trust would cover almost
+/// everything, as when a person adds a project.
+pub fn repository_to_trust(
+    provider: &str,
+    platform_home: &Path,
+    worktree: &Path,
+) -> Option<PathBuf> {
+    let record = WORKSPACE_TRUST_RECORDS
+        .iter()
+        .find(|record| record.provider == provider)?;
+    let resolve = |path: &Path| path.canonicalize().ok();
+    let worktree = resolve(worktree)?;
+    let repository = resolve(&dure_git_checkout::linked_worktree_repository(&worktree)?)?;
+    let covers = record.carry.is_none()
+        || antigravity_trust::may_take_on_trust(&repository, &worktree).is_ok();
+    (covers && !resolve(platform_home)?.starts_with(&repository)).then_some(repository)
+}
+
 /// Records `worktree` as trusted in `provider`'s own record in `root` when the
 /// provider already trusts `repository` there, the main folder of the
 /// repository that `worktree` is linked to. Says whether it wrote; an error

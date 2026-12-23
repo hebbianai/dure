@@ -655,6 +655,55 @@ async fn a_worktree_its_repository_does_not_cover_is_asked_about_itself() {
     assert!(Path::new(folder).join(".git").is_file());
 }
 
+/// Trust in the home folder would cover almost everything.
+#[tokio::test]
+async fn a_worktree_of_a_repository_that_is_the_home_folder_is_asked_about_itself() {
+    let mut on = untrusting().await;
+    with_claudes_record(&mut on);
+    commit_repository(on._root.path());
+    let home = on._root.path().canonicalize().unwrap();
+    let _app = on.state.folder_questions.changes().feed();
+    let mut request = claude("dotfiles", home.to_str().unwrap());
+    request.as_object_mut().unwrap().remove("worktree");
+    start(&on.state, request).await.unwrap();
+    let asked = questions(&on.state).await;
+    let folder = Path::new(asked[0]["folder"].as_str().unwrap());
+    assert!(folder.join(".git").is_file(), "{folder:?}");
+}
+
+/// Antigravity asks in each worktree: the answer about the repository reaches
+/// this one before the start looks again.
+#[tokio::test]
+async fn an_antigravity_worktree_starts_once_its_repository_is_trusted() {
+    let mut on = untrusting().await;
+    with_claudes_record(&mut on);
+    on.state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
+        "antigravity",
+        on._root.path().join("codex-fixture").to_str().unwrap(),
+        false,
+    ));
+    commit_repository(Path::new(&on.folder));
+    let settings = on
+        ._root
+        .path()
+        .join(".gemini/antigravity-cli/settings.json");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    fs::write(&settings, r#"{"trustedWorkspaces":[]}"#).unwrap();
+    let _app = on.state.folder_questions.changes().feed();
+    let mut request = claude("agy-worktree", &on.folder);
+    request["providerId"] = json!("antigravity");
+    request.as_object_mut().unwrap().remove("worktree");
+    start(&on.state, request).await.unwrap();
+    let asked = questions(&on.state).await;
+    assert_eq!(asked[0]["folder"], on.folder);
+
+    let trusted = json!({"trustedWorkspaces":[on.folder]});
+    fs::write(&settings, trusted.to_string()).unwrap();
+    let launched = settle(&on.state, &asked[0], "go_on").await.unwrap();
+    assert_eq!(launched["receipt"]["state"], "succeeded", "{launched}");
+    assert_eq!(on.launcher.requests().len(), 1);
+}
+
 /// A provider record that trusts one folder and nothing in or beside it.
 struct TrustsOnly(PathBuf);
 
@@ -668,6 +717,10 @@ impl ProviderCredentialProfileLaunchPreparer for TrustsOnly {
         ProviderCredentialLaunchFailureV1,
     > {
         unreachable!("the person's own login prepares no account")
+    }
+
+    fn platform_home(&self) -> Option<&Path> {
+        self.0.parent()?.parent()
     }
 
     fn takes_folder_trust(&self, _provider_id: &ProviderIdV1, _directory: Option<&Path>) -> bool {
