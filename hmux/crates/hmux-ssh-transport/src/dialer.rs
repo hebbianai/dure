@@ -222,9 +222,10 @@ pub(crate) fn run_on_shared_connection(
 
 /// Runs `open` on a shared connection for `config`. One found in the slot may
 /// have died since it was last used, and then the next there is gets it, or a
-/// fresh one. Where one says nothing, those as old as it are not asked. Where the server takes no more channels on one, the next there is gets it,
-/// and after `patience` a fresh one. A fresh connection's failure is the
-/// answer, except that others may have filled it first, once.
+/// fresh one. Where one said nothing, also until it ended, those as old as it
+/// are not asked. Where the server takes no more channels on one, the next
+/// there is gets it, and after `patience` a fresh one. A fresh connection's
+/// failure is the answer, except that others may have filled it first, once.
 fn on_shared_connection<T>(
     config: &SshExecConfig,
     deadline: OpenDeadline,
@@ -245,6 +246,7 @@ fn on_shared_connection<T>(
             Connected::Existing(connection) => (connection, false),
             Connected::Fresh(connection) => (connection, true),
         };
+        let asked = Instant::now();
         match open(&connection) {
             Ok(opened) => return Ok(opened),
             Err(OpenFailure::Refused(error)) => return Err(error),
@@ -265,6 +267,9 @@ fn on_shared_connection<T>(
                 slot.forget(&connection);
                 if fresh {
                     return Err(error);
+                }
+                if asked.elapsed() >= COMMAND_PATIENCE {
+                    full.extend(slot.made_before(began));
                 }
             }
         }
