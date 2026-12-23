@@ -200,6 +200,10 @@ pub struct MessagePage {
     /// Personal message progress, projected from existing delivery records.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub receipts: Vec<MessageReceipt>,
+    /// Quiet interim progress for an unanswered direct conversation, projected
+    /// from explicit progress updates and verified active-turn activity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<ConversationProgress>,
     /// Whether more messages lie beyond this page, in the direction asked.
     pub more: bool,
     /// For the replies to a message: whether the caller follows that
@@ -207,6 +211,23 @@ pub struct MessagePage {
     /// agent, which follows nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub following: Option<bool>,
+}
+
+/// Quiet interim progress projected for an unanswered direct conversation.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationProgress {
+    /// Newest complete person-facing interim finding linked to the open
+    /// request, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// When that finding was recorded (Unix milliseconds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at_ms: Option<i64>,
+    /// When the agent's active turn last recorded verified activity for this
+    /// request (Unix milliseconds), used as a quiet age fallback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity_at_ms: Option<i64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -496,6 +517,7 @@ fn page(messages: Vec<Message>, range: Range, limit: usize) -> Result<MessagePag
         more: messages.len() < found,
         messages,
         receipts: Vec::new(),
+        progress: None,
         following: None,
     })
 }

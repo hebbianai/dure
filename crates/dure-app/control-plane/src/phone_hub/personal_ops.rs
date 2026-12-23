@@ -120,6 +120,7 @@ pub(super) async fn serve(
             if let Decided::Done(Answer::Messages(page)) = &mut asked {
                 super::personal_delivery::annotate(state, &opened, page).await?;
                 super::personal_receipts::annotate(state, &opened, page).await?;
+                super::personal_progress::annotate(state, &opened, page).await?;
             }
             let answer = decided(
                 asked,
@@ -169,6 +170,16 @@ pub(super) async fn serve(
                 watched = opened.watch(&home, request.cursor.clone(), request.limit, WATCH_WAIT) => watched,
                 changed = super::personal_delivery::changed(state) => {
                     changed?;
+                    let mut asked = opened.ask(&home, Who::Person { present: BTreeSet::new() }, Query::Watch {
+                        cursor: request.cursor,
+                        limit: request.limit,
+                    }).await;
+                    if let Ok(Decided::Done(Answer::Watched(watched))) = &mut asked {
+                        watched.gap = true;
+                    }
+                    asked
+                }
+                () = super::personal_progress::changed(state) => {
                     let mut asked = opened.ask(&home, Who::Person { present: BTreeSet::new() }, Query::Watch {
                         cursor: request.cursor,
                         limit: request.limit,

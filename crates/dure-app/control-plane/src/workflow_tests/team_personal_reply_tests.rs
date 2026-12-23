@@ -1637,3 +1637,338 @@ async fn unsupported_native_provider_gets_explicit_notify_guidance_and_nudges_on
     assert!(!after_nudge.waiting);
     assert!(!after_nudge.unanswered);
 }
+
+#[tokio::test]
+async fn quiet_interim_progress_updates_in_place_survives_follow_up_and_reconnect_and_delivers_final_answer_once()
+ {
+    let mut mentioned = Mentioned::start().await;
+    let (mut chat, provider) = super::super::child_result_delivery_tests::chat_agent(
+        &mentioned.state,
+        "quiet-progress-agent",
+        "Quiet progress agent",
+        "quiet-progress-conversation",
+        "quiet-progress-interaction",
+    )
+    .await;
+    mentioned.agent = add(&mentioned.state, "quiet-progress-agent", &mentioned.notes).await;
+    let conversation = direct(&mentioned).await;
+
+    let read_page = || async {
+        super::super::team_personal_tests::query(
+            &mentioned.state,
+            None,
+            &Query::Messages {
+                conversation: conversation.clone(),
+                range: Range::Latest,
+                limit: 50,
+            },
+        )
+        .await
+        .unwrap()["answer"]["with"]
+            .clone()
+    };
+
+    // Unrelated background turn never leaks assistant text into a person's Work conversation.
+    let bg_turn_id = AgentTurnIdV1::new("bg-unrelated-turn").unwrap();
+    let bg_intent = dure_app::AgentStartTurnIntentV1 {
+        schema_version: 1,
+        interaction_session_id: chat.binding.interaction_session_id.clone(),
+        runtime: chat.binding.runtime.clone(),
+        turn_id: bg_turn_id.clone(),
+        client_message_id: AgentClientMessageIdV1::new("background-cron-1").unwrap(),
+        input: "Background cron check".into(),
+        requested_at_ms: chat.at_ms(),
+    };
+    mentioned
+        .state
+        .agent_conversations
+        .service()
+        .start_turn(provider.as_ref(), &bg_intent, None)
+        .await
+        .unwrap();
+    chat.commit(
+        &mentioned.state,
+        vec![AgentTimelineMutationV1::Append {
+            item: dure_app::AgentTimelineItemDraftV1 {
+                item_id: dure_app::AgentTimelineItemIdV1::new("bg-finding").unwrap(),
+                turn_id: Some(bg_turn_id.clone()),
+                client_message_id: Some(bg_intent.client_message_id.clone()),
+                provider_message_id: None,
+                body: dure_app::AgentTimelineItemBodyV1::Message {
+                    role: dure_app::AgentTimelineMessageRoleV1::Assistant,
+                    markdown: "Private background task note".into(),
+                },
+                created_at_ms: chat.at_ms(),
+            },
+        }],
+    )
+    .await;
+
+    let first = post(
+        &mentioned,
+        &conversation,
+        None,
+        "quiet-progress-m1",
+        "Investigate the retry storm",
+    )
+    .await;
+    assert!(read_page().await.get("progress").is_none());
+
+    // Close the unrelated background turn and start a turn linked to M1.
+    chat.commit(
+        &mentioned.state,
+        vec![AgentTimelineMutationV1::Append {
+            item: dure_app::AgentTimelineItemDraftV1 {
+                item_id: dure_app::AgentTimelineItemIdV1::new("bg-done").unwrap(),
+                turn_id: Some(bg_turn_id),
+                client_message_id: Some(bg_intent.client_message_id),
+                provider_message_id: None,
+                body: dure_app::AgentTimelineItemBodyV1::Lifecycle {
+                    state: dure_app::AgentTimelineLifecycleStateV1::TurnCompleted,
+                    detail: None,
+                },
+                created_at_ms: chat.at_ms(),
+            },
+        }],
+    )
+    .await;
+
+    let opened = mentioned.opened().await;
+    let deliveries = opened
+        .message_deliveries(conversation.clone(), vec![first])
+        .await
+        .unwrap();
+    let first_ids = mention_ids(&opened.organization, &deliveries[0].id);
+    let turn_id = AgentTurnIdV1::new("person-long-turn").unwrap();
+    let first_intent = dure_app::AgentStartTurnIntentV1 {
+        schema_version: 1,
+        interaction_session_id: chat.binding.interaction_session_id.clone(),
+        runtime: chat.binding.runtime.clone(),
+        turn_id: turn_id.clone(),
+        client_message_id: AgentClientMessageIdV1::new(first_ids.input_id).unwrap(),
+        input: "Investigate the retry storm".into(),
+        requested_at_ms: chat.at_ms(),
+    };
+    mentioned
+        .state
+        .agent_conversations
+        .service()
+        .start_turn(provider.as_ref(), &first_intent, None)
+        .await
+        .unwrap();
+
+    // Reasoning and tool activity surface only a verified activity timestamp,
+    // never reasoning prose, raw commands, or tool output.
+    let tool_at_ms = chat.at_ms();
+    chat.commit(
+        &mentioned.state,
+        vec![
+            AgentTimelineMutationV1::Append {
+                item: dure_app::AgentTimelineItemDraftV1 {
+                    item_id: dure_app::AgentTimelineItemIdV1::new("step-reason").unwrap(),
+                    turn_id: Some(turn_id.clone()),
+                    client_message_id: Some(first_intent.client_message_id.clone()),
+                    provider_message_id: None,
+                    body: dure_app::AgentTimelineItemBodyV1::Reasoning {
+                        text: "Secret internal chain of thought".into(),
+                    },
+                    created_at_ms: tool_at_ms,
+                },
+            },
+            AgentTimelineMutationV1::Append {
+                item: dure_app::AgentTimelineItemDraftV1 {
+                    item_id: dure_app::AgentTimelineItemIdV1::new("step-tool").unwrap(),
+                    turn_id: Some(turn_id.clone()),
+                    client_message_id: Some(first_intent.client_message_id.clone()),
+                    provider_message_id: None,
+                    body: dure_app::AgentTimelineItemBodyV1::Tool {
+                        tool_call_id: "call-1".into(),
+                        name: "Bash".into(),
+                        state: dure_app::AgentTimelineToolStateV1::Running,
+                        input: Some(json!({ "command": "grep -rn secret ." })),
+                        output: Some(json!("raw tool stdout")),
+                    },
+                    created_at_ms: tool_at_ms,
+                },
+            },
+        ],
+    )
+    .await;
+    let after_tool = read_page().await;
+    assert_eq!(
+        after_tool["progress"],
+        json!({ "activityAtMs": tool_at_ms })
+    );
+
+    // Complete person-facing assistant finding updates the progress line in place,
+    // stripping fenced code blocks so raw commands never leak.
+    let finding_at_ms = chat.at_ms();
+    chat.commit(
+        &mentioned.state,
+        vec![AgentTimelineMutationV1::Append {
+            item: dure_app::AgentTimelineItemDraftV1 {
+                item_id: dure_app::AgentTimelineItemIdV1::new("interim-finding-1").unwrap(),
+                turn_id: Some(turn_id.clone()),
+                client_message_id: Some(first_intent.client_message_id.clone()),
+                provider_message_id: None,
+                body: dure_app::AgentTimelineItemBodyV1::Message {
+                    role: dure_app::AgentTimelineMessageRoleV1::Assistant,
+                    markdown:
+                        "Checked retry logs: backoff loop is tight.\n\n```sh\ncargo test\n```"
+                            .into(),
+                },
+                created_at_ms: finding_at_ms,
+            },
+        }],
+    )
+    .await;
+    let after_finding = read_page().await;
+    assert_eq!(
+        after_finding["progress"],
+        json!({
+            "summary": "Checked retry logs: backoff loop is tight.",
+            "updatedAtMs": finding_at_ms,
+            "activityAtMs": finding_at_ms,
+        })
+    );
+
+    // Person sends a follow-up during the same turn; steer it into the active turn.
+    let followup = post(
+        &mentioned,
+        &conversation,
+        None,
+        "quiet-progress-m2",
+        "Also check the backoff cap",
+    )
+    .await;
+    let followup_deliveries = opened
+        .message_deliveries(conversation.clone(), vec![followup])
+        .await
+        .unwrap();
+    let followup_ids = mention_ids(&opened.organization, &followup_deliveries[0].id);
+    let steer_intent = dure_app::AgentStartTurnIntentV1 {
+        schema_version: 1,
+        interaction_session_id: chat.binding.interaction_session_id.clone(),
+        runtime: chat.binding.runtime.clone(),
+        turn_id: turn_id.clone(),
+        client_message_id: AgentClientMessageIdV1::new(followup_ids.input_id).unwrap(),
+        input: "Also check the backoff cap".into(),
+        requested_at_ms: chat.at_ms(),
+    };
+    mentioned
+        .state
+        .agent_conversations
+        .service()
+        .steer_turn(
+            provider.as_ref(),
+            &steer_intent,
+            Some(dure_app::AgentInputOriginV1::Person),
+        )
+        .await
+        .unwrap();
+
+    // Explicit quiet progress via phone_hub.notify updates in place with no desktop/phone
+    // alert, posts no DM bubble, and leaves the request awaiting its final answer.
+    let agent_id = AgentIdV1::new("quiet-progress-agent").unwrap();
+    let sender = crate::phone_hub::notices::Sender {
+        agent_id: agent_id.clone(),
+        key: agent_id.as_str().to_owned(),
+        name: "Quiet progress agent".into(),
+        project: None,
+        provider: None,
+        workspace_id: None,
+    };
+    let quiet_receipt = crate::phone_hub::personal_progress::from_agent_progress(
+        &mentioned.state,
+        &sender,
+        "Verified backoff cap is missing; applying fix now.",
+    )
+    .await
+    .unwrap();
+    assert_eq!(quiet_receipt["status"], "kept");
+    assert_eq!(quiet_receipt["alerted"], false);
+    assert_eq!(quiet_receipt["progress"], true);
+    assert_eq!(quiet_receipt["desktop"]["reason"], "quiet_progress");
+    assert_eq!(quiet_receipt["phone"]["reason"], "quiet_progress");
+
+    // Reconnect read shows the updated progress in place and still only the person's 2 messages.
+    let after_explicit = read_page().await;
+    assert_eq!(after_explicit["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        after_explicit["progress"]["summary"],
+        "Verified backoff cap is missing; applying fix now."
+    );
+
+    // Completing the turn delivers the final answer to Work exactly once and clears progress.
+    let final_at_ms = chat.at_ms();
+    chat.commit(
+        &mentioned.state,
+        vec![
+            AgentTimelineMutationV1::Append {
+                item: dure_app::AgentTimelineItemDraftV1 {
+                    item_id: dure_app::AgentTimelineItemIdV1::new("final-answer").unwrap(),
+                    turn_id: Some(turn_id.clone()),
+                    client_message_id: Some(steer_intent.client_message_id.clone()),
+                    provider_message_id: None,
+                    body: dure_app::AgentTimelineItemBodyV1::Message {
+                        role: dure_app::AgentTimelineMessageRoleV1::Assistant,
+                        markdown: "Fixed both the retry storm and the missing backoff cap.".into(),
+                    },
+                    created_at_ms: final_at_ms,
+                },
+            },
+            AgentTimelineMutationV1::Append {
+                item: dure_app::AgentTimelineItemDraftV1 {
+                    item_id: dure_app::AgentTimelineItemIdV1::new("turn-done").unwrap(),
+                    turn_id: Some(turn_id),
+                    client_message_id: Some(steer_intent.client_message_id),
+                    provider_message_id: None,
+                    body: dure_app::AgentTimelineItemBodyV1::Lifecycle {
+                        state: dure_app::AgentTimelineLifecycleStateV1::TurnCompleted,
+                        detail: None,
+                    },
+                    created_at_ms: final_at_ms + 1,
+                },
+            },
+        ],
+    )
+    .await;
+
+    let completed = crate::agent_final_response::turn::read(&mentioned.state, &agent_id)
+        .await
+        .unwrap()
+        .expect("completed Chat turn");
+    assert!(
+        answer(
+            &mentioned.state,
+            &opened,
+            &mentioned.home(),
+            &agent_id,
+            &completed,
+        )
+        .await
+        .unwrap()
+    );
+
+    // A second pass after reconnect posts nothing more.
+    assert!(
+        !answer(
+            &mentioned.state,
+            &opened,
+            &mentioned.home(),
+            &agent_id,
+            &completed,
+        )
+        .await
+        .unwrap()
+    );
+
+    let settled = read_page().await;
+    assert!(settled.get("progress").is_none());
+    let messages = settled["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 3);
+    assert_eq!(
+        messages[2]["body"],
+        "Fixed both the retry storm and the missing backoff cap."
+    );
+}

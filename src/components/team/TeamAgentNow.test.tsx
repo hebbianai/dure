@@ -10,8 +10,14 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { NeedsPerson } from "@/lib/agents/needsPerson";
 import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
-import type { TeamAgent, TeamListedConversation, TeamPrincipal } from "@/lib/team/teamModel";
+import type {
+	TeamAgent,
+	TeamConversationProgress,
+	TeamListedConversation,
+	TeamPrincipal,
+} from "@/lib/team/teamModel";
 import { compactDuration } from "@/lib/ui/moment";
+import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 
@@ -32,6 +38,7 @@ const listed = {
 
 /** The conversation's messages: by whom, how many seconds ago. */
 let said: [string, number][] = [];
+let pageProgress: TeamConversationProgress | undefined;
 
 function inChannels(other: TeamPrincipal, openWork?: () => void) {
 	const messages = said.map(([author, agoS], index) => ({ seq: index + 1, author, createdAtMs: Date.now() - agoS * 1000 }));
@@ -40,6 +47,7 @@ function inChannels(other: TeamPrincipal, openWork?: () => void) {
 			viewer,
 			directory: new Map([me, other].map((principal) => [principal.id, principal])),
 			messages: new Map([[listed.key, messages]]),
+			...(pageProgress ? { progress: new Map([[listed.key, pageProgress]]) } : {}),
 		},
 		actions: {},
 	} as unknown as Parameters<typeof TeamChannelsProvider>[0]["source"];
@@ -50,8 +58,11 @@ function inChannels(other: TeamPrincipal, openWork?: () => void) {
 	);
 }
 
-const shows = (other: TeamPrincipal = { ...helper, agentId: "agent-helper" }, openWork?: () => void) =>
-	render(<TeamAgentNow listed={listed} />, { wrapper: inChannels(other, openWork) });
+const shows = (
+	other: TeamPrincipal = { ...helper, agentId: "agent-helper" },
+	openWork?: () => void,
+	sideOpen = false,
+) => render(<TeamAgentNow listed={listed} sideOpen={sideOpen} />, { wrapper: inChannels(other, openWork) });
 const showWork = () => screen.queryByRole("button", { name: t("work.conversation.showWork") });
 const line = () => document.querySelector("[data-slot=team-agent-now]")?.textContent ?? null;
 
@@ -88,6 +99,7 @@ function runsHere(display: AgentDisplayState, programStatus?: HmuxAgentRuntimeSt
 
 beforeEach(() => {
 	said = [["prn-helper", 600], [viewer, 65]];
+	pageProgress = undefined;
 	runsHere("waiting");
 });
 afterEach(() => {
@@ -247,5 +259,41 @@ describe("TeamAgentNow", () => {
 		cleanup();
 		shows(helper);
 		expect(line()).toBeNull();
+	});
+
+	it("shows quiet interim finding in place after a minute when the side pane is closed, falls back to activity age, and preserves wait across follow-ups", () => {
+		const nowMs = Date.now();
+		// Person sent M1 3 min ago and a follow-up 15 s ago inside the same long turn.
+		said = [["prn-helper", 600], [viewer, 185], [viewer, 15]];
+		pageProgress = { summary: "Found the timeout in retry loop; patching now.", updatedAtMs: nowMs - 20_000, activityAtMs: nowMs - 10_000 };
+		runsHere("working");
+		shows();
+		expect(line()).toBe(
+			`${t("common.working")}·${compactDuration([[3, "minute"]])}·Found the timeout in retry loop; patching now.`,
+		);
+		expect(document.querySelectorAll("[data-slot=work-quiet-progress]")).toHaveLength(1);
+
+		// When the side pane is open, the conversation keeps its compact line instead of duplicating findings.
+		cleanup();
+		shows(undefined, undefined, true);
+		expect(line()).toBe(`${t("common.working")}·${compactDuration([[3, "minute"]])}`);
+
+		// Without a finding, reuses the existing activity row to show the last verified activity and its age.
+		cleanup();
+		const activityAtMs = nowMs - 90_000;
+		pageProgress = { activityAtMs };
+		shows();
+		expect(line()).toBe(
+			`${t("common.working")}·${compactDuration([[3, "minute"]])}·${t("work.backgroundWork.activeAgo", { age: formatRelativeAge(activityAtMs, Date.now()) })}`,
+		);
+
+		// A blocker surfaces immediately even inside the first minute.
+		cleanup();
+		said = [["prn-helper", 600], [viewer, 10]];
+		pageProgress = { summary: "Still checking" };
+		runsHere("blocked", { state: "blocked", blocked_kind: "permission", message: "Bash: git push" });
+		shows(undefined, vi.fn());
+		expect(document.querySelector("[data-slot=team-agent-now] [data-tone=attention]")).toBeTruthy();
+		expect(line()).toContain(t("agents.status.approvalRequired"));
 	});
 });
