@@ -2,7 +2,7 @@
 //! delivery. These are transient annotations on an authorized message page,
 //! never another delivery journal.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use agent_orchestration::contract::{DeliveryState as InboxState, DeliveryWakeState};
 use dure_app::{
@@ -10,9 +10,9 @@ use dure_app::{
     AgentQueuedTurnStateV1, AgentQueuedTurnStore, AgentTimelinePageV1, AgentTurnEffectReceiptV1,
     AgentTurnEffectStateV1,
 };
-use dure_team::conversation::{Delivery, DeliveryState, NotDelivered};
-use dure_team::host::{MessagePage, RecentPage};
-use dure_team::id::HomeId;
+use dure_team::conversation::{Delivery, DeliveryState, NotDelivered, Range};
+use dure_team::host::{MAX_PAGE_ITEMS, MessagePage, RecentPage};
+use dure_team::id::ResourceId;
 
 use crate::agent_conversation_outcome::{ConversationActivity, ConversationAttention, read_tail};
 use crate::agent_final_response::inspect_terminal;
@@ -24,9 +24,18 @@ use crate::{BackendDispatchError, ServiceState};
 use super::personal_ops::personal_error;
 use super::personal_route::mention_ids;
 
+/// An explicit queue edit or progress update should refresh Work immediately,
+/// even when it removed the last input or arrived as a watch was ending.
+pub(crate) async fn changed(state: &ServiceState) -> Result<(), BackendDispatchError> {
+    tokio::select! {
+        () = state.phone_hub.personal_progress.notified() => Ok(()),
+        changed = queued_activity(state) => changed,
+    }
+}
+
 /// Waits only while the backend owns queued input. Streamed prose does not
 /// refresh Work; a committed input/request change coalesces for one second.
-pub(crate) async fn changed(state: &ServiceState) -> Result<(), BackendDispatchError> {
+async fn queued_activity(state: &ServiceState) -> Result<(), BackendDispatchError> {
     use crate::agent_conversation::AgentConversationNotificationKindV1 as Kind;
     use dure_app::AgentTimelineStore;
     let mut notifications = state.agent_conversations.notifications();
@@ -136,25 +145,13 @@ pub(crate) async fn read_chat_input(
     })
 }
 
-/// Queue entries and completed turns identify the same Work message even
-/// when a refused steer or an edit gave its input a new ID.
-pub(super) fn includes_input(inputs: &BTreeSet<&str>, original: &str) -> bool {
-    inputs.contains(original)
-        || inputs.contains(dure_app::refused_steer_queue_id(original).as_str())
-        || inputs
-            .iter()
-            .any(|input| dure_app::is_edited_input_of(input, original))
-}
-
-/// The queue receipt survives the provider stopping. Reading the stored
-/// binding needs neither a live runtime nor a timeline or terminal inspection.
+/// Keep the preview and its author intact. Only an explicit cancellation
+/// can end the wait for a message that the person wrote last.
 pub(super) async fn annotate_recent(
     state: &ServiceState,
     opened: &Opened,
-    home: &HomeId,
     page: &mut RecentPage,
 ) -> Result<(), BackendDispatchError> {
-    use dure_app::AgentTimelineStore as _;
     for row in &mut page.items {
         let Some(newest) = row.newest.as_ref().filter(|m| m.author == opened.person) else {
             continue;
@@ -162,86 +159,77 @@ pub(super) async fn annotate_recent(
         let Some(agent) = row.with.iter().find_map(|party| party.agent_id.as_ref()) else {
             continue;
         };
-        let id = AgentIdV1::new(agent.as_str()).map_err(unreadable)?;
-        let Some(binding) = state
-            .store
-            .agent_interaction_for_agent(&id)
+        let Ok(id) = AgentIdV1::new(agent.as_str()) else {
+            continue;
+        };
+        let check = |seqs| withdrawn(state, opened, &row.conversation, &id, seqs);
+        if !check(vec![newest.seq]).await? {
+            continue;
+        }
+        // An earlier input may still need an answer, even after it left
+        // the queue. Walk back to the last reply only after a cancellation.
+        let Some(reply) = opened
+            .reply_status(row.conversation.clone())
             .await
-            .map_err(unreadable)?
+            .map_err(personal_error)?
         else {
             continue;
         };
-        let deliveries = opened
-            .message_deliveries(row.conversation.clone(), vec![newest.seq])
-            .await
-            .map_err(personal_error)?;
-        let Some(delivery) = deliveries.iter().find(|d| &d.agent == agent) else {
-            continue;
-        };
-        let ids = mention_ids(&opened.organization, &delivery.id);
-        let progress = read_chat_input(state, &binding, &ids.input_id).await?;
-        if matches!(progress.input, Some(AgentInputReceiptV1::Queued { receipt })
-            if receipt.state == AgentQueuedTurnStateV1::Canceled)
-        {
-            row.messages_withdrawn = !another_message_waits(state, opened, home, &binding).await?;
+        let mut end = newest.seq;
+        let start = reply.answered.saturating_add(1);
+        while end > start {
+            let first = end.saturating_sub(MAX_PAGE_ITEMS as u64).max(start);
+            let earlier = opened
+                .reply_inputs(
+                    row.conversation.clone(),
+                    first - 1,
+                    Range::Before(end),
+                    (end - first) as usize,
+                )
+                .await
+                .map_err(personal_error)?;
+            if !check(earlier.iter().map(|message| message.seq).collect()).await? {
+                break;
+            }
+            end = first;
         }
+        row.messages_withdrawn = end <= start;
     }
     Ok(())
 }
 
-/// A resent edit or an earlier message can still be waiting. Only check
-/// outstanding Work deliveries, since the same queue also holds other input.
-async fn another_message_waits(
+/// An input without a queue receipt retains its original wait.
+async fn withdrawn(
     state: &ServiceState,
     opened: &Opened,
-    home: &HomeId,
-    binding: &AgentInteractionBindingV1,
+    conversation: &ResourceId,
+    agent: &AgentIdV1,
+    seqs: Vec<u64>,
 ) -> Result<bool, BackendDispatchError> {
-    let session = &binding.interaction_session_id;
-    let mut page = state
-        .store
-        .read_queued_agent_turns(session, 0)
-        .await
-        .map_err(unreadable)?;
-    if page.inputs.is_empty() {
-        return Ok(false);
-    }
-    let agent = dure_team::id::AgentRef::new(binding.agent_id.as_str()).map_err(unreadable)?;
-    let candidates = opened
-        .reply_candidates(home.clone(), agent)
-        .await
-        .map_err(personal_error)?;
-    let Some(first) = candidates.first() else {
-        return Ok(false);
-    };
+    let count = seqs.len();
     let deliveries = opened
-        .message_deliveries(
-            first.conversation.clone(),
-            candidates.iter().map(|m| m.seq).collect(),
-        )
+        .message_deliveries(conversation.clone(), seqs)
         .await
         .map_err(personal_error)?;
-    loop {
-        let inputs = page
-            .inputs
-            .iter()
-            .map(|i| i.client_message_id.as_str())
-            .collect();
-        if deliveries
-            .iter()
-            .any(|d| includes_input(&inputs, &mention_ids(&opened.organization, &d.id).input_id))
-        {
-            return Ok(true);
-        }
-        let Some(after) = page.next_after else {
-            return Ok(false);
-        };
-        page = state
-            .store
-            .read_queued_agent_turns(session, after)
-            .await
-            .map_err(unreadable)?;
+    if deliveries.len() != count {
+        return Ok(false);
     }
+    for delivery in deliveries {
+        if delivery.agent.as_str() != agent.as_str() {
+            return Ok(false);
+        }
+        let ids = mention_ids(&opened.organization, &delivery.id);
+        let input = AgentClientMessageIdV1::new(ids.input_id).map_err(unreadable)?;
+        if !state
+            .store
+            .agent_input_withdrawn(agent, &input)
+            .await
+            .map_err(unreadable)?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 enum Recipient {

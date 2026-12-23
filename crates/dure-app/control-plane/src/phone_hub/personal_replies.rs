@@ -332,7 +332,11 @@ pub(crate) async fn conclude(
         }
         let ids = mention_ids(&opened.organization, &delivery.id);
         let mut taken = wakes.contains(&(delivery.id.as_str().to_owned(), delivery.seq))
-            || super::personal_delivery::includes_input(&inputs, &ids.input_id);
+            || inputs.contains(ids.input_id.as_str())
+            || inputs.contains(dure_app::refused_steer_queue_id(&ids.input_id).as_str())
+            || inputs
+                .iter()
+                .any(|input| dure_app::is_edited_input_of(input, &ids.input_id));
         // A wake may be coalesced while the first is unread. The inbox's
         // own observation time proves which further messages that same
         // turn read, even when they needed no second wake.
@@ -482,7 +486,7 @@ pub(crate) async fn answers_a_work_message(
             || input
                 .client_message_id
                 .as_ref()
-                .is_some_and(|id| id.starts_with("team-mention-"))
+                .is_some_and(|id| id.starts_with(super::personal_route::WORK_INPUT_PREFIX))
     }) {
         return Ok(true);
     }

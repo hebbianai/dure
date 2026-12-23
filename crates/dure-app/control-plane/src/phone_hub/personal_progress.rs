@@ -111,7 +111,7 @@ impl PersonalProgressStore {
             trim_entries(&mut entries);
             save_entries(&self.path, &entries);
         }
-        self.wake.notify_waiters();
+        self.invalidate();
         entry
     }
 
@@ -151,8 +151,13 @@ impl PersonalProgressStore {
             }
         };
         if removed {
-            self.wake.notify_waiters();
+            self.invalidate();
         }
+    }
+
+    /// A Work annotation changed without a new workspace event.
+    pub(crate) fn invalidate(&self) {
+        self.wake.notify_waiters();
     }
 
     pub(crate) async fn notified(&self) {
@@ -193,11 +198,6 @@ fn save_entries(path: &Path, entries: &BTreeMap<String, StoredProgress>) {
         entries: entries.clone(),
     };
     let _ = private_record::write(path, &record);
-}
-
-/// Wakes `team.personal_watch` when explicit interim progress changes.
-pub(crate) async fn changed(state: &ServiceState) {
-    state.phone_hub.personal_progress.notified().await;
 }
 
 /// Records an explicit quiet interim progress update from `dure notify --progress`.

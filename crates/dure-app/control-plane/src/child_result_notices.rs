@@ -128,6 +128,20 @@ pub(crate) async fn serve(
         .agent_conversations
         .dispatch_as(operation, body, form, origin)
         .await?;
+    // Both desktop and phone change Work deliveries here, including when
+    // there was no queue for the workspace watch to follow.
+    if result.is_ok()
+        && matches!(
+            operation,
+            crate::agent_conversation_api::CANCEL_QUEUED_TURN_OPERATION
+                | crate::agent_conversation_api::DELIVER_INPUT_OPERATION
+        )
+        && body["clientMessageId"]
+            .as_str()
+            .is_some_and(|id| id.starts_with(crate::phone_hub::personal_route::WORK_INPUT_PREFIX))
+    {
+        state.phone_hub.personal_progress.invalidate();
+    }
     if operation == INTERRUPT_TURN_OPERATION
         && let Ok(interrupted) = &result
     {

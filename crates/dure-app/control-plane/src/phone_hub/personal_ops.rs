@@ -117,7 +117,7 @@ pub(super) async fn serve(
             if let Decided::Done(Answer::Recent(page)) = &mut asked {
                 personal_direct::name_parties(state, &opened, page).await?;
                 if request.agent.is_none() {
-                    super::personal_delivery::annotate_recent(state, &opened, &home, page).await?;
+                    super::personal_delivery::annotate_recent(state, &opened, page).await?;
                 }
             }
             if let Decided::Done(Answer::Messages(page)) = &mut asked {
@@ -173,16 +173,6 @@ pub(super) async fn serve(
                 watched = opened.watch(&home, request.cursor.clone(), request.limit, WATCH_WAIT) => watched,
                 changed = super::personal_delivery::changed(state) => {
                     changed?;
-                    let mut asked = opened.ask(&home, Who::Person { present: BTreeSet::new() }, Query::Watch {
-                        cursor: request.cursor,
-                        limit: request.limit,
-                    }).await;
-                    if let Ok(Decided::Done(Answer::Watched(watched))) = &mut asked {
-                        watched.gap = true;
-                    }
-                    asked
-                }
-                () = super::personal_progress::changed(state) => {
                     let mut asked = opened.ask(&home, Who::Person { present: BTreeSet::new() }, Query::Watch {
                         cursor: request.cursor,
                         limit: request.limit,

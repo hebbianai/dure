@@ -190,18 +190,43 @@ async fn work_lists_a_wait_until_the_last_queued_direct_message_is_withdrawn() {
     assert_eq!(queue.len(), 2);
     let before = recent().await;
     assert_eq!(before["newest"]["text"], TEXT);
+    use crate::agent_conversation_api::{
+        CANCEL_QUEUED_TURN_OPERATION, DELIVER_INPUT_OPERATION, ReadForm,
+    };
+    let change = async |operation: &str, body: Value| {
+        let mut wake = Box::pin(crate::phone_hub::personal_delivery::changed(&chat.state));
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(10), wake.as_mut())
+                .await
+                .is_err()
+        );
+        let result = crate::child_result_notices::serve(
+            &chat.state,
+            operation,
+            &body,
+            ReadForm::V10,
+            Some(dure_app::AgentInputOriginV1::Person),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        tokio::time::timeout(std::time::Duration::from_millis(500), wake)
+            .await
+            .unwrap()
+            .unwrap();
+        result
+    };
     for id in queue.iter().rev() {
         assert!(recent().await.get("messagesWithdrawn").is_none());
-        chat.state
-            .agent_conversations
-            .cancel_queued(&AgentCancelQueuedTurnV1 {
-                schema_version: 1,
-                interaction_session_id: binding.interaction_session_id.clone(),
-                client_message_id: AgentClientMessageIdV1::new(id.as_str()).unwrap(),
-                notice_revision: None,
-            })
-            .await
-            .unwrap();
+        change(
+            CANCEL_QUEUED_TURN_OPERATION,
+            json!({
+                "schemaVersion": 1,
+                "interactionSessionId": binding.interaction_session_id,
+                "clientMessageId": id,
+            }),
+        )
+        .await;
     }
     let after = recent().await;
     assert_eq!(after["messagesWithdrawn"], true, "{after}");
@@ -209,8 +234,26 @@ async fn work_lists_a_wait_until_the_last_queued_direct_message_is_withdrawn() {
 
     // A separate Chat input is unrelated. Sending an edit puts the
     // original Work message back in play under the edited input's ID.
+    chat.state
+        .agent_conversation_runtimes
+        .register(binding.clone(), chat.provider.clone())
+        .unwrap();
+    chat.provider.lacks_steering.store(true, Ordering::SeqCst);
     chat.person("another-input").await;
     assert_eq!(recent().await["messagesWithdrawn"], true);
-    chat.person(&format!("{}-edited-1", queue[1])).await;
+    let edit = format!("{}-edited-1", queue[1]);
+    let result = change(DELIVER_INPUT_OPERATION, chat.body(&edit, TEXT)).await;
+    assert_eq!(result["delivery"], "queued");
+    assert!(recent().await.get("messagesWithdrawn").is_none());
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    for _ in 0..2 {
+        chat.state
+            .agent_conversations
+            .start_queued_turn(binding)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    assert!(chat.queue().await.is_empty());
     assert!(recent().await.get("messagesWithdrawn").is_none());
 }
