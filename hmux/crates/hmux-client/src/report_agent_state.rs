@@ -296,13 +296,20 @@ impl ManagedAgentStateReporter {
 
     /// Deliver one report only if the private broker resolves the exact source
     /// generation. The fence is checked against the broker transaction's
-    /// manifest before any report is sent.
+    /// manifest before any report is sent. While that generation is still
+    /// starting, the report waits for its Host
+    /// ([`LocalSessionCatalog::wait_for_host_start`]).
+    ///
+    /// [`LocalSessionCatalog::wait_for_host_start`]: crate::LocalSessionCatalog::wait_for_host_start
     pub fn report_agent_state_for_fence(
         &self,
         request: ManagedAttachRequest,
         report: AgentStateReport,
         expected_fence: SessionFence,
     ) -> Result<AgentStateReportOutcome, ClientError> {
+        self.attacher
+            .catalog()?
+            .wait_for_host_start(&expected_fence)?;
         self.report_agent_state_inner(request, report, Some(expected_fence))
     }
 
