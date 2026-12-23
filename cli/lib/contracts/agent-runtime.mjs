@@ -428,13 +428,14 @@ export const agentRuntimeSelectionChange = ({ sourceRevision, interactionProfile
   };
 };
 
-/** A restart of a running agent, asked from `sourceRevision`, as
- * agentRuntimeChangeOutcome reads it (#3702). */
-export const agentRuntimeRestartChange = ({ sourceRevision }) => ({
-  sourceRevision,
-  ours: (transition) => RESTARTS.has(transition.deferredTarget?.state),
-  done: ({ receipt }) => receipt.selectionRevision === sourceRevision + 1,
-});
+/** A restart of the running agent `receipt` describes, as
+ * agentRuntimeChangeOutcome reads it: a change that starts the agent again
+ * and keeps its mode and login (#3702). */
+export const agentRuntimeRestartChange = (receipt) => {
+  const kept = agentRuntimeSelectionChange({ sourceRevision: receipt.selectionRevision,
+    interactionProfile: receipt.authority?.interactionProfile, executionProfile: receipt.executionProfile });
+  return { ...kept, ours: (transition) => RESTARTS.has(transition.deferredTarget?.state) && kept.ours(transition) };
+};
 
 /** Serialize an intent, not an observation-derived recovery plan. Omitted
  * targets inherit backend selection; explicit null model/effort reset it. */

@@ -474,7 +474,8 @@ describe("durable Run commands", () => {
       "Hmux could not confirm that the old session stopped, so the restart waits for it. " +
       "Dure keeps trying on its own and finishes the restart once that session has stopped."],
     ["the runtime shows it under way", "hmux_descriptor_unavailable",
-      "The restart is under way: Dure finishes it on its own."],
+      "The restart is admitted but not finished, and Dure keeps trying on its own. If it stays that way, the old " +
+      "session's provider may still run: dure ls shows its PID, and the restart goes on once that process has ended."],
   ])("says a restart waits, and needs no retry, when %s (#3702)", async (_, code, message) => {
     const { f, report, text, restarts } = await failedRestart(code, (f) => restartAt("admitted", f));
     expect(report).toMatchObject({ ok: false, recovery: { state: "waiting", backendExecution: "admitted",
@@ -498,8 +499,13 @@ describe("durable Run commands", () => {
     expect(runsCommandExitCode(report)).toBe(0);
   });
 
-  it("keeps a failed restart unknown while the runtime shows no change (#3702)", async () => {
-    const { report } = await failedRestart("hmux_descriptor_unavailable", (f) => f.runtime);
+  it.each([
+    ["shows no change", (f) => f.runtime],
+    ["moved to another account meanwhile", (f) => ({ ...f.runtime, receipt: { ...f.runtime.receipt,
+      selectionRevision: f.runtime.receipt.selectionRevision + 1,
+      executionProfile: { kind: "credential_reference", reference_id: "acc-2", credential_generation: "g-1" } } })],
+  ])("keeps a failed restart unknown while the runtime %s (#3702)", async (_, after) => {
+    const { report } = await failedRestart("agent_runtime_transition_conflict", after);
     expect(report).toMatchObject({ ok: false, recovery: { state: "unknown", backendExecution: "unconfirmed" } });
     expect(runsCommandExitCode(report)).toBe(2);
   });

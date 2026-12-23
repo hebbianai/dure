@@ -75,7 +75,7 @@ const REHOST_FINISH_HELP =
 export const MANAGED_REHOST_RUNNING_EXIT_CODE = 75;
 
 /** Whether nothing failed and the restart goes on: Hmux still applies it
- * (`running`), or the backend finishes it by itself (`waiting`). */
+ * (`running`), or the backend keeps trying it by itself (`waiting`). */
 const isUnderWay = ({ state }) => state === "running" || state === "waiting";
 
 /** A restart is finished only after its native rehost and its binding publication. */
@@ -166,8 +166,8 @@ async function parkedRestart(prepared, error, {
       "running now. dure runs resume tries again; if it fails the same way, report it with dure feedback." } };
 }
 
-/** A restart the backend admitted and finishes by itself, though it could not
- * answer how it went: asking again is not needed (#3702). */
+/** A restart the backend admitted and keeps trying by itself, though it could
+ * not answer how it went: asking again is not needed (#3702). */
 const waitingRestart = (prepared, error, message) => ({ ...prepared, ok: false, state: "waiting",
   backendExecution: "admitted", publication: "unconfirmed", error: { ...error, message } });
 
@@ -205,9 +205,11 @@ async function restartBetweenTurns({ prepared, backend, requestBackend, command,
   // restart: the Agent's runtime tells.
   if (!report.ok) {
     const { outcome, observed } = await readAgentRuntimeChangeOutcome(report.error, { agentId: prepared.agentId,
-      backend, requestBackend, ...agentRuntimeRestartChange({ sourceRevision: expectedSourceRevision }) });
+      backend, requestBackend, ...agentRuntimeRestartChange(prepared.observation.receipt) });
     if (outcome === "under_way") {
-      return waitingRestart(after, report.error, "The restart is under way: Dure finishes it on its own.");
+      return waitingRestart(after, report.error, "The restart is admitted but not finished, and Dure keeps trying on its " +
+        "own. If it stays that way, the old session's provider may still run: dure ls shows its PID, and the restart " +
+        "goes on once that process has ended.");
     }
     if (outcome === "repair_required") {
       return parkedRestart(after, { ...report.error, targetFailure: agentRuntimeTargetFailure(observed) },

@@ -820,7 +820,9 @@ is needed. Native rehost returns a separate publish command. If it exits 75
 because Hmux is still applying the rehost, or its publication was lost, run the
 returned `continuation.finish` (`dure hmux rehost finish ...`): it waits on that
 exact operation and publishes it once, never starts another, and is safe to
-repeat until it exits 0. Resuming an Agent whose source Hmux already holds a
+repeat until it exits 0. Exit 75 with state `waiting` has no finish: the backend
+keeps trying the restart or switch by itself, so check its status command and do
+not send it again. Resuming an Agent whose source Hmux already holds a
 restart for continues that operation. Then use `open` to place the recovered
 Run. On an SSH backend, wake, restart and Chat recover run from the client; a
 native rehost runs on the backend's host.

@@ -15,7 +15,7 @@ export const conversationHolderSteps = (heldBy, backendId) => {
   return [`Status: ${runCommandLine(holder, "show")}`, open];
 };
 
-/** What to run next about a restart the backend finishes by itself. */
+/** What to run next about a restart the backend keeps trying by itself. */
 export const waitingRestartSteps = ({ status }) => [`Status: ${dureCommandLine(status)}`,
   "Running the restart again is not needed."];
 

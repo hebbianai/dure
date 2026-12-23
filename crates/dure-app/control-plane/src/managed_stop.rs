@@ -7,11 +7,12 @@ use hmux_client::{
 use tokio::task::JoinError;
 use tokio::time::{Duration, Instant, sleep};
 
-/// How long a stop may stay unknown. One attempt waits for the Host's receipt
-/// and for its exit, up to 8 s on a Host that answers late, so a shorter time
-/// ends after a single attempt while the session does stop (#3702). A Host
-/// gets as long to start.
-const OUTCOME_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long an unknown stop is asked again. One attempt waits for the Host's
+/// receipt and for its exit, up to 8 s on a Host that answers late, so this
+/// outlasts one and leaves room for another (#3702). Callers hold the Agent's
+/// operation lock meanwhile: with that last attempt it stays under the 20 s
+/// that a read of the same Agent waits.
+const OUTCOME_TIMEOUT: Duration = Duration::from_secs(10);
 const RETRY_INTERVAL: Duration = Duration::from_millis(25);
 
 /// Repeats `request`, which Hmux reconciles by its stop ID, while its outcome
@@ -20,13 +21,7 @@ pub(crate) async fn stop_until_known(
     stopper: ManagedSessionStopper,
     request: ManagedStopRequest,
 ) -> Result<Result<ManagedStopReceipt, ClientError>, JoinError> {
-    // Tests whose fixture never knows the outcome answer at once.
-    let timeout = if cfg!(test) {
-        Duration::from_secs(1)
-    } else {
-        OUTCOME_TIMEOUT
-    };
-    stop_within(timeout, stopper, request).await
+    stop_within(OUTCOME_TIMEOUT, stopper, request).await
 }
 
 async fn stop_within(
@@ -116,10 +111,7 @@ mod tests {
             "[ -e late ] && exec cat stopped; : >late; sleep 6; exit 75",
         );
 
-        let receipt = stop_within(OUTCOME_TIMEOUT, stopper, request())
-            .await
-            .unwrap()
-            .unwrap();
+        let receipt = stop_until_known(stopper, request()).await.unwrap().unwrap();
 
         assert_eq!(receipt.outcome(), ManagedStopOutcome::Stopped);
         assert_eq!(std::fs::read(root.path().join("calls")).unwrap(), b"xx");
@@ -148,7 +140,7 @@ mod tests {
         );
         let stopper = stopper(root.path(), "exec cat refused");
 
-        let error = stop_within(OUTCOME_TIMEOUT, stopper, request())
+        let error = stop_until_known(stopper, request())
             .await
             .unwrap()
             .unwrap_err();
