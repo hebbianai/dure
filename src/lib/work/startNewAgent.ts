@@ -340,7 +340,9 @@ async function folderAnswered(
 	if (attempt.request.hostId || !waitsForFolderTrust(asRecord(latest.result.receipt)))
 		return latest;
 	let started = 0;
-	const tellWaits = (folderWaits: boolean) => useWorkNewStore.setState({ folderWaits });
+	const tellWaits = (folderWaits: boolean) => {
+		if (useWorkNewStore.getState().folderWaits !== folderWaits) useWorkNewStore.setState({ folderWaits });
+	};
 	try {
 		for (;;) {
 			const receipt = asRecord(latest.result.receipt);

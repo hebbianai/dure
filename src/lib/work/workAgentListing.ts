@@ -14,7 +14,7 @@ interface Attempt {
 	seq: number;
 	busy: boolean;
 	retry: boolean;
-	/** Its start was under way when last read. */
+	/** Its start was under way when last read, or is being read. */
 	underWay: boolean;
 	/** Reads that failed in a row. */
 	missed: number;
@@ -68,7 +68,7 @@ export function installWorkAgentListing(
 				}
 			}
 
-			const attempt: Attempt = { conversation, seq, busy: true, retry: false, underWay: previous?.underWay ?? false, missed: previous?.missed ?? 0 };
+			const attempt: Attempt = { conversation, seq, busy: true, retry: false, underWay: false, missed: previous?.missed ?? 0 };
 			attempts.set(key, attempt);
 			const current = () => !stopped && attempts.get(key) === attempt &&
 				!useStore.getState().agents.some((agent) => agent.id === agentId);
@@ -87,9 +87,13 @@ export function installWorkAgentListing(
 			const priority = picked === key || useWorkConversationStore.getState().selected === key;
 			void limit(priority ? `selected\n${profile}` : profile, async () => {
 				if (!current()) return;
+				attempt.underWay = true;
 				try {
 					const { keep } = useFailedStarts.getState();
-					if (await list(agentId, { work: { profile, current, startedHere } })) return keep(key, undefined);
+					if (await list(agentId, { work: { profile, current, startedHere } })) {
+						attempt.underWay = false;
+						return keep(key, undefined);
+					}
 					if (!current()) return;
 					const read = await start(profile, agentId);
 					if (!current()) return;
@@ -140,7 +144,7 @@ export function installWorkAgentListing(
 		useFailedStarts.subscribe(({ again, questions }, before) => {
 			if (again && again !== before.again) sync(again.key);
 			if (questions !== before.questions)
-				for (const [key, { busy, underWay }] of [...attempts]) if (busy || underWay) sync(key);
+				for (const [key, { underWay }] of [...attempts]) if (underWay) sync(key);
 		}),
 	];
 	sync();
