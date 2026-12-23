@@ -37,6 +37,18 @@ const TRANSITION_TIMEOUT: Duration = Duration::from_millis(200);
 /// something a person has to know.
 const USUAL_WAIT: Duration = Duration::from_secs(60);
 
+/// Only the integration fixtures that deliberately stop a process shorten
+/// its waits. The ordinary executable has no deadline override.
+pub(crate) fn wait_limit(normal: Duration) -> Duration {
+    #[cfg(feature = "test-support")]
+    if let Ok(ms) = std::env::var("DURE_TEST_REPLACEMENT_WAIT_MS") {
+        return normal.min(Duration::from_millis(
+            ms.parse().expect("fixture wait in ms"),
+        ));
+    }
+    normal
+}
+
 /// An answer that carries the Hosts of the most agents (#2843) is within it.
 const MAX_ANSWER_BYTES: u64 = 128 * 1024;
 
@@ -302,7 +314,7 @@ pub(crate) async fn finish(state: Arc<ServiceState>) {
                     state.replacement.progress().refusal = refusal;
                 }
                 next = Instant::now() + pause;
-                pause = (pause * 2).min(LONGEST_PAUSE);
+                pause = (pause * 2).min(wait_limit(LONGEST_PAUSE));
             }
         } else if let Some(why) = ends_unused(
             root,
@@ -404,7 +416,7 @@ pub(crate) async fn ask_to_stop(
     };
     let line = request_line(generation, "finish-replacement", "backend.shutdown", &body);
     let asked = handover::exchange(&socket_path, &line, proven, MAX_ANSWER_BYTES);
-    let refusal = match tokio::time::timeout(STOP_ANSWER_TIMEOUT, asked).await {
+    let refusal = match tokio::time::timeout(wait_limit(STOP_ANSWER_TIMEOUT), asked).await {
         Ok(Ok((answer, from_proven))) => {
             let carried = match from_proven {
                 true => handover::hosts_in(&answer),
