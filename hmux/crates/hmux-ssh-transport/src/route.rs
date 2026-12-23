@@ -34,8 +34,8 @@
 //! `ServerAlive*`. Each hop's log tells where a route stopped and why
 //! (`hop_log`). A `ProxyCommand` is
 //! the user's own program and runs as written. Dure cannot reach inside it,
-//! so for that route the endpoint pin is the guarantee, and a libssh2 session
-//! over it notices a link that went quiet only when the command ends.
+//! so for that route the endpoint pin is the guarantee, and only the endpoint's
+//! own connection notices a link that went quiet.
 //!
 //! Starting a proxy needs a Unix socket pair. On other platforms an alias is
 //! still resolved, and a direct one is dialled at the address OpenSSH names.

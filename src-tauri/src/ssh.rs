@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 pub(crate) mod accepted;
 pub(crate) mod command;
 pub(crate) mod known_hosts;
-mod liveness;
 // It reaches the hub, which the Windows build has none of.
 #[cfg(unix)]
 pub(crate) mod phone;
@@ -60,6 +59,3 @@ pub struct ExecResult {
     pub code: i32,
 }
 
-/// How long a session's blocking steps may take, its key exchange included:
-/// through a route, that also covers the proxy reaching the endpoint.
-pub(crate) const SESSION_TIMEOUT_MS: u32 = 20_000;

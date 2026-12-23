@@ -9,27 +9,15 @@
 use super::accepted::{DureKeys, Said};
 use super::known_hosts;
 use hmux_ssh_transport::{
-    ask_for_known_types_first, filed_in, Destination, KnownHost, LearnedRoute, Located,
-    NotLocated, OpenSsh, ProxyRoute, RouteChange, RouteProcess,
+    filed_in, Destination, KnownHost, LearnedRoute, Located,
+    NotLocated, OpenSsh, ProxyRoute, RouteChange,
     SavedAlias, SavedHost, SshEndpoint, SshTransportError, UntrustedJumpHost,
 };
 use serde::{Deserialize, Serialize};
-use ssh2::Session;
-use std::net::TcpStream;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-/// How long dialling, and resolving an alias before it, may take.
+/// How long resolving an alias may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// The host key algorithms libssh2 is asked to use, best first.
-const HOST_KEY_PREFERENCE: [&str; 6] = [
-    "ssh-ed25519",
-    "ecdsa-sha2-nistp256",
-    "ecdsa-sha2-nistp384",
-    "ecdsa-sha2-nistp521",
-    "rsa-sha2-512",
-    "rsa-sha2-256",
-];
 
 /// The Host a request describes, which saved what it `reached` through its
 /// SSH config alias and logs in with `auth`.
@@ -162,120 +150,6 @@ impl Local {
         let located = self.locate(saved, ssh_config_alias)?;
         self.pins(&located)
     }
-}
-
-/// Asks `session` for host keys of `known_types` first and gives it its
-/// stream: the route's proxy, or the endpoint dialled. Returns the proxy and
-/// the host key algorithms asked for, in their order.
-pub(super) fn open_stream(
-    session: &mut Session,
-    destination: &mut Destination,
-    known_types: &[String],
-) -> Result<(Option<RouteProcess>, Vec<&'static str>), String> {
-    let mut preference = HOST_KEY_PREFERENCE;
-    ask_for_known_types_first(&mut preference, known_types);
-    open_asking(session, destination, &preference, CONNECT_TIMEOUT)
-}
-
-/// [`open_stream`] asking only for host keys of `key_type`, such as
-/// `ssh-rsa`. None where this client can't ask for that type.
-pub(super) fn open_stream_for_type(
-    session: &mut Session,
-    destination: &mut Destination,
-    key_type: &str,
-    limit: Duration,
-) -> Result<(Option<RouteProcess>, Vec<&'static str>), String> {
-    let preference = HOST_KEY_PREFERENCE
-        .into_iter()
-        .filter(|algorithm| algorithm_key_type(algorithm) == key_type)
-        .collect::<Vec<_>>();
-    if preference.is_empty() {
-        return Err(format!("Dure can't ask for a {key_type} host key"));
-    }
-    open_asking(session, destination, &preference, limit.min(CONNECT_TIMEOUT))
-}
-
-/// The key types this client can ask for, in its order.
-pub(super) fn asked_key_types() -> Vec<&'static str> {
-    let mut types = Vec::new();
-    for algorithm in HOST_KEY_PREFERENCE {
-        let key_type = algorithm_key_type(algorithm);
-        if !types.contains(&key_type) {
-            types.push(key_type);
-        }
-    }
-    types
-}
-
-/// `name` as one of the host key algorithms this client asks for.
-pub(super) fn known_algorithm(name: &str) -> Option<&'static str> {
-    HOST_KEY_PREFERENCE.into_iter().find(|algorithm| *algorithm == name)
-}
-
-fn algorithm_key_type(algorithm: &'static str) -> &'static str {
-    match algorithm {
-        "rsa-sha2-512" | "rsa-sha2-256" => "ssh-rsa",
-        other => other,
-    }
-}
-
-fn open_asking(
-    session: &mut Session,
-    destination: &mut Destination,
-    preference: &[&'static str],
-    dial_limit: Duration,
-) -> Result<(Option<RouteProcess>, Vec<&'static str>), String> {
-    session
-        .method_pref(ssh2::MethodType::HostKey, &preference.join(","))
-        .map_err(|error| format!("host key preference: {error}"))?;
-    // Not every build of the library asks for each of them.
-    let supported = session.supported_algs(ssh2::MethodType::HostKey);
-    let asked = preference
-        .iter()
-        .copied()
-        .filter(|name| supported.as_ref().map_or(true, |names| names.contains(name)))
-        .collect();
-    let proxy = match destination.open().map_err(|error| error.to_string())? {
-        Some(proxy) => {
-            let process = proxy.process();
-            session.set_tcp_stream(proxy);
-            Some(process)
-        }
-        None => {
-            session.set_tcp_stream(dial(&destination.endpoint, dial_limit)?);
-            None
-        }
-    };
-    Ok((proxy, asked))
-}
-
-/// The first address of the endpoint's name that answers, tried in turn as
-/// `ssh` tries them, all within `limit`.
-fn dial(endpoint: &SshEndpoint, limit: Duration) -> Result<TcpStream, String> {
-    use std::net::ToSocketAddrs;
-    let SshEndpoint { host, port } = endpoint;
-    let addresses = (host.as_str(), *port)
-        .to_socket_addrs()
-        .map_err(|e| format!("resolve {host}:{port}: {e}"))?;
-    let deadline = Instant::now() + limit;
-    let mut failure = "no address".to_string();
-    for address in addresses {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            break;
-        }
-        match TcpStream::connect_timeout(&address, left) {
-            Ok(tcp) => {
-                tcp.set_nodelay(true).ok();
-                // Without it the session still works; a link that goes quiet
-                // is then noticed only when the OS's retransmissions give up.
-                super::liveness::bound_unacknowledged(&tcp).ok();
-                return Ok(tcp);
-            }
-            Err(error) => failure = error.to_string(),
-        }
-    }
-    Err(format!("connect {host}:{port}: {failure}"))
 }
 
 /// Removes the folders that routes of a process which ended first left, and
