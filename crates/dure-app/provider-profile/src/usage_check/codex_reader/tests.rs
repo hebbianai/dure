@@ -419,4 +419,3 @@ async fn a_real_codex_app_server_answers_a_profile_with_no_login() {
     );
     assert_eq!(result.unwrap_err(), UNAVAILABLE);
 }
-
