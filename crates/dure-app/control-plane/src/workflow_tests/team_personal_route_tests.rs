@@ -893,12 +893,12 @@ async fn the_backends_reader_tells_a_removed_agent_from_a_stopped_one() {
 }
 
 /// A Chat agent whose prompt waits on a login its runtime could not be
-/// reattached on reads as its turn ended, as a terminal agent's failed turn
-/// does, no longer as one that runs (#2662): nothing takes that prompt until
-/// someone signs in again, so what waits for the agent's turn goes to its
-/// inbox, behind it. The count stays as it was: no turn finished.
+/// reattached on still reads as its turn running, at the same count
+/// (#2662): that prompt is the turn the home holds for whoever asked, and it
+/// runs once someone signs in. Read as ended, the turn would hand the next
+/// teammate's mention on behind it, and count the prompt's turn as theirs.
 #[tokio::test]
-async fn the_backends_reader_reads_a_chat_waiting_on_its_login_as_its_turn_ended() {
+async fn the_backends_reader_keeps_a_chat_waiting_on_its_login_as_its_turn_running() {
     let (_root, state, _launcher, _wakes) = fixture(Vec::new()).await;
     let (chat, _) = chat_coordinator(&state).await;
     let binding = chat.binding.clone();
@@ -942,7 +942,7 @@ async fn the_backends_reader_reads_a_chat_waiting_on_its_login_as_its_turn_ended
         AgentTurns::Counted {
             epoch,
             finished,
-            working: false,
+            working: true,
             background_work: false,
         }
     );

@@ -168,9 +168,11 @@ pub(crate) struct ConversationOutcome {
 
 impl ConversationOutcome {
     /// The reading of `page`, with the login its runtime could not be
-    /// reattached on as `runtimes` keeps it (#2662): what every reader of a
-    /// conversation's state reads, so input that waits on that login waits
-    /// on that error for each of them.
+    /// reattached on as `runtimes` keeps it (#2662): what a reader that
+    /// shows the conversation's state reads (the activity feed, `dure wait`
+    /// and the Run status, child delivery, schedules), so input that waits
+    /// on that login waits on that error for each of them. The personal
+    /// route reads the timeline alone: the turn it holds is that input's.
     pub(crate) fn read(
         page: &AgentTimelinePageV1,
         runtimes: &crate::agent_conversation_api::AgentConversationRuntimeRegistry,
