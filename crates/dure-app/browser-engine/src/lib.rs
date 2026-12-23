@@ -310,7 +310,7 @@ impl NativeBrowserEngine {
 
     // Only the containing product adapter constructs engine commands. Public
     // clients never submit engine setup, global shutdown or arbitrary JSON.
-    pub(super) async fn request(
+    pub(crate) async fn request(
         &mut self,
         mut command: Value,
     ) -> Result<NativeBrowserResponse, BrowserEngineError> {
@@ -369,7 +369,7 @@ impl NativeBrowserEngine {
         .map_err(|_| BrowserEngineError::after("browser_engine_response_timeout"))?
     }
 
-    pub(super) async fn require(&mut self, command: Value) -> Result<Value, BrowserEngineError> {
+    pub(crate) async fn require(&mut self, command: Value) -> Result<Value, BrowserEngineError> {
         let response = self.request(command).await?;
         if !response.success {
             // A negative response can follow a partial effect. Never classify

@@ -16,6 +16,17 @@ pub enum NotOwnerOnly {
     Refused(&'static str),
 }
 
+impl std::fmt::Display for NotOwnerOnly {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(error) => error.fmt(formatter),
+            Self::Refused(reason) => formatter.write_str(reason),
+        }
+    }
+}
+
+impl std::error::Error for NotOwnerOnly {}
+
 impl From<io::Error> for NotOwnerOnly {
     fn from(error: io::Error) -> Self {
         Self::Io(error)

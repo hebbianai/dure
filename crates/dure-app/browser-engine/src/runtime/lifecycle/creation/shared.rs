@@ -139,7 +139,7 @@ impl BrowserRuntime {
         identity: BrowserResourceIdentity,
         instance: &BrowserInstanceId,
     ) -> Result<Self, BrowserRuntimeError> {
-        let runtime = Self::new(identity, &self.directory);
+        let runtime = Self::new(identity, &self.directory, self.start_not_closed);
         runtime.attach_shared_from(self, instance).await?;
         Ok(runtime)
     }

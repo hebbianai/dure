@@ -25,7 +25,10 @@ use serde::{Deserialize, Serialize};
 use super::cursor::CURSOR_KEY_BYTES;
 use crate::backend_log::event::{FileStep, OwnFile, own_file_failed};
 use crate::backend_log::{record, record_file_failed};
-use crate::{ControlPlaneError, assert_owner_directory, ensure_owner_subdirectory, private_record};
+use crate::{
+    ControlPlaneError, NotOwnerOnly, assert_owner_directory, ensure_owner_subdirectory,
+    private_record,
+};
 
 /// Beside an organization's store: which request of the home owner's app
 /// asked for it, and when.

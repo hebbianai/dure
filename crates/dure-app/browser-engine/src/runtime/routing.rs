@@ -22,6 +22,7 @@ impl BrowserRuntime {
             uploads,
             directory,
             changed: Arc::clone(&binding.events.changed),
+            start_not_closed: || {},
             bindings: Arc::new(BindingMutex::new(BTreeMap::from([(
                 binding.events.instance().clone(),
                 Arc::new(lifecycle::BindingSlot::published(binding, profile)),

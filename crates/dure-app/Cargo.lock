@@ -906,6 +906,7 @@ version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "base64 0.23.1",
+ "chrono",
  "dure-app",
  "dure-private-files",
  "futures-util",
@@ -915,6 +916,7 @@ dependencies = [
  "hmux-session-protocol",
  "image",
  "libc",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2 0.10.9",
