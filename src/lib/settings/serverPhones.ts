@@ -189,12 +189,12 @@ export const goesByOtherApp = (cause: unknown): boolean =>
 	refusal(cause).code === "phone_answers_other_app";
 
 const UNPINNED: ReadonlySet<string | undefined> = new Set([
-	"server_id_unconfirmed",
+	"backend_scope_mismatch",
 	"server_id_shared",
 ]);
 
 /** This app signs no answer for the server, whose row in Settings says why. */
-export const serverIdUnpinned = (cause: unknown): boolean => UNPINNED.has(refusal(cause).code);
+const serverIdUnpinned = (cause: unknown): boolean => UNPINNED.has(refusal(cause).code);
 
 /** What the person reads when their answer about a phone didn't get through;
  *  `server` names the server the phone is paired with, if it is one's. */

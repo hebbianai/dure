@@ -159,7 +159,7 @@ describe("an answer that wasn't signed", () => {
 	it("says where the person confirms the server", () => {
 		const page = t("settings.nav.servers");
 		const said = t("settings.mobile.answers.serverId", { server: "Build box", page });
-		for (const code of ["server_id_unconfirmed", "server_id_shared"])
+		for (const code of ["backend_scope_mismatch", "server_id_shared"])
 			expect(answerRefusal({ code, message: "" }, "Build box")).toBe(said);
 	});
 });

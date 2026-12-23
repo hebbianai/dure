@@ -923,11 +923,11 @@ mod tests {
         // Not signed, nothing is sent.
         let script = ScriptedBackend::default()
             .then("phone_hub.status", Ok(host_at("hosted", true, link(true))));
-        let unpinned = HostHubFailure::new("server_id_unconfirmed", "");
+        let unpinned = HostHubFailure::new("backend_scope_mismatch", "");
         let refused = HostHub(&script)
             .decide_answers("device_1", true, |_| async { Err(unpinned) })
             .await;
-        assert_eq!(refused.unwrap_err().code, "server_id_unconfirmed");
+        assert_eq!(refused.unwrap_err().code, "backend_scope_mismatch");
         assert_eq!(script.operations(), ["phone_hub.status"]);
     }
 

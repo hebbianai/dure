@@ -283,9 +283,8 @@ fn pinned(
 ) -> Result<(), HostHubFailure> {
     match change(app_data, listed, |ids| ids.said(profile_id, said, false))? {
         Ok(()) => Ok(()),
-        // Refusal harm (access): a server says its ID itself, so an answer could count on another than the person meant.
         Err(Unpinned::Unconfirmed) => Err(HostHubFailure::new(
-            "server_id_unconfirmed",
+            "backend_scope_mismatch",
             "The app signs only for the server it pinned, and this one reports an ID the app hasn't confirmed",
         )),
         Err(Unpinned::SharedWith(other)) => Err(HostHubFailure::new(
@@ -495,7 +494,7 @@ mod tests {
         };
         let one = said("dev key-1", &[(PHONES, "one")]);
         let refused = |code: &str| Err(code.to_owned());
-        assert_eq!(sign_for("cedar", &one), refused("server_id_unconfirmed"));
+        assert_eq!(sign_for("cedar", &one), refused("backend_scope_mismatch"));
         change(home.path(), |_| true, |ids| ids.said("cedar", &one, true))
             .unwrap()
             .unwrap();
@@ -503,7 +502,7 @@ mod tests {
         let changed = said("dev key-1", &[(PHONES, "two")]);
         assert_eq!(
             sign_for("cedar", &changed),
-            refused("server_id_unconfirmed")
+            refused("backend_scope_mismatch")
         );
         let copy = said("dev key-2", &[(PHONES, "one")]);
         assert_eq!(sign_for("birch", &copy), refused("server_id_shared"));
