@@ -3,10 +3,11 @@
  * read (#1246, design v2 4.6).
  *
  * What is wrong and one action, or none while Dure goes on trying by itself, in
- * the page's warn Alert layout (the same card as a failed device removal). Codes and raw reasons stay behind the failure
- * detail affordance, never in the sentence. The causes and their copy are
- * data in `HUB_NOTICES`; these components only draw a notice and run its
- * action. What follows an action arrives as a new host state.
+ * the page's warn Alert layout (the same card as a failed device removal).
+ * Codes and raw reasons stay behind the failure detail affordance, never in
+ * the sentence. The causes and their copy are data in `HUB_NOTICES`; these
+ * components only draw a notice and run its action. What follows an action
+ * arrives as a new host state.
  */
 
 import { TriangleAlert } from "lucide-react";
