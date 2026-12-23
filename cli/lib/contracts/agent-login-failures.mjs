@@ -21,6 +21,25 @@ export const OWN_LOGIN_WORDS = Object.freeze({
   codex_app_server_credential_stale: "The session's provider runs on another account folder than the one the session names.",
 });
 
+/** Why an account can't be used when a check of its folder failed, by the
+ * check a refusal names beside its code as `reasonCheck`, and what fixes it:
+ * the end of one sentence that says whose account can't be used on this
+ * backend (`ownLoginWords`), naming what to fix, never where. The list is
+ * closed: a check this client doesn't know reads as before. A Rust test
+ * reads these words too, so the backend tells a parent Agent the same
+ * (#2662). */
+export const PREPARATION_CHECK_WORDS = Object.freeze({
+  credential_overlay_wrong_type: "its folder has its own files, folders or links where Dure shares the provider's, so move them out of that folder.",
+  credential_overlay_wrong_target: "its folder has its own files, folders or links where Dure shares the provider's, so move them out of that folder.",
+  credential_overlay_io: "Dure couldn't inspect its shared folders, so check that the backend's user can read and enter the provider's folder and the account's.",
+  credential_overlay_source_untrusted: "Dure couldn't verify the provider's shared files, so check that the backend's user owns them and that each shared folder in the provider's home is a real folder.",
+  credential_overlay_home_unreadable: "the provider's own settings file, which its settings come from, has a mistake in it, so correct that file.",
+  credential_overlay_unwritable: "Dure couldn't write its settings files, so free some disk space or let the backend's user write in the account's folder.",
+  provider_account_login_exposed: "other users of this computer can read its sign-in, so sign the account in again.",
+  provider_account_login_untrusted: "its sign-in is not a private file of this user, a link for example, so remove the account and add it again.",
+  provider_account_login_unreadable: "Dure couldn't check that its sign-in is private, so check that the backend's user can read the account's folder.",
+});
+
 /** A change that restarts the session on its own login, such as a project
  * move, checks that login before anything stops. The account registry's
  * refusal then names one of the failures above, as the backend maps it for a
@@ -50,6 +69,17 @@ export const ownLoginFailure = (code) => mapped(OWN_LOGIN_REFUSALS, code);
  * (#2662). */
 export const resumeLoginFailure = (reasonCode) =>
   AGENT_LOGIN_FAILURES.includes(reasonCode) ? reasonCode : mapped(RESUME_LOGIN_REFUSALS, reasonCode);
+
+/** Why the session's own login can't be used, by its failure: the check its
+ * account's folder failed, `check`, when the login can't be used and the
+ * check is one this client words, else the failure's own words. */
+export const ownLoginWords = (failure, check) =>
+  failure === "managed_provider_credential_unavailable" && preparationCheck(check)
+    ? `The session's account can't be used on this backend: ${PREPARATION_CHECK_WORDS[check]}`
+    : OWN_LOGIN_WORDS[failure];
+
+/** `check` when it is one this client words, else undefined. */
+export const preparationCheck = (check) => (Object.hasOwn(PREPARATION_CHECK_WORDS, check ?? "") ? check : undefined);
 
 /** Whether switching the session to its own account again clears this
  * failure: the switch reads the account's registered login anew. Only a

@@ -3525,6 +3525,12 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
          links the shared ones from the provider's home; move them out of the folder and \
          try again"
     );
+    // Beside the registry's code, the check from the closed list the
+    // clients word (#2662).
+    assert_eq!(
+        preparation_error.details,
+        Some(json!({ "reasonCheck": "credential_overlay_wrong_type" }))
+    );
     // The CLI and the desktop app read the folder's entries from these words.
     let contract = include_str!("../../../../cli/lib/contracts/account-preparation-check.mjs");
     let (_, check) = preparation_error.message.split_once(": ").unwrap();

@@ -1017,11 +1017,11 @@ async fn a_prompt_behind_a_login_recovery_could_not_reattach_on_waits_on_that_er
         chat_runtime_row(&binding, "working")
     );
 
-    assert!(
-        state
-            .agent_conversation_runtimes
-            .keep_login_failure(&binding, "codex_app_server_credential_stale")
-    );
+    assert!(state.agent_conversation_runtimes.keep_login_failure(
+        &binding,
+        "codex_app_server_credential_stale",
+        None
+    ));
     let login = "login:codex_app_server_credential_stale:message-queued".to_owned();
     let waiting = read().await;
     assert_eq!(
@@ -1087,15 +1087,39 @@ async fn a_prompt_behind_a_login_recovery_could_not_reattach_on_waits_on_that_er
 
     // Signed in again, the next attach registers a runtime: the prompt that
     // waited is work again, still queued for it.
-    assert!(
-        state
-            .agent_conversation_runtimes
-            .keep_login_failure(&moved, "codex_app_server_credential_unavailable")
-    );
+    assert!(state.agent_conversation_runtimes.keep_login_failure(
+        &moved,
+        "codex_app_server_credential_unavailable",
+        None
+    ));
     // Failed another way, it is a new wait, which a person is told of.
     assert_eq!(
         read().await.attention_id.as_deref(),
         Some("login:codex_app_server_credential_unavailable:message-queued")
+    );
+    // A login refused by a check of its account's folder is listed with that
+    // check beside the code, which the clients word; the feed names neither
+    // (#2662).
+    assert!(state.agent_conversation_runtimes.keep_login_failure(
+        &moved,
+        "managed_provider_credential_unavailable",
+        Some("provider_account_login_untrusted"),
+    ));
+    let checked = read().await;
+    assert_eq!(
+        checked.reason_check,
+        Some("provider_account_login_untrusted")
+    );
+    let fed = serde_json::to_value(&checked).unwrap();
+    assert!(fed.get("reasonCheck").is_none(), "{fed}");
+    let row = listed_chat_runtime(&state, &relay).await;
+    assert_eq!(
+        (&row["reasonCode"], &row["reasonCheck"]),
+        (
+            &json!("managed_provider_credential_unavailable"),
+            &json!("provider_account_login_untrusted")
+        ),
+        "{row}"
     );
     state
         .agent_conversation_runtimes

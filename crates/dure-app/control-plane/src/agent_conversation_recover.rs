@@ -47,7 +47,7 @@ pub(super) async fn recover(
         // Refused for its own login, the input queued for it waits on that
         // login, as when recovery's reattach is refused (#2662).
         if error.kind.is_login_failure() {
-            crate::agent_runtime_recovery::keep_refused_login(state, &expected, &error.code).await;
+            crate::agent_runtime_recovery::keep_refused_login(state, &expected, &error).await;
         }
         return Err(recovery_runtime_error(error));
     }
@@ -99,11 +99,15 @@ fn recovery_runtime_error(error: StructuredProviderRuntimeErrorV1) -> AgentConve
             AgentConversationApiErrorV1::OwnLogin {
                 failure: OwnLoginFailureV1::Stale,
                 reason_code: error.code,
+                reason_check: None,
             }
         }
+        // A login that can't be used because a check of its account's
+        // folder failed names that check too.
         StructuredProviderRuntimeErrorKindV1::CredentialUnavailable => {
             AgentConversationApiErrorV1::OwnLogin {
                 failure: OwnLoginFailureV1::Unavailable,
+                reason_check: crate::agent_runtime_recovery::refused_check(&error),
                 reason_code: error.code,
             }
         }
@@ -172,6 +176,44 @@ mod tests {
                 assert_eq!(refused.disposition, disposition);
                 assert_eq!(refused.details, Some(json!({ "reasonCode": reason })));
             }
+        }
+    }
+
+    /// A login that can't be used because a check of its account's folder
+    /// failed names that check beside the code, only from the closed list
+    /// and never the rest of the detail; a login registered again names
+    /// none (#2662).
+    #[test]
+    fn a_failed_check_of_the_account_folder_is_named_beside_the_code() {
+        let detail = "codex account acc-1 could not be prepared for launch: provider_account_login_untrusted: This account's sign-in is not a private file of this user";
+        let refused = |kind, detail: &str| {
+            crate::agent_conversation_api_error(recovery_runtime_error(
+                StructuredProviderRuntimeErrorV1::new(
+                    kind,
+                    "managed_provider_credential_unavailable",
+                )
+                .with_detail(Some(detail.to_owned())),
+            ))
+        };
+        let linked = refused(Kind::CredentialUnavailable, detail);
+        assert_eq!(linked.code, "agent_conversation_runtime_unavailable");
+        assert_eq!(linked.message, "agent_conversation_runtime_unavailable");
+        assert_eq!(
+            linked.details,
+            Some(json!({
+                "reasonCode": "managed_provider_credential_unavailable",
+                "reasonCheck": "provider_account_login_untrusted",
+            }))
+        );
+        for (kind, detail) in [
+            (
+                Kind::CredentialUnavailable,
+                "codex account acc-1 could not be prepared for launch: provider_profile_prepare_failed",
+            ),
+            (Kind::CredentialStale, detail),
+        ] {
+            let details = refused(kind, detail).details.unwrap();
+            assert!(details.get("reasonCheck").is_none(), "{details}");
         }
     }
 

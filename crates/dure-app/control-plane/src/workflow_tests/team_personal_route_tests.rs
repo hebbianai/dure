@@ -932,11 +932,11 @@ async fn the_backends_reader_keeps_a_chat_waiting_on_its_login_as_its_turn_runni
         panic!("a queued prompt did not read as a turn that runs");
     };
 
-    assert!(
-        state
-            .agent_conversation_runtimes
-            .keep_login_failure(&binding, "codex_app_server_credential_unavailable")
-    );
+    assert!(state.agent_conversation_runtimes.keep_login_failure(
+        &binding,
+        "codex_app_server_credential_unavailable",
+        None
+    ));
     assert_eq!(
         Runtimes.read(&state, &binding.agent_id).await,
         AgentTurns::Counted {

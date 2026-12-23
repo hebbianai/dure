@@ -18,7 +18,9 @@ use crate::ServiceState;
 use crate::agent_runtime_close_apply::CloseDriveOutcome;
 use crate::agent_runtime_projection::{self, AgentRuntimeObservedV1};
 use crate::agent_runtime_transition_apply::TransitionDriveOutcome;
-use crate::structured_provider_runtime::StructuredProviderRuntimeErrorKindV1;
+use crate::structured_provider_runtime::{
+    StructuredProviderRuntimeErrorKindV1, StructuredProviderRuntimeErrorV1,
+};
 
 const AUTHORITY_RETRY: Duration = Duration::from_millis(100);
 const RECOVERY_RETRY_MIN: Duration = Duration::from_millis(50);
@@ -112,16 +114,17 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
 }
 
 /// Keeps that the Chat runtime an attach of `asked` was refused on its own
-/// login, with the runtime's code, for the binding the store holds now, and
-/// tells its readers (#2662): input queued for it then reads as waiting on
-/// that login. `asked` may be old by then, as a Codex runtime whose provider
+/// login, `refused`, with the runtime's code and the check of its account's
+/// folder that failed, if one did ([`refused_check`]), for the binding the
+/// store holds now, and tells its readers (#2662): input queued for it then
+/// reads as waiting on that login. `asked` may be old by then, as a Codex runtime whose provider
 /// is gone writes the new one before its login is refused; it is kept for
 /// when the store can't be read. The caller holds the Agent's operation
 /// lock: recovery's attach, or a Resume.
 pub(crate) async fn keep_refused_login(
     state: &ServiceState,
     asked: &AgentInteractionBindingV1,
-    code: &str,
+    refused: &StructuredProviderRuntimeErrorV1,
 ) {
     let binding = match agent_runtime_projection::read_locked(state, &asked.agent_id).await {
         Ok(AgentRuntimeObservedV1::Stable { authority, .. }) => match *authority {
@@ -131,15 +134,25 @@ pub(crate) async fn keep_refused_login(
         Ok(_) => return,
         Err(_) => asked.clone(),
     };
-    if state
-        .agent_conversation_runtimes
-        .keep_login_failure(&binding, code)
-    {
+    if state.agent_conversation_runtimes.keep_login_failure(
+        &binding,
+        &refused.code,
+        refused_check(refused),
+    ) {
         let _ = state
             .agent_conversations
             .publish_recovery_change(&asked.agent_id)
             .await;
     }
+}
+
+/// The check of the account's folder a login that can't be used failed, as
+/// the runtime's refusal carries it from preparing that folder, when it is
+/// one of the closed list the clients word (#2662).
+pub(crate) fn refused_check(refused: &StructuredProviderRuntimeErrorV1) -> Option<&'static str> {
+    (refused.kind == StructuredProviderRuntimeErrorKindV1::CredentialUnavailable)
+        .then(|| crate::runtime_login_failures::preparation_check(refused.detail.as_deref()))
+        .flatten()
 }
 
 /// Asks for the Agent's selected structured runtime to be relaunched: durable
@@ -650,7 +663,7 @@ async fn drive_observed(
                     // runtime, so its conversation reads as waiting on that
                     // login until a runtime registers for it (#2662).
                     Err(error) if error.kind.is_login_failure() => {
-                        keep_refused_login(state, &binding, &error.code).await;
+                        keep_refused_login(state, &binding, &error).await;
                         return Ok(RecoveryStep::Complete);
                     }
                     Err(error)

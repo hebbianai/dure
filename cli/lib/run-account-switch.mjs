@@ -19,7 +19,7 @@ import { accountsToShare, SHARE_CONVERSATIONS_FLAG, sharingLines, sharingParked,
 import { isSharingRefusal, SHARING_NOT_AGREED } from "./contracts/conversation-sharing-refusal.mjs";
 import { CONVERSATION_WRITER_REASONS } from "./contracts/conversation-writer-reasons.mjs";
 import { agentRunningConversation } from "./conversation-holders.mjs";
-import { ownLoginFailure } from "./contracts/agent-login-failures.mjs";
+import { ownLoginFailure, PREPARATION_CHECK_WORDS, preparationCheck } from "./contracts/agent-login-failures.mjs";
 import { accountFolderSentence } from "./contracts/account-preparation-check.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { WAIT_AGAIN, callerIsSource, isSourceBusyRefusal, isSourceRetained, ownLoginComesBack, refusalLabel,
@@ -282,7 +282,11 @@ export async function collectRunAccountSwitch({
     // whatever the read after it shows (#2733).
     const folder = failure === "managed_provider_credential_unavailable" &&
       accountFolderSentence({ code: report.error.remoteCode, message: report.error.message });
-    const folderRefusal = folder && `${login}. ${folder} Nothing was stopped or switched.`;
+    // Any other check of that folder the refusal names beside its code, with
+    // what fixes it, which comes before admission as those entries do (#2662).
+    const check = failure === "managed_provider_credential_unavailable" && preparationCheck(report.error.reasonCheck);
+    const folderRefusal = folder ? `${login}. ${folder} Nothing was stopped or switched.`
+      : check ? `${login}: ${PREPARATION_CHECK_WORDS[check]} Nothing was stopped or switched.` : undefined;
     if (outcome === "not_changed") {
       return refused(folderRefusal || (login ? `${login}, so nothing was stopped or switched.`
         : `${sentence(report.error.message)} Nothing was stopped or switched.`));

@@ -2,7 +2,7 @@
 // prompt handed to its launch command: the folder-trust prompt of Claude and
 // Antigravity, Codex's sign-in screen and its question about hooks that are new
 // or changed, and Claude's one-time question whether to turn on Code Mode.
-import { OWN_LOGIN_WORDS, resumeLoginFailure } from "./contracts/agent-login-failures.mjs";
+import { ownLoginWords, resumeLoginFailure } from "./contracts/agent-login-failures.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 
 const STARTUP_GATES = ["workspace_trust", "login", "code_mode", "hook_review"];
@@ -120,7 +120,7 @@ export function loginWaitNotices(sessions) {
   return sessions.flatMap(({ chatRuntime: chat }) => {
     const failure = resumeLoginFailure(chat?.reasonCode);
     return failure ? [`${chat.name ?? chat.agentId} is waiting for its account to be signed in again, and a ` +
-      `message sent to it waits behind the prompt it has queued. ${OWN_LOGIN_WORDS[failure]}`] : [];
+      `message sent to it waits behind the prompt it has queued. ${ownLoginWords(failure, chat.reasonCheck)}`] : [];
   });
 }
 
