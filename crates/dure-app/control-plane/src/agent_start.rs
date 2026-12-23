@@ -2,7 +2,7 @@
 //! the only launch owner; the personal store keeps the note and claims its
 //! delivery for that journal in the same transaction as the message.
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use dure_app::{
     AgentIdV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1, AgentSpawnJournalStore,
