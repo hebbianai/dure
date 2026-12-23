@@ -907,6 +907,9 @@ impl ServiceState {
             ) {
                 details.insert("requirement".into(), refusal.requirement.as_str().into());
                 details.insert("integrationFile".into(), refusal.document.into());
+                if let Some(fault) = refusal.fault {
+                    details.insert("integrationFault".into(), json!(fault));
+                }
             }
         }
         error

@@ -75,6 +75,7 @@ fn assert_refused(
         Some(ProviderRuntimeIntegrationRefusal {
             requirement,
             document: document.into(),
+            fault: None,
         })
     );
 }
