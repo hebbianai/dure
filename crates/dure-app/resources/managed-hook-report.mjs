@@ -10,14 +10,15 @@ export function managedFence(environment) {
   return fenceKeys.every((key) => typeof fence[key] === "string" && fence[key]) ? fence : undefined;
 }
 
-/** The request that gives `report` to the fenced Host. Working holds the
- * longest lease the Host grants (`AGENT_STATE_REPORT_MAX_WORKING_TTL_MS`):
- * the provider's next event or its exit ends it. */
+/** The request that gives `report` to the fenced Host. Working and
+ * background-work reports hold the longest lease the Host grants
+ * (`AGENT_STATE_REPORT_MAX_WORKING_TTL_MS`): the provider's next event or its
+ * exit ends it. */
 export function managedStateReport(fence, report) {
   return {
     schema: "hmux-managed-agent-state-report-v1", schemaVersion: 1, expectedFence: fence,
     report: { identity_only: false, ...report,
-      ...(report.activity === "working" ? { working_ttl_ms: "86400000" } : {}) },
+      ...(report.activity === "working" || report.background_work === true ? { working_ttl_ms: "86400000" } : {}) },
   };
 }
 

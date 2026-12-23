@@ -101,18 +101,27 @@ function askedOfArtifacts({ transcriptPath, artifactDirectoryPath }) {
 /** What a turn that ended leaves for the person. One whose artifacts ask for
  * nothing is named: the Host takes agy's "Approve plan" for that turn's end
  * only then, and for a dialog that holds the keys after any other. So a
- * report that can't tell, or an earlier version of this hook, frees no plan. */
+ * report that can't tell, or an earlier version of this hook, frees no plan.
+ * When background work (such as a scheduled timer, background command, or
+ * subagent) still runs (`fullyIdle !== true`), the foreground turn has ended
+ * and the prompt accepts input: unless the turn ended in an error or an open
+ * plan approval, report `background_work: true` so the session reads as
+ * waiting and admits messages while idle-only operations still protect the
+ * running background work. */
 function endOfTurn(input, note) {
-  const completed = input.terminationReason === "NO_TOOL_CALL";
-  if (input.terminationReason === "ERROR") return { attention: "error", turn_completed: completed };
+  const idle = input.fullyIdle === true;
+  const completed = idle && input.terminationReason === "NO_TOOL_CALL";
+  if (input.terminationReason === "ERROR") return { attention: "error", turn_completed: false };
   let asked;
   try {
     asked = askedOfArtifacts(input);
   } catch (error) {
     note(`Dure Antigravity lifecycle: the turn's transcript could not be read (${error?.code ?? error?.name})`);
   }
+  if (asked === "approval") return { attention: "approval_required", turn_completed: completed };
+  if (!idle) return { attention: "none", turn_completed: false, background_work: true };
   return {
-    attention: asked === "approval" ? "approval_required" : "none",
+    attention: "none",
     turn_completed: completed,
     ...(completed && asked === "nothing" ? { turn_completion_id: randomUUID() } : {}),
   };
@@ -122,11 +131,13 @@ function endOfTurn(input, note) {
  * every event `conversationId` and, for a subagent, the `rootConversationId`
  * of the conversation that started it. `Stop` ends the execution loop with a
  * `terminationReason`; `fullyIdle` is false while background work it started
- * still runs. A turn that ended in `ERROR` is an error the Host keeps, which
- * Dure reads beside the account's usage to tell a used-up quota (#1925). A
- * reason Dure does not know is noted by its name alone, so a later version
- * can read a quota stop from agy itself. A turn that asks for an artifact's
- * approval waits for it, until the agent's next turn. */
+ * still runs, which reports `background_work: true` beside a ready prompt
+ * instead of leaving the session stuck as working. A turn that ended in
+ * `ERROR` is an error the Host keeps, which Dure reads beside the account's
+ * usage to tell a used-up quota (#1925). A reason Dure does not know is noted
+ * by its name alone, so a later version can read a quota stop from agy itself.
+ * A turn that asks for an artifact's approval waits for it, until the agent's
+ * next turn. */
 export function normalizeAntigravityReport(input, environment, note = (line) => process.stderr.write(`${line}\n`)) {
   const fence = managedFence(environment);
   if (!fence) return;
@@ -139,7 +150,6 @@ export function normalizeAntigravityReport(input, environment, note = (line) => 
     case "PostToolUse":
       break;
     case "Stop":
-      if (input.fullyIdle !== true) return;
       outcome = { activity: "waiting", ...endOfTurn(input, note) };
       if (!knownTerminations.has(input.terminationReason)) {
         note(`Dure Antigravity lifecycle: a turn ended with a terminationReason Dure does not know: ${terminationName(input.terminationReason)}`);
