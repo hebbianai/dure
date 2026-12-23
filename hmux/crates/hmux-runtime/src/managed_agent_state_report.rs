@@ -1,8 +1,8 @@
 use hmux_client::{
     AgentStateReport as ClientReport, AgentStateReportObservationFence,
     AgentStateReportOutcome as ClientOutcome, ClientError, HOST_START_TIMEOUT,
-    LocalProcessGenerationStatus, LocalSession, LocalSessionCatalog, ManagedAttachRequest, ProcessDescriptor,
-    ProviderConversationIdentity, SessionDescriptor, inspect_local_session,
+    LocalProcessGenerationStatus, LocalSession, LocalSessionCatalog, ManagedAttachRequest,
+    ProcessDescriptor, ProviderConversationIdentity, SessionDescriptor, inspect_local_session,
     prepare_managed_attach_receipt, probe_local_process_generation,
 };
 use hmux_host::local_protocol::{
@@ -86,11 +86,7 @@ fn deliver(
             transcript.as_deref(),
             report.clone(),
         ) {
-            Err(error)
-                if ordered
-                    && error.host_did_not_answer()
-                    && Instant::now() < deadline =>
-            {
+            Err(error) if ordered && error.host_did_not_answer() && Instant::now() < deadline => {
                 thread::sleep(RESEND_PAUSE);
             }
             delivered => {
