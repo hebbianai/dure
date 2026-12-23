@@ -28,7 +28,8 @@ pub(super) const BACKEND: &str = "backend";
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Said {
-    /// The login and the host key it proved.
+    /// The login and the one host key it proved. A profile may pin more, also
+    /// other machines' ([`HostAccount`]), so those don't count as this one.
     account: String,
     ids: BTreeMap<String, String>,
 }
@@ -51,6 +52,12 @@ impl Said {
     fn clashes_with(&self, other: &Self) -> bool {
         let same = |(of, id): (&String, &String)| other.ids.get(of) == Some(id);
         self.account != other.account && self.ids.iter().any(same)
+    }
+
+    /// Whether `other` has another ID of the kind `of`, where this has one.
+    fn replaced_by(&self, other: &Self, of: &str) -> bool {
+        let ids = self.ids.get(of).zip(other.ids.get(of));
+        ids.is_some_and(|(before, now)| before != now)
     }
 
     /// Takes over what `other` says; of another account, all of it.
@@ -76,6 +83,9 @@ struct Server {
 #[serde(default)]
 struct ServerIds {
     servers: BTreeMap<String, Server>,
+    /// The record was damaged once, and what it pinned is gone. A set-up pins
+    /// nothing any more: the person confirms each server.
+    lost: bool,
 }
 
 /// Why this app doesn't sign for an ID.
@@ -104,13 +114,21 @@ impl ServerIds {
             .map(|(other, _)| other.as_str())
     }
 
+    fn damaged() -> Self {
+        Self {
+            lost: true,
+            ..Self::default()
+        }
+    }
+
     /// The server of `profile_id` said this. At `set_up` an ID is pinned where
     /// none of its kind was.
     fn said(&mut self, profile_id: &str, said: &Said, set_up: bool) -> Result<(), Unpinned> {
         let shared = self.sharing(profile_id, said).map(str::to_owned);
+        let lost = self.lost;
         let server = self.servers.entry(profile_id.to_owned()).or_default();
         let (pinned, reported) = (&mut server.pinned, &mut server.reported);
-        if set_up && shared.is_none() {
+        if set_up && !lost && shared.is_none() {
             match pinned {
                 None => *pinned = Some(said.clone()),
                 Some(pinned) if pinned.account == said.account => {
@@ -151,24 +169,50 @@ impl ServerIds {
         let Some(said) = server.reported.take_if(|reported| reported == shown) else {
             return false;
         };
-        server.pinned.get_or_insert_default().take(said);
+        let pinned = server.pinned.get_or_insert_default();
+        // Set up anew, it makes its hub's ID anew too, with its next first code.
+        if pinned.replaced_by(&said, BACKEND) {
+            pinned.ids.clear();
+        }
+        pinned.take(said);
         true
     }
 
     fn notices(&self) -> Vec<Notice> {
         let notice = |(profile_id, server): (&String, &Server)| {
             let said = server.reported.as_ref().or(server.pinned.as_ref())?;
-            let every = [&server.reported, &server.pinned];
-            let mut every = every.into_iter().flatten();
-            let shared_with = every.find_map(|said| self.sharing(profile_id, said));
+            // By what the row shows, which is what the person confirms.
+            let shared_with = self.sharing(profile_id, said);
             (shared_with.is_some() || server.reported.is_some()).then(|| Notice {
                 profile_id: profile_id.clone(),
                 said: said.clone(),
-                changed: server.pinned.is_some(),
+                news: News::of(said, server.pinned.as_ref()),
                 shared_with: shared_with.map(str::to_owned),
             })
         };
         self.servers.iter().filter_map(notice).collect()
+    }
+}
+
+/// What is new about a server, next to what was pinned.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum News {
+    /// No ID of this kind was pinned.
+    First,
+    /// Another ID was.
+    Id,
+    /// Another login or host key was.
+    Account,
+}
+
+impl News {
+    fn of(said: &Said, pinned: Option<&Said>) -> Self {
+        match pinned {
+            Some(pinned) if pinned.account != said.account => Self::Account,
+            Some(pinned) if said.ids.keys().any(|of| pinned.replaced_by(said, of)) => Self::Id,
+            _ => Self::First,
+        }
     }
 }
 
@@ -179,15 +223,14 @@ pub(crate) struct Notice {
     profile_id: String,
     /// What they confirm.
     said: Said,
-    /// Another ID, or another account, was pinned before.
-    changed: bool,
+    news: News,
     /// The profile of the other server that reports the same ID. Neither can be
     /// confirmed while both are listed.
     shared_with: Option<String>,
 }
 
 fn kept(app_data: &Path) -> Kept<ServerIds> {
-    Kept::new(app_data, FILE, "the servers' IDs")
+    Kept::new(app_data, FILE, "the servers' IDs").or_damaged(ServerIds::damaged)
 }
 
 /// Changes the record, without the servers that are no longer listed.
@@ -206,15 +249,39 @@ fn change<T>(
     done.ok_or_else(|| failed("the servers' IDs were not changed".into()))
 }
 
-/// Whether this app may sign for `id`, which the server says it has.
+/// An ID this app may sign for. Only a look at the pins makes one.
+pub(super) struct PinnedId(String);
+
+impl PinnedId {
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    #[cfg(test)]
+    pub(super) fn of(id: &str) -> Self {
+        Self(id.into())
+    }
+}
+
+/// `id`, which the server says it has, where this app may sign for it.
 pub(super) fn may_sign_for(
     app_data: &Path,
     (profile_id, machine): (&str, &OneMachine),
     of: &str,
-    id: &str,
+    id: String,
+) -> Result<PinnedId, HostHubFailure> {
+    let said = Said::by(machine, &[(of, id.clone())])?;
+    pinned(app_data, knows_profile, profile_id, &said)?;
+    Ok(PinnedId(id))
+}
+
+fn pinned(
+    app_data: &Path,
+    listed: impl Fn(&str) -> bool,
+    profile_id: &str,
+    said: &Said,
 ) -> Result<(), HostHubFailure> {
-    let said = Said::by(machine, &[(of, id.to_owned())])?;
-    match change(app_data, knows_profile, |ids| ids.said(profile_id, &said, false))? {
+    match change(app_data, listed, |ids| ids.said(profile_id, said, false))? {
         Ok(()) => Ok(()),
         Err(Unpinned::Unconfirmed) => Err(HostHubFailure::new(
             "server_id_unconfirmed",
@@ -310,9 +377,9 @@ mod tests {
 
     #[test]
     fn a_new_id_or_a_new_host_key_counts_only_once_the_person_confirms_it() {
-        for next in [
-            said("dev key-1", &[(PHONES, "two")]),
-            said("dev key-2", &[(PHONES, "one")]),
+        for (next, news) in [
+            (said("dev key-1", &[(PHONES, "two")]), News::Id),
+            (said("dev key-2", &[(PHONES, "one")]), News::Account),
         ] {
             let mut ids = ServerIds::default();
             ids.said("cedar", &said("dev key-1", &[(PHONES, "one")]), true)
@@ -323,8 +390,8 @@ mod tests {
             }
             let shown = ids.notices().remove(0);
             assert_eq!(
-                (&shown.said, shown.changed, &shown.shared_with),
-                (&next, true, &None)
+                (&shown.said, shown.news, &shown.shared_with),
+                (&next, news, &None)
             );
             // It reported another one after the person looked.
             assert!(!ids.confirm("cedar", &said("dev key-1", &[(PHONES, "three")])));
@@ -359,6 +426,90 @@ mod tests {
     }
 
     #[test]
+    fn the_first_id_of_a_kind_is_not_called_a_new_one() {
+        let mut ids = ServerIds::default();
+        ids.said("cedar", &said("dev key-1", &[(BACKEND, "data")]), true)
+            .unwrap();
+        let _ = ids.said("cedar", &said("dev key-1", &[(PHONES, "one")]), false);
+        assert_eq!(ids.notices()[0].news, News::First);
+    }
+
+    /// Cedar was set up anew, and its old ID went to birch with a copy of its files.
+    #[test]
+    fn a_server_that_no_longer_reports_a_shared_id_can_be_confirmed() {
+        let mut ids = ServerIds::default();
+        let (cedar, birch) = (
+            said("dev key-1", &[(PHONES, "two")]),
+            said("dev key-2", &[(PHONES, "one")]),
+        );
+        ids.said("cedar", &said("dev key-1", &[(PHONES, "one")]), true)
+            .unwrap();
+        let _ = ids.said("cedar", &cedar, false);
+        let _ = ids.said("birch", &birch, false);
+        let shared = |ids: &ServerIds| {
+            let notices = ids.notices().into_iter();
+            notices.map(|one| one.shared_with).collect::<Vec<_>>()
+        };
+        assert_eq!(shared(&ids), [Some("cedar".into()), None]);
+        assert!(ids.confirm("cedar", &cedar));
+        assert_eq!(shared(&ids), [None]);
+        assert!(ids.confirm("birch", &birch));
+        assert_eq!(ids.notices(), []);
+    }
+
+    #[test]
+    fn one_new_set_up_is_confirmed_once() {
+        let mut ids = ServerIds::default();
+        let both = |data, one| said("dev key-1", &[(BACKEND, data), (PHONES, one)]);
+        ids.said("cedar", &both("data", "one"), true).unwrap();
+        let anew = said("dev key-1", &[(BACKEND, "data-2")]);
+        assert_eq!(ids.said("cedar", &anew, true), Err(Unpinned::Unconfirmed));
+        assert!(ids.confirm("cedar", &anew));
+        // Its next first code, drawn here.
+        assert_eq!(ids.said("cedar", &both("data-2", "two"), true), Ok(()));
+    }
+
+    #[test]
+    fn a_damaged_record_pins_nothing_until_the_person_confirms() {
+        let home = tempfile::tempdir().unwrap();
+        let next = said("dev key-1", &[(PHONES, "two")]);
+        let set_up =
+            || change(home.path(), |_| true, |ids| ids.said("cedar", &next, true)).unwrap();
+        std::fs::write(home.path().join(FILE), "{ not a record").unwrap();
+        // Also once the file is a record again.
+        for _ in 0..2 {
+            assert_eq!(set_up(), Err(Unpinned::Unconfirmed));
+        }
+        let confirmed = change(home.path(), |_| true, |ids| ids.confirm("cedar", &next));
+        assert!(confirmed.unwrap());
+        assert_eq!(set_up(), Ok(()));
+    }
+
+    #[test]
+    fn only_a_pinned_id_is_signed_for() {
+        let home = tempfile::tempdir().unwrap();
+        let sign_for = |profile: &str, said: &Said| {
+            let looked = pinned(home.path(), |_| true, profile, said);
+            looked.map_err(|failure| failure.code)
+        };
+        let one = said("dev key-1", &[(PHONES, "one")]);
+        let refused = |code: &str| Err(code.to_owned());
+        assert_eq!(sign_for("cedar", &one), refused("server_id_unconfirmed"));
+        change(home.path(), |_| true, |ids| ids.said("cedar", &one, true))
+            .unwrap()
+            .unwrap();
+        assert_eq!(sign_for("cedar", &one), Ok(()));
+        let changed = said("dev key-1", &[(PHONES, "two")]);
+        assert_eq!(
+            sign_for("cedar", &changed),
+            refused("server_id_unconfirmed")
+        );
+        let copy = said("dev key-2", &[(PHONES, "one")]);
+        assert_eq!(sign_for("birch", &copy), refused("server_id_shared"));
+        assert_eq!(sign_for("cedar", &one), refused("server_id_shared"));
+    }
+
+    #[test]
     fn a_server_that_is_no_longer_listed_is_forgotten() {
         let home = tempfile::tempdir().unwrap();
         let of = |profile: &str, account: &str, listed: &[&str]| {
@@ -368,9 +519,6 @@ mod tests {
         };
         of("cedar", "dev key-1", &["cedar", "birch"]).unwrap();
         assert!(of("birch", "dev key-2", &["cedar", "birch"]).is_err());
-        assert_eq!(
-            of("birch", "dev key-2", &["birch"]),
-            Err(Unpinned::Unconfirmed)
-        );
+        assert_eq!(of("birch", "dev key-2", &["birch"]), Ok(()));
     }
 }

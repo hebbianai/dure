@@ -9,8 +9,8 @@ export interface ServerIdNotice {
 	readonly profileId: string;
 	/** What it says of itself, which the person confirms. */
 	readonly said: unknown;
-	/** Another ID was pinned before. */
-	readonly changed: boolean;
+	/** What is new: its first ID, another ID, or another login or host key. */
+	readonly news: "first" | "id" | "account";
 	/** The profile of the other server that reports the same one. */
 	readonly sharedWith: string | null;
 }

@@ -129,10 +129,12 @@ export function BackendsPage({
 			setSettingUp({ host: row.host, profileId: row.setup.profileId });
 		useBackendSetupRequestStore.setState({ hostId: null });
 	}, [asked, rows, settled]);
-	/** The title of a backend's row. */
+	/** The title of a backend's row, or of its Host's that offers to set it up again. */
 	const nameOf = (profileId: string) =>
-		rows.find(
-			(row) => row.kind === "backend" && row.backend.profileId === profileId,
+		rows.find((row) =>
+			row.kind === "backend"
+				? row.backend.profileId === profileId
+				: row.setup.kind === "offer" && row.setup.profileId === profileId,
 		)?.host?.name ?? profileId;
 	return (
 		<>

@@ -62,12 +62,17 @@ export function ServerIdLine({
 				<KeepWhole
 					text={
 						other === undefined
-							? t(`settings.backends.serverId.${notice.changed ? "changed" : "new"}`)
+							? t(`settings.backends.serverId.${notice.news}`)
 							: t("settings.backends.serverId.shared", { other })
 					}
 					name={other}
 				/>
 			</span>
+			{other === undefined && !isMainWindow() && (
+				<span className="text-xs text-muted-foreground">
+					{t("settings.backends.serverId.mainWindow")}
+				</span>
+			)}
 			{other === undefined && isMainWindow() && (
 				<Button
 					type="button"

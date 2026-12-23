@@ -17,6 +17,8 @@ pub(super) struct Kept<T> {
     path: PathBuf,
     /// What it holds, as an error names it.
     what: &'static str,
+    /// What the file stands for once it can't be read as a record.
+    damaged: fn() -> T,
     holds: PhantomData<fn() -> T>,
 }
 
@@ -25,8 +27,14 @@ impl<T: Clone + Default + DeserializeOwned + PartialEq + Serialize> Kept<T> {
         Self {
             path: directory.join(file),
             what,
+            damaged: T::default,
             holds: PhantomData,
         }
+    }
+
+    /// A record whose loss counts: `damaged` says so in its place.
+    pub(super) fn or_damaged(self, damaged: fn() -> T) -> Self {
+        Self { damaged, ..self }
     }
 
     pub(super) fn read(&self) -> Result<T, String> {
@@ -43,7 +51,7 @@ impl<T: Clone + Default + DeserializeOwned + PartialEq + Serialize> Kept<T> {
         // The phone connection goes on without a record that is no longer one.
         Ok(serde_json::from_slice(&bytes)
             .inspect_err(|error| eprintln!("[hub] Unreadable: {}: {error}", self.what))
-            .unwrap_or_default())
+            .unwrap_or_else(|_| (self.damaged)()))
     }
 
     pub(super) fn change(&self, change: impl FnOnce(&mut T)) -> Result<(), String> {

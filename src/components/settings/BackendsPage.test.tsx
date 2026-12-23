@@ -1152,7 +1152,12 @@ describe("BackendsPage with SSH Hosts", () => {
 			{ profileId: "lab", remote, kind: "current", version: "0.2.117" },
 			{ profileId: "gpu-box", remote, kind: "current", version: "0.2.117" },
 		];
-		const notice = { profileId: "lab", said: { account: "a" }, changed: true, sharedWith: null };
+		const notice = {
+			profileId: "lab",
+			said: { account: "a" },
+			news: "id",
+			sharedWith: null,
+		} as const;
 		const line = (profileId: string) => row(profileId)?.querySelector("[data-server-id]");
 
 		it("counts once the person confirms it in the server's row", async () => {
@@ -1164,6 +1169,17 @@ describe("BackendsPage with SSH Hosts", () => {
 			await act(async () => fireEvent.click(confirm));
 			expect(ids.confirm).toHaveBeenCalledWith(notice);
 			expect(line("lab")).toBeNull();
+		});
+
+		it("says what is new about the server", async () => {
+			ids.notices.mockResolvedValueOnce([
+				{ ...notice, news: "first" },
+				{ ...notice, profileId: "gpu-box", news: "account" },
+			]);
+			show(servers);
+			await screen.findByRole("button", { name: "Confirm server: lab" });
+			expect(line("lab")?.textContent).toContain("hasn't confirmed this server's ID yet");
+			expect(line("gpu-box")?.textContent).toContain("sign-in or host key changed");
 		});
 
 		it("can't be confirmed while another server reports the same one", async () => {

@@ -11,17 +11,16 @@
 //! that ([`AppKey`]). It goes by the key that this app put there over SSH
 //! (`host_key.rs`).
 
-use super::backend_hub::{ask, BackendHubError};
+use super::backend_hub::BackendHubError;
 use super::host_hub::{HostHub, HostHubFailure};
 use super::host_key;
 use super::kept::Kept;
-use super::server_ids;
+use super::server_ids::{self, PinnedId};
 use crate::dure_backend_transport::{DureBackendTransportState, OneMachine};
 use crate::team::AppKey;
 use dure_phone_hub::devices::{DeviceRegistry, PairedDevice, HOME_DIRECTORY};
 use dure_phone_hub::signed_answers::signed_bytes;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::Path;
@@ -172,24 +171,9 @@ async fn pin_ids(
     app: &tauri::AppHandle,
     (profile_id, machine): (&str, &OneMachine),
 ) -> Result<(), HostHubFailure> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Scope {
-        scope_id: String,
-    }
     let app_data = super::commands::hub_root(app).map_err(unprepared)?;
-    let mut ids = Vec::new();
-    match ask::<Scope>(&machine, "backend.scope", json!({})).await {
-        Ok(scope) => ids.push((server_ids::BACKEND, scope.scope_id)),
-        // An older backend, which takes no answer that names it.
-        Err(BackendHubError::Unsupported) => {}
-        Err(error) => return Err(error.into()),
-    }
-    // Its hub has one once a phone's code was drawn there.
-    if let Some(id) = HostHub::through(machine).server_id().await? {
-        ids.push((server_ids::PHONES, id));
-    }
-    server_ids::pin_at_set_up(&app_data, (profile_id, machine), &ids)
+    let pin = |id| server_ids::pin_at_set_up(&app_data, (profile_id, machine), &[id]);
+    HostHub::through(machine).each_id(pin).await
 }
 
 /// Run `work`, which the system's keychain may hold up, off the async runtime.
@@ -221,7 +205,7 @@ async fn machine<R: tauri::Runtime>(
 /// Sign, for the hub `server_id` alone, what the person answered at `now_ms`.
 fn sign(
     app_data: &Path,
-    server_id: &str,
+    server_id: &PinnedId,
     device_id: &str,
     allow: bool,
     now_ms: u64,
@@ -233,7 +217,7 @@ fn sign(
         signer.last_at_ms = at_ms;
     })?;
     let signature = key
-        .sign(&signed_bytes(server_id, device_id, allow, at_ms))
+        .sign(&signed_bytes(server_id.as_str(), device_id, allow, at_ms))
         .map_err(|error| error.to_string())?;
     Ok(SignedAnswer {
         at_ms,
@@ -263,9 +247,9 @@ pub(crate) async fn hub_host_phone_answers<R: tauri::Runtime>(
         hub.decide_answers(&device_id, allow, |server_id| {
             let (app_data, device_id) = (app_data.clone(), device_id.clone());
             let server = (profile_id.as_str(), &machine);
-            let known = server_ids::may_sign_for(&app_data, server, server_ids::PHONES, &server_id);
+            let pinned = server_ids::may_sign_for(&app_data, server, server_ids::PHONES, server_id);
             async move {
-                known?;
+                let server_id = pinned?;
                 let sign = move || sign(&app_data, &server_id, &device_id, allow, now_ms());
                 in_the_keystore(sign).await.map_err(unprepared)
             }
@@ -385,7 +369,8 @@ mod tests {
     #[test]
     fn the_first_answers_at_once_are_signed_by_one_key() {
         let app_data = tempfile::tempdir().unwrap();
-        let first = || sign(app_data.path(), "server-1", "device_1", true, 1).unwrap();
+        let server = PinnedId::of("server-1");
+        let first = || sign(app_data.path(), &server, "device_1", true, 1).unwrap();
         let (one, other) = std::thread::scope(|scope| {
             let one = scope.spawn(first);
             let other = scope.spawn(first);
@@ -400,7 +385,8 @@ mod tests {
         use dure_team::identity::{PublicKey, Signature};
         let app_data = tempfile::tempdir().unwrap();
         let signed = |now_ms| {
-            let answer = sign(app_data.path(), "server-1", "device_1", true, now_ms).unwrap();
+            let server = PinnedId::of("server-1");
+            let answer = sign(app_data.path(), &server, "device_1", true, now_ms).unwrap();
             assert!(crate::team::verify(
                 &PublicKey::parse(&answer.key).unwrap(),
                 &signed_bytes("server-1", "device_1", true, answer.at_ms),

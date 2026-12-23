@@ -619,9 +619,13 @@ pub(super) mod script {
         ) -> Result<Value, BackendHubError> {
             // The app's transport sends only what it lists: one it does not
             // would be answered here, and never in the app.
+            let listed = match operation {
+                "backend.scope" => "backend.scope.v1",
+                _ => super::CAPABILITY,
+            };
             assert_eq!(
                 crate::dure_backend_transport::operation_capability(operation),
-                Some(super::CAPABILITY),
+                Some(listed),
                 "the app's transport does not send {operation}"
             );
             self.asked.lock().unwrap().push((operation, body));
