@@ -1,0 +1,97 @@
+use super::*;
+
+const THEIRS: &str =
+    "# mine\nmodel = 'gpt-5.6' # kept\n\n[projects.\"/theirs\"]\ntrust_level = \"trusted\"\n";
+
+struct Config {
+    _root: tempfile::TempDir,
+    path: std::path::PathBuf,
+    folder: String,
+}
+
+fn config(source: &str) -> Config {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().canonicalize().unwrap().join("a \"folder\"");
+    std::fs::create_dir(&folder).unwrap();
+    let path = root.path().join("config.toml");
+    std::fs::write(&path, source).unwrap();
+    Config {
+        _root: root,
+        path,
+        folder: folder.to_str().unwrap().into(),
+    }
+}
+
+impl Config {
+    fn text(&self) -> String {
+        std::fs::read_to_string(&self.path).unwrap()
+    }
+
+    fn trusted(&self) -> Result<bool, String> {
+        workspace_trusted(&self.path, Path::new(&self.folder))
+    }
+}
+
+#[test]
+fn an_answer_is_added_and_taken_out_without_touching_anything_else() {
+    for source in [
+        "",
+        THEIRS,
+        "model = \"x\"",
+        "a = 1\r\n\r\n[tui]\r\nb = 2\r\n",
+    ] {
+        let on = config(source);
+        assert_eq!(on.trusted(), Ok(false));
+        assert_eq!(trust_folder(&on.path, &on.folder), Ok(true));
+        assert!(on.text().starts_with(source));
+        assert_eq!(on.trusted(), Ok(true));
+        assert_eq!(lists(&on.path, &on.folder), Ok(true));
+        assert_eq!(trust_folder(&on.path, &on.folder), Ok(false));
+
+        assert_eq!(untrust_folder(&on.path, &on.folder), Ok(true));
+        assert_eq!(on.text().trim_end(), source.trim_end());
+        assert_eq!(untrust_folder(&on.path, &on.folder), Ok(false));
+    }
+}
+
+#[test]
+fn what_else_the_person_keeps_about_the_folder_stays() {
+    let on = config("");
+    trust_folder(&on.path, &on.folder).unwrap();
+    std::fs::write(&on.path, format!("{}note = 1 # mine\n", on.text())).unwrap();
+    assert_eq!(untrust_folder(&on.path, &on.folder), Ok(true));
+    assert!(on.text().ends_with("]\nnote = 1 # mine\n"), "{}", on.text());
+    assert_eq!(on.trusted(), Ok(false));
+}
+
+#[test]
+fn another_answer_or_shape_is_left_as_it_is() {
+    let on = config("");
+    let key = toml::Value::from(on.folder.as_str()).to_string();
+    for source in [
+        format!("[projects.{key}]\ntrust_level = \"untrusted\"\n"),
+        "projects = \"custom\"\n".into(),
+        "not toml".into(),
+    ] {
+        std::fs::write(&on.path, &source).unwrap();
+        assert!(on.trusted().is_err(), "{source}");
+        assert!(trust_folder(&on.path, &on.folder).is_err(), "{source}");
+        assert_eq!(on.text(), source);
+    }
+    let inline = format!("projects = {{ {key} = {{ trust_level = \"trusted\" }} }}\n");
+    std::fs::write(&on.path, &inline).unwrap();
+    assert!(untrust_folder(&on.path, &on.folder).is_err());
+    assert_eq!(on.text(), inline);
+}
+
+/// As Codex 0.179.0 does: the folder, the top of its checkout, the main folder.
+#[test]
+fn a_repositorys_answer_covers_its_folders_and_a_plain_folders_does_not() {
+    let on = config("");
+    let inside = Path::new(&on.folder).join("inside");
+    std::fs::create_dir(&inside).unwrap();
+    trust_folder(&on.path, &on.folder).unwrap();
+    assert_eq!(workspace_trusted(&on.path, &inside), Ok(false));
+    std::fs::create_dir(Path::new(&on.folder).join(".git")).unwrap();
+    assert_eq!(workspace_trusted(&on.path, &inside), Ok(true));
+}

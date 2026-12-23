@@ -3721,6 +3721,7 @@ fn each_provider_names_its_own_folder_trust_question() {
             "claude",
             "Claude Code is asking whether to trust this folder",
         ),
+        ("codex", "Codex is asking whether to trust this folder"),
     ] {
         for (prompt, sent_again) in [
             (GatedPrompt::Carried, false),

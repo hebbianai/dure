@@ -650,6 +650,7 @@ export const agents: Record<string, string> = {
 	"agents.folderTrust.effect": "{provider} pourra alors lire, modifier et exécuter le contenu de ce dossier.",
 	"agents.folderTrust.effectAntigravity": "Antigravity pourra alors lire, modifier et exécuter le contenu de ce dossier et des worktrees que Dure en crée, y compris avec vos autres comptes Antigravity sur cet ordinateur. Il redemande pour les autres dossiers qu'il contient.",
 	"agents.folderTrust.effectClaude": "Claude Code pourra alors lire, modifier et exécuter le contenu de ce dossier, des dossiers qu'il contient et de ses worktrees, y compris avec vos autres comptes Claude sur cet ordinateur. Il redemande pour les autres dépôts Git qu'il contient.",
+	"agents.folderTrust.effectCodex": "Codex pourra alors lire, modifier et exécuter le contenu de ce dossier. S'il s'agit d'un dépôt Git, cela inclut les dossiers qu'il contient et ses worktrees. Il redemande pour les autres dossiers. Une réponse avec votre propre connexion vaut aussi pour vos comptes Codex sur cet ordinateur.",
 	"agents.folderTrust.goneTitle": "{agent} ne peut pas démarrer",
 	"agents.folderTrust.goneEffect": "Le compte prévu pour ce démarrage a été supprimé ou reconnecté depuis. Terminez ce démarrage, puis relancez l'agent.",
 	"agents.folderTrust.endStart": "Terminer ce démarrage",

@@ -650,6 +650,7 @@ export const agents: Record<string, string> = {
 	"agents.folderTrust.effect": "{provider} poderá ler, alterar e executar o que há nesta pasta.",
 	"agents.folderTrust.effectAntigravity": "O Antigravity poderá ler, alterar e executar o que há nesta pasta e nos worktrees que o Dure cria dela, também com suas outras contas do Antigravity neste computador. Ele pergunta de novo para outras pastas dentro dela.",
 	"agents.folderTrust.effectClaude": "O Claude Code poderá ler, alterar e executar o que há nesta pasta, nas pastas dentro dela e nos seus worktrees, também com suas outras contas do Claude neste computador. Ele pergunta de novo para outros repositórios Git dentro dela.",
+	"agents.folderTrust.effectCodex": "O Codex poderá ler, alterar e executar o que há nesta pasta. Se for um repositório Git, isso inclui as pastas dentro dela e os seus worktrees. Ele pergunta de novo para outras pastas. Uma resposta com o seu próprio login também vale para as suas contas do Codex neste computador.",
 	"agents.folderTrust.goneTitle": "{agent} não pode ser iniciado",
 	"agents.folderTrust.goneEffect": "A conta deste início foi removida ou entrou novamente desde então. Encerre este início e inicie o agente de novo.",
 	"agents.folderTrust.endStart": "Encerrar este início",

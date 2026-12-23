@@ -2753,13 +2753,12 @@ mod tests {
             preparer.workspace_trusted(&antigravity, None, &workspace),
             Ok(true)
         );
-        for provider in ["codex", "gemini"] {
-            assert_eq!(
-                preparer.workspace_trusted(&ProviderIdV1::new(provider).unwrap(), None, &workspace),
-                Err("workspace_trust_unavailable"),
-                "{provider} keeps no trust record Dure reads"
-            );
-        }
+        let gemini = ProviderIdV1::new("gemini").unwrap();
+        assert_eq!(
+            preparer.workspace_trusted(&gemini, None, &workspace),
+            Err("workspace_trust_unavailable"),
+            "it keeps no trust record Dure reads"
+        );
     }
 
     /// An ACL closes the folder for real: a launch opens the folder's mode

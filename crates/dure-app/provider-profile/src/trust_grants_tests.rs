@@ -59,6 +59,16 @@ impl Homes {
         serde_json::from_slice(&std::fs::read(self.file(account, path)).unwrap()).unwrap()
     }
 
+    /// Codex's record in the person's home and in an account.
+    pub(crate) fn with_codex(self) -> Self {
+        for (account, path) in [("", ".codex/config.toml"), ("codex-work", "config.toml")] {
+            let file = self.file(account, path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "# mine\nmodel = \"x\"\n").unwrap();
+        }
+        self
+    }
+
     fn answer(&self, provider: &str, account: Option<&str>) -> FolderTrustGrant {
         FolderTrustGrant {
             provider: provider.into(),
@@ -348,4 +358,29 @@ fn an_answer_for_anything_but_the_folder_itself_is_refused() {
     assert!(homes.grant(&nowhere).is_err());
     assert!(!homes.file("antigravity-spare", AGY).exists());
     assert!(homes.grants().is_empty());
+}
+
+#[test]
+fn a_codex_answer_is_written_in_that_home_and_taken_back() {
+    for account in [None, Some("codex-work")] {
+        let homes = Homes::new().with_codex();
+        let at = |account: Option<&str>| match account {
+            None => homes.file("", ".codex/config.toml"),
+            Some(account) => homes.file(account, "config.toml"),
+        };
+        let other = account.map_or(Some("codex-work"), |_| None);
+        let before = std::fs::read(at(other)).unwrap();
+        let root = homes.file(account.unwrap_or_default(), "");
+        assert!(crate::takes_folder_trust("codex", &root));
+        let answer = homes.answer("codex", account);
+        assert_eq!(homes.grant(&answer), Ok(true));
+        let trusted = || crate::workspace_trusted("codex", &root, &homes.folder).unwrap();
+        assert_eq!(trusted(), Ok(true));
+        assert_eq!(homes.grants(), [answer.clone()]);
+        assert_eq!(std::fs::read(at(other)).unwrap(), before);
+        homes.take_back(&answer).unwrap();
+        assert_eq!(trusted(), Ok(false));
+        let left = std::fs::read_to_string(at(account)).unwrap();
+        assert_eq!(left.trim_end(), "# mine\nmodel = \"x\"");
+    }
 }

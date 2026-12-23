@@ -17,6 +17,7 @@ import { visiblePath } from "@/lib/ui/visibleText";
 const EFFECTS: Record<string, string> = {
 	antigravity: "agents.folderTrust.effectAntigravity",
 	claude: "agents.folderTrust.effectClaude",
+	codex: "agents.folderTrust.effectCodex",
 };
 
 /** Long enough to read a whole path. */

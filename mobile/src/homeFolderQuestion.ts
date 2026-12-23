@@ -110,6 +110,7 @@ export function homeFolderQuestion(ended: (card: FolderCard) => void): HomeAsk<F
 const EFFECTS: Readonly<Record<string, string>> = {
 	antigravity: "home.folderAsk.effectAntigravity",
 	claude: "home.folderAsk.effectClaude",
+	codex: "home.folderAsk.effectCodex",
 };
 
 /** The path whole, on a new line only after a folder, not inside a name. */

@@ -66,6 +66,11 @@ describe("the folder card", () => {
 		expect(buttonsOf(card)).toEqual([t("home.folderAsk.dontTrust"), t("home.folderAsk.trust")]);
 	});
 
+	it("says what trust covers in Codex", () => {
+		const card = draw([{ ...asked, provider_id: "codex", provider_name: "Codex" }]);
+		expect(card.textContent).toContain(t("home.folderAsk.effectCodex"));
+	});
+
 	it("breaks the path only between folders", () => {
 		const path = draw([{ ...asked, folder: "/Users/dev/northwind-traders/My Work" }]).querySelector(".folder-ask__path");
 		expect([...(path?.querySelectorAll(".folder-ask__name") ?? [])].map((name) => name.textContent)).toEqual([

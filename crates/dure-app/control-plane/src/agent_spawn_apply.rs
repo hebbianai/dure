@@ -186,9 +186,9 @@ impl AgentSpawnProviderStatePreparer for ProviderCredentialProfileRegistry<Sqlit
 }
 
 /// The first-run prompt the provider will stop at before it reads any input,
-/// when the Hub can read that from provider state before launch. Claude Code
-/// and Antigravity show a folder-trust prompt for a workspace they have not
-/// trusted and run no hook until the person answers, so nothing downstream
+/// when the Hub can read that from provider state before launch. Claude Code,
+/// Codex and Antigravity show a folder-trust prompt for a workspace they have
+/// not trusted and run no hook until the person answers, so nothing downstream
 /// can report it; the Hub has to know up front. A trusted workspace, an
 /// unreadable decision or a provider that keeps none predicts no gate: the
 /// Hub never claims one it cannot see.
@@ -1752,6 +1752,7 @@ fn startup_gate_prompt_failure(
             // person knows and the program that holds the prompt.
             let (label, program) = match provider_id {
                 "antigravity" => ("Antigravity", "agy"),
+                "codex" => ("Codex", "Codex"),
                 _ => ("Claude Code", "Claude"),
             };
             (
