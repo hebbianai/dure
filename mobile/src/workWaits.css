@@ -149,6 +149,7 @@
   color: color-mix(in srgb, var(--foreground) 80%, transparent);
   font: 400 calc(12 * var(--type))/1.38 var(--font-ui);
   overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .needs-you__option:disabled {

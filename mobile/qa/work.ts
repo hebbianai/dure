@@ -13,7 +13,8 @@
  *   or with `&down=laptop` the laptop itself not answering, and so its servers;
  * - `some`: the list with that server not answering, as the foot says it;
  * - `asks`: the list alone with a terminal agent's question (#2011), or with
- *   `&answer=sending|failed` its answer on the way or not sent;
+ *   `&answer=sending|failed` its answer on the way or not sent, or with
+ *   `&lines=1` a question of several lines;
  * - `open`: login-fix's conversation itself, its back counting what waits on the list.
  * The page lays the list out as `app.ts` does, in the same workspace.
  */
@@ -95,6 +96,14 @@ let model: CensusModel = {
 	...(scene === "computers" || scene === "some" ? { computers: footComputers(sheet) } : {}),
 };
 
+if (scene === "asks" && query.has("lines")) {
+	const asked = fixture.hubs?.flatMap((hub) => hub.sessions).find((session) => session.presentation?.question);
+	const [question] = asked?.presentation?.question?.request.questions ?? [];
+	if (question)
+		Object.assign(question, {
+			question: ko ? "날짜를 어떻게 쓸까요?\n- 화면과 PDF에 모두 적용돼요\n- 지난 청구서는 그대로예요" : "How should dates be written?\n- It applies to the screen and the PDF\n- Past invoices stay as they are",
+		});
+}
 const answered = query.get("answer");
 if (scene === "asks" && (answered === "sending" || answered === "failed")) {
 	const card = workItems(projectWork(model).list).find((item) => item.card?.question)?.card;
