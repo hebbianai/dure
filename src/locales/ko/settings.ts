@@ -327,6 +327,7 @@ export const settings: Record<string, string> = {
 	"settings.trustedFolders.title": "신뢰한 폴더",
 	"settings.trustedFolders.desc": "에이전트를 시작하려고 신뢰한 폴더입니다. 취소하면 Dure가 추가한 것만 지우고, 지금 실행 중인 에이전트는 계속됩니다.",
 	"settings.trustedFolders.on": "{date}에 신뢰함",
+	"settings.trustedFolders.onPhone": "{date}에 {phone}에서 신뢰함",
 	"settings.trustedFolders.takeBack": "신뢰 취소",
 	"settings.trustedFolders.takeBackFolder": "{folder} 신뢰 취소",
 	"settings.trustedFolders.failed": "신뢰를 취소하지 못했습니다. {error}",

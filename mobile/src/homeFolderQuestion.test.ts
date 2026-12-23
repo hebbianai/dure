@@ -1,0 +1,251 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import vector from "../../crates/dure-hub-protocol/testdata/folder-question-v1.json";
+import type { FolderQuestionWire, HubFolderQuestion } from "./folderQuestionWire";
+import type { HubProbe } from "./ipc";
+
+const native = vi.hoisted(() => ({
+	hubList: vi.fn(),
+	hubLayouts: vi.fn(),
+	listServers: vi.fn(),
+	takeSessionCensus: vi.fn(),
+	hubOpen: vi.fn(),
+	pushActivations: vi.fn(),
+	pushAlertActions: vi.fn(),
+}));
+const invoke = vi.hoisted(() => vi.fn());
+const biometric = vi.hoisted(() => ({ authenticate: vi.fn() }));
+vi.mock("./ipc", () => ({ ipc: native }));
+vi.mock("./invokeCommand", () => ({ invoke }));
+vi.mock("@tauri-apps/plugin-biometric", () => ({
+	checkStatus: () => Promise.resolve({ isAvailable: true }),
+	authenticate: biometric.authenticate,
+}));
+
+import type { HubSessions } from "./allSessions";
+import { startApp } from "./app";
+import type { HomeAskAnswers } from "./homeAsk";
+import { folderCardKey, folderCards } from "./homeFolderQuestion";
+import { t } from "./i18n";
+import { NEW_CARD_HOLD_MS } from "./requestPress";
+import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
+import { renderComputerAsks } from "./workWaits";
+
+/** What a computer serves, as the shared vector has it. */
+const [asked, gone] = vector.catalog.folder_questions as HubFolderQuestion[];
+
+function hub(id: string, folderQuestions: HubFolderQuestion[], reachable = true): HubSessions {
+	return { hubId: id, hubLabel: `Mac ${id}`, reachable, sessions: [], folderQuestions };
+}
+
+const buttonsOf = (root: ParentNode) =>
+	[...root.querySelectorAll<HTMLButtonElement>(".folder-ask button")].map((button) => button.textContent);
+
+function draw(questions: HubFolderQuestion[], answers: HomeAskAnswers = {}): HTMLElement {
+	const folders = { cards: folderCards([hub("a", questions)]), answers };
+	const list = document.createElement("ul");
+	list.append(...renderComputerAsks({ keys: { cards: [], answers: {} }, folders }, { answerFolder: vi.fn() }));
+	return list;
+}
+
+describe("the folder card", () => {
+	it("shows the whole folder, for whom, who asked and what trust covers", () => {
+		const card = draw([asked]);
+		expect(card.querySelector(".folder-ask__path")?.textContent).toBe(asked.folder);
+		for (const said of [
+			t("home.folderAsk.title", { provider: "Antigravity" }),
+			t("home.folderAsk.account", { account: "Work" }),
+			t("home.folderAsk.askedBy", { asker: "planner", agent: "report-builder" }),
+			t("home.folderAsk.effectAntigravity"),
+			"Mac a",
+		])
+			expect(card.textContent).toContain(said);
+		expect(buttonsOf(card)).toEqual([t("home.folderAsk.dontTrust"), t("home.folderAsk.trust")]);
+	});
+
+	it("breaks the path only between folders", () => {
+		const path = draw([{ ...asked, folder: "/Users/dev/northwind-traders/My Work" }]).querySelector(".folder-ask__path");
+		expect([...(path?.querySelectorAll(".folder-ask__name") ?? [])].map((name) => name.textContent)).toEqual([
+			"/", "Users/", "dev/", "northwind-traders/", "My Work",
+		]);
+		expect(path?.querySelectorAll("wbr")).toHaveLength(3);
+	});
+
+	it("names the person's own login and a provider it has no words for", () => {
+		const { account: _account, account_name: _name, asked_by: _by, ...own } = asked;
+		const card = draw([{ ...own, provider_id: "other", provider_name: "Other" }]);
+		expect(card.textContent).toContain(t("home.folderAsk.ownLogin"));
+		expect(card.textContent).toContain(t("home.folderAsk.forAgent", { agent: "report-builder" }));
+		expect(card.textContent).toContain(t("home.folderAsk.effect", { provider: "Other" }));
+	});
+
+	it("only ends a start whose account is gone", () => {
+		const card = draw([gone]);
+		expect(card.textContent).toContain(t("home.folderAsk.goneTitle", { agent: gone.agent_name }));
+		expect(buttonsOf(card)).toEqual([t("home.folderAsk.endStart")]);
+	});
+
+	it("says why an answer did not land, and leaves once one did", () => {
+		const key = folderCardKey(folderCards([hub("a", [asked])])[0]!);
+		const failed = draw([asked], { [key]: { state: "failed", problem: "home.folderAsk.notTrusted" } });
+		expect(failed.querySelector("[role=alert]")?.textContent).toBe(t("home.folderAsk.notTrusted"));
+		expect(draw([asked], { [key]: { state: "sent" } }).children).toHaveLength(0);
+	});
+
+	it("lists no question of a computer that doesn't answer now", () => {
+		expect(folderCards([hub("a", [asked], false), hub("b", [asked])]).map((card) => card.hubId)).toEqual(["b"]);
+	});
+});
+
+describe("answering from home", () => {
+	const paired = { id: "qa-hub", box_label: "QA computer", endpoint: "qa", relay_offered: true };
+	const probe = (questions: HubFolderQuestion[]): HubProbe & FolderQuestionWire => ({
+		...paired,
+		device_label: "QA phone",
+		sessions: [],
+		layout_note: null,
+		direct_pairing: null,
+		direct_pairing_error: null,
+		unreachable: [],
+		layout: { desktop_order: ["QA"], placements: {} },
+		folder_questions: questions,
+		folder_answer: true,
+	});
+	let root: HTMLElement;
+	let dispose: (() => void) | undefined;
+	const settle = async () => {
+		for (let i = 0; i < 5; i += 1) {
+			await vi.dynamicImportSettled();
+			for (let tick = 0; tick < 20; tick += 1) await Promise.resolve();
+		}
+	};
+	const open = async () => {
+		dispose = startApp(root);
+		await settle();
+	};
+	const press = async (label: string) => {
+		const found = [...root.querySelectorAll<HTMLButtonElement>(".folder-ask button")].find(
+			(button) => button.textContent === t(label),
+		);
+		if (!found) throw new Error(`Missing ${label}: ${root.textContent}`);
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		found.click();
+		await settle();
+	};
+	const answers = () => invoke.mock.calls.filter(([command]) => command === "hub_folder_answer");
+	const outcome = (outcome: string) =>
+		invoke.mockImplementation(async (command: string) =>
+			command === "hub_folder_answer" ? { hub_folder_answer_version: 1, outcome } : undefined,
+		);
+	const approvalSetting = (approvalBiometric: boolean) =>
+		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, approvalBiometric });
+
+	beforeEach(() => {
+		vi.useFakeTimers();
+		vi.clearAllMocks();
+		localStorage.clear();
+		approvalSetting(false);
+		Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+		native.hubList.mockResolvedValue([paired]);
+		native.hubLayouts.mockResolvedValue({});
+		native.listServers.mockResolvedValue({ version: 3, servers: [] });
+		native.takeSessionCensus.mockResolvedValue([]);
+		native.hubOpen.mockResolvedValue(probe([asked]));
+		native.pushAlertActions.mockResolvedValue(undefined);
+		native.pushActivations.mockResolvedValue(undefined);
+		biometric.authenticate.mockResolvedValue(undefined);
+		root = document.createElement("div");
+		document.body.replaceChildren(root);
+	});
+	afterEach(() => {
+		dispose?.();
+		dispose = undefined;
+		root.remove();
+		vi.useRealTimers();
+	});
+
+	it("trusts past the owner check even with the approval setting off, for what the card showed", async () => {
+		outcome("trusted");
+		await open();
+		await press("home.folderAsk.trust");
+		expect(biometric.authenticate.mock.calls.map(([reason]) => reason)).toEqual([t("home.folderAsk.ownerReason")]);
+		const { operation_id, folder, provider_id, account, trust } = vector.request;
+		expect(answers()).toEqual([
+			["hub_folder_answer", {
+				id: "qa-hub",
+				input: { operationId: operation_id, folder, providerId: provider_id, account, trust },
+			}],
+		]);
+		expect(root.querySelector(".folder-ask")).toBeNull();
+	});
+
+	it.each([
+		[{ code: "passcodeNotSet", message: "Passcode not set" }, "home.folderAsk.noOwnerCheck"],
+		["userCancel", "home.folderAsk.ownerCancelled"],
+		[{ code: "authenticationFailed", message: "Face not recognized" }, "home.folderAsk.ownerFailed"],
+	])("sends nothing when the owner check ends with %j", async (rejection, said) => {
+		biometric.authenticate.mockRejectedValue(rejection);
+		await open();
+		await press("home.folderAsk.trust");
+		expect(answers()).toEqual([]);
+		expect(root.querySelector(".toast--destructive")?.textContent).toBe(t(said));
+		expect(root.querySelector(".folder-ask")).not.toBeNull();
+	});
+
+	it.each([[true, 1], [false, 0]])(
+		"doesn't trust by the approval setting (%s), and says which folder it was",
+		async (setting, sheets) => {
+			approvalSetting(setting);
+			outcome("ended");
+			await open();
+			await press("home.folderAsk.dontTrust");
+			expect(biometric.authenticate).toHaveBeenCalledTimes(sheets);
+			expect(answers()[0]?.[1].input.trust).toBe(false);
+			expect(root.textContent).toContain(
+				t("home.folderAsk.notStarted", { agent: asked.agent_name, folder: asked.folder }),
+			);
+			await vi.advanceTimersByTimeAsync(3_000);
+			expect(root.querySelector(".toast")).toBeNull();
+		},
+	);
+
+	it.each([
+		["refused", "home.folderAsk.notTrusted"],
+		["phone_not_allowed", "answer.phoneNotAllowed"],
+		["stale", undefined],
+		["unknown", undefined],
+	])("keeps the card while the computer still lists it after %s", async (what, problem) => {
+		outcome(what);
+		await open();
+		await press("home.folderAsk.trust");
+		expect(root.querySelector(".folder-ask")).not.toBeNull();
+		expect(root.querySelector(".folder-ask [role=alert]")?.textContent).toBe(problem && t(problem));
+	});
+
+	it("asks again when an answered start comes back to wait", async () => {
+		outcome("trusted");
+		const read = async (questions: HubFolderQuestion[], forMs = 3_000) => {
+			native.hubOpen.mockResolvedValue(probe(questions));
+			await vi.advanceTimersByTimeAsync(forMs);
+			await settle();
+		};
+		await open();
+		await press("home.folderAsk.trust");
+		await read([asked]);
+		expect(root.querySelector(".folder-ask")).toBeNull();
+		await read([]);
+		await read([asked]);
+		expect(root.querySelector(".folder-ask")).not.toBeNull();
+		// It can come back before the phone ever read a list without it.
+		await press("home.folderAsk.trust");
+		await read([asked]);
+		expect(root.querySelector(".folder-ask")).toBeNull();
+		await read([asked], 10_000);
+		expect(root.querySelector(".folder-ask")).not.toBeNull();
+	});
+
+	it("shows nothing from a computer that takes no answer", async () => {
+		native.hubOpen.mockResolvedValue({ ...probe([asked]), folder_answer: false });
+		await open();
+		expect(root.querySelector(".folder-ask")).toBeNull();
+	});
+});

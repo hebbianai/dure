@@ -1,7 +1,7 @@
 //! The app's periodic account usage check: the shared check
 //! (`dure_provider_profile::usage_check::collector`) over the app's
 //! providers, keeping its readings in the app home. Codex is read through
-//! App Server (`codex_usage_collector`), Claude through the account usage
+//! App Server (`codex_usage_reader`), Claude through the account usage
 //! request Claude Code's `/usage` view makes (`claude_usage_reader`), and
 //! Antigravity through its own reader (`antigravity_usage_reader`).
 //!
@@ -25,7 +25,7 @@ use dure_provider_profile::usage_check::collector::{
 
 use crate::antigravity_usage_reader::AntigravityUsage;
 use crate::claude_usage_reader::ClaudeUsage;
-use crate::codex_usage_collector::CodexUsage;
+use crate::codex_usage_reader::CodexUsage;
 use crate::dure_backend_coordinator::ManagedBackendCoordinatorHandle;
 use crate::dure_backend_transport::{BackendProfile, ProfileTransport};
 use crate::usage::{UsageRefreshOutcome, UsageReport};
@@ -368,12 +368,11 @@ pub fn account_usage_profiles_sync(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::usage::{
-        AntigravityUsageBucket, AntigravityUsageReading, CodexRateLimitUsage, CodexUsageReading,
-    };
+    use crate::usage::{AntigravityUsageBucket, AntigravityUsageReading, CodexRateLimitUsage};
     use dure_provider_profile::usage_check::collector::{credential_key, UsageAccount};
     use dure_provider_profile::usage_check::{
         ClaudeExtraUsage, ClaudeUsageReading, ClaudeUsageWindow, ClaudeUsageWindowKind,
+        CodexUsageReading,
     };
     use serde_json::{json, Value};
     use std::collections::BTreeMap;

@@ -12,6 +12,7 @@
 //! attach becomes the terminal stream.
 
 use super::devices::DeviceRegistry;
+use super::folder_questions::AnsweringPhone;
 use super::git_status::{GitStatusIntent, GitStatusRequest};
 use super::identity::DeviceToken;
 use super::listener::TlsConnection;
@@ -90,6 +91,9 @@ pub(super) fn serve(
             if let Some(key_asks) = hub.key_asks {
                 key_asks.serve(&mut catalog);
             }
+            if let Some(questions) = hub.folder_questions {
+                questions.serve(&mut catalog);
+            }
             agent_read::offer(&mut catalog, hub.agent_reads.is_some(), |box_id| {
                 hub.box_route(box_id) == conversation::BoxRoute::Local
             });
@@ -119,6 +123,26 @@ pub(super) fn serve(
                         &key_asks.answer(&answer, &hub.permission),
                     ),
                     "key_answer",
+                );
+            }
+        }
+
+        // Whether a provider may trust the folder a start waits on. As for a
+        // server key; the app is told which of its phones answered.
+        HubRequest::FolderAnswerV1 { answer } => {
+            if let Some(questions) = hub.folder_questions {
+                let phone = AnsweringPhone {
+                    device_id: device.device_id.clone(),
+                    label: device.label.clone(),
+                };
+                write_frame(
+                    &mut tls,
+                    dure_hub_protocol::folder_question::encode(&questions.answer(
+                        &answer,
+                        &phone,
+                        &hub.permission,
+                    )),
+                    "folder_answer",
                 );
             }
         }

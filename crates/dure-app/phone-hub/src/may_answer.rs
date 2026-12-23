@@ -1,5 +1,5 @@
 //! Whether a phone may answer for the person: an approval, a question of a chat
-//! or of a message, a server's key.
+//! or of a message, a server's key, a folder an agent waits to start in.
 //!
 //! Pairing lets a phone read and write to agents. Its answers count only once
 //! the person allowed that phone in the app's main window, which writes it to the
@@ -13,6 +13,7 @@ use dure_hub_protocol::agent_chat::{
     self, AgentChatRefusal, AgentChatRefusalReason, HubAgentChatActionResult,
 };
 use dure_hub_protocol::conversation::{self, ConversationRefusal, HubAgentPromptResult};
+use dure_hub_protocol::folder_question::{self, FolderAnswerOutcome, HubFolderAnswerResult};
 use dure_hub_protocol::frame::FrameError;
 use dure_hub_protocol::hello::HubRequest;
 use dure_hub_protocol::personal::PersonalCommand;
@@ -51,6 +52,12 @@ pub(crate) fn refusal(request: &HubRequest) -> Option<(Result<Vec<u8>, FrameErro
                 ..HubSshKeyAnswerResult::new(SshKeyAnswerOutcome::CheckOnComputer)
             }),
             "key_answer",
+        )),
+        HubRequest::FolderAnswerV1 { .. } => Some((
+            folder_question::encode(&HubFolderAnswerResult::new(
+                FolderAnswerOutcome::PhoneNotAllowed,
+            )),
+            "folder_answer",
         )),
         _ => None,
     }

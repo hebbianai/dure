@@ -107,3 +107,38 @@ pub struct ClaudeUsageReading {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extra_usage: Option<ClaudeExtraUsage>,
 }
+
+/// A Codex workspace's credits beside one of its limits.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexCredits {
+    pub has_credits: bool,
+    pub unlimited: bool,
+    pub balance: Option<String>,
+}
+
+/// One rate limit Codex reports as a budget of its own: the general Codex
+/// budget has `limit_id` "codex"; a model's own budget has its own ID and
+/// name.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexRateLimitUsage {
+    pub limit_id: String,
+    pub limit_name: Option<String>,
+    pub used_percent: Option<f64>,
+    pub used_percent_weekly: Option<f64>,
+    pub resets_at: Option<u64>,
+    pub weekly_resets_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credits: Option<CodexCredits>,
+}
+
+/// What a Codex account's check read: its limits, and its earned resets.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexUsageReading {
+    pub rate_limits: Vec<CodexRateLimitUsage>,
+    /// Earned usage-limit resets, separate from per-bucket workspace credits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rate_limit_resets_available: Option<u64>,
+}

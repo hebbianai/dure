@@ -108,6 +108,7 @@ use crate::{BackendDispatchError, HmuxToolchainIdentity, ServiceState};
 use alerts::AlertOwner;
 use dure_agent_transcripts::TranscriptLocations;
 use dure_app::AgentRecordV1;
+use dure_app_sqlite::SqliteDomainStore;
 use dure_hub_protocol::push::PushId;
 use dure_phone_hub::agent_chat::BackendAgentChats;
 use dure_phone_hub::agent_read::AgentReads;
@@ -801,19 +802,31 @@ impl PhoneHubService {
 
     /// The name the person knows one of this backend's Agents by (#3088),
     /// wherever the hub names it to them: the title the desktop's sidebar
-    /// shows for it, as the screen last published it to this hosting, which
-    /// holds a name a person gave it there; else the name it is registered
-    /// by, which stays an address. So a phone names an agent as the desktop
-    /// does. Read without waiting for the hub.
-    pub(crate) fn agent_name(&self, record: AgentRecordV1) -> String {
+    /// shows for it, as the attached screen published it to this hosting. With
+    /// no screen, the name somebody gave it (#1978), then the title the last
+    /// screen left. Else the name it is registered by, which stays an
+    /// address. So a phone names an agent as the desktop does. Read without
+    /// waiting for the hub.
+    pub(crate) async fn agent_name(
+        &self,
+        store: &SqliteDomainStore,
+        record: AgentRecordV1,
+    ) -> String {
+        let given = store
+            .given_agent_names(std::slice::from_ref(&record.agent_id))
+            .await
+            .ok()
+            .and_then(|named| named.into_iter().next()?.1);
         let layout = self
             .layout
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        layout
-            .and_then(|layout| layout.agent_title(record.agent_id.as_str()))
-            .unwrap_or(record.display_name)
+        match layout {
+            Some(layout) => layout.agent_title(record.agent_id.as_str(), given),
+            None => given,
+        }
+        .unwrap_or(record.display_name)
     }
 
     /// Keep what the watch raises through, and the layout agents are named
@@ -1684,6 +1697,7 @@ impl PhoneHubService {
             &screen.link,
             Arc::clone(&screen.published.launch),
             Arc::clone(&screen.published.key_asks),
+            Arc::clone(&screen.published.folder_questions),
         )
         .redeeming(Arc::clone(&hosting.codes))
         .telling_removed(Arc::clone(&hosting.untold))

@@ -302,6 +302,41 @@ impl HmuxSessionInspection {
         self.controller_input_pending != Some(true) && self.is_stop_boundary_state()
     }
 
+    /// Whether the provider's own turn is over with no open attention or
+    /// unsent typed input, and only background work it started keeps the
+    /// session busy. A restart that explicitly accepts stopping background
+    /// work (`stop_background_work`) admits a stop here, while still refusing
+    /// an active foreground turn, open attention, or unsent typed text.
+    pub(crate) fn is_settled_with_background_work(&self) -> bool {
+        self.lifecycle == "ready"
+            && self.health == "healthy"
+            && self.controller_input_pending != Some(true)
+            && self.agent_runtime_state.as_ref().is_some_and(|state| {
+                state.lifecycle == AgentRuntimeLifecycle::Running
+                    && state.background_work
+                    && state.attention == AgentRuntimeAttention::None
+                    && state.attention_id.is_none()
+            })
+    }
+
+    /// Why this observation cannot be stopped even by a restart that accepts
+    /// ending background work: unsent typed text beside background work names
+    /// `InputPending` rather than `BackgroundWork`, since background work is
+    /// not what refused the restart.
+    pub(crate) fn busy_reason_stopping_background_work(&self) -> AgentBusyReason {
+        if self.controller_input_pending == Some(true)
+            && self.agent_runtime_state.as_ref().is_some_and(|state| {
+                state.lifecycle == AgentRuntimeLifecycle::Running
+                    && state.background_work
+                    && state.attention == AgentRuntimeAttention::None
+                    && state.attention_id.is_none()
+            })
+        {
+            return AgentBusyReason::InputPending;
+        }
+        self.busy_reason()
+    }
+
     /// The provider's state at a stop boundary, before typed input is asked
     /// about: the stop fence names that input itself, after this, so its
     /// refusals keep their order.

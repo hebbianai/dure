@@ -13,6 +13,7 @@ fn an_owner_that_does_not_answer_keeps_its_place_against_another_installation() 
         .unwrap();
     fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let root = temporary.path();
+    write_provider_runtime_integration_fixture(root);
     let hmux = root.join("hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
     let boot = output_with_recovery(&mut cli_command(
@@ -38,6 +39,12 @@ fn an_owner_that_does_not_answer_keeps_its_place_against_another_installation() 
     let hidden_socket = owner.socket_path.with_extension("hidden");
     fs::rename(&owner.socket_path, &hidden_socket).unwrap();
 
+    shorten_cli_wait(
+        root,
+        "local-backend-service-wait.mjs",
+        "const SERVICE_READY_MS = 15_000;",
+        1500,
+    );
     let refused = command_with_control_plane(
         root,
         &hmux,
@@ -271,6 +278,7 @@ fn a_successor_takes_authority_only_once_a_source_that_acknowledged_its_stop_is_
         .unwrap();
     fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let root = temporary.path();
+    write_provider_runtime_integration_fixture(root);
     let generation = "local-v1-11111111111111111111111111111111";
     let capabilities = [
         "agent_checkpoint.binding.ensure",
@@ -311,6 +319,7 @@ fn a_successor_takes_authority_only_once_a_source_that_acknowledged_its_stop_is_
             .to_string()
     };
 
+    shorten_takeover_wait(root);
     let refused = cli_command(root, &hmux, &["profiles", "list", "--json"])
         .output()
         .unwrap();
@@ -351,6 +360,7 @@ fn a_successor_takes_authority_only_once_a_source_that_acknowledged_its_stop_is_
     );
     assert_eq!(refused["error"]["code"], "recovering", "{refused}");
     let previous = cli_command(root, &hmux, &["backend", "previous", "--json"])
+        .env("DURE_TEST_REPLACEMENT_WAIT_MS", "250")
         .output()
         .unwrap();
     let previous: Value = serde_json::from_slice(&previous.stdout).unwrap();

@@ -8,6 +8,7 @@
 //! asks it to check now with [`REFRESH_OPERATION`].
 
 mod claude_host;
+mod launch;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

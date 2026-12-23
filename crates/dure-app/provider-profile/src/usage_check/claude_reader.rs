@@ -15,7 +15,8 @@
 //!
 //! What differs between hosts is behind [`ClaudeUsageHost`]: its HTTPS
 //! client, where it finds the stored login, how it sees the running
-//! programs, and how it finds `claude` as a launch would.
+//! programs, and how it finds `claude` as a launch would
+//! ([`Launches`]).
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -32,6 +33,7 @@ use super::StoredLoginStamp;
 use super::StoredLoginUnreadable;
 use super::claude::{self as claude_check, LOGIN_EXPIRED, SERVICE_UNREACHABLE, UsageHttp};
 use super::collector::{AccountUsageReader, RenewalRun, UsageAccount};
+use super::launch::{LaunchError, Launches};
 
 /// How long the usage request may take, as each host's client sets it.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -76,11 +78,8 @@ pub trait ClaudeUsageHost: Send + Sync + 'static {
     /// The programs running now, or `None` when they cannot be seen.
     fn running_programs() -> impl Future<Output = Option<Vec<RunningProgram>>> + Send;
 
-    /// `claude` as a launch on this host would run it: the program on the
-    /// login shell's PATH, and the shell's environment.
-    fn login_shell_command<'a>(
-        home: &'a Path,
-    ) -> impl Future<Output = Result<LoginShellCommand, LoginShellError>> + Send + 'a;
+    /// How the host finds `claude` as its launches would, for a renewal.
+    type Launch: Launches;
 }
 
 /// Why the host could not give an account's stored login.
@@ -91,33 +90,6 @@ pub enum LoginStoreError {
     /// The account's store could not be named, as a Keychain item named after
     /// a directory whose path is not text.
     Unnamed,
-}
-
-/// A program found as a launch would find it, with the shell's environment.
-/// That environment holds the person's secrets, so it is shown by name alone.
-#[derive(Clone, PartialEq)]
-pub struct LoginShellCommand {
-    pub executable: PathBuf,
-    pub environment: BTreeMap<String, String>,
-}
-
-impl std::fmt::Debug for LoginShellCommand {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("LoginShellCommand")
-            .field("executable", &self.executable)
-            .field("environment", &self.environment.keys().collect::<Vec<_>>())
-            .finish()
-    }
-}
-
-/// Why `claude` could not be found as a launch would find it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum LoginShellError {
-    /// The login shell has no `claude` on its PATH.
-    Unavailable,
-    /// The login shell could not be asked.
-    Failed,
 }
 
 /// Claude's usage reader on the host `H`.
@@ -167,12 +139,13 @@ impl<H: ClaudeUsageHost> AccountUsageReader for ClaudeUsage<H> {
         account: &'a UsageAccount,
         directory: &'a Path,
     ) -> Result<PreparedRenewal, &'static str> {
-        let command = H::login_shell_command(home)
-            .await
-            .map_err(|error| match error {
-                LoginShellError::Unavailable => "claude_usage_renewal_claude_unavailable",
-                LoginShellError::Failed => "claude_usage_renewal_environment_failed",
-            })?;
+        let command =
+            H::Launch::launch_command(PROVIDER, home)
+                .await
+                .map_err(|error| match error {
+                    LaunchError::Unavailable => "claude_usage_renewal_claude_unavailable",
+                    LaunchError::Failed => "claude_usage_renewal_environment_failed",
+                })?;
         let home_text = home.to_str().ok_or("claude_usage_renewal_home_invalid")?;
         let directory_text = directory
             .to_str()

@@ -12,10 +12,12 @@ use crate::backend_log::event::{Reason, SystemRefusal as _, screen_socket_failed
 use crate::backend_runtime_root::BackendRuntimeRoot;
 use crate::private_driver_socket::{bind_endpoint, cleanup_socket};
 use crate::{ControlPlaneError, peer_uid};
+use dure_hub_protocol::folder_question::HubFolderQuestion;
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
 use dure_hub_protocol::ssh_key_ask::HubSshKeyAsk;
 use dure_phone_hub::alerts::AlertRules;
 use dure_phone_hub::box_access::BoxAccess;
+use dure_phone_hub::folder_questions::FolderQuestionState;
 use dure_phone_hub::layout::SidebarLayout;
 use dure_phone_hub::screen_link::hub::{HubLink, Published};
 use dure_phone_hub::ssh_key_asks::KeyAskState;
@@ -42,6 +44,9 @@ pub(super) struct FromScreen {
     pub(super) launch: Arc<LaunchOfferState>,
     /// The server keys that wait on the person. Only the screen answers them.
     pub(super) key_asks: Arc<KeyAskState>,
+    /// The starts that wait for the person to trust their folder. Only the
+    /// screen writes that trust.
+    pub(super) folder_questions: Arc<FolderQuestionState>,
     /// The alert owner, whose record keeps the person's rules.
     alerts: Arc<AlertOwner>,
 }
@@ -67,13 +72,18 @@ impl Published for FromScreen {
         self.key_asks.set(asks);
     }
 
-    /// Only the screen can start an agent or answer a key. Its layout still
+    fn folder_questions(&self, questions: Vec<HubFolderQuestion>) {
+        self.folder_questions.set(questions);
+    }
+
+    /// Only the screen can start an agent, answer a key or trust a folder. Its layout still
     /// says where the person put each row.
     fn screen_left(&self) {
         self.kept.screen_left();
         self.alerts.screen_left();
         self.launch.clear();
         self.key_asks.clear();
+        self.folder_questions.clear();
     }
 }
 
@@ -108,6 +118,7 @@ impl ScreenHost {
             boxes,
             launch: Arc::default(),
             key_asks: Arc::default(),
+            folder_questions: Arc::default(),
             alerts,
         });
         let widths = Arc::new(TerminalWidths::default());

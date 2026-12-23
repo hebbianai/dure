@@ -249,6 +249,7 @@ fn attach(
                     })
                 },
                 key_answers: Box::new(crate::ssh::phone::AppKeyAnswers { app: app.clone() }),
+                folder_answers: Box::new(crate::folder_trust::phone::AppFolderAnswers { app: app.clone() }),
             },
         }),
         {
@@ -261,9 +262,14 @@ fn attach(
     )
     .map_err(|error| format!("{error:?}"))?;
     let attachment = Arc::new(attachment);
-    state
-        .screen
-        .attached(&attachment, &state.layout, &state.launch, &state.key_asks, takes_alert_rules);
+    state.screen.attached(
+        &attachment,
+        &state.layout,
+        &state.launch,
+        &state.key_asks,
+        &state.folder_questions,
+        takes_alert_rules,
+    );
     Ok(attachment)
 }
 
@@ -368,6 +374,17 @@ mod tests {
     /// Declines each key a phone answers.
     struct DeclinesEveryKey;
 
+    impl dure_phone_hub::folder_questions::FolderAnswers for DeclinesEveryKey {
+        fn answer(
+            &self,
+            _: &dure_hub_protocol::folder_question::FolderAnswer,
+            _: &dure_phone_hub::folder_questions::AnsweringPhone,
+            _: &dure_phone_hub::permission::PhonePermission,
+        ) -> dure_hub_protocol::folder_question::HubFolderAnswerResult {
+            unreachable!("no folder is answered")
+        }
+    }
+
     impl KeyAnswers for DeclinesEveryKey {
         fn answer(
             &self,
@@ -435,6 +452,7 @@ mod tests {
                 servers: Box::new(NoBackend),
                 widths: Box::new(|_| {}),
                 key_answers: Box::new(DeclinesEveryKey),
+                folder_answers: Box::new(DeclinesEveryKey),
             },
         };
         let ask = |serves: &str, question: &[u8]| {

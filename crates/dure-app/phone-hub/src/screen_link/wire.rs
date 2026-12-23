@@ -14,10 +14,12 @@
 
 use crate::alerts::AlertRules;
 use crate::box_access::BoxAccess;
+use crate::folder_questions::AnsweringPhone;
 use crate::host::ListedBox;
 use crate::layout::SidebarLayout;
 use crate::terminal_width::Snapshot;
 use dure_hub_protocol::catalog::HubCatalogEntry;
+use dure_hub_protocol::folder_question::{FolderAnswer, HubFolderQuestion};
 use dure_hub_protocol::frame::{self, FrameError, MAX_CATALOG_BYTES, MAX_HELLO_BYTES};
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
 use dure_hub_protocol::offer::HostMachine;
@@ -57,6 +59,8 @@ pub const SERVER_MESSAGES: &str = "server-messages";
 pub const SERVER_MESSAGES_WATCH: &str = "server-messages-watch";
 /// A phone's answer to a server key that waits on the person.
 pub const SSH_KEY_ANSWER: &str = "ssh-key-answer";
+/// A phone's answer to whether a provider may trust a folder.
+pub const FOLDER_ANSWER: &str = "folder-answer";
 
 /// The first frame on every stream, from the screen.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,6 +147,9 @@ pub enum FromScreen {
     /// its own files. Replaces the hub's whole. A hub before it reads it as
     /// [`FromScreen::Unknown`].
     SshKeyAsks { asks: Vec<HubSshKeyAsk> },
+    /// Every start that waits for the person to trust its folder. As for
+    /// [`FromScreen::SshKeyAsks`].
+    FolderQuestions { questions: Vec<HubFolderQuestion> },
     /// The answer to [`ToScreen::RemoteRowsAsk`] ([`FromScreen::listed`]).
     RemoteRows {
         id: String,
@@ -336,6 +343,16 @@ pub struct ChatChanged {}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SshKeyAnswerRequest {
     pub answer: SshKeyAnswer,
+    pub within_ms: u64,
+}
+
+/// The first frame on a [`FOLDER_ANSWER`] stream. The screen answers with one
+/// `folder_question::HubFolderAnswerResult`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderAnswerRequest {
+    pub answer: FolderAnswer,
+    /// The paired phone it came from, as the hub knows it.
+    pub phone: AnsweringPhone,
     pub within_ms: u64,
 }
 

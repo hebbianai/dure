@@ -19,7 +19,7 @@ mod account_usage_collector;
 mod antigravity_usage_reader;
 mod claude_collector;
 mod claude_usage_reader;
-mod codex_usage_collector;
+mod codex_usage_reader;
 mod codex_trust;
 mod conv;
 mod conversation_commands;
@@ -152,6 +152,7 @@ mod structured_terminal_access;
 mod usage;
 mod usage_cache;
 mod usage_cache_runtime;
+mod usage_launch;
 mod usage_recent_runtime;
 mod volume_identity;
 mod working_directory;
@@ -2599,6 +2600,7 @@ pub fn run() {
             folder_trust::folder_trust_give,
             folder_trust::folder_trust_given,
             folder_trust::folder_trust_take_back,
+            folder_trust::phone::folder_question_names,
             design_mode::design_mode_open_browser,
             design_mode::design_mode_screenshot,
             design_mode::design_mode_close_browser,

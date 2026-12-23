@@ -17,7 +17,7 @@ async fn request(
 }
 
 /// A rename of `agent` to `name`, asked by `caller` (None for a person).
-async fn rename(
+pub(super) async fn rename(
     state: &ServiceState,
     agent: &str,
     name: &str,
