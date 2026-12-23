@@ -32,7 +32,7 @@ pub fn handshake(
 /// and write has the protocol's own wait.
 ///
 /// [`handshake`] ends with this. The phone, which greets in its own words, calls
-/// it after [`crate::connect`]. It takes a session whose certificate was checked,
+/// it after [`crate::attach_tls`]. It takes a session whose certificate was checked,
 /// so no plain socket comes out of it.
 #[must_use]
 pub fn opened(stream: TimedStream) -> HubStream {

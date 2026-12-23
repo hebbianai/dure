@@ -13,8 +13,8 @@
 //!
 //! [`connect`] is the first two. One deadline covers all three
 //! ([`TimedSocket`]): whatever the relay sends, and however slowly, a caller
-//! knows within [`OPEN_BUDGET`] whether it has a connection. Looking up the
-//! relay's name comes before that, and has only the system's own limit.
+//! knows within [`OPEN_BUDGET`] whether it has a connection. Only looking up
+//! the relay's name can run past it, as the system's resolver takes no deadline.
 //!
 //! [`team`] builds the calls of a team organization on these steps.
 //!

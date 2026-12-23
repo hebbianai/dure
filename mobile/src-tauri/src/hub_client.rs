@@ -39,7 +39,8 @@ pub enum HubClientError {
     UnusablePin,
     /// 주소를 풀지 못했거나 붙지 못했다.
     Unreachable(String),
-    /// TLS 가 서지 않았다. 지문 불일치가 여기 포함된다 — 아래 주석 참조.
+    /// TLS refused the other side: another certificate than the pinned one, or
+    /// that one without its key.
     NotThisMachine(String),
     /// 붙긴 했는데 상대가 이 판을 말하지 않거나 프레임이 깨졌다.
     Protocol(String),
@@ -365,8 +366,8 @@ pub fn send_agent_read(
 /// by its exact id over the pinned link, with the relay's pairing, the TLS
 /// handshake, the greeting and the answer all done by `deadline`: every read
 /// and write waits only for what is left ([`TimedStream`]). A computer that
-/// predates notices, or keeps none, closes the connection. Resolving the
-/// relay's name is outside the budget, as for every dial.
+/// predates notices, or keeps none, closes the connection. Only looking up the
+/// relay's name can run past it, as for every dial.
 ///
 /// # Errors
 /// When the pin is unusable, the computer is unreachable or out of time, or
@@ -466,7 +467,16 @@ fn dial_within(
 ) -> Result<TimedStream, HubClientError> {
     let pin = HubPin::new(pinned_fingerprint)?;
     let (relay_endpoint, server_id) = relay.ok_or(HubClientError::RelayRequired)?;
-    let transport = dure_hub_client::dial_relay(relay_endpoint, server_id, budget)?;
+    let transport = dure_hub_client::dial_relay(relay_endpoint, server_id, budget).map_err(
+        |error| match error {
+            // Whatever answered in the relay's place, nothing reached the
+            // computer: a queued prompt waits for the next try.
+            dure_hub_client::HubClientError::Protocol(detail) => {
+                HubClientError::Unreachable(detail)
+            }
+            error => error.into(),
+        },
+    )?;
     Ok(dure_hub_client::attach_tls(transport, &pin)?)
 }
 
@@ -612,6 +622,31 @@ mod tests {
             let error = HubClientError::from(shared);
             assert_eq!(error.code(), code, "{error:?}");
         }
+    }
+
+    /// A hotel's sign-in page, say. The queue keeps a prompt on this code, as
+    /// nothing was sent (`NOT_SENT_CODES` in `mobile/src/chatQueue.ts`).
+    #[test]
+    fn an_answer_no_relay_gives_reads_as_unreachable() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+        let endpoint = listener.local_addr().expect("bound").to_string();
+        let other = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("the phone");
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\n\r\n")
+                .expect("answered");
+            // Read to the end, so that closing does not reset the connection.
+            let _ = stream.read_to_end(&mut Vec::new());
+        });
+
+        let pin = dure_hub_protocol::fingerprint::of_der(b"the laptop");
+        let outcome = fetch_catalog(Some((&endpoint, "server-1")), &pin, "token-1");
+
+        assert_eq!(
+            outcome.expect_err("no relay answered").code(),
+            "hub_unreachable"
+        );
+        other.join().expect("the other side ended");
     }
 
     #[test]
