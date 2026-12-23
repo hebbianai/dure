@@ -1,8 +1,9 @@
 //! The backend's own check of its accounts' usage, per provider (#3202). A
 //! build whose capability list says `account_usage.collect.<provider>.v1`
 //! ([`collect_capability`]) checks that provider's accounts registered in its
-//! Dure home, and the person's own login, while it is the authority, as the
-//! app checks its own, and the app beside it defers to it
+//! Dure home, and the person's own login where the provider reads one, while
+//! it is the authority, as the app checks its own, and the app beside it
+//! defers to it
 //! (`src-tauri/src/account_usage_collector.rs`). The check runs
 //! in the shared engine (`dure_provider_profile::usage_check`); this module
 //! gives it the backend's home, catalog and authority. The app beside it
@@ -227,7 +228,8 @@ async fn read_catalog<R: AccountUsageReader>(
 }
 
 /// Checks each provider's accounts this build checks, the login in the
-/// person's home among them, while this backend is the authority, until
+/// person's home among them where the provider reads one, while this backend
+/// is the authority, until
 /// `closing` says to stop. With no person's home each account reads as the
 /// home unavailable. Not among the tasks that are cut off: it is told to
 /// close and ends once every login renewal under way has, so a renewal it
