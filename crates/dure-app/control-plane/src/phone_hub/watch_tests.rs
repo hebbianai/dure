@@ -22,7 +22,7 @@ use dure_app::{
 use dure_hub_protocol::background_work::HubAgentBackgroundWorkResult;
 use dure_hub_protocol::catalog::SessionPresentation;
 use dure_hub_protocol::conversation::{
-    ConversationRefusal, HubAgentPromptResult, HubConversationImageResult,
+    AgentPromptState, ConversationRefusal, HubAgentPromptResult, HubConversationImageResult,
     HubConversationTranscriptResult,
 };
 use dure_hub_protocol::push::{ApnsEnvironment, PushLanguage, PushPreference, PushSubscription};
