@@ -21,7 +21,7 @@ use hmux_client::gateway_invocation::{
 use hmux_client::{SessionProbeStatus, probe_local_session_exact};
 use hmux_host::local_protocol::Input;
 use hmux_ssh_transport::{
-    HostKeyPolicy, SshAuthentication, SshEndpoint, SshExecConfig,
+    ExecBudget, HostKeyPolicy, SshAuthentication, SshEndpoint, SshExecConfig,
     execute_bounded_with_input_over_ssh,
 };
 
@@ -368,8 +368,9 @@ impl Account {
             HostKeyPolicy::pinned([public_key_fingerprint(&self.lab.path("host_key.pub"))]),
         );
         config.command = String::new();
-        let output = execute_bounded_with_input_over_ssh(config, input, FRAME_TIMEOUT)
-            .expect("the empty command reaches sshd");
+        let output =
+            execute_bounded_with_input_over_ssh(config, input, ExecBudget::lasting(FRAME_TIMEOUT))
+                .expect("the empty command reaches sshd");
         let diagnostics = format!(
             "exit status {}; stderr: {}",
             output.exit_status,
