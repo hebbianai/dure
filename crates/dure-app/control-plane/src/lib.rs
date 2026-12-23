@@ -56,6 +56,7 @@ use agent_spawn_preview::{preview_agent_spawn, unattended_interaction_preference
 use folder_questions::UntrustedFolder;
 mod agent_goal;
 mod agent_inbox;
+mod agent_lifecycle;
 mod agent_recovery;
 mod agent_spawn_apply;
 mod agent_spawn_records;
@@ -4437,6 +4438,12 @@ async fn dispatch_authorized(
         }
         agent_name::SET_OPERATION => {
             boxed_operation(|| agent_name::set(state, &request.body)).await
+        }
+        agent_lifecycle::GET_OPERATION => {
+            boxed_operation(|| agent_lifecycle::get(state, &request.body)).await
+        }
+        agent_lifecycle::PUT_OPERATION => {
+            boxed_operation(|| agent_lifecycle::put(state, &request.body)).await
         }
         agent_read::MARKS_OPERATION => {
             boxed_operation(|| agent_read::marks(state, &request.body)).await

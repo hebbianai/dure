@@ -1873,7 +1873,7 @@ async function cmdLegacySpawnReuse(opts, prompt, positionalPrompt, providerId) {
     opts.permissionOverride !== undefined ||
     opts.setupCommand !== undefined ||
     opts.runtime !== undefined || opts.sendDelivery !== undefined ||
-    opts.backendSpecified === true || opts.account !== undefined || opts.noRecovery === true ||
+    opts.backendSpecified === true || opts.account !== undefined || opts.noRecovery === true || opts.ephemeral === true ||
     opts.mergePolicy !== undefined || hasLaunchSelection(opts) ||
     hasRunParentOptions(opts)
   ) {
@@ -2096,7 +2096,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     ...runInterface,
     parent: runParent.parent,
     sendDelivery: opts.sendDelivery,
-    notify, noRecovery: opts.noRecovery === true,
+    notify, noRecovery: opts.noRecovery === true, ephemeral: opts.ephemeral === true,
     backend,
     deadlineMs,
     verbose: opts.verbose === true,

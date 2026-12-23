@@ -2409,3 +2409,11 @@ CREATE TABLE IF NOT EXISTS held_agent_starts (
     prompt TEXT,
     held_at_ms INTEGER NOT NULL CHECK (held_at_ms >= 0)
 );
+
+-- step 91 -> 92 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS agent_lifecycles (
+    agent_id TEXT PRIMARY KEY,
+    mode TEXT NOT NULL CHECK (mode IN ('persistent', 'ephemeral')),
+    auto_remove_after_merge_ms INTEGER CHECK (auto_remove_after_merge_ms IS NULL OR auto_remove_after_merge_ms >= 0),
+    updated_at_ms INTEGER NOT NULL CHECK (updated_at_ms >= 0)
+);

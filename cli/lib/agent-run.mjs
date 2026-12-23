@@ -13,6 +13,7 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { readRegisteredAccountProfiles, registeredAccountUnavailableMessage, selectRegisteredAccount } from "./registered-account-profiles.mjs";
 import { recoveryPinUnsupported, requestRecoveryPin } from "./recovery-pin.mjs";
+import { agentLifecycleUnsupported, requestAgentLifecycle } from "./agent-lifecycle.mjs";
 import { childResultPolicyUnsupported, requestChildResultPolicy } from "./run-child-results.mjs";
 import { readHostWarnings } from "./run-host-check.mjs";
 import { sendDeliveryUnsupported } from "./send-delivery.mjs";
@@ -266,6 +267,7 @@ export async function collectAgentRun({
   sendDelivery,
   notify,
   noRecovery = false,
+  ephemeral = false,
   verbose = false,
   introduce = introduceCaller,
   recordRun = recordRunParent,
@@ -294,6 +296,12 @@ export async function collectAgentRun({
       unsupported: recoveryPinUnsupported,
       record: (receipt) => requestRecoveryPin({ backend, requestBackend: requestBackend ?? performBackendProfileRequest,
         agentId: receipt.plan.agentId, pinned: true }),
+    },
+    ephemeral && {
+      what: "agent lifecycle",
+      unsupported: agentLifecycleUnsupported,
+      record: (receipt) => requestAgentLifecycle({ backend, requestBackend: requestBackend ?? performBackendProfileRequest,
+        agentId: receipt.plan.agentId, mode: "ephemeral" }),
     },
   ].filter(Boolean);
   // A fact the backend can't record is refused before anything is planned,

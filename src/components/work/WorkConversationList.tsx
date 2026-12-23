@@ -9,6 +9,7 @@ import { useWorkFound } from "@/components/work/useWorkFound";
 import { useWorkListProjection } from "@/components/work/useWorkListProjection";
 import { useWorkStarts } from "@/components/work/useWorkStarts";
 import { WorkConversationRow } from "@/components/work/WorkConversationRow";
+import { WorkFinishedBand } from "@/components/work/WorkFinishedBand";
 import { WorkListBand } from "@/components/work/WorkListBand";
 import { WorkListGroup } from "@/components/work/WorkListGroup";
 import { WorkListHead } from "@/components/work/WorkListHead";
@@ -45,7 +46,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 		(state) => state.removeCustomSection,
 	);
 	const setFilterBy = useWorkListViewStore((state) => state.setFilterBy);
-	const { view, projected, projectOf } = useWorkListProjection(list);
+	const { view, projected, projectOf, nameOf } = useWorkListProjection(list);
 	// Times say "Yesterday" from midnight on.
 	useLocalDayTick();
 	const starts = useWorkStarts();
@@ -137,10 +138,12 @@ export function WorkConversationList({ className }: { className?: string }) {
 			projected.groupedBand ||
 			projected.recentsGroup,
 	);
-	const hasContentAboveRecents = Boolean(
-		projected.pinnedGroup ||
+	const hasContentAboveFinished = Boolean(
+		projected.urgent.length > 0 ||
+			projected.pinnedGroup ||
 			projected.sectionGroups.length > 0 ||
-			projected.groupedBand,
+			projected.groupedBand ||
+			projected.recentsGroup,
 	);
 	const groupedRowCount =
 		projected.groupedBand?.groups.reduce(
@@ -222,7 +225,12 @@ export function WorkConversationList({ className }: { className?: string }) {
 										renderGroup(group),
 									)
 								))}
-							{projected.recentsGroup && hasContentAboveRecents && (
+							{projected.recentsGroup &&
+								Boolean(
+									projected.pinnedGroup ||
+										projected.sectionGroups.length > 0 ||
+										projected.groupedBand,
+								) && (
 								<SidebarHairline className="mt-1.5" />
 							)}
 							{projected.recentsGroup && (
@@ -235,6 +243,16 @@ export function WorkConversationList({ className }: { className?: string }) {
 								>
 									{renderGroup(projected.recentsGroup, false)}
 								</WorkListBand>
+							)}
+							{projected.finished.length > 0 && hasContentAboveFinished && (
+								<SidebarHairline className="mt-1.5" />
+							)}
+							{projected.finished.length > 0 && (
+								<WorkFinishedBand
+									rows={projected.finished}
+									renderRow={(row) => renderRow(row)}
+									rowNameOf={nameOf}
+								/>
 							)}
 						</>
 					)}

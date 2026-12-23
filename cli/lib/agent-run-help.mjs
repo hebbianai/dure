@@ -5,7 +5,7 @@ import { RUN_LAUNCH_SELECTION_HELP } from "./run-launch-selection.mjs";
 
 export const RUN_MESSAGE_OPTIONS = {
   "--project": 1, "-p": 1, "--path": 1, "--provider": 1, "--name": 1, "--worktree": 1,
-  "--base-commit": 1, "--branch": 1, "--setup-command": 1, "--account": 1, "--no-recovery": 0,
+  "--base-commit": 1, "--branch": 1, "--setup-command": 1, "--account": 1, "--no-recovery": 0, "--ephemeral": 0,
   "--cloud": 0, "--env": 1, "--list-environments": 0,
   "--model": 1, "--effort": 1, "--runtime": 1, "--send-delivery": 1,
   "--permission-override": 1, "--skip-permissions": 0, "--space": 1, "--idempotency-key": 1,
@@ -21,7 +21,7 @@ Usage:
   dure run --cloud --list-environments [--account ACCOUNT] [--project PROJECT | --path PATH] [--json]
   dure run [--project PROJECT | --path PATH] [--provider ID] [--name NAME]
            [--cloud [--env NAME|ID|default] | --worktree NAME [--base-commit SHA] [--branch REF]]
-           [--setup-command COMMAND] [--account ACCOUNT_ID|default] [--no-recovery]
+           [--setup-command COMMAND] [--account ACCOUNT_ID|default] [--no-recovery] [--ephemeral]
            [--model MODEL] [--effort EFFORT]
            [--runtime chat|terminal] [--send-delivery inbox]
            [--permission-override require_approvals|auto_edit|bypass_approvals]
@@ -113,5 +113,8 @@ first paragraph. dure runs response CHILD prints the whole answer. A terminal pa
 in its Session's inbox and is woken; a Chat parent gets it as its next input.
 --notify chooses which of those reach the parent: all (default), attention (everything but
 finished turns) or none. all and attention need a parent; dure runs notify CHILD MODE changes it later.
+--ephemeral opts the Agent into automatic cleanup once all observed PRs for it merge and it is
+idle past the grace period (default 30m); workspaces, worktrees and conversation history are kept.
+dure runs lifecycle AGENT [ephemeral|persistent] inspects or changes it later.
 The link grants no control over either Run.
 spawn --reuse reuses an existing Agent without creating a new provider.`;

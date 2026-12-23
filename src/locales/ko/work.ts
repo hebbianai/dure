@@ -208,4 +208,13 @@ export const work: Record<string, string> = {
 	"work.list.view.reset": "보기 초기화",
 	"work.list.view.clearFilter": "필터 해제",
 	"work.list.view.noFilterMatches": "이 필터와 일치하는 대화가 없습니다.",
+	"work.list.finished.label": "완료됨",
+	"work.list.finished.cleanUp": "정리",
+	"work.list.finished.cleanUpLabel": "완료된 에이전트 정리",
+	"work.list.finished.confirmTitle": "완료된 에이전트 정리",
+	"work.list.finished.confirmDescriptionOne": "완료된 에이전트 1개를 Dure에서 제거할까요? 워크스페이스, 워크트리, 대화 기록은 그대로 유지됩니다.",
+	"work.list.finished.confirmDescription": "완료된 에이전트 {count}개를 Dure에서 제거할까요? 워크스페이스, 워크트리, 대화 기록은 그대로 유지됩니다.",
+	"work.list.finished.confirmAction": "정리하기",
+	"work.list.finished.cleaning": "{total}개 중 {done}개 정리 중…",
+	"work.list.finished.cleanUpPartialFailed": "완료된 에이전트 {total}개 중 {failed}개를 제거하지 못했습니다. 다시 시도하세요.",
 };

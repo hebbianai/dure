@@ -208,4 +208,13 @@ export const work: Record<string, string> = {
 	"work.list.view.reset": "Réinitialiser la vue",
 	"work.list.view.clearFilter": "Effacer le filtre",
 	"work.list.view.noFilterMatches": "Aucune conversation ne correspond à ce filtre.",
+	"work.list.finished.label": "Terminés",
+	"work.list.finished.cleanUp": "Nettoyer",
+	"work.list.finished.cleanUpLabel": "Nettoyer les agents terminés",
+	"work.list.finished.confirmTitle": "Nettoyer les agents terminés",
+	"work.list.finished.confirmDescriptionOne": "Retirer 1 agent terminé de Dure ? Son espace de travail, son worktree et son historique de conversation sont conservés.",
+	"work.list.finished.confirmDescription": "Retirer {count} agents terminés de Dure ? Leurs espaces de travail, worktrees et historiques de conversation sont conservés.",
+	"work.list.finished.confirmAction": "Nettoyer",
+	"work.list.finished.cleaning": "Nettoyage de {done} sur {total}…",
+	"work.list.finished.cleanUpPartialFailed": "Impossible de retirer {failed} agents terminés sur {total}. Réessayez.",
 };

@@ -8,6 +8,7 @@ mod agent_bootstrap;
 mod agent_dispatch_stop;
 mod agent_goal;
 mod agent_integration;
+mod agent_lifecycle;
 mod agent_manager_choice;
 mod agent_mute;
 mod agent_name;
@@ -91,6 +92,7 @@ pub use agent_integration::{
     AgentIntegrationUninstallActionV2, AgentIntegrationUninstallPlanV2,
     plan_agent_integration_install, plan_agent_integration_uninstall,
 };
+pub use agent_lifecycle::*;
 pub use agent_manager_choice::*;
 pub use agent_mute::*;
 pub use agent_name::*;
