@@ -64,8 +64,7 @@ one line of up to 60 characters, cut there. Its backend keeps it, and list and s
 (givenName in --json). Its worktree, branch, ID and the handle its Run started with
 (name) stay as they were and still select it. Only a person changes a name a person
 gave; from an agent's own shell, here or for a server's agent, the rename is that
-agent's. Until the app reads names from the backend, it goes on showing its own name
-for the agent.
+agent's. The app shows the same name, and one given there is the backend's too.
 
 Lists durable Run records, including headless Runs and earlier app/Host generations.
 List and show add the pull requests the backend observed on each Run's own branch
@@ -629,9 +628,10 @@ export function runsCommandExitCode(report) {
     managedRecoveryExitCode({ ok: report.ok, state: (accountSwitch ?? recovery)?.state }, 2);
 }
 
-/** A listed Run's name, with the handle that selects it beside a given name. */
-const listedName = (entry) => entry.givenName === undefined ? entry.selector ?? entry.name
-  : `${entry.givenName} (${entry.selector ?? entry.name})`;
+/** A listed Run's name, with the handle that selects it beside a given name.
+ * The app's own list shows the same given name, which is no handle. */
+const listedName = ({ givenName, selector, name }) => givenName === undefined ? selector ?? name
+  : `${givenName} (${selector && selector !== givenName ? selector : name})`;
 
 export function formatRunsCommand(report, nowMs = Date.now()) {
   if (report.conversationResume) return report.conversationResume.keepsAgent

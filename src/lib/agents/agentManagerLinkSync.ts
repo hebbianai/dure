@@ -4,7 +4,8 @@
 // forest reads the copy. The main window asks each backend once per app
 // session about the Agents it runs, and again about the Agents the backend
 // announces a new choice for, so a choice made from the CLI or while the app
-// was closed reaches the Work view. Nothing here reads names or messages.
+// was closed reaches the Work view. The same answers say what each Agent is
+// called, which `agentNameSync.ts` takes.
 //
 // Which agent of this computer an Agent on a server is under, by a Run it
 // started there (#1799) or a person's choice (#2823), only this computer's
@@ -17,6 +18,10 @@ import {
 	agentManagerBackendProfileId,
 	watchAgentChanges,
 } from "@/lib/agents/agentChangeWatch";
+import {
+	type AgentNameSync,
+	installAgentNameSync,
+} from "@/lib/agents/agentNameSync";
 import type { AgentManagerChoiceV1 } from "@/lib/agents/relations/agentManagerChoice";
 import {
 	type AgentManagerLinkV1,
@@ -52,6 +57,7 @@ export interface AgentManagerLinkSyncDependencies {
 		agentIds: readonly string[],
 	): Promise<AgentManagerLinksReadV1>;
 	record(reported: ReadonlyMap<string, AgentManagerLinkV1>): void;
+	names: Pick<AgentNameSync, "ask">;
 	/** Follows each backend's manager changes; returns the stop. */
 	watch(listener: AgentChangeListener): () => void;
 	now(): number;
@@ -62,7 +68,7 @@ export interface AgentManagerLinkSyncDependencies {
 	clearInterval(timer: ReturnType<typeof setInterval>): void;
 }
 
-const defaultDependencies: AgentManagerLinkSyncDependencies = {
+const storeDependencies: Omit<AgentManagerLinkSyncDependencies, "names"> = {
 	readAgents: () => useStore.getState().agents,
 	subscribe: (listener) =>
 		useStore.subscribe((state, previous) => {
@@ -120,7 +126,7 @@ interface Failure {
  * write of the Agent list drops it, as a rehydration from storage written
  * before the answer can, it is recorded again without asking. */
 export function installAgentManagerLinkSync(
-	deps: AgentManagerLinkSyncDependencies = defaultDependencies,
+	deps: AgentManagerLinkSyncDependencies,
 ): () => void {
 	let disposed = false;
 	let syncing = false;
@@ -148,6 +154,7 @@ export function installAgentManagerLinkSync(
 	/** The Agents to ask about now, by whom to ask. */
 	const pending = (retryDue: boolean) => {
 		const now = deps.now();
+		const listed = new Set<string>();
 		const asks = new Map<
 			string,
 			{ source: AgentManagerSource; agentIds: string[] }
@@ -158,11 +165,13 @@ export function installAgentManagerLinkSync(
 			for (const source of agentManagerSources(profileId)) {
 				const group = sourceKey(source);
 				const key = answerKey(source, agent.id);
+				listed.add(key);
 				const failure = failed.get(key);
 				if (
 					unsupported.has(group) ||
-					answered.has(key) ||
-					(failure && !(retryDue && failure.dueAt <= now))
+					(failure
+						? !(retryDue && failure.dueAt <= now)
+						: answered.has(key))
 				) {
 					continue;
 				}
@@ -170,6 +179,10 @@ export function installAgentManagerLinkSync(
 				if (ask) ask.agentIds.push(agent.id);
 				else asks.set(group, { source, agentIds: [agent.id] });
 			}
+		}
+		// One listed again later is a new record, which holds no answer.
+		for (const key of answered.keys()) {
+			if (!listed.has(key)) answered.delete(key);
 		}
 		return [...asks.values()];
 	};
@@ -217,6 +230,7 @@ export function installAgentManagerLinkSync(
 		) {
 			const batch = agentIds.slice(offset, offset + AGENT_MANAGER_BATCH);
 			for (const agentId of batch) overtaken.delete(answerKey(source, agentId));
+			const takeNames = deps.names.ask(batch);
 			let read: AgentManagerLinksReadV1;
 			try {
 				read = await deps.read(source, batch);
@@ -231,6 +245,7 @@ export function installAgentManagerLinkSync(
 				read = { links: new Map(), unread: new Set(batch) };
 			}
 			if (disposed) return;
+			if (read.names) takeNames(read.names, read.scheduleNames);
 			for (const agentId of batch) {
 				const key = answerKey(source, agentId);
 				if (overtaken.has(key)) continue;
@@ -239,7 +254,10 @@ export function installAgentManagerLinkSync(
 					continue;
 				}
 				answered.set(key, read.links.get(agentId));
-				failed.delete(key);
+				// The backend may come to know the Agent later, as it registers one
+				// this app started, and names it only then.
+				if (read.names && !read.names.has(agentId)) fail(key);
+				else failed.delete(key);
 			}
 			record();
 		}
@@ -312,5 +330,16 @@ export function installAgentManagerLinkSync(
 		unsubscribe();
 		stopWatching();
 		deps.clearInterval(timer);
+	};
+}
+
+/** The main window's one sync of what each Agent's backend keeps of its place
+ * and its name. */
+export function installAgentFactSync(): () => void {
+	const names = installAgentNameSync();
+	const stopLinks = installAgentManagerLinkSync({ ...storeDependencies, names });
+	return () => {
+		stopLinks();
+		names.stop();
 	};
 }
