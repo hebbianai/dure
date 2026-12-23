@@ -1,0 +1,259 @@
+//! The person's answer about a server's folder counts only with the signature of
+//! the app whose key is on that server (`signed_folder_trust`).
+
+use dure_phone_hub::signed_answers::{
+    KEY_FILE, TrustedFolder, folder_take_back_bytes, folder_trust_bytes, signed_bytes,
+};
+use ring::signature::{Ed25519KeyPair, KeyPair as _};
+
+use super::*;
+use crate::signed_folder_trust::{GIVE, GIVEN, TAKE_BACK};
+
+const MINUTE: u64 = 60_000;
+
+fn now() -> u64 {
+    u64::try_from(crate::now_ms().unwrap()).unwrap()
+}
+
+/// `bytes` as the app with the key of `seed` signs them.
+fn sealed(seed: u8, bytes: &[u8], at_ms: u64) -> Value {
+    let key = Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap();
+    let hex = |bytes: &[u8]| -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() };
+    json!({
+        "atMs": at_ms,
+        "key": hex(key.public_key().as_ref()),
+        "signature": hex(key.sign(bytes).as_ref()),
+    })
+}
+
+/// The app with the key of `seed` puts its key there, as it does over SSH.
+fn put_key(state: &ServiceState, seed: u8) {
+    let key = sealed(seed, b"", 0)["key"].clone();
+    crate::private_record::write(&state.home.join(KEY_FILE), &json!({ "key": key })).unwrap();
+}
+
+fn body(operation_id: &Value, folder: &str, signed: Value) -> Value {
+    json!({
+        "schemaVersion": 1,
+        "operationId": operation_id,
+        "folder": folder,
+        "providerId": "claude",
+        "account": null,
+        "signed": signed,
+    })
+}
+
+fn claudes(folder: &str) -> TrustedFolder<'_> {
+    TrustedFolder {
+        folder,
+        provider: "claude",
+        account: None,
+    }
+}
+
+/// Trust, signed for this server and `folder`.
+fn trust(state: &ServiceState, seed: u8, operation: &Value, folder: &str, at_ms: u64) -> Value {
+    let start = operation.as_str().unwrap();
+    let bytes = folder_trust_bytes(&state.scope_id, start, &claudes(folder), at_ms);
+    body(operation, folder, sealed(seed, &bytes, at_ms))
+}
+
+fn take_back(state: &ServiceState, folder: &str, given_at_ms: u64, at_ms: u64) -> Value {
+    let bytes = folder_take_back_bytes(&state.scope_id, &claudes(folder), given_at_ms, at_ms);
+    let mut body = body(&json!(""), folder, sealed(1, &bytes, at_ms));
+    body.as_object_mut().unwrap().remove("operationId");
+    body["givenAtMs"] = json!(given_at_ms);
+    body
+}
+
+async fn refusal(state: &ServiceState, operation: &str, body: Value) -> String {
+    call(state, operation, body)
+        .await
+        .expect_err("refused")
+        .code
+}
+
+/// A backend with Claude's own record, and its key folder.
+async fn server() -> Untrusting {
+    let mut on = untrusting().await;
+    with_claudes_record(&mut on);
+    on.state.home = on._root.path().canonicalize().unwrap();
+    on
+}
+
+#[tokio::test]
+async fn the_apps_signature_trusts_the_folder_a_start_waits_for_once() {
+    let on = server().await;
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    start(state, claude("held", &on.folder)).await.unwrap();
+    let question = questions(state).await.remove(0);
+    let operation = &question["operationId"];
+    put_key(state, 1);
+
+    let at = now();
+    let given = trust(state, 1, operation, &on.folder, at);
+    call(state, GIVE, given.clone()).await.unwrap();
+    assert_eq!(trusted(&on), [on.folder.clone()]);
+    // Nothing started by that: going on reads the provider's record.
+    assert!(on.launcher.requests().is_empty());
+
+    // The person took it back before the start went on. The answer they gave
+    // before that doesn't count again, and neither does an earlier one.
+    let list = json!({ "schemaVersion": 1 });
+    let listed = call(state, GIVEN, list.clone()).await.unwrap();
+    assert_eq!(listed["grants"][0]["folder"], json!(on.folder));
+    assert_eq!(listed["grants"][0]["atMs"], json!(at));
+    let back = take_back(state, &on.folder, at, at + 1);
+    call(state, TAKE_BACK, back.clone()).await.unwrap();
+    assert!(trusted(&on).is_empty());
+    let listed = call(state, GIVEN, list).await.unwrap();
+    assert_eq!(listed["grants"], json!([]));
+    assert_eq!(
+        refusal(state, GIVE, given).await,
+        "folder_trust_answer_used"
+    );
+    let earlier = trust(state, 1, operation, &on.folder, at - 1);
+    assert_eq!(
+        refusal(state, GIVE, earlier).await,
+        "folder_trust_answer_used"
+    );
+    assert_eq!(
+        refusal(state, TAKE_BACK, back).await,
+        "folder_trust_answer_used"
+    );
+    assert!(trusted(&on).is_empty());
+
+    let again = trust(state, 1, operation, &on.folder, at + 2);
+    call(state, GIVE, again).await.unwrap();
+    settle(state, &question, "go_on").await.unwrap();
+    assert_eq!(on.launcher.requests().len(), 1);
+    assert!(questions(state).await.is_empty());
+
+    // The start is over, so nobody waits for this any more.
+    let late = trust(state, 1, operation, &on.folder, at + 3);
+    assert_eq!(refusal(state, GIVE, late).await, "folder_trust_not_asked");
+}
+
+#[tokio::test]
+async fn no_other_answer_trusts_anything() {
+    let on = server().await;
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    start(state, claude("held", &on.folder)).await.unwrap();
+    let operation = &questions(state).await[0]["operationId"].clone();
+    let record = on._root.path().join(".claude.json");
+    let before = fs::read(&record).unwrap();
+    let at = now();
+    let right = trust(state, 1, operation, &on.folder, at);
+
+    let no_key = refusal(state, GIVE, right.clone()).await;
+    assert_eq!(no_key, "folder_trust_no_key");
+    assert!(!state.home.join(KEY_FILE).exists());
+    put_key(state, 1);
+
+    let start_id = operation.as_str().unwrap();
+    let folder = claudes(&on.folder);
+    let signed_as = |bytes: Vec<u8>| body(operation, &on.folder, sealed(1, &bytes, at));
+    let elsewhere = on._root.path().canonicalize().unwrap().join("elsewhere");
+    let elsewhere = elsewhere.to_str().unwrap();
+    let mut renamed = right.clone();
+    renamed["folder"] = json!(elsewhere);
+    let mut unsigned = right.clone();
+    unsigned["signed"]["atMs"] = json!(at + 1);
+    let mut other_account = right.clone();
+    other_account["account"] = json!("claude-work");
+    for (why, body, code) in [
+        (
+            "another app's key",
+            trust(state, 2, operation, &on.folder, at),
+            "folder_trust_other_app",
+        ),
+        (
+            "an answer about a phone",
+            signed_as(signed_bytes(&state.scope_id, start_id, true, at)),
+            "folder_trust_not_signed",
+        ),
+        (
+            "an answer that takes back",
+            signed_as(folder_take_back_bytes(&state.scope_id, &folder, at, at)),
+            "folder_trust_not_signed",
+        ),
+        (
+            "an answer for another server",
+            signed_as(folder_trust_bytes("another", start_id, &folder, at)),
+            "folder_trust_not_signed",
+        ),
+        (
+            "an answer for another start",
+            signed_as(folder_trust_bytes(&state.scope_id, "another", &folder, at)),
+            "folder_trust_not_signed",
+        ),
+        (
+            "another folder than signed",
+            renamed,
+            "folder_trust_not_signed",
+        ),
+        (
+            "another account than signed",
+            other_account,
+            "folder_trust_not_signed",
+        ),
+        (
+            "another time than signed",
+            unsigned,
+            "folder_trust_not_signed",
+        ),
+        (
+            "an old answer",
+            trust(state, 1, operation, &on.folder, at - 6 * MINUTE),
+            "folder_trust_answer_expired",
+        ),
+        (
+            "an answer from later",
+            trust(state, 1, operation, &on.folder, at + 6 * MINUTE),
+            "folder_trust_answer_expired",
+        ),
+        (
+            "a folder no start waits for",
+            trust(state, 1, operation, elsewhere, at),
+            "folder_trust_not_asked",
+        ),
+        (
+            "a start that isn't there",
+            trust(state, 1, &json!("operation-none"), &on.folder, at),
+            "folder_trust_not_asked",
+        ),
+    ] {
+        assert_eq!(refusal(state, GIVE, body).await, code, "{why}");
+    }
+    let never = take_back(state, &on.folder, at, at);
+    assert_eq!(
+        refusal(state, TAKE_BACK, never).await,
+        "folder_trust_not_given"
+    );
+    assert_eq!(fs::read(&record).unwrap(), before);
+    assert!(on.launcher.requests().is_empty());
+
+    // None of them used up the right one.
+    call(state, GIVE, right).await.unwrap();
+    assert_eq!(trusted(&on), [on.folder.clone()]);
+}
+
+/// The answer names the start, so one that ended takes none, also when the same
+/// folder is asked about again.
+#[tokio::test]
+async fn an_answer_does_not_pass_to_the_next_start() {
+    let on = server().await;
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    put_key(state, 1);
+    start(state, claude("first", &on.folder)).await.unwrap();
+    let first = questions(state).await.remove(0);
+    let answer = trust(state, 1, &first["operationId"], &on.folder, now());
+    settle(state, &first, "end").await.unwrap();
+    start(state, claude("second", &on.folder)).await.unwrap();
+    assert_eq!(questions(state).await.len(), 1);
+    assert_eq!(refusal(state, GIVE, answer).await, "folder_trust_not_asked");
+    assert!(trusted(&on).is_empty());
+}

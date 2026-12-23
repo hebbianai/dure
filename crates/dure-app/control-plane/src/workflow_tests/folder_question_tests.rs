@@ -1348,3 +1348,6 @@ async fn a_retry_waits_where_a_link_took_the_place_of_its_folder() {
     let error = &again["receipt"]["recovery"]["error_code"];
     assert_eq!(error, WAITING, "{again}");
 }
+
+#[path = "signed_folder_trust_tests.rs"]
+mod signed;

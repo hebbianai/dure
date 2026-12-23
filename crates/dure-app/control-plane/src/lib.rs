@@ -168,6 +168,7 @@ mod client_outbox;
 mod replacement;
 mod service_lifecycle;
 mod session_chat_runtime;
+mod signed_folder_trust;
 mod start_gate;
 mod stdio_connection_driver;
 mod storage_api;
@@ -4599,6 +4600,15 @@ async fn dispatch_authorized(
             .map_err(Into::into),
         folder_questions::SETTLE => {
             boxed_operation(|| folder_questions::settle(state, &authority, &request.body)).await
+        }
+        signed_folder_trust::GIVE => {
+            boxed_operation(|| signed_folder_trust::give(state, &request.body)).await
+        }
+        signed_folder_trust::GIVEN => {
+            boxed_operation(|| signed_folder_trust::given(state, &request.body)).await
+        }
+        signed_folder_trust::TAKE_BACK => {
+            boxed_operation(|| signed_folder_trust::take_back(state, &request.body)).await
         }
         agent_spawn_host_check::OPERATION => {
             boxed_operation(|| agent_spawn_host_check::read(state, &request.body)).await
