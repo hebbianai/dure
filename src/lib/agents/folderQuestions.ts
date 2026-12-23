@@ -14,6 +14,7 @@ import {
 	waitsForFolderTrust,
 } from "@/lib/ipc/dureFolderQuestions";
 import { asRecord } from "@/lib/payloadGuards";
+import { useFailedStarts } from "@/lib/work/failedStartStore";
 import type { AccountProfile, Provider } from "@/types";
 
 const NONE: readonly FolderQuestion[] = [];
@@ -33,7 +34,9 @@ export function useFolderQuestions(asking: boolean): readonly FolderQuestion[] {
 			const reading = ++latest;
 			readFolderQuestions().then(
 				(read) => {
-					if (!ended && reading === latest) setQuestions(read);
+					if (ended || reading !== latest) return;
+					setQuestions(read);
+					useFailedStarts.getState().questionsChanged();
 				},
 				(error) => console.error("[folder questions]", error),
 			);

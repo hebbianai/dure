@@ -100,9 +100,9 @@ describe("openWaitingAgent (#3113)", () => {
 		expect(mocks.openAgentPanelOnDesktop).toHaveBeenCalledTimes(1);
 	});
 
-	it("opens the Work row of one that never started (#3532)", () => {
+	it.each(["starts", "waits"])("opens the Work row of one that has not started, among the %s (#3532, #3460)", (among) => {
 		expect(openWaitingAgent("lost")).toBe(false);
-		useFailedStarts.setState({ starts: new Map([["server\nlost", { agentId: "lost" } as FailedStart]]) });
+		useFailedStarts.setState({ [among]: new Map([["server\nlost", { agentId: "lost" } as FailedStart]]) });
 		expect(openWaitingAgent("lost")).toBe(true);
 		expect(mocks.openWorkRow).toHaveBeenCalledExactlyOnceWith({ key: "server\nlost" });
 		useFailedStarts.setState(useFailedStarts.getInitialState(), true);

@@ -58,6 +58,7 @@ import { MAX_AGENT_DISPLAY_NAME_LENGTH } from "@/lib/agents/agentDisplayName";
 import { useNewAgentName } from "./useNewAgentName";
 import { useWorkNew } from "./useWorkNew";
 import { cloudProblem, cloudProvider } from "@/lib/work/cloudPlace";
+import { WholeWords } from "@/components/ui/whole-words";
 import { WorkNewRunLine } from "./WorkNewRunLine";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { inspectLocalProject } from "@/lib/spaces/projectAdd";
@@ -317,6 +318,11 @@ function NewComposer({
 									{t("work.new.history")}
 								</button>
 							</div>
+						)}
+						{state.folderWaits && (
+							<p role="status" className="m-0 mb-2 px-1 text-meta text-muted-foreground">
+								<WholeWords text={t("work.new.folderWaits")} />
+							</p>
 						)}
 						<WorkNewRecovery
 							state={state}

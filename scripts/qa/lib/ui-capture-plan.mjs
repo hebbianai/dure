@@ -29,8 +29,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-new": {
     page: "scripts/qa/work-new.fixture.html",
     viewport: { width: 1100, height: 760 },
-    scenes: ["empty", "project", "menu", "narrow", "name", "name-narrow", "limit", "failed"],
-    about: "Work New with the shared composer, its run menu, a narrow pane, the agent's name being edited, a limited account, and a start that failed",
+    scenes: ["empty", "project", "menu", "narrow", "name", "name-narrow", "limit", "failed", "waits", "waits-narrow"],
+    about: "Work New with the shared composer, its run menu, a narrow pane, the agent's name being edited, a limited account, a start that failed, and one that waits about its folder",
   },
   "agent-start-line": {
     page: "scripts/qa/agent-start-line.fixture.html",
@@ -128,8 +128,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-failed-start": {
     page: "scripts/qa/work-failed-start.fixture.html",
     viewport: { width: 900, height: 520 },
-    scenes: ["failed", "cut", "retrying", "remove", "menu", "ended", "narrow"],
-    about: "An agent whose start failed: its row in the Work list, and why over its conversation's box with Try again and Remove",
+    scenes: ["failed", "cut", "retrying", "remove", "menu", "ended", "narrow", "waits", "waits-narrow"],
+    about: "An agent whose start failed: its row in the Work list, and why over its conversation's box with Try again and Remove; one that waits about its folder",
   },
   "work-secret": {
     page: "scripts/qa/work-secret.fixture.html",

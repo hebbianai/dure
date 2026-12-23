@@ -3,10 +3,11 @@
 // how long and what its program reports, where they are known; that its
 // Host has had no sign of it for long; the wait; that its session ended; or
 // that this window can't reach it.
-import { ChevronRight, TriangleAlert } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { createContext, useContext } from "react";
 import { Button } from "@/components/ui/button";
 import { TextShimmer } from "@/components/ui/text-shimmer";
+import { WaitBar } from "@/components/team/WaitBar";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { useIndexedAgent } from "@/components/agents/useAgentIndex";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
@@ -45,13 +46,6 @@ function Quote({ message, emphasis = false }: { message: string | undefined; emp
 }
 
 const LINE = "flex min-w-0 items-baseline gap-2 text-[0.85em] text-muted-foreground";
-const WAIT_BAR = "flex w-full min-w-0 items-center gap-2.5 rounded-lg border px-3 py-2 text-xs text-foreground";
-const WAIT_TONE = {
-	attention: "border-status-warn/45 bg-status-warn/12",
-	danger: "border-status-error/45 bg-status-error/12",
-} as const;
-const WAIT_BUTTON =
-	"group/agent-wait cursor-pointer text-left transition-colors hover:border-status-warn/65 hover:bg-status-warn/18 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-status-warn/50";
 
 const Dot = () => (
 	<span aria-hidden="true" className="shrink-0">
@@ -63,12 +57,14 @@ const Dot = () => (
 export function AgentWaitBar({ display, reported }: { display: AgentDisplayState; reported?: string }) {
 	const openWork = useContext(OpenAgentWork);
 	const isDanger = AGENT_STATUS_MARK[display].tone === "danger";
-	const tone = isDanger ? "danger" : "attention";
 	const accent = isDanger ? "text-status-error" : "text-status-warn";
 	const canOpenWork = Boolean(openWork && isWorkAttentionState(display));
-	const body = (
-		<>
-			<TriangleAlert aria-hidden="true" className={cn("size-4 shrink-0", accent)} />
+	return (
+		<WaitBar
+			slot="team-agent-now"
+			tone={isDanger ? "danger" : "attention"}
+			action={canOpenWork && openWork ? { label: t("work.conversation.showWork"), run: () => openWork(display) } : undefined}
+		>
 			<span className="flex min-w-0 flex-1 items-baseline gap-1.5">
 				<span className={cn("shrink-0 font-semibold", accent)}>
 					{t(AGENT_STATUS_MARK[display].labelKey)}
@@ -84,26 +80,7 @@ export function AgentWaitBar({ display, reported }: { display: AgentDisplayState
 					<ChevronRight className="size-3.5" />
 				</span>
 			)}
-		</>
-	);
-	return (
-		<div data-slot="team-agent-now" className="shrink-0 px-2.5 pt-1 pb-1.5 @2xl/chat:px-4">
-			{canOpenWork && openWork ? (
-				<button
-					type="button"
-					data-tone={tone}
-					aria-label={t("work.conversation.showWork")}
-					className={cn(WAIT_BAR, WAIT_TONE.attention, WAIT_BUTTON)}
-					onClick={() => openWork(display)}
-				>
-					{body}
-				</button>
-			) : (
-				<div role="status" data-tone={tone} className={cn(WAIT_BAR, WAIT_TONE[tone])}>
-					{body}
-				</div>
-			)}
-		</div>
+		</WaitBar>
 	);
 }
 

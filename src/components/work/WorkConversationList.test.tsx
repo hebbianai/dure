@@ -136,6 +136,17 @@ describe("a Work row whose agent never started (#3532)", () => {
 		expect(retry).toHaveBeenCalledExactlyOnceWith("lost", "local");
 	});
 
+	it("says it waits for the person's answer about its folder (#3460)", () => {
+		listed.rows = [{ ...row("held", 0), waits: true, startWaits: true }, row("fine", 0)];
+		useFailedStarts.setState({ waits: new Map([["held", { agentId: "held", name: "held" }]]) });
+		render(<WorkConversationList />);
+		const button = screen.getByText(t("work.conversations.folderWaits")).closest("button") as HTMLButtonElement;
+		expect(button.textContent).toContain("held");
+		expect(button.querySelector<HTMLElement>("[data-agent-tone]")?.dataset.agentTone).toBe("attention");
+		expect(screen.queryByText("held says")).toBeNull();
+		expect(screen.queryByRole("button", { name: t("common.retry") })).toBeNull();
+	});
+
 	it("says no message waits once nothing can go on with it", () => {
 		listed.rows = [row("lost", 0)];
 		useFailedStarts.setState({ starts: new Map([["lost", { onlyRemove: true } as FailedStart]]) });
