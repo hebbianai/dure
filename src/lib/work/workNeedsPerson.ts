@@ -4,27 +4,24 @@
 // its team line and Spaces read the needs-person authority itself
 // (`needsPersonOf`), so they keep an exit's notice with Resume.
 import type { NeedsPerson, NeedsPersonMap } from "@/lib/agents/needsPerson";
-import { newestIsReaders, recentAgent } from "@/lib/team/recentConversations";
+import { readerMessageWaits, recentAgent } from "@/lib/team/recentConversations";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import { agentKey, type ListDirect, partyAgentId } from "@/lib/work/conversationList";
 
 /** Whether a need holds the agent's Work row, and the counts, for the
  * person. Every need does but an exit its Host recorded, which holds them
- * only while the person's own message is the newest in their conversation
- * with it (`messageWaits`): the one the exit cut off. Where the agent's own
- * words came last, nothing the person asked was lost: its row reads "Exited
+ * only while the person's message waits. Otherwise the row reads "Exited
  * unexpectedly" with the plain ended look and stands by its time. */
 export function needsPersonOnWork(need: Pick<NeedsPerson, "reason"> | undefined, messageWaits: boolean): boolean {
 	return need !== undefined && (need.reason !== "unexpected_exit" || messageWaits);
 }
 
-/** The agents whose conversation with the person ends with the person's own
- * words, by agent id, as the needs-person map keys them. */
+/** The agents a message waits for, keyed as in the needs-person map. */
 export function messageWaitsOn(conversations: readonly TeamRecentConversation[]): ReadonlySet<string> {
 	const on = new Set<string>();
 	for (const row of conversations) {
 		const agentId = recentAgent(row)?.agentId;
-		if (agentId !== undefined && newestIsReaders(row)) on.add(agentId);
+		if (agentId !== undefined && readerMessageWaits(row)) on.add(agentId);
 	}
 	return on;
 }
@@ -45,7 +42,7 @@ export function waitingStarts(
 		if (agentId === undefined || listed.has(agentId)) continue;
 		const key = agentKey(row.source.profile, agentId);
 		const start = starts.get(key);
-		if (start && !start.onlyRemove && newestIsReaders(row)) waiting.set(key, { agentId, sinceMs: row.newest.atMs });
+		if (start && !start.onlyRemove && readerMessageWaits(row)) waiting.set(key, { agentId, sinceMs: row.newest.atMs });
 	}
 	return waiting;
 }

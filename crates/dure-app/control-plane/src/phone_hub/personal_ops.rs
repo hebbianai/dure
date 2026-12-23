@@ -116,6 +116,9 @@ pub(super) async fn serve(
             };
             if let Decided::Done(Answer::Recent(page)) = &mut asked {
                 personal_direct::name_parties(state, &opened, page).await?;
+                if request.agent.is_none() {
+                    super::personal_delivery::annotate_recent(state, &opened, page).await?;
+                }
             }
             if let Decided::Done(Answer::Messages(page)) = &mut asked {
                 super::personal_delivery::annotate(state, &opened, page).await?;
@@ -166,20 +169,12 @@ pub(super) async fn serve(
         WATCH => {
             let request: WatchRequest = parse(body)?;
             let (opened, home) = opened(state, given).await?;
+            let mut updates = state.phone_hub.personal_progress.changes();
+            let invalidated_at = *updates.borrow_and_update();
             let watched = tokio::select! {
-                watched = opened.watch(&home, request.cursor.clone(), request.limit, WATCH_WAIT) => watched,
-                changed = super::personal_delivery::changed(state) => {
+                watched = opened.watch(&home, request.cursor.clone(), request.limit, WATCH_WAIT, invalidated_at) => watched,
+                changed = super::personal_delivery::changed(state, &mut updates) => {
                     changed?;
-                    let mut asked = opened.ask(&home, Who::Person { present: BTreeSet::new() }, Query::Watch {
-                        cursor: request.cursor,
-                        limit: request.limit,
-                    }).await;
-                    if let Ok(Decided::Done(Answer::Watched(watched))) = &mut asked {
-                        watched.gap = true;
-                    }
-                    asked
-                }
-                () = super::personal_progress::changed(state) => {
                     let mut asked = opened.ask(&home, Who::Person { present: BTreeSet::new() }, Query::Watch {
                         cursor: request.cursor,
                         limit: request.limit,

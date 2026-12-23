@@ -497,7 +497,7 @@ async fn the_hosted_organizations_operations_never_reach_the_personal_workspace(
     );
 }
 
-async fn watch(state: &ServiceState, cursor: Option<&Value>) -> Value {
+pub(super) async fn watch(state: &ServiceState, cursor: Option<&Value>) -> Value {
     let mut body = json!({ "schemaVersion": 1, "limit": 50 });
     if let Some(cursor) = cursor {
         body["cursor"] = cursor.clone();

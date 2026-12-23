@@ -74,8 +74,7 @@ impl Opened {
         home: HomeId,
         agent: AgentRef,
     ) -> Result<Vec<dure_team::conversation::Message>, PersonalError> {
-        let person = self.person.clone();
-        let owner = person.clone();
+        let owner = self.person.clone();
         let conversation = self
             .look(move |facts| {
                 let principal = facts.agent_principal(&home, &agent)?;
@@ -89,9 +88,23 @@ impl Opened {
             .reply_status(conversation.clone())
             .await?
             .map_or(0, |status| status.answered);
+        self.reply_inputs(conversation, answered, Range::Latest, 200)
+            .await
+    }
+
+    /// The person's unanswered messages in one page. A partial automatic
+    /// reply can itself fall after the cutoff, so skip the agent's posts.
+    pub(crate) async fn reply_inputs(
+        &self,
+        conversation: ResourceId,
+        answered: u64,
+        range: Range,
+        limit: usize,
+    ) -> Result<Vec<Message>, PersonalError> {
+        let person = self.person.clone();
         self.look(move |facts| {
             facts
-                .messages(&conversation, Among::All, Range::Latest, 200)
+                .messages(&conversation, Among::All, range, limit)
                 .into_iter()
                 .filter(|message| {
                     message.author == person
