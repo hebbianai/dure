@@ -14,6 +14,7 @@ import { askAboutPhone } from "@/lib/settings/settingsBus";
 import { formatMoment } from "@/lib/ui/moment";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import { cn } from "@/lib/utils";
+import { isMainWindow } from "@/lib/workspace/window/windows";
 
 /** When a phone used its one-time code. Phones give themselves the same name,
  *  so this is what tells two of them, or a stranger's, apart. */

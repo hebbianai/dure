@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readdirSync, readFileSync } from "node:fs";
 import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DeviceList } from "@/components/settings/PairedDeviceList";
@@ -190,15 +191,13 @@ describe("the phones that wait", () => {
 /** An agent reaches a pane through the actions that pane declares, and nothing
  * else in the window. */
 it("only the card gives the answer, and it declares no action for an agent", () => {
-	const sources = import.meta.glob<string>(["/src/**/*.{ts,tsx}", "!/src/**/*.test.*"], {
-		eager: true,
-		import: "default",
-		query: "?raw",
-	});
+	const files = readdirSync("src", { recursive: true, encoding: "utf8" })
+		.map((file) => `src/${file.replaceAll("\\", "/")}`)
+		.filter((file) => /\.tsx?$/.test(file) && !/\.test\./.test(file));
 	const naming = (what: string) =>
-		Object.keys(sources).filter((file) => sources[file]?.includes(what));
-	const card = "/src/components/settings/PhoneAnswersCard.tsx";
+		files.filter((file) => readFileSync(file, "utf8").includes(what));
+	const card = "src/components/settings/PhoneAnswersCard.tsx";
 	expect(naming("hubPhoneAnswers(")).toEqual([card]);
-	expect(naming("hub_phone_answers")).toEqual(["/src/lib/ipc/system.ts"]);
-	expect(sources[card]).not.toMatch(/paneAction/i);
+	expect(naming("hub_phone_answers")).toEqual(["src/lib/ipc/system.ts"]);
+	expect(readFileSync(card, "utf8")).not.toMatch(/paneAction/i);
 });
