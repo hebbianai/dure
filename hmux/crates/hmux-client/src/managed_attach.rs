@@ -72,6 +72,14 @@ impl ManagedSessionAttacher {
         self
     }
 
+    /// The catalog of the root this attacher's broker resolves sessions in.
+    pub(crate) fn catalog(&self) -> Result<LocalSessionCatalog, ClientError> {
+        match &self.discovery_root {
+            Some(root) => Ok(LocalSessionCatalog::new(root)),
+            None => LocalSessionCatalog::from_environment(),
+        }
+    }
+
     pub fn attach(
         &self,
         request: ManagedAttachRequest,
