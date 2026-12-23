@@ -18,9 +18,9 @@ export function FolderQuestionPhones({ waiting }: { waiting: readonly FolderQues
 				folder: visiblePath(folder),
 				agent: agentName,
 			}),
-		);
+		).catch((error) => console.error("[folder trust]", error));
 		return () => {
-			listening.then((stop) => stop()).catch(() => {});
+			void listening.then((stop) => stop?.());
 		};
 	}, []);
 	return null;
