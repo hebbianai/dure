@@ -6,7 +6,7 @@
 //! whatever else the output carries: never another user's ports.
 
 use crate::error::SshTransportError;
-use crate::exec::execute_bounded_with_input_over_ssh;
+use crate::exec::{ExecBudget, execute_bounded_with_input_over_ssh};
 use crate::session::SshExecConfig;
 use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -64,7 +64,12 @@ pub fn list_listening_ports_over_ssh(
     timeout: Duration,
 ) -> Result<Vec<ListeningPort>, SshTransportError> {
     config.command = LISTING_COMMAND.to_string();
-    let output = execute_bounded_with_input_over_ssh(config, LISTING_SCRIPT.as_bytes(), timeout)?;
+    config.connect_timeout = config.connect_timeout.min(timeout);
+    let output = execute_bounded_with_input_over_ssh(
+        config,
+        LISTING_SCRIPT.as_bytes(),
+        ExecBudget::lasting(timeout),
+    )?;
     if output.exit_status != 0 {
         return Err(SshTransportError::PortsUnlisted {
             detail: format!(

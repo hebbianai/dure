@@ -1,7 +1,7 @@
 //! Bounded SSH host-key observation without authentication or an exec channel.
 
 use crate::error::SshTransportError;
-use crate::session::{SshEndpoint, client_config};
+use crate::session::{KEEPALIVE_INTERVAL, SshEndpoint, client_config};
 use russh::keys::{HashAlg, PublicKeyOrCertificate};
 use std::io;
 use std::sync::{Arc, Mutex};
@@ -110,7 +110,7 @@ fn observe_blocking(
 async fn observe(endpoint: &SshEndpoint) -> Result<ObservedHostKey, SshTransportError> {
     let observed = Arc::new(Mutex::new(None));
     let result = russh::client::connect(
-        client_config(&[]),
+        client_config(&[], KEEPALIVE_INTERVAL),
         (endpoint.host.as_str(), endpoint.port),
         Observer {
             observed: Arc::clone(&observed),

@@ -141,12 +141,20 @@ fn key_exchanges() -> Vec<kex::Name> {
     exchanges
 }
 
+/// How often a quiet connection is asked whether it is still there, unless its
+/// config says otherwise. It ends when the question after the third without an
+/// answer is due.
+pub(crate) const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
+
 /// A client that asks for host keys of `known_types` first.
-pub(crate) fn client_config(known_types: &[String]) -> Arc<russh::client::Config> {
+pub(crate) fn client_config(
+    known_types: &[String],
+    keepalive_interval: Duration,
+) -> Arc<russh::client::Config> {
     Arc::new(russh::client::Config {
         // A phone's connection dies quietly. Without keepalives a session that
         // has already gone away stays open until a write eventually fails.
-        keepalive_interval: Some(Duration::from_secs(30)),
+        keepalive_interval: Some(keepalive_interval),
         keepalive_max: 3,
         preferred: russh::Preferred {
             kex: Cow::Owned(key_exchanges()),
@@ -588,6 +596,9 @@ pub struct SshExecConfig {
     /// because a deployment may install it under a path.
     pub command: String,
     pub connect_timeout: Duration,
+    /// How often a quiet connection is asked whether it is still there. What
+    /// runs over it ends after four times this without an answer.
+    pub keepalive_interval: Duration,
     /// How long a writer waits for a stalled channel to drain before giving
     /// up. `None` waits forever. Bounding it is safe here in a way that
     /// `SO_SNDTIMEO` is not: the wait happens before a frame is admitted, so
@@ -648,6 +659,7 @@ impl SshExecConfig {
             host_key,
             command: DEFAULT_GATEWAY_COMMAND.to_string(),
             connect_timeout: Duration::from_secs(20),
+            keepalive_interval: KEEPALIVE_INTERVAL,
             write_admission_timeout: None,
             still_wanted: StillWanted::default(),
             gateway: GatewayRequest::default(),
@@ -744,6 +756,9 @@ pub(crate) struct ExecChannel {
 /// opened at all says something about the connection; an exec the server
 /// refused says something about the box.
 pub(crate) enum OpenExecError {
+    /// The server takes no more sessions on this connection (`MaxSessions`).
+    /// What runs on it already goes on.
+    Full(SshTransportError),
     ChannelOpen(SshTransportError),
     Exec(SshTransportError),
 }
@@ -752,19 +767,16 @@ pub(crate) async fn open_exec(
     session: &Handle<ClientHandler>,
     config: &SshExecConfig,
 ) -> Result<ExecChannel, OpenExecError> {
-    let channel = open_exec_channel(session, config)
-        .await
-        .map_err(OpenExecError::ChannelOpen)?;
+    let (mut read, write) = open_exec_channel(session, config).await?;
 
     // No `request_pty`, and that is a precondition rather than an omission. A
     // PTY would put a line discipline between the gateway and this stream:
     // ONLCR would rewrite \n inside a frame payload, ^C would be interpreted
     // rather than delivered, and the 8-bit-clean byte stream the frame codec
     // requires would be gone. An exec channel without a PTY is a raw pipe.
-    let (channel, events) = start_exec(channel, config)
+    let events = start_exec(&mut read, &write, config)
         .await
         .map_err(OpenExecError::Exec)?;
-    let (read, write) = channel.split();
     Ok(ExecChannel {
         reader: RusshChannelReader { read },
         writer: RusshChannelWriter::new(write),
@@ -835,7 +847,7 @@ async fn connect_as(
     let connected = match proxy {
         None => {
             russh::client::connect(
-                client_config(&config.host_key.known_types),
+                client_config(&config.host_key.known_types, config.keepalive_interval),
                 (
                     destination.endpoint.host.as_str(),
                     destination.endpoint.port,
@@ -849,7 +861,7 @@ async fn connect_as(
             match proxy.into_async() {
                 Ok(stream) => {
                     let connecting = russh::client::connect_stream(
-                        client_config(&config.host_key.known_types),
+                        client_config(&config.host_key.known_types, config.keepalive_interval),
                         stream,
                         handler,
                     );
@@ -1038,28 +1050,37 @@ async fn open_route(
     .map_err(|error| SshTransportError::runtime(io::Error::other(error)))?
 }
 
-async fn open_exec_channel(
+pub(crate) async fn open_exec_channel(
     session: &Handle<ClientHandler>,
     config: &SshExecConfig,
-) -> Result<russh::Channel<Msg>, SshTransportError> {
-    session
-        .channel_open_session()
-        .await
-        .map_err(|error| SshTransportError::Exec {
-            command: config.command.clone(),
-            detail: error.to_string(),
-        })
+) -> Result<(ChannelReadHalf, ChannelWriteHalf<Msg>), OpenExecError> {
+    match session.channel_open_session().await {
+        Ok(channel) => Ok(channel.split()),
+        Err(error) => {
+            let failure = SshTransportError::Exec {
+                command: config.command.clone(),
+                detail: error.to_string(),
+            };
+            Err(match error {
+                russh::Error::ChannelOpenFailure(_) => OpenExecError::Full(failure),
+                _ => OpenExecError::ChannelOpen(failure),
+            })
+        }
+    }
 }
 
-async fn start_exec(
-    mut channel: russh::Channel<Msg>,
+/// Starts the configured command on a channel, and returns what arrived before
+/// the server confirmed it.
+pub(crate) async fn start_exec(
+    read: &mut ChannelReadHalf,
+    write: &ChannelWriteHalf<Msg>,
     config: &SshExecConfig,
-) -> Result<(russh::Channel<Msg>, Vec<ChannelEvent>), SshTransportError> {
+) -> Result<Vec<ChannelEvent>, SshTransportError> {
     if let Err(given_up) = config.still_wanted.or_refuse() {
-        let _ = channel.close().await;
+        let _ = write.close().await;
         return Err(given_up);
     }
-    channel
+    write
         .exec(true, config.command.as_bytes())
         .await
         .map_err(|error| SshTransportError::Exec {
@@ -1069,10 +1090,10 @@ async fn start_exec(
 
     let mut events = Vec::new();
     loop {
-        let Some(message) = channel.wait().await else {
-            return Err(SshTransportError::Exec {
-                command: config.command.clone(),
-                detail: "the channel closed before the command started".to_string(),
+        let Some(message) = read.wait().await else {
+            // It was sent, so it may have started all the same.
+            return Err(SshTransportError::CommandLost {
+                detail: "the channel closed before the server confirmed the command".to_string(),
             });
         };
         match message {
@@ -1094,119 +1115,10 @@ async fn start_exec(
         }
     }
 
-    Ok((channel, events))
+    Ok(events)
 }
 
-pub(crate) async fn execute_bounded(
-    config: &SshExecConfig,
-    input: &[u8],
-    maximum_output_bytes: usize,
-    deadline: Instant,
-) -> Result<(Vec<u8>, Vec<u8>, u32), SshTransportError> {
-    let session = connect_authenticated(config, deadline).await?;
-    let channel = open_exec_channel(&session, config).await?;
-    let (mut channel, prelude) = start_exec(channel, config).await?;
-    if !input.is_empty() {
-        channel
-            .data(input)
-            .await
-            .map_err(|error| SshTransportError::Exec {
-                command: config.command.clone(),
-                detail: format!("the command's input could not be sent: {error}"),
-            })?;
-    }
-    // EOF after the input, so a command never waits for bytes that can never
-    // arrive (a forced command included). It is best-effort: a fast command
-    // may have already closed the channel after publishing its complete
-    // result, and the exit-status/stream events below remain the authority
-    // for that outcome.
-    let _ = channel.eof().await;
-    let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-    let mut exit_status = None;
-
-    for event in prelude {
-        collect_exec_event(
-            event,
-            &mut stdout,
-            &mut stderr,
-            &mut exit_status,
-            maximum_output_bytes,
-            &config.command,
-        )?;
-    }
-    loop {
-        let event = match channel.wait().await {
-            Some(message) => classify(message),
-            None => Some(ChannelEvent::Ended),
-        };
-        let Some(event) = event else {
-            continue;
-        };
-        let ended = matches!(event, ChannelEvent::Ended);
-        collect_exec_event(
-            event,
-            &mut stdout,
-            &mut stderr,
-            &mut exit_status,
-            maximum_output_bytes,
-            &config.command,
-        )?;
-        if ended {
-            break;
-        }
-    }
-    let status = exit_status.ok_or_else(|| SshTransportError::Exec {
-        command: config.command.clone(),
-        detail: "the remote command closed without an exit status".to_string(),
-    })?;
-    drop(session);
-    Ok((stdout, stderr, status))
-}
-
-fn collect_exec_event(
-    event: ChannelEvent,
-    stdout: &mut Vec<u8>,
-    stderr: &mut Vec<u8>,
-    exit_status: &mut Option<u32>,
-    maximum_output_bytes: usize,
-    command: &str,
-) -> Result<(), SshTransportError> {
-    match event {
-        ChannelEvent::Data(bytes) => append_bounded(stdout, &bytes, "stdout", maximum_output_bytes),
-        ChannelEvent::Diagnostic(bytes) | ChannelEvent::Signalled(bytes) => {
-            append_bounded(stderr, &bytes, "stderr", maximum_output_bytes)
-        }
-        ChannelEvent::Exited(status) => {
-            if exit_status.replace(status).is_some() {
-                return Err(SshTransportError::Exec {
-                    command: command.to_string(),
-                    detail: "the remote command reported multiple exit statuses".to_string(),
-                });
-            }
-            Ok(())
-        }
-        ChannelEvent::EndOfData | ChannelEvent::Ended => Ok(()),
-    }
-}
-
-fn append_bounded(
-    destination: &mut Vec<u8>,
-    bytes: &[u8],
-    stream: &'static str,
-    maximum_output_bytes: usize,
-) -> Result<(), SshTransportError> {
-    if bytes.len() > maximum_output_bytes.saturating_sub(destination.len()) {
-        return Err(SshTransportError::OutputLimit {
-            stream,
-            maximum_bytes: maximum_output_bytes,
-        });
-    }
-    destination.extend_from_slice(bytes);
-    Ok(())
-}
-
-fn classify(message: ChannelMsg) -> Option<ChannelEvent> {
+pub(crate) fn classify(message: ChannelMsg) -> Option<ChannelEvent> {
     match message {
         ChannelMsg::Data { data } => Some(ChannelEvent::Data(data.to_vec())),
         // Stream 2 only. Any other extended stream is not something an Hmux
@@ -1440,7 +1352,7 @@ mod tests {
 
     #[test]
     fn russh_and_openssh_share_one_host_key_preference() {
-        let config = client_config(&[]);
+        let config = client_config(&[], KEEPALIVE_INTERVAL);
         let (sha_1, asked): (Vec<_>, Vec<_>) = HOST_KEY_ALGORITHMS
             .iter()
             .partition(|algorithm| algorithm.as_ref() == "ssh-rsa");
@@ -1466,7 +1378,7 @@ mod tests {
     fn a_host_is_asked_first_for_the_key_types_it_is_known_by() {
         let asked = |known: &[&str]| {
             let known = known.iter().map(|known| (*known).to_string());
-            client_config(&known.collect::<Vec<_>>())
+            client_config(&known.collect::<Vec<_>>(), KEEPALIVE_INTERVAL)
                 .preferred
                 .key
                 .iter()

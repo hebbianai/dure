@@ -79,16 +79,15 @@ pub enum SshTransportError {
     Authentication { user: String, agent: Option<String> },
     /// The session opened but the exec request did not.
     Exec { command: String, detail: String },
+    /// The command started, and what became of it is not known.
+    CommandLost { detail: String },
     /// A phase did not finish inside its budget.
     Timeout {
         phase: &'static str,
         after: Duration,
     },
-    /// A bounded diagnostic command exceeded its fixed stdout/stderr budget.
-    OutputLimit {
-        stream: &'static str,
-        maximum_bytes: usize,
-    },
+    /// A command printed more than its caller takes, on both streams together.
+    OutputLimit { maximum_bytes: usize },
     /// The Host's listening ports could not be read there.
     PortsUnlisted { detail: String },
     /// The Host's SSH server would not open a connection to `to` for a
@@ -294,16 +293,16 @@ impl fmt::Display for SshTransportError {
             Self::Exec { command, detail } => {
                 write!(formatter, "the host refused to run `{command}`: {detail}")
             }
+            Self::CommandLost { detail } => {
+                write!(formatter, "the remote command did not finish: {detail}")
+            }
             Self::Timeout { phase, after } => write!(
                 formatter,
                 "the SSH transport gave up during {phase} after {after:?}"
             ),
-            Self::OutputLimit {
-                stream,
-                maximum_bytes,
-            } => write!(
+            Self::OutputLimit { maximum_bytes } => write!(
                 formatter,
-                "the remote command exceeded the {stream} limit of {maximum_bytes} bytes"
+                "the remote command printed more than {maximum_bytes} bytes"
             ),
             // The code says what failed; the detail says why.
             Self::PortsUnlisted { detail } => formatter.write_str(detail),
@@ -410,6 +409,7 @@ impl SshTransportError {
             Self::KnownHosts { .. } => "hmux_ssh_host_trust_unavailable",
             Self::Authentication { .. } => "hmux_ssh_authentication_refused",
             Self::Exec { .. } => "hmux_ssh_exec_refused",
+            Self::CommandLost { .. } => "hmux_ssh_command_lost",
             Self::Timeout { .. } => "hmux_ssh_timed_out",
             Self::NotWanted => "hmux_ssh_not_wanted",
             Self::OutputLimit { .. } => "hmux_ssh_output_too_large",

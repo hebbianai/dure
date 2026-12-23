@@ -46,6 +46,15 @@ impl SshTargetRequest {
         Ok(self.ssh_options())
     }
 
+    /// [`Self::checkout_options`] for what a phone asks for there.
+    #[cfg(unix)]
+    pub(crate) fn phone_options(&self) -> Result<super::SshOptions, String> {
+        Ok(super::SshOptions {
+            for_phone: true,
+            ..self.checkout_options()?
+        })
+    }
+
     pub(crate) fn ssh_options(&self) -> super::SshOptions {
         super::SshOptions {
             host: self.host.clone(),
@@ -55,7 +64,7 @@ impl SshTargetRequest {
             secret_id: self.secret_id.clone(),
             password: None,
             key_path: self.key_path.clone(),
-            passphrase: None,
+            for_phone: false,
             host_key_fingerprints: self.host_key_fingerprints.clone(),
             ssh_config_alias: self.ssh_config_alias.clone(),
             known_hosts_name: self.known_hosts_name.clone(),
@@ -124,7 +133,7 @@ mod tests {
         assert_eq!(options.host_key_fingerprints, target.host_key_fingerprints);
         assert_eq!(options.ssh_config_alias, None);
         assert!(options.password.is_none());
-        assert!(options.passphrase.is_none());
+        assert!(!options.for_phone);
     }
 
     #[test]

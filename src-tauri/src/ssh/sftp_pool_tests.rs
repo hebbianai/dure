@@ -89,7 +89,12 @@ fn sftp_work_replaces_a_parked_connection_that_went_away() {
 
     // The same holds when the parked session is reused by project lookup,
     // the step `dure runs open` takes to register the Run's remote project.
-    assert_eq!(relay.drop_connections(), 1, "one parked session");
+    // Its command has a connection of its own.
+    assert_eq!(
+        relay.drop_connections(),
+        2,
+        "one parked session and the commands' connection"
+    );
     let project = directory::project(&options, &repository).unwrap();
     assert_eq!(project.path, repository);
     println!("SSH pool SFTP: dead parked sessions were replaced by fresh connections");

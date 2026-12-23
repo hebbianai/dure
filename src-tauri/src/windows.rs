@@ -226,7 +226,7 @@ fn ssh_exec_once(
     budget: Option<crate::ssh::ExecBudgetName>,
 ) -> Result<crate::ssh::ExecResult, String> {
     let budget = budget.map_or(
-        crate::ssh::ExecBudget::DEFAULT,
+        crate::ssh::DEFAULT_BUDGET,
         crate::ssh::ExecBudgetName::budget,
     );
     crate::ssh::exec_once_within(&opts, &cmd, stdin.as_deref(), budget)

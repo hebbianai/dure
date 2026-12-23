@@ -10,7 +10,8 @@ use super::refusal::ssh_host_refusal;
 use super::route::{saved_alias, saved_host, Local, RouteLearned, SshConfigAliasHost};
 use super::target::SshTargetRequest;
 use super::trust::KeyQuestion;
-use super::{connect_from, exec_on, known_hosts, SshOptions};
+use super::command::exec_from;
+use super::{connect_from, known_hosts, SshOptions, DEFAULT_BUDGET};
 use crate::remote_hmux::{build_config_from, hub_config_from};
 use dure_phone_hub::permission::PhonePermission;
 use hmux_client::gateway_invocation::gateway_invocation_for;
@@ -323,7 +324,7 @@ impl Lab {
             secret_id: None,
             password: None,
             key_path: Some(self.path("client_key").display().to_string()),
-            passphrase: None,
+            for_phone: false,
             host_key_fingerprints: Vec::new(),
             ssh_config_alias: alias.map(str::to_string),
             known_hosts_name: None,
@@ -369,8 +370,16 @@ impl Lab {
     }
 
     fn run(&self, opts: &SshOptions) -> Result<String, String> {
-        let session = connect_from(opts, &self.local())?;
-        Ok(exec_on(&session, "printf routed")?.stdout)
+        let mut channel = connect_from(opts, &self.local())?.channel_session().unwrap();
+        channel.exec("printf routed").unwrap();
+        let mut said = String::new();
+        std::io::Read::read_to_string(&mut channel, &mut said).unwrap();
+        Ok(said)
+    }
+
+    /// The same as a command of the app: a channel on the shared connection.
+    fn run_command(&self, opts: &SshOptions) -> Result<String, String> {
+        exec_from(opts, &self.local(), "printf routed", DEFAULT_BUDGET).map(|said| said.stdout)
     }
 
     /// The logins sshd has logged. The listener hands each connection to a
@@ -557,6 +566,45 @@ fn a_host_trusted_for_remote_hmux_is_trusted_by_every_libssh2_connection() {
         };
         assert_eq!(lab.run(&handed).unwrap(), "routed");
     }
+}
+
+/// A command finds the keys to hold a Host to where libssh2 does, and is
+/// refused with the same words.
+#[test]
+fn a_command_is_pinned_as_a_libssh2_connection_is() {
+    let lab = Lab::start();
+    let endpoint = format!("[127.0.0.1]:{}", lab.port);
+    let hosts = [lab.direct(), aliased(&lab, "db.lab")];
+    let refused = |state: &str| {
+        for opts in &hosts {
+            let libssh2 = lab.run(opts).unwrap_err();
+            let command = lab.run_command(opts).unwrap_err();
+            assert_eq!(
+                command,
+                libssh2.trim_start_matches("ssh host key rejected: "),
+                "{state}"
+            );
+        }
+        assert_eq!(lab.logins(), 0, "{state}: credentials were offered");
+    };
+    refused("nothing on file");
+    // Also no jump host is passed that `ssh` would refuse.
+    lab.trust(&[(&endpoint, "other_key")]);
+    refused("another key on file");
+
+    lab.trust(&[(&endpoint, "host_key"), ("db-trust", "host_key")]);
+    for opts in &hosts {
+        assert_eq!(lab.run_command(opts).unwrap(), "routed");
+    }
+    let handed = SshOptions {
+        host_key_fingerprints: vec![lab.pin("other_key")],
+        ..lab.direct()
+    };
+    let refusal = lab.run_command(&handed).unwrap_err();
+    assert!(
+        refusal.contains("offered an SSH host key that is not trusted for it"),
+        "{refusal}"
+    );
 }
 
 /// The server has an ed25519 key as well, which a client asks for first by
@@ -1266,9 +1314,13 @@ fn two_nodes_under_one_known_hosts_name_are_two_machines() {
 
         configure_named(&lab, "127.0.0.1", moved.port, "pool");
         let logins = moved.logins();
+        // Another order of the keys is another login, not the connection above:
+        // what is still open stays with the machine it reached.
+        let mut asked_anew = pool();
+        asked_anew.reverse();
         for refusal in [
             lab.run(&opts).unwrap_err(),
-            lab.run_russh(&opts, pool()).unwrap_err(),
+            lab.run_russh(&opts, asked_anew).unwrap_err(),
         ] {
             assert!(refusal.contains("now leads to"), "{refusal}");
         }
