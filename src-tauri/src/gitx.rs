@@ -3,8 +3,43 @@ use std::process::Command;
 
 use crate::shell_words;
 use dure_app::worktree_directory_name;
-use hebbian_bounded_process::without_console;
+use hebbian_bounded_process::without_console_window;
 use serde::{Deserialize, Serialize};
+
+/// The name that stands in for an askpass program when the person named none.
+/// It is no program, so ssh refuses a question instead of asking it.
+#[cfg(any(windows, test))]
+const NO_ASKPASS_PROGRAM: &str = "no-askpass-program";
+
+/// What a git on a console nobody sees is told, given the askpass program the
+/// person named, if any. A question asked on that console would wait for
+/// good, so git asks none on a terminal, and ssh asks through an askpass
+/// program only. The ssh that comes with Windows still goes to its console
+/// unless a program is named, so one always is.
+#[cfg(any(windows, test))]
+fn unseen_git_environment(
+    own_askpass: Option<std::ffi::OsString>,
+) -> [(&'static str, std::ffi::OsString); 3] {
+    [
+        ("GIT_TERMINAL_PROMPT", "0".into()),
+        ("SSH_ASKPASS_REQUIRE", "force".into()),
+        (
+            "SSH_ASKPASS",
+            own_askpass.unwrap_or_else(|| NO_ASKPASS_PROGRAM.into()),
+        ),
+    ]
+}
+
+/// How the app starts git on Windows; elsewhere this changes nothing. Git
+/// gets no console window: one would come to the front and take the keys at
+/// every command (#3742). Nobody sees the console it has instead, so a
+/// question fails at once with git's or ssh's own words, as it does where the
+/// app has no terminal.
+pub(crate) fn unseen(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    command.envs(unseen_git_environment(std::env::var_os("SSH_ASKPASS")));
+    without_console_window(command)
+}
 
 /// Child Git commands must not inherit repository-routing variables from the
 /// process that launched Dure. In particular, linked-worktree test runners can
@@ -69,7 +104,7 @@ pub(crate) fn run_git(repo: &str, args: &[&str]) -> Result<String, String> {
     let mut command = Command::new("git");
     command.arg("-C").arg(repo).args(args);
     scrub_git_environment(&mut command);
-    let out = without_console(&mut command)
+    let out = unseen(&mut command)
         .output()
         .map_err(|e| format!("git: {e}"))?;
     if !out.status.success() {
@@ -98,7 +133,7 @@ pub struct ExecOut {
 pub fn exec(repo: &str, args: &[String]) -> ExecOut {
     let mut command = Command::new("git");
     command.arg("-C").arg(repo).args(args);
-    match without_console(&mut command).output() {
+    match unseen(&mut command).output() {
         Ok(out) => ExecOut {
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
@@ -524,7 +559,7 @@ fn ignored_names(dir: &str, names: &[String]) -> std::collections::HashSet<Strin
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
-    let mut child = match without_console(&mut command).spawn() {
+    let mut child = match unseen(&mut command).spawn() {
         Ok(child) => child,
         Err(_) => return std::collections::HashSet::new(),
     };
@@ -597,6 +632,21 @@ mod status_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_git_nobody_can_answer_asks_through_the_persons_askpass_program_or_none() {
+        let told = |own: Option<&str>| unseen_git_environment(own.map(Into::into));
+
+        assert_eq!(told(None)[2], ("SSH_ASKPASS", NO_ASKPASS_PROGRAM.into()));
+        assert_eq!(
+            told(Some("C:/tools/ask.exe"))[2],
+            ("SSH_ASKPASS", "C:/tools/ask.exe".into())
+        );
+        for own in [None, Some("C:/tools/ask.exe")] {
+            assert_eq!(told(own)[0], ("GIT_TERMINAL_PROMPT", "0".into()));
+            assert_eq!(told(own)[1], ("SSH_ASKPASS_REQUIRE", "force".into()));
+        }
+    }
 
     #[test]
     fn parse_check_ignore_reads_nul_separated_names() {

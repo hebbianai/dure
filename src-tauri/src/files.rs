@@ -366,7 +366,7 @@ pub fn find_local_candidates(missing_path: &str, limit: usize) -> Vec<String> {
     // 저장소가 아니면 깊이 제한 순회로 대체한다.
     let mut list = std::process::Command::new("git");
     list.arg("-C").arg(&root).arg("ls-files").arg("-z");
-    let listed = hebbian_bounded_process::without_console(&mut list)
+    let listed = crate::gitx::unseen(&mut list)
         .output()
         .ok()
         .filter(|o| o.status.success())
