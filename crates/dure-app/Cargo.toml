@@ -48,15 +48,15 @@ resolver = "2"
 #
 # They are optimized for size too: unoptimized, every small generic function
 # stays in the executable with its long symbol name, and the debug control
-# plane outgrew its bound a few MB a day (#3769).
+# plane on macOS grew past the 240 MiB its size test allows (#3769).
 [profile.dev]
 split-debuginfo = "unpacked"
 debug = "line-tables-only"
 opt-level = "s"
 
 # All but the control plane itself. Optimized, its own test binary takes more
-# than 10 GB of memory to compile. Code moved from it into another member gets
-# smaller by the move.
+# than 10 GB of memory to compile. Non-generic code moved from it into another
+# member is optimized there.
 [profile.dev.package.dure-control-plane]
 opt-level = 0
 

@@ -28,7 +28,7 @@ fn the_backend_executable_stays_well_under_the_identity_bound() {
 }
 
 /// A Linux debug build links its debug sections compressed (build.rs), and a
-/// macOS one leaves its line tables beside the objects; a backtrace must still
+/// macOS one leaves its line tables in the object files; a backtrace must still
 /// read them to name the function, file and line.
 #[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
 #[test]
