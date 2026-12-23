@@ -22,10 +22,10 @@ const binding = {
 };
 
 describe("agent transcript clipboard adapter", () => {
-	it("exposes the pane action only for an exact local native authority", () => {
+	it.each(["codex", "antigravity"])("exposes the pane action only for an exact local %s authority", (provider) => {
 		const agent = {
 			id: "agent-native",
-			provider: "codex",
+			provider,
 			sessionKind: "pty",
 			conversationId: "stale-conversation",
 			runtimeBinding: { source: "local" },
@@ -35,7 +35,7 @@ describe("agent transcript clipboard adapter", () => {
 			createPaneTranscriptCopyAction(agent, {
 				source: "local",
 				conversationIdentity: {
-					providerId: "codex",
+					providerId: provider,
 					conversationId: "conversation-exact",
 				},
 			}),

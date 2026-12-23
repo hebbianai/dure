@@ -1,15 +1,14 @@
 #[cfg(test)]
 use dure_provider_profile::transcript::{
-    provider_final_response, transcript_from_file, ProviderTranscriptEntry,
+    provider_final_response, read_roots, transcript_from_file, ProviderTranscriptEntry,
 };
 use dure_agent_transcripts::TranscriptLocations;
 pub use dure_provider_profile::transcript::{
     ActivityPage, ConversationTurnRole, NewerCursor, ProviderConversationActivity,
-    ProviderConversationTranscript,
 };
 use dure_provider_profile::transcript::{
     bounded_prefix, bounded_suffix, claude_turn, codex_turn, find_claude_conversation, mtime,
-    read_roots, safe_id, text_content, transcript_name, TranscriptRoots, TranscriptWindows,
+    safe_id, text_content, transcript_name, TranscriptRoots, TranscriptWindows,
     MAX_TRANSCRIPT_DISCOVERY_ENTRIES,
 };
 use serde::Serialize;
@@ -1401,24 +1400,11 @@ fn claude_subagent_preview(
     }
 }
 
-
-
-
-pub fn transcript_global(
-    provider: &str,
-    conversation_id: &str,
-) -> Result<ProviderConversationTranscript, String> {
-    read_roots(
-        &DiscoveryRoots::from_environment().transcripts,
-        provider,
-        conversation_id,
-    )
-}
-
 /// Where the desktop reads its agents' transcripts: the providers' default
 /// roots as this process's environment names them, and the Dure account
 /// profiles under its home (`dure_agent_transcripts`). The desktop's
-/// conversation view reads through it, and the phone hub hosted here does.
+/// conversation view and `dure transcript` read through it, and the phone hub
+/// hosted here does.
 pub fn transcript_locations() -> TranscriptLocations {
     TranscriptLocations::from_environment()
 }
