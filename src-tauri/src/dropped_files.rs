@@ -670,7 +670,9 @@ pub(crate) fn ssh_upload_files_to_directory(
     let (staged_paths, destination_paths) = remote_publish_paths(&staging, &parent, &decoded);
 
     for (path, file) in staged_paths.iter().zip(&decoded) {
-        if let Err(error) = super::ssh::upload(&opts, path, &file.data, super::ssh::UploadCheck::Size) {
+        if let Err(error) =
+            super::ssh::upload(&opts, path, &file.data, super::ssh::UploadCheck::Size)
+        {
             let _ = super::ssh::exec_once(&opts, &cleanup);
             return Err(error);
         }
@@ -780,8 +782,9 @@ fn upload_while(
         .collect();
 
     for (path, file) in paths.iter().zip(decoded) {
-        let uploaded = go_on()
-            .and_then(|()| super::ssh::upload(opts, path, &file.data, super::ssh::UploadCheck::Size));
+        let uploaded = go_on().and_then(|()| {
+            super::ssh::upload(opts, path, &file.data, super::ssh::UploadCheck::Size)
+        });
         if let Err(error) = uploaded {
             let _ = super::ssh::exec_once(opts, &cleanup);
             return Err(error);

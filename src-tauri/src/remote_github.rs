@@ -5,8 +5,8 @@
 mod query;
 
 use crate::{remote_path::RemotePosixPath, shell_words, ssh};
-use hmux_ssh_transport::{SshExecDialer, SshFrameReader, SshFrameWriter};
 use hmux_client::transport::{FrameReader, FrameWriter};
+use hmux_ssh_transport::{SshExecDialer, SshFrameReader, SshFrameWriter};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -110,27 +110,32 @@ fn ensure(
     let options = opts.clone();
     let bridge_directory = directory.clone();
     let cwd = cwd.to_owned();
-    std::thread::Builder::new().name("remote-github".into()).spawn(move || {
-        let _liveness = liveness;
-        // ponytail: one worker per scope lives until the desktop exits, as did
-        // the original bridge. Add session leases if inactive scopes accumulate.
-        loop {
-            if let Err(error) = serve(&mut transport, &repository) {
-                eprintln!("remote_github_disconnected: {error}");
-            }
-            drop(transport);
-            let mut delay = 1;
-            transport = loop {
-                std::thread::sleep(Duration::from_secs(delay));
-                match connect(&options, &bridge_directory, &cwd, Some(&repository)) {
-                    Ok(Some((transport, _))) => break transport,
-                    Ok(None) => eprintln!("remote_github_reconnect: GitHub origin is unavailable"),
-                    Err(error) => eprintln!("remote_github_reconnect: {error}"),
+    std::thread::Builder::new()
+        .name("remote-github".into())
+        .spawn(move || {
+            let _liveness = liveness;
+            // ponytail: one worker per scope lives until the desktop exits, as did
+            // the original bridge. Add session leases if inactive scopes accumulate.
+            loop {
+                if let Err(error) = serve(&mut transport, &repository) {
+                    eprintln!("remote_github_disconnected: {error}");
                 }
-                delay = (delay * 2).min(30);
-            };
-        }
-    }).map_err(|error| error.to_string())?;
+                drop(transport);
+                let mut delay = 1;
+                transport = loop {
+                    std::thread::sleep(Duration::from_secs(delay));
+                    match connect(&options, &bridge_directory, &cwd, Some(&repository)) {
+                        Ok(Some((transport, _))) => break transport,
+                        Ok(None) => {
+                            eprintln!("remote_github_reconnect: GitHub origin is unavailable")
+                        }
+                        Err(error) => eprintln!("remote_github_reconnect: {error}"),
+                    }
+                    delay = (delay * 2).min(30);
+                };
+            }
+        })
+        .map_err(|error| error.to_string())?;
     bridges.insert(
         key,
         Bridge {
@@ -160,7 +165,8 @@ fn connect(
     let mut config = ssh::command::config_for(opts)?;
     config.command = command;
     config.write_admission_timeout = Some(SILENCE_LIMIT);
-    let halves = SshExecDialer::open_halves(config).map_err(|error| ssh::command::worded(&error))?;
+    let halves =
+        SshExecDialer::open_halves(config).map_err(|error| ssh::command::worded(&error))?;
     let mut transport = Transport {
         reader: BufReader::new(Listening(halves.reader)),
         writer: halves.writer,
@@ -216,7 +222,9 @@ impl Transport {
     fn write_response(&mut self, value: &Value) -> Result<(), String> {
         let mut line = serde_json::to_vec(value).map_err(|error| error.to_string())?;
         line.push(b'\n');
-        self.writer.write_frame(&line).map_err(|error| error.to_string())
+        self.writer
+            .write_frame(&line)
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -319,11 +327,16 @@ assert path.read_text() != before, 'desktop did not reconnect the existing bridg
         assert_eq!(result.code, 0, "{}", result.stderr);
         let result = remote("issue view 1 --json number,title,comments");
         assert_eq!(result.code, 0, "{}", result.stderr);
-        assert_eq!(serde_json::from_str::<Value>(&result.stdout).unwrap()["number"], 1);
+        assert_eq!(
+            serde_json::from_str::<Value>(&result.stdout).unwrap()["number"],
+            1
+        );
         // A reconnect must validate the original repository before publishing a
         // listener, even when another valid GitHub origin is supplied.
         assert!(connect(&options, &directory, &cwd, Some("other/repo"))
-            .err().unwrap().contains("pinned repository"));
+            .err()
+            .unwrap()
+            .contains("pinned repository"));
         let result = remote("issue list --limit 1 --json number");
         assert_eq!(result.code, 0, "{}", result.stderr);
         for arguments in [

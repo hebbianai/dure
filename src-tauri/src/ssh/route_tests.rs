@@ -579,7 +579,11 @@ fn a_command_is_pinned_as_a_libssh2_connection_is() {
         for opts in &hosts {
             let libssh2 = lab.run(opts).unwrap_err();
             let command = lab.run_command(opts).unwrap_err();
-            assert_eq!(command, libssh2.trim_start_matches("ssh host key rejected: "), "{state}");
+            assert_eq!(
+                command,
+                libssh2.trim_start_matches("ssh host key rejected: "),
+                "{state}"
+            );
         }
         assert_eq!(lab.logins(), 0, "{state}: credentials were offered");
     };
@@ -597,7 +601,10 @@ fn a_command_is_pinned_as_a_libssh2_connection_is() {
         ..lab.direct()
     };
     let refusal = lab.run_command(&handed).unwrap_err();
-    assert!(refusal.contains("offered an SSH host key that is not trusted for it"), "{refusal}");
+    assert!(
+        refusal.contains("offered an SSH host key that is not trusted for it"),
+        "{refusal}"
+    );
 }
 
 /// The server has an ed25519 key as well, which a client asks for first by

@@ -25,10 +25,10 @@ pub(crate) mod trust;
 pub(crate) mod target;
 pub(crate) mod host_location;
 pub mod directory;
+pub use command::exec_once;
 pub(crate) use command::{
     exec_once_within, upload, ExecBudget, ExecBudgetName, UploadCheck, DEFAULT_BUDGET,
 };
-pub use command::exec_once;
 #[cfg(all(test, unix))]
 mod route_tests;
 #[cfg(test)]
