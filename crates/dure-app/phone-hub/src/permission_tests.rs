@@ -666,7 +666,7 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
     let mut told = vec![Vec::new()];
     let _ = phone.read_to_end(&mut told[0]);
     let refused = examples(home.path()).into_iter();
-    let refused = refused.filter_map(|(request, _)| may_answer::refusal(&request));
+    let refused = refused.filter_map(|(request, _)| crate::may_answer::refusal(&request));
     told.extend(refused.map(|(frame, _)| frame.unwrap()));
     assert_eq!(told.len(), 4);
     for frame in told {
