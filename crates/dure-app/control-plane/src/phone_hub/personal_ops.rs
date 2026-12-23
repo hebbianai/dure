@@ -169,9 +169,11 @@ pub(super) async fn serve(
         WATCH => {
             let request: WatchRequest = parse(body)?;
             let (opened, home) = opened(state, given).await?;
+            let mut updates = state.phone_hub.personal_progress.changes();
+            let invalidated_at = *updates.borrow_and_update();
             let watched = tokio::select! {
-                watched = opened.watch(&home, request.cursor.clone(), request.limit, WATCH_WAIT) => watched,
-                changed = super::personal_delivery::changed(state) => {
+                watched = opened.watch(&home, request.cursor.clone(), request.limit, WATCH_WAIT, invalidated_at) => watched,
+                changed = super::personal_delivery::changed(state, &mut updates) => {
                     changed?;
                     let mut asked = opened.ask(&home, Who::Person { present: BTreeSet::new() }, Query::Watch {
                         cursor: request.cursor,

@@ -26,9 +26,12 @@ use super::personal_route::mention_ids;
 
 /// An explicit queue edit or progress update should refresh Work immediately,
 /// even when it removed the last input or arrived as a watch was ending.
-pub(crate) async fn changed(state: &ServiceState) -> Result<(), BackendDispatchError> {
+pub(crate) async fn changed(
+    state: &ServiceState,
+    updates: &mut tokio::sync::watch::Receiver<i64>,
+) -> Result<(), BackendDispatchError> {
     tokio::select! {
-        () = state.phone_hub.personal_progress.notified() => Ok(()),
+        _ = updates.changed() => Ok(()),
         changed = queued_activity(state) => changed,
     }
 }

@@ -194,7 +194,11 @@ async fn work_lists_a_wait_until_the_last_queued_direct_message_is_withdrawn() {
         CANCEL_QUEUED_TURN_OPERATION, DELIVER_INPUT_OPERATION, ReadForm,
     };
     let change = async |operation: &str, body: Value| {
-        let mut wake = Box::pin(crate::phone_hub::personal_delivery::changed(&chat.state));
+        let mut updates = chat.state.phone_hub.personal_progress.changes();
+        let mut wake = Box::pin(crate::phone_hub::personal_delivery::changed(
+            &chat.state,
+            &mut updates,
+        ));
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(10), wake.as_mut())
                 .await
@@ -216,6 +220,7 @@ async fn work_lists_a_wait_until_the_last_queued_direct_message_is_withdrawn() {
             .unwrap();
         result
     };
+    let watched = personal::watch(&chat.state, None).await;
     for id in queue.iter().rev() {
         assert!(recent().await.get("messagesWithdrawn").is_none());
         change(
@@ -228,6 +233,9 @@ async fn work_lists_a_wait_until_the_last_queued_direct_message_is_withdrawn() {
         )
         .await;
     }
+    // Another window was between watches during both cancellations.
+    let resumed = personal::watch(&chat.state, Some(&watched["cursor"])).await;
+    assert_eq!(resumed["gap"], true, "{resumed}");
     let after = recent().await;
     assert_eq!(after["messagesWithdrawn"], true, "{after}");
     assert_eq!(after["newest"], before["newest"]);

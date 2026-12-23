@@ -29,7 +29,7 @@ use dure_team::id::{AgentRef, OrgId, ResourceId};
 use dure_team::redact::redact;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::Notify;
+use tokio::sync::watch;
 
 use crate::agent_conversation_outcome::{OUTCOME_TAIL_ROWS, read_tail};
 use crate::run_links::{ChildRuntime, child_runtime};
@@ -71,7 +71,7 @@ struct ProgressRecord {
 pub(crate) struct PersonalProgressStore {
     path: PathBuf,
     entries: Mutex<BTreeMap<String, StoredProgress>>,
-    wake: Notify,
+    wake: watch::Sender<i64>,
 }
 
 impl PersonalProgressStore {
@@ -81,7 +81,7 @@ impl PersonalProgressStore {
         Self {
             path,
             entries: Mutex::new(entries),
-            wake: Notify::new(),
+            wake: watch::Sender::new(0),
         }
     }
 
@@ -157,11 +157,11 @@ impl PersonalProgressStore {
 
     /// A Work annotation changed without a new workspace event.
     pub(crate) fn invalidate(&self) {
-        self.wake.notify_waiters();
+        self.wake.send_replace(now_ms().unwrap_or_default());
     }
 
-    pub(crate) async fn notified(&self) {
-        self.wake.notified().await;
+    pub(crate) fn changes(&self) -> watch::Receiver<i64> {
+        self.wake.subscribe()
     }
 }
 

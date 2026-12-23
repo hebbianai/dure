@@ -74,6 +74,7 @@ impl PersonalBackend for PersonalPhones {
         let state = self.phones.backend()?;
         // Read before the phone is told that it is watching.
         let mut seen = opened.changed();
+        let mut updates = state.phone_hub.personal_progress.changes();
         Ok(self.phones.told(|tell| async move {
             loop {
                 let delivery_changed = tokio::select! {
@@ -81,7 +82,7 @@ impl PersonalBackend for PersonalPhones {
                         if changed.is_err() { return; }
                         false
                     }
-                    changed = super::personal_delivery::changed(&state) => {
+                    changed = super::personal_delivery::changed(&state, &mut updates) => {
                         if changed.is_err() { return; }
                         true
                     }
