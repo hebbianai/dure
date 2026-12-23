@@ -117,11 +117,14 @@ export function sessionAccountSummary(
 ): SessionAccountSummary | undefined {
 	if (!sessionAccountSwitchable(agent)) return undefined;
 	const pool = appAccountChoices(agent.provider, accounts);
-	const current = choiceIn(pool, agentCredentialReferenceId(agent));
+	// A server login need not be in the desktop's pool. Keep its non-secret
+	// reference visible as on desktop rather than naming the default login.
+	const id = agentCredentialReferenceId(agent);
+	const current = choiceIn(pool, id)?.name ?? id;
 	const pending = pendingAccountSwitch(agent);
 	const pendingTarget = pending?.targetCredentialId ?? null;
 	return {
-		...(current ? { label: current.name } : {}),
+		...(current ? { label: current } : {}),
 		...(pending
 			? {
 					pending:

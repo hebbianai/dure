@@ -192,6 +192,21 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		expect(presentation()).toMatchObject({ pinned: false });
 	});
 
+	it("sends the same pin order without a pane, including changes while unopened", () => {
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const presentation = () => lastSent(send).placements["hmux-1"].presentation;
+		act(() => useStore.getState().setAgentPinned("other", agent.id, true));
+		expect(presentation()?.pinned).not.toBe(true);
+		act(() => useStore.getState().setAgentPinned("local", agent.id, true));
+		expect(presentation()).toMatchObject({ pinned: true, pinOrder: 1 });
+		act(() => useStore.getState().setAgentPinned("other", agent.id, false));
+		expect(presentation()).toMatchObject({ pinned: true, pinOrder: 0 });
+		act(() => useStore.getState().setAgentPinned("local", agent.id, false));
+		expect(presentation()?.pinned).toBe(false);
+		expect(presentation()?.pinOrder).toBeUndefined();
+	});
+
 	it("shows an agent's pane pinned by the agent's pin, not by a pin of the pane", () => {
 		mocks.spaces = [{
 			key: "agent:agent-1", kind: "agent", desktopId: "work", projectName: "Dure",
@@ -203,7 +218,7 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		const presentation = () => lastSent(send).placements["hmux-1"].presentation;
 		expect(presentation()).toMatchObject({ pinned: false });
 		act(() => useStore.getState().setAgentPinned("local", agent.id, true));
-		expect(presentation()).toMatchObject({ pinned: true });
+		expect(presentation()).toMatchObject({ pinned: true, pinOrder: 0 });
 		act(() => useStore.getState().setAgentPinned("local", agent.id, false));
 		expect(presentation()).toMatchObject({ pinned: false });
 	});

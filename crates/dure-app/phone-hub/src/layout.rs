@@ -510,6 +510,7 @@ impl LayoutState {
 fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation {
     let SessionPresentation {
         pinned,
+        pin_order,
         project_id,
         project_name,
         cwd,
@@ -545,6 +546,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
     } = presentation.clone();
     SessionPresentation {
         pinned,
+        pin_order,
         project_id,
         project_name,
         cwd,
@@ -645,7 +647,7 @@ mod tests {
     fn a_kept_layout_keeps_the_seats_and_drops_what_the_screen_observes_live() {
         let live: dure_hub_protocol::catalog::SessionPresentation =
             serde_json::from_value(serde_json::json!({
-                "pinned": true, "activityAt": 1_700_000_000_000_u64, "displayState": "working",
+                "pinned": true, "pinOrder": 0, "activityAt": 1_700_000_000_000_u64, "displayState": "working",
                 "projectId": "project-1", "projectName": "dure", "cwd": "/work/dure",
                 "kind": "agent", "hostId": "box-1", "hostLabel": "Box", "provider": "claude",
                 "detail": "Running the tests", "detailSource": "activity",
@@ -715,7 +717,7 @@ mod tests {
             kept.placements["session"].presentation,
             Some(
                 serde_json::from_value(serde_json::json!({
-                    "pinned": true, "projectId": "project-1", "projectName": "dure",
+                    "pinned": true, "pinOrder": 0, "projectId": "project-1", "projectName": "dure",
                     "cwd": "/work/dure", "kind": "agent", "hostId": "box-1",
                     "hostLabel": "Box", "provider": "claude", "notificationsMuted": true,
                     "titleGiven": true, "agentId": "agent-1", "managerAgentId": "agent-lead",
