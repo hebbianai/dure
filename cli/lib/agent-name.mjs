@@ -27,7 +27,7 @@ async function agentAsks({ environment, loadRegistry, callerBackend, requestBack
 /** Renames the Agent `agentId`: as the agent whose shell this is, else as a
  * person. The local backend looks the shell's claim up (callerClaim); a
  * server, which can't, is told `by: "agent"`. `called` words a refusal. */
-export async function requestAgentRename({ backend, requestBackend, agentId, name, called,
+export async function requestAgentRename({ backend, requestBackend, agentId, name, called, initial = false,
   environment = process.env, loadRegistry, callerBackend }) {
   const unsupported = backendCapabilityUnsupported(backend, "agent_name.v1", "keep agent names");
   if (unsupported) return { error: unsupported };
@@ -38,7 +38,8 @@ export async function requestAgentRename({ backend, requestBackend, agentId, nam
   try {
     response = await requestBackend(backend.profile, {
       requestId: randomUUID(), operation: "agent_name.set", requiredCapabilities: ["agent_name.v1"],
-      body: { schemaVersion: 1, agentId, name, ...(caller ? { caller } : {}), ...(byAgent ? { by: "agent" } : {}) },
+      body: { schemaVersion: 1, agentId, name, ...(caller ? { caller } : {}), ...(byAgent ? { by: "agent" } : {}),
+        ...(initial ? { initial } : {}) },
     }, backend.transportOptions);
   } catch (error) {
     const refusal = RENAME_REFUSALS[error?.details?.code];
@@ -50,6 +51,18 @@ export async function requestAgentRename({ backend, requestBackend, agentId, nam
     throw Object.assign(new Error("The backend returned an invalid rename."), { code: "runs_response_invalid" });
   }
   return { name: result.name, changed: result.changed };
+}
+
+/** Records a person's `--name` as theirs before the planned Run starts: with
+ * `--parent` the backend takes the parent for the one who named it (#3745).
+ * It never replaces a name that is kept already. Where it can't be recorded, the
+ * agent starts under the name all the same, as one an agent gave. So does one
+ * on a server from any Dure pane, a person's too: a server can't look the pane
+ * up, and an agent's name must never count as a person's. */
+export async function claimPlannedName({ backend, requestBackend, agentId, name, environment = process.env }) {
+  if (!localBackend(backend) && callerClaim(environment)) return;
+  await requestAgentRename({ backend, requestBackend, agentId, name, called: name, environment, initial: true })
+    .catch(() => {});
 }
 
 export function formatAgentRename(report) {

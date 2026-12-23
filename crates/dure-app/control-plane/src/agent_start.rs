@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use dure_app::{
-    AgentIdV1, AgentNameInputV1, AgentNamedByV1, AgentRenameV1, AgentSpawnJournalReceiptV1,
+    AgentIdV1, AgentNameInputV1, AgentNamedByV1, AgentSpawnJournalReceiptV1,
     AgentSpawnJournalStateV1, AgentSpawnJournalStore, AgentSpawnPromptDigestV1,
 };
 use dure_team::host::Settlement;
@@ -241,9 +241,9 @@ pub(crate) async fn start(
         .name
         .as_deref()
         .filter(|name| dure_app::valid_agent_name(name));
-    let named = incoming.name.is_some();
+    let (named, named_by_handle) = (incoming.name.is_some(), handle.is_some());
     let (name, title) = match handle {
-        Some(name) => (name.to_owned(), None),
+        Some(name) => (name.to_owned(), AgentNameInputV1::new(name).ok()),
         None => {
             let occupied = state
                 .store
@@ -333,6 +333,22 @@ pub(crate) async fn start(
         return Ok(result);
     }
     let request = &receipt.plan.request;
+    // Kept before the launch, so the Agent has it once it is registered,
+    // whoever tries a failed launch again. An agent that starts another is its
+    // parent; a Session no Agent is bound to is a person in a Dure terminal
+    // pane. An agent's handle is all the name it gave.
+    let named_by = if named && request.parent_agent.is_none() && request.parent_client.is_none() {
+        AgentNamedByV1::Person
+    } else {
+        AgentNamedByV1::Agent
+    };
+    if let Some(title) = title.filter(|_| !named_by_handle || named_by == AgentNamedByV1::Person) {
+        state
+            .store
+            .keep_start_name(&receipt.plan.agent_id, &title, named_by)
+            .await
+            .map_err(crate::agent_spawn_support::store_error)?;
+    }
     if place::materialize(state, &resolved).await?
         && dure_provider_profile::keeps_workspace_trust(request.provider_id.as_str())
         && place::close_to_others(state).is_ok()
@@ -397,27 +413,8 @@ pub(crate) async fn start(
         apply,
         crate::folder_questions::UntrustedFolder::Ask,
     )
-    .await;
-    // The Agent may be registered now, also where a later step failed. Its
-    // title only labels it, so a store that can't take it leaves the made-up
-    // name. An agent that starts another is its parent; a Session no Agent is
-    // bound to is a person in a Dure terminal pane.
-    let agent_id = &receipt.plan.agent_id;
-    let request = &receipt.plan.request;
-    let titled_by = if named && request.parent_agent.is_none() && request.parent_client.is_none() {
-        AgentNamedByV1::Person
-    } else {
-        AgentNamedByV1::Agent
-    };
-    if let Some(title) = title
-        && let Ok(AgentRenameV1::Renamed { changed: true }) = state
-            .store
-            .rename_agent(agent_id, Some(&title), titled_by, true)
-            .await
-    {
-        state.agent_manager_changes.announce(agent_id);
-    }
-    let mut result = applied?;
+    .await?;
+    let mut result = applied;
     result["place"] = place_projection(&receipt, project.root());
     result["conversation"] = json!({"conversation": conversation, "seq": seq});
     if let Some(project) = planned.get("presentationProject") {

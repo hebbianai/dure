@@ -510,6 +510,9 @@ async fn append_event_on(
     .await
     .map_err(|error| map_sqlx("append_agent_spawn_event", error))?;
     persist_receipt(connection, &receipt).await?;
+    if receipt.state == AgentSpawnJournalStateV1::Failed {
+        crate::agent_start_names::forget_on(connection, &receipt.plan.agent_id).await?;
+    }
     Ok(receipt)
 }
 
