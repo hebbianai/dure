@@ -6,6 +6,7 @@ import {
   useAgentUpdateCard,
 } from "@/components/agents/AgentUpdateNotice";
 import { FolderQuestionCorner } from "@/components/agents/FolderQuestionCard";
+import { FolderQuestionPhones } from "@/components/agents/FolderQuestionPhones";
 import { UpdateNoticeQueue } from "@/components/common/UpdateNoticeQueue";
 import { RestartPreparationNotice } from "@/components/common/RestartPreparationNotice";
 import {
@@ -213,6 +214,7 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
         />
       ) : null}
       {mainWindow ? <SshKeyAskPhones waiting={keyAsks} /> : null}
+      {mainWindow ? <FolderQuestionPhones waiting={folderQuestions} /> : null}
       {mainWindow ? (
         <FolderQuestionCorner
           waiting={folderQuestions}
@@ -224,7 +226,7 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
           waiting={phonesToAllow.phones}
           hidden={modalOpen || agentWaits}
           onAnswered={phonesToAllow.answered}
-          onFailed={phonesToAllow.read}
+          onFailed={phonesToAllow.failed}
         />
       ) : null}
       {mainWindow ? (

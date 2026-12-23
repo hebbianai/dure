@@ -422,7 +422,7 @@ function transcriptResult(bindingValue, entries, entryLimit) {
 
 /** The providers whose native CLI transcript this module reads: the ones the
  * shared provider transcript reader (`dure-provider-transcript`) reads. */
-const NATIVE_TRANSCRIPT_PROVIDERS = Object.freeze(["claude", "codex", "pi"]);
+const NATIVE_TRANSCRIPT_PROVIDERS = Object.freeze(["claude", "codex", "pi", "antigravity"]);
 
 /** Whether `provider` keeps a native CLI transcript this module reads. */
 function nativeTranscriptProvider(provider) {

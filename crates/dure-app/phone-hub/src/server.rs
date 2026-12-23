@@ -96,8 +96,6 @@ pub(super) struct ServedHub<'a> {
     pub connection: Option<&'a ConnectionRegistration>,
     /// What anything needs to write for the phone on it.
     pub permission: PhonePermission,
-    /// [`HubServices::taking_every_phones_answers`].
-    pub takes_every_answer: bool,
     pub source: &'a dyn CatalogSource,
     pub gateway: Option<&'a GatewayProcess>,
     /// 세션의 변경 목록을 읽어 줄 수 있는 쪽. 답과 무관하게 없을 수 있다.
@@ -162,6 +160,9 @@ pub(super) struct ServedHub<'a> {
     /// The server keys that wait on the person, and who answers them. None:
     /// no desktop app publishes any here.
     pub key_asks: Option<&'a super::ssh_key_asks::KeyAsks>,
+    /// The starts that wait for the person to trust their folder, and who
+    /// answers them. None: no desktop app publishes any here.
+    pub folder_questions: Option<&'a super::folder_questions::FolderQuestions>,
 }
 
 impl ServedHub<'_> {
@@ -262,18 +263,10 @@ pub struct HubServices {
     pub(crate) notices: Option<Arc<super::notice::NoticeStore>>,
     /// The server keys that wait on the person, and who answers them.
     pub(crate) key_asks: Option<super::ssh_key_asks::KeyAsks>,
-    pub(crate) takes_every_answer: bool,
+    pub(crate) folder_questions: Option<super::folder_questions::FolderQuestions>,
 }
 
 impl HubServices {
-    /// Take each paired phone's answers without the person having allowed it: on
-    /// a full Host's own hub, where no app could ask them yet.
-    #[must_use]
-    pub fn taking_every_phones_answers(mut self) -> Self {
-        self.takes_every_answer = true;
-        self
-    }
-
     pub fn observing_terminal_widths(mut self, widths: Arc<TerminalWidths>) -> Self {
         self.terminal_widths = Some(widths);
         self
@@ -322,7 +315,7 @@ impl HubServices {
             untold: None,
             notices: None,
             key_asks: None,
-            takes_every_answer: false,
+            folder_questions: None,
         }
     }
 
@@ -346,7 +339,6 @@ impl HubServices {
         ServedHub {
             connection: None,
             permission,
-            takes_every_answer: self.takes_every_answer,
             source: self.source.as_ref(),
             gateway: self.gateway.as_ref(),
             statuses: self.statuses.as_deref(),
@@ -379,6 +371,7 @@ impl HubServices {
             untold: self.untold.as_deref(),
             notices: self.notices.as_deref(),
             key_asks: self.key_asks.as_ref(),
+            folder_questions: self.folder_questions.as_ref(),
         }
     }
 
@@ -394,6 +387,14 @@ impl HubServices {
     #[must_use]
     pub fn asking_keys(mut self, key_asks: super::ssh_key_asks::KeyAsks) -> Self {
         self.key_asks = Some(key_asks);
+        self
+    }
+
+    /// Show this hub's own paired phones the starts that wait for the person
+    /// to trust their folder, and take their answers to `questions`.
+    #[must_use]
+    pub fn asking_folders(mut self, questions: super::folder_questions::FolderQuestions) -> Self {
+        self.folder_questions = Some(questions);
         self
     }
 
@@ -533,12 +534,17 @@ impl HubServices {
         link: &Arc<super::screen_link::hub::HubLink>,
         offer: Arc<start_agent::LaunchOfferState>,
         key_asks: Arc<super::ssh_key_asks::KeyAskState>,
+        folder_questions: Arc<super::folder_questions::FolderQuestionState>,
     ) -> Self {
         use super::screen_link::hub::ScreenSink;
         let link = || Arc::clone(link);
         self.asking_keys(super::ssh_key_asks::KeyAsks::new(
             key_asks,
             Arc::new(super::screen_link::key_asks::ScreenKeyAnswers::new(link())),
+        ))
+        .asking_folders(super::folder_questions::FolderQuestions::new(
+            folder_questions,
+            Arc::new(super::screen_link::folder_questions::ScreenFolderAnswers::new(link())),
         ))
         .reporting_status(Arc::new(
             ScreenSink::<dure_hub_protocol::HubGitStatusResult>::new(link()),
@@ -1335,6 +1341,10 @@ impl CatalogSource for LocalSessions {
             rows.asked(rows.now_ms());
         }
         let (mut layout, screen) = self.layout.get_with_screen();
+        if !screen.any() {
+            let agents = layout.agent_ids();
+            layout.name_agents(&self.unplaced.given_names(&agents, UNPLACED_BUDGET));
+        }
         // Chat-owned agents live on the backend, not in Hmux: a census that
         // fails does not take their rows away.
         let chats = self.chats.list(&layout, CHAT_LIST_BUDGET);
@@ -1392,6 +1402,8 @@ impl CatalogSource for LocalSessions {
                 unreachable: Vec::new(),
                 ssh_key_asks: Vec::new(),
                 ssh_key_answer: false,
+                folder_questions: Vec::new(),
+                folder_answer: false,
                 personal: None,
                 agent_spawn: None,
             };

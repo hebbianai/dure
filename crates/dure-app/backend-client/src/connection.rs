@@ -14,7 +14,7 @@ use tokio::time::{Duration, Instant, timeout_at};
 use crate::pinned_keys::{PinnedKey, pinned_copy};
 use crate::{
     DureBackendTransportError, MAX_RESPONSE_BYTES, ProfileEndpoint, ProfileTransport,
-    RuntimeConfig, SelectedProfile, ssh_arguments, ssh_references, ssh_route,
+    RuntimeConfig, SelectedProfile, ssh_arguments, ssh_references, ssh_route, ssh_script_arguments,
 };
 
 pub enum PersistentConnection {
@@ -208,6 +208,121 @@ pub async fn exchange_alone(
     })?
 }
 
+type Arguments = fn(
+    &SelectedProfile,
+    &Path,
+    Option<&Path>,
+    Option<&str>,
+) -> Result<Vec<String>, DureBackendTransportError>;
+
+/// The `ssh` to `selected`'s server that runs what `arguments` says, and the
+/// files it reads, to be kept while it runs.
+async fn spawn_ssh(
+    selected: &SelectedProfile,
+    config: &RuntimeConfig,
+    deadline: Instant,
+    only_key: Option<&PinnedKey>,
+    after_material_open: impl Fn(&Path),
+    arguments: Arguments,
+) -> Result<(Box<Child>, ssh_references::PinnedSshReferences), DureBackendTransportError> {
+    let ProfileTransport::Ssh { host, port, .. } = &selected.profile.transport else {
+        return Err(DureBackendTransportError::new(
+            "backend_transport_endpoint_unsupported",
+            "the selected backend endpoint is unsupported",
+        ));
+    };
+    let references = selected.ssh_references.as_ref().ok_or_else(|| {
+        DureBackendTransportError::new(
+            "backend_transport_reference_unavailable",
+            "the backend SSH references are unavailable",
+        )
+    })?;
+    let one_key = only_key.map(|key| {
+        let name = ssh_route::profile_known_hosts_name(host, *port);
+        pinned_copy(&name, [(key.key_type.as_str(), key.blob.as_str())])
+    });
+    let materials = ssh_references::pin(references, one_key.as_deref(), after_material_open)?;
+    let proxy_command = ssh_route::proxy_command_for(
+        selected,
+        config.route_command.as_deref(),
+        &materials.route_report(),
+        deadline,
+    )
+    .await?;
+    let mut command = Command::new(&config.ssh_command);
+    command
+        .args(arguments(
+            selected,
+            materials.known_hosts_file(),
+            materials.identity_file(),
+            proxy_command.as_deref(),
+        )?)
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let child = Box::new(command.spawn().map_err(|_| {
+        DureBackendTransportError::new(
+            "backend_transport_ssh_unavailable",
+            "the SSH backend transport could not be started",
+        )
+    })?);
+    Ok((child, materials))
+}
+
+/// The most a script's output may be.
+const MAX_SCRIPT_OUTPUT_BYTES: u64 = 4 * 1024;
+
+/// Run `script` in the POSIX shell of the account `selected` logs in as, on the
+/// machine that holds `key` and no other. What it printed, once it succeeded.
+pub async fn run_script_pinned_to(
+    selected: &SelectedProfile,
+    config: &RuntimeConfig,
+    deadline: Instant,
+    key: &PinnedKey,
+    script: &str,
+) -> Result<String, DureBackendTransportError> {
+    let (mut child, materials) = spawn_ssh(
+        selected,
+        config,
+        deadline,
+        Some(key),
+        |_| {},
+        ssh_script_arguments,
+    )
+    .await?;
+    let failed =
+        |message: &str| DureBackendTransportError::new("backend_transport_ssh_failed", message);
+    let ran = async {
+        let mut stdin = child.stdin.take().ok_or_else(|| failed("no SSH input"))?;
+        let stdout = child.stdout.take().ok_or_else(|| failed("no SSH output"))?;
+        let mut printed = Vec::new();
+        let written = stdin.write_all(script.as_bytes()).await;
+        // Its end is what ends the shell.
+        drop(stdin);
+        let read = stdout
+            .take(MAX_SCRIPT_OUTPUT_BYTES)
+            .read_to_end(&mut printed)
+            .await;
+        if written.is_err() || read.is_err() || !child.wait().await.is_ok_and(|end| end.success()) {
+            return Err(ssh_ended(
+                &mut child,
+                false,
+                Some(&materials),
+                "a command on the server failed",
+            )
+            .await);
+        }
+        String::from_utf8(printed).map_err(|_| failed("the server's answer could not be read"))
+    };
+    timeout_at(deadline, ran).await.map_err(|_| {
+        DureBackendTransportError::new(
+            "backend_transport_timeout",
+            "the command on the server exceeded its deadline",
+        )
+    })?
+}
+
 impl PersistentConnection {
     pub async fn connect(
         selected: &SelectedProfile,
@@ -267,49 +382,16 @@ impl PersistentConnection {
                 verify_local_backend_peer(&stream)?;
                 Ok(Self::Local(BufReader::new(stream)))
             }
-            ProfileTransport::Ssh {
-                host,
-                port,
-                endpoint,
-                ..
-            } => {
-                let references = selected.ssh_references.as_ref().ok_or_else(|| {
-                    DureBackendTransportError::new(
-                        "backend_transport_reference_unavailable",
-                        "the backend SSH references are unavailable",
-                    )
-                })?;
-                let one_key = only_key.map(|key| {
-                    let name = ssh_route::profile_known_hosts_name(host, *port);
-                    pinned_copy(&name, [(key.key_type.as_str(), key.blob.as_str())])
-                });
-                let materials =
-                    ssh_references::pin(references, one_key.as_deref(), after_material_open)?;
-                let proxy_command = ssh_route::proxy_command_for(
+            ProfileTransport::Ssh { endpoint, .. } => {
+                let (mut child, materials) = spawn_ssh(
                     selected,
-                    config.route_command.as_deref(),
-                    &materials.route_report(),
+                    config,
                     deadline,
+                    only_key,
+                    after_material_open,
+                    ssh_arguments,
                 )
                 .await?;
-                let mut command = Command::new(&config.ssh_command);
-                command
-                    .args(ssh_arguments(
-                        selected,
-                        materials.known_hosts_file(),
-                        materials.identity_file(),
-                        proxy_command.as_deref(),
-                    )?)
-                    .kill_on_drop(true)
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::null());
-                let mut child = Box::new(command.spawn().map_err(|_| {
-                    DureBackendTransportError::new(
-                        "backend_transport_ssh_unavailable",
-                        "the SSH backend transport could not be started",
-                    )
-                })?);
                 let stdin = child.stdin.take().ok_or_else(|| {
                     DureBackendTransportError::new(
                         "backend_transport_ssh_unavailable",

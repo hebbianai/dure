@@ -71,23 +71,18 @@ fn key_answer_request(input: KeyAnswerInput) -> HubRequest {
     }
 }
 
-/// The computer may have acted on an answer it took and then lost: the
-/// screen reads the asks again and sees what became of it.
-fn unheard() -> HubSshKeyAnswerResult {
-    HubSshKeyAnswerResult::new(SshKeyAnswerOutcome::Unknown)
-}
-
 /// One answer on an open stream. `Err` while the greeting is not yet fully
 /// written, since the computer can't act on part of a frame, and for a clean
 /// close before the ack, which a computer sends only to a phone it removed:
-/// it acted on nothing. After the greeting any other failure is `unknown`:
-/// the computer acks before it acts, so a lost ack or a lost answer may come
-/// after it acted.
-fn key_answer_on_stream<S: Read + Write>(
+/// it acted on nothing. After the greeting any other failure is `None`: the
+/// computer acks before it acts, so a lost ack or a lost answer may come after
+/// it acted. The screen then reads what waits again and sees what became of it.
+pub(crate) fn answer_on_stream<S: Read + Write, T, E>(
     stream: &mut S,
     token: &str,
     request: HubRequest,
-) -> Result<HubSshKeyAnswerResult, CommandError> {
+    read: impl FnOnce(&mut S) -> Result<T, E>,
+) -> Result<Option<T>, CommandError> {
     let framed = hello::encode_phone_hello_for(token, request).map_err(|error| CommandError {
         code: "hub_protocol".to_string(),
         message: error.to_string(),
@@ -101,9 +96,18 @@ fn key_answer_on_stream<S: Read + Write>(
         Err(removed @ hello::HelloError::Frame(FrameError::Closed)) => {
             return Err(client_error(&HubClientError::from(removed)));
         }
-        Err(_) => return Ok(unheard()),
+        Err(_) => return Ok(None),
     }
-    Ok(ssh_key_ask::read(stream).unwrap_or_else(|_| unheard()))
+    Ok(read(stream).ok())
+}
+
+fn key_answer_on_stream<S: Read + Write>(
+    stream: &mut S,
+    token: &str,
+    request: HubRequest,
+) -> Result<HubSshKeyAnswerResult, CommandError> {
+    let heard = answer_on_stream(stream, token, request, ssh_key_ask::read)?;
+    Ok(heard.unwrap_or_else(|| HubSshKeyAnswerResult::new(SshKeyAnswerOutcome::Unknown)))
 }
 
 /// Accept or decline one server key on the computer behind `id`. The screen

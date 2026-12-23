@@ -6,7 +6,7 @@ use dure_hub_protocol::hello::{GitStatusWant, HubRequest, SourceControlAction};
 
 /// How many kinds [`existing_kinds`] covers: every kind but the team's four,
 /// and the one no build knows.
-pub const EXISTING_KINDS: usize = 47;
+pub const EXISTING_KINDS: usize = 48;
 
 /// One request of every kind that is not a team kind, with ids nothing has.
 #[must_use]
@@ -205,6 +205,15 @@ pub fn existing_kinds() -> Vec<HubRequest> {
                 accept: true,
             },
         },
+        HubRequest::FolderAnswerV1 {
+            answer: dure_hub_protocol::folder_question::FolderAnswer {
+                operation_id: id(),
+                folder: id(),
+                provider_id: id(),
+                account: None,
+                trust: true,
+            },
+        },
         // An empty picture: the hub refuses it without reading a frame.
         HubRequest::StageSessionFileV2 {
             box_id: id(),
@@ -299,6 +308,7 @@ mod tests {
             HubRequest::AgentSpawnStatusV1 => 44,
             HubRequest::RemoveAgentV1 { .. } => 45,
             HubRequest::AgentQuestionAnswerV1 { .. } => 46,
+            HubRequest::FolderAnswerV1 { .. } => 47,
             HubRequest::TeamQueryV1 { .. }
             | HubRequest::TeamCommandV1 { .. }
             | HubRequest::TeamWatchV1 { .. }

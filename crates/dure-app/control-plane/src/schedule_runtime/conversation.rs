@@ -129,6 +129,7 @@ pub(crate) async fn hibernate_if_idle(
             expected_source_revision: selection.revision,
             wake_after_stop: false,
             scheduled_work_holds: false,
+            stop_background_work: false,
             expected_idle: None,
         },
     )

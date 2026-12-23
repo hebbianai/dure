@@ -36,7 +36,7 @@ pub struct UnplacedAgent {
     /// chat agent's id.
     pub key: String,
     pub agent_id: String,
-    /// The name its Run was given.
+    /// The name somebody gave it, else the one its Run was given.
     pub title: String,
     /// Its project's name. Empty when nothing names one.
     pub project: String,

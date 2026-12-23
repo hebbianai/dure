@@ -11,8 +11,12 @@ pub(super) enum TargetActivation {
     /// A hibernation whose recorded stop also wakes it, as one request asked.
     /// With `scheduled_work_holds`, the prompts the provider scheduled to run
     /// later hold it as running work does: the Agent waits for its person.
+    /// With `stop_background_work`, running background work left after an
+    /// ended turn does not hold it, while an active turn, open attention, and
+    /// unsent typed input still do.
     WakeAfterStop {
         scheduled_work_holds: bool,
+        stop_background_work: bool,
     },
 }
 
@@ -37,14 +41,29 @@ impl TargetActivation {
             Self::Deferred | Self::OnNextStart => false,
             Self::WakeAfterStop {
                 scheduled_work_holds,
+                ..
             } => !scheduled_work_holds,
         }
     }
 
     fn scheduled_work_holds(self) -> bool {
-        self == Self::WakeAfterStop {
-            scheduled_work_holds: true,
-        }
+        matches!(
+            self,
+            Self::WakeAfterStop {
+                scheduled_work_holds: true,
+                ..
+            }
+        )
+    }
+
+    fn stops_background_work(self) -> bool {
+        matches!(
+            self,
+            Self::WakeAfterStop {
+                stop_background_work: true,
+                ..
+            }
+        )
     }
 }
 
@@ -361,6 +380,26 @@ pub(super) async fn load_or_admit_with_activation(
                 );
                 let goes_at_limit = at_limit.is_some();
                 stopped_turn = inspection.settled_turn_failure().or(at_limit);
+                // A restart that explicitly accepts stopping background work
+                // still requires the foreground turn to be over with no open
+                // attention or unsent typed input.
+                if activation.stops_background_work()
+                    && !inspection.is_exited_exact()
+                    && !inspection.is_stop_boundary()
+                    && !inspection.is_settled_with_background_work()
+                {
+                    let reason = inspection.busy_reason_stopping_background_work();
+                    if reason == AgentBusyReason::InputPending {
+                        return Err(source_busy(reason, None));
+                    }
+                    return Err(source_busy_refusal(
+                        state,
+                        &source,
+                        &inspection,
+                        provider_conversation_ref.as_option(),
+                    )
+                    .await);
+                }
                 // A turn that settled on a provider error (a usage limit, or one
                 // its reporter did not name) is a stop boundary too: nothing runs
                 // and the conversation resumes.
@@ -472,7 +511,10 @@ pub(super) async fn load_or_admit_with_activation(
                                 &effective_permission,
                             )
                             && takes_turn_settings(state, &source, binding).await;
-                        if !in_place && body.source_stop_policy.requires_idle() {
+                        if !in_place
+                            && (body.source_stop_policy.requires_idle()
+                                || activation.stops_background_work())
+                        {
                             refuse_busy_structured_source(state, &source, binding).await?;
                         }
                     }

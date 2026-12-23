@@ -31,8 +31,8 @@ mod stamped_cache;
 pub(crate) mod transcript_follow;
 pub use recent_sessions::{
     details_global, details_remote, list_global, list_remote, record_global, record_remote,
-    transcript_global, transcript_locations, ActivityPage, NewerCursor,
-    ProviderConversationActivity, ProviderConversationDetails, ProviderConversationRecord,
+    transcript_locations, ActivityPage, NewerCursor, ProviderConversationActivity,
+    ProviderConversationDetails, ProviderConversationRecord,
 };
 
 #[tauri::command(async)]

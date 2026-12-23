@@ -17,7 +17,8 @@ use crate::forward::{ForwardRequest, ForwardTarget, Spliced, splice};
 use crate::halt::Halt;
 use crate::pump;
 use crate::session::{
-    AuthenticatedSession, OpenExecError, SshExecConfig, connect_authenticated, open_exec,
+    AuthenticatedSession, ServingSession, SshExecConfig, connect_authenticated, open_exec,
+    open_session_channel,
 };
 use crate::shared::{PumpOwner, SessionLifetime, SessionShared};
 use crate::transport::{SshFrameReader, SshFrameWriter, SshInterrupt};
@@ -742,7 +743,7 @@ async fn serve_channels(
 ) {
     // Channel tasks share the handle on this thread's LocalSet; russh opens
     // channels through `&self`.
-    let session = Rc::new(session);
+    let session = Rc::new(ServingSession::new(session));
     let (events, mut event_inbox) = unbounded_channel::<ChannelEvent>();
     let mut live: HashMap<u64, Live> = HashMap::new();
     let mut next_channel = 0u64;
@@ -840,38 +841,33 @@ async fn serve_channels(
 /// Opens one exec channel, reports to the caller, and pumps it to its end.
 async fn serve_channel(
     id: u64,
-    session: Rc<AuthenticatedSession>,
+    session: Rc<ServingSession>,
     request: ExecRequest,
     deadline: OpenDeadline,
     events: UnboundedSender<ChannelEvent>,
 ) {
-    let opened =
-        tokio::time::timeout_at(deadline.at.into(), open_exec(&session, &request.config)).await;
-    let channel = match opened {
-        Ok(Ok(channel)) => channel,
-        Ok(Err(OpenExecError::Full(error))) => {
-            let _ = request.report.send(Err(OpenFailure::Full(error)));
-            let _ = events.send(ChannelEvent::Ended(id));
-            return;
-        }
-        Ok(Err(OpenExecError::Exec(error))) if !session.is_closed() => {
-            let _ = request.report.send(Err(OpenFailure::Refused(error)));
-            let _ = events.send(ChannelEvent::Ended(id));
-            return;
-        }
-        Ok(Err(OpenExecError::Exec(error) | OpenExecError::ChannelOpen(error))) => {
-            let _ = request.report.send(Err(OpenFailure::ConnectionGone(error)));
-            let _ = events.send(ChannelEvent::ConnectionGone);
-            let _ = events.send(ChannelEvent::Ended(id));
-            return;
-        }
-        Err(_) => {
-            // A caller's remaining budget can be shorter than a healthy
-            // channel open. Expiry cancels only this request, not other panes
-            // already using the authenticated connection.
-            let _ = request.report.send(Err(OpenFailure::Refused(
-                deadline.expired("opening the SSH exec channel"),
-            )));
+    // A caller's remaining budget can be shorter than a healthy channel open.
+    // Expiry cancels only this request, not other panes already using the
+    // authenticated connection.
+    let opening = async {
+        let channel = open_session_channel(&session, &request.config, deadline).await?;
+        let started = open_exec(channel, &request.config, deadline).await;
+        started.map_err(|error| match error {
+            SshTransportError::Timeout { .. } => OpenFailure::Refused(error),
+            // It may have started, and is started again: what is asked of it
+            // is sent to it only afterwards.
+            error if session.is_closed() => OpenFailure::ConnectionGone(error),
+            error => OpenFailure::Refused(error),
+        })
+    };
+    let channel = match opening.await {
+        Ok(channel) => channel,
+        Err(failure) => {
+            let gone = matches!(failure, OpenFailure::ConnectionGone(_));
+            let _ = request.report.send(Err(failure));
+            if gone {
+                let _ = events.send(ChannelEvent::ConnectionGone);
+            }
             let _ = events.send(ChannelEvent::Ended(id));
             return;
         }

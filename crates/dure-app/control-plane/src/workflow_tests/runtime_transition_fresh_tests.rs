@@ -725,6 +725,7 @@ async fn exercise_fresh_restart(scenario: FreshRestartScenario) {
         expected_source_revision: 1,
         wake_after_stop: true,
         scheduled_work_holds: false,
+        stop_background_work: false,
         expected_idle: None,
     };
     let refused = hibernate(&state, "fresh-restart", body.clone())

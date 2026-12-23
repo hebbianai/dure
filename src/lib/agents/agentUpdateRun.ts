@@ -46,6 +46,8 @@ export interface AgentUpdateRunState {
 	dialogOpen: boolean;
 	/** The card was answered in this app session. */
 	cardAnswered: boolean;
+	/** The compact background-progress indicator was dismissed for this run. */
+	progressHidden: boolean;
 	/** The run took agents by itself in this app session. */
 	automatic: boolean;
 }
@@ -116,6 +118,7 @@ const IDLE: AgentUpdateRunState = {
 	stoppedAt: null,
 	dialogOpen: false,
 	cardAnswered: false,
+	progressHidden: false,
 	automatic: false,
 };
 
@@ -449,13 +452,29 @@ async function drive(): Promise<void> {
 			}
 			const { agentId } = next;
 			setRow(agentId, { kind: "updating" });
-			const outcome = withAsk(
-				deps,
-				next,
-				await deps
-					.update(next)
-					.catch((error: unknown) => refused(next.agentId, error)),
-			);
+			const rawOutcome = await deps
+				.update(next)
+				.catch((error: unknown) => refused(next.agentId, error));
+			if (next.stopBackgroundWork) {
+				// Clear the one-shot override so later automatic retries keep
+				// waiting safely if the restart was refused (for example because
+				// a foreground turn or unsent draft appeared in between).
+				setState({
+					...state,
+					rows: state.rows.map((row) =>
+						row.agentId === agentId
+							? { ...row, stopBackgroundWork: false }
+							: row,
+					),
+				});
+				if (rawOutcome.kind === "updated") {
+					deps.setAsk(agentId, {
+						sessionId: next.sessionId,
+						version: next.toVersion,
+					});
+				}
+			}
+			const outcome = withAsk(deps, next, rawOutcome);
 			if (outcome.kind === "waiting") {
 				heldBack.set(agentId, {
 					at: deps.now(),
@@ -519,7 +538,9 @@ export function startAgentUpdate(
 	candidates: readonly AgentUpdateCandidate[],
 	deps: AgentUpdateDependencies,
 ): void {
-	if (!state.cardAnswered) setState({ ...state, cardAnswered: true });
+	if (!state.cardAnswered || state.progressHidden) {
+		setState({ ...state, cardAnswered: true, progressHidden: false });
+	}
 	take(candidates, deps);
 }
 
@@ -577,6 +598,7 @@ export function updateAgentNow(agentId: string): void {
 	askAt.delete(agentId);
 	setState({
 		...state,
+		progressHidden: false,
 		rows: state.rows.map((one) =>
 			one === row
 				? {
@@ -586,6 +608,40 @@ export function updateAgentNow(agentId: string): void {
 					}
 				: one,
 		),
+	});
+	void drive();
+}
+
+/** "Restart anyway" on an agent whose background work holds its restart:
+ * queues a one-shot restart over that background work once its foreground
+ * turn is over, then asks the restarted session to start its background work
+ * again. */
+export function restartAgentOverBackgroundWork(
+	candidate: AgentUpdateCandidate,
+	deps: AgentUpdateDependencies,
+): void {
+	if (!isAgentUpdateRunning()) {
+		dependencies = deps;
+		heldBack.clear();
+	}
+	const { agentId } = candidate;
+	heldBack.delete(agentId);
+	askAt.delete(agentId);
+	refusals.delete(agentId);
+	const existing = state.rows.find((row) => row.agentId === agentId);
+	const nextRow: AgentUpdateRow = {
+		...(existing ?? candidate),
+		scheduledWorkHolds: false,
+		stopBackgroundWork: true,
+		state: { kind: "ready", scheduled: false },
+	};
+	setState({
+		...state,
+		cardAnswered: true,
+		progressHidden: false,
+		rows: existing
+			? state.rows.map((row) => (row.agentId === agentId ? nextRow : row))
+			: [...state.rows, nextRow],
 	});
 	void drive();
 }
@@ -656,16 +712,30 @@ export function isAgentUpdateRunning(
 }
 
 export function openAgentUpdate(): void {
-	setState({ ...state, dialogOpen: true, cardAnswered: true });
+	setState({
+		...state,
+		dialogOpen: true,
+		cardAnswered: true,
+		progressHidden: false,
+	});
 }
 
 export function closeAgentUpdate(): void {
 	if (state.dialogOpen) setState({ ...state, dialogOpen: false });
 }
 
-/** "Not now" on the card: it stays away for the rest of this app session. */
+/** "Not now" or Close on the card: stays away for the rest of this app session. */
 export function answerAgentUpdateCard(): void {
-	if (!state.cardAnswered) setState({ ...state, cardAnswered: true });
+	if (!state.cardAnswered || !state.progressHidden) {
+		setState({ ...state, cardAnswered: true, progressHidden: true });
+	}
+}
+
+/** Hides the compact bottom-right progress indicator without cancelling the
+ * background update run. Reopening the dialog or starting a new action shows
+ * it again while updates are still running. */
+export function hideAgentUpdateProgress(): void {
+	if (!state.progressHidden) setState({ ...state, progressHidden: true });
 }
 
 export function getAgentUpdateRun(): AgentUpdateRunState {

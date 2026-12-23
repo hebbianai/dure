@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { agentUpdateBackend } from "@/lib/agents/agentUpdateBackend";
+import { agentRuntimeHibernateBody } from "../../../cli/lib/contracts/agent-runtime.mjs";
 import { t } from "@/lib/i18n";
 import {
 	DureAgentRuntimeSourceActiveError,
@@ -135,6 +136,54 @@ describe("an agent's restart", () => {
 				scheduledWorkHolds: true,
 			}),
 		);
+	});
+
+	it("passes stopBackgroundWork when explicitly restarting over background work, and enforces the wire contract", async () => {
+		mocks.inspect.mockResolvedValueOnce(stable(4));
+		mocks.hibernate.mockResolvedValueOnce(stable(5));
+
+		await expect(
+			update({ ...candidate, stopBackgroundWork: true }),
+		).resolves.toEqual({ kind: "updated" });
+		expect(mocks.hibernate).toHaveBeenCalledWith({
+			agentId: AGENT,
+			expectedSourceRevision: 4,
+			routeAuthority,
+			wakeAfterStop: true,
+			scheduledWorkHolds: false,
+			stopBackgroundWork: true,
+		});
+		expect(
+			agentRuntimeHibernateBody({
+				agentId: AGENT,
+				expectedSourceRevision: 4,
+				wakeAfterStop: true,
+				stopBackgroundWork: true,
+			}),
+		).toEqual({
+			schemaVersion: 1,
+			agentId: AGENT,
+			expectedSourceRevision: 4,
+			wakeAfterStop: true,
+			stopBackgroundWork: true,
+		});
+		expect(
+			agentRuntimeHibernateBody({
+				agentId: AGENT,
+				expectedSourceRevision: 4,
+				wakeAfterStop: false,
+				stopBackgroundWork: true,
+			}),
+		).toBeUndefined();
+		expect(
+			agentRuntimeHibernateBody({
+				agentId: AGENT,
+				expectedSourceRevision: 4,
+				wakeAfterStop: true,
+				scheduledWorkHolds: true,
+				stopBackgroundWork: true,
+			}),
+		).toBeUndefined();
 	});
 
 	it("waits on an agent the backend reads as busy, with its reason, and asks nothing more", async () => {

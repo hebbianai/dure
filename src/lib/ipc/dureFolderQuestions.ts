@@ -3,6 +3,7 @@
 // trusted; it can't trust one itself. The app's own command writes the
 // person's answer, and the backend then reads the provider's record again.
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { FOLDER_WAITING } from "@/lib/agents/startStepWords";
 import { t } from "@/lib/i18n";
 import {
@@ -41,7 +42,10 @@ export interface FolderQuestion extends FolderTrustScope {
 
 /** One answer that trusted a folder, as the app keeps it. */
 export interface FolderTrustGrant extends FolderTrustScope {
-	readonly answeredOn: "window";
+	/** `unknown`: somewhere a later version of Dure knows. */
+	readonly answeredOn: "window" | "unknown";
+	/** The person's own paired phone, where it was answered there instead. */
+	readonly phone?: { readonly name: string; readonly deviceId: string };
 	readonly atMs: number;
 }
 
@@ -165,6 +169,52 @@ export function subscribeFolderQuestionChanges(
  * Only the main window may. */
 export const giveFolderTrust = ({ folder, provider, account }: FolderTrustScope) =>
 	invoke<void>("folder_trust_give", { question: { folder, provider, account } });
+
+/** What the person calls a question's provider, account and asking Agent. */
+export interface FolderQuestionNames {
+	readonly operationId: string;
+	readonly provider: string;
+	readonly account?: string;
+	readonly askedBy?: string;
+}
+
+/** Names every question that waits, for the person's own paired phones. The
+ * app builds the rest of what a phone shows itself. Only the main window may. */
+export const nameFolderQuestions = (names: readonly FolderQuestionNames[]) =>
+	invoke<void>("folder_question_names", { names });
+
+/** What the starts came to that a phone's Trust let go on. */
+export interface FolderTrustedOnPhone {
+	readonly agentName: string;
+	readonly folder: string;
+	readonly provider: string;
+	/** The phone's name in Dure. */
+	readonly phone: string;
+	/** The start asked about first. None: it couldn't go on. */
+	readonly receipts: readonly (Record<string, unknown> | undefined)[];
+}
+
+/** The app tells only the main window. */
+export const onFolderTrustedOnPhone = (
+	callback: (trusted: FolderTrustedOnPhone) => void,
+): Promise<UnlistenFn> =>
+	listen<unknown>("folder-trust://from-phone", ({ payload }) => {
+		const told = asRecord(payload);
+		if (
+			text(told?.agentName) &&
+			text(told.folder) &&
+			text(told.provider) &&
+			text(told.phone) &&
+			Array.isArray(told.receipts)
+		)
+			callback({
+				agentName: told.agentName,
+				folder: told.folder,
+				provider: told.provider,
+				phone: told.phone,
+				receipts: told.receipts.map(asRecord),
+			});
+	});
 
 /** The answers whose trust still stands, oldest first. */
 export const folderTrustGiven = () =>

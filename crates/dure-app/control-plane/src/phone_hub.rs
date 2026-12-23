@@ -91,6 +91,7 @@ mod recovery;
 mod registrations;
 mod removals;
 mod screen;
+mod signed_answers;
 mod team_ops;
 mod team_switch;
 #[cfg(test)]
@@ -109,6 +110,7 @@ use crate::{BackendDispatchError, HmuxToolchainIdentity, ServiceState};
 use alerts::AlertOwner;
 use dure_agent_transcripts::TranscriptLocations;
 use dure_app::AgentRecordV1;
+use dure_app_sqlite::SqliteDomainStore;
 use dure_hub_protocol::push::PushId;
 use dure_phone_hub::agent_chat::BackendAgentChats;
 use dure_phone_hub::agent_read::AgentReads;
@@ -249,6 +251,9 @@ const TEAM_TRIAL: &str = "phone_hub.team_trial";
 /// A computer tells a full Host's own hub the person's alert rules, which no
 /// screen tells it (#2247).
 const ALERT_RULES: &str = "phone_hub.alert_rules";
+/// A computer tells a full Host's own hub whether one of its phones may answer
+/// for the person, signed by that computer's app (`signed_answers.rs`, #3460).
+const PHONE_ANSWERS: &str = "phone_hub.phone_answers";
 
 /// Refused: a full Host's own hub where an app's home is, or in a Dure home
 /// an app has used, whose identity its phones may already trust. That app
@@ -260,11 +265,12 @@ const HOST_HOME: &str = "phone_hub_home_is_a_host_hub";
 const CODES_ONLY: &str = "phone_hub_pairs_by_code";
 /// Refused: giving up the phones of a hub whose device list is lost.
 const PHONES_UNKNOWN: &str = "phone_hub_phones_unknown";
-/// Refused: alert choices told to a hub that its screen tells them.
+/// Refused: alert choices, or whom the person allows to answer, told to a hub
+/// whose app says so itself.
 const CHOICES_FROM_SCREEN: &str = "phone_hub_choices_from_screen";
 
 /// The operations this service answers.
-pub(crate) const OPERATIONS: [&str; 20] = [
+pub(crate) const OPERATIONS: [&str; 21] = [
     STATUS,
     ENABLE,
     DISABLE,
@@ -279,6 +285,7 @@ pub(crate) const OPERATIONS: [&str; 20] = [
     TEAM_LINK_SET,
     TEAM_TRIAL,
     ALERT_RULES,
+    PHONE_ANSWERS,
     team_ops::CREATE,
     team_ops::SEAL,
     team_ops::LIST,
@@ -784,19 +791,31 @@ impl PhoneHubService {
 
     /// The name the person knows one of this backend's Agents by (#3088),
     /// wherever the hub names it to them: the title the desktop's sidebar
-    /// shows for it, as the screen last published it to this hosting, which
-    /// holds a name a person gave it there; else the name it is registered
-    /// by, which stays an address. So a phone names an agent as the desktop
-    /// does. Read without waiting for the hub.
-    pub(crate) fn agent_name(&self, record: AgentRecordV1) -> String {
+    /// shows for it, as the attached screen published it to this hosting. With
+    /// no screen, the name somebody gave it (#1978), then the title the last
+    /// screen left. Else the name it is registered by, which stays an
+    /// address. So a phone names an agent as the desktop does. Read without
+    /// waiting for the hub.
+    pub(crate) async fn agent_name(
+        &self,
+        store: &SqliteDomainStore,
+        record: AgentRecordV1,
+    ) -> String {
+        let given = store
+            .given_agent_names(std::slice::from_ref(&record.agent_id))
+            .await
+            .ok()
+            .and_then(|named| named.into_iter().next()?.1);
         let layout = self
             .layout
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        layout
-            .and_then(|layout| layout.agent_title(record.agent_id.as_str()))
-            .unwrap_or(record.display_name)
+        match layout {
+            Some(layout) => layout.agent_title(record.agent_id.as_str(), given),
+            None => given,
+        }
+        .unwrap_or(record.display_name)
     }
 
     /// Keep what the watch raises through, and the layout agents are named
@@ -1151,16 +1170,19 @@ impl PhoneHubService {
             }
             DEVICES => {
                 expect_schema(body)?;
-                let mut devices = hosted(hosting)?
+                let devices = hosted(hosting)?
                     .registry
                     .list(self.push.origin().as_deref())
                     .map_err(|error| BackendDispatchError::from(error.to_string()))?;
-                if hosting.is_host() {
-                    for device in &mut devices {
-                        device.answers_allowed = None;
-                    }
-                }
                 Ok(json!({ "schemaVersion": 1, "devices": devices }))
+            }
+            PHONE_ANSWERS => {
+                let answer: signed_answers::SignedAnswer = parse(body)?;
+                if !hosting.is_host() {
+                    return Err(BackendDispatchError::from(CHOICES_FROM_SCREEN));
+                }
+                signed_answers::follow(self.home.dure_home(), hosted(hosting)?, &answer)?;
+                Ok(json!({ "schemaVersion": 1 }))
             }
             ALERT_RULES => {
                 let request: AlertRulesRequest = parse(body)?;
@@ -1638,17 +1660,12 @@ impl PhoneHubService {
             &screen.link,
             Arc::clone(&screen.published.launch),
             Arc::clone(&screen.published.key_asks),
+            Arc::clone(&screen.published.folder_questions),
         )
         .redeeming(Arc::clone(&hosting.codes))
         .telling_removed(Arc::clone(&hosting.untold))
         .registering_push_with(Arc::clone(&self.push))
         .saving_attachments_in(self.attachments.clone());
-        // A Host's phones are allowed by no app yet.
-        let services = if hosting.is_host() {
-            services.taking_every_phones_answers()
-        } else {
-            services
-        };
         // Dark until `notices.v1`: a phone's question reads as unknown.
         let services = if self.notices.on() {
             services.keeping_notices(Arc::clone(&self.notices.store))
@@ -2029,6 +2046,7 @@ versioned!(
     TeamTrialRequest,
     PairRequest,
     RevokeRequest,
+    signed_answers::SignedAnswer,
     AlertRequest,
     AlertToldRequest,
     AlertRulesRequest

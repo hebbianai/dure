@@ -15,12 +15,26 @@ use crate::{
     prepare_provider_default_profile_state, prune_worktree_trust,
 };
 
-/// Where the person answered.
+/// Where the person answered. Versions up to 0.3.31 read nothing but `window`
+/// here, and none of the answers where one says something else. While they are
+/// supported, an answer from a phone keeps it, and names the phone in
+/// [`FolderTrustGrant::phone`], which they skip.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrustAnsweredOn {
     /// The app's main window.
     Window,
+    /// Somewhere a later version knows.
+    #[serde(other)]
+    Unknown,
+}
+
+/// The person's own paired phone, by the name and ID it has in Dure.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnsweredPhone {
+    pub name: String,
+    pub device_id: String,
 }
 
 /// One answer that trusted a folder.
@@ -33,16 +47,22 @@ pub struct FolderTrustGrant {
     /// The whole canonical path.
     pub folder: String,
     pub answered_on: TrustAnsweredOn,
+    /// The phone it was answered on instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone: Option<AnsweredPhone>,
     pub at_ms: u64,
 }
 
 /// Records the person's answer: `grant.folder` is trusted by that provider in
 /// that account and nowhere else, and says whether it wrote. Nothing is written
-/// or recorded where the provider wouldn't have asked.
+/// or recorded where the provider wouldn't have asked. `may_answer` is asked
+/// last, under the locks, also where nothing is left to write: a phone may have
+/// been removed while this waited.
 pub fn grant_folder_trust(
     dure_home: &Path,
     platform_home: &Path,
     grant: &FolderTrustGrant,
+    may_answer: impl FnOnce() -> Result<(), String>,
 ) -> Result<bool, String> {
     let (record, settings) = target(dure_home, platform_home, grant)?;
     let folder = Path::new(&grant.folder);
@@ -54,7 +74,9 @@ pub fn grant_folder_trust(
     // this one, and stays theirs.
     prepare_provider_default_profile_state(record.provider, dure_home, platform_home);
     let _claude = claude_lock(dure_home, record)?;
-    if (record.read)(&settings, folder)? {
+    let trusted = (record.read)(&settings, folder)?;
+    may_answer()?;
+    if trusted {
         return Ok(false);
     }
     // Recorded first: trust nobody can take back would be worse than a record

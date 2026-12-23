@@ -104,6 +104,14 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         applies: |body| body.get("scheduledWorkHolds").is_some(),
         capability: "agent_runtime.hibernate.wake_after_stop.scheduled_holds.v1",
     },
+    // A restart that explicitly stops running background work left after an
+    // ended turn, as "Restart anyway" in Update agents asks; an older backend
+    // refuses the field. Before `wakeAfterStop`: the first match wins.
+    BodyCapability {
+        operations: &["agent_runtime.hibernate"],
+        applies: |body| body.get("stopBackgroundWork").is_some(),
+        capability: "agent_runtime.hibernate.wake_after_stop.stop_background.v1",
+    },
     // A restart once the stop is recorded, the one request "Update agents"
     // sends per agent (#2694); an older backend would only stop the agent.
     BodyCapability {
@@ -552,6 +560,7 @@ mod tests {
             "phone_hub.alert",
             "phone_hub.alert_rules",
             "phone_hub.alert_told",
+            "phone_hub.phone_answers",
             "phone_hub.start_over",
             "phone_hub.team_create",
             "phone_hub.team_seal",
@@ -753,6 +762,15 @@ mod tests {
                 })
             ),
             Some("agent_runtime.hibernate.wake_after_stop.scheduled_holds.v1")
+        );
+        assert_eq!(
+            operation_body_capability(
+                "agent_runtime.hibernate",
+                &serde_json::json!({
+                    "agentId": "a", "wakeAfterStop": true, "stopBackgroundWork": true
+                })
+            ),
+            Some("agent_runtime.hibernate.wake_after_stop.stop_background.v1")
         );
     }
 

@@ -4,13 +4,13 @@
 
 mod query;
 
+use crate::ssh::command::{converse, Conversation, Runs};
 use crate::{remote_path::RemotePosixPath, shell_words, ssh};
-use hmux_client::transport::{FrameReader, FrameWriter};
-use hmux_ssh_transport::{SshExecDialer, SshFrameReader, SshFrameWriter};
+use hmux_client::transport::FrameWriter as _;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -21,25 +21,6 @@ const MAX_REQUEST: u64 = 16_384;
 /// How long the remote side may say nothing. It says that it is there every ten
 /// seconds.
 const SILENCE_LIMIT: Duration = Duration::from_secs(30);
-
-/// The bridge's stdin and stdout, on the Host's shared SSH connection. The
-/// remote side ends when it is dropped.
-struct Transport {
-    reader: BufReader<Listening>,
-    writer: SshFrameWriter,
-}
-
-/// Reads no longer than [`SILENCE_LIMIT`] at a time.
-struct Listening(SshFrameReader);
-
-impl Read for Listening {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        self.0
-            .wait_readable(Some(SILENCE_LIMIT))
-            .map_err(std::io::Error::other)?;
-        self.0.read(buffer)
-    }
-}
 
 struct Bridge {
     directory: String,
@@ -151,7 +132,7 @@ fn connect(
     directory: &str,
     cwd: &str,
     expected_repository: Option<&str>,
-) -> Result<Option<(Transport, String)>, String> {
+) -> Result<Option<(Conversation, String)>, String> {
     let script = format!(
         "CLIENT_SOURCE = {}\n{SERVER}",
         serde_json::to_string(CLIENT).map_err(|error| error.to_string())?
@@ -162,15 +143,7 @@ fn connect(
         shell_words::quote(directory),
         shell_words::quote(cwd)
     );
-    let mut config = ssh::command::config_for(opts)?;
-    config.command = command;
-    config.write_admission_timeout = Some(SILENCE_LIMIT);
-    let halves =
-        SshExecDialer::open_halves(config).map_err(|error| ssh::command::worded(&error))?;
-    let mut transport = Transport {
-        reader: BufReader::new(Listening(halves.reader)),
-        writer: halves.writer,
-    };
+    let mut transport = converse(opts, Runs::Command(&command), SILENCE_LIMIT)?;
     let hello = read_request(&mut transport.reader)?;
     let Some(repository) = hello
         .get("origin")
@@ -185,14 +158,14 @@ fn connect(
     if expected_repository.is_some_and(|expected| expected != repository) {
         return Err("remote GitHub origin changed from the pinned repository".into());
     }
-    transport.write_response(&json!({"ready": true}))?;
+    write_response(&mut transport, &json!({"ready": true}))?;
     if read_request(&mut transport.reader)? != json!({"listening": true}) {
         return Err("remote GitHub listener did not become ready".into());
     }
     Ok(Some((transport, repository)))
 }
 
-fn serve(transport: &mut Transport, repository: &str) -> Result<(), String> {
+fn serve(transport: &mut Conversation, repository: &str) -> Result<(), String> {
     loop {
         let request = read_request(&mut transport.reader)?;
         let response = if request == json!({"heartbeat": true}) {
@@ -203,7 +176,7 @@ fn serve(transport: &mut Transport, repository: &str) -> Result<(), String> {
             }))
         };
         // Reconnect the transport, never replay a GitHub command.
-        transport.write_response(&response)?;
+        write_response(transport, &response)?;
     }
 }
 
@@ -218,14 +191,13 @@ fn read_request(reader: &mut impl BufRead) -> Result<Value, String> {
     serde_json::from_slice(&bytes).map_err(|_| "remote GitHub request is invalid".into())
 }
 
-impl Transport {
-    fn write_response(&mut self, value: &Value) -> Result<(), String> {
-        let mut line = serde_json::to_vec(value).map_err(|error| error.to_string())?;
-        line.push(b'\n');
-        self.writer
-            .write_frame(&line)
-            .map_err(|error| error.to_string())
-    }
+fn write_response(transport: &mut Conversation, value: &Value) -> Result<(), String> {
+    let mut line = serde_json::to_vec(value).map_err(|error| error.to_string())?;
+    line.push(b'\n');
+    transport
+        .writer
+        .write_frame(&line)
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

@@ -2,16 +2,28 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DeviceList } from "@/components/settings/PairedDeviceList";
+import { DeviceList, DeviceRow } from "@/components/settings/PairedDeviceList";
 import { PhoneAnswersCorner } from "@/components/settings/PhoneAnswersCard";
 import { usePhonesToAllow } from "@/components/settings/usePhonesToAllow";
 import { t } from "@/lib/i18n";
 import type { PairedDevice } from "@/lib/ipc/system";
-import { askAboutPhone, onCloseSettings } from "@/lib/settings/settingsBus";
+import { askAboutPhone, onCloseSettings, type PhoneToAllow } from "@/lib/settings/settingsBus";
 
 const ipc = vi.hoisted(() => ({
 	devices: vi.fn(async (): Promise<unknown[]> => []),
 	answer: vi.fn(async (_deviceId: string, _allow: boolean) => undefined),
+	answerOnServer: vi.fn(
+		async (_profileId: string, _deviceId: string, _allow: boolean, _replace: boolean) => undefined,
+	),
+	toast: vi.fn(),
+}));
+vi.mock("@/lib/toast", async (original) => ({
+	...(await original<typeof import("@/lib/toast")>()),
+	showErrorToast: ipc.toast,
+}));
+vi.mock("@/lib/ipc/hostPhones", async (original) => ({
+	...(await original<typeof import("@/lib/ipc/hostPhones")>()),
+	hubHostPhoneAnswers: ipc.answerOnServer,
 }));
 vi.mock("@/lib/ipc/system", async (original) => ({
 	...(await original<typeof import("@/lib/ipc/system")>()),
@@ -28,9 +40,13 @@ const phone = (patch: Partial<PairedDevice> = {}): PairedDevice => ({
 	drawn_here: true,
 	...patch,
 });
-const answered = vi.fn(async (_deviceId: string) => undefined);
-const failed = vi.fn(async () => undefined);
-const show = (waiting: PairedDevice[], hidden = false) =>
+const answered = vi.fn(async (_phone: PhoneToAllow) => undefined);
+const failed = vi.fn(async (_phone: PhoneToAllow) => undefined);
+const onServer = (patch: Partial<PairedDevice> = {}): PhoneToAllow => ({
+	...phone(patch),
+	server: { profileId: "profile-1", name: "build-box" },
+});
+const show = (waiting: PhoneToAllow[], hidden = false) =>
 	render(
 		<PhoneAnswersCorner waiting={waiting} hidden={hidden} onAnswered={answered} onFailed={failed} />,
 	);
@@ -129,7 +145,73 @@ describe("the card that asks whether a phone may answer", () => {
 			["device_1", false],
 			["device_1", false],
 		]);
-		expect(answered.mock.calls).toEqual([["device_1"]]);
+		expect(answered.mock.calls).toEqual([[phone()]]);
+	});
+
+	it("names the server a phone is paired with, and answers there", async () => {
+		show([onServer()]);
+		expect(screen.getByRole("region").textContent).toContain(
+			t("settings.mobile.answers.titleOnServer", { phone: "Dev's phone", server: "build-box" }),
+		);
+		await pastTheHold();
+		await act(async () => press(button("settings.mobile.answers.allow")));
+		expect(ipc.answerOnServer.mock.calls).toEqual([["profile-1", "device_1", true, false]]);
+		expect(ipc.answer).not.toHaveBeenCalled();
+		expect(answered.mock.calls).toEqual([[onServer()]]);
+	});
+
+	it("asks before it replaces another computer's app on the server", async () => {
+		const taken = { code: "phone_answers_other_app", message: "" };
+		ipc.answerOnServer.mockRejectedValueOnce(taken);
+		show([onServer()]);
+		await pastTheHold();
+		const allow = button("settings.mobile.answers.allow");
+		allow.focus();
+		await act(async () => press(allow));
+		expect(screen.getByRole("region").textContent).toContain(
+			t("settings.mobile.answers.otherAppReplace", { server: "build-box" }),
+		);
+		expect(document.activeElement).toBe(document.body);
+		expect(screen.getAllByRole("button").map((each) => each.textContent)).toEqual([
+			t("common.cancel"),
+			t("settings.mobile.answers.replace"),
+		]);
+		const replace = button("settings.mobile.answers.replace");
+		await act(async () => press(replace));
+		fireEvent.keyDown(replace, { key: "Enter" });
+		await act(async () => fireEvent.click(replace, { detail: 0 }));
+		expect(ipc.answerOnServer).toHaveBeenCalledOnce();
+		await pastTheHold();
+		await act(async () => press(replace));
+		expect(ipc.answerOnServer.mock.lastCall).toEqual(["profile-1", "device_1", true, true]);
+		expect(answered).toHaveBeenCalledOnce();
+	});
+
+	it("replaces nothing with Cancel, and for Don't allow only says where to answer", async () => {
+		const taken = { code: "phone_answers_other_app", message: "" };
+		ipc.answerOnServer.mockRejectedValue(taken);
+		show([onServer()]);
+		await pastTheHold();
+		await act(async () => press(button("settings.mobile.answers.decline")));
+		expect(ipc.toast.mock.calls).toEqual([
+			[t("settings.mobile.answers.otherApp", { server: "build-box" })],
+		]);
+		await act(async () => press(button("settings.mobile.answers.allow")));
+		await pastTheHold();
+		await act(async () => press(button("common.cancel")));
+		expect(failed.mock.calls).toEqual([[onServer()], [onServer()]]);
+		expect(ipc.answerOnServer.mock.calls.map((call) => call[3])).toEqual([false, false]);
+		ipc.answerOnServer.mockReset();
+	});
+
+	it("fills Allow only for a phone this app paired", () => {
+		const variant = () =>
+			button("settings.mobile.answers.allow").getAttribute("data-variant");
+		show([phone()]);
+		expect(variant()).toBe("default");
+		cleanup();
+		show([phone({ drawn_here: false })]);
+		expect(variant()).toBe("outline");
 	});
 
 	it("leaves the corner while it is hidden", () => {
@@ -174,7 +256,7 @@ describe("the phones that wait", () => {
 		expect(closed).toHaveBeenCalledOnce();
 		expect(result.current.phones).toEqual([declined, other]);
 		expect(ipc.answer).not.toHaveBeenCalled();
-		await act(() => result.current.answered("device_1"));
+		await act(() => result.current.answered(phone()));
 		expect(result.current.phones).toEqual([other]);
 	});
 
@@ -183,11 +265,35 @@ describe("the phones that wait", () => {
 		ipc.devices.mockResolvedValue([phone(), declined]);
 		const { result } = renderHook(() => usePhonesToAllow(true));
 		await act(() => vi.advanceTimersByTimeAsync(0));
-		await act(async () => askAboutPhone("device_2"));
+		await act(async () => askAboutPhone(declined));
 		expect(result.current.phones).toEqual([declined, phone()]);
 		ipc.devices.mockRejectedValue(new Error("not ready"));
-		await act(() => result.current.answered("device_1"));
+		await act(() => result.current.answered(phone()));
 		expect(result.current.phones).toEqual([declined]);
+	});
+
+	it("take in a server's phone once its row in Settings asks, until it is answered", async () => {
+		ipc.devices.mockResolvedValue([phone()]);
+		const { result } = renderHook(() => usePhonesToAllow(true));
+		await act(() => vi.advanceTimersByTimeAsync(0));
+		const { server, ...device } = onServer({ device_id: "device_9", answers_declined: true });
+		const row = <DeviceRow device={device} server={server} remove={undefined} removing={undefined} />;
+		for (const outcome of ["answered", "failed"] as const) {
+			const { unmount } = render(row);
+			await act(async () => {
+				fireEvent.click(screen.getByRole("button", { name: t("settings.mobile.answers.ask") }));
+			});
+			unmount();
+			expect(result.current.phones).toEqual([{ ...device, server }, phone()]);
+			const [asked] = result.current.phones;
+			// Of a phone the card no longer asks about.
+			await act(async () => result.current[outcome](onServer()));
+			expect(result.current.phones[0]).toBe(asked);
+			// Its row was pressed again while the server took its time.
+			await act(async () => askAboutPhone({ ...device, server }));
+			await act(async () => result.current[outcome](asked));
+			expect(result.current.phones).toEqual([phone()]);
+		}
 	});
 
 	it("say so in Settings", () => {
@@ -210,5 +316,7 @@ it("only the card's source gives the answer, and it declares no pane action", ()
 	const card = "src/components/settings/PhoneAnswersCard.tsx";
 	expect(naming("hubPhoneAnswers(")).toEqual([card]);
 	expect(naming("hub_phone_answers")).toEqual(["src/lib/ipc/system.ts"]);
+	expect(naming("hubHostPhoneAnswers(")).toEqual([card]);
+	expect(naming("hub_host_phone_answers")).toEqual(["src/lib/ipc/hostPhones.ts"]);
 	expect(readFileSync(card, "utf8")).not.toMatch(/paneAction/i);
 });

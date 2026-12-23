@@ -15,11 +15,11 @@ use super::{
     DiscoveryRoots, ProviderConversationRecord, RemoteClaudeConversation, RemoteLocations,
     TranscriptCache, TranscriptOutcome, MAX_PROVIDER_DIRECTORIES, MAX_TRANSCRIPT_DISCOVERY_ENTRIES,
 };
+use crate::ssh::files::Files;
 use sqlx::{
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
     Row,
 };
-use ssh2::Sftp;
 use std::{
     cmp::Reverse,
     fs,
@@ -444,7 +444,7 @@ fn parse_remote_claude_locate_output(
 }
 
 fn locate_remote_claude_conversation(
-    sftp: &Sftp,
+    sftp: &Files,
     opts: &crate::ssh::SshOptions,
     root: &Path,
     conversation_id: &str,
@@ -604,7 +604,7 @@ struct RemoteCodexCandidate {
 /// only filenames ending with `{conversation_id}.jsonl` and never opens
 /// unrelated transcripts.
 fn find_remote_codex_candidates_sftp(
-    sftp: &Sftp,
+    sftp: &Files,
     directory: &Path,
     suffix: &str,
     depth: usize,
@@ -645,7 +645,7 @@ fn find_remote_codex_candidates_sftp(
 }
 
 fn locate_remote_codex_candidates(
-    sftp: &Sftp,
+    sftp: &Files,
     opts: &crate::ssh::SshOptions,
     sessions: &Path,
     archived: &Path,
@@ -694,7 +694,7 @@ fn locate_remote_codex_candidates(
 }
 
 fn remote_claude_record_with_cache(
-    sftp: &Sftp,
+    sftp: &Files,
     opts: &crate::ssh::SshOptions,
     root: &Path,
     host_id: &str,
@@ -721,7 +721,7 @@ fn remote_claude_record_with_cache(
 }
 
 fn remote_codex_record_with_cache(
-    sftp: &Sftp,
+    sftp: &Files,
     opts: &crate::ssh::SshOptions,
     sessions: &Path,
     archived: &Path,
@@ -754,7 +754,7 @@ fn remote_codex_record_with_cache(
 }
 
 fn record_remote_on_sftp(
-    sftp: &Sftp,
+    sftp: &Files,
     opts: &crate::ssh::SshOptions,
     home: &Path,
     host_id: &str,
@@ -804,19 +804,21 @@ pub fn record_remote(
     if !safe_id(conversation_id) {
         return Err("provider conversation id is invalid".to_string());
     }
-    let sftp = crate::ssh::acquire_sftp(opts)?;
+    let sftp = Files::of(opts)?;
     let home = sftp
         .realpath(Path::new("."))
         .map_err(|error| format!("resolve remote home: {error}"))?;
-    record_remote_on_sftp(
-        &sftp,
-        opts,
-        &home,
-        host_id,
-        provider,
-        conversation_id,
-        transcript_cache(),
-    )
+    sftp.find(|sftp| {
+        record_remote_on_sftp(
+            sftp,
+            opts,
+            &home,
+            host_id,
+            provider,
+            conversation_id,
+            transcript_cache(),
+        )
+    })
 }
 
 #[cfg(test)]
