@@ -123,14 +123,117 @@ async fn a_hosts_own_hub_pairs_phones_by_code_alone() {
         devices["devices"][0]["known_as"],
         serde_json::to_value(at_the_laptop()).unwrap()
     );
-    // No app could ask the person about this phone, and none is told to.
-    assert_eq!(devices["devices"][0].get("answers_allowed"), None);
+    // The person's own computer asks about it, and tells this hub.
+    assert_eq!(devices["devices"][0]["answers_allowed"], false);
     assert_eq!(phone.catalog().await.layout, None);
 
     for channel in ["stable", "dev"] {
         let refused = attach(&service, channel).await.expect_err("no app's");
         assert!(matches!(refused, AttachError::Refused(Refusal::NotOwner)));
     }
+    service.shutdown().await;
+}
+
+/// What the app with the key of `seed` sends when the person answers.
+fn signed(seed: u8, server_id: &Value, device_id: &Value, allow: bool, at_ms: u64) -> Value {
+    use ring::signature::{Ed25519KeyPair, KeyPair as _};
+    let (server_id, device_id) = (server_id.as_str().unwrap(), device_id.as_str().unwrap());
+    let key = Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap();
+    let bytes = dure_phone_hub::signed_answers::signed_bytes(server_id, device_id, allow, at_ms);
+    let hex = |bytes: &[u8]| -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() };
+    json!({
+        "schemaVersion": 1,
+        "deviceId": device_id,
+        "allow": allow,
+        "atMs": at_ms,
+        "key": hex(key.public_key().as_ref()),
+        "signature": hex(key.sign(&bytes).as_ref()),
+    })
+}
+
+/// A Host's phone may answer for the person once the app on their computer says
+/// so, signed for this hub. From then on the hub goes by that app alone, and each
+/// answer counts once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hosts_phone_answers_once_the_persons_app_signed_for_it() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting(dure_home.path()).await;
+    let server = turn_on_host(&service, &relay()).await["serverId"].clone();
+    let code = draw(&service).await;
+    let device = &code["deviceId"];
+    let allowed = async || {
+        let devices = operation(&service, DEVICES, json!({ "schemaVersion": 1 })).await;
+        devices["devices"][0]["answers_allowed"].clone()
+    };
+    // Whoever reads the code is not known yet, so nobody can be allowed, and no
+    // key is kept for it.
+    assert_eq!(
+        refused(&service, PHONE_ANSWERS, signed(1, &server, device, true, 5)).await,
+        "phone_answers_phone_unknown"
+    );
+    let _phone = Phone::redeeming_as(&code, "Pixel", None).await.unwrap();
+
+    let mut changed = signed(2, &server, device, false, 5);
+    changed["allow"] = json!(true);
+    let elsewhere = signed(2, &json!("another-server"), device, true, 5);
+    for body in [changed, elsewhere] {
+        assert_eq!(
+            refused(&service, PHONE_ANSWERS, body).await,
+            "phone_answers_not_signed"
+        );
+    }
+    assert_eq!(allowed().await, false);
+
+    let allow = signed(1, &server, device, true, 5);
+    operation(&service, PHONE_ANSWERS, allow.clone()).await;
+    assert_eq!(allowed().await, true);
+    assert_eq!(
+        refused(
+            &service,
+            PHONE_ANSWERS,
+            signed(2, &server, device, false, 9)
+        )
+        .await,
+        "phone_answers_other_computer"
+    );
+    operation(
+        &service,
+        PHONE_ANSWERS,
+        signed(1, &server, device, false, 6),
+    )
+    .await;
+    // The answer before, sent again.
+    assert_eq!(
+        refused(&service, PHONE_ANSWERS, allow).await,
+        "phone_answers_not_signed"
+    );
+    assert_eq!(allowed().await, false);
+
+    // A key that can't be read is not replaced.
+    let pinned = dure_home.path().join("phone-hub/hub-answers-key.json");
+    std::fs::write(&pinned, "{").unwrap();
+    refused(
+        &service,
+        PHONE_ANSWERS,
+        signed(2, &server, device, true, 10),
+    )
+    .await;
+    assert_eq!(std::fs::read(&pinned).unwrap(), b"{");
+    assert_eq!(allowed().await, false);
+    service.shutdown().await;
+}
+
+/// An app's hub takes no such answer: its app writes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_apps_hub_takes_no_signed_answer() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting(dure_home.path()).await;
+    let server = turn_on(&service, &relay()).await["serverId"].clone();
+    let body = signed(1, &server, &json!("device_1"), true, 5);
+    assert_eq!(
+        refused(&service, PHONE_ANSWERS, body).await,
+        CHOICES_FROM_SCREEN
+    );
     service.shutdown().await;
 }
 

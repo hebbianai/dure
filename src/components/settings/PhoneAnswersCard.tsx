@@ -1,12 +1,15 @@
 import { Smartphone } from "lucide-react";
 import { useId, useState } from "react";
+import { KeepWhole } from "@/components/common/KeepWhole";
 import { useHeldAnswers } from "@/components/common/useHeldAnswers";
 import { useClockValue } from "@/components/spaces/useNowTick";
 import { FLOATING_CARD } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
-import { hubPhoneAnswers, type PairedDevice } from "@/lib/ipc/system";
-import { errorMessage } from "@/lib/payloadGuards";
+import { hubHostPhoneAnswers } from "@/lib/ipc/hostPhones";
+import { hubPhoneAnswers } from "@/lib/ipc/system";
+import { answerRefusal } from "@/lib/settings/serverPhones";
+import type { PhoneToAllow } from "@/lib/settings/settingsBus";
 import { showErrorToast } from "@/lib/toast";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
 
@@ -20,13 +23,14 @@ function PhoneAnswersCard({
 	onAnswered,
 	onFailed,
 }: {
-	phone: PairedDevice;
+	phone: PhoneToAllow;
 	/** How many other phones wait. */
 	more: number;
-	onAnswered: (deviceId: string) => Promise<void>;
+	onAnswered: (phone: PhoneToAllow) => Promise<void>;
 	/** The answer didn't get through: the phone may be gone. */
-	onFailed: () => Promise<void>;
+	onFailed: (phone: PhoneToAllow) => Promise<void>;
 }) {
+	const { server } = phone;
 	const [busy, setBusy] = useState(false);
 	const { answers, pressHandlers } = useHeldAnswers();
 	const titleId = useId();
@@ -39,11 +43,13 @@ function PhoneAnswersCard({
 	const answer = async (allow: boolean) => {
 		setBusy(true);
 		try {
-			await hubPhoneAnswers(phone.device_id, allow);
-			await onAnswered(phone.device_id);
+			await (server
+				? hubHostPhoneAnswers(server.profileId, phone.device_id, allow)
+				: hubPhoneAnswers(phone.device_id, allow));
+			await onAnswered(phone);
 		} catch (error) {
-			showErrorToast(t("settings.mobile.answers.failed", { error: errorMessage(error) }));
-			await onFailed();
+			showErrorToast(answerRefusal(error, server?.name));
+			await onFailed(phone);
 		} finally {
 			setBusy(false);
 		}
@@ -60,7 +66,17 @@ function PhoneAnswersCard({
 				<Smartphone className="mt-1 size-4 shrink-0 text-muted-foreground" aria-hidden />
 				<div className="min-w-0 flex-1">
 					<h2 id={titleId} className="text-base font-semibold break-words">
-						{t("settings.mobile.answers.title", { phone: phone.label })}
+						{server ? (
+							<KeepWhole
+								text={t("settings.mobile.answers.titleOnServer", {
+									phone: phone.label,
+									server: server.name,
+								})}
+								name={server.name}
+							/>
+						) : (
+							t("settings.mobile.answers.title", { phone: phone.label })
+						)}
 					</h2>
 					<p className="text-meta text-muted-foreground">
 						{age
@@ -118,18 +134,18 @@ export function PhoneAnswersCorner({
 	onAnswered,
 	onFailed,
 }: {
-	waiting: readonly PairedDevice[];
+	waiting: readonly PhoneToAllow[];
 	hidden: boolean;
-	onAnswered: (deviceId: string) => Promise<void>;
+	onAnswered: (phone: PhoneToAllow) => Promise<void>;
 	/** The answer didn't get through: the phone may be gone. */
-	onFailed: () => Promise<void>;
+	onFailed: (phone: PhoneToAllow) => Promise<void>;
 }) {
 	const first = waiting[0];
 	if (hidden || !first) return null;
 	return (
 		<div className="fixed right-5 bottom-5 z-[100] w-[min(24rem,calc(100vw-2.5rem))]">
 			<PhoneAnswersCard
-				key={first.device_id}
+				key={`${first.server?.profileId ?? ""} ${first.device_id}`}
 				phone={first}
 				more={waiting.length - 1}
 				onAnswered={onAnswered}

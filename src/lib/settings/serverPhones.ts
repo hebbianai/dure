@@ -4,6 +4,7 @@
  * The rules of what each row says are here; the components only draw them.
  */
 
+import { t } from "@/lib/i18n";
 import {
 	type DureBackendProfileSummary,
 	hostNamedByBackend,
@@ -180,6 +181,14 @@ export function serverRowCopy(read: ServerPhonesRead, gone = false): ServerRowCo
 				? { id: "settings.mobile.servers.noPhones", offer: "pair" }
 				: { offer: "pair" };
 	}
+}
+
+/** What the person reads when their answer about a phone didn't get through;
+ *  `server` names the server the phone is paired with, if it is one's. */
+export function answerRefusal(cause: unknown, server?: string): string {
+	if (server !== undefined && refusal(cause).code === "phone_answers_other_computer")
+		return t("settings.mobile.answers.otherComputer", { server });
+	return t("settings.mobile.answers.failed", { error: refusalDetails(cause) });
 }
 
 const PAIRING_REFUSALS: ReadonlyMap<string | undefined, string> = new Map([

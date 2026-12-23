@@ -1,15 +1,24 @@
 //! Whether a paired phone may answer for the person, as they choose on the main
 //! window's card.
 //!
-//! The backend that hosts the phones takes no such request, and neither do the
-//! CLI's control server and the phones themselves: only this command writes it, to
-//! the phone's own entry of the device list, where the hub reads it for each
-//! connection (`dure_phone_hub::devices`).
+//! For a phone of this computer only this app writes it, to the phone's own entry
+//! of the device list, where the hub reads it for each connection
+//! (`dure_phone_hub::devices`). The backend takes no such request, and neither do
+//! the CLI's control server and the phones themselves.
+//!
+//! A full Host's own hub has no app beside it. It takes the answer from its
+//! backend's `phone_hub.phone_answers`, signed by this app with a key it made for
+//! that ([`AppKey`]), and goes by the first app that told it one.
 
+use super::host_hub::{HostHub, HostHubFailure};
 use super::kept::Kept;
+use crate::team::AppKey;
 use dure_phone_hub::devices::{DeviceRegistry, PairedDevice, HOME_DIRECTORY};
+use dure_phone_hub::signed_answers::signed_bytes;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::Path;
+use tauri::Manager as _;
 
 /// The phones whose codes this app drew, so the card can say where a phone came
 /// from. The list of the backend can't say so: others may have asked it for one.
@@ -27,7 +36,7 @@ struct Drawn {
 }
 
 /// A paired phone as the windows list it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct ListedPhone {
     #[serde(flatten)]
     phone: PairedDevice,
@@ -81,6 +90,78 @@ pub(crate) async fn hub_phone_answers<R: tauri::Runtime>(
     .map_err(|error| format!("hub_phone_answers_failed: {error}"))?
 }
 
+/// The key this app signs its answers for Hosts with.
+const KEY_FILE: &str = "hub-answers-key.json";
+
+#[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Signer {
+    /// Its public half, by the class of the store that keeps the other: a
+    /// development build never asks for a release's key.
+    keys: BTreeMap<String, String>,
+    /// When the last answer was signed. A Host takes only a newer one, also where
+    /// this computer's clock was set back.
+    last_at_ms: u64,
+}
+
+pub(super) struct SignedAnswer {
+    pub(super) at_ms: u64,
+    pub(super) key: String,
+    pub(super) signature: String,
+}
+
+/// Sign, for the hub `server_id` alone, what the person answered at `now_ms`.
+fn sign(
+    app_data: &Path,
+    server_id: &str,
+    device_id: &str,
+    allow: bool,
+    now_ms: u64,
+) -> Result<SignedAnswer, String> {
+    let kept = Kept::<Signer>::new(app_data, KEY_FILE, "the key for servers' phones");
+    let known = kept.read()?.keys;
+    let key = AppKey::open_or_make(app_data, |class| known.get(class).cloned())
+        .map_err(|error| error.to_string())?;
+    let mut at_ms = now_ms;
+    kept.change(|signer| {
+        at_ms = now_ms.max(signer.last_at_ms + 1);
+        signer.last_at_ms = at_ms;
+        signer.keys.insert(key.kept_as(), key.public());
+    })?;
+    let signature = key
+        .sign(&signed_bytes(server_id, device_id, allow, at_ms))
+        .map_err(|error| error.to_string())?;
+    Ok(SignedAnswer {
+        at_ms,
+        key: key.public(),
+        signature,
+    })
+}
+
+/// The person pressed Allow, or Don't allow, for a phone of the full Host that
+/// the backend profile `profile_id` reaches.
+#[tauri::command]
+pub(crate) async fn hub_host_phone_answers<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    profile_id: String,
+    device_id: String,
+    allow: bool,
+) -> Result<(), HostHubFailure> {
+    crate::folder_trust::main_window_only(&window, "hub_host_phone_answers")
+        .map_err(|why| HostHubFailure::new("phone_answers_refused", why))?;
+    let app = window.app_handle();
+    let app_data = super::commands::hub_root(app)
+        .map_err(|why| HostHubFailure::new("phone_answers_key_unavailable", why))?;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(0));
+    HostHub::on(app, &profile_id)
+        .decide_answers(&device_id, allow, |server_id| {
+            sign(&app_data, server_id, &device_id, allow, now_ms)
+        })
+        .await
+}
+
 fn decide(phones: &DeviceRegistry, device_id: &str, allow: bool) -> Result<(), String> {
     let failed = |error| format!("hub_phone_answers_failed: {error}");
     // Looked at first: a home without phones gets no lock file from here.
@@ -120,6 +201,28 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(listed()[0]["drawn_here"], false, "the oldest went");
+    }
+
+    #[test]
+    fn an_answer_for_a_host_is_signed_by_one_key_and_newer_than_the_last() {
+        use dure_team::identity::{PublicKey, Signature};
+        let app_data = tempfile::tempdir().unwrap();
+        let signed = |now_ms| {
+            let answer = sign(app_data.path(), "server-1", "device_1", true, now_ms).unwrap();
+            assert!(crate::team::verify(
+                &PublicKey::parse(&answer.key).unwrap(),
+                &signed_bytes("server-1", "device_1", true, answer.at_ms),
+                &Signature::parse(&answer.signature).unwrap(),
+            ));
+            (answer.key, answer.at_ms)
+        };
+        let (key, first) = signed(100);
+        assert_eq!(first, 100);
+        // The clock was set back.
+        assert_eq!(signed(40), (key.clone(), 101));
+        // The key is gone, and Hosts that went by it don't go by the next.
+        std::fs::remove_dir_all(app_data.path().join("app-keys")).unwrap();
+        assert_ne!(signed(200).0, key);
     }
 
     #[test]

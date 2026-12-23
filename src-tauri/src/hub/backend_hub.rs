@@ -185,15 +185,15 @@ pub(super) async fn revoke(
 }
 
 /// The app's own backend transport, on one backend profile.
-pub struct ProfileBackend {
-    app: tauri::AppHandle,
+pub struct ProfileBackend<R: tauri::Runtime = tauri::Wry> {
+    app: tauri::AppHandle<R>,
     profile_id: String,
     /// What a phone asks to have written needs its permission until it is.
     permission: Option<PhonePermission>,
 }
 
-impl ProfileBackend {
-    pub(super) fn new(app: &tauri::AppHandle, profile_id: &str) -> Self {
+impl<R: tauri::Runtime> ProfileBackend<R> {
+    pub(super) fn new(app: &tauri::AppHandle<R>, profile_id: &str) -> Self {
         Self {
             app: app.clone(),
             profile_id: profile_id.to_owned(),
@@ -207,7 +207,7 @@ impl ProfileBackend {
     }
 }
 
-impl PhoneHubRequests for ProfileBackend {
+impl<R: tauri::Runtime> PhoneHubRequests for ProfileBackend<R> {
     async fn request(
         &self,
         operation: &'static str,
