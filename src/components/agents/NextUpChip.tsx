@@ -204,7 +204,9 @@ function NextUpRow({
 		...nextUpRowPlacement(entry),
 		...(spaceName ? { spaceName } : {}),
 	});
-	const startingName = useFailedStarts((state) => (neverStarted(entry) ? startingAgent(state, entry.agentId)?.name : undefined));
+	const startingName = useFailedStarts((state) => 
+		neverStarted(entry) ? (startingAgent(state, entry.agentId) ?? state.schedules.get(entry.agentId))?.name : undefined,
+	);
 	const shown =
 		facts ?? (startingName === undefined ? undefined : { agentId: entry.agentId, title: startingName, ...nextUpRowPlacement(entry) });
 	if (!shown) return null;

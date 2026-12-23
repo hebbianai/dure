@@ -9,10 +9,21 @@ import { type FailedStart, removeStart, retryStart } from "@/lib/work/failedStar
 /** An agent that has not started, as its start's record names it. */
 type StartingAgent = Pick<FailedStart, "agentId" | "name">;
 
+/** A schedule whose run waits for the person's answer about its folder. No
+ * Work row shows it: it has no conversation. */
+export interface WaitingSchedule {
+	readonly scheduleId: string;
+	readonly name: string;
+	readonly provider: string;
+	readonly sinceMs: number;
+}
+
 interface FailedStartState {
 	readonly starts: ReadonlyMap<string, FailedStart>;
 	/** Rows whose start waits for the person's answer about its folder. */
 	readonly waits: ReadonlyMap<string, StartingAgent>;
+	/** By the agent the waiting run would start. */
+	readonly schedules: ReadonlyMap<string, WaitingSchedule>;
 	/** Changes when those answers may have: the starts under way are read again. */
 	readonly questions: object;
 	/** Rows whose start is being tried again or removed. */
@@ -22,7 +33,7 @@ interface FailedStartState {
 	/** Rows to read again now. */
 	readonly again: { readonly key: string } | null;
 	keep(key: string, start: FailedStart | undefined, waits?: StartingAgent): void;
-	questionsChanged(): void;
+	questionsChanged(schedules?: ReadonlyMap<string, WaitingSchedule>): void;
 	ask(key: string | null): void;
 	/** Goes on with the row's start, on the backend `profile`. */
 	retry(key: string, profile: string): Promise<void>;
@@ -66,8 +77,13 @@ export const useFailedStarts = create<FailedStartState>()((set, get) => {
 	return {
 		starts: new Map(),
 		waits: new Map(),
+		schedules: new Map(),
 		questions: {},
-		questionsChanged: () => set({ questions: {} }),
+		questionsChanged: (next) =>
+			set(({ schedules }) => ({
+				questions: {},
+				schedules: next && JSON.stringify([...next]) !== JSON.stringify([...schedules]) ? next : schedules,
+			})),
 		busy: new Set(),
 		confirming: null,
 		again: null,

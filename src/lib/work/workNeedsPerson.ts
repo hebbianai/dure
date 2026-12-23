@@ -53,6 +53,22 @@ export function waitingStarts(
 	return waiting;
 }
 
+/** The map with the schedules that wait for the person's answer about a folder
+ * (#3460). Work has no row for one, so Next up and the app's waiting count add
+ * them; the rail counts them on Automations. */
+export function withWaitingSchedules(
+	needs: NeedsPersonMap,
+	schedules: ReadonlyMap<string, { readonly sinceMs: number }>,
+	agentIds: readonly string[],
+): NeedsPersonMap {
+	const waiting = [...schedules].filter(([agentId]) => !needs.has(agentId) && !agentIds.includes(agentId));
+	if (waiting.length === 0) return needs;
+	return new Map([
+		...needs,
+		...waiting.map(([agentId, { sinceMs }]) => [agentId, { reason: "folder_trust" as const, sinceMs }] as const),
+	]);
+}
+
 /** The needs-person map as Work holds it (`needsPersonOnWork`), over the
  * person's conversations with their agents: the same map when it leaves
  * nothing out. The agents in `unread` are on a backend whose conversations

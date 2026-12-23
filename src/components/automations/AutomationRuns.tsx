@@ -5,6 +5,7 @@ import { EmptyHint, LoadingRow } from "@/components/common/StatusBlocks";
 import { RefreshButton } from "@/components/ui/refresh-button";
 import { observeRunHistory } from "@/lib/automations/observeRunHistory";
 import {
+	foldSkippedRuns,
 	occurrenceStatus,
 	type ScheduleOccurrence,
 	scheduleErrorMessage,
@@ -68,7 +69,7 @@ export function AutomationRuns({
 					<EmptyHint>{t("automations.noRuns")}</EmptyHint>
 				)}
 				<div className="max-h-[360px] space-y-1 overflow-y-auto">
-					{runs.map((run) => (
+					{foldSkippedRuns(runs).map(({ run, count }) => (
 						<button
 							type="button"
 							key={run.idempotencyKey}
@@ -92,6 +93,7 @@ export function AutomationRuns({
 										: "automations.scheduled",
 								)}{" "}
 								· {occurrenceStatus(run)}
+								{count > 1 && <> · {t("automations.skippedRuns", { count })}</>}
 							</span>
 						</button>
 					))}

@@ -129,6 +129,19 @@ afterEach(() => {
 });
 
 describe("NextUpChip", () => {
+	it("lists a schedule whose run waits for an answer by the schedule's name (#3460)", () => {
+		seed({});
+		useFailedStarts.getState().questionsChanged(
+			new Map([["run", { scheduleId: "nightly", name: "Nightly review", provider: "codex", sinceMs: 1 }]]),
+		);
+		render(<NextUpChip />);
+		fireEvent.click(chip());
+		const listed = screen.getByText("Nightly review").closest("button") as HTMLButtonElement;
+		expect(listed.textContent).toContain(t("work.conversations.folderWaits"));
+		fireEvent.click(listed);
+		expect(navigation.openWaitingAgent).toHaveBeenCalledExactlyOnceWith("run");
+	});
+
 	it.each([
 		["starts", "work.conversations.notStarted"],
 		["waits", "work.conversations.folderWaits"],

@@ -52,6 +52,15 @@ describe("waitingCount", () => {
 		expect(waitingCount()).toBe(5);
 	});
 
+	it("counts a schedule whose run waits for an answer, until its agent is listed (#3460)", () => {
+		const waiting = new Map([["run", { scheduleId: "nightly", name: "Nightly", provider: "codex", sinceMs: 1 }]]);
+		useFailedStarts.getState().questionsChanged(waiting);
+		expect(waitingCount()).toBe(1);
+		mocks.store.setState({ agents: [{ id: "run" }] });
+		expect(waitingCount()).toBe(0);
+		useFailedStarts.getState().questionsChanged(new Map());
+	});
+
 	it("is the same number with the Dock badge switched off", () => {
 		useAgentAttention.setState({ displayStates: { a: "blocked" } });
 		mocks.store.setState({ notifyPrefs: { ...DEFAULT_NOTIFY_PREFS, appIconBadge: false } });
@@ -77,9 +86,17 @@ describe("followWaitingCount", () => {
 		expect(changed).toHaveBeenCalledTimes(6);
 		mocks.store.setState({ notifyPrefs: { ...DEFAULT_NOTIFY_PREFS, appIconBadge: false } });
 		expect(changed).toHaveBeenCalledTimes(6);
+		const waiting = () => new Map([["run", { scheduleId: "nightly", name: "Nightly", provider: "codex", sinceMs: 1 }]]);
+		useFailedStarts.getState().questionsChanged(waiting());
+		expect(changed).toHaveBeenCalledTimes(7);
+		// Read again, it waits as before.
+		useFailedStarts.getState().questionsChanged(waiting());
+		expect(changed).toHaveBeenCalledTimes(7);
+		useFailedStarts.getState().questionsChanged(new Map());
+		expect(changed).toHaveBeenCalledTimes(8);
 		stop();
 		useTeamUnread.setState({ channels: 2 });
-		expect(changed).toHaveBeenCalledTimes(6);
+		expect(changed).toHaveBeenCalledTimes(8);
 		expect(direct.listeners.size).toBe(0);
 	});
 });

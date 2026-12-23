@@ -215,5 +215,6 @@ export const automations: Record<string, string> = {
 	"automations.folderNotTrusted": "Não iniciada: você não confiou na pasta dela",
 	"automations.folderWaitsHere": "Aguarda sua resposta sobre esta pasta:",
 	"automations.folderSkipped": "Ignorada: uma execução anterior aguardava sua resposta sobre a pasta dela",
+	"automations.skippedRuns": "{count} execuções",
 	"automations.pausedNotTrusted": "Em pausa: você não confiou na pasta dela",
 };

@@ -55,6 +55,7 @@ import { useUpdateNoticeSnapshot } from "@/lib/updates/useUpdateNoticeSnapshot";
 import { SIDEBAR_RAIL_WIDTH } from "@/lib/sidebar/windowSidebarState";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { isMainWindow } from "@/lib/workspace/window/windows";
+import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { useStore } from "@/store";
 
 /** The icon rail on the far left. A click on an icon switches the panel
@@ -201,6 +202,7 @@ export function ActivityRail({
 		: needsPerson.size;
 	const workUnread = agentsOnWork ? teamUnread.agents : 0;
 	const channelsUnread = teamUnread.channels + (agentsOnWork ? 0 : teamUnread.agents);
+	const schedulesWaiting = useFailedStarts((state) => state.schedules.size);
 	// What each tab counts for the person, in its badge and its name.
 	const railCounts: Partial<Record<RailViewId, { count: number; label: string }>> = {
 		[attentionTab]: {
@@ -215,6 +217,11 @@ export function ActivityRail({
 		channels: {
 			count: channelsUnread,
 			label: t("team.rail.unread", { count: channelsUnread }),
+		},
+		// Their runs wait for an answer about a folder, and Work lists none.
+		automations: {
+			count: schedulesWaiting,
+			label: t("spaces.rail.needsAttention", { n: schedulesWaiting }),
 		},
 	};
 	// A view that counts something for the person keeps its icon on the rail.
