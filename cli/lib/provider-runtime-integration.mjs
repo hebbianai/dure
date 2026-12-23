@@ -1,4 +1,5 @@
 import { parseIntegrationFault, validIntegrationFile } from "./backend-transport-error.mjs";
+import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { spawnSync } from "./program-launch.mjs";
 
 // Native terminal launches read the Dure-managed integration document. A
@@ -73,15 +74,17 @@ const FAULT_TEXT = Object.freeze({
   unsafe: "it must be a directory owned by this user and closed to others",
 });
 
-/** The file that made the host's backend leave this provider out when it
+/** The file that made the host's backend leave `providerId` out when it
  * started, and what is wrong with it. The backend looks again only when it
- * starts. */
-function integrationFaultText({ file, problem }) {
+ * starts. A newer backend's problem that this CLI has no words for stays in
+ * the JSON report alone. */
+function integrationFaultText(providerId, { file, problem }) {
+  const provider = PROVIDERS[providerId]?.label ?? providerId;
   const place = file === CODEX_CONFIG ? `${file} on that host` : `${file} in that host's Dure home`;
   const why = file === CODEX_CONFIG && problem === "invalid"
     ? "it isn't valid TOML, or its notify isn't a list of strings"
-    : Object.hasOwn(FAULT_TEXT, problem) ? FAULT_TEXT[problem] : problem;
-  return ` When its backend started, it couldn't set this up because of ${place}: ${why}. ` +
+    : Object.hasOwn(FAULT_TEXT, problem) ? FAULT_TEXT[problem] : "it couldn't be used";
+  return ` When its backend started, it couldn't set up ${provider}'s terminal integration because of ${place}: ${why}. ` +
     "Fix that, then restart the backend there.";
 }
 
@@ -92,7 +95,7 @@ function integrationFaultText({ file, problem }) {
 export function terminalIntegrationGuidance(request, detail) {
   const fault = parseIntegrationFault(detail.integrationFault);
   const missing = TERMINAL_INTEGRATION_MISSING + (fault
-    ? integrationFaultText(fault)
+    ? integrationFaultText(request.providerId, fault)
     : terminalIntegrationRequirement(request, detail) + backendPublishes(request, detail));
   const changes = [
     ...(request.setupCommand === undefined

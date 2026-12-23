@@ -307,15 +307,17 @@ it.each([
 
 it.each([
   ["codex", { file: "~/.codex/config.toml", problem: "invalid" },
-    "because of ~/.codex/config.toml on that host: it isn't valid TOML, or its notify isn't a list of strings."],
+    "it couldn't set up Codex's terminal integration because of ~/.codex/config.toml on that host: it isn't valid TOML, or its notify isn't a list of strings."],
   ["codex", { file: "~/.codex/config.toml", problem: "unreadable" },
     "because of ~/.codex/config.toml on that host: it can't be read."],
   ["pi", { file: "managed-backend-hooks", problem: "unsafe" },
-    "because of managed-backend-hooks in that host's Dure home: it must be a directory owned by this user and closed to others."],
+    "it couldn't set up Pi's terminal integration because of managed-backend-hooks in that host's Dure home: it must be a directory owned by this user and closed to others."],
   ["claude", { file: "managed-claude-backend-hook.sh", problem: "unwritable" },
-    "because of managed-claude-backend-hook.sh in that host's Dure home: it can't be written."],
+    "it couldn't set up Claude Code's terminal integration because of managed-claude-backend-hook.sh in that host's Dure home: it can't be written."],
   ["codex", { file: "~/.codex/config.toml", problem: "future_problem" },
-    "because of ~/.codex/config.toml on that host: future_problem."],
+    "because of ~/.codex/config.toml on that host: it couldn't be used."],
+  ["claude", { file: "managed-claude-backend-hook.sh", problem: "invalid" },
+    "because of managed-claude-backend-hook.sh in that host's Dure home: it couldn't be used."],
 ])("names the file the backend left %s out for: %j", async (providerId, integrationFault, named) => {
   const report = await collectAgentSpawnQuery({
     action: "preview",
@@ -339,6 +341,7 @@ it.each([
   });
   expect(report.error.integrationFault).toEqual(integrationFault);
   expect(report.error.message).toContain(named);
+  expect(report.error.message).not.toMatch(/future_problem|invalid/);
   expect(report.error.message).toContain("Fix that, then restart the backend there. Then retry this request.");
   // The file is the reason, so no other one is offered beside it.
   expect(report.error.message).not.toMatch(/Failed check|its log says why|Open the Dure app/);
