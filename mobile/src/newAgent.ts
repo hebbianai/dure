@@ -37,6 +37,7 @@ export type NewDraft = Omit<NewInput, "schemaVersion" | "idempotencyKey"> & {
 export interface NewResult {
 	schemaVersion: 1;
 	receipt: null | {
+		operationId?: string;
 		state: string;
 		recovery?: {
 			kind: string;
@@ -101,6 +102,12 @@ export interface NewOffer {
 	>;
 	truncated: boolean;
 }
+export interface NewComputer {
+	id: string;
+	label: string;
+	reachable: boolean;
+	offered: boolean;
+}
 export interface NewAttempt {
 	hubId: string;
 	input: NewInput;
@@ -115,6 +122,23 @@ export interface KeptNew {
 	draft: NewDraft;
 	attempt?: NewAttempt;
 	offer?: { hubId: string; selection: string; value: NewOffer };
+}
+
+/** Nothing written yet, to a new agent on this computer, in `project` if any. */
+export function emptyNew(
+	hubId: string,
+	project: { projectId?: string; projectName?: string } = {},
+): KeptNew {
+	const { projectId, projectName } = project;
+	return {
+		version: 1,
+		draft: {
+			hubId,
+			placeLabel: projectName,
+			note: "",
+			place: projectId ? { kind: "project", projectId } : { kind: "no_project" },
+		},
+	};
 }
 
 export function keepNew(
@@ -251,6 +275,11 @@ export function currentLead(
 	return leads.length === 1 ? leads[0] : undefined;
 }
 
+/** The computer works on the start now. */
+export function inProgress({ state }: { state: string }): boolean {
+	return state === "applying" || state === "ready_to_succeed";
+}
+
 export function finished(result: NewResult): boolean {
 	return result.receipt?.state === "succeeded" && !!result.conversation;
 }
@@ -258,6 +287,22 @@ export function finished(result: NewResult): boolean {
 /** Whoever removed the agent ended its Run, so this key starts nothing more. */
 export function removed(result: NewResult): boolean {
 	return result.receipt?.state === "failed";
+}
+
+export type NewStatus = (
+	hubId: string,
+	input: { schemaVersion: 1; idempotencyKey: string; includeStart: true },
+) => Promise<NewAnswer<NewResult>>;
+
+export function askStatus(
+	{ hubId, input }: NewAttempt,
+	status: NewStatus,
+): Promise<NewAnswer<NewResult>> {
+	return status(hubId, {
+		schemaVersion: 1,
+		idempotencyKey: input.idempotencyKey,
+		includeStart: true,
+	});
 }
 
 /** Reconcile first after an unknown result or restart; only the frozen request can be replayed. */
@@ -273,18 +318,17 @@ export async function recoverNew(
 ): Promise<NewAnswer<NewResult>> {
 	if (attempt.result && finished(attempt.result))
 		return { hub_agent_spawn_version: 1, result: attempt.result };
-	const status = await ports.status(attempt.hubId, {
-		schemaVersion: 1,
-		idempotencyKey: attempt.input.idempotencyKey,
-		includeStart: true,
-	});
+	const status = await askStatus(attempt, ports.status);
 	if (
 		"error" in status ||
-		(status.result.receipt &&
-			!["applying", "ready_to_succeed"].includes(status.result.receipt.state))
+		(status.result.receipt && !inProgress(status.result.receipt))
 	)
 		return status;
 	if (!status.result.receipt && attempt.uncertain === false && attempt.refusal)
 		return { hub_agent_spawn_version: 1, error: attempt.refusal };
-	return ports.start(attempt.hubId, attempt.input);
+	const started = await ports.start(attempt.hubId, attempt.input);
+	// The computer went on with this start meanwhile, and says how it ended.
+	return "error" in started && started.error.code === "agent_spawn_revision_conflict"
+		? askStatus(attempt, ports.status)
+		: started;
 }

@@ -118,18 +118,27 @@ pub(super) async fn lookup(
     }))
 }
 
+fn folder_name(agent: &AgentIdV1, name: &str) -> Result<String, BackendDispatchError> {
+    let suffix = agent
+        .as_str()
+        .strip_prefix("agent-")
+        .ok_or_else(super::invalid)?;
+    Ok(format!("{name}-{}", &suffix[..8]))
+}
+
+/// The canonical path the agent's own folder has when it is a folder itself,
+/// not a link to another one.
+pub(super) fn own_folder(state: &ServiceState, agent: &AgentIdV1, name: &str) -> Option<PathBuf> {
+    let parent = state.agent_directory_root.canonicalize().ok()?;
+    Some(parent.join(folder_name(agent, name).ok()?))
+}
+
 pub(super) fn owned(
     state: &ServiceState,
     agent: &AgentIdV1,
     name: &str,
 ) -> Result<Resolved, BackendDispatchError> {
-    let suffix = agent
-        .as_str()
-        .strip_prefix("agent-")
-        .ok_or_else(super::invalid)?;
-    let root: PathBuf = state
-        .agent_directory_root
-        .join(format!("{name}-{}", &suffix[..8]));
+    let root = state.agent_directory_root.join(folder_name(agent, name)?);
     let root = canonical_namespace_path(&root)
         .map_err(|_| BackendDispatchError::terminal("backend_project_root_unavailable"))?;
     Ok(Resolved {

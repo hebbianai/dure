@@ -122,8 +122,24 @@ async fn nothing_runs(
     }
 }
 
+/// Whether this start's launch surely started no provider. A Chat's
+/// conversation is recorded before its provider starts.
+pub(crate) async fn left_nothing(
+    state: &ServiceState,
+    receipt: &AgentSpawnJournalReceiptV1,
+) -> bool {
+    match terminal_left(state, receipt).await {
+        Some(left) => left == LaunchLeft::Nothing,
+        None => {
+            let agent_id = &receipt.plan.agent_id;
+            let chat = state.store.agent_interaction_for_agent(agent_id).await;
+            matches!(chat, Ok(None))
+        }
+    }
+}
+
 /// What this start's launch left in Hmux's ledger; `None` for a Chat.
-pub(crate) async fn terminal_left(
+async fn terminal_left(
     state: &ServiceState,
     receipt: &AgentSpawnJournalReceiptV1,
 ) -> Option<LaunchLeft> {

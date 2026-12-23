@@ -12,10 +12,13 @@ import {
 import { folderName } from "./folderBrowser";
 import { t } from "./i18n";
 import type { FolderBrowserOutcome } from "./ipc";
-import { newAgentTrouble, type NewTrouble } from "./newAgentTrouble";
+import { awaitsStart, createStartFollower, startedSince } from "./newAgentFollow";
+import { newAgentTrouble, type NewTrouble, startNotice, troubleDetails } from "./newAgentTrouble";
 import {
+	askStatus,
 	changedRunSettings,
 	currentLead,
+	emptyNew,
 	finished,
 	freezeNew,
 	keepNew,
@@ -26,22 +29,19 @@ import {
 	recoverNew,
 	rememberNewProvider,
 	removed,
-	type KeptNew,
 	type NewAnswer,
 	type NewAttempt,
+	type NewComputer,
 	type NewDraft,
 	type NewFailure,
 	type NewInput,
 	type NewOffer,
 	type NewResult,
+	type NewStatus,
 } from "./newAgent";
 
-interface NewComputer {
-	id: string;
-	label: string;
-	reachable: boolean;
-	offered: boolean;
-}
+export { opensOnNew } from "./newAgentFollow";
+
 export interface NewAgentPorts {
 	storage: Storage;
 	computers(): readonly NewComputer[];
@@ -55,10 +55,7 @@ export interface NewAgentPorts {
 		},
 	): Promise<NewAnswer<NewOffer>>;
 	start(hubId: string, input: NewInput): Promise<NewAnswer<NewResult>>;
-	status(
-		hubId: string,
-		input: { schemaVersion: 1; idempotencyKey: string; includeStart: true },
-	): Promise<NewAnswer<NewResult>>;
+	status: NewStatus;
 	browse(hubId: string, path?: string): Promise<FolderBrowserOutcome>;
 	createFolder(
 		hubId: string,
@@ -66,6 +63,8 @@ export interface NewAgentPorts {
 		name: string,
 	): Promise<FolderBrowserOutcome>;
 	opened(hubId: string, result: NewResult): Promise<void>;
+	/** Shows the card that asks whether to trust the start's folder. */
+	showQuestion(hubId: string, operationId: string): void;
 	moveToLead(hubId: string, agentId: string, note: string): Promise<void>;
 	close(): void;
 	changed(): void;
@@ -83,10 +82,7 @@ type Sheet =
 	| "permissions"
 	| "reports";
 export function createNewAgentView(ports: NewAgentPorts) {
-	let kept: KeptNew = {
-		version: 1,
-		draft: { hubId: "", note: "", place: { kind: "no_project" } },
-	};
+	let kept = emptyNew("");
 	let offer: NewOffer | undefined;
 	let sheet: Sheet | undefined;
 	let folders: FolderBrowserScreen | undefined;
@@ -124,6 +120,18 @@ export function createNewAgentView(ports: NewAgentPorts) {
 	frame.input.placeholder = t("new.placeholder");
 	frame.send.setAttribute("aria-label", t("new.send"));
 	const frozen = () => !!kept.attempt;
+	const trouble = () => (typeof notice === "object" ? notice : undefined);
+	const follow = createStartFollower({
+		status: ports.status,
+		following: () =>
+			!busy && feedback.isConnected && awaitsStart(trouble()) ? kept.attempt : undefined,
+		said: (next) => {
+			if (trouble()?.folderQuestion === next.folderQuestion) return;
+			notice = next;
+			redraw();
+		},
+		settled: () => void send(),
+	});
 	const canEditRefusal = () =>
 		kept.attempt?.uncertain === false && !!kept.attempt.refusal;
 	const computer = () =>
@@ -310,9 +318,9 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			loading ||
 			!defaulted("providerId");
 		feedback.replaceChildren();
-		const trouble = typeof notice === "object" ? notice : undefined;
+		const said = trouble();
 		const text =
-			trouble?.next ??
+			said?.next ??
 			(typeof notice === "string" ? notice : undefined) ??
 			failure?.message ??
 			kept.attempt?.refusal?.message ??
@@ -325,26 +333,22 @@ export function createNewAgentView(ports: NewAgentPorts) {
 						: loading
 							? t("new.loading")
 							: undefined);
-		if (trouble?.said) feedback.append(element("p", undefined, trouble.said));
+		if (said?.said) feedback.append(element("p", undefined, said.said));
 		if (text) feedback.append(element("p", undefined, text));
-		if (trouble?.details) {
-			const details = element("details", "new-agent__details");
-			const summary = element("summary", undefined, t("new.errorDetails"));
-			summary.append(
-				" ",
-				glyph(iconChevronRight, 12, "new-agent__details-chevron"),
+		if (said?.details)
+			feedback.append(
+				troubleDetails(said.details, detailsOpen, (open) => {
+					detailsOpen = open;
+				}),
 			);
-			details.append(
-				summary,
-				element("pre", undefined, trouble.details),
+		const question = hub?.reachable ? said?.folderQuestion : undefined;
+		if (!busy && question) {
+			feedback.append(
+				button(t("new.showQuestion"), () =>
+					ports.showQuestion(kept.draft.hubId, question),
+				),
 			);
-			details.open = detailsOpen;
-			details.addEventListener("toggle", () => {
-				detailsOpen = details.open;
-			});
-			feedback.append(details);
-		}
-		if (!busy && (frozen() || !hub?.reachable)) {
+		} else if (!busy && (frozen() || !hub?.reachable)) {
 			feedback.append(
 				button(
 					t(frozen() ? "new.checkAgain" : "new.reconnect"),
@@ -361,6 +365,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			);
 		}
 		frame.fitInput();
+		if (awaitsStart(said)) follow();
 	}
 	async function editAfterRefusal(): Promise<void> {
 		const attempt = kept.attempt;
@@ -368,11 +373,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		busy = true;
 		redraw();
 		try {
-			const answer = await ports.status(attempt.hubId, {
-				schemaVersion: 1,
-				idempotencyKey: attempt.input.idempotencyKey,
-				includeStart: true,
-			});
+			const answer = await askStatus(attempt, ports.status);
 			if (
 				"result" in answer &&
 				(answer.result.receipt === null || removed(answer.result))
@@ -465,7 +466,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 	async function refresh(): Promise<void> {
 		try {
 			await ports.refresh();
-			notice = undefined;
+			if (!awaitsStart(trouble())) notice = undefined;
 		} catch {
 			notice = t("new.offline");
 		}
@@ -563,20 +564,9 @@ export function createNewAgentView(ports: NewAgentPorts) {
 				if (finished(answer.result)) {
 					await ports.opened(attempt.hubId, answer.result);
 					ports.storage.removeItem(NEW_DRAFT_KEY);
-					kept = {
-						version: 1,
-						draft: {
-							hubId: attempt.hubId,
-							note: "",
-							place: { kind: "no_project" },
-						},
-					};
+					kept = emptyNew(attempt.hubId);
 				} else {
-					const receipt = answer.result.receipt;
-					notice =
-						receipt && !["applying", "ready_to_succeed"].includes(receipt.state)
-							? newAgentTrouble(receipt, computer()?.label ?? "")
-							: t("new.pending");
+					notice = startNotice(answer.result.receipt, computer()?.label ?? "");
 				}
 			}
 		} catch (error) {
@@ -810,40 +800,38 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			panel.append(element("p", "new-agent__truncated", t("new.truncated")));
 		return host;
 	}
+	function open(initial?: {
+		hubId: string;
+		projectId?: string;
+		projectName?: string;
+	}): void {
+		try {
+			kept =
+				readNew(ports.storage) ??
+				emptyNew(initial?.hubId ?? ports.computers()[0]?.id ?? "", initial);
+		} catch {
+			unreadable = true;
+			notice = t("new.storageFailed");
+		}
+		preselect = true;
+		frame.input.value = kept.draft.note;
+		// Still in the tap that opened New: iOS raises the keyboard only for a
+		// focus the person's own tap caused.
+		if (!frozen() && !unreadable) frame.input.focus({ preventScroll: true });
+		void refresh().then(async () => {
+			const { attempt } = kept;
+			if (!attempt) return;
+			const started = await startedSince(attempt, ports.status);
+			if (kept.attempt !== attempt) return;
+			if (!started) return void send();
+			ports.storage.removeItem(NEW_DRAFT_KEY);
+			notice = undefined;
+			open(initial);
+			redraw();
+		});
+	}
 	return {
-		open(initial?: {
-			hubId: string;
-			projectId?: string;
-			projectName?: string;
-		}): void {
-			try {
-				const saved = readNew(ports.storage);
-				if (saved) kept = saved;
-				else
-					kept = {
-						version: 1,
-						draft: {
-							hubId: initial?.hubId ?? ports.computers()[0]?.id ?? "",
-							placeLabel: initial?.projectName,
-							note: "",
-							place: initial?.projectId
-								? { kind: "project", projectId: initial.projectId }
-								: { kind: "no_project" },
-						},
-					};
-			} catch {
-				unreadable = true;
-				notice = t("new.storageFailed");
-			}
-			preselect = true;
-			frame.input.value = kept.draft.note;
-			// Still in the tap that opened New: iOS raises the keyboard only for a
-			// focus the person's own tap caused.
-			if (!frozen() && !unreadable) frame.input.focus({ preventScroll: true });
-			void refresh().then(() => {
-				if (kept.attempt) void send();
-			});
-		},
+		open,
 		render(): HTMLElement {
 			if (folders) return browser.render(folders);
 			paint();

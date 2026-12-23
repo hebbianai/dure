@@ -47,7 +47,8 @@ function FolderQuestionCard({
 		try {
 			const outcome = await answerFolderQuestion(question, trust, waiting);
 			if (outcome.kind === "ended") {
-				if (!question.accountGone) showToast(t("agents.folderTrust.notStarted", { agent, folder }), FOLDER_NOTE_MS);
+				if (!question.accountGone)
+					showToast(t("agents.folderTrust.notStarted", { agent, folder }), { ms: FOLDER_NOTE_MS, path: folder });
 			} else followTrust(outcome, { provider: names.provider, folder, agent });
 		} catch (error) {
 			showErrorToast(t("agents.folderTrust.failed", { error: errorMessage(error) }));

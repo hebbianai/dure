@@ -2,7 +2,7 @@
 //! the only launch owner; the personal store keeps the note and claims its
 //! delivery for that journal in the same transaction as the message.
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use dure_app::{
     AgentIdV1, AgentNameInputV1, AgentNamedByV1, AgentRenameV1, AgentSpawnJournalReceiptV1,
@@ -462,6 +462,18 @@ pub(crate) fn execution_project(
     catalog
         .project(receipt.plan.authority.project_id.as_str())
         .ok_or_else(|| "agent_spawn_project_not_found".into())
+}
+
+/// The folder Dure makes for this start's agent; `None` for a start somewhere
+/// else.
+pub(crate) fn own_folder(
+    state: &ServiceState,
+    receipt: &AgentSpawnJournalReceiptV1,
+) -> Option<PathBuf> {
+    let plan = &receipt.plan;
+    let own = is_start(receipt) && plan.authority.project_id.as_str() == plan.agent_id.as_str();
+    own.then(|| place::own_folder(state, &plan.agent_id, &plan.request.agent_name))
+        .flatten()
 }
 
 fn place_projection(receipt: &AgentSpawnJournalReceiptV1, root: &Path) -> Value {
