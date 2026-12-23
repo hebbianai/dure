@@ -153,7 +153,7 @@ async fn a_client_says_an_agent_of_another_computer_asks() {
     let body = json!({ "schemaVersion": 1, "agentId": "agent-b", "name": "Mine", "by": "robot" });
     assert_eq!(
         refused(request(&state, "agent_name.set", body).await),
-        "backend_request_invalid"
+        "agent_manager_request_invalid"
     );
 }
 
@@ -171,7 +171,7 @@ async fn a_name_is_kept_as_one_line_and_a_rename_without_words_is_refused() {
     for name in ["", "  ", "\n"] {
         assert_eq!(
             refused(rename(&state, "agent-a", name, None).await),
-            "backend_request_invalid",
+            "agent_manager_request_invalid",
             "{name:?}"
         );
     }
@@ -187,7 +187,7 @@ async fn a_name_is_kept_as_one_line_and_a_rename_without_words_is_refused() {
     ] {
         assert_eq!(
             refused(request(&state, "agent_name.set", body.clone()).await),
-            "backend_request_invalid",
+            "agent_manager_request_invalid",
             "{body}"
         );
     }
