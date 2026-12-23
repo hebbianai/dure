@@ -57,8 +57,8 @@ export function ServerIdLine({
 		}
 	};
 	return (
-		<div data-server-id className="flex flex-col items-start gap-2 text-xs text-status-warn">
-			<span>
+		<div data-server-id className="flex flex-col items-start gap-2">
+			<span className="text-xs text-status-warn">
 				<KeepWhole
 					text={
 						other === undefined
