@@ -325,7 +325,7 @@ export const settings: Record<string, string> = {
 	"environments.status.cleanup_failed": "정리 실패",
 	"environments.status.destroyed": "삭제됨",
 	"settings.trustedFolders.title": "신뢰한 폴더",
-	"settings.trustedFolders.desc": "에이전트를 시작하려고 신뢰한 폴더입니다. 취소하면 Dure가 추가한 것만 지우고, 지금 실행 중인 에이전트는 계속됩니다.",
+	"settings.trustedFolders.desc": "에이전트를 시작하려고 신뢰한 폴더입니다. 저장소를 신뢰하면 그 워크트리에도 적용됩니다. 취소하면 워크트리를 포함해 그 신뢰가 끝나고 Dure가 추가한 것만 지우며, 지금 실행 중인 에이전트는 계속됩니다.",
 	"settings.trustedFolders.codexOwnLogin": "내 기본 로그인과 이 컴퓨터의 다른 Codex 계정",
 	"settings.trustedFolders.on": "{date}에 신뢰함",
 	"settings.trustedFolders.onPhone": "{date}에 {phone}에서 신뢰함",

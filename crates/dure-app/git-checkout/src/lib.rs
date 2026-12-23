@@ -53,7 +53,7 @@ pub use storage::{
     GitCheckoutUnmeasured, GitCheckoutVolume, checkout_volume, git_repository_identity,
     inspect_checkout_storage, list_checkouts,
 };
-pub use worktree_link::linked_worktree_repository;
+pub use worktree_link::{linked_worktree_repository, main_checkout_of_worktree};
 
 mod authority;
 #[cfg(unix)]

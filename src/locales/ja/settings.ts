@@ -325,7 +325,7 @@ export const settings: Record<string, string> = {
 	"environments.status.cleanup_failed": "クリーンアップ失敗",
 	"environments.status.destroyed": "削除済み",
 	"settings.trustedFolders.title": "信頼したフォルダー",
-	"settings.trustedFolders.desc": "エージェントを開始するために信頼したフォルダーです。取り消すと Dure が追加したものだけが削除され、実行中のエージェントはそのまま続きます。",
+	"settings.trustedFolders.desc": "エージェントを開始するために信頼したフォルダーです。リポジトリへの信頼は、そのワークツリーにも適用されます。取り消すと、ワークツリーも含めてその信頼が終わり、Dure が追加したものだけが削除されます。実行中のエージェントはそのまま続きます。",
 	"settings.trustedFolders.codexOwnLogin": "自分の既定のログインと、このコンピューターのほかの Codex アカウント",
 	"settings.trustedFolders.on": "{date} に信頼",
 	"settings.trustedFolders.onPhone": "{date} に {phone} から信頼",

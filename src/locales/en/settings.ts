@@ -328,7 +328,7 @@ export const settingsEnglishTranslations = {
 	"environments.status.cleanup_failed": "Cleanup failed",
 	"environments.status.destroyed": "Destroyed",
 	"settings.trustedFolders.title": "Folders you trusted",
-	"settings.trustedFolders.desc": "Each let an agent start there. Taking one back removes only what Dure added; agents that run now go on.",
+	"settings.trustedFolders.desc": "Each let an agent start there; trust in a repository covers its worktrees too. Taking one back ends that trust, for its worktrees too, and removes only what Dure added; agents that run now go on.",
 	"settings.trustedFolders.codexOwnLogin": "Your own login and your other Codex accounts here",
 	"settings.trustedFolders.on": "Trusted {date}",
 	"settings.trustedFolders.onPhone": "Trusted {date} from {phone}",

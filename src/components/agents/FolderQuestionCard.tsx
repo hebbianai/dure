@@ -163,7 +163,8 @@ function listStarted(agentId: string): void {
 
 /** The corner's card for the oldest question, one at a time. `hidden` keeps
  *  the corner for a modal or a card that outranks it; the card is mounted
- *  again when it comes back, and holds again. */
+ *  again when it comes back, or when its start asks about another folder, and
+ *  holds again. */
 export function FolderQuestionCorner({
 	waiting,
 	hidden,
@@ -175,7 +176,7 @@ export function FolderQuestionCorner({
 	if (hidden || !first) return null;
 	return (
 		<div className="fixed right-5 bottom-5 z-[100] w-[min(24rem,calc(100vw-2.5rem))]">
-			<FolderQuestionCard key={first.operationId} question={first} waiting={waiting} />
+			<FolderQuestionCard key={`${first.operationId} ${first.folder}`} question={first} waiting={waiting} />
 		</div>
 	);
 }

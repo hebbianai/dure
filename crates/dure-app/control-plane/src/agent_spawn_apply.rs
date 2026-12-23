@@ -126,6 +126,17 @@ pub(crate) trait AgentSpawnProviderStatePreparer: Send + Sync {
     ) -> WorkspaceTrustFuture<'a> {
         Box::pin(async { Ok(false) })
     }
+
+    /// The main folder of the repository `worktree` was made in for `project`,
+    /// when the person's trust there lets the provider start in `worktree`.
+    fn repository_to_trust(
+        &self,
+        _provider_id: &ProviderIdV1,
+        _project: &Path,
+        _worktree: &Path,
+    ) -> Option<PathBuf> {
+        None
+    }
 }
 
 impl AgentSpawnProviderStatePreparer for ProviderCredentialProfileRegistry<SqliteDomainStore> {
@@ -183,6 +194,15 @@ impl AgentSpawnProviderStatePreparer for ProviderCredentialProfileRegistry<Sqlit
             folder,
         ))
     }
+
+    fn repository_to_trust(
+        &self,
+        provider_id: &ProviderIdV1,
+        project: &Path,
+        worktree: &Path,
+    ) -> Option<PathBuf> {
+        ProviderCredentialProfileRegistry::repository_to_trust(self, provider_id, project, worktree)
+    }
 }
 
 /// The first-run prompt the provider will stop at before it reads any input,
@@ -226,10 +246,10 @@ async fn folder_trust_before_launch(
     receipt: &AgentSpawnJournalReceiptV1,
     attempt: u32,
     body: &AgentSpawnApplyBody,
-    hold: &FolderHold,
-    preparer: &dyn AgentSpawnProviderStatePreparer,
+    execution: &AgentSpawnExecution<'_>,
     workspace_root: &str,
 ) -> Result<FolderTrust, String> {
+    let preparer = execution.launch.provider_state_preparer();
     let request = &receipt.plan.request;
     let (provider, profile) = (&request.provider_id, &request.execution_profile);
     let folder = Path::new(workspace_root);
@@ -238,10 +258,11 @@ async fn folder_trust_before_launch(
         .await;
     // Only a worktree Dure made takes on its repository's trust. When it
     // cannot, the provider asks as before, which the gate names.
-    if matches!(
+    let made_worktree = matches!(
         request.worktree,
         AgentSpawnWorktreePolicyV1::Dedicated { .. }
-    ) {
+    );
+    if made_worktree {
         let _ = preparer
             .carry_repository_trust(provider, profile, folder)
             .await;
@@ -250,12 +271,29 @@ async fn folder_trust_before_launch(
     if gate != Some(AgentSpawnStartupGateKindV1::WorkspaceTrust) {
         return Ok(FolderTrust::Launch(gate));
     }
-    let Some(folder) = crate::folder_questions::whole_path(workspace_root) else {
+    let Some(own) = crate::folder_questions::whole_path(workspace_root) else {
         return Ok(FolderTrust::Launch(gate));
     };
-    if !hold.holds(&folder) {
+    if !execution.hold_untrusted_folder.holds(&own) {
         return Ok(FolderTrust::Launch(gate));
     }
+    // Each start has a new worktree, so the person is asked about its
+    // repository: trust there covers this one and the next. Where the provider
+    // trusts that already, asking about it again would change nothing.
+    let repository = made_worktree
+        .then(|| preparer.repository_to_trust(provider, &execution.project_root, folder))
+        .flatten()
+        .and_then(|repository| crate::folder_questions::whole_path(repository.to_str()?));
+    let folder = match repository {
+        Some(repository)
+            if startup_gate_before_launch(preparer, receipt, &repository)
+                .await
+                .is_some() =>
+        {
+            repository
+        }
+        _ => own,
+    };
     store
         .hold_agent_start(&dure_app::HeldAgentStartV1 {
             operation_id: receipt.operation_id.clone(),
@@ -754,8 +792,7 @@ async fn execute_prepared_stage(
                 &receipt,
                 attempt,
                 body,
-                &execution.hold_untrusted_folder,
-                execution.launch.provider_state_preparer(),
+                execution,
                 workspace_root,
             )
             .await?
@@ -892,8 +929,7 @@ async fn execute_prepared_stage(
                 &receipt,
                 attempt,
                 body,
-                &execution.hold_untrusted_folder,
-                *provider_state_preparer,
+                execution,
                 workspace_root,
             )
             .await?
@@ -1204,10 +1240,7 @@ async fn execute_prepared_stage(
         AgentSpawnStageV1::StructuredLaunch => {
             let execution =
                 execution.ok_or_else(|| "agent_spawn_execution_context_required".to_string())?;
-            let AgentSpawnLaunchExecution::StructuredProtocol {
-                launcher,
-                provider_state_preparer,
-            } = &execution.launch
+            let AgentSpawnLaunchExecution::StructuredProtocol { launcher, .. } = &execution.launch
             else {
                 return Err("agent_spawn_execution_context_mismatch".into());
             };
@@ -1218,8 +1251,7 @@ async fn execute_prepared_stage(
                 &receipt,
                 attempt,
                 body,
-                &execution.hold_untrusted_folder,
-                *provider_state_preparer,
+                execution,
                 workspace_root,
             )
             .await?
