@@ -64,6 +64,7 @@ export const work: Record<string, string> = {
 	"work.new.chooseFolder": "Escolher pasta…",
 	"work.new.name": "Nome do agente",
 	"work.new.named": "nome: {name}",
+	"work.new.namedAfterTask": "nome: conforme a tarefa",
 	"work.new.placeholder": "O que precisa ser feito?",
 	"work.new.hasLead": "{project} tem um responsável.",
 	"work.new.writeToLead": "Escrever para {name}",

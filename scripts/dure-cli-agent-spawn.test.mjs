@@ -958,6 +958,42 @@ describe("agent spawn query contract", () => {
     expect(calls).toHaveLength(1);
   });
 
+  it("sends New a name in plain words, and takes the handle its backend made of it", async () => {
+    const calls = [];
+    const starting = profile();
+    starting.expected.capabilities.push("agent_spawn.start.v1");
+    const ask = (agentName, handle) => collectAgentSpawnQuery({
+      action: "preview",
+      newAgent: true,
+      projectId: "dure",
+      providerId: "codex",
+      agentName,
+      agentNameSupplied: true,
+      worktree: worktree(),
+      idempotencyKey: "spawn-request-1",
+      prompt,
+      backend: { profile: starting },
+      requestBackend: async (_profile, { body }) => {
+        calls.push(body);
+        const { note: _note, place, name: _name, prepareOnly: _prepareOnly, ...settings } = body;
+        return backendResult({
+          schemaVersion: 1,
+          receipt: receipt({ ...settings, projectId: place.projectId, agentName: handle, agentNameSupplied: true,
+            promptDigest: `sha256:${createHash("sha256").update(prompt).digest("hex")}` }),
+          place: { kind: "project", projectId: "dure", path: "/repo/dure" },
+          conversation: null,
+        });
+      },
+    });
+    const report = await ask("Phone messages", "phone-messages");
+    expect(report.error).toBeUndefined();
+    expect(calls[0].name).toBe("Phone messages");
+    expect(report.receipt.plan.request.agentName).toBe("phone-messages");
+    // A handle is the caller's own: no backend may answer with another.
+    expect((await ask("lead-auth", "lead-auth")).error).toBeUndefined();
+    expect((await ask("lead-auth", "other")).error.code).toBe("backend_agent_spawn_identity_mismatch");
+  });
+
   it("records that the caller gave the Run's name only on a backend that records it", async () => {
     const calls = [];
     const recording = profile();

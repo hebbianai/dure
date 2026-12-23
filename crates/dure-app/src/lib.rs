@@ -139,7 +139,7 @@ pub use agent_spawn::{
     AgentSpawnStartupGateV1, AgentSpawnTerminalOutcomeV1, AgentSpawnWorkspaceLeaseV1,
     AgentSpawnWorktreePolicyV1, create_agent_spawn_plan_from_defaults_v1,
     create_agent_spawn_plan_v1, fold_agent_spawn_journal_v1, structured_prompt_identity,
-    validate_agent_spawn_plan_intent_v1, worktree_directory_name,
+    valid_agent_name, validate_agent_spawn_plan_intent_v1, worktree_directory_name,
 };
 pub use agent_timeline::*;
 pub use backend_observation::is_durable_agent_observation;

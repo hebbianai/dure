@@ -193,11 +193,68 @@ async fn an_agent_nobody_named_is_called_by_its_task() {
     let again = start(&state, request).await.unwrap();
     assert_eq!(given(&again).await.1.as_deref(), Some("Notes"));
 
-    // A name the caller gave is its name already.
+    // The draft said so.
+    let mut draft = orchestration_backend_request(&state, "suggest", "", Value::Null);
+    draft.operation = agent_start::SUGGEST_NAME.into();
+    draft.expected.required_capabilities = vec![agent_start::CAPABILITY.into()];
+    draft.body = json!({"schemaVersion":1, "note":"Check the login page"});
+    let suggested = dispatch(&state, &draft).await.unwrap();
+    assert_eq!(suggested["name"], "Check the login page");
+
+    // A handle the caller gave is its name already.
     let mut named = note("titled", json!({"kind":"no_project"}));
     named["name"] = json!("release-notes");
     let sent = start(&state, named).await.unwrap();
     assert_eq!(given(&sent).await.1, None);
+}
+
+#[tokio::test]
+async fn a_name_in_plain_words_is_kept_and_makes_the_handle() {
+    let (_root, state, _, _) = backend().await;
+    let mut blank = note("blank", json!({"kind":"no_project"}));
+    blank["name"] = json!("  ");
+    assert_eq!(
+        start(&state, blank).await.unwrap_err().code,
+        "agent_spawn_request_invalid"
+    );
+
+    // Who starts it named it: a person, also in a Dure terminal pane, whose
+    // Session no Agent is bound to, or the agent it reports to.
+    let pane = json!({"session":{"sessionId":"pane-session", "workspaceId":"pane-workspace"}});
+    let lead = json!({"agentId":"agent-lead"});
+    for (words, handle, claim, by_person) in [
+        ("Phone messages", "phone-messages", None, true),
+        ("전화 메시지", "agent", Some(pane), true),
+        ("Phone messages", "phone-messages", Some(lead), false),
+    ] {
+        let (_root, state, _, _) = backend().await;
+        let mut request = note("words", json!({"kind":"no_project"}));
+        request["name"] = json!(words);
+        if let Some(claim) = claim {
+            request["parentClaim"] = claim;
+        }
+        let sent = start(&state, request.clone()).await.unwrap();
+        let plan = &sent["receipt"]["plan"];
+        assert_eq!(plan["request"]["agentName"], handle);
+        let agent = dure_app::AgentIdV1::new(plan["agentId"].as_str().unwrap()).unwrap();
+        let named = state
+            .store
+            .given_agent_names(std::slice::from_ref(&agent))
+            .await;
+        assert_eq!(named.unwrap()[0].1.as_deref(), Some(words));
+
+        let again = start(&state, request).await.unwrap();
+        assert_eq!(again["receipt"], sent["receipt"]);
+
+        let other = dure_app::AgentNameInputV1::new("Other").unwrap();
+        let by_agent = dure_app::AgentNamedByV1::Agent;
+        let renamed = state
+            .store
+            .rename_agent(&agent, Some(&other), by_agent, false)
+            .await;
+        let kept = renamed.unwrap() == dure_app::AgentRenameV1::NamedByPerson;
+        assert_eq!(kept, by_person, "{words}");
+    }
 }
 
 #[tokio::test]
