@@ -3,7 +3,8 @@
 #![cfg(unix)]
 
 use hmux_ssh_transport::{
-    GatewayLogin, SshAuthentication, SshExecConfig, SshExecDialer, execute_bounded_over_ssh,
+    GatewayLogin, SshAuthentication, SshExecConfig, SshExecDialer, end_connections,
+    execute_bounded_over_ssh,
 };
 use russh::keys::PublicKey;
 use std::io::{Read, Write};
@@ -130,7 +131,9 @@ fn run(config: SshExecConfig) -> Result<String, String> {
         .map_err(|error| error.code().to_string())
 }
 
-/// One test, because `SSH_AUTH_SOCK` belongs to the whole process.
+/// One test, because `SSH_AUTH_SOCK` belongs to the whole process. Where the
+/// server is told of other keys, the shared connections are ended first, so
+/// that the next command signs in again.
 #[test]
 fn the_agent_signs_in_for_the_person_only_and_stays_on_this_computer() {
     let agent = TestAgent::start();
@@ -149,6 +152,7 @@ fn the_agent_signs_in_for_the_person_only_and_stays_on_this_computer() {
 
     // Nobody it knows: the refusal says that the agent held more.
     std::fs::write(full.path("authorized_keys"), "").unwrap();
+    end_connections();
     let stranger = automatic(&full, person, "printf in");
     let error = execute_bounded_over_ssh(stranger, COMMAND_TIMEOUT).unwrap_err();
     assert_eq!(error.code(), "hmux_ssh_authentication_refused");
@@ -161,6 +165,7 @@ fn the_agent_signs_in_for_the_person_only_and_stays_on_this_computer() {
 
     // From here on it knows only the agent's key.
     agent.alone_signs_in_to(&lab);
+    end_connections();
     assert_eq!(run(automatic(&lab, person, "printf in")).unwrap(), "in");
 
     // sshd names a forwarded agent to the command it runs.
@@ -183,6 +188,7 @@ fn the_agent_signs_in_for_the_person_only_and_stays_on_this_computer() {
     // A phone has the key file only, which this server refuses. It does not
     // ride the person's open connection to the same server either.
     let phone = automatic(&lab, GatewayLogin::Phone, "cat");
+    assert_eq!(run(automatic(&lab, person, "printf in")).unwrap(), "in");
     let refused = SshExecDialer::open_halves(phone.clone()).err().unwrap();
     assert_eq!(refused.code(), "hmux_ssh_authentication_refused");
     assert_eq!(run(phone).unwrap_err(), "hmux_ssh_authentication_refused");
@@ -195,6 +201,7 @@ fn the_agent_signs_in_for_the_person_only_and_stays_on_this_computer() {
     let mut known = std::fs::read(lab.path("client_key.pub")).unwrap();
     known.extend(std::fs::read(agent.key().with_extension("pub")).unwrap());
     std::fs::write(lab.path("authorized_keys"), known).unwrap();
+    end_connections();
     let within = Duration::from_secs(8);
     let output = execute_bounded_over_ssh(automatic(&lab, person, "printf in"), within);
     assert_eq!(output.unwrap().stdout, b"in");

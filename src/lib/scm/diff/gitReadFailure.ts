@@ -40,7 +40,7 @@ function isGitReadFailure(code: string): code is GitReadFailure {
 /** Found anywhere in the text: a backend caller may prefix its own context. */
 const TOKEN = /\bgit_read:([a-z_]+)/;
 
-/** The SSH route's own ceilings (`src-tauri/src/ssh/exec.rs`). For a read on
+/** The SSH route's own ceilings (`src-tauri/src/ssh/command.rs`). For a read on
  *  an SSH Host they are the same facts as the local reader's, so they read
  *  the same. */
 const SSH_EXEC_TOKEN = /\bssh_exec_[a-z_]+/;

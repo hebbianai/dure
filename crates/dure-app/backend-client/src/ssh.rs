@@ -60,52 +60,11 @@ pub fn ssh_arguments(
     identity_file: Option<&Path>,
     proxy_command: Option<&str>,
 ) -> Result<Vec<String>, DureBackendTransportError> {
-    let ProfileTransport::Ssh {
-        host,
-        port,
-        user,
-        endpoint,
-        ..
-    } = &selected.profile.transport
-    else {
-        return Err(DureBackendTransportError::new(
-            "backend_transport_endpoint_unsupported",
-            "the selected backend endpoint is unsupported",
-        ));
+    let ProfileTransport::Ssh { host, endpoint, .. } = &selected.profile.transport else {
+        return Err(endpoint_unsupported());
     };
-    let mut arguments: Vec<String> = vec!["-F".into(), "/dev/null".into(), "-T".into()];
-    for option in PROFILE_SSH_OPTIONS {
-        arguments.extend(["-o".into(), (*option).into()]);
-    }
-    let connect_timeout = effective_connect_timeout_ms(&selected.profile)
-        .div_ceil(1_000)
-        .max(1)
-        + proxy_command.map_or(0, |_| ROUTE_REPORT_SECONDS);
-    arguments.extend([
-        "-o".into(),
-        format!("ConnectTimeout={connect_timeout}"),
-        "-o".into(),
-        format!("UserKnownHostsFile={}", known_hosts_file.display()),
-    ]);
-    if let Some(proxy_command) = proxy_command {
-        arguments.extend(["-o".into(), format!("ProxyCommand={proxy_command}")]);
-    }
-    match (&selected.profile.auth, identity_file) {
-        (ProfileAuth::SshAgent, None) => arguments.extend([
-            "-o".into(),
-            "IdentitiesOnly=no".into(),
-            "-o".into(),
-            "IdentityFile=none".into(),
-        ]),
-        (ProfileAuth::IdentityFile { .. }, Some(identity_file)) => arguments.extend([
-            "-o".into(),
-            "IdentitiesOnly=yes".into(),
-            "-o".into(),
-            format!("IdentityFile={}", identity_file.display()),
-        ]),
-        _ => return Err(ssh_references::unavailable()),
-    }
-    arguments.extend(["-p".into(), port.to_string(), "-l".into(), user.clone()]);
+    let mut arguments =
+        connection_arguments(selected, known_hosts_file, identity_file, proxy_command)?;
     match endpoint {
         ProfileEndpoint::Tcp {
             host: endpoint_host,
@@ -149,6 +108,77 @@ pub fn ssh_arguments(
             ));
         }
     }
+    Ok(arguments)
+}
+
+/// The argv that runs a script, given on its input, in the POSIX shell of the
+/// account `selected` logs in as. Reached as [`ssh_arguments`] reaches its backend.
+pub(crate) fn ssh_script_arguments(
+    selected: &SelectedProfile,
+    known_hosts_file: &Path,
+    identity_file: Option<&Path>,
+    proxy_command: Option<&str>,
+) -> Result<Vec<String>, DureBackendTransportError> {
+    let ProfileTransport::Ssh { host, .. } = &selected.profile.transport else {
+        return Err(endpoint_unsupported());
+    };
+    let mut arguments =
+        connection_arguments(selected, known_hosts_file, identity_file, proxy_command)?;
+    // Any login shell can read this much.
+    arguments.extend(["--".into(), host.clone(), "exec sh -s".into()]);
+    Ok(arguments)
+}
+
+fn endpoint_unsupported() -> DureBackendTransportError {
+    DureBackendTransportError::new(
+        "backend_transport_endpoint_unsupported",
+        "the selected backend endpoint is unsupported",
+    )
+}
+
+/// The options and the account, up to what runs there.
+fn connection_arguments(
+    selected: &SelectedProfile,
+    known_hosts_file: &Path,
+    identity_file: Option<&Path>,
+    proxy_command: Option<&str>,
+) -> Result<Vec<String>, DureBackendTransportError> {
+    let ProfileTransport::Ssh { port, user, .. } = &selected.profile.transport else {
+        return Err(endpoint_unsupported());
+    };
+    let mut arguments: Vec<String> = vec!["-F".into(), "/dev/null".into(), "-T".into()];
+    for option in PROFILE_SSH_OPTIONS {
+        arguments.extend(["-o".into(), (*option).into()]);
+    }
+    let connect_timeout = effective_connect_timeout_ms(&selected.profile)
+        .div_ceil(1_000)
+        .max(1)
+        + proxy_command.map_or(0, |_| ROUTE_REPORT_SECONDS);
+    arguments.extend([
+        "-o".into(),
+        format!("ConnectTimeout={connect_timeout}"),
+        "-o".into(),
+        format!("UserKnownHostsFile={}", known_hosts_file.display()),
+    ]);
+    if let Some(proxy_command) = proxy_command {
+        arguments.extend(["-o".into(), format!("ProxyCommand={proxy_command}")]);
+    }
+    match (&selected.profile.auth, identity_file) {
+        (ProfileAuth::SshAgent, None) => arguments.extend([
+            "-o".into(),
+            "IdentitiesOnly=no".into(),
+            "-o".into(),
+            "IdentityFile=none".into(),
+        ]),
+        (ProfileAuth::IdentityFile { .. }, Some(identity_file)) => arguments.extend([
+            "-o".into(),
+            "IdentitiesOnly=yes".into(),
+            "-o".into(),
+            format!("IdentityFile={}", identity_file.display()),
+        ]),
+        _ => return Err(ssh_references::unavailable()),
+    }
+    arguments.extend(["-p".into(), port.to_string(), "-l".into(), user.clone()]);
     Ok(arguments)
 }
 

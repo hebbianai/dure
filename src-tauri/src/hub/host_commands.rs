@@ -3,10 +3,11 @@
 //! request or flow of [`HostHub`] over the Host's backend profile.
 
 use super::backend_hub::BackendHubError;
-use super::commands::{shown_server_name, HubState};
+use super::commands::{hub_root, shown_server_name, HubState};
 use super::host;
 use super::host_account::HostAccount;
 use super::host_hub::{AlertChoices, HostHub, HostHubFailure, HostPairingRequest, HostPhones};
+use super::phone_answers::{DrawnPhones, ListedPhone};
 use super::phones::{self, PairingOffer, DEFAULT_RELAY_ENDPOINT};
 use dure_phone_hub::pairing_codes::Withdrawal;
 use tauri::Manager as _;
@@ -17,8 +18,16 @@ use tauri::Manager as _;
 pub async fn hub_host_phones(
     app: tauri::AppHandle,
     profile_id: String,
-) -> Result<HostPhones, HostHubFailure> {
-    Ok(HostHub::on(&app, &profile_id).phones().await?)
+) -> Result<HostPhones<ListedPhone>, HostHubFailure> {
+    let phones = HostHub::on(&app, &profile_id).phones().await?;
+    let drawn = drawn_phones(&app)?;
+    Ok(phones.listed_by(|devices| drawn.listed(devices)))
+}
+
+fn drawn_phones(app: &tauri::AppHandle) -> Result<DrawnPhones, HostHubFailure> {
+    let app_data =
+        hub_root(app).map_err(|why| HostHubFailure::new("host_hub_computer_not_ready", why))?;
+    Ok(DrawnPhones::new(&app_data))
 }
 
 /// Draw a code a phone pairs with that Host by, turning its hub on first
@@ -55,9 +64,17 @@ pub async fn hub_host_pairing_offer(
         .one_machine(&pairing.profile_id)
         .await
         .map_err(|error| HostHubFailure::from(BackendHubError::from_transport(&error)))?;
-    HostHub::through(&machine)
+    let offer = HostHub::through(&machine)
         .pairing_offer(HostAccount::reached_by(&machine)?, pairing, turns)
-        .await
+        .await?;
+    // Not written down, the phone is only warned about.
+    if let Err(error) = drawn_phones(&app)
+        .map_err(|failure| failure.message)
+        .and_then(|drawn| drawn.add(&offer.device_id))
+    {
+        eprintln!("[hub] {error}");
+    }
+    Ok(offer)
 }
 
 /// This computer's own hub, by its certificate; none while it has no
@@ -66,9 +83,9 @@ pub async fn hub_host_pairing_offer(
 pub(super) async fn own_certificate(app: &tauri::AppHandle) -> Result<Option<String>, String> {
     let asked = app.clone();
     host::task(app)?
-        .inside(move |route| async move {
-            phones::certificate(&phones::AppHubs(&asked), route).await
-        })
+        .inside(
+            move |route| async move { phones::certificate(&phones::AppHubs(&asked), route).await },
+        )
         .await
 }
 

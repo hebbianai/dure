@@ -1,15 +1,14 @@
 #[cfg(test)]
 use dure_provider_profile::transcript::{
-    provider_final_response, transcript_from_file, ProviderTranscriptEntry,
+    provider_final_response, read_roots, transcript_from_file, ProviderTranscriptEntry,
 };
 use dure_agent_transcripts::TranscriptLocations;
 pub use dure_provider_profile::transcript::{
     ActivityPage, ConversationTurnRole, NewerCursor, ProviderConversationActivity,
-    ProviderConversationTranscript,
 };
 use dure_provider_profile::transcript::{
     bounded_prefix, bounded_suffix, claude_turn, codex_turn, find_claude_conversation, mtime,
-    read_roots, safe_id, text_content, transcript_name, TranscriptRoots, TranscriptWindows,
+    safe_id, text_content, transcript_name, TranscriptRoots, TranscriptWindows,
     MAX_TRANSCRIPT_DISCOVERY_ENTRIES,
 };
 use serde::Serialize;
@@ -97,14 +96,14 @@ type RemoteLocation = (
 /// easily thirty round trips per directory. The same questions are one
 /// shell command on the box, answered in one round trip.
 struct RemoteLocations<'a> {
-    session: &'a ssh2::Session,
+    opts: &'a crate::ssh::SshOptions,
     cache: HashMap<String, Option<RemoteLocation>>,
 }
 
 impl<'a> RemoteLocations<'a> {
-    fn new(session: &'a ssh2::Session) -> Self {
+    fn new(opts: &'a crate::ssh::SshOptions) -> Self {
         Self {
-            session,
+            opts,
             cache: HashMap::new(),
         }
     }
@@ -113,7 +112,7 @@ impl<'a> RemoteLocations<'a> {
         if let Some(known) = self.cache.get(cwd) {
             return known.clone();
         }
-        match remote_location(self.session, cwd) {
+        match remote_location(self.opts, cwd) {
             RemoteAnswer::Answered(location) => {
                 self.cache.insert(cwd.to_string(), location.clone());
                 location
@@ -695,7 +694,7 @@ enum RemoteAnswer {
     Unanswered,
 }
 
-fn remote_location(session: &ssh2::Session, cwd: &str) -> RemoteAnswer {
+fn remote_location(opts: &crate::ssh::SshOptions, cwd: &str) -> RemoteAnswer {
     let original = cwd.trim();
     if !Path::new(original).is_absolute() {
         return RemoteAnswer::Answered(None);
@@ -705,7 +704,7 @@ fn remote_location(session: &ssh2::Session, cwd: &str) -> RemoteAnswer {
         "sh -c {}",
         crate::shell_words::quote(&remote_location_script(original))
     );
-    match crate::ssh::exec_on(session, &command) {
+    match crate::ssh::exec_once(opts, &command) {
         Ok(result) if result.code == 0 => {
             RemoteAnswer::Answered(parse_remote_location(original, &result.stdout))
         }
@@ -1401,24 +1400,11 @@ fn claude_subagent_preview(
     }
 }
 
-
-
-
-pub fn transcript_global(
-    provider: &str,
-    conversation_id: &str,
-) -> Result<ProviderConversationTranscript, String> {
-    read_roots(
-        &DiscoveryRoots::from_environment().transcripts,
-        provider,
-        conversation_id,
-    )
-}
-
 /// Where the desktop reads its agents' transcripts: the providers' default
 /// roots as this process's environment names them, and the Dure account
 /// profiles under its home (`dure_agent_transcripts`). The desktop's
-/// conversation view reads through it, and the phone hub hosted here does.
+/// conversation view and `dure transcript` read through it, and the phone hub
+/// hosted here does.
 pub fn transcript_locations() -> TranscriptLocations {
     TranscriptLocations::from_environment()
 }
@@ -2677,7 +2663,7 @@ pub fn list_remote(
     let mut scan = RemoteScan {
         sftp: &sftp,
         host_id,
-        locations: RemoteLocations::new(sftp.session()),
+        locations: RemoteLocations::new(opts),
         minimum_mtime: SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()

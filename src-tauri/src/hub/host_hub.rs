@@ -18,6 +18,7 @@ use super::backend_hub::{
     self, ask, BackendHubError, BackendHubStatus, PhoneHubRequests, ProfileBackend,
 };
 use super::host_account::HostAccount;
+use super::phone_answers::SignedAnswer;
 use super::phones::{registered_by, LastFailure, PairingOffer};
 use dure_hub_protocol::redemption::KnownAs;
 use dure_phone_hub::app_host::Home;
@@ -82,7 +83,7 @@ impl From<String> for HostHubFailure {
 /// A full Host's own hub, as Settings lists it.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
-pub enum HostPhones {
+pub enum HostPhones<P = PairedDevice> {
     /// Its backend predates Hosts' own hubs.
     NeedsUpdate,
     /// The hub there is an app's, which pairs its phones itself.
@@ -90,8 +91,25 @@ pub enum HostPhones {
     /// Nobody turned one on yet. Pairing a phone does.
     Off,
     On {
-        devices: Vec<PairedDevice>,
+        devices: Vec<P>,
     },
+}
+
+impl HostPhones {
+    /// The same, with its phones as `listed` lists them.
+    pub(super) fn listed_by<P>(
+        self,
+        listed: impl FnOnce(Vec<PairedDevice>) -> Vec<P>,
+    ) -> HostPhones<P> {
+        match self {
+            Self::NeedsUpdate => HostPhones::NeedsUpdate,
+            Self::PairsInItsApp => HostPhones::PairsInItsApp,
+            Self::Off => HostPhones::Off,
+            Self::On { devices } => HostPhones::On {
+                devices: listed(devices),
+            },
+        }
+    }
 }
 
 /// What a phone is to be paired with a Host's hub by.
@@ -179,6 +197,13 @@ impl HostTurns {
             .clone()?;
         Some(tell(latest).await)
     }
+}
+
+fn not_its_own() -> BackendHubError {
+    BackendHubError::failed(
+        "host_hub_not_its_own",
+        "That backend has no phone hub of its own",
+    )
 }
 
 /// The phone hub of the Host one backend profile reaches, if it has one.
@@ -296,6 +321,40 @@ impl<R: PhoneHubRequests> HostHub<R> {
         backend_hub::revoke(&self.0, device_id).await
     }
 
+    /// Tell the Host's hub whether the person lets the phone `device_id` answer
+    /// for them. `sign` signs it for that hub alone, by its server id.
+    pub(super) async fn decide_answers<S>(
+        &self,
+        device_id: &str,
+        allow: bool,
+        sign: impl FnOnce(String) -> S,
+    ) -> Result<(), HostHubFailure>
+    where
+        S: Future<Output = Result<SignedAnswer, String>>,
+    {
+        let server_id = match self.status().await? {
+            Some(status) => status.hub.server_id,
+            None => None,
+        }
+        .ok_or_else(not_its_own)?;
+        let SignedAnswer {
+            at_ms,
+            key,
+            signature,
+        } = sign(server_id)
+            .await
+            .map_err(|why| HostHubFailure::new("host_hub_computer_not_ready", why))?;
+        let body = json!({
+            "deviceId": device_id,
+            "allow": allow,
+            "atMs": at_ms,
+            "key": key,
+            "signature": signature,
+        });
+        ask::<Value>(&self.0, "phone_hub.phone_answers", body).await?;
+        Ok(())
+    }
+
     /// Remove from the Host's hub whatever it has on record as `phone`: who a
     /// phone said it is at the computer that drew its code. Also in a copied
     /// home, which would let it in once it is turned on. A Host without a hub of
@@ -338,10 +397,7 @@ impl<R: PhoneHubRequests> HostHub<R> {
     async fn is_its_own(&self) -> Result<(), BackendHubError> {
         match self.status().await? {
             Some(_) => Ok(()),
-            None => Err(BackendHubError::failed(
-                "host_hub_not_its_own",
-                "That backend has no phone hub of its own",
-            )),
+            None => Err(not_its_own()),
         }
     }
 
@@ -786,6 +842,43 @@ mod tests {
                 .then("phone_hub.revoke", Ok(json!({ "revoked": true })));
             assert_eq!(HostHub(&script).remove_phone("device_1").await, Ok(true));
         }
+    }
+
+    #[tokio::test]
+    async fn an_answer_about_a_phone_is_signed_for_the_hosts_own_hub() {
+        let answer = |server_id: String| async move {
+            assert_eq!(server_id, "server-1");
+            Ok(SignedAnswer {
+                at_ms: 7,
+                key: "key".into(),
+                signature: "signature".into(),
+            })
+        };
+        let script = ScriptedBackend::default()
+            .then("phone_hub.status", Ok(host_at("hosted", true, link(true))))
+            .then("phone_hub.phone_answers", Ok(json!({ "schemaVersion": 1 })));
+        let told = HostHub(&script)
+            .decide_answers("device_1", true, answer)
+            .await;
+        assert_eq!(told, Ok(()));
+        assert_eq!(
+            script.asked.lock().unwrap()[1].1,
+            json!({
+                "schemaVersion": 1,
+                "deviceId": "device_1",
+                "allow": true,
+                "atMs": 7,
+                "key": "key",
+                "signature": "signature",
+            })
+        );
+        // A hub that is an app's is told nothing, and nothing is signed for it.
+        let script = ScriptedBackend::default()
+            .then("phone_hub.status", Ok(host_at("hosted", false, link(true))));
+        let refused = HostHub(&script)
+            .decide_answers("device_1", true, |_| async { panic!("signed") })
+            .await;
+        assert_eq!(refused.unwrap_err().code, "host_hub_not_its_own");
     }
 
     /// The Dure app runs on that machine: its hub is the app's.

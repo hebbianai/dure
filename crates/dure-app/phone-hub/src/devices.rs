@@ -186,7 +186,7 @@ pub struct PairedDevice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paired_at_ms: Option<u64>,
     /// Whether the person allowed it to answer for them. Absent while no phone
-    /// has connected as it, and from a hub that takes every phone's answers.
+    /// has connected as it, and from an earlier build's full Host's hub.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answers_allowed: Option<bool>,
     /// The person chose Don't allow, so they are asked again only when they
@@ -377,10 +377,12 @@ impl DeviceRegistry {
         self.save(&list)
     }
 
-    /// The person allowed this phone to answer for them, or didn't. Only the app's main
-    /// window calls it: no operation of the backend and no request of a phone
-    /// does. The phone stays paired either way. False when no phone is known by it: it was removed, or its code was
-    /// never read, and then whoever reads it is not whom the person allowed.
+    /// The person allowed this phone to answer for them, or didn't. It stays
+    /// paired either way. Only the app's main window decides it: it calls this
+    /// for the phones of its own computer, and signs what it tells a full Host's
+    /// hub, which calls this for that alone. No request of a phone does. False
+    /// when no phone is known by it: it was removed, or its code was never read,
+    /// and then whoever reads it is not whom the person allowed.
     pub fn decide_answers(&self, device_id: &str, allow: bool) -> Result<bool, IdentityError> {
         let _guard = self.writer()?;
         let mut list = self.snapshot()?;

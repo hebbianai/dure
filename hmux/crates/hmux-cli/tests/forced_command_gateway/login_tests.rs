@@ -21,9 +21,10 @@ use hmux_client::gateway_invocation::{
 use hmux_client::{SessionProbeStatus, probe_local_session_exact};
 use hmux_host::local_protocol::Input;
 use hmux_ssh_transport::{
-    HostKeyPolicy, SshAuthentication, SshEndpoint, SshExecConfig,
+    ExecBudget, HostKeyPolicy, SshAuthentication, SshEndpoint, SshExecConfig,
     execute_bounded_with_input_over_ssh,
 };
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The four requests a client can make on a session channel. Under a forced
 /// command each one runs the line the key is bound to; they differ only in
@@ -354,22 +355,29 @@ impl Account {
 
     /// Dure's own SSH client, the only one here that sends an exec request
     /// whose command is empty.
+    ///
+    /// sshd reads a key's line when the key signs in, and Dure keeps its
+    /// connections. Each call names the key once more than the last, which
+    /// makes a login of its own: the line under test is the one on file now.
     fn exec_empty_command(&self, key: &Path, input: &[u8]) -> (Vec<u8>, String) {
+        static LOGINS: AtomicUsize = AtomicUsize::new(1);
+        let key = std::fs::read_to_string(key).unwrap();
         let mut config = SshExecConfig::new(
             SshEndpoint {
                 host: "127.0.0.1".into(),
                 port: self.lab.port,
             },
             current_username(),
-            SshAuthentication::PrivateKey {
-                openssh_pem: std::fs::read_to_string(key).unwrap(),
-                passphrase: None,
+            SshAuthentication::Automatic {
+                agent: false,
+                keys: vec![key; LOGINS.fetch_add(1, Ordering::Relaxed)],
             },
             HostKeyPolicy::pinned([public_key_fingerprint(&self.lab.path("host_key.pub"))]),
         );
         config.command = String::new();
-        let output = execute_bounded_with_input_over_ssh(config, input, FRAME_TIMEOUT)
-            .expect("the empty command reaches sshd");
+        let output =
+            execute_bounded_with_input_over_ssh(config, input, ExecBudget::lasting(FRAME_TIMEOUT))
+                .expect("the empty command reaches sshd");
         let diagnostics = format!(
             "exit status {}; stderr: {}",
             output.exit_status,

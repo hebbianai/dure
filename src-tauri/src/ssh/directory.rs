@@ -4,7 +4,7 @@ use base64::Engine;
 use serde::Serialize;
 use ssh2::Sftp;
 
-use super::{acquire_sftp, exec_on, SshOptions};
+use super::{acquire_sftp, exec_once, SshOptions};
 use crate::shell_words;
 
 #[derive(Debug, Serialize)]
@@ -176,7 +176,7 @@ fn project_command(path: &str) -> String {
 pub fn project(opts: &SshOptions, path: &str) -> Result<ProjectDirectory, String> {
     let sftp = acquire_sftp(opts)?;
     let path = resolve(&sftp, Some(path))?;
-    let result = exec_on(sftp.session(), &project_command(&path))?;
+    let result = exec_once(opts, &project_command(&path))?;
     if result.code != 0 {
         return Err(format!(
             "Read remote project (exit {}): {}",

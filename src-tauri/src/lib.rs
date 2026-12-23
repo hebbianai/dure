@@ -1004,7 +1004,7 @@ fn ssh_exec_once(
     stdin: Option<String>,
     budget: Option<ssh::ExecBudgetName>,
 ) -> Result<ssh::ExecResult, String> {
-    let budget = budget.map_or(ssh::ExecBudget::DEFAULT, ssh::ExecBudgetName::budget);
+    let budget = budget.map_or(ssh::DEFAULT_BUDGET, ssh::ExecBudgetName::budget);
     ssh::exec_once_within(&opts, &cmd, stdin.as_deref(), budget)
 }
 
@@ -2346,6 +2346,7 @@ pub fn run() {
             hub::commands::hub_terminal_widths,
             hub::commands::hub_devices,
             hub::phone_answers::hub_phone_answers,
+            hub::phone_answers::hub_host_phone_answers,
             hub::commands::hub_team_space,
             hub::team_switch::hub_team_link,
             hub::personal::hub_personal,
