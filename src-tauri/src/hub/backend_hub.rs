@@ -869,6 +869,7 @@ mod tests {
                 held_hosts: Vec::new(),
                 paired_at_ms: None,
                 answers_allowed: None,
+                answers_declined: false,
             }])
         );
     }

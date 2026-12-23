@@ -71,7 +71,7 @@ impl TestHub {
         let registry = Arc::new(DeviceRegistry::new(root.path()));
         let phone = registry.register("test phone".into()).unwrap();
         registry.record_connection(&phone.device_id).unwrap();
-        registry.allow_answers(&phone.device_id).unwrap();
+        registry.decide_answers(&phone.device_id, true).unwrap();
         let codes = Arc::new(PairingCodes::default());
         let services = serve(
             HubServices::with_gateway(

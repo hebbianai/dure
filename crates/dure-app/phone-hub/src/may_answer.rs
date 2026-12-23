@@ -3,11 +3,11 @@
 //!
 //! Pairing lets a phone read and write to agents. Its answers count only once
 //! the person allowed that phone in the app's main window, which writes it to the
-//! phone's entry of the device list ([`DeviceRegistry::allow_answers`]). Nothing a
+//! phone's entry of the device list ([`DeviceRegistry::decide_answers`]). Nothing a
 //! phone or the backend can be asked does that. Until then each answer is refused
 //! here, before any side hears of it, and the refusal sends the person to the app.
 //!
-//! [`DeviceRegistry::allow_answers`]: crate::devices::DeviceRegistry::allow_answers
+//! [`DeviceRegistry::decide_answers`]: crate::devices::DeviceRegistry::decide_answers
 
 use dure_hub_protocol::agent_chat::{
     self, AgentChatRefusal, AgentChatRefusalReason, HubAgentChatActionResult,

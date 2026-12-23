@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// The phone hub's folder in the Dure home. The backend hosts it; the app
-/// writes one thing there ([`DeviceRegistry::allow_answers`]).
+/// writes one thing there ([`DeviceRegistry::decide_answers`]).
 pub const HOME_DIRECTORY: &str = "phone-hub";
 
 const DEVICES_FILE: &str = "hub-devices.json";
@@ -189,6 +189,10 @@ pub struct PairedDevice {
     /// has connected as it, and from a hub that takes every phone's answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answers_allowed: Option<bool>,
+    /// The person chose Don't allow, so they are asked again only when they
+    /// want to be.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answers_declined: bool,
 }
 
 impl PairedDevice {
@@ -296,6 +300,7 @@ impl DeviceRegistry {
             .load()?
             .into_iter()
             .map(|device| PairedDevice {
+                answers_declined: device.answers_declined,
                 answers_allowed: match device.answers_allowed_at_ms {
                     Some(_) => Some(true),
                     None => device.has_connected().then_some(false),
@@ -372,11 +377,11 @@ impl DeviceRegistry {
         self.save(&list)
     }
 
-    /// The person allowed this phone to answer for them. Only the app's main
+    /// The person allowed this phone to answer for them, or didn't. Only the app's main
     /// window calls it: no operation of the backend and no request of a phone
-    /// does. False when no phone is known by it: it was removed, or its code was
+    /// does. The phone stays paired either way. False when no phone is known by it: it was removed, or its code was
     /// never read, and then whoever reads it is not whom the person allowed.
-    pub fn allow_answers(&self, device_id: &str) -> Result<bool, IdentityError> {
+    pub fn decide_answers(&self, device_id: &str, allow: bool) -> Result<bool, IdentityError> {
         let _guard = self.writer()?;
         let mut list = self.snapshot()?;
         let Some(device) = list
@@ -386,10 +391,10 @@ impl DeviceRegistry {
         else {
             return Ok(false);
         };
-        if device.answers_allowed_at_ms.is_none() {
-            device.answers_allowed_at_ms = Some(now_ms());
-            self.save(&list)?;
-        }
+        let allowed_at = device.answers_allowed_at_ms.take();
+        device.answers_allowed_at_ms = allow.then(|| allowed_at.unwrap_or_else(now_ms));
+        device.answers_declined = !allow;
+        self.save(&list)?;
         Ok(true)
     }
 
@@ -1049,6 +1054,7 @@ mod tests {
                 held_hosts: Vec::new(),
                 paired_at_ms: None,
                 answers_allowed: None,
+                answers_declined: false,
             }]
         );
         let rendered = serde_json::to_string(&listed).unwrap();
@@ -1069,16 +1075,63 @@ mod tests {
         };
         // Its code may never have been read, so nobody is asked about it.
         assert_eq!(allowed(), [None, None]);
-        assert!(!registry.allow_answers(&phone.device_id).unwrap());
+        assert!(!registry.decide_answers(&phone.device_id, true).unwrap());
         for paired in registry.list(None).unwrap() {
             registry.record_connection(&paired.device_id).unwrap();
         }
         assert_eq!(allowed(), [Some(false), Some(false)]);
-        assert!(registry.allow_answers(&phone.device_id).unwrap());
+        assert!(registry.decide_answers(&phone.device_id, true).unwrap());
         assert_eq!(allowed(), [Some(true), Some(false)]);
         registry.revoke(&phone.device_id).unwrap();
-        assert!(!registry.allow_answers(&phone.device_id).unwrap());
+        assert!(!registry.decide_answers(&phone.device_id, true).unwrap());
         assert_eq!(allowed(), [Some(false)]);
+        let again = registry.register("Phone".into()).unwrap();
+        registry.record_connection(&again.device_id).unwrap();
+        assert_eq!(allowed(), [Some(false), Some(false)]);
+    }
+
+    /// The person is asked again, whichever way they had answered: a build that
+    /// doesn't know the answer drops it, and never makes one.
+    #[test]
+    fn an_older_build_that_rewrites_the_list_drops_what_the_person_answered() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeviceRegistry::new(root.path());
+        let phones = ["Allowed", "Declined", "Not asked"].map(|label| {
+            let phone = registry.register(label.into()).unwrap();
+            registry.record_connection(&phone.device_id).unwrap();
+            phone.device_id
+        });
+        registry.decide_answers(&phones[0], true).unwrap();
+        registry.decide_answers(&phones[1], false).unwrap();
+        let answers = || -> Vec<(Option<bool>, bool)> {
+            let phones = registry.list(None).unwrap().into_iter();
+            phones
+                .map(|phone| (phone.answers_allowed, phone.answers_declined))
+                .collect()
+        };
+        assert_eq!(
+            answers(),
+            [
+                (Some(true), false),
+                (Some(false), true),
+                (Some(false), false)
+            ]
+        );
+
+        // What the build before this one writes of the same list.
+        let file = root.path().join(DEVICES_FILE);
+        let mut list: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        for device in list["devices"].as_array_mut().unwrap() {
+            let known = ["device_id", "label", "token"];
+            let device = device.as_object_mut().unwrap();
+            device.retain(|field, _| known.contains(&field.as_str()));
+        }
+        std::fs::write(&file, serde_json::to_vec(&list).unwrap()).unwrap();
+        for phone in &phones {
+            registry.record_connection(phone).unwrap();
+        }
+        assert_eq!(answers(), [(Some(false), false); 3]);
     }
 
     /// The whole list each time, kept with the phone and gone with it.
@@ -1131,6 +1184,7 @@ mod tests {
             held_hosts: Vec::new(),
             paired_at_ms: None,
             answers_allowed: None,
+            answers_declined: false,
         };
         let redeemed = |ago_ms: u64, connected| {
             device(Some(Redeemed {

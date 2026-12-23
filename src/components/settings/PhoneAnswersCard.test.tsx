@@ -6,17 +6,16 @@ import { PhoneAnswersCorner } from "@/components/settings/PhoneAnswersCard";
 import { usePhonesToAllow } from "@/components/settings/usePhonesToAllow";
 import { t } from "@/lib/i18n";
 import type { PairedDevice } from "@/lib/ipc/system";
+import { onCloseSettings } from "@/lib/settings/settingsBus";
 
 const ipc = vi.hoisted(() => ({
 	devices: vi.fn(async (): Promise<unknown[]> => []),
-	allow: vi.fn(async (_deviceId: string) => undefined),
-	revoke: vi.fn(async (..._removal: unknown[]) => undefined),
+	answer: vi.fn(async (_deviceId: string, _allow: boolean) => undefined),
 }));
 vi.mock("@/lib/ipc/system", async (original) => ({
 	...(await original<typeof import("@/lib/ipc/system")>()),
 	hubDevices: ipc.devices,
-	hubPhoneAllow: ipc.allow,
-	hubDeviceRevoke: ipc.revoke,
+	hubPhoneAnswers: ipc.answer,
 }));
 
 const NOW = 1_790_000_000_000;
@@ -25,11 +24,15 @@ const phone = (patch: Partial<PairedDevice> = {}): PairedDevice => ({
 	label: "Dev's phone",
 	paired_at_ms: NOW - 2 * 60_000,
 	answers_allowed: false,
+	drawn_here: true,
 	...patch,
 });
 const answered = vi.fn(async () => undefined);
+const failed = vi.fn(async () => undefined);
 const show = (waiting: PairedDevice[], hidden = false) =>
-	render(<PhoneAnswersCorner waiting={waiting} hidden={hidden} onAnswered={answered} />);
+	render(
+		<PhoneAnswersCorner waiting={waiting} hidden={hidden} onAnswered={answered} onFailed={failed} />,
+	);
 const button = (key: string) =>
 	within(screen.getByRole("region")).getByRole("button", { name: t(key) });
 const press = (target: HTMLElement) => {
@@ -55,6 +58,7 @@ describe("the card that asks whether a phone may answer", () => {
 			t("settings.mobile.answers.title", { phone: "Dev's phone" }),
 			t("settings.mobile.answers.effect"),
 			t("settings.mobile.answers.more", { count: 1 }),
+			t("settings.mobile.answers.drawnHere"),
 		])
 			expect(text).toContain(said);
 		expect(text).not.toContain(t("settings.mobile.answers.pairedBefore"));
@@ -65,28 +69,66 @@ describe("the card that asks whether a phone may answer", () => {
 		);
 	});
 
-	it("takes no focus, puts Remove first, and no press that began while it was new", async () => {
+	it("warns about a phone whose code this app didn't draw", () => {
+		show([phone()]);
+		const own = t("settings.mobile.answers.unknownOrigin");
+		expect(screen.getByRole("region").textContent).not.toContain(own);
+		cleanup();
+		show([phone({ drawn_here: false })]);
+		const text = screen.getByRole("region").textContent;
+		expect(text).toContain(t("settings.mobile.answers.elsewhere"));
+		expect(text).not.toContain(t("settings.mobile.answers.drawnHere"));
+		cleanup();
+		// Paired before Dure kept any of it.
+		show([phone({ drawn_here: false, paired_at_ms: undefined })]);
+		expect(screen.getByRole("region").textContent).toContain(own);
+	});
+
+	it("takes no Enter or Space that began while it was new", async () => {
+		show([phone()]);
+		const allow = button("settings.mobile.answers.allow");
+		for (const key of ["Enter", " "]) {
+			fireEvent.keyDown(allow, { key });
+			await act(async () => fireEvent.click(allow, { detail: 0 }));
+		}
+		// Held down until the card has stood a while, it is still that press.
+		fireEvent.keyDown(allow, { key: "Enter" });
+		await pastTheHold();
+		await act(async () => fireEvent.click(allow, { detail: 0 }));
+		expect(ipc.answer).not.toHaveBeenCalled();
+		fireEvent.keyDown(allow, { key: "Enter" });
+		await act(async () => fireEvent.click(allow, { detail: 0 }));
+		expect(ipc.answer.mock.calls).toEqual([["device_1", true]]);
+	});
+
+	it("takes no focus, puts Don't allow first, and no press that began while it was new", async () => {
 		show([phone()]);
 		expect(document.activeElement).toBe(document.body);
 		expect(screen.getAllByRole("button").map((each) => each.textContent)).toEqual([
-			t("settings.mobile.answers.remove"),
+			t("settings.mobile.answers.decline"),
 			t("settings.mobile.answers.allow"),
 		]);
 		await act(async () => press(button("settings.mobile.answers.allow")));
-		expect(ipc.allow).not.toHaveBeenCalled();
+		expect(ipc.answer).not.toHaveBeenCalled();
 		await pastTheHold();
 		await act(async () => press(button("settings.mobile.answers.allow")));
-		expect(ipc.allow.mock.calls).toEqual([["device_1"]]);
-		expect(ipc.revoke).not.toHaveBeenCalled();
+		expect(ipc.answer.mock.calls).toEqual([["device_1", true]]);
 		expect(answered).toHaveBeenCalled();
 	});
 
-	it("removes the phone instead", async () => {
+	it("only says no with Don't allow, and reads the phones again when that fails", async () => {
 		show([phone()]);
 		await pastTheHold();
-		await act(async () => press(button("settings.mobile.answers.remove")));
-		expect(ipc.revoke.mock.calls).toEqual([["device_1", "Dev's phone", []]]);
-		expect(ipc.allow).not.toHaveBeenCalled();
+		ipc.answer.mockRejectedValueOnce(new Error("gone"));
+		await act(async () => press(button("settings.mobile.answers.decline")));
+		expect(failed).toHaveBeenCalledOnce();
+		expect(answered).not.toHaveBeenCalled();
+		await act(async () => press(button("settings.mobile.answers.decline")));
+		expect(ipc.answer.mock.calls).toEqual([
+			["device_1", false],
+			["device_1", false],
+		]);
+		expect(answered).toHaveBeenCalledOnce();
 	});
 
 	it("leaves the corner while it is hidden", () => {
@@ -114,6 +156,27 @@ describe("the phones that wait", () => {
 		expect(result.current.phones).toEqual([]);
 	});
 
+	it("leave out one the person said no to, until they ask for its card in Settings", async () => {
+		const declined = phone({ answers_declined: true });
+		const other = phone({ device_id: "device_2" });
+		ipc.devices.mockResolvedValue([other, declined]);
+		const { result } = renderHook(() => usePhonesToAllow(true));
+		await act(() => vi.advanceTimersByTimeAsync(0));
+		expect(result.current.phones).toEqual([other]);
+		const closed = vi.fn();
+		const stop = onCloseSettings(closed);
+		render(<DeviceList devices={[declined]} onAdd={vi.fn()} onRevoke={vi.fn()} revoking={undefined} />);
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: t("settings.mobile.answers.ask") }));
+		});
+		stop();
+		expect(closed).toHaveBeenCalledOnce();
+		expect(result.current.phones).toEqual([declined, other]);
+		expect(ipc.answer).not.toHaveBeenCalled();
+		await act(() => result.current.answered());
+		expect(result.current.phones).toEqual([other]);
+	});
+
 	it("say so in Settings", () => {
 		const waiting = t("settings.mobile.answers.waiting");
 		const list = (device: PairedDevice) =>
@@ -122,4 +185,20 @@ describe("the phones that wait", () => {
 		cleanup();
 		expect(list(phone({ answers_allowed: true })).container.textContent).not.toContain(waiting);
 	});
+});
+
+/** An agent reaches a pane through the actions that pane declares, and nothing
+ * else in the window. */
+it("only the card gives the answer, and it declares no action for an agent", () => {
+	const sources = import.meta.glob<string>(["/src/**/*.{ts,tsx}", "!/src/**/*.test.*"], {
+		eager: true,
+		import: "default",
+		query: "?raw",
+	});
+	const naming = (what: string) =>
+		Object.keys(sources).filter((file) => sources[file]?.includes(what));
+	const card = "/src/components/settings/PhoneAnswersCard.tsx";
+	expect(naming("hubPhoneAnswers(")).toEqual([card]);
+	expect(naming("hub_phone_answers")).toEqual(["/src/lib/ipc/system.ts"]);
+	expect(sources[card]).not.toMatch(/paneAction/i);
 });

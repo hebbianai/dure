@@ -461,6 +461,10 @@ export interface PairedDevice {
 	/** Whether the person allowed it to answer for them. Absent while no phone
 	 *  has connected as it, and from a hub that takes every phone's answers. */
 	answers_allowed?: boolean;
+	/** The person chose Don't allow: they are asked again only when they want. */
+	answers_declined?: boolean;
+	/** Whether this app drew its code. */
+	drawn_here?: boolean;
 }
 
 /** `AlertState` in dure-phone-hub: alerts `on`, of every kind or approvals
@@ -481,9 +485,10 @@ export const hubResume = () => invoke<void>("hub_resume");
 
 export const hubDevices = () => invoke<PairedDevice[]>("hub_devices");
 
-/** The person allows a paired phone to answer for them. Only the main window
- * may. */
-export const hubPhoneAllow = (deviceId: string) => invoke<void>("hub_phone_allow", { deviceId });
+/** Whether a paired phone may answer for the person. Only the main window may
+ * say it, and there only its card does. */
+export const hubPhoneAnswers = (deviceId: string, allow: boolean) =>
+	invoke<void>("hub_phone_answers", { deviceId, allow });
 
 /** The push service phone alerts go to now (#660): the official one, a custom
  * one a file in the Dure home names, or none when that file (`file`, an

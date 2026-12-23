@@ -371,6 +371,9 @@ pub struct DeviceToken {
     /// rewrites the list, and the person is asked again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answers_allowed_at_ms: Option<u64>,
+    /// The person chose Don't allow there: they aren't asked again by itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answers_declined: bool,
 }
 
 impl DeviceToken {
@@ -525,6 +528,7 @@ pub fn mint_token(device_id: String, label: String) -> Result<DeviceToken, Ident
         paired_at_ms: Some(super::devices::now_ms()),
         connected: false,
         answers_allowed_at_ms: None,
+        answers_declined: false,
     })
 }
 

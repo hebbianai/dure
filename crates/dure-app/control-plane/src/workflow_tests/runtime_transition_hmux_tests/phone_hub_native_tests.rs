@@ -722,7 +722,7 @@ impl Hosted {
         let paired = phones.list(None).unwrap();
         assert_eq!(paired.len(), 1);
         assert_eq!(paired[0].answers_allowed, Some(false));
-        assert!(phones.allow_answers(&paired[0].device_id).unwrap());
+        assert!(phones.decide_answers(&paired[0].device_id, true).unwrap());
     }
 
     /// The agent as the phone lists it: this box's, on the process the Host

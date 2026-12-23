@@ -218,7 +218,7 @@ fn only_the_main_windows_own_page_answers_for_the_person() {
     let app = test_support::app(tauri::test::mock_builder().invoke_handler(tauri::generate_handler![
         crate::folder_trust::folder_trust_give,
         crate::folder_trust::folder_trust_take_back,
-        crate::hub::phone_answers::hub_phone_allow,
+        crate::hub::phone_answers::hub_phone_answers,
     ]));
     let main = app.get_webview_window("main").unwrap();
     let pages = [
@@ -233,7 +233,7 @@ fn only_the_main_windows_own_page_answers_for_the_person() {
     let calls = [
         ("folder_trust_give", json!({ "question": question }), "this app has no backend"),
         ("folder_trust_take_back", json!({ "grant": grant }), "keeps no folder trust"),
-        ("hub_phone_allow", json!({ "deviceId": "device_none" }), "no longer paired"),
+        ("hub_phone_answers", json!({ "deviceId": "device_none", "allow": true }), "no longer paired"),
     ];
     for (command, body, reaches) in &calls {
         for page in &pages {

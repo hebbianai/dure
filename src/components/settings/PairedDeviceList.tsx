@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
 import type { PairedDevice } from "@/lib/ipc";
 import { deviceAlertLine } from "@/lib/settings/mobilePairing";
+import { askAboutPhone } from "@/lib/settings/settingsBus";
 import { formatMoment } from "@/lib/ui/moment";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import { cn } from "@/lib/utils";
@@ -51,6 +52,25 @@ function DeviceAlerts({ alerts }: { alerts: PairedDevice["alerts"] }) {
 	);
 }
 
+/** The person has not allowed the phone to answer for them. The button only
+ *  brings up the main window's card, which asks and writes the answer. */
+function AnswersWaiting({ deviceId }: { deviceId: string }) {
+	return (
+		<span className="flex flex-wrap items-baseline gap-x-2 text-xs text-status-warn">
+			{t("settings.mobile.answers.waiting")}
+			{isMainWindow() && (
+				<button
+					type="button"
+					onClick={() => askAboutPhone(deviceId)}
+					className="text-foreground underline-offset-4 hover:underline"
+				>
+					{t("settings.mobile.answers.ask")}
+				</button>
+			)}
+		</span>
+	);
+}
+
 /** One paired phone, wherever it is paired: this computer's list, or a
  *  server's (#2247). */
 export function DeviceRow({
@@ -80,7 +100,7 @@ export function DeviceRow({
 				</span>
 				<DeviceAlerts alerts={device.alerts} />
 				{device.answers_allowed === false && (
-					<span className="text-xs text-status-warn">{t("settings.mobile.answers.waiting")}</span>
+					<AnswersWaiting deviceId={device.device_id} />
 				)}
 			</span>
 			{remove && (

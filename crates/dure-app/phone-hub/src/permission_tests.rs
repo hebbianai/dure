@@ -708,7 +708,18 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
         assert!(told.contains("phone_not_allowed"), "{told}");
     }
     assert_eq!(ask(question()).len(), 1);
-    hub.registry().allow_answers(&other.device_id).unwrap();
+    // Don't allow keeps the phone paired, for everything but answers.
+    hub.registry()
+        .decide_answers(&other.device_id, false)
+        .unwrap();
+    assert!(ask_as(&other.token, question()).is_empty());
+    for example in examples(home.path()) {
+        let answers = KINDS.contains(&(kind(&example.0), Does::Answer));
+        assert_eq!(ask_as(&other.token, example).len(), usize::from(!answers));
+    }
+    hub.registry()
+        .decide_answers(&other.device_id, true)
+        .unwrap();
     assert_eq!(ask_as(&other.token, question()).len(), 1, "from then on");
     hub.connections().permit_nothing(true);
     for example in examples(home.path()) {

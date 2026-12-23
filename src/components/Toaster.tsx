@@ -223,7 +223,8 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
         <PhoneAnswersCorner
           waiting={phonesToAllow.phones}
           hidden={modalOpen || agentWaits}
-          onAnswered={phonesToAllow.read}
+          onAnswered={phonesToAllow.answered}
+          onFailed={phonesToAllow.read}
         />
       ) : null}
       {mainWindow ? (

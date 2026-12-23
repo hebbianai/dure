@@ -23,7 +23,11 @@ vi.mock("@/lib/agents/folderQuestions", async (original) => ({
 	useFolderQuestions: mocks.folders,
 }));
 vi.mock("@/components/settings/usePhonesToAllow", () => ({
-	usePhonesToAllow: (asking: boolean) => ({ phones: mocks.phones(asking), read: async () => {} }),
+	usePhonesToAllow: (asking: boolean) => ({
+		phones: mocks.phones(asking),
+		read: async () => {},
+		answered: async () => {},
+	}),
 }));
 vi.mock("@/lib/ipc/telemetry", () => ({
 	telemetryState: vi.fn(async () => ({ effective: "pending", choice: null })),
