@@ -986,7 +986,8 @@ mod tests {
         let missing = summary["missingCapabilities"].as_array().unwrap();
         assert!(missing.contains(&json!("backend.release.v1")));
         assert!(!missing.contains(&json!(PERSISTENT_CAPABILITY)));
-        assert_eq!(summary.as_object().unwrap().len(), 6);
+        assert_eq!(summary["takesFolderAnswers"], false);
+        assert_eq!(summary.as_object().unwrap().len(), 7);
     }
 
     /// A profile pinned for an app SSH Host names that Host (#1949); one

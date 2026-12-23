@@ -12,9 +12,6 @@ import { createDureBackendRequester, DureBackendRequestError } from "@/lib/ipc/d
 import type { DureBackendFeedSubscriptionV1 } from "@/lib/ipc/dureBackendFeed";
 import { asRecord } from "@/lib/payloadGuards";
 
-/** What a server's backend declares when it takes this app's signed answers. */
-export const SIGNED_FOLDER_ANSWERS = "folder_trust.signed.v1";
-
 /** Why a start ended when the person answered Don't trust. */
 export const FOLDER_TRUST_DECLINED = "agent_spawn_folder_not_trusted";
 
@@ -165,7 +162,7 @@ export function subscribeFolderQuestionChanges(
 	return subscribeDureAgentChanges(
 		{
 			operation: "agent_spawn.folder_questions.changes.subscribe",
-			capability: profileId === "local" ? "agent_spawn.folder_questions.v1" : SIGNED_FOLDER_ANSWERS,
+			capability: profileId === "local" ? "agent_spawn.folder_questions.v1" : "folder_trust.signed.v1",
 			topic: "agent_spawn.folder_questions.changes",
 			subscriptionPrefix: "folder-question-changes",
 			invalidResponseCode: "agent_folder_questions_changes_response_invalid",

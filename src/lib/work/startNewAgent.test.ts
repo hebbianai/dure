@@ -2,7 +2,6 @@ import { t } from "@/lib/i18n";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
-import { SIGNED_FOLDER_ANSWERS } from "@/lib/ipc/dureFolderQuestions";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { readNewAgentAttempt } from "./newAgentAttempt";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
@@ -365,11 +364,11 @@ describe("New's shared start adapter", () => {
 		});
 
 		it.each([
-			["waits for the answer about a server's folder, which is given here", [], true],
-			["says where to answer when the server is too old for that", [SIGNED_FOLDER_ANSWERS], false],
-		])("%s", async (_, missingCapabilities, waits) => {
+			["waits for the answer about a server's folder, which is given here", true],
+			["says where to answer when the server is too old for that", false],
+		])("%s", async (_, waits) => {
 			vi.useFakeTimers();
-			const profiles = [{ id: "box-1", missingCapabilities }] as never;
+			const profiles = [{ id: "box-1", ...(waits && { takesFolderAnswers: true }) }] as never;
 			useBackendCompatibilityStore.setState({ profiles });
 			try {
 				fixture.route.mockResolvedValueOnce(

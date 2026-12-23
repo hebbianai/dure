@@ -131,7 +131,7 @@ const BACKEND_FEEDS: [BackendFeed; 7] = [
 ];
 
 /// What a server has that takes the person's answer about a folder.
-const FOLDER_ANSWERS: &str = "folder_trust.signed.v1";
+pub(super) const FOLDER_ANSWERS: &str = "folder_trust.signed.v1";
 
 /// Every capability a subscription can need of every backend: one
 /// conversation's, and each feed's that every backend serves.
