@@ -6,7 +6,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use dure_app::{
-    AgentExecutionProfileV1, AgentRecoverySetAsideV1, DomainStoreErrorV1,
+    AgentExecutionProfileV1, AgentIdV1, AgentRecoverySetAsideV1, DomainStoreErrorV1,
     PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1, ProviderCredentialProfileDirectoryNameV1,
     ProviderCredentialProfileRegistrationV1, ProviderCredentialProfileStore,
     ProviderCredentialProfileV1, ProviderIdV1, ProviderOrganizationV1, ProviderRecoveryLoginV1,
@@ -1673,6 +1673,10 @@ where
         if !dure_provider_profile::keeps_workspace_trust(provider_id.as_str()) {
             return Err("workspace_trust_unavailable".to_string());
         }
+        // An entry that should have gone and couldn't is no trust.
+        if !self.settle_made_trust(workspace).await {
+            return Ok(false);
+        }
         self.read_prepared_profile(provider_id, execution_profile, |directory| {
             self.launch_preparer
                 .workspace_trusted(provider_id, directory, workspace)
@@ -1748,6 +1752,7 @@ where
         folder: &Path,
     ) -> Result<bool, String> {
         if !dure_provider_profile::asks_in_each_worktree(provider_id.as_str()) {
+            self.settle_made_trust(folder).await;
             return Ok(false);
         }
         let prepared = self
@@ -1765,6 +1770,7 @@ where
         prepared: &PreparedProviderCredentialLaunchV1,
         folder: &Path,
     ) -> Result<bool, String> {
+        self.settle_made_trust(folder).await;
         let directory = prepared
             .resolved()
             .map(|profile| profile.directory().to_path_buf());
@@ -1779,18 +1785,97 @@ where
         .map_err(str::to_string)
     }
 
+    /// Records `folder`, which this start created just now for `agent_id`, as
+    /// trusted in the account it launches with. Where it can't, the person is
+    /// asked as for any other folder.
+    pub(crate) async fn trust_made_folder(
+        &self,
+        agent_id: &AgentIdV1,
+        provider_id: &ProviderIdV1,
+        execution_profile: &AgentExecutionProfileV1,
+        folder: &Path,
+    ) {
+        let Ok(profile) = self.resolve(provider_id, execution_profile).await else {
+            return;
+        };
+        let account = profile
+            .as_ref()
+            .and_then(|profile| profile.directory().file_name()?.to_str())
+            .map(str::to_string);
+        let (agent, provider) = (agent_id.to_string(), provider_id.as_str().to_string());
+        let folder = folder.to_path_buf();
+        let trusted = self.with_trust_homes(move |dure_home, platform_home| {
+            let account = account.as_deref();
+            dure_provider_profile::trust_made_folder(
+                dure_home,
+                platform_home,
+                &agent,
+                &provider,
+                account,
+                &folder,
+            )
+            .map(drop)
+        });
+        if !trusted.await {
+            trust_not_carried(provider_id);
+        }
+    }
+
+    /// Takes back the trust for the folder Dure made for an agent that was
+    /// removed. Whoever removes it asks again on an error; an entry that had to
+    /// stay otherwise goes at a later prune.
+    pub(crate) async fn take_back_made_trust(
+        &self,
+        agent_id: &AgentIdV1,
+    ) -> Result<(), &'static str> {
+        let (dure_home, agent) = (self.home.clone(), agent_id.to_string());
+        let ended = tokio::task::spawn_blocking(move || {
+            dure_provider_profile::end_made_trust(&dure_home, &agent)
+        });
+        match ended.await {
+            Ok(Ok(true)) => self.prune_worktree_trust().await,
+            Ok(Ok(false)) => {}
+            _ => return Err("workspace_trust_unavailable"),
+        }
+        Ok(())
+    }
+
+    /// Before a launch in `folder`: trust for a folder Dure made there isn't
+    /// trust in one that took its place. Says whether that is settled.
+    async fn settle_made_trust(&self, folder: &Path) -> bool {
+        let folder = folder.to_path_buf();
+        let settled = self.with_trust_homes(move |dure_home, platform_home| {
+            dure_provider_profile::settle_made_trust(dure_home, platform_home, &folder)
+        });
+        let settled = settled.await;
+        if !settled {
+            backend_log::record(event::worktree_trust_not_removed());
+        }
+        settled
+    }
+
+    /// Runs `change` with Dure's home and the person's, away from the runtime:
+    /// it may wait for another agent's write to the same record. Says whether
+    /// it worked; without a home there is nothing to change.
+    async fn with_trust_homes(
+        &self,
+        change: impl FnOnce(&Path, &Path) -> Result<(), String> + Send + 'static,
+    ) -> bool {
+        let Some(platform_home) = self.launch_preparer.platform_home() else {
+            return true;
+        };
+        let (dure_home, platform_home) = (self.home.clone(), platform_home.to_path_buf());
+        let changed = tokio::task::spawn_blocking(move || change(&dure_home, &platform_home)).await;
+        matches!(changed, Ok(Ok(())))
+    }
+
     /// Takes back the trust carried to worktrees that are gone or replaced, and
     /// from where the person has taken it back since. The backend log says when an entry had to stay; the next call tries again.
     pub(crate) async fn prune_worktree_trust(&self) {
-        let Some(platform_home) = self.launch_preparer.platform_home() else {
-            return;
-        };
-        let (dure_home, platform_home) = (self.home.clone(), platform_home.to_path_buf());
-        // It may wait for another agent's write to the same record.
-        let pruned = tokio::task::spawn_blocking(move || {
-            dure_provider_profile::prune_worktree_trust(&dure_home, &platform_home)
-        });
-        if !matches!(pruned.await, Ok(Ok(()))) {
+        if !self
+            .with_trust_homes(dure_provider_profile::prune_worktree_trust)
+            .await
+        {
             backend_log::record(event::worktree_trust_not_removed());
         }
     }
