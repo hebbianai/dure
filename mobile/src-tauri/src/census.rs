@@ -811,6 +811,7 @@ mod tests {
             }),
             RelayError::Ssh(SshTransportError::Authentication {
                 user: "seung".to_string(),
+                agent: None,
             }),
             RelayError::Gateway {
                 detail: "bash: hmux: command not found".to_string(),

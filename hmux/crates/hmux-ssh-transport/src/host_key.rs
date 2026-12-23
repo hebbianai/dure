@@ -76,10 +76,10 @@ pub fn observe_server_host_key(
     thread::Builder::new()
         .name("hmux-ssh-host-key-observer".to_string())
         .spawn(move || observe_blocking(endpoint, timeout))
-        .map_err(SshTransportError::Runtime)?
+        .map_err(SshTransportError::runtime)?
         .join()
         .map_err(|_| {
-            SshTransportError::Runtime(io::Error::other("SSH host-key observer panicked"))
+            SshTransportError::runtime(io::Error::other("SSH host-key observer panicked"))
         })?
 }
 
@@ -90,7 +90,7 @@ fn observe_blocking(
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(SshTransportError::Runtime)?;
+        .map_err(SshTransportError::runtime)?;
     let result = runtime.block_on(async move {
         match tokio::time::timeout(timeout, observe(&endpoint)).await {
             Err(_) => Err(SshTransportError::Timeout {
@@ -120,11 +120,12 @@ async fn observe(endpoint: &SshEndpoint) -> Result<ObservedHostKey, SshTransport
     if let Some(host_key) = observed.lock().expect("observed host-key lock").take() {
         return Ok(host_key);
     }
-    Err(SshTransportError::Connect {
-        target: format!("{}:{}", endpoint.host, endpoint.port),
-        detail: result.err().map_or_else(
-            || "the SSH handshake offered no host key".to_string(),
-            |error| error.to_string(),
-        ),
+    let target = format!("{}:{}", endpoint.host, endpoint.port);
+    Err(match result {
+        Err(error) => SshTransportError::not_connected(target, &error, ToString::to_string),
+        Ok(_) => SshTransportError::Connect {
+            target,
+            detail: "the SSH handshake offered no host key".to_string(),
+        },
     })
 }
