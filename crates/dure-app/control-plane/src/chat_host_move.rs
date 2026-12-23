@@ -288,6 +288,7 @@ async fn restart_locked(
             expected_idle: None,
             wake_after_stop: true,
             scheduled_work_holds: false,
+            stop_background_work: false,
         },
     )
     .await

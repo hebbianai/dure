@@ -18,9 +18,12 @@ import {
 	askAgentsToFinish,
 	getAgentUpdateRun,
 	goOnWithoutAgent,
+	hideAgentUpdateProgress,
 	agentUpdateRowInHand,
 	isAgentUpdateRunning,
+	openAgentUpdate,
 	resetAgentUpdateRunForTest,
+	restartAgentOverBackgroundWork,
 	startAgentAgain,
 	startAgentUpdate,
 	startAutomaticAgentUpdate,
@@ -1333,5 +1336,85 @@ describe("Ask to finish", () => {
 		expect(backend.asks).toEqual({});
 		expect(backend.messages).toEqual([]);
 		expect(backend.watching()).toBe(false);
+	});
+
+	it("restarts an agent over background work as a one-shot override and tells the restarted session to resume it", async () => {
+		const backend = fakeBackend({
+			a: [
+				{ kind: "waiting", reason: "agent_background_work", message: "" },
+				{ kind: "updated" },
+			],
+		});
+		startAgentUpdate([candidate("a")], backend.deps);
+		await settled();
+		expect(getAgentUpdateRun().rows[0]?.state).toEqual({
+			kind: "waiting",
+			reason: "agent_background_work",
+			message: "",
+		});
+
+		restartAgentOverBackgroundWork(candidate("a"), backend.deps);
+		await settled();
+		expect(backend.deps.update).toHaveBeenLastCalledWith(
+			expect.objectContaining({ agentId: "a", stopBackgroundWork: true }),
+		);
+		expect(getAgentUpdateRun().rows[0]?.stopBackgroundWork).toBe(false);
+		expect(getAgentUpdateRun().rows[0]?.state).toEqual({
+			kind: "updated",
+			untold: true,
+		});
+		expect(backend.asks.a).toEqual({
+			sessionId: "session-a",
+			version: "0.2.150",
+		});
+
+		// Once the restarted session reports ready, Dure tells it to start its
+		// background work again.
+		backend.hosts.a = { session: "session-a2", revision: "2", resting: READY };
+		backend.hostReport();
+		await settled();
+		expect(backend.messages).toEqual([
+			["a", "session-a2", startAgainText("0.2.150")],
+		]);
+		expect(backend.asks).toEqual({});
+		expect(getAgentUpdateRun().rows[0]?.state).toEqual({ kind: "updated" });
+	});
+
+	it("clears the one-shot stopBackgroundWork flag if the backend refuses for a foreground turn", async () => {
+		const backend = fakeBackend({
+			a: [WORKING, { kind: "updated" }],
+		});
+		restartAgentOverBackgroundWork(candidate("a"), backend.deps);
+		await settled();
+		expect(backend.deps.update).toHaveBeenNthCalledWith(
+			1,
+			expect.objectContaining({ agentId: "a", stopBackgroundWork: true }),
+		);
+		expect(getAgentUpdateRun().rows[0]?.stopBackgroundWork).toBe(false);
+		expect(getAgentUpdateRun().rows[0]?.state).toEqual(WORKING);
+
+		// A later automatic retry does not pass stopBackgroundWork: true again.
+		backend.hosts.a = { session: "session-a", revision: "2", resting: READY };
+		backend.hostReport();
+		await settled();
+		expect(backend.deps.update).toHaveBeenNthCalledWith(
+			2,
+			expect.objectContaining({ agentId: "a", stopBackgroundWork: false }),
+		);
+	});
+
+	it("hides and restores the background progress indicator state without stopping the run", async () => {
+		const backend = fakeBackend({ a: [WORKING] });
+		startAgentUpdate([candidate("a")], backend.deps);
+		await settled();
+		expect(getAgentUpdateRun().progressHidden).toBe(false);
+
+		hideAgentUpdateProgress();
+		expect(getAgentUpdateRun().progressHidden).toBe(true);
+		expect(isAgentUpdateRunning()).toBe(true);
+
+		openAgentUpdate();
+		expect(getAgentUpdateRun().progressHidden).toBe(false);
+		expect(getAgentUpdateRun().dialogOpen).toBe(true);
 	});
 });

@@ -232,6 +232,11 @@ export interface RuntimeHibernateIntent {
    * (`agent_runtime.hibernate.wake_after_stop.scheduled_holds.v1`). Only
    * with `wakeAfterStop`. */
   readonly scheduledWorkHolds?: boolean;
+  /** That restart may end running background work left after an ended turn,
+   * while still refusing an active turn, open attention, or unsent text
+   * (`agent_runtime.hibernate.wake_after_stop.stop_background.v1`). Only
+   * with `wakeAfterStop` and never with `scheduledWorkHolds`. */
+  readonly stopBackgroundWork?: boolean;
 }
 
 export interface RuntimeWakeIntent {

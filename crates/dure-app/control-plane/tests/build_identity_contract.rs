@@ -74,6 +74,8 @@ fn runtime_lifecycle_is_fully_advertised() {
         "agent_runtime.hibernate.wake_after_stop.v1",
         // That restart can wait for an Agent's scheduled tasks.
         "agent_runtime.hibernate.wake_after_stop.scheduled_holds.v1",
+        // That restart can explicitly stop background work left after an ended turn.
+        "agent_runtime.hibernate.wake_after_stop.stop_background.v1",
         "agent_runtime.idle.configure",
         "agent_runtime.idle.inspect",
         "agent_runtime.wake",

@@ -15,6 +15,7 @@ use super::{
     CodexSubagentReference, ConversationInteractionKind, ConversationTurnPreview, RemoteLocations,
     RemoteRecord, MAX_REMOTE_PREFIX_BYTES, MAX_REMOTE_SUFFIX_BYTES, MAX_SESSION_BYTES,
 };
+use crate::ssh::files::Files;
 use crate::{
     conv::{
         claude_session_title::named_title,
@@ -27,7 +28,6 @@ use dure_provider_profile::transcript::{
     bounded_prefix, bounded_suffix, bounded_windows, TranscriptWindows,
 };
 use serde_json::Value;
-use ssh2::Sftp;
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
@@ -251,7 +251,7 @@ pub(super) fn local_codex(cache: &TranscriptCache, path: &Path) -> Option<Transc
 /// be read.
 pub(super) fn remote(
     cache: &TranscriptCache,
-    sftp: &Sftp,
+    sftp: &Files,
     host_id: &str,
     path: &Path,
     (size, mtime): (u64, u64),
