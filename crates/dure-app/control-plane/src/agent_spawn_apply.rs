@@ -745,7 +745,10 @@ async fn execute_prepared_stage(
             workspace_root.ok_or_else(|| "agent_spawn_execution_context_required".to_string())?;
         // The records say where an earlier try ran. A retry somewhere else
         // rewrites them only once it may launch there.
-        if execution.hold_untrusted_folder.is_elsewhere(workspace_root)
+        let recorded = store.workspace(&receipt.plan.workspace_id).await;
+        if recorded
+            .map_err(store_error)?
+            .is_some_and(|recorded| recorded.root_path != workspace_root)
             && let FolderTrust::Held(held) = folder_trust_before_launch(
                 store,
                 &receipt,

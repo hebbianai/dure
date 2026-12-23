@@ -12,7 +12,7 @@ export interface NewTrouble {
 	next: string;
 	/** The start waits for the person's answer about its folder, by this id. */
 	folderQuestion?: string;
-	/** The question was answered elsewhere, and the computer starts the agent. */
+	/** The computer starts the agent. */
 	starting?: true;
 	/** The step, the code and the evidence, for a report. */
 	details?: string;
@@ -57,11 +57,10 @@ export function newAgentTrouble(
 }
 
 /** What New says of a start that has no conversation yet. */
-export function startNotice(
-	receipt: NewResult["receipt"],
-	computer: string,
-): string | NewTrouble {
-	return receipt && !inProgress(receipt) ? newAgentTrouble(receipt, computer) : t("new.pending");
+export function startNotice(receipt: NewResult["receipt"], computer: string): NewTrouble {
+	return receipt && !inProgress(receipt)
+		? newAgentTrouble(receipt, computer)
+		: { next: t("new.pending"), starting: true };
 }
 
 /** The facts of `trouble` behind a fold that stays as the person left it. */

@@ -12,15 +12,10 @@ import {
 import { folderName } from "./folderBrowser";
 import { t } from "./i18n";
 import type { FolderBrowserOutcome } from "./ipc";
-import {
-	askStatus,
-	awaitsStart,
-	createStartFollower,
-	type NewStatus,
-	startedSinceLeft,
-} from "./newAgentFollow";
+import { awaitsStart, createStartFollower, startedSince } from "./newAgentFollow";
 import { newAgentTrouble, type NewTrouble, startNotice, troubleDetails } from "./newAgentTrouble";
 import {
+	askStatus,
 	changedRunSettings,
 	currentLead,
 	emptyNew,
@@ -42,7 +37,10 @@ import {
 	type NewInput,
 	type NewOffer,
 	type NewResult,
+	type NewStatus,
 } from "./newAgent";
+
+export { opensOnNew } from "./newAgentFollow";
 
 export interface NewAgentPorts {
 	storage: Storage;
@@ -127,9 +125,9 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		status: ports.status,
 		following: () =>
 			!busy && feedback.isConnected && awaitsStart(trouble()) ? kept.attempt : undefined,
-		starting: () => {
-			if (trouble()?.starting) return;
-			notice = { next: t("new.pending"), starting: true };
+		said: (next) => {
+			if (trouble()?.folderQuestion === next.folderQuestion) return;
+			notice = next;
 			redraw();
 		},
 		settled: () => void send(),
@@ -468,7 +466,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 	async function refresh(): Promise<void> {
 		try {
 			await ports.refresh();
-			if (!trouble()?.folderQuestion) notice = undefined;
+			if (!awaitsStart(trouble())) notice = undefined;
 		} catch {
 			notice = t("new.offline");
 		}
@@ -560,7 +558,6 @@ export function createNewAgentView(ports: NewAgentPorts) {
 						...kept.attempt!,
 						result: answer.result,
 						refusal: undefined,
-						leftToAnswer: undefined,
 					},
 				};
 				if (!save()) return;
@@ -824,7 +821,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		void refresh().then(async () => {
 			const { attempt } = kept;
 			if (!attempt) return;
-			const started = await startedSinceLeft(attempt, ports.status);
+			const started = await startedSince(attempt, ports.status);
 			if (kept.attempt !== attempt) return;
 			if (!started) return void send();
 			ports.storage.removeItem(NEW_DRAFT_KEY);
@@ -849,12 +846,6 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			if (overlay) screen.append(overlay);
 			return screen;
 		},
-		release(): void {
-			if (kept.attempt && trouble()?.folderQuestion) {
-				kept = { ...kept, attempt: { ...kept.attempt, leftToAnswer: true } };
-				save();
-			}
-			frame.release();
-		},
+		release: () => frame.release(),
 	};
 }

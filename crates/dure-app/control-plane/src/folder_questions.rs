@@ -68,12 +68,6 @@ impl FolderHold {
             Self::AnywhereBut(except) => except != Path::new(folder),
         }
     }
-
-    /// Whether `folder` isn't the one this start is let into.
-    pub(crate) fn is_elsewhere(&self, folder: &str) -> bool {
-        matches!(self, Self::AnywhereBut(_))
-            && whole_path(folder).is_none_or(|folder| self.holds(&folder))
-    }
 }
 
 /// What a start does in a folder its provider doesn't trust.

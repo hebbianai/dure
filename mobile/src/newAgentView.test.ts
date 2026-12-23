@@ -484,6 +484,59 @@ describe("phone New", () => {
 			vi.useRealTimers();
 		}
 	});
+	it("shows the question again when the start waits once more", async () => {
+		const waits = newFailed("structured_launch", "agent_spawn_waiting_for_folder_trust");
+		const { root, write, send, ports } = setup({ start: vi.fn(async () => answered(waits)) });
+		await settle();
+		write("Look at the cache");
+		vi.useFakeTimers();
+		try {
+			send().click();
+			await settle();
+			const applying = { ...waits, receipt: { ...waits.receipt!, state: "applying" } };
+			vi.mocked(ports.status).mockResolvedValue(answered(applying));
+			await vi.advanceTimersByTimeAsync(2_000);
+			expect(root.textContent).toContain(t("new.pending"));
+			vi.mocked(ports.status).mockResolvedValue(answered(waits));
+			await vi.advanceTimersByTimeAsync(2_000);
+			expect(root.textContent).toContain(t("new.showQuestion"));
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+	it("says how a start ended that went on while it was asked again", async () => {
+		const waits = newFailed("structured_launch", "agent_spawn_waiting_for_folder_trust");
+		const applying = { ...waits, receipt: { ...waits.receipt!, state: "applying" } };
+		const conflict = {
+			hub_agent_spawn_version: 1 as const,
+			error: {
+				code: "agent_spawn_revision_conflict",
+				message: "agent_spawn_revision_conflict",
+				disposition: "terminal" as const,
+			},
+		};
+		keepNew(localStorage, {
+			version: 1,
+			draft: { hubId: "computer", note: "Look at the cache", place: { kind: "no_project" } },
+			attempt: {
+				hubId: "computer",
+				input: { schemaVersion: 1, idempotencyKey: "key", note: "Look at the cache", place: { kind: "no_project" } },
+				uncertain: true,
+				result: waits,
+			},
+		});
+		let reads = 0;
+		const { root } = setup({
+			start: vi.fn(async () => conflict),
+			// Read by New as it opens, then before and after it asks again.
+			status: vi.fn(async () =>
+				answered(++reads < 3 ? applying : newFailed("structured_launch", "some_code")),
+			),
+		});
+		await settle();
+		expect(root.textContent).toContain(t("new.runBlocked"));
+		expect(root.textContent).not.toContain("agent_spawn_revision_conflict");
+	});
 	it("is free for the next agent once the start left in it runs", async () => {
 		const waits = newFailed("structured_launch", "agent_spawn_waiting_for_folder_trust");
 		const { root, write, send, ports, input, view } = setup({

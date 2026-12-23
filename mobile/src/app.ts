@@ -49,8 +49,8 @@ import {
   computerListItems, forgetQuestion, hubListing, hubTitle, reachOf, shownEndpoint, sortHubs, unreadHubs,
 } from "./hubs";
 import { newActionId } from "./actionId";
-import { createNewAgentView } from "./newAgentView";
-import { NEW_CAPABILITY, opensOnNew } from "./newAgent";
+import { createNewAgentView, opensOnNew } from "./newAgentView";
+import { NEW_CAPABILITY } from "./newAgent";
 import { personalCommands } from "./personalCommands";
 import {
   accountHub,

@@ -115,10 +115,7 @@ export interface NewAttempt {
 	/** Set before sending; a later response cannot clear earlier uncertainty. */
 	uncertain?: boolean;
 	/** A terminal response to this exact start, never an offer/status error. */
-	refusal?: NewFailure;
-	/** The person left New to answer this start's folder question. */
-	leftToAnswer?: true;
-}
+	refusal?: NewFailure;}
 export interface KeptNew {
 	version: 1;
 	draft: NewDraft;
@@ -169,13 +166,6 @@ export function readNew(
 		throw new Error("The saved New note could not be read");
 	}
 	return kept;
-}
-
-/** Whether the phone opens on New: a start sent from it isn't settled, and the
- * person didn't leave it to answer that start's question. */
-export function opensOnNew(storage: Pick<Storage, "getItem">): boolean {
-	const attempt = readNew(storage)?.attempt;
-	return attempt !== undefined && !attempt.leftToAnswer;
 }
 
 export function freezeNew(draft: NewDraft, key: string): NewAttempt {
@@ -298,6 +288,22 @@ export function removed(result: NewResult): boolean {
 	return result.receipt?.state === "failed";
 }
 
+export type NewStatus = (
+	hubId: string,
+	input: { schemaVersion: 1; idempotencyKey: string; includeStart: true },
+) => Promise<NewAnswer<NewResult>>;
+
+export function askStatus(
+	{ hubId, input }: NewAttempt,
+	status: NewStatus,
+): Promise<NewAnswer<NewResult>> {
+	return status(hubId, {
+		schemaVersion: 1,
+		idempotencyKey: input.idempotencyKey,
+		includeStart: true,
+	});
+}
+
 /** Reconcile first after an unknown result or restart; only the frozen request can be replayed. */
 export async function recoverNew(
 	attempt: NewAttempt,
@@ -311,11 +317,7 @@ export async function recoverNew(
 ): Promise<NewAnswer<NewResult>> {
 	if (attempt.result && finished(attempt.result))
 		return { hub_agent_spawn_version: 1, result: attempt.result };
-	const status = await ports.status(attempt.hubId, {
-		schemaVersion: 1,
-		idempotencyKey: attempt.input.idempotencyKey,
-		includeStart: true,
-	});
+	const status = await askStatus(attempt, ports.status);
 	if (
 		"error" in status ||
 		(status.result.receipt && !inProgress(status.result.receipt))
@@ -323,5 +325,9 @@ export async function recoverNew(
 		return status;
 	if (!status.result.receipt && attempt.uncertain === false && attempt.refusal)
 		return { hub_agent_spawn_version: 1, error: attempt.refusal };
-	return ports.start(attempt.hubId, attempt.input);
+	const started = await ports.start(attempt.hubId, attempt.input);
+	// The computer went on with this start meanwhile, and says how it ended.
+	return "error" in started && started.error.code === "agent_spawn_revision_conflict"
+		? askStatus(attempt, ports.status)
+		: started;
 }

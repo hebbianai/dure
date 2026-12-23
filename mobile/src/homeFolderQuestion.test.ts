@@ -178,6 +178,7 @@ describe("answering from home", () => {
 			attempt: {
 				hubId: paired.id,
 				input: { schemaVersion: 1, idempotencyKey: "key", note: "Look at the cache", place: { kind: "no_project" } },
+				uncertain: true,
 			},
 		});
 		// The computer hasn't told the question yet.
