@@ -190,6 +190,7 @@ export const automations: Record<string, string> = {
 	"automations.providerWaiting": "提供方正在等待 · 请检查会话 · 等待报告",
 	"automations.chatIdle": "空闲 · 等待报告",
 	"automations.turnFailed": "回合失败 · 等待报告",
+	"automations.signedOut": "已退出登录 · 等待报告",
 	"automations.asleep": "休眠中 · 未收到报告",
 	"automations.stopped": "已停止 · 未收到报告",
 	"automations.projectTrustRequired":

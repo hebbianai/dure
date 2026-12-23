@@ -45,6 +45,12 @@ fn own_login_failure(code: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether `code` is one of the runtime's own-login codes, the only ones a
+/// reader outside the backend is told by name.
+pub(crate) fn is_own_login(code: &str) -> bool {
+    own_login_failure(code).is_some()
+}
+
 /// Why the session's own login can't be used, in the CLI's words for each
 /// failure (`OWN_LOGIN_WORDS` in the same contract), for a runtime's code.
 pub(crate) fn own_login_words(code: &str) -> Option<&'static str> {

@@ -207,6 +207,7 @@ export const automations: Record<string, string> = {
 		"Proveedor en espera · revisa la sesión · esperando informe",
 	"automations.chatIdle": "Inactivo · esperando informe",
 	"automations.turnFailed": "Turno fallido · esperando informe",
+	"automations.signedOut": "Sesión cerrada · esperando informe",
 	"automations.asleep": "En reposo · sin informe",
 	"automations.stopped": "Detenido · sin informe",
 	"automations.projectTrustRequired":

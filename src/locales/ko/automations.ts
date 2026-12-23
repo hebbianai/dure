@@ -200,6 +200,7 @@ export const automations: Record<string, string> = {
 	"automations.providerWaiting": "제공자 대기 중 · 세션 확인 · 보고서 대기",
 	"automations.chatIdle": "유휴 · 보고서 대기",
 	"automations.turnFailed": "턴 실패 · 보고서 대기",
+	"automations.signedOut": "로그아웃됨 · 보고서 대기",
 	"automations.asleep": "절전 중 · 보고서 없음",
 	"automations.stopped": "중지됨 · 보고서 없음",
 	"automations.projectTrustRequired":

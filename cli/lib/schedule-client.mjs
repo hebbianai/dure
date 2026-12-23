@@ -562,6 +562,7 @@ export function occurrenceStatus(occurrence) {
       chatIdle: "Idle",
       inputRequired: "Waiting for input",
       approvalRequired: "Waiting for approval",
+      signedOut: "Signed out",
       turnFailed: "Turn failed",
     }[runtimeStatus]} on the chat runtime; ${inspect}; awaiting report`;
   }
