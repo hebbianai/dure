@@ -600,11 +600,8 @@ function parseRuntimeReceipt(
 		throw contractError();
 	}
 	// A reason this client does not know continues nothing it can say.
-	const continuesTurnStoppedBy = parseTurnFailureReason(
-		typeof receipt.continuesTurnStoppedBy === "string"
-			? receipt.continuesTurnStoppedBy
-			: undefined,
-	);
+	const reason = receipt.continuesTurnStoppedBy;
+	const continuesTurnStoppedBy = parseTurnFailureReason(typeof reason === "string" ? reason : undefined);
 	const common = {
 		backend,
 		backendProfileId: routeAuthority.profileId,
@@ -725,8 +722,11 @@ function parseRuntimeReceipt(
 	) {
 		throw contractError();
 	}
+	const notice = record(receipt.scheduleNotice);
 	return {
 		...common,
+		...((notice?.state === "failed" || notice?.state === "uncertain") && positiveInteger(notice.revision)
+			? { scheduleNotice: { state: notice.state, revision: notice.revision } } : {}),
 		interactionProfile: "native_cli",
 		sessionId: binding.sessionId,
 		workspaceId: checkpoint.runtimeWorkspaceId,

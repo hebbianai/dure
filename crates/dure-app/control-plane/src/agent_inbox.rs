@@ -300,6 +300,7 @@ async fn open_message(
     )
     .await;
     match opened {
+        // The inbox has the Message even if the separate wake failed.
         Ok(_) => Ok(()),
         // The stable ID already opened this Message, before a restart.
         Err(error) if already_opened(&error) => Ok(()),

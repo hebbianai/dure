@@ -154,7 +154,8 @@ pub(super) async fn drive_prepared(
                     .target_authority
                     .as_ref()
                     .ok_or_else(|| "agent_runtime_transition_commit_stale".to_string())?;
-                return transition_receipt(&selection, authority, &transition)
+                return transition_receipt(state, &selection, authority, &transition)
+                    .await
                     .map(Box::new)
                     .map(TransitionDriveOutcome::Committed);
             }

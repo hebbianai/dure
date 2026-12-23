@@ -3,6 +3,8 @@ import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { useAgentAccountName } from "@/components/agents/useAgentRowFacts";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { useAppAgentNow, useWorkedFor } from "@/components/team/useAgentNow";
+import { Titled } from "@/components/ui/tooltip";
+import { useScheduleNotice } from "@/lib/work/scheduleNotice";
 import { Button } from "@/components/ui/button";
 import { useOpenBesideRow } from "@/components/work/useOpenBesideRow";
 import { type WorkRow, useRowName } from "@/components/work/useWorkConversations";
@@ -136,6 +138,7 @@ export function WorkConversationRow({
 	onSelect(): void;
 }) {
 	const name = useRowName(row);
+	const notice = useScheduleNotice(row.agent?.app, name);
 	const account = useAgentAccountName(row.agent?.app) ??
 		(row.agent?.app.executionProfile?.kind === "provider_default" ? t("common.default") : undefined);
 	const opens = useOpenBesideRow(row, onSelect);
@@ -223,6 +226,11 @@ export function WorkConversationRow({
 										aria-label={t("spaces.pane.pinned")}
 										className="size-3 shrink-0 text-muted-foreground"
 									/>
+								)}
+								{notice && (
+									<Titled title={notice.message}>
+										<TriangleAlert role="img" aria-label={notice.message} className="size-3 shrink-0 text-status-warn" />
+									</Titled>
 								)}
 								{row.direct?.notSent && (
 									<TriangleAlert
