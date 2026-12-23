@@ -188,6 +188,14 @@ export function serverRowCopy(read: ServerPhonesRead, gone = false): ServerRowCo
 export const goesByOtherApp = (cause: unknown): boolean =>
 	refusal(cause).code === "phone_answers_other_app";
 
+const UNPINNED: ReadonlySet<string | undefined> = new Set([
+	"server_id_unconfirmed",
+	"server_id_shared",
+]);
+
+/** This app signs no answer for the server, whose row in Settings says why. */
+export const serverIdUnpinned = (cause: unknown): boolean => UNPINNED.has(refusal(cause).code);
+
 /** What the person reads when their answer about a phone didn't get through;
  *  `server` names the server the phone is paired with, if it is one's. */
 export function answerRefusal(cause: unknown, server?: string): string {
@@ -195,6 +203,8 @@ export function answerRefusal(cause: unknown, server?: string): string {
 		if (goesByOtherApp(cause)) return t("settings.mobile.answers.otherApp", { server });
 		if (refusal(cause).code === "phone_answers_clock_behind")
 			return t("settings.mobile.answers.clockBehind", { server });
+		if (serverIdUnpinned(cause))
+			return t("settings.mobile.answers.serverId", { server, page: t("settings.nav.servers") });
 	}
 	return t("settings.mobile.answers.failed", { error: refusalDetails(cause) });
 }

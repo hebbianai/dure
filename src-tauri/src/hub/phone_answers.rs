@@ -11,15 +11,17 @@
 //! that ([`AppKey`]). It goes by the key that this app put there over SSH
 //! (`host_key.rs`).
 
-use super::backend_hub::BackendHubError;
+use super::backend_hub::{ask, BackendHubError};
 use super::host_hub::{HostHub, HostHubFailure};
 use super::host_key;
 use super::kept::Kept;
+use super::server_ids;
 use crate::dure_backend_transport::{DureBackendTransportState, OneMachine};
 use crate::team::AppKey;
 use dure_phone_hub::devices::{DeviceRegistry, PairedDevice, HOME_DIRECTORY};
 use dure_phone_hub::signed_answers::signed_bytes;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::Path;
@@ -153,14 +155,41 @@ pub(crate) async fn put_key_on_host(app: &tauri::AppHandle, profile_id: &str) {
         let app_data = super::commands::hub_root(app).map_err(unprepared)?;
         let key = in_the_keystore(move || app_key(&app_data).map(|key| key.public())).await;
         let key = key.map_err(unprepared)?;
-        host_key::put(&machine(app, profile_id).await?, &key, false).await
+        let machine = machine(app, profile_id).await?;
+        let pinned = pin_ids(app, (profile_id, &machine)).await;
+        host_key::put(&machine, &key, false).await.and(pinned)
     };
     if let Err(failure) = put.await {
         eprintln!(
-            "[hub] this app's key was not put on a server: {}",
+            "[hub] a server is not ready for this app's answers: {}",
             failure.message
         );
     }
+}
+
+/// Pin the IDs that the server this app has just set up goes by.
+async fn pin_ids(
+    app: &tauri::AppHandle,
+    (profile_id, machine): (&str, &OneMachine),
+) -> Result<(), HostHubFailure> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Scope {
+        scope_id: String,
+    }
+    let app_data = super::commands::hub_root(app).map_err(unprepared)?;
+    let mut ids = Vec::new();
+    match ask::<Scope>(&machine, "backend.scope", json!({})).await {
+        Ok(scope) => ids.push((server_ids::BACKEND, scope.scope_id)),
+        // An older backend, which takes no answer that names it.
+        Err(BackendHubError::Unsupported) => {}
+        Err(error) => return Err(error.into()),
+    }
+    // Its hub has one once a phone's code was drawn there.
+    if let Some(id) = HostHub::through(machine).server_id().await? {
+        ids.push((server_ids::PHONES, id));
+    }
+    server_ids::pin_at_set_up(&app_data, (profile_id, machine), &ids)
 }
 
 /// Run `work`, which the system's keychain may hold up, off the async runtime.
@@ -233,7 +262,13 @@ pub(crate) async fn hub_host_phone_answers<R: tauri::Runtime>(
     let answer = || {
         hub.decide_answers(&device_id, allow, |server_id| {
             let (app_data, device_id) = (app_data.clone(), device_id.clone());
-            in_the_keystore(move || sign(&app_data, &server_id, &device_id, allow, now_ms()))
+            let server = (profile_id.as_str(), &machine);
+            let known = server_ids::may_sign_for(&app_data, server, server_ids::PHONES, &server_id);
+            async move {
+                known?;
+                let sign = move || sign(&app_data, &server_id, &device_id, allow, now_ms());
+                in_the_keystore(sign).await.map_err(unprepared)
+            }
         })
     };
     let put = || async {

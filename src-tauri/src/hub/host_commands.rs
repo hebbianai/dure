@@ -9,6 +9,7 @@ use super::host_account::HostAccount;
 use super::host_hub::{AlertChoices, HostHub, HostHubFailure, HostPairingRequest, HostPhones};
 use super::phone_answers::{DrawnPhones, ListedPhone};
 use super::phones::{self, PairingOffer, DEFAULT_RELAY_ENDPOINT};
+use super::server_ids;
 use dure_phone_hub::pairing_codes::Withdrawal;
 use tauri::Manager as _;
 
@@ -25,9 +26,12 @@ pub async fn hub_host_phones(
 }
 
 fn drawn_phones(app: &tauri::AppHandle) -> Result<DrawnPhones, HostHubFailure> {
-    let app_data =
-        hub_root(app).map_err(|why| HostHubFailure::new("host_hub_computer_not_ready", why))?;
+    let app_data = hub_root(app).map_err(computer_not_ready)?;
     Ok(DrawnPhones::new(&app_data))
+}
+
+fn computer_not_ready(why: String) -> HostHubFailure {
+    HostHubFailure::new("host_hub_computer_not_ready", why)
 }
 
 /// Draw a code a phone pairs with that Host by, turning its hub on first
@@ -56,7 +60,7 @@ pub async fn hub_host_pairing_offer(
         },
         drawn_by: own_certificate(&app)
             .await
-            .map_err(|why| HostHubFailure::new("host_hub_computer_not_ready", why))?,
+            .map_err(computer_not_ready)?,
         profile_id,
     };
     let machine = app
@@ -64,9 +68,21 @@ pub async fn hub_host_pairing_offer(
         .one_machine(&pairing.profile_id)
         .await
         .map_err(|error| HostHubFailure::from(BackendHubError::from_transport(&error)))?;
-    let offer = HostHub::through(&machine)
+    let hub = HostHub::through(&machine);
+    let profile_id = pairing.profile_id.clone();
+    let offer = hub
         .pairing_offer(HostAccount::reached_by(&machine)?, pairing, turns)
         .await?;
+    // Its hub goes by an ID from its first code on. Not pinned, no answer is
+    // signed for it until the person confirms it.
+    let pinned = async {
+        let ids = hub.server_id().await?.map(|id| (server_ids::PHONES, id));
+        let app_data = hub_root(&app).map_err(computer_not_ready)?;
+        server_ids::pin_at_set_up(&app_data, (&profile_id, &machine), ids.as_slice())
+    };
+    if let Err(failure) = pinned.await {
+        eprintln!("[hub] a server's ID was not pinned: {}", failure.message);
+    }
     // Not written down, the phone is only warned about.
     if let Err(error) = drawn_phones(&app)
         .map_err(|failure| failure.message)

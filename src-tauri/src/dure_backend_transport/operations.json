@@ -114,6 +114,7 @@
 		"agent_conversation.start_turn": "agent_conversation.start_turn",
 		"agent_conversation.steer_turn": "agent_conversation.steer_turn",
 		"agent_runtime.conversation_account.inspect": "agent_runtime.projection.inspect",
+		"backend.scope": "backend.scope.v1",
 		"phone_hub.alert": "phone_hub.v1",
 		"phone_hub.alert_rules": "phone_hub.v1",
 		"phone_hub.alert_told": "phone_hub.v1",
