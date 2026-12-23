@@ -391,18 +391,25 @@ impl ClientError {
         )
     }
 
-    /// True when a reachable Host did not answer an agent state report, or the
-    /// grant it needs, within the client's wait. The Host may still take what
-    /// it was sent.
+    /// True when a request ended without proving that the Host is gone:
+    /// - any connect, write, first-byte, mid-frame or receipt deadline;
+    /// - a Host refusing the connection at its pending or active capacity cap.
     #[must_use]
-    pub fn is_unanswered_agent_state_report(&self) -> bool {
+    pub fn host_did_not_answer(&self) -> bool {
         match self {
             Self::Io { source, .. } => source.kind() == io::ErrorKind::TimedOut,
             Self::Transport { code, .. } => matches!(
                 *code,
-                "hmux_managed_authorization_grant_timeout"
+                "hmux_attach_deadline_exceeded"
+                    | "hmux_managed_authorization_grant_timeout"
                     | "hmux_agent_state_report_receipt_timeout"
             ),
+            Self::WriteNotStarted { .. }
+            | Self::HostRefused {
+                code: HostErrorCode::ResourceLimit,
+                ..
+            } => true,
+            Self::RelayedFailure { code, .. } => code == "hmux_resource_limit",
             error => error.is_completion_timeout(),
         }
     }

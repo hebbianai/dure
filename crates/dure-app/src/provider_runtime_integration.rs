@@ -131,7 +131,8 @@ pub const CLAUDE_HOOK_TIMEOUT_SECONDS_V1: u64 = 3;
 /// Claude at rest reports nothing after it: without this report the Host
 /// refuses every message to the session (#3458). On a busy machine the report
 /// first waits for the Host to be published, which may take its launcher's
-/// 20 s. No turn runs meanwhile.
+/// 20 s. The hook keeps the short limit for the start Claude reports after a
+/// compaction, which can come inside a turn.
 pub const CLAUDE_SESSION_START_HOOK_TIMEOUT_SECONDS_V1: u64 = 30;
 
 /// The managed Claude settings: every hook event runs `hook_command`, which

@@ -81,10 +81,10 @@ struct Run {
 /// Runs the hook once for a Stop; with `hold_input` stdin is never closed, as
 /// if the caller never finished writing the event.
 fn run_hook(runtime: Runtime, hold_input: bool) -> Run {
-    run_hook_for("Stop", runtime, hold_input)
+    run_hook_for("Stop", "", runtime, hold_input)
 }
 
-fn run_hook_for(event: &str, runtime: Runtime, hold_input: bool) -> Run {
+fn run_hook_for(event: &str, source: &str, runtime: Runtime, hold_input: bool) -> Run {
     let scope = tempfile::tempdir().unwrap();
     let (home, dure) = (scope.path().join("home"), scope.path().join("dure"));
     for directory in [&home, &dure] {
@@ -128,7 +128,7 @@ fn run_hook_for(event: &str, runtime: Runtime, hold_input: bool) -> Run {
         Some(input)
     } else {
         let report = serde_json::json!({
-            "hook_event_name": event, "session_id": "fixture-conversation",
+            "hook_event_name": event, "source": source, "session_id": "fixture-conversation",
             "prompt_id": "fixture-prompt-0001", "background_tasks": [], "session_crons": [],
         });
         input.write_all(report.to_string().as_bytes()).unwrap();
@@ -207,6 +207,7 @@ fn a_session_start_waits_for_a_broker_that_a_stop_would_not_wait_for() {
     let delay = Duration::from_secs(5);
     let run = run_hook_for(
         "SessionStart",
+        "resume",
         Runtime::Broker {
             delay,
             answer: APPLIED,
@@ -217,6 +218,19 @@ fn a_session_start_waits_for_a_broker_that_a_stop_would_not_wait_for() {
     assert!(run.output.stderr.is_empty(), "{}", stderr(&run.output));
     assert!(run.elapsed >= delay, "{:?}", run.elapsed);
     assert_eq!(run.reported, ["SessionStart"]);
+
+    // A compaction reports a start too, but can come inside a turn.
+    let compacted = run_hook_for(
+        "SessionStart",
+        "compact",
+        Runtime::Broker {
+            delay,
+            answer: APPLIED,
+        },
+        false,
+    );
+    assert!(compacted.elapsed < delay, "{:?}", compacted.elapsed);
+    assert_degraded(&compacted, "managed_hook_report_timeout");
 }
 
 #[test]

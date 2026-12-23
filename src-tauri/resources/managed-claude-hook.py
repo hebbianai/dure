@@ -838,7 +838,12 @@ def main():
         return
     if not isinstance(native, dict):
         return
-    if not codex and native.get("hook_event_name") == "SessionStart":
+    # A compaction reports a start too, but can come inside a turn.
+    if (
+        not codex
+        and native.get("hook_event_name") == "SessionStart"
+        and native.get("source") != "compact"
+    ):
         deadline = HOOK_STARTED_AT + CLAUDE_SESSION_START_TIMEOUT_SECONDS
     guidance = primary_checkout_guidance(native, deadline)
     if guidance is not None:

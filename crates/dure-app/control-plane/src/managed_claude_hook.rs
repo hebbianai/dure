@@ -26,7 +26,8 @@ const MAX_BODY_BYTES: usize = 64 * 1024;
 const EXIT_MARGIN: Duration = Duration::from_millis(600);
 const TOTAL_TIMEOUT: Duration =
     Duration::from_secs(dure_app::CLAUDE_HOOK_TIMEOUT_SECONDS_V1).saturating_sub(EXIT_MARGIN);
-/// Claude's start is reported once and nothing repeats it.
+/// For a start that begins or resumes a session: Claude reports it once and
+/// nothing repeats it.
 const SESSION_START_TIMEOUT: Duration =
     Duration::from_secs(dure_app::CLAUDE_SESSION_START_HOOK_TIMEOUT_SECONDS_V1)
         .saturating_sub(EXIT_MARGIN);
@@ -422,8 +423,11 @@ pub async fn run() -> Result<(), HookFailure> {
     .await
     .map_err(|_| HookFailure::InputUnavailable)?
     .map_err(|_| HookFailure::InputUnavailable)?;
+    // A compaction reports a start too, but can come inside a turn.
+    let begins_session = session_start(&raw)
+        .is_some_and(|event| event.get("source").and_then(Value::as_str) != Some("compact"));
     let deadline = started
-        + if session_start(&raw).is_some() {
+        + if begins_session {
             SESSION_START_TIMEOUT
         } else {
             TOTAL_TIMEOUT

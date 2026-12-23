@@ -123,9 +123,12 @@ sys.stdout.buffer.write(len(reply).to_bytes(4, 'big') + reply)
         self.hook.write_text(script)
         claude = ["claude", "--managed-direct", "--terminal-events"]
         event = {"session_id": "conversation-start", "cwd": str(self.root)}
-        self.invoke({"hook_event_name": "Stop", **event}, args=claude, report_delay=4)
-        self.assertFalse((self.root / "acknowledged").exists())
-        self.invoke({"hook_event_name": "SessionStart", **event}, args=claude,
+        # A compaction reports a start too, but can come inside a turn.
+        for short in ({"hook_event_name": "Stop"},
+                      {"hook_event_name": "SessionStart", "source": "compact"}):
+            self.invoke({**short, **event}, args=claude, report_delay=4)
+            self.assertFalse((self.root / "acknowledged").exists(), short)
+        self.invoke({"hook_event_name": "SessionStart", "source": "resume", **event}, args=claude,
                     report_delay=4, caller_timeout=30)
         self.assertTrue((self.root / "acknowledged").exists())
 

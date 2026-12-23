@@ -85,7 +85,7 @@ fn deliver(
         ) {
             Err(error)
                 if ordered
-                    && error.is_unanswered_agent_state_report()
+                    && error.host_did_not_answer()
                     && Instant::now() < deadline =>
             {
                 thread::sleep(READY_POLL);
