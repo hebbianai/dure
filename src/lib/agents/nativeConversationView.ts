@@ -9,20 +9,9 @@ import {
 	recordedAgentTranscriptSource,
 } from "../../../cli/lib/agent-transcript.mjs";
 
-/** The providers whose terminal Agents show their conversation in place of the
- * terminal. Fewer than the ones whose transcript this desktop can read
- * (`nativeAgentTranscriptSource`): an Antigravity Agent's can be copied and
- * exported, while Work gives the person a box to write to it first (#3111). */
-const CONVERSATION_VIEW_PROVIDERS: ReadonlySet<string> = new Set([
-	"claude",
-	"codex",
-	"pi",
-]);
-
 export interface NativeConversationViewAvailabilityV1 {
-	/** This pane can offer the observer Conversation at all: a local
-	 * Claude, Codex or Pi terminal, judged from what is known at mount rather
-	 * than from the runtime binding a freshly launched Agent records later. */
+	/** Offer Conversation for local terminals the transcript reader supports,
+	 * even before a fresh launch records its conversation identity. */
 	offered: boolean;
 	/** The Conversation can be shown now: a live managed terminal whose
 	 * recorded conversation belongs to the running generation. */
@@ -40,7 +29,6 @@ function conversationView(
 	const binding = agent.runtimeBinding;
 	const source = nativeAgentTranscriptSource(agent, binding);
 	const offered =
-		CONVERSATION_VIEW_PROVIDERS.has(agent.provider) &&
 		(source.kind === "local" || source.kind === "identity_unavailable") &&
 		binding?.runtime !== "hmux_standalone_v1";
 	const live =

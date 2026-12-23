@@ -132,17 +132,27 @@ describe("nativeConversationRecord", () => {
 		).toBe(undefined);
 	});
 
+	it("shows the recorded Antigravity conversation live and after exit", () => {
+		const agent = managedAgentFixture({
+			provider: "antigravity",
+			runtimeBinding: managedBindingFixture({
+				conversationIdentity: { ...identity, providerId: "antigravity" },
+			}),
+		});
+		const expected = { ...source(identity.conversationId), provider: agent.provider };
+		expect(nativeConversationRecord(agent, running, "waiting")).toMatchObject({
+			kind: "live",
+			source: expected,
+		});
+		expect(nativeConversationRecord(agent, undefined, "exited")).toMatchObject({
+			kind: "ended",
+			source: expected,
+		});
+	});
+
 	it("is nothing for a remote, standalone or unsupported terminal", () => {
 		const others: Agent[] = [
 			{ ...recorded, provider: "opencode" },
-			// Its transcript can be read, but Work writes to it first (#3111).
-			{
-				...recorded,
-				provider: "antigravity",
-				runtimeBinding: managedBindingFixture({
-					conversationIdentity: { ...identity, providerId: "antigravity" },
-				}),
-			},
 			{
 				...recorded,
 				sessionKind: "ssh",
