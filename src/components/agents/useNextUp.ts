@@ -17,6 +17,8 @@ import {
 } from "@/lib/agents/nextUp";
 import { agentRevealTargets, goToNextUp } from "@/lib/agents/nextUpNavigation";
 import { useCatalogShortcuts } from "@/lib/settings/catalogShortcuts";
+import { useFailedStarts } from "@/lib/work/failedStartStore";
+import { withWaitingSchedules } from "@/lib/work/workNeedsPerson";
 import { useHiddenPanes } from "@/lib/workspace/pane/hiddenPanesStore";
 import { useStore } from "@/store";
 
@@ -29,9 +31,15 @@ export function useNextUp(resultsSinceMs?: number): NextUp {
 }
 
 /** Next up as the chip lists it. It leads to Work's rows, and the Dock
- * counts it, so it waits on what they wait on (`useWorkNeedsPerson`). */
+ * counts it, so it waits on what they wait on (`useWorkNeedsPerson`), and on
+ * the schedules that wait. */
 export function useWorkNextUp(): NextUp {
-	return useNextUpOf(useWorkNeedsPerson());
+	const needs = useWorkNeedsPerson();
+	const schedules = useFailedStarts((state) => state.schedules);
+	const agents = useStore((state) => state.agents);
+	return useNextUpOf(
+		useMemo(() => withWaitingSchedules(needs, schedules, agents.map(({ id }) => id)), [needs, schedules, agents]),
+	);
 }
 
 function useNextUpOf(needsPerson: NeedsPersonMap, resultsSinceMs?: number): NextUp {

@@ -183,11 +183,19 @@ export function parseOccurrence(value: unknown): ScheduleOccurrence {
 	return record as unknown as ScheduleOccurrence;
 }
 
+/** Why a run was skipped: an earlier one waited for the person's answer. */
+const SKIPPED_FOR_FOLDER = "schedule_skipped_folder_question";
+
 const START_FAILURES: Record<string, string> = {
 	schedule_claude_project_trust_required: "automations.projectTrustRequired",
 	[FOLDER_TRUST_DECLINED]: "automations.folderNotTrusted",
-	schedule_skipped_folder_question: "automations.folderSkipped",
+	[SKIPPED_FOR_FOLDER]: "automations.folderSkipped",
 };
+
+/** Whether the run's status already says in words why it didn't start. */
+export function saysWhyNotStarted({ launchState, errorCode }: ScheduleOccurrence): boolean {
+	return launchState === "failed" && errorCode !== undefined && errorCode in START_FAILURES;
+}
 
 export function occurrenceStatus(occurrence: ScheduleOccurrence): string {
 	if (occurrence.run?.completed) return t("automations.reportReceived");
@@ -199,6 +207,19 @@ export function occurrenceStatus(occurrence: ScheduleOccurrence): string {
 		return t(status === "folderWaits" ? "automations.folderWaits" : "automations.queued");
 	if (status) return t(`automations.${status}`);
 	return t("automations.awaitingReport");
+}
+
+/** The runs as the list shows them, newest first: each stretch of runs skipped
+ * behind the same question is one line. */
+export function foldSkippedRuns(runs: readonly ScheduleOccurrence[]): ScheduleOccurrence[][] {
+	const lines: ScheduleOccurrence[][] = [];
+	const skipped = (run: ScheduleOccurrence | undefined) => run?.errorCode === SKIPPED_FOR_FOLDER;
+	for (const run of runs) {
+		const line = lines[lines.length - 1];
+		if (line && skipped(run) && skipped(line[0])) line.push(run);
+		else lines.push([run]);
+	}
+	return lines;
 }
 
 export function scheduleErrorMessage(error: unknown): string {

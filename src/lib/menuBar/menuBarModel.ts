@@ -75,6 +75,8 @@ export interface MenuBarFacts {
 	/** The number the Dock shows (waitingCount). */
 	count: number;
 	unreadChannels: number;
+	/** The schedules whose run waits for an answer about its folder. */
+	schedules?: readonly { readonly scheduleId: string; readonly name: string; readonly provider: string }[];
 	/** The saved quick message shortcut while the native side holds it. */
 	quickMessageShortcut: string | null;
 	look: { platform: DesktopPlatform; dark: boolean; pixelRatio: number };
@@ -86,6 +88,7 @@ export type MenuBarTarget =
 	| { kind: "conversation"; key: string; place?: WorkConversationPlace; agentId?: string }
 	| { kind: "work" }
 	| { kind: "channels" }
+	| { kind: "schedules" }
 	| { kind: "quickMessage" }
 	| { kind: "open" }
 	| { kind: "settings" };
@@ -126,6 +129,7 @@ export function menuBarModel({
 	waiting,
 	count,
 	unreadChannels,
+	schedules = [],
 	quickMessageShortcut,
 	look,
 	copy,
@@ -192,10 +196,15 @@ export function menuBarModel({
 	// Windows draws the picture of a row that can't be chosen as a grey
 	// square, an empty one too, so that row has none there. Its words keep
 	// their place: Windows lines every row's words up past the widest picture.
-	if (rows.length === 0) {
+	if (rows.length === 0 && schedules.length === 0) {
 		const place = look.platform === "windows" ? undefined : blank();
 		item("empty", copy.empty, place, undefined, { enabled: false });
 	}
+	// Work has no row for these, and the number counts them.
+	for (const { scheduleId, name, provider } of schedules.slice(0, MENU_BAR_ROWS))
+		item(`schedule:${encodeURIComponent(scheduleId)}`, shortName(name), avatar(providerGlyph(provider), true), {
+			kind: "schedules",
+		});
 	// The Dock's number counts unread channel messages too, and this row says
 	// where they are.
 	if (unreadChannels > 0) item("channels", copy.channels, avatar(CHANNELS_GLYPH, true), { kind: "channels" });

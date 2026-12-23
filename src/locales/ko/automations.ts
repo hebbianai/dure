@@ -208,5 +208,6 @@ export const automations: Record<string, string> = {
 	"automations.folderNotTrusted": "시작하지 않음: 폴더를 신뢰하지 않았습니다",
 	"automations.folderWaitsHere": "이 폴더에 대한 답을 기다리는 중:",
 	"automations.folderSkipped": "건너뜀: 앞선 실행이 폴더에 대한 답을 기다리고 있었습니다",
+	"automations.skippedRuns": "실행 {count}개",
 	"automations.pausedNotTrusted": "일시정지: 폴더를 신뢰하지 않았습니다",
 };

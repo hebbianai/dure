@@ -48,9 +48,10 @@ export function followWaitingCount(changed: () => void): () => void {
 	// (`workNeedsPerson`): the conversations say when it does.
 	const stopDirect = directConversations().subscribe(changed);
 	// So do a start that failed with their message in it (#3532) and one that
-	// waits for their answer (#3460).
+	// waits for their answer, a schedule's run too (#3460).
 	const stopStarts = useFailedStarts.subscribe((state, previous) => {
-		if (state.starts !== previous.starts || state.waits !== previous.waits) changed();
+		if (state.starts !== previous.starts || state.waits !== previous.waits || state.schedules !== previous.schedules)
+			changed();
 	});
 	return () => {
 		stopApp();

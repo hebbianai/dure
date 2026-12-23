@@ -217,5 +217,6 @@ export const automations: Record<string, string> = {
 	"automations.folderNotTrusted": "Non démarrée : vous n'avez pas fait confiance à son dossier",
 	"automations.folderWaitsHere": "Attend votre réponse au sujet de ce dossier :",
 	"automations.folderSkipped": "Ignorée : une exécution précédente attendait votre réponse au sujet de son dossier",
+	"automations.skippedRuns": "{count} exécutions",
 	"automations.pausedNotTrusted": "En pause : vous n'avez pas fait confiance à son dossier",
 };

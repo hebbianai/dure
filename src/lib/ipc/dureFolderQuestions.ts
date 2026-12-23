@@ -31,6 +31,8 @@ export interface FolderTrustScope {
 
 export interface FolderQuestion extends FolderTrustScope {
 	readonly operationId: string;
+	/** The Agent the start makes. Absent from a backend that doesn't say. */
+	readonly agentId?: string;
 	readonly agentName: string;
 	/** Who asked for the start: an Agent, or a Session with the Agent recorded
 	 * on it. Null where nobody but the person did. */
@@ -110,6 +112,7 @@ function parseQuestion(value: unknown): FolderQuestion {
 		folder: entry.folder,
 		provider: entry.providerId,
 		account: entry.account,
+		...(text(entry.agentId) ? { agentId: entry.agentId } : {}),
 		agentName: entry.agentName,
 		askedBy: askedBy(entry.parent),
 		schedule: scheduleOf(entry.schedule),

@@ -92,6 +92,19 @@ describe("menuBarModel", () => {
 		expect(unread.targets.channels).toEqual({ kind: "channels" });
 	});
 
+	it("lists the schedules that wait below the conversations, with the waiting mark (#3460)", () => {
+		const schedules = [{ scheduleId: "nightly", name: "Nightly review", provider: "codex" }];
+		const model = menuBarModel(facts({ schedules, count: 1 }));
+		expect(texts(model.native.items)).toEqual(["Nightly review", ...APP_ROWS]);
+		const [nightly] = items(model.native.items);
+		expect(nightly.picture).toBe(
+			pictureKey({ kind: "avatar", glyph: "shape:codex", waits: true, dark: false, size: 36 }),
+		);
+		expect(model.targets[nightly.id]).toEqual({ kind: "schedules" });
+		const listed = menuBarModel(facts({ rows: [row("lead")], schedules, unreadChannels: 1, count: 2 }));
+		expect(texts(listed.native.items)).toEqual(["lead", "Nightly review", t("team.title"), ...APP_ROWS]);
+	});
+
 	it("says there is nothing yet, in a row that can't be chosen", () => {
 		const model = menuBarModel(facts());
 		expect(texts(model.native.items)).toEqual([t("app.menuBar.empty"), ...APP_ROWS]);

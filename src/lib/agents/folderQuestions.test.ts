@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FolderQuestion } from "@/lib/ipc/dureFolderQuestions";
-import { answerFolderQuestion, folderTrustNames, trustedOutcome } from "./folderQuestions";
+import { answerFolderQuestion, folderTrustNames, trustedOutcome, waitingSchedules } from "./folderQuestions";
 
 const ipc = vi.hoisted(() => ({
 	give: vi.fn(async (_scope: unknown) => undefined),
@@ -31,6 +31,21 @@ const question = (patch: Partial<FolderQuestion> = {}): FolderQuestion => ({
 });
 
 beforeEach(() => vi.clearAllMocks());
+
+describe("the schedules that wait", () => {
+	it("are each counted once, by the agent of the oldest run that asks", () => {
+		const nightly = { id: "nightly", name: "Nightly review" };
+		const waiting = waitingSchedules([
+			question({ agentId: "a", schedule: nightly, askedAtMs: 5 }),
+			question({ agentId: "b", schedule: nightly, askedAtMs: 6 }),
+			question({ agentId: "c" }),
+			question({ schedule: { id: "weekly", name: "Weekly" } }),
+		]);
+		expect([...waiting]).toEqual([
+			["a", { scheduleId: "nightly", name: "Nightly review", provider: "antigravity", sinceMs: 5 }],
+		]);
+	});
+});
 
 describe("the person's answer to a folder question", () => {
 	it("follows a phone's Trust by the receipts the app hands on", () => {

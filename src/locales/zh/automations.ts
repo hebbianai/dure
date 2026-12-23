@@ -198,5 +198,6 @@ export const automations: Record<string, string> = {
 	"automations.folderNotTrusted": "未启动：你没有信任其文件夹",
 	"automations.folderWaitsHere": "正在等待你回答是否信任此文件夹：",
 	"automations.folderSkipped": "已跳过：之前的运行正在等待你回答是否信任其文件夹",
+	"automations.skippedRuns": "{count} 次运行",
 	"automations.pausedNotTrusted": "已暂停：你没有信任其文件夹",
 };

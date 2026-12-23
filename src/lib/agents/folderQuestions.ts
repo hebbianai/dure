@@ -14,7 +14,7 @@ import {
 	waitsForFolderTrust,
 } from "@/lib/ipc/dureFolderQuestions";
 import { asRecord } from "@/lib/payloadGuards";
-import { useFailedStarts } from "@/lib/work/failedStartStore";
+import { useFailedStarts, type WaitingSchedule } from "@/lib/work/failedStartStore";
 import type { AccountProfile, Provider } from "@/types";
 
 const NONE: readonly FolderQuestion[] = [];
@@ -36,7 +36,7 @@ export function useFolderQuestions(asking: boolean): readonly FolderQuestion[] {
 				(read) => {
 					if (ended || reading !== latest) return;
 					setQuestions(read);
-					useFailedStarts.getState().questionsChanged();
+					useFailedStarts.getState().questionsChanged(waitingSchedules(read));
 				},
 				(error) => console.error("[folder questions]", error),
 			);
@@ -60,6 +60,20 @@ export function useFolderQuestions(asking: boolean): readonly FolderQuestion[] {
 		};
 	}, [asking]);
 	return asking ? questions : NONE;
+}
+
+/** The schedules that wait, each once, by the agent the run would start. */
+export function waitingSchedules(
+	questions: readonly FolderQuestion[],
+): ReadonlyMap<string, WaitingSchedule> {
+	const waiting = new Map<string, WaitingSchedule>();
+	const counted = new Set<string>();
+	for (const { agentId, schedule, provider, askedAtMs } of questions) {
+		if (!agentId || !schedule || counted.has(schedule.id)) continue;
+		counted.add(schedule.id);
+		waiting.set(agentId, { scheduleId: schedule.id, name: schedule.name, provider, sinceMs: askedAtMs });
+	}
+	return waiting;
 }
 
 /** What became of a start once its question was answered. */

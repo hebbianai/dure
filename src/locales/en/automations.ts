@@ -212,5 +212,6 @@ export const automationsEnglishTranslations: Record<string, string> = {
 	"automations.folderNotTrusted": "Not started: you didn't trust its folder",
 	"automations.folderWaitsHere": "Waiting for your answer about this folder:",
 	"automations.folderSkipped": "Skipped: an earlier run was waiting for your answer about its folder",
+	"automations.skippedRuns": "{count} runs",
 	"automations.pausedNotTrusted": "Paused: you didn't trust its folder",
 };

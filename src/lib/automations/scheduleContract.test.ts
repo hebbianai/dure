@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+	foldSkippedRuns,
 	isScheduleDraftValid,
 	newScheduleDraft,
 	occurrenceStatus,
@@ -48,6 +49,22 @@ const occurrence = {
 };
 
 describe("schedule contracts", () => {
+	it("folds the runs skipped behind one question into a line (#3460)", () => {
+		const run = (idempotencyKey: string, errorCode?: string) =>
+			parseOccurrence({
+				...occurrence,
+				idempotencyKey,
+				...(errorCode ? { launchState: "failed", operationId: undefined, errorCode } : {}),
+			});
+		const skipped = (key: string) => run(key, "schedule_skipped_folder_question");
+		const lines = foldSkippedRuns([
+			skipped("5"), skipped("4"), run("3", "agent_spawn_folder_not_trusted"), skipped("2"), run("1"), run("0"),
+		]);
+		expect(lines.map((line) => line.map(({ idempotencyKey }) => idempotencyKey))).toEqual([
+			["5", "4"], ["3"], ["2"], ["1"], ["0"],
+		]);
+	});
+
 	it("projects live attention separately from launch and retained completion", () => {
 		const session = {
 			sessionId: "s1",
