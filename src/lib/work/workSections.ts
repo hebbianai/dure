@@ -102,7 +102,7 @@ function latest({ direct }: WorkConversationRow): string {
 export function rowChoices(row: WorkConversationRow, choices: WorkListChoices) {
 	const { key, agent, direct } = row;
 	const stamp = latest(row);
-	const attention = agent?.needsPerson || direct?.notSent || (direct?.asking ?? 0) > 0;
+	const attention = agent?.needsPerson || row.startWaits || direct?.notSent || (direct?.asking ?? 0) > 0;
 	return {
 		section: choices.sections[key],
 		hidden: !attention && choices.hidden[key] === stamp,

@@ -442,6 +442,19 @@ log_codes! {
         Claude => "claude",
     }
 
+    /// What an account shares with the person's others.
+    SharedByAccounts {
+        ClaudeSettings => "claude_settings",
+        /// The person's conversations, for a new account, which keeps its own.
+        NewAccountConversations => "new_account_conversations",
+        /// Its conversations, once sharing them was interrupted.
+        Conversations => "conversations",
+        /// The folder that holds them.
+        ConversationFolder => "conversation_folder",
+        /// Which projects they belong to.
+        ConversationProjects => "conversation_projects",
+    }
+
     /// The step of writing an account's settings files that the disk or the
     /// folder refused.
     SettingsStep {
@@ -1080,6 +1093,9 @@ log_events! {
     /// Agents of this provider can't start in a terminal here: what Dure adds
     /// to its settings could not be written.
     provider_left_out(provider: LeftOut, errno: Option<SystemCode>);
+
+    /// What an account shares with the others could not be brought up to date.
+    account_sharing_left(what: SharedByAccounts);
 
     /// A folder could not take on the provider trust the person gave its
     /// repository, or gave it on another account.

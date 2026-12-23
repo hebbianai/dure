@@ -38,6 +38,13 @@ describe("a Work row's menu (#2965)", () => {
 			.toEqual({ action: "resume", label: t("common.resumeContinue") });
 	});
 
+	it("offers a failed start its two ways out, and no agent's entries (#3532)", () => {
+		expect(actions({ appAgent: false, failedStart: "retry", unread: false }))
+			.toEqual(["retryStart", "unread", "openBeside", "copy", "hide", "removeStart"]);
+		expect(actions({ appAgent: false, failedStart: "remove", unread: false }))
+			.toEqual(["unread", "openBeside", "copy", "hide", "removeStart"]);
+	});
+
 	it("keeps a waiting request visible and opens only a bound window", () => {
 		expect(actions({ appAgent: true, hasWindow: true, canHide: false, unread: true }))
 			.toEqual(["pin", "read", "openBeside", "openWindow", "copy", "delete"]);

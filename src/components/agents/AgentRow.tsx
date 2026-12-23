@@ -28,6 +28,7 @@ const STATUS_LABEL: Record<
 	error: () => activityLabel("error"),
 	unexpected_exit: () => t("agents.row.unexpectedExit"),
 	sign_in_exit: () => t("agents.row.signInExit"),
+	start_failed: () => t("work.conversations.notStarted"),
 	result: () => t("agents.row.result"),
 };
 

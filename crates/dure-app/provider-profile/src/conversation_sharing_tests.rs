@@ -5,6 +5,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::process::{Child, Command, Stdio};
 
 use super::*;
+use crate::left_undone::take_reported;
 use crate::{create_account_profile_directory, remove_account_profile_directory_at_app_root};
 
 const AGY: &str = "antigravity";
@@ -848,6 +849,27 @@ fn a_launch_makes_the_shared_folders_again_where_they_are_gone() {
     prepare_launch(AGY, &fixture.home(), &fixture.account());
     std::fs::write(&conversation, "x").unwrap();
     assert!(fixture.shared().join("presence").is_dir());
+}
+
+/// What an account is left without is told by its own name.
+#[test]
+fn a_shared_folder_that_cannot_be_made_is_reported() {
+    let fixture = Fixture::new();
+    fixture.share().unwrap();
+    let persons = fixture.home().join(".gemini");
+    std::fs::rename(&persons, fixture.home().join("moved-away")).unwrap();
+    std::fs::write(&persons, "no folder").unwrap();
+    let _ = take_reported();
+    prepare_launch(AGY, &fixture.home(), &fixture.account());
+    assert_eq!(
+        take_reported().first(),
+        Some(&LeftUndone::ConversationFolder)
+    );
+
+    let new = fixture.account().with_file_name("antigravity-new");
+    std::fs::create_dir(&new).unwrap();
+    share_new_account(AGY, &fixture.home(), &new);
+    assert_eq!(take_reported(), [LeftUndone::NewAccountConversations]);
 }
 
 #[test]

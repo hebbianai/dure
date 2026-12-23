@@ -1,3 +1,5 @@
+import { undelivered } from "@/lib/work/failedStart";
+import { useFailedStart } from "@/lib/work/failedStartStore";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { PanelRight, SquareTerminal, X } from "lucide-react";
@@ -44,6 +46,7 @@ import { WorkBackgroundWork } from "@/components/work/WorkBackgroundWork";
 import { WorkConversation } from "@/components/work/WorkConversation";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { WorkConversationAway, WorkConversationWait } from "@/components/work/WorkConversationWait";
+import { WorkFailedStart } from "@/components/work/WorkFailedStart";
 import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
 import { useWorkReview } from "@/components/work/WorkReview";
 import { WorkSide, type WorkSideAttentionRequest } from "@/components/work/WorkSide";
@@ -269,6 +272,7 @@ function ConversationArea({
 						<TeamAttachmentPreviewProvider onPreview={previewInSide}>
 							{listed ? (
 								<DirectTimeline
+									row={row}
 									profile={row.direct.source.profile}
 									listed={listed}
 									name={name}
@@ -600,6 +604,7 @@ function useListedConversation(conversation?: string) {
 }
 
 function DirectTimeline({
+	row,
 	profile,
 	listed,
 	name,
@@ -608,6 +613,7 @@ function DirectTimeline({
 	reviewAction,
 	fileContext,
 }: {
+	row: WorkRow;
 	profile: string;
 	listed: TeamListedConversation;
 	name: string;
@@ -629,7 +635,12 @@ function DirectTimeline({
 	const told = useTellChatView({ ...conversationOf(key), latest });
 	const readMark = useReadingMark(listed, told);
 	useEffect(() => actions.show(key), [actions, key]);
-	const messages = snapshot.messages.get(key);
+	const read = snapshot.messages.get(key);
+	const failedStart = useFailedStart(row);
+	const messages = useMemo(
+		() => (failedStart && read ? undelivered(read, snapshot.viewer, failedStart) : read),
+		[read, failedStart, snapshot.viewer],
+	);
 	const startedHere =
 		started?.profile === profile &&
 		started.conversation === conversationOf(key).conversation &&
@@ -681,7 +692,7 @@ function DirectTimeline({
 			<WorkAgentAsks
 				agent={asking}
 				title={name}
-				line={<TeamAgentNow listed={listed} />}
+				line={<WorkFailedStart row={row} name={name} line={<TeamAgentNow listed={listed} />} />}
 				onOpenTerminal={onOpenTerminal}
 			/>
 			{startedHere && <p className="m-0 px-4 pb-2 text-meta text-muted-foreground">{t("work.new.started", { name: started.name, place: started.place })}</p>}
