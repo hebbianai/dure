@@ -111,7 +111,10 @@ describe("the person's answer to a folder question", () => {
 
 	it("has a server ask again about a folder that changed since", async () => {
 		ipc.give.mockRejectedValueOnce({ code: "folder_trust_folder_changed", message: "changed" });
-		ipc.settle.mockResolvedValueOnce({ state: "retry_required" });
+		ipc.settle.mockResolvedValueOnce({
+			state: "retry_required",
+			recovery: { error_code: "agent_spawn_waiting_for_folder_trust" },
+		});
 		const own = question({ server: "build-box" });
 		await expect(answerFolderQuestion(own, true, [own])).resolves.toEqual({
 			kind: "folder_changed",
@@ -125,6 +128,12 @@ describe("the person's answer to a folder question", () => {
 		await expect(answerFolderQuestion(own, true, [own])).resolves.toEqual({
 			kind: "started",
 			agentIds: ["agent-of-start-1"],
+		});
+		ipc.give.mockRejectedValueOnce({ code: "folder_trust_folder_changed", message: "changed" });
+		ipc.settle.mockResolvedValueOnce({ state: "prompt_delivery_uncertain" });
+		await expect(answerFolderQuestion(own, true, [own])).resolves.toEqual({
+			kind: "started",
+			agentIds: [],
 		});
 	});
 

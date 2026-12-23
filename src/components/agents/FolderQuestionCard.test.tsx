@@ -228,5 +228,17 @@ describe("the card that asks whether to trust a folder", () => {
 			expect(button("agents.folderTrust.trust")).toBeTruthy();
 			expect(answer).toHaveBeenCalledTimes(2);
 		});
+
+		it("asks anew after a replacement that failed", async () => {
+			answer.mockResolvedValueOnce({ kind: "other_app" });
+			answer.mockRejectedValueOnce({ code: "backend_transport_timeout", message: "timed out" });
+			render(show([there]));
+			for (const id of ["agents.folderTrust.trust", "agents.folderTrust.replace"]) {
+				await act(() => vi.advanceTimersByTimeAsync(600));
+				await act(async () => press(button(id)));
+			}
+			expect(answer).toHaveBeenCalledTimes(2);
+			expect(button("agents.folderTrust.trust")).toBeTruthy();
+		});
 	});
 });
