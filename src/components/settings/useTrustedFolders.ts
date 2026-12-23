@@ -31,7 +31,7 @@ export function useTrustedFolders(): {
 		() => new Map([[HERE, { grants: [] }]]),
 	);
 	const [reads, setReads] = useState(0);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: `reads` is when
+	// `reads` is when to read again.
 	useEffect(() => {
 		let current = true;
 		const tell = (key: string, place: TrustedPlace) => {
@@ -56,8 +56,7 @@ export function useTrustedFolders(): {
 			if (!(await backendSupports(BACKEND_FEATURES.serverFolderTrustAnswers))) return;
 			const servers = phoneServers(await listDureBackendProfilesIfAny(), hosts);
 			const listed = new Set([HERE, ...servers.map(({ profileId }) => profileId)]);
-			if (current)
-				setPlaces((before) => new Map([...before].filter(([key]) => listed.has(key))));
+			if (current) setPlaces((before) => new Map([...before].filter(([key]) => listed.has(key))));
 			await Promise.all(servers.map(readServer));
 		};
 		readHere().catch(failed);

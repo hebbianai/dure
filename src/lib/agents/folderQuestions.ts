@@ -106,7 +106,12 @@ export function waitingSchedules(
 	for (const { agentId, schedule, provider, askedAtMs } of questions) {
 		if (!agentId || !schedule || counted.has(schedule.id)) continue;
 		counted.add(schedule.id);
-		waiting.set(agentId, { scheduleId: schedule.id, name: schedule.name, provider, sinceMs: askedAtMs });
+		waiting.set(agentId, {
+			scheduleId: schedule.id,
+			name: schedule.name,
+			provider,
+			sinceMs: askedAtMs,
+		});
 	}
 	return waiting;
 }
@@ -179,9 +184,7 @@ type Receipt = Record<string, unknown> | undefined;
 
 /** What Trust came to: the receipt of the start asked about, then those of the
  * others it let go on. */
-export function trustedOutcome(
-	receipts: readonly Receipt[],
-): FolderTrustOutcome {
+export function trustedOutcome(receipts: readonly Receipt[]): FolderTrustOutcome {
 	const own = receipts[0];
 	if (own?.state !== "succeeded" && own?.state !== "prompt_delivery_uncertain")
 		return { kind: waitsForFolderTrust(own) ? "still_untrusted" : "failed" };

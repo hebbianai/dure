@@ -7,7 +7,9 @@ import type { DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
 import type { FolderQuestion } from "@/lib/ipc/dureFolderQuestions";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 
-const answer = vi.hoisted(() => vi.fn(async (..._args: unknown[]): Promise<{ kind: string }> => ({ kind: "ended" })));
+const answer = vi.hoisted(() =>
+	vi.fn(async (..._args: unknown[]): Promise<{ kind: string }> => ({ kind: "ended" })),
+);
 vi.mock("@/lib/agents/folderQuestions", async (original) => ({
 	...(await original<typeof import("@/lib/agents/folderQuestions")>()),
 	answerFolderQuestion: answer,
@@ -62,7 +64,9 @@ describe("the card that asks whether to trust a folder", () => {
 		expect(path?.textContent).toBe(folder);
 		expect(path?.className).not.toMatch(/truncate|line-clamp|text-ellipsis/u);
 		// It breaks after a slash only, so no wrap reads as part of a name.
-		expect(within(card()).getAllByText("a-long-folder-name")[0].parentElement?.className).toContain("inline-block");
+		expect(within(card()).getAllByText("a-long-folder-name")[0].parentElement?.className).toContain(
+			"inline-block",
+		);
 	});
 
 	it("says what trust covers for each provider that asks", () => {
@@ -78,7 +82,8 @@ describe("the card that asks whether to trust a folder", () => {
 
 	it("says a Codex answer reaches the accounts only for the person's own login", () => {
 		const effect = t("agents.folderTrust.effectCodex");
-		const said = () => document.getElementById(card().getAttribute("aria-describedby") ?? "")?.textContent;
+		const said = () =>
+			document.getElementById(card().getAttribute("aria-describedby") ?? "")?.textContent;
 		render(show([question({ provider: "codex", account: null })]));
 		expect(said()).toBe(
 			t("agents.folderTrust.effectCodexOwnLogin", { effect, where: t("agents.folderTrust.here") }),
@@ -105,9 +110,13 @@ describe("the card that asks whether to trust a folder", () => {
 	it("says Don't trust pauses the schedule whose run it is, not when only ending it", () => {
 		const schedule = { id: "nightly", name: "Nightly review" };
 		render(show([question({ askedBy: null, schedule })]));
-		expect(card().textContent).toContain(t("agents.folderTrust.forSchedule", { schedule: schedule.name }));
+		expect(card().textContent).toContain(
+			t("agents.folderTrust.forSchedule", { schedule: schedule.name }),
+		);
 		const pauses = button("agents.folderTrust.dontTrust").getAttribute("aria-describedby") ?? "";
-		expect(document.getElementById(pauses)?.textContent).toBe(t("agents.folderTrust.pausesSchedule"));
+		expect(document.getElementById(pauses)?.textContent).toBe(
+			t("agents.folderTrust.pausesSchedule"),
+		);
 		cleanup();
 		render(show([question({ schedule, accountGone: true })]));
 		expect(card().textContent).not.toContain(t("agents.folderTrust.pausesSchedule"));
@@ -117,10 +126,11 @@ describe("the card that asks whether to trust a folder", () => {
 		render(show([question()]));
 		await act(() => vi.advanceTimersByTimeAsync(600));
 		expect(document.activeElement).toBe(document.body);
-		expect(within(card()).getAllByRole("button").map((it) => it.textContent)).toEqual([
-			t("agents.folderTrust.dontTrust"),
-			t("agents.folderTrust.trust"),
-		]);
+		expect(
+			within(card())
+				.getAllByRole("button")
+				.map((it) => it.textContent),
+		).toEqual([t("agents.folderTrust.dontTrust"), t("agents.folderTrust.trust")]);
 	});
 
 	it("answers nothing for a press or a key that came while it was new", async () => {
@@ -188,7 +198,9 @@ describe("the card that asks whether to trust a folder", () => {
 			render(show([there]));
 			await act(() => vi.advanceTimersByTimeAsync(600));
 			await act(async () => press(button("agents.folderTrust.trust")));
-			expect(card().textContent).toContain(t("settings.mobile.answers.otherAppReplace", { server }));
+			expect(card().textContent).toContain(
+				t("settings.mobile.answers.otherAppReplace", { server }),
+			);
 			await act(async () => press(button("agents.folderTrust.replace")));
 			expect(answer).toHaveBeenCalledOnce();
 			await act(() => vi.advanceTimersByTimeAsync(600));

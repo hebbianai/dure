@@ -7,14 +7,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { FOLDER_WAITING } from "@/lib/agents/startStepWords";
 import { t } from "@/lib/i18n";
-import {
-	type DureAgentChangeEventV1,
-	subscribeDureAgentChanges,
-} from "@/lib/ipc/dureAgentChanges";
-import {
-	createDureBackendRequester,
-	DureBackendRequestError,
-} from "@/lib/ipc/dureBackend";
+import { type DureAgentChangeEventV1, subscribeDureAgentChanges } from "@/lib/ipc/dureAgentChanges";
+import { createDureBackendRequester, DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import type { DureBackendFeedSubscriptionV1 } from "@/lib/ipc/dureBackendFeed";
 import { asRecord } from "@/lib/payloadGuards";
 
@@ -79,8 +73,7 @@ function invalidResponse(): DureBackendRequestError {
 	);
 }
 
-const text = (value: unknown): value is string =>
-	typeof value === "string" && value !== "";
+const text = (value: unknown): value is string => typeof value === "string" && value !== "";
 
 /** Who asked, from the Run's recorded parent. */
 function askedBy(value: unknown): FolderQuestion["askedBy"] {
@@ -132,8 +125,7 @@ export async function readFolderQuestions(server?: string): Promise<readonly Fol
 		{ schemaVersion: 1 },
 		{ kind: "complete_selected_snapshot" },
 	);
-	if (result.schemaVersion !== 1 || !Array.isArray(result.questions))
-		throw invalidResponse();
+	if (result.schemaVersion !== 1 || !Array.isArray(result.questions)) throw invalidResponse();
 	return result.questions.map((question) => parseQuestion(question, server));
 }
 
@@ -156,8 +148,7 @@ export async function settleFolderQuestion(
 /** Whether a start's receipt says it waits for the person's answer. */
 export function waitsForFolderTrust(receipt: Record<string, unknown> | undefined): boolean {
 	return (
-		receipt?.state === "retry_required" &&
-		asRecord(receipt.recovery)?.error_code === FOLDER_WAITING
+		receipt?.state === "retry_required" && asRecord(receipt.recovery)?.error_code === FOLDER_WAITING
 	);
 }
 
@@ -250,8 +241,7 @@ export const onFolderTrustedOnPhone = (
 	});
 
 /** The answers whose trust still stands, oldest first. */
-export const folderTrustGiven = () =>
-	invoke<FolderTrustGrant[]>("folder_trust_given");
+export const folderTrustGiven = () => invoke<FolderTrustGrant[]>("folder_trust_given");
 
 /** The same on `server`. Null: it takes no answers yet. */
 export const serverFolderTrustGiven = (server: string) =>

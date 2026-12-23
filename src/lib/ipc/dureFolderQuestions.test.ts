@@ -49,7 +49,9 @@ describe("the person's answer", () => {
 		invoke.mockResolvedValue(answered({ questions: [] }));
 		await readFolderQuestions();
 		invoke.mockResolvedValue(answered({ receipt: { state: "succeeded" } }, "generation-2"));
-		await expect(settleFolderQuestion({ operationId: "run-1" }, "go_on")).resolves.toEqual({ state: "succeeded" });
+		await expect(settleFolderQuestion({ operationId: "run-1" }, "go_on")).resolves.toEqual({
+			state: "succeeded",
+		});
 	});
 });
 
@@ -103,8 +105,8 @@ describe("who can trust a folder", () => {
 
 	it("is no CLI command, and an operation of a backend only with the app's signature", () => {
 		expect(naming("cli", /folder_trust[_.](?:give|take_back)|grant_folder_trust/u)).toEqual([]);
-		expect(naming("crates/dure-app/control-plane/src", /grant_folder_trust|take_back_folder_trust/u)).toEqual([
-			"crates/dure-app/control-plane/src/signed_folder_trust.rs",
-		]);
+		expect(
+			naming("crates/dure-app/control-plane/src", /grant_folder_trust|take_back_folder_trust/u),
+		).toEqual(["crates/dure-app/control-plane/src/signed_folder_trust.rs"]);
 	});
 });

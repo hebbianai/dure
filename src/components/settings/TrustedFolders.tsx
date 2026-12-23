@@ -82,16 +82,16 @@ function TrustedFolder({
 					<KeepWhole
 						name={server?.name}
 						text={[
-						names.provider,
-						names.account
-							? t("agents.folderTrust.account", { account: names.account })
-							: t(OWN_LOGINS[grant.provider] ?? "agents.folderTrust.ownLogin", {
-									where: trustPlace(server?.name),
-								}),
-						...(server ? [server.name] : []),
-						grant.phone
-							? t("settings.trustedFolders.onPhone", { date, phone: grant.phone.name })
-							: t("settings.trustedFolders.on", { date }),
+							names.provider,
+							names.account
+								? t("agents.folderTrust.account", { account: names.account })
+								: t(OWN_LOGINS[grant.provider] ?? "agents.folderTrust.ownLogin", {
+										where: trustPlace(server?.name),
+									}),
+							...(server ? [server.name] : []),
+							grant.phone
+								? t("settings.trustedFolders.onPhone", { date, phone: grant.phone.name })
+								: t("settings.trustedFolders.on", { date }),
 						].join(" · ")}
 					/>
 				</p>

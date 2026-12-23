@@ -105,17 +105,19 @@ function FolderQuestionCard({
 				<FolderKey className="mt-1 size-4 shrink-0 text-muted-foreground" aria-hidden />
 				<div className="min-w-0 flex-1">
 					<h2 id={titleId} className="text-base font-semibold">
-						{question.accountGone
-							? t("agents.folderTrust.goneTitle", { agent })
-							: names.server
-								? <KeepWhole
-										text={t("agents.folderTrust.titleOnServer", {
-											provider: names.provider,
-											server: names.server,
-										})}
-										name={names.server}
-									/>
-								: t("agents.folderTrust.title", { provider: names.provider })}
+						{question.accountGone ? (
+							t("agents.folderTrust.goneTitle", { agent })
+						) : names.server ? (
+							<KeepWhole
+								text={t("agents.folderTrust.titleOnServer", {
+									provider: names.provider,
+									server: names.server,
+								})}
+								name={names.server}
+							/>
+						) : (
+							t("agents.folderTrust.title", { provider: names.provider })
+						)}
 					</h2>
 					{question.accountGone && names.server && (
 						<p className="text-meta break-words text-muted-foreground">
@@ -273,7 +275,11 @@ export function FolderQuestionCorner({
 	if (hidden || !first) return null;
 	return (
 		<div className="fixed right-5 bottom-5 z-[100] w-[min(24rem,calc(100vw-2.5rem))]">
-			<FolderQuestionCard key={`${first.server ?? ""} ${first.operationId} ${first.folder}`} question={first} waiting={waiting} />
+			<FolderQuestionCard
+				key={`${first.server ?? ""} ${first.operationId} ${first.folder}`}
+				question={first}
+				waiting={waiting}
+			/>
 		</div>
 	);
 }

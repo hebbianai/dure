@@ -11,7 +11,7 @@ import {
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { phoneServers } from "@/lib/settings/serverPhones";
 import { useStore } from "@/store";
-import type { Agent } from "@/types";
+import type { AccountProfile, Agent } from "@/types";
 
 /** The most questions the app takes names for at once. */
 const MAX_NAMED = 64;
@@ -25,7 +25,10 @@ export function useFolderTrustNames(
 	scope: Pick<FolderTrustScope, "provider" | "account">,
 	server?: string,
 ) {
-	return folderTrustNames(scope, useStore((state) => (server ? NOT_LISTED : state.accounts)));
+	return folderTrustNames(
+		scope,
+		useStore((state) => (server ? NOT_LISTED : state.accounts)),
+	);
 }
 
 /** The Agent that asked for the start: by its ID while the app doesn't list

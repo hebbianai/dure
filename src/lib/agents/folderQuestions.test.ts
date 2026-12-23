@@ -1,11 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FolderQuestion } from "@/lib/ipc/dureFolderQuestions";
-import { answerFolderQuestion, folderTrustNames, trustedOutcome, waitingSchedules } from "./folderQuestions";
+import {
+	answerFolderQuestion,
+	folderTrustNames,
+	trustedOutcome,
+	waitingSchedules,
+} from "./folderQuestions";
 
 const ipc = vi.hoisted(() => ({
 	give: vi.fn(async (_question: unknown, _replace: boolean) => undefined),
 	settle: vi.fn(
-		async ({ operationId }: { operationId: string }, _outcome: string): Promise<Record<string, unknown>> => ({
+		async (
+			{ operationId }: { operationId: string },
+			_outcome: string,
+		): Promise<Record<string, unknown>> => ({
 			state: "succeeded",
 			plan: { agentId: `agent-of-${operationId}` },
 		}),
@@ -104,7 +112,9 @@ describe("the person's answer to a folder question", () => {
 	it("has a server ask again about a folder that changed since", async () => {
 		ipc.give.mockRejectedValueOnce({ code: "folder_trust_folder_changed", message: "changed" });
 		const own = question({ server: "build-box" });
-		await expect(answerFolderQuestion(own, true, [own])).resolves.toEqual({ kind: "folder_changed" });
+		await expect(answerFolderQuestion(own, true, [own])).resolves.toEqual({
+			kind: "folder_changed",
+		});
 		expect(ipc.settle.mock.calls).toEqual([[own, "go_on"]]);
 	});
 
@@ -123,7 +133,9 @@ describe("the person's answer to a folder question", () => {
 			state: "retry_required",
 			recovery: { error_code: "agent_spawn_waiting_for_folder_trust" },
 		});
-		await expect(answerFolderQuestion(own, true, [own])).resolves.toEqual({ kind: "still_untrusted" });
+		await expect(answerFolderQuestion(own, true, [own])).resolves.toEqual({
+			kind: "still_untrusted",
+		});
 		ipc.settle.mockResolvedValueOnce({ state: "failed" });
 		await expect(answerFolderQuestion(own, true, [own])).resolves.toEqual({ kind: "failed" });
 	});
@@ -134,8 +146,14 @@ describe("what the card names", () => {
 		const accounts = [
 			{ id: "1", provider: "antigravity" as const, name: "Work", dir: "/dure/accounts/agy-1" },
 		];
-		expect(folderTrustNames({ provider: "antigravity", account: "agy-1" }, accounts).account).toBe("Work");
-		expect(folderTrustNames({ provider: "antigravity", account: "agy-2" }, accounts).account).toBe("agy-2");
-		expect(folderTrustNames({ provider: "antigravity", account: null }, accounts).account).toBeUndefined();
+		expect(folderTrustNames({ provider: "antigravity", account: "agy-1" }, accounts).account).toBe(
+			"Work",
+		);
+		expect(folderTrustNames({ provider: "antigravity", account: "agy-2" }, accounts).account).toBe(
+			"agy-2",
+		);
+		expect(
+			folderTrustNames({ provider: "antigravity", account: null }, accounts).account,
+		).toBeUndefined();
 	});
 });
