@@ -812,6 +812,83 @@ async fn a_scheduled_run_ends_when_the_person_does_not_trust_its_folder() {
     assert!(on.launcher.requests().is_empty());
 }
 
+/// One more run would only ask the same.
+#[tokio::test]
+async fn a_run_asked_for_by_hand_stays_queued_behind_one_that_waits() {
+    let on = untrusting().await;
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    let run = scheduled(&on).await;
+    let store = &state.store;
+    let by_hand = store.run_schedule_once(&run.schedule_id, 1, "by-hand", 130_000);
+    by_hand.await.unwrap();
+    let runs = ran(state, 130_000).await;
+    assert_eq!(runs[0].idempotency_key, "by-hand");
+    assert_eq!(runs[0].operation_id, None);
+    assert_eq!(questions(state).await.len(), 1);
+}
+
+/// The record of a start says how it stands, also where a new one couldn't be
+/// made any more.
+#[tokio::test]
+async fn a_scheduled_run_whose_project_is_gone_can_still_be_ended() {
+    let on = untrusting().await;
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    scheduled(&on).await;
+    fs::remove_file(&state.projects_catalog_path).unwrap();
+    let waits = ran(state, 180_000).await;
+    assert_eq!(waits.len(), 1);
+    assert_eq!(
+        waits[0].launch_state,
+        dure_app::ScheduleLaunchStateV1::Pending,
+        "{waits:?}"
+    );
+    settle(state, &questions(state).await[0], "end")
+        .await
+        .unwrap();
+    let ended = ran(state, 120_000).await;
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0].error_code.as_deref(), Some(DECLINED), "{ended:?}");
+}
+
+/// A Chat that runs is not refused for its folder once no app is there.
+#[tokio::test]
+async fn a_scheduled_chat_that_started_is_not_refused_afterwards() {
+    let on = untrusting_chat(None).await;
+    let state = &on.state;
+    let app = state.folder_questions.changes().feed();
+    let run = scheduled(&on).await;
+    let asked = questions(state).await;
+    on.given.store(true, Ordering::SeqCst);
+    settle(state, &asked[0], "go_on").await.unwrap();
+    let start = cut_off(state, &run.idempotency_key).await;
+    let dure_app::AgentSpawnRecoveryDirectiveV1::InspectBeforeRetry { attempt, .. } =
+        start.recovery
+    else {
+        panic!("the launch is under way: {start:?}")
+    };
+    let chat = state
+        .store
+        .agent_interaction_for_agent(&start.plan.agent_id);
+    let started = dure_app::AgentSpawnJournalEventBodyV1::StageCommitted {
+        attempt,
+        evidence: dure_app::AgentSpawnStageEvidenceV1::StructuredLaunch {
+            binding: chat.await.unwrap().unwrap(),
+        },
+    };
+    agent_spawn_apply::append(&state.store, &start, started)
+        .await
+        .unwrap();
+    on.given.store(false, Ordering::SeqCst);
+    drop(app);
+    let after = ran(state, 120_000).await;
+    assert_ne!(
+        after[0].error_code.as_deref(),
+        Some("schedule_claude_project_trust_required")
+    );
+}
+
 /// A run is left alone while the answer moves it on, and one whose going on
 /// broke off goes on with the next tick.
 #[tokio::test]

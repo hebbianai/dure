@@ -55,8 +55,9 @@ async fn waits_for_person(state: &ServiceState, occurrence: &ScheduleOccurrenceR
     let Some(Ok(operation)) = operation else {
         return false;
     };
-    let receipt = state.store.agent_spawn_receipt(&operation).await;
-    receipt.is_ok_and(|receipt| receipt.as_ref().is_some_and(crate::folder_questions::waits))
+    crate::folder_questions::standing(state, &operation)
+        .await
+        .is_ok_and(|(standing, _)| standing != crate::folder_questions::Standing::Settled)
 }
 
 async fn runtime(

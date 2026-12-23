@@ -8,9 +8,10 @@ use dure_app::{
     AGENT_SPAWN_SCHEMA_VERSION_V1, AgentExecutionProfileV1, AgentSpawnEffortSelectionV1,
     AgentSpawnInteractionPreferenceV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1,
     AgentSpawnModelSelectionV1, AgentSpawnPermissionModeV1, AgentSpawnPromptDigestV1,
-    OperationIdV1, ProjectIdV1, ProviderIdV1, ProviderLaunchPermissionOverrideV1,
-    SCHEDULE_SCHEMA_VERSION_V1, ScheduleDeleteRequestV1, ScheduleIdV1, ScheduleOccurrenceRecordV2,
-    SchedulePutRequestV1, ScheduleRecordV1, ScheduleRunTemplateV1, ScheduleWorkspacePolicyV1,
+    AgentSpawnStageV1, OperationIdV1, ProjectIdV1, ProviderIdV1,
+    ProviderLaunchPermissionOverrideV1, SCHEDULE_SCHEMA_VERSION_V1, ScheduleDeleteRequestV1,
+    ScheduleIdV1, ScheduleOccurrenceRecordV2, SchedulePutRequestV1, ScheduleRecordV1,
+    ScheduleRunTemplateV1, ScheduleWorkspacePolicyV1,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -363,6 +364,10 @@ pub(crate) async fn tick(
     let mut waiting = BTreeSet::new();
     for (occurrence, template) in pending {
         let schedule_id = occurrence.schedule_id.clone();
+        // Another run would only ask the person the same.
+        if waiting.contains(&schedule_id) && occurrence.operation_id.is_none() {
+            continue;
+        }
         if execute_occurrence(state, occurrence, template, observed_at_ms).await
             == Execution::WaitsForPerson
         {
@@ -377,7 +382,6 @@ pub(crate) async fn tick(
         .await
         .map_err(schedule_store_error)?;
     for schedule in schedules {
-        // Another run would only ask the person the same.
         if !schedule.enabled
             || waiting.contains(&schedule.schedule_id)
             || !is_due(&schedule, minute_ms)?
@@ -461,7 +465,15 @@ pub(super) async fn execute_occurrence(
         "permissionOverride": permission_override,
         "promptDigest": AgentSpawnPromptDigestV1::sha256(&template.prompt),
     });
-    let outcome = spawn_occurrence(state, authority, preview_body, template.prompt).await;
+    // Once bound, its start's own record says where it stands, also after its
+    // account or project is gone.
+    let bound = occurrence.operation_id.clone().map(OperationIdV1::new);
+    let outcome = match bound {
+        Some(Ok(operation_id)) => {
+            go_on_with_occurrence(state, authority, operation_id, template.prompt).await
+        }
+        _ => spawn_occurrence(state, authority, preview_body, template.prompt).await,
+    };
 
     let completed_at_ms = now_ms().unwrap_or(observed_at_ms);
     let completion = match outcome {
@@ -513,53 +525,6 @@ async fn spawn_occurrence(
     )
     .map_err(|_| (None, "schedule_run_receipt_invalid".to_string()))?;
     let operation_id = receipt.operation_id.clone();
-    let failed = |code: String| (Some(operation_id.clone()), code);
-    let (question, receipt) = folder_questions::standing(state, &operation_id)
-        .await
-        .map_err(failed)?;
-    if question == Standing::Undecided {
-        return Ok(None);
-    }
-    let nobody_to_ask = state
-        .folder_questions
-        .hold(state, &receipt)
-        .await
-        .map_err(failed)?
-        == FolderHold::Nowhere;
-    // An unattended launch must not sit at an unseen folder-trust dialog. Where
-    // no app can ask the person, reuse the selected profile's existing
-    // decisions; never write an approval.
-    // A replay of an already launched occurrence retains its original evidence.
-    if nobody_to_ask
-        && receipt.terminal_code.is_none()
-        && receipt.plan.request.provider_id.as_str() == "claude"
-        && !receipt.completed.iter().any(|stage| {
-            matches!(
-                stage.evidence,
-                dure_app::AgentSpawnStageEvidenceV1::RuntimeLaunch { .. }
-            )
-        })
-    {
-        let catalog = projects_catalog(state)
-            .await
-            .map_err(|error| (Some(operation_id.clone()), error))?;
-        let project = catalog
-            .project(receipt.plan.request.project_id.as_str())
-            .ok_or_else(|| {
-                (
-                    Some(operation_id.clone()),
-                    "schedule_project_not_found".into(),
-                )
-            })?;
-        state
-            .credential_profiles
-            .check_unattended_claude_workspace(
-                &receipt.plan.request.execution_profile,
-                project.root(),
-            )
-            .await
-            .map_err(|error| (Some(operation_id.clone()), error))?;
-    }
     state
         .store
         .bind_schedule_spawn(&receipt.plan.request.idempotency_key, operation_id.as_str())
@@ -570,6 +535,55 @@ async fn spawn_occurrence(
                 "schedule_spawn_binding_failed".into(),
             )
         })?;
+    go_on_with_occurrence(state, authority, operation_id, prompt).await
+}
+
+/// The same for one whose start is recorded.
+async fn go_on_with_occurrence(
+    state: &ServiceState,
+    authority: BackendRequestAuthority,
+    operation_id: OperationIdV1,
+    prompt: String,
+) -> Result<Option<OperationIdV1>, (Option<OperationIdV1>, String)> {
+    let failed = |code: String| (Some(operation_id.clone()), code);
+    let (question, receipt) = folder_questions::standing(state, &operation_id)
+        .await
+        .map_err(failed)?;
+    if question == Standing::Undecided {
+        return Ok(None);
+    }
+    let hold = state
+        .folder_questions
+        .hold(state, &receipt)
+        .await
+        .map_err(failed)?;
+    // An unattended launch must not sit at an unseen folder-trust dialog. Where
+    // no app can ask the person, reuse the selected profile's existing
+    // decisions; never write an approval.
+    // A replay of an already launched occurrence retains its original evidence.
+    if hold == FolderHold::Nowhere
+        && receipt.plan.request.provider_id.as_str() == "claude"
+        && receipt.terminal_code.is_none()
+        && !receipt.completed.iter().any(|stage| {
+            matches!(
+                stage.evidence.stage(),
+                AgentSpawnStageV1::RuntimeLaunch | AgentSpawnStageV1::StructuredLaunch
+            )
+        })
+    {
+        let catalog = projects_catalog(state).await.map_err(failed)?;
+        let project = catalog
+            .project(receipt.plan.request.project_id.as_str())
+            .ok_or_else(|| failed("schedule_project_not_found".into()))?;
+        state
+            .credential_profiles
+            .check_unattended_claude_workspace(
+                &receipt.plan.request.execution_profile,
+                project.root(),
+            )
+            .await
+            .map_err(failed)?;
+    }
     let applied = apply_agent_spawn_in(
         state,
         &authority,
@@ -580,7 +594,7 @@ async fn spawn_occurrence(
             expected_last_sequence: receipt.last_sequence,
             prompt: Some(prompt),
         },
-        UntrustedFolder::Ask,
+        UntrustedFolder::Decided(hold),
     )
     .await;
     let applied = match applied {

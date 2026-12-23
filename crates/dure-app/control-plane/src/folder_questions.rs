@@ -69,10 +69,12 @@ impl FolderHold {
 }
 
 /// What a start does in a folder its provider doesn't trust.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum UntrustedFolder {
     /// Waits for the person's answer, where an app can ask them.
     Ask,
+    /// The same, where whoever makes the start has looked already.
+    Decided(FolderHold),
     /// Launches, and the provider asks in its own dialog.
     Launch,
 }
