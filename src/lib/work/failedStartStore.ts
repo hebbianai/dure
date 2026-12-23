@@ -1,0 +1,69 @@
+// The failed starts of Work's rows, by row key. The main window's listing
+// reads them (`workAgentListing.ts`); the row, its menu and the line over the
+// conversation's box show the same one and run its two ways out.
+import { create } from "zustand";
+import { errorMessage } from "@/lib/payloadGuards";
+import { showErrorToast } from "@/lib/toast";
+import { type FailedStart, removeStart, retryStart } from "@/lib/work/failedStart";
+
+interface FailedStartState {
+	readonly starts: ReadonlyMap<string, FailedStart>;
+	/** Rows whose start is being tried again or removed. */
+	readonly busy: ReadonlySet<string>;
+	/** The row whose removal the person is asked to confirm. */
+	readonly confirming: string | null;
+	/** Rows to read again now. */
+	readonly again: { readonly key: string } | null;
+	keep(key: string, start: FailedStart | undefined): void;
+	ask(key: string | null): void;
+	/** Goes on with the row's start, on the backend `profile`. */
+	retry(key: string, profile: string): Promise<void>;
+	/** Ends the row's start; whether it did. */
+	remove(key: string): Promise<boolean>;
+}
+
+/** The failed start a row shows. One whose agent is listed after all has none,
+ * before the listing reads it again. */
+export function useFailedStart(row: { readonly key: string; readonly agent?: unknown }): FailedStart | undefined {
+	return useFailedStarts((state) => (row.agent ? undefined : state.starts.get(row.key)));
+}
+
+export const useFailedStarts = create<FailedStartState>()((set, get) => {
+	const run = async (key: string, act: (start: FailedStart) => Promise<void>): Promise<boolean> => {
+		const start = get().starts.get(key);
+		if (!start || get().busy.has(key)) return false;
+		set(({ busy }) => ({ busy: new Set(busy).add(key) }));
+		try {
+			await act(start);
+			return true;
+		} catch (cause) {
+			showErrorToast(errorMessage(cause));
+			return false;
+		} finally {
+			set(({ busy }) => ({ busy: new Set([...busy].filter((each) => each !== key)), again: { key } }));
+		}
+	};
+	return {
+		starts: new Map(),
+		busy: new Set(),
+		confirming: null,
+		again: null,
+		keep: (key, start) =>
+			set(({ starts, confirming }) => {
+				if (!start && !starts.has(key)) return {};
+				const next = new Map(starts);
+				if (start) next.set(key, start);
+				else next.delete(key);
+				return { starts: next, confirming: !start && confirming === key ? null : confirming };
+			}),
+		ask: (confirming) => set({ confirming }),
+		retry: async (key, profile) => {
+			await run(key, (start) => retryStart(profile, start));
+		},
+		remove: async (key) => {
+			const removed = await run(key, removeStart);
+			if (removed) get().keep(key, undefined);
+			return removed;
+		},
+	};
+});

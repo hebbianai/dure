@@ -132,12 +132,13 @@ enum Unredeemed {
     /// code. One answer for every reason: a stranger learns nothing from it.
     Refused,
     /// This hub could not do it. The code is as good as before.
-    Failed(IdentityError),
+    Failed,
 }
 
 impl From<IdentityError> for Unredeemed {
-    fn from(error: IdentityError) -> Self {
-        Self::Failed(error)
+    /// The registry reported why.
+    fn from(_: IdentityError) -> Self {
+        Self::Failed
     }
 }
 
@@ -382,10 +383,7 @@ pub(super) fn serve(
             let _ = tls.flush();
             return;
         }
-        Err(Unredeemed::Failed(error)) => {
-            eprintln!("[hub] Could not register the phone that redeemed a pairing code: {error}");
-            return;
-        }
+        Err(Unredeemed::Failed) => return,
     };
     if listener::write_ack(&mut tls, &device).is_err() {
         return;

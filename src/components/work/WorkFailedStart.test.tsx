@@ -1,0 +1,102 @@
+// @vitest-environment jsdom
+
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { WorkRow } from "@/components/work/useWorkConversations";
+import { t } from "@/lib/i18n";
+import type { FailedStart } from "@/lib/work/failedStart";
+
+const calls = vi.hoisted(() => ({ retry: vi.fn(), remove: vi.fn(), change: vi.fn(), toast: vi.fn() }));
+vi.mock("@/lib/work/failedStart", () => ({ retryStart: calls.retry, removeStart: calls.remove }));
+vi.mock("@/lib/work/workListActions", () => ({ changeWorkRow: calls.change }));
+vi.mock("@/lib/toast", () => ({ showErrorToast: calls.toast }));
+vi.mock("@/lib/team/direct/appDirectConversations", () => {
+	const state = { rows: [], sources: [] };
+	return { directConversations: () => ({ subscribe: () => () => {}, getState: () => state }) };
+});
+
+import { WorkFailedStart } from "@/components/work/WorkFailedStart";
+import { useFailedStarts } from "@/lib/work/failedStartStore";
+
+const row = { key: "row", waits: true, direct: { conversation: "dm-a", source: { profile: "local" } } } as unknown as WorkRow;
+const start = {
+	agentId: "agent-a", name: "review", operationId: "start-a",
+	step: { stage: "structured_launch", errorCode: "host_failed", providerId: "claude" },
+} as FailedStart;
+const shows = () => render(<WorkFailedStart row={row} name="review" line={<p>agent line</p>} />);
+const press = (key: string) => fireEvent.click(screen.getByRole("button", { name: t(key) }));
+const question = () => screen.queryByRole("alertdialog", { name: t("work.failedStart.removeQuestion", { name: "review" }) });
+
+beforeEach(() => useFailedStarts.setState({ ...useFailedStarts.getInitialState(), starts: new Map([["row", start]]) }, true));
+afterEach(() => {
+	cleanup();
+	for (const call of Object.values(calls)) call.mockReset();
+});
+
+describe("the line of a start that failed (#3532)", () => {
+	it("says why in place of what the agent does", () => {
+		shows();
+		expect(screen.queryByText("agent line")).toBeNull();
+		expect(screen.getByRole("status").textContent).toContain(t("agents.startFailure.chatHere", { provider: "Claude Code" }));
+	});
+
+	it("leaves every other conversation its line", () => {
+		useFailedStarts.setState({ starts: new Map() });
+		shows();
+		expect(screen.getByText("agent line")).toBeTruthy();
+	});
+
+	it("shows nothing of it once the agent is listed", () => {
+		render(<WorkFailedStart row={{ ...row, agent: {} } as WorkRow} name="review" line={<p>agent line</p>} />);
+		expect(screen.getByText("agent line")).toBeTruthy();
+	});
+
+	it("offers only Remove for one that nothing can go on with", () => {
+		useFailedStarts.setState({ starts: new Map([["row", { ...start, step: undefined, onlyRemove: true }]]) });
+		shows();
+		expect(screen.getByText(t("work.failedStart.onlyRemove"))).toBeTruthy();
+		expect(screen.queryByRole("button", { name: t("common.retry") })).toBeNull();
+		expect(screen.getByRole("button", { name: t("common.remove") })).toBeTruthy();
+	});
+
+	it("tries again on the row's backend, once", async () => {
+		calls.retry.mockReturnValue(new Promise(() => {}));
+		shows();
+		press("common.retry");
+		press("common.retry");
+		expect(calls.retry).toHaveBeenCalledExactlyOnceWith("local", start);
+	});
+
+	it("asks before it removes, then hides the row", async () => {
+		calls.remove.mockResolvedValue(undefined);
+		shows();
+		press("common.remove");
+		expect(calls.remove).not.toHaveBeenCalled();
+		press("common.cancel");
+		expect(question()).toBeNull();
+		press("common.remove");
+		expect(question()).not.toBeNull();
+		press("common.remove");
+		await waitFor(() => expect(calls.change).toHaveBeenCalledExactlyOnceWith({ ...row, startWaits: false }, { operation: "hide" }));
+		expect(useFailedStarts.getState().starts.size).toBe(0);
+	});
+
+	it("says so when the row of a removed one can't be hidden", async () => {
+		calls.remove.mockResolvedValue(undefined);
+		calls.change.mockRejectedValue(new Error("unsent words"));
+		shows();
+		press("common.remove");
+		press("common.remove");
+		await waitFor(() => expect(calls.toast).toHaveBeenCalledWith(t("work.row.saveFailed")));
+	});
+
+	it("keeps the row and says why when it can't be removed", async () => {
+		calls.remove.mockRejectedValue(new Error("a session is there"));
+		shows();
+		press("common.remove");
+		press("common.remove");
+		await waitFor(() => expect(calls.toast).toHaveBeenCalledWith("a session is there"));
+		expect(calls.change).not.toHaveBeenCalled();
+		expect(useFailedStarts.getState().starts.get("row")).toBe(start);
+	});
+});

@@ -63,6 +63,9 @@ fn named_dialog(state: &AgentRuntimeStateProjection) -> Option<Option<&String>> 
 struct WaitFacts {
     /// A dialog holds the keys and is due (`terminal_dialog`).
     dialog_due: bool,
+    /// That dialog is the confirmation of a sign-in (`SignInConfirmation`),
+    /// which no other fact shows.
+    sign_in_confirmation: bool,
     /// A first-run question the provider is silent behind is due
     /// (`first_run_prompt`).
     first_run_prompt_due: bool,
@@ -71,7 +74,11 @@ struct WaitFacts {
 }
 
 /// The wait the Host raises over `observed`, if any. A provider attention is
-/// always its own. A dialog holds the keys whatever the turn does, so it
+/// always its own, except that a failed turn left the provider at its prompt:
+/// a confirmation of a sign-in the person ran there holds the keys over it. A
+/// dialog the program itself reports is not raised over that failure, which
+/// would hide why the turn failed: every view reads it beside the failure, from
+/// the program's status. A dialog holds the keys whatever the turn does, so it
 /// comes first. Held prompts wait on the person only once the agent's prompt
 /// would take them: it waits there, or its turn ended beside background work
 /// (`background_work`). While a turn works, its messages would wait for the
@@ -81,9 +88,12 @@ fn raised_reason(
     observed: &AgentRuntimeStateProjection,
     facts: WaitFacts,
 ) -> Option<AgentInputReason> {
-    if observed.lifecycle != AgentRuntimeLifecycle::Running
-        || observed.attention != AgentRuntimeAttention::None
-    {
+    let takes_a_wait = match observed.attention {
+        AgentRuntimeAttention::None => true,
+        AgentRuntimeAttention::Error => facts.sign_in_confirmation,
+        AgentRuntimeAttention::InputRequired | AgentRuntimeAttention::ApprovalRequired => false,
+    };
+    if observed.lifecycle != AgentRuntimeLifecycle::Running || !takes_a_wait {
         return None;
     }
     if facts.dialog_due {
@@ -104,9 +114,9 @@ fn raised_reason(
 }
 
 /// `observed` as published. A raised wait is a person-wait at the prompt, so
-/// it reads as waiting, without background work or progress, and keeps the
-/// attention identity it was raised with until it ends or its reason
-/// changes.
+/// it reads as waiting, without background work, progress or the failure it
+/// may stand over, and keeps the attention identity it was raised with until
+/// it ends or its reason changes.
 fn present(
     observed: &AgentRuntimeStateProjection,
     previous: Option<&AgentRuntimeStateProjection>,
@@ -126,6 +136,7 @@ fn present(
         attention_id: Some(attention_id),
         background_work: false,
         scheduled_only: false,
+        turn_failure: None,
         input_reason: Some(reason),
         ..observed.clone()
     }
@@ -135,6 +146,7 @@ impl TerminalReplay {
     fn wait_facts(&self, now: Instant) -> WaitFacts {
         WaitFacts {
             dialog_due: self.terminal_dialog_due(now),
+            sign_in_confirmation: self.sign_in_confirmation_holds_keys(),
             first_run_prompt_due: self.first_run_prompt_due(now),
             held_prompts_due: self.held_prompts_due(now),
         }
@@ -144,7 +156,8 @@ impl TerminalReplay {
     /// one is due, and returns what was published. Every change to the
     /// observed projection goes through here, so the published one never
     /// lags it. A new attention identity means nobody has typed since it was
-    /// raised.
+    /// raised. A wait raised over a failed turn is no new one for that: the
+    /// failure still stands behind it, so its keys go on counting.
     pub(super) fn publish_agent_runtime_state(
         &mut self,
         now: Instant,
@@ -156,9 +169,12 @@ impl TerminalReplay {
             previous,
             raised_reason(observed, self.wait_facts(now)),
         );
-        if previous.and_then(|previous| previous.attention_id.as_ref())
-            != published.attention_id.as_ref()
-        {
+        let counted_for = observed
+            .attention_id
+            .as_ref()
+            .or(published.attention_id.as_ref());
+        if self.keys_counted_for.as_ref() != counted_for {
+            self.keys_counted_for = counted_for.cloned();
             self.keys_since_raised = KeysSinceRaised::default();
         }
         self.follow_answerable_dialog(now, true);
@@ -277,21 +293,25 @@ mod tests {
 
     const DIALOG: WaitFacts = WaitFacts {
         dialog_due: true,
+        sign_in_confirmation: false,
         first_run_prompt_due: false,
         held_prompts_due: None,
     };
     const FIRST_RUN: WaitFacts = WaitFacts {
         dialog_due: false,
+        sign_in_confirmation: false,
         first_run_prompt_due: true,
         held_prompts_due: None,
     };
     const HELD: WaitFacts = WaitFacts {
         dialog_due: false,
+        sign_in_confirmation: false,
         first_run_prompt_due: false,
         held_prompts_due: Some(PromptsHeldBy::UnsentText),
     };
     const OPENED: WaitFacts = WaitFacts {
         dialog_due: false,
+        sign_in_confirmation: false,
         first_run_prompt_due: false,
         held_prompts_due: Some(PromptsHeldBy::OpenedByEnter),
     };
@@ -340,6 +360,7 @@ mod tests {
                 &idle,
                 WaitFacts {
                     dialog_due: true,
+                    sign_in_confirmation: false,
                     first_run_prompt_due: false,
                     held_prompts_due: Some(PromptsHeldBy::UnsentText),
                 }
@@ -401,6 +422,27 @@ mod tests {
                     "{attention:?} is the provider's own"
                 );
             }
+        }
+        let confirmation = WaitFacts {
+            sign_in_confirmation: true,
+            ..DIALOG
+        };
+        for (attention, raised) in [
+            (
+                AgentRuntimeAttention::Error,
+                Some(AgentInputReason::TerminalDialog),
+            ),
+            (AgentRuntimeAttention::InputRequired, None),
+            (AgentRuntimeAttention::ApprovalRequired, None),
+        ] {
+            assert_eq!(
+                raised_reason(
+                    &observed(AgentRuntimeActivity::Waiting, attention),
+                    confirmation
+                ),
+                raised,
+                "{attention:?}: only a failed turn left the prompt a sign-in is run at"
+            );
         }
         let exited = AgentRuntimeStateProjection {
             lifecycle: AgentRuntimeLifecycle::Exited,

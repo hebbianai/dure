@@ -218,7 +218,8 @@ impl AccountUsageCollector {
         let (claude_changed, claude_persisted) = self.shared.claude.sync(claude);
         let (antigravity_changed, antigravity_persisted) =
             self.shared.antigravity.sync(antigravity);
-        // A schedule that just started checks its catalog first anyway.
+        // A schedule that just started goes from this catalog and the file's
+        // readings anyway.
         if !self.start() {
             if codex_changed {
                 self.shared.codex.wake();

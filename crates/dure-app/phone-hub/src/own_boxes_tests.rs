@@ -3,6 +3,7 @@
 //! names resolve nowhere: nothing here dials.
 
 use super::*;
+use crate::trouble::{TerminalStep, take_reported};
 use std::fs;
 use std::process::Command;
 
@@ -322,7 +323,10 @@ fn a_box_nothing_is_known_of_or_with_a_password_is_never_dialed() {
         );
         listed
     };
+    let _ = take_reported();
     assert_eq!(why(None), Unreached::NotTold.to_string());
+    let not_told = HubTrouble::Terminal(TerminalStep::OtherHost(Some("not_told")));
+    assert_eq!(take_reported(), [(not_told, None)]);
     let password = BoxAccess {
         id: "build".into(),
         login: BoxLogin::Password,

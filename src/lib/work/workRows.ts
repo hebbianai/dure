@@ -19,7 +19,8 @@ import {
 	workRowName,
 } from "@/lib/work/conversationList";
 import { workListAgents } from "@/lib/work/workListAgents";
-import { workNeedsPerson } from "@/lib/work/workNeedsPerson";
+import { useFailedStarts } from "@/lib/work/failedStartStore";
+import { waitingStarts, workNeedsPerson } from "@/lib/work/workNeedsPerson";
 import { startedRowKey, useWorkNewStore } from "@/lib/work/workNewStore";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -44,6 +45,7 @@ export function readWorkConversationList(
 		),
 		directs,
 		startedRowKey(useWorkNewStore.getState()),
+		waitingStarts(useFailedStarts.getState().starts, directs, state.agents),
 	);
 }
 
@@ -52,6 +54,7 @@ let workNeedsCache: {
 	rows?: readonly DirectConversation[];
 	sources?: DirectConversationsState["sources"];
 	agents?: readonly Agent[];
+	starts?: ReturnType<typeof useFailedStarts.getState>["starts"];
 	value?: NeedsPersonMap;
 } = {};
 
@@ -68,13 +71,15 @@ export function readWorkNeedsPerson(): NeedsPersonMap {
 	const needs = readNeedsPerson();
 	const { rows, sources } = directConversations().getState();
 	const { agents } = useStore.getState();
+	const { starts } = useFailedStarts.getState();
 	const cache = workNeedsCache;
 	if (
 		cache.value &&
 		cache.needs === needs &&
 		cache.rows === rows &&
 		cache.sources === sources &&
-		cache.agents === agents
+		cache.agents === agents &&
+		cache.starts === starts
 	)
 		return cache.value;
 	const said = new Set(rows.map((row) => row.source.profile));
@@ -86,10 +91,10 @@ export function readWorkNeedsPerson(): NeedsPersonMap {
 	);
 	const notRead = (profile: string) => (told.has(profile) ? !read.has(profile) : read.size === 0);
 	const unread = new Set(agents.filter((agent) => notRead(agentBackendProfileId(agent))).map((agent) => agent.id));
-	const next = workNeedsPerson(needs, rows, unread);
+	const next = workNeedsPerson(needs, rows, unread, waitingStarts(starts, rows, agents));
 	// The conversations are read again with every change of the list.
 	const value = workNeedsCache.value && sameNeedsPersonMap(workNeedsCache.value, next) ? workNeedsCache.value : next;
-	workNeedsCache = { needs, rows, sources, agents, value };
+	workNeedsCache = { needs, rows, sources, agents, starts, value };
 	return value;
 }
 
