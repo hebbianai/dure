@@ -404,6 +404,22 @@ fn an_enter_away_from_the_prompt_waits_for_the_one_the_host_knows() {
 /// before any typed turn has shown the Host the prompt (#3757).
 #[test]
 fn an_enter_in_a_startup_panel_releases_messages_at_the_first_empty_prompt() {
+    startup_panel(Navigation::Direct);
+}
+
+#[test]
+fn arrows_in_a_startup_panel_leave_no_draft_at_the_first_empty_prompt() {
+    startup_panel(Navigation::BeforeEnter);
+    startup_panel(Navigation::BetweenEscapes);
+}
+
+enum Navigation {
+    Direct,
+    BeforeEnter,
+    BetweenEscapes,
+}
+
+fn startup_panel(navigation: Navigation) {
     use crate::local_protocol::{AgentRuntimeActivity, AgentRuntimeAttention};
 
     let replay = TerminalReplay::new(fence(), 30, 100, TerminalReplayLimits::default()).unwrap();
@@ -414,6 +430,9 @@ fn an_enter_in_a_startup_panel_releases_messages_at_the_first_empty_prompt() {
         &mut replay,
         AgentRuntimeObservation::working(AgentRuntimeStateSource::ProviderEvent),
     );
+    if matches!(navigation, Navigation::BeforeEnter) {
+        presses_uncounted_key(&mut replay);
+    }
     presses_enter(&mut replay);
     draws(
         &mut replay,
@@ -421,6 +440,9 @@ fn an_enter_in_a_startup_panel_releases_messages_at_the_first_empty_prompt() {
     );
     replay.record_controller_interrupt_request().unwrap();
     draws(&mut replay, list);
+    if matches!(navigation, Navigation::BetweenEscapes) {
+        presses_uncounted_key(&mut replay);
+    }
     replay
         .apply_agent_state_report(state_report(
             AgentRuntimeActivity::Waiting,
@@ -453,6 +475,7 @@ fn an_enter_in_a_startup_panel_releases_messages_at_the_first_empty_prompt() {
     assert!(holds(&replay), "a transient prompt is not enough");
     ticks_from(&mut replay, back + TURNLESS_SUBMIT_SETTLE, LONG);
     assert!(!holds(&replay), "the panel closed");
+    assert!(!replay.has_unsubmitted_controller_draft());
     assert_eq!(published(&replay), NOTHING_HELD);
     assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
 }

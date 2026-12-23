@@ -125,7 +125,10 @@ impl TerminalReplay {
     /// Keep the start of a typed line and any previously learned prompt.
     fn enter_site(&self, anchor: &LineAnchor, write: Option<SubmitWrite>) -> EnterSite {
         if write == Some(SubmitWrite::OrdinaryEnter)
-            && !self.has_pending_controller_input()
+            && self
+                .pending_controller_input
+                .unacknowledged_submit()
+                .is_none()
             && !self.line_view.knows_prompt()
             && !self.terminal.cursor_visible()
             && self.terminal.cursor_position().1 + 1 == self.terminal.size().1
@@ -240,7 +243,14 @@ impl TerminalReplay {
         let start = match &enter.pressed_at {
             Some(EnterSite::Line(anchor)) => Some(anchor),
             Some(EnterSite::HiddenCursor) => {
-                if self.has_pending_controller_input()
+                // An arrow in the panel can look like history recall. Let
+                // settle_person_enter read it at the returned line, just as
+                // at a known prompt. A submit or counted text still waits.
+                if self
+                    .pending_controller_input
+                    .unacknowledged_submit()
+                    .is_some()
+                    || self.unsent_text_holds_prompts()
                     || !self.agent_rests()
                     || !self.keys_reach_line_editor()
                     || !self.terminal.cursor_visible()
