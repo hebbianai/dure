@@ -1239,12 +1239,16 @@ impl AccountUsageReader for CountingUsage {
         directory: &'a Path,
     ) -> Result<GatedReading, &'static str> {
         use std::io::Write as _;
+        let started_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
         std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(directory.join("starts"))
             .unwrap()
-            .write_all(b"x")
+            .write_all(format!("{started_at}\n").as_bytes())
             .unwrap();
         while directory.join("hold").exists() {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -1264,9 +1268,24 @@ fn reads(directories: &[PathBuf]) -> Vec<usize> {
     counted(directories, "reads")
 }
 
+/// When each read in each of `directories` began, ended or not, in
+/// milliseconds since the epoch.
+fn started_at(directories: &[PathBuf]) -> Vec<Vec<u128>> {
+    directories
+        .iter()
+        .map(|directory| {
+            std::fs::read_to_string(directory.join("starts"))
+                .unwrap_or_default()
+                .lines()
+                .map(|line| line.parse().unwrap())
+                .collect()
+        })
+        .collect()
+}
+
 /// Reads begun in each of `directories`, ended or not.
 fn starts(directories: &[PathBuf]) -> Vec<usize> {
-    counted(directories, "starts")
+    started_at(directories).iter().map(Vec::len).collect()
 }
 
 fn counted(directories: &[PathBuf], file: &str) -> Vec<usize> {
@@ -1278,6 +1297,32 @@ fn counted(directories: &[PathBuf], file: &str) -> Vec<usize> {
                 .unwrap_or(0)
         })
         .collect()
+}
+
+/// Polls `run` until `until` holds of the reads begun in `directories`, for
+/// at most ten seconds; else fails naming `what` and the reads begun and
+/// ended.
+async fn run_until_started(
+    run: &mut std::pin::Pin<&mut impl Future<Output = ()>>,
+    directories: &[PathBuf],
+    what: &str,
+    until: impl Fn(&[usize]) -> bool,
+) {
+    let held = async {
+        while !until(&starts(directories)) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        _ = run.as_mut() => unreachable!(),
+        held = tokio::time::timeout(Duration::from_secs(10), held) => if held.is_err() {
+            panic!(
+                "{what}: begun {:?}, ended {:?}",
+                starts(directories),
+                reads(directories)
+            );
+        },
+    }
 }
 
 /// A counting provider with one account in each of `names`.
@@ -1487,23 +1532,22 @@ async fn a_rounds_reads_overlap_a_spacing_apart_and_three_at_most() {
     let providers = [&accounts.signals];
     let run = accounts.run(&providers);
     tokio::pin!(run);
-    run_until(&mut run, || starts(&directories) == [1, 0, 0, 0]).await;
-    let first = std::time::Instant::now();
-    run_until(&mut run, || starts(&directories) == [1, 1, 1, 0]).await;
-    assert!(
-        first.elapsed() >= READ_SPACING * 2 - Duration::from_millis(100),
-        "the third read began {:?} after the first",
-        first.elapsed()
-    );
+    let begun = |starts: &[usize]| starts.iter().sum::<usize>();
+    run_until_started(&mut run, &directories, "three reads", |s| begun(s) == 3).await;
+    assert_eq!(starts(&directories), [1, 1, 1, 0]);
     assert_eq!(
         reads(&directories),
         [0, 0, 0, 0],
         "every read is still held"
     );
+    let at = started_at(&directories);
+    let spacing = READ_SPACING.as_millis();
+    assert!(at[1][0] >= at[0][0] + spacing - 20, "b began {:?}", at);
+    assert!(at[2][0] >= at[1][0] + spacing - 20, "c began {:?}", at);
     run_for(&mut run, READ_SPACING + Duration::from_millis(500)).await;
     assert_eq!(starts(&directories), [1, 1, 1, 0], "three at most");
     std::fs::remove_file(directories[0].join("hold")).unwrap();
-    run_until(&mut run, || starts(&directories) == [1, 1, 1, 1]).await;
+    run_until_started(&mut run, &directories, "d once a ended", |s| s[3] == 1).await;
     for directory in &directories[1..] {
         std::fs::remove_file(directory.join("hold")).unwrap();
     }
