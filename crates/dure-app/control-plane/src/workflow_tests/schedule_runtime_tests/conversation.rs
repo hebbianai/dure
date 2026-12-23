@@ -264,11 +264,11 @@ async fn a_scheduled_chat_waiting_on_its_login_names_it_beside_the_error() {
         json!({"activity": "working", "attention": "none"})
     );
 
-    assert!(
-        chat.state
-            .agent_conversation_runtimes
-            .keep_login_failure(&chat.binding, "codex_app_server_credential_stale")
-    );
+    assert!(chat.state.agent_conversation_runtimes.keep_login_failure(
+        &chat.binding,
+        "codex_app_server_credential_stale",
+        None
+    ));
     assert_eq!(
         schedule().await,
         json!({
@@ -289,11 +289,11 @@ async fn a_scheduled_chat_waiting_on_its_login_names_it_beside_the_error() {
     );
 
     // A code that isn't an own login is never named.
-    assert!(
-        chat.state
-            .agent_conversation_runtimes
-            .keep_login_failure(&chat.binding, "managed_provider_recovery_required")
-    );
+    assert!(chat.state.agent_conversation_runtimes.keep_login_failure(
+        &chat.binding,
+        "managed_provider_recovery_required",
+        None
+    ));
     assert_eq!(
         schedule().await,
         json!({"activity": "waiting", "attention": "error"})
