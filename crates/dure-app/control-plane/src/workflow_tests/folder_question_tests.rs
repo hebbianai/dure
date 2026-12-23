@@ -395,8 +395,11 @@ async fn a_chat_in_an_untrusted_folder_waits_for_the_same_question() {
     assert!(bound.unwrap().is_some(), "{launched}");
     assert!(questions(state).await.is_empty());
 
-    // Its provider may run now, so it is not held again.
+    // Its provider may run now, so it is not held again: neither as it failed
+    // nor cut off.
     on.given.store(false, Ordering::SeqCst);
+    let failed = recorded(state, "goes-on").await;
+    assert_eq!(state.folder_questions.hold(state, &failed).await, Ok(false));
     let run = cut_off(state, "goes-on").await;
     assert_eq!(state.folder_questions.hold(state, &run).await, Ok(false));
 }

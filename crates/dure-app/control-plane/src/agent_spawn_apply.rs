@@ -230,6 +230,10 @@ async fn folder_trust_before_launch(
     workspace_root: &str,
 ) -> Result<FolderTrust, String> {
     let request = &receipt.plan.request;
+    // A cloud run works in no folder of this computer.
+    if matches!(request.worktree, AgentSpawnWorktreePolicyV1::Cloud { .. }) {
+        return Ok(FolderTrust::Launch(None));
+    }
     let (provider, profile) = (&request.provider_id, &request.execution_profile);
     let folder = Path::new(workspace_root);
     let _ = preparer

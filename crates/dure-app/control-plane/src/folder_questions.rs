@@ -10,8 +10,7 @@ use std::path::Path;
 
 use dure_app::{
     AgentIdV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1, AgentSpawnJournalStore,
-    AgentSpawnLaunchPlanV1, AgentSpawnRecoveryDirectiveV1, AgentSpawnWorktreePolicyV1,
-    HeldAgentStartV1, OperationIdV1,
+    AgentSpawnLaunchPlanV1, AgentSpawnRecoveryDirectiveV1, HeldAgentStartV1, OperationIdV1,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -70,26 +69,22 @@ impl FolderQuestions {
         state: &ServiceState,
         receipt: &AgentSpawnJournalReceiptV1,
     ) -> Result<bool, String> {
-        let cut_off = matches!(
+        let tried = matches!(
             receipt.recovery,
             AgentSpawnRecoveryDirectiveV1::InspectBeforeRetry { .. }
+                | AgentSpawnRecoveryDirectiveV1::RetryRequired { .. }
         );
-        if cut_off && !left_nothing(state, receipt).await {
+        if tried && !waits(receipt) && !left_nothing(state, receipt).await {
             return Ok(false);
         }
         let request = &receipt.plan.request;
-        // A cloud run works in no folder of this computer. In the folder Dure
-        // made for this one agent there is nothing yet to ask about; a terminal
-        // there would stop at its provider's own dialog instead.
+        // In the folder Dure made for this one Chat there is nothing yet to ask
+        // about; a terminal there would stop at its provider's own dialog.
         let chat = matches!(
             receipt.plan.launch,
             AgentSpawnLaunchPlanV1::StructuredProtocol
         );
-        let own_folder =
-            receipt.plan.authority.project_id.as_str() == receipt.plan.agent_id.as_str();
-        if chat
-            && (own_folder || matches!(request.worktree, AgentSpawnWorktreePolicyV1::Cloud { .. }))
-        {
+        if chat && receipt.plan.authority.project_id.as_str() == receipt.plan.agent_id.as_str() {
             return Ok(false);
         }
         Ok(
