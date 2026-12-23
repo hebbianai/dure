@@ -263,15 +263,15 @@ impl Ending {
 /// gives that kind. An ID of another shape is left out, and so is any other
 /// text: a capability is a word and hexadecimal digits too, and is a key.
 macro_rules! own_ids {
-    ($($(#[$doc:meta])* $name:ident($id:ty) { $($beginning:literal => $ending:expr),* $(,)? })*) => {$(
+    ($($(#[$doc:meta])* $name:ident($id:ident: $kind:ty => $text:expr) { $($beginning:literal => $ending:expr),* $(,)? })*) => {$(
         $(#[$doc])*
         #[derive(Clone, Debug, Eq, PartialEq)]
         pub struct $name(String);
 
         impl $name {
             /// The only way to one.
-            pub(crate) fn of(id: &$id) -> Option<Self> {
-                let id = id.as_str();
+            pub(crate) fn of($id: &$kind) -> Option<Self> {
+                let id: &str = $text;
                 [$(($beginning, $ending)),*]
                     .iter()
                     .any(|(beginning, ending)| {
@@ -291,13 +291,13 @@ macro_rules! own_ids {
 }
 
 own_ids! {
-    AgentId(dure_app::AgentIdV1) {
+    AgentId(id: dure_app::AgentIdV1 => id.as_str()) {
         "agent-" => Ending::Hex(32),
         "agent-" => Ending::Random(8),
         "agent-workflow-" => Ending::Hex(64),
     }
 
-    ConversationId(dure_app::AgentInteractionSessionIdV1) {
+    ConversationId(id: dure_app::AgentInteractionSessionIdV1 => id.as_str()) {
         "claude-chat-" => Ending::Hex(24),
         "codex-chat-" => Ending::Hex(24),
         "opencode-chat-" => Ending::Hex(24),
@@ -305,12 +305,12 @@ own_ids! {
     }
 
     /// A phone paired with this computer.
-    PhoneId(String) {
+    PhoneId(id: str => id) {
         "device_" => Ending::Hex(16),
     }
 
     /// A terminal session.
-    SessionId(String) {
+    SessionId(id: str => id) {
         "session-" => Ending::Hex(32),
         "session_" => Ending::Hex(32),
         "runtime-native-" => Ending::Hex(32),
@@ -321,12 +321,12 @@ own_ids! {
     }
 
     /// One thing an Agent asked for in one run of its terminal.
-    AskId(String) {
+    AskId(id: str => id) {
         "attention-" => Ending::Number,
     }
 
     /// A change of an Agent's runtime.
-    ChangeId(dure_app::OperationIdV1) {
+    ChangeId(id: dure_app::OperationIdV1 => id.as_str()) {
         "runtime-transition-" => Ending::Hex(64),
     }
 }
@@ -1305,9 +1305,9 @@ mod tests {
         let hex = "0123456789abcdef".repeat(2);
         let answered = |phone: &str, session: &str, ask: &str| {
             phone_answered(
-                PhoneId::of(&phone.to_owned()),
-                SessionId::of(&session.to_owned()),
-                AskId::of(&ask.to_owned()),
+                PhoneId::of(phone),
+                SessionId::of(session),
+                AskId::of(ask),
                 PhoneAnswerKind::Question,
                 PhoneAnswerOutcome::Written,
             )

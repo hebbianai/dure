@@ -122,9 +122,9 @@ impl<S: ConversationSink> ConversationSink for NudgedConversations<S> {
 
     fn answered(&self, answer: PhoneAnswered<'_>) {
         backend_log::record(phone_answered(
-            PhoneId::of(&answer.device_id.to_owned()),
-            SessionId::of(&answer.session_id.to_owned()),
-            AskId::of(&answer.attention_id.to_owned()),
+            PhoneId::of(answer.device_id),
+            SessionId::of(answer.session_id),
+            AskId::of(answer.attention_id),
             match answer.kind {
                 AnsweredKind::Approval => PhoneAnswerKind::Approval,
                 AnsweredKind::Question => PhoneAnswerKind::Question,
