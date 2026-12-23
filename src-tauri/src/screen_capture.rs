@@ -7,8 +7,66 @@
 //! PNG (`png_size`); `crop_args` turns a crop rectangle into `sips` arguments
 //! and is `design_mode.rs`'s own step, kept alongside the other two as the same
 //! class of capture primitive rather than split into its own file.
+//!
+//! `feedback_capture.rs` and the quick message box's picture
+//! (`quick_message/capture.rs`) both hand a capture to a page as a base64 PNG
+//! that leaves no file behind: `CapturedPng`, `RemoveOnDrop` and `read_png`.
 
 use tauri::Runtime;
+
+/// A capture as a base64 PNG, with its size in physical px.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapturedPng {
+    pub png_b64: String,
+    pub width: i64,
+    pub height: i64,
+}
+
+/// Best-effort `remove_file` on drop, ignoring failures: a capture's file goes
+/// on every way out of the scope that holds this, a partial file
+/// `screencapture` wrote before failing included. A deletion that fails must
+/// never override the `Result` a caller already produced.
+#[cfg(target_os = "macos")]
+pub(crate) struct RemoveOnDrop<'a>(pub(crate) &'a std::path::Path);
+
+#[cfg(target_os = "macos")]
+impl Drop for RemoveOnDrop<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.0);
+    }
+}
+
+/// Reads the capture at `path` as a base64 PNG. `fit` is given its size and
+/// names the long edge (physical px) to shrink it to first, in place, or none
+/// to leave it as it is.
+#[cfg(target_os = "macos")]
+pub(crate) fn read_png(
+    path: &std::path::Path,
+    fit: fn(i64, i64) -> Option<i64>,
+) -> Result<CapturedPng, String> {
+    use base64::Engine;
+
+    let (mut width, mut height) = png_size(path)?;
+    if let Some(long_edge) = fit(width, height) {
+        let sips = std::process::Command::new("/usr/bin/sips")
+            .arg("-Z")
+            .arg(long_edge.to_string())
+            .arg(path)
+            .output()
+            .map_err(|e| format!("sips_spawn_failed: {e}"))?;
+        if !sips.status.success() {
+            return Err("downscale_failed".to_string());
+        }
+        (width, height) = png_size(path)?;
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("png_read_failed: {e}"))?;
+    Ok(CapturedPng {
+        png_b64: base64::engine::general_purpose::STANDARD.encode(bytes),
+        width,
+        height,
+    })
+}
 
 /// 창 이미지 안에서 잘라낼 영역(physical px).
 ///
@@ -74,6 +132,37 @@ pub(crate) fn window_number<R: Runtime>(_window: &tauri::WebviewWindow<R>) -> Re
 
 #[cfg(test)]
 mod tests {
+    // Regression for the gap a review caught: an early return from a capture
+    // (e.g. `screen_recording_permission`) used to skip the single
+    // end-of-function `remove_file`, leaving a partial capture on disk. This
+    // exercises the actual `RemoveOnDrop` guard, not a fake `screencapture`,
+    // by returning early from a scope holding the guard, the same shape as
+    // the permission-denied branch.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn temporary_capture_is_removed_even_when_the_holding_scope_returns_early() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("partial-capture.png");
+        std::fs::write(&path, b"partial").expect("write partial capture");
+
+        fn returns_early_while_holding_the_guard(
+            path: &std::path::Path,
+        ) -> Result<(), &'static str> {
+            let _cleanup = super::RemoveOnDrop(path);
+            Err("simulated screen_recording_permission")
+        }
+
+        assert!(
+            path.exists(),
+            "fixture setup: the partial file must exist first"
+        );
+        assert!(returns_early_while_holding_the_guard(&path).is_err());
+        assert!(
+            !path.exists(),
+            "RemoveOnDrop must delete the file on an early return, not only when the function runs to completion"
+        );
+    }
+
     // 이 계산이 틀리면 엉뚱한 부분이 잘리고, 잘린 그림이 그럴듯해 보이면 알아채기
     // 어렵다(그래서 크기만 맞는 것으로 만족하면 안 된다).
     // 크롬 높이를 이미지 크기에서 역산한다 — 데코레이션 semantics를 추측하지 않는다.

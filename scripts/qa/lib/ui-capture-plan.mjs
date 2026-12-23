@@ -83,8 +83,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "quick-message": {
     page: "scripts/qa/quick-message.fixture.html",
     viewport: { width: 640, height: 520 },
-    scenes: ["chosen", "picker", "files", "sending", "refused", "none", "short", "short-picker"],
-    about: "The quick message box over a made-up main window: its recipient, picker, files, Send, a refusal, and a window too short for it",
+    scenes: [
+      "chosen", "picker", "files", "sending", "refused", "none", "short", "short-picker",
+      "picture", "picture-screen", "picture-taken", "picture-pasted", "picture-before", "picture-denied", "picture-failed",
+    ],
+    about:
+      "The quick message box over a made-up main window: its recipient, picker, files, Send, a refusal, a window too short for it, and its picture button, a picture in the draft and the lines for one not taken",
   },
   "quick-message-settings": {
     page: "scripts/qa/quick-message-settings.fixture.html",

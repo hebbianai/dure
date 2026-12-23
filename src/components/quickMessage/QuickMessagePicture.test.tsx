@@ -1,0 +1,274 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { t } from "@/lib/i18n";
+import { boxPictures, type QuickPicture, type QuickPictureRefusal } from "@/lib/quickMessage/quickMessagePicture";
+import type { QuickMessageState, QuickRecipient } from "@/lib/quickMessage/quickMessageProtocol";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
+import {
+	answerQuickWindow,
+	focusQuickWindow,
+	quickAsks,
+	quickBoxRun,
+	quickWindow,
+	settleQuickWindow,
+} from "@/test/quickMessageWindowFake";
+
+vi.mock("@/lib/ipc/quickMessage", async () => (await import("@/test/quickMessageWindowFake")).fakeQuickMessageIpc);
+vi.mock("@/lib/workspace/window/currentWindowFocus", async (importOriginal) => ({
+	...(await importOriginal<object>()),
+	...(await import("@/test/quickMessageWindowFake")).fakeWindowFocus,
+}));
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setTitle: async () => {} }) }));
+vi.mock("@/lib/workspace/window/windows", async (importOriginal) => ({
+	...(await importOriginal<object>()),
+	startWebviewKeyboardFocus: () => () => {},
+}));
+vi.mock("@/lib/quickMessage/quickMessageSettings", () => ({ readSavedSettings: async () => {} }));
+
+import { QuickMessageRoot } from "@/components/quickMessage/QuickMessageRoot";
+
+const lead: QuickRecipient = { id: "local\nlead", name: "lead", waits: false, kind: "message", files: true };
+const fixer: QuickRecipient = { id: "local\nfixer", name: "fixer", waits: false, kind: "message", files: true };
+const reader: QuickRecipient = { id: "local\nreader", name: "reader", waits: false, kind: "message", files: false };
+
+let rev = 0;
+const state = (more: Partial<QuickMessageState> = {}): QuickMessageState => {
+	rev += 1;
+	return {
+		host: "host-1",
+		rev,
+		recipients: [lead, fixer, reader],
+		chosen: lead.id,
+		draft: { body: "", files: [], sending: false },
+		applied: { from: quickBoxRun(), seq: 0 },
+		...more,
+	};
+};
+
+async function show(first: QuickMessageState = state()) {
+	render(<QuickMessageRoot />);
+	await settleQuickWindow();
+	await answerQuickWindow({ ...first, applied: { ...first.applied, from: first.applied.from || quickBoxRun() } });
+}
+
+const timetable = { kind: "window", app: "Timetable" } as const;
+const taken: QuickPicture = { pngB64: "AQID", width: 1200, height: 800, of: timetable };
+const ofTimetable = () => t("app.quickMessage.picture.ofApp", { app: "Timetable" });
+const button = (name = ofTimetable()) => screen.getByRole("button", { name }) as HTMLButtonElement;
+const field = (name = "lead") =>
+	screen.getByPlaceholderText(t("team.composer.placeholder", { name })) as HTMLTextAreaElement;
+const said = () => screen.queryByRole("status")?.textContent ?? "";
+const press = async (name?: string) => {
+	fireEvent.click(button(name));
+	await settleQuickWindow();
+};
+/** A taking that answers when the test says so. */
+function slowTake() {
+	let answer: (taken: QuickPicture | QuickPictureRefusal) => void = () => {};
+	quickWindow.picture.take.mockReturnValueOnce(
+		new Promise((resolve) => {
+			answer = resolve;
+		}),
+	);
+	return async (with_: QuickPicture | QuickPictureRefusal) => {
+		await act(async () => answer(with_));
+		await settleQuickWindow();
+	};
+}
+
+beforeEach(() => {
+	rev = 0;
+	quickWindow.reset();
+	quickWindow.picture.of = timetable;
+	// Where a loss of the window's focus counts at once.
+	setDesktopPlatform("macos");
+});
+afterEach(() => {
+	cleanup();
+	vi.restoreAllMocks();
+});
+
+describe("the quick message box's picture (#3098)", () => {
+	it("offers none where the system takes none, nor for one who takes no files", async () => {
+		const buttons = () => document.querySelectorAll('[data-slot="quick-message"] form button').length;
+		quickWindow.picture.of = null;
+		await show();
+		expect(screen.getByRole("button", { name: t("team.composer.attach") })).toBeTruthy();
+		const without = buttons();
+		cleanup();
+		// Where it takes one, the button is one more.
+		quickWindow.picture.of = timetable;
+		await show();
+		expect(button()).toBeTruthy();
+		expect(buttons()).toBe(without + 1);
+		cleanup();
+		// One who takes no files: neither the paperclip nor the picture.
+		await show(state({ chosen: reader.id }));
+		expect(screen.queryByRole("button", { name: t("team.composer.attach") })).toBeNull();
+		expect(buttons()).toBe(without - 1);
+	});
+
+	it("names what a press takes before the press: the window in front by its app, a window with no app named, or the screen", async () => {
+		await show();
+		expect(button()).toBeTruthy();
+		// Another window is in front by the time the pointer comes to it.
+		quickWindow.picture.of = { kind: "window", app: "" };
+		fireEvent.pointerEnter(button());
+		await settleQuickWindow();
+		expect(button(t("app.quickMessage.picture.ofWindow"))).toBeTruthy();
+		// No window is: the keys come to the button.
+		quickWindow.picture.of = { kind: "screen" };
+		fireEvent.focus(button(t("app.quickMessage.picture.ofWindow")));
+		await settleQuickWindow();
+		expect(button(t("app.quickMessage.picture.ofScreen"))).toBeTruthy();
+		// Nothing was taken or asked of the system for a name.
+		expect(quickWindow.picture.take).not.toHaveBeenCalled();
+		expect(quickWindow.picture.ask).not.toHaveBeenCalled();
+	});
+
+	it("puts the picture in the draft at one press, as a file named by its time, and gives the field the keys again", async () => {
+		await show();
+		quickWindow.picture.take.mockResolvedValueOnce(taken);
+		act(() => button().focus());
+		await press();
+		expect(quickAsks()).toEqual([
+			{
+				kind: "attach",
+				seq: 1,
+				to: lead.id,
+				files: [
+					{
+						id: expect.any(String),
+						fileName: expect.stringMatching(/^screen-\d{4}-\d{2}-\d{2}-\d{6}\.png$/),
+						mediaType: "image/png",
+						bytes: 3,
+						dataB64: "AQID",
+					},
+				],
+			},
+		]);
+		expect(said()).toBe("");
+		expect(quickWindow.picture.ask).not.toHaveBeenCalled();
+		expect(document.activeElement).toBe(field());
+	});
+
+	it("asks the system only at the person's press on the line that says it will, and attaches nothing it has not allowed", async () => {
+		await show();
+		quickWindow.picture.take.mockResolvedValueOnce("notAsked").mockResolvedValue("notAllowed");
+		await press();
+		expect(said()).toContain(t("app.quickMessage.picture.notAsked"));
+		expect(quickWindow.picture.ask).not.toHaveBeenCalled();
+		// The person goes on; the system shows its own window, or nothing more.
+		fireEvent.click(screen.getByRole("button", { name: t("app.quickMessage.picture.continue") }));
+		await settleQuickWindow();
+		expect(quickWindow.picture.ask).toHaveBeenCalledTimes(1);
+		expect(said()).toContain(t("app.quickMessage.picture.notAllowed"));
+		// No picture is tried while the system may be asking.
+		expect(quickWindow.picture.take).toHaveBeenCalledTimes(1);
+		fireEvent.click(screen.getByRole("button", { name: t("app.quickMessage.picture.openSystemSettings") }));
+		expect(quickWindow.picture.openSettings).toHaveBeenCalledTimes(1);
+		// The next press tries, and says where to turn it on: the system was asked.
+		fireEvent.click(screen.getByRole("button", { name: t("common.close") }));
+		expect(said()).toBe("");
+		await press();
+		expect(quickWindow.picture.take).toHaveBeenCalledTimes(2);
+		expect(said()).toContain(t("app.quickMessage.picture.notAllowed"));
+		expect(quickWindow.picture.ask).toHaveBeenCalledTimes(1);
+		expect(quickAsks()).toEqual([]);
+	});
+
+	it("takes the picture the press was for where the system had allowed it already", async () => {
+		await show();
+		quickWindow.picture.take.mockResolvedValueOnce("notAsked").mockResolvedValueOnce(taken);
+		quickWindow.picture.ask.mockResolvedValueOnce(true);
+		await press();
+		fireEvent.click(screen.getByRole("button", { name: t("app.quickMessage.picture.continue") }));
+		await settleQuickWindow();
+		expect(said()).toBe("");
+		expect(quickAsks()).toMatchObject([{ kind: "attach", to: lead.id, files: [{ dataB64: "AQID" }] }]);
+	});
+
+	it("takes the picture at the next press once the person has turned it on, the app still running", async () => {
+		await show();
+		// The system was asked, and the person turned it on in its settings.
+		quickWindow.picture.take.mockResolvedValueOnce("notAllowed").mockResolvedValueOnce(taken);
+		await press();
+		expect(said()).toContain(t("app.quickMessage.picture.notAllowed"));
+		await press();
+		expect(said()).toBe("");
+		expect(quickWindow.picture.ask).not.toHaveBeenCalled();
+		expect(quickAsks()).toMatchObject([{ kind: "attach", to: lead.id, files: [{ dataB64: "AQID" }] }]);
+	});
+
+	it("says that a picture could not be taken, with nothing to press but its close", async () => {
+		await show();
+		await press();
+		expect(said()).toContain(t("app.quickMessage.picture.failed"));
+		expect(screen.queryByRole("button", { name: t("app.quickMessage.picture.continue") })).toBeNull();
+		expect(screen.queryByRole("button", { name: t("app.quickMessage.picture.openSystemSettings") })).toBeNull();
+		// The next showing says nothing of it.
+		await act(async () => quickWindow.shown?.());
+		await act(async () => quickWindow.shown?.());
+		await settleQuickWindow();
+		expect(said()).toBe("");
+	});
+
+	it("takes one picture at a time, and leaves a picture out of the draft of one the person chose meanwhile", async () => {
+		await show();
+		const answer = slowTake();
+		await press();
+		expect(button()).toHaveProperty("disabled", true);
+		fireEvent.keyDown(field(), { key: "Tab" });
+		fireEvent.click(screen.getByRole("option", { name: /fixer/ }));
+		await answerQuickWindow(state({ chosen: fixer.id, applied: { from: quickBoxRun(), seq: 1 } }));
+		await answer(taken);
+		expect(quickWindow.picture.take).toHaveBeenCalledTimes(1);
+		expect(quickAsks()).toEqual([{ kind: "choose", seq: 1, id: fixer.id }]);
+		expect(button()).toHaveProperty("disabled", false);
+	});
+
+	it("shows an image file it holds a small picture of as itself, by its name, and lets that go with the file", async () => {
+		boxPictures.keep("file-1", "data:image/png;base64,AQID");
+		const files = [
+			{ id: "file-1", fileName: "screen-2026-12-23-170409.png", mediaType: "image/png", bytes: 3 },
+			{ id: "file-2", fileName: "notes.txt", mediaType: "text/plain", bytes: 4 },
+		];
+		await show(state({ draft: { body: "", files, sending: false } }));
+		const shot = screen.getByRole("img", { name: "screen-2026-12-23-170409.png" });
+		expect(shot.getAttribute("src")).toBe("data:image/png;base64,AQID");
+		expect(screen.queryByText("screen-2026-12-23-170409.png")).toBeNull();
+		expect(screen.getByText("notes.txt")).toBeTruthy();
+		const [first] = screen.getAllByRole("button", { name: t("agents.chat.attachmentRemove") });
+		fireEvent.click(first as HTMLElement);
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([{ kind: "detach", to: lead.id, id: "file-1" }]);
+		expect(boxPictures.of("file-1")).toBeUndefined();
+	});
+
+	it("stays open while the picture is taken though its window loses the focus, and closes with the picture in the draft", async () => {
+		await show();
+		await focusQuickWindow(true);
+		const answer = slowTake();
+		await press();
+		// The system draws or asks something over the box.
+		await focusQuickWindow(false);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		await answer(taken);
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+		const kinds = quickWindow.told.map((intent) => intent.kind);
+		expect(kinds.indexOf("attach")).toBeGreaterThan(-1);
+		expect(kinds.indexOf("attach")).toBeLessThan(kinds.lastIndexOf("closed"));
+	});
+
+	it("stays open after a picture it took with the focus kept, and closes on the next loss", async () => {
+		await show();
+		await focusQuickWindow(true);
+		quickWindow.picture.take.mockResolvedValueOnce(taken);
+		await press();
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		await focusQuickWindow(false);
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+	});
+});

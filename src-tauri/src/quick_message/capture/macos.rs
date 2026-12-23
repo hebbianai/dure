@@ -1,0 +1,156 @@
+//! macOS: the box's picture. The window in front under the box, or the
+//! box's display, taken by the system's own tool as the app's other captures
+//! are (`screen_capture.rs`).
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::time::Duration;
+
+use objc2::msg_send;
+use objc2::runtime::AnyObject;
+use tauri::{Manager, Runtime, WebviewWindow};
+
+use super::{fit, in_front, may_try, not_taken, CaptureTarget, QuickPicture, NOT_TAKEN};
+use crate::screen_capture::{read_png, window_number, RemoveOnDrop};
+
+mod system;
+
+use system::{allowed, screencapture, under};
+
+/// How long the system gets to draw the display again without the box
+/// before the picture of the display is taken.
+const BOX_OUT_OF_THE_WAY: Duration = Duration::from_millis(80);
+
+/// The system has asked the person for its permission since the app
+/// started, or would have, had it not asked them before.
+static ASKED: AtomicBool = AtomicBool::new(false);
+
+/// Has the system ask the person for its permission, which it does at most
+/// once. Whether it said, before that, that the app may take pictures.
+pub(super) fn ask() -> bool {
+    ASKED.store(true, Ordering::Relaxed);
+    system::ask()
+}
+
+fn box_number<R: Runtime>(window: &WebviewWindow<R>) -> Result<u32, String> {
+    u32::try_from(window_number(window)?).map_err(|_| "window_not_ordered_in".to_owned())
+}
+
+pub(super) fn target<R: Runtime>(window: &WebviewWindow<R>) -> Result<CaptureTarget, String> {
+    let windows = under(box_number(window)?);
+    Ok(match in_front(&windows) {
+        Some(front) => CaptureTarget::Window {
+            app: front.app.clone(),
+        },
+        None => CaptureTarget::Screen,
+    })
+}
+
+/// Where the tool writes this picture: the app's own cache folder, as the
+/// other captures do (a tool writing to the shared temporary folder can be
+/// refused), under a name no other picture of this run has.
+fn scratch<R: Runtime>(window: &WebviewWindow<R>) -> Result<PathBuf, String> {
+    static TAKEN: AtomicU64 = AtomicU64::new(0);
+    let dir = window
+        .app_handle()
+        .path()
+        .app_cache_dir()
+        .map_err(|error| format!("cache_dir_failed: {error}"))?;
+    std::fs::create_dir_all(&dir).map_err(|error| format!("cache_dir_create_failed: {error}"))?;
+    Ok(dir.join(format!(
+        "quick-message-picture-{}-{}.png",
+        std::process::id(),
+        TAKEN.fetch_add(1, Ordering::Relaxed)
+    )))
+}
+
+/// Sets how see-through the box's window is, on the main thread, and waits
+/// until it is set.
+fn set_alpha<R: Runtime>(window: &WebviewWindow<R>, alpha: f64) -> Result<(), String> {
+    let (set, done) = mpsc::channel();
+    let on_main = window.clone();
+    window
+        .run_on_main_thread(move || {
+            let set_now = on_main.ns_window().is_ok_and(|ptr| {
+                if ptr.is_null() {
+                    return false;
+                }
+                // SAFETY: the box's own `NSWindow`, alive on its main thread.
+                unsafe {
+                    let () = msg_send![ptr.cast::<AnyObject>(), setAlphaValue: alpha];
+                }
+                true
+            });
+            let _ = set.send(set_now);
+        })
+        .map_err(|error| format!("main_thread_failed: {error}"))?;
+    match done.recv_timeout(Duration::from_secs(2)) {
+        Ok(true) => Ok(()),
+        _ => Err("ns_window_failed".to_owned()),
+    }
+}
+
+/// The box's display as `screencapture -R` reads it: in points, from the top
+/// left of the main display.
+fn display<R: Runtime>(window: &WebviewWindow<R>) -> Result<String, String> {
+    let monitor = window
+        .current_monitor()
+        .map_err(|error| format!("monitor_failed: {error}"))?
+        .ok_or_else(|| "monitor_missing".to_owned())?;
+    let scale = monitor.scale_factor();
+    let at = monitor.position().to_logical::<f64>(scale);
+    let size = monitor.size().to_logical::<f64>(scale);
+    Ok(format!(
+        "{},{},{},{}",
+        at.x.round(),
+        at.y.round(),
+        size.width.round(),
+        size.height.round()
+    ))
+}
+
+pub(super) fn take<R: Runtime>(window: &WebviewWindow<R>) -> Result<QuickPicture, String> {
+    let windows = under(box_number(window)?);
+    let front = in_front(&windows);
+    // The tool is another program: it needs the permission for this app's
+    // own windows as for any other's, and for a display, which shows them.
+    let said = allowed();
+    may_try(said, ASKED.load(Ordering::Relaxed), front.is_some())?;
+    let path = scratch(window)?;
+    // Gone on every way out from here, a partial file included.
+    let _cleanup = RemoveOnDrop(&path);
+    let of = match front {
+        // The window alone, without its shadow (`-o`): the box over it is
+        // not in a window's own picture.
+        Some(front) => {
+            let what = ["-o".to_owned(), "-l".to_owned(), front.id.to_string()];
+            if !screencapture(&what, &path)? {
+                return Err(not_taken(said).to_owned());
+            }
+            CaptureTarget::Window {
+                app: front.app.clone(),
+            }
+        }
+        // The display shows the box too: it is see-through for that
+        // instant, and keeps its place and the keys.
+        None => {
+            let rect = display(window)?;
+            set_alpha(window, 0.0)?;
+            std::thread::sleep(BOX_OUT_OF_THE_WAY);
+            let taken = screencapture(&["-R".to_owned(), rect], &path);
+            set_alpha(window, 1.0)?;
+            if !taken? {
+                return Err(NOT_TAKEN.to_owned());
+            }
+            CaptureTarget::Screen
+        }
+    };
+    let png = read_png(&path, fit)?;
+    Ok(QuickPicture {
+        png_b64: png.png_b64,
+        width: png.width,
+        height: png.height,
+        of,
+    })
+}

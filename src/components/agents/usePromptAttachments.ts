@@ -107,6 +107,12 @@ export function usePromptAttachments<Kept extends DraftFile = DroppedFilePayload
 		/** Files brought some other way than to the field: its file picker, or
 		 * a drop elsewhere on the conversation. */
 		take,
+		/** Files the caller already read, such as a picture it took: they join
+		 * the draft at once, as files read in do, or the error says why not. */
+		takeRead(files: Kept[]) {
+			if (unavailable) onError(unavailable);
+			else if (capture.current) add(files);
+		},
 		inputProps: broughtFiles<HTMLTextAreaElement>(take),
 	};
 }

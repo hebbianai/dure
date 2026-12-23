@@ -207,6 +207,9 @@ objc2-foundation = { version = "0.3", features = [
   "NSData",
   "NSDictionary",
   "NSUserDefaults",
+  # The numbers in the system's list of the windows on screen
+  # (quick_message/capture/macos.rs).
+  "NSValue",
 ] }
 objc2-user-notifications = "0.3.2"
 

@@ -111,3 +111,41 @@ it("keeps the whole draft within one save's limits across drops, and names repea
 		"shot.png:AQI=,shot-2.png:AQI=,shot-3.png:AQI=,shot-4.png:AQI=,shot-5.png:AQI=",
 	);
 });
+
+it("takes a file its caller already read as a file read in: at once, within the draft's limits, named apart, or not at all", () => {
+	function Reader({ scope = "input", unavailable }: { scope?: string | null; unavailable?: string }) {
+		const [attachments, setAttachments] = useState<DroppedFilePayload[]>([]);
+		const { takeRead } = usePromptAttachments({
+			attachments, setAttachments, scope, unavailable,
+			onError: ports.onError, onAttach: ports.onAttach,
+		});
+		return (
+			<>
+				<button type="button" onClick={() => takeRead([{ fileName: "screen.png", dataB64: "AQI=" }])}>take</button>
+				<output>{attachments.map((file) => `${file.fileName}:${file.dataB64}`).join(",")}</output>
+			</>
+		);
+	}
+	const view = render(<Reader />);
+	const take = () => fireEvent.click(screen.getByRole("button"));
+	take();
+	take();
+	expect(screen.getByRole("status").textContent).toBe("screen.png:AQI=,screen-2.png:AQI=");
+	expect(ports.onAttach).toHaveBeenCalledTimes(2);
+	for (let more = 0; more < 4; more += 1) take();
+	expect(ports.onError).toHaveBeenCalledWith(t("files.transfer.tooManyFiles"));
+	expect(screen.getByRole("status").textContent?.split(",")).toHaveLength(5);
+	// Where the draft takes no files, it says why and takes none.
+	view.unmount();
+	vi.resetAllMocks();
+	render(<Reader unavailable="No files here" />);
+	take();
+	expect(ports.onError).toHaveBeenCalledWith("No files here");
+	expect(screen.getByRole("status").textContent).toBe("");
+	cleanup();
+	vi.resetAllMocks();
+	render(<Reader scope={null} />);
+	take();
+	expect(ports.onAttach).not.toHaveBeenCalled();
+	expect(screen.getByRole("status").textContent).toBe("");
+});

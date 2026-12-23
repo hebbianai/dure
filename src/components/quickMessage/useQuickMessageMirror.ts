@@ -53,7 +53,9 @@ export interface QuickMessageSession {
 	leave(): void;
 	choose(id: string): void;
 	send(): void;
-	attach(files: readonly Omit<QuickFileAdded, "id">[]): void;
+	/** The ids the box gave the files, in their order; none where it took
+	 * none. */
+	attach(files: readonly Omit<QuickFileAdded, "id">[]): string[];
 	detach(id: string): void;
 	tell(ask: QuickMessageAsk): void;
 	hide(): void;
@@ -181,7 +183,7 @@ export function useQuickMessageMirror({
 		},
 		attach: (files) => {
 			const { to } = latest.current;
-			if (to === null || files.length === 0) return;
+			if (to === null || files.length === 0) return [];
 			flush();
 			const { mirror: next, seq, ids } = mirrorAttach(latest.current, files);
 			update(next);
@@ -191,6 +193,7 @@ export function useQuickMessageMirror({
 				to,
 				files: files.map((file, at) => ({ ...file, id: ids[at] ?? `${me}:${seq}:${at}` })),
 			});
+			return ids;
 		},
 		detach: (id) => {
 			const { to } = latest.current;

@@ -21,6 +21,7 @@ vi.mock("@/lib/platform/tauriBridge", async (importOriginal) => ({
 import {
 	onQuickMessageShortcutState,
 	type QuickMessageShortcutState,
+	quickMessagePicture,
 	quickMessageShortcutSet,
 	quickMessageShortcutState,
 	quickMessageShow,
@@ -111,5 +112,54 @@ describe("quickMessageShow", () => {
 	it("asks the native side to show the box", async () => {
 		await quickMessageShow();
 		expect(mocks.invoke.mock.calls).toEqual([["quick_message_show"]]);
+	});
+});
+
+describe("quickMessagePicture", () => {
+	const picture = { pngB64: "AQID", width: 1200, height: 800, of: { kind: "window", app: "Timetable" } };
+
+	it("asks the native side what a press would take, and reads none where it names none", async () => {
+		mocks.invoke.mockResolvedValueOnce({ kind: "screen" });
+		await expect(quickMessagePicture.target()).resolves.toEqual({ kind: "screen" });
+		// This system takes no picture.
+		mocks.invoke.mockResolvedValueOnce(null);
+		await expect(quickMessagePicture.target()).resolves.toBeNull();
+		expect(warn).not.toHaveBeenCalled();
+		mocks.invoke.mockRejectedValueOnce("quick_message_window_required");
+		await expect(quickMessagePicture.target()).resolves.toBeNull();
+		expect(mocks.invoke.mock.calls).toEqual(Array(3).fill(["quick_message_capture_target"]));
+	});
+
+	it("takes the picture, or says that the system was not asked or has not allowed it, or that it failed", async () => {
+		mocks.invoke.mockResolvedValueOnce(picture);
+		await expect(quickMessagePicture.take()).resolves.toEqual(picture);
+		mocks.invoke.mockRejectedValueOnce("screen_recording_not_asked");
+		await expect(quickMessagePicture.take()).resolves.toBe("notAsked");
+		mocks.invoke.mockRejectedValueOnce("screen_recording_permission");
+		await expect(quickMessagePicture.take()).resolves.toBe("notAllowed");
+		// Neither is a fault to log.
+		expect(warn).not.toHaveBeenCalled();
+		mocks.invoke.mockRejectedValueOnce("screencapture_failed");
+		await expect(quickMessagePicture.take()).resolves.toBe("failed");
+		mocks.invoke.mockResolvedValueOnce({ ...picture, pngB64: "" });
+		await expect(quickMessagePicture.take()).resolves.toBe("failed");
+		expect(warn).toHaveBeenCalledTimes(2);
+		expect(mocks.invoke.mock.calls).toEqual(Array(5).fill(["quick_message_capture"]));
+	});
+
+	it("has the system ask the person, and says whether it allows the picture now", async () => {
+		mocks.invoke.mockResolvedValueOnce(true);
+		await expect(quickMessagePicture.ask()).resolves.toBe(true);
+		mocks.invoke.mockResolvedValueOnce(false);
+		await expect(quickMessagePicture.ask()).resolves.toBe(false);
+		mocks.invoke.mockRejectedValueOnce("unsupported_platform");
+		await expect(quickMessagePicture.ask()).resolves.toBe(false);
+		expect(mocks.invoke.mock.calls).toEqual(Array(3).fill(["quick_message_capture_ask"]));
+	});
+
+	it("opens the system's settings where screen recording is allowed", async () => {
+		mocks.invoke.mockResolvedValueOnce(undefined);
+		quickMessagePicture.openSettings();
+		expect(mocks.invoke.mock.calls).toEqual([["open_privacy_pane", { pane: "Privacy_ScreenCapture" }]]);
 	});
 });

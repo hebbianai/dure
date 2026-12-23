@@ -1,0 +1,362 @@
+//! A picture of what the person was looking at, for the message they are
+//! writing in the quick message box (#3098). One press in the box takes the
+//! window in front under it, or the box's display when no window is in front,
+//! with the box left out. It is taken only when the box asks, handed to the
+//! box's page as a PNG and kept nowhere: the file the system's tool writes is
+//! gone before this answers. The system is asked for its permission only by
+//! [`quick_message_capture_ask`], which only the box may call: until it has
+//! been, no picture is tried, since a first try would make the system ask.
+//!
+//! macOS alone for now. Elsewhere there is nothing to take, and the box shows
+//! no button.
+
+use serde::Serialize;
+use tauri::{Runtime, WebviewWindow};
+
+use super::is_box;
+
+#[cfg(target_os = "macos")]
+mod macos;
+
+/// What a press would take now. Only macOS names one for now.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub(crate) enum CaptureTarget {
+    /// The window in front, said by its app's name: empty where the system
+    /// gives none.
+    Window { app: String },
+    /// The display the box is on: no window is in front.
+    Screen,
+}
+
+/// The picture as a base64 PNG, its size in physical px, and what it is of.
+/// Only macOS takes one for now.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct QuickPicture {
+    png_b64: String,
+    width: i64,
+    height: i64,
+    of: CaptureTarget,
+}
+
+/// The system has not allowed this app to see other apps' windows. The
+/// feedback dialog's capture says the same of its own, in the same words.
+#[cfg(any(target_os = "macos", test))]
+const NOT_ALLOWED: &str = "screen_recording_permission";
+/// Nor has it asked the person since the app started: the box says that it
+/// will, and the person goes on from there.
+#[cfg(any(target_os = "macos", test))]
+const NOT_ASKED: &str = "screen_recording_not_asked";
+/// Allowed, and still no picture: the window went away meanwhile, or the
+/// system's tool failed.
+#[cfg(any(target_os = "macos", test))]
+const NOT_TAKEN: &str = "screencapture_failed";
+/// This system takes no picture.
+#[cfg(not(target_os = "macos"))]
+const NOT_HERE: &str = "unsupported_platform";
+const BOX_ONLY: &str = "quick_message_window_required";
+
+/// A window on screen, as the system lists them from the front to the back.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Clone, PartialEq)]
+struct Listed {
+    id: u32,
+    pid: i64,
+    /// 0 for an app's ordinary windows; panels, menus and the system's own
+    /// sit on other layers.
+    layer: i64,
+    alpha: f64,
+    /// Its frame in points, from the top left of the main display.
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    app: String,
+}
+
+/// In points: a window smaller than this on either side is a sliver some app
+/// keeps on screen, not what a person was looking at.
+#[cfg(any(target_os = "macos", test))]
+const SLIVER: f64 = 64.0;
+
+/// An app's ordinary window that can be seen and is more than a sliver.
+#[cfg(any(target_os = "macos", test))]
+fn ordinary(window: &Listed) -> bool {
+    window.layer == 0 && window.alpha > 0.0 && window.width >= SLIVER && window.height >= SLIVER
+}
+
+/// Whether `bar` is the bar of `window`: the same app's, as wide, shorter,
+/// and laid along its top. An app in full screen keeps its title bar as a
+/// window of its own in front of the one it belongs to (72 points high on
+/// macOS 15, 68 on 26 and 27).
+#[cfg(any(target_os = "macos", test))]
+fn bar_of(bar: &Listed, window: &Listed) -> bool {
+    let near = |a: f64, b: f64| (a - b).abs() < 1.0;
+    bar.pid == window.pid
+        && near(bar.x, window.x)
+        && near(bar.width, window.width)
+        && bar.height < window.height
+        && bar.y < window.y + 1.0
+}
+
+/// The window a person would call the one in front: the first ordinary one,
+/// or the window whose bar that is.
+#[cfg(any(target_os = "macos", test))]
+fn in_front(listed: &[Listed]) -> Option<&Listed> {
+    let at = listed.iter().position(ordinary)?;
+    let first = &listed[at];
+    listed[at + 1..]
+        .iter()
+        .find(|window| ordinary(window) && bar_of(first, window))
+        .or(Some(first))
+}
+
+/// Whether a picture may be tried now, or why not. `said`: what the system
+/// says of its permission, which is its answer from the first time this run
+/// of the app asked it: a person who allows the app later is still told no
+/// until the app starts again. `asked`: the system has asked the person
+/// since the app started. Until it has, a try would make it ask, which only
+/// the person's own press may. Once it has, the tool taking a window is the
+/// answer: it takes none without the permission, on every macOS, and takes
+/// it at once after the person allows it. A display is another matter:
+/// macOS 15 and earlier write a picture of it with every window left out,
+/// so a display is taken only where the system said yes.
+#[cfg(any(target_os = "macos", test))]
+fn may_try(said: bool, asked: bool, window: bool) -> Result<(), &'static str> {
+    match (said, asked, window) {
+        (true, _, _) | (false, true, true) => Ok(()),
+        (false, false, _) => Err(NOT_ASKED),
+        (false, true, false) => Err(NOT_ALLOWED),
+    }
+}
+
+/// Why the tool took no picture of a window: where the system said the app
+/// is allowed, the window went away or the tool failed; else the app is
+/// still not allowed.
+#[cfg(any(target_os = "macos", test))]
+fn not_taken(said: bool) -> &'static str {
+    if said {
+        NOT_TAKEN
+    } else {
+        NOT_ALLOWED
+    }
+}
+
+/// A picture longer than this on its long edge (physical px) is halved: a 2x
+/// display's picture at 1x, still sharp, and small enough to travel to the
+/// main window and to an agent.
+#[cfg(any(target_os = "macos", test))]
+const HALVED_ABOVE_PX: i64 = 2560;
+
+/// The long edge to shrink a picture of this size to, or none to keep it.
+#[cfg(any(target_os = "macos", test))]
+fn fit(width: i64, height: i64) -> Option<i64> {
+    let long = width.max(height);
+    (long > HALVED_ABOVE_PX).then_some(long / 2)
+}
+
+/// What a press of the box's picture button would take now, for the button
+/// to say: `None` where this system takes no picture, and the box then shows
+/// no button. It asks the system for nothing. Only the box itself may ask.
+#[tauri::command]
+pub(crate) fn quick_message_capture_target<R: Runtime>(
+    window: WebviewWindow<R>,
+) -> Result<Option<CaptureTarget>, String> {
+    if !is_box(window.as_ref()) {
+        return Err(BOX_ONLY.to_owned());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::target(&window).map(Some)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(None)
+    }
+}
+
+/// Takes the picture. `screen_recording_not_asked` until the system has
+/// asked the person, and `screen_recording_permission` where it has not
+/// allowed it: this has the system ask nothing, and nothing is taken. Only
+/// the box itself may ask.
+#[tauri::command]
+pub(crate) async fn quick_message_capture<R: Runtime>(
+    window: WebviewWindow<R>,
+) -> Result<QuickPicture, String> {
+    if !is_box(window.as_ref()) {
+        return Err(BOX_ONLY.to_owned());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::take(&window)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err(NOT_HERE.to_owned())
+    }
+}
+
+/// Has the system ask the person for its permission, which it does once: a
+/// person who said no is not asked again, and turns it on in the system's
+/// settings. Whether the system said, before asking, that the app may take
+/// pictures; where it did not, the next press of the button finds out. Only
+/// the box itself may ask, so the system asks when the person presses the
+/// box's button and at no other time.
+#[tauri::command]
+pub(crate) fn quick_message_capture_ask<R: Runtime>(
+    window: WebviewWindow<R>,
+) -> Result<bool, String> {
+    if !is_box(window.as_ref()) {
+        return Err(BOX_ONLY.to_owned());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Ok(macos::ask())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err(NOT_HERE.to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn listed(id: u32, layer: i64, width: f64, height: f64) -> Listed {
+        Listed {
+            id,
+            pid: 7,
+            layer,
+            alpha: 1.0,
+            x: 40.0,
+            y: 60.0,
+            width,
+            height,
+            app: format!("App {id}"),
+        }
+    }
+
+    #[test]
+    fn the_window_in_front_is_the_first_ordinary_one_that_can_be_seen() {
+        let panel = listed(1, 3, 600.0, 400.0);
+        let sliver = listed(2, 0, 1440.0, 24.0);
+        let unseen = Listed {
+            alpha: 0.0,
+            ..listed(3, 0, 800.0, 600.0)
+        };
+        let front = listed(4, 0, 800.0, 600.0);
+        let behind = listed(5, 0, 1200.0, 900.0);
+
+        assert_eq!(
+            in_front(&[
+                panel.clone(),
+                sliver.clone(),
+                unseen.clone(),
+                front.clone(),
+                behind
+            ]),
+            Some(&front)
+        );
+        // Nothing but the desktop: the picture is of the display.
+        assert_eq!(in_front(&[panel, sliver, unseen]), None);
+        assert_eq!(in_front(&[]), None);
+    }
+
+    #[test]
+    fn an_app_in_full_screen_gives_its_window_and_not_the_bar_in_front_of_it() {
+        let at_the_corner = |id, width, height| Listed {
+            x: 0.0,
+            y: 0.0,
+            ..listed(id, 0, width, height)
+        };
+        // As macOS lists an app in full screen: its bar first.
+        let bar = at_the_corner(1, 1280.0, 72.0);
+        let document = at_the_corner(2, 1280.0, 960.0);
+        assert_eq!(in_front(&[bar.clone(), document.clone()]), Some(&document));
+
+        // Another app's window of that shape behind is no reason.
+        let anothers = Listed {
+            pid: 8,
+            ..document.clone()
+        };
+        assert_eq!(in_front(&[bar.clone(), anothers]), Some(&bar));
+        // Nor is the same app's window somewhere else, or one as short.
+        let elsewhere = Listed {
+            x: 200.0,
+            ..document.clone()
+        };
+        assert_eq!(in_front(&[bar.clone(), elsewhere]), Some(&bar));
+        let narrower = at_the_corner(3, 900.0, 960.0);
+        assert_eq!(in_front(&[bar.clone(), narrower]), Some(&bar));
+        // A window in front of a bigger one of its app is itself in front.
+        let small = listed(4, 0, 400.0, 300.0);
+        let big = listed(5, 0, 1200.0, 900.0);
+        assert_eq!(in_front(&[small.clone(), big]), Some(&small));
+    }
+
+    #[test]
+    fn nothing_is_tried_until_the_system_has_asked_the_person() {
+        // The system said yes: a window and a display alike.
+        for asked in [false, true] {
+            assert_eq!(may_try(true, asked, true), Ok(()));
+            assert_eq!(may_try(true, asked, false), Ok(()));
+        }
+        // It said no and has not asked the person: a try would make it ask.
+        assert_eq!(may_try(false, false, true), Err(NOT_ASKED));
+        assert_eq!(may_try(false, false, false), Err(NOT_ASKED));
+        // It has asked: its no may be an old one, and the tool taking a
+        // window says which. A display's picture would not.
+        assert_eq!(may_try(false, true, true), Ok(()));
+        assert_eq!(may_try(false, true, false), Err(NOT_ALLOWED));
+
+        assert_eq!(not_taken(true), "screencapture_failed");
+        assert_eq!(not_taken(false), NOT_ALLOWED);
+    }
+
+    #[test]
+    fn a_picture_past_the_bound_is_halved_and_others_are_kept() {
+        // A 5K display at 2x comes down to its size in points.
+        assert_eq!(fit(5120, 2880), Some(2560));
+        // A window on a 2x laptop display.
+        assert_eq!(fit(3024, 1964), Some(1512));
+        // A tall one: the long edge is its height.
+        assert_eq!(fit(1200, 3000), Some(1500));
+        assert_eq!(fit(2560, 1440), None);
+        assert_eq!(fit(1280, 800), None);
+    }
+
+    #[test]
+    fn the_page_reads_what_a_press_takes_and_the_picture_by_these_names() {
+        assert_eq!(
+            serde_json::to_value(CaptureTarget::Window {
+                app: "Timetable".to_owned()
+            })
+            .unwrap(),
+            json!({ "kind": "window", "app": "Timetable" })
+        );
+        assert_eq!(
+            serde_json::to_value(CaptureTarget::Screen).unwrap(),
+            json!({ "kind": "screen" })
+        );
+        assert_eq!(
+            serde_json::to_value(QuickPicture {
+                png_b64: "AAAA".to_owned(),
+                width: 4,
+                height: 2,
+                of: CaptureTarget::Screen,
+            })
+            .unwrap(),
+            json!({ "pngB64": "AAAA", "width": 4, "height": 2, "of": { "kind": "screen" } })
+        );
+        // The feedback dialog's capture says a missing permission in the
+        // same words: one reading of it in the pages.
+        assert_eq!(NOT_ALLOWED, "screen_recording_permission");
+        assert_eq!(NOT_ASKED, "screen_recording_not_asked");
+    }
+}
