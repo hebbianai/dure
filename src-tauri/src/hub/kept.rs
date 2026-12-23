@@ -3,7 +3,6 @@
 
 use serde::{de::DeserializeOwned, Serialize};
 use std::io::{Read as _, Write as _};
-use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -19,7 +18,6 @@ pub(super) struct Kept<T> {
     what: &'static str,
     /// What the file stands for once it can't be read as a record.
     damaged: fn() -> T,
-    holds: PhantomData<fn() -> T>,
 }
 
 impl<T: Clone + Default + DeserializeOwned + PartialEq + Serialize> Kept<T> {
@@ -28,7 +26,6 @@ impl<T: Clone + Default + DeserializeOwned + PartialEq + Serialize> Kept<T> {
             path: directory.join(file),
             what,
             damaged: T::default,
-            holds: PhantomData,
         }
     }
 
