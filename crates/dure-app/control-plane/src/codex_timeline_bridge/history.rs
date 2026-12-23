@@ -138,12 +138,11 @@ where
                 .insert(client_message_id.as_str().into(), turn_id.clone());
             let mut assistant_ordinal = 0;
             let mut reasoning_ordinal = 0;
-            for item in turn
+            let items = turn
                 .get("items")
                 .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
+                .map_or(&[][..], Vec::as_slice);
+            for (index, item) in items.iter().enumerate() {
                 let item_type = item.get("type").and_then(Value::as_str).unwrap_or_default();
                 let kind_and_ordinal = match item_type {
                     "agentMessage" => {
@@ -170,15 +169,25 @@ where
                         ordinal,
                         &observed_provider,
                     );
+                    let text = completed_text(item).unwrap_or_default();
+                    // Codex goes on once it has ended an answer, so only the
+                    // last item can be half-written. One matched by its place
+                    // alone may be another answer.
+                    let own_answer = kind == AgentTimelineTextKindV1::Assistant
+                        && canonical_provider == observed_provider;
+                    let last = index + 1 == items.len();
+                    if running && paged && own_answer && last {
+                        projection.page_end = Some((observed_provider, text.clone()));
+                    }
                     mutations.extend(self.reconcile_text_snapshot_with_identity(
                         CodexTextIdentity {
                             item_id,
                             kind,
                             provider_message_id: canonical_provider,
                         },
-                        completed_text(item).unwrap_or_default(),
+                        text,
                         &turn_context,
-                        terminal_state.is_some(),
+                        !running || (own_answer && !last),
                         &mut projection,
                     )?);
                 } else {
@@ -755,6 +764,7 @@ where
                         mutations.push(AgentTimelineMutationV1::FinishTextForProviderMessage {
                             provider_message_id,
                             finished_at_ms: context.observed_at_ms,
+                            recorded_answer: None,
                         });
                         projection
                             .text
@@ -781,7 +791,7 @@ where
                     .next()
                     .expect("one matching stream was proven");
                 let plan = assistant_text_plan(&live.text, &snapshot_text, terminal);
-                if plan.diverges {
+                if plan.diverges && !plan.replaces {
                     self.report_kept_answer(&live.text, &snapshot_text);
                 }
                 if !plan.suffix.is_empty() {
@@ -805,6 +815,7 @@ where
                     mutations.push(AgentTimelineMutationV1::FinishTextForProviderMessage {
                         provider_message_id,
                         finished_at_ms: context.observed_at_ms,
+                        recorded_answer: plan.replaces.then(|| plan.final_text.clone()),
                     });
                     projection.text.insert(
                         provider_key,
@@ -839,6 +850,7 @@ where
                     mutations.push(AgentTimelineMutationV1::FinishTextForProviderMessage {
                         provider_message_id,
                         finished_at_ms: context.observed_at_ms,
+                        recorded_answer: None,
                     });
                     projection.text.insert(
                         provider_key,
@@ -868,6 +880,38 @@ where
             }
         }
         Ok(mutations)
+    }
+
+    /// Finishes the answer that the page ended with once `method` tells of
+    /// something else, before what `method` itself adds, so that the answer
+    /// keeps its place in the turn (#3664).
+    pub(super) async fn finish_ended_answer(
+        &self,
+        method: &str,
+        params: &Value,
+        context: &CodexTurnContext,
+        projection: &mut CodexTimelineProjection,
+    ) -> Result<(), AgentProviderCommandErrorV1> {
+        let Some((provider_message_id, text)) = projection.take_ended_answer(method, params) else {
+            return Ok(());
+        };
+        let source = json!({ "threadId": self.thread_id, "answer": provider_message_id });
+        let mutations = self.reconcile_text_snapshot_with_identity(
+            CodexTextIdentity {
+                item_id: provider_message_id.clone().as_str(),
+                kind: AgentTimelineTextKindV1::Assistant,
+                provider_message_id,
+            },
+            text,
+            context,
+            true,
+            projection,
+        )?;
+        if mutations.is_empty() {
+            return Ok(());
+        }
+        self.commit("thread/history/answer", &source, mutations)
+            .await
     }
 
     /// Logs an answer the timeline keeps although Codex's snapshot of it

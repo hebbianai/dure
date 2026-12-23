@@ -258,6 +258,15 @@ where
             None
         };
         let mut projection = self.timeline_projection.lock().await;
+        if let (Some(turn_id), Some(client_message_id)) = (&turn_id, &client_message_id) {
+            let context = CodexTurnContext {
+                turn_id: turn_id.clone(),
+                client_message_id: client_message_id.clone(),
+                observed_at_ms,
+            };
+            self.finish_ended_answer(method, params, &context, &mut projection)
+                .await?;
+        }
         let mut mutations = Vec::new();
         match method {
             "thread/started" | "thread/status/changed" | "thread/tokenUsage/updated" => {

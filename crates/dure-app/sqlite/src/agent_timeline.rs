@@ -1081,10 +1081,16 @@ async fn apply_provider_event_on(
             AgentTimelineMutationV1::FinishTextForProviderMessage {
                 provider_message_id,
                 finished_at_ms,
+                recorded_answer,
             } => {
-                let (timeline, live) =
-                    finish_text_on(connection, &binding, provider_message_id, *finished_at_ms)
-                        .await?;
+                let (timeline, live) = finish_text_on(
+                    connection,
+                    &binding,
+                    provider_message_id,
+                    *finished_at_ms,
+                    recorded_answer.as_deref(),
+                )
+                .await?;
                 timeline_changed |= timeline;
                 live_text_changed |= live;
             }
@@ -2427,6 +2433,7 @@ async fn finish_text_on(
     binding: &AgentInteractionBindingV1,
     provider_message_id: &AgentProviderMessageIdV1,
     finished_at_ms: i64,
+    recorded_answer: Option<&str>,
 ) -> Result<(bool, bool), DomainStoreErrorV1> {
     let rows = sqlx::query(
         r#"
@@ -2447,7 +2454,12 @@ async fn finish_text_on(
     }
     let mut timeline_changed = false;
     for row in rows {
-        let live = live_text_from_row(row)?;
+        let mut live = live_text_from_row(row)?;
+        if let Some(answer) = recorded_answer
+            && matches!(live.kind, AgentTimelineTextKindV1::Assistant)
+        {
+            live.text = answer.to_owned();
+        }
         timeline_changed |=
             append_item_on(connection, binding, &finished_text(live, finished_at_ms)).await?;
     }
