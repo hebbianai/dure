@@ -259,6 +259,21 @@ fn admit_stop(
         inspection,
     )
     .map_err(|_| SourceStopFailure::SourceRetained(None))?;
+    // A restart that accepted ending background work at admission still checks
+    // at stop time that no foreground turn, open attention, or unsent text
+    // appeared in between (including across recovery).
+    if transition.deferred_target == Some(dure_app::AgentRuntimeDeferredTargetV1::WakeAfterStop)
+        && transition.intent.source_stop_policy
+            == dure_app::AgentRuntimeSourceStopPolicyV1::Discard
+        && !inspection.is_exited_exact()
+        && !inspection.is_stop_boundary()
+        && !inspection.is_settled_with_background_work()
+    {
+        return Err(match inspection.busy_reason_stopping_background_work() {
+            AgentBusyReason::StateUnavailable => SourceStopFailure::SourceRetained(None),
+            reason => SourceStopFailure::SourceRetained(Some(reason.code().to_owned())),
+        });
+    }
     match inspection.fresh_start_refusal() {
         Some(reason) if fresh => Err(SourceStopFailure::SourceRetained(Some(
             reason.code().to_owned(),

@@ -18,7 +18,10 @@ import {
 	AgentUpdateAutomaticRow,
 	AgentUpdateSettingRow,
 } from "@/components/agents/AgentUpdateSettingRow";
-import { SCHEDULED_WORK_HOLDS_CAPABILITY } from "@/lib/agents/agentUpdateAutomatic";
+import {
+	SCHEDULED_WORK_HOLDS_CAPABILITY,
+	STOP_BACKGROUND_WORK_CAPABILITY,
+} from "@/lib/agents/agentUpdateAutomatic";
 import { agentUpdateBackend } from "@/lib/agents/agentUpdateBackend";
 import {
 	addAgentUpdate,
@@ -958,5 +961,155 @@ describe("Update agents for agents on servers", () => {
 		fireEvent.click(screen.getByRole("button", { name: t("agents.update.show") }));
 		expect(opened).toEqual(["backends", "backends"]);
 		stop();
+	});
+});
+
+describe("Background progress indicator and restarting over background work", () => {
+	it("shows a compact bottom-right progress indicator when the dialog closes while updates continue, reopens on click, and clears when done", async () => {
+		seed(["Builder", "Reviewer"]);
+		let finishBuilder: () => void = () => {};
+		vi.mocked(agentUpdateBackend.update)
+			.mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						finishBuilder = () => {
+							restarted(0);
+							resolve({ kind: "updated" });
+						};
+					}),
+			)
+			.mockImplementationOnce(async () => {
+				restarted(1);
+				return { kind: "updated" };
+			});
+		renderCorner();
+
+		fireEvent.click(
+			await screen.findByRole("button", { name: t("agents.update.open") }),
+		);
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: t("agents.update.startMany", { count: 2 }),
+			}),
+		);
+		// Close the dialog while Builder is still updating.
+		fireEvent.click(
+			screen.getAllByRole("button", { name: t("common.close") })[0]!,
+		);
+		expect(screen.queryByRole("dialog")).toBeNull();
+
+		const region = await screen.findByRole("region", {
+			name: t("agents.update.autoCardTitle", { version: "0.2.150" }),
+		});
+		expect(
+			within(region).getByText(
+				t("agents.update.settings.progress", { updated: 0, total: 2 }),
+			),
+		).toBeTruthy();
+
+		// Clicking the progress bar reopens the Update agents dialog.
+		fireEvent.click(
+			within(region).getByText(
+				t("agents.update.autoCardTitle", { version: "0.2.150" }),
+			),
+		);
+		expect(
+			await screen.findByRole("dialog", { name: t("agents.update.title") }),
+		).toBeTruthy();
+		// While the dialog is open, the corner progress bar is hidden.
+		expect(
+			screen.queryByRole("region", {
+				name: t("agents.update.autoCardTitle", { version: "0.2.150" }),
+			}),
+		).toBeNull();
+
+		// Closing the dialog shows the indicator again; dismissing its close
+		// button hides only the indicator while updates keep running.
+		fireEvent.click(
+			screen.getAllByRole("button", { name: t("common.close") })[0]!,
+		);
+		const reopenedRegion = await screen.findByRole("region", {
+			name: t("agents.update.autoCardTitle", { version: "0.2.150" }),
+		});
+		fireEvent.click(
+			within(reopenedRegion).getByRole("button", { name: t("common.close") }),
+		);
+		expect(
+			screen.queryByRole("region", {
+				name: t("agents.update.autoCardTitle", { version: "0.2.150" }),
+			}),
+		).toBeNull();
+
+		// The update continues in the background and finishes both agents.
+		await act(async () => finishBuilder());
+		await waitFor(() =>
+			expect(agentUpdateBackend.update).toHaveBeenCalledTimes(2),
+		);
+	});
+
+	it("offers Restart anyway with inline confirmation for background-work rows when the backend supports it", async () => {
+		seed(["Builder"]);
+		const background = {
+			kind: "waiting",
+			reason: "agent_background_work",
+			message: "",
+		} as const;
+		useStore.setState({
+			sessionAgentRuntimeState: {
+				"session-0": { activity: "working", backgroundWork: true },
+			} as never,
+		});
+		fake.resting = { "agent-0": background };
+		vi.mocked(agentUpdateBackend.update).mockImplementation(async (asked) => {
+			if (asked.stopBackgroundWork) {
+				restarted(0);
+				return { kind: "updated" };
+			}
+			return background;
+		});
+
+		// Without the capability, Restart anyway is hidden.
+		useBackendCompatibilityStore.setState({
+			profiles: localBackendProfile([STOP_BACKGROUND_WORK_CAPABILITY]),
+		});
+		renderCorner();
+		fireEvent.click(
+			await screen.findByRole("button", { name: t("agents.update.open") }),
+		);
+		expect(
+			screen.queryByRole("button", { name: t("agents.update.restartAnyway") }),
+		).toBeNull();
+
+		// Once the backend lists the capability, Restart anyway appears with inline confirmation.
+		act(() => {
+			useBackendCompatibilityStore.setState({
+				profiles: localBackendProfile([]),
+			});
+		});
+		const restartButton = await screen.findByRole("button", {
+			name: t("agents.update.restartAnyway"),
+		});
+		fireEvent.click(restartButton);
+		expect(
+			screen.getByText(t("agents.update.stopBackgroundConfirm")),
+		).toBeTruthy();
+		expect(agentUpdateBackend.update).not.toHaveBeenCalled();
+
+		fireEvent.click(
+			screen.getByRole("button", { name: t("agents.update.stopAndUpdate") }),
+		);
+		await waitFor(() =>
+			expect(agentUpdateBackend.update).toHaveBeenCalledWith(
+				expect.objectContaining({
+					agentId: "agent-0",
+					stopBackgroundWork: true,
+				}),
+			),
+		);
+		await waitFor(() =>
+			expect(
+				screen.getByText(t("agents.update.state.updatedUntold")),
+			).toBeTruthy(),
+		);
 	});
 });

@@ -330,13 +330,20 @@ export function agentConversationResumeArgs(conversationId, projectionContext, {
 /** Parse destructive lifecycle input once, shared by CLI and desktop. Only
  * explicit journal/source fences are serialized, never observation metadata. */
 export function agentRuntimeHibernateBody({
-  agentId, expectedSourceRevision, wakeAfterStop = false, scheduledWorkHolds = false,
+  agentId,
+  expectedSourceRevision,
+  wakeAfterStop = false,
+  scheduledWorkHolds = false,
+  stopBackgroundWork = false,
 }) {
   return isDureDomainIdV1(agentId) && Number.isSafeInteger(expectedSourceRevision) &&
     expectedSourceRevision > 0 && typeof wakeAfterStop === "boolean" &&
-    typeof scheduledWorkHolds === "boolean" && (wakeAfterStop || !scheduledWorkHolds)
+    typeof scheduledWorkHolds === "boolean" && (wakeAfterStop || !scheduledWorkHolds) &&
+    typeof stopBackgroundWork === "boolean" &&
+    (!stopBackgroundWork || (wakeAfterStop && !scheduledWorkHolds))
     ? { schemaVersion: 1, agentId, expectedSourceRevision, ...(wakeAfterStop ? { wakeAfterStop } : {}),
-        ...(scheduledWorkHolds ? { scheduledWorkHolds } : {}) }
+        ...(scheduledWorkHolds ? { scheduledWorkHolds } : {}),
+        ...(stopBackgroundWork ? { stopBackgroundWork } : {}) }
     : undefined;
 }
 

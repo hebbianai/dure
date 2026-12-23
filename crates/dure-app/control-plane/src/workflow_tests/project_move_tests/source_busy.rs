@@ -680,6 +680,208 @@ async fn a_restart_asked_both_ways_under_one_attempt_is_a_conflict() {
     assert_eq!(active_switch(&state).await, None);
 }
 
+fn stop_background_update_request(state: &ServiceState, attempt: &str) -> BackendRequest {
+    let mut request = update_request(state, attempt, false);
+    request.body["stopBackgroundWork"] = json!(true);
+    request
+}
+
+/// An explicit restart over background work (`stopBackgroundWork: true`)
+/// admits a session whose foreground turn is over and only background work
+/// remains, while still refusing an active foreground turn, open attention,
+/// unsent typed text, or starting state.
+#[tokio::test]
+async fn a_restart_stopping_background_work_admits_only_when_foreground_turn_settled() {
+    let background_running = json!({
+        "activity": "working",
+        "background_work": true,
+        "scheduled_only": false
+    });
+    let foreground_turn = json!({
+        "activity": "working",
+        "background_work": false
+    });
+    let approval_open = json!({
+        "activity": "working",
+        "background_work": true,
+        "attention": "approval_required",
+        "attention_id": "approval-1"
+    });
+    let starting = json!({
+        "lifecycle": "starting",
+        "activity": "working",
+        "background_work": false
+    });
+    let cases: [(&str, Value, bool, Option<&str>); 5] = [
+        ("background-only", background_running.clone(), false, None),
+        ("idle", json!({}), false, None),
+        (
+            "foreground-turn",
+            foreground_turn,
+            false,
+            Some("agent_working"),
+        ),
+        (
+            "approval-beside-background",
+            approval_open,
+            false,
+            Some("agent_attention_required"),
+        ),
+        (
+            "unsent-text-beside-background",
+            background_running,
+            true,
+            Some("controller_input_pending"),
+        ),
+    ];
+    for (case, runtime, input_pending, expected_refusal) in cases {
+        let (_root, _destination, mut state, launcher) = setup_provider(Vec::new(), "claude").await;
+        make_fixture_mutation_authority(&mut state);
+        write_restart_inspection(&mut state, "claude", runtime, input_pending, None);
+        let answer = dispatch(&state, &stop_background_update_request(&state, case)).await;
+        match expected_refusal {
+            Some(expected) => {
+                let refused = answer.unwrap_err();
+                assert_eq!(refused.code, "agent_runtime_source_busy", "{case}");
+                assert_eq!(reason(&refused), Some(expected), "{case}: {refused:?}");
+                assert_eq!(active_switch(&state).await, None, "{case}");
+            }
+            None => {
+                let admitted = active_switch(&state)
+                    .await
+                    .unwrap_or_else(|| panic!("{case}: {answer:?}"));
+                assert_eq!(
+                    admitted.deferred_target,
+                    Some(dure_app::AgentRuntimeDeferredTargetV1::WakeAfterStop),
+                    "{case}"
+                );
+                assert_eq!(
+                    admitted.intent.source_stop_policy,
+                    dure_app::AgentRuntimeSourceStopPolicyV1::Discard,
+                    "{case}"
+                );
+                // Advancing through SourceStopped grants WakeAfterStop -> Requested.
+                let stopped = state
+                    .store
+                    .advance_agent_runtime_transition(
+                        &dure_app::AgentRuntimeTransitionAdvanceRequestV1 {
+                            schema_version: 1,
+                            operation_id: admitted.intent.operation_id.clone(),
+                            expected_journal_revision: admitted.journal_revision,
+                            advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
+                            advanced_at_ms: admitted.updated_at_ms,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                assert!(
+                    matches!(
+                        stopped.deferred_target,
+                        Some(dure_app::AgentRuntimeDeferredTargetV1::Requested { .. })
+                    ),
+                    "{case}: {:?}",
+                    stopped.deferred_target
+                );
+            }
+        }
+        assert!(launcher.requests().is_empty(), "{case}");
+    }
+
+    // Starting state is still refused.
+    let (_root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
+    make_fixture_mutation_authority(&mut state);
+    write_restart_inspection(&mut state, "claude", starting, false, None);
+    let refused = dispatch(&state, &stop_background_update_request(&state, "starting"))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "agent_runtime_source_busy");
+    assert_eq!(reason(&refused), Some("agent_starting"));
+    assert_eq!(active_switch(&state).await, None);
+}
+
+/// `stopBackgroundWork` is part of the request's identity and is valid only
+/// with `wakeAfterStop: true` and without `scheduledWorkHolds: true`.
+#[tokio::test]
+async fn a_restart_stopping_background_work_rejects_invalid_and_conflicting_attempts() {
+    let (_root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
+    make_fixture_mutation_authority(&mut state);
+    write_restart_inspection(&mut state, "claude", json!({}), false, None);
+
+    let mut without_wake = stop_background_update_request(&state, "no-wake");
+    without_wake
+        .body
+        .as_object_mut()
+        .unwrap()
+        .remove("wakeAfterStop");
+    assert_eq!(
+        dispatch(&state, &without_wake).await.unwrap_err().code,
+        "agent_runtime_hibernate_request_invalid"
+    );
+
+    let mut with_scheduled_holds = stop_background_update_request(&state, "both-flags");
+    with_scheduled_holds.body["scheduledWorkHolds"] = json!(true);
+    assert_eq!(
+        dispatch(&state, &with_scheduled_holds)
+            .await
+            .unwrap_err()
+            .code,
+        "agent_runtime_hibernate_request_invalid"
+    );
+    assert_eq!(active_switch(&state).await, None);
+
+    // Same attempt ID with and without stopBackgroundWork is a conflict.
+    let _ = dispatch(&state, &stop_background_update_request(&state, "bg-conflict")).await;
+    let admitted = active_switch(&state).await.expect("first attempt admitted");
+    let conflict = dispatch(&state, &update_request(&state, "bg-conflict", false))
+        .await
+        .unwrap_err();
+    assert_eq!(conflict.code, "agent_runtime_transition_idempotency_conflict");
+    assert_eq!(active_switch(&state).await, Some(admitted));
+}
+
+/// Even after admission with `stopBackgroundWork: true`, if a foreground turn
+/// starts before the stop runs, `admit_stop` retains the source rather than
+/// stopping an active turn.
+#[tokio::test]
+async fn a_restart_stopping_background_work_retains_source_if_turn_starts_before_stop() {
+    let (_root, _destination, mut state, launcher) = setup_provider(Vec::new(), "claude").await;
+    make_fixture_mutation_authority(&mut state);
+    write_restart_inspection(
+        &mut state,
+        "claude",
+        json!({ "activity": "working", "background_work": true, "scheduled_only": false }),
+        false,
+        None,
+    );
+    let _ = dispatch(
+        &state,
+        &stop_background_update_request(&state, "turn-started-mid-stop"),
+    )
+    .await;
+    let admitted = active_switch(&state).await.expect("admitted");
+
+    // Foreground turn starts before drive stops the session.
+    write_restart_inspection(
+        &mut state,
+        "claude",
+        json!({ "activity": "working", "background_work": false }),
+        false,
+        Some(&admitted.intent.operation_id),
+    );
+    let outcome = agent_runtime_transition_apply::drive_locked(&state, admitted)
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            outcome,
+            agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained(Some(ref code))
+                if code == "agent_working"
+        ),
+        "unexpected outcome: {outcome:?}"
+    );
+    assert!(launcher.requests().is_empty());
+}
+
 /// The stop ends a provider that still holds exactly what the switch was
 /// admitted over: a job that fired or was deleted since is not named to the
 /// next session as scheduled.

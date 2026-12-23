@@ -27,6 +27,14 @@ pub(crate) struct HibernateBodyV1 {
     /// an idle attempt's identity hashes stay as they were.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) scheduled_work_holds: bool,
+    /// That restart may end running background work left after the provider's
+    /// turn ended, while still refusing an active foreground turn, open
+    /// attention, or unsent typed text
+    /// (`agent_runtime.hibernate.wake_after_stop.stop_background.v1`). Only
+    /// with `wake_after_stop` and never with `scheduled_work_holds`. Left out
+    /// when false, so that existing attempt identities stay unchanged.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) stop_background_work: bool,
 }
 
 impl HibernateBodyV1 {
@@ -34,6 +42,7 @@ impl HibernateBodyV1 {
         if self.wake_after_stop {
             admission::TargetActivation::WakeAfterStop {
                 scheduled_work_holds: self.scheduled_work_holds,
+                stop_background_work: self.stop_background_work,
             }
         } else {
             admission::TargetActivation::Deferred
@@ -44,7 +53,7 @@ impl HibernateBodyV1 {
 /// Each way a hibernation can be asked for, with the domain of its attempt's
 /// identity. The way is part of the request's identity: the same attempt sent
 /// another way is a conflict, never a replay of what it did not ask for.
-const HIBERNATION_WAYS: [(admission::TargetActivation, &[u8]); 3] = [
+const HIBERNATION_WAYS: [(admission::TargetActivation, &[u8]); 4] = [
     (
         admission::TargetActivation::Deferred,
         b"dure-agent-runtime-hibernate-attempt/v1\0",
@@ -52,14 +61,23 @@ const HIBERNATION_WAYS: [(admission::TargetActivation, &[u8]); 3] = [
     (
         admission::TargetActivation::WakeAfterStop {
             scheduled_work_holds: false,
+            stop_background_work: false,
         },
         b"dure-agent-runtime-hibernate-wake-after-stop-attempt/v1\0",
     ),
     (
         admission::TargetActivation::WakeAfterStop {
             scheduled_work_holds: true,
+            stop_background_work: false,
         },
         b"dure-agent-runtime-hibernate-wake-after-stop-scheduled-holds-attempt/v1\0",
+    ),
+    (
+        admission::TargetActivation::WakeAfterStop {
+            scheduled_work_holds: false,
+            stop_background_work: true,
+        },
+        b"dure-agent-runtime-hibernate-wake-after-stop-background-attempt/v1\0",
     ),
 ];
 
@@ -113,6 +131,7 @@ pub(crate) async fn hibernate_locked(
         || body.expected_source_revision < 1
         || (body.wake_after_stop && body.expected_idle.is_some())
         || (body.scheduled_work_holds && !body.wake_after_stop)
+        || (body.stop_background_work && (!body.wake_after_stop || body.scheduled_work_holds))
         || body.expected_idle.as_ref().is_some_and(|idle| {
             idle.runtime_revision == 0
                 || idle.source_authority.provider_conversation_ref().is_none()
@@ -127,10 +146,14 @@ pub(crate) async fn hibernate_locked(
     if !state.is_mutation_authority() {
         return Err("recovering: backend authority is switching generations".into());
     }
-    let source_stop_policy = body.expected_idle.as_ref().map_or(
-        AgentRuntimeSourceStopPolicyV1::Preserve,
-        ObservedIdleV1::policy,
-    );
+    let source_stop_policy = if body.stop_background_work {
+        AgentRuntimeSourceStopPolicyV1::Discard
+    } else {
+        body.expected_idle.as_ref().map_or(
+            AgentRuntimeSourceStopPolicyV1::Preserve,
+            ObservedIdleV1::policy,
+        )
+    };
     let activation = body.activation();
     let mut asked = None;
     for (way, domain) in HIBERNATION_WAYS {
@@ -185,6 +208,11 @@ pub(crate) async fn hibernate_locked(
             } => (selection, authority),
             _ => return Err("agent_runtime_hibernate_source_unavailable".into()),
         };
+    if body.stop_background_work
+        && !matches!(&*authority, AgentRuntimeBindingAuthorityV1::NativeCli { .. })
+    {
+        return Err("agent_runtime_hibernate_request_invalid".into());
+    }
     if let Some(expected) = &body.expected_idle {
         if expected.source_authority != *authority
             || source.revision != body.expected_source_revision
