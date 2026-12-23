@@ -557,6 +557,10 @@ async fn go_on_with_occurrence(
         .hold(state, &receipt)
         .await
         .map_err(failed)?;
+    // Its account is gone, or can't take an answer any more: the person ends it.
+    if hold == FolderHold::Nowhere && question == Standing::BrokeOff {
+        return Ok(None);
+    }
     // An unattended launch must not sit at an unseen folder-trust dialog. Where
     // no app can ask the person, reuse the selected profile's existing
     // decisions; never write an approval.

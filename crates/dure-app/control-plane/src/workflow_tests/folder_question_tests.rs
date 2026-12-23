@@ -902,8 +902,14 @@ async fn a_scheduled_run_goes_on_where_an_answer_broke_off() {
     let answering = state.agent_operations.acquire(&start.plan.agent_id).await;
     let pending = dure_app::ScheduleLaunchStateV1::Pending;
     assert_eq!(ran(state, 120_000).await[0].launch_state, pending);
-    assert!(on.launcher.requests().is_empty());
     drop(answering);
+    // Its account can take no answer now: the question is still the person's.
+    on.kept.store(false, Ordering::SeqCst);
+    on.given.store(false, Ordering::SeqCst);
+    assert_eq!(ran(state, 120_000).await[0].launch_state, pending);
+    assert!(on.launcher.requests().is_empty());
+    on.kept.store(true, Ordering::SeqCst);
+    on.given.store(true, Ordering::SeqCst);
     let went_on = ran(state, 120_000).await;
     assert_eq!(
         went_on[0].launch_state,
