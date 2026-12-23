@@ -85,6 +85,24 @@ it.each(["one", "session-one", "canonical-one", "fix-main"])(
 	},
 );
 
+it("finds an Agent by a name with a slash, and still reads project/name", () => {
+	const [named, inProject] = [
+		agent("one", "Fix login/logout"),
+		agent("two", "logout"),
+	];
+	useStore.setState({
+		agents: [named, inProject],
+		projects: [
+			{ id: inProject.projectId, name: "app", path: "/repo", kind: "local", isRepo: true },
+		],
+	});
+	expect(resolveHmuxAgentTarget("Fix login/logout").agent).toBe(named);
+	expect(resolveHmuxAgentTarget("app/logout").agent).toBe(inProject);
+	expect(() => resolveHmuxAgentTarget("other/logout")).toThrowError(
+		expect.objectContaining({ code: "pane_not_found" }),
+	);
+});
+
 it.each([undefined, "agent:one"])(
 	"keeps legacy pane metadata in the compatibility adapter for %s",
 	(panelId) => {

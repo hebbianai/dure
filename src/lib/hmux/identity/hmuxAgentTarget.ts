@@ -53,19 +53,23 @@ export function resolveHmuxAgentTarget(name: string): HmuxAgentTarget {
 export function resolveAgentByName(name: string): Agent {
 	const { query, projectName, agentName } = parseAgentNameQuery(name);
 	const state = useStore.getState();
-	const matches = state.agents.filter((agent) => {
-		if (
-			agent.id !== query &&
-			agent.sessionId !== query &&
-			agent.name !== agentName &&
-			agentDisplayName(agent) !== agentName
-		) {
-			return false;
-		}
-		if (!projectName || agent.id === query || agent.sessionId === query) {
-			return true;
-		}
-		return agentInProjectNamed(agent, projectName, state.projects);
-	});
+	// A name in plain words can hold a slash: the whole one comes first, as
+	// the CLI's matchingAgents reads it.
+	const whole = state.agents.filter(
+		(agent) =>
+			agent.id === query ||
+			agent.sessionId === query ||
+			agent.name === query ||
+			agentDisplayName(agent) === query,
+	);
+	const matches =
+		whole.length || !projectName
+			? whole
+			: state.agents.filter(
+					(agent) =>
+						(agent.name === agentName ||
+							agentDisplayName(agent) === agentName) &&
+						agentInProjectNamed(agent, projectName, state.projects),
+				);
 	return uniqueAgentMatch(matches, "Hmux agent", query);
 }
