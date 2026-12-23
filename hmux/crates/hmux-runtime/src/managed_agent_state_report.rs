@@ -48,7 +48,7 @@ fn deliver(
     request: ManagedAgentStateReportRequest,
 ) -> Result<(AgentStateReportOutcome, Option<String>), ManagedAgentStateReportFailure> {
     let (expected_fence, observation, announced_by_process) = request.into_parts();
-    let (mut report, announced_by_process, transcript) = match observation {
+    let (report, announced_by_process, transcript) = match observation {
         ManagedAgentStateObservation::Report(report) => (*report, announced_by_process, None),
         ManagedAgentStateObservation::ClaudeHook(hook) => {
             match decide_claude_hook(hook, announced_by_process)? {
@@ -68,29 +68,68 @@ fn deliver(
         &expected_fence.workspace_id,
     )
         .map_err(|error| request_failure(error.to_string()))?;
-    wait_for_host_start(&catalog, &expected_fence)?;
-    let receipt = prepare_managed_attach_receipt(&catalog, &attach).map_err(client_failure)?;
+    let deadline = Instant::now() + READY_TIMEOUT;
+    wait_for_host_start(&catalog, &expected_fence, deadline)?;
+    // The Host drops an ordered report it already has, so one it did not
+    // answer in time is sent again: Claude does not repeat its session start,
+    // and a resumed conversation takes no prompt before it (#3458).
+    let ordered = report.causality.is_some();
+    loop {
+        match deliver_once(
+            &catalog,
+            &attach,
+            &expected_fence,
+            announced_by_process,
+            transcript.as_deref(),
+            report.clone(),
+        ) {
+            Err(error)
+                if ordered
+                    && error.is_unanswered_agent_state_report()
+                    && Instant::now() < deadline =>
+            {
+                thread::sleep(READY_POLL);
+            }
+            delivered => {
+                return delivered
+                    .map(|outcome| (outcome, reported_conversation_id))
+                    .map_err(client_failure);
+            }
+        }
+    }
+}
+
+/// One attempt, with its own one-use grant and its own look at the generation
+/// and the conversation it runs.
+fn deliver_once(
+    catalog: &LocalSessionCatalog,
+    attach: &ManagedAttachRequest,
+    expected_fence: &hmux_host::local_protocol::SessionFence,
+    announced_by_process: Option<u32>,
+    transcript: Option<&Path>,
+    mut report: AgentStateReport,
+) -> Result<AgentStateReportOutcome, ClientError> {
+    let receipt = prepare_managed_attach_receipt(catalog, attach)?;
     let authorization_proof_reference = receipt.authorization_proof_reference().to_string();
-    let session = LocalSession::from_manifest(receipt.manifest().clone()).map_err(client_failure)?;
-    if !session.descriptor().matches_fence(&expected_fence) {
-        return Err(ManagedAgentStateReportFailure {
-            code: "hmux_agent_state_report_source_mismatch".to_string(),
+    let session = LocalSession::from_manifest(receipt.manifest().clone())?;
+    if !session.descriptor().matches_fence(expected_fence) {
+        return Err(ClientError::Transport {
+            code: "hmux_agent_state_report_source_mismatch",
             message: "managed agent state report source generation changed".to_string(),
         });
     }
     continue_conversation(
-        &catalog,
+        catalog,
         session.descriptor(),
         announced_by_process,
-        transcript.as_deref(),
+        transcript,
         &mut report,
     );
 
-    let report = into_client_report(report, &expected_fence);
+    let report = into_client_report(report, expected_fence);
     session
         .report_agent_state(report, Some(authorization_proof_reference))
-        .map(|outcome| (map_outcome(outcome), reported_conversation_id))
-        .map_err(client_failure)
+        .map(map_outcome)
 }
 
 /// Waits while the source generation is still starting. The Host lets its
@@ -102,8 +141,8 @@ fn deliver(
 fn wait_for_host_start(
     catalog: &LocalSessionCatalog,
     expected_fence: &hmux_host::local_protocol::SessionFence,
+    deadline: Instant,
 ) -> Result<(), ManagedAgentStateReportFailure> {
-    let deadline = Instant::now() + READY_TIMEOUT;
     while catalog
         .generation_is_starting(expected_fence)
         .map_err(client_failure)?

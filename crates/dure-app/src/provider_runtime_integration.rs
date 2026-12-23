@@ -123,21 +123,33 @@ impl ProviderRuntimeIntegrationV1 {
     }
 }
 
+/// How long Claude waits for the managed hook, in seconds, before it kills it.
+/// The hook runs inside the turn, so a slow Host must not hold the turn up.
+pub const CLAUDE_HOOK_TIMEOUT_SECONDS_V1: u64 = 3;
+
+/// The same for `SessionStart`. Claude reports its start once, and a resumed
+/// Claude at rest reports nothing after it: without this report the Host
+/// refuses every message to the session (#3458). On a busy machine the report
+/// first waits for the Host to be published, which may take its launcher's
+/// 20 s. No turn runs meanwhile.
+pub const CLAUDE_SESSION_START_HOOK_TIMEOUT_SECONDS_V1: u64 = 30;
+
 /// The managed Claude settings: every hook event runs `hook_command`, which
 /// hands the event to the Host's state-report broker. The app and a backend
 /// without one publish the same settings, each with its own hook.
 pub fn claude_managed_hook_settings_v1(hook_command: &str) -> serde_json::Value {
-    let hook_group = || {
+    let hook_group_within = |timeout_seconds: u64| {
         serde_json::json!([{ "hooks": [{
             "type": "command",
             "command": hook_command,
             "args": ["claude", "--managed-direct", "--terminal-events"],
-            "timeout": 3,
+            "timeout": timeout_seconds,
         }] }])
     };
+    let hook_group = || hook_group_within(CLAUDE_HOOK_TIMEOUT_SECONDS_V1);
     serde_json::json!({
         "hooks": {
-            "SessionStart": hook_group(),
+            "SessionStart": hook_group_within(CLAUDE_SESSION_START_HOOK_TIMEOUT_SECONDS_V1),
             "UserPromptSubmit": hook_group(),
             "PreToolUse": hook_group(),
             // The permission prompt's content: tool, input and offered
@@ -320,9 +332,11 @@ mod tests {
                 "UserPromptSubmit",
             ]
         );
-        for group in hooks.values() {
+        for (event, group) in hooks {
             assert_eq!(group[0]["hooks"][0]["command"], "/managed/hook.sh");
-            assert_eq!(group[0]["hooks"][0]["timeout"], 3);
+            // Only the start report, which nothing repeats, may take longer.
+            let timeout = if event == "SessionStart" { 30 } else { 3 };
+            assert_eq!(group[0]["hooks"][0]["timeout"], timeout, "{event}");
         }
     }
 

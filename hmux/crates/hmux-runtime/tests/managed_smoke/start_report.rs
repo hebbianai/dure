@@ -123,3 +123,46 @@ fn a_report_that_beats_the_hosts_ready_publication_reaches_the_host() {
     );
     stop_ready_managed_test_sessions(&discovery_root, &cwd);
 }
+
+/// A Host that is Ready can still be too busy to answer: on a slow disk it
+/// waits for its own writes. Nothing repeats a resumed Claude's session start,
+/// and its Host takes no prompt before it (#3458).
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn a_session_start_outlasts_a_host_too_busy_to_answer() {
+    let fixture = UnixAgentPromptFixture::with_launch(
+        "busy-start-report",
+        "exec /bin/sleep 60",
+        std::path::Path::new(env!("CARGO_BIN_EXE_hmux-runtime")),
+        "claude",
+        |request| request,
+    );
+    let reporter = ManagedClaudeHookReporter::new(&fixture.runtime, &fixture.cwd)
+        .with_discovery_root(&fixture.discovery_root);
+    let fence = fixture.expected_fence.clone();
+    let paused =
+        pause_exact_managed_test_host(&fixture.created.session().descriptor().host_process);
+    let report = thread::spawn(move || {
+        reporter.report(
+            fence,
+            serde_json::json!({
+                "hook_event_name": "SessionStart",
+                "source": "resume",
+                "session_id": "conversation-busy-start-report",
+            }),
+            1,
+            None,
+        )
+    });
+    // Longer than the client waits for any one answer.
+    thread::sleep(Duration::from_secs(5));
+    assert!(
+        !report.is_finished(),
+        "the report gave up on a busy Host: {:?}",
+        report.join()
+    );
+    drop(paused);
+    let receipt = report.join().unwrap().unwrap();
+    assert_eq!(receipt.outcome, AgentStateReportOutcome::Applied);
+    stop_ready_managed_test_sessions(&fixture.discovery_root, &fixture.cwd);
+}

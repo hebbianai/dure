@@ -391,6 +391,22 @@ impl ClientError {
         )
     }
 
+    /// True when a reachable Host did not answer an agent state report, or the
+    /// grant it needs, within the client's wait. The Host may still take what
+    /// it was sent.
+    #[must_use]
+    pub fn is_unanswered_agent_state_report(&self) -> bool {
+        match self {
+            Self::Io { source, .. } => source.kind() == io::ErrorKind::TimedOut,
+            Self::Transport { code, .. } => matches!(
+                *code,
+                "hmux_managed_authorization_grant_timeout"
+                    | "hmux_agent_state_report_receipt_timeout"
+            ),
+            error => error.is_completion_timeout(),
+        }
+    }
+
     /// True when the stream lost frame alignment because a read or write
     /// deadline expired mid-frame, not because the peer closed the transport.
     pub(crate) fn is_completion_timeout(&self) -> bool {

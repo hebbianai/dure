@@ -64,7 +64,7 @@ sys.stdout.buffer.write(len(reply).to_bytes(4, 'big') + reply)
         target.chmod(0o700)
         return target
 
-    def invoke(self, payload, *, args=(), input_delay=0, report_delay=0):
+    def invoke(self, payload, *, args=(), input_delay=0, report_delay=0, caller_timeout=3):
         # The isolated process group belongs only to this fixture invocation.
         # Kill/reap it even when the caller's deadline interrupts the old hook.
         with subprocess.Popen(
@@ -79,13 +79,13 @@ sys.stdout.buffer.write(len(reply).to_bytes(4, 'big') + reply)
                 time.sleep(input_delay)
                 stdout, stderr = child.communicate(
                     json.dumps(payload).encode() if payload is not None else b"",
-                    timeout=max(0.01, 3 - (time.monotonic() - started)),
+                    timeout=max(0.01, caller_timeout - (time.monotonic() - started)),
                 )
                 self.assertEqual(child.returncode, 0, stderr.decode())
                 self.assertEqual(stdout, b"")
                 return time.monotonic() - started
             except subprocess.TimeoutExpired:
-                self.fail("managed hook exceeded its caller's 3-second budget")
+                self.fail(f"managed hook exceeded its caller's {caller_timeout}-second budget")
             finally:
                 try:
                     os.killpg(child.pid, signal.SIGKILL)
@@ -115,6 +115,19 @@ sys.stdout.buffer.write(len(reply).to_bytes(4, 'big') + reply)
         }, input_delay=1.4, report_delay=2)
         self.assertTrue((self.root / "report.json").exists())
         self.assertFalse((self.root / "acknowledged").exists())
+
+    def test_only_claudes_session_start_outwaits_a_slow_host(self):
+        # Claude reports its start once; nothing repeats it (#3458).
+        script = self.hook.read_text()
+        self.hook = self.root / "managed-claude-hook.py"
+        self.hook.write_text(script)
+        claude = ["claude", "--managed-direct", "--terminal-events"]
+        event = {"session_id": "conversation-start", "cwd": str(self.root)}
+        self.invoke({"hook_event_name": "Stop", **event}, args=claude, report_delay=4)
+        self.assertFalse((self.root / "acknowledged").exists())
+        self.invoke({"hook_event_name": "SessionStart", **event}, args=claude,
+                    report_delay=4, caller_timeout=30)
+        self.assertTrue((self.root / "acknowledged").exists())
 
     def test_interrupt_settles_the_same_turn_without_goal_lookup_or_completion(self):
         identity = {"session_id": "conversation-interrupt", "turn_id": "turn-interrupt-1"}

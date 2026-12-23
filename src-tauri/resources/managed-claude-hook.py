@@ -56,6 +56,10 @@ SLIM_TEXT_CHARS = 4096
 PRE_TOOL_USE_COALESCE_SECONDS = 60
 # One invocation deadline includes imports/input, goal lookup, and reporting.
 TOTAL_TIMEOUT_SECONDS = 2.4
+# Claude reports its start once and nothing repeats it, so that report may wait
+# for a busy Host. Within CLAUDE_SESSION_START_HOOK_TIMEOUT_SECONDS_V1, as the
+# native hook's is.
+CLAUDE_SESSION_START_TIMEOUT_SECONDS = 29.4
 CODEX_GOAL_QUERY_TIMEOUT_SECONDS = 2.0
 CODEX_GOAL_QUERY_ATTEMPTS = 3
 CODEX_GOAL_QUERY_RETRY_SECONDS = 0.05
@@ -597,7 +601,7 @@ def deliver_to_hmux(payload, deadline):
         return None
     try:
         frame = len(payload).to_bytes(4, "big") + payload
-        timeout = bounded_timeout(deadline, TOTAL_TIMEOUT_SECONDS)
+        timeout = bounded_timeout(deadline, CLAUDE_SESSION_START_TIMEOUT_SECONDS)
         if timeout is None:
             return None
         completed = subprocess.run(
@@ -834,6 +838,8 @@ def main():
         return
     if not isinstance(native, dict):
         return
+    if not codex and native.get("hook_event_name") == "SessionStart":
+        deadline = HOOK_STARTED_AT + CLAUDE_SESSION_START_TIMEOUT_SECONDS
     guidance = primary_checkout_guidance(native, deadline)
     if guidance is not None:
         sys.stdout.write(guidance + "\n")
