@@ -81,7 +81,7 @@ pub struct HubState {
     unwritten: removed_phones::Unwritten,
 }
 
-pub(super) fn hub_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+pub(super) fn hub_root<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf, String> {
     let root = app
         .path()
         .app_data_dir()

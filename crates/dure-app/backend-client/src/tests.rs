@@ -12,6 +12,7 @@ use tokio::io::BufReader;
 use tokio::net::UnixStream;
 use tokio::time::{Duration, Instant};
 
+use crate::pinned_keys::PinnedKey;
 use crate::test_support::*;
 use crate::*;
 #[test]
@@ -940,6 +941,62 @@ async fn ended_ssh(endpoint: ProfileEndpoint, status: &str) -> DureBackendTransp
     let error = connection.exchange(b"{}\n", deadline).await.unwrap_err();
     connection.close().await;
     error
+}
+
+/// `script` run over an `ssh` that runs its command here: what it printed, and
+/// the host keys that `ssh` was given.
+async fn ran_script(script: &str) -> (Result<String, String>, String) {
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-ssh-script-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temporary.path();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let (fake_ssh, pinned) = (root.join("ssh-here"), root.join("pinned"));
+    let run_here = format!(
+        r#"#!/bin/sh
+for each; do
+  case "$each" in UserKnownHostsFile=*) cat "${{each#*=}}" > '{}';; esac
+done
+[ "$each" = 'exec sh -s' ] || exit 9
+exec sh -c "$each"
+"#,
+        pinned.display()
+    );
+    write_owner_file(&fake_ssh, run_here.as_bytes(), true);
+    let known_hosts = root.join("known-hosts");
+    write_owner_file(&known_hosts, b"fixture-host key\n", false);
+    let mut selected = ssh_selected(ProfileEndpoint::UnixSocket {
+        path: "/srv/dure/backend/control-plane.sock".into(),
+    });
+    selected.ssh_references.as_mut().unwrap().known_hosts_file =
+        ssh_references::material_identity_with_hook(known_hosts, || {}).unwrap();
+    let config = RuntimeConfig {
+        ssh_command: fake_ssh,
+        ..RuntimeConfig::default()
+    };
+    let key = PinnedKey {
+        key_type: "ssh-ed25519".into(),
+        blob: "cGlubmVk".into(),
+    };
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let ran = run_script_pinned_to(&selected, &config, deadline, &key, script).await;
+    let pinned = std::fs::read_to_string(pinned).unwrap_or_default();
+    (ran.map_err(|error| error.code), pinned)
+}
+
+#[tokio::test]
+async fn a_script_runs_on_the_machine_with_the_pinned_key_alone() {
+    let (printed, pinned) = ran_script("read -r line <<'END'\nsaid\nEND\necho \"$line\"\n").await;
+    assert_eq!(printed.unwrap(), "said\n");
+    assert!(pinned.contains("ssh-ed25519 cGlubmVk"), "{pinned}");
+    assert!(!pinned.contains("fixture-host key"), "{pinned}");
+    for (script, code) in [
+        ("echo said; exit 1\n", "backend_transport_ssh_failed"),
+        ("exec sleep 30\n", "backend_transport_timeout"),
+    ] {
+        assert_eq!(ran_script(script).await.0.unwrap_err(), code);
+    }
 }
 
 async fn ended_ssh_code(endpoint: ProfileEndpoint, status: &str) -> String {

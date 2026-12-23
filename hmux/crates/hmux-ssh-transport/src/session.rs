@@ -13,6 +13,7 @@
 //! is verified against `aarch64-apple-ios` and `aarch64-linux-android`.
 
 use crate::channel::{ChannelEvent, ExecChannelReader, ExecChannelWriter};
+use crate::dialer::{OpenDeadline, OpenFailure};
 use crate::error::SshTransportError;
 use crate::route::{
     Destination, HostKey, OpenSsh, ProxyStream, RejectedKey, SavedHost, ShownKey, SshRoute, name_of,
@@ -23,12 +24,14 @@ use russh::client::{Handle, Msg};
 use russh::keys::{Algorithm, HashAlg, PrivateKey, PublicKeyOrCertificate, decode_secret_key};
 use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf, kex};
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::fmt;
 use std::io;
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::pin::Pin;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
@@ -595,6 +598,9 @@ pub struct SshExecConfig {
     /// The command sshd runs. The default is the gateway; it is configurable
     /// because a deployment may install it under a path.
     pub command: String,
+    /// Whether [`Self::command`] names a subsystem of the server instead, such
+    /// as `sftp`.
+    pub subsystem: bool,
     pub connect_timeout: Duration,
     /// How often a quiet connection is asked whether it is still there. What
     /// runs over it ends after four times this without an answer.
@@ -658,6 +664,7 @@ impl SshExecConfig {
             authentication,
             host_key,
             command: DEFAULT_GATEWAY_COMMAND.to_string(),
+            subsystem: false,
             connect_timeout: Duration::from_secs(20),
             keepalive_interval: KEEPALIVE_INTERVAL,
             write_admission_timeout: None,
@@ -752,39 +759,69 @@ pub(crate) struct ExecChannel {
     pub(crate) prelude: Vec<ChannelEvent>,
 }
 
-/// Which step of opening an exec channel failed. A channel that could not be
-/// opened at all says something about the connection; an exec the server
-/// refused says something about the box.
-pub(crate) enum OpenExecError {
-    /// The server takes no more sessions on this connection (`MaxSessions`).
-    /// What runs on it already goes on.
-    Full(SshTransportError),
-    ChannelOpen(SshTransportError),
-    Exec(SshTransportError),
-}
+pub(crate) type SessionChannel = (ChannelReadHalf, ChannelWriteHalf<Msg>);
 
+/// Starts the configured command on a channel, which is closed where that
+/// fails: a refused one would keep its place among the server's sessions.
 pub(crate) async fn open_exec(
-    session: &Handle<ClientHandler>,
+    (mut read, write): SessionChannel,
     config: &SshExecConfig,
-) -> Result<ExecChannel, OpenExecError> {
-    let (mut read, write) = open_exec_channel(session, config).await?;
-
+    deadline: OpenDeadline,
+) -> Result<ExecChannel, SshTransportError> {
     // No `request_pty`, and that is a precondition rather than an omission. A
     // PTY would put a line discipline between the gateway and this stream:
     // ONLCR would rewrite \n inside a frame payload, ^C would be interpreted
     // rather than delivered, and the 8-bit-clean byte stream the frame codec
     // requires would be gone. An exec channel without a PTY is a raw pipe.
-    let events = start_exec(&mut read, &write, config)
-        .await
-        .map_err(OpenExecError::Exec)?;
-    Ok(ExecChannel {
-        reader: RusshChannelReader { read },
-        writer: RusshChannelWriter::new(write),
-        prelude: events,
-    })
+    let starting = start_exec(&mut read, &write, config);
+    let started = tokio::time::timeout_at(deadline.at.into(), starting).await;
+    let late = |_| Err(deadline.expired("opening the SSH exec channel"));
+    match started.unwrap_or_else(late) {
+        Ok(prelude) => Ok(ExecChannel {
+            reader: RusshChannelReader { read },
+            writer: RusshChannelWriter::new(write),
+            prelude,
+        }),
+        Err(error) => {
+            // The caller hears of it first; a dead connection takes no close.
+            tokio::task::spawn_local(async move {
+                let _ = write.close().await;
+            });
+            Err(error)
+        }
+    }
 }
 
 pub(crate) type AuthenticatedSession = Handle<ClientHandler>;
+
+/// How long a connection that has opened channels may take for the next one
+/// before another connection is asked.
+const SILENCE_LIMIT: Duration = Duration::from_secs(5);
+
+/// A connection that serves channels.
+pub(crate) struct ServingSession {
+    session: AuthenticatedSession,
+    /// Whether it has answered for a channel yet. Until then the server may
+    /// still be setting up the login, which can take it longer.
+    answered: Cell<bool>,
+}
+
+impl ServingSession {
+    pub(crate) fn new(session: AuthenticatedSession) -> Self {
+        Self {
+            session,
+            answered: Cell::new(false),
+        }
+    }
+}
+
+impl std::ops::Deref for ServingSession {
+    type Target = AuthenticatedSession;
+
+    fn deref(&self) -> &Self::Target {
+        &self.session
+    }
+}
 
 /// How long before its deadline a handshake through a proxy gives up: what is
 /// left is for saying where the route stopped, since the caller waits no
@@ -1050,20 +1087,49 @@ async fn open_route(
     .map_err(|error| SshTransportError::runtime(io::Error::other(error)))?
 }
 
-pub(crate) async fn open_exec_channel(
-    session: &Handle<ClientHandler>,
+/// A channel for a command. A server that says nothing about it is not waited
+/// for until `deadline`: a computer that slept finds its connections silent.
+pub(crate) async fn open_session_channel(
+    session: &Rc<ServingSession>,
     config: &SshExecConfig,
-) -> Result<(ChannelReadHalf, ChannelWriteHalf<Msg>), OpenExecError> {
-    match session.channel_open_session().await {
-        Ok(channel) => Ok(channel.split()),
-        Err(error) => {
+    deadline: OpenDeadline,
+) -> Result<SessionChannel, OpenFailure> {
+    let asked = Rc::clone(session);
+    let mut opening = Box::pin(async move {
+        let opened = asked.channel_open_session().await;
+        asked.answered.set(true);
+        opened
+    });
+    let give_up = if session.answered.get() {
+        deadline.at.min(Instant::now() + SILENCE_LIMIT)
+    } else {
+        deadline.at
+    };
+    match tokio::time::timeout_at(give_up.into(), &mut opening).await {
+        Ok(Ok(channel)) => Ok(channel.split()),
+        Ok(Err(error)) => {
             let failure = SshTransportError::Exec {
                 command: config.command.clone(),
                 detail: error.to_string(),
             };
             Err(match error {
-                russh::Error::ChannelOpenFailure(_) => OpenExecError::Full(failure),
-                _ => OpenExecError::ChannelOpen(failure),
+                // More than `MaxSessions`. What runs there already goes on.
+                russh::Error::ChannelOpenFailure(_) => OpenFailure::Full(failure),
+                _ => OpenFailure::ConnectionGone(failure),
+            })
+        }
+        Err(_) => {
+            // One that the server still opens is closed again.
+            tokio::task::spawn_local(async move {
+                if let Ok(channel) = opening.await {
+                    let _ = channel.close().await;
+                }
+            });
+            let late = deadline.expired("opening the SSH exec channel");
+            Err(if Instant::now() < deadline.at {
+                OpenFailure::Silent(late)
+            } else {
+                OpenFailure::Refused(late)
             })
         }
     }
@@ -1076,17 +1142,16 @@ pub(crate) async fn start_exec(
     write: &ChannelWriteHalf<Msg>,
     config: &SshExecConfig,
 ) -> Result<Vec<ChannelEvent>, SshTransportError> {
-    if let Err(given_up) = config.still_wanted.or_refuse() {
-        let _ = write.close().await;
-        return Err(given_up);
-    }
-    write
-        .exec(true, config.command.as_bytes())
-        .await
-        .map_err(|error| SshTransportError::Exec {
-            command: config.command.clone(),
-            detail: error.to_string(),
-        })?;
+    config.still_wanted.or_refuse()?;
+    let sent = if config.subsystem {
+        write.request_subsystem(true, config.command.as_str()).await
+    } else {
+        write.exec(true, config.command.as_bytes()).await
+    };
+    sent.map_err(|error| SshTransportError::Exec {
+        command: config.command.clone(),
+        detail: error.to_string(),
+    })?;
 
     let mut events = Vec::new();
     loop {
@@ -1101,7 +1166,11 @@ pub(crate) async fn start_exec(
             ChannelMsg::Failure => {
                 return Err(SshTransportError::Exec {
                     command: config.command.clone(),
-                    detail: "the server refused the exec request".to_string(),
+                    detail: if config.subsystem {
+                        format!("the server has no {} subsystem", config.command)
+                    } else {
+                        "the server refused the exec request".to_string()
+                    },
                 });
             }
             // Nothing should arrive before the confirmation, but a message

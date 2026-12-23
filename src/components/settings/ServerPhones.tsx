@@ -127,6 +127,7 @@ function ServerRow({
 						<li key={device.device_id} className="flex items-center gap-3">
 							<DeviceRow
 								device={device}
+								server={server}
 								// A server that can't be reached can't remove one either.
 								remove={
 									read.kind === "read"

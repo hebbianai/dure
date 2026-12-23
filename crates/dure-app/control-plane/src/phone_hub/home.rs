@@ -259,6 +259,10 @@ impl HubHome {
         }
     }
 
+    pub(crate) fn dure_home(&self) -> &Path {
+        &self.dure_home
+    }
+
     pub(crate) fn directory(&self) -> PathBuf {
         self.dure_home.join(DIRECTORY)
     }

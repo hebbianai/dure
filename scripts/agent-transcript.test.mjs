@@ -292,6 +292,28 @@ describe("agent transcript policy", () => {
     ).toEqual({ kind: "unsupported" });
   });
 
+  it("reads Antigravity's own conversation as it reads Claude's and Codex's transcripts", () => {
+    expect(
+      nativeAgentTranscriptSource({
+        id: "agent-agy",
+        provider: "antigravity",
+        sessionKind: "pty",
+        runtimeBinding: {
+          source: "local",
+          conversationIdentity: {
+            providerId: "antigravity",
+            conversationId: "agy-conversation",
+          },
+        },
+      }),
+    ).toEqual({
+      kind: "local",
+      agentId: "agent-agy",
+      provider: "antigravity",
+      conversationId: "agy-conversation",
+    });
+  });
+
   it("applies the same last-entry selection to native provider transcripts", () => {
     const transcript = agentTranscriptFromProvider({
       source: {

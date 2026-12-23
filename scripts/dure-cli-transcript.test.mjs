@@ -44,7 +44,7 @@ function runCli(args, environment) {
   });
 }
 
-async function nativeFixture() {
+async function nativeFixture(provider = "codex") {
   const requests = [];
   const server = createServer((request, response) => {
     let source = "";
@@ -64,7 +64,7 @@ async function nativeFixture() {
           ok: true,
           transcript: {
             schemaVersion: 1,
-            provider: "codex",
+            provider,
             conversationId: "conversation-exact",
             historyComplete: true,
             entries: [
@@ -93,7 +93,7 @@ async function nativeFixture() {
         {
           id: "agent-native",
           name: "native",
-          provider: "codex",
+          provider,
           project: "project",
           sessionId: "session-1",
           sessionKind: "pty",
@@ -101,7 +101,7 @@ async function nativeFixture() {
             runtime: "hmux_managed_v1",
             source: "local",
             conversationIdentity: {
-              providerId: "codex",
+              providerId: provider,
               conversationId: "conversation-exact",
             },
           },
@@ -159,8 +159,8 @@ describe("dure transcript", () => {
     expect(fixture.requests).toEqual([]);
   });
 
-  it("exports the exact native provider conversation with shared selection", async () => {
-    const fixture = await nativeFixture();
+  it.each(["codex", "antigravity"])("exports the exact native %s conversation with shared selection", async (provider) => {
+    const fixture = await nativeFixture(provider);
 
     const result = await runCli(
       ["transcript", "agent-native", "-n", "2", "--json"],
@@ -182,7 +182,7 @@ describe("dure transcript", () => {
         url: "/transcript",
         authorization: "Bearer control-token",
         body: {
-          provider: "codex",
+          provider,
           conversationId: "conversation-exact",
         },
       },
