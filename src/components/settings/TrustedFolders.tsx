@@ -85,11 +85,11 @@ function TrustedFolder({
 						text={[
 							names.provider,
 							names.account
-							? t("agents.folderTrust.account", { account: names.account })
-							: t(ownLogin ?? "agents.folderTrust.ownLogin", { where: trustPlace(server?.name) }),
-						// The words for Codex's own login name the server already.
-						...(server && (names.account || !ownLogin) ? [server.name] : []),
-						grant.phone
+								? t("agents.folderTrust.account", { account: names.account })
+								: t(ownLogin ?? "agents.folderTrust.ownLogin", { where: trustPlace(server?.name) }),
+							// The words for Codex's own login name the server already.
+							...(server && (names.account || !ownLogin) ? [server.name] : []),
+							grant.phone
 								? t("settings.trustedFolders.onPhone", { date, phone: grant.phone.name })
 								: t("settings.trustedFolders.on", { date }),
 						].join(" · ")}
