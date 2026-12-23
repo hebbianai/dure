@@ -3,7 +3,7 @@
 //! providers, keeping its readings in the app home. Codex is read through
 //! App Server (`codex_usage_reader`), Claude through the account usage
 //! request Claude Code's `/usage` view makes (`claude_usage_reader`), and
-//! Antigravity through its own reader (`antigravity_usage_reader`).
+//! Antigravity through `agy usage` (`antigravity_usage_reader`).
 //!
 //! A backend that checks its own Dure home's accounts of a provider says so
 //! with `account_usage.collect.<provider>.v1`. While the backend the app
@@ -368,11 +368,11 @@ pub fn account_usage_profiles_sync(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::usage::{AntigravityUsageBucket, AntigravityUsageReading, CodexRateLimitUsage};
+    use crate::usage::CodexRateLimitUsage;
     use dure_provider_profile::usage_check::collector::{credential_key, UsageAccount};
     use dure_provider_profile::usage_check::{
-        ClaudeExtraUsage, ClaudeUsageReading, ClaudeUsageWindow, ClaudeUsageWindowKind,
-        CodexUsageReading,
+        AntigravityUsageBucket, AntigravityUsageReading, ClaudeExtraUsage, ClaudeUsageReading,
+        ClaudeUsageWindow, ClaudeUsageWindowKind, CodexUsageReading,
     };
     use serde_json::{json, Value};
     use std::collections::BTreeMap;
