@@ -38,8 +38,8 @@ export function useRecentUsage(accounts: readonly AccountProfile[]) {
 		null,
 	);
 	// A refresh that showed the last check of this computer's backend, which
-	// checks that provider's accounts and could not be asked to now. Its
-	// time is the readings', which go on as that backend checks them.
+	// checks that provider's accounts and could not be asked to now. Whether
+	// it has checked them yet is the readings', which go on as it checks.
 	const [showedLast, setShowedLast] = useState<UsageRefreshProvider | null>(
 		null,
 	);

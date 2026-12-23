@@ -65,9 +65,9 @@ export function UsageBadge() {
 							busy: refreshing === provider,
 							disabled: refreshing != null,
 							failed: refreshError === provider,
-							showedLastAt:
+							showedLast:
 								showedLast === provider
-									? { checkedAt: providerLastCheckAt(u5, provider) }
+									? { checked: providerLastCheckAt(u5, provider) !== null }
 									: null,
 							onRefresh: () => void refresh(provider),
 							onShown: () => void checkWhenBehind([provider]),

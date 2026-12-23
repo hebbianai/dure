@@ -332,30 +332,31 @@ describe("UsageBadge", () => {
 			name: "새로고침",
 		})) as HTMLButtonElement;
 		const now = Math.floor(Date.now() / 1000);
-		// The backend's readings, its last check of them `ago` seconds back.
-		const readings = (ago: number) => {
-			const checkedAt = now - ago;
+		// The backend's readings, from its last check a minute ago, or from
+		// before it checked them.
+		const readings = (checked: boolean) => {
+			const checkedAt = now - 60;
 			const reports = {
 				claude: provider(),
 				codex: provider(),
-				claudeLogins: [
-					servedLogin(null, {
-						capturedAt: checkedAt,
-						source: "check",
-						fiveHour: { usedPercent: 10, resetsAt: null },
-						lastCheck: { checkedAt, error: null },
-					}),
-				],
+				claudeLogins: checked
+					? [
+							servedLogin(null, {
+								capturedAt: checkedAt,
+								source: "check",
+								fiveHour: { usedPercent: 10, resetsAt: null },
+								lastCheck: { checkedAt, error: null },
+							}),
+						]
+					: [],
 			};
 			return { fiveHours: reports, twentyFourHours: reports };
 		};
-		const lastCheck = (ago: string) =>
-			t("usage.source.backendLastCheckAgo", {
-				ago: usageDurationLabel(ago) ?? "",
-			});
-		const answered = async (outcome: unknown) => {
+		const notChecked = t("usage.source.backendNotCheckedYet");
+		const showsLast = t("usage.source.backendShowsLastCheck");
+		const answered = async (outcome: unknown, checked = true) => {
 			usageRefreshMock.mockResolvedValueOnce({
-				...readings(2 * 3600),
+				...readings(checked),
 				refresh: outcome,
 			});
 			fireEvent.click(refresh);
@@ -363,14 +364,14 @@ describe("UsageBadge", () => {
 			await waitFor(() => expect(refresh.disabled).toBe(false));
 		};
 
-		// It could not be asked to check now: the readings are its last check's.
-		await answered({ outcome: "showedLast" });
-		expect(screen.getByRole("status").textContent).toBe(lastCheck("2h"));
+		// It could not be asked to check now, and hasn't checked them yet.
+		await answered({ outcome: "showedLast" }, false);
+		expect(screen.getByRole("status").textContent).toBe(notChecked);
 		expect(screen.queryByRole("alert")).toBeNull();
-		// As it goes on checking them, the time is its newest check's.
-		usageRefreshMock.mockResolvedValueOnce(readings(60));
+		// As it goes on checking them, the readings are its last check's.
+		usageRefreshMock.mockResolvedValueOnce(readings(true));
 		await act(() => refreshProviderUsage("claude", []));
-		expect(screen.getByRole("status").textContent).toBe(lastCheck("1m"));
+		expect(screen.getByRole("status").textContent).toBe(showsLast);
 
 		// It checked and could not reach the provider, or had not finished.
 		await answered({ outcome: "unreachable" });

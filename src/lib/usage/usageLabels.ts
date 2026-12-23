@@ -10,7 +10,6 @@ import {
 } from "@/lib/usage/accountUsageSnapshots";
 import type { LoginCredits } from "@/lib/usage/registeredLoginUsage";
 import {
-	fmtAgo,
 	type NamedLimitMeter,
 	separateLimitReading,
 } from "@/lib/usage/usageMeter";
@@ -239,20 +238,6 @@ export function accountLimitLines(
 			...resets.filter((reset) => !reset.general).map(({ line }) => line),
 		],
 	};
-}
-
-/** What a refresh showed when this computer's backend checks the accounts
- * and could not be asked to check them now: its last check, begun at
- * `checkedAt` (Unix seconds), or none yet (#3202). */
-export function backendLastCheckNote(
-	checkedAt: number | null,
-	nowSec: number,
-): string {
-	if (checkedAt == null) return t("usage.source.backendNotCheckedYet");
-	// A check ahead of this clock, as another computer's would be, began
-	// just now.
-	const ago = usageDurationLabel(fmtAgo(Math.min(checkedAt, nowSec), nowSec));
-	return t("usage.source.backendLastCheckAgo", { ago: ago ?? "—" });
 }
 
 /** Why an account's usage is not current, in one short line, and what
