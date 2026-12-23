@@ -3,6 +3,7 @@ import { gzipSync } from "node:zlib";
 import {
   loadBackendProfiles,
   selectBackendProfile,
+  sshProfileReferences,
 } from "./backend-profiles.mjs";
 import { resolveBackendSshReferencesFromEnvironment } from "./backend-ssh-references.mjs";
 import { exactKeys } from "./contracts/wire-validation.mjs";
@@ -371,11 +372,7 @@ export async function runRemoteOrchestrationIntegration(
     fail("orchestration_integration_remote_capability_missing");
   }
   const references = resolveSshReferences(
-    {
-      auth: { ...profile.auth },
-      profileId: profile.id,
-      trust: { ...profile.trust },
-    },
+    sshProfileReferences(profile),
     environment,
   );
   const backendIdentity = await negotiateWorkerProfile(profile, references, {

@@ -719,7 +719,7 @@ pub(crate) fn knows_profile(profile_id: &str) -> bool {
 pub fn dure_backend_profiles() -> Result<Value, DureBackendTransportError> {
     let root = app_root()?;
     let catalog = read_catalog(&root)?;
-    let (links, unread) = host_links::host_links_or_none(&root);
+    let (links, unread) = host_links::profile_links(&root, &catalog.profiles);
     if let Some(error) = unread {
         eprintln!(
             "[backend] Listed profiles without Host links ({}): {}",

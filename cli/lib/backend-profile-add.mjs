@@ -33,6 +33,7 @@ import {
   parseProfileId,
   projectBackendProfile,
   resolveBackendProfilesPath,
+  sshProfileReferences,
 } from "./backend-profiles.mjs";
 import {
   pinBackendSshMaterial,
@@ -525,7 +526,7 @@ export async function withPinnedProfileHost(
     fail("backend_profiles_update_not_ssh");
   }
   const material = resolveBackendSshReferencesFromEnvironment(
-    { auth: profile.auth, profileId, trust: profile.trust },
+    sshProfileReferences(profile),
     environment,
   );
   const dials = hostDials(profile, material, sshExchange);
@@ -538,7 +539,7 @@ export async function withPinnedProfileHost(
     pinned: {
       backendId: profile.expected.backendId,
       generation: profile.expected.generation,
-      instance: pinnedInstance(root, profileId, profile.expected.generation),
+      instance: pinnedInstance(root, profile),
     },
     pin: async ({ backendId, admit = () => null } = {}) => {
       const verified = await probeBackendIdentity(profile, dials);

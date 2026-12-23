@@ -11,7 +11,8 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { TextDecoder } from "node:util";
 import { MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 } from "./backend-capabilities.mjs";
-import { isDureBackendProfileIdV1 } from "./contracts/protocol-identity.mjs";
+import { isSshHostWord } from "./ssh-config-address.mjs";
+import { isDureBackendProfileIdV1, isDureSshHostIdV1 } from "./contracts/protocol-identity.mjs";
 import { boundedText, record } from "./contracts/wire-validation.mjs";
 import { shortId } from "./short-id.mjs";
 
@@ -430,6 +431,38 @@ function parseExpected(value) {
   };
 }
 
+// A folded SSH record replaces all three side catalogs together. An omitted
+// alias or Host in it stays absent even while the old files remain on disk.
+function parseProfileSsh(ssh, transport, auth) {
+  const code = "backend_profiles_profile_invalid";
+  assertRecord(ssh, code);
+  assertOnlyKeys(ssh, new Set([
+    "knownHostsFile", "identityFile", "sshConfigAlias", "hostId",
+    "generation", "instanceId", "release", "lastAutomaticRepin",
+  ]));
+  const path = (value) => boundedText(value, MAX_PATH_LENGTH, { rejectC1: true }) && isAbsolute(value);
+  if (
+    transport.kind !== "ssh" ||
+    !path(ssh.knownHostsFile) ||
+    (auth.kind === "identity_file" ? !path(ssh.identityFile) : ssh.identityFile !== undefined) ||
+    (ssh.sshConfigAlias !== undefined && !isSshHostWord(ssh.sshConfigAlias)) ||
+    (ssh.hostId !== undefined && !isDureSshHostIdV1(ssh.hostId)) ||
+    [ssh.generation, ssh.instanceId, ssh.release].some((value) => value !== undefined && typeof value !== "string")
+  ) fail(code);
+  return Object.freeze(ssh);
+}
+
+/** The local inputs to the SSH resolver. Public projections omit these paths. */
+export function sshProfileReferences({ auth, id, trust, ssh }) {
+  return { auth: { ...auth }, profileId: id, trust: { ...trust }, ...(ssh && { ssh }) };
+}
+
+/** Which Host and pin a profile names, including profiles without a link. */
+export function profileHostLink(profile, loadLink) {
+  if (!profile.ssh) return loadLink(profile.id);
+  return profile.ssh.hostId === undefined ? undefined : profile.ssh;
+}
+
 function parseProfile(value) {
   const code = "backend_profiles_profile_invalid";
   assertRecord(value, code);
@@ -443,6 +476,7 @@ function parseProfile(value) {
       "trust",
       "expected",
       "deadlineMs",
+      "ssh",
     ]),
   );
   if (value.default !== undefined && typeof value.default !== "boolean") {
@@ -454,11 +488,13 @@ function parseProfile(value) {
     code,
   );
   const transport = parseTransport(value.transport, deadlineMs);
+  const auth = parseAuth(value.auth, transport.kind);
   return {
     id: parseProfileId(value.id),
     default: value.default === true,
     transport,
-    auth: parseAuth(value.auth, transport.kind),
+    auth,
+    ...(value.ssh === undefined ? {} : { ssh: parseProfileSsh(value.ssh, transport, auth) }),
     trust: parseTrust(value.trust, transport.kind),
     expected: parseExpected(value.expected),
     deadlineMs,
@@ -490,10 +526,15 @@ export function parseBackendProfiles(source) {
   }
   const profiles = value.profiles.map(parseProfile);
   const ids = new Set();
+  const hosts = new Set();
   let defaults = 0;
   for (const profile of profiles) {
     if (ids.has(profile.id)) fail("backend_profiles_profile_id_duplicate");
     ids.add(profile.id);
+    if (profile.ssh?.hostId !== undefined) {
+      if (hosts.has(profile.ssh.hostId)) fail("backend_profiles_profile_invalid");
+      hosts.add(profile.ssh.hostId);
+    }
     if (profile.default) defaults += 1;
   }
   if (defaults > 1) fail("backend_profiles_default_ambiguous");
@@ -673,8 +714,11 @@ export function backendProfilesForSshHost(catalog, host, links = new Map()) {
   const reaching = catalog.profiles.filter((profile) =>
     reachesSshDestination(profile.transport, host),
   );
-  const pinned = reaching.filter((profile) => links.get(profile.id)?.hostId === host.id);
-  return pinned.length > 0 ? pinned : reaching.filter((profile) => !links.has(profile.id));
+  const link = (profile) => profileHostLink(profile, (id) => links.get(id));
+  const folded = catalog.profiles.find((profile) => profile.ssh?.hostId === host.id && host.id !== undefined);
+  if (folded) return reaching.filter((profile) => profile === folded);
+  const pinned = reaching.filter((profile) => link(profile)?.hostId === host.id);
+  return pinned.length > 0 ? pinned : reaching.filter((profile) => !link(profile));
 }
 
 function failUnknownSelector(code, selector) {

@@ -11,6 +11,7 @@ import {
   projectBackendProfile,
   reachesSshDestination,
   resolveBackendProfilesPath,
+  sshProfileReferences,
 } from "./backend-profiles.mjs";
 import {
   BACKEND_HOST_LINKS_FILE,
@@ -413,7 +414,7 @@ export function listedBackendProfile(profile, environment = process.env) {
   let hostKeysPinned = true;
   try {
     resolveBackendSshReferencesFromEnvironment(
-      { auth: profile.auth, profileId: profile.id, trust: profile.trust },
+      sshProfileReferences(profile),
       environment,
     );
   } catch (error) {

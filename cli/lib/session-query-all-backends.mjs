@@ -1,4 +1,4 @@
-import { BackendProfileError, loadBackendProfiles } from "./backend-profiles.mjs";
+import { BackendProfileError, loadBackendProfiles, sshProfileReferences } from "./backend-profiles.mjs";
 import { backendReleaseNotice } from "./backend-release.mjs";
 import { resolveBackendSshReferencesFromEnvironment } from "./backend-ssh-references.mjs";
 import { folderQuestionNotices, loginWaitNotices } from "./run-startup-gate.mjs";
@@ -23,9 +23,9 @@ function backendIdentity(profile, report, hostKeysOf) {
   return generation && hostKeys?.length > 0 ? JSON.stringify([generation, hostKeys]) : null;
 }
 
-function hostKeysFromEnvironment({ auth, id, trust }) {
+function hostKeysFromEnvironment(profile) {
   try {
-    return resolveBackendSshReferencesFromEnvironment({ auth, profileId: id, trust }).hostKeys();
+    return resolveBackendSshReferencesFromEnvironment(sshProfileReferences(profile)).hostKeys();
   } catch {
     return null;
   }

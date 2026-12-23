@@ -44,11 +44,62 @@ pub struct BackendProfile {
     #[serde(default)]
     pub default: bool,
     pub transport: ProfileTransport,
+    #[serde(default, deserialize_with = "present")]
+    pub ssh: Option<Box<ProfileSsh>>,
     pub auth: ProfileAuth,
     pub trust: ProfileTrust,
     pub expected: ExpectedBackend,
     #[serde(default = "default_deadline_ms")]
     pub deadline_ms: u64,
+}
+
+/// The optional SSH record replaces all three side catalogs together. A
+/// missing link or alias in this record must stay missing during rollback.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProfileSsh {
+    pub known_hosts_file: PathBuf,
+    #[serde(default, deserialize_with = "present")]
+    pub identity_file: Option<PathBuf>,
+    #[serde(default, deserialize_with = "present")]
+    pub ssh_config_alias: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub host_id: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub generation: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub instance_id: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub release: Option<String>,
+    pub last_automatic_repin: Option<serde_json::Value>,
+}
+
+// Explicit null must not silently select an older route or side catalog.
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
+impl ProfileSsh {
+    fn valid_for(&self, profile: &BackendProfile) -> bool {
+        matches!(profile.transport, ProfileTransport::Ssh { .. })
+            && ssh_references::valid_path(&self.known_hosts_file)
+            && self.identity_file.is_some()
+                == matches!(profile.auth, ProfileAuth::IdentityFile { .. })
+            && self
+                .identity_file
+                .as_deref()
+                .is_none_or(ssh_references::valid_path)
+            && self
+                .ssh_config_alias
+                .as_deref()
+                .is_none_or(crate::ssh_route::is_ssh_host_word)
+            && self
+                .host_id
+                .as_deref()
+                .is_none_or(dure_app_protocol::valid_app_ssh_host_id)
+    }
 }
 
 impl BackendProfile {
@@ -316,7 +367,11 @@ pub fn validate_profile(profile: &BackendProfile) -> Result<(), DureBackendTrans
         .capabilities
         .iter()
         .collect::<BTreeSet<_>>();
-    if !valid_profile_id(&profile.id)
+    if profile
+        .ssh
+        .as_ref()
+        .is_some_and(|ssh| !ssh.valid_for(profile))
+        || !valid_profile_id(&profile.id)
         || !valid_profile_id(&profile.expected.backend_id)
         || !valid_token(&profile.expected.generation, 128)
         || compare_version(
@@ -511,8 +566,20 @@ pub fn read_catalog(root: &Path) -> Result<BackendCatalog, DureBackendTransportE
     }
     let mut ids = BTreeSet::new();
     let mut defaults = Vec::new();
+    let mut hosts = BTreeSet::new();
     for profile in &catalog.profiles {
         validate_profile(profile)?;
+        if profile
+            .ssh
+            .as_ref()
+            .and_then(|ssh| ssh.host_id.as_ref())
+            .is_some_and(|host| !hosts.insert(host))
+        {
+            return Err(DureBackendTransportError::new(
+                "backend_transport_profile_invalid",
+                "the backend profile catalog contains duplicate Host links",
+            ));
+        }
         if !ids.insert(profile.id.clone()) {
             return Err(DureBackendTransportError::new(
                 "backend_transport_profile_invalid",
@@ -572,7 +639,7 @@ pub fn selected_profile(
     };
     let profile = catalog
         .profiles
-        .into_iter()
+        .iter()
         .find(|profile| profile.id == selected_id)
         .ok_or_else(|| {
             DureBackendTransportError::new(
@@ -580,37 +647,45 @@ pub fn selected_profile(
                 "the selected backend profile does not exist",
             )
         })?;
-    let ssh_references = match (&profile.transport, &profile.auth, &profile.trust) {
-        (ProfileTransport::Local { .. }, _, _) => None,
-        (ProfileTransport::Ssh { .. }, auth, trust @ ProfileTrust::KnownHosts { .. }) => {
-            Some(ssh_references::resolve(
-                root,
-                &profile.id,
-                auth,
-                trust,
-                ssh_references::Compatibility {
-                    profile_id: config
-                        .ssh_reference_profile_override
-                        .clone()
-                        .or_else(|| std::env::var("DURE_BACKEND_SSH_REFERENCE_PROFILE").ok())
-                        .filter(|value| !value.is_empty()),
-                    known_hosts_file: config.known_hosts_override.clone().or_else(|| {
-                        std::env::var_os("DURE_BACKEND_KNOWN_HOSTS_FILE").map(PathBuf::from)
-                    }),
-                    identity_file: config.identity_override.clone().or_else(|| {
-                        std::env::var_os("DURE_BACKEND_IDENTITY_FILE").map(PathBuf::from)
-                    }),
-                },
-            )?)
-        }
-        _ => unreachable!("validated backend profile"),
+    let ssh_references = match (&profile.transport, profile.ssh.as_deref()) {
+        (ProfileTransport::Local { .. }, _) => None,
+        (ProfileTransport::Ssh { .. }, Some(ssh)) => Some(ssh_references::from_paths(
+            &profile.auth,
+            ssh.known_hosts_file.clone(),
+            ssh.identity_file.clone(),
+            ssh.ssh_config_alias.clone(),
+        )?),
+        (ProfileTransport::Ssh { .. }, None) => Some(ssh_references::resolve(
+            root,
+            &profile.id,
+            &profile.auth,
+            &profile.trust,
+            ssh_references::Compatibility {
+                profile_id: config
+                    .ssh_reference_profile_override
+                    .clone()
+                    .or_else(|| std::env::var("DURE_BACKEND_SSH_REFERENCE_PROFILE").ok())
+                    .filter(|value| !value.is_empty()),
+                known_hosts_file: config.known_hosts_override.clone().or_else(|| {
+                    std::env::var_os("DURE_BACKEND_KNOWN_HOSTS_FILE").map(PathBuf::from)
+                }),
+                identity_file: config
+                    .identity_override
+                    .clone()
+                    .or_else(|| std::env::var_os("DURE_BACKEND_IDENTITY_FILE").map(PathBuf::from)),
+            },
+        )?),
     };
     let app_host_id = match &profile.transport {
         ProfileTransport::Local { .. } => None,
-        ProfileTransport::Ssh { .. } => host_links::linked_host(root, &profile.id),
+        ProfileTransport::Ssh { .. } => host_links::profile_links(root, &catalog.profiles)
+            .0
+            .into_iter()
+            .find(|link| link.profile_id == selected_id)
+            .map(|link| link.host_id),
     };
     Ok(SelectedProfile {
-        profile,
+        profile: profile.clone(),
         ssh_references,
         app_host_id,
         catalog_profile_ids: ids,

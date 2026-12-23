@@ -22,6 +22,8 @@ import {
   MAX_BACKEND_PROFILES,
   MAX_BACKEND_PROFILES_READ_BYTES,
   BackendProfileError,
+  backendProfilesForSshHost,
+  sshProfileReferences,
   loadBackendProfiles,
   parseBackendProfiles,
   projectBackendProfile,
@@ -29,6 +31,8 @@ import {
   resolveBackendProfilesPath,
   selectBackendProfile,
 } from "../cli/lib/backend-profiles.mjs";
+import { resolveBackendSshReferencesFromEnvironment } from "../cli/lib/backend-ssh-references.mjs";
+import { pinnedInstance } from "../cli/lib/backend-instance.mjs";
 import { MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 } from "../cli/lib/backend-capabilities.mjs";
 import {
   identityFileAuth,
@@ -872,6 +876,78 @@ describe("Dure backend profiles", () => {
         message: expect.stringContaining(`dure profiles add ${profile} --host <SSH host ID>`),
       });
     }
+  });
+
+  it("uses the folded Host, generation, alias and pins even with older files present", () => {
+    const root = temporaryRoot();
+    const environment = { DURE_HOME: root };
+    const paths = writeSshReferenceCatalog(root, ["remote-a", "remote-b"]);
+    const shared = JSON.parse(readFileSync(
+      new URL("../crates/dure-app/backend-client/testdata/profile-ssh.json", import.meta.url), "utf8",
+    ));
+    const remote = namedRemoteProfile("remote-a");
+    remote.expected.generation = shared.generation;
+    remote.ssh = { ...shared, ...paths["remote-b"] };
+    const configPath = writeCatalog(root, catalog([remote, localProfile(), namedRemoteProfile("remote-b")]));
+    const original = readFileSync(configPath, "utf8");
+    const profiles = loadBackendProfiles({ environment });
+    expect(selectBackendProfile(profiles, { environment }).profile.id).toBe("local-primary");
+    const { profile } = selectBackendProfile(profiles, { explicitId: remote.id });
+    const host = { ...profile.transport, id: shared.hostId };
+    const links = new Map([[profile.id, { hostId: "ssh-old" }]]);
+    expect(backendProfilesForSshHost(profiles, host, links)).toEqual([profile]);
+    const older = { ...profile, id: "older", ssh: undefined };
+    links.set(older.id, { hostId: shared.hostId });
+    expect(backendProfilesForSshHost(catalog([older, profile]), host, links)).toEqual([profile]);
+    expect(backendProfilesForSshHost(profiles, { ...host, id: "ssh-old" }, links)).toEqual([]);
+    expect(pinnedInstance(root, profile)).toEqual({ instanceId: shared.instanceId, release: shared.release });
+    expect(pinnedInstance(root, { ...profile, expected: { generation: "later" } })).toBeNull();
+    const resolve = () => resolveBackendSshReferencesFromEnvironment(sshProfileReferences(profile), environment);
+    const material = resolve();
+    expect(material.route).toEqual({ sshConfigAlias: "build-box" });
+    expect(material.hostKeys()).toEqual(["ssh-ed25519 fixture-remote-b"]);
+    const snapshot = material.pin();
+    try {
+      expect(readFileSync(snapshot.identityFile, "utf8")).toBe("private-fixture-remote-b\n");
+    } finally {
+      snapshot.dispose();
+    }
+    expect(projectBackendProfile(profile)).toEqual(projectBackendProfile({ ...profile, ssh: undefined }));
+    expect(readFileSync(configPath, "utf8")).toBe(original);
+    writeFileSync(remote.ssh.knownHostsFile, "# withdrawn\n");
+    expect(resolve).toThrow(expect.objectContaining({ code: "backend_transport_host_key_not_pinned" }));
+  });
+
+  it("tests a folded profile through the SSH stub without consulting side files or exposing paths", () => {
+    const root = temporaryRoot();
+    const profile = namedRemoteProfile("remote-a");
+    profile.ssh = writeSshReferenceCatalog(root, [profile.id])[profile.id];
+    writeCatalog(root, catalog([profile]));
+    for (const file of ["backend-ssh-references.json", "backend-ssh-routes.json", "backend-hosts.json"]) {
+      writeFileSync(join(root, file), "invalid", { mode: 0o600 });
+    }
+    const remote = installSshPreflightFixture(root);
+    const result = runCli(root, ["profiles", "test", profile.id, "--json"], {
+      DURE_PROFILE_TEST_LOG: remote.logPath,
+      PATH: `${remote.bin}:${process.env.PATH}`,
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const observation = JSON.parse(readFileSync(remote.logPath, "utf8"));
+    expect(observation.matchedMaterial).toBe(true);
+    expect(JSON.stringify(observation.request)).not.toContain(root);
+    expect(result.stdout).not.toContain(root);
+  });
+
+  it("refuses malformed folded SSH records and duplicate Host links", () => {
+    const ssh = { knownHostsFile: "/pins", identityFile: "/key", hostId: "ssh-a" };
+    const parse = (...profiles) => parseBackendProfiles(JSON.stringify(catalog(profiles)));
+    for (const invalid of [null, {}, { ...ssh, knownHostsFile: "relative" },
+      { ...ssh, sshConfigAlias: "-bad" }, { ...ssh, hostId: "bad id" }, { ...ssh, extra: true }]) {
+      expect(() => parse(remoteProfile({ ssh: invalid }))).toThrow(BackendProfileError);
+    }
+    expect(() => parse(localProfile({ ssh }))).toThrow(BackendProfileError);
+    expect(() => parse(remoteProfile({ ssh }), remoteProfile({ ssh, id: "other" }))).toThrow(BackendProfileError);
+    expect(() => parse(remoteProfile({ ssh, auth: { kind: "ssh_agent" } }))).toThrow(BackendProfileError);
   });
 
   it("tests exactly one remote profile with its isolated SSH references", () => {

@@ -380,6 +380,91 @@ fn exact_route_stays_valid_when_only_timeout_policy_changes() {
     assert_eq!(route_authority::authority_for(&selected), captured);
 }
 
+#[test]
+fn folded_ssh_uses_its_own_material_route_and_host_until_withdrawal() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
+    let paths = write_ssh_reference_fixture(root);
+    let mut profile = remote_profile("remote-a", true);
+    let mut ssh: Value =
+        serde_json::from_str(include_str!("../testdata/profile-ssh.json")).unwrap();
+    ssh["knownHostsFile"] = json!(paths["__KNOWN_HOSTS_B__"]);
+    ssh["identityFile"] = json!(paths["__IDENTITY_B__"]);
+    profile["ssh"] = ssh;
+    write_catalog_profiles(
+        root,
+        vec![profile.clone(), remote_profile("remote-b", false)],
+    );
+    let select = || selected_profile(root, &RuntimeConfig::default(), Some("remote-a"));
+    let selected = select().unwrap();
+    let references = selected.ssh_references.unwrap();
+    assert_eq!(references.known_hosts_file.path, paths["__KNOWN_HOSTS_B__"]);
+    assert_eq!(
+        references.identity_file.unwrap().path,
+        paths["__IDENTITY_B__"]
+    );
+    assert_eq!(references.ssh_config_alias.as_deref(), Some("build-box"));
+    assert_eq!(selected.app_host_id.as_deref(), Some("ssh-build"));
+    let catalog = read_catalog(root).unwrap();
+    let (links, _) = host_links::profile_links(root, &catalog.profiles);
+    assert_eq!(
+        links[0]
+            .automatic_repin_of("generation-remote-a")
+            .unwrap()
+            .to_release,
+        "0.3.34"
+    );
+    assert!(links[0].automatic_repin_of("later").is_none());
+    assert!(selected_profile(root, &RuntimeConfig::default(), Some("remote-b")).is_ok());
+
+    // Omitted fields stay absent even when the old files are unreadable.
+    write_owner_file(&root.join(ssh_route::ROUTES_FILE), b"invalid", false);
+    write_owner_file(&root.join(host_links::HOST_LINKS_FILE), b"invalid", false);
+    profile["auth"] = json!({"kind": "ssh_agent"});
+    profile["ssh"] = json!({"knownHostsFile": paths["__KNOWN_HOSTS_B__"]});
+    replace_catalog(root, profile);
+    let agent = select().unwrap();
+    assert_eq!(agent.app_host_id, None);
+    let references = agent.ssh_references.unwrap();
+    assert_eq!(references.ssh_config_alias, None);
+    assert_eq!(references.identity_file, None);
+    std::fs::write(&paths["__KNOWN_HOSTS_B__"], b"# withdrawn\n").unwrap();
+    assert_eq!(
+        select().unwrap_err().code,
+        "backend_transport_host_key_not_pinned"
+    );
+}
+
+#[test]
+fn folded_ssh_refuses_incomplete_or_invalid_records_before_selection() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
+    let mut profile = remote_profile("remote-a", true);
+    let ssh = json!({"knownHostsFile": root.join("pins"), "identityFile": root.join("key"), "hostId": "ssh-a"});
+    for invalid in [
+        Value::Null,
+        json!({"knownHostsFile": root.join("pins")}),
+        json!({"knownHostsFile": "relative", "identityFile": root.join("key")}),
+        json!({"sshConfigAlias": "-bad", "knownHostsFile": root.join("pins"), "identityFile": root.join("key")}),
+    ] {
+        profile["ssh"] = invalid;
+        replace_catalog(root, profile.clone());
+        assert_eq!(
+            read_catalog(root).unwrap_err().code,
+            "backend_transport_profile_invalid"
+        );
+    }
+    profile["ssh"] = ssh.clone();
+    let mut other = remote_profile("remote-b", false);
+    other["ssh"] = ssh.clone();
+    replace_catalog_profiles(root, vec![profile, other]);
+    assert!(read_catalog(root).is_err());
+    let mut local = local_profile(&root.join("backend.sock"));
+    local["ssh"] = ssh;
+    replace_catalog(root, local);
+    assert!(read_catalog(root).is_err());
+}
+
 /// A route names the app SSH Host its profile is linked to, so the app can
 /// tell two Hosts at one address apart. The link is no part of which route it
 /// is: one written since, or an authority an earlier app saved without a
@@ -860,6 +945,7 @@ async fn ssh_child_failure_is_typed_as_auth_or_transport_failure() {
     write_owner_file(&known_hosts, b"fixture-host key\n", false);
     let selected = SelectedProfile {
         profile: BackendProfile {
+            ssh: None,
             id: "remote".into(),
             default: true,
             transport: ProfileTransport::Ssh {
