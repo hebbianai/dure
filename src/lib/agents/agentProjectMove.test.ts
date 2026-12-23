@@ -60,7 +60,8 @@ vi.mock("@/lib/agents/agentRuntimeTransitionAction", () => ({
 		};
 	},
 }));
-vi.mock("@/lib/ipc/dureAgentRuntime", () => ({
+vi.mock("@/lib/ipc/dureAgentRuntime", async (original) => ({
+	...(await original<object>()),
 	createDureAgentRuntimeClient: () => ({ inspectChange: f.inspectChange }),
 }));
 vi.mock("@/lib/ipc/dureBackend", async (original) => ({
@@ -448,7 +449,7 @@ it.each(["codex", "claude"] as const)(
 	},
 );
 
-describe("an apply the backend refused, read once after (#2662)", () => {
+describe("an apply the backend refused, read after (#2662)", () => {
 	it("started nothing when the runtime reads as it was, and keeps why", async () => {
 		const answer = refused("provider_credential_profile_unavailable", {
 			reasonCode: "credential_file_untrusted",
@@ -499,6 +500,20 @@ describe("an apply the backend refused, read once after (#2662)", () => {
 		f.apply.mockRejectedValue(refused("provider_credential_profile_unavailable"));
 		const move = await prepareAgentProjectMove("agent-1");
 		await move.apply(await move.preview("new"));
+		expect(f.project).toHaveBeenCalledWith("agent-1", committed());
+	});
+	it("waits out a move under way that then shows it done", async () => {
+		f.apply.mockRejectedValue(refused("provider_credential_profile_unavailable"));
+		const move = await prepareAgentProjectMove("agent-1");
+		const reviewed = await move.preview("new");
+		f.inspect.mockResolvedValueOnce({
+			routeAuthority: authority,
+			state: "transitioning",
+			stage: "admitted",
+			operationId: "move-1",
+		});
+		await move.apply(reviewed);
+		expect(f.inspectChange).toHaveBeenCalledTimes(2);
 		expect(f.project).toHaveBeenCalledWith("agent-1", committed());
 	});
 });
