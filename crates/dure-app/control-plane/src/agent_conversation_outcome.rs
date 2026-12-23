@@ -167,14 +167,21 @@ pub(crate) struct ConversationOutcome {
 }
 
 impl ConversationOutcome {
-    /// [`ConversationActivity::waiting_on_login`], for the whole reading.
-    pub(crate) fn waiting_on_login(
-        mut self,
+    /// The reading of `page`, with the login its runtime could not be
+    /// reattached on as `runtimes` keeps it (#2662): what a reader that
+    /// shows the conversation's state reads (the activity feed, `dure wait`
+    /// and the Run status, child delivery, schedules), so input that waits
+    /// on that login waits on that error for each of them. The personal
+    /// route reads the timeline alone: the turn it holds is that input's.
+    pub(crate) fn read(
         page: &AgentTimelinePageV1,
-        login: Option<LoginFailure>,
+        runtimes: &crate::agent_conversation_api::AgentConversationRuntimeRegistry,
     ) -> Self {
-        self.activity = self.activity.waiting_on_login(page, login);
-        self
+        let mut outcome = Self::from_page(page);
+        outcome.activity = outcome
+            .activity
+            .waiting_on_login(page, runtimes.login_failure(&page.binding));
+        outcome
     }
 
     pub(crate) fn from_page(page: &AgentTimelinePageV1) -> Self {
@@ -328,12 +335,8 @@ pub(crate) async fn observe_agent(state: &ServiceState, agent_id: &AgentIdV1) ->
     let Ok(latest) = latest_turn_completed(&state.store, &page.binding).await else {
         return unavailable();
     };
-    let login = state
-        .agent_conversation_runtimes
-        .login_failure(&page.binding);
     Some(
-        ConversationOutcome::from_page(&page)
-            .waiting_on_login(&page, login)
+        ConversationOutcome::read(&page, &state.agent_conversation_runtimes)
             .observation(&page.binding, latest),
     )
 }

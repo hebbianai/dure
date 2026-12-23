@@ -155,6 +155,11 @@ async fn read_runtime(
             let finished = latest_turn_completed(&state.store, &page.binding)
                 .await
                 .map_err(unavailable)?;
+            // The timeline alone, not the login a queued prompt waits on
+            // (#2662): that prompt is the turn the home holds for whoever
+            // asked, and runs once someone signs in. Read as ended, it would
+            // hand the next teammate's mention on behind it, and the turn it
+            // runs would be counted as that teammate's.
             let reading = ConversationOutcome::from_page(&page);
             if reading.provider_exit.is_some() {
                 return Ok(AgentTurns::Ended);
