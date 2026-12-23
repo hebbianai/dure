@@ -115,7 +115,8 @@ export interface NewAttempt {
 	/** Set before sending; a later response cannot clear earlier uncertainty. */
 	uncertain?: boolean;
 	/** A terminal response to this exact start, never an offer/status error. */
-	refusal?: NewFailure;}
+	refusal?: NewFailure;
+}
 export interface KeptNew {
 	version: 1;
 	draft: NewDraft;
