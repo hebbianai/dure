@@ -864,7 +864,7 @@ impl PhoneHubService {
                 Raised::Failed(why) => Err(BackendDispatchError::from(format!(
                     "phone_hub_alert_failed: {why}"
                 ))),
-                Raised::NotHosted => Err(self.not_hosted()),
+                Raised::NotHosted => Err(not_hosted()),
                 Raised::Sent { .. } | Raised::AlreadySent | Raised::Held(_) | Raised::NoPhone => {
                     Ok(json!({ "schemaVersion": 1 }))
                 }
@@ -876,7 +876,14 @@ impl PhoneHubService {
             return Ok(json!({ "schemaVersion": 1, "devices": devices }));
         }
         let mut hosting = self.hosting.lock().await;
-        let hosting = hosting.as_mut().ok_or_else(|| self.not_hosted())?;
+        let hosting = hosting.as_mut().ok_or_else(|| {
+            // Only the answer to an app that asks how the hub is says why.
+            if operation == STATUS {
+                self.why_not_hosted()
+            } else {
+                not_hosted()
+            }
+        })?;
         self.switch
             .keep_stopped(&hosting.lock, &mut hosting.unsaved);
         let answer = if team_ops::OPERATIONS.contains(&operation) {
@@ -1210,7 +1217,7 @@ impl PhoneHubService {
         &self,
     ) -> Result<(Arc<DeviceRegistry>, Arc<AlertOwner>), BackendDispatchError> {
         let hosting = self.hosting.lock().await;
-        let hosting = hosting.as_ref().ok_or_else(|| self.not_hosted())?;
+        let hosting = hosting.as_ref().ok_or_else(not_hosted)?;
         let identity = hosted(hosting)?;
         if identity.copied {
             return Err(BackendDispatchError::from("phone_hub_home_copied"));
@@ -1263,10 +1270,10 @@ impl PhoneHubService {
         self.shutdown().await;
     }
 
-    /// The refusal while no hub is hosted here, with what keeps it from that
-    /// where a try failed.
-    fn not_hosted(&self) -> BackendDispatchError {
-        let refusal = BackendDispatchError::from("phone_hub_not_hosted");
+    /// [`not_hosted`], with what keeps the hub from being hosted where a try
+    /// failed.
+    fn why_not_hosted(&self) -> BackendDispatchError {
+        let refusal = not_hosted();
         let cannot_host = self
             .cannot_host
             .lock()
@@ -1351,7 +1358,7 @@ impl PhoneHubService {
             event: event::phones_not_hosted(HostingStep::Lock, error.system_code()),
             why: CannotHost::Lock {
                 file: self.home.lock_file().to_string_lossy().into_owned(),
-                reason: error.to_string(),
+                reason: one_line(&error),
             },
         })?;
         let Some(lock) = locked else {
@@ -1362,7 +1369,7 @@ impl PhoneHubService {
             recalled.map_err(|error| HostingFailed {
                 event: event::phones_not_hosted(HostingStep::ReadMutes, None),
                 why: CannotHost::ReadMutes {
-                    reason: error.to_string(),
+                    reason: one_line(&error),
                 },
             })?;
         }
@@ -1880,6 +1887,11 @@ struct HostingFailed {
     why: CannotHost,
 }
 
+/// A reason the person is told, bounded as a refusal's message is.
+fn one_line(error: &impl std::fmt::Display) -> String {
+    crate::wire_error_message(&error.to_string(), "")
+}
+
 /// What a pairing code says about the computer that drew it.
 fn computer(hosting: &Hosting, identity: &HostedIdentity) -> Value {
     json!({
@@ -1901,6 +1913,10 @@ fn requested_owner(channel: Option<String>, host: bool) -> Result<HomeOwner, Bac
         _ => None,
     }
     .ok_or_else(|| BackendDispatchError::from("phone_hub_request_invalid"))
+}
+
+fn not_hosted() -> BackendDispatchError {
+    BackendDispatchError::from("phone_hub_not_hosted")
 }
 
 fn hosted(hosting: &Hosting) -> Result<&HostedIdentity, BackendDispatchError> {

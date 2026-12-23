@@ -270,9 +270,22 @@ async fn a_backend_that_cannot_host_yet_tries_again() {
         Some(CannotHost::Lock { file, reason })
             if file == in_the_way.to_string_lossy() && !reason.is_empty()
     ));
+    // No other operation's refusal carries that.
+    let other = service.dispatch(DEVICES, &json!({ "schemaVersion": 1 }));
+    let other = other.await.unwrap_err();
+    assert_eq!(other.code, "phone_hub_not_hosted");
+    assert!(other.details.is_none());
     assert!(!hosts_now(&service).await);
     std::fs::remove_dir(&in_the_way).unwrap();
     until_followed("it hosts", async || hosts_now(&service).await).await;
     operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
     closed(&service, follows).await;
+}
+
+/// A system's words can be long or span lines. The refusal takes one line.
+#[test]
+fn a_reason_is_one_bounded_line() {
+    let reason = one_line(&format!("first\nsecond {}", "é".repeat(600)));
+    assert!(reason.starts_with("first second é"));
+    assert!(reason.len() <= 512);
 }
