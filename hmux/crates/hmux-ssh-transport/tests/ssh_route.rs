@@ -9,6 +9,7 @@
 use hmux_ssh_transport::{
     HostKeyPolicy, OpenSsh, OtherHostKey, RejectedKey, SavedAlias, SavedHost, SshAuthentication,
     SshEndpoint, SshExecConfig, SshRoute, StillWanted, Untrusted, execute_bounded_over_ssh,
+    host_key_algorithms, read_server_host_key,
 };
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -217,6 +218,35 @@ fn a_proxycommand_alias_runs_its_command() {
     let lab = Lab::start();
     assert_eq!(lab.run("commanded").unwrap(), "routed");
     assert_eq!(lab.await_logins(2), 2);
+}
+
+/// The key of a server behind a route is read without signing in to it, and a
+/// command that waits for the person says what it printed.
+#[test]
+fn a_routed_server_shows_its_key_and_a_waiting_command_its_words() {
+    let lab = Lab::start();
+    let waiting = "Host waiting\n HostName 127.0.0.1\n \
+                   ProxyCommand /bin/sh -c 'echo open the sign-in page >&2; exec sleep 60'\n";
+    let config = std::fs::read_to_string(lab.path("config")).unwrap();
+    std::fs::write(lab.path("config"), format!("{config}{waiting}")).unwrap();
+    let read = |alias: &str, limit| {
+        let openssh = OpenSsh::new("ssh", lab.path("config"));
+        let (mut destination, _) = openssh.resolve(alias, COMMAND_TIMEOUT).unwrap();
+        read_server_host_key(&mut destination, &host_key_algorithms(&[]), limit)
+    };
+
+    let key = read("one-jump", COMMAND_TIMEOUT).unwrap();
+    assert_eq!(key.fingerprint, lab.fingerprint("host_key"));
+    // The jump host's login alone.
+    assert_eq!(lab.await_logins(2), 1);
+
+    let started = Instant::now();
+    let error = read("waiting", Duration::from_secs(2)).unwrap_err();
+    assert!(
+        error.to_string().contains("open the sign-in page"),
+        "{error}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(10));
 }
 
 #[test]

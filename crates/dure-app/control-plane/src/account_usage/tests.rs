@@ -131,12 +131,15 @@ async fn until(what: &str, done: impl Fn() -> bool) {
 
 /// A Linux build checks its Claude accounts, now that the app registers
 /// every account it lists and the registry is the one list (#3202). A build
-/// for another platform leaves them to the app beside it.
+/// for another platform leaves them to the app beside it, and every build
+/// still leaves Codex's and Antigravity's.
 #[test]
-fn a_linux_build_checks_its_claude_accounts_and_no_build_its_codex_ones_yet() {
+fn a_linux_build_checks_its_claude_accounts_and_no_build_its_others_yet() {
     assert_eq!(checks::<ClaudeUsage>(), cfg!(target_os = "linux"));
-    // Each platform's entry comes after a real Codex run there (#3202).
+    // Each platform's entry comes after a real run of the provider's
+    // program there (#3202).
     assert!(!checks::<CodexUsage>());
+    assert!(!checks::<AntigravityUsage>());
 }
 
 /// The catalog is the registered accounts, a folder once under its first
@@ -186,6 +189,9 @@ fn the_catalog_is_the_registry_with_each_folder_once_and_the_persons_own_login()
             .directory,
         Some(PathBuf::from("/home/person/.codex"))
     );
+    // Antigravity's own login is in the person's keychain: registered
+    // accounts only.
+    assert!(catalog_of::<AntigravityUsage>(Vec::new(), Some(Path::new("/home/person"))).is_empty());
 }
 
 /// It checks only while it is the authority, once as it starts, and stops
@@ -466,7 +472,8 @@ fn a_refresh_names_the_provider_its_body_asks_for() {
 
 /// A refresh checks the accounts of the provider it names, and is refused
 /// for a provider this build does not check. No program runs: Claude has no
-/// account to read, and Codex's account has no person's home to read in.
+/// account to read, and Codex's and Antigravity's accounts have no person's
+/// home to read in.
 #[tokio::test]
 async fn a_refresh_checks_the_provider_it_names_and_no_other() {
     let root = tempfile::tempdir().unwrap();
@@ -475,20 +482,26 @@ async fn a_refresh_checks_the_provider_it_names_and_no_other() {
         person: None,
     });
     let claude = Arc::new(ProviderAccounts::<ClaudeUsage>::new(home.clone()));
-    let codex = Arc::new(ProviderAccounts::<CodexUsage>::new(home));
+    let codex = Arc::new(ProviderAccounts::<CodexUsage>::new(home.clone()));
+    let antigravity = Arc::new(ProviderAccounts::<AntigravityUsage>::new(home));
     let (key, work) = account(root.path(), "acc-work");
-    codex.sync(BTreeMap::from([(key, work)])).1.unwrap();
-    let both = AccountUsage {
+    codex
+        .sync(BTreeMap::from([(key.clone(), work.clone())]))
+        .1
+        .unwrap();
+    antigravity.sync(BTreeMap::from([(key, work)])).1.unwrap();
+    let all = AccountUsage {
         claude: Some(claude),
         codex: Some(Arc::clone(&codex)),
+        antigravity: Some(Arc::clone(&antigravity)),
         person_home: None,
     };
     assert_eq!(
-        both.refresh("claude", REFRESH_DEADLINE).await,
+        all.refresh("claude", REFRESH_DEADLINE).await,
         Ok(Round::Read)
     );
     assert_eq!(
-        both.refresh("codex", REFRESH_DEADLINE).await,
+        all.refresh("codex", REFRESH_DEADLINE).await,
         Ok(Round::Failed)
     );
     assert_eq!(
@@ -496,19 +509,31 @@ async fn a_refresh_checks_the_provider_it_names_and_no_other() {
         Some("codex_usage_home_unavailable")
     );
     assert_eq!(
-        both.refresh("antigravity", REFRESH_DEADLINE).await,
+        all.refresh("antigravity", REFRESH_DEADLINE).await,
+        Ok(Round::Failed)
+    );
+    assert_eq!(
+        antigravity.snapshots()[0].error.as_deref(),
+        Some("antigravity_usage_home_unavailable")
+    );
+    assert_eq!(
+        all.refresh("gemini", REFRESH_DEADLINE).await,
         Err("account_usage_not_checked_here")
     );
     // Each schedule wakes every other one.
-    assert_eq!(both.signals().len(), 2);
+    assert_eq!(all.signals().len(), 3);
     let claude_only = AccountUsage {
         codex: None,
-        ..both
+        antigravity: None,
+        ..all
     };
-    assert_eq!(
-        claude_only.refresh("codex", REFRESH_DEADLINE).await,
-        Err("account_usage_not_checked_here")
-    );
+    for provider in ["codex", "antigravity"] {
+        assert_eq!(
+            claude_only.refresh(provider, REFRESH_DEADLINE).await,
+            Err("account_usage_not_checked_here"),
+            "{provider}"
+        );
+    }
     assert_eq!(claude_only.signals().len(), 1);
 }
 

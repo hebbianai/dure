@@ -9,6 +9,15 @@ import { emit, emitTo } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import {
+	type QuickPicture,
+	type QuickPictureOf,
+	type QuickPicturePort,
+	type QuickPictureRefusal,
+	quickPictureRefusal,
+	readQuickPicture,
+	readQuickPictureOf,
+} from "@/lib/quickMessage/quickMessagePicture";
+import {
 	QUICK_MESSAGE_INTENT_EVENT,
 	QUICK_MESSAGE_SHOWN_EVENT,
 	QUICK_MESSAGE_STATE_EVENT,
@@ -89,6 +98,59 @@ export function onQuickMessageShortcutState(heard: (state: QuickMessageShortcutS
 /** The box's height in logical pixels, as its content needs: the native side
  * keeps it within what it allows. From the box only. */
 export const quickMessageResize = (height: number) => invoke<void>("quick_message_resize", { height });
+
+/** What a press of the box's picture button would take now, or null where
+ * this system takes no picture: the box then shows no button. It asks the
+ * system for nothing, and never throws. From the box only. */
+async function quickMessageCaptureTarget(): Promise<QuickPictureOf | null> {
+	try {
+		return readQuickPictureOf(await invoke<unknown>("quick_message_capture_target"));
+	} catch (error) {
+		console.warn("[quick-message] could not learn what a picture would be of", error);
+		return null;
+	}
+}
+
+/** Takes the picture, having the system ask the person nothing: where it
+ * has not asked them yet, or has not allowed it, none is taken and the
+ * answer says which. It never throws. From the box only. */
+async function quickMessageCapture(): Promise<QuickPicture | QuickPictureRefusal> {
+	try {
+		const picture = readQuickPicture(await invoke<unknown>("quick_message_capture"));
+		if (!picture) console.warn("[quick-message] the picture reads as none");
+		return picture ?? "failed";
+	} catch (error) {
+		const refusal = quickPictureRefusal(error);
+		if (refusal === "failed") console.warn("[quick-message] the picture was not taken", error);
+		return refusal;
+	}
+}
+
+/** Has the system ask the person to let the app see other apps' windows,
+ * which it does at most once. Whether the app might already. It never
+ * throws. From the box only, when the person pressed for it. */
+async function quickMessageCaptureAsk(): Promise<boolean> {
+	try {
+		return (await invoke<unknown>("quick_message_capture_ask")) === true;
+	} catch (error) {
+		console.warn("[quick-message] the system was not asked", error);
+		return false;
+	}
+}
+
+/** The system's part of the box's picture. The permission the system asks
+ * for it is the one its settings list as screen recording. */
+export const quickMessagePicture: QuickPicturePort = {
+	target: quickMessageCaptureTarget,
+	take: quickMessageCapture,
+	ask: quickMessageCaptureAsk,
+	// The box's own command: the app's general one answers full windows only.
+	openSettings: () => {
+		invoke("quick_message_capture_settings").catch((error) =>
+			console.warn("[quick-message] could not open the system's settings", error),
+		);
+	},
+};
 
 /** The box takes the focus for its own window again. From the box only. */
 export const quickMessageTakeFocus = () => getCurrentWindow().setFocus();

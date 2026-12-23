@@ -1,7 +1,7 @@
 import { KNOWN_CONTROL_PLANE_CAPABILITIES } from "./control-plane-contract.mjs";
 import { validEnvironmentName } from "./contracts/cloud-environments.mjs";
 import { validCloudEnvironment } from "./contracts/agent-spawn-worktree.mjs";
-import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { isDureDomainIdV1, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { exactKeysWithOptional } from "./contracts/wire-validation.mjs";
 import { validProjectPath } from "./project-contract.mjs";
 
@@ -58,18 +58,22 @@ export function startPlace({ projectId, projectPath, implicitProject }) {
       : { kind: "no_project" };
 }
 
-export function startRequest(request, { prompt, implicitProject, agentNameSupplied, prepareOnly }) {
-  const { projectId, projectPath, agentName, agentNameSupplied: _supplied,
+/** The handle a New request is checked with. New makes the real one from a
+ * name in plain words, or from the task when there is no name. */
+export const startHandle = (name) => isDureSlugV1(name) ? name : "agent";
+
+export function startRequest(request, { prompt, implicitProject, name, prepareOnly }) {
+  const { projectId, projectPath, agentName: _handle, agentNameSupplied: _supplied,
     promptDigest: _digest, includePresentationProject: _presentation, ...settings } = request;
   return { ...settings, note: prompt, prepareOnly,
     place: startPlace({ projectId, projectPath, implicitProject }),
-    ...(agentNameSupplied ? { name: agentName } : {}),
+    ...(name === undefined ? {} : { name }),
   };
 }
 
 /** New adds place and first-note identity around the existing Run receipt.
  * The caller's receipt parser remains the one owner of its validation. */
-export function startPayload(value, expected, nameSupplied, readReceipt) {
+export function startPayload(value, expected, handleSupplied, readReceipt) {
   if (!exactKeysWithOptional(value, ["schemaVersion", "receipt", "place", "conversation"], ["presentationProject"]) ||
       value.schemaVersion !== 1 || !validProjectPath(value.place?.path) ||
       !["project", "no_project"].includes(value.place.kind) ||
@@ -80,7 +84,7 @@ export function startPayload(value, expected, nameSupplied, readReceipt) {
   const actual = value.receipt?.plan?.request;
   if (!actual) return { error: "backend_agent_spawn_payload_invalid" };
   const wanted = { ...expected, agentNameSupplied: true,
-    ...(!nameSupplied ? { agentName: actual.agentName } : {}),
+    ...(!handleSupplied ? { agentName: actual.agentName } : {}),
     includePresentationProject: value.presentationProject !== undefined,
   };
   if (wanted.projectId === undefined) wanted.projectId = actual.projectId;

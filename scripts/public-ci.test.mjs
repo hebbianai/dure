@@ -1395,9 +1395,8 @@ describe("public CI workflow wiring", () => {
     expect(job.if).toBe("${{ needs.plan.outputs.run_windows_checks == 'true' }}");
     expect(job.strategy.matrix.os).toEqual(["windows-2025"]);
     expect(hostedRunner(job, job.strategy.matrix.os[0])).toBe(job.strategy.matrix.os[0]);
-    // PowerShell, a Windows job's default: the vendored OpenSSL's build needs
-    // Strawberry Perl, and Git Bash puts its own perl first. Only the download
-    // of Node, which builds nothing, runs in Git Bash.
+    // PowerShell, a Windows job's default. Only the download of Node runs in
+    // Git Bash.
     expect(job.defaults).toBeUndefined();
     expect(job.steps.filter((step) => step.shell).map((step) => step.run)).toEqual(["bash scripts/fetch-pinned-node.sh"]);
     expect(job.steps.map((step) => step.run).filter(Boolean).at(-1)).toBe("pnpm app:windows:check");

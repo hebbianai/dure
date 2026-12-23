@@ -142,3 +142,28 @@ pub struct CodexUsageReading {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rate_limit_resets_available: Option<u64>,
 }
+
+/// One quota an Antigravity account reported (#1925): a window over a group
+/// of models, such as the Gemini models' five hours.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AntigravityUsageBucket {
+    /// agy's ID for the quota, such as `gemini-5h`.
+    pub id: String,
+    /// The quota's name, as agy shows it.
+    pub name: String,
+    /// The group of models it limits, as agy names it.
+    pub group: String,
+    /// agy's name for its window, such as `5h` or `weekly`.
+    pub window: String,
+    pub used_percent: f64,
+    /// Epoch seconds; `None` when agy reports no reset.
+    pub resets_at: Option<u64>,
+}
+
+/// What an Antigravity account's check read: each quota agy reported.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AntigravityUsageReading {
+    pub buckets: Vec<AntigravityUsageBucket>,
+}

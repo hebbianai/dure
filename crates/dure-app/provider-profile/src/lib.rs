@@ -27,6 +27,7 @@ pub mod login_usage;
 mod trust_file;
 mod trust_grants;
 mod trust_ledger;
+mod trust_made;
 #[cfg(test)]
 mod trust_project_tests;
 pub mod usage_check;
@@ -36,6 +37,7 @@ pub use trust_grants::{
     AnsweredPhone, FolderTrustGrant, TrustAnsweredOn, folder_trust_grants, grant_folder_trust,
     take_back_folder_trust,
 };
+pub use trust_made::{end_made_trust, settle_made_trust, trust_made_folder};
 
 /// Where a provider records the folders a person trusted at its prompt,
 /// relative to its profile folder or home, and how to read that record.
@@ -255,8 +257,9 @@ pub fn carry_account_trust(
         .map_err(|error| format!("{}: {error}", record.path))
 }
 
-/// Takes back the trust Dure carried to worktrees that are gone or replaced, and
-/// the trust it carried from where the person has taken it back since. Never an
+/// Takes back the trust Dure carried to worktrees that are gone or replaced, the
+/// trust it carried from where the person has taken it back since, and the trust
+/// for folders it made whose agent or folder is gone. Never an
 /// entry the person made. An entry that can't be taken back is named in the
 /// error and tried again the next time.
 pub fn prune_worktree_trust(dure_home: &Path, platform_home: &Path) -> Result<(), String> {
@@ -266,8 +269,11 @@ pub fn prune_worktree_trust(dure_home: &Path, platform_home: &Path) -> Result<()
         .filter(|record| record.carry.is_some())
         .flat_map(|record| record.files(platform_home, &accounts))
         .collect();
+    // First, so that copies of what it takes back go with it.
+    let made = trust_made::prune_made_trust(dure_home, platform_home);
     antigravity_trust::prune_worktree_trust(dure_home, &homes)?;
-    trust_grants::folder_trust_grants(dure_home, platform_home).map(|_| ())
+    trust_grants::folder_trust_grants(dure_home, platform_home)?;
+    made
 }
 
 mod codex_approvals;

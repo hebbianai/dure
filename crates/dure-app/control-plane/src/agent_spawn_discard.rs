@@ -83,6 +83,10 @@ async fn finish(
 ) -> Result<(), BackendDispatchError> {
     crate::folder_questions::settle_held(state, receipt).await?;
     release_checkout(receipt).await?;
+    state
+        .credential_profiles
+        .take_back_made_trust(&receipt.plan.agent_id)
+        .await?;
     agent_start::drop_note(state, receipt).await
 }
 

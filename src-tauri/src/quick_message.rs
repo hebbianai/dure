@@ -22,6 +22,7 @@ use tauri_plugin_global_shortcut::Shortcut;
 pub(crate) use crate::durable_window_exit::QUICK_MESSAGE_LABEL;
 use crate::full_window::FullWindows;
 
+pub(crate) mod capture;
 #[cfg(target_os = "macos")]
 mod front;
 mod placement;
@@ -1034,6 +1035,10 @@ mod tests {
                 quick_message_show,
                 quick_message_hide,
                 quick_message_resize,
+                capture::quick_message_capture,
+                capture::quick_message_capture_ask,
+                capture::quick_message_capture_settings,
+                capture::quick_message_capture_target,
             ],
         )))
     }
@@ -1115,6 +1120,65 @@ mod tests {
         );
         // JSON has no NaN or infinity: such a number arrives as null.
         assert!(invoke(&quick, "quick_message_resize", json!({ "height": null })).is_err());
+    }
+
+    /// The system is asked for its permission, and a picture is taken, only
+    /// from the box: where the person pressed for it.
+    #[test]
+    fn only_the_box_itself_asks_for_a_picture() {
+        let app = app();
+        let main = app.get_webview_window(MAIN_WINDOW_LABEL).unwrap();
+        let quick = quick_box(&app);
+        for page in [&main, &window(&app, "win-popout-desk-a")] {
+            for command in [
+                "quick_message_capture_target",
+                "quick_message_capture",
+                "quick_message_capture_ask",
+                "quick_message_capture_settings",
+            ] {
+                assert_eq!(
+                    invoke(page, command, json!({})),
+                    Err("\"quick_message_window_required\"".to_owned()),
+                    "{command} from {}",
+                    page.label()
+                );
+            }
+        }
+        // None is a command only full windows may call: the app's check of
+        // those lets the box's own calls through.
+        for command in [
+            "quick_message_capture_target",
+            "quick_message_capture",
+            "quick_message_capture_ask",
+            "quick_message_capture_settings",
+        ] {
+            assert!(
+                !crate::full_window::FULL_WINDOW_COMMANDS.contains(&command),
+                "{command}"
+            );
+        }
+        // Where the system takes no picture the box hears so, and shows no
+        // button. A test's window is none the system could take one under.
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert_eq!(
+                answer(&quick, "quick_message_capture_target", json!({})),
+                Ok(json!(null))
+            );
+            for command in [
+                "quick_message_capture",
+                "quick_message_capture_ask",
+                "quick_message_capture_settings",
+            ] {
+                assert_eq!(
+                    invoke(&quick, command, json!({})),
+                    Err("\"unsupported_platform\"".to_owned()),
+                    "{command}"
+                );
+            }
+        }
+        #[cfg(target_os = "macos")]
+        let _ = quick;
     }
 
     #[test]

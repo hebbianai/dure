@@ -1,8 +1,8 @@
 //! Establishing the SSH session and the exec channel, with russh.
 //!
-//! russh rather than ssh2 for two reasons that are both about where this code
-//! has to run. ssh2 is a C library — the desktop builds it with vendored
-//! OpenSSL — and a phone build cannot carry that. And ssh2 takes a
+//! russh rather than libssh2 for two reasons that are both about where this
+//! code has to run. libssh2 is a C library that brings OpenSSL, and a phone
+//! build cannot carry that. And it takes a
 //! session-wide lock on every read and write, so one blocking read starves
 //! every other channel on the same session; a client that attaches to several
 //! sessions at once would serialize on it.
@@ -38,7 +38,7 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 /// The host-key preference a phone asks with, shared with the system OpenSSH
 /// operations that mint its pins. A computer's asks the same but for the last
-/// ([`algorithms_for`]).
+/// ([`host_key_algorithms`]).
 const HOST_KEY_ALGORITHMS: &[Algorithm] = &[
     Algorithm::Ed25519,
     Algorithm::Ecdsa {
@@ -77,7 +77,7 @@ pub fn openssh_host_key_algorithms() -> String {
 /// is asked for first, so without this one that is known only by its RSA key
 /// would show another and look like a stranger. OpenSSH orders its own list
 /// the same way.
-pub fn ask_for_known_types_first<T: AsRef<str>>(algorithms: &mut [T], known: &[String]) {
+fn ask_for_known_types_first<T: AsRef<str>>(algorithms: &mut [T], known: &[String]) {
     algorithms.sort_by_key(|algorithm| {
         let key_type = key_type_of(algorithm.as_ref());
         !known.iter().any(|known| known == key_type)
@@ -85,7 +85,8 @@ pub fn ask_for_known_types_first<T: AsRef<str>>(algorithms: &mut [T], known: &[S
 }
 
 /// The type of the keys a host key algorithm proves.
-pub(crate) fn key_type_of(algorithm: &str) -> &str {
+#[must_use]
+pub fn key_type_of(algorithm: &str) -> &str {
     match algorithm {
         "rsa-sha2-512" | "rsa-sha2-256" => "ssh-rsa",
         other => other,
@@ -113,14 +114,17 @@ pub fn host_key_type_rank(key_type: &str) -> Option<usize> {
         .position(|algorithm| key_type_of(algorithm.as_ref()) == key_type)
 }
 
-/// The host key algorithms to ask for, those of `known_types` first. Only a
-/// phone still takes an RSA key's proof signed with SHA-1; the same key proves
-/// itself with SHA-2 to a computer.
-fn algorithms_for(known_types: &[String]) -> Vec<Algorithm> {
-    let mut algorithms = HOST_KEY_ALGORITHMS.to_vec();
-    if !cfg!(any(target_os = "ios", target_os = "android")) {
-        algorithms.retain(|algorithm| !matches!(algorithm, Algorithm::Rsa { hash: None }));
-    }
+/// The host key algorithms a connection asks for, those of `known_types`
+/// first. Only a phone still takes an RSA key's proof signed with SHA-1; the
+/// same key proves itself with SHA-2 to a computer.
+#[must_use]
+pub fn host_key_algorithms(known_types: &[String]) -> Vec<&'static str> {
+    let sha1 = cfg!(any(target_os = "ios", target_os = "android"));
+    let mut algorithms = HOST_KEY_ALGORITHMS
+        .iter()
+        .filter(|algorithm| sha1 || !matches!(algorithm, Algorithm::Rsa { hash: None }))
+        .map(AsRef::as_ref)
+        .collect::<Vec<_>>();
     ask_for_known_types_first(&mut algorithms, known_types);
     algorithms
 }
@@ -149,11 +153,12 @@ fn key_exchanges() -> Vec<kex::Name> {
 /// answer is due.
 pub(crate) const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
 
-/// A client that asks for host keys of `known_types` first.
+/// A client that asks for host keys proven with `algorithms`, in their order.
 pub(crate) fn client_config(
-    known_types: &[String],
+    algorithms: &[&str],
     keepalive_interval: Duration,
 ) -> Arc<russh::client::Config> {
+    let asked = algorithms.iter().filter_map(|name| name.parse().ok());
     Arc::new(russh::client::Config {
         // A phone's connection dies quietly. Without keepalives a session that
         // has already gone away stays open until a write eventually fails.
@@ -161,7 +166,7 @@ pub(crate) fn client_config(
         keepalive_max: 3,
         preferred: russh::Preferred {
             kex: Cow::Owned(key_exchanges()),
-            key: Cow::Owned(algorithms_for(known_types)),
+            key: Cow::Owned(asked.collect()),
             ..russh::Preferred::default()
         },
         ..russh::client::Config::default()
@@ -880,11 +885,15 @@ async fn connect_as(
         offered_key: Arc::clone(&offered_key),
     };
 
+    let client = client_config(
+        &host_key_algorithms(&config.host_key.known_types),
+        config.keepalive_interval,
+    );
     let process = proxy.as_ref().map(ProxyStream::process);
     let connected = match proxy {
         None => {
             russh::client::connect(
-                client_config(&config.host_key.known_types, config.keepalive_interval),
+                client,
                 (
                     destination.endpoint.host.as_str(),
                     destination.endpoint.port,
@@ -895,22 +904,9 @@ async fn connect_as(
         }
         Some(proxy) => {
             let process = proxy.process();
-            match proxy.into_async() {
-                Ok(stream) => {
-                    let connecting = russh::client::connect_stream(
-                        client_config(&config.host_key.known_types, config.keepalive_interval),
-                        stream,
-                        handler,
-                    );
-                    let give_up = deadline
-                        .checked_sub(STOPPED_ROUTE_REPORT)
-                        .unwrap_or(deadline);
-                    match tokio::time::timeout_at(give_up.into(), connecting).await {
-                        Ok(connected) => connected,
-                        Err(_) => return Err(process.never_reached(target, true)),
-                    }
-                }
-                Err(error) => Err(russh::Error::IO(error)),
+            match connect_over(proxy, client, handler, deadline).await {
+                Some(connected) => connected,
+                None => return Err(process.never_reached(target, true)),
             }
         }
     };
@@ -946,6 +942,30 @@ async fn connect_as(
     )
     .await?;
     Ok((session, signed_in))
+}
+
+/// The SSH handshake over a route's `proxy`. `None` when it goes on for so
+/// long that only the time to say where the route stopped is left.
+pub(crate) async fn connect_over<H>(
+    proxy: ProxyStream,
+    client: Arc<russh::client::Config>,
+    handler: H,
+    deadline: Instant,
+) -> Option<Result<Handle<H>, russh::Error>>
+where
+    H: russh::client::Handler<Error = russh::Error> + Send + 'static,
+{
+    let stream = match proxy.into_async() {
+        Ok(stream) => stream,
+        Err(error) => return Some(Err(russh::Error::IO(error))),
+    };
+    let connecting = russh::client::connect_stream(client, stream, handler);
+    let give_up = deadline
+        .checked_sub(STOPPED_ROUTE_REPORT)
+        .unwrap_or(deadline);
+    tokio::time::timeout_at(give_up.into(), connecting)
+        .await
+        .ok()
 }
 
 /// Refuses the machine that presented `fingerprint` where a Host's alias leads
@@ -1053,7 +1073,7 @@ async fn advice_for_rejected_key(
     let openssh = config.host_key.openssh.clone()?;
     let alias = config.route.alias().map(str::to_string);
     let saved = Saved::of(config);
-    let asked = algorithms_for(&config.host_key.known_types);
+    let asked = host_key_algorithms(&config.host_key.known_types);
     let limit = deadline.saturating_duration_since(Instant::now()) / 2;
     let advice = tokio::task::spawn_blocking(move || {
         let (_, known_host) = openssh.locate(saved.host(), alias.as_deref(), limit).ok()?;
@@ -1421,7 +1441,7 @@ mod tests {
 
     #[test]
     fn russh_and_openssh_share_one_host_key_preference() {
-        let config = client_config(&[], KEEPALIVE_INTERVAL);
+        let config = client_config(&host_key_algorithms(&[]), KEEPALIVE_INTERVAL);
         let (sha_1, asked): (Vec<_>, Vec<_>) = HOST_KEY_ALGORITHMS
             .iter()
             .partition(|algorithm| algorithm.as_ref() == "ssh-rsa");
@@ -1447,7 +1467,8 @@ mod tests {
     fn a_host_is_asked_first_for_the_key_types_it_is_known_by() {
         let asked = |known: &[&str]| {
             let known = known.iter().map(|known| (*known).to_string());
-            client_config(&known.collect::<Vec<_>>(), KEEPALIVE_INTERVAL)
+            let algorithms = host_key_algorithms(&known.collect::<Vec<_>>());
+            client_config(&algorithms, KEEPALIVE_INTERVAL)
                 .preferred
                 .key
                 .iter()
