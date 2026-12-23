@@ -1,4 +1,5 @@
 export const agents: Record<string, string> = {
+	"agents.clearName.backendOutdated": "이 에이전트의 이름을 지우려면 에이전트가 실행 중인 컴퓨터의 Dure를 업데이트하세요.",
 	"agents.progress.unconfirmed": "진행 상태 미확인",
 	"agents.progress.unconfirmedDescription": "5분 동안 새 활동 신호를 받지 못했습니다. 에이전트가 계속 생각하거나 긴 도구 호출을 생성 중일 수 있으며, 멈췄다는 뜻은 아닙니다. 중단을 결정하기 전에 출력을 확인하세요.",
 	"agents.programStatus.permission": "권한 필요",

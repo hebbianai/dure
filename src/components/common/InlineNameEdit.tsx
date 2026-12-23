@@ -19,6 +19,7 @@ export function InlineNameEdit({
 	name,
 	tooltip,
 	label,
+	maxLength,
 	editing,
 	onEditingChange,
 	onSave,
@@ -28,6 +29,9 @@ export function InlineNameEdit({
 	tooltip: string;
 	/** The field's accessible name. */
 	label: string;
+	/** Typing stops here, so a saved name is never cut. An emoji counts as two
+	 * or more, as the browser counts it. */
+	maxLength: number;
 	editing: boolean;
 	onEditingChange: (editing: boolean) => void;
 	/** The field's text as typed, only when it differs from the name the
@@ -43,6 +47,7 @@ export function InlineNameEdit({
 			<InlineNameField
 				name={name}
 				label={label}
+				maxLength={maxLength}
 				onEnd={(value, fromKey) => {
 					refocusName.current = fromKey;
 					if (value !== undefined) onSave(value);
@@ -80,10 +85,12 @@ export function InlineNameEdit({
 function InlineNameField({
 	name,
 	label,
+	maxLength,
 	onEnd,
 }: {
 	name: string;
 	label: string;
+	maxLength: number;
 	/** The text to save (undefined: nothing to save) and whether a key ended
 	 * the edit. Called once. */
 	onEnd: (value: string | undefined, fromKey: boolean) => void;
@@ -124,6 +131,7 @@ function InlineNameField({
 				aria-label={label}
 				// The cell sizes the field, not the field's own default width.
 				size={1}
+				maxLength={maxLength}
 				value={draft}
 				className="col-start-1 row-start-1 w-full min-w-0 bg-transparent p-0 shadow-[inset_0_-1px_0_var(--color-ring)] outline-none select-text"
 				onChange={(event) => setDraft(event.target.value)}

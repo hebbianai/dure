@@ -51,7 +51,7 @@ async fn the_same_lead_goes_on(key: &str, end: End, account: Option<usize>) {
         source,
         accounts,
         ..
-    } = native_recovery_adopted(key, Some(CONVERSATION), Adopted::ByFirstBinding).await;
+    } = native_recovery_adopted(key, Adopted::ByFirstBinding).await;
     let wakes = FakePromptDeliverer::new(vec![DeliveryOutcome::Succeed, DeliveryOutcome::Succeed]);
     state.workflow_prompt_deliverer = Arc::new(wakes.clone());
     publish_fixture_descriptor(&mut state);

@@ -585,15 +585,22 @@ impl AgentRuntimeState {
         self.source.as_deref() == Some("provider_event")
     }
 
+    /// Whether the provider's own foreground turn is running, rather than only
+    /// background work left beside a ready prompt (`hostTurnRuns`,
+    /// `row_state::turn_runs`).
+    pub(crate) fn is_turn_running(&self) -> bool {
+        self.activity == AgentRuntimeActivity::Working && !self.background_work
+    }
+
     /// Whether this Host reading shows the session resting at its prompt and
-    /// ready to accept a queued inbox wake (#2410): running, waiting, no
-    /// blocking background work, and neither awaiting a person's input nor
-    /// stopped at a usage/rate limit.
+    /// ready to accept a queued inbox wake (#2410): running, prompt accepting
+    /// input (either waiting or resting beside background work after an ended
+    /// turn, matching `runtime_agent_prompt_admission`), and neither awaiting
+    /// a person's input nor stopped at a usage/rate limit.
     pub(crate) fn ready_for_wake(&self, terminal_epoch: &str) -> bool {
         self.is_well_formed(terminal_epoch)
             && self.lifecycle == AgentRuntimeLifecycle::Running
-            && self.activity == AgentRuntimeActivity::Waiting
-            && (!self.background_work || self.scheduled_only)
+            && (self.activity == AgentRuntimeActivity::Waiting || self.background_work)
             && match self.attention {
                 AgentRuntimeAttention::None => true,
                 AgentRuntimeAttention::Error => self.limit_failure().is_none(),
@@ -1578,5 +1585,47 @@ mod tests {
         assert!(HmuxSessionInspectionFailure::DescriptorMismatch.proves_identity_mismatch());
         assert!(!HmuxSessionInspectionFailure::DescriptorUnavailable.proves_identity_mismatch());
         assert!(!HmuxSessionInspectionFailure::DescriptorTimeout.proves_identity_mismatch());
+    }
+
+    #[test]
+    fn background_work_beside_ready_prompt_is_not_a_running_turn_and_is_ready_for_wake() {
+        let parse = |value: &serde_json::Value| {
+            parse_exact_hmux_session(&serde_json::to_vec(value).unwrap(), &expected())
+                .unwrap()
+                .agent_runtime_state
+                .unwrap()
+        };
+
+        let waiting = parse(&inspection());
+        assert!(!waiting.is_turn_running());
+        assert!(waiting.ready_for_wake("terminal-epoch-1"));
+
+        let mut foreground = inspection();
+        foreground["agentRuntimeState"]["activity"] = json!("working");
+        foreground["agentRuntimeState"]["background_work"] = json!(false);
+        let foreground = parse(&foreground);
+        assert!(foreground.is_turn_running());
+        assert!(!foreground.ready_for_wake("terminal-epoch-1"));
+
+        for scheduled_only in [false, true] {
+            let mut background = inspection();
+            background["agentRuntimeState"]["activity"] = json!("working");
+            background["agentRuntimeState"]["background_work"] = json!(true);
+            background["agentRuntimeState"]["scheduled_only"] = json!(scheduled_only);
+            let background = parse(&background);
+            assert!(
+                !background.is_turn_running(),
+                "scheduled_only={scheduled_only}"
+            );
+            assert!(
+                background.ready_for_wake("terminal-epoch-1"),
+                "scheduled_only={scheduled_only}"
+            );
+        }
+
+        let mut approval = inspection();
+        approval["agentRuntimeState"]["attention"] = json!("approval_required");
+        approval["agentRuntimeState"]["attention_id"] = json!("att-1");
+        assert!(!parse(&approval).ready_for_wake("terminal-epoch-1"));
     }
 }

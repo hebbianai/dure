@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { endedRead } from "./endedChat";
-import type { ConversationRefusal, ConversationTranscriptAnswer } from "./ipc";
+import type { ConversationRefusal } from "./conversationRefusalWire";
+import type { ConversationTranscriptAnswer } from "./ipc";
 
 const transcript = (entries: ConversationTranscriptAnswer["entries"]): ConversationTranscriptAnswer => ({
   outcome: "transcript",

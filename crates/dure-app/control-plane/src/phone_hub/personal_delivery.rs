@@ -15,7 +15,7 @@ use dure_team::host::MessagePage;
 
 use crate::agent_conversation_outcome::{ConversationActivity, ConversationAttention, read_tail};
 use crate::agent_final_response::inspect_terminal;
-use crate::hmux_session_inspection::{AgentRuntimeActivity, AgentRuntimeAttention};
+use crate::hmux_session_inspection::{AgentRuntimeAttention, AgentRuntimeState};
 use crate::run_links::{ChildRuntime, child_runtime};
 use crate::team::Opened;
 use crate::{BackendDispatchError, ServiceState};
@@ -156,12 +156,7 @@ impl Recipient {
                 let reason = inspection
                     .as_ref()
                     .and_then(|inspection| inspection.agent_runtime_state.as_ref())
-                    .map_or("delivery.waiting", |runtime| match runtime.attention {
-                        AgentRuntimeAttention::ApprovalRequired => "agent.approval",
-                        AgentRuntimeAttention::InputRequired => "agent.question",
-                        _ if runtime.activity == AgentRuntimeActivity::Working => "agent.step",
-                        _ => "delivery.waiting",
-                    });
+                    .map_or("delivery.waiting", terminal_wait_reason);
                 Self::Terminal { reason }
             }
             _ => Self::Unavailable,
@@ -297,4 +292,63 @@ pub(super) async fn annotate(
         }
     }
     Ok(())
+}
+
+/// Why a terminal agent's inbox wake has not been accepted yet. Background work
+/// running beside a ready prompt (`background_work: true`) is not a foreground
+/// step, so it never claims the agent is mid-step (`agent.step`).
+fn terminal_wait_reason(runtime: &AgentRuntimeState) -> &'static str {
+    match runtime.attention {
+        AgentRuntimeAttention::ApprovalRequired => "agent.approval",
+        AgentRuntimeAttention::InputRequired => "agent.question",
+        _ if runtime.is_turn_running() => "agent.step",
+        _ => "delivery.waiting",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::terminal_wait_reason;
+    use crate::hmux_session_inspection::AgentRuntimeState;
+    use serde_json::json;
+
+    fn runtime(activity: &str, attention: &str, background_work: bool) -> AgentRuntimeState {
+        serde_json::from_value(json!({
+            "terminal_epoch": "terminal-epoch-1",
+            "revision": "3",
+            "observed_through_output_seq": "9",
+            "turn_completed_count": "1",
+            "source": "provider_event",
+            "lifecycle": "running",
+            "activity": activity,
+            "attention": attention,
+            "attention_id": (attention != "none").then_some("att-1"),
+            "background_work": background_work,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn terminal_wait_reason_distinguishes_foreground_steps_from_background_work() {
+        assert_eq!(
+            terminal_wait_reason(&runtime("working", "none", false)),
+            "agent.step"
+        );
+        assert_eq!(
+            terminal_wait_reason(&runtime("working", "none", true)),
+            "delivery.waiting"
+        );
+        assert_eq!(
+            terminal_wait_reason(&runtime("waiting", "none", false)),
+            "delivery.waiting"
+        );
+        assert_eq!(
+            terminal_wait_reason(&runtime("waiting", "approval_required", false)),
+            "agent.approval"
+        );
+        assert_eq!(
+            terminal_wait_reason(&runtime("waiting", "input_required", false)),
+            "agent.question"
+        );
+    }
 }

@@ -151,6 +151,12 @@ describe("the key card", () => {
 		expect(buttonsOf(document)).toEqual([t("home.keyAsk.decline"), t("home.keyAsk.accept")]);
 	});
 
+	it("still offers Accept to a phone the person can allow meanwhile", () => {
+		const card = keyAskCards([hub("a", [ask()])])[0]!;
+		draw([ask()], { [keyAskKey(card)]: { state: "failed", problem: "answer.phoneNotAllowed" } });
+		expect(buttonsOf(document)).toEqual([t("home.keyAsk.decline"), t("home.keyAsk.accept")]);
+	});
+
 	it("says why an answer did not land, and leaves once one did", () => {
 		const card = keyAskCards([hub("a", [ask()])])[0]!;
 		draw([ask()], { [keyAskKey(card)]: { state: "failed", problem: "home.keyAsk.notTrusted" } });
@@ -207,6 +213,13 @@ describe("answerHomeKeyAsk", () => {
 		const answering = port(vi.fn(result(outcome)));
 		expect(await answerHomeKeyAsk(card, accept, answering)).toBe(readAgain);
 		expect(answering.now()[keyAskKey(card)]).toEqual({ state: "failed", problem });
+	});
+
+	it("sends the person to the app from a phone they have not allowed yet", async () => {
+		const refused = { ...(await result("check_on_computer")()), phone_not_allowed: true };
+		const answering = port(vi.fn(async () => refused));
+		await answerHomeKeyAsk(card, true, answering);
+		expect(answering.now()[keyAskKey(card)]).toEqual({ state: "failed", problem: "answer.phoneNotAllowed" });
 	});
 
 	it("takes the card away once the answer landed, and reads the computer again", async () => {

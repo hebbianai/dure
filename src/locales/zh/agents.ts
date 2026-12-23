@@ -1,4 +1,5 @@
 export const agents: Record<string, string> = {
+	"agents.clearName.backendOutdated": "请更新运行此智能体的电脑上的 Dure，以清除其名称。",
 	"agents.progress.unconfirmed": "进度未确认",
 	"agents.progress.unconfirmedDescription": "已连续5分钟未收到新的活动信号。智能体可能仍在思考或生成较长的工具调用，这不代表它已停滞。请先检查输出再决定是否中断。",
 	"agents.programStatus.permission": "需要权限",

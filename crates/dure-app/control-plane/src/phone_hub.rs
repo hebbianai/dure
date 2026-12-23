@@ -1151,10 +1151,15 @@ impl PhoneHubService {
             }
             DEVICES => {
                 expect_schema(body)?;
-                let devices = hosted(hosting)?
+                let mut devices = hosted(hosting)?
                     .registry
                     .list(self.push.origin().as_deref())
                     .map_err(|error| BackendDispatchError::from(error.to_string()))?;
+                if hosting.is_host() {
+                    for device in &mut devices {
+                        device.answers_allowed = None;
+                    }
+                }
                 Ok(json!({ "schemaVersion": 1, "devices": devices }))
             }
             ALERT_RULES => {
@@ -1638,6 +1643,12 @@ impl PhoneHubService {
         .telling_removed(Arc::clone(&hosting.untold))
         .registering_push_with(Arc::clone(&self.push))
         .saving_attachments_in(self.attachments.clone());
+        // A Host's phones are allowed by no app yet.
+        let services = if hosting.is_host() {
+            services.taking_every_phones_answers()
+        } else {
+            services
+        };
         // Dark until `notices.v1`: a phone's question reads as unknown.
         let services = if self.notices.on() {
             services.keeping_notices(Arc::clone(&self.notices.store))

@@ -72,6 +72,7 @@ export function normalizePersistedAgents(
 			nameSupplied: rawNameSupplied,
 			scheduleName: rawScheduleName,
 			suggestedName: rawSuggestedName,
+			nameHeld: rawNameHeld,
 			startedAtMs: rawStartedAtMs,
 			...persistedAgent
 		} = agent;
@@ -153,6 +154,9 @@ export function normalizePersistedAgents(
 			displayName: normalizeAgentDisplayName(agent.name, agent.displayName),
 			...(typeof rawSuggestedName === "string"
 				? { suggestedName: rawSuggestedName }
+				: {}),
+			...(rawNameHeld === null || typeof rawNameHeld === "string"
+				? { nameHeld: rawNameHeld }
 				: {}),
 			// Anything but a boolean is a fact not read yet.
 			...(typeof rawNameSupplied === "boolean"

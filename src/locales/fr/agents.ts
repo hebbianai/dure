@@ -1,4 +1,5 @@
 export const agents: Record<string, string> = {
+	"agents.clearName.backendOutdated": "Mettez à jour Dure sur l’ordinateur qui exécute cet agent pour effacer son nom.",
 	"agents.progress.unconfirmed": "Progression non confirmée",
 	"agents.progress.unconfirmedDescription": "Aucun nouveau signal d’activité reçu depuis 5 minutes. L’agent peut encore réfléchir ou générer un long appel d’outil. Cela ne confirme pas un blocage. Consultez sa sortie avant de décider de l’interrompre.",
 	"agents.programStatus.permission": "Autorisation requise",

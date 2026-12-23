@@ -160,6 +160,9 @@ function cleanupAgent(value: unknown): CleanupAgent | undefined {
 		...(typeof raw.suggestedName === "string"
 			? { suggestedName: raw.suggestedName }
 			: {}),
+		...(raw.nameHeld === null || typeof raw.nameHeld === "string"
+			? { nameHeld: raw.nameHeld }
+			: {}),
 		provider: providerId as Provider,
 		projectId,
 		worktreePath,
