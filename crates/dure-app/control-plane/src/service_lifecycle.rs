@@ -821,12 +821,14 @@ pub async fn prepare_with_agent_conversation_runtimes(
     // On a host without a Dure app, the backend publishes the providers'
     // terminal integrations itself. Chat Runs and every route work without
     // them; `dure doctor` names the check a failed publication leaves unmet
-    // for Claude and Codex, and the backend's log names a provider it left
-    // out.
+    // for Claude and Codex, the backend's log names a provider it left out,
+    // and that provider's refused start names the file.
+    let mut left_out = provider_extension::LeftOutProviders::new();
     match provider_extension::publish_backend_integrations(
         &options.home,
         &control_plane_executable,
         &hmux_identity.runtime_executable_path,
+        &mut left_out,
     ) {
         Ok(provider_extension::BackendIntegration::Unavailable(requirement)) => {
             crate::backend_log::record_once_open(crate::backend_log::event::integrations_kept(
@@ -873,6 +875,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         agent_providers: Arc::clone(&agent_providers),
         provider_runtime_integrations: provider_extension::local_provider_runtime_integrations(
             &options.home,
+            left_out,
         ),
         runtime_adapters: Arc::new(runtime_extension::local_hmux_runtime_registry(
             hmux_identity.clone(),

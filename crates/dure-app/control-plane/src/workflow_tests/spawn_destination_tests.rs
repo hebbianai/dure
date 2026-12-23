@@ -85,6 +85,27 @@ async fn provider_preflight_preview_failure_names_the_refused_check_on_the_wire(
         "managed-provider-integrations-v1.json"
     );
     assert!(!wire.to_string().contains(root.path().to_str().unwrap()));
+    assert!(wire["details"].get("integrationFault").is_none());
+
+    // One its backend left out also names the file, and what is wrong.
+    state.provider_runtime_integrations = provider_extension::test_left_out_integrations(
+        root.path().join("left-out"),
+        root.path().join(".codex"),
+    );
+    let left_out = backend_error_body(agent_spawn_preview_failure(
+        &state,
+        &json!({ "providerId": "codex" }),
+        "agent_spawn_provider_preflight_failed:provider_runtime_integration_unavailable".into(),
+    ));
+    assert_eq!(
+        left_out["details"]["requirement"],
+        "integration_provider_unpublished"
+    );
+    assert_eq!(
+        left_out["details"]["integrationFault"],
+        json!({ "file": "~/.codex/config.toml", "problem": "invalid" })
+    );
+    assert!(!left_out.to_string().contains(root.path().to_str().unwrap()));
 
     // Other provider checks carry no integration detail.
     let executable = backend_error_body(agent_spawn_preview_failure(

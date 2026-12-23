@@ -1596,6 +1596,7 @@ async fn fixture_with_source_launch_authority(
         )),
         provider_runtime_integrations: provider_extension::local_provider_runtime_integrations(
             root.path(),
+            provider_extension::LeftOutProviders::new(),
         ),
         runtime_adapters: Arc::new(runtime_extension::local_hmux_runtime_registry(
             hmux_identity.clone(),
