@@ -211,4 +211,19 @@ describe("goToNextUp", () => {
 		goToNextUp();
 		expect(mocks.navigateToPanel).toHaveBeenLastCalledWith("space-a", "pane-a");
 	});
+
+	it("goes on past a schedule that waits, which takes no focus (#3460)", () => {
+		mocks.storeState.uiPrefs = { interfaceMode: "pro" };
+		useWindowSidebarStore.setState({ tab: "work" });
+		useFailedStarts.getState().questionsChanged(
+			new Map([["run", { scheduleId: "nightly", name: "Nightly", provider: "codex", sinceMs: 1 }]]),
+		);
+		useAgentAttention.setState({ displayStates: { b: "input" }, waitingSince: { b: 2 } });
+		expect(goToNextUp()).toBe(true);
+		expect(useWindowSidebarStore.getState().tab).toBe("automations");
+		expect(mocks.openAgentPanelOnDesktop).not.toHaveBeenCalled();
+		goToNextUp();
+		expect(mocks.openAgentPanelOnDesktop).toHaveBeenCalledTimes(1);
+		useFailedStarts.setState(useFailedStarts.getInitialState(), true);
+	});
 });

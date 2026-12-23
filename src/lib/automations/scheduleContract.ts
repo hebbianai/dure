@@ -192,6 +192,11 @@ const START_FAILURES: Record<string, string> = {
 	[SKIPPED_FOR_FOLDER]: "automations.folderSkipped",
 };
 
+/** Whether the run's status already says in words why it didn't start. */
+export function saysWhyNotStarted({ launchState, errorCode }: ScheduleOccurrence): boolean {
+	return launchState === "failed" && errorCode !== undefined && errorCode in START_FAILURES;
+}
+
 export function occurrenceStatus(occurrence: ScheduleOccurrence): string {
 	if (occurrence.run?.completed) return t("automations.reportReceived");
 	if (occurrence.run?.blockedBy) return t("automations.awaitingDecision");
@@ -204,22 +209,15 @@ export function occurrenceStatus(occurrence: ScheduleOccurrence): string {
 	return t("automations.awaitingReport");
 }
 
-/** A run as the list shows it, newest first: each stretch of runs skipped
- * behind the same question is one line, its newest standing for them. */
-export function foldSkippedRuns(
-	runs: readonly ScheduleOccurrence[],
-): { readonly run: ScheduleOccurrence; readonly count: number }[] {
-	const lines: { run: ScheduleOccurrence; count: number }[] = [];
-	let skipping: { run: ScheduleOccurrence; count: number } | undefined;
+/** The runs as the list shows them, newest first: each stretch of runs skipped
+ * behind the same question is one line. */
+export function foldSkippedRuns(runs: readonly ScheduleOccurrence[]): ScheduleOccurrence[][] {
+	const lines: ScheduleOccurrence[][] = [];
+	const skipped = (run: ScheduleOccurrence | undefined) => run?.errorCode === SKIPPED_FOR_FOLDER;
 	for (const run of runs) {
-		const skipped = run.errorCode === SKIPPED_FOR_FOLDER;
-		if (skipped && skipping) {
-			skipping.count += 1;
-			continue;
-		}
-		const line = { run, count: 1 };
-		skipping = skipped ? line : undefined;
-		lines.push(line);
+		const line = lines[lines.length - 1];
+		if (line && skipped(run) && skipped(line[0])) line.push(run);
+		else lines.push([run]);
 	}
 	return lines;
 }

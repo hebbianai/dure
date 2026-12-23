@@ -8,6 +8,7 @@ import {
 	foldSkippedRuns,
 	occurrenceStatus,
 	type ScheduleOccurrence,
+	saysWhyNotStarted,
 	scheduleErrorMessage,
 } from "@/lib/automations/scheduleContract";
 import { t } from "@/lib/i18n";
@@ -69,34 +70,35 @@ export function AutomationRuns({
 					<EmptyHint>{t("automations.noRuns")}</EmptyHint>
 				)}
 				<div className="max-h-[360px] space-y-1 overflow-y-auto">
-					{foldSkippedRuns(runs).map(({ run, count }) => (
-						<button
-							type="button"
-							key={run.idempotencyKey}
-							aria-pressed={
-								report?.occurrence.idempotencyKey === run.idempotencyKey
-							}
-							className={cn(
-								"w-full rounded-lg p-2 text-left text-xs hover:bg-muted",
-								report?.occurrence.idempotencyKey === run.idempotencyKey &&
-									"bg-muted",
-							)}
-							onClick={() => setSelected(run.idempotencyKey)}
-						>
-							<span className="block">
-								{new Date(run.createdAtMs).toLocaleString()}
-							</span>
-							<span className="mt-1 block text-[11px] text-muted-foreground">
-								{t(
-									run.trigger.kind === "manual"
-										? "automations.manual"
-										: "automations.scheduled",
-								)}{" "}
-								· {occurrenceStatus(run)}
-								{count > 1 && <> · {t("automations.skippedRuns", { count })}</>}
-							</span>
-						</button>
-					))}
+					{foldSkippedRuns(runs).map((line) => {
+						const [run] = line;
+						const shown = line.some((each) => each.idempotencyKey === report?.occurrence.idempotencyKey);
+						return (
+							<button
+								type="button"
+								key={run.idempotencyKey}
+								aria-pressed={shown}
+								className={cn(
+									"w-full rounded-lg p-2 text-left text-xs hover:bg-muted",
+									shown && "bg-muted",
+								)}
+								onClick={() => setSelected(run.idempotencyKey)}
+							>
+								<span className="block">
+									{new Date(run.createdAtMs).toLocaleString()}
+								</span>
+								<span className="mt-1 block text-[11px] text-muted-foreground">
+									{t(
+										run.trigger.kind === "manual"
+											? "automations.manual"
+											: "automations.scheduled",
+									)}{" "}
+									· {occurrenceStatus(run)}
+									{line.length > 1 && <> · {t("automations.skippedRuns", { count: line.length })}</>}
+								</span>
+							</button>
+						);
+					})}
 				</div>
 				{runs.length === 128 && (
 					<p className="mt-2 text-xs text-muted-foreground">
@@ -118,15 +120,17 @@ export function AutomationRuns({
 								})}
 							</p>
 						</div>
-						{report.occurrence.errorCode && (
+						{report.occurrence.errorCode && !saysWhyNotStarted(report.occurrence) && (
 							<Alert>{report.occurrence.errorCode}</Alert>
 						)}
 						{report.resultMarkdown !== null ? (
 							<SafeMarkdown markdown={report.resultMarkdown} />
 						) : (
-							<p className="text-xs leading-6 text-muted-foreground">
-								{t("automations.noReport")}
-							</p>
+							report.occurrence.launchState !== "failed" && (
+								<p className="text-xs leading-6 text-muted-foreground">
+									{t("automations.noReport")}
+								</p>
+							)
 						)}
 						{(report.occurrence.run || report.occurrence.runtime?.session) && (
 							<dl className="grid min-w-0 gap-1 border-t border-border pt-3 text-[11px] text-muted-foreground">

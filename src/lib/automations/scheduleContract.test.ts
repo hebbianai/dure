@@ -60,8 +60,8 @@ describe("schedule contracts", () => {
 		const lines = foldSkippedRuns([
 			skipped("5"), skipped("4"), run("3", "agent_spawn_folder_not_trusted"), skipped("2"), run("1"), run("0"),
 		]);
-		expect(lines.map(({ run: { idempotencyKey }, count }) => [idempotencyKey, count])).toEqual([
-			["5", 2], ["3", 1], ["2", 1], ["1", 1], ["0", 1],
+		expect(lines.map((line) => line.map(({ idempotencyKey }) => idempotencyKey))).toEqual([
+			["5", "4"], ["3"], ["2"], ["1"], ["0"],
 		]);
 	});
 

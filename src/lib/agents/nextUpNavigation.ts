@@ -164,10 +164,19 @@ export function hasNextUp(): boolean {
 	return nextUpEntries(readNextUp()).length > 0;
 }
 
-/** Goes to the agent after the focused one in the next-up order. False when
- * nothing is waiting, so the caller can leave the key alone. */
+/** Where the last press went, from which focus. One with no pane, such as a
+ * schedule, leaves the focus where it was. */
+let lastPress: { readonly focused: string | undefined; readonly agentId: string } | undefined;
+
+/** Goes to the agent after the focused one in the next-up order, or after the
+ * one the last press went to while the focus hasn't moved. False when nothing
+ * is waiting, so the caller can leave the key alone. */
 export function goToNextUp(): boolean {
-	const target = nextUpTarget(nextUpEntries(readNextUp()), focusedAgentId());
+	const entries = nextUpEntries(readNextUp());
+	const focused = focusedAgentId();
+	const last = lastPress?.focused === focused ? lastPress?.agentId : undefined;
+	const target = nextUpTarget(entries, entries.some(({ agentId }) => agentId === last) ? last : focused);
+	lastPress = target && { focused, agentId: target.agentId };
 	return target ? openWaitingAgent(target.agentId) : false;
 }
 
