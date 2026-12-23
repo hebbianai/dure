@@ -591,7 +591,13 @@ async fn a_worktree_start_asks_once_about_its_repository() {
     let mut on = untrusting().await;
     with_claudes_record(&mut on);
     commit_repository(Path::new(&on.folder));
-    *on.launcher.outcomes.lock().unwrap() = [LaunchOutcome::Succeed, LaunchOutcome::Succeed].into();
+    *on.launcher.outcomes.lock().unwrap() = vec![LaunchOutcome::Succeed; 3].into();
+    on.state.workflow_prompt_deliverer =
+        Arc::new(FakePromptDeliverer::new(vec![DeliveryOutcome::Succeed; 3]));
+    on.state.workflow_prompt_activity_observer = Arc::new(FakePromptActivityObserver::new(vec![
+        ActivityOutcome::Observed("8");
+        3
+    ]));
     let state = &on.state;
     let _app = state.folder_questions.changes().feed();
     let worktree = |key: &str| {
@@ -616,7 +622,12 @@ async fn a_worktree_start_asks_once_about_its_repository() {
         let launched = settle(state, question, "go_on").await.unwrap();
         assert_eq!(launched["receipt"]["state"], "succeeded", "{launched}");
     }
+    // The next one is not asked about.
+    let next = start(state, worktree("third")).await.unwrap();
+    assert_eq!(next["receipt"]["state"], "succeeded", "{next}");
+    assert!(questions(state).await.is_empty());
     let launched = on.launcher.requests();
+    assert_eq!(launched.len(), 3);
     assert_ne!(launched[0].working_directory, launched[1].working_directory);
     assert_ne!(launched[0].working_directory, on.folder);
     assert_eq!(trusted(&on), [on.folder.as_str()]);
