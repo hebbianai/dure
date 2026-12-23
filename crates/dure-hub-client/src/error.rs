@@ -56,17 +56,10 @@ pub enum HubClientError {
 }
 
 impl HubClientError {
-    /// The stable name a screen branches on. The names are the phone's client's,
-    /// with these differences, which the phone has to take up before it uses
-    /// this crate:
-    ///
-    /// - `hub_connection_lost`, `hub_silent` and `hub_not_signed` are new, and
-    ///   the phone's lists of codes (whether a queued message was sent, for one)
-    ///   do not know them.
-    /// - A hub that is asleep or full, the relay's `Timeout` and `Busy`, is
-    ///   `hub_unreachable` here and `hub_protocol` there.
-    /// - `hub_refused` is an explicit refusal here and nothing else. The phone
-    ///   gives it to what is `hub_silent` here, and deletes its pairing on it.
+    /// The stable name a screen branches on. The phone app maps these onto its
+    /// own error codes in `mobile/src-tauri/src/hub_client.rs` (for instance,
+    /// mapping [`Self::Silent`] to `hub_refused` because the phone opts into
+    /// removal notices, and [`Self::ConnectionLost`] to `hub_unreachable`).
     #[must_use]
     pub fn code(&self) -> &'static str {
         match self {

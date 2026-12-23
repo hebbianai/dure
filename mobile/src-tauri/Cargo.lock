@@ -1247,6 +1247,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
+name = "dure-hub-client"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "dure-hub-protocol",
+ "rustls",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dure-hub-protocol"
 version = "0.1.0"
 dependencies = [
@@ -1265,6 +1276,7 @@ dependencies = [
  "block2",
  "core-foundation",
  "core-foundation-sys",
+ "dure-hub-client",
  "dure-hub-protocol",
  "hmux-client",
  "hmux-host",

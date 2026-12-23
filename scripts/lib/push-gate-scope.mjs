@@ -523,11 +523,11 @@ function scopesForKnownPath(path) {
     scopes.push("team-qa");
     return scopes;
   }
-  // The desktop joins a team space through the hub client. The team scenarios
-  // link it as well, and the phone hub and the control plane take it as a
-  // *dev*-dependency, to test a team's host with the client a member's app uses.
+  // The desktop, phone and team scenarios link the hub client, and the phone
+  // hub and the control plane take it as a *dev*-dependency, to test a team's
+  // host with the client a member's app uses.
   if (path.startsWith("crates/dure-hub-client/")) {
-    return ["app-core", "desktop", "hub-client", "team-qa"];
+    return ["app-core", "desktop", "hub-client", "mobile-rust", "team-qa"];
   }
   // QA only: no product links the team scenarios. The control plane and the
   // desktop take them as a *dev*-dependency: one runs them against the real
