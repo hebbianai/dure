@@ -1022,10 +1022,7 @@ async fn a_prompt_behind_a_login_recovery_could_not_reattach_on_waits_on_that_er
             .agent_conversation_runtimes
             .keep_login_failure(&binding, "codex_app_server_credential_stale")
     );
-    let login = format!(
-        "login:{}:message-queued",
-        binding.runtime.runtime_generation
-    );
+    let login = "login:codex_app_server_credential_stale:message-queued".to_owned();
     let waiting = read().await;
     assert_eq!(
         (
@@ -1095,7 +1092,11 @@ async fn a_prompt_behind_a_login_recovery_could_not_reattach_on_waits_on_that_er
             .agent_conversation_runtimes
             .keep_login_failure(&moved, "codex_app_server_credential_unavailable")
     );
-    assert_eq!(read().await.attention, "error");
+    // Failed another way, it is a new wait, which a person is told of.
+    assert_eq!(
+        read().await.attention_id.as_deref(),
+        Some("login:codex_app_server_credential_unavailable:message-queued")
+    );
     state
         .agent_conversation_runtimes
         .register(moved.clone(), Arc::new(UnansweredCommands))

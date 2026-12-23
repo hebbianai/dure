@@ -228,8 +228,8 @@ pub struct AgentConversationRuntimeRegistry {
     /// turn a relaunch cut off is told on the step their registration wakes
     /// (#3099).
     registered_since: Mutex<BTreeSet<AgentInteractionSessionIdV1>>,
-    /// Each conversation whose exact runtime recovery could not reattach on
-    /// its own login, until a runtime registers for it (#2662).
+    /// Each conversation whose exact runtime recovery or a Resume could not
+    /// reattach on its own login, until a runtime registers for it (#2662).
     login_failures: LoginFailures,
 }
 
@@ -279,8 +279,8 @@ impl AgentConversationRuntimeRegistry {
         Ok(())
     }
 
-    /// Keeps that recovery could not reattach `binding`'s runtime on its own
-    /// login, with the runtime's code, until a runtime registers for its
+    /// Keeps that recovery or a Resume could not reattach `binding`'s runtime
+    /// on its own login, with the runtime's code, until a runtime registers for its
     /// conversation (#2662). A runtime that took the conversation meanwhile
     /// keeps none. True when readers of the conversation read something new.
     pub(crate) fn keep_login_failure(
@@ -297,8 +297,8 @@ impl AgentConversationRuntimeRegistry {
         })
     }
 
-    /// Why recovery could not reattach `binding`'s runtime on its own login,
-    /// while that holds for this binding.
+    /// Why recovery or a Resume could not reattach `binding`'s runtime on its
+    /// own login, while that holds for this binding.
     pub(crate) fn login_failure(
         &self,
         binding: &AgentInteractionBindingV1,
