@@ -8,6 +8,8 @@ import { namedMessage, runCommandLine, sentence, withAgentId } from "./run-refer
 import { shortId } from "./short-id.mjs";
 import { ownLoginComesBack, ownLoginReason, refusalLabel, withOwnLoginGuidance, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
 
+const NOTHING_MOVED = "Nothing was stopped or moved.";
+
 /** Why the backend refused a plan that no longer matches its source or its
  * destination. */
 const STALE_PLAN = "The session or the destination changed since this move was previewed, so the plan no longer " +
@@ -20,10 +22,8 @@ function refusedApply(failure, { providerId, interactionProfile }) {
   const code = failure.remoteCode ?? failure.code;
   if (!endsAgentProjectMovePlan(code)) return undefined;
   return code === "agent_project_move_preview_stale" ? { ...failure, message: STALE_PLAN }
-    : withSourceBusyGuidance(failure, providerId, interactionProfile, "preview");
+    : withSourceBusyGuidance(failure, providerId, interactionProfile, "preview", NOTHING_MOVED);
 }
-
-const NOTHING_MOVED = "Nothing was stopped or moved.";
 
 /** An apply refused with an answer that leaves open whether the backend
  * admitted the move, as the agent's runtime then shows it (#2662, #2877). A
@@ -106,7 +106,8 @@ export async function collectAgentProjectMove({ agentId, projectId, projectSelec
     // Refused before any plan was sent.
     if (!prepared) {
       return { ...base, ok: false, state: "refused",
-        error: withOwnLoginGuidance(withSourceBusyGuidance(failure), "Nothing was stopped or moved.") };
+        error: withOwnLoginGuidance(withSourceBusyGuidance(failure, undefined, undefined, "retry", NOTHING_MOVED),
+          NOTHING_MOVED) };
     }
     const refused = refusedApply(failure, prepared.plan.source);
     if (!refused) return checkedApply(prepared, failure, { backend, requestBackend });
