@@ -150,6 +150,7 @@ fn described(held: &Value, named: &BTreeMap<String, QuestionNames>) -> Vec<HubFo
                 asked_by: names
                     .and_then(|names| names.asked_by.clone())
                     .or_else(|| asker(&asked["parent"])),
+                schedule: text(&asked["schedule"]["name"]),
                 account_gone: asked["accountGone"] != json!(false),
                 operation_id,
             })

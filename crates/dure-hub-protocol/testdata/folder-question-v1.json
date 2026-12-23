@@ -1,5 +1,5 @@
 {
-  "about": "Folder questions on the phone (#3460). `published` is what the desktop app hands its hub; `catalog` is what the hub serves its own paired phones after its display filter. A provider's or account's name a phone can't show as written is left out, and its ID stands for it. A question whose folder, Agent or asking Agent can't be shown so is not served: it is answered on the computer. `request` is a phone's answer to the first question; `results` are the answers it can get.",
+  "about": "Folder questions on the phone (#3460). `published` is what the desktop app hands its hub; `catalog` is what the hub serves its own paired phones after its display filter. A provider's or account's name a phone can't show as written is left out, and its ID stands for it. A question whose folder, Agent, schedule or asking Agent can't be shown so is not served: it is answered on the computer. `request` is a phone's answer to the first question; `results` are the answers it can get.",
   "published": [
     {
       "operation_id": "operation-1",
@@ -39,6 +39,20 @@
       "folder": "/Users/dev/invoices",
       "provider_id": "claude",
       "agent_name": "in‮voices"
+    },
+    {
+      "operation_id": "operation-6",
+      "folder": "/Users/dev/invoices",
+      "provider_id": "claude",
+      "agent_name": "scheduled-4f2a",
+      "schedule": "Nightly review"
+    },
+    {
+      "operation_id": "operation-7",
+      "folder": "/Users/dev/invoices",
+      "provider_id": "claude",
+      "agent_name": "scheduled-4f2a",
+      "schedule": "Night​ly"
     }
   ],
   "catalog": {
@@ -63,6 +77,13 @@
         "account": "claude-9ab2",
         "agent_name": "notes",
         "account_gone": true
+      },
+      {
+        "operation_id": "operation-6",
+        "folder": "/Users/dev/invoices",
+        "provider_id": "claude",
+        "agent_name": "scheduled-4f2a",
+        "schedule": "Nightly review"
       }
     ],
     "folder_answer": true

@@ -211,4 +211,9 @@ export const automations: Record<string, string> = {
 	"automations.stopped": "Parado · nenhum relatório recebido",
 	"automations.projectTrustRequired":
 		"Início bloqueado: revise e confie na pasta do projeto registrado no Claude e execute novamente",
+	"automations.folderWaits": "Aguarda sua resposta sobre a pasta dela",
+	"automations.folderNotTrusted": "Não iniciada: você não confiou na pasta dela",
+	"automations.folderWaitsHere": "Aguarda sua resposta sobre esta pasta:",
+	"automations.folderSkipped": "Ignorada: uma execução anterior aguardava sua resposta sobre a pasta dela",
+	"automations.pausedNotTrusted": "Em pausa: você não confiou na pasta dela",
 };

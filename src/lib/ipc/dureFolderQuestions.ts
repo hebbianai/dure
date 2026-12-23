@@ -35,6 +35,8 @@ export interface FolderQuestion extends FolderTrustScope {
 	/** Who asked for the start: an Agent, or a Session with the Agent recorded
 	 * on it. Null where nobody but the person did. */
 	readonly askedBy: { agentId?: string; sessionId?: string } | null;
+	/** The schedule whose run the start is: Don't trust pauses it. */
+	readonly schedule: { readonly id: string; readonly name: string } | null;
 	readonly askedAtMs: number;
 	/** The start's account was removed or signed in anew, so it can't go on. */
 	readonly accountGone: boolean;
@@ -83,6 +85,14 @@ function askedBy(value: unknown): FolderQuestion["askedBy"] {
 	return text(parent?.sessionId) ? { sessionId: parent.sessionId } : null;
 }
 
+/** Null also from a backend that doesn't say. */
+function scheduleOf(value: unknown): FolderQuestion["schedule"] {
+	const schedule = asRecord(value);
+	return text(schedule?.scheduleId) && text(schedule.name)
+		? { id: schedule.scheduleId, name: schedule.name }
+		: null;
+}
+
 function parseQuestion(value: unknown): FolderQuestion {
 	const entry = asRecord(value);
 	if (
@@ -102,6 +112,7 @@ function parseQuestion(value: unknown): FolderQuestion {
 		account: entry.account,
 		agentName: entry.agentName,
 		askedBy: askedBy(entry.parent),
+		schedule: scheduleOf(entry.schedule),
 		askedAtMs: entry.askedAtMs,
 		accountGone: entry.accountGone === true,
 	};

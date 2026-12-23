@@ -2521,9 +2521,9 @@ async fn show_agent_spawn(
     Ok(shown)
 }
 
-/// Applies a schedule's or a workflow's start, whose own record has no place
-/// for a wait yet: in a folder its provider doesn't trust it launches, and the
-/// provider asks in its own dialog.
+/// Applies a workflow's start, whose own record has no place for a wait yet: in
+/// a folder its provider doesn't trust it launches, and the provider asks in
+/// its own dialog.
 async fn apply_agent_spawn(
     state: &ServiceState,
     authority: &BackendRequestAuthority,
@@ -2679,6 +2679,7 @@ async fn apply_agent_spawn_once(
             workspace_acquirer: state.workspace_acquirer.as_ref(),
             hold_untrusted_folder: match untrusted_folder {
                 UntrustedFolder::Ask => state.folder_questions.hold(state, &receipt).await?,
+                UntrustedFolder::Decided(hold) => hold,
                 UntrustedFolder::Launch => folder_questions::FolderHold::Nowhere,
             },
             launch,

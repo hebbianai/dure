@@ -59,7 +59,7 @@ import { type TalksScenario, talksFixture } from "./talkFixture";
 // `&keys=one|twice|both|unnamed|problem` has server keys wait on the person
 // (#1787): one to accept here, one the computer checks twice, both on two
 // computers, one with no label or asker, or one whose answer was refused.
-// `&folders=one|long|own|gone|two|problem` has an agent wait to start in a
+// `&folders=one|long|own|gone|two|schedule|problem` has an agent wait to start in a
 // folder nobody trusted yet (#3460).
 // `&talks=one|few|many|old` has agents that said something to the person
 // (#2824): one, three, 40 of which 12 wait, or some of a computer that can't
@@ -192,6 +192,7 @@ const folderQuestions = folderScene
 			own: [ownFolder],
 			gone: [folder({ account_gone: true })],
 			two: [folder(), ownFolder],
+			schedule: [folder({ agent_name: "scheduled-4f2a", asked_by: undefined, schedule: "Nightly review" })],
 		}[folderScene] ?? [folder()])
 	: [];
 const askingHubs = folderQuestions.length

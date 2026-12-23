@@ -539,14 +539,20 @@ export function occurrenceStatus(occurrence) {
   if (occurrence.run?.blockedBy) return "Awaiting decision";
   if (occurrence.launchState === "failed") {
     if (occurrence.errorCode === "schedule_claude_project_trust_required") return "Start blocked: review and trust the registered project folder in Claude, then run again";
+    if (occurrence.errorCode === "agent_spawn_folder_not_trusted") return "Not started: the person didn't trust its folder in Dure";
+    if (occurrence.errorCode === "schedule_skipped_folder_question") return "Skipped: an earlier run was waiting for the person's answer about its folder";
     if (PROVIDER_LOGIN_UNAVAILABLE.has(occurrence.errorCode)) {
       return "Start blocked: the provider is not signed in on the backend host; sign in there with the provider's CLI (see dure accounts --help), then run again";
     }
     // A launch that got past preview has a Run record naming the failed stage.
     return `Start failed: ${occurrence.errorCode}${occurrence.operationId ? `; inspect with dure runs show ${occurrence.operationId}` : ""}`;
   }
-  if (occurrence.launchState === "pending") return "Queued";
   const runtimeStatus = scheduleRuntimeStatus(occurrence.runtime);
+  if (occurrence.launchState === "pending") {
+    if (runtimeStatus !== "folderWaits") return "Queued";
+    const { folder } = occurrence.runtime;
+    return `Waiting for the person to answer in Dure whether to trust ${folder === undefined ? "its folder" : JSON.stringify(folder)}`;
+  }
   if (isScheduleChatRuntime(occurrence.runtime)) {
     const inspect = `inspect with dure runs show ${occurrence.operationId}`;
     // A backend that predates chat status names only the runtime.

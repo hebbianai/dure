@@ -189,6 +189,7 @@ fn a_phone_the_person_has_not_allowed_neither_trusts_nor_ends() {
 fn a_phone_is_shown_what_the_backend_holds() {
     let mut unlisted = start("start-3", "/work/three", "claude", None);
     unlisted["parent"] = json!({ "agentId": "agent-7" });
+    unlisted["schedule"] = json!({ "scheduleId": "nightly", "name": "Nightly review" });
     let held = holding(&[
         start("start-1", "/work/one", "claude", Some("claude-work")),
         start("start-2", "/work/two", "antigravity", None),
@@ -214,6 +215,8 @@ fn a_phone_is_shown_what_the_backend_holds() {
     assert_eq!(shown[0].provider_name.as_deref(), Some("Claude Code"));
     // The asker is there also where the window doesn't list it.
     assert_eq!(shown[2].asked_by.as_deref(), Some("agent-7"));
+    assert_eq!(shown[2].schedule.as_deref(), Some("Nightly review"));
+    assert_eq!(shown[1].schedule, None);
 }
 
 /// A start that goes on is asked about no more, whatever an older read says.

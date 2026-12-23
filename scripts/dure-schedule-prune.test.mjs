@@ -36,6 +36,7 @@ const OCCURRENCES = [
   occurrence("reported", undefined, { run: { runId: "run-1", taskId: "task-1", dispatchId: "dispatch-1", generation: 1,
     workspaceId: "workspace-1", completed: true } }),
   occurrence("queued", undefined, { launchState: "pending", operationId: undefined }),
+  occurrence("folder-waits", unavailable("agent_spawn_waiting_for_folder_trust"), { launchState: "pending" }),
   occurrence("failed", undefined, { launchState: "failed", errorCode: "hmux_managed_runtime_failed" }),
 ].map((item) => JSON.parse(JSON.stringify(item)));
 

@@ -57,6 +57,10 @@ pub struct HubFolderQuestion {
     /// The Agent that asked for the start. None where the person did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked_by: Option<String>,
+    /// The schedule whose run the start is, by its name. Ending the start with
+    /// Don't trust pauses it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<String>,
     /// The start's account is gone, so it can only be ended.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub account_gone: bool,
@@ -154,7 +158,7 @@ mod tests {
     fn the_wire_is_the_shared_vector() {
         let vector = vector();
         let catalog: HubCatalog = serde_json::from_value(vector["catalog"].clone()).unwrap();
-        assert_eq!(catalog.folder_questions.len(), 2);
+        assert_eq!(catalog.folder_questions.len(), 3);
         assert!(catalog.folder_answer);
         assert_eq!(serde_json::to_value(&catalog).unwrap(), vector["catalog"]);
 

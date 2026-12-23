@@ -51,16 +51,23 @@ function FolderQuestionCard({
 	const { answers, pressHandlers } = useHeldAnswers();
 	const titleId = useId();
 	const effectId = useId();
+	const pausesId = useId();
 	const names = useFolderQuestionNames(question);
 	const folder = visiblePath(question.folder);
 	const agent = question.agentName;
+	const schedule = question.schedule?.name;
 	const answer = async (trust: boolean) => {
 		setBusy(true);
 		try {
 			const outcome = await answerFolderQuestion(question, trust, waiting);
 			if (outcome.kind === "ended") {
 				if (!question.accountGone)
-					showToast(t("agents.folderTrust.notStarted", { agent, folder }), { ms: FOLDER_NOTE_MS, path: folder });
+					showToast(
+						schedule
+							? t("agents.folderTrust.schedulePaused", { schedule, folder })
+							: t("agents.folderTrust.notStarted", { agent, folder }),
+						{ ms: FOLDER_NOTE_MS, path: folder },
+					);
 			} else followTrust(outcome, { provider: names.provider, folder, agent });
 		} catch (error) {
 			showErrorToast(t("agents.folderTrust.failed", { error: errorMessage(error) }));
@@ -99,13 +106,20 @@ function FolderQuestionCard({
 			<p className="mt-2 text-meta break-words text-muted-foreground">
 				{names.askedBy
 					? t("agents.folderTrust.askedBy", { asker: names.askedBy, agent })
-					: t("agents.folderTrust.forAgent", { agent })}
+					: schedule
+						? t("agents.folderTrust.forSchedule", { schedule })
+						: t("agents.folderTrust.forAgent", { agent })}
 			</p>
 			<p id={effectId} className="mt-3 text-sm text-muted-foreground">
 				{question.accountGone
 					? t("agents.folderTrust.goneEffect")
 					: trustEffect(question, names.provider)}
 			</p>
+			{schedule && !question.accountGone && (
+				<p id={pausesId} className="mt-2 text-sm text-muted-foreground">
+					{t("agents.folderTrust.pausesSchedule")}
+				</p>
+			)}
 			<div className="mt-4 flex items-center justify-end gap-2">
 				{waiting.length > 1 && (
 					<p className="mr-auto text-meta text-muted-foreground">
@@ -117,6 +131,7 @@ function FolderQuestionCard({
 					size="sm"
 					variant="outline"
 					disabled={busy}
+					aria-describedby={schedule && !question.accountGone ? pausesId : undefined}
 					onClick={(click) => {
 						if (answers(click)) void answer(false);
 					}}

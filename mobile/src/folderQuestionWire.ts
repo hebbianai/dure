@@ -22,6 +22,8 @@ export interface HubFolderQuestion {
 	agent_name: string;
 	/** The Agent that asked for it. None: the person did. */
 	asked_by?: string;
+	/** The schedule whose run the start is: Don't trust pauses it. */
+	schedule?: string;
 	/** The start can only be ended. */
 	account_gone?: boolean;
 }

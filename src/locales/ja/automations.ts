@@ -205,4 +205,9 @@ export const automations: Record<string, string> = {
 	"automations.stopped": "停止済み・レポート未受信",
 	"automations.projectTrustRequired":
 		"起動をブロック: Claudeで登録済みプロジェクトフォルダーを確認して信頼した後、再実行してください",
+	"automations.folderWaits": "フォルダーについての回答を待っています",
+	"automations.folderNotTrusted": "開始していません: フォルダーが信頼されませんでした",
+	"automations.folderWaitsHere": "このフォルダーについての回答を待っています:",
+	"automations.folderSkipped": "スキップ: 前の実行がフォルダーについての回答を待っていました",
+	"automations.pausedNotTrusted": "一時停止: フォルダーが信頼されませんでした",
 };

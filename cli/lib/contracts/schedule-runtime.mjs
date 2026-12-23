@@ -19,6 +19,7 @@ export function isScheduleRuntime(value) {
       ["sessionId", "workspaceId", "providerId", "runnerPrincipal", "runnerInstance", "channelEpoch", "hostInstanceId", "terminalEpoch"]
         .some((key) => typeof value.session[key] !== "string" || !/^[A-Za-z0-9._:+-]{1,256}$/.test(value.session[key])) ||
       !/^[1-9][0-9]*$/.test(value.session.channelEpoch))) return false;
+  if (value.folder !== undefined && typeof value.folder !== "string") return false;
   return value.state === "unavailable"
     ? typeof value.errorCode === "string" && /^[A-Za-z0-9._:-]{1,160}$/.test(value.errorCode)
     : value.state === "observed" && value.session !== undefined &&
@@ -46,6 +47,8 @@ export function scheduleRuntimeStatus(runtime) {
     // A scheduled agent sleeps after confirmed idle; a stop is final.
     if (runtime.errorCode === "schedule_runtime_sleeping") return "asleep";
     if (runtime.errorCode === "schedule_runtime_stopped") return "stopped";
+    // Not started: the person has yet to answer in Dure whether to trust its folder.
+    if (runtime.errorCode === "agent_spawn_waiting_for_folder_trust") return "folderWaits";
     return "runtimeUnavailable";
   }
   if (runtime.lifecycle === "exited") return "exitedWithoutReport";
