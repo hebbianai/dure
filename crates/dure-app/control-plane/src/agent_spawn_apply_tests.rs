@@ -417,6 +417,7 @@ async fn exact_resume_adopts_the_source_workspace_through_the_shared_acquirer() 
         project_display_name: "Dure".into(),
         workspace_acquirer: &workspace,
         hold_untrusted_folder: FolderHold::Nowhere,
+        keep_folder: &|_, _| Ok(()),
         launch: AgentSpawnLaunchExecution::StructuredProtocol {
             launcher: &launcher,
             provider_state_preparer: &FIXTURE_PROVIDER_STATE_PREPARER,
@@ -504,6 +505,7 @@ async fn structured_spawn_uses_one_chat_runtime_and_typed_prompt_effect() {
         project_display_name: "Dure".into(),
         workspace_acquirer: &FIXTURE_WORKSPACE,
         hold_untrusted_folder: FolderHold::Nowhere,
+        keep_folder: &|_, _| Ok(()),
         launch: AgentSpawnLaunchExecution::StructuredProtocol {
             launcher: &launcher,
             provider_state_preparer: &FIXTURE_PROVIDER_STATE_PREPARER,
@@ -784,6 +786,7 @@ async fn apply_codex(
         project_display_name: "Dure".into(),
         workspace_acquirer: &FIXTURE_WORKSPACE,
         hold_untrusted_folder: FolderHold::Nowhere,
+        keep_folder: &|_, _| Ok(()),
         launch: AgentSpawnLaunchExecution::StructuredProtocol {
             launcher: &launcher,
             provider_state_preparer: &FIXTURE_PROVIDER_STATE_PREPARER,
@@ -1370,6 +1373,7 @@ async fn dedicated_worktree_is_acquired_once_and_drives_the_runtime_directory() 
         project_display_name: "Dure".into(),
         workspace_acquirer: &workspace,
         hold_untrusted_folder: FolderHold::Nowhere,
+        keep_folder: &|_, _| Ok(()),
         launch: AgentSpawnLaunchExecution::NativeCli {
             provider_executable: "/fixture/codex".into(),
             provider_arguments: Vec::new(),
@@ -1567,6 +1571,7 @@ fn execution_with_prompt_target<'a>(
         project_display_name: "Dure".into(),
         workspace_acquirer: &FIXTURE_WORKSPACE,
         hold_untrusted_folder: FolderHold::Nowhere,
+        keep_folder: &|_, _| Ok(()),
         launch: AgentSpawnLaunchExecution::NativeCli {
             provider_executable: "/fixture/codex".into(),
             provider_arguments: Vec::new(),

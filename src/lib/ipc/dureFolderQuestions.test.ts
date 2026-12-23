@@ -72,8 +72,10 @@ describe("who can trust a folder", () => {
 		expect(naming("src", /"folder_trust_give"/u)).toEqual(["src/lib/ipc/dureFolderQuestions.ts"]);
 	});
 
-	it("is no CLI command and no operation of a backend", () => {
-		expect(naming("cli", /folder_trust_(?:give|take_back)|grant_folder_trust/u)).toEqual([]);
-		expect(naming("crates/dure-app/control-plane/src", /grant_folder_trust|take_back_folder_trust/u)).toEqual([]);
+	it("is no CLI command, and an operation of a backend only with the app's signature", () => {
+		expect(naming("cli", /folder_trust[_.](?:give|take_back)|grant_folder_trust/u)).toEqual([]);
+		expect(naming("crates/dure-app/control-plane/src", /grant_folder_trust|take_back_folder_trust/u)).toEqual([
+			"crates/dure-app/control-plane/src/signed_folder_trust.rs",
+		]);
 	});
 });

@@ -29,7 +29,9 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::agent_spawn_support::{random_nonce, store_error};
+use crate::asked_folders::{AskedFolder, MadeWorktree};
 use crate::folder_questions::FolderHold;
+use crate::owner_write_access::SystemAccounts;
 use crate::project_catalog::ProjectAuthority;
 use crate::provider_credential_profile::ProviderCredentialProfileRegistry;
 use crate::workflow_launch::{
@@ -56,6 +58,9 @@ pub(crate) struct AgentSpawnApplyBody {
     pub(crate) prompt: Option<String>,
 }
 
+pub(crate) type KeepFolder<'a> =
+    dyn Fn(&OperationIdV1, AskedFolder) -> Result<(), String> + Send + Sync + 'a;
+
 pub(crate) struct AgentSpawnExecution<'a> {
     pub(crate) project_root: PathBuf,
     pub(crate) project_display_name: String,
@@ -63,6 +68,8 @@ pub(crate) struct AgentSpawnExecution<'a> {
     /// Where a start whose provider doesn't trust the folder waits for the
     /// person's answer in Dure instead of stopping at the provider's dialog.
     pub(crate) hold_untrusted_folder: FolderHold,
+    /// Keeps what the folder of a start that waits is.
+    pub(crate) keep_folder: &'a KeepFolder<'a>,
     pub(crate) launch: AgentSpawnLaunchExecution<'a>,
 }
 
@@ -290,16 +297,24 @@ async fn folder_trust_before_launch(
         .then(|| preparer.repository_to_trust(provider, &execution.project_root, folder))
         .flatten()
         .and_then(|repository| crate::folder_questions::whole_path(repository.to_str()?));
-    let folder = match repository {
+    let (folder, worktree) = match repository {
         Some(repository)
             if startup_gate_before_launch(preparer, receipt, &repository)
                 .await
                 .is_some() =>
         {
-            repository
+            let worktree = MadeWorktree {
+                project: execution.project_root.clone(),
+                path: folder.into(),
+            };
+            (repository, Some(worktree))
         }
-        _ => own,
+        _ => (own, None),
     };
+    // One that is gone already can't be answered.
+    if let Some(asked) = AskedFolder::read(Path::new(&folder), worktree, &SystemAccounts) {
+        (execution.keep_folder)(&receipt.operation_id, asked)?;
+    }
     store
         .hold_agent_start(&dure_app::HeldAgentStartV1 {
             operation_id: receipt.operation_id.clone(),

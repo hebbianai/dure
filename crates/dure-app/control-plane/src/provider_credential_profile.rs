@@ -1882,12 +1882,21 @@ where
         &self,
         change: impl FnOnce(&Path, &Path) -> Result<(), String> + Send + 'static,
     ) -> bool {
-        let Some(platform_home) = self.launch_preparer.platform_home() else {
-            return true;
-        };
+        self.launch_preparer.platform_home().is_none() || self.in_trust_homes(change).await.is_ok()
+    }
+
+    /// The same, saying what came of it. Only the person's own answer changes
+    /// what they trust (`signed_folder_trust`).
+    pub(crate) async fn in_trust_homes<T: Send + 'static>(
+        &self,
+        change: impl FnOnce(&Path, &Path) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        let platform_home = self.launch_preparer.platform_home();
+        let platform_home = platform_home.ok_or("home directory is unavailable")?;
         let (dure_home, platform_home) = (self.home.clone(), platform_home.to_path_buf());
-        let changed = tokio::task::spawn_blocking(move || change(&dure_home, &platform_home)).await;
-        matches!(changed, Ok(Ok(())))
+        tokio::task::spawn_blocking(move || change(&dure_home, &platform_home))
+            .await
+            .map_err(|error| error.to_string())?
     }
 
     /// Takes back the trust carried to worktrees that are gone or replaced, and
