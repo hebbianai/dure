@@ -8,7 +8,7 @@ import { projectWork, type WorkSearch, workItems } from "./workList";
 import { createIncomingBanner } from "./incomingBanner";
 import { countListBack } from "./listBack";
 import { swipeOpensList } from "./swipeToList";
-import { preserveHomeScroll, showRequest } from "./homeScroll";
+import { preserveHomeScroll } from "./homeScroll";
 import {
   type RememberedListing,
   type ServerReport,
@@ -50,7 +50,7 @@ import {
 } from "./hubs";
 import { newActionId } from "./actionId";
 import { createNewAgentView } from "./newAgentView";
-import { NEW_CAPABILITY, readNew } from "./newAgent";
+import { NEW_CAPABILITY, opensOnNew } from "./newAgent";
 import { personalCommands } from "./personalCommands";
 import {
   accountHub,
@@ -88,7 +88,7 @@ import { stagePastedImage } from "./terminalPaste";
 import type { ApprovalGate } from "./approvalGate";
 import { ownerGate } from "./ownerGate";
 import { createHomeAsks } from "./homeAsks";
-import { folderCardKey, folderCards } from "./homeFolderQuestion";
+import { folderCards, showFolderQuestion } from "./homeFolderQuestion";
 import {
   type BiometricBridge,
   type BiometryKind,
@@ -910,9 +910,8 @@ export function startApp(root: HTMLElement): () => void {
       id: hub.id, label: hubTitle(hub), reachable: !!state.hubSessions[hub.id]?.reachable && !state.hubErrors[hub.id],
       offered: state.hubSessions[hub.id]?.agentSpawn?.capabilities.includes(NEW_CAPABILITY) === true,
     })),
-    refresh: () => readHubs({ fresh: true }),
+    refresh: () => readHubs({ fresh: true }), browse: ipc.hubBrowseFolder, createFolder: ipc.hubCreateFolder,
     offer: ipc.hubAgentSpawnOffer, start: ipc.hubAgentSpawnStart, status: ipc.hubAgentSpawnStatus,
-    browse: ipc.hubBrowseFolder, createFolder: ipc.hubCreateFolder,
     opened: async (hubId, result) => {
       await readHubs({ fresh: true });
       const conversation = result.conversation?.conversation;
@@ -935,15 +934,10 @@ export function startApp(root: HTMLElement): () => void {
       if (note && !chatOnly.putBack(hubId, conversation, { text: note })) throw new Error("The lead draft could not be saved");
       setState({ screen: { kind: "talk", talk, returnTo: { kind: "home" } } });
     },
-    answerOnHome: (hubId, operationId) => {
-      newAgent.release(); setState({ screen: { kind: "home" } });
-      const show = () => folderCards(Object.values(state.hubSessions)).some((card) =>
-        card.hubId === hubId && card.question.operation_id === operationId && showRequest(view, folderCardKey(card)));
-      if (!show()) void readHubs({ fresh: true }).then(() => { if (!disposed && state.screen.kind === "home") show(); });
-    },
+    showQuestion: (hubId, operationId) => { newAgent.release(); setState({ screen: { kind: "home" } });
+      void showFolderQuestion(hubId, operationId, { root: view, hubs: () => Object.values(state.hubSessions), read: () => readHubs({ fresh: true }), shown: () => !disposed && state.screen.kind === "home" }); },
     close: () => { newAgent.release(); setState({ screen: { kind: "home" } }); },
-    changed: () => { if (state.screen.kind === "new") setState({}); },
-    back: nativeBack.bind,
+    changed: () => { if (state.screen.kind === "new") setState({}); }, back: nativeBack.bind,
   });
 
   /** A drawer that was asked for while the keyboard still held its space. */
@@ -4389,7 +4383,7 @@ export function startApp(root: HTMLElement): () => void {
     if (disposed) return;
     void syncAlertActions();
     try {
-      if (state.screen.kind === "home" && readNew(localStorage)?.attempt) {
+      if (state.screen.kind === "home" && opensOnNew(localStorage)) {
         setState({ screen: { kind: "new" } });
         newAgent.open();
       }

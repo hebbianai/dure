@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import vector from "../../crates/dure-hub-protocol/testdata/folder-question-v1.json";
 import type { FolderQuestionWire, HubFolderQuestion } from "./folderQuestionWire";
 import type { HubProbe } from "./ipc";
+import { answered, newFailed, newOffer } from "../qa/newAgentFixture";
 
 const native = vi.hoisted(() => ({
 	hubList: vi.fn(),
@@ -9,6 +10,8 @@ const native = vi.hoisted(() => ({
 	listServers: vi.fn(),
 	takeSessionCensus: vi.fn(),
 	hubOpen: vi.fn(),
+	hubAgentSpawnOffer: vi.fn(),
+	hubAgentSpawnStatus: vi.fn(),
 	pushActivations: vi.fn(),
 	pushAlertActions: vi.fn(),
 }));
@@ -26,6 +29,7 @@ import { startApp } from "./app";
 import type { HomeAskAnswers } from "./homeAsk";
 import { folderCardKey, folderCards } from "./homeFolderQuestion";
 import { t } from "./i18n";
+import { keepNew, NEW_CAPABILITY } from "./newAgent";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
 import { renderComputerAsks } from "./workWaits";
@@ -161,6 +165,36 @@ describe("answering from home", () => {
 		dispose = undefined;
 		root.remove();
 		vi.useRealTimers();
+	});
+
+	it("opens at the question of the start New waits for, and stays in the list after a restart", async () => {
+		const waits = newFailed("structured_launch", "agent_spawn_waiting_for_folder_trust");
+		waits.receipt!.operationId = asked.operation_id;
+		native.hubAgentSpawnOffer.mockResolvedValue(answered(newOffer));
+		native.hubAgentSpawnStatus.mockResolvedValue(answered(waits));
+		keepNew(localStorage, {
+			version: 1,
+			draft: { hubId: paired.id, note: "Look at the cache", place: { kind: "no_project" } },
+			attempt: {
+				hubId: paired.id,
+				input: { schemaVersion: 1, idempotencyKey: "key", note: "Look at the cache", place: { kind: "no_project" } },
+			},
+		});
+		// The computer hasn't told the question yet.
+		const agent_spawn = { version: 1 as const, capabilities: [NEW_CAPABILITY] };
+		native.hubOpen.mockResolvedValue({ ...probe([]), agent_spawn });
+		await open();
+		const show = [...root.querySelectorAll("button")].find((button) => button.textContent === t("new.showQuestion"));
+		expect(show, root.textContent ?? "").toBeDefined();
+		native.hubOpen.mockResolvedValue({ ...probe([asked]), agent_spawn });
+		show?.click();
+		await settle();
+		expect(root.querySelector(".folder-ask")?.textContent).toContain(asked.folder);
+
+		dispose?.();
+		await open();
+		expect(root.querySelector(".folder-ask")).not.toBeNull();
+		expect(root.querySelector(".new-agent")).toBeNull();
 	});
 
 	it("trusts past the owner check even with the approval setting off, for what the card showed", async () => {

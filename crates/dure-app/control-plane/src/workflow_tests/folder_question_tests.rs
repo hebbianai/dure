@@ -536,6 +536,10 @@ async fn a_retry_waits_unless_its_try_had_the_same_folder_and_account() {
     let error = &moved["receipt"]["recovery"]["error_code"];
     assert_eq!(error, WAITING, "{moved}");
     assert_eq!(questions(state).await.len(), 1);
+    // Waiting there says nothing of where the try ran, also once cut off.
+    let run = cut_off(state, "again").await;
+    let held = state.folder_questions.hold(state, &run).await;
+    assert_eq!(held, Ok(FolderHold::AnywhereBut(elsewhere)));
 
     let account = AgentExecutionProfileV1::CredentialReference {
         reference_id: "another-account".into(),
@@ -584,4 +588,23 @@ async fn a_chat_with_no_project_waits_in_any_other_folder() {
     let error = &started["receipt"]["recovery"]["error_code"];
     assert_eq!(error, WAITING, "{started}");
     assert_eq!(questions(state).await[0]["folder"], json!(on.folder));
+}
+
+/// So does one whose earlier try ran in its own folder, now a link.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_retry_waits_where_a_link_took_the_place_of_its_folder() {
+    let on = untrusting_chat(None).await;
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    let request = chat("swapped", json!({"kind":"no_project"}));
+    let started = start(state, request.clone()).await.unwrap();
+    let error = &started["receipt"]["recovery"]["error_code"];
+    assert_eq!(error, "chat_fixture_ended", "{started}");
+    let own = PathBuf::from(started["place"]["path"].as_str().unwrap());
+    fs::remove_dir(&own).unwrap();
+    std::os::unix::fs::symlink(&on.folder, &own).unwrap();
+    let again = start(state, request).await.unwrap();
+    let error = &again["receipt"]["recovery"]["error_code"];
+    assert_eq!(error, WAITING, "{again}");
 }

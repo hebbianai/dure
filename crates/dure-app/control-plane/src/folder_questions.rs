@@ -68,6 +68,12 @@ impl FolderHold {
             Self::AnywhereBut(except) => except != Path::new(folder),
         }
     }
+
+    /// Whether `folder` isn't the one this start is let into.
+    pub(crate) fn is_elsewhere(&self, folder: &str) -> bool {
+        matches!(self, Self::AnywhereBut(_))
+            && whole_path(folder).is_none_or(|folder| self.holds(&folder))
+    }
 }
 
 /// What a start does in a folder its provider doesn't trust.
@@ -126,7 +132,8 @@ impl FolderQuestions {
 
 /// The folder an earlier try of this start was recorded in before it launched,
 /// if it was with the same provider and account. A terminal's launch is found by
-/// its Run, whose plan keeps both.
+/// its Run, whose plan keeps both. The path is read as it was recorded: a link
+/// put in its place since leads somewhere else.
 async fn tried_folder(
     state: &ServiceState,
     receipt: &AgentSpawnJournalReceiptV1,
@@ -150,7 +157,7 @@ async fn tried_folder(
     let workspace = state.store.workspace(&plan.workspace_id).await;
     Ok(workspace
         .map_err(store_error)?
-        .and_then(|workspace| Path::new(&workspace.root_path).canonicalize().ok()))
+        .map(|workspace| workspace.root_path.into()))
 }
 
 /// The folder as the person has to see it, and as the provider records it.

@@ -413,6 +413,21 @@ pub(crate) enum AgentSpawnLaunchExecution<'a> {
     },
 }
 
+impl<'a> AgentSpawnLaunchExecution<'a> {
+    fn provider_state_preparer(&self) -> &'a dyn AgentSpawnProviderStatePreparer {
+        match self {
+            Self::NativeCli {
+                provider_state_preparer,
+                ..
+            }
+            | Self::StructuredProtocol {
+                provider_state_preparer,
+                ..
+            } => *provider_state_preparer,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct StructuredAgentLaunchRequest {
     pub(crate) agent_id: AgentIdV1,
@@ -728,6 +743,22 @@ async fn execute_prepared_stage(
             execution.ok_or_else(|| "agent_spawn_execution_context_required".to_string())?;
         let workspace_root =
             workspace_root.ok_or_else(|| "agent_spawn_execution_context_required".to_string())?;
+        // The records say where an earlier try ran. A retry somewhere else
+        // rewrites them only once it may launch there.
+        if execution.hold_untrusted_folder.is_elsewhere(workspace_root)
+            && let FolderTrust::Held(held) = folder_trust_before_launch(
+                store,
+                &receipt,
+                attempt,
+                body,
+                &execution.hold_untrusted_folder,
+                execution.launch.provider_state_preparer(),
+                workspace_root,
+            )
+            .await?
+        {
+            return Ok(*held);
+        }
         if let Err(error_code) = crate::agent_spawn_records::prepare(
             store,
             &receipt,
