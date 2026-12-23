@@ -740,6 +740,103 @@ async fn an_antigravity_worktree_starts_once_its_repository_is_trusted() {
     assert_eq!(on.launcher.requests().len(), 1);
 }
 
+/// A schedule that starts Claude every minute, and its first run.
+async fn scheduled(on: &Untrusting) -> dure_app::ScheduleOccurrenceRecordV2 {
+    schedule_runtime_tests::prepare_project(&on._root, &on.state).await;
+    let request = serde_json::from_value(json!({
+        "schemaVersion": 1, "scheduleId": "every-minute", "expectedRevision": 0,
+        "idempotencyKey": "schedule-create", "name": "Every minute", "enabled": true,
+        "expression": "* * * * *", "timezone": "UTC",
+        "runTemplate": {"projectId": "project-1", "providerId": "claude", "prompt": "Run the task"},
+    }));
+    let store = &on.state.store;
+    store.put_schedule(&request.unwrap(), 60_000).await.unwrap();
+    ran(&on.state, 120_000).await.remove(0)
+}
+
+/// Every run of the schedules after a tick, the newest first.
+async fn ran(state: &ServiceState, at_ms: i64) -> Vec<dure_app::ScheduleOccurrenceRecordV2> {
+    schedule_runtime::tick(state, at_ms).await.unwrap();
+    state.store.schedule_occurrences(None, 10).await.unwrap()
+}
+
+/// The answer may come long after the minute it was due.
+#[tokio::test]
+async fn a_scheduled_run_waits_for_the_answer_and_starts_with_it() {
+    let on = untrusting().await;
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    let run = scheduled(&on).await;
+    let pending = dure_app::ScheduleLaunchStateV1::Pending;
+    assert_eq!(run.launch_state, pending, "{run:?}");
+    assert!(on.launcher.requests().is_empty());
+    let asked = questions(state).await;
+    assert_eq!(asked.len(), 1);
+    let body = json!({"schemaVersion":1, "maxItems":10, "includeRuntime":true});
+    let shown = schedule_runtime::invoke(state, "schedule.occurrences", &body).await;
+    let shown = shown.unwrap();
+    assert_eq!(shown["occurrences"][0]["runtime"]["errorCode"], WAITING);
+    // The next minutes start no other run that would ask the same.
+    let later = ran(state, 180_000).await;
+    assert_eq!(later.len(), 1);
+    assert_eq!(later[0].launch_state, pending);
+    assert_eq!(questions(state).await.len(), 1);
+
+    on.given.store(true, Ordering::SeqCst);
+    settle(state, &asked[0], "go_on").await.unwrap();
+    assert_eq!(on.launcher.requests().len(), 1);
+    let started = ran(state, 120_000).await;
+    assert_eq!(started.len(), 1);
+    assert_eq!(
+        started[0].launch_state,
+        dure_app::ScheduleLaunchStateV1::Started,
+        "{started:?}"
+    );
+    assert_eq!(on.launcher.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn a_scheduled_run_ends_when_the_person_does_not_trust_its_folder() {
+    let on = untrusting().await;
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    scheduled(&on).await;
+    settle(state, &questions(state).await[0], "end")
+        .await
+        .unwrap();
+    let ended = ran(state, 120_000).await;
+    assert_eq!(ended[0].error_code.as_deref(), Some(DECLINED), "{ended:?}");
+    // The next run asks again, as any start made again does.
+    assert_eq!(ran(state, 180_000).await.len(), 2);
+    assert_eq!(questions(state).await.len(), 1);
+    assert!(on.launcher.requests().is_empty());
+}
+
+/// A run is left alone while the answer moves it on, and one whose going on
+/// broke off goes on with the next tick.
+#[tokio::test]
+async fn a_scheduled_run_goes_on_where_an_answer_broke_off() {
+    let on = untrusting().await;
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    let run = scheduled(&on).await;
+    on.given.store(true, Ordering::SeqCst);
+    let start = cut_off(state, &run.idempotency_key).await;
+    let answering = state.agent_operations.acquire(&start.plan.agent_id).await;
+    let pending = dure_app::ScheduleLaunchStateV1::Pending;
+    assert_eq!(ran(state, 120_000).await[0].launch_state, pending);
+    assert!(on.launcher.requests().is_empty());
+    drop(answering);
+    let went_on = ran(state, 120_000).await;
+    assert_eq!(
+        went_on[0].launch_state,
+        dure_app::ScheduleLaunchStateV1::Started,
+        "{went_on:?}"
+    );
+    assert_eq!(on.launcher.requests().len(), 1);
+    assert!(questions(state).await.is_empty());
+}
+
 /// A provider record that trusts one folder and nothing in or beside it.
 struct TrustsOnly(PathBuf);
 

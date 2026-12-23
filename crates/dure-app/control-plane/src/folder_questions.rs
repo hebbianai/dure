@@ -174,6 +174,41 @@ async fn held(
         .find(|start| start.operation_id == *operation_id))
 }
 
+/// Where a start stands with the person's answer, for whoever made it and
+/// looks again later.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Standing {
+    /// Nothing is asked about it, or no longer.
+    Settled,
+    /// It waits for the answer, or goes on with it right now.
+    Undecided,
+    /// Going on broke off. Its question stands.
+    BrokeOff,
+}
+
+pub(crate) async fn standing(
+    state: &ServiceState,
+    operation_id: &OperationIdV1,
+) -> Result<(Standing, AgentSpawnJournalReceiptV1), String> {
+    // Read in this order, a start that ends meanwhile is read as ended.
+    let held = held(state, operation_id).await?.is_some();
+    let receipt = state.store.agent_spawn_receipt(operation_id).await;
+    let receipt = receipt
+        .map_err(store_error)?
+        .ok_or_else(|| "agent_spawn_operation_not_found".to_string())?;
+    let going_on = || {
+        let agent = &receipt.plan.agent_id;
+        state.agent_operations.try_acquire(agent).is_none()
+    };
+    let standing = match held {
+        _ if waits(&receipt) => Standing::Undecided,
+        false => Standing::Settled,
+        true if going_on() => Standing::Undecided,
+        true => Standing::BrokeOff,
+    };
+    Ok((standing, receipt))
+}
+
 /// Tells the apps of a start that waits, and forgets the prompt of one that is
 /// over here.
 pub(crate) async fn settle_held(

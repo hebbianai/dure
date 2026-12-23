@@ -4,6 +4,7 @@ import {
 } from "@/lib/agents/chat/agentConversationContract";
 import { t } from "@/lib/i18n";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import { FOLDER_TRUST_DECLINED } from "@/lib/ipc/dureFolderQuestions";
 import { asRecord } from "@/lib/payloadGuards";
 import {
 	isProviderEffortSelection,
@@ -182,17 +183,19 @@ export function parseOccurrence(value: unknown): ScheduleOccurrence {
 	return record as unknown as ScheduleOccurrence;
 }
 
+const START_FAILURES: Record<string, string> = {
+	schedule_claude_project_trust_required: "automations.projectTrustRequired",
+	[FOLDER_TRUST_DECLINED]: "automations.folderNotTrusted",
+};
+
 export function occurrenceStatus(occurrence: ScheduleOccurrence): string {
 	if (occurrence.run?.completed) return t("automations.reportReceived");
 	if (occurrence.run?.blockedBy) return t("automations.awaitingDecision");
 	if (occurrence.launchState === "failed")
-		return t(
-			occurrence.errorCode === "schedule_claude_project_trust_required"
-				? "automations.projectTrustRequired"
-				: "automations.startFailed",
-		);
-	if (occurrence.launchState === "pending") return t("automations.queued");
+		return t(START_FAILURES[occurrence.errorCode ?? ""] ?? "automations.startFailed");
 	const status = scheduleRuntimeStatus(occurrence.runtime);
+	if (occurrence.launchState === "pending")
+		return t(status === "folderWaits" ? "automations.folderWaits" : "automations.queued");
 	if (status) return t(`automations.${status}`);
 	return t("automations.awaitingReport");
 }

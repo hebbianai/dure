@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -16,9 +17,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::time::{Duration, MissedTickBehavior};
 
+use crate::folder_questions::{self, FolderHold, Standing, UntrustedFolder};
 use crate::{
     BackendDispatchError, BackendRequestAuthority, ServiceState, agent_spawn_apply,
-    apply_agent_spawn, now_ms, preview_agent_spawn, projects_catalog, valid_project_id,
+    apply_agent_spawn_in, now_ms, preview_agent_spawn, projects_catalog, valid_project_id,
     valid_project_path,
 };
 
@@ -358,8 +360,14 @@ pub(crate) async fn tick(
         .pending_schedule_occurrences(MAX_OCCURRENCE_ITEMS)
         .await
         .map_err(schedule_store_error)?;
+    let mut waiting = BTreeSet::new();
     for (occurrence, template) in pending {
-        execute_occurrence(state, occurrence, template, observed_at_ms).await;
+        let schedule_id = occurrence.schedule_id.clone();
+        if execute_occurrence(state, occurrence, template, observed_at_ms).await
+            == Execution::WaitsForPerson
+        {
+            waiting.insert(schedule_id);
+        }
     }
 
     let minute_ms = observed_at_ms - observed_at_ms.rem_euclid(60_000);
@@ -369,7 +377,11 @@ pub(crate) async fn tick(
         .await
         .map_err(schedule_store_error)?;
     for schedule in schedules {
-        if !schedule.enabled || !is_due(&schedule, minute_ms)? {
+        // Another run would only ask the person the same.
+        if !schedule.enabled
+            || waiting.contains(&schedule.schedule_id)
+            || !is_due(&schedule, minute_ms)?
+        {
             continue;
         }
         let idempotency_key = occurrence_idempotency_key(&schedule.schedule_id, minute_ms);
@@ -392,12 +404,20 @@ pub(crate) async fn tick(
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Execution {
+    Finished,
+    /// The person has yet to answer whether to trust its folder. It stays
+    /// pending, and the tick after their answer finishes it.
+    WaitsForPerson,
+}
+
 pub(super) async fn execute_occurrence(
     state: &ServiceState,
     occurrence: ScheduleOccurrenceRecordV2,
     template: ScheduleRunTemplateV1,
     observed_at_ms: i64,
-) {
+) -> Execution {
     let authority = BackendRequestAuthority {
         backend_id: state.descriptor.backend_id.clone(),
         generation: state.descriptor.generation.clone(),
@@ -445,7 +465,8 @@ pub(super) async fn execute_occurrence(
 
     let completed_at_ms = now_ms().unwrap_or(observed_at_ms);
     let completion = match outcome {
-        Ok(operation_id) => {
+        Ok(None) => return Execution::WaitsForPerson,
+        Ok(Some(operation_id)) => {
             state
                 .store
                 .finish_schedule_launch(
@@ -470,14 +491,17 @@ pub(super) async fn execute_occurrence(
         }
     };
     let _ = completion;
+    Execution::Finished
 }
 
+/// The start of one occurrence. None while it waits for the person's answer
+/// about its folder.
 async fn spawn_occurrence(
     state: &ServiceState,
     authority: BackendRequestAuthority,
     preview_body: Value,
     prompt: String,
-) -> Result<OperationIdV1, (Option<OperationIdV1>, String)> {
+) -> Result<Option<OperationIdV1>, (Option<OperationIdV1>, String)> {
     let preview = preview_agent_spawn(state, &authority, &preview_body)
         .await
         .map_err(|error| (None, error))?;
@@ -489,10 +513,26 @@ async fn spawn_occurrence(
     )
     .map_err(|_| (None, "schedule_run_receipt_invalid".to_string()))?;
     let operation_id = receipt.operation_id.clone();
-    // An unattended launch must not sit at an unseen folder-trust dialog.
-    // Reuse the selected profile's existing decisions; never write an approval.
+    let failed = |code: String| (Some(operation_id.clone()), code);
+    let (question, receipt) = folder_questions::standing(state, &operation_id)
+        .await
+        .map_err(failed)?;
+    if question == Standing::Undecided {
+        return Ok(None);
+    }
+    let nobody_to_ask = state
+        .folder_questions
+        .hold(state, &receipt)
+        .await
+        .map_err(failed)?
+        == FolderHold::Nowhere;
+    // An unattended launch must not sit at an unseen folder-trust dialog. Where
+    // no app can ask the person, reuse the selected profile's existing
+    // decisions; never write an approval.
     // A replay of an already launched occurrence retains its original evidence.
-    if receipt.plan.request.provider_id.as_str() == "claude"
+    if nobody_to_ask
+        && receipt.terminal_code.is_none()
+        && receipt.plan.request.provider_id.as_str() == "claude"
         && !receipt.completed.iter().any(|stage| {
             matches!(
                 stage.evidence,
@@ -530,7 +570,7 @@ async fn spawn_occurrence(
                 "schedule_spawn_binding_failed".into(),
             )
         })?;
-    let applied = apply_agent_spawn(
+    let applied = apply_agent_spawn_in(
         state,
         &authority,
         agent_spawn_apply::AgentSpawnApplyBody {
@@ -540,9 +580,16 @@ async fn spawn_occurrence(
             expected_last_sequence: receipt.last_sequence,
             prompt: Some(prompt),
         },
+        UntrustedFolder::Ask,
     )
-    .await
-    .map_err(|error| (Some(operation_id.clone()), error.code))?;
+    .await;
+    let applied = match applied {
+        Ok(applied) => applied,
+        // The person's answer may have moved the start on meanwhile, and its
+        // question stands until the start is over: the next tick reads it.
+        Err(_) if question == Standing::BrokeOff => return Ok(None),
+        Err(error) => return Err(failed(error.code)),
+    };
     let receipt: AgentSpawnJournalReceiptV1 =
         serde_json::from_value(applied.get("receipt").cloned().ok_or_else(|| {
             (
@@ -556,6 +603,9 @@ async fn spawn_occurrence(
                 "schedule_run_receipt_invalid".to_string(),
             )
         })?;
+    if folder_questions::waits(&receipt) {
+        return Ok(None);
+    }
     if receipt.state != AgentSpawnJournalStateV1::Succeeded {
         // A failed stage awaiting retry carries its own code, such as a
         // provider with no login on this host; that is what the user fixes.
@@ -565,7 +615,7 @@ async fn spawn_occurrence(
             .to_owned();
         return Err((Some(operation_id), code));
     }
-    Ok(operation_id)
+    Ok(Some(operation_id))
 }
 
 fn bounded_error_code(value: &str) -> String {

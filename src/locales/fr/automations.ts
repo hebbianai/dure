@@ -213,4 +213,6 @@ export const automations: Record<string, string> = {
 	"automations.stopped": "Arrêté · aucun rapport reçu",
 	"automations.projectTrustRequired":
 		"Démarrage bloqué : examinez et approuvez le dossier du projet enregistré dans Claude, puis relancez",
+	"automations.folderWaits": "Attend votre réponse au sujet de son dossier",
+	"automations.folderNotTrusted": "Non démarrée : vous n'avez pas fait confiance à son dossier",
 };

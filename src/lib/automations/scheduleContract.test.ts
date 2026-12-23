@@ -103,6 +103,18 @@ describe("schedule contracts", () => {
 			}),
 		).toThrow();
 	});
+	it("says a run waits for the answer about its folder, or was not trusted (#3460)", () => {
+		const queued = { ...occurrence, launchState: "pending" };
+		const said = (patch: object) => occurrenceStatus(parseOccurrence({ ...queued, ...patch }));
+		expect(said({})).toBe(t("automations.queued"));
+		const unavailable = { state: "unavailable", observedAtMs: 3 };
+		expect(said({ runtime: { ...unavailable, errorCode: "agent_spawn_waiting_for_folder_trust" } })).toBe(
+			t("automations.folderWaits"),
+		);
+		expect(said({ launchState: "failed", errorCode: "agent_spawn_folder_not_trusted" })).toBe(
+			t("automations.folderNotTrusted"),
+		);
+	});
 	it("leaves new schedules on provider permission defaults and preserves explicit overrides", () => {
 		const draft = newScheduleDraft();
 		expect(draft.runTemplate.permissionMode).toBeUndefined();

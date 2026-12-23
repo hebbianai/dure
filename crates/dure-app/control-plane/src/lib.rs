@@ -2521,8 +2521,7 @@ async fn show_agent_spawn(
     Ok(shown)
 }
 
-/// Applies a schedule's or a workflow's start, whose own record has no place
-/// for a wait yet: in a folder its provider doesn't trust it launches, and the
+/// Applies a workflow's start, whose own record has no place for a wait yet: in a folder its provider doesn't trust it launches, and the
 /// provider asks in its own dialog.
 async fn apply_agent_spawn(
     state: &ServiceState,

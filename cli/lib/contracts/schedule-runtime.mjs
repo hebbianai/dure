@@ -46,6 +46,8 @@ export function scheduleRuntimeStatus(runtime) {
     // A scheduled agent sleeps after confirmed idle; a stop is final.
     if (runtime.errorCode === "schedule_runtime_sleeping") return "asleep";
     if (runtime.errorCode === "schedule_runtime_stopped") return "stopped";
+    // Not started: the person has yet to answer in Dure whether to trust its folder.
+    if (runtime.errorCode === "agent_spawn_waiting_for_folder_trust") return "folderWaits";
     return "runtimeUnavailable";
   }
   if (runtime.lifecycle === "exited") return "exitedWithoutReport";

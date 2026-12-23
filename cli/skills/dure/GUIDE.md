@@ -909,12 +909,14 @@ This opt-in requires `schedule.worktree_project_root_v1` on the selected backend
 an older backend is refused before mutation. Existing schedules with no worktree
 field retain isolated mode. Use the same backend for registration and schedules.
 
-Before scheduling Claude, review and trust the registered project folder in the
-same Claude account, completing its interactive startup prompts. A missing trust
-decision fails with `schedule_claude_project_trust_required`; bypass approvals
-does not grant folder trust. Never automatically answer a trust or arbitrary
-startup prompt. After the user resolves it, use a new run-once key or the next
-scheduled occurrence.
+A scheduled run whose provider doesn't trust its folder waits for the person's
+answer in Dure while the app is open there; `dure schedule runs` says so, and the
+schedule starts no other run meanwhile. Only the person can answer: never try to.
+Where no app can ask, a Claude run without a trust decision in its account fails
+with `schedule_claude_project_trust_required`; bypass approvals does not grant
+folder trust. Never automatically answer a trust or arbitrary startup prompt.
+After the person trusts the folder, use a new run-once key or the next scheduled
+occurrence.
 
 `schedule prune` lists the schedule's idle Runs: started, no report yet, and no
 turn running, such as a Run stuck at a provider startup prompt, a sign-in or a
