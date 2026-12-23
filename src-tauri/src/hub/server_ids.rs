@@ -283,6 +283,7 @@ fn pinned(
 ) -> Result<(), HostHubFailure> {
     match change(app_data, listed, |ids| ids.said(profile_id, said, false))? {
         Ok(()) => Ok(()),
+        // Refusal harm (access): a server says its ID itself, so an answer could count on another than the person meant.
         Err(Unpinned::Unconfirmed) => Err(HostHubFailure::new(
             "server_id_unconfirmed",
             "The app signs only for the server it pinned, and this one reports an ID the app hasn't confirmed",
