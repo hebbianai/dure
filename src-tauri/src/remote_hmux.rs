@@ -2110,7 +2110,9 @@ fn resolve_authentication(request: &RemoteHmuxTargetRequest) -> Result<SshAuthen
 
 /// The person's agent, the key `named`, then those of `usual` that are there.
 fn automatic_login(named: Option<String>, usual: &[PathBuf]) -> SshAuthentication {
-    let usual = usual.iter().filter_map(|path| fs::read_to_string(path).ok());
+    let usual = usual
+        .iter()
+        .filter_map(|path| fs::read_to_string(path).ok());
     SshAuthentication::Automatic {
         agent: true,
         keys: named.into_iter().chain(usual).collect(),
