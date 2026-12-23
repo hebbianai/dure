@@ -33,7 +33,9 @@ function PhoneAnswersCard({
 	// Removing a phone also takes it off the servers that hold it, as in Settings.
 	const servers = useServerPhones(SERVER_PHONES_SINCE !== undefined);
 	const pairedAt = phone.paired_at_ms;
-	const age = useClockValue((nowMs) => pairedAt && formatRelativeAge(pairedAt, nowMs));
+	const age = useClockValue((nowMs) =>
+		pairedAt === undefined ? "" : formatRelativeAge(pairedAt, nowMs),
+	);
 	const answer = async (allow: boolean) => {
 		setBusy(true);
 		try {
