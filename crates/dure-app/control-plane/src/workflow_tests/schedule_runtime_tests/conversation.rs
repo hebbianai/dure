@@ -449,6 +449,7 @@ async fn a_restart_that_waits_for_scheduled_tasks_leaves_a_chat_with_its_own_cro
             expected_idle: None,
             wake_after_stop: true,
             scheduled_work_holds,
+            stop_background_work: false,
         };
     let unheld = agent_runtime_transition_apply::deferred::hibernate(
         &state,
@@ -640,6 +641,7 @@ async fn a_refusal_row_ends_when_the_chat_is_hibernated_by_hand() {
             expected_source_revision: 1,
             wake_after_stop: false,
             scheduled_work_holds: false,
+            stop_background_work: false,
             expected_idle: None,
         },
     )

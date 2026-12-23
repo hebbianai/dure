@@ -119,6 +119,9 @@ export interface AgentUpdateCandidate {
 	/** Its restart waits for its scheduled tasks, as the automatic run asks
 	 * (`scheduledWorkHolds`); a person's click carries them over instead. */
 	scheduledWorkHolds?: boolean;
+	/** One-shot override requested by the person to restart an agent whose
+	 * foreground turn ended and only background work remains. */
+	stopBackgroundWork?: boolean;
 }
 
 /** One agent's session, as its backend is asked about it, with the Host
@@ -434,6 +437,19 @@ export function refusedForNow(
  * not asked to end that work. */
 export function waitsForBackgroundWork(state: AgentUpdateRowState): boolean {
 	return state.kind === "waiting" && state.reason === "agent_background_work";
+}
+
+/** Background work holds the agent, whether or not Dure already asked it to
+ * wrap up: its foreground turn is over, so an explicit restart over
+ * background work can unblock it. */
+export function waitsForBackgroundWorkOrAsked(
+	state: AgentUpdateRowState,
+): boolean {
+	return (
+		state.kind === "waiting" &&
+		(state.reason === "agent_background_work" ||
+			state.reason === "asked_to_finish")
+	);
 }
 
 /** A row the run still has to take. */

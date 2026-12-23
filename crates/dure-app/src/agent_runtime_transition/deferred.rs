@@ -131,9 +131,22 @@ pub(super) fn validate(record: &AgentRuntimeTransitionRecordV1) -> Result<(), Do
     ) && intent.target_provider_id.is_none()
         && intent.continues_turn_stopped_by.is_none()
         && activation != &AgentRuntimeDeferredTargetV1::WakeAfterStop;
+    // A plain hibernation never discards live work. A native restart that
+    // wakes after its stop may end background work left after an ended turn
+    // while keeping its conversation (`stop_background_work`), and keeps that
+    // policy if the stop is later retained or wakes.
+    let stops_background_work = intent.source_stop_policy
+        == AgentRuntimeSourceStopPolicyV1::Discard
+        && matches!(
+            intent.source_authority,
+            AgentRuntimeBindingAuthorityV1::NativeCli { .. }
+        )
+        && intent.provider_conversation_ref.as_option().is_some()
+        && !(*activation == AgentRuntimeDeferredTargetV1::Waiting
+            && record.state == AgentRuntimeTransitionStateV1::Admitted);
     // A target with no conversation starts fresh: a restart of an Agent
     // never given a message. Admission alone decides which sources may.
-    if !intent.source_stop_policy.requires_idle()
+    if (!intent.source_stop_policy.requires_idle() && !stops_background_work)
         || intent.source.interaction_profile != intent.target_interaction_profile
         || (!execution_preserved && !next_account)
         || intent.launch_selection_changed()

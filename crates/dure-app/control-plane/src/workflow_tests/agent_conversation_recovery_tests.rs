@@ -1083,6 +1083,7 @@ async fn a_move_cut_off_by_the_backends_end_reads_as_stopped_in_the_next() {
             expected_source_revision: 1,
             wake_after_stop: true,
             scheduled_work_holds: false,
+            stop_background_work: false,
             expected_idle: None,
         },
     )
@@ -1566,6 +1567,7 @@ pub(super) async fn hibernate_and_stay_asleep(
                 expected_source_revision: 1,
                 wake_after_stop: false,
                 scheduled_work_holds: false,
+                stop_background_work: false,
                 expected_idle: None,
             },
         )
