@@ -68,7 +68,7 @@ async fn persist_agent(
     observed_at_ms: i64,
 ) -> Result<(), String> {
     store
-        .upsert_agent(&AgentRecordV1 {
+        .register_spawned_agent(&AgentRecordV1 {
             agent_id: receipt.plan.agent_id.clone(),
             workspace_id: receipt.plan.workspace_id.clone(),
             provider_id: receipt.plan.request.provider_id.clone(),

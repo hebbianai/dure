@@ -149,8 +149,9 @@ pub(crate) async fn schedules(
         .collect())
 }
 
-/// Adds `givenName` to the Run entries whose Agent somebody renamed. A store
-/// that can't say now leaves them as they were: the name only labels a Run.
+/// Adds `givenName` to the Run entries whose Agent is called something other
+/// than its handle. A store that can't say now leaves them as they were: the
+/// name only labels a Run.
 pub(crate) async fn attach_to_runs(store: &SqliteDomainStore, runs: &mut [Value]) {
     let agent_ids: Vec<AgentIdV1> = runs
         .iter()
@@ -165,7 +166,9 @@ pub(crate) async fn attach_to_runs(store: &SqliteDomainStore, runs: &mut [Value]
         .filter_map(|(agent_id, name)| Some((agent_id.as_str().to_owned(), name?)))
         .collect();
     for run in &mut *runs {
-        if let Some(name) = run["agentId"].as_str().and_then(|id| given.get(id)) {
+        if let Some(name) = run["agentId"].as_str().and_then(|id| given.get(id))
+            && run["name"] != json!(name)
+        {
             run["givenName"] = json!(name);
         }
     }

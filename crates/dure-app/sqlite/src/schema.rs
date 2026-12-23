@@ -2124,6 +2124,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_read_marks::CREATE_READ_MARKS,
     crate::agent_mutes::CREATE_MUTES,
     crate::held_agent_starts::CREATE_HELD_STARTS,
+    crate::agent_start_names::CREATE_START_NAMES,
     CREATE_SESSION_BINDINGS,
     crate::session_checkout::CREATE_BINDINGS,
     crate::agent_runtime_checkout::roots::CREATE_ROOTS,
@@ -3924,6 +3925,20 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     92,
                     &[crate::agent_lifecycle::CREATE_AGENT_LIFECYCLES],
                     "migrate_v91_to_v92",
+                )
+                .await?;
+            }
+            92 => {
+                // What a start calls its Agent, until it is registered
+                // (#3745). An older host cannot read the store.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    92,
+                    93,
+                    &[crate::agent_start_names::CREATE_START_NAMES],
+                    "migrate_v92_to_v93",
                 )
                 .await?;
             }

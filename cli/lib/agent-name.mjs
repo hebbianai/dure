@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { backendCapabilityUnsupported } from "./backend-request-failure.mjs";
 import { callerAgent } from "./caller-agent.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
+import { dureCommandLine } from "./dure-command-line.mjs";
 import { localBackend } from "./run-parent.mjs";
 
 /** The refusals of a rename, worded for `name`, what the Agent is called now. */
@@ -50,6 +51,23 @@ export async function requestAgentRename({ backend, requestBackend, agentId, nam
     throw Object.assign(new Error("The backend returned an invalid rename."), { code: "runs_response_invalid" });
   }
   return { name: result.name, changed: result.changed };
+}
+
+/** Gives a started Agent its `--name` again, as whoever ran the command: with
+ * `--parent` the backend takes the parent for the one who named it, and a
+ * person's name is only a person's to change (#3745). Resolves to what to tell
+ * them when that wasn't recorded; the Agent runs under the name all the same. */
+export async function claimStartName({ backend, requestBackend, agentId, name, environment }) {
+  if (!backend.profile.expected?.capabilities?.includes("agent_name.v1")) return undefined;
+  try {
+    const { error } = await requestAgentRename({ backend, requestBackend, agentId, name, called: name, environment,
+      loadRegistry: () => undefined });
+    if (!error) return undefined;
+  } catch {
+    // Said below: the start itself succeeded.
+  }
+  return `The agent started, but the backend did not record who named it, so another agent can rename it. ` +
+    `To keep the name, run ${dureCommandLine(["runs", "rename", agentId, name])}.`;
 }
 
 export function formatAgentRename(report) {

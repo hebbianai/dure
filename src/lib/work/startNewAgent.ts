@@ -3,6 +3,7 @@ import {
 	sameAgentExecutionProfileV1,
 } from "@/lib/agents/chat/agentConversationContract";
 import { cloudProblem, cloudProvider, cloudWriter, sameCloudPlace } from "./cloudPlace";
+import { setAgentName } from "@/lib/ipc/dureAgentManager";
 import { createAgentStartClient } from "@/lib/ipc/dureAgentStart";
 import { FOLDER_TRUST_DECLINED, waitsForFolderTrust } from "@/lib/ipc/dureFolderQuestions";
 import { createPromptAttachmentSave } from "@/lib/agents/promptAttachmentSave";
@@ -423,6 +424,15 @@ async function completeStart(
 		(place.kind !== "project" && place.kind !== "no_project")
 	)
 		throw invalidRunReceipt();
+	// The backend takes the agent it reports to for the one who named it. A
+	// person did, and only a person changes that name. The agent runs under it
+	// either way, so a backend that can't say so holds up nothing.
+	const { name, parentClaim } = start.body;
+	if (name && parentClaim)
+		void setAgentName(start.route.profileId, {
+			agentId: plan.agentId,
+			name,
+		}).catch(() => {});
 	const opened = await directConversations().openWith(
 		start.route.profileId,
 		plan.agentId,

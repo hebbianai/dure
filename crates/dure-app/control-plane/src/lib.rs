@@ -2700,6 +2700,8 @@ async fn apply_agent_spawn_once(
         }
     }
     let applied = agent_spawn_apply::apply(&state.store, receipt, &body, execution).await?;
+    // The launch may have registered the Agent, under the name its start kept.
+    state.agent_manager_changes.announce(&applied.plan.agent_id);
     folder_questions::settle_held(state, &applied).await?;
     if applied.state == dure_app::AgentSpawnJournalStateV1::Succeeded {
         // Only New's deterministic identities have a first-note claim.

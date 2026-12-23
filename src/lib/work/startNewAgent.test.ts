@@ -18,6 +18,7 @@ const fixture = vi.hoisted(() => ({
 	credential: vi.fn(),
 	open: vi.fn(),
 	listAgent: vi.fn(async () => true),
+	rename: vi.fn(async () => "edited"),
 	projects: [] as { id: string; path: string }[],
 }));
 vi.mock("@/store", () => ({
@@ -38,6 +39,9 @@ vi.mock("@/lib/team/direct/appDirectConversations", () => ({
 }));
 vi.mock("@/lib/agents/agentRuntimeCredentialSwitch", () => ({
 	resolveAgentRuntimeCredentialPreparation: () => fixture.credential,
+}));
+vi.mock("@/lib/ipc/dureAgentManager", () => ({
+	setAgentName: fixture.rename,
 }));
 vi.mock("@/lib/ipc/dureAgentStart", () => ({
 	createAgentStartClient: () => ({
@@ -267,6 +271,24 @@ describe("New's shared start adapter", () => {
 			parentClaim: { agentId: "lead-1" },
 		});
 		expect(body).not.toHaveProperty("worktree");
+	});
+	it("keeps a typed name the person's when the agent reports to another", async () => {
+		fixture.rename.mockRejectedValueOnce(new Error("Backend too old"));
+		for (const patch of [
+			{ name: " Phone messages ", reportsTo: "lead-1" },
+			{ name: "Phone messages", reportsTo: "lead-1" },
+			{ name: "Phone messages" },
+			{ reportsTo: "lead-1" },
+		])
+			await expect(startNewAgent(request(patch))).resolves.toMatchObject({
+				agentId: "agent-1",
+			});
+		// Given again as the person, after the start and without `by`.
+		const again = [
+			route.profileId,
+			{ agentId: "agent-1", name: "Phone messages" },
+		];
+		expect(fixture.rename.mock.calls).toEqual([again, again]);
 	});
 	it("retains a valid non-success receipt and its stage evidence for the same retry", async () => {
 		fixture.request.mockResolvedValueOnce(
