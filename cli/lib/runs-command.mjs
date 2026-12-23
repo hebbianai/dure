@@ -628,9 +628,10 @@ export function runsCommandExitCode(report) {
     managedRecoveryExitCode({ ok: report.ok, state: (accountSwitch ?? recovery)?.state }, 2);
 }
 
-/** A listed Run's name, with the handle that selects it beside a given name. */
-const listedName = (entry) => entry.givenName === undefined ? entry.selector ?? entry.name
-  : `${entry.givenName} (${entry.selector ?? entry.name})`;
+/** A listed Run's name, with the handle that selects it beside a given name.
+ * The app's own list shows the same given name, which is no handle. */
+const listedName = ({ givenName, selector, name }) => givenName === undefined ? selector ?? name
+  : `${givenName} (${selector && selector !== givenName ? selector : name})`;
 
 export function formatRunsCommand(report, nowMs = Date.now()) {
   if (report.conversationResume) return report.conversationResume.keepsAgent
