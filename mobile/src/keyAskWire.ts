@@ -34,7 +34,7 @@ export interface KeyAskWire {
 }
 
 /** What became of an answer to a server key. */
-export type HubKeyAnswerOutcome =
+type HubKeyAnswerOutcome =
 	| "accepted"
 	| "already_trusted"
 	| "declined"
