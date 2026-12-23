@@ -370,6 +370,14 @@ async fn a_move_whose_login_its_launch_refuses_moves_nothing_until_it_works() {
             error.code, "provider_credential_profile_unavailable",
             "{provider}: {error:?}"
         );
+        // Beside it, the check the clients word: the sign-in is a link.
+        if !admitted {
+            assert_eq!(
+                error.details,
+                Some(serde_json::json!({ "reasonCheck": "provider_account_login_untrusted" })),
+                "{provider}"
+            );
+        }
         assert_eq!(runtime.stops.load(Ordering::SeqCst), 0, "{provider}");
         assert!(runtime.opens.lock().unwrap().is_empty(), "{provider}");
         let journaled = state

@@ -163,9 +163,14 @@ describe("a failed check of the account's folder", () => {
 			resumeLoginRefusal("codex_app_server_credential_unavailable", linked)
 				?.message,
 		).toBe(t("agents.runtime.keptLogin.signedOut"));
-		// A kept session names no check: its stop's reason has none.
+		// A kept session names no check: its stop's reason has none, so a check
+		// beside it is not read.
 		expect(
-			keptLoginCause(RETAINED, "managed_provider_credential_unavailable"),
+			ownLoginCause(
+				RETAINED,
+				"managed_provider_credential_unavailable",
+				linked,
+			),
 		).toBe(t("agents.runtime.keptLogin.unavailable"));
 	});
 });

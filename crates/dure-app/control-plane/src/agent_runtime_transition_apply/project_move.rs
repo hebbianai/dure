@@ -94,15 +94,16 @@ pub(crate) async fn apply(
         // the account folder, and a refusal there after admission left the
         // move admitted, for recovery to finish once the login worked. So the
         // login is prepared, as the drive uses it, before anything is
-        // journaled (#2662).
+        // journaled (#2662). Its refusal keeps the registry's code and names
+        // the check of the account's folder that failed, as a switch's does.
         let prepared = state
             .credential_profiles
-            .prepare_for_launch(
+            .prepare_for_launch_with_detail(
                 &body.plan.source.provider_id,
                 &body.plan.target_execution_profile,
             )
             .await
-            .map_err(|error| error.code().to_owned())?;
+            .map_err(crate::BackendDispatchError::from)?;
         // Retain legacy checkout ownership through the shared lifecycle owner
         // before stopping. A retry resolves the same normalized Agent claim.
         crate::agent_runtime_checkout::ensure(
