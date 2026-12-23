@@ -411,6 +411,7 @@ async fn durable_replay_survives_reopen_and_exact_provider_duplicates_do_not_res
             vec![AgentTimelineMutationV1::FinishTextForProviderMessage {
                 provider_message_id: AgentProviderMessageIdV1::new("provider-message-1").unwrap(),
                 finished_at_ms: 130,
+                recorded_answer: None,
             }],
         ))
         .await
@@ -893,6 +894,7 @@ async fn history_reconciliation_atomically_extends_and_finishes_live_assistant_t
                     provider_message_id: AgentProviderMessageIdV1::new("provider-message-1")
                         .unwrap(),
                     finished_at_ms: 122,
+                    recorded_answer: None,
                 },
             ],
         ))

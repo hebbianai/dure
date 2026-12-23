@@ -716,6 +716,11 @@ where
         let provider_key = provider_message_id.as_str().to_owned();
         projection.provider_items.insert(provider_key.clone());
         projection.remember_text_provider(Some(&context.turn_id), &provider_message_id);
+        if !terminal && kind == AgentTimelineTextKindV1::Assistant {
+            projection
+                .snapshot_answers
+                .insert(provider_message_id.clone(), snapshot_text.clone());
+        }
         let existing = projection.text.remove(&provider_key);
         let mut mutations = Vec::new();
         match existing {
@@ -755,6 +760,7 @@ where
                         mutations.push(AgentTimelineMutationV1::FinishTextForProviderMessage {
                             provider_message_id,
                             finished_at_ms: context.observed_at_ms,
+                            recorded_answer: None,
                         });
                         projection
                             .text
@@ -781,7 +787,7 @@ where
                     .next()
                     .expect("one matching stream was proven");
                 let plan = assistant_text_plan(&live.text, &snapshot_text, terminal);
-                if plan.diverges {
+                if plan.diverges && !plan.finish {
                     self.report_kept_answer(&live.text, &snapshot_text);
                 }
                 if !plan.suffix.is_empty() {
@@ -805,6 +811,7 @@ where
                     mutations.push(AgentTimelineMutationV1::FinishTextForProviderMessage {
                         provider_message_id,
                         finished_at_ms: context.observed_at_ms,
+                        recorded_answer: plan.diverges.then(|| plan.final_text.clone()),
                     });
                     projection.text.insert(
                         provider_key,
@@ -839,6 +846,7 @@ where
                     mutations.push(AgentTimelineMutationV1::FinishTextForProviderMessage {
                         provider_message_id,
                         finished_at_ms: context.observed_at_ms,
+                        recorded_answer: None,
                     });
                     projection.text.insert(
                         provider_key,
@@ -866,6 +874,37 @@ where
                     );
                 }
             }
+        }
+        Ok(mutations)
+    }
+
+    /// Finishes the answers of an ending turn that Codex's snapshot held and
+    /// that no message has ended since ([`CodexTimelineProjection::snapshot_answers`]).
+    pub(super) fn finish_snapshot_answers(
+        &self,
+        context: &CodexTurnContext,
+        projection: &mut CodexTimelineProjection,
+    ) -> Result<Vec<AgentTimelineMutationV1>, AgentProviderCommandErrorV1> {
+        let mut mutations = Vec::new();
+        for (provider_message_id, text) in std::mem::take(&mut projection.snapshot_answers) {
+            if !matches!(
+                projection.text.get(provider_message_id.as_str()),
+                Some(ProjectedText::Live(_))
+            ) {
+                continue;
+            }
+            let item_id = provider_message_id.as_str().to_owned();
+            mutations.extend(self.reconcile_text_snapshot_with_identity(
+                CodexTextIdentity {
+                    item_id: &item_id,
+                    kind: AgentTimelineTextKindV1::Assistant,
+                    provider_message_id,
+                },
+                text,
+                context,
+                true,
+                projection,
+            )?);
         }
         Ok(mutations)
     }

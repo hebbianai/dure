@@ -1288,6 +1288,7 @@ fn map_event(
             mutations.push(AgentTimelineMutationV1::FinishTextForProviderMessage {
                 provider_message_id,
                 finished_at_ms: observed_at_ms,
+                recorded_answer: None,
             });
         }
         "tool_started" | "tool_result" => {

@@ -369,6 +369,7 @@ where
                             &mut projection,
                         )?);
                     }
+                    mutations.extend(self.finish_snapshot_answers(&context, &mut projection)?);
                 }
                 let state = match params.pointer("/turn/status").and_then(Value::as_str) {
                     Some("completed") => AgentTimelineLifecycleStateV1::TurnCompleted,

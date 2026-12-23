@@ -132,9 +132,10 @@ pub(super) struct AssistantTextPlan {
     pub(super) suffix: String,
     pub(super) finish: bool,
     pub(super) final_text: String,
-    /// The snapshot no longer extends the live text, as after a reattach in
-    /// the middle of the answer stored part of it twice (#2467). The live
-    /// text is kept as it was shown: the timeline cannot rewrite it.
+    /// The snapshot doesn't extend the live text: a reattach in the middle
+    /// of the answer stored part of it twice (#2467), or a backend ended
+    /// before it stored a part of it (#3664). The live text stays as it was
+    /// shown while the answer goes on, and the finished answer is Codex's.
     pub(super) diverges: bool,
 }
 
@@ -152,6 +153,11 @@ pub(super) struct CodexTimelineProjection {
     pub(super) provider_items: BTreeSet<String>,
     pub(super) client_messages: BTreeSet<String>,
     pub(super) text: BTreeMap<String, ProjectedText>,
+    /// The answers Codex's snapshot of a running turn held, by provider
+    /// message. One that ended before the snapshot may never be told ended
+    /// here: the backend before this one took that message and didn't store
+    /// it (#3664). The end of the turn then finishes it.
+    pub(super) snapshot_answers: BTreeMap<AgentProviderMessageIdV1, String>,
     text_provider_ids_by_turn: BTreeMap<String, Vec<AgentProviderMessageIdV1>>,
     pub(super) tools: BTreeMap<String, AgentTimelineItemBodyV1>,
     /// The files of the edits under way, by thread and item: also those of
@@ -742,7 +748,7 @@ pub(super) fn assistant_text_plan(
         Some(suffix) => (suffix.to_owned(), false),
         None => (String::new(), !live_text.starts_with(snapshot_text)),
     };
-    let final_text = if suffix.is_empty() {
+    let final_text = if suffix.is_empty() && !diverges {
         live_text.to_owned()
     } else {
         snapshot_text.to_owned()

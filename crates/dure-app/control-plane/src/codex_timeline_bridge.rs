@@ -2284,10 +2284,10 @@ mod tests {
     }
 
     /// An answer whose live text Codex's final text no longer extends
-    /// finishes as it was shown, instead of failing the event and dropping
+    /// finishes as Codex's text, instead of failing the event and dropping
     /// the connection (#2467).
     #[tokio::test]
-    async fn a_diverged_answer_finishes_as_it_was_shown() {
+    async fn a_diverged_answer_finishes_as_codex_recorded_it() {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let socket_path = temporary.path().join("app.sock");
         let (server, _requests) = paged_thread_server(&socket_path, THREAD_PAGES);
@@ -2306,11 +2306,125 @@ mod tests {
 
         assert_eq!(
             answers(&service, &binding).await,
-            (vec!["Answer Answer 1".to_owned()], Vec::new())
+            (vec!["Answer 1".to_owned()], Vec::new())
         );
         drop(bridge);
         drop(incoming);
         server.abort();
+    }
+
+    /// A backend that takes over while turn 1 runs: attached to Codex's
+    /// snapshot of the turn, which holds `answer` when it ended already.
+    async fn take_over(
+        folder: &std::path::Path,
+        name: &str,
+        binding: &AgentInteractionBindingV1,
+        service: &Arc<AgentConversationService<crate::SqliteDomainStore>>,
+        answer: Option<&str>,
+    ) -> (
+        CodexTimelineBridge<crate::SqliteDomainStore>,
+        JsonRpcSocketIncoming,
+    ) {
+        let socket_path = folder.join(name);
+        let (_server, _requests) = paged_thread_server(&socket_path, THREAD_PAGES);
+        let (bridge, incoming) = paged_bridge(&socket_path, binding, service, None).await;
+        let running = answering_turn("inProgress", answer);
+        bridge
+            .reconcile_history(
+                json!({ "thread": { "id": "thread-history", "turns": [running] } }),
+                0,
+            )
+            .await
+            .unwrap();
+        bridge.hydrate_active_turn(Some(&running)).await.unwrap();
+        (bridge, incoming)
+    }
+
+    async fn stream_answer(bridge: &CodexTimelineBridge<crate::SqliteDomainStore>, delta: &str) {
+        bridge
+            .handle_incoming(answer_event(
+                "item/agentMessage/delta",
+                json!({ "itemId": "history-answer-1", "delta": delta }),
+            ))
+            .await
+            .unwrap();
+    }
+
+    /// A backend that ended with part of an answer not stored leaves a hole
+    /// in the middle of it, as the next one stores what streams on. The
+    /// finished answer is Codex's whole text (#3664). Before, it kept the
+    /// hole and looked whole.
+    #[tokio::test]
+    async fn an_answer_with_a_part_not_stored_at_a_backends_end_finishes_whole() {
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let folder = temporary.path();
+        let (ending, incoming) = take_over(folder, "ending.sock", &binding, &service, None).await;
+        stream_answer(&ending, "one two ").await;
+        // "three four " reached this backend, which ended before it stored it.
+        drop((ending, incoming));
+
+        let (next, _incoming) = take_over(folder, "next.sock", &binding, &service, None).await;
+        stream_answer(&next, "five six").await;
+        assert_eq!(
+            answers(&service, &binding).await,
+            (Vec::new(), vec!["one two five six".to_owned()])
+        );
+        next.handle_incoming(answer_event(
+            "item/completed",
+            json!({ "item": {
+                "type": "agentMessage",
+                "id": "history-answer-1",
+                "text": "one two three four five six",
+            }}),
+        ))
+        .await
+        .unwrap();
+
+        assert_eq!(
+            answers(&service, &binding).await,
+            (vec!["one two three four five six".to_owned()], Vec::new())
+        );
+    }
+
+    /// The message not stored can be the one that ended the answer. Codex
+    /// doesn't send it again, but its snapshot of the turn holds the answer,
+    /// which then stays when the turn ends (#3664). Before, it went with the
+    /// unfinished text of the turn.
+    #[tokio::test]
+    async fn an_answer_whose_end_was_not_stored_stays_when_its_turn_ends() {
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let folder = temporary.path();
+        let (ending, incoming) = take_over(folder, "ending.sock", &binding, &service, None).await;
+        stream_answer(&ending, "one two ").await;
+        // "three" and the answer's end reached this backend, not its store.
+        drop((ending, incoming));
+
+        let (next, _incoming) = take_over(
+            folder,
+            "next.sock",
+            &binding,
+            &service,
+            Some("one two three"),
+        )
+        .await;
+        // Codex began another answer and gave it up without an end.
+        next.handle_incoming(answer_event(
+            "item/agentMessage/delta",
+            json!({ "itemId": "abandoned-answer", "delta": "half a sen" }),
+        ))
+        .await
+        .unwrap();
+        next.handle_incoming(answer_event(
+            "turn/completed",
+            json!({ "turn": { "id": "provider-turn-1", "status": "completed", "items": [] } }),
+        ))
+        .await
+        .unwrap();
+
+        assert_eq!(
+            answers(&service, &binding).await,
+            (vec!["one two three".to_owned()], Vec::new())
+        );
     }
 
     /// A command's input is kept once, on its ended row. Codex reporting the
@@ -2371,9 +2485,9 @@ mod tests {
 
     /// A reattach to a conversation holding such an answer still opens
     /// (#2467): while the turn runs the answer stays as it was shown, and
-    /// once Codex's snapshot holds the finished turn it finishes so.
+    /// once Codex's snapshot holds the finished turn it finishes as Codex's.
     #[tokio::test]
-    async fn a_reattach_keeps_a_diverged_answer_as_it_was_shown() {
+    async fn a_reattach_keeps_a_diverged_answer_until_its_turn_ended() {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let attach = |name: &str| {
             let socket_path = temporary.path().join(name);
@@ -2415,7 +2529,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             answers(&service, &binding).await,
-            (vec!["Answer Answer 1".to_owned()], Vec::new())
+            (vec!["Answer 1".to_owned()], Vec::new())
         );
         drop((finished, incoming));
         for server in [earlier_server, running_server, finished_server] {
@@ -3149,7 +3263,7 @@ mod tests {
             AssistantTextPlan {
                 suffix: String::new(),
                 finish: true,
-                final_text: "hex".into(),
+                final_text: "hello".into(),
                 diverges: true,
             }
         );

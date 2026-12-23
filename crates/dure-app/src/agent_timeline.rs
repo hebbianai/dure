@@ -1006,9 +1006,15 @@ pub enum AgentTimelineMutationV1 {
     AppendText {
         fragment: AgentTimelineTextFragmentV1,
     },
+    /// The provider ended this message: its streamed text becomes its row.
     FinishTextForProviderMessage {
         provider_message_id: AgentProviderMessageIdV1,
         finished_at_ms: i64,
+        /// The answer as the provider recorded it, when what was streamed
+        /// here isn't it, as after a part of it was lost (#3664). The row
+        /// gets this text instead.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recorded_answer: Option<String>,
     },
     PutPending {
         request: AgentPendingRequestDraftV1,
