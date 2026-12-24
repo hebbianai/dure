@@ -474,6 +474,13 @@ fn hide<R: Runtime>(
     let in_box = !handed_over
         && quick.is_visible().unwrap_or(false)
         && state.has_keys(|| quick.is_focused().unwrap_or(false));
+    // macOS: a file window open on the box goes with it, or its page would
+    // wait for files behind a box nobody sees.
+    #[cfg(all(target_os = "macos", not(test)))]
+    {
+        let shown = quick.clone();
+        on_main(quick.app_handle(), move || panel::close_files(&shown))??;
+    }
     quick.hide().map_err(unavailable)?;
     state.hidden(in_box);
     Ok(())
@@ -782,6 +789,9 @@ fn become_panel<R: Runtime>(app: &AppHandle<R>, window: &WebviewWindow<R>) {
                 lock(&state.over).came(owner, pid);
             }
         }
+        if let Err(error) = panel::open_files_on(&built) {
+            eprintln!("[quick-message] the box's file window opens apart from it: {error}");
+        }
         panel::turn(&built).map(|panel| *lock(&state.panel) = Some(panel))
     });
     if let Err(error) = turned.and_then(|turned| turned) {
@@ -956,6 +966,12 @@ fn show<R: Runtime>(
     #[cfg(target_os = "linux")]
     if let Err(error) = quick.set_visible_on_all_workspaces(true) {
         eprintln!("[quick-message] the box shows on one workspace: {error}");
+    }
+    // macOS: over every window again, after a question of the system's the box
+    // made room for (`capture`).
+    #[cfg(target_os = "macos")]
+    if let Err(error) = quick.set_always_on_top(true) {
+        eprintln!("[quick-message] the box may show under other windows: {error}");
     }
     quick.show().map_err(unavailable)?;
     // macOS: a panel takes the keys as it shows, and the app stays where it
