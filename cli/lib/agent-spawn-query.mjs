@@ -1358,7 +1358,7 @@ export async function collectAgentSpawnQuery({
     );
   }
   const starts = newAgent && action !== "status";
-  const { required, unsupported, accountChoice: choice } = starts ? startSupport(profile, request.worktree, request.providerId, accountChoice) : {};
+  const { required, unsupported, accountChoice: choice } = starts ? startSupport(profile, request.worktree, request.providerId, accountChoice, request.executionProfile) : {};
   if (unsupported) return errorReport(action, unsupported.code, Date.now(), Date.now() - startedAt, unsupported.details);
   const newRequest = starts ? startRequest(request, { prompt, implicitProject, accountChoice: choice, name: agentNameSupplied ? agentName : undefined, prepareOnly: action === "preview" }) : null;
   let response;

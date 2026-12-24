@@ -43,6 +43,16 @@ pub(crate) struct ProviderLoginObservationV1 {
 pub(crate) type MoveWindow<'a> = (&'a LaunchLimit, &'a [Option<String>]);
 
 impl ProviderLoginObservationV1 {
+    /// A recovery group alone cannot identify the provider's ambient login.
+    pub(crate) fn allows_alternative(&self, source: &dure_app::AgentExecutionProfileV1) -> bool {
+        self.signed_in != Some(false)
+            && (!matches!(source, dure_app::AgentExecutionProfileV1::ProviderDefault)
+                || self
+                    .organization
+                    .as_ref()
+                    .is_some_and(|org| org.kind.is_some() && org.plan.is_some()))
+    }
+
     /// How full the login's limiting window was at its latest reading, and
     /// when that reading was captured. `None` without a reading.
     pub(crate) fn limit_reading(&self) -> Option<(Option<f64>, i64)> {

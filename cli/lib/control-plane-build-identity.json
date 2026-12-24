@@ -67,6 +67,7 @@
       "agent_runtime.transition.provider_move.v1",
       "agent_runtime.wake",
       "agent_spawn.account_choice.v1",
+      "agent_spawn.account_choice.v2",
       "agent_spawn.agent_name_supplied.v1",
       "agent_spawn.apply",
       "agent_spawn.child_result_delivery.v1",

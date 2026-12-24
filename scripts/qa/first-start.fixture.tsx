@@ -8,6 +8,7 @@ import { DesktopWatermark } from "@/components/workspace/DesktopWatermark";
 import { LazyQuickDispatchOverlay } from "@/components/agents/quickDispatch/LazyQuickDispatchOverlay";
 import { useStore } from "@/store";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
+import { cloudProvider } from "@/lib/work/cloudPlace";
 import { describeLaunchAccount } from "@/lib/work/launchAccountNotice";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
@@ -78,27 +79,32 @@ useStore.setState(state => ({ projects: [], agents: [], sshHosts: [],
 useWindowSidebarStore.setState({ tab: scene === "new" || scene === "minimum" ? "spaces" : "work", open: true, width: scene === "minimum" ? 207 : 300 });
 useWorkNewStore.setState({ open: scene === "empty", choices: { projectId: null, hostId: null, provider: "codex", accountId: "codex-personal", model: null, effort: null, permission: "inherit", name: null, reportsTo: null } });
 if (launch) {
- const switched = scene === "account-switched";
- const fixed = scene === "account-picked";
+ const own = scene.startsWith("account-default");
+ const cloud = scene === "account-cloud";
+ const switched = scene.endsWith("-switched");
+ const fixed = scene.endsWith("-picked");
+ const selected = own ? null : "work";
+ const chosen = switched ? "home" : selected;
  useStore.setState({
   projects: [{ id: "cedar", name: "cedar", kind: "local", path: "/qa/cedar", isRepo: true }],
-  agents: [{ id: "target", name: "find-slow-tests", nameSupplied: true, provider: "codex", projectId: "cedar",
+  agents: cloud ? [] : [{ id: "target", name: "find-slow-tests", nameSupplied: true, provider: "codex", projectId: "cedar",
    sessionId: "session-target", sessionKind: "pty", worktreePath: "/qa/cedar", branch: "main",
-   executionProfile: { kind: "credential_reference", reference_id: switched ? "home" : "work" } }],
+   executionProfile: chosen ? { kind: "credential_reference", reference_id: chosen } : { kind: "provider_default" } }],
   accounts: [{ id: "work", name: "Work", provider: "codex", dir: "/qa/work" },
    { id: "home", name: "Home", provider: "codex", dir: "/qa/home" }],
-  activeAccounts: { codex: "work" },
+  activeAccounts: own ? {} : { codex: "work" },
  });
  useAgentAttention.setState({ displayStates: { target: "working" } });
  const reset = new Date(Date.now() + (switched ? 24 : 2) * 3600_000);
  reset.setUTCMinutes(0, 0, 0);
  useWorkNewStore.getState().setStarted({
   requestId: "start-target", agentId: "target", profile: "local", name: "find-slow-tests",
-  conversation: "cnv-target", seq: 1, place: "cedar",
+  conversation: "cnv-target", seq: 1, place: cloud ? cloudProvider("codex")!.name : "cedar",
   accountNotice: describeLaunchAccount({
    reason: "limit", limit: { window: switched ? "weekly" : "5h", ...(switched ? { scope: "Fable" } : {}), resetsAtMs: reset.getTime() },
    ...(fixed ? { alternative: "home" } : {}),
-  }, "work", switched ? "home" : "work", "codex", useStore.getState().accounts),
+  }, selected, chosen, "codex", useStore.getState().accounts, undefined,
+   cloud ? { kind: "cloud", environmentId: "asenvcfg_qa" } : undefined),
  });
 }
 useWorkConversationStore.setState({ selected: launch ? "local\ntarget" : ids.length ? "local\nother" : null });

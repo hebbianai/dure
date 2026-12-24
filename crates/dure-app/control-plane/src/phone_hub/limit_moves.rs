@@ -85,20 +85,14 @@ impl LimitMoves {
         {
             return None;
         }
-        let selection = state
-            .store
-            .agent_runtime_selection(&stop.agent)
-            .await
-            .ok()??;
+        let store = &state.store;
+        let agent = &stop.agent;
+        let selection = store.agent_runtime_selection(agent).await.ok()??;
+        let pin = store.agent_recovery_pin(agent).await.ok()?;
         if selection.revision != 1
             || selection.selected_by_operation_id.is_some()
             || selection.execution_profile != stop.reading.login
-            || state
-                .store
-                .agent_recovery_pin(&stop.agent)
-                .await
-                .ok()?
-                .is_some_and(|p| p.pinned)
+            || pin.is_some_and(|p| p.pinned)
         {
             return None;
         }
@@ -172,20 +166,12 @@ impl LimitMoves {
         }
         let _pass = self.changing.lock().await;
         let now = now_ms().map_err(|_| "agent_runtime_selection_stale")?;
-        let (key, mut offer) = {
-            let mut book = self.book();
-            let key = book
-                .offers
-                .iter()
-                .find(|(_, o)| o.id == id && o.until > now)
-                .map(|(k, _)| k.clone())
-                .ok_or("agent_runtime_selection_stale")?;
-            let offer = book
-                .offers
-                .remove(&key)
-                .ok_or("agent_runtime_selection_stale")?;
-            (key, offer)
-        };
+        let (key, mut offer) = self
+            .book()
+            .offers
+            .extract_if(.., |_, o| o.id == id && o.until > now)
+            .next()
+            .ok_or("agent_runtime_selection_stale")?;
         let mut moved = 0;
         let mut reason = None;
         let mut retry = Vec::new();
@@ -260,12 +246,8 @@ impl LimitMoves {
         let body =
             agent_recovery::switch_body(agent, member.interaction, 1, target.execution_profile());
         let request = format!("limit-move-{}-{index}", offer.id);
-        if Box::pin(agent_runtime_transition_apply::apply_locked(
-            state, &request, body,
-        ))
-        .await
-        .is_ok()
-        {
+        let apply = agent_runtime_transition_apply::apply_locked(state, &request, body);
+        if Box::pin(apply).await.is_ok() {
             return Ok(());
         }
         // An interrupted journaled switch can still commit. Only count a
@@ -287,22 +269,15 @@ impl LimitMoves {
         member: &Member,
         stop: &Stop,
     ) -> Option<()> {
+        let agents = std::slice::from_ref(&member.agent);
+        let mutes = state.store.agent_mutes_of(agents).await.ok()?;
         if stop.window() != key
             || !matches!(
                 stop.reading.stop.recovery,
                 LimitRecovery::LeavesStopped | LimitRecovery::Undecided
             )
             || self.member(state, stop).await.as_ref() != Some(member)
-            || stop.muted(
-                state,
-                state
-                    .store
-                    .agent_mutes_of(std::slice::from_ref(&member.agent))
-                    .await
-                    .ok()?
-                    .first()
-                    .map(|m| m.muted),
-            )
+            || stop.muted(state, mutes.first().map(|m| m.muted))
         {
             return None;
         }
@@ -336,13 +311,14 @@ async fn target(
     now: i64,
 ) -> Option<ProviderRecoveryAccountV1> {
     let models: Vec<_> = members.iter().map(|m| m.model.clone()).collect();
-    let lookup = agent_spawn_preview::alternative(
+    let lookup = agent_spawn_preview::candidate(
         state,
         &reading.provider,
         &reading.login,
         models.first()?.as_deref(),
         Some((reading.window.as_ref()?, &models)),
         now,
+        None,
     );
     let mut target = tokio::time::timeout(std::time::Duration::from_millis(650), lookup)
         .await

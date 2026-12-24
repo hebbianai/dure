@@ -3,7 +3,9 @@ export const RUN_ACCOUNT_HELP = `Without --account a Run, headless or not, uses 
 is closed it uses the account the app last selected, or the provider's default login when the app
 selected none or never ran here. A last-selected account that is signed out or no longer on the
 backend is refused by name before anything starts. When the selected account is at its limit, a new
-non-cloud Run can use the signed-in account with the most room allowed by recovery. It tells you
+Run can use the signed-in account with the most room allowed by recovery. A named or saved cloud
+environment keeps its login. Other cloud starts move only if the destination is verified. A provider
+default stays when its organization or plan is unknown. The Run tells you
 which account it uses. --account and --no-recovery keep the chosen account even at its limit. --account
 selects an exact account ID; --account default uses the provider's default login. It accepts app account
 IDs and the IDs registered on the backend, the same IDs runs switch-account accepts, also while the app

@@ -1989,6 +1989,9 @@ where
                 .unwrap_or_default(),
         };
         let mut pool = RecoveryPoolObservationV1::default();
+        if matching.is_some() && !source_login.allows_alternative(source) {
+            return pool;
+        }
         for account in &policy.accounts {
             // A forgotten account takes no Agent, though the policy may still
             // list it: only one already on it keeps it.

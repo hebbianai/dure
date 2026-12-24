@@ -2,7 +2,7 @@
 //! execution profile belongs in the plan, exactly as for an explicit pick.
 use dure_app::{
     AgentExecutionProfileV1, AgentSpawnJournalReceiptV1, AgentSpawnPreviewIntentV1,
-    ProviderRecoveryStore,
+    AgentSpawnWorktreePolicyV1, ProviderRecoveryStore,
 };
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +31,7 @@ pub(super) async fn choose(
     request: &mut AgentSpawnPreviewIntentV1,
     choice: Choice,
     existing: Option<&AgentSpawnJournalReceiptV1>,
+    root: &std::path::Path,
 ) -> Option<Notice> {
     let source = &request.execution_profile;
     if let Some(receipt) = existing {
@@ -38,13 +39,22 @@ pub(super) async fn choose(
         if choice == Choice::AppSelected
             && planned.provider_id == request.provider_id
             && planned.execution_profile.reference_id() != source.reference_id()
-            && matches!(
-                planned.execution_profile,
-                AgentExecutionProfileV1::CredentialReference {
-                    credential_generation: Some(_),
-                    ..
+            && !matches!(
+                request.worktree,
+                AgentSpawnWorktreePolicyV1::Cloud {
+                    environment_id: Some(_)
                 }
             )
+            && match &planned.execution_profile {
+                AgentExecutionProfileV1::CredentialReference {
+                    credential_generation,
+                    ..
+                } => credential_generation.is_some(),
+                // A registered source opts into v2 only on a cloud start.
+                AgentExecutionProfileV1::ProviderDefault => {
+                    matches!(request.worktree, AgentSpawnWorktreePolicyV1::Cloud { .. })
+                }
+            }
         {
             request.execution_profile = planned.execution_profile.clone();
             return Some(Notice::Planned);
@@ -57,22 +67,22 @@ pub(super) async fn choose(
         .observe_profile_login(&request.provider_id, source, now)
         .await?;
     let limit = login.launch_limit(model, now)?;
-    if existing.is_none() && login.signed_in != Some(false) {
+    if existing.is_none() && login.allows_alternative(source) {
         // Leave room for preview's own login check. Failure to establish
         // another login is never a reason to refuse the chosen one.
         if let Ok(Some(profile)) = tokio::time::timeout(
             std::time::Duration::from_millis(650),
-            alternative(state, &request.provider_id, source, model, None, now),
+            alternative(state, request, model, now, root),
         )
         .await
         {
             if choice == Choice::Fixed {
                 return Some(Notice::Limit {
                     limit,
-                    alternative: Some(profile.profile.reference_id),
+                    alternative: profile.reference_id().map(str::to_owned),
                 });
             }
-            request.execution_profile = profile.execution_profile();
+            request.execution_profile = profile;
         }
     }
     Some(Notice::Limit {
@@ -81,14 +91,46 @@ pub(super) async fn choose(
     })
 }
 
-/// Launch and explicit moves use the same list, exclusions and ranking.
 pub(crate) async fn alternative(
+    state: &ServiceState,
+    request: &AgentSpawnPreviewIntentV1,
+    model: Option<&str>,
+    now: i64,
+    root: &std::path::Path,
+) -> Option<AgentExecutionProfileV1> {
+    let provider = &request.provider_id;
+    let source = &request.execution_profile;
+    let cloud = matches!(request.worktree, AgentSpawnWorktreePolicyV1::Cloud { .. });
+    // An environment ID belongs to the original login. The published
+    // catalog cannot prove that another login's default serves this repo.
+    // Only the checkout-based runtime verifies the repo in cloud preflight.
+    if let AgentSpawnWorktreePolicyV1::Cloud { environment_id } = &request.worktree
+        && (environment_id.is_some() || provider.as_str() != "claude")
+    {
+        return None;
+    }
+    candidate(
+        state,
+        provider,
+        source,
+        model,
+        None,
+        now,
+        cloud.then_some(root),
+    )
+    .await
+    .map(|account| account.execution_profile())
+}
+
+/// Launch and explicit moves use the same list, exclusions and ranking.
+pub(crate) async fn candidate(
     state: &ServiceState,
     provider: &dure_app::ProviderIdV1,
     source: &AgentExecutionProfileV1,
     model: Option<&str>,
     matching: Option<crate::provider_login_observation::MoveWindow<'_>>,
     now: i64,
+    cloud_root: Option<&std::path::Path>,
 ) -> Option<dure_app::ProviderRecoveryAccountV1> {
     let policy = state
         .store
@@ -117,11 +159,23 @@ pub(crate) async fn alternative(
         .await
         .ok()?
     {
+        let target = account.execution_profile();
+        if let Some(root) = cloud_root {
+            // Read the candidate's own trust before any launch preparation.
+            // Preparing a profile synchronizes shared provider state.
+            let credential = state
+                .credential_profiles
+                .resolve(provider, &target)
+                .await
+                .ok()??;
+            crate::claude_structured_runtime::cloud::trusted(root, Some(credential.directory()))
+                .await
+                .ok()?;
+        }
         let observed = state
             .credential_profiles
             .observe_registered_logins(provider, std::slice::from_ref(&account.profile), None, now)
             .await;
-        let target = account.execution_profile();
         let signed_in = match observed.first() {
             Some(login) if login.signed_in.is_some() => login.confirmed,
             // Some providers can only answer through the runtime's own
