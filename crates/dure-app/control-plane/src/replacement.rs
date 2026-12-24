@@ -319,7 +319,7 @@ pub(crate) async fn finish(state: Arc<ServiceState>) {
         } else if let Some(why) = ends_unused(
             root,
             source,
-            &state.descriptor.generation,
+            &state.descriptor,
             Instant::now() >= staged_until,
         ) {
             state.replacement.progress().ended_unused = Some(why);
@@ -333,12 +333,23 @@ pub(crate) async fn finish(state: Arc<ServiceState>) {
 /// Why the backend `own`, staged to replace `source`, will never be in its
 /// place: another one will be, or it is too `late`. From then on nothing can
 /// switch to it any more. None while it is there.
-pub(crate) fn ends_unused(root: &Path, source: &str, own: &str, late: bool) -> Option<String> {
+pub(crate) fn ends_unused(
+    root: &Path,
+    source: &str,
+    own: &ServiceDescriptor,
+    late: bool,
+) -> Option<String> {
     let why = || {
         let current = read_descriptor(&root.join("control-plane.json"));
-        let current = current.ok().flatten()?.generation;
-        if current == own {
+        let current = current.ok().flatten()?;
+        if current == *own {
             return None;
+        }
+        let (current, own) = (current.generation, own.generation.as_str());
+        // This process holds the lock of its generation, so the one that was
+        // switched to has ended (#3831).
+        if current == own {
+            return Some("an earlier process of it was switched to".into());
         }
         // A staged one gets there only while `source` is the current backend
         // and the intent to replace that one is for it.
@@ -363,7 +374,7 @@ pub(crate) fn ends_unused(root: &Path, source: &str, own: &str, late: bool) -> O
     with_descriptor_transition_within(root, TRANSITION_TIMEOUT, |_| {
         let why = why();
         if why.is_some() {
-            remove_file(&candidate_descriptor_path(root, own))?;
+            remove_file(&candidate_descriptor_path(root, &own.generation))?;
         }
         Ok(why)
     })

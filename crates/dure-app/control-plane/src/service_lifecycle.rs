@@ -585,10 +585,10 @@ pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
 }
 
 /// Holds the start gate and `generation` for this process, which decided to
-/// start while the backend `current` was in place. Until the lock is held,
+/// start while the backend `current` was in place. Before it has the lock,
 /// another process of this generation may take that place and end, which frees
-/// the lock for a start that nothing needs any more: it would hold the lock
-/// for as long as it runs and never take a change (#3831).
+/// the lock for a start that nothing needs any more. Refused here, that start
+/// lets go of it at once (#3831).
 fn take_generation(
     root: &Path,
     generation: &str,
@@ -1244,7 +1244,7 @@ mod tests {
         let candidate = candidate_descriptor_path(&root, own);
         write_descriptor(&canonical_path, &a).unwrap();
         let staged = || write_descriptor(&candidate, &b).unwrap();
-        let ends = |late| replacement::ends_unused(&root, source, own, late);
+        let ends = |late| replacement::ends_unused(&root, source, &b, late);
 
         staged();
         write_replacement_intent(&root, &a, &b);
@@ -1268,6 +1268,11 @@ mod tests {
         // In its place it stays, however late, until another one is there.
         write_descriptor(&canonical_path, &b).unwrap();
         assert_eq!(ends(true), None);
+        // Not when what is there is an earlier process of its generation, which
+        // ended just before the switch to it (#3831).
+        write_descriptor(&canonical_path, &descriptor(&root, own, Some(source), 4)).unwrap();
+        let switched = "an earlier process of it was switched to".to_owned();
+        assert_eq!(ends(false), Some(switched));
         write_descriptor(&canonical_path, &c).unwrap();
         assert_eq!(ends(false), Some(overtaken));
     }
