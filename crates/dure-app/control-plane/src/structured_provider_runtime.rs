@@ -119,6 +119,9 @@ pub(crate) struct StructuredProviderRuntimeErrorV1 {
     /// idle check could not run touched nothing. Its kind and code still say
     /// why, so a stop that failed to launch isn't reported as busy (#2662).
     pub source_retained: bool,
+    /// The exact runtime left after trying to start a replacement for a
+    /// missing provider. An uncertain attach or a refused stop has none.
+    pub failed_relaunch: Option<Box<dure_app::AgentProviderRuntimeFenceV1>>,
 }
 
 impl StructuredProviderRuntimeErrorV1 {
@@ -130,6 +133,7 @@ impl StructuredProviderRuntimeErrorV1 {
             target_workspace: None,
             detail: None,
             source_retained: false,
+            failed_relaunch: None,
         }
     }
 
@@ -139,6 +143,13 @@ impl StructuredProviderRuntimeErrorV1 {
             StructuredProviderTargetQuiescenceV1::ExactFailedBinding(_)
         ) {
             self.target_workspace = Some(Box::new(workspace.clone()));
+        }
+        self
+    }
+
+    pub(crate) fn after_relaunch(mut self, binding: &AgentInteractionBindingV1) -> Self {
+        if self.kind == StructuredProviderRuntimeErrorKindV1::LaunchFailed {
+            self.failed_relaunch = Some(Box::new(binding.runtime.clone()));
         }
         self
     }

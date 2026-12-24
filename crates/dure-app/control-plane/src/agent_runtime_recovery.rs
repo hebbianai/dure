@@ -113,27 +113,54 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
     }
 }
 
-/// Keeps that the Chat runtime an attach of `asked` was refused on its own
-/// login, `refused`, with the runtime's code and the check of its account's
-/// folder that failed, if one did ([`refused_check`]), for the binding the
-/// store holds now, and tells its readers (#2662): input queued for it then
-/// reads as waiting on that login. `asked` may be old by then, as a Codex runtime whose provider
-/// is gone writes the new one before its login is refused; it is kept for
-/// when the store can't be read. The caller holds the Agent's operation
-/// lock: recovery's attach, or a Resume.
-pub(crate) async fn keep_refused_login(
+/// Records a refusal under the Agent operation lock, for automatic recovery
+/// and explicit Resume alike. A failed launch or login check may already
+/// have replaced the binding. Only the successor may be held. Returns
+/// true if the worker must stop retrying on backoff.
+pub(crate) async fn keep_refusal(
     state: &ServiceState,
     asked: &AgentInteractionBindingV1,
     refused: &StructuredProviderRuntimeErrorV1,
-) {
+) -> bool {
+    use StructuredProviderRuntimeErrorKindV1 as Kind;
+    let requests = &state.stable_runtime_requests;
+    if let Some(failed) = refused.failed_relaunch.as_deref() {
+        requests.hold(&asked.agent_id, failed.clone(), Retry::Resume);
+        return true;
+    }
+    match refused.kind {
+        // An unrelated durable refusal keeps its own recovery policy.
+        Kind::ExplicitRecoveryRequired
+            if !matches!(requests.retry(asked), Some(Retry::Resume | Retry::Once)) =>
+        {
+            return true;
+        }
+        Kind::ExplicitRecoveryRequired
+        | Kind::RequestInvalid
+        | Kind::StopFailed
+        | Kind::SourceBusy => {}
+        kind if kind.is_login_failure() => {}
+        _ => return false,
+    }
     let binding = match agent_runtime_projection::read_locked(state, &asked.agent_id).await {
         Ok(AgentRuntimeObservedV1::Stable { authority, .. }) => match *authority {
             AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => binding,
-            AgentRuntimeBindingAuthorityV1::NativeCli { .. } => return,
+            AgentRuntimeBindingAuthorityV1::NativeCli { .. } => return true,
         },
-        Ok(_) => return,
+        Ok(_) => return true,
         Err(_) => asked.clone(),
     };
+    if !refused.kind.is_login_failure() {
+        requests.hold(&asked.agent_id, binding.runtime, Retry::Resume);
+        return true;
+    }
+    // Signing in again needs no explicit Resume (#670). A failed login
+    // supersedes any park on the previous runtime.
+    requests.hold(
+        &asked.agent_id,
+        binding.runtime.clone(),
+        Retry::After(Instant::now()),
+    );
     if state.agent_conversation_runtimes.keep_login_failure(
         &binding,
         &refused.code,
@@ -144,6 +171,7 @@ pub(crate) async fn keep_refused_login(
             .publish_recovery_change(&asked.agent_id)
             .await;
     }
+    true
 }
 
 /// The check of the account's folder a login that can't be used failed, as
@@ -161,8 +189,8 @@ pub(crate) fn refused_check(refused: &StructuredProviderRuntimeErrorV1) -> Optio
 /// as a client's recover does, so input reaches an Agent no client watches;
 /// a runtime that hibernated is woken where it stopped instead when its
 /// conversation holds queued input (hebbianai/dure#2071). Its completion
-/// wakes the conversation loop to start the input. The ask is never dropped,
-/// since that wake is the input's only one (hebbianai/dure#670).
+/// wakes the conversation loop to start the input. A timed hold retains
+/// the ask (#670). An explicit Resume wakes the queue by registration.
 pub(crate) async fn request_stable(state: &ServiceState, agent_id: &AgentIdV1) {
     // An Agent without a conversation has no input waiting. A binding that
     // could not be read is asked for without a hold: the worker reads it.
@@ -191,9 +219,17 @@ struct StableRuntimeRequestState {
     /// provider ended.
     asked: BTreeMap<AgentIdV1, Instant>,
     /// The exact runtime an Agent's last answered ask left without a
-    /// provider, and when. An ask for it again is due once
-    /// `UNRECOVERED_RUNTIME_HOLD` has passed.
-    unrecovered: BTreeMap<AgentIdV1, (AgentProviderRuntimeFenceV1, Instant)>,
+    /// provider and when recovery may try it again.
+    unrecovered: BTreeMap<AgentIdV1, (AgentProviderRuntimeFenceV1, Retry)>,
+}
+
+#[derive(Clone, Copy)]
+enum Retry {
+    After(Instant),
+    /// The worker owes one retry on its ordinary backoff.
+    Once,
+    /// Only an explicit Resume may try this runtime again.
+    Resume,
 }
 
 impl StableRuntimeRequestState {
@@ -213,17 +249,46 @@ impl StableRuntimeRequests {
             return false;
         };
         let now = Instant::now();
-        let due = requests
-            .unrecovered
-            .get(agent_id)
-            .filter(|(left, _)| Some(left) == runtime)
-            .map_or(now, |(_, at)| (*at + UNRECOVERED_RUNTIME_HOLD).max(now));
+        let due = match requests.unrecovered.get(agent_id) {
+            Some((left, retry)) if Some(left) == runtime => match retry {
+                Retry::After(at) => (*at + UNRECOVERED_RUNTIME_HOLD).max(now),
+                Retry::Once => now,
+                Retry::Resume => return false,
+            },
+            _ => now,
+        };
         // The worker that would answer this ask answers the outstanding one.
         if requests.answered_by(agent_id, due) {
             return false;
         }
         requests.asked.insert(agent_id.clone(), due);
         due == now
+    }
+
+    fn retry(&self, binding: &AgentInteractionBindingV1) -> Option<Retry> {
+        let mut requests = self.0.lock().ok()?;
+        let (runtime, retry) = requests.unrecovered.get(&binding.agent_id)?;
+        if runtime == &binding.runtime {
+            return Some(*retry);
+        }
+        // Only a worker under the operation lock can confirm a successor.
+        requests.unrecovered.remove(&binding.agent_id);
+        None
+    }
+
+    /// A relaunch can rotate the binding even when it fails. Follow the
+    /// exact successor so neither a new generation nor queued input buys
+    /// another retry. A different selection is free to recover.
+    fn hold(&self, agent: &AgentIdV1, runtime: AgentProviderRuntimeFenceV1, retry: Retry) {
+        if let Ok(mut requests) = self.0.lock() {
+            requests.unrecovered.insert(agent.clone(), (runtime, retry));
+        }
+    }
+
+    pub(crate) fn resumed(&self, agent: &AgentIdV1) {
+        if let Ok(mut requests) = self.0.lock() {
+            requests.unrecovered.remove(agent);
+        }
     }
 
     /// Agents with an ask due now. They stay listed until answered.
@@ -262,11 +327,16 @@ impl StableRuntimeRequests {
             return;
         }
         requests.asked.remove(agent_id);
+        // An answer can race a manual Resume or fail to read the store.
+        // It cannot clear a park the Agent operation lock protects.
+        if matches!(requests.unrecovered.get(agent_id), Some((_, Retry::Resume))) {
+            return;
+        }
         match unrecovered {
             Some(runtime) => {
                 requests
                     .unrecovered
-                    .insert(agent_id.clone(), (runtime, Instant::now()));
+                    .insert(agent_id.clone(), (runtime, Retry::After(Instant::now())));
             }
             None => {
                 requests.unrecovered.remove(agent_id);
@@ -654,25 +724,31 @@ async fn drive_observed(
                     .structured_runtimes
                     .resolve(&selection.provider_id)
                     .ok_or(())?;
+                let retry = state.stable_runtime_requests.retry(&binding);
+                if matches!(retry, Some(Retry::Resume)) {
+                    return Ok(RecoveryStep::Complete);
+                }
                 let attached = match runtime.attach_existing(&selection, &binding).await {
-                    Ok(attached) => attached,
-                    // Credential authority cannot change on a recovery timer. A
-                    // credential/profile switch re-enters through the journaled
-                    // runtime transition path with its new exact authority.
-                    // Meanwhile nothing takes the input that waits for this
-                    // runtime, so its conversation reads as waiting on that
-                    // login until a runtime registers for it (#2662).
-                    Err(error) if error.kind.is_login_failure() => {
-                        keep_refused_login(state, &binding, &error).await;
-                        return Ok(RecoveryStep::Complete);
+                    Ok(attached) => {
+                        state.stable_runtime_requests.resumed(agent_id);
+                        attached
                     }
-                    Err(error)
-                        if error.kind
-                            == StructuredProviderRuntimeErrorKindV1::ExplicitRecoveryRequired =>
-                    {
-                        return Ok(RecoveryStep::Complete);
+                    Err(error) => {
+                        if let Some(failed) = error.failed_relaunch.as_deref()
+                            && !matches!(retry, Some(Retry::Once))
+                        {
+                            state.stable_runtime_requests.hold(
+                                agent_id,
+                                failed.clone(),
+                                Retry::Once,
+                            );
+                            return Err(());
+                        }
+                        if keep_refusal(state, &binding, &error).await {
+                            return Ok(RecoveryStep::Complete);
+                        }
+                        return Err(());
                     }
-                    Err(_) => return Err(()),
                 };
                 if attached == binding {
                     return Ok(RecoveryStep::Complete);

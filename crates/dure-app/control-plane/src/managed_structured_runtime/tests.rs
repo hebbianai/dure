@@ -475,6 +475,7 @@ async fn missing_exact_runtime_is_replaced_before_a_successor_is_created() {
         .unwrap();
     assert_eq!(replacement.binding_revision, binding.binding_revision + 1);
     assert_ne!(replacement.runtime, binding.runtime);
+    assert_eq!(error.failed_relaunch.as_deref(), Some(&replacement.runtime));
     assert_eq!(
         replacement.provider_conversation_ref,
         binding.provider_conversation_ref,
