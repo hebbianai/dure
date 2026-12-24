@@ -1358,5 +1358,28 @@ async fn a_retry_waits_where_a_link_took_the_place_of_its_folder() {
     assert_eq!(error, WAITING, "{again}");
 }
 
+/// Claude sends nothing to its cloud from a folder it doesn't trust, so the
+/// person is asked, as for a start here. Codex only sends the task.
+#[tokio::test]
+async fn a_cloud_start_asks_only_for_the_provider_that_looks_at_the_folder() {
+    let on = untrusting().await;
+    let state = &on.state;
+    let intent = |provider: &str, worktree: Value| -> dure_app::AgentSpawnPreviewIntentV1 {
+        serde_json::from_value(json!({
+            "schemaVersion": 1, "idempotencyKey": "cloud", "projectId": "project-a",
+            "providerId": provider, "agentName": "cloud", "worktree": worktree,
+        }))
+        .unwrap()
+    };
+    let cloud = json!({"kind": "cloud"});
+    let ask = &state.folder_questions;
+    assert!(!ask.asks(state, &intent("claude", cloud.clone())).await);
+    let _app = ask.changes().feed();
+    assert!(ask.asks(state, &intent("claude", cloud.clone())).await);
+    assert!(!ask.asks(state, &intent("codex", cloud)).await);
+    let here = json!({"kind": "project_root"});
+    assert!(ask.asks(state, &intent("codex", here)).await);
+}
+
 #[path = "signed_folder_trust_tests.rs"]
 mod signed;
