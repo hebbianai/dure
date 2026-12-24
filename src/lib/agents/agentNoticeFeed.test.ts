@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
 	installAgentNoticeFeed,
 	noticeProfiles,
@@ -17,8 +17,11 @@ import type {
 	AgentNoticeReceipt,
 	RelayedAgentNotice,
 } from "@/lib/ipc/notifications";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { useStore } from "@/store";
-import { t } from "@/lib/i18n";
+import { currentLang, ensureLangLoaded, sentences, setLang, t } from "@/lib/i18n";
+import { momentLabel } from "@/lib/ui/moment";
+import { LANGUAGES } from "@/locales/languages";
 import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 
 type StoreState = ReturnType<typeof useStore.getState>;
@@ -354,6 +357,65 @@ describe("showBackendNotice", () => {
 			subscriber: reopened,
 			status: "shown",
 		});
+	});
+
+	beforeAll(async () => {
+		await Promise.all(LANGUAGES.map(({ id }) => ensureLangLoaded(id)));
+	});
+
+	it("keeps a listed agent’s own title and pane only for its individual stop", async () => {
+		withAgents([{ id: "agent-1", sessionId: "session-1" }]);
+		const sender = { agentId: "agent-1", key: "session-1", name: "Builder" };
+		const target = dependencies();
+		const limit = { count: 1, account: "This account", window: "usage" } as const;
+		const why = t("notifications.limit.unknownReset", { account: t("notifications.limit.thisAccount") });
+		await showBackendNotice("local", { ...notice(sender), limit }, target);
+		expect(target.notify).toHaveBeenLastCalledWith("agent-1", "message",
+			sentences([t("notifications.limit.stoppedOne"), why]), { eventId: "notify:n.7" });
+		await showBackendNotice("local", { ...notice(sender), limit: { ...limit, count: 2 } }, target);
+		expect(target.notify).toHaveBeenLastCalledWith(null, "message", why, {
+			eventId: "notify:n.7", workTitle: t("notifications.limit.stoppedMany", { count: 2 }),
+		});
+	});
+
+	it.each(LANGUAGES)("delivers the local reset, named agent and group outcomes in $id", async ({ id }) => {
+		const previous = currentLang();
+		setLang(id);
+		try {
+			const reset = Date.now() + 4 * 86400000;
+			const target = dependencies();
+			const base = notice({ agentId: "unlisted", name: "Builder", project: "Tools", key: "agent-seat" });
+			const scoped = {
+				account: "Work", window: "weekly", resetsAtMs: reset,
+				scope: { kind: "model", name: "Fable" },
+			} as const;
+			const why = t("work.new.modelLimited", {
+				selected: "Work", limit: t("work.new.weeklyLimit"), scope: "Fable", reset: momentLabel(reset, Date.now()),
+			});
+			for (const [count, waiting, last] of [
+				[1, 0, t("notifications.limit.waitOne")],
+				[1, 1, t("notifications.limit.resumeOne")],
+				[5, 0, t("notifications.limit.waitMany")],
+				[5, 1, t("notifications.limit.mixedOne")],
+				[5, 2, t("notifications.limit.mixedMany", { waiting: 2 })],
+				[5, 5, t("notifications.limit.resumeMany")],
+			] as const) {
+				await showBackendNotice("local", { ...base, limit: { ...scoped, count, waiting } }, target);
+				const workTitle = count === 1
+					? "Builder · Tools" : t("notifications.limit.stoppedMany", { count });
+				const body = count === 1 ? [t("notifications.limit.stoppedOne"), why, last] : [why, last];
+				expect(target.notify).toHaveBeenLastCalledWith(null, "message", sentences(body), {
+					eventId: "notify:n.7", workTitle,
+				});
+			}
+			await showBackendNotice("local", { ...base, limit: { count: 2, window: "usage", account: "Work" } }, target);
+			expect(target.notify).toHaveBeenLastCalledWith(null, "message",
+				t("notifications.limit.unknownReset", { account: "Work" }), {
+					eventId: "notify:n.7", workTitle: t("notifications.limit.stoppedMany", { count: 2 }),
+				});
+		} finally {
+			setLang(previous);
+		}
 	});
 
 	it("tells the notifier where a kept notice is, and answers what it did with it", async () => {
@@ -733,6 +795,24 @@ describe("a server's notices and the app's own admission", () => {
 });
 
 describe("installAgentNoticeFeed", () => {
+	it("follows a remembered Work server with no agent on the desktop until Work forgets it", async () => {
+		withAgents([]);
+		const work = directConversations();
+		const close = vi.fn(async () => {});
+		const subscribe = vi.fn(async () => ({ close }));
+		const stop = installAgentNoticeFeed(undefined, subscribe, undefined, () => () => {});
+		try {
+			expect(subscribe).toHaveBeenCalledTimes(1);
+			work.setSources([{ profile: "local" }, { profile: SERVER, server: "Build" }]);
+			await vi.waitFor(() => expect(subscribe).toHaveBeenCalledWith(SERVER, expect.any(Function)));
+			work.setSources([{ profile: "local" }]);
+			expect(close).toHaveBeenCalledTimes(1);
+		} finally {
+			stop();
+			work.setSources([]);
+		}
+	});
+
 	it("follows this computer's backend and each server this app's agents run on, and shows each notice it is told", async () => {
 		withAgents([{ id: "agent-there", sessionId: "s.1", server: SERVER }]);
 		const deliver = new Map<string, (event: DureAgentNoticeEventV1) => void>();

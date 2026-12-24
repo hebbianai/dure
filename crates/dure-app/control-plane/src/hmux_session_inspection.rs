@@ -668,7 +668,7 @@ impl AgentRuntimeState {
     }
 
     /// The typed failure the turn ended on, when the account's limit caused it.
-    fn limit_failure(&self) -> Option<dure_app::AgentTurnFailureReasonV1> {
+    pub(crate) fn limit_failure(&self) -> Option<dure_app::AgentTurnFailureReasonV1> {
         self.typed_turn_failure().filter(|reason| {
             reason.account_recovery_cause() == Some(dure_app::AccountRecoveryCauseV1::Limit)
         })

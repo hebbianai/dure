@@ -205,7 +205,7 @@ impl Watched {
             .time_rows_by(Arc::new(read_clock.clone()));
         hosts.state.phone_hub.host(Weak::new()).await.unwrap();
         turn_on(&hosts.state.phone_hub, &relay()).await;
-        let watch = AlertWatch::start(&hosts.state, true, Arc::new(read_clock));
+        let watch = AlertWatch::start(&hosts.state, std::sync::Weak::new(), Arc::new(read_clock));
         Self {
             hosts,
             home,
@@ -2551,4 +2551,73 @@ async fn the_approval_the_watch_read_is_never_kept() {
     assert_eq!(watched.approvals(&["a"]).await, []);
     assert_eq!(watched.pass().await, []);
     assert_eq!(watched.approvals(&["a"]).await, shown);
+}
+
+#[tokio::test]
+async fn grouped_limit_reaches_a_desktop_without_a_hosted_hub() {
+    use crate::host_pass::tests::usage_limit;
+    let home = tempfile::tempdir().unwrap();
+    for round in 0..2 {
+        let mut hosts = FakeHosts::new().await;
+        for name in ["alpha", "beta", "silent"] {
+            let agent_id = hosts.add(name, OTHER).await;
+            if name == "silent" {
+                hosts
+                    .state
+                    .agent_mutes
+                    .set(
+                        dure_app::AgentMuteV1 {
+                            agent_id,
+                            muted: true,
+                        },
+                        false,
+                    )
+                    .await
+                    .unwrap();
+            }
+            let mut failure = usage_limit("stop");
+            failure["terminal_epoch"] = format!("{name}-terminal").into();
+            hosts.inspect(name, OTHER, &failure);
+            hosts.show(name, failure);
+        }
+        hosts.state.phone_hub.notices = crate::phone_hub::notices::Notices::new(home.path(), true);
+        let state = Arc::new(hosts.state);
+        let (_, mut events) = state.phone_hub.notices.join().unwrap();
+        let agent = AgentIdV1::new("alpha").unwrap();
+        let now = crate::now_ms().unwrap();
+        assert!(
+            owns_limit(
+                &state,
+                &agent,
+                "hmux:alpha-session:alpha-terminal:attention:stop",
+                now
+            )
+            .await
+        );
+        for stale in [
+            "hmux:alpha-session:old:attention:stop",
+            "hmux:alpha-session:alpha-terminal:attention:old",
+        ] {
+            assert!(!owns_limit(&state, &agent, stale, now).await);
+        }
+        let mut pass = HostPass::default();
+        let mut watch = AlertWatch::new(&state);
+        pass.read(&state, &mut [&mut watch as &mut dyn HostReader])
+            .await
+            .unwrap();
+        watch.settled().await;
+        if round == 0 {
+            let event = events.try_recv().expect("one notice for the two agents");
+            assert!(
+                !serde_json::to_string(&event.limit)
+                    .unwrap()
+                    .contains("account-a")
+            );
+            assert_eq!(
+                event.text,
+                "2 agents stopped. This account is at its usage limit."
+            );
+        }
+        assert!(events.try_recv().is_err());
+    }
 }

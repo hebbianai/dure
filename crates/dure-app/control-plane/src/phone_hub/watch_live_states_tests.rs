@@ -250,7 +250,7 @@ async fn rows_follow_the_hosts_while_the_watch_is_behind() {
         .show("a", approval("a-terminal", 0, "attention-1"));
     let (open, mut held) = watched.pushes.hold();
     let mut live = watched.reader().await;
-    let mut watch = AlertWatch::start(&watched.hosts.state, true, {
+    let mut watch = AlertWatch::start(&watched.hosts.state, std::sync::Weak::new(), {
         let clock = Arc::clone(&watched.clock);
         Arc::new(move || clock.load(Ordering::SeqCst))
     });
@@ -361,7 +361,7 @@ async fn the_watch_stopping_costs_the_rows_nothing() {
     watched.hosts.add("a", OTHER).await;
     watched.hosts.show("a", shows("a", 1, "waiting", 0));
     let mut live = watched.reader().await;
-    let mut watch = AlertWatch::start(&watched.hosts.state, true, {
+    let mut watch = AlertWatch::start(&watched.hosts.state, std::sync::Weak::new(), {
         let clock = Arc::clone(&watched.clock);
         Arc::new(move || clock.load(Ordering::SeqCst))
     });

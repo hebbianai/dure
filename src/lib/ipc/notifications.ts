@@ -160,12 +160,14 @@ export interface NotificationWorkPlace {
 	conversation: string;
 }
 
-/** The Work conversation of an agent's message, for an agent with no pane
- * to name beside it: such an alert carried no route before (#3105). */
-export interface NotificationWorkTarget extends NotificationWorkPlace {
+/** Work itself for a group, or the conversation of an agent without a pane. */
+export type NotificationWorkTarget = (NotificationWorkPlace | {
+	organization?: never;
+	conversation?: never;
+}) & {
 	/** The window that sent the alert, which opens it while it is there. */
 	windowLabel?: string;
-}
+};
 
 /** A team message a click on its alert opens. */
 export interface NotificationConversationTarget {

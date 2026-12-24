@@ -131,6 +131,7 @@ pub(crate) fn offered() -> bool {
 /// Everything the backend keeps of notices, in memory but for the day's count.
 pub(crate) struct Notices {
     on: bool,
+    pub(super) limits_path: PathBuf,
     admission: Arc<Mutex<Admission>>,
     feed: Mutex<Feed>,
     /// What a paired phone reads by the id its alert named.
@@ -230,6 +231,7 @@ struct Relayed {
 /// One notice as a subscribed app is told it.
 #[derive(Clone)]
 pub(crate) struct FeedEvent {
+    pub(crate) limit: Option<super::watch::LimitNotice>,
     pub(crate) id: String,
     pub(crate) summary_count: Option<u32>,
     /// Its beginning, as the alert shows it.
@@ -482,6 +484,7 @@ impl Notices {
     pub(crate) fn new(dure_home: &Path, on: bool) -> Self {
         Self {
             on,
+            limits_path: dure_home.join("limit-notices.json"),
             admission: Arc::new(Mutex::new(Admission {
                 senders: SenderBudgets::default(),
                 hub: SenderBudgets::new(HUB_PACE),
@@ -704,7 +707,6 @@ impl Notices {
     }
 
     /// How many apps read the notices now.
-    #[cfg(test)]
     pub(crate) fn subscribers(&self) -> usize {
         self.feed().subscribers.len()
     }
@@ -1322,6 +1324,7 @@ async fn kept_alert(
     let (desktop, phone) = if limit.is_none() || summary.is_some_and(|s| s.pending_until.is_none())
     {
         let event = FeedEvent {
+            limit: None,
             id: id.clone(),
             text: text.as_deref().unwrap_or(shown).to_string(),
             sender: Some(sender.clone()),
@@ -1387,6 +1390,7 @@ async fn schedule_summary(state: &ServiceState, due: Instant, sender: Sender, at
             );
         if let Some(summary) = summary {
             let event = FeedEvent {
+                limit: None,
                 id: at.notice(),
                 text: summary.text(),
                 sender: Some(sender),
@@ -1594,6 +1598,56 @@ async fn held_for_decisions(
     }))
 }
 
+/// A limit is an alert only. Charge the same budgets as a short notice
+/// and count it once an app or the phone service has taken it.
+pub(super) async fn announce_limit(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    key: &str,
+    limit: super::watch::LimitNotice,
+) -> bool {
+    let notices = &state.phone_hub.notices;
+    if notices.subscribers() == 0
+        && state
+            .phone_hub
+            .notice_route(Some(key), Some(agent_id.as_str()), &[])
+            .is_err()
+    {
+        return false;
+    }
+    let claim = CallerAgentClaimV1 {
+        agent_id: Some(agent_id.clone()),
+        session: None,
+    };
+    let Some(sender) = resolve(state, &claim)
+        .await
+        .filter(|sender| sender.key == key)
+    else {
+        return false;
+    };
+    let Ok(id) = random_hex() else {
+        return false;
+    };
+    if notices
+        .admit(sender.key.clone(), Instant::now(), SystemTime::now())
+        .await
+        .is_err()
+    {
+        return false;
+    }
+    let (text, limit) = limit.words(super::alerts::now_ms() as i64);
+    let event = FeedEvent {
+        limit,
+        id: format!("n.{id}"),
+        text,
+        sender: Some(sender),
+        kept: None,
+        summary_count: None,
+    };
+    let (desktop, phone) = alert_within(state, event, None, Duration::ZERO).await;
+    desktop.status != "not_sent" || phone == PhonePart::Queued
+}
+
 /// Admit, tell the apps, hand the phones their part and answer.
 async fn send(
     state: &ServiceState,
@@ -1623,6 +1677,7 @@ async fn alert(
     relayed: Option<&Origin>,
 ) -> (DesktopReceipt, PhonePart) {
     let event = FeedEvent {
+        limit: None,
         id: id.to_string(),
         text: text.to_string(),
         sender: sender.cloned(),
@@ -1985,6 +2040,9 @@ async fn stream(
                 "kept": event.kept.as_ref().map_or(Value::Null, KeptAt::json),
             },
         });
+        if let Some(limit) = event.limit {
+            body["notice"]["limit"] = json!(limit);
+        }
         if let Some(count) = event.summary_count {
             body["notice"]["summaryCount"] = json!(count);
         }

@@ -163,7 +163,7 @@ pub(crate) async fn agent_recovery_moves(
 const MAX_MOVED_NAME_CHARS: usize = 80;
 
 /// A name on one line, without quotes of its own, so a sentence can quote it.
-fn shown_name(name: &str) -> String {
+pub(crate) fn shown_name(name: &str) -> String {
     name.chars()
         .map(|character| match character {
             '"' => '\'',
@@ -199,19 +199,9 @@ async fn moved_account(
     login: &AgentExecutionProfileV1,
     observed_at_ms: i64,
 ) -> Result<MovedAccountV1, &'static str> {
-    let policy = state
-        .store
-        .provider_recovery_policy(provider_id)
-        .await
-        .map_err(|_| "agent_recovery_store_failed")?;
-    let name = match login {
-        AgentExecutionProfileV1::ProviderDefault => "default".to_owned(),
-        AgentExecutionProfileV1::CredentialReference { reference_id, .. } => policy
-            .iter()
-            .flat_map(|policy| &policy.accounts)
-            .find(|account| &account.profile.reference_id == reference_id)
-            .map_or_else(|| reference_id.clone(), |account| account.name.clone()),
-    };
+    let name = account_name(state, provider_id, login)
+        .await?
+        .unwrap_or_else(|| login.reference_id().unwrap_or("default").to_owned());
     Ok(MovedAccountV1 {
         name,
         organization: state
@@ -219,6 +209,41 @@ async fn moved_account(
             .observe_organization(provider_id, login, observed_at_ms)
             .await,
     })
+}
+
+pub(crate) async fn account_name(
+    state: &ServiceState,
+    provider_id: &ProviderIdV1,
+    login: &AgentExecutionProfileV1,
+) -> Result<Option<String>, &'static str> {
+    if let AgentExecutionProfileV1::CredentialReference {
+        credential_generation: Some(generation),
+        ..
+    } = login
+        && let Some(named) = state
+            .store
+            .provider_account_names(provider_id)
+            .await
+            .map_err(|_| "agent_recovery_store_failed")?
+            .into_iter()
+            .find(|entry| &entry.credential_generation == generation)
+    {
+        return Ok(Some(named.name));
+    }
+    let policy = state
+        .store
+        .provider_recovery_policy(provider_id)
+        .await
+        .map_err(|_| "agent_recovery_store_failed")?;
+    let name = match login {
+        AgentExecutionProfileV1::ProviderDefault => None,
+        AgentExecutionProfileV1::CredentialReference { reference_id, .. } => policy
+            .iter()
+            .flat_map(|policy| &policy.accounts)
+            .find(|account| &account.profile.reference_id == reference_id)
+            .map(|account| account.name.clone()),
+    };
+    Ok(name)
 }
 
 /// What a move to another account ends, so the resumed conversation neither

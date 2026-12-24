@@ -476,8 +476,10 @@ mod tests {
     fn work(window_label: Option<&str>) -> NotificationTarget {
         NotificationTarget::Work(NotificationWorkTarget {
             window_label: window_label.map(str::to_owned),
-            organization: "org-personal".to_string(),
-            conversation: "cnv-agent".to_string(),
+            place: Some(NotificationWorkPlace {
+                organization: "org-personal".to_string(),
+                conversation: "cnv-agent".to_string(),
+            }),
         })
     }
 

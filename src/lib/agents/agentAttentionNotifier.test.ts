@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   attentionSubscribe: vi.fn(),
+  ownsLimit: vi.fn(),
   getCurrentWebviewWindow: vi.fn(() => ({ label: "main" })),
   getDockview: vi.fn(),
   isAlertingWindow: vi.fn(async () => true),
@@ -25,6 +26,12 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
   getCurrentWebviewWindow: mocks.getCurrentWebviewWindow,
+}));
+vi.mock("@/lib/agents/agentRecoveryWaitRuntime", () => ({
+  agentRecoveryBackendProfileId: () => "local",
+}));
+vi.mock("@/lib/ipc/dureAccountRecovery", () => ({
+  createAccountRecoveryClient: () => ({ ownsLimit: mocks.ownsLimit }),
 }));
 vi.mock("@/lib/agents/agentAttentionStore", () => ({
   useAgentAttention: {
@@ -344,6 +351,30 @@ describe("desktop notification policy", () => {
     );
     expect(mocks.systemNotify).not.toHaveBeenCalled();
     expect(mocks.pushAgentNotification).not.toHaveBeenCalled();
+  });
+
+  it.each(["limit", "other", "unavailable"])("checks the exact failure before either alert (%s)", async (result) => {
+    let subscription: EpisodeSubscription | undefined;
+    mocks.attentionSubscribe.mockImplementation((callback) => {
+      subscription = callback;
+      return () => undefined;
+    });
+    if (result === "unavailable") mocks.ownsLimit.mockRejectedValueOnce(new Error("offline"));
+    else mocks.ownsLimit.mockResolvedValueOnce(result === "limit");
+    installAgentAttentionNotifier();
+    const eventId = "hmux:agent-a:session:timeline:attention:failure";
+    subscription?.({
+      episodes: { "agent-a": 1 },
+      episodeKinds: { "agent-a": "approval" },
+      displayStates: { "agent-a": "error" },
+      episodeIds: { "agent-a": eventId },
+    }, { episodes: {} });
+    expect(mocks.ownsLimit).toHaveBeenCalledWith("agent-a", eventId);
+    await Promise.resolve();
+    await Promise.resolve();
+    const alerts = result === "limit" ? 0 : 1;
+    expect(mocks.systemNotify).toHaveBeenCalledTimes(alerts);
+    expect(mocks.pushAgentNotification).toHaveBeenCalledTimes(alerts);
   });
 
   it("delivers one native dispatch for one stable episode", () => {
@@ -741,6 +772,17 @@ describe("agent messages (dure notify)", () => {
       phone: { status: "not_sent", reason: "muted" },
     });
     expect(mocks.systemNotify).not.toHaveBeenCalled();
+  });
+
+  it("opens Work for the group named by the title", async () => {
+    mocks.notifyPrefs.mockReturnValue({ enabled: true, agentMessage: true });
+    await notifyAgentEvent(null, "message", "Work is at its weekly limit.", {
+      eventId: "notify:group", workTitle: "2 agents stopped",
+    });
+    expect(mocks.systemNotify).toHaveBeenCalledWith(
+      "2 agents stopped", "Work is at its weekly limit.",
+      { eventId: "notify:group", target: { kind: "work", windowLabel: "main" } },
+    );
   });
 
   it("titles a message from outside any agent without naming an agent or a pane", async () => {

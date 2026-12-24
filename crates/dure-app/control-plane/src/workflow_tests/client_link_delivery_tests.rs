@@ -1578,6 +1578,32 @@ async fn withdraw(state: &ServiceState) {
     .unwrap();
 }
 
+#[tokio::test]
+async fn a_limit_notice_counts_a_remote_hold_only_while_it_can_start_a_turn() {
+    let held = DeliveryOutcome::Fail("hmux_input_held_at_limit", false);
+    let (_root, state, _, _, consent) = consented_waking("any", vec![held]).await;
+    let message = entry(1, to(&coordinator()), "hi");
+    assert_eq!(
+        decided(&state, &consent, &message, &budgets()).await,
+        DELIVERED
+    );
+    let now = crate::capability_wire::clock().unwrap();
+    assert_eq!(
+        crate::interaction_wake::held_at_limit(&state, now)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    withdraw(&state).await;
+    assert!(
+        crate::interaction_wake::held_at_limit(&state, now)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
 /// A terminal agent that was busy when a remote message came has its wake
 /// tried again while the consent holds; once it stops, the message waits in
 /// the inbox and no wake is ever written for it.
