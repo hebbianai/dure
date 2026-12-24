@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
 	installAgentNoticeFeed,
 	noticeProfiles,
@@ -358,9 +358,27 @@ describe("showBackendNotice", () => {
 		});
 	});
 
+	beforeAll(async () => {
+		await Promise.all(LANGUAGES.map(({ id }) => ensureLangLoaded(id)));
+	});
+
+	it("keeps a listed agent’s own title and pane only for its individual stop", async () => {
+		withAgents([{ id: "agent-1", sessionId: "session-1" }]);
+		const sender = { agentId: "agent-1", key: "session-1", name: "Builder" };
+		const target = dependencies();
+		const limit = { count: 1, account: "This account", window: "usage" } as const;
+		const why = t("notifications.limit.unknownReset", { account: t("notifications.limit.thisAccount") });
+		await showBackendNotice("local", { ...notice(sender), limit }, target);
+		expect(target.notify).toHaveBeenLastCalledWith("agent-1", "message",
+			sentences([t("notifications.limit.stoppedOne"), why]), { eventId: "notify:n.7" });
+		await showBackendNotice("local", { ...notice(sender), limit: { ...limit, count: 2 } }, target);
+		expect(target.notify).toHaveBeenLastCalledWith(null, "message", why, {
+			eventId: "notify:n.7", workTitle: t("notifications.limit.stoppedMany", { count: 2 }),
+		});
+	});
+
 	it.each(LANGUAGES)("delivers the local reset, named agent and group outcomes in $id", async ({ id }) => {
 		const previous = currentLang();
-		await ensureLangLoaded(id);
 		setLang(id);
 		try {
 			const reset = Date.now() + 4 * 86400000;
