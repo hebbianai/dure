@@ -1,6 +1,7 @@
 import {
 	type AccountChoice,
 	type AccountNotice,
+	allowsLaunchAccountChange,
 	validAccountNotice,
 } from "../../../cli/lib/contracts/launch-account.mjs";
 import {
@@ -63,11 +64,7 @@ export function acceptLaunchAccount(
 		!sameCloudPlace(request?.worktree, cloud) ||
 		(notice !== undefined && !validAccountNotice(notice, choice)) ||
 		(!sameAgentExecutionProfileV1(login, selected) &&
-			(!notice ||
-				choice !== "app_selected" ||
-				cloud?.environmentId !== undefined ||
-				login.kind !== "credential_reference" ||
-				(selected.kind === "credential_reference" && login.reference_id === selected.reference_id)))
+			!allowsLaunchAccountChange(choice, notice, cloud, selected, login))
 	)
 		throw invalidRunReceipt();
 	return {

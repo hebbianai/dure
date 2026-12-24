@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
-import { startSupport } from "../cli/lib/agent-start-query.mjs";
+import { startPayload, startSupport } from "../cli/lib/agent-start-query.mjs";
 import { selectCloudEnvironment } from "../cli/lib/run-cloud-environments.mjs";
 import { canonicalNativeReceipt, request, succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 import { collectAgentRun, resolveAgentRunAccount } from "../cli/lib/agent-run.mjs";
@@ -301,6 +301,17 @@ describe("a new Run on a registered login at its limit", () => {
     expect(support().accountChoice).toBe("app_selected");
     capabilities.splice(2, 1);
     expect(support().unsupported.code).toBe("agent_spawn_start_unsupported");
+  });
+
+  it("accepts a journaled default only on a cloud retry without an environment ID", () => {
+    const own = { kind: "provider_default" };
+    const replay = (worktree) => startPayload({
+      schemaVersion: 1, place: { kind: "project", path: "/repo" }, conversation: null,
+      accountNotice: { reason: "planned" }, receipt: { plan: { request: { worktree, executionProfile: own } } },
+    }, { executionProfile: profile, worktree }, true, (_, __, wanted) => ({ wanted }), "app_selected");
+    expect(replay({ kind: "cloud" }).wanted.executionProfile).toEqual(own);
+    expect(replay({ kind: "cloud", environmentId: "asenvcfg_qa" }).wanted.executionProfile).toEqual(profile);
+    expect(replay({ kind: "project_root" }).wanted.executionProfile).toEqual(profile);
   });
 
   it("opts the provider default into v2 and leaves it exact on a v1 backend", async () => {

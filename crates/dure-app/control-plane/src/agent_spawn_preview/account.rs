@@ -39,13 +39,22 @@ pub(super) async fn choose(
         if choice == Choice::AppSelected
             && planned.provider_id == request.provider_id
             && planned.execution_profile.reference_id() != source.reference_id()
-            && matches!(
-                planned.execution_profile,
-                AgentExecutionProfileV1::CredentialReference {
-                    credential_generation: Some(_),
-                    ..
+            && !matches!(
+                request.worktree,
+                AgentSpawnWorktreePolicyV1::Cloud {
+                    environment_id: Some(_)
                 }
             )
+            && match &planned.execution_profile {
+                AgentExecutionProfileV1::CredentialReference {
+                    credential_generation,
+                    ..
+                } => credential_generation.is_some(),
+                // A registered source opts into v2 only on a cloud start.
+                AgentExecutionProfileV1::ProviderDefault => {
+                    matches!(request.worktree, AgentSpawnWorktreePolicyV1::Cloud { .. })
+                }
+            }
         {
             request.execution_profile = planned.execution_profile.clone();
             return Some(Notice::Planned);

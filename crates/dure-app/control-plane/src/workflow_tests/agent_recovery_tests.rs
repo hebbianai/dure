@@ -3757,7 +3757,7 @@ async fn launch_account_default_requires_a_known_boundary_and_cloud_destination(
     .await;
     let _repository = super::child_result_delivery_tests::register_child_project(&state).await;
     let default = json!({"kind":"provider_default"});
-    let preview = async |key: &str, choice: &str, worktree: Value| {
+    let send = async |key: &str, choice: &str, worktree: Value, login: &Value| {
         let mut wire = orchestration_backend_request(&state, "start", "", Value::Null);
         wire.operation = crate::agent_start::OPERATION.into();
         wire.expected.required_capabilities = vec![
@@ -3771,13 +3771,15 @@ async fn launch_account_default_requires_a_known_boundary_and_cloud_destination(
         }
         wire.body = json!({"schemaVersion":1, "idempotencyKey":key, "note":"Describe the changes",
             "providerId":"codex", "place":{"kind":"project", "projectId":"child-result-project"},
-            "worktree":worktree, "prepareOnly":true, "executionProfile":default, "accountChoice":choice});
+            "worktree":worktree, "prepareOnly":true, "executionProfile":login, "accountChoice":choice});
         let result = dispatch(&state, &wire).await.unwrap();
         (
             result["receipt"]["plan"]["request"]["executionProfile"].clone(),
             result["accountNotice"].clone(),
         )
     };
+    let preview =
+        async |key: &str, choice: &str, place: Value| send(key, choice, place, &default).await;
     let local = json!({"kind":"project_root"});
     let (chosen, notice) = preview("automatic", "app_selected", local.clone()).await;
     assert_eq!(chosen["reference_id"], "home");
@@ -3798,6 +3800,17 @@ async fn launch_account_default_requires_a_known_boundary_and_cloud_destination(
             (default.clone(), notice.clone())
         );
     }
+    // Another app selection after a lost answer cannot redirect a cloud retry.
+    assert_eq!(
+        send(
+            "no-environment",
+            "app_selected",
+            json!({"kind":"cloud"}),
+            &chosen
+        )
+        .await,
+        (default.clone(), json!({"reason":"planned"}))
+    );
     let home = state.descriptor.database_path.parent().unwrap();
     write_provider_login(home, "codex", None, "personal-source", "unrecognized");
     assert_eq!(

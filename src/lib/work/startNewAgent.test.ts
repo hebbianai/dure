@@ -159,6 +159,19 @@ describe("New's account preview", () => {
 		expect(fixture.request).toHaveBeenCalledOnce();
 	});
 
+	it("restores the default on a cloud replay and refuses a fresh move to it", async () => {
+		const sent = request({ accountChoice: "app_selected", accountId: "work", cloud: { kind: "cloud" } });
+		const own = { kind: "provider_default" } as const;
+		fixture.credential.mockResolvedValue(work);
+		fixture.request.mockResolvedValueOnce(planned(sent, own, { reason: "planned" }))
+			.mockResolvedValueOnce(planned(sent, own));
+		expect((await startNewAgent(sent)).accountNotice).toMatchObject({ selected: "work", chosen: null });
+		expect(fixture.request.mock.calls[1]?.[1]).toMatchObject({ executionProfile: own, worktree: sent.cloud });
+		const fresh = { ...sent, requestId: crypto.randomUUID() };
+		fixture.request.mockResolvedValueOnce(planned(fresh, own, limit));
+		await expect(startNewAgent(fresh)).rejects.toMatchObject({ code: "agent_run_receipt_invalid" });
+	});
+
 	it("applies a verified cloud preview without choosing twice", async () => {
 		const sent = request({ accountChoice: "app_selected", provider: "claude",
 			folderPath: "/repo", cloud: { kind: "cloud" } });

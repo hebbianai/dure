@@ -4,7 +4,7 @@ import { validCloudEnvironment } from "./contracts/agent-spawn-worktree.mjs";
 import { isDureDomainIdV1, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { exactKeysWithOptional } from "./contracts/wire-validation.mjs";
 import { validProjectPath } from "./project-contract.mjs";
-import { accountChoiceCapability, validAccountNotice } from "./contracts/launch-account.mjs";
+import { accountChoiceCapability, allowsLaunchAccountChange, validAccountNotice } from "./contracts/launch-account.mjs";
 
 const REMOTE_WRITER = "agent_spawn.cloud_antigravity.v1";
 // Whether this build ships the writer at all: the start may go to a backend
@@ -96,11 +96,8 @@ export function startPayload(value, expected, handleSupplied, readReceipt, accou
     ...(!handleSupplied ? { agentName: actual.agentName } : {}),
     includePresentationProject: value.presentationProject !== undefined,
   };
-  // Only a requested choice with a reason may change the credential.
-  // The receipt parser still validates the full, generation-pinned profile.
-  if (notice && accountChoice === "app_selected" && !expected.worktree?.environmentId
-      && actual.executionProfile?.kind === "credential_reference"
-      && actual.executionProfile.reference_id !== expected.executionProfile.reference_id) {
+  if (allowsLaunchAccountChange(accountChoice, notice, expected.worktree,
+      expected.executionProfile, actual.executionProfile)) {
     wanted.executionProfile = actual.executionProfile;
   }
   if (wanted.projectId === undefined) wanted.projectId = actual.projectId;

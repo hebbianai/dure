@@ -10,3 +10,8 @@ export type AccountNotice =
       alternative?: string;
     };
 export declare function validAccountNotice(notice: unknown, choice: AccountChoice): notice is AccountNotice;
+export declare function allowsLaunchAccountChange(
+  choice: AccountChoice, notice: AccountNotice | undefined,
+  worktree: { kind: string; environmentId?: string } | undefined,
+  selected: { kind: string; reference_id?: string }, chosen: { kind: string; reference_id?: string },
+): boolean;
