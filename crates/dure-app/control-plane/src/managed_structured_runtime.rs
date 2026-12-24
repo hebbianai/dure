@@ -192,7 +192,12 @@ where
     /// Counts a new runtime of `binding`'s conversation that failed to start,
     /// and ends its session in the conversation once that holds it. True
     /// then.
-    async fn start_failed(&self, binding: &AgentInteractionBindingV1) -> bool {
+    async fn start_failed(&self, binding: &AgentInteractionBindingV1, kind: ErrorKind) -> bool {
+        // A signed-out provider can still answer. Keep the login refusal,
+        // even when Resume follows two failed automatic starts.
+        if kind.is_login_failure() {
+            return false;
+        }
         if !self
             .launch_failures
             .start_failed(&binding.interaction_session_id)
@@ -714,22 +719,30 @@ where
         }
         let files = runtime_files(&self.configuration, &binding)?;
         let mut started = true;
+        let create = async || {
+            let prepared = self.launch_credential(&binding, credential).await?;
+            ensure_runtime_directory(&files.directory)?;
+            let created = create_managed_connection_driver(
+                &self.configuration,
+                &binding,
+                &workspace_id,
+                &cwd,
+                &files,
+                prepared.environment.clone(),
+                settings,
+            )
+            .await
+            .map_err(|error| {
+                if expected_selection.is_some() {
+                    error.after_relaunch(&binding)
+                } else {
+                    error
+                }
+            })?;
+            Ok::<_, Error>((created, prepared))
+        };
         let (created, prepared_credential) = match mode {
-            ManagedLaunchMode::Ensure | ManagedLaunchMode::TransitionEnsure => {
-                let prepared = self.launch_credential(&binding, credential).await?;
-                ensure_runtime_directory(&files.directory)?;
-                let created = create_managed_connection_driver(
-                    &self.configuration,
-                    &binding,
-                    &workspace_id,
-                    &cwd,
-                    &files,
-                    prepared.environment.clone(),
-                    settings,
-                )
-                .await?;
-                (created, prepared)
-            }
+            ManagedLaunchMode::Ensure | ManagedLaunchMode::TransitionEnsure => create().await?,
             ManagedLaunchMode::RecoverExisting | ManagedLaunchMode::RecoverExistingForStop => {
                 match reconcile_existing_managed_connection_driver(
                     &self.configuration,
@@ -755,19 +768,7 @@ where
                         if mode == ManagedLaunchMode::RecoverExisting
                             && self.configuration.supports_new_sessions() =>
                     {
-                        let prepared = self.launch_credential(&binding, credential).await?;
-                        ensure_runtime_directory(&files.directory)?;
-                        let created = create_managed_connection_driver(
-                            &self.configuration,
-                            &binding,
-                            &workspace_id,
-                            &cwd,
-                            &files,
-                            prepared.environment.clone(),
-                            settings,
-                        )
-                        .await?;
-                        (created, prepared)
+                        create().await?
                     }
                     ManagedConnectionDriverExistingOutcome::ReplayPrepared => {
                         return Err(source_busy());
@@ -869,8 +870,13 @@ where
                     self.runtime_registry
                         .retire(&binding.interaction_session_id, &binding.runtime)
                         .map_err(|_| unavailable())?;
-                    if started && self.start_failed(&binding).await {
-                        return Err(starts_failed());
+                    // Replaying a prepared create already spent one start.
+                    // Return its failure to recovery before starting another.
+                    if started {
+                        if self.start_failed(&binding, error.kind).await {
+                            return Err(starts_failed());
+                        }
+                        return Err(error.after_relaunch(&binding));
                     }
                     return Ok(ManagedLaunchOutcome::RetiredExact(
                         ReplaceCause::AttachFailed,
@@ -883,11 +889,14 @@ where
                     stop_exact(&self.configuration, &descriptor).await?;
                     cleanup_runtime_files(&files);
                     if mode == ManagedLaunchMode::Ensure {
-                        if self.start_failed(&binding).await {
+                        if self.start_failed(&binding, error.kind).await {
                             return Err(starts_failed());
                         }
-                        self.rotate_failed_binding(&binding).await?;
+                        let next = self.rotate_failed_binding(&binding).await?;
                         record_replaced(&binding, ReplaceCause::NewRuntimeFailed);
+                        if expected_selection.is_some() {
+                            return Err(error.after_relaunch(&next));
+                        }
                     }
                 }
                 return Err(
