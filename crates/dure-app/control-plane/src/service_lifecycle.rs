@@ -955,6 +955,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         connection_slots: Arc::new(Semaphore::new(MAX_ACTIVE_CONNECTIONS)),
         storage_inspection: Default::default(),
         replacement: replacement::Replacement::of(replaced),
+        stop_patience: crate::managed_stop::OUTCOME_TIMEOUT,
         shutdown: Notify::new(),
     });
 

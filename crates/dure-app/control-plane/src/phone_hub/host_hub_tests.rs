@@ -64,6 +64,23 @@ pub(super) async fn turned_on_long_ago(hub: &PhoneHubService) {
     hosting.last_words_until = None;
 }
 
+/// A hub that is dropped without a shutdown leaves nothing running: its relay
+/// link's thread would otherwise hold all that the hub serves for good.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_hub_ends_its_link_and_lets_go_of_what_it_served() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting(dure_home.path()).await;
+    turn_on(&service, &relay()).await;
+    let (link, kept) = {
+        let hosting = service.hosting.lock().await;
+        let hosting = hosting.as_ref().expect("hosting");
+        (Arc::downgrade(&hosting.link), Arc::downgrade(&hosting.kept))
+    };
+    drop(service);
+    until("the link's thread ended", async || link.strong_count() == 0).await;
+    until("the kept layout went", async || kept.strong_count() == 0).await;
+}
+
 async fn draw(hub: &PhoneHubService) -> Value {
     operation(
         hub,

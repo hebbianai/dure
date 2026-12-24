@@ -1223,6 +1223,10 @@ async fn fixture_with_observation(
 /// Host pass probe batch, while it exists.
 const PROBE_RECEIPT: &str = "probe-batch-receipt.json";
 
+/// The `stop_patience` of a backend whose fake Host never says how a stop
+/// ended: asking it again for the product's ten seconds only passes time.
+const UNKNOWN_STOP_PATIENCE: std::time::Duration = std::time::Duration::from_millis(250);
+
 async fn fixture_with_source_authority(
     outcomes: Vec<LaunchOutcome>,
     delivery_outcomes: Vec<DeliveryOutcome>,
@@ -1661,6 +1665,7 @@ async fn fixture_with_source_launch_authority(
         connection_slots: Arc::new(Semaphore::new(1)),
         storage_inspection: Default::default(),
         replacement: Default::default(),
+        stop_patience: crate::managed_stop::OUTCOME_TIMEOUT,
         shutdown: Notify::new(),
     };
     (
@@ -1961,6 +1966,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         connection_slots: Arc::new(Semaphore::new(1)),
         storage_inspection: Default::default(),
         replacement: Default::default(),
+        stop_patience: crate::managed_stop::OUTCOME_TIMEOUT,
         shutdown: Notify::new(),
     };
     (

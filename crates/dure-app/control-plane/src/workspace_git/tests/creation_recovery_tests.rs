@@ -208,15 +208,23 @@ async fn killed_checkout_is_never_adopted_and_rolls_back() {
 #[tokio::test]
 async fn timed_out_checkout_reports_the_timeout_and_rolls_back() {
     let root = repository().await;
-    // Outlasts the real 20 second limit; the runner kills the filter with Git.
-    install_checkout_filter(root.path(), "sleep 40").await;
+    // Outlasts the limit; the runner kills the filter with Git.
+    let hung = root.path().join(".git/checkout-hung");
+    install_checkout_filter(
+        root.path(),
+        &format!("touch '{}'; sleep 40", hung.display()),
+    )
+    .await;
     let request = request(root.path()).await;
 
-    let failure = GitWorkspaceAcquirer::default()
-        .acquire(request.clone())
-        .await
-        .unwrap_err();
+    let failure = checkout_limit::with(
+        Duration::from_secs(5),
+        GitWorkspaceAcquirer::default().acquire(request.clone()),
+    )
+    .await
+    .unwrap_err();
 
+    assert!(hung.exists(), "the time ran out before the filter ran");
     assert_eq!(failure.code, "workspace_git_timeout");
     assert_eq!(failure.detail, None);
     assert_rolled_back_and_the_name_is_free(root.path(), request).await;

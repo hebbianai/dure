@@ -115,11 +115,15 @@ where
     if let Some(payload) = stdin {
         command.input(payload);
     }
+    #[cfg(not(test))]
+    let timeout = GIT_TIMEOUT;
+    #[cfg(test)]
+    let timeout = checkout_limit::of(command.arguments()).unwrap_or(GIT_TIMEOUT);
     run_unix_bound_command_async(
         &command,
         anchors,
         None,
-        GIT_TIMEOUT,
+        timeout,
         MAX_GIT_OUTPUT_BYTES,
         tokio::time::sleep,
     )
@@ -133,6 +137,32 @@ where
             _ => "workspace_git_unavailable",
         })
     })
+}
+
+/// Lets a test give `git worktree add`, whose filters it makes hang, less than
+/// [`GIT_TIMEOUT`]. Every other command keeps the product's time.
+#[cfg(test)]
+pub(super) mod checkout_limit {
+    use std::ffi::OsString;
+    use std::future::Future;
+    use std::time::Duration;
+
+    tokio::task_local! {
+        // Only the task a test runs in: other tests check out as usual.
+        static LIMIT: Duration;
+    }
+
+    pub(crate) async fn with<T>(limit: Duration, work: impl Future<Output = T>) -> T {
+        LIMIT.scope(limit, work).await
+    }
+
+    pub(super) fn of(arguments: &[OsString]) -> Option<Duration> {
+        arguments
+            .windows(2)
+            .any(|pair| pair == ["worktree", "add"])
+            .then(|| LIMIT.try_with(|limit| *limit).ok())
+            .flatten()
+    }
 }
 
 /// Lets a test make chosen reads time out at once, without a slow Git.

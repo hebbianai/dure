@@ -26,7 +26,7 @@ use super::{
 };
 use crate::agent_runtime_stop_boundary::SourceStopFailure;
 use crate::hmux_session_inspection::{AgentBusyReason, HmuxSessionInspectionFailure};
-use crate::managed_stop::stop_until_known;
+use crate::managed_stop::stop_within;
 use crate::provider_credential_profile::PreparedProviderCredentialLaunchV1;
 use crate::structured_provider_runtime::{
     StructuredProviderRuntimeErrorKindV1, StructuredProviderRuntimeErrorV1,
@@ -524,7 +524,7 @@ async fn stop_managed_request(
     let stopper =
         ManagedSessionStopper::new(&state.hmux_identity.runtime_executable_path, workspace)
             .with_discovery_root(&state.hmux_identity.discovery_root);
-    match stop_until_known(stopper, request)
+    match stop_within(state.stop_patience, stopper, request)
         .await
         .map_err(|_| ExactStopFailure::Failed("agent_runtime_stop_failed".into()))?
     {
