@@ -329,6 +329,76 @@ describe("on macOS, the native side says where the person is, not the box's wind
 	});
 });
 
+describe("a box that its own file window covers whole is shown all the same (#3098)", () => {
+	// macOS tells a page whose window is covered whole that it is not seen.
+	beforeEach(() => {
+		setDesktopPlatform("macos");
+		vi.useFakeTimers();
+	});
+
+	const picker = () => document.querySelector('input[type="file"]') as HTMLInputElement;
+	const openings = () => quickWindow.told.flatMap((intent) => (intent.kind === "opened" ? [intent.opening] : []));
+	const notes = { name: "notes.txt", type: "text/plain", size: 2, arrayBuffer: async () => new Uint8Array([1, 2]).buffer };
+	async function covered() {
+		await shownInFront();
+		fireEvent.change(field(), { target: { value: "See these" } });
+		fireEvent.click(screen.getByRole("button", { name: t("team.composer.attach") }));
+		await becomes("hidden");
+		await wait(5_000);
+	}
+	async function choose() {
+		await act(async () => {
+			fireEvent.change(picker(), { target: { files: [notes] } });
+		});
+		await settleQuickWindow();
+	}
+
+	it("takes the file that is chosen before its page is seen again, in the same showing", async () => {
+		await covered();
+		expect(kinds()).not.toContain("closed");
+		await choose();
+		await becomes("visible");
+		await wait(5_000);
+		expect(quickAsks()).toEqual([
+			expect.objectContaining({ kind: "write", body: "See these" }),
+			expect.objectContaining({ kind: "attach", files: [expect.objectContaining({ fileName: "notes.txt" })] }),
+		]);
+		expect(screen.getByText("notes.txt")).toBeTruthy();
+		expect(new Set(openings())).toEqual(new Set([1]));
+		expect(kinds()).not.toContain("closed");
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		// Hidden after that, it closed.
+		await becomes("hidden");
+		expect(kinds()[kinds().length - 1]).toBe("closed");
+	});
+
+	it("says it closed where it hid with that window open, and is a new showing when it shows again", async () => {
+		await covered();
+		// The native side closes the file window first; the page hears nothing
+		// of the hiding, as it was not seen before it either.
+		fireEvent(picker(), new Event("cancel", { bubbles: true }));
+		await wait(900);
+		expect(kinds()).not.toContain("closed");
+		await wait(200);
+		expect(kinds()[kinds().length - 1]).toBe("closed");
+		await choose();
+		expect(quickAsks().map((ask) => ask.kind)).toEqual(["write"]);
+		await becomes("visible");
+		expect(Math.max(...openings())).toBe(2);
+	});
+
+	it("stays when it is shown again right after it hid with that window open", async () => {
+		await covered();
+		fireEvent(picker(), new Event("cancel", { bubbles: true }));
+		await wait(300);
+		act(() => quickWindow.shown?.());
+		await becomes("visible");
+		await wait(5_000);
+		expect(Math.max(...openings())).toBe(2);
+		expect(kinds()).not.toContain("closed");
+	});
+});
+
 describe("on Linux, a key another program holds system-wide leaves the box open (#3098)", () => {
 	beforeEach(() => {
 		setDesktopPlatform("linux");

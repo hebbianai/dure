@@ -27,6 +27,11 @@ const ANSWER_MS = 2_000;
  * program holds system-wide. On X11 the system reports the focus lost while
  * such a key is down and gives it back at its release. */
 const OTHER_PROGRAMS_KEY_MS = 200;
+/** How long a page that the box's own file window covered waits, once that
+ * window closed, to be seen again: one still unseen then is of a box that hid
+ * with the window open. macOS showed the page again within 70 ms, after it
+ * had told it which files were chosen. */
+const UNCOVERED_MS = 1_000;
 
 /** The quick message box's window (#3098) and the main window, joined: what
  * the box says goes in order, with the state its words were taken from. One
@@ -108,10 +113,19 @@ export function useQuickMessageWindow(me: string): {
 		stopAsking();
 		say({ kind: "closed" });
 	}, [say, stopAsking]);
+	/** The box's own file window covers all of it: macOS then tells the page
+	 * that it is not seen, though the box is shown and waits for the files.
+	 * `closed`: that window closed, and the page waits to be seen again. */
+	const covered = useRef<{ closed?: ReturnType<typeof setTimeout> }>(undefined);
+	const uncover = useCallback(() => {
+		clearTimeout(covered.current?.closed);
+		covered.current = undefined;
+	}, []);
 	/** Linux: a loss of the focus still waited on (`OTHER_PROGRAMS_KEY_MS`). */
 	const losing = useRef<ReturnType<typeof setTimeout>>(undefined);
 	const goHidden = useCallback(() => {
 		hidden.current = true;
+		uncover();
 		// A loss still waited on is told now: left to its timer, it would close
 		// a box shown again in the meantime.
 		if (losing.current !== undefined) {
@@ -127,7 +141,7 @@ export function useQuickMessageWindow(me: string): {
 		// So does one that waits for a file still being read.
 		if (onItsWay()) leaving.current = true;
 		else sayClosed();
-	}, [sayClosed, step, onItsWay]);
+	}, [sayClosed, step, onItsWay, uncover]);
 	/** The Send it hid with is over, sent or not: now it closed. */
 	const left = useCallback(() => {
 		if (leaving.current && !onItsWay()) sayClosed();
@@ -182,6 +196,8 @@ export function useQuickMessageWindow(me: string): {
 		// one that already told of this showing is the box shown again, as is
 		// any word after the box hid.
 		const open = (by: "native" | "page") => {
+			// Shown again before a page that its file window had covered was.
+			if (covered.current?.closed !== undefined) uncover();
 			const left = step({ kind: "shown" });
 			if (hidden.current || toldBy.current[by]) {
 				hidden.current = false;
@@ -243,10 +259,16 @@ export function useQuickMessageWindow(me: string): {
 		// Its file picker takes the window's focus and gives it back. It is
 		// closed once it says what was picked or that nothing was, or once
 		// the page takes a key or a press again.
+		let picking = false;
 		const picker = (event: Event) => {
 			const { target } = event;
 			if (!(target instanceof HTMLInputElement) || target.type !== "file") return;
-			step({ kind: "picker", open: event.type === "click" });
+			picking = event.type === "click";
+			step({ kind: "picker", open: picking });
+			if (!picking && covered.current) {
+				clearTimeout(covered.current.closed);
+				covered.current.closed = setTimeout(unseen, UNCOVERED_MS);
+			}
 			// Linux: a window manager may give the focus to another window
 			// when the picker closes, and leave the box on top without it,
 			// where Esc never reaches it.
@@ -254,20 +276,27 @@ export function useQuickMessageWindow(me: string): {
 				quickMessageTakeFocus().catch((error) => console.warn("[quick-message] could not take the focus back", error));
 			}
 		};
-		const touched = () => step({ kind: "touched" });
+		const touched = () => {
+			picking = false;
+			step({ kind: "touched" });
+		};
 		const pickerEvents = ["click", "change", "cancel"] as const;
 		for (const type of pickerEvents) document.addEventListener(type, picker, true);
 		document.addEventListener("keydown", touched, true);
 		document.addEventListener("pointerdown", touched, true);
-		// Shown with no word from the native side, it says so; hidden, what
-		// was typed goes, then that it closed, and nothing after.
+		// Hidden, what was typed goes, then that it closed, and nothing after.
+		const unseen = () => {
+			now.current.leave();
+			goHidden();
+		};
+		// Shown with no word from the native side, it says so. Under its own
+		// file window it is shown all along.
 		const visibility = () => {
 			if (document.visibilityState === "visible") {
-				open("page");
-			} else {
-				now.current.leave();
-				goHidden();
-			}
+				if (covered.current) uncover();
+				else open("page");
+			} else if (picking) covered.current ??= {};
+			else unseen();
 		};
 		document.addEventListener("visibilitychange", visibility);
 		if (document.visibilityState === "visible") open("page");
@@ -281,9 +310,10 @@ export function useQuickMessageWindow(me: string): {
 			document.removeEventListener("keydown", touched, true);
 			document.removeEventListener("pointerdown", touched, true);
 			document.removeEventListener("visibilitychange", visibility);
+			uncover();
 			stopAsking();
 		};
-	}, [say, goHidden, left, step, stopAsking, onItsWay]);
+	}, [say, goHidden, left, step, stopAsking, onItsWay, uncover]);
 
 	const taking = useCallback(
 		(on: boolean) => {
