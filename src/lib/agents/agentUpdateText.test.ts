@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { AgentUpdateWaitReason } from "@/lib/agents/agentUpdate";
 import type { AgentUpdateRow } from "@/lib/agents/agentUpdateRun";
 import {
@@ -8,8 +8,11 @@ import {
 	agentUpdateStatusText,
 } from "@/lib/agents/agentUpdateText";
 import { sentences, t } from "@/lib/i18n";
+import { useStore } from "@/store";
 
 const versions = { from: "0.2.142", to: "0.2.150" };
+
+afterEach(() => useStore.setState({ accounts: [] }));
 
 describe("Update agents texts", () => {
 	it("says when a restarted agent wasn't told to start its background work again", () => {
@@ -114,6 +117,45 @@ describe("Update agents texts", () => {
 		expect(
 			agentUpdateRowText({ kind: "start_failed", cause: "sign_in" }, versions),
 		).toBe(`${stopped} ${t("agents.chat.runtimeRepair.signInCause")}`);
+		// The check of its account's folder its login failed, in words (#2662).
+		expect(
+			agentUpdateRowText(
+				{
+					kind: "start_failed",
+					cause: "sign_in",
+					check: "credential_overlay_unwritable",
+				},
+				versions,
+			),
+		).toBe(
+			`${stopped} ${t("agents.chat.runtimeRepair.checkCause", {
+				check: t("agents.accountCheck.unwritable"),
+			})}`,
+		);
+		// With the account it ran on, by the name this app lists it under; the
+		// plain ending, since its button is Start again and an earlier switch
+		// may have parked it.
+		useStore.setState({
+			accounts: [
+				{ id: "work", provider: "codex", name: "Work", dir: "/a/work" },
+			],
+		});
+		expect(
+			agentUpdateRowText(
+				{
+					kind: "start_failed",
+					cause: "sign_in",
+					check: "credential_overlay_unwritable",
+					account: "work",
+				},
+				versions,
+			),
+		).toBe(
+			`${stopped} ${t("agents.chat.runtimeRepair.checkCauseNamed", {
+				account: "Work",
+				check: t("agents.accountCheck.unwritable"),
+			})}`,
+		);
 		expect(
 			agentUpdateRowText({ kind: "start_failed", cause: "start" }, versions),
 		).toBe(`${stopped} ${t("agents.chat.runtimeRepair.startCause")}`);

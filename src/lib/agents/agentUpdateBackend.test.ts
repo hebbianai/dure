@@ -70,6 +70,7 @@ const parked = (failureKind: string) =>
 		operationId: "operation-1",
 		failureKind,
 		providerCode: "exit_1",
+		targetExecutionProfile: { kind: "provider_default" },
 	});
 const busy = (reasonCode: string) =>
 	new DureAgentRuntimeSourceActiveError(
@@ -412,6 +413,8 @@ describe("Start again", () => {
 			operationId: "operation-1",
 			failureKind: "launch_failed",
 			providerCode: "exit_1",
+			// On the provider's own login (#2662).
+			account: null,
 			routeAuthority,
 		});
 	});

@@ -604,6 +604,39 @@ describe("afterRestart", () => {
 			kind: "start_failed",
 			cause: "sign_in",
 		});
+		// A login that can't be used names the check of its folder, when the
+		// app words it, and the account it ran on; a stale one doesn't (#2662).
+		const checked = (failureKind: string, failureCheck: string) =>
+			afterRestart(
+				observed({
+					state: "repair_required",
+					failureKind,
+					failureCheck,
+					targetExecutionProfile: {
+						kind: "credential_reference",
+						reference_id: "work",
+						credential_generation: "generation-1",
+					},
+				}),
+				4,
+				"",
+			);
+		expect(
+			checked("credential_unavailable", "credential_overlay_unwritable"),
+		).toEqual({
+			kind: "start_failed",
+			cause: "sign_in",
+			check: "credential_overlay_unwritable",
+			account: "work",
+		});
+		for (const [kind, check] of [
+			["credential_unavailable", "credential_overlay_new_check"],
+			["credential_stale", "credential_overlay_unwritable"],
+		])
+			expect(checked(kind, check)).toEqual({
+				kind: "start_failed",
+				cause: "sign_in",
+			});
 		expect(parked("launch_failed")).toEqual({
 			kind: "start_failed",
 			cause: "start",

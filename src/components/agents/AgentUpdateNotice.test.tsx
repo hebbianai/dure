@@ -411,6 +411,33 @@ describe("Update agents", () => {
 		).toBeNull();
 	});
 
+	it("offers no Start again for an agent whose sign-in file stops every start (#2662)", async () => {
+		seed(["Builder", "Reviewer"]);
+		vi.mocked(agentUpdateBackend.update).mockResolvedValueOnce({
+			kind: "start_failed",
+			cause: "sign_in",
+			check: "credential_file_untrusted",
+		});
+		renderCorner();
+		fireEvent.click(
+			await screen.findByRole("button", { name: t("agents.update.open") }),
+		);
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: t("agents.update.startMany", { count: 2 }),
+			}),
+		);
+
+		expect(
+			await screen.findByText(t("agents.accountCheck.signInFile"), {
+				exact: false,
+			}),
+		).toBeTruthy();
+		expect(
+			screen.queryByRole("button", { name: t("agents.update.startAgain") }),
+		).toBeNull();
+	});
+
 	it("offers no Start again for an agent Dure can't restart", async () => {
 		seed(["Builder", "Reviewer"]);
 		vi.mocked(agentUpdateBackend.update).mockResolvedValueOnce({

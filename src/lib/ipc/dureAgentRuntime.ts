@@ -848,6 +848,10 @@ function parseInspectResult(
 			targetExecutionProfile: executionProfile,
 			failureKind: failure!.kind as DureAgentRuntimeTargetFailureKindV1,
 			providerCode: failure!.providerCode as string,
+			...(typeof failure!.check === "string" &&
+			PROVIDER_DIAGNOSTIC_CODE.test(failure!.check)
+				? { failureCheck: failure!.check }
+				: {}),
 			...common,
 		} as const;
 		return {

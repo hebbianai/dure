@@ -46,12 +46,19 @@ describe("why an account switch did not happen (#2046)", () => {
 		t("agents.accountSwitch.unchanged", { reason });
 	const stopped = (reason: string) =>
 		t("agents.accountSwitch.stopped", { reason });
+	// Parked on the account the switch was to, as the backend reads it.
+	const target = {
+		kind: "credential_reference",
+		reference_id: "work",
+		credential_generation: "generation-1",
+	} as const;
 	const parked = (providerCode: string, failureKind = "runtime_unavailable") =>
 		inspect.mockResolvedValue({
 			state: "repair_required",
 			operationId: "operation-1",
 			failureKind,
 			providerCode,
+			targetExecutionProfile: target,
 		});
 
 	beforeEach(() => {
@@ -132,6 +139,24 @@ describe("why an account switch did not happen (#2046)", () => {
 		parked("provider_credential_profile_unavailable", "credential_unavailable");
 		expect(await sentence(refused("agent_runtime_repair_required"))).toBe(
 			stopped(t("agents.chat.runtimeRepair.signInCause")),
+		);
+		// The check of the new account's folder its login failed, naming the
+		// account and ending in switching again (#2662).
+		inspect.mockResolvedValue({
+			state: "repair_required",
+			operationId: "operation-1",
+			failureKind: "credential_unavailable",
+			providerCode: "provider_credential_profile_unavailable",
+			failureCheck: "credential_overlay_wrong_type",
+			targetExecutionProfile: target,
+		});
+		expect(await sentence(refused("agent_runtime_repair_required"))).toBe(
+			stopped(
+				t("agents.chat.runtimeRepair.checkCauseNamed", {
+					account: "Work",
+					check: t("agents.parkedCheck.switch.ownEntries"),
+				}),
+			),
 		);
 		// Also when the backend can't be asked why.
 		inspect.mockRejectedValue(new Error("gone"));

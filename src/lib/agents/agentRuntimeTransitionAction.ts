@@ -26,7 +26,7 @@ import {
 import {
 	type AgentRuntimeRepair,
 	agentRuntimeRepair,
-	agentRuntimeRepairChange,
+	agentRuntimeRepairIntent,
 } from "@/lib/agents/agentRuntimeRepair";
 import { createAgentRuntimeRepairCredentialPreparation } from "@/lib/agents/agentRuntimeRepairCredentialPreparation";
 import {
@@ -561,23 +561,24 @@ function beginRepairObservation(agentId: string) {
 			recordAgentRuntimeRepair(agentId, undefined);
 			return;
 		}
-		// The same change read again keeps the name its intent gave it.
+		// The same change read again keeps what its intent said of it.
 		const known = useStore.getState().agentRuntimeRepair[agentId];
 		if (
 			known?.operationId === repair.operationId &&
 			known.change !== undefined &&
 			known.change !== "unknown"
 		) {
-			recordAgentRuntimeRepair(agentId, { ...repair, change: known.change });
+			const { change, from } = known;
+			recordAgentRuntimeRepair(agentId, { ...repair, change, from });
 			return;
 		}
 		void createDureAgentRuntimeClient({
 			profileId: observation.backendProfileId,
 		})
 			.inspectTransitionIntent(observation)
-			.then(agentRuntimeRepairChange, () => "unknown" as const)
-			.then((change) => {
-				if (newest()) recordAgentRuntimeRepair(agentId, { ...repair, change });
+			.then(agentRuntimeRepairIntent, () => ({ change: "unknown" as const }))
+			.then((intent) => {
+				if (newest()) recordAgentRuntimeRepair(agentId, { ...repair, ...intent });
 			});
 	};
 }
