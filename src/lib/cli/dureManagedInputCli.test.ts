@@ -368,7 +368,7 @@ describe.skipIf(process.platform === "win32")(
 			);
 			// The one tool past a dialog is named with its condition.
 			expect(result.stderr).toContain(
-				"To answer a dialog for the user, when they asked you to, use dure send-keys --ignore-draft.",
+				"To answer a dialog for the user, when they asked you to, use dure send-keys --ignore-draft, but never at a question whether to trust a folder.",
 			);
 			expect(result.stderr).not.toContain("presses Enter");
 			expect(commandInputCalls(fx.hmuxLog)).toHaveLength(1);
