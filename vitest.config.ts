@@ -9,6 +9,7 @@ import {
   SLOW_SCRIPT_TEST_PATHS,
 } from "./scripts/lib/script-test-projects.mjs";
 
+const SCRIPT_SETUP = ["./scripts/vitest-setup.mjs"];
 const EXCLUDE = ["**/.worktrees/**", "**/.claude-worktrees/**"];
 
 export default defineConfig({
@@ -71,6 +72,7 @@ export default defineConfig({
         extends: true,
         test: {
           name: "scripts",
+          setupFiles: SCRIPT_SETUP,
           include: ["scripts/**/*.test.mjs"],
           exclude: [
             ...EXCLUDE,
@@ -87,6 +89,7 @@ export default defineConfig({
         extends: true,
         test: {
           name: "scripts-slow",
+          setupFiles: SCRIPT_SETUP,
           include: SLOW_SCRIPT_TEST_PATHS,
           exclude: EXCLUDE,
           testTimeout: 60_000,
@@ -97,6 +100,7 @@ export default defineConfig({
         extends: true,
         test: {
           name: "scripts-deadline",
+          setupFiles: SCRIPT_SETUP,
           include: DEADLINE_SENSITIVE_PROCESS_TEST_PATHS,
           exclude: EXCLUDE,
           // These suites assert user-visible 1.5-2.5s deadlines. Run one file
@@ -111,6 +115,7 @@ export default defineConfig({
         extends: true,
         test: {
           name: "scripts-process",
+          setupFiles: SCRIPT_SETUP,
           include: PROCESS_FIXTURE_TEST_PATHS,
           exclude: EXCLUDE,
           // Each file already bounds its own useful concurrency. The script
