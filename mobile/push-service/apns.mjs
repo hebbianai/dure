@@ -17,7 +17,9 @@ const BODY = {
   done: "notifications.push.doneBody",
   input: "notifications.push.inputBody",
   message: "notifications.push.messageBody",
+  failure: "notifications.push.failureBody",
 };
+export const ALERT_KINDS = Object.freeze(Object.keys(BODY));
 /** A message that names no agent came from a command (`dure notify` outside one). */
 const COMMAND_MESSAGE_BODY = "notifications.push.commandMessageBody";
 /** 400 reasons that mean the token can never be delivered in that environment. */

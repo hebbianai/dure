@@ -102,7 +102,7 @@ Until a request is proven to come from the bound key, every refusal is a bare
 | `429 rate_limited` (with `Retry-After`), `429 busy` | A limit below, or 16 deliveries in flight. |
 | `502 unavailable`, `503 unavailable`, `503 capacity` | APNs failed, the binding could not be written, or the store is full. |
 
-`GET /health` answers `{"status":"ready","api":[1,2],"kinds":["approval","done","input","message"],"messagesPerPhonePerDay":100}`,
+`GET /health` answers `{"status":"ready","api":[1,2],"kinds":["approval","done","input","message","failure"],"messagesPerPhonePerDay":100}`,
 with `api` `[2]` once the allowlist is unset. Fly's check reads only the status
 code.
 
@@ -117,6 +117,7 @@ agent:
 | --- | --- | --- | --- |
 | `approval` | An agent is waiting for your approval. | `approval` (`attentionId`, `terminalEpoch`) | `dure.request` |
 | `done` | An agent finished its turn. | `reply` (`terminalEpoch`) | `dure.reply` |
+| `failure` | An agent's turn failed. | none | none |
 | `input` | An agent is waiting for your answer. | none | none |
 | `message` | An agent sent you a message. | `notice` | none |
 
