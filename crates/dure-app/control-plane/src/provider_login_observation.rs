@@ -40,7 +40,19 @@ pub(crate) struct ProviderLoginObservationV1 {
     pub(crate) signed_in: Option<bool>,
 }
 
+pub(crate) type MoveWindow<'a> = (&'a LaunchLimit, &'a [Option<String>]);
+
 impl ProviderLoginObservationV1 {
+    /// A recovery group alone cannot identify the provider's ambient login.
+    pub(crate) fn allows_alternative(&self, source: &dure_app::AgentExecutionProfileV1) -> bool {
+        self.signed_in != Some(false)
+            && (!matches!(source, dure_app::AgentExecutionProfileV1::ProviderDefault)
+                || self
+                    .organization
+                    .as_ref()
+                    .is_some_and(|org| org.kind.is_some() && org.plan.is_some()))
+    }
+
     /// How full the login's limiting window was at its latest reading, and
     /// when that reading was captured. `None` without a reading.
     pub(crate) fn limit_reading(&self) -> Option<(Option<f64>, i64)> {
@@ -127,9 +139,52 @@ impl ProviderLoginObservationV1 {
             .max_by_key(|limit| limit.resets_at_ms)
     }
 
+    /// A general reading cannot stand in for a missing model or group
+    /// reading. Rank the fullest applicable window by the oldest evidence.
+    pub(crate) fn move_window(
+        &self,
+        limit: &LaunchLimit,
+        models: &[Option<String>],
+    ) -> Option<UsageWindowV1> {
+        let usage = &self.usage;
+        let mut room = match &limit.identity {
+            Some(("model", name)) => usage.model_weekly.iter().find(|m| m.model == *name)?.window,
+            Some(("group", name)) => {
+                usage
+                    .group_windows
+                    .iter()
+                    .find(|g| g.group == *name && g.window == limit.window)?
+                    .usage
+            }
+            None if limit.window == "weekly" => usage.weekly?,
+            None if limit.window == "5h" => usage.five_hour?,
+            _ => return None,
+        };
+        for model in models {
+            if let Some(("group", name)) = &limit.identity
+                && self.quota_group(model.as_deref()) != Some(name.as_str())
+            {
+                return None;
+            }
+            for window in self.launch_windows(model.as_deref()) {
+                room.used_percent = room.used_percent.max(window.used_percent);
+                room.captured_at_ms = room.captured_at_ms.min(window.captured_at_ms);
+            }
+        }
+        Some(room)
+    }
+
     /// The fullest window that applies to this launch. A model's own
     /// reading must never become the recovery reading for the whole login.
     pub(crate) fn launch_window(&self, model: Option<&str>) -> Option<UsageWindowV1> {
+        self.launch_windows(model)
+            .max_by(|left, right| left.used_percent.total_cmp(&right.used_percent))
+    }
+
+    fn launch_windows<'a>(
+        &'a self,
+        model: Option<&'a str>,
+    ) -> impl Iterator<Item = UsageWindowV1> + 'a {
         let group = self.quota_group(model);
         // Include a full general window even when the login could keep
         // working on paid overage. It has no included room for a new Run.
@@ -137,10 +192,9 @@ impl ProviderLoginObservationV1 {
             .into_iter()
             .flatten()
             .chain(self.model_windows(model).map(|limited| limited.window))
-            .chain(self.usage.group_windows.iter().filter_map(|window| {
+            .chain(self.usage.group_windows.iter().filter_map(move |window| {
                 (Some(window.group.as_str()) == group).then_some(window.usage)
             }))
-            .max_by(|left, right| left.used_percent.total_cmp(&right.used_percent))
     }
 }
 

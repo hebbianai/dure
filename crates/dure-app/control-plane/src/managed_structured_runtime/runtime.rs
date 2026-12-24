@@ -1,5 +1,6 @@
 use super::*;
 use crate::managed_launch_left::LaunchLeft;
+use crate::provider_credential_profile::native_provider_state_environment;
 use cloud::require_local;
 
 impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainStore> {
@@ -9,7 +10,23 @@ impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainS
         execution_profile: &'a AgentExecutionProfileV1,
         within: std::time::Duration,
     ) -> StructuredProviderRuntimeFuture<'a, bool> {
-        Box::pin(self.confirm_login(provider_id, execution_profile, within))
+        Box::pin(async move {
+            let kind = self.configuration.provider.kind;
+            if kind != ManagedProviderKind::Codex {
+                return Ok(false);
+            }
+            // A preview must not prepare shared files in the account.
+            let login = self
+                .credential_profiles
+                .resolve(provider_id, execution_profile)
+                .await
+                .map_err(map_credential_error)?;
+            let env = native_provider_state_environment(provider_id, login.as_ref())
+                .map_err(map_credential_error)?;
+            let target =
+                prepared_provider_credential_from_environment(kind, execution_profile, env)?;
+            self.probe_login(target, within).await
+        })
     }
 
     fn cloud_preflight(&self) -> StructuredProviderRuntimeFuture<'_, ()> {

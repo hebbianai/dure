@@ -387,7 +387,7 @@ pub(crate) async fn invoke(
             // acted on. A list of its own, since clients read each wait's
             // keys exactly; an older client ignores it.
             let limits_reached = state.native_limits.reached(observed_at_ms);
-            Ok(json!({
+            let mut response = json!({
                 "schemaVersion": 1,
                 "waits": waits,
                 "limitNotices": state.phone_hub.notices.subscribers() > 0,
@@ -396,7 +396,12 @@ pub(crate) async fn invoke(
                 "pinned": pinned,
                 "kept": kept,
                 "limitsReached": limits_reached,
-            }))
+            });
+            let offers = state.limit_moves.list(state, observed_at_ms).await;
+            if !offers.is_empty() {
+                response["limitMoves"] = json!(offers);
+            }
+            Ok(response)
         }
         _ => Err("provider_recovery_operation_unsupported".into()),
     }

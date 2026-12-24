@@ -503,6 +503,37 @@ fn turn(status: &str) -> Value {
     })
 }
 
+#[tokio::test]
+async fn a_login_preview_leaves_the_account_files_alone() {
+    let fixture = fixture(None, "idle").await;
+    let home = fixture._root.path().join("home");
+    let account = home.join("accounts/codex-a");
+    let marker = account.join(".dure-profile-generation-v1");
+    fs::write(&marker, format!("{}\n", generation('1'))).unwrap();
+    fs::set_permissions(marker, fs::Permissions::from_mode(0o600)).unwrap();
+    owner_directory(&home.join(".codex"));
+    fs::write(home.join(".codex/config.toml"), "# shared").unwrap();
+    let files = || {
+        fs::read_dir(&account)
+            .unwrap()
+            .map(|f| f.unwrap().file_name())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let before = files();
+    let binding = &fixture.binding;
+    let confirmed = fixture
+        .manager
+        .confirm_login(
+            &binding.provider_id,
+            &binding.execution_profile,
+            crate::codex_structured_connection::SWITCH_LOGIN_PROBE,
+        )
+        .await
+        .unwrap();
+    assert!(!confirmed, "the fixture executable gives no answer");
+    assert_eq!(files(), before);
+}
+
 /// A switch to another login stops the driver of a Chat whose own login
 /// failed as `case` says, and asks that login nothing: no `account/read`
 /// beyond the one that found a signed-out Codex, no `model/list`, which a
