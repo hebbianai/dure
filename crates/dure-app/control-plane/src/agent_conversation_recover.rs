@@ -43,7 +43,7 @@ pub(super) async fn recover(
         .resolve(&selection.provider_id)
         .ok_or(AgentConversationApiErrorV1::RuntimeUnavailable)?;
 
-    if let Err(error) = runtime.attach_existing(&selection, &expected).await {
+    if let Err(error) = runtime.resume_existing(&selection, &expected).await {
         crate::agent_runtime_recovery::keep_refusal(state, &expected, &error).await;
         if error.kind.is_login_failure() {
             // A manual Resume can turn a park into a timed login check

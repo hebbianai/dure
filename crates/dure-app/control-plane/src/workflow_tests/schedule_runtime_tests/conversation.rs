@@ -109,7 +109,7 @@ async fn conversation_state_names_work_questions_failures_and_idle() {
             attention: ConversationAttention::None,
             quiescent: true,
             last_activity_ms: chat.binding.updated_at_ms,
-            login_wait: None,
+            person_wait: None,
         }
     );
 
@@ -171,9 +171,10 @@ async fn queued_input_behind_a_failed_login_waits_on_that_error() {
         .await
         .unwrap();
     let login = || {
-        Some(crate::runtime_login_failures::LoginFailure {
+        Some(crate::runtime_login_failures::ReattachFailure {
             reason_code: "managed_provider_credential_unavailable".into(),
             check: None,
+            waits_for: crate::runtime_login_failures::WaitsFor::Login,
         })
     };
     let mut queued = idle.clone();
@@ -186,15 +187,16 @@ async fn queued_input_behind_a_failed_login_waits_on_that_error() {
     let before = ConversationActivity::from_page(&queued);
     assert!(before.working && !before.quiescent);
 
-    let waiting = before.clone().waiting_on_login(&queued, login());
+    let waiting = before.clone().waiting_on_person(&queued, login());
     assert_eq!(
         waiting,
         ConversationActivity {
             working: false,
             attention: ConversationAttention::Error,
-            login_wait: Some(crate::runtime_login_failures::LoginWait {
+            person_wait: Some(crate::runtime_login_failures::PersonWait {
                 reason_code: "managed_provider_credential_unavailable".into(),
                 check: None,
+                waits_for: crate::runtime_login_failures::WaitsFor::Login,
                 attention_id: "login:managed_provider_credential_unavailable:message-2".into(),
             }),
             ..before.clone()
@@ -214,17 +216,17 @@ async fn queued_input_behind_a_failed_login_waits_on_that_error() {
         })
     );
     // Without the failure, or without input that waits, nothing changes.
-    assert_eq!(before.clone().waiting_on_login(&queued, None), before);
+    assert_eq!(before.clone().waiting_on_person(&queued, None), before);
     assert_eq!(
-        ConversationActivity::from_page(&idle).waiting_on_login(&idle, login()),
+        ConversationActivity::from_page(&idle).waiting_on_person(&idle, login()),
         ConversationActivity::from_page(&idle)
     );
     // A person's question still outranks it.
     let mut asking = queued;
     asking.pending_requests = vec![pending(AgentPendingRequestKindV1::Question, &chat.binding)];
-    let asked = ConversationActivity::from_page(&asking).waiting_on_login(&asking, login());
+    let asked = ConversationActivity::from_page(&asking).waiting_on_person(&asking, login());
     assert_eq!(
-        (asked.working, asked.attention, asked.login_wait),
+        (asked.working, asked.attention, asked.person_wait),
         (false, ConversationAttention::InputRequired, None)
     );
 }

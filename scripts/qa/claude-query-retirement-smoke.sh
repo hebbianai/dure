@@ -27,7 +27,8 @@ cargo build --locked --manifest-path crates/dure-app/Cargo.toml \
 for test in \
   query_retirement_is_durable_before_an_exact_hmux_stop_refusal \
   dead_attached_query_retires_by_absence_proof \
-  failed_published_target_parks_until_the_next_explicit_open
+  failed_published_target_parks_until_the_next_explicit_open \
+  failed_published_target_parks_until_the_next_resume
 do
   DURE_NODE_BIN="$node_bin" \
   DURE_HMUX_RUNTIME_BIN="$hmux_target_root/debug/hmux-runtime" \

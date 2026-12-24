@@ -18,6 +18,7 @@ use crate::ServiceState;
 use crate::agent_runtime_close_apply::CloseDriveOutcome;
 use crate::agent_runtime_projection::{self, AgentRuntimeObservedV1};
 use crate::agent_runtime_transition_apply::TransitionDriveOutcome;
+use crate::runtime_login_failures::WaitsFor;
 use crate::structured_provider_runtime::{
     StructuredProviderRuntimeErrorKindV1, StructuredProviderRuntimeErrorV1,
 };
@@ -153,13 +154,28 @@ pub(crate) async fn keep_refusal(
     if let Some(failed) = refused.failed_relaunch.as_deref() {
         requests.hold(&asked.agent_id, failed.clone(), Retry::Resume);
         record_failed_restart(state, asked, failed, refused).await;
+        // The store holds the binding the failed relaunch wrote.
+        if let Some(binding) = stable_structured_binding(state, &asked.agent_id)
+            .await
+            .filter(|binding| &binding.runtime == failed)
+        {
+            keep_park(state, &binding, refused, WaitsFor::Resume).await;
+        }
         return true;
     }
     match refused.kind {
-        // An unrelated durable refusal keeps its own recovery policy.
+        // An unrelated durable refusal keeps its own recovery policy. Its
+        // timed retry may not clear it, so input queued for it waits on a
+        // person too, unless it is the start hold, which ends by itself
+        // (#3099).
         Kind::ExplicitRecoveryRequired
             if !matches!(requests.retry(asked), Some(Retry::Resume | Retry::Once)) =>
         {
+            // A relaunch the attach tried may have written the binding it
+            // refused, as Claude's does before its host attach.
+            if let Some(binding) = stable_structured_binding(state, &asked.agent_id).await {
+                keep_park(state, &binding, refused, WaitsFor::Person { retried: true }).await;
+            }
             return true;
         }
         Kind::ExplicitRecoveryRequired
@@ -178,7 +194,16 @@ pub(crate) async fn keep_refusal(
         Err(_) => asked.clone(),
     };
     if !refused.kind.is_login_failure() {
-        requests.hold(&asked.agent_id, binding.runtime, Retry::Resume);
+        requests.hold(&asked.agent_id, binding.runtime.clone(), Retry::Resume);
+        // A Resume repeats an explicit recovery or an invalid request: no
+        // step is known to start it again (#3870).
+        let waits_for = match refused.kind {
+            Kind::ExplicitRecoveryRequired | Kind::RequestInvalid => {
+                WaitsFor::Person { retried: false }
+            }
+            _ => WaitsFor::Resume,
+        };
+        keep_park(state, &binding, refused, waits_for).await;
         return true;
     }
     // Signing in again needs no explicit Resume (#670). A failed login
@@ -199,6 +224,49 @@ pub(crate) async fn keep_refusal(
             .await;
     }
     true
+}
+
+/// Keeps that only a person can start `binding`'s runtime again after its
+/// refusal, so input queued for it waits on that person (#2662), as
+/// `waits_for` says, and tells the conversation's readers when that is new.
+/// It writes nothing to the conversation: a session exit there would end an
+/// active goal and read as an ended provider to every other reader, for a
+/// runtime a later attach of the same generation may take again. The start
+/// hold is no such refusal: it ends by itself (#3099), and its own session
+/// exit says so.
+async fn keep_park(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    refused: &StructuredProviderRuntimeErrorV1,
+    waits_for: WaitsFor,
+) {
+    if refused.code == crate::launch_failures::STARTS_FAILED {
+        return;
+    }
+    if state
+        .agent_conversation_runtimes
+        .keep_park(binding, &refused.code, waits_for)
+    {
+        let _ = state
+            .agent_conversations
+            .publish_recovery_change(&binding.agent_id)
+            .await;
+    }
+}
+
+/// The Agent's structured binding, as the store holds it under the Agent
+/// operation lock.
+async fn stable_structured_binding(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+) -> Option<AgentInteractionBindingV1> {
+    match agent_runtime_projection::read_locked(state, agent_id).await {
+        Ok(AgentRuntimeObservedV1::Stable { authority, .. }) => match *authority {
+            AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => Some(binding),
+            AgentRuntimeBindingAuthorityV1::NativeCli { .. } => None,
+        },
+        _ => None,
+    }
 }
 
 /// The check of the account's folder a login that can't be used failed, as

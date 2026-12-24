@@ -13,8 +13,10 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use dure_app::AgentInteractionSessionIdV1;
+use dure_app::{AgentInteractionBindingV1, AgentInteractionSessionIdV1, AgentTimelineStore};
 use tokio::time::{Duration, Instant};
+
+use crate::agent_conversation::AgentConversationService;
 
 /// New runtimes in a row that may fail to start before the conversation gets
 /// no more for [`FAILED_STARTS_HOLD`].
@@ -33,10 +35,13 @@ const FAILED_ATTACH_KEEP: Duration = Duration::from_secs(15 * 60);
 
 /// The reason the session row gives once a conversation's new runtimes
 /// stopped starting.
-pub(crate) const STARTS_FAILED_REASON: &str = "runtime_start_failed";
+const STARTS_FAILED_REASON: &str = "runtime_start_failed";
+
+/// The refusal of a start the hold keeps back, whichever provider's.
+pub(crate) const STARTS_FAILED: &str = "managed_provider_starts_failed";
 
 #[derive(Default)]
-pub(super) struct LaunchFailures {
+pub(crate) struct LaunchFailures {
     starts: Mutex<BTreeMap<AgentInteractionSessionIdV1, FailedStarts>>,
     /// The running provider, by its runtime generation, whose attaches were
     /// refused, and since when.
@@ -58,7 +63,7 @@ impl FailedStarts {
 impl LaunchFailures {
     /// Counts a new runtime of `session` that failed to start. True once it
     /// is the [`MAX_FAILED_STARTS`]th in a row: the conversation is held.
-    pub(super) fn start_failed(&self, session: &AgentInteractionSessionIdV1) -> bool {
+    fn start_failed(&self, session: &AgentInteractionSessionIdV1) -> bool {
         let Ok(mut starts) = self.starts.lock() else {
             return false;
         };
@@ -76,8 +81,31 @@ impl LaunchFailures {
         failed.count >= MAX_FAILED_STARTS
     }
 
+    /// [`Self::start_failed`] of `binding`'s conversation, ending its session
+    /// in the conversation once that holds it.
+    pub(crate) async fn record_failed_start<S>(
+        &self,
+        conversations: &AgentConversationService<S>,
+        binding: &AgentInteractionBindingV1,
+    ) -> bool
+    where
+        S: AgentTimelineStore + 'static,
+    {
+        if !self.start_failed(&binding.interaction_session_id) {
+            return false;
+        }
+        let _ = conversations
+            .record_session_ended(
+                &binding.interaction_session_id,
+                &binding.runtime,
+                STARTS_FAILED_REASON,
+            )
+            .await;
+        true
+    }
+
     /// Whether no new runtime of `session` starts now.
-    pub(super) fn held(&self, session: &AgentInteractionSessionIdV1) -> bool {
+    pub(crate) fn held(&self, session: &AgentInteractionSessionIdV1) -> bool {
         self.starts.lock().is_ok_and(|starts| {
             starts
                 .get(session)
@@ -88,7 +116,7 @@ impl LaunchFailures {
     /// An attach to `session`'s running provider of runtime `generation`
     /// was refused. True while it keeps running: for [`FAILED_ATTACH_KEEP`]
     /// since its first refused attach.
-    pub(super) fn keeps_running(
+    pub(crate) fn keeps_running(
         &self,
         session: &AgentInteractionSessionIdV1,
         generation: &str,
@@ -108,7 +136,7 @@ impl LaunchFailures {
     }
 
     /// A runtime of `session` started or was attached.
-    pub(super) fn ready(&self, session: &AgentInteractionSessionIdV1) {
+    pub(crate) fn ready(&self, session: &AgentInteractionSessionIdV1) {
         if let Ok(mut starts) = self.starts.lock() {
             starts.remove(session);
         }
