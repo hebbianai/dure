@@ -169,7 +169,7 @@ function NewComposer({
 		attachments.take(files);
 	});
 	// Keep the meter’s warning even on a backend without account previews.
-	const blocked = state.offline || (state.limited && (!state.choices.accountId || Boolean(state.choices.cloud)));
+	const blocked = state.offline || (state.limited && !state.choices.accountChoice);
 	const cannotStart = !state.attempt && (Boolean(problem) || blocked || state.environments?.loading);
 	const submit = async () => {
 		const current = draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT);

@@ -2,7 +2,7 @@
 //! execution profile belongs in the plan, exactly as for an explicit pick.
 use dure_app::{
     AgentExecutionProfileV1, AgentSpawnJournalReceiptV1, AgentSpawnPreviewIntentV1,
-    ProviderRecoveryStore,
+    AgentSpawnWorktreePolicyV1, ProviderRecoveryStore,
 };
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +31,7 @@ pub(super) async fn choose(
     request: &mut AgentSpawnPreviewIntentV1,
     choice: Choice,
     existing: Option<&AgentSpawnJournalReceiptV1>,
+    root: &std::path::Path,
 ) -> Option<Notice> {
     let source = &request.execution_profile;
     if let Some(receipt) = existing {
@@ -38,13 +39,22 @@ pub(super) async fn choose(
         if choice == Choice::AppSelected
             && planned.provider_id == request.provider_id
             && planned.execution_profile.reference_id() != source.reference_id()
-            && matches!(
-                planned.execution_profile,
-                AgentExecutionProfileV1::CredentialReference {
-                    credential_generation: Some(_),
-                    ..
+            && !matches!(
+                request.worktree,
+                AgentSpawnWorktreePolicyV1::Cloud {
+                    environment_id: Some(_)
                 }
             )
+            && match &planned.execution_profile {
+                AgentExecutionProfileV1::CredentialReference {
+                    credential_generation,
+                    ..
+                } => credential_generation.is_some(),
+                // A registered source opts into v2 only on a cloud start.
+                AgentExecutionProfileV1::ProviderDefault => {
+                    matches!(request.worktree, AgentSpawnWorktreePolicyV1::Cloud { .. })
+                }
+            }
         {
             request.execution_profile = planned.execution_profile.clone();
             return Some(Notice::Planned);
@@ -57,12 +67,18 @@ pub(super) async fn choose(
         .observe_profile_login(&request.provider_id, source, now)
         .await?;
     let limit = login.launch_limit(model, now)?;
-    if existing.is_none() && login.signed_in != Some(false) {
+    // A recovery group alone cannot identify the provider's ambient login.
+    let known_source = !matches!(source, AgentExecutionProfileV1::ProviderDefault)
+        || login
+            .organization
+            .as_ref()
+            .is_some_and(|org| org.kind.is_some() && org.plan.is_some());
+    if existing.is_none() && known_source && login.signed_in != Some(false) {
         // Leave room for preview's own login check. Failure to establish
         // another login is never a reason to refuse the chosen one.
         if let Ok(Some(profile)) = tokio::time::timeout(
             std::time::Duration::from_millis(650),
-            alternative(state, request, model, now),
+            alternative(state, request, model, now, root),
         )
         .await
         {
@@ -81,14 +97,24 @@ pub(super) async fn choose(
     })
 }
 
-async fn alternative(
+pub(crate) async fn alternative(
     state: &ServiceState,
     request: &AgentSpawnPreviewIntentV1,
     model: Option<&str>,
     now: i64,
+    root: &std::path::Path,
 ) -> Option<AgentExecutionProfileV1> {
     let provider = &request.provider_id;
     let source = &request.execution_profile;
+    let cloud = matches!(request.worktree, AgentSpawnWorktreePolicyV1::Cloud { .. });
+    // An environment ID belongs to the original login. The published
+    // catalog cannot prove that another login's default serves this repo.
+    // Only the checkout-based runtime verifies the repo in cloud preflight.
+    if let AgentSpawnWorktreePolicyV1::Cloud { environment_id } = &request.worktree
+        && (environment_id.is_some() || provider.as_str() != "claude")
+    {
+        return None;
+    }
     let policy = state
         .store
         .provider_recovery_policy(provider)
@@ -108,11 +134,23 @@ async fn alternative(
         .await
         .ok()?
     {
+        let target = account.execution_profile();
+        if cloud {
+            // Read the candidate's own trust before any launch preparation.
+            // Preparing a profile synchronizes shared provider state.
+            let credential = state
+                .credential_profiles
+                .resolve(provider, &target)
+                .await
+                .ok()??;
+            crate::claude_structured_runtime::cloud::trusted(root, Some(credential.directory()))
+                .await
+                .ok()?;
+        }
         let observed = state
             .credential_profiles
             .observe_registered_logins(provider, std::slice::from_ref(&account.profile), None, now)
             .await;
-        let target = account.execution_profile();
         let signed_in = match observed.first() {
             Some(login) if login.signed_in.is_some() => login.confirmed,
             // Some providers can only answer through the runtime's own

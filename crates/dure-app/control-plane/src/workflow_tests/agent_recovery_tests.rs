@@ -78,6 +78,10 @@ impl RecoveryRuntime {
 }
 
 impl StructuredProviderRuntime for RecoveryRuntime {
+    fn cloud_preflight(&self) -> StructuredProviderRuntimeFuture<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
     fn confirm_login<'a>(
         &'a self,
         _: &'a ProviderIdV1,
@@ -2091,6 +2095,16 @@ struct SignedOutProfiles {
 }
 
 impl provider_credential_profile::ProviderCredentialProfileLaunchPreparer for SignedOutProfiles {
+    fn workspace_trusted(
+        &self,
+        provider_id: &ProviderIdV1,
+        directory: Option<&Path>,
+        workspace: &Path,
+    ) -> Result<bool, &'static str> {
+        self.delegate
+            .workspace_trusted(provider_id, directory, workspace)
+    }
+
     fn prepare(
         &self,
         provider_id: &ProviderIdV1,
@@ -3718,4 +3732,151 @@ async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan(
         preview("limited", "work", "app_selected").await,
         (json!(login("home")), json!({"reason":"planned"}))
     );
+}
+
+#[tokio::test]
+async fn launch_account_default_requires_a_known_boundary_and_cloud_destination() {
+    let now = now_ms().unwrap() / 1000;
+    let (_root, state, _, _) = recovery_pool_fixture(&["home"], &[], |_, home| {
+        let reading = |id: Option<&str>, used: f64| {
+            json!({
+                "credentialId": id, "capturedAt": now-60, "attemptedAt": now-60, "error": null,
+                "rateLimits": [{"limitId":"codex", "usedPercent":used, "resetsAt":now+600}]
+            })
+        };
+        fs::write(
+            home.join("codex-usage-snapshots.json"),
+            json!({
+                "schemaVersion":1, "snapshots":[reading(None,100.0),reading(Some("home"),10.0)]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        false
+    })
+    .await;
+    let _repository = super::child_result_delivery_tests::register_child_project(&state).await;
+    let default = json!({"kind":"provider_default"});
+    let send = async |key: &str, choice: &str, worktree: Value, login: &Value| {
+        let mut wire = orchestration_backend_request(&state, "start", "", Value::Null);
+        wire.operation = crate::agent_start::OPERATION.into();
+        wire.expected.required_capabilities = vec![
+            crate::agent_start::CAPABILITY.into(),
+            "agent_spawn.account_choice.v2".into(),
+        ];
+        if worktree["kind"] == "cloud" {
+            wire.expected
+                .required_capabilities
+                .push("agent_spawn.cloud.v1".into());
+        }
+        wire.body = json!({"schemaVersion":1, "idempotencyKey":key, "note":"Describe the changes",
+            "providerId":"codex", "place":{"kind":"project", "projectId":"child-result-project"},
+            "worktree":worktree, "prepareOnly":true, "executionProfile":login, "accountChoice":choice});
+        let result = dispatch(&state, &wire).await.unwrap();
+        (
+            result["receipt"]["plan"]["request"]["executionProfile"].clone(),
+            result["accountNotice"].clone(),
+        )
+    };
+    let preview =
+        async |key: &str, choice: &str, place: Value| send(key, choice, place, &default).await;
+    let local = json!({"kind":"project_root"});
+    let (chosen, notice) = preview("automatic", "app_selected", local.clone()).await;
+    assert_eq!(chosen["reference_id"], "home");
+    assert_eq!(notice["limit"]["window"], "5h");
+    let (kept, fixed) = preview("picked", "fixed", local.clone()).await;
+    assert_eq!(kept, default);
+    assert_eq!(fixed["alternative"], "home");
+    // A login with room has no verified environment for this repository.
+    for (key, place) in [
+        ("no-environment", json!({"kind":"cloud"})),
+        (
+            "saved",
+            json!({"kind":"cloud", "environmentId":"asenvcfg_qa"}),
+        ),
+    ] {
+        assert_eq!(
+            preview(key, "app_selected", place).await,
+            (default.clone(), notice.clone())
+        );
+    }
+    // Another app selection after a lost answer cannot redirect a cloud retry.
+    assert_eq!(
+        send(
+            "no-environment",
+            "app_selected",
+            json!({"kind":"cloud"}),
+            &chosen
+        )
+        .await,
+        (default.clone(), json!({"reason":"planned"}))
+    );
+    let home = state.descriptor.database_path.parent().unwrap();
+    write_provider_login(home, "codex", None, "personal-source", "unrecognized");
+    assert_eq!(
+        preview("unknown-plan", "app_selected", local.clone()).await,
+        (default.clone(), notice.clone())
+    );
+    write_provider_login(home, "codex", None, "", "plus");
+    assert_eq!(
+        preview("unknown-org", "app_selected", local.clone()).await,
+        (default.clone(), notice)
+    );
+    assert_eq!(
+        preview("automatic", "app_selected", local).await,
+        (chosen, json!({"reason":"planned"}))
+    );
+}
+
+#[tokio::test]
+async fn launch_account_cloud_reads_the_candidates_own_trust_without_preparing_it() {
+    let now = now_ms().unwrap();
+    let (_root, state, _, _) = recovery_pool_fixture_on(
+        "claude",
+        None,
+        &["home"],
+        &[],
+        |state, home| {
+            logins_signed_in(state, home);
+            let snapshot = home.join("claude-usage-snapshots.json");
+            fs::write(
+                &snapshot,
+                json!({"schemaVersion":1, "snapshots":[{
+                    "credentialId":"home", "capturedAt":now/1000-10, "attemptedAt":now/1000-10,
+                    "error":null, "windows":[{"id":"window","kind":"weekly","usedPercent":20.0,
+                        "resetsAt":now/1000+600}]
+                }]})
+                .to_string(),
+            )
+            .unwrap();
+            fs::set_permissions(snapshot, fs::Permissions::from_mode(0o600)).unwrap();
+            false
+        },
+        None,
+    )
+    .await;
+    let home = state.descriptor.database_path.parent().unwrap();
+    let folder = home.join("checkout");
+    fs::create_dir(&folder).unwrap();
+    let trust = |path: &Path| {
+        let mut record: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        record["projects"] = json!({(folder.to_str().unwrap()):{"hasTrustDialogAccepted":true}});
+        fs::write(path, record.to_string()).unwrap();
+    };
+    let request = serde_json::from_value(json!({
+        "schemaVersion":1, "idempotencyKey":"cloud", "projectId":"project-a",
+        "providerId":"claude", "agentName":"cloud", "worktree":{"kind":"cloud"}
+    }))
+    .unwrap();
+    let account = home.join("accounts/claude-home");
+    fs::write(account.join(".credentials.json"), b"{}").unwrap();
+    let candidate = account.join(".claude.json");
+    let before = fs::read(&candidate).unwrap();
+    let alternative =
+        || crate::agent_spawn_preview::alternative(&state, &request, None, now, &folder);
+    trust(&home.join(".claude.json"));
+    assert_eq!(alternative().await, None);
+    assert_eq!(fs::read(&candidate).unwrap(), before);
+    trust(&candidate);
+    assert_eq!(alternative().await.unwrap().reference_id(), Some("home"));
 }

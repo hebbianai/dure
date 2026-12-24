@@ -4542,22 +4542,7 @@ async fn dispatch_authorized(
             boxed_operation(|| agent_start::cloud_environments(state, &request.body)).await
         }
         agent_start::OPERATION | agent_start::SUGGEST_NAME => {
-            if !request
-                .expected
-                .required_capabilities
-                .iter()
-                .any(|capability| {
-                    capability == agent_start::CAPABILITY
-                        || (capability == "agent_spawn.cloud_antigravity.v1"
-                            && request.body["providerId"] == "antigravity"
-                            && request.body["worktree"]["kind"] == "cloud")
-                        || (capability == "agent_spawn.cloud_claude.v1"
-                            && request.body["providerId"] == "claude"
-                            && request.body["worktree"]["kind"] == "cloud")
-                        || (capability == "agent_spawn.cloud.v1"
-                            && request.body["worktree"]["kind"] == "cloud")
-                })
-            {
+            if !agent_start::supported(&request.body, &request.expected.required_capabilities) {
                 return Err(
                     BackendDispatchError::terminal("backend_capability_required")
                         .with_message("Update the backend to start a new agent from this note."),

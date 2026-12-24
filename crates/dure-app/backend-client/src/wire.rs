@@ -96,6 +96,18 @@ pub fn declared_input_origin(
     })
 }
 
+/// The additional capability for an account-aware start. An older backend
+/// can take the original exact login without this preview input.
+pub fn launch_account_capability(body: &Value) -> &'static str {
+    if body["worktree"]["kind"] == "cloud"
+        || body["executionProfile"]["kind"] != "credential_reference"
+    {
+        "agent_spawn.account_choice.v2"
+    } else {
+        "agent_spawn.account_choice.v1"
+    }
+}
+
 /// One request line for `selected`. `input_origin`, the person's mark on
 /// turn input, goes beside the body ([`declared_input_origin`]).
 pub fn serialize_request(

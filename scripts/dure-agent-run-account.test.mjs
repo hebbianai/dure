@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
+import { startPayload, startSupport } from "../cli/lib/agent-start-query.mjs";
 import { selectCloudEnvironment } from "../cli/lib/run-cloud-environments.mjs";
 import { canonicalNativeReceipt, request, succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 import { collectAgentRun, resolveAgentRunAccount } from "../cli/lib/agent-run.mjs";
@@ -267,8 +268,8 @@ describe("a new Run on a registered login at its limit", () => {
 
   const weekly = { window: "weekly", scope: "Fable", resetsAtMs: new Date(2030, 0, 1, 9).getTime() };
 
-  async function launch({ limit = weekly, appSelected = true, noRecovery = false, chosen = profile, notice = "limit", alternative, older = false } = {}) {
-    const capabilities = ["agent_spawn.start.v1", "account_recovery.boundary.v1", ...(older ? [] : [feature])];
+  async function launch({ limit = weekly, appSelected = true, noRecovery = false, chosen = profile, notice = "limit", alternative, older = false, source = profile, v2 = false } = {}) {
+    const capabilities = ["agent_spawn.start.v1", "account_recovery.boundary.v1", ...(older ? [] : [feature]), ...(v2 ? ["agent_spawn.account_choice.v2"] : [])];
     const calls = [];
     const warn = vi.fn();
     const requestBackend = async (_, { operation, body, requiredCapabilities }) => {
@@ -286,10 +287,47 @@ describe("a new Run on a registered login at its limit", () => {
       };
     };
     const { report } = await collectAgentRun({ ...request(), newAgent: true, appSelected, noRecovery, warn, requestBackend,
-      executionProfile: profile, prompt: "never serialize this prompt",
+      executionProfile: source, prompt: "never serialize this prompt",
       backend: { profile: { id: "remote", transport: { kind: "ssh" }, expected: { capabilities } } } });
     return { report, calls, warn };
   }
+
+  it("requires the cloud writer and v2 together even with a registered login", () => {
+    const capabilities = ["agent_spawn.start.v1", "agent_spawn.cloud_reader.v1", "agent_spawn.cloud.v1", feature];
+    const support = () => startSupport({ expected: { capabilities } }, { kind: "cloud" }, "codex", "app_selected", profile);
+    expect(support().accountChoice).toBeUndefined();
+    capabilities.push("agent_spawn.account_choice.v2");
+    expect(support().required).toEqual(capabilities.filter(cap => cap !== feature));
+    expect(support().accountChoice).toBe("app_selected");
+    capabilities.splice(2, 1);
+    expect(support().unsupported.code).toBe("agent_spawn_start_unsupported");
+  });
+
+  it("accepts a journaled default only on a cloud retry without an environment ID", () => {
+    const own = { kind: "provider_default" };
+    const replay = (worktree) => startPayload({
+      schemaVersion: 1, place: { kind: "project", path: "/repo" }, conversation: null,
+      accountNotice: { reason: "planned" }, receipt: { plan: { request: { worktree, executionProfile: own } } },
+    }, { executionProfile: profile, worktree }, true, (_, __, wanted) => ({ wanted }), "app_selected");
+    expect(replay({ kind: "cloud" }).wanted.executionProfile).toEqual(own);
+    expect(replay({ kind: "cloud", environmentId: "asenvcfg_qa" }).wanted.executionProfile).toEqual(profile);
+    expect(replay({ kind: "project_root" }).wanted.executionProfile).toEqual(profile);
+  });
+
+  it("opts the provider default into v2 and leaves it exact on a v1 backend", async () => {
+    const source = { kind: "provider_default" };
+    const moved = await launch({ source, chosen: home, v2: true });
+    expect(moved.calls[0].requiredCapabilities).toContain("agent_spawn.account_choice.v2");
+    expect(moved.calls[1].body.executionProfile).toEqual(home);
+    expect(moved.warn).toHaveBeenCalledWith("The default account is at its weekly limit for Fable until Tue 09:00. Using home for this Run.\n");
+    const fixed = await launch({ source, chosen: source, appSelected: false, v2: true });
+    expect(fixed.calls[0].body.accountChoice).toBe("fixed");
+    expect(fixed.calls[1].body.executionProfile).toEqual(source);
+    expect(fixed.warn.mock.calls[0][0]).toContain("Keeping the default account, as you chose it.");
+    const older = await launch({ source, chosen: source, notice: null });
+    expect(older.calls[0].body).not.toHaveProperty("accountChoice");
+    expect(older.calls[1].body.executionProfile).toEqual(source);
+  });
 
   it("applies the preview's exact account and explains it before starting and in JSON", async () => {
     const { report, calls, warn } = await launch({ chosen: home });

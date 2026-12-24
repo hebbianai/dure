@@ -4,7 +4,7 @@ import { validCloudEnvironment } from "./contracts/agent-spawn-worktree.mjs";
 import { isDureDomainIdV1, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { exactKeysWithOptional } from "./contracts/wire-validation.mjs";
 import { validProjectPath } from "./project-contract.mjs";
-import { ACCOUNT_CHOICE, validAccountNotice } from "./contracts/launch-account.mjs";
+import { accountChoiceCapability, allowsLaunchAccountChange, validAccountNotice } from "./contracts/launch-account.mjs";
 
 const REMOTE_WRITER = "agent_spawn.cloud_antigravity.v1";
 // Whether this build ships the writer at all: the start may go to a backend
@@ -32,7 +32,7 @@ export function cloudRunProblem(providerId, opts) {
   }
 }
 
-export function startSupport(profile, worktree, providerId, choice) {
+export function startSupport(profile, worktree, providerId, choice, executionProfile) {
   const required = worktree.kind === "cloud"
     ? ["agent_spawn.start.v1", "agent_spawn.cloud_reader.v1", "agent_spawn.cloud.v1"]
     : ["agent_spawn.start.v1"];
@@ -40,8 +40,9 @@ export function startSupport(profile, worktree, providerId, choice) {
   const remote = worktree.kind === "cloud" && providerId === "antigravity";
   if (remote) required.push(REMOTE_WRITER);
   if ((!remote || supportsRemote) && required.every((capability) => profile.expected?.capabilities?.includes(capability))) {
-    if (choice && worktree.kind !== "cloud" && profile.expected.capabilities.includes(ACCOUNT_CHOICE)) {
-      return { required: [...required, ACCOUNT_CHOICE], accountChoice: choice };
+    const capability = accountChoiceCapability(executionProfile, worktree);
+    if (choice && profile.expected.capabilities.includes(capability)) {
+      return { required: [...required, capability], accountChoice: choice };
     }
     return { required };
   }
@@ -95,10 +96,8 @@ export function startPayload(value, expected, handleSupplied, readReceipt, accou
     ...(!handleSupplied ? { agentName: actual.agentName } : {}),
     includePresentationProject: value.presentationProject !== undefined,
   };
-  // Only a requested choice with a reason may change the credential.
-  // The receipt parser still validates the full, generation-pinned profile.
-  if (notice && accountChoice === "app_selected" && actual.executionProfile?.kind === "credential_reference"
-      && actual.executionProfile.reference_id !== expected.executionProfile.reference_id) {
+  if (allowsLaunchAccountChange(accountChoice, notice, expected.worktree,
+      expected.executionProfile, actual.executionProfile)) {
     wanted.executionProfile = actual.executionProfile;
   }
   if (wanted.projectId === undefined) wanted.projectId = actual.projectId;

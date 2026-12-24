@@ -44,6 +44,25 @@ struct Start {
     launch: Map<String, Value>,
 }
 
+pub(crate) fn supported(body: &Value, capabilities: &[String]) -> bool {
+    if body.get("accountChoice").is_some()
+        && !capabilities
+            .iter()
+            .any(|cap| cap == dure_backend_client::launch_account_capability(body))
+    {
+        return false;
+    }
+    let cloud = body["worktree"]["kind"] == "cloud";
+    capabilities.iter().any(|cap| {
+        cap == CAPABILITY
+            || cloud
+                && (cap == "agent_spawn.cloud.v1"
+                    || (cap == "agent_spawn.cloud_antigravity.v1"
+                        && body["providerId"] == "antigravity")
+                    || (cap == "agent_spawn.cloud_claude.v1" && body["providerId"] == "claude"))
+    })
+}
+
 fn invalid() -> BackendDispatchError {
     BackendDispatchError::terminal("agent_spawn_request_invalid")
 }

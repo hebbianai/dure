@@ -11,8 +11,6 @@ struct BodyCapability {
 /// What only the backend on this computer is asked: what it alone knows of a
 /// server's agents (#2823). No backend over SSH is checked for it.
 const ONLY_HERE: &str = "agent_manager.servers.v1";
-// A backend without account previews still accepts an exact login.
-pub(super) const ACCOUNT_CHOICE: &str = "agent_spawn.account_choice.v1";
 const CLOUD_ENVIRONMENTS: &str = "agent_spawn.cloud_environments.v1";
 const CLOUD: &str = "agent_spawn.cloud.v1";
 const REMOTE_CLOUD: &str = "agent_spawn.cloud_antigravity.v1";
@@ -608,7 +606,9 @@ mod tests {
         use dure_backend_client::test_support::ssh_selected;
         use serde_json::{json, Value};
 
-        assert!(!super::requestable_capabilities().any(|name| name == super::ACCOUNT_CHOICE));
+        let v1 = "agent_spawn.account_choice.v1";
+        let v2 = "agent_spawn.account_choice.v2";
+        assert!(!super::requestable_capabilities().any(|name| name == v1 || name == v2));
         let mut selected = ssh_selected(ProfileEndpoint::Tcp {
             host: "127.0.0.1".into(),
             port: 4681,
@@ -616,19 +616,13 @@ mod tests {
         let start = "agent_spawn.start.v1";
         selected.profile.expected.capabilities.push(start.into());
         for choice in ["fixed", "app_selected"] {
-            let body = json!({"prepareOnly":true,"accountChoice":choice});
+            let body = json!({"prepareOnly":true,"accountChoice":choice,
+                "executionProfile":{"kind":"credential_reference"}});
             let operation = SupportedOperation::parse("agent_spawn.start", &body).unwrap();
             let mut preview = selected.clone();
             let error = operation.required(&preview, &body).unwrap_err();
-            assert_eq!(
-                error.details,
-                Some(json!({"capability":super::ACCOUNT_CHOICE}))
-            );
-            preview
-                .profile
-                .expected
-                .capabilities
-                .push(super::ACCOUNT_CHOICE.into());
+            assert_eq!(error.details, Some(json!({"capability":v1})));
+            preview.profile.expected.capabilities.push(v1.into());
             let required = operation.required(&preview, &body).unwrap();
             let wire =
                 serialize_request(&preview, "id", operation.name, &body, &required, None).unwrap();
@@ -637,8 +631,14 @@ mod tests {
                 .as_array()
                 .unwrap();
             assert!(capabilities.contains(&json!(start)));
-            assert!(capabilities.contains(&json!(super::ACCOUNT_CHOICE)));
+            assert!(capabilities.contains(&json!(v1)));
         }
+        let mut body = json!({"prepareOnly":true,"accountChoice":"app_selected",
+            "executionProfile":{"kind":"provider_default"}});
+        assert_eq!(dure_backend_client::launch_account_capability(&body), v2);
+        body["executionProfile"]["kind"] = json!("credential_reference");
+        body["worktree"] = json!({"kind":"cloud"});
+        assert_eq!(dure_backend_client::launch_account_capability(&body), v2);
         let body = json!({"prepareOnly":true});
         let operation = SupportedOperation::parse("agent_spawn.start", &body).unwrap();
         assert!(operation

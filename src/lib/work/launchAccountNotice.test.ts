@@ -35,6 +35,31 @@ describe("the account in New's start confirmation", () => {
 		expect(line).toContain(t("work.new.accountSwitched", { chosen: "Home" }));
 	});
 
+	it("names the provider default as an account in both parts of the note", () => {
+		const account = describeLaunchAccount({ ...notice, alternative: "home" }, null, null, "codex", accounts);
+		const note = launchAccountNote(account, false, false);
+		expect(note.text).toContain(t("work.new.modelLimited", {
+			selected: t("work.new.defaultAccountSubject"),
+			limit: t("work.new.weeklyLimit"), scope: "Fable", reset: momentLabel(resetsAtMs, Date.now()),
+		}));
+		expect(note.text).toContain(t("work.new.accountAlternative", {
+			chosen: t("work.new.defaultAccount"), alternative: "Home",
+		}));
+		expect(note.suggestion).toEqual({ from: null, id: "home", name: "Home" });
+	});
+
+	it("explains cloud ownership only for a named environment", () => {
+		for (const environmentId of [undefined, "asenvcfg_qa"]) {
+			const account = describeLaunchAccount(notice, "work", "work", "codex", accounts, undefined, {
+				kind: "cloud", environmentId,
+			});
+			const note = launchAccountNote(account, false, false);
+			expect(note.text).toContain(t(environmentId ? "work.new.accountCloudOwned" : "work.new.accountCloudUnverified", { chosen: "Work" }));
+			expect(note.warning).toBe(t("work.new.accountFirstReply"));
+			expect(note.suggestion).toBeUndefined();
+		}
+	});
+
 	it("distinguishes a fixed pick with room elsewhere from one without", () => {
 		for (const alternative of [undefined, "home"]) {
 			const account = describeLaunchAccount(

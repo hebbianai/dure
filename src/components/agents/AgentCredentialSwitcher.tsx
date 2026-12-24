@@ -73,7 +73,7 @@ interface AgentCredentialSwitcherProps {
 	 * mark; `value` reads like an About detail row value with a trailing chevron. */
 	variant?: "toolbar" | "value";
 	/** A direct offer while the agent is still on the named account. */
-	suggestion?: { from: string; id: string; name: string };
+	suggestion?: { from: string | null; id: string; name: string };
 }
 
 export function AgentCredentialSwitcher({
@@ -133,10 +133,10 @@ export function AgentCredentialSwitcher({
 			!accounts.some((account) => account.id === suggestion.id)) return null;
 		return (
 			<Button
-				variant="link"
+				variant="outline"
 				size="xs"
 				wrap
-				className="h-auto max-w-full px-0 text-meta"
+				className="text-foreground"
 				disabled={mutationDisabled}
 				title={mutationDisabled ? label.description : undefined}
 				onClick={() => switchAccount(suggestion.id)}
