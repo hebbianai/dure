@@ -288,7 +288,7 @@ it("confirms the current group only and keeps the partial result after refresh",
 	expect(screen.getByText(/restart on Home and keep their conversations/)).toBeTruthy();
 	fireEvent.click(screen.getByText("Move"));
 	const message = "Moved 3 to Home. 2 were busy and didn't move.";
-	await screen.findByText(message + " Try again in a moment.");
+	await screen.findByText(`${message} Try again in a moment.`);
 	expect(mocks.move).toHaveBeenCalledWith(offer);
 	const remaining = { ...offer, id: "c".repeat(32), limit: { ...offer.limit, count: 2 } };
 	act(() => useAgentAttention.setState({ limitMoves: [
