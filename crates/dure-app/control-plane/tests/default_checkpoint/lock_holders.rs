@@ -1,4 +1,4 @@
-//! Who keeps a lock file open, for the failure of a test that expected it free.
+//! Which processes keep a lock file open, and what they are.
 
 use std::fs;
 use std::path::Path;
@@ -8,12 +8,20 @@ use std::process::Command;
 /// and arguments. A child that was forked and never reached its own program
 /// shows its parent's command, so the entry also has what tells the two apart:
 /// how long the process runs and what its threads do.
-pub(super) fn lock_holders(path: &Path) -> String {
-    let holders = holders(path);
-    if holders.is_empty() {
+pub(super) fn describe_holders(path: &Path) -> String {
+    // All of them before any detail, which takes longer than some may live.
+    let shown: Vec<_> = holders(path)
+        .into_iter()
+        .map(|pid| (pid, process(pid)))
+        .collect();
+    if shown.is_empty() {
         return format!("no process has {} open any more", path.display());
     }
-    format!("{} is open in:\n{}", path.display(), holders.join("\n"))
+    let mut report = format!("{} is open in:", path.display());
+    for (pid, process) in shown {
+        report += &format!("\n{process}\n{}", detail(pid, path));
+    }
+    report
 }
 
 fn output(program: &str, arguments: &[&str]) -> String {
@@ -26,65 +34,71 @@ fn output(program: &str, arguments: &[&str]) -> String {
     }
 }
 
-fn process(pid: &str) -> String {
-    let columns = "pid=,ppid=,pgid=,stat=,etime=,args=";
-    let shown = output("ps", &["-ww", "-o", columns, "-p", pid]);
-    format!("pid ppid pgid stat elapsed command: {shown}")
+fn process(pid: i32) -> String {
+    let columns = "ppid=,pgid=,stat=,etime=,args=";
+    let shown = output("ps", &["-ww", "-o", columns, "-p", &pid.to_string()]);
+    format!("pid ppid pgid stat elapsed command: {pid} {shown}")
 }
 
+/// The processes that have `file` open.
 #[cfg(target_os = "linux")]
-fn holders(path: &Path) -> Vec<String> {
-    use std::os::unix::fs::MetadataExt;
-
-    let lock = fs::metadata(path).unwrap();
-    let mut holders = Vec::new();
-    for entry in fs::read_dir("/proc").unwrap().flatten() {
-        let name = entry.file_name();
-        let Some(pid) = name.to_str().filter(|name| name.parse::<u32>().is_ok()) else {
-            continue;
-        };
-        // A process that ends meanwhile, or that is another user's, has none.
-        let Ok(descriptors) = fs::read_dir(entry.path().join("fd")) else {
-            continue;
-        };
-        for descriptor in descriptors.flatten() {
-            let same = fs::metadata(descriptor.path())
-                .is_ok_and(|file| (file.dev(), file.ino()) == (lock.dev(), lock.ino()));
-            if !same {
-                continue;
-            }
-            let fd = descriptor.file_name();
-            let read = |file: &Path| fs::read_to_string(entry.path().join(file));
-            // Its `lock:` line names the process that took the lock, which a
-            // child that inherited the descriptor did not.
-            let locks = read(&Path::new("fdinfo").join(&fd)).unwrap_or_default();
-            let locks = locks.lines().filter(|line| line.starts_with("lock:"));
-            let threads = fs::read_dir(entry.path().join("task")).map_or(0, Iterator::count);
-            let waits = read(Path::new("wchan")).unwrap_or_default();
-            holders.push(format!(
-                "{}\n  fd {} {}\n  {threads} threads, the first waits in {waits:?}",
-                process(pid),
-                fd.to_string_lossy(),
-                locks.collect::<Vec<_>>().join("; "),
-            ));
-        }
-    }
+pub(super) fn holders(file: &Path) -> Vec<i32> {
+    let mut holders: Vec<i32> = fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+        .filter(|pid| !descriptors(*pid, file).is_empty())
+        .collect();
+    holders.sort_unstable();
     holders
 }
 
+/// The descriptors `pid` has `file` open at; none once it ended.
+#[cfg(target_os = "linux")]
+fn descriptors(pid: i32, file: &Path) -> Vec<String> {
+    let file = fs::canonicalize(file).unwrap();
+    let Ok(open) = fs::read_dir(format!("/proc/{pid}/fd")) else {
+        return Vec::new();
+    };
+    open.flatten()
+        .filter(|entry| fs::read_link(entry.path()).is_ok_and(|target| target == file))
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn detail(pid: i32, file: &Path) -> String {
+    let read = |name: &str| fs::read_to_string(format!("/proc/{pid}/{name}")).unwrap_or_default();
+    let threads = fs::read_dir(format!("/proc/{pid}/task")).map_or(0, Iterator::count);
+    let mut detail = format!(
+        "  {threads} threads, the first waits in {:?}",
+        read("wchan")
+    );
+    for fd in descriptors(pid, file) {
+        // A `lock:` line names the process that took the lock, which a child
+        // that inherited the descriptor did not.
+        let information = read(&format!("fdinfo/{fd}"));
+        let locks = information.lines().filter(|line| line.starts_with("lock:"));
+        detail += &format!("\n  fd {fd} {}", locks.collect::<Vec<_>>().join("; "));
+    }
+    detail
+}
+
+/// The processes that have `file` open.
 #[cfg(target_os = "macos")]
-fn holders(path: &Path) -> Vec<String> {
-    let path = fs::canonicalize(path).unwrap();
+pub(super) fn holders(file: &Path) -> Vec<i32> {
+    let file = fs::canonicalize(file).unwrap();
     let pids = output(
         "/usr/sbin/lsof",
-        &["-nP", "-t", "--", path.to_str().unwrap()],
+        &["-nP", "-t", "--", file.to_str().unwrap()],
     );
-    pids.lines()
-        .map(|pid| {
-            let sample = output("/usr/bin/sample", &[pid, "1", "-file", "/dev/stdout"]);
-            // What follows the stacks lists every library it has loaded.
-            let stacks = sample.split("Binary Images:").next().unwrap_or_default();
-            format!("{}\n{stacks}", process(pid))
-        })
-        .collect()
+    pids.lines().filter_map(|pid| pid.parse().ok()).collect()
+}
+
+#[cfg(target_os = "macos")]
+fn detail(pid: i32, _file: &Path) -> String {
+    let pid = pid.to_string();
+    let sample = output("/usr/bin/sample", &[&pid, "1", "-file", "/dev/stdout"]);
+    // What follows the stacks lists every library it has loaded.
+    let stacks = sample.split("Binary Images:").next().unwrap_or_default();
+    stacks.to_owned()
 }

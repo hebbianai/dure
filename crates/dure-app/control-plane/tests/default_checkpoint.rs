@@ -1029,7 +1029,7 @@ fn assert_service_locks_stably_released(root: &Path) {
                 .iter()
                 .map(|generation| {
                     let lock = root.join(format!("backend/service.{generation}.lock"));
-                    lock_holders::lock_holders(&lock)
+                    lock_holders::describe_holders(&lock)
                 })
                 .collect::<Vec<_>>()
                 .join("\n")
