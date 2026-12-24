@@ -88,7 +88,7 @@ pub(super) async fn choose(
     })
 }
 
-async fn alternative(
+pub(crate) async fn alternative(
     state: &ServiceState,
     request: &AgentSpawnPreviewIntentV1,
     model: Option<&str>,
@@ -125,11 +125,23 @@ async fn alternative(
         .await
         .ok()?
     {
+        let target = account.execution_profile();
+        if cloud {
+            // Read the candidate's own trust before any launch preparation.
+            // Preparing a profile synchronizes shared provider state.
+            let credential = state
+                .credential_profiles
+                .resolve(provider, &target)
+                .await
+                .ok()??;
+            crate::claude_structured_runtime::cloud::trusted(root, Some(credential.directory()))
+                .await
+                .ok()?;
+        }
         let observed = state
             .credential_profiles
             .observe_registered_logins(provider, std::slice::from_ref(&account.profile), None, now)
             .await;
-        let target = account.execution_profile();
         let signed_in = match observed.first() {
             Some(login) if login.signed_in.is_some() => login.confirmed,
             // Some providers can only answer through the runtime's own
@@ -149,17 +161,6 @@ async fn alternative(
                 .await
                 .is_ok()
         {
-            // The checkout was verified before choosing. The target must
-            // already trust it, even when the source can ask about trust.
-            if cloud
-                && state
-                    .credential_profiles
-                    .workspace_trusted(provider, &target, root)
-                    .await
-                    != Ok(true)
-            {
-                return None;
-            }
             return Some(target);
         }
         excluded.push(account.profile);

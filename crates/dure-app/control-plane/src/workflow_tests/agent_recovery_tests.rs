@@ -2095,6 +2095,16 @@ struct SignedOutProfiles {
 }
 
 impl provider_credential_profile::ProviderCredentialProfileLaunchPreparer for SignedOutProfiles {
+    fn workspace_trusted(
+        &self,
+        provider_id: &ProviderIdV1,
+        directory: Option<&Path>,
+        workspace: &Path,
+    ) -> Result<bool, &'static str> {
+        self.delegate
+            .workspace_trusted(provider_id, directory, workspace)
+    }
+
     fn prepare(
         &self,
         provider_id: &ProviderIdV1,
@@ -3789,7 +3799,7 @@ async fn launch_account_default_requires_a_known_boundary_and_cloud_destination(
         );
     }
     let home = state.descriptor.database_path.parent().unwrap();
-    write_provider_login(home, "codex", None, "personal-home", "unrecognized");
+    write_provider_login(home, "codex", None, "personal-source", "unrecognized");
     assert_eq!(
         preview("unknown-plan", "app_selected", local.clone()).await,
         (default.clone(), notice.clone())
@@ -3803,4 +3813,57 @@ async fn launch_account_default_requires_a_known_boundary_and_cloud_destination(
         preview("automatic", "app_selected", local).await,
         (chosen, json!({"reason":"planned"}))
     );
+}
+
+#[tokio::test]
+async fn launch_account_cloud_reads_the_candidates_own_trust_without_preparing_it() {
+    let now = now_ms().unwrap();
+    let (_root, state, _, _) = recovery_pool_fixture_on(
+        "claude",
+        None,
+        &["home"],
+        &[],
+        |state, home| {
+            logins_signed_in(state, home);
+            let snapshot = home.join("claude-usage-snapshots.json");
+            fs::write(
+                &snapshot,
+                json!({"schemaVersion":1, "snapshots":[{
+                    "credentialId":"home", "capturedAt":now/1000-10, "attemptedAt":now/1000-10,
+                    "error":null, "windows":[{"id":"window","kind":"weekly","usedPercent":20.0,
+                        "resetsAt":now/1000+600}]
+                }]})
+                .to_string(),
+            )
+            .unwrap();
+            fs::set_permissions(snapshot, fs::Permissions::from_mode(0o600)).unwrap();
+            false
+        },
+        None,
+    )
+    .await;
+    let home = state.descriptor.database_path.parent().unwrap();
+    let folder = home.join("checkout");
+    fs::create_dir(&folder).unwrap();
+    let trust = |path: &Path| {
+        let mut record: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        record["projects"] = json!({(folder.to_str().unwrap()):{"hasTrustDialogAccepted":true}});
+        fs::write(path, record.to_string()).unwrap();
+    };
+    let request = serde_json::from_value(json!({
+        "schemaVersion":1, "idempotencyKey":"cloud", "projectId":"project-a",
+        "providerId":"claude", "agentName":"cloud", "worktree":{"kind":"cloud"}
+    }))
+    .unwrap();
+    let account = home.join("accounts/claude-home");
+    fs::write(account.join(".credentials.json"), b"{}").unwrap();
+    let candidate = account.join(".claude.json");
+    let before = fs::read(&candidate).unwrap();
+    let alternative =
+        || crate::agent_spawn_preview::alternative(&state, &request, None, now, &folder);
+    trust(&home.join(".claude.json"));
+    assert_eq!(alternative().await, None);
+    assert_eq!(fs::read(&candidate).unwrap(), before);
+    trust(&candidate);
+    assert_eq!(alternative().await.unwrap().reference_id(), Some("home"));
 }
