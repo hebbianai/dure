@@ -1732,7 +1732,7 @@ fn resume_wait_state(code: &str) -> String {
 /// a timer.
 fn resume_wait_next(agent: &str, waits_for: WaitsFor) -> String {
     match waits_for {
-        WaitsFor::Person => "It waits for a person to start it again.".to_owned(),
+        WaitsFor::Person => "It waits for a person to fix what keeps it from starting.".to_owned(),
         _ => format!("Start it again with `dure runs resume {agent} --confirm-restart`."),
     }
 }
@@ -2815,7 +2815,7 @@ mod tests {
             &parked("managed_provider_request_invalid", WaitsFor::Person),
         );
         assert!(
-            body.contains("It waits for a person to start it again.\n"),
+            body.contains("It waits for a person to fix what keeps it from starting.\n"),
             "{body}"
         );
         assert!(!body.contains("dure runs resume"), "{body}");
