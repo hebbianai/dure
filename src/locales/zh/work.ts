@@ -92,7 +92,7 @@ export const work: Record<string, string> = {
 	"work.cloud.claudeInstall": "请在后端安装或更新 Claude Code。",
 	"work.cloud.claudeCheckout": "请选择与 GitHub 的 main 分支一致、没有本地更改且所有分支和标签的提交均已推送的仓库副本。",
 	"work.cloud.claudeGitHub": "请检查 GitHub CLI 是否能读取此仓库及其拉取请求。",
-	"work.cloud.claudeTrust": "请在此文件夹中打开 Claude Code，查看信任提示。",
+	"work.cloud.claudeTrust": "Claude 尚未信任此文件夹。请重新启动代理，Dure 会询问你。",
 	"work.cloud.claudeLogin": "请使用可访问云会话的账号登录 Claude Code。",
 	"work.cloud.claudeUnconfirmed": "Claude 未确认收到消息。请在重发前查看 Claude。",
 	"work.cloud.claudeReview": "请从受信任的文件夹启动，确保 main 与 GitHub 一致且没有本地更改。Claude 可能会上传仓库历史。要在此查看结果，请要求推送或创建 PR。",

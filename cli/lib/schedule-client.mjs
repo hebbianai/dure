@@ -538,7 +538,7 @@ export function occurrenceStatus(occurrence) {
   if (occurrence.run?.completed) return "Report received";
   if (occurrence.run?.blockedBy) return "Awaiting decision";
   if (occurrence.launchState === "failed") {
-    if (occurrence.errorCode === "schedule_claude_project_trust_required") return "Start blocked: review and trust the registered project folder in Claude, then run again";
+    if (occurrence.errorCode === "schedule_claude_project_trust_required") return "Not started: Claude doesn't trust its folder. Run it again while Dure is open there, and Dure asks the person";
     if (occurrence.errorCode === "agent_spawn_folder_not_trusted") return "Not started: the person didn't trust its folder in Dure";
     if (occurrence.errorCode === "schedule_skipped_folder_question") return "Skipped: an earlier run was waiting for the person's answer about its folder";
     if (PROVIDER_LOGIN_UNAVAILABLE.has(occurrence.errorCode)) {

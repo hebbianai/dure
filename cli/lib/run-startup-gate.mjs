@@ -17,7 +17,7 @@ const PROMPT_DELIVERY_GATES = {
 
 /** What the agent shows a person at each gate. Only a person answers it. */
 const GATE_QUESTIONS = {
-  workspace_trust: "The agent is asking whether to trust this folder, and only a person decides that.",
+  workspace_trust: "Dure didn't ask the person about this folder, so the agent asks in its own terminal, and only they decide that.",
   login: "The agent's account is not signed in, and only a person signs it in.",
   code_mode: "The agent is asking once whether to turn on Code Mode, and only a person decides that.",
   hook_review: "The agent is asking about hooks that are new or changed, and only a person decides that.",
@@ -55,15 +55,20 @@ export function recordedStartupGate(receipt) {
   return STARTUP_GATES.includes(kind) ? kind : null;
 }
 
-/** The commands that show a person an Agent's waiting terminal: in a terminal
- * of their own, or in a pane of the app's Space they choose. Neither answers
- * anything. Without its Session, only the app can show it. */
-function waitingTerminalCommands({ agentId, sessionId, workspaceId, backendProfileId }, show = (id) => id) {
+/** The command that shows a person an Agent's waiting terminal in a pane of the
+ * app's Space they choose. It answers nothing. */
+function openInApp({ agentId, backendProfileId }) {
+  const backend = backendProfileId ? ["--backend", backendProfileId] : [];
+  return `${dureCommandLine(["runs", "open", agentId, "--space", "SPACE", ...backend])} in the app`;
+}
+
+/** The same, or in a terminal of their own where its Session is known. */
+function waitingTerminalCommands({ agentId, sessionId, workspaceId, backendProfileId }) {
   const backend = backendProfileId ? ["--backend", backendProfileId] : [];
   return [
     ...(sessionId && workspaceId
-      ? [`${dureCommandLine(["attach", show(sessionId), "--workspace", show(workspaceId), ...backend])} in a terminal`] : []),
-    `${dureCommandLine(["runs", "open", agentId, "--space", "SPACE", ...backend])} in the app`,
+      ? [`${dureCommandLine(["attach", sessionId, "--workspace", workspaceId, ...backend])} in a terminal`] : []),
+    openInApp({ agentId, backendProfileId }),
   ].join(", or ");
 }
 
@@ -93,8 +98,10 @@ export function startupGateGuidance({ receipt, source }, presentation = null) {
   const task = gate && taskPastGate(receipt, gate);
   if (!task) return null;
   const session = launchEvidence(receipt)?.session;
+  // The app is where the person answers about a folder.
+  const show = gate === "workspace_trust" ? openInApp : waitingTerminalCommands;
   const where = presentation?.state === "opened" ? "Its pane is open in the app." : `Show it to them with ${
-    waitingTerminalCommands({ agentId: receipt.plan.agentId, sessionId: session?.sessionId,
+    show({ agentId: receipt.plan.agentId, sessionId: session?.sessionId,
       workspaceId: session?.workspaceId, backendProfileId: source?.profileId })}.`;
   return [`${GATE_QUESTIONS[gate]} ${where}`, task].join("\n");
 }
@@ -125,12 +132,9 @@ export function loginWaitNotices(sessions) {
 }
 
 /** What a person does about each listed Session whose Agent stands at its
- * provider's folder question. Only text shows these, which names each Session
- * as `show` gives it, the table beside them (sessionTableIds), by the
- * beginning attach takes (#2924); a Run's guidance keeps whole IDs, since
- * --json carries its message. */
-export function folderQuestionNotices(sessions, show) {
-  return sessions.flatMap(({ folderQuestion: question, sessionId, workspaceId }) =>
+ * provider's folder question. Only text shows these. */
+export function folderQuestionNotices(sessions) {
+  return sessions.flatMap(({ folderQuestion: question }) =>
     question ? [`${question.name} is waiting at the folder question, which only a person answers. Show it to them with ` +
-      `${waitingTerminalCommands({ ...question, sessionId, workspaceId }, show)}.`] : []);
+      `${openInApp(question)}.`] : []);
 }

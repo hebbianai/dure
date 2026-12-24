@@ -92,7 +92,7 @@ export const work: Record<string, string> = {
 	"work.cloud.claudeInstall": "バックエンドに Claude Code をインストールするか更新してください。",
 	"work.cloud.claudeCheckout": "GitHub の main と一致し、変更がなく、すべてのブランチとタグのコミットをプッシュ済みのコピーを選んでください。",
 	"work.cloud.claudeGitHub": "GitHub CLI でこのリポジトリとプルリクエストを読めるか確認してください。",
-	"work.cloud.claudeTrust": "このフォルダで Claude Code を開き、信頼の確認を行ってください。",
+	"work.cloud.claudeTrust": "Claude はこのフォルダーを信頼していません。エージェントをもう一度開始すると、Dure が確認します。",
 	"work.cloud.claudeLogin": "クラウドセッションを利用できるアカウントで Claude Code にログインしてください。",
 	"work.cloud.claudeUnconfirmed": "Claude から受信確認がありません。再送する前に Claude で確認してください。",
 	"work.cloud.claudeReview": "信頼済みのフォルダで、GitHub の main と一致し変更のない状態から開始します。Claude がリポジトリの履歴をアップロードする場合があります。ここに結果を表示するには、プッシュまたは PR を依頼してください。",

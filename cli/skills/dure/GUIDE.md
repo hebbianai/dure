@@ -396,14 +396,20 @@ including `dure projects register --help` and `-h`, works offline.
 The CLI previews and then applies one durable backend plan, so retries reuse
 the same operation instead of creating a second agent.
 
-A Claude Run into a folder the selected account has not trusted stops at Claude
-Code's folder-trust prompt before it reads anything; Dure holds the brief in
-the session's Host. The receipt ends `prompt_delivery_uncertain` with
+A Run into a folder that its provider doesn't trust yet doesn't start: Dure asks
+the person in its window, or on their paired phone. The receipt's error is
+`agent_spawn_waiting_for_folder_trust`. Once they trust the folder, the agent
+starts with its brief by itself, so don't run the command again;
+`dure runs show AGENT_ID` says where it stands. If they don't trust it, the Run
+ends with `agent_spawn_folder_not_trusted`. Only they answer: never try to.
+
+Where no Dure app can ask (none is open there, or that backend is older), a
+Claude Run stops at Claude Code's own folder-trust prompt before it reads
+anything; Dure holds the brief in the session's Host. The receipt ends `prompt_delivery_uncertain` with
 `agent_spawn_prompt_behind_workspace_trust` and `dure ls` shows
-`folder_question` (`input_required` on a backend reached over SSH). Answer the
-prompt in the session; once the folder is trusted
-Dure types the held brief, so never send it again. Dure never answers trust
-prompts. Antigravity asks again in every folder, so Dure records a worktree it
+`folder_question` (`input_required` on a backend reached over SSH). Only
+the person answers it, in the agent's pane in the app; once the folder is trusted
+Dure types the held brief, so never send it again. Antigravity asks again in every folder, so Dure records a worktree it
 makes inside the repository's main folder as trusted there when that login
 already trusts that folder. On a Host that cannot hold the brief (Windows, or a remote Host older
 than the hold) the receipt ends `retry_required` instead: retry once trusted. A Codex Run whose account's login is missing or expired stops the
@@ -916,9 +922,9 @@ schedule. Only the person can answer: never try to, and never enable a schedule
 that they paused so.
 Where no app can ask, a Claude run without a trust decision in its account fails
 with `schedule_claude_project_trust_required`; bypass approvals does not grant
-folder trust. Never automatically answer a trust or arbitrary startup prompt.
-After the person trusts the folder, use a new run-once key or the next scheduled
-occurrence.
+folder trust. Never answer a trust or other startup prompt yourself. While the
+app is open there, Dure asks at the next run: use a new run-once key or wait for
+the next scheduled occurrence.
 
 `schedule prune` lists the schedule's idle Runs: started, no report yet, and no
 turn running, such as a Run stuck at a provider startup prompt, a sign-in or a

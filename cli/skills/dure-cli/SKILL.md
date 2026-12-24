@@ -106,7 +106,7 @@ or omit it for Default. Use `dure send`, `dure read` and `dure runs` as usual.
 Review changes in Codex.
 
 `--cloud --provider claude` uses Claude Code and the GitHub CLI on the backend.
-Start from a trusted, clean checkout of GitHub's main branch. Claude may upload
+Start from a clean checkout of GitHub's main branch. Claude may upload
 history across all branches. Use a clone with only published commits. The backend
 passes the initial task on the Claude Code command line even with `--prompt-file`.
 Keep secrets out of the task. Ask for a push or PR to get a result in Work.
@@ -149,18 +149,24 @@ already exists is refused before anything starts
 names the backend and its `capabilityCount`; pass `--verbose` when you need the
 full `capabilities` list (also on `dure projects … --json`).
 
-A Claude Run into a folder the selected account has not trusted stops at Claude
-Code's folder-trust prompt before it reads anything. Dure holds the brief in
-the session's Host instead of typing it into that prompt. The receipt ends
+A Run into a folder that its provider doesn't trust yet doesn't start: Dure asks
+the person in its window, or on their paired phone. The receipt's error is
+`agent_spawn_waiting_for_folder_trust`. Once they trust the folder, the agent
+starts with its brief by itself, so don't run the command again;
+`dure runs show AGENT_ID` says where it stands. If they don't trust it, the Run
+ends with `agent_spawn_folder_not_trusted`. Only they answer: never try to.
+
+Where no Dure app can ask (none is open there, or that backend is older), a
+Claude Run stops at Claude Code's own folder-trust prompt before it reads
+anything. Dure holds the brief in the session's Host instead of typing it into
+that prompt. The receipt ends
 `prompt_delivery_uncertain` with
 `agent_spawn_prompt_behind_workspace_trust`, its `runtime_launch` evidence
 carries `startup_gate`, `summary.startupGate` is `workspace_trust`, and
 `dure ls` shows `folder_question` (`input_required` on a backend reached over
-SSH). Someone has to answer the prompt in the
-session: the person, or you with `dure send-keys … Enter --ignore-draft` once
-the user asks you to (`dure read` shows the choice; a guarded Enter waits while
-the prompt is open). Once the folder is trusted Dure types the held brief, so
-never send it again. Dure does not answer trust prompts for you. A Host that
+SSH). Only the person answers it, in the agent's pane in the app: never press a
+key there for them, also when asked to. Once the folder is trusted Dure types
+the held brief, so never send it again. A Host that
 cannot hold the brief (a Windows Host, or a remote Host older than the hold)
 writes nothing instead: the receipt ends `retry_required` with the same error,
 so retry the Run once the folder is trusted. A Claude Run
