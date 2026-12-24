@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
 	getDockview: vi.fn(),
@@ -219,6 +219,11 @@ it.each([
 	const stopWatch = installAgentAttentionWatch();
 	const stopNotifier = installAgentAttentionNotifier();
 	let stopRuntime = installManagedAgentSemanticObserverRuntime(client);
+	onTestFinished(() => {
+		stopRuntime();
+		stopNotifier();
+		stopWatch();
+	});
 	await flushMicrotasks();
 
 	expect(connections).toHaveLength(1);
@@ -232,6 +237,10 @@ it.each([
 		...change,
 	};
 	connections[0].emit(completed);
+	// A failure first asks whether the backend owns this limit notice.
+	if ("attention" in change && change.attention === "error") {
+		await vi.advanceTimersByTimeAsync(0);
+	}
 
 	expect(useAgentAttention.getState().episodes[agent.id]).toBe(1);
 	expect(mocks.systemNotify).toHaveBeenCalledTimes(notifications);
@@ -262,10 +271,6 @@ it.each([
 	expect(connections).toHaveLength(3);
 	expect(useAgentAttention.getState().episodes[agent.id]).toBe(1);
 	expect(mocks.systemNotify).toHaveBeenCalledTimes(notifications);
-
-	stopRuntime();
-	stopNotifier();
-	stopWatch();
 });
 
 /** The Host stopped at its expired sign-in. */
