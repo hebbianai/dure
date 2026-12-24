@@ -57,6 +57,24 @@ pub(super) enum ManagedConnectionDriverExistingOutcome {
     RetrySame,
 }
 
+impl ManagedConnectionDriverExistingOutcome {
+    pub(super) fn is_running(&self) -> bool {
+        let Self::Existing(descriptor) = self else {
+            return false;
+        };
+        // A crash can leave a Ready manifest behind.
+        descriptor.lifecycle == hmux_client::SessionLifecycle::Ready
+            && [&descriptor.host_process, &descriptor.provider_process]
+                .into_iter()
+                .all(|process| {
+                    matches!(
+                        hmux_client::probe_local_process_generation(process),
+                        Ok(hmux_client::LocalProcessGenerationStatus::Live)
+                    )
+                })
+    }
+}
+
 #[derive(Debug)]
 pub(super) enum ManagedConnectionDriverStopTargetOutcome {
     Existing(Box<SessionDescriptor>),

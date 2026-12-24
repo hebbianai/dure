@@ -221,16 +221,13 @@ impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainS
         Box::pin(async move {
             let (workspace_id, _) = self.runtime_place(binding, true, None).await?;
             let files = runtime_files(&self.configuration, binding)?;
-            Ok(matches!(
-                reconcile_existing_managed_connection_driver(
-                    &self.configuration,
-                    &workspace_id,
-                    &files
-                )
-                .await,
-                ManagedConnectionDriverExistingOutcome::Existing(descriptor)
-                    if descriptor.lifecycle == hmux_client::SessionLifecycle::Ready
-            ))
+            Ok(reconcile_existing_managed_connection_driver(
+                &self.configuration,
+                &workspace_id,
+                &files,
+            )
+            .await
+            .is_running())
         })
     }
 
