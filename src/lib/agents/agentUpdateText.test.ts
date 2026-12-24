@@ -114,6 +114,21 @@ describe("Update agents texts", () => {
 		expect(
 			agentUpdateRowText({ kind: "start_failed", cause: "sign_in" }, versions),
 		).toBe(`${stopped} ${t("agents.chat.runtimeRepair.signInCause")}`);
+		// The check of its account's folder its login failed, in words (#2662).
+		expect(
+			agentUpdateRowText(
+				{
+					kind: "start_failed",
+					cause: "sign_in",
+					check: "credential_overlay_unwritable",
+				},
+				versions,
+			),
+		).toBe(
+			`${stopped} ${t("agents.chat.runtimeRepair.checkCause", {
+				check: t("agents.accountCheck.unwritable"),
+			})}`,
+		);
 		expect(
 			agentUpdateRowText({ kind: "start_failed", cause: "start" }, versions),
 		).toBe(`${stopped} ${t("agents.chat.runtimeRepair.startCause")}`);

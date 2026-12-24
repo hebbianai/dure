@@ -5,6 +5,7 @@ import {
 import {
 	type AgentRuntimeRepairCause,
 	agentRuntimeFailureCause,
+	agentRuntimeFailureCheck,
 } from "@/lib/agents/agentRuntimeRepair";
 import {
 	hmuxManagedGeneration,
@@ -77,7 +78,13 @@ export type AgentUpdateRowState =
 	| { kind: "refused"; message: string }
 	/** Not running: stopped without starting on the new build, or found so.
 	 * The run stops at it. */
-	| { kind: "start_failed"; cause: AgentUpdateStopCause }
+	| {
+			kind: "start_failed";
+			cause: AgentUpdateStopCause;
+			/** The check of the account's folder behind a `sign_in` cause,
+			 * when the app words it (agentRuntimeFailureCheck). */
+			check?: string;
+	  }
 	/** The answer to its restart was lost or unclear, and the backend can't
 	 * say yet whether it restarted. The run waits at it and looks again;
 	 * `sourceRevision` is the runtime it was asked to leave. */
@@ -479,11 +486,14 @@ export function afterRestart(
 				: { kind: "updated" };
 		case "dormant":
 			return { kind: "start_failed", cause: null };
-		case "repair_required":
+		case "repair_required": {
+			const check = agentRuntimeFailureCheck(observed);
 			return {
 				kind: "start_failed",
 				cause: agentRuntimeFailureCause(observed.failureKind),
+				...(check && { check }),
 			};
+		}
 		case "transitioning":
 			return { kind: "checking", sourceRevision, message };
 		default:

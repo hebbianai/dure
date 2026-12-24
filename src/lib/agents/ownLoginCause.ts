@@ -109,6 +109,15 @@ export function accountCheckWords(check: unknown): string | undefined {
 	return words && t(words);
 }
 
+/** Why a parked change's login can't be used, when it failed a check of
+ * its account's folder that this app words: what the check means and what
+ * fixes it, then trying again (#2662). The change's account, which is the
+ * new one for an account switch. */
+export function parkedCheckWords(check: unknown): string | undefined {
+	const words = accountCheckWords(check);
+	return words && t("agents.chat.runtimeRepair.checkCause", { check: words });
+}
+
 /** Why a stop kept the session, when it was the session's own login: the
  * stop needed it and could not use it, so the session runs on as it was.
  * Undefined for any other refusal or reason, a busy one included. */

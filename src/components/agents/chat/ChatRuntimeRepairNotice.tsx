@@ -11,6 +11,7 @@ import type {
 	AgentRuntimeRepairPresentationV1,
 	AgentRuntimeRepairStep,
 } from "@/lib/agents/agentRuntimeRepair";
+import { parkedCheckWords } from "@/lib/agents/ownLoginCause";
 import { t } from "@/lib/i18n";
 
 /** A runtime change that did not start the session, as its owning surface
@@ -53,6 +54,7 @@ export function ChatRuntimeRepairNotice({
 	const {
 		change,
 		cause,
+		check,
 		steps,
 		resuming,
 		resumeFailed,
@@ -67,7 +69,8 @@ export function ChatRuntimeRepairNotice({
 	const said = [
 		cause === "start" && restartReason && !resumeFailed
 			? restartReason
-			: cause && t(CAUSE_SENTENCE[cause]),
+			: (check && parkedCheckWords(check)) ||
+				(cause && t(CAUSE_SENTENCE[cause])),
 		resumeFailed &&
 			(resumeReason
 				? t("agents.chat.resumeFailed", { reason: resumeReason })

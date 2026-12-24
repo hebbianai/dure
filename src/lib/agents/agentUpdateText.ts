@@ -8,6 +8,7 @@ import {
 	oneRelease,
 } from "@/lib/agents/agentUpdate";
 import type { AgentUpdateRunState } from "@/lib/agents/agentUpdateRun";
+import { parkedCheckWords } from "@/lib/agents/ownLoginCause";
 import { sentences, t } from "@/lib/i18n";
 
 const WAIT_TEXT: Record<AgentUpdateWaitReason, string> = {
@@ -31,11 +32,18 @@ const sentence = (message: string) =>
 	/[.!?。！？]$/u.test(message) ? message : `${message}.`;
 
 /** Why a stopped agent isn't running, in the words its pane uses. */
-function stoppedText(cause: AgentUpdateStopCause, to: string): string {
+function stoppedText(
+	cause: AgentUpdateStopCause,
+	to: string,
+	check?: string,
+): string {
 	if (cause === "cannot_restart") return t("agents.update.cannotRestart");
 	const stopped = t("agents.update.state.startFailed", { version: to });
 	if (cause === "sign_in")
-		return `${stopped} ${t("agents.chat.runtimeRepair.signInCause")}`;
+		return `${stopped} ${
+			(check && parkedCheckWords(check)) ||
+			t("agents.chat.runtimeRepair.signInCause")
+		}`;
 	if (cause === "start")
 		return `${stopped} ${t("agents.chat.runtimeRepair.startCause")}`;
 	return stopped;
@@ -73,7 +81,7 @@ export function agentUpdateRowText(
 					})
 				: t("agents.update.state.notUpdated", { version: versions.from });
 		case "start_failed":
-			return stoppedText(state.cause, versions.to);
+			return stoppedText(state.cause, versions.to, state.check);
 		case "checking":
 			return t("agents.update.state.checking");
 	}

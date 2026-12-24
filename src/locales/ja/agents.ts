@@ -445,6 +445,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.runtimeRepair.restart": "再開してもこのセッションを開始できなかったため、現在は何も実行されていません。",
 	"agents.chat.runtimeRepair.unknown": "変更によってこのセッションを開始できなかったため、現在は何も実行されていません。",
 	"agents.chat.runtimeRepair.signInCause": "そのアカウントのサインインを使用できません。",
+	"agents.chat.runtimeRepair.checkCause": "そのアカウントを、エージェントが動いている場所で使えません。{check}",
 	"agents.chat.runtimeRepair.startCause": "プロバイダーが起動しませんでした。",
 	"agents.chat.runtimeRepair.restores": "再開すると、変更前の状態で開始します。",
 	"agents.chat.runtimeRepair.resumeFailed": "再開できませんでした。",

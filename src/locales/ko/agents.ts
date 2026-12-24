@@ -444,6 +444,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.runtimeRepair.restart": "다시 시작했지만 이 세션이 시작되지 않아 지금은 아무것도 실행되지 않습니다.",
 	"agents.chat.runtimeRepair.unknown": "변경으로 이 세션이 시작되지 않아 지금은 아무것도 실행되지 않습니다.",
 	"agents.chat.runtimeRepair.signInCause": "그 계정의 로그인을 사용할 수 없습니다.",
+	"agents.chat.runtimeRepair.checkCause": "그 계정을 에이전트가 실행되는 곳에서 쓸 수 없습니다. {check}",
 	"agents.chat.runtimeRepair.startCause": "프로바이더가 시작되지 않았습니다.",
 	"agents.chat.runtimeRepair.restores": "다시 시작하면 변경 전 상태로 시작합니다.",
 	"agents.chat.runtimeRepair.resumeFailed": "다시 시작하지 못했습니다.",

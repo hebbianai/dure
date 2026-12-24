@@ -444,6 +444,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.chat.runtimeRepair.restart": "Resuming didn't start this session, so nothing is running.",
 	"agents.chat.runtimeRepair.unknown": "A change didn't start this session, so nothing is running.",
 	"agents.chat.runtimeRepair.signInCause": "That account's sign-in can't be used.",
+	"agents.chat.runtimeRepair.checkCause": "That account can't be used where the agent runs. {check}",
 	"agents.chat.runtimeRepair.startCause": "Its provider didn't start.",
 	"agents.chat.runtimeRepair.restores": "Resume restarts it as it was before.",
 	"agents.chat.runtimeRepair.resumeFailed": "Resume didn't restart it.",

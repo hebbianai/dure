@@ -1341,6 +1341,7 @@ describe("ChatComposer while a runtime change did not start the session", () => 
 	): ChatRuntimeRepairView => ({
 		change: "account",
 		cause: "sign_in",
+		check: null,
 		steps: ["resume"],
 		resuming: false,
 		resumeFailed: false,
@@ -1424,6 +1425,49 @@ describe("ChatComposer while a runtime change did not start the session", () => 
 		// No turn runs for them to follow (#3099).
 		expect(screen.getByText(t("agents.chat.queuedUntilRunning"))).toBeTruthy();
 		expect(screen.queryByText(t("agents.chat.queuedHint"))).toBeNull();
+	});
+
+	it("says what to fix in the account's folder when its login failed a check there (#2662)", () => {
+		render(
+			<ChatComposer
+				session={session("codex")}
+				disabled={false}
+				runtimeRepair={repairView({ check: "credential_overlay_wrong_type" })}
+			/>,
+		);
+		const check = t("agents.chat.runtimeRepair.checkCause", {
+			check: t("agents.accountCheck.ownEntries"),
+		});
+		expect(
+			screen.getByText(`${check} ${t("agents.chat.runtimeRepair.restores")}`),
+		).toBeTruthy();
+		expect(
+			screen.queryByText(t("agents.chat.runtimeRepair.signInCause"), {
+				exact: false,
+			}),
+		).toBeNull();
+	});
+
+	it("keeps the check's words once a Resume failed on the same check (#2662)", () => {
+		render(
+			<ChatComposer
+				session={session("codex")}
+				disabled={false}
+				runtimeRepair={repairView({
+					change: "restart",
+					check: "credential_overlay_unwritable",
+					resumeFailed: true,
+				})}
+			/>,
+		);
+		const check = t("agents.chat.runtimeRepair.checkCause", {
+			check: t("agents.accountCheck.unwritable"),
+		});
+		expect(
+			screen.getByText(
+				`${check} ${t("agents.chat.runtimeRepair.resumeFailed")}`,
+			),
+		).toBeTruthy();
 	});
 
 	it("offers signing in again or another account, not Resume, when the session's own sign-in failed", () => {

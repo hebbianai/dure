@@ -113,6 +113,32 @@ describe("an Agent's runtime change that did not start it", () => {
 		);
 	});
 
+	it("keeps Resume first when the folder check its login failed fails a Resume too (#2662)", async () => {
+		park({ change: "restart", check: "credential_overlay_unwritable" });
+		mocks.resume.mockRejectedValue(
+			new DureBackendRequestError(
+				"provider_credential_profile_unavailable",
+				"The account's sign-in can't be prepared.",
+				{ kind: "operation", disposition: "terminal" },
+				{ reasonCheck: "credential_overlay_unwritable" },
+			),
+		);
+		const { result } = render();
+		expect(result.current!.presentation).toMatchObject({
+			check: "credential_overlay_unwritable",
+			steps: ["resume", "choose_account"],
+		});
+		act(() => result.current!.resume());
+		await vi.waitFor(() =>
+			expect(result.current!.presentation).toMatchObject({
+				cause: "sign_in",
+				check: "credential_overlay_unwritable",
+				resumeFailed: true,
+				steps: ["resume", "choose_account"],
+			}),
+		);
+	});
+
 	it("turns to signing in again when a Resume could not prepare the account's sign-in", async () => {
 		mocks.resume.mockRejectedValue(
 			new Error("provider_credential_profile_unavailable"),

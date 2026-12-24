@@ -10,6 +10,7 @@ import {
 } from "@/lib/agents/agentRuntimeRepair";
 import {
 	accountCheckWords,
+	parkedCheckWords,
 	pendingLoginWords,
 } from "@/lib/agents/ownLoginCause";
 import { listOf, t } from "@/lib/i18n";
@@ -326,7 +327,8 @@ export async function accountSwitchFailure(
 					account: accountName(targetCredentialId),
 					holderOf: holderIn(agents, agent),
 				})
-			: t(
+			: (repair?.check && parkedCheckWords(repair.check)) ||
+				t(
 					repair &&
 						presentAgentRuntimeRepair(repair, { steps: [], resuming: false })
 							.cause === "sign_in"

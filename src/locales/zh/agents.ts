@@ -445,6 +445,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.runtimeRepair.restart": "恢复未能启动此会话，因此当前没有任何内容在运行。",
 	"agents.chat.runtimeRepair.unknown": "一项更改未能启动此会话，因此当前没有任何内容在运行。",
 	"agents.chat.runtimeRepair.signInCause": "该账户的登录无法使用。",
+	"agents.chat.runtimeRepair.checkCause": "该账户在代理运行的位置无法使用。{check}",
 	"agents.chat.runtimeRepair.startCause": "其提供方未能启动。",
 	"agents.chat.runtimeRepair.restores": "恢复会按更改前的状态重新启动它。",
 	"agents.chat.runtimeRepair.resumeFailed": "恢复未能重新启动它。",

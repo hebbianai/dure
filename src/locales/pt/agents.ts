@@ -444,6 +444,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.runtimeRepair.restart": "Retomar não iniciou esta sessão, então nada está em execução.",
 	"agents.chat.runtimeRepair.unknown": "Uma alteração não iniciou esta sessão, então nada está em execução.",
 	"agents.chat.runtimeRepair.signInCause": "O login dessa conta não pode ser usado.",
+	"agents.chat.runtimeRepair.checkCause": "Essa conta não pode ser usada onde o agente é executado. {check}",
 	"agents.chat.runtimeRepair.startCause": "O provedor dela não iniciou.",
 	"agents.chat.runtimeRepair.restores": "Retomar a reinicia como estava antes.",
 	"agents.chat.runtimeRepair.resumeFailed": "Retomar não a reiniciou.",

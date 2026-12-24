@@ -27,6 +27,7 @@ import {
 	asRecord as record,
 } from "@/lib/payloadGuards";
 import type { Provider } from "@/types";
+import { preparationCheck } from "../../../../cli/lib/contracts/agent-login-failures.mjs";
 
 import { t } from "@/lib/i18n";
 
@@ -376,6 +377,7 @@ function parseRuntimeRepair(
 		!hasOnlyKeys(candidate, [
 			"change",
 			"cause",
+			"check",
 			"steps",
 			"resuming",
 			"resumeFailed",
@@ -390,6 +392,8 @@ function parseRuntimeRepair(
 			candidate.cause === null ||
 			oneOf(AGENT_RUNTIME_REPAIR_CAUSES, candidate.cause)
 		) ||
+		// Only a check the app words, which has no other text to mirror.
+		!(candidate.check === null || preparationCheck(candidate.check)) ||
 		!Array.isArray(candidate.steps) ||
 		candidate.steps.length > AGENT_RUNTIME_REPAIR_STEPS.length ||
 		!candidate.steps.every((step) => oneOf(AGENT_RUNTIME_REPAIR_STEPS, step)) ||
@@ -402,6 +406,7 @@ function parseRuntimeRepair(
 	return {
 		change: candidate.change,
 		cause: candidate.cause,
+		check: candidate.check as string | null,
 		steps: [...candidate.steps],
 		resuming: candidate.resuming,
 		resumeFailed: candidate.resumeFailed,

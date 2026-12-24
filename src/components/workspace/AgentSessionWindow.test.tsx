@@ -1599,6 +1599,7 @@ describe("AgentSessionWindowRoot", () => {
 		const parked = {
 			change: "restart",
 			cause: "sign_in",
+			check: null,
 			steps: ["sign_in", "choose_account"],
 			resuming: false,
 			resumeFailed: false,

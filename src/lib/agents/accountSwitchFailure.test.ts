@@ -133,6 +133,22 @@ describe("why an account switch did not happen (#2046)", () => {
 		expect(await sentence(refused("agent_runtime_repair_required"))).toBe(
 			stopped(t("agents.chat.runtimeRepair.signInCause")),
 		);
+		// The check of the new account's folder its login failed, in words
+		// (#2662).
+		inspect.mockResolvedValue({
+			state: "repair_required",
+			operationId: "operation-1",
+			failureKind: "credential_unavailable",
+			providerCode: "provider_credential_profile_unavailable",
+			failureCheck: "credential_overlay_wrong_type",
+		});
+		expect(await sentence(refused("agent_runtime_repair_required"))).toBe(
+			stopped(
+				t("agents.chat.runtimeRepair.checkCause", {
+					check: t("agents.accountCheck.ownEntries"),
+				}),
+			),
+		);
 		// Also when the backend can't be asked why.
 		inspect.mockRejectedValue(new Error("gone"));
 		expect(await sentence(refused("agent_runtime_repair_required"))).toBe(

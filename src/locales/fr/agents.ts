@@ -444,6 +444,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.runtimeRepair.restart": "La reprise n’a pas démarré cette session : rien ne tourne.",
 	"agents.chat.runtimeRepair.unknown": "Une modification n’a pas démarré cette session : rien ne tourne.",
 	"agents.chat.runtimeRepair.signInCause": "La connexion de ce compte est inutilisable.",
+	"agents.chat.runtimeRepair.checkCause": "Ce compte est inutilisable là où l’agent s’exécute. {check}",
 	"agents.chat.runtimeRepair.startCause": "Son fournisseur n’a pas démarré.",
 	"agents.chat.runtimeRepair.restores": "Reprendre la relance telle qu’elle était avant.",
 	"agents.chat.runtimeRepair.resumeFailed": "La reprise ne l’a pas relancée.",

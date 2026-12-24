@@ -485,6 +485,45 @@ describe("Dure Agent runtime client", () => {
 		});
 	});
 
+	it("carries the check a parked change's login failed, when the backend names one (#2662)", async () => {
+		const source = envelope();
+		const parked = (check?: unknown) => ({
+			state: "transitioning",
+			schemaVersion: 1,
+			projectionContext: projectionContext(),
+			agentId: "agent-1",
+			operationId: "runtime-transition-1",
+			stage: "repair_required",
+			journalRevision: 3,
+			targetInteractionProfile: "structured_protocol",
+			targetExecutionProfile: source.result.receipt.executionProfile,
+			targetFailure: {
+				kind: "credential_unavailable",
+				providerCode: "provider_credential_profile_unavailable",
+				...(check !== undefined && { check }),
+			},
+		});
+		const read = async (check?: unknown) =>
+			createDureAgentRuntimeClient({
+				invokeCommand: vi
+					.fn()
+					.mockResolvedValue({ ...source, result: parked(check) }),
+			}).inspectExact("agent-1", source.routeAuthority);
+
+		await expect(read("credential_overlay_wrong_type")).resolves.toMatchObject({
+			state: "repair_required",
+			failureKind: "credential_unavailable",
+			failureCheck: "credential_overlay_wrong_type",
+		});
+		// An older backend names none, and a check that isn't a token is left
+		// out rather than refusing the whole observation.
+		for (const check of [undefined, "not a token", 7]) {
+			const observed = await read(check);
+			expect(observed.state).toBe("repair_required");
+			expect(observed).not.toHaveProperty("failureCheck");
+		}
+	});
+
 	it("projects an absent launch selection as provider defaults", async () => {
 		const source = envelope();
 		const invokeCommand = vi.fn().mockResolvedValue({
