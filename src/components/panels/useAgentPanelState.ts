@@ -152,7 +152,11 @@ export function useAgentPanelState(agentId: string, panelId: string) {
 			requestedAgentId: string,
 			targetCredentialId: string | null,
 			sourcePanelId: string,
-			options?: { shareConversations?: true; targetProviderId?: Provider },
+			options?: {
+				shareConversations?: true;
+				targetProviderId?: Provider;
+				keepCurrentLogin?: true;
+			},
 		) => {
 			if (requestedAgentId !== agentId) {
 				throw new Error("client_agent_runtime_transition_conflict");

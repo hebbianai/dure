@@ -1670,6 +1670,39 @@ it("carries the exact predecessor fence and committed repair lineage across IPC"
 	expect(result.transitionLineage).toEqual(transitionLineage);
 });
 
+it("names the switch a kept login ends by its operation and revision, never by revision alone (#3836)", async () => {
+	const source = envelope();
+	const invokeCommand = vi.fn().mockResolvedValue(source);
+	const client = createDureAgentRuntimeClient({ invokeCommand });
+	const keep = {
+		agentId: "agent-1",
+		targetInteractionProfile: "structured_protocol",
+		expectedSourceRevision: 1,
+		routeAuthority: source.routeAuthority,
+	} as const;
+	await client.transition({
+		...keep,
+		expectedOperationId: "switch-1",
+		expectedJournalRevision: 3,
+	});
+	expect(invokeCommand).toHaveBeenCalledWith(
+		"dure_backend_request",
+		expect.objectContaining({
+			body: expect.objectContaining({
+				expectedOperationId: "switch-1",
+				expectedJournalRevision: 3,
+			}),
+		}),
+	);
+	for (const unnamed of [
+		{ expectedJournalRevision: 3 },
+		{ expectedOperationId: "switch-1", expectedJournalRevision: 0 },
+	]) {
+		await expect(client.transition({ ...keep, ...unnamed })).rejects.toThrow();
+	}
+	expect(invokeCommand).toHaveBeenCalledTimes(1);
+});
+
 it.each([
 	null,
 	{ operationId: "repair-1", predecessorOperationId: "repair-1" },

@@ -22,7 +22,12 @@ import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { evaluateAgentProviderMutation } from "@/lib/agents/agentProviderMutationPolicy";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
+import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
+import {
+	backendKeepsCurrentLogin,
+	keptLoginOf,
+} from "@/lib/agents/keepCurrentLogin";
 import {
 	type CredentialProfileRecovery,
 	runCredentialSwitchWithFeedback,
@@ -45,7 +50,13 @@ import { type AccountProfile, type Agent, PROVIDERS } from "@/types";
 export interface AgentAccountPort {
 	switch(
 		accountId: string | null,
-		options?: { shareConversations?: true; stopAtRevision?: number },
+		options?: {
+			shareConversations?: true;
+			stopAtRevision?: number;
+			/** End the switch that waits by keeping this, the login the agent
+			 * still runs on (#3836). */
+			keepCurrentLogin?: true;
+		},
 	): Promise<unknown>;
 	applyPending(): Promise<unknown>;
 	cancelPending(): Promise<unknown>;
@@ -127,9 +138,13 @@ export function useAgentAccountSwitch({
 	const [accountFailure, setAccountFailure] =
 		useRuntimeOwnedValue<string>(sessionKey);
 	// The account a switch the backend already admitted waits for, while
-	// the failure says it is under way (#2662).
+	// the failure says it is under way (#2662), and whether choosing the
+	// account the agent still runs on keeps it (#3836).
 	const [waitingAccount, setWaitingAccount] = useRuntimeOwnedValue<{
 		accountId: string | null;
+		/** Unset after a switch that couldn't end that way, such as Stop and
+		 * switch; false when the agent's backend needs an update for it. */
+		keepsCurrent?: boolean;
 	}>(sessionKey);
 	const [remoteRecoveryAccount, setRemoteRecoveryAccount] =
 		useRuntimeOwnedValue<AccountProfile>(runtimeOwnerKey);
@@ -221,6 +236,18 @@ export function useAgentAccountSwitch({
 		agreed?: SharingRequest,
 		stopAtRevision?: number,
 	) => {
+		// The account the agent runs on, chosen where the menu offered to stay
+		// on it, ends the switch that waits: it never switches (#3836).
+		const kept = keptLoginOf({
+			pickedId: accountId,
+			referenceId: effectiveAccountId,
+			current: currentAccount,
+			waiting: waitingAccount,
+			underWay: isSwitchUnderWay(accountFailure),
+		});
+		// Whether a plain switch that comes back under way can end that way:
+		// read while the switch still shows as running.
+		let keepsCurrent: boolean | undefined;
 		setBusyChat(undefined);
 		setAccountFailure(undefined);
 		setSharing(
@@ -242,6 +269,10 @@ export function useAgentAccountSwitch({
 				}
 				await whileTransitioning(async () => {
 					try {
+						if (kept !== undefined) {
+							await port.switch(kept, { keepCurrentLogin: true });
+							return;
+						}
 						// Any ticked servers were copied on the first attempt.
 						if (stopAtRevision !== undefined) {
 							await port.switch(accountId, {
@@ -257,6 +288,11 @@ export function useAgentAccountSwitch({
 						);
 						setSharing(undefined);
 					} catch (error) {
+						if (isSwitchUnderWay(error) && stopAtRevision === undefined) {
+							keepsCurrent = await backendKeepsCurrentLogin(
+								agentRuntimeTransitionBackendProfileId(agent, project),
+							);
+						}
 						if (!isSharingNotAgreed(error)) throw error;
 						// Nothing was stopped or queued: ask, then switch again.
 						const accounts = await readAccountsToShare(agent, accountId, {
@@ -299,7 +335,11 @@ export function useAgentAccountSwitch({
 					if (!isParkedSwitch(error)) return;
 				}
 				setRemoteRecoveryAccount(localTarget);
-				setWaitingAccount(isSwitchUnderWay(error) ? { accountId } : undefined);
+				setWaitingAccount(
+					isSwitchUnderWay(error)
+						? { accountId, ...(keepsCurrent !== undefined && { keepsCurrent }) }
+						: undefined,
+				);
 				reportAccountFailure(error);
 			},
 		}).then((outcome) => {
@@ -371,6 +411,7 @@ export function useAgentAccountSwitch({
 					pending: pendingCredentialSwitch,
 					failure: accountFailure,
 					waitingAccountId: waitingAccount?.accountId,
+					waitingKeepsCurrent: waitingAccount?.keepsCurrent,
 					hostName: port.remote?.hostName ?? backend?.profileId,
 					accountBusy: port.remote?.busy ?? false,
 					disabled:

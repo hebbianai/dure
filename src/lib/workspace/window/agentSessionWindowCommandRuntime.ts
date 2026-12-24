@@ -268,6 +268,7 @@ export async function executeAgentSessionWindowCommand(
 			targetCredentialId: command.targetCredentialId,
 			sourcePanelId: command.panelId,
 			shareConversations: command.shareConversations,
+			...(command.keepCurrentLogin && { keepCurrentLogin: true }),
 		});
 	}
 

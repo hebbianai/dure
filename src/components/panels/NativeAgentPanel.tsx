@@ -113,7 +113,7 @@ export function NativeAgentPanel({
   switchCredential: (
     agentId: string,
     targetCredentialId: string | null,
-    options?: { shareConversations?: true },
+    options?: { shareConversations?: true; keepCurrentLogin?: true },
   ) => Promise<AgentCredentialTransitionResult>;
   switchToStructuredChat: (
     agentId: string,
@@ -525,7 +525,7 @@ export function NativeAgentPanel({
    * legacy PTY/SSH migration 경로는 2026-08-16 은퇴했다. */
   const switchAccount = async (
     accountId: string | null,
-    options?: { shareConversations?: true },
+    options?: { shareConversations?: true; keepCurrentLogin?: true },
   ) => {
     const result = await switchCredential(agent.id, accountId, options);
     setActiveConvId(result.conversationId);

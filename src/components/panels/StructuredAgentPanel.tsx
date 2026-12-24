@@ -45,6 +45,10 @@ import {
 	type StructuredAgentPaneSurface,
 	StructuredAgentPaneRefusal,
 } from "@/lib/agents/chat/structuredAgentPaneSurface";
+import {
+	backendKeepsCurrentLogin,
+	keptLoginOf,
+} from "@/lib/agents/keepCurrentLogin";
 import { agentRuntimeTransitionRefusal } from "@/lib/ipc/dureAgentRuntime";
 import { publishAgentSessionChatPane } from "@/lib/workspace/window/agentSessionWindowChatPane";
 import { useNamedPaneAction } from "@/components/workspace/useNamedPaneAction";
@@ -119,7 +123,7 @@ export function StructuredAgentPanel({
 	switchCredential: (
 		agentId: string,
 		targetCredentialId: string | null,
-		options?: { targetProviderId?: Provider },
+		options?: { targetProviderId?: Provider; keepCurrentLogin?: true },
 	) => Promise<AgentCredentialTransitionResult>;
 	switchToNativeTerminal: (
 		agentId: string,
@@ -173,9 +177,13 @@ export function StructuredAgentPanel({
 	const [accountFailure, setAccountFailure] =
 		useRuntimeOwnedValue<string>(runtimeOwnerKey);
 	// The account a switch the backend already admitted waits for, while
-	// the failure says it is under way (#2662).
+	// the failure says it is under way (#2662), and whether choosing the
+	// account the agent still runs on keeps it (#3836).
 	const [waitingAccount, setWaitingAccount] = useRuntimeOwnedValue<{
 		accountId: string | null;
+		/** Unset after a switch that couldn't end that way, a move to another
+		 * provider; false when the backend needs an update for it. */
+		keepsCurrent?: boolean;
 	}>(runtimeOwnerKey);
 	const [ownedAccountBusy, setAccountBusy] =
 		useRuntimeOwnedValue<boolean>(runtimeOwnerKey);
@@ -377,6 +385,17 @@ export function StructuredAgentPanel({
 		if ((accountId || targetProviderId) && !targetAccount) {
 			return Promise.reject(new Error("credential_reference_unavailable"));
 		}
+		// The account the agent runs on, chosen where the menu offered to stay
+		// on it, ends the switch that waits: it never switches (#3836).
+		const kept = targetProviderId
+			? undefined
+			: keptLoginOf({
+					pickedId: accountId,
+					referenceId: credentialReferenceId,
+					current: currentAccount,
+					waiting: waitingAccount,
+					underWay: isSwitchUnderWay(accountFailure),
+				});
 		setAccountFailure(undefined);
 		setAccountBusy(true);
         const recoveryAttempt = turnFailure
@@ -385,7 +404,9 @@ export function StructuredAgentPanel({
 		return (
 			targetProviderId
 				? switchCredential(agent.id, accountId, { targetProviderId })
-				: switchCredential(agent.id, accountId)
+				: kept !== undefined
+					? switchCredential(agent.id, kept, { keepCurrentLogin: true })
+					: switchCredential(agent.id, accountId)
 		)
 			.then((result) => {
 				// Manual toolbar/CLI recovery consumes the same failed attempt.
@@ -398,14 +419,26 @@ export function StructuredAgentPanel({
 				}
 				return result;
 			})
-			.catch((error: unknown) => {
+			.catch(async (error: unknown) => {
 				if (recoveryAttempt) {
 					usageLimitHandoffState.settle(recoveryAttempt, {
 						kind: "failed",
 						error: error instanceof Error ? error.message : String(error),
 					});
 				}
-				setWaitingAccount(isSwitchUnderWay(error) ? { accountId } : undefined);
+				// A switch to another provider can't end by keeping this login.
+				const underWay = isSwitchUnderWay(error);
+				const keepsCurrent =
+					underWay && !targetProviderId
+						? await backendKeepsCurrentLogin(
+								agentRuntimeTransitionBackendProfileId(agent, project),
+							)
+						: undefined;
+				setWaitingAccount(
+					underWay
+						? { accountId, ...(keepsCurrent !== undefined && { keepsCurrent }) }
+						: undefined,
+				);
 				setAccountFailure(
 					error instanceof Error ? error.message : String(error),
 				);
@@ -558,7 +591,12 @@ export function StructuredAgentPanel({
 			accountBusy,
 			accountFailure: boundedPaneText(presentedAccountFailure),
 			...(waitingAccount && isSwitchUnderWay(presentedAccountFailure)
-				? { waitingAccountId: waitingAccount.accountId }
+				? {
+						waitingAccountId: waitingAccount.accountId,
+						...(waitingAccount.keepsCurrent !== undefined && {
+							waitingKeepsCurrent: waitingAccount.keepsCurrent,
+						}),
+					}
 				: {}),
 			runtimeSwitchLocked,
 			runtimeSwitchBusy: runtimeProfileSwitchBusy,
