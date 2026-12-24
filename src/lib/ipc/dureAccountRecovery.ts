@@ -25,7 +25,8 @@ import {
 	dureBackendCapabilityMissing,
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
-import { asRecord } from "@/lib/payloadGuards";
+import { displayName, type LimitNotice, validLimit } from "@/lib/ipc/dureAgentNotices";
+import { asRecord, nonNegativeInteger } from "@/lib/payloadGuards";
 import {
 	type RegisteredLoginReading,
 	registeredLoginReadings,
@@ -119,6 +120,19 @@ function providerProfiles(
 	return profiles.every((profile) => profile?.providerId === providerId)
 		? (profiles as RecoveryProfile[])
 		: undefined;
+}
+
+export interface LimitMove {
+	readonly profileId: string;
+	readonly authority: DureBackendRouteAuthorityV1;
+	readonly id: string;
+	readonly target: string;
+	readonly name?: string;
+	readonly limit: LimitNotice;
+}
+
+export interface RecoverySnapshot extends RecoveryWaits {
+	readonly limitMoves?: readonly LimitMove[];
 }
 
 export function createAccountRecoveryClient(
@@ -262,7 +276,7 @@ export function createAccountRecoveryClient(
 		 * another account, and every terminal Agent a quota group's limit
 		 * stopped that nothing continues by itself. A backend without the
 		 * list fails with its capability. */
-		async waits(): Promise<RecoveryWaits> {
+		async waits(): Promise<RecoverySnapshot> {
 			const response = await readWaits();
 			const waits = parseRecoveryWaits(response.result.waits);
 			const signedOutSwitches = parseSignedOutSwitches(
@@ -283,7 +297,17 @@ export function createAccountRecoveryClient(
 				!limitsReached
 			)
 				invalid();
+			const offers = response.result.limitMoves;
+			const limitMoves = Array.isArray(offers) ? offers.flatMap((raw): LimitMove[] => {
+				const { id, target, name, limit } = asRecord(raw) ?? {};
+				if (typeof id !== "string" || !/^[a-f0-9]{32}$/.test(id) ||
+					!displayName(target) || !validLimit(limit, { name }) ||
+					!limit.resetsAtMs || limit.resetsAtMs <= Date.now()) return [];
+				return [{ profileId, authority: response.routeAuthority, id, target, limit,
+					...(displayName(name) ? { name } : {}) }];
+			}) : [];
 			return {
+				...(limitMoves.length ? { limitMoves } : {}),
 				waits,
 				signedOutSwitches,
 				held,
@@ -291,6 +315,17 @@ export function createAccountRecoveryClient(
 				...(kept ? { kept } : {}),
 				...(limitsReached.length ? { limitsReached } : {}),
 			};
+		},
+		async move(offer: LimitMove) {
+			const { result } = await request("agent_runtime.transition",
+				{ schemaVersion: 1, limitMove: offer.id },
+				{ kind: "exact", authority: offer.authority });
+			const { moved, skipped, reason } = result;
+			if (!nonNegativeInteger(moved) || !nonNegativeInteger(skipped) ||
+				moved + skipped !== offer.limit.count ||
+				(reason !== null && reason !== "failed" && reason !== "busy" && reason !== "changed") ||
+				(skipped === 0) !== (reason === null)) invalid();
+			return { moved, skipped, reason } as const;
 		},
 		/** Why recovery keeps one Agent on its account, and every account
 		 * move it made for the Agent, oldest first. */

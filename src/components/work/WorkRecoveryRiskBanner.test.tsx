@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLang } from "@/lib/i18n";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { RecoverySettingsSnapshot } from "@/lib/ipc/dureAccountRecovery";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
@@ -16,6 +17,7 @@ import type { RegisteredLoginUsage } from "@/lib/usage/registeredLoginUsage";
 
 const mocks = vi.hoisted(() => ({
 	get: vi.fn(),
+	move: vi.fn(),
 	put: vi.fn(),
 	profiles: vi.fn(),
 	openSettingsPage: vi.fn(),
@@ -23,6 +25,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/ipc/dureAccountRecovery", () => ({
 	createAccountRecoveryClient: (backendId: string) => ({
+		move: mocks.move,
 		get: (providerId: string, authority?: unknown, options?: unknown) =>
 			mocks.get(backendId, providerId, authority, options),
 		put: (body: unknown, authority: unknown) =>
@@ -135,6 +138,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	useAgentAttention.setState({ limitMoves: [] });
 	cleanup();
 	useStore.setState(initial, true);
 });
@@ -263,4 +267,39 @@ describe("WorkRecoveryRiskBanner", () => {
 			document.querySelector('[data-slot="work-recovery-risk-banner"]'),
 		).toBeNull();
 	});
+});
+
+it("confirms the current group only and keeps the partial result after refresh", async () => {
+	const offer = {
+		id: "a".repeat(32), profileId: "team", target: "Home",
+		authority: testDureBackendRouteAuthority("team", "process-1", "team"),
+		limit: { count: 5, account: "Work", window: "weekly" as const, resetsAtMs: Date.now() + 60000 },
+	};
+	useAgentAttention.setState({ limitMoves: [offer] });
+	mocks.move.mockImplementation(async () => {
+		useAgentAttention.setState({ limitMoves: [] });
+		return { moved: 3, skipped: 2, reason: "busy" };
+	});
+	render(<WorkRecoveryRiskBanner />);
+	expect(screen.getByText("5 agents stopped")).toBeTruthy();
+	fireEvent.click(screen.getByText("Move them to Home"));
+	expect(mocks.move).not.toHaveBeenCalled();
+	expect(screen.getByText(/restart on Home and keep their conversations/)).toBeTruthy();
+	fireEvent.click(screen.getByText("Move"));
+	await screen.findByText("Moved 3 to Home. 2 couldn’t move. Another operation is in progress.");
+	expect(mocks.move).toHaveBeenCalledWith(offer);
+});
+
+it("names a single stopped agent and allows cancelling without moving", () => {
+	useAgentAttention.setState({ limitMoves: [{
+		name: "Scout", id: "b".repeat(32), profileId: "team", target: "Home",
+		authority: testDureBackendRouteAuthority("team", "process-1", "team"),
+		limit: { count: 1, account: "Work", window: "weekly", resetsAtMs: Date.now() + 60000 },
+	}] });
+	render(<WorkRecoveryRiskBanner />);
+	expect(screen.getByText("Scout")).toBeTruthy();
+	fireEvent.click(screen.getByText("Move it to Home"));
+	fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+	expect(screen.getByText("Move it to Home")).toBeTruthy();
+	expect(mocks.move).not.toHaveBeenCalled();
 });

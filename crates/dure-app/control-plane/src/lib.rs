@@ -886,6 +886,7 @@ struct ServiceState {
     /// What usage readings decided about native error episodes with no
     /// reason, which the Host pass keeps to the open ones.
     native_limits: agent_recovery::LimitEpisodes,
+    limit_moves: phone_hub::LimitMoves,
     stable_runtime_requests: agent_runtime_recovery::StableRuntimeRequests,
     managed_rehost_recovery_wake: Notify,
     goal_wakeup: Notify,

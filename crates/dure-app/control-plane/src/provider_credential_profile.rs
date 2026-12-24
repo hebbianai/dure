@@ -1972,6 +1972,7 @@ where
         provider_id: &ProviderIdV1,
         source: &AgentExecutionProfileV1,
         model: Option<&str>,
+        matching: Option<crate::provider_login_observation::MoveWindow<'_>>,
         policy: &ProviderRecoveryPolicyV1,
         observed_at_ms: i64,
     ) -> RecoveryPoolObservationV1 {
@@ -2027,7 +2028,11 @@ where
                     observed_at_ms,
                 });
             }
-            if let Some(window) = login.launch_window(model) {
+            let room = match matching {
+                Some((limit, models)) => login.move_window(limit, models),
+                None => login.launch_window(model),
+            };
+            if let Some(window) = room {
                 pool.launch_usage.push(ProviderRecoveryUsageV1 {
                     profile: account.profile.clone(),
                     used_percent: Some(window.used_percent),

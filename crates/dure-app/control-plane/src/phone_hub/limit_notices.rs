@@ -1,5 +1,9 @@
 //! One alert for the agents stopped at a login's limit. Reuse the Host pass
 //! and the chat feed so this also covers agents no screen has listed.
+#[path = "limit_moves.rs"]
+mod moves;
+pub(crate) use moves::LimitMoves;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -28,6 +32,7 @@ struct Stop {
     session: Option<WorkflowSessionGenerationV1>,
     reading: LimitReading,
     episode: String,
+    event: String,
 }
 
 enum Lookup {
@@ -44,10 +49,21 @@ async fn current(
     host: Option<&AgentRuntimeState>,
     now: i64,
 ) -> Result<Stop, Lookup> {
-    let (key, session, reading) = match child_runtime(state, agent)
+    let runtime = child_runtime(state, agent)
         .await
-        .map_err(|_| Lookup::Retry)?
-    {
+        .map_err(|_| Lookup::Retry)?;
+    current_on(state, agent, event, host, now, runtime).await
+}
+
+async fn current_on(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+    event: &str,
+    host: Option<&AgentRuntimeState>,
+    now: i64,
+    runtime: ChildRuntime,
+) -> Result<Stop, Lookup> {
+    let (key, session, reading) = match runtime {
         ChildRuntime::Terminal(selection, authority) => {
             let inspection;
             let runtime = match host {
@@ -122,6 +138,7 @@ async fn current(
         session,
         reading,
         episode: opaque(&(agent, event)),
+        event: event.into(),
     })
 }
 
@@ -279,7 +296,13 @@ impl LimitNotices {
     }
 
     pub(super) async fn announce(&mut self, state: &ServiceState, now: i64) {
-        let groups = self.groups(state, now).await;
+        let mut groups = self.groups(state, now).await;
+        groups.retain(|_, group| {
+            !group
+                .iter()
+                .any(|s| s.reading.stop.is_settling(self.since[&s.episode], now))
+        });
+        state.limit_moves.refresh(state, &groups, now).await;
         if groups.is_empty() {
             return;
         }
@@ -304,11 +327,7 @@ impl LimitNotices {
                 }
                 true
             });
-            if group.is_empty()
-                || group
-                    .iter()
-                    .any(|s| s.reading.stop.is_settling(self.since[&s.episode], now))
-            {
+            if group.is_empty() {
                 continue;
             }
             if !sent.contains_key(&id) && !overlaps {
@@ -343,6 +362,16 @@ impl LimitNotices {
     }
 }
 
+async fn limit_account(state: &ServiceState, reading: &LimitReading) -> Option<String> {
+    let name = account_name(state, &reading.provider, &reading.login)
+        .await
+        .ok()?;
+    Some(
+        name.filter(|n| Some(n.as_str()) != reading.login.reference_id())
+            .unwrap_or_else(|| "This account".into()),
+    )
+}
+
 async fn deliver(
     state: &ServiceState,
     group: &[Stop],
@@ -350,7 +379,7 @@ async fn deliver(
 ) -> bool {
     let first = &group[0];
     let reading = &first.reading;
-    let Ok(account) = account_name(state, &reading.provider, &reading.login).await else {
+    let Some(account) = limit_account(state, reading).await else {
         return false;
     };
     let waiting = held.map(|held| {
@@ -366,15 +395,7 @@ async fn deliver(
     let Ok(count) = u16::try_from(group.len()) else {
         return false;
     };
-    let account = account
-        .as_deref()
-        .filter(|name| Some(*name) != reading.login.reference_id());
-    let limit = LimitNotice::new(
-        reading,
-        account.unwrap_or("This account"),
-        count,
-        waiting.map(|n| n as u16),
-    );
+    let limit = LimitNotice::new(reading, &account, count, waiting.map(|n| n as u16));
     announce_limit(state, &first.agent, &first.key, limit).await
 }
 
@@ -503,6 +524,7 @@ mod tests {
             key: "seat".into(),
             session: None,
             episode: opaque(&"failure"),
+            event: "failure".into(),
             reading: LimitReading {
                 stop: LimitStop {
                     resets_at_ms: Some(42),

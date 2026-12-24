@@ -50,6 +50,9 @@ pub(super) async fn dispatch(
             )
             .map_err(|_| "runtime_idle_configure_response_invalid".into())
         }
+        "agent_runtime.transition" if request.body.get("limitMove").is_some() => {
+            boxed_operation(|| state.limit_moves.apply(state, &request.body)).await
+        }
         "agent_runtime.transition" => {
             let body: agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 =
                 serde_json::from_value(request.body.clone())

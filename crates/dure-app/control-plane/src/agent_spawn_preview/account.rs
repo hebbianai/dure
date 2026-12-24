@@ -62,17 +62,17 @@ pub(super) async fn choose(
         // another login is never a reason to refuse the chosen one.
         if let Ok(Some(profile)) = tokio::time::timeout(
             std::time::Duration::from_millis(650),
-            alternative(state, request, model, now),
+            alternative(state, &request.provider_id, source, model, None, now),
         )
         .await
         {
             if choice == Choice::Fixed {
                 return Some(Notice::Limit {
                     limit,
-                    alternative: profile.reference_id().map(str::to_owned),
+                    alternative: Some(profile.profile.reference_id),
                 });
             }
-            request.execution_profile = profile;
+            request.execution_profile = profile.execution_profile();
         }
     }
     Some(Notice::Limit {
@@ -81,14 +81,15 @@ pub(super) async fn choose(
     })
 }
 
-async fn alternative(
+/// Launch and explicit moves use the same list, exclusions and ranking.
+pub(crate) async fn alternative(
     state: &ServiceState,
-    request: &AgentSpawnPreviewIntentV1,
+    provider: &dure_app::ProviderIdV1,
+    source: &AgentExecutionProfileV1,
     model: Option<&str>,
+    matching: Option<crate::provider_login_observation::MoveWindow<'_>>,
     now: i64,
-) -> Option<AgentExecutionProfileV1> {
-    let provider = &request.provider_id;
-    let source = &request.execution_profile;
+) -> Option<dure_app::ProviderRecoveryAccountV1> {
     let policy = state
         .store
         .provider_recovery_policy(provider)
@@ -97,9 +98,17 @@ async fn alternative(
     if !policy.enabled || !policy.shares(source) {
         return None;
     }
-    let mut pool = crate::agent_recovery::observe_pool(state, &policy, source, model, now)
-        .await
-        .ok()?;
+    let mut pool = if matching.is_some() {
+        // Offering a move must not reconcile or update the recovery journal.
+        state
+            .credential_profiles
+            .observe_recovery_pool(provider, source, model, matching, &policy, now)
+            .await
+    } else {
+        crate::agent_recovery::observe_pool(state, &policy, source, model, now)
+            .await
+            .ok()?
+    };
     let excluded = &mut pool.set_aside.unusable;
     excluded.extend(pool.set_aside.other_organization);
     while let Some(account) = state
@@ -126,13 +135,19 @@ async fn alternative(
             None => false,
         };
         if signed_in
+            && (matching.is_none()
+                || state
+                    .credential_profiles
+                    .unshared(provider, [source, &target])
+                    .await
+                    .is_ok_and(|folders| folders.is_empty()))
             && state
                 .credential_profiles
                 .check_launch_links(provider, &target)
                 .await
                 .is_ok()
         {
-            return Some(target);
+            return Some(account);
         }
         excluded.push(account.profile);
     }

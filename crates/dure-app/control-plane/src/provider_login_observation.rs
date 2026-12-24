@@ -40,6 +40,8 @@ pub(crate) struct ProviderLoginObservationV1 {
     pub(crate) signed_in: Option<bool>,
 }
 
+pub(crate) type MoveWindow<'a> = (&'a LaunchLimit, &'a [Option<String>]);
+
 impl ProviderLoginObservationV1 {
     /// How full the login's limiting window was at its latest reading, and
     /// when that reading was captured. `None` without a reading.
@@ -125,6 +127,45 @@ impl ProviderLoginObservationV1 {
             .into_iter()
             .flatten()
             .max_by_key(|limit| limit.resets_at_ms)
+    }
+
+    /// A general reading cannot stand in for a missing model or group
+    /// reading. Rank the fullest applicable window by the oldest evidence.
+    pub(crate) fn move_window(
+        &self,
+        limit: &LaunchLimit,
+        models: &[Option<String>],
+    ) -> Option<UsageWindowV1> {
+        let mut room = match &limit.identity {
+            Some(("model", name)) => {
+                self.usage
+                    .model_weekly
+                    .iter()
+                    .find(|m| m.model == *name)?
+                    .window
+            }
+            Some(("group", name)) => {
+                self.usage
+                    .group_windows
+                    .iter()
+                    .find(|g| g.group == *name && g.window == limit.window)?
+                    .usage
+            }
+            None if limit.window == "weekly" => self.usage.weekly?,
+            None if limit.window == "5h" => self.usage.five_hour?,
+            _ => return None,
+        };
+        for model in models {
+            if let Some(("group", name)) = &limit.identity
+                && self.quota_group(model.as_deref()) != Some(name.as_str())
+            {
+                return None;
+            }
+            let window = self.launch_window(model.as_deref())?;
+            room.used_percent = room.used_percent.max(window.used_percent);
+            room.captured_at_ms = room.captured_at_ms.min(window.captured_at_ms);
+        }
+        Some(room)
     }
 
     /// The fullest window that applies to this launch. A model's own

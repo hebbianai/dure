@@ -325,6 +325,27 @@ async fn policy_allows(
         .is_some_and(|policy| record.permitted_by(policy)))
 }
 
+pub(crate) fn switch_body(
+    agent_id: &AgentIdV1,
+    interaction: dure_app::AgentInteractionProfileV1,
+    revision: i64,
+    target: AgentExecutionProfileV1,
+) -> AgentRuntimeTransitionApplyBodyV1 {
+    AgentRuntimeTransitionApplyBodyV1 {
+        schema_version: 1,
+        agent_id: agent_id.clone(),
+        target_interaction_profile: interaction,
+        expected_source_revision: Some(revision),
+        expected_operation_id: None,
+        source_stop_policy: AgentRuntimeSourceStopPolicyV1::Preserve,
+        only_if_ended: false,
+        share_conversations: false,
+        target_execution_profile: Some(target),
+        target_launch_selection: None,
+        target_provider_id: None,
+    }
+}
+
 const REPAIR_REQUIRED: &str = "agent_runtime_repair_required";
 
 /// A fresh login-wide reading can supersede an earlier sign-out or
@@ -338,7 +359,14 @@ pub(crate) async fn observe_pool(
 ) -> Result<crate::provider_credential_profile::RecoveryPoolObservationV1, &'static str> {
     let pool = state
         .credential_profiles
-        .observe_recovery_pool(&policy.provider_id, source, model, policy, observed_at_ms)
+        .observe_recovery_pool(
+            &policy.provider_id,
+            source,
+            model,
+            None,
+            policy,
+            observed_at_ms,
+        )
         .await;
     for usage in &pool.usage {
         state
@@ -926,19 +954,12 @@ async fn advance_locked(
         };
         // The conversation stays in the runtime mode it failed in. Preserve
         // stops a native source only at its exact settled failure.
-        let body = AgentRuntimeTransitionApplyBodyV1 {
-            schema_version: 1,
-            agent_id: agent_id.clone(),
-            target_interaction_profile: record.source_interaction_profile(),
-            expected_source_revision: Some(record.source_selection_revision()),
-            expected_operation_id: None,
-            source_stop_policy: AgentRuntimeSourceStopPolicyV1::Preserve,
-            only_if_ended: false,
-            share_conversations: false,
-            target_execution_profile: Some(target.execution_profile()),
-            target_launch_selection: None,
-            target_provider_id: None,
-        };
+        let body = switch_body(
+            agent_id,
+            record.source_interaction_profile(),
+            record.source_selection_revision(),
+            target.execution_profile(),
+        );
         // Keep the large transition future off the recovery caller's stack.
         let applied = Box::pin(agent_runtime_transition_apply::apply_recovery_locked(
             state,

@@ -1,8 +1,13 @@
 import { TriangleAlert, X } from "lucide-react";
+import { useState } from "react";
+import { limitNoticeMessage } from "@/lib/agents/accountLimitNotice";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { refreshAgentRecovery } from "@/lib/agents/agentRecoveryWaitRuntime";
+import { createAccountRecoveryClient, type LimitMove } from "@/lib/ipc/dureAccountRecovery";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { useWorkRecoveryRisks } from "@/components/work/useWorkRecoveryRisks";
-import { t } from "@/lib/i18n";
+import { sentences, t } from "@/lib/i18n";
 import { usageDurationLabel } from "@/lib/usage/usageLabels";
 import { fmtReset } from "@/lib/usage/usageMeter";
 import { type Agent, PROVIDERS } from "@/types";
@@ -18,9 +23,70 @@ function formatAgents(agents: readonly Agent[]): string {
 	return remaining > 0 ? `${shown} +${remaining}` : shown;
 }
 
+export function WorkRecoveryRiskBanner() {
+	const offers = useAgentAttention((state) => state.limitMoves);
+	const [dismissed, dismissOffer] = useState<readonly string[]>([]);
+	const [confirm, setConfirm] = useState<string>();
+	const [moving, setMoving] = useState<LimitMove>();
+	const [result, setResult] = useState<string>();
+	const offer = moving ?? offers.find((item) => !dismissed.includes(item.id) &&
+		(item.limit.resetsAtMs ?? 0) > Date.now());
+	async function move(item: LimitMove) {
+		setMoving(item);
+		try {
+			const { moved, skipped, reason } = await createAccountRecoveryClient(item.profileId).move(item);
+			dismissOffer((ids) => [...ids, item.id]);
+			setResult(sentences([
+				...(moved ? [t("work.limit.moved", { moved, target: item.target })] : []),
+				...(reason ? [t("work.limit.skipped", { skipped }), t(`work.limit.${reason}`)] : []),
+			]));
+		} catch {
+			setResult(t("work.limit.unknown"));
+		} finally {
+			setMoving(undefined);
+			setConfirm(undefined);
+			refreshAgentRecovery(item.profileId);
+		}
+	}
+	if (result || offer) {
+		const confirming = offer && confirm === offer.id;
+		const single = offer?.limit.count === 1;
+		const notice = offer && limitNoticeMessage(offer.limit);
+		return (
+			<Banner>
+				<div className="flex flex-wrap items-center gap-2">
+					<div className="min-w-0 flex-auto basis-64 break-words text-foreground">
+						{result || (offer && (confirming
+							? t(single ? "work.limit.restartOne" : "work.limit.restartMany", { target: offer.target })
+							: <><strong>{notice?.title ?? offer.name}</strong> · {notice?.body}</>))}
+					</div>
+					<div className="flex min-w-0 max-w-full items-center gap-1.5">
+						{offer && !result && (
+							<Button size="xs" disabled={!!moving} className="h-auto min-h-6 min-w-0 whitespace-normal [overflow-wrap:anywhere]"
+								onClick={() => confirming ? void move(offer) : setConfirm(offer.id)}>
+								{confirming ? t("work.row.move") :
+									t(single ? "work.limit.moveOne" : "work.limit.moveMany", { target: offer.target })}
+							</Button>
+						)}
+						<IconButton title={confirming ? t("common.cancel") : t("common.close")}
+							showTooltip={false} disabled={!!moving} onClick={() => {
+								if (result) setResult(undefined);
+								else if (confirming) setConfirm(undefined);
+								else if (offer) dismissOffer([...dismissed, offer.id]);
+							}}>
+							<X />
+						</IconButton>
+					</div>
+				</div>
+			</Banner>
+		);
+	}
+	return <ProactiveBanner />;
+}
+
 /** Quiet, grouped proactive banner in Work when a server login running live
  * agents nears or reaches its limit without automatic account recovery. */
-export function WorkRecoveryRiskBanner() {
+function ProactiveBanner() {
 	const { risks, busyId, error, quickEnable, dismiss, openSettings } =
 		useWorkRecoveryRisks();
 	const primary = risks[0];
@@ -62,11 +128,7 @@ export function WorkRecoveryRiskBanner() {
 	const remaining = risks.length - 1;
 
 	return (
-		<div
-			role="status"
-			data-slot="work-recovery-risk-banner"
-			className="flex shrink-0 flex-col gap-1 border-b border-glass-hairline bg-surface-subtle/60 px-3.5 py-2 text-xs"
-		>
+		<Banner>
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<div className="flex min-w-0 flex-1 items-center gap-2">
 					<TriangleAlert
@@ -120,6 +182,18 @@ export function WorkRecoveryRiskBanner() {
 					{error.message}
 				</p>
 			)}
+		</Banner>
+	);
+}
+
+function Banner({ children }: { children: React.ReactNode }) {
+	return (
+		<div
+			role="status"
+			data-slot="work-recovery-risk-banner"
+			className="flex shrink-0 flex-col gap-1 border-b border-glass-hairline bg-surface-subtle/60 px-3.5 py-2 text-xs"
+		>
+			{children}
 		</div>
 	);
 }

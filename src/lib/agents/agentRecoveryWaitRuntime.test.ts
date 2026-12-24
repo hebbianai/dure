@@ -1,3 +1,4 @@
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -556,4 +557,19 @@ describe("the App", () => {
 			"installAgentRecoveryWaitRuntime",
 		);
 	});
+});
+
+it("offers server groups absent from this window only on a fresh read", () => {
+	const state = { agents: [], projects: [], workProfiles: ["server"] };
+	const lists = { waits: [], signedOutSwitches: [], limitMoves: [{
+		id: "a".repeat(32), profileId: "server", target: "Home",
+		authority: testDureBackendRouteAuthority("server", "process-1", "server"),
+		limit: { count: 3, account: "Work", window: "weekly" as const, resetsAtMs: Date.now() + 60000 },
+	}] };
+	const report = { lists, failures: 0, covers: new Set<string>() };
+	const facts = () => mergeRecoveryWaits(state, new Map([["server", report]]));
+	expect(recoveryWaitProfiles(state)).toEqual(["server"]);
+	expect(facts().limitMoves).toEqual(lists.limitMoves);
+	report.failures++;
+	expect(facts().limitMoves).toBeUndefined();
 });

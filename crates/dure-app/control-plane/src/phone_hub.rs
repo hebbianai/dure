@@ -150,7 +150,7 @@ use std::sync::{Arc, PoisonError, Weak};
 use std::time::{Duration, Instant};
 use team_switch::{Offers, SwitchHome, TeamSwitch, Unsaved};
 use tokio::sync::Mutex;
-pub(crate) use watch::{AlertWatch, owns_limit};
+pub(crate) use watch::{AlertWatch, LimitMoves, owns_limit};
 
 /// The phone hub's one control-plane capability, advertised when this backend
 /// hosts the phone hub.
