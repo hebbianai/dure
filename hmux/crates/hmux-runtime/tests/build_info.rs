@@ -60,7 +60,7 @@ fn build_info_exposes_the_compiled_product_profile() {
             .unwrap()
             .iter()
             .any(|value| value == hmux_runtime_contract::MANAGED_CREATE_PRIVATE_INPUT_CAPABILITY),
-        cfg!(target_os = "linux")
+        cfg!(any(target_os = "linux", target_os = "macos"))
     );
 
     let binary = std::fs::read(runtime).expect("read runtime binary");
