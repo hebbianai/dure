@@ -14,6 +14,8 @@ import {
 	observedProviderExit,
 } from "@/lib/agents/chat/observedRuntimeFacts";
 import { resumeLoginRefusal } from "@/lib/agents/ownLoginCause";
+import type { StructuredAgentWait } from "@/lib/agents/structuredAgentRuntime";
+import type { DureAgentActivityWaitV1 } from "@/lib/ipc/dureAgentActivity";
 import type { DureAgentConversationClient } from "@/lib/ipc/dureAgentConversation";
 import {
 	DureBackendRequestError,
@@ -60,17 +62,55 @@ export async function recoverConversationRuntime(
 	}
 }
 
+type WaitingRestart =
+	| { readonly kind: "resume" }
+	| ({ readonly kind: "login" } & NonNullable<
+			ReturnType<typeof resumeLoginRefusal>
+	  >);
+
+/** What keeps a Chat whose queued prompt waits on a person from starting
+ * again, when a Resume is the step (#3475): a Resume, or the session's own
+ * login, worded as a Resume refused for that login reads
+ * (`resumeLoginRefusal`). Undefined for a wait only a person can end, a kind
+ * this app doesn't know and a login it doesn't word: those read as the
+ * error they are. */
+export function waitingRestart(
+	wait: DureAgentActivityWaitV1 | undefined,
+): WaitingRestart | undefined {
+	if (wait?.kind === "resume") return { kind: "resume" };
+	const login =
+		wait?.kind === "login"
+			? resumeLoginRefusal(wait.code, wait.check)
+			: undefined;
+	return login && { kind: "login", ...login };
+}
+
+/** An exit the composer answers. Without an exit row, it is the wait of
+ * the conversation's queued prompt that a Resume can end (#3475): `itemId`
+ * is that wait's attention, and `wait` what it waits on. */
+export interface ChatProviderExit extends ObservedProviderExit {
+	readonly wait?: DureAgentActivityWaitV1;
+}
+
 /** The exit the conversation still has to answer: the timeline's newest
- * exit, unless a Resume relaunched the runtime the conversation is bound to
- * now. A backend before #807 records a relaunched Claude's start only at its
- * first input, so there the recover receipt is what says it is up. */
+ * exit, or without one the wait its backend reads (`runtimeWait`, #3475)
+ * when a Resume can end it, unless a Resume relaunched the runtime the
+ * conversation is bound to now. A backend before #807 records a relaunched
+ * Claude's start only at its first input, so there the recover receipt is
+ * what says it is up. */
 export function currentProviderExit(snapshot: {
 	readonly page?: Pick<AgentTimelinePageV1, "rows"> & {
 		readonly binding: Pick<AgentInteractionBindingV1, "runtime">;
 	};
 	readonly providerResume?: AgentChatProviderResume;
-}): ObservedProviderExit | undefined {
-	const exit = observedProviderExit(snapshot.page);
+	readonly runtimeWait?: StructuredAgentWait;
+}): ChatProviderExit | undefined {
+	const wait = snapshot.runtimeWait;
+	const exit: ChatProviderExit | undefined =
+		observedProviderExit(snapshot.page) ??
+		(wait && waitingRestart(wait)
+			? { itemId: wait.attentionId, reason: null, wait }
+			: undefined);
 	const resume = snapshot.providerResume;
 	return exit &&
 		resume?.state === "relaunched" &&
@@ -123,18 +163,76 @@ function refusalOf(error: unknown): AgentChatRefusal {
 }
 
 /** Whether the account menu takes the session's current account again: the
- * Resume of the exit the conversation still has to answer was refused for a
- * login that choosing its account again clears (#2662). A later exit, or a
- * runtime running again, says nothing about that refusal. */
+ * exit the conversation still has to answer is for a login that choosing its
+ * account again clears, as the Resume of it was refused or, before any
+ * Resume answers it, as its queued prompt waits on (#2662, #3475). A later
+ * exit, or a runtime running again, says nothing about that refusal. */
 export function resumeChoosesAccountAgain(
 	session: Parameters<typeof currentProviderExit>[0],
 ): boolean {
+	const exit = currentProviderExit(session);
 	const resume = session.providerResume;
-	return (
-		resume?.state === "failed" &&
-		clearsBySwitchingAgain(resume.refusal.loginFailure) &&
-		currentProviderExit(session)?.itemId === resume.exitItemId
-	);
+	if (!exit) return false;
+	if (resume?.exitItemId === exit.itemId)
+		return (
+			resume.state === "failed" &&
+			clearsBySwitchingAgain(resume.refusal.loginFailure)
+		);
+	const waiting = waitingRestart(exit.wait);
+	return waiting?.kind === "login" && clearsBySwitchingAgain(waiting.failure);
+}
+
+/** What the conversation's queued prompt waits on as its backend's activity
+ * tier reads it now, and how to hear that reading change (#3475). */
+export interface RuntimeWaitSource {
+	read(): StructuredAgentWait | undefined;
+	subscribe(listener: () => void): () => void;
+}
+
+/** How long a Resume that worked waits to hear its wait end. The activity
+ * feed announces a change within 250 ms, so a reading that still holds the
+ * wait after this says the Resume didn't end it. */
+const WAIT_END_MS = 5_000;
+
+/** Settles once `source` no longer reads the wait `attentionId`, or after
+ * `WAIT_END_MS`. */
+function waitEnds(source: RuntimeWaitSource, attentionId: string) {
+	const ended = () => source.read()?.attentionId !== attentionId;
+	return new Promise<void>((resolve) => {
+		if (ended()) return resolve();
+		const stop = () => {
+			clearTimeout(timer);
+			unsubscribe();
+			resolve();
+		};
+		const timer = setTimeout(stop, WAIT_END_MS);
+		const unsubscribe = source.subscribe(() => ended() && stop());
+	});
+}
+
+/** Keeps a Resume's answer to a wait on the conversation's wait for as long
+ * as it waits (#3475). A refusal can leave the prompt waiting under another
+ * attention, which the answer moves on to while a Resume can end it. A
+ * reading without a wait, a wait only a person can end, or a newer answer
+ * ends it, so a later wait under the same attention starts unanswered. */
+function followWait(
+	port: AgentChatSessionPort,
+	source: RuntimeWaitSource,
+	answer: AgentChatProviderResume,
+) {
+	let current = answer;
+	const unsubscribe = source.subscribe(() => {
+		if (port.snapshot().providerResume !== current) return unsubscribe();
+		const wait = source.read();
+		if (wait?.attentionId === current.exitItemId) return;
+		if (wait && waitingRestart(wait)) {
+			current = { ...current, exitItemId: wait.attentionId };
+			port.update({ providerResume: current });
+			return;
+		}
+		unsubscribe();
+		port.update({ providerResume: undefined });
+	});
 }
 
 /** Restarts the provider behind an exited conversation through the backend's
@@ -146,9 +244,15 @@ export function resumeChoosesAccountAgain(
  * Each closing write answers only the exit this Resume was asked for. */
 export async function resumeExitedProvider(
 	port: AgentChatSessionPort,
+	/** What the conversation's queued prompt waits on, which stands as the
+	 * exit when the timeline shows none (#3475). */
+	runtimeWait?: RuntimeWaitSource,
 ): Promise<void> {
 	const before = port.snapshot();
-	const exit = currentProviderExit(before);
+	const exit = currentProviderExit({
+		...before,
+		runtimeWait: runtimeWait?.read(),
+	});
 	const running = before.providerResume;
 	if (
 		!exit ||
@@ -158,8 +262,12 @@ export async function resumeExitedProvider(
 		return;
 	const { binding, routeAuthority } = port.authority();
 	const settle = (next: AgentChatProviderResume | undefined) => {
-		if (port.snapshot().providerResume?.exitItemId === exit.itemId)
-			port.update({ providerResume: next });
+		if (port.snapshot().providerResume?.exitItemId !== exit.itemId) return;
+		port.update({ providerResume: next });
+		// A final answer stays with the wait; a relaunch ends with it.
+		const final = next?.state === "failed" || next?.state === "not_restarted";
+		if (next && final && exit.wait && runtimeWait)
+			followWait(port, runtimeWait, next);
 	};
 	port.update({
 		providerResume: { exitItemId: exit.itemId, state: "resuming" },
@@ -188,16 +296,33 @@ export async function resumeExitedProvider(
 		await port.reobserve();
 		return;
 	}
-	if (sameAgentRuntimeFence(outcome.binding.runtime, binding.runtime)) {
-		settle({ exitItemId: exit.itemId, state: "not_restarted" });
-		return;
+	const relaunched = !sameAgentRuntimeFence(
+		outcome.binding.runtime,
+		binding.runtime,
+	);
+	if (relaunched) {
+		settle({
+			exitItemId: exit.itemId,
+			state: "relaunched",
+			runtime: outcome.binding.runtime,
+		});
+		await port.reobserve();
 	}
-	settle({
-		exitItemId: exit.itemId,
-		state: "relaunched",
-		runtime: outcome.binding.runtime,
-	});
-	await port.reobserve();
-	if (observedProviderExit(port.snapshot().page)?.itemId !== exit.itemId)
-		settle(undefined);
+	// A wait ends with the reading that drops it, which the feed may announce
+	// after this answer, also when the Resume needed no relaunch: until then
+	// the Resume keeps its strip away.
+	if (exit.wait && runtimeWait) {
+		await waitEnds(runtimeWait, exit.itemId);
+		if (runtimeWait.read()?.attentionId !== exit.itemId)
+			return settle(undefined);
+	} else if (
+		relaunched &&
+		observedProviderExit(port.snapshot().page)?.itemId === exit.itemId
+	)
+		return;
+	settle(
+		relaunched
+			? undefined
+			: { exitItemId: exit.itemId, state: "not_restarted" },
+	);
 }

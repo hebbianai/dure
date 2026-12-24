@@ -1102,6 +1102,68 @@ describe("ChatComposer after its provider exited", () => {
 		expect(screen.getByText("agent_conversation_provider_failed")).toBeTruthy();
 	});
 
+	it("says why a queued prompt that waits on a Resume or its own login ended the session, until a reading without the wait (#3475)", async () => {
+		const value = {
+			...session("claude"),
+			runtimeWait: { kind: "resume", attentionId: "wait:resume:message-1" },
+		};
+		const { rerender } = render(
+			<ChatComposer session={value} disabled={false} />,
+		);
+		expect(screen.getByText(t("agents.chat.providerExited"))).toBeTruthy();
+		expect(
+			screen.getByText(t("agents.chat.runtimeRepair.startCause")),
+		).toBeTruthy();
+		const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
+		fireEvent.change(composer, { target: { value: "still here" } });
+		await act(async () => {
+			fireEvent.keyDown(composer, { key: "Enter" });
+		});
+		expect(value.send).not.toHaveBeenCalled();
+		expect(composer.value).toBe("still here");
+		fireEvent.click(
+			screen.getByRole("button", { name: t("agents.chat.resumeSession") }),
+		);
+		expect(value.resumeProvider).toHaveBeenCalledOnce();
+
+		const login = {
+			kind: "login",
+			code: "codex_app_server_credential_unavailable",
+			attentionId: "wait:codex_app_server_credential_unavailable:message-1",
+		};
+		rerender(
+			<ChatComposer
+				session={{ ...value, runtimeWait: login }}
+				disabled={false}
+			/>,
+		);
+		expect(
+			screen.getByText(
+				t("agents.chat.resumeFailed", {
+					reason: t("agents.runtime.keptLogin.signedOut"),
+				}),
+			),
+		).toBeTruthy();
+		expect(
+			screen.queryByText(t("agents.chat.runtimeRepair.startCause")),
+		).toBeNull();
+		expect(document.body.textContent).not.toContain(login.code);
+
+		// A person's wait shows nothing new, and the next reading has no wait.
+		for (const runtimeWait of [
+			{ kind: "person", attentionId: "wait:person:message-1" },
+			undefined,
+		]) {
+			rerender(
+				<ChatComposer session={{ ...value, runtimeWait }} disabled={false} />,
+			);
+			expect(screen.queryByText(t("agents.chat.providerExited"))).toBeNull();
+			expect(
+				screen.queryByRole("button", { name: t("agents.chat.resumeSession") }),
+			).toBeNull();
+		}
+	});
+
 	it("still runs Dure's own commands", async () => {
 		const value = exitedSession('{"code":143,"signal":null}');
 		const onNewConversation = vi.fn();
