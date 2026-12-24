@@ -201,20 +201,21 @@ impl LimitNotices {
         true
     }
 
-    pub(super) async fn announce(&mut self, state: &ServiceState, now: i64) {
+    async fn groups(&mut self, state: &ServiceState, now: i64) -> BTreeMap<String, Vec<Stop>> {
+        let mut groups = BTreeMap::<String, Vec<Stop>>::new();
         let pending = std::mem::take(&mut self.pending);
         let since = std::mem::take(&mut self.since);
         if pending.is_empty() {
-            return;
+            return groups;
         }
         let Ok(mutes) = state
             .store
             .agent_mutes_of(&pending.keys().cloned().collect::<Vec<_>>())
             .await
         else {
-            return;
+            return groups;
         };
-        let mut groups = BTreeMap::<String, Vec<Stop>>::new();
+        let mutes: BTreeMap<_, _> = mutes.into_iter().map(|m| (m.agent_id, m.muted)).collect();
         for (agent, stop) in pending {
             if !matches!(
                 stop.reading.stop.recovery,
@@ -223,20 +224,25 @@ impl LimitNotices {
             {
                 continue;
             }
-            if mutes.iter().find(|m| m.agent_id == agent).map_or_else(
-                || {
-                    state
-                        .phone_hub
-                        .alerting()
-                        .is_some_and(|a| a.muted(&stop.key, agent.as_str()))
-                },
-                |m| m.muted,
-            ) {
+            if mutes.get(&agent).copied().unwrap_or_else(|| {
+                state
+                    .phone_hub
+                    .alerting()
+                    .is_some_and(|a| a.muted(&stop.key, agent.as_str()))
+            }) {
                 continue;
             }
             self.since
                 .insert(stop.episode.clone(), since[&stop.episode]);
             groups.entry(stop.window()).or_default().push(stop);
+        }
+        groups
+    }
+
+    pub(super) async fn announce(&mut self, state: &ServiceState, now: i64) {
+        let groups = self.groups(state, now).await;
+        if groups.is_empty() {
+            return;
         }
         let path = &state.phone_hub.notices.limits_path;
         let sent = self.sent.get_or_insert_with(|| load(path));
@@ -251,7 +257,15 @@ impl LimitNotices {
                 && group
                     .iter()
                     .any(|s| sent.contains_key(&opaque(&(&id, &s.episode))));
-            group.retain(|s| !sent.contains_key(&s.episode) || overlaps);
+            // Renew once a day while a Host still shows the same episode.
+            let until = (now / MARGIN + 2) * MARGIN;
+            group.retain(|s| {
+                if let Some(expiry) = sent.get_mut(&s.episode) {
+                    *expiry = (*expiry).max(until);
+                    return overlaps;
+                }
+                true
+            });
             if group.is_empty()
                 || group
                     .iter()
@@ -267,25 +281,15 @@ impl LimitNotices {
                     continue;
                 }
             }
-            if let Some(at) = reset {
-                sent.insert(id.clone(), at.saturating_add(MARGIN));
+            let expiry = reset.map_or(until, |at| at.saturating_add(MARGIN));
+            if reset.is_some() {
+                sent.insert(id.clone(), expiry);
             }
             for stop in group {
                 if reset.is_none() {
-                    let link = opaque(&(&id, &stop.episode));
-                    if sent
-                        .get(&link)
-                        .is_none_or(|until| *until <= now + MARGIN / 2)
-                    {
-                        sent.insert(link, now + MARGIN);
-                    }
+                    sent.insert(opaque(&(&id, &stop.episode)), expiry);
                 }
-                sent.insert(
-                    stop.episode,
-                    reset
-                        .unwrap_or(now / MARGIN * MARGIN + MARGIN)
-                        .saturating_add(MARGIN),
-                );
+                sent.insert(stop.episode, expiry);
             }
         }
         while sent.len() > MAX_SENT {
@@ -386,10 +390,10 @@ impl LimitNotice {
         }
     }
 
-    pub(crate) fn words(self, agent: &str, now: i64) -> (String, Option<Self>) {
+    pub(crate) fn words(self, now: i64) -> (String, Option<Self>) {
         let one = self.count == 1;
         let agents = if one {
-            shown_name(&redact(agent).text)
+            "It".to_owned()
         } else {
             format!("{} agents", self.count)
         };
@@ -403,7 +407,7 @@ impl LimitNotice {
             .as_ref()
             .map_or_else(String::new, |s| format!(" for {}", s.name));
         let mut text = format!(
-            "{agents} stopped at the {kind} limit{scope} on {}.",
+            "{agents} stopped. {} is at its {kind} limit{scope}.",
             self.account
         );
         if let Some(at) = self.resets_at_ms {
@@ -431,11 +435,10 @@ impl LimitNotice {
                 None => String::new(),
             };
         }
-        if check_notice_text(&text).is_ok() && !agents.is_empty() && !self.account.is_empty() {
+        if check_notice_text(&text).is_ok() && !self.account.is_empty() {
             (text, Some(self))
         } else {
-            let subject = if one { "An agent" } else { &agents };
-            (format!("{subject} stopped at the {kind} limit."), None)
+            (format!("{agents} stopped at the {kind} limit."), None)
         }
     }
 }
@@ -469,8 +472,14 @@ mod tests {
             provider: dure_app::ProviderIdV1::new("provider").unwrap(),
             login: AgentExecutionProfileV1::ProviderDefault,
         };
+        let mut single = LimitNotice::new(&reading, "Work", 1, Some(0));
+        single.resets_at_ms = Some(4 * MARGIN);
+        assert_eq!(
+            single.words(0).0,
+            "It stopped. Work is at its weekly limit for Fable. It resets in 4 days. It waits until you give it work."
+        );
         let prefix =
-            "5 agents stopped at the weekly limit for Fable on Work. It resets in 1 minute.";
+            "5 agents stopped. Work is at its weekly limit for Fable. It resets in 1 minute.";
         for (held, suffix) in [
             (None, ""),
             (Some(0), " They wait until you give them work."),
@@ -481,9 +490,7 @@ mod tests {
             (Some(5), " They go on when it resets."),
         ] {
             assert_eq!(
-                LimitNotice::new(&reading, "Work", 5, held)
-                    .words("worker", 0)
-                    .0,
+                LimitNotice::new(&reading, "Work", 5, held).words(0).0,
                 format!("{prefix}{suffix}")
             );
         }

@@ -38,12 +38,12 @@ function displayName(value: unknown): value is string {
 
 /** A partial translation could change what the person expects at reset.
  * Ignore the entire optional explanation if any part is out of shape. */
-function validLimit(value: unknown, senderName?: string): value is LimitNotice {
+function validLimit(value: unknown, sender: DureAgentNoticeSenderV1): value is LimitNotice {
 	const limit = record(value);
 	if (!limit || !hasOnlyKeys(limit, ["count", "account", "window", "scope", "resetsAtMs", "waiting"])) return false;
 	const { count, window, account, resetsAtMs, waiting } = limit;
 	if (!positiveInteger(count) || count > 65535 || !displayName(account) ||
-		(count === 1 && !displayName(senderName)) ||
+		(count === 1 && (!displayName(sender.name) || (sender.project !== undefined && !displayName(sender.project)))) ||
 		(window !== "weekly" && window !== "5h" && window !== "usage")) return false;
 	if (resetsAtMs === undefined) return window === "usage" && limit.scope === undefined && waiting === undefined;
 	if (!positiveInteger(resetsAtMs) || !Number.isFinite(new Date(resetsAtMs).getTime()) ||
@@ -145,7 +145,7 @@ function parseDureAgentNoticeEvent(
 		kind: "notice",
 		id: notice.id,
 		text: notice.text,
-		...(from && !place && count === undefined && validLimit(notice.limit, from.name)
+		...(from && !place && count === undefined && validLimit(notice.limit, from)
 			? { limit: notice.limit }
 			: {}),
 		...(place && typeof count === "number" && Number.isSafeInteger(count) && count > 0

@@ -31,14 +31,15 @@ function afterReset(count: number, waiting: number): string {
 		? t("notifications.limit.mixedOne") : t("notifications.limit.mixedMany", { waiting });
 }
 
-export function limitNoticeMessage(limit: LimitNotice, name: string): string {
+export function limitNoticeMessage(limit: LimitNotice): { title?: string; body: string } {
 	const { count, account, window, scope, resetsAtMs, waiting } = limit;
-	const stopped = count === 1
-		? t("notifications.limit.stoppedOne", { name })
-		: t("notifications.limit.stoppedMany", { count });
-	if (resetsAtMs === undefined)
-		return sentences([stopped, t("notifications.limit.unknownReset", { account })]);
-	const messages = [stopped, accountLimitMessage(account, { window, scope: scope?.name, resetsAtMs })];
+	const messages = count === 1 ? [t("notifications.limit.stoppedOne")] : [];
+	messages.push(resetsAtMs === undefined
+		? t("notifications.limit.unknownReset", { account })
+		: accountLimitMessage(account, { window, scope: scope?.name, resetsAtMs }));
 	if (waiting !== undefined) messages.push(afterReset(count, waiting));
-	return sentences(messages);
+	return {
+		title: count > 1 ? t("notifications.limit.stoppedMany", { count }) : undefined,
+		body: sentences(messages),
+	};
 }

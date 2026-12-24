@@ -136,6 +136,10 @@ export function skippedAgentNotification(
 
 type StoreAgent = ReturnType<typeof useStore.getState>["agents"][number];
 
+export function agentNotificationTitle({ name, project }: { name: string; project?: string }): string {
+  return project ? `${name} · ${project}` : name;
+}
+
 /** The agent a notification names and its title; a command run outside any
  *  agent gets a title that names neither an agent nor the product. */
 export function agentNotificationSender(
@@ -156,10 +160,8 @@ export function agentNotificationSender(
   }
   const project = useStore.getState().projects.find((p) => p.id === agent.projectId);
   const name = agentDisplayName(agent);
-  return {
-    sender: { id: agent.id, name, ...(project ? { project: project.name } : {}) },
-    title: project ? `${name} · ${project.name}` : name,
-  };
+  const sender = { id: agent.id, name, ...(project ? { project: project.name } : {}) };
+  return { sender, title: agentNotificationTitle(sender) };
 }
 
 function desktopReceipt(receipt: NotificationDispatchReceipt): AgentNotificationDesktopReceipt {
@@ -266,6 +268,8 @@ export async function notifyAgentEvent(
     /** The conversation an agent's message is kept in (#2968), which a
      *  click on its alert opens in Work (#3105). */
     kept?: ChatMessagePlace;
+    /** A notice for Work as a whole, with no single pane to open. */
+    workTitle?: string;
   },
 ): Promise<AgentNotificationReceipt> {
   const policy = NOTIFICATION_POLICY[kind];
@@ -310,11 +314,11 @@ export async function notifyAgentEvent(
     }
     lastNotified.set(notificationId, now);
   }
-  const receipt = await systemNotify(title, body, {
+  const receipt = await systemNotify(options?.workTitle ?? title, body, {
     eventId: options?.eventId,
     target: agentAlertTarget({
       pane: agent ? agentPaneTarget(st, agent.id) : undefined,
-      work: options?.kept ?? (agent && policy.answeredInWork ? requestPlace(st, agent) : undefined),
+      work: options?.workTitle ? "list" : options?.kept ?? (agent && policy.answeredInWork ? requestPlace(st, agent) : undefined),
       windowLabel: getCurrentWebviewWindow().label,
     }),
   });

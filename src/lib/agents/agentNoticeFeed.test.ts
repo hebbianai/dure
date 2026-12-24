@@ -365,7 +365,7 @@ describe("showBackendNotice", () => {
 		try {
 			const reset = Date.now() + 4 * 86400000;
 			const target = dependencies();
-			const base = notice({ agentId: "unlisted", name: "Builder", key: "agent-seat" });
+			const base = notice({ agentId: "unlisted", name: "Builder", project: "Tools", key: "agent-seat" });
 			const scoped = {
 				account: "Work", window: "weekly", resetsAtMs: reset,
 				scope: { kind: "model", name: "Fable" },
@@ -382,16 +382,18 @@ describe("showBackendNotice", () => {
 				[5, 5, t("notifications.limit.resumeMany")],
 			] as const) {
 				await showBackendNotice("local", { ...base, limit: { ...scoped, count, waiting } }, target);
-				const first = count === 1
-					? t("notifications.limit.stoppedOne", { name: "Builder" })
-					: t("notifications.limit.stoppedMany", { count });
-				expect(target.notify).toHaveBeenLastCalledWith(null, "message", sentences([first, why, last]), { eventId: "notify:n.7" });
+				const workTitle = count === 1
+					? "Builder · Tools" : t("notifications.limit.stoppedMany", { count });
+				const body = count === 1 ? [t("notifications.limit.stoppedOne"), why, last] : [why, last];
+				expect(target.notify).toHaveBeenLastCalledWith(null, "message", sentences(body), {
+					eventId: "notify:n.7", workTitle,
+				});
 			}
 			await showBackendNotice("local", { ...base, limit: { count: 2, window: "usage", account: "Work" } }, target);
-			expect(target.notify).toHaveBeenLastCalledWith(null, "message", sentences([
-				t("notifications.limit.stoppedMany", { count: 2 }),
-				t("notifications.limit.unknownReset", { account: "Work" }),
-			]), { eventId: "notify:n.7" });
+			expect(target.notify).toHaveBeenLastCalledWith(null, "message",
+				t("notifications.limit.unknownReset", { account: "Work" }), {
+					eventId: "notify:n.7", workTitle: t("notifications.limit.stoppedMany", { count: 2 }),
+				});
 		} finally {
 			setLang(previous);
 		}

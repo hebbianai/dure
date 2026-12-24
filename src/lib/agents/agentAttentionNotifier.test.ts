@@ -774,6 +774,17 @@ describe("agent messages (dure notify)", () => {
     expect(mocks.systemNotify).not.toHaveBeenCalled();
   });
 
+  it("opens Work for the group named by the title", async () => {
+    mocks.notifyPrefs.mockReturnValue({ enabled: true, agentMessage: true });
+    await notifyAgentEvent(null, "message", "Work is at its weekly limit.", {
+      eventId: "notify:group", workTitle: "2 agents stopped",
+    });
+    expect(mocks.systemNotify).toHaveBeenCalledWith(
+      "2 agents stopped", "Work is at its weekly limit.",
+      { eventId: "notify:group", target: { kind: "work", windowLabel: "main" } },
+    );
+  });
+
   it("titles a message from outside any agent without naming an agent or a pane", async () => {
     mocks.notifyPrefs.mockReturnValue({ enabled: true, agentMessage: true, suppressWhenVisible: true });
     const receipt = await notifyAgentEvent(null, "message", "Backup finished", { eventId: "notify:n.3" });

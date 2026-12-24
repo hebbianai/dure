@@ -16,7 +16,7 @@
 
 import { limitNoticeMessage } from "@/lib/agents/accountLimitNotice";
 import { agentBackendProfileId, noticeProfiles } from "@/lib/agents/agentBackendProfile";
-import { notifyAgentEvent } from "@/lib/agents/agentAttentionNotifier";
+import { agentNotificationTitle, notifyAgentEvent } from "@/lib/agents/agentAttentionNotifier";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
 import {
 	type BackendProfileFeed,
@@ -288,15 +288,17 @@ export async function showBackendNotice(
 	// The app's `message` policy sends nothing to a phone
 	// (`NOTIFICATION_POLICY.message.phone`): a backend raises the phones' part.
 	const count = notice.summaryCount;
-	const body = notice.limit && notice.sender
-		? limitNoticeMessage(notice.limit, notice.sender.name)
-		: count === undefined
+	const limit = notice.limit && limitNoticeMessage(notice.limit);
+	const workTitle = limit?.title ?? (limit && !agentId && notice.sender
+		? agentNotificationTitle(notice.sender) : undefined);
+	const body = limit?.body ?? (count === undefined
 			? notice.text
 			: count === 1
 				? t("notifications.agentMessage.summaryOne")
-				: t("notifications.agentMessage.summaryMany", { count });
+				: t("notifications.agentMessage.summaryMany", { count }));
 	const desktop = await dependencies
-		.notify(agentId, "message", body, {
+		.notify(workTitle ? null : agentId, "message", body, {
+			...(workTitle ? { workTitle } : {}),
 			eventId: `notify:${notice.id}`,
 			...(server === null ? {} : { server }),
 			...(notice.kept ? { kept: notice.kept } : {}),

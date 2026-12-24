@@ -2610,7 +2610,7 @@ async fn grouped_limit_reaches_a_desktop_without_a_hosted_hub() {
             let event = events.try_recv().expect("one notice for the two agents");
             assert_eq!(
                 event.text,
-                "2 agents stopped at the usage limit on account-a."
+                "2 agents stopped. account-a is at its usage limit."
             );
         }
         assert!(events.try_recv().is_err());

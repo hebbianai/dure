@@ -11,6 +11,7 @@ import {
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import { resolveNotificationPaneTarget } from "@/lib/settings/notificationPaneTarget";
 import { openTeamConversation } from "@/lib/team/openTeamConversation";
+import { openWorkRow } from "@/lib/work/openWorkRow";
 import { openWorkConversation } from "@/lib/work/openWorkConversation";
 import { mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import { navigateToPanel } from "@/lib/workspace/dock/panelFocusHandoff";
@@ -54,9 +55,10 @@ async function openConversation(
 	return true;
 }
 
-/** An agent's message with no pane: this window shows its conversation. */
+/** A group opens Work without picking one of its agents. */
 async function openWork(target: NotificationWorkTarget): Promise<boolean> {
-	await openWorkConversation(target);
+	if (target.conversation === undefined) await openWorkRow();
+	else await openWorkConversation(target);
 	return true;
 }
 
@@ -85,10 +87,11 @@ export function agentAlertTarget({
 	windowLabel,
 }: {
 	pane?: Pick<NotificationPaneTarget, "desktopId" | "panelId">;
-	work?: { organization: string; conversation: string };
+	work?: "list" | { organization: string; conversation: string };
 	/** The window that sends the alert. */
 	windowLabel: string;
 }): NotificationTarget | undefined {
+	if (place === "list") return { kind: "work", windowLabel };
 	const work = place
 		? { organization: place.organization, conversation: place.conversation }
 		: undefined;

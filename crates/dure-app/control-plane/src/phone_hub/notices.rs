@@ -1635,7 +1635,7 @@ pub(super) async fn announce_limit(
     {
         return false;
     }
-    let (text, limit) = limit.words(&sender.name, super::alerts::now_ms() as i64);
+    let (text, limit) = limit.words(super::alerts::now_ms() as i64);
     let event = FeedEvent {
         limit,
         id: format!("n.{id}"),

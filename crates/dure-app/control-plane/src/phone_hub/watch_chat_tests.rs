@@ -1107,7 +1107,7 @@ async fn grouped_limit_on_chat_replaces_the_individual_phone_approvals() {
     let event = events.try_recv().unwrap();
     assert_eq!(
         event.text,
-        "2 agents stopped at the usage limit on default."
+        "2 agents stopped. default is at its usage limit."
     );
     assert!(events.try_recv().is_err());
     let sent = once("the phone message", || async {
