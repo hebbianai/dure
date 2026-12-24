@@ -201,6 +201,7 @@ export async function collectAgentRuntimeCommand({
   deadlineMs: ownDeadlineMs,
   expectedRevision,
   expectedOperationId,
+  expectedJournalRevision,
   operationId,
   conversationId,
   account,
@@ -231,6 +232,7 @@ export async function collectAgentRuntimeCommand({
   const deadlineMs = ownDeadlineMs ??
     (lifecycle || action === "switch" ? BACKEND_WORKFLOW_DEADLINE_MS : 45_000);
   const accountSwitch = action === "switch" && account !== undefined;
+  const stay = expectedJournalRevision !== undefined;
   const targetExecutionProfile = accountSwitch ? agentExecutionProfile(account, credentialGeneration) : undefined;
   const lifecycleBody = action === "hibernate"
     ? agentRuntimeHibernateBody({ agentId, expectedSourceRevision: expectedRevision, wakeAfterStop })
@@ -256,6 +258,8 @@ export async function collectAgentRuntimeCommand({
     (expectedOperationId !== undefined &&
       (action !== "switch" || !isDureDomainIdV1(expectedOperationId) ||
         !Number.isSafeInteger(expectedRevision) || expectedRevision < 1)) ||
+    (stay && (!accountSwitch || !expectedOperationId || !Number.isSafeInteger(expectedJournalRevision) ||
+      expectedJournalRevision < 1 || onlyIfEnded || shareConversations || provider !== undefined)) ||
     (account !== undefined && !accountSwitch) ||
     (provider !== undefined && (!accountSwitch || target !== "chat" || !isDureDomainIdV1(provider))) ||
     (onlyIfEnded && action !== "switch") ||
@@ -303,6 +307,7 @@ export async function collectAgentRuntimeCommand({
               targetInteractionProfile: PROFILES[target],
               expectedSourceRevision: expectedRevision,
               expectedOperationId,
+              expectedJournalRevision,
               onlyIfEnded,
               shareConversations,
               ...(accountSwitch ? { targetExecutionProfile } : {}),
@@ -315,7 +320,8 @@ export async function collectAgentRuntimeCommand({
     const result = idle ? parseAgentRuntimeIdleInspection(response.result) : action !== "switch"
       ? parseAgentRuntimeInspectionEnvelope(response.result, agentId)
       : parseAgentRuntimeTransitionEnvelope(response.result, agentId);
-    if (!result || (expectedOperationId !== undefined && (
+    if (!result || (stay && result.receipt.selectionRevision !== expectedRevision) ||
+      (!stay && expectedOperationId !== undefined && (
         result.receipt.transitionLineage?.predecessorOperationId !== expectedOperationId ||
         result.receipt.authority?.interactionProfile !== PROFILES[target] ||
         result.receipt.selectionRevision !== expectedRevision + 1

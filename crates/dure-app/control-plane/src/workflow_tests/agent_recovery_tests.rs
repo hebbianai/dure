@@ -833,6 +833,7 @@ async fn reopened_backend_resumes_after_committed_switch_without_launching_again
             target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
             expected_source_revision: Some(record.source_selection_revision),
             expected_operation_id: None,
+            expected_journal_revision: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
             only_if_ended: false,
             share_conversations: false,
@@ -920,6 +921,7 @@ async fn an_agent_on_another_account_is_past_the_limit_that_stopped_it() {
                 target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
                 expected_source_revision: Some(1),
                 expected_operation_id: None,
+                expected_journal_revision: None,
                 source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
                 only_if_ended: false,
                 share_conversations: false,
@@ -1059,6 +1061,7 @@ async fn switch_to_first_account(
             target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
             expected_source_revision: Some(1),
             expected_operation_id: None,
+            expected_journal_revision: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
             only_if_ended: false,
             share_conversations: false,
@@ -3046,6 +3049,7 @@ async fn a_pick_taken_in_place_keeps_the_wait_and_the_runtime_that_took_it_goes_
             target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
             expected_source_revision: Some(1),
             expected_operation_id: None,
+            expected_journal_revision: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
             only_if_ended: false,
             share_conversations: false,
@@ -4076,20 +4080,22 @@ async fn launch_account_cloud_reads_the_candidates_own_trust_without_preparing_i
     assert_eq!(alternative().await.unwrap().reference_id(), Some("home"));
 }
 
-#[tokio::test]
-async fn only_a_persons_switch_replaces_an_admitted_account_and_replays_once() {
-    use agent_runtime_transition_apply::{apply, apply_recovery_locked};
-    let (_root, mut state, runtime, agent_id) =
-        recovery_pool_fixture(&["home", "work"], &[], |_, _| false).await;
+async fn pending_login_switch(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+) -> (
+    dure_app::AgentRuntimeTransitionRecordV1,
+    Vec<ProviderRecoveryAccountV1>,
+) {
     let source = state
         .store
-        .agent_runtime_selection(&agent_id)
+        .agent_runtime_selection(agent_id)
         .await
         .unwrap()
         .unwrap();
     let binding = state
         .store
-        .agent_interaction_for_agent(&agent_id)
+        .agent_interaction_for_agent(agent_id)
         .await
         .unwrap()
         .unwrap();
@@ -4125,6 +4131,16 @@ async fn only_a_persons_switch_replaces_an_admitted_account_and_replays_once() {
         })
         .await
         .unwrap();
+    (admitted, accounts)
+}
+
+#[tokio::test]
+async fn only_a_persons_switch_replaces_an_admitted_account_and_replays_once() {
+    use agent_runtime_transition_apply::{apply, apply_recovery_locked};
+    let (_root, mut state, runtime, agent_id) =
+        recovery_pool_fixture(&["home", "work"], &[], |_, _| false).await;
+    let (admitted, accounts) = pending_login_switch(&state, &agent_id).await;
+    let operation_id = admitted.intent.operation_id.clone();
     let switch = |target| {
         serde_json::from_value::<agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1>(
             json!({
@@ -4200,4 +4216,68 @@ async fn only_a_persons_switch_replaces_an_admitted_account_and_replays_once() {
     );
     assert_eq!(runtime.stops.load(Ordering::SeqCst), 1);
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn keeping_the_login_replays_without_stopping_or_launching() {
+    use agent_runtime_transition_apply::{AgentRuntimeTransitionApplyBodyV1, apply};
+    let (_root, state, runtime, agent_id) =
+        recovery_pool_fixture(&["home", "work"], &[], |_, _| false).await;
+    let (admitted, _) = pending_login_switch(&state, &agent_id).await;
+    let intent = &admitted.intent;
+    let stay: AgentRuntimeTransitionApplyBodyV1 = serde_json::from_value(json!({
+        "schemaVersion": 1, "agentId": agent_id, "expectedSourceRevision": intent.source.revision,
+        "targetInteractionProfile": "structured_protocol", "targetExecutionProfile": intent.source.execution_profile,
+        "expectedOperationId": intent.operation_id, "expectedJournalRevision": admitted.journal_revision,
+    })).unwrap();
+    let mut stale = stay.clone();
+    stale.expected_journal_revision = Some(2);
+    let mut wrong = stay.clone();
+    wrong.expected_operation_id = Some(agent_runtime_transition_identity("different").unwrap().0);
+    for request in [stale, wrong] {
+        assert_eq!(
+            apply(&state, "refused", request).await.unwrap_err().code,
+            "agent_runtime_transition_conflict"
+        );
+    }
+    let receipt = apply(&state, "stay", stay.clone()).await.unwrap();
+    state.store.close().await;
+    let state = reopen_goal_runtime_fixture(&state, state.store.database_path()).await;
+    let retained = state
+        .store
+        .agent_runtime_transition(&intent.operation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        retained.state,
+        AgentRuntimeTransitionStateV1::SourceRetained
+    );
+    assert_eq!(retained.journal_revision, 2);
+    assert_eq!(apply(&state, "stay", stay.clone()).await.unwrap(), receipt);
+    let old = AgentRuntimeTransitionApplyBodyV1 {
+        target_execution_profile: Some(intent.target_execution_profile.clone()),
+        expected_operation_id: None,
+        expected_journal_revision: None,
+        ..stay.clone()
+    };
+    assert_eq!(
+        apply(&state, "to-home", old).await.unwrap_err().code,
+        "agent_runtime_source_retained"
+    );
+    assert_eq!(
+        apply(&state, "late", stay).await.unwrap_err().code,
+        "agent_runtime_transition_conflict"
+    );
+    assert_eq!(
+        state
+            .store
+            .agent_runtime_selection(&agent_id)
+            .await
+            .unwrap()
+            .as_ref(),
+        Some(&intent.source)
+    );
+    assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
 }

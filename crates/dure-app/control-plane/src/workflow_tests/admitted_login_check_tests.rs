@@ -149,6 +149,7 @@ async fn a_replayed_admitted_switch_names_the_check_it_waits_on() {
         target_interaction_profile: AgentInteractionProfileV1::NativeCli,
         expected_source_revision: None,
         expected_operation_id: None,
+        expected_journal_revision: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
         share_conversations: false,

@@ -282,6 +282,7 @@ async fn recovery_continues_its_own_move_and_a_person_who_replaces_it_tells_the_
         "person-replaces",
         agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
             expected_operation_id: Some(admitted.intent.operation_id.clone()),
+            expected_journal_revision: None,
             ..switch
         },
     )

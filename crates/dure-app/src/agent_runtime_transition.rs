@@ -960,6 +960,12 @@ fn zero_rejections(value: &u32) -> bool {
 const COMPLETED_JOURNAL_REVISION: i64 = 4;
 
 impl AgentRuntimeTransitionRecordV1 {
+    pub fn is_pending_login_switch(&self) -> bool {
+        self.state == AgentRuntimeTransitionStateV1::Admitted
+            && self.deferred_target.is_none()
+            && self.intent.changes_only_login()
+    }
+
     pub fn admitted(intent: AgentRuntimeTransitionIntentV1) -> Result<Self, DomainStoreErrorV1> {
         Self::admitted_with_activation(intent, None)
     }
@@ -1465,9 +1471,7 @@ pub fn supersede_agent_runtime_transition_v1(
         });
     }
     let successor = &request.successor_intent;
-    let before_stop = current.state == AgentRuntimeTransitionStateV1::Admitted
-        && current.deferred_target.is_none()
-        && current.intent.changes_only_login()
+    let before_stop = current.is_pending_login_switch()
         && successor.changes_only_login()
         && successor.target_execution_profile != current.intent.target_execution_profile;
     if !before_stop && current.state != AgentRuntimeTransitionStateV1::RepairRequired {

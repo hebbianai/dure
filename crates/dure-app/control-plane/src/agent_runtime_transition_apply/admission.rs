@@ -69,6 +69,78 @@ impl TargetActivation {
     }
 }
 
+async fn require_running_chat(
+    state: &ServiceState,
+    binding: &dure_app::AgentInteractionBindingV1,
+) -> Result<(), String> {
+    let runtime = state
+        .structured_runtimes
+        .resolve(&binding.provider_id)
+        .ok_or("agent_runtime_transition_conflict")?;
+    if !matches!(runtime.source_driver_running(binding).await, Ok(true)) {
+        return Err("agent_runtime_transition_conflict".into());
+    }
+    Ok(())
+}
+
+fn running_terminal(
+    inspected: &Result<HmuxSessionInspection, HmuxSessionInspectionFailure>,
+) -> bool {
+    matches!(inspected, Ok(inspection) if !inspection.is_exited_exact())
+}
+
+/// A request to stay can never turn into a repair or a switch back, even if
+/// the same operation has stopped the source since the person's preview.
+async fn keep_current_login(
+    state: &ServiceState,
+    body: &AgentRuntimeTransitionApplyBodyV1,
+    observed: crate::agent_runtime_projection::AgentRuntimeObservedV1,
+    activation: TargetActivation,
+    revision: i64,
+) -> Result<AdmissionOutcome, String> {
+    let crate::agent_runtime_projection::AgentRuntimeObservedV1::Transitioning {
+        transition,
+        source_close: None,
+    } = observed
+    else {
+        return Err("agent_runtime_transition_conflict".into());
+    };
+    let intent = &transition.intent;
+    if activation != TargetActivation::Immediate
+        || !transition.is_pending_login_switch()
+        || transition.journal_revision != revision
+        || body.expected_operation_id.as_ref() != Some(&intent.operation_id)
+        || body.expected_source_revision != Some(intent.source.revision)
+        || body.target_execution_profile.as_ref() != Some(&intent.source.execution_profile)
+        || body.only_if_ended
+        || body.share_conversations
+    {
+        return Err("agent_runtime_transition_conflict".into());
+    }
+    match_admitted_settings(&transition, body)?;
+    match &intent.source_authority {
+        AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
+            let inspected = inspect_native_source(state, &intent.source, authority).await;
+            if !running_terminal(&inspected) {
+                return Err("agent_runtime_transition_conflict".into());
+            }
+        }
+        AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
+            require_running_chat(state, binding).await?;
+        }
+    }
+    Ok(AdmissionOutcome::AlreadySelected {
+        source: Box::new((intent.source.clone(), intent.source_authority.clone())),
+        retain: Some(Box::new(AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
+            operation_id: intent.operation_id.clone(),
+            expected_journal_revision: revision,
+            advance: AgentRuntimeTransitionAdvanceV1::SourceRetained,
+            advanced_at_ms: clock_at_least(transition.updated_at_ms)?,
+        })),
+    })
+}
+
 pub(super) async fn load_or_admit_with_activation(
     state: &ServiceState,
     body: &AgentRuntimeTransitionApplyBodyV1,
@@ -78,6 +150,9 @@ pub(super) async fn load_or_admit_with_activation(
     activation: TargetActivation,
 ) -> Result<AdmissionOutcome, crate::BackendDispatchError> {
     let mut observed = crate::agent_runtime_projection::read_locked(state, &body.agent_id).await?;
+    if let Some(revision) = body.expected_journal_revision {
+        return Ok(keep_current_login(state, body, observed, activation, revision).await?);
+    }
     if let Some(expected) = &body.expected_operation_id {
         if !matches!(&observed,
             crate::agent_runtime_projection::AgentRuntimeObservedV1::Transitioning { transition, .. }
@@ -324,10 +399,10 @@ pub(super) async fn load_or_admit_with_activation(
             && source.execution_profile == target_execution_profile
             && !launch_selection_changed
         {
-            return Ok(AdmissionOutcome::AlreadySelected(Box::new((
-                source,
-                source_authority,
-            ))));
+            return Ok(AdmissionOutcome::AlreadySelected {
+                source: Box::new((source, source_authority)),
+                retain: None,
+            });
         }
         let kind = transition_kind(
             &source,
@@ -349,9 +424,7 @@ pub(super) async fn load_or_admit_with_activation(
         let (source_authority, provider_conversation_ref, in_place) = match source_authority {
             AgentRuntimeBindingAuthorityV1::NativeCli { authority } if !source_already_stopped => {
                 let inspected = inspect_native_source(state, &source, &authority).await;
-                if replacing.is_some()
-                    && !matches!(&inspected, Ok(inspection) if !inspection.is_exited_exact())
-                {
+                if replacing.is_some() && !running_terminal(&inspected) {
                     return Err("agent_runtime_transition_conflict".into());
                 }
                 let needs_publication = match &inspected {
@@ -550,14 +623,7 @@ pub(super) async fn load_or_admit_with_activation(
                             // A stop may have begun before a backend restart.
                             // Check the provider itself before replacing its intent.
                             if replacing.is_some() {
-                                let runtime = state
-                                    .structured_runtimes
-                                    .resolve(&source.provider_id)
-                                    .ok_or("agent_runtime_transition_conflict")?;
-                                if !matches!(runtime.source_driver_running(binding).await, Ok(true))
-                                {
-                                    return Err("agent_runtime_transition_conflict".into());
-                                }
+                                require_running_chat(state, binding).await?;
                             }
                             refuse_busy_structured_source(state, &source, binding).await?;
                         }

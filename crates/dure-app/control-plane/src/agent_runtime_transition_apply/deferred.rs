@@ -251,6 +251,7 @@ pub(crate) async fn hibernate_locked(
         agent_id: body.agent_id.clone(),
         expected_source_revision: Some(body.expected_source_revision),
         expected_operation_id: None,
+        expected_journal_revision: None,
         source_stop_policy,
         only_if_ended: false,
         share_conversations: false,
