@@ -890,15 +890,17 @@ async fn advance_locked(
                 record = set_aside_target(state, &record, REPAIR_REQUIRED).await?;
                 continue;
             }
+            // The stop kept the source, read again after its journal was
+            // written but before this attempt stopped: why, from the journal,
+            // as the first pass records it from the stop's refusal (#2662).
             Some(AgentRuntimeTransitionStateV1::SourceRetained) => {
-                return stop(
-                    state,
-                    &record,
-                    AgentRecoveryStopV1::Failed {
-                        code: REPAIR_REQUIRED.into(),
-                    },
-                )
-                .await;
+                let code = transition
+                    .as_ref()
+                    .and_then(|transition| transition.retained_reason.clone())
+                    .unwrap_or_else(|| {
+                        crate::agent_runtime_stop_boundary::SOURCE_RETAINED_CODE.to_owned()
+                    });
+                return stop(state, &record, AgentRecoveryStopV1::Failed { code }).await;
             }
             Some(AgentRuntimeTransitionStateV1::Superseded) => {
                 return stop(state, &record, AgentRecoveryStopV1::Superseded).await;
