@@ -110,7 +110,7 @@ describe("a failed check of the account's folder", () => {
 	const checks = Object.keys(PREPARATION_CHECK_WORDS);
 
 	it("words each check the CLI words, in place of the folder being missing", () => {
-		expect(checks).toHaveLength(10);
+		expect(checks).toHaveLength(11);
 		const words = checks.map((check) =>
 			ownLoginCause(UNAVAILABLE, undefined, check),
 		);

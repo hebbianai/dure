@@ -34,6 +34,7 @@ const CHECKS: ReadonlyMap<string, string> = new Map([
 	["provider_account_login_untrusted", "agents.accountCheck.signInFile"],
 	["provider_account_login_unreadable", "agents.accountCheck.loginUnreadable"],
 	["credential_file_untrusted", "agents.accountCheck.signInFile"],
+	["credential_directory_untrusted", "agents.accountCheck.folderUntrusted"],
 ]);
 
 /** The words for `failure`, the failed check `check` of the account's folder
