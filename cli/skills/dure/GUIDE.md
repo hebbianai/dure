@@ -1507,9 +1507,10 @@ line.
 
 When the worker's provider doesn't trust the folder yet, Dure asks the person
 first. `delegate` then succeeds, says that the worker waits for their answer and
-names the folder (`waitingForFolderTrust` with `--json`). Don't send the task
-again: the worker starts once they trust the folder, and the task ends as
-`start_failed` if they don't. `dure wait --task …` covers both.
+names the folder (`waitingForFolderTrust` with `--json`). The worker starts once
+they trust the folder, and the task ends as `start_failed` if they don't;
+`dure wait --task …` covers both. There is no need to send the task again. If you
+do, use the printed `--idempotency-key`, or a second worker starts.
 
 After a timeout or a `workflow_delegate_start_uncertain` failure, run the same
 command again with the printed `--idempotency-key`. With that key, the backend

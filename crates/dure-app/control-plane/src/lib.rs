@@ -3130,7 +3130,7 @@ async fn delegate_once(
         }
         let effective_launch_idempotency_key = launched.launch_idempotency_key;
         let launched_session = launched.session;
-        let bound = state
+        state
             .store
             .bind_delegate_once_session(&DelegateOnceSessionBindingRequestV1 {
                 schema_version: DELEGATE_ONCE_SCHEMA_VERSION_V1,
@@ -3145,15 +3145,16 @@ async fn delegate_once(
                     .max(receipt.created_at_ms),
             })
             .await
-            .map_err(workflow_store_error)?;
-        folder_questions::delegated::settled(state, &bound.dispatch_id).await?;
-        bound
+            .map_err(workflow_store_error)?
     } else {
         receipt
     };
 
     drop(workflow_guard);
     let delivered = deliver_delegate_once_prompt(state, &request, active).await?;
+    // Only now: until the worker has its task, the next backend goes on by this.
+    // What stays behind is forgotten when an app next lists the questions.
+    let _ = folder_questions::delegated::settled(state, &delivered.dispatch_id).await;
     let observed =
         observe_delegate_once_prompt_activity(state, delivered, &request.runtime_kind_id).await?;
     Ok(json!({ "schemaVersion": 1, "receipt": observed }))
@@ -5207,10 +5208,11 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
             return agent_mute::handle_subscription(state, reader, request).await;
         }
         if request.operation == folder_questions::SUBSCRIBE {
-            let signs = |capability: &String| capability == "folder_trust.signed.v1";
             let required = &request.expected.required_capabilities;
-            let _here =
-                (!required.iter().any(signs)).then(|| state.folder_questions.answering_here());
+            let _here = required
+                .iter()
+                .any(|capability| capability == folder_questions::ANSWERS_DELEGATED)
+                .then(|| state.folder_questions.answering_here());
             return agent_change_feed::handle_subscription(state, reader, request, |state| {
                 state.folder_questions.changes()
             })

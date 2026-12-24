@@ -3,9 +3,10 @@
 //! wait goes by the ID of its Dispatch, whose request the store keeps whole.
 
 use dure_app::{
-    AgentExecutionProfileV1, AgentIdV1, DelegateOnceReceiptV1, DelegateOnceRequestV1,
-    DelegateOnceStartFailureRequestV1, DispatchIdV1, HeldAgentStartV1, OperationIdV1,
-    WorkflowDispatchStateV1, WorkflowSessionLaunchRequestV1, WorkflowStore,
+    AgentExecutionProfileV1, AgentIdV1, AgentNameInputV1, DelegateOnceReceiptV1,
+    DelegateOnceRequestV1, DelegateOnceStartFailureRequestV1, DispatchIdV1, DomainStoreErrorV1,
+    HeldAgentStartV1, OperationIdV1, WorkflowDispatchStateV1, WorkflowPromptDeliveryStateV1,
+    WorkflowSessionLaunchRequestV1, WorkflowStore,
 };
 use hmux_client::ManagedCreateReconcileRequest;
 use serde_json::{Value, json};
@@ -67,6 +68,28 @@ impl Delegation {
         recorded
             .map_err(workflow_store_error)?
             .ok_or_else(|| "agent_spawn_operation_not_found".into())
+    }
+
+    /// The same while its worker has yet to start or to get its task. None once
+    /// it is over, or where its rows no longer make the request that was
+    /// recorded: that one can't go on.
+    async fn unfinished(
+        &self,
+        state: &ServiceState,
+    ) -> Result<Option<(DelegateOnceRequestV1, DelegateOnceReceiptV1)>, String> {
+        let recorded = match state.store.delegate_once_request(&self.dispatch).await {
+            Err(DomainStoreErrorV1::Storage { code, .. }) if code.starts_with("corrupt_") => None,
+            recorded => recorded.map_err(store_error)?,
+        };
+        let pending = |receipt: &DelegateOnceReceiptV1| {
+            let prompt = receipt.prompt_delivery.as_ref();
+            prompt.is_some_and(|prompt| prompt.state == WorkflowPromptDeliveryStateV1::Pending)
+        };
+        Ok(recorded.filter(|(_, receipt)| match receipt.status {
+            WorkflowDispatchStateV1::Starting => true,
+            WorkflowDispatchStateV1::Active => pending(receipt),
+            _ => false,
+        }))
     }
 }
 
@@ -157,7 +180,7 @@ fn announce(state: &ServiceState, dispatch: &DispatchIdV1) {
     }
 }
 
-/// Forgets the question of a worker that runs or won't.
+/// Forgets the question of a worker that got its task, or won't.
 pub(crate) async fn settled(state: &ServiceState, dispatch: &DispatchIdV1) -> Result<(), String> {
     if forget(state, &operation(dispatch)?).await? {
         announce(state, dispatch);
@@ -165,20 +188,20 @@ pub(crate) async fn settled(state: &ServiceState, dispatch: &DispatchIdV1) -> Re
     Ok(())
 }
 
-/// The same for one that got there while no backend ran to forget it.
+/// The same for one that got there while no backend ran to forget it. One that
+/// started and has no task yet gets it.
 pub(super) async fn forget_ended(
     state: &ServiceState,
     delegation: &Delegation,
 ) -> Result<(), String> {
-    // One whose rows can't be read keeps its question; answering it fails.
-    let recorded = state
-        .store
-        .delegate_once_request(&delegation.dispatch)
-        .await;
-    match recorded {
-        Ok(Some((_, receipt))) if receipt.status == WorkflowDispatchStateV1::Starting => Ok(()),
-        Ok(_) => settled(state, &delegation.dispatch).await,
-        Err(_) => Ok(()),
+    match delegation.unfinished(state).await? {
+        None => settled(state, &delegation.dispatch).await,
+        Some((_, receipt)) if receipt.status == WorkflowDispatchStateV1::Starting => Ok(()),
+        // One that can't get it now is tried again at the next start.
+        Some((request, _)) => {
+            let _ = crate::delegate_once(state, request).await;
+            Ok(())
+        }
     }
 }
 
@@ -187,13 +210,23 @@ pub(super) async fn question(
     state: &ServiceState,
     delegation: &Delegation,
     start: &HeldAgentStartV1,
-) -> Option<Value> {
-    state.agent_operations.try_acquire(&delegation.worker)?;
-    let (request, receipt) = delegation.recorded(state).await.ok()?;
-    if receipt.status != WorkflowDispatchStateV1::Starting {
-        return None;
+) -> Result<Option<Value>, String> {
+    let agents = &state.agent_operations;
+    if agents.try_acquire(&delegation.worker).is_none() {
+        return Ok(None);
     }
-    Some(json!({
+    let Some((request, receipt)) = delegation.unfinished(state).await? else {
+        settled(state, &delegation.dispatch).await?;
+        return Ok(None);
+    };
+    if receipt.status != WorkflowDispatchStateV1::Starting {
+        return Ok(None);
+    }
+    // A summary can be longer than a phone takes for an Agent's name.
+    let summary = &request.task.summary;
+    let name = AgentNameInputV1::new(summary);
+    let name = name.as_ref().map_or(summary.as_str(), |name| name.as_str());
+    Ok(Some(json!({
         "operationId": start.operation_id,
         "folder": start.folder,
         "providerId": request.provider_id,
@@ -201,11 +234,11 @@ pub(super) async fn question(
         "account": null,
         "accountGone": false,
         "agentId": delegation.worker,
-        "agentName": request.task.summary,
+        "agentName": name,
         "parent": { "agentId": request.coordinator.agent_id },
         "schedule": null,
         "askedAtMs": start.held_at_ms,
-    }))
+    })))
 }
 
 pub(super) async fn settle(

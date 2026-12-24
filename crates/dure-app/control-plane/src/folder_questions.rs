@@ -32,6 +32,9 @@ use delegated::Waiting;
 
 pub(crate) const LIST: &str = "agent_spawn.folder_questions";
 pub(crate) const SETTLE: &str = "agent_spawn.folder_question.settle";
+/// What an app that follows asks for when it takes a delegated worker's question
+/// too: on this computer only, as a server's app signs no answer for one yet.
+pub(crate) const ANSWERS_DELEGATED: &str = "agent_spawn.delegated_folder_questions.v1";
 pub(crate) const SUBSCRIBE: &str = "agent_spawn.folder_questions.changes.subscribe";
 /// Why a start that waits hasn't launched.
 pub(crate) const WAITING: &str = "agent_spawn_waiting_for_folder_trust";
@@ -100,9 +103,8 @@ impl FolderQuestions {
         &self.changes
     }
 
-    /// For as long as an app follows that writes the person's answer here
-    /// itself. One that signs answers for a server can't answer for a delegated
-    /// worker yet.
+    /// For as long as an app follows that takes a delegated worker's question
+    /// ([`ANSWERS_DELEGATED`]).
     pub(crate) fn answering_here(&self) -> Arc<()> {
         Arc::clone(&self.here)
     }
@@ -359,7 +361,7 @@ pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, St
         match Waiting::of(&start.operation_id) {
             Waiting::Start => {}
             Waiting::Delegation(delegation) => {
-                questions.extend(delegated::question(state, &delegation, &start).await);
+                questions.extend(delegated::question(state, &delegation, &start).await?);
                 continue;
             }
             Waiting::Unknown => continue,

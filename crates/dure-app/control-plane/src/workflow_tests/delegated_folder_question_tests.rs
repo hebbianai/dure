@@ -78,13 +78,104 @@ async fn a_folder_the_person_does_not_trust_ends_the_delegated_task() {
     assert!(on.launcher.requests().is_empty());
 }
 
-/// Its app signs answers for the server, and none counts for a delegation yet.
+/// The app says over its connection whether it takes the question: on a server
+/// it can't answer one for a delegation yet, and an older app never says so.
 #[tokio::test]
-async fn a_delegated_worker_does_not_wait_where_no_app_can_answer_for_it() {
+async fn a_delegated_worker_waits_only_for_an_app_that_takes_its_question() {
+    for takes in [false, true] {
+        let Untrusting {
+            _root,
+            state,
+            launcher,
+            ..
+        } = untrusting().await;
+        let state = Arc::new(state);
+        let mut required = vec![
+            "agent_spawn.folder_questions.v1",
+            "backend.connection.persistent",
+        ];
+        if takes {
+            required.push(crate::folder_questions::ANSWERS_DELEGATED);
+        }
+        let request = json!({
+            "schemaVersion": 1,
+            "apiVersion": BACKEND_PROTOCOL_API,
+            "kind": BACKEND_REQUEST_KIND,
+            "requestId": "questions",
+            "operation": crate::folder_questions::SUBSCRIBE,
+            "expected": {
+                "backendId": state.descriptor.backend_id,
+                "generation": state.descriptor.generation,
+                "protocol": {
+                    "minimum": { "major": 1, "minor": 0 },
+                    "maximum": { "major": 1, "minor": 0 }
+                },
+                "requiredCapabilities": required
+            },
+            "body": { "schemaVersion": 1 },
+            "connection": { "mode": "persistent_v1" }
+        });
+        let (client, server) = UnixStream::pair().unwrap();
+        let served = tokio::spawn(handle_connection(Arc::clone(&state), server));
+        let mut client = BufReader::new(client);
+        let source = format!("{request}\n");
+        client.get_mut().write_all(source.as_bytes()).await.unwrap();
+        let mut accepted = String::new();
+        client.read_line(&mut accepted).await.unwrap();
+        assert!(accepted.contains("\"questions\""), "{accepted}");
+
+        let answer = delegate(&state).await;
+        let status = if takes { "starting" } else { "active" };
+        assert_eq!(answer["receipt"]["status"], status, "{answer}");
+        assert_eq!(launcher.requests().is_empty(), takes);
+        drop(client);
+        served.await.unwrap().unwrap();
+    }
+}
+
+/// The backend stopped between the worker's start and its first prompt.
+#[tokio::test]
+async fn a_worker_that_started_without_its_task_gets_it_at_the_next_start() {
+    use crate::workflow_launch::CredentialAwareWorkflowSessionLauncher as _;
+
     let on = untrusting().await;
-    let _app = on.state.folder_questions.changes().feed();
-    let started = delegate(&on.state).await;
-    assert_eq!(started["receipt"]["status"], "active", "{started}");
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    let _here = state.folder_questions.answering_here();
+    delegate(state).await;
+    let key = delegation().idempotency_key;
+    let launch = state.store.delegate_once_launch(&key).await.unwrap();
+    let launch = launch.unwrap();
+    let login =
+        provider_credential_profile::native_provider_state_environment(&launch.provider_id, None);
+    let launched = on
+        .launcher
+        .launch_with_provider_state(launch, login.unwrap(), None)
+        .await
+        .unwrap();
+    let receipt = stored(state).await;
+    let bound = DelegateOnceSessionBindingRequestV1 {
+        schema_version: DELEGATE_ONCE_SCHEMA_VERSION_V1,
+        task_id: receipt.task_id,
+        dispatch_id: receipt.dispatch_id,
+        generation: receipt.generation,
+        launch_idempotency_key: receipt.launch_idempotency_key,
+        effective_launch_idempotency_key: launched.launch_idempotency_key,
+        session: launched.session,
+        bound_at_ms: now_ms().unwrap(),
+    };
+    state
+        .store
+        .bind_delegate_once_session(&bound)
+        .await
+        .unwrap();
+
+    assert!(questions(state).await.is_empty(), "nothing to answer");
+    assert_eq!(state.store.held_agent_starts().await.unwrap().len(), 1);
+    crate::folder_questions::forget_ended(state).await.unwrap();
+    let prompt = stored(state).await.prompt_delivery.unwrap();
+    assert_eq!(prompt.state, WorkflowPromptDeliveryStateV1::WrittenToPty);
+    assert!(state.store.held_agent_starts().await.unwrap().is_empty());
     assert_eq!(on.launcher.requests().len(), 1);
 }
 
@@ -129,6 +220,23 @@ async fn a_delegation_that_is_not_the_recorded_one_starts_nothing() {
     on.given.store(true, Ordering::SeqCst);
     settle(state, &asked[0], "go_on").await.unwrap_err();
     assert!(on.launcher.requests().is_empty());
+    // It can never go on, so nothing is asked about it any more.
+    assert!(questions(state).await.is_empty());
+    assert!(state.store.held_agent_starts().await.unwrap().is_empty());
+}
+
+/// A phone takes no longer name of an Agent, and drops the question.
+#[tokio::test]
+async fn a_long_summary_is_cut_to_a_name_in_the_question() {
+    let on = untrusting().await;
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    let _here = state.folder_questions.answering_here();
+    let mut long = delegation();
+    long.task.summary = "review ".repeat(60).trim().into();
+    delegate_once(state, long).await.unwrap();
+    let name = questions(state).await[0]["agentName"].clone();
+    assert!(name.as_str().unwrap().chars().count() <= 60, "{name}");
 }
 
 /// The path is trusted, but it leads to another folder than the person saw.
