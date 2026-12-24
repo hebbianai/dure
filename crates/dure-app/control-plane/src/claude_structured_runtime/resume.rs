@@ -40,7 +40,7 @@ where
             )
             .await
         {
-            Err(failure) if is_failed_start(failure.error) => failure,
+            Err(failure) => failure,
             resumed => return resumed,
         };
         // The start that failed may have written the conversation's new
@@ -53,10 +53,11 @@ where
             Ok(Some(failed)) => failed,
             _ => return Err(failure),
         };
-        if self
-            .launch_failures
-            .record_failed_start(&self.conversation_service, &failed)
-            .await
+        if is_failed_start(failure.error, failed.runtime != binding.runtime)
+            && self
+                .launch_failures
+                .record_failed_start(&self.conversation_service, &failed)
+                .await
         {
             return Err(ClaudeStructuredReplacementFailureV1 {
                 detail: failure.detail,
@@ -67,15 +68,50 @@ where
     }
 }
 
-/// Whether a start ended in a failure its journal records. A login that can't
-/// be used starts nothing, and an uncertain attach may still run.
-fn is_failed_start(error: ClaudeStructuredRuntimeErrorV1) -> bool {
-    matches!(
-        error,
+/// Whether `error` is a start that failed, which counts toward the hold.
+/// `replaced` says that the Resume had begun a new runtime: a stop that
+/// failed then is the cleanup of its failed start.
+///
+/// A login that can't be used, no room on the disk and a changed program have
+/// a cause a person fixes. Holding those would refuse the Resume that follows
+/// the fix.
+fn is_failed_start(error: ClaudeStructuredRuntimeErrorV1, replaced: bool) -> bool {
+    match error {
         ClaudeStructuredRuntimeErrorV1::HostAttachFailed
-            | ClaudeStructuredRuntimeErrorV1::RuntimeNoRoom
-            | ClaudeStructuredRuntimeErrorV1::RuntimeChanged
-            | ClaudeStructuredRuntimeErrorV1::RelayReadinessFailed
-            | ClaudeStructuredRuntimeErrorV1::ManagedCreateRecoveryRequired
-    )
+        | ClaudeStructuredRuntimeErrorV1::RelayReadinessFailed
+        | ClaudeStructuredRuntimeErrorV1::ManagedCreateRecoveryRequired => true,
+        ClaudeStructuredRuntimeErrorV1::StopFailed => replaced,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_start_whose_cause_a_person_fixes_does_not_count_toward_the_hold() {
+        use ClaudeStructuredRuntimeErrorV1 as Claude;
+        for error in [
+            Claude::HostAttachFailed,
+            Claude::RelayReadinessFailed,
+            Claude::ManagedCreateRecoveryRequired,
+        ] {
+            assert!(is_failed_start(error, true), "{error:?}");
+            assert!(is_failed_start(error, false), "{error:?}");
+        }
+        for error in [
+            Claude::RuntimeNoRoom,
+            Claude::RuntimeChanged,
+            Claude::CredentialUnavailable,
+            Claude::CredentialStale,
+            Claude::HostAttachUncertain,
+            Claude::StartsFailed,
+        ] {
+            assert!(!is_failed_start(error, true), "{error:?}");
+        }
+        // The old runtime's stop started nothing; a new one's did.
+        assert!(is_failed_start(Claude::StopFailed, true));
+        assert!(!is_failed_start(Claude::StopFailed, false));
+    }
 }
