@@ -17,6 +17,7 @@ import type {
 	AgentNoticeReceipt,
 	RelayedAgentNotice,
 } from "@/lib/ipc/notifications";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { useStore } from "@/store";
 import { currentLang, ensureLangLoaded, sentences, setLang, t } from "@/lib/i18n";
 import { momentLabel } from "@/lib/ui/moment";
@@ -794,6 +795,24 @@ describe("a server's notices and the app's own admission", () => {
 });
 
 describe("installAgentNoticeFeed", () => {
+	it("follows a remembered Work server with no agent on the desktop until Work forgets it", async () => {
+		withAgents([]);
+		const work = directConversations();
+		const close = vi.fn(async () => {});
+		const subscribe = vi.fn(async () => ({ close }));
+		const stop = installAgentNoticeFeed(undefined, subscribe, undefined, () => () => {});
+		try {
+			expect(subscribe).toHaveBeenCalledTimes(1);
+			work.setSources([{ profile: "local" }, { profile: SERVER, server: "Build" }]);
+			await vi.waitFor(() => expect(subscribe).toHaveBeenCalledWith(SERVER, expect.any(Function)));
+			work.setSources([{ profile: "local" }]);
+			expect(close).toHaveBeenCalledTimes(1);
+		} finally {
+			stop();
+			work.setSources([]);
+		}
+	});
+
 	it("follows this computer's backend and each server this app's agents run on, and shows each notice it is told", async () => {
 		withAgents([{ id: "agent-there", sessionId: "s.1", server: SERVER }]);
 		const deliver = new Map<string, (event: DureAgentNoticeEventV1) => void>();

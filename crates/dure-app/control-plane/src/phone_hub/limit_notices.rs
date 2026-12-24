@@ -151,6 +151,10 @@ fn opaque(key: &impl serde::Serialize) -> String {
 }
 
 impl Stop {
+    fn unresolved_key(&self) -> String {
+        opaque(&(&self.episode, self.reading.stop.resets_at_ms))
+    }
+
     fn window(&self) -> String {
         let reading = &self.reading;
         let login = match &reading.login {
@@ -288,10 +292,9 @@ impl LimitNotices {
             let reset = group[0].reading.stop.resets_at_ms;
             // A Host may keep showing yesterday's stop when a peer hits a
             // fresh limit. A receipt follows its own episode, never the peer.
-            let overlaps = reset.is_none()
-                && group
-                    .iter()
-                    .any(|s| sent.contains_key(&opaque(&(&id, &s.episode))));
+            // A provider can report a reset before usage identifies the
+            // exhausted window. Associate the richer reading with that stop.
+            let overlaps = group.iter().any(|s| sent.contains_key(&s.unresolved_key()));
             // Renew once a day while a Host still shows the same episode.
             let until = (now / MARGIN + 2) * MARGIN;
             group.retain(|s| {
@@ -321,8 +324,8 @@ impl LimitNotices {
                 sent.insert(id.clone(), expiry);
             }
             for stop in group {
-                if reset.is_none() {
-                    sent.insert(opaque(&(&id, &stop.episode)), expiry);
+                if stop.reading.window.is_none() {
+                    sent.insert(stop.unresolved_key(), expiry);
                 }
                 sent.insert(stop.episode, expiry);
             }
@@ -492,6 +495,40 @@ mod tests {
     use crate::limit_stop::LimitStop;
     use crate::provider_login_observation::ProviderLoginObservationV1;
     use dure_provider_profile::login_usage::{ModelUsageWindowV1, UsageWindowV1};
+
+    #[test]
+    fn an_unidentified_window_follows_the_same_episode_and_reset_only() {
+        let mut stop = Stop {
+            agent: AgentIdV1::new("worker").unwrap(),
+            key: "seat".into(),
+            session: None,
+            episode: opaque(&"failure"),
+            reading: LimitReading {
+                stop: LimitStop {
+                    resets_at_ms: Some(42),
+                    recovery: LimitRecovery::LeavesStopped,
+                },
+                window: None,
+                provider: dure_app::ProviderIdV1::new("provider").unwrap(),
+                login: AgentExecutionProfileV1::ProviderDefault,
+            },
+        };
+        let key = stop.unresolved_key();
+        let before = stop.window();
+        stop.reading.window = Some(crate::provider_login_observation::LaunchLimit {
+            window: "weekly",
+            scope: None,
+            identity: None,
+            resets_at_ms: 42,
+        });
+        assert_ne!(before, stop.window());
+        assert_eq!(key, stop.unresolved_key());
+        stop.reading.stop.resets_at_ms = Some(43);
+        assert_ne!(key, stop.unresolved_key());
+        stop.reading.stop.resets_at_ms = Some(42);
+        stop.episode = opaque(&"another");
+        assert_ne!(key, stop.unresolved_key());
+    }
 
     #[test]
     fn the_selected_models_week_and_the_held_messages_decide_the_last_sentence() {

@@ -46,6 +46,7 @@ import {
 	shownServerName,
 } from "@/lib/ipc/notifications";
 import { sameSshAddress } from "@/lib/ssh/sshAddress";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { followWindowChatViews } from "@/lib/team/chatViews";
 import { useStore } from "@/store";
 
@@ -328,8 +329,16 @@ export function installAgentNoticeFeed(
 	followViews: () => () => void = followWindowChatViews,
 ): () => void {
 	const stopViews = followViews();
+	const work = directConversations();
 	const stopFeed = installBackendProfileFeedWatch<DureAgentNoticeEventV1>({
-		profiles: noticeProfiles,
+		// Work remembers a server even if the desktop has no agent on it.
+		// Its source list already checks the saved connections and aliases.
+		profiles(state) {
+			const profiles = noticeProfiles(state);
+			for (const source of work.getState().sources) profiles.add(source.profile);
+			return profiles;
+		},
+		onProfilesChanged: work.subscribe,
 		subscribe,
 		apply: (profileId, event) => {
 			if (event.kind === "notice") void show(profileId, event);
