@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type QuickMessageSession, useQuickMessageMirror } from "@/components/quickMessage/useQuickMessageMirror";
 import {
+	onQuickMessageHidden,
 	onQuickMessageInBox,
 	onQuickMessageShown,
 	onQuickMessageState,
 	quickMessageHide,
+	quickMessageOnScreen,
 	quickMessageTakeFocus,
 	quickMessageTell,
 } from "@/lib/ipc/quickMessage";
@@ -215,6 +217,13 @@ export function useQuickMessageWindow(me: string): {
 		const stopShown = disposableListener(onQuickMessageShown(() => open("native")));
 		const platform = detectDesktopPlatform();
 		const linux = platform === "linux";
+		const macos = platform === "macos";
+		// Hidden, what was typed goes, then that it closed, and nothing after.
+		const hid = () => {
+			now.current.leave();
+			goHidden();
+		};
+		const stopHidden = macos ? disposableListener(onQuickMessageHidden(() => !hidden.current && hid())) : undefined;
 		const focusIs = (focused: boolean, had = false) => {
 			if (step({ kind: "focus", focused, had, sending: onItsWay() })) now.current.hide();
 		};
@@ -225,7 +234,7 @@ export function useQuickMessageWindow(me: string): {
 		// native side says where the person is instead, and that they left only
 		// of one who was in the box.
 		const stopFocus =
-			platform === "macos"
+			macos
 				? disposableListener(onQuickMessageInBox((inBox) => focusIs(inBox, true)))
 				: subscribeCurrentWindowFocus((focused) => {
 						clearTimeout(losing.current);
@@ -259,21 +268,34 @@ export function useQuickMessageWindow(me: string): {
 		for (const type of pickerEvents) document.addEventListener(type, picker, true);
 		document.addEventListener("keydown", touched, true);
 		document.addEventListener("pointerdown", touched, true);
-		// Shown with no word from the native side, it says so; hidden, what
-		// was typed goes, then that it closed, and nothing after.
+		// macOS tells the page that it is not seen also while another window
+		// covers the whole box, as the box's own file window does, and says
+		// which files were chosen before it says the page is seen again. The
+		// box is shown all along: there the native side says when it hid, and
+		// is asked, as it may have said so before the page listened.
+		let covered = false;
+		const cover = async () => {
+			covered = true;
+			const showing = showings.current;
+			if (await quickMessageOnScreen()) return;
+			// Not of a box shown again since.
+			if (!hidden.current && showings.current === showing && document.visibilityState === "hidden") hid();
+		};
+		// Shown with no word from the native side, it says so.
 		const visibility = () => {
 			if (document.visibilityState === "visible") {
-				open("page");
-			} else {
-				now.current.leave();
-				goHidden();
-			}
+				const uncovered = covered && !hidden.current;
+				covered = false;
+				if (!uncovered) open("page");
+			} else if (!macos) hid();
+			else if (!hidden.current) void cover();
 		};
 		document.addEventListener("visibilitychange", visibility);
 		if (document.visibilityState === "visible") open("page");
 		return () => {
 			stopState();
 			stopShown();
+			stopHidden?.();
 			stopFocus();
 			clearTimeout(losing.current);
 			losing.current = undefined;

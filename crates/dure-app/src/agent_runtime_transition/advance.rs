@@ -53,8 +53,11 @@ pub fn advance_agent_runtime_transition_v1(
     match (&current.state, &request.advance) {
         (
             AgentRuntimeTransitionStateV1::Admitted,
-            AgentRuntimeTransitionAdvanceV1::SourceRetained,
-        ) => next.state = AgentRuntimeTransitionStateV1::SourceRetained,
+            AgentRuntimeTransitionAdvanceV1::SourceRetained { reason },
+        ) => {
+            next.state = AgentRuntimeTransitionStateV1::SourceRetained;
+            next.retained_reason = reason.clone();
+        }
         (
             AgentRuntimeTransitionStateV1::Admitted,
             AgentRuntimeTransitionAdvanceV1::SourceStopped,
@@ -189,7 +192,7 @@ fn advance_matches_current(
     match (&current.state, advance) {
         (
             AgentRuntimeTransitionStateV1::SourceRetained,
-            AgentRuntimeTransitionAdvanceV1::SourceRetained,
+            AgentRuntimeTransitionAdvanceV1::SourceRetained { .. },
         )
         | (
             AgentRuntimeTransitionStateV1::SourceStopped,

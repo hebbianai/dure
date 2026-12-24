@@ -762,13 +762,22 @@ async fn exercise_fresh_restart(scenario: FreshRestartScenario) {
                 (scenario == FreshRestartScenario::TypedAfterAdmission)
                     .then_some("controller_input_pending")
             );
-            // Its journal answers a retry the same way, and stops nothing.
+            // Its journal answers a retry the same way, with the same
+            // reason, and stops nothing (#2662).
+            let replayed = hibernate(&state, "fresh-restart", body).await.unwrap_err();
             assert_eq!(
-                hibernate(&state, "fresh-restart", body)
-                    .await
-                    .unwrap_err()
-                    .code,
-                "agent_runtime_source_retained"
+                (
+                    replayed.code.as_str(),
+                    replayed.message.as_str(),
+                    replayed.details.as_ref(),
+                    replayed.disposition,
+                ),
+                (
+                    refused.code.as_str(),
+                    refused.message.as_str(),
+                    refused.details.as_ref(),
+                    refused.disposition,
+                )
             );
         }
     }

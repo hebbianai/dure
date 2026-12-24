@@ -130,6 +130,9 @@ After response loss, inspect with get before taking another action. Reusing
 const ONLY_IF_ENDED_CAPABILITY = "agent_runtime.transition.only_if_ended.v1";
 /** The backend moves an agent to another provider (#2857). */
 const PROVIDER_MOVE_CAPABILITY = "agent_runtime.transition.provider_move.v1";
+/** The backend keeps the login an agent still runs on, ending a switch to
+ * another that waits (#3836). */
+export const KEEP_CURRENT_LOGIN_CAPABILITY = "agent_runtime.transition.keep_current_login.v1";
 /** The backend starts a hibernated runtime again once its stop is recorded. */
 const WAKE_AFTER_STOP_CAPABILITY = "agent_runtime.hibernate.wake_after_stop.v1";
 
@@ -300,6 +303,7 @@ export async function collectAgentRuntimeCommand({
         operation,
         requiredCapabilities: [operation, ...(onlyIfEnded ? [ONLY_IF_ENDED_CAPABILITY] : []),
           ...(provider === undefined ? [] : [PROVIDER_MOVE_CAPABILITY]),
+          ...(stay ? [KEEP_CURRENT_LOGIN_CAPABILITY] : []),
           ...(wakeAfterStop ? [WAKE_AFTER_STOP_CAPABILITY] : [])],
         body: action === "switch"
           ? agentRuntimeTransitionBody({

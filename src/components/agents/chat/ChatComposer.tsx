@@ -35,6 +35,7 @@ import { presentActionError } from "@/lib/agents/chat/actionErrorPresentation";
 import type { ChatAttachmentTarget } from "@/lib/agents/chat/chatAttachmentTarget";
 import type { AgentQueuedInputV1 } from "@/lib/agents/chat/agentConversationTypes";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
+import { restartDetail } from "@/lib/agents/chat/lifecycleRowPresentation";
 import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
 import {
@@ -312,6 +313,7 @@ export function ChatComposer({
 					{runtimeRepair ? (
 						<ChatRuntimeRepairNotice
 							view={runtimeRepair}
+							restartReason={restartDetail(providerExit?.reason)}
 							disabled={disabled || replacementInFlight}
 						/>
 					) : (

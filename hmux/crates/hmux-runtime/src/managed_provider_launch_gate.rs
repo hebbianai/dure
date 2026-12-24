@@ -61,7 +61,10 @@ impl ManagedProviderLaunchGate {
         command.arg(&host_process.start_marker);
         command.arg(&self.status_path);
         command.arg(&self.release_path);
-        command.arg(if self.input.is_some() { "fd3" } else { "none" });
+        command.arg(match &self.input {
+            Some(input) => input.as_bytes().len().to_string(),
+            None => "none".into(),
+        });
         command.arg(provider_program);
         command.args(provider_args);
         Ok(command)
@@ -113,8 +116,9 @@ impl ManagedProviderLaunchGate {
         &mut self,
         timeout: Duration,
     ) -> io::Result<()> {
+        let deadline = Instant::now() + timeout;
         if let Some(input) = self.input.take() {
-            private_input::send(&self.status_path.with_extension("input"), &input)?;
+            private_input::send(&self.status_path.with_extension("input"), &input, deadline)?;
         }
         let mut release = OpenOptions::new()
             .write(true)
@@ -127,7 +131,6 @@ impl ManagedProviderLaunchGate {
         let status = self.status.as_mut().ok_or_else(|| {
             io::Error::other("managed provider launch gate was released before arming")
         })?;
-        let deadline = Instant::now() + timeout;
         loop {
             match status.try_lock_exclusive() {
                 Ok(()) => break,
@@ -222,9 +225,11 @@ pub(crate) fn run(arguments: &[String]) -> io::Result<()> {
     // wrapper or the provider image reached by exec.
     default_sighup()?;
     let input = match input_mode.as_str() {
-        "fd3" => Some(private_input::reader(&status_path.with_extension("input"))?),
         "none" => None,
-        _ => return Err(io::Error::other("invalid managed provider input mode")),
+        size => Some(private_input::Receiver::open(
+            &status_path.with_extension("input"),
+            size.parse().map_err(|_| io::Error::other("invalid managed provider input size"))?,
+        )?),
     };
     let mut status = OpenOptions::new()
         .read(true)
@@ -234,6 +239,24 @@ pub(crate) fn run(arguments: &[String]) -> io::Result<()> {
         .open(artifacts.status_path)?;
     status.lock_exclusive()?;
 
+    let mut provider = Command::new(provider_program);
+    provider.args(provider_args);
+    let Err(error) = await_release_and_exec(&artifacts, &host_process, input, provider) else {
+        return Ok(());
+    };
+    status.set_len(0)?;
+    status.seek(SeekFrom::Start(0))?;
+    write!(status, "managed provider exec failed: {error}")?;
+    status.sync_all()?;
+    Err(error)
+}
+
+fn await_release_and_exec(
+    artifacts: &ProviderGateArtifacts<'_>,
+    host_process: &ProcessDescriptor,
+    mut input: Option<private_input::Receiver>,
+    mut provider: Command,
+) -> io::Result<()> {
     loop {
         match fs::symlink_metadata(artifacts.release_path) {
             Ok(metadata) if metadata.file_type().is_file() => break,
@@ -245,7 +268,10 @@ pub(crate) fn run(arguments: &[String]) -> io::Result<()> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        match probe_local_process_generation(&host_process) {
+        if let Some(receiver) = &mut input {
+            receiver.drain()?;
+        }
+        match probe_local_process_generation(host_process) {
             Ok(LocalProcessGenerationStatus::Live) => {}
             Ok(LocalProcessGenerationStatus::Absent) => return Ok(()),
             Err(error) => {
@@ -259,15 +285,8 @@ pub(crate) fn run(arguments: &[String]) -> io::Result<()> {
 
     pause_after_release_observed_for_test()?;
     artifacts.remove();
-    let error = match input.as_ref().map(private_input::inherit).transpose() {
-        Ok(_) => Command::new(provider_program).args(provider_args).exec(),
-        Err(error) => error,
-    };
-    status.set_len(0)?;
-    status.seek(SeekFrom::Start(0))?;
-    write!(status, "managed provider exec failed: {error}")?;
-    status.sync_all()?;
-    Err(error)
+    let _pipe = input.map(private_input::Receiver::finish).transpose()?;
+    Err(provider.exec())
 }
 
 fn default_sighup() -> io::Result<()> {

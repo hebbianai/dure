@@ -50,13 +50,27 @@ pub(crate) async fn retry_parked_chat(
         &intent.provider_conversation_ref,
     )
     .await?;
-    (intent.operation_id, intent.idempotency_key) = runtime_operation_identity(
-        b"dure-agent-chat-attach-retry/v1\0",
-        &[intent.operation_id.as_str().as_bytes()],
-    )?;
+    (intent.operation_id, intent.idempotency_key) = chat_retry_identity(&intent.operation_id)?;
     intent.requested_at_ms = clock_at_least(current.updated_at_ms)?;
     supersede(state, current, intent, None).await?;
     Ok(true)
+}
+
+fn chat_retry_identity(original: &OperationIdV1) -> Result<(OperationIdV1, String), String> {
+    runtime_operation_identity(
+        b"dure-agent-chat-attach-retry/v1\0",
+        &[original.as_str().as_bytes()],
+    )
+}
+
+pub(super) fn is_chat_retry(transition: &AgentRuntimeTransitionRecordV1) -> bool {
+    transition
+        .predecessor_operation_id
+        .as_ref()
+        .is_some_and(|original| {
+            chat_retry_identity(original)
+                .is_ok_and(|(retry, _)| retry == transition.intent.operation_id)
+        })
 }
 
 /// A user selects a target, not a recovery algorithm. The existing journal

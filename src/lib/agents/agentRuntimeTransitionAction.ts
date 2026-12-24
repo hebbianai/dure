@@ -32,10 +32,14 @@ import { createAgentRuntimeRepairCredentialPreparation } from "@/lib/agents/agen
 import {
 	type AgentRuntimeRepairExecutionTargetV1,
 	agentRuntimeRepairExecutionTarget,
-	agentRuntimeReplacementResultMatches,
 	type PreparedAgentRuntimeReplacementTargetV1,
 	resolveAgentRuntimeReplacementTarget,
 } from "@/lib/agents/agentRuntimeReplacementTarget";
+import {
+	keepLogin,
+	keepLoginRequest,
+} from "@/lib/agents/agentRuntimeKeepLogin";
+import { consumeRuntimeReplacement } from "@/lib/agents/agentRuntimeReplacementConsumption";
 import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
 import { createStructuredAgentRuntimeProjectionRecovery } from "@/lib/agents/agentRuntimeStructuredProjectionRecovery";
 import {
@@ -92,6 +96,10 @@ export interface AgentRuntimeTransitionRequest {
 	targetProviderId?: Provider;
 	/** The person agreed that the accounts share their conversations. */
 	shareConversations?: true;
+	/** End the switch that waits by keeping the login the agent still runs
+	 * on, `credentialAction`'s (#3836). Refused, never sent as a switch, once
+	 * that switch is gone or the login is another. */
+	keepCurrentLogin?: true;
 	/** Recheck a queued UI request after preparation, immediately before dispatch. */
 	beforeTransition?(): void;
 }
@@ -128,6 +136,7 @@ async function transitionOnce(
 		credentialAction,
 		targetProviderId,
 		shareConversations,
+		keepCurrentLogin,
 		beforeTransition,
 	}: AgentRuntimeTransitionRequest,
 	observer?: AgentRuntimeTransitionObserver,
@@ -360,6 +369,24 @@ async function transitionOnce(
 		}
 		return plan;
 	};
+	if (keepCurrentLogin) {
+		checkpoint();
+		const keep =
+			transitionIntent &&
+			keepLoginRequest({
+				agentId,
+				routeAuthority: observation.routeAuthority,
+				waiting: transitionIntent,
+				targetCredentialId: credentialAction?.targetCredentialId,
+			});
+		if (!keep || keep.expectedSourceRevision !== sourceRevision)
+			throw new Error("client_agent_runtime_transition_conflict");
+		if (assertSelectedAuthority) await assertSelectedAuthority();
+		beforeTransition?.();
+		const kept = await keepLogin(client, keep);
+		validateAgentRuntimeProjection(agentId, kept, backendProfileId);
+		return commit(kept);
+	}
 	let executionProfile = targetExecutionProfile;
 	if (!repairIntent && targetCredentialPreparation) {
 		executionProfile = await prepareCredential();
@@ -441,6 +468,7 @@ export function switchAgentRuntimeCredential(
 		expectedSourceRevision?: number;
 		shareConversations?: true;
 		targetProviderId?: Provider;
+		keepCurrentLogin?: true;
 		beforeTransition?(): void;
 	},
 ) {
@@ -848,48 +876,4 @@ export async function observeAgentRuntimeAction(
 		...(projectionContext ? { projectionContext } : {}),
 		...(sourcePresentation ? { sourcePresentation } : {}),
 	};
-}
-
-async function consumeRuntimeReplacement(
-	client: ReturnType<typeof createDureAgentRuntimeClient>,
-	required: DureAgentRuntimeRepairIntentV1,
-	plan: PreparedAgentRuntimeReplacementTargetV1,
-	request: () => Promise<DureAgentRuntimeTransitionResultV1>,
-	checkpoint: () => void,
-	assertSelectedAuthority?: () => Promise<void>,
-): Promise<DureAgentRuntimeTransitionResultV1> {
-	if (assertSelectedAuthority) await assertSelectedAuthority();
-	checkpoint();
-	try {
-		const receipt = await request();
-		// Workspace repair needs both the durable replacement lineage and the
-		// authoritative workspace relation before projecting success.
-		const result = required.workspaceMovePlan
-			? await client.inspectExact(required.agentId, required.routeAuthority)
-			: receipt;
-		checkpoint();
-		if (!("selectionRevision" in result))
-			throw new Error("client_agent_runtime_transition_conflict");
-		if (!agentRuntimeReplacementResultMatches(required, plan, result)) {
-			throw new Error("client_agent_runtime_transition_conflict");
-		}
-		return result;
-	} catch (error) {
-		const converged = await observeRuntimeConvergence(
-			{
-				inspect: () =>
-					client.inspectExact(required.agentId, required.routeAuthority),
-			},
-			required.agentId,
-			{ maxInspections: EXPLICIT_RUNTIME_INSPECTION_LIMIT },
-		).catch(() => undefined);
-		if (
-			converged?.state === "stable" &&
-			agentRuntimeReplacementResultMatches(required, plan, converged)
-		) {
-			checkpoint();
-			return converged;
-		}
-		throw error;
-	}
 }

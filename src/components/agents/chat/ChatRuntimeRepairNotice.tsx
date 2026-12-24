@@ -42,9 +42,11 @@ const CAUSE_SENTENCE = {
  * bars. */
 export function ChatRuntimeRepairNotice({
 	view,
+	restartReason,
 	disabled,
 }: {
 	view: ChatRuntimeRepairView;
+	restartReason?: string;
 	disabled: boolean;
 }) {
 	const [detailsOpen, setDetailsOpen] = useState(false);
@@ -63,7 +65,9 @@ export function ChatRuntimeRepairNotice({
 		steps.includes("resume") && change !== "restart" && !resumeFailed;
 	// Once a Resume failed, the cause is the Resume's, and its words follow.
 	const said = [
-		cause && t(CAUSE_SENTENCE[cause]),
+		cause === "start" && restartReason && !resumeFailed
+			? restartReason
+			: cause && t(CAUSE_SENTENCE[cause]),
 		resumeFailed &&
 			(resumeReason
 				? t("agents.chat.resumeFailed", { reason: resumeReason })
