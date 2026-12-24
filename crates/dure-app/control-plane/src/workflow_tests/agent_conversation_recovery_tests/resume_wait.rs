@@ -284,7 +284,7 @@ async fn the_start_hold_is_no_wait_on_a_person() {
     queue(&state, &binding, "message-1").await;
     let held = structured_provider_runtime::StructuredProviderRuntimeErrorV1::new(
         Kind::ExplicitRecoveryRequired,
-        crate::managed_structured_runtime::STARTS_FAILED,
+        crate::launch_failures::STARTS_FAILED,
     );
 
     assert!(crate::agent_runtime_recovery::keep_refusal(&state, &binding, &held).await);

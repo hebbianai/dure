@@ -240,7 +240,7 @@ async fn keep_park(
     refused: &StructuredProviderRuntimeErrorV1,
     waits_for: WaitsFor,
 ) {
-    if refused.code == crate::managed_structured_runtime::STARTS_FAILED {
+    if refused.code == crate::launch_failures::STARTS_FAILED {
         return;
     }
     if state
