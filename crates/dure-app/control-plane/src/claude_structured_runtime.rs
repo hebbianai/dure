@@ -38,6 +38,7 @@ use crate::claude_conversation_host::{
 };
 use crate::claude_sdk_host_client::{ClaudeDch1HostIdentity, ClaudeDch1QueryIdentity};
 use crate::hmux_session_inspection::AgentActivityEvidence;
+use crate::launch_failures::{LaunchFailures, STARTS_FAILED};
 use crate::managed_conversation_identity::{
     ManagedSessionConversationReporter, ProviderConversationObserver,
 };
@@ -62,10 +63,12 @@ mod managed_create_recovery_tests;
 mod open;
 #[cfg(test)]
 mod recovery_tests;
+mod resume;
 mod retirement;
 mod unrecorded;
 
 pub use open::{ClaudeStructuredOpenReceiptV1, ClaudeStructuredOpenRequestV1};
+pub(crate) use resume::RecordedFailure;
 
 use self::journal::{
     ClaudeManagedCreateIdentityV1, ClaudeRuntimeLaunchJournalV1, ClaudeRuntimeLaunchStateV1,
@@ -164,6 +167,8 @@ pub enum ClaudeStructuredRuntimeErrorV1 {
     HostAttachUncertain,
     HostAttachRecoveryRequired,
     RelayReadinessRecoveryRequired,
+    /// Its starts keep failing: none starts for a while.
+    StartsFailed,
     JournalFailed,
     StopFailed,
     /// The Chat's folder is gone, so nothing can start there (#2639).
@@ -224,6 +229,7 @@ impl ClaudeStructuredRuntimeErrorV1 {
             Self::HostAttachUncertain => "claude_conversation_host_attach_failed",
             Self::HostAttachRecoveryRequired => "claude_conversation_host_attach_failed",
             Self::RelayReadinessRecoveryRequired => "claude_conversation_relay_readiness_failed",
+            Self::StartsFailed => STARTS_FAILED,
             Self::JournalFailed => "claude_conversation_journal_failed",
             Self::StopFailed => "claude_conversation_stop_failed",
             Self::WorkspaceUnavailable => "agent_runtime_workspace_unavailable",
@@ -428,6 +434,7 @@ where
     host: Arc<ClaudeConversationHost<S>>,
     store: Arc<S>,
     claude_code_version: Option<String>,
+    launch_failures: LaunchFailures,
 }
 
 impl<S> ClaudeStructuredRuntimeManager<S>
@@ -454,6 +461,7 @@ where
             host,
             store,
             claude_code_version: None,
+            launch_failures: LaunchFailures::default(),
         }
     }
 
@@ -1450,6 +1458,7 @@ where
         }
         self.finalize_replacement_authority(&binding, &workspace_id, &cwd, &mut prepared)
             .await?;
+        self.launch_failures.ready(&binding.interaction_session_id);
         self.started_hosts
             .chat_started(&binding, &descriptor, prepared.spawned_host);
         *active = Some(ActiveClaudeRuntime {
@@ -1485,8 +1494,13 @@ where
         selection: &AgentRuntimeSelectionV1,
         binding: &AgentInteractionBindingV1,
     ) -> Result<AgentInteractionBindingV1, ClaudeStructuredReplacementFailureV1> {
-        self.attach_existing_found(selection, binding, AccountLookup::Bound)
-            .await
+        self.attach_existing_found(
+            selection,
+            binding,
+            AccountLookup::Bound,
+            RecordedFailure::Park,
+        )
+        .await
     }
 
     /// `attach_existing`, finding the binding's account as `lookup` does: a
@@ -1496,6 +1510,7 @@ where
         selection: &AgentRuntimeSelectionV1,
         binding: &AgentInteractionBindingV1,
         lookup: AccountLookup,
+        recorded_failure: RecordedFailure,
     ) -> Result<AgentInteractionBindingV1, ClaudeStructuredReplacementFailureV1> {
         selection
             .validate()
@@ -1582,7 +1597,19 @@ where
                     self.complete_failed_runtime_cleanup(&context.cwd, &mut prepared)
                         .await?;
                 }
-                return Err(recorded_failure_error(&failure).into());
+                if recorded_failure == RecordedFailure::Park {
+                    return Err(recorded_failure_error(&failure).into());
+                }
+                if self
+                    .launch_failures
+                    .held(&authoritative_binding.interaction_session_id)
+                {
+                    return Err(ClaudeStructuredRuntimeErrorV1::StartsFailed.into());
+                }
+                drop(active);
+                return self
+                    .recover_existing_context(context, launch_options, lookup)
+                    .await;
             }
             ClaudeRuntimeLaunchStateV1::Attached => {}
             ClaudeRuntimeLaunchStateV1::Prepared
@@ -2257,7 +2284,7 @@ where
                 .map_err(|_| ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable)?;
             match selection {
                 Some(selection) => match self
-                    .attach_existing_found(&selection, &binding, lookup)
+                    .attach_existing_found(&selection, &binding, lookup, RecordedFailure::Park)
                     .await
                 {
                     Ok(attached) => ClaudeStructuredLaunchReceiptV1 {

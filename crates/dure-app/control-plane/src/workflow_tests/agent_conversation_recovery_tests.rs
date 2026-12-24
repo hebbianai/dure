@@ -14,7 +14,17 @@ impl structured_provider_runtime::StructuredProviderRuntime for DeterministicCod
         Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
     }
 
+    /// Only automatic recovery's: a recover asks for `resume_existing`.
     fn attach_existing<'a>(
+        &'a self,
+        _selection: &'a AgentRuntimeSelectionV1,
+        _binding: &'a AgentInteractionBindingV1,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1>
+    {
+        Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
+    }
+
+    fn resume_existing<'a>(
         &'a self,
         _selection: &'a AgentRuntimeSelectionV1,
         binding: &'a AgentInteractionBindingV1,

@@ -95,6 +95,7 @@ mod hub_run_record;
 mod installation_identity;
 mod interaction_wake;
 mod json_rpc_socket_client;
+mod launch_failures;
 mod limit_stop;
 mod listed_sign_ins;
 // Claude reads the error output of a hook.
