@@ -38,6 +38,7 @@ export const PREPARATION_CHECK_WORDS = Object.freeze({
   provider_account_login_exposed: "other users of this computer can read its sign-in, so sign the account in again.",
   provider_account_login_untrusted: "its sign-in is not a private file of this user, a link for example, so remove the account and add it again.",
   provider_account_login_unreadable: "Dure couldn't check that its sign-in is private, so check that the backend's user can read the account's folder.",
+  credential_file_untrusted: "its sign-in file is a link or another file that isn't private to this user, so replace it with a private copy of the real file.",
 });
 
 /** A change that restarts the session on its own login, such as a project

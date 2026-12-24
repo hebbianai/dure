@@ -328,6 +328,7 @@ export const agents: Record<string, string> = {
 	"agents.accountCheck.loginExposed": "D’autres utilisateurs de cet ordinateur peuvent lire sa connexion. Reconnectez-vous au compte, puis réessayez.",
 	"agents.accountCheck.loginUntrusted": "Sa connexion est un lien ou un autre fichier qui n’est pas privé pour l’utilisateur sous lequel Dure s’y exécute. Supprimez le compte et ajoutez-le à nouveau, puis réessayez.",
 	"agents.accountCheck.loginUnreadable": "Dure n’a pas pu vérifier que sa connexion est privée. Vérifiez que l’utilisateur sous lequel Dure s’y exécute peut lire le dossier du compte, puis réessayez.",
+	"agents.accountCheck.signInFile": "Son fichier de connexion est un lien ou un autre fichier qui n’est pas privé pour l’utilisateur sous lequel Dure s’y exécute. Remplacez-le par une copie privée du vrai fichier, puis réessayez.",
 	"agents.runtime.sourceKeptLogin": "{reason} Rien n’a été modifié et l’agent continue de s’exécuter comme avant.",
 	"agents.runtime.sourceKeptWriter": "Une autre session a réservé cette conversation, et Dure ne l’a pas encore vue la libérer. Rien n’a changé et l’agent continue de s’exécuter. Réessayez une fois cette session terminée.",
 	"agents.runtime.switchingToChat": "Passage au Chat…",

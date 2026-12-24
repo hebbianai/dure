@@ -328,6 +328,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.accountCheck.loginExposed": "Other users of that computer can read its sign-in. Sign in to the account again, then try again.",
 	"agents.accountCheck.loginUntrusted": "Its sign-in is a link or another file that isn't private to the user Dure runs as there. Remove the account and add it again, then try again.",
 	"agents.accountCheck.loginUnreadable": "Dure couldn't check that its sign-in is private. Check that the user Dure runs as there can read the account's folder, then try again.",
+	"agents.accountCheck.signInFile": "Its sign-in file is a link or another file that isn't private to the user Dure runs as there. Replace it with a private copy of the real file, then try again.",
 	"agents.runtime.sourceKeptLogin": "{reason} Nothing was changed, and the agent keeps running as it was.",
 	"agents.runtime.sourceKeptWriter": "Another session claimed this conversation, and Dure hasn't seen it let go. Nothing changed, and the agent keeps running. Try again once that session ends.",
 	"agents.runtime.switchingToChat": "Switching to Chat…",

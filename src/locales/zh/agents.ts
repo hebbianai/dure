@@ -329,6 +329,7 @@ export const agents: Record<string, string> = {
 	"agents.accountCheck.loginExposed": "那台电脑上的其他用户可以读取它的登录信息。请重新登录该账户，然后重试。",
 	"agents.accountCheck.loginUntrusted": "它的登录信息是一个链接，或其他并非 Dure 在那里运行所用用户私有的文件。请移除该账户并重新添加，然后重试。",
 	"agents.accountCheck.loginUnreadable": "Dure 无法确认它的登录信息是私有的。请确认 Dure 在那里运行所用的用户能读取该账户的文件夹，然后重试。",
+	"agents.accountCheck.signInFile": "它的登录信息文件是一个链接，或其他并非 Dure 在那里运行所用用户私有的文件。请将它替换为原文件的私有副本，然后重试。",
 	"agents.runtime.sourceKeptLogin": "{reason}未做任何更改，代理会照原样继续运行。",
 	"agents.runtime.sourceKeptWriter": "另一个会话占用了此对话，Dure 尚未看到它释放。没有任何更改，代理会继续运行。请在该会话结束后重试。",
 	"agents.runtime.switchingToChat": "正在切换到 Chat…",

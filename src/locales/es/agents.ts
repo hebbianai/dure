@@ -328,6 +328,7 @@ export const agents: Record<string, string> = {
 	"agents.accountCheck.loginExposed": "Otros usuarios de ese equipo pueden leer su inicio de sesión. Vuelve a iniciar sesión en la cuenta y vuelve a intentarlo.",
 	"agents.accountCheck.loginUntrusted": "Su inicio de sesión es un enlace u otro archivo que no es privado del usuario con el que Dure se ejecuta allí. Quita la cuenta, agrégala de nuevo y vuelve a intentarlo.",
 	"agents.accountCheck.loginUnreadable": "Dure no pudo comprobar que su inicio de sesión es privado. Comprueba que el usuario con el que Dure se ejecuta allí puede leer la carpeta de la cuenta y vuelve a intentarlo.",
+	"agents.accountCheck.signInFile": "Su archivo de inicio de sesión es un enlace u otro archivo que no es privado del usuario con el que Dure se ejecuta allí. Reemplázalo por una copia privada del archivo real y vuelve a intentarlo.",
 	"agents.runtime.sourceKeptLogin": "{reason} No se cambió nada y el agente sigue ejecutándose como estaba.",
 	"agents.runtime.sourceKeptWriter": "Otra sesión reclamó esta conversación y Dure aún no ha visto que la libere. No cambió nada y el agente sigue ejecutándose. Vuelve a intentarlo cuando esa sesión termine.",
 	"agents.runtime.switchingToChat": "Cambiando al Chat…",

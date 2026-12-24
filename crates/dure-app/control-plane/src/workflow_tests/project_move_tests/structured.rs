@@ -374,8 +374,8 @@ async fn a_move_whose_login_its_launch_refuses_moves_nothing_until_it_works() {
         if !admitted {
             assert_eq!(
                 error.details,
-                Some(serde_json::json!({ "reasonCheck": "provider_account_login_untrusted" })),
-                "{provider}"
+                Some(serde_json::json!({ "reasonCheck": "credential_file_untrusted" })),
+                "{provider}: {error:?}"
             );
         }
         assert_eq!(runtime.stops.load(Ordering::SeqCst), 0, "{provider}");
