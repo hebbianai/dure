@@ -1,4 +1,14 @@
-import { validAccountNotice, type AccountNotice } from "../../../cli/lib/contracts/launch-account.mjs";
+import {
+	type AccountChoice,
+	type AccountNotice,
+	validAccountNotice,
+} from "../../../cli/lib/contracts/launch-account.mjs";
+import {
+	parseAgentExecutionProfileV1,
+	sameAgentExecutionProfileV1,
+} from "@/lib/agents/chat/agentConversationContract";
+import { invalidRunReceipt } from "@/lib/ipc/dureAgentRun";
+import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 import { cloudProblem, sameCloudPlace, type CloudPlace } from "./cloudPlace";
 import { t } from "@/lib/i18n";
 import type { AgentStartRequestV1 } from "@/lib/ipc/dureAgentStart";
@@ -25,6 +35,43 @@ export interface NewAgentAttempt {
 	prepared: PreparedNewAgent;
 	/** Written before invoking start. A reload cannot prove that call ended. */
 	uncertain: boolean;
+}
+
+/** A preview may replace only an app-selected account and must explain it.
+ * Apply and recovery keep the exact profile the backend recorded. */
+export function acceptLaunchAccount(
+	start: PreparedNewAgent,
+	result: Record<string, unknown>,
+	choice: AccountChoice,
+): PreparedNewAgent {
+	const receipt = asRecord(result.receipt);
+	const plan = asRecord(receipt?.plan);
+	const request = asRecord(plan?.request);
+	const login = parseAgentExecutionProfileV1(request?.executionProfile);
+	const selected = start.body.executionProfile;
+	const notice = result.accountNotice;
+	if (
+		result.schemaVersion !== 1 ||
+		receipt?.schemaVersion !== 1 ||
+		!isDureDomainIdV1(plan?.agentId) ||
+		asRecord(plan?.authority)?.backendId !== start.route.backend.id ||
+		request?.idempotencyKey !== start.body.idempotencyKey ||
+		request?.providerId !== start.body.providerId ||
+		selected?.kind !== "credential_reference" ||
+		login?.kind !== "credential_reference" ||
+		!login.credential_generation ||
+		(notice !== undefined && !validAccountNotice(notice, choice)) ||
+		(!sameAgentExecutionProfileV1(login, selected) &&
+			(!notice ||
+				choice !== "app_selected" ||
+				login.reference_id === selected.reference_id))
+	)
+		throw invalidRunReceipt();
+	return {
+		...start,
+		body: { ...start.body, executionProfile: login },
+		accountNotice: notice,
+	};
 }
 
 /** Only a submitted request is kept. File bytes already belong to the saved

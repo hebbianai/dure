@@ -1,6 +1,6 @@
 import { knownBackendLogins } from "@/lib/agents/backendLoginRegistry";
 import { ACCOUNT_CHOICE } from "../../../cli/lib/contracts/launch-account.mjs";
-import { acceptLaunchAccount, describeLaunchAccount } from "./launchAccountNotice";
+import { describeLaunchAccount } from "./launchAccountNotice";
 import {
 	parseAgentExecutionProfileV1,
 	sameAgentExecutionProfileV1,
@@ -33,6 +33,7 @@ import {
 } from "@/lib/ipc/dureAgentRun";
 import { sameDureBackendRouteTarget } from "@/lib/ipc/dureBackendRoute";
 import {
+	acceptLaunchAccount,
 	readNewAgentAttempt,
 	keepNewAgentAttempt,
 	forgetNewAgentAttempt,
