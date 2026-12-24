@@ -9,6 +9,7 @@ import {
 	DropdownMenuLabel,
 	DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
+import { Button } from "@/components/ui/button";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
 import {
@@ -71,6 +72,8 @@ interface AgentCredentialSwitcherProps {
 	/** `toolbar` (default) draws the compact pane-toolbar control with a key
 	 * mark; `value` reads like an About detail row value with a trailing chevron. */
 	variant?: "toolbar" | "value";
+	/** A direct offer while the agent is still on the named account. */
+	suggestion?: { from: string; id: string; name: string };
 }
 
 export function AgentCredentialSwitcher({
@@ -99,6 +102,7 @@ export function AgentCredentialSwitcher({
 	open: controlledOpen,
 	onOpenChange,
 	variant = "toolbar",
+	suggestion,
 }: AgentCredentialSwitcherProps) {
 	const [ownOpen, setOwnOpen] = useState(false);
 	const open = controlledOpen ?? ownOpen;
@@ -123,6 +127,24 @@ export function AgentCredentialSwitcher({
 		currentAccount: currentAccount && named(currentAccount),
 		restingDescription: disabled ? t("common.paneAccount") : disabledTitle,
 	});
+
+	if (suggestion && !pending && !failure) {
+		if (selectedAccountId !== suggestion.from || selectedAccountId === suggestion.id ||
+			!accounts.some((account) => account.id === suggestion.id)) return null;
+		return (
+			<Button
+				variant="link"
+				size="xs"
+				wrap
+				className="h-auto max-w-full px-0 text-meta"
+				disabled={mutationDisabled}
+				title={mutationDisabled ? label.description : undefined}
+				onClick={() => switchAccount(suggestion.id)}
+			>
+				{switching ? label.status : t("work.new.switchAccount", { account: suggestion.name })}
+			</Button>
+		);
+	}
 
 	return (
 		<CredentialAccountMenu

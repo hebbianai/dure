@@ -8,14 +8,13 @@
 use std::path::Path;
 
 use dure_backend_client::{
-    exchange_alone, parse_response, request_id, required_capabilities, selected_profile,
-    serialize_request_alone, DureBackendRouteV1, DureBackendTransportError,
-    DureBackendTransportResult, SelectedProfile, PERSISTENT_CAPABILITY,
+    exchange_alone, parse_response, request_id, selected_profile, serialize_request_alone,
+    DureBackendRouteV1, DureBackendTransportError, DureBackendTransportResult, SelectedProfile,
+    PERSISTENT_CAPABILITY,
 };
 use serde_json::Value;
 use tokio::time::Instant;
 
-use super::operation_capability::declared_form;
 use super::{DureBackendTransportState, SupportedOperation};
 
 impl DureBackendTransportState {
@@ -29,13 +28,7 @@ impl DureBackendTransportState {
         operation: SupportedOperation<'_>,
         body: &Value,
     ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
-        let mut required = required_capabilities(
-            selected,
-            declared_form(
-                operation.capability,
-                &selected.profile.expected.capabilities,
-            ),
-        )?;
+        let mut required = operation.required(selected, body)?;
         required.retain(|capability| *capability != PERSISTENT_CAPABILITY);
         let id = request_id()?;
         let request = serialize_request_alone(selected, &id, operation.name, body, &required)?;

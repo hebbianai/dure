@@ -1,6 +1,7 @@
 import { undelivered } from "@/lib/work/failedStart";
 import { useFailedStart } from "@/lib/work/failedStartStore";
-import { launchAccountMessage } from "@/lib/work/launchAccountNotice";
+import { WorkAccount } from "@/components/work/WorkAccount";
+import { launchAccountMessage, launchAccountWarning } from "@/lib/work/launchAccountNotice";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { PanelRight, SquareTerminal, X } from "lucide-react";
@@ -652,7 +653,11 @@ function DirectTimeline({
 	const startedHere =
 		started?.profile === profile &&
 		started.conversation === conversationOf(key).conversation &&
-		!(messages ?? []).some((message) => message.seq > started.seq);
+		!(messages ?? []).some((message) =>
+			message.seq > started.seq && (!started.accountNotice || message.author === snapshot.viewer),
+		);
+	const notice = startedHere && started.accountNotice;
+	const warning = notice && launchAccountWarning(notice);
 	const waiting = hasDeliveryWait(messages ?? []) || hasUnansweredReceipt(messages ?? []);
 	useEffect(() => {
 		if (!waiting || !actions.refreshMessages) return;
@@ -706,10 +711,16 @@ function DirectTimeline({
 			{startedHere && (
 				<div className="px-4 pb-2 text-meta text-muted-foreground [overflow-wrap:anywhere]">
 					{t("work.new.started", { name: name || started.name, place: started.place })}
-					{started.accountNotice && (
-						<p role="status" className="m-0 mt-1 text-foreground">
-							{launchAccountMessage(started.accountNotice)}
-						</p>
+					{notice && (
+						<div className="mt-1">
+							<span role="status">
+								{launchAccountMessage(notice)}
+								{warning && <span className="text-status-warn"> {warning}</span>}
+							</span>{" "}
+							{notice.suggestion && row.agent?.app && (
+								<WorkAccount agent={row.agent.app} suggestion={notice.suggestion} />
+							)}
+						</div>
 					)}
 				</div>
 			)}

@@ -1,14 +1,12 @@
 import { type ReactNode, useEffect, useMemo, useState } from "react";
-import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
+import { WorkAccount } from "@/components/work/WorkAccount";
 import { AgentRenameDialog } from "@/components/agents/AgentRenameDialog";
 import {
 	CHECK_FOR_UPDATES_VALUE,
 	ModelRuntimeFooter,
 } from "@/components/agents/ModelRuntimeFooter";
-import { useAgentAccountSwitch } from "@/components/agents/useAgentAccountSwitch";
 import { useAgentRelations } from "@/components/agents/useAgentRelations";
 import {
-	useAgentAccountName,
 	useAgentRowTitles,
 } from "@/components/agents/useAgentRowFacts";
 import { useAgentTitle } from "@/components/agents/useAgentTitle";
@@ -27,14 +25,11 @@ import {
 	useWorkSideStop,
 } from "@/components/work/useWorkSideAbout";
 import {
-	agentManagerBackendProfileId,
 	AmbiguousAgentRuntimeTargetError,
 } from "@/lib/agents/agentBackendProfile";
-import { agentCredentialPort } from "@/lib/agents/agentCredentialPort";
 import { openAgentUpdate } from "@/lib/agents/agentUpdateRun";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
-import { isHmuxPaneBinding } from "@/lib/terminal/terminalBinding";
 import type {
 	AboutComputerChoice,
 	AboutLaunchField,
@@ -267,7 +262,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 						</Fact>
 					)}
 					<Fact label={t("work.side.about.account")}>
-						<Account agent={agent} />
+						<WorkAccount agent={agent} />
 					</Fact>
 					<div aria-hidden="true" className="my-2.5 h-px bg-glass-hairline" />
 					<Fact label={t("work.side.about.runsOn")}>{runsOn}</Fact>
@@ -486,52 +481,4 @@ function useWorksFor(agentId: string): string | undefined {
 		[manager],
 	);
 	return useAgentRowTitles(keys)[0];
-}
-
-/** Only a host without a backend needs its pane's sign-in terminal. */
-function Account({ agent }: { agent: Agent }) {
-	const signsInOnItsHost =
-		isHmuxPaneBinding(agent.runtimeBinding) &&
-		agent.runtimeBinding.source === "ssh" &&
-		!agentManagerBackendProfileId(agent);
-	return signsInOnItsHost ? (
-		<AccountName agent={agent} />
-	) : (
-		<AccountSwitch agent={agent} />
-	);
-}
-
-function AccountName({ agent }: { agent: Agent }) {
-	return useAgentAccountName(agent) ?? t("common.default");
-}
-
-function AccountSwitch({ agent }: { agent: Agent }) {
-	const profile = agentManagerBackendProfileId(agent);
-	const [transitioning, setTransitioning] = useState(false);
-	const [menuOpen, setMenuOpen] = useState(false);
-	const port = useMemo(
-		() => ({
-			...agentCredentialPort(agent.id, profile),
-			menu: { open: menuOpen, onOpenChange: setMenuOpen },
-		}),
-		[agent.id, profile, menuOpen],
-	);
-	const account = useAgentAccountSwitch({
-		agent,
-		binding: isHmuxPaneBinding(agent.runtimeBinding)
-			? agent.runtimeBinding
-			: undefined,
-		port,
-		transitioning,
-		setTransitioning,
-	});
-	if (!account.switcher) return <AccountName agent={agent} />;
-	return (
-		<>
-			{account.confirmation ?? (
-				<AgentCredentialSwitcher {...account.switcher} variant="value" />
-			)}
-			{account.dialog}
-		</>
-	);
 }

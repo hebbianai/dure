@@ -12,7 +12,7 @@ struct BodyCapability {
 /// server's agents (#2823). No backend over SSH is checked for it.
 const ONLY_HERE: &str = "agent_manager.servers.v1";
 // A backend without account previews still accepts an exact login.
-const ACCOUNT_CHOICE: &str = "agent_spawn.account_choice.v1";
+pub(super) const ACCOUNT_CHOICE: &str = "agent_spawn.account_choice.v1";
 const CLOUD_ENVIRONMENTS: &str = "agent_spawn.cloud_environments.v1";
 const CLOUD: &str = "agent_spawn.cloud.v1";
 const REMOTE_CLOUD: &str = "agent_spawn.cloud_antigravity.v1";
@@ -60,11 +60,6 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
                 == Some("cloud")
         },
         capability: CLOUD,
-    },
-    BodyCapability {
-        operations: &["agent_spawn.start"],
-        applies: |body| body.get("accountChoice").is_some(),
-        capability: ACCOUNT_CHOICE,
     },
     BodyCapability {
         operations: &["agent_spawn.status"],
@@ -306,7 +301,7 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
         .filter(|capability| {
             !matches!(
                 *capability,
-                ONLY_HERE | CLOUD | CLOUD_ENVIRONMENTS | FOLDER_QUESTIONS | ACCOUNT_CHOICE
+                ONLY_HERE | CLOUD | CLOUD_ENVIRONMENTS | FOLDER_QUESTIONS
             ) && enabled_in_build(capability)
         })
 }
@@ -608,23 +603,48 @@ mod tests {
     }
 
     #[test]
-    fn only_a_start_asking_for_account_choice_needs_the_capability() {
-        use super::operation_body_capability;
+    fn account_choice_adds_to_the_start_capability_on_the_wire() {
+        use super::super::{serialize_request, ProfileEndpoint, SupportedOperation};
+        use dure_backend_client::test_support::ssh_selected;
+        use serde_json::{json, Value};
+
         assert!(!super::requestable_capabilities().any(|name| name == super::ACCOUNT_CHOICE));
-        let operation = "agent_spawn.start";
+        let mut selected = ssh_selected(ProfileEndpoint::Tcp {
+            host: "127.0.0.1".into(),
+            port: 4681,
+        });
+        let start = "agent_spawn.start.v1";
+        selected.profile.expected.capabilities.push(start.into());
         for choice in ["fixed", "app_selected"] {
+            let body = json!({"prepareOnly":true,"accountChoice":choice});
+            let operation = SupportedOperation::parse("agent_spawn.start", &body).unwrap();
+            let mut preview = selected.clone();
+            let error = operation.required(&preview, &body).unwrap_err();
             assert_eq!(
-                operation_body_capability(
-                    operation,
-                    &serde_json::json!({"prepareOnly":true,"accountChoice":choice})
-                ),
-                Some("agent_spawn.account_choice.v1")
+                error.details,
+                Some(json!({"capability":super::ACCOUNT_CHOICE}))
             );
+            preview
+                .profile
+                .expected
+                .capabilities
+                .push(super::ACCOUNT_CHOICE.into());
+            let required = operation.required(&preview, &body).unwrap();
+            let wire =
+                serialize_request(&preview, "id", operation.name, &body, &required, None).unwrap();
+            let request: Value = serde_json::from_slice(&wire).unwrap();
+            let capabilities = request["expected"]["requiredCapabilities"]
+                .as_array()
+                .unwrap();
+            assert!(capabilities.contains(&json!(start)));
+            assert!(capabilities.contains(&json!(super::ACCOUNT_CHOICE)));
         }
-        assert_eq!(
-            operation_body_capability(operation, &serde_json::json!({"prepareOnly":true})),
-            Some("agent_spawn.start.v1")
-        );
+        let body = json!({"prepareOnly":true});
+        let operation = SupportedOperation::parse("agent_spawn.start", &body).unwrap();
+        assert!(operation
+            .required(&selected, &body)
+            .unwrap()
+            .contains(&start));
     }
 
     #[test]

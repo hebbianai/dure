@@ -162,7 +162,7 @@ describe("New's account preview", () => {
 		fixture.request.mockResolvedValueOnce(planned(sent, work, { ...limit, alternative: "home" }))
 			.mockResolvedValueOnce(planned(sent, work));
 		await expect(startNewAgent(sent)).resolves.toMatchObject({
-			accountNotice: { selected: "work", chosen: "work", alternative: "home" },
+			accountNotice: { selected: "work", chosen: "work", suggestion: { from: "work", id: "home", name: "home" } },
 		});
 		expect(fixture.request.mock.calls[0]?.[1].accountChoice).toBe("fixed");
 		expect(fixture.request.mock.calls[1]?.[1].executionProfile).toEqual(work);

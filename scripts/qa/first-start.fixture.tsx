@@ -1,4 +1,5 @@
 // Production guidance, sidebar and composers over a disposable, read-only backend.
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { createRoot } from "react-dom/client";
 import { Sidebar } from "@/components/sidebar/Sidebar";
@@ -33,7 +34,7 @@ const messages = (id: string) => [
  { id: `${id}-1`, conversation: `cnv-${id}`, seq: 1, author: "prn-person", body: t("onboarding.firstSteps.scene.note"), mentions: [], clientId: `start-${id}`, createdAtMs: Date.now() - 60000 },
  { id: `${id}-2`, conversation: `cnv-${id}`, seq: 2, author: `prn-${id}`, body: t("onboarding.firstSteps.scene.question"), mentions: [], clientId: `answer-${id}`, createdAtMs: Date.now() - 30000 },
  ...(scene === "phone" ? [{ id: `${id}-3`, conversation: `cnv-${id}`, seq: 3, author: "prn-person", body: t("onboarding.firstSteps.scene.reply"), mentions: [], clientId: `reply-${id}`, createdAtMs: Date.now() - 10000 }] : []),
-].slice(0, launch ? 1 : undefined);
+].slice(0, launch && scene !== "account-switched" ? 1 : undefined);
 bridge.invoke = async (command, args = {}) => {
  if (command === "hub_devices") return [];
  if (command === "hub_personal") {
@@ -79,6 +80,16 @@ useWorkNewStore.setState({ open: scene === "empty", choices: { projectId: null, 
 if (launch) {
  const switched = scene === "account-switched";
  const fixed = scene === "account-picked";
+ useStore.setState({
+  projects: [{ id: "cedar", name: "cedar", kind: "local", path: "/qa/cedar", isRepo: true }],
+  agents: [{ id: "target", name: "find-slow-tests", nameSupplied: true, provider: "codex", projectId: "cedar",
+   sessionId: "session-target", sessionKind: "pty", worktreePath: "/qa/cedar", branch: "main",
+   executionProfile: { kind: "credential_reference", reference_id: switched ? "home" : "work" } }],
+  accounts: [{ id: "work", name: "Work", provider: "codex", dir: "/qa/work" },
+   { id: "home", name: "Home", provider: "codex", dir: "/qa/home" }],
+  activeAccounts: { codex: "work" },
+ });
+ useAgentAttention.setState({ displayStates: { target: "working" } });
  const reset = new Date(Date.now() + (switched ? 24 : 2) * 3600_000);
  reset.setUTCMinutes(0, 0, 0);
  useWorkNewStore.getState().setStarted({
@@ -86,8 +97,8 @@ if (launch) {
   conversation: "cnv-target", seq: 1, place: "cedar",
   accountNotice: describeLaunchAccount({
    reason: "limit", limit: { window: switched ? "weekly" : "5h", ...(switched ? { scope: "Fable" } : {}), resetsAtMs: reset.getTime() },
-   ...(fixed ? { alternative: "Home" } : {}),
-  }, "Work", switched ? "Home" : "Work", "codex", []),
+   ...(fixed ? { alternative: "home" } : {}),
+  }, "work", switched ? "home" : "work", "codex", useStore.getState().accounts),
  });
 }
 useWorkConversationStore.setState({ selected: launch ? "local\ntarget" : ids.length ? "local\nother" : null });

@@ -7,6 +7,12 @@ import {
 	parseAgentExecutionProfileV1,
 	sameAgentExecutionProfileV1,
 } from "@/lib/agents/chat/agentConversationContract";
+import {
+	accountChoiceLabel,
+	appAccountChoices,
+	registryLoginChoices,
+} from "@/lib/agents/agentAccountChoices";
+import type { BackendLoginRegistry } from "@/lib/agents/backendLoginRegistry";
 import { sentences, t } from "@/lib/i18n";
 import { invalidRunReceipt } from "@/lib/ipc/dureAgentRun";
 import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
@@ -56,7 +62,7 @@ export interface LaunchAccountNotice {
 	notice: AccountNotice;
 	selected: string;
 	chosen: string;
-	alternative?: string;
+	suggestion?: { from: string; id: string; name: string };
 }
 
 /** Keep the names shown at launch. A local nickname never names a server login. */
@@ -66,40 +72,46 @@ export function describeLaunchAccount(
 	chosen: string,
 	provider: Provider,
 	accounts: readonly AccountProfile[],
+	registry?: BackendLoginRegistry,
 ): LaunchAccountNotice {
-	const ids = [
-		selected,
-		chosen,
-		notice.reason === "limit" ? notice.alternative : undefined,
-	];
+	const pool = registry
+		? registryLoginChoices(provider, registry, accounts)
+		: appAccountChoices(provider, accounts);
+	const { choiceOf } = pool;
+	// A local menu takes the app ID even when a recovery group names its alias.
+	const menuId = (id: string) =>
+		accounts.find((item) => item.provider === provider && choiceOf(item.id) === choiceOf(id))?.id ?? choiceOf(id);
+	const target = notice.reason === "limit" ? notice.alternative : undefined;
+	const ids = [selected, chosen, target];
 	const label = (id: string) => {
-		const name = accounts.find(
-			(account) => account.provider === provider && account.id === id,
-		)?.name;
-		return name &&
-			(!ids.includes(name) || name === id) &&
-			!accounts.some(
-				(other) =>
-					other.provider === provider && other.name === name && other.id !== id,
-			)
-			? name
-			: id;
+		const row = pool.choices.find((item) => item.id === choiceOf(id));
+		if (!row) return id;
+		const name = accountChoiceLabel(row);
+		return (ids.includes(name) && name !== id) ||
+			pool.choices.some((other) => other !== row && accountChoiceLabel(other) === name)
+			? id : name;
 	};
 	return {
 		notice,
 		selected: label(selected),
 		chosen: label(chosen),
-		...(notice.reason === "limit" && notice.alternative
-			? { alternative: label(notice.alternative) }
-			: {}),
+		...(target ? {
+			suggestion: { from: menuId(chosen), id: menuId(target), name: label(target) },
+		} : {}),
 	};
+}
+
+export function launchAccountWarning({ notice, selected, chosen, suggestion }: LaunchAccountNotice) {
+	return notice.reason === "limit" && selected === chosen && !suggestion
+		? t("work.new.accountFirstReply")
+		: undefined;
 }
 
 export function launchAccountMessage({
 	notice,
 	selected,
 	chosen,
-	alternative,
+	suggestion,
 }: LaunchAccountNotice): string {
 	if (notice.reason === "planned")
 		return t("work.new.accountReplay", { chosen });
@@ -120,8 +132,8 @@ export function launchAccountMessage({
 	const outcome =
 		selected !== chosen
 			? t("work.new.accountSwitched", { chosen })
-			: alternative
-				? t("work.new.accountAlternative", { chosen, alternative })
+			: suggestion
+				? t("work.new.accountAlternative", { chosen, alternative: suggestion.name })
 				: t("work.new.accountKept", { chosen });
 	return sentences([why, outcome]);
 }

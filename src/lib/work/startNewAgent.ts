@@ -1,3 +1,4 @@
+import { knownBackendLogins } from "@/lib/agents/backendLoginRegistry";
 import { ACCOUNT_CHOICE } from "../../../cli/lib/contracts/launch-account.mjs";
 import { acceptLaunchAccount, describeLaunchAccount } from "./launchAccountNotice";
 import {
@@ -492,6 +493,7 @@ async function completeStart(
 			? { accountNotice: describeLaunchAccount(
 				start.accountNotice, request.accountId, login.reference_id,
 				request.provider, request.hostId ? [] : useStore.getState().accounts,
+				knownBackendLogins(start.route.profileId, request.provider),
 			) } : {}),
 		name: planned.agentName,
 		profile: start.route.profileId,

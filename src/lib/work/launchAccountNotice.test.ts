@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	describeLaunchAccount,
 	launchAccountMessage,
+	launchAccountWarning,
 } from "./launchAccountNotice";
 import { momentLabel } from "@/lib/ui/moment";
 import { t } from "@/lib/i18n";
@@ -46,6 +47,12 @@ describe("the account in New's start confirmation", () => {
 			);
 			const line = launchAccountMessage(account);
 			expect(line).toContain(t("work.new.fiveHourLimit"));
+			expect(launchAccountWarning(account)).toBe(
+				alternative ? undefined : t("work.new.accountFirstReply"),
+			);
+			expect(account.suggestion).toEqual(
+				alternative ? { from: "work", id: "home", name: "Home" } : undefined,
+			);
 			expect(line).toContain(
 				alternative
 					? t("work.new.accountAlternative", {
@@ -55,6 +62,24 @@ describe("the account in New's start confirmation", () => {
 					: t("work.new.accountKept", { chosen: "Work" }),
 			);
 		}
+	});
+
+	it("uses the remote picker’s names and IDs for registered aliases", () => {
+		const account = describeLaunchAccount(
+			{ ...notice, alternative: "alias" }, "codex-work", "codex-work", "codex", [],
+			{
+				profiles: ["codex-work", "codex-home", "alias"].map((referenceId, i) => ({
+					schemaVersion: 1, providerId: "codex" as const, referenceId,
+					credentialGeneration: i ? "two" : "one",
+				})),
+				policy: null, logins: null,
+				names: new Map([["one", "Team"], ["two", "Home"]]),
+			},
+		);
+		expect(account).toMatchObject({
+			selected: "Team", chosen: "Team",
+			suggestion: { from: "codex-work", id: "codex-home", name: "Home" },
+		});
 	});
 
 	it("uses distinct IDs when names coincide and describes a replay without guessing a limit", () => {
