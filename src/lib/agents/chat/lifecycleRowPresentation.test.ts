@@ -41,6 +41,11 @@ describe("presentLifecycleRow", () => {
 	it("keeps a failed restart separate from the timed hold", () => {
 		const reason = "managed_provider_launch_failed: codex: thread/resume refused";
 		expect(sessionHeldUntil(reason, 1_000)).toBeUndefined();
+		for (const separator of ["\u2028", "\u2029"]) {
+			expect(sessionExitDetail(reason.replace(" refused", `${separator}refused`), undefined)).toBe(
+				sessionExitDetail(reason, undefined),
+			);
+		}
 		expect(sessionExitDetail(reason, undefined)).toBe(
 			t("agents.chat.restartRefused", {
 				provider: "Codex",

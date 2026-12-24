@@ -38,7 +38,10 @@ export function observedProviderExit(page) {
 /** Only an exhausted restart asks for Resume. An ordinary exit may still
  * be recovering, and a later ready session clears the exit altogether. */
 export function parkedLaunchReason(reason) {
-  const match = typeof reason === "string" && /^managed_provider_launch_failed: ([a-z0-9_-]+)(?:: (.+))?$/u.exec(reason);
+  if (typeof reason !== "string") return undefined;
+  // Unicode line and paragraph separators can survive the backend's control-character filter.
+  const line = reason.replace(/[\r\n\u2028\u2029]/gu, " ");
+  const match = /^managed_provider_launch_failed: ([a-z0-9_-]+)(?:: (.+))?$/u.exec(line);
   if (!match) return undefined;
   const [, id, detail] = match;
   return { provider: PROVIDERS[id]?.label ?? id, detail };
