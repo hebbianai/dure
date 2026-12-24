@@ -6,7 +6,7 @@ import {
   agentDisplayName, agentMayRunOn, agentNameKey, agentNamedBackend, agentSelector, agentsByBeginning, candidateDetails,
   matchingAgents, severalMeanings,
 } from "./client-registry.mjs";
-import { agentRuntimeWakeTarget } from "./contracts/agent-runtime.mjs";
+import { agentRuntimeTerminalSession, agentRuntimeWakeTarget } from "./contracts/agent-runtime.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
@@ -626,14 +626,14 @@ function validSessionResolution(value, sessionId) {
  * null when the backend cannot say. This needs no app Agent list, so it still
  * resolves a live Session after the app lost its state. It maps identity only;
  * the caller re-reads each Agent's runtime. */
-export async function sessionAgentIds({ sessionId, backend, requestBackend }) {
+export async function sessionAgentIds({ sessionId, workspaceId, backend, requestBackend }) {
   if (!backend.profile.expected?.capabilities?.includes(NATIVE_SESSION_RESOLVE_CAPABILITY)) return null;
   let response;
   try {
     response = await requestBackend(backend.profile, {
       requestId: randomUUID(), operation: NATIVE_SESSION_RESOLVE_CAPABILITY,
       requiredCapabilities: [NATIVE_SESSION_RESOLVE_CAPABILITY],
-      body: { schemaVersion: 1, sessionId },
+      body: { schemaVersion: 1, sessionId, ...(workspaceId ? { workspaceId } : {}) },
     }, backend.transportOptions);
   } catch (error) {
     // A backend started before this read keeps resolving Agent IDs only.
@@ -643,7 +643,23 @@ export async function sessionAgentIds({ sessionId, backend, requestBackend }) {
   if (!validSessionResolution(response.result, sessionId)) {
     throw Object.assign(new Error("The backend returned an invalid Session lookup."), { code: "runs_response_invalid" });
   }
-  return response.result.agents.map((owner) => owner.agentId);
+  return response.result.agents.filter((owner) => !workspaceId || owner.workspaceId === workspaceId).map((owner) => owner.agentId);
+}
+
+/** Whether this process runs inside the source a runtime observation names:
+ * in its Terminal Session, or as a Chat Agent's tool shell. That source cannot
+ * become idle while this process waits for it. */
+export async function callerIsSource(observation, { environment, backend, requestBackend }) {
+  const claim = callerClaim(environment);
+  if (claim?.agentId) return claim.agentId === (observation?.receipt?.agentId ?? observation?.agentId);
+  // A pending switch names the Agent but carries no session receipt.
+  if (claim?.session && observation?.state === "transitioning") {
+    const owners = await sessionAgentIds({ ...claim.session, backend, requestBackend });
+    return owners?.includes(observation.agentId) ?? false;
+  }
+  const session = claim?.session && agentRuntimeTerminalSession(observation);
+  return Boolean(session && session.sessionId === claim.session.sessionId &&
+    session.workspaceId === claim.session.workspaceId);
 }
 
 /** The Agent this process runs for (callerClaim): the one a Chat agent's

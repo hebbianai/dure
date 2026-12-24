@@ -15,6 +15,7 @@ import {
   agentRuntimeWakeBody,
   agentRuntimeWakeTarget,
   parseAgentRuntimeInspectionEnvelope,
+  parseAgentRuntimeIntent,
   parseAgentRuntimeIdleInspection,
   parseRuntimeReclamation,
   parseAgentRuntimeTransitionEnvelope,
@@ -28,6 +29,24 @@ import { ownLoginPending, refusalLabel, withSourceBusyGuidance } from "./runtime
 import { agentMayRunOn } from "./client-registry.mjs";
 import { formatRunCandidates } from "./run-candidates.mjs";
 import { shortForm } from "./short-id.mjs";
+
+const REPAIR_INTENT_INSPECT = "agent_runtime.repair_intent.inspect.v1";
+
+/** Read the exact source of a pending switch or a parked repair. */
+export async function inspectRuntimeIntent({ agentId, target, stage, backend, requestBackend }) {
+  let response;
+  try {
+    response = await requestBackend(backend.profile, {
+      operation: REPAIR_INTENT_INSPECT, requiredCapabilities: [REPAIR_INTENT_INSPECT],
+      body: { schemaVersion: 1, agentId, ...target },
+    }, backend.transportOptions);
+  } catch (error) {
+    return { error: backendRequestFailure(error, backend.profile) };
+  }
+  const intent = parseAgentRuntimeIntent(response?.result, { agentId, stage, ...target });
+  return intent ? { intent } : { error: { code: "agent_runtime_repair_intent_invalid",
+    message: `The backend did not describe the ${stage === "admitted" ? "pending" : "failed"} change. Inspect it with dure runtime get ${agentId}; nothing was started.` } };
+}
 
 export const RUNTIME_HELP = `Usage:
   dure runtime idle [--backend ID] [--json]

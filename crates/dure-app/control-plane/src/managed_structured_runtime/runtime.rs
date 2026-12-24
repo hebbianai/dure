@@ -231,6 +231,23 @@ impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainS
         })
     }
 
+    fn source_driver_running<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, bool> {
+        Box::pin(async move {
+            let (workspace_id, _) = self.runtime_place(binding, true, None).await?;
+            let files = runtime_files(&self.configuration, binding)?;
+            Ok(reconcile_existing_managed_connection_driver(
+                &self.configuration,
+                &workspace_id,
+                &files,
+            )
+            .await
+            .is_running())
+        })
+    }
+
     fn takes_turn_settings<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,

@@ -4,8 +4,6 @@ import { isSourceBusyRefusal as isBusyRefusal } from "./contracts/agent-busy-rea
 import {
   clearsBySwitchingAgain, OWN_LOGIN_WORDS, ownLoginFailure, ownLoginWords, pendingLoginWords, resumeLoginFailure,
 } from "./contracts/agent-login-failures.mjs";
-import { agentRuntimeTerminalSession } from "./contracts/agent-runtime.mjs";
-import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { runCommandLine } from "./run-reference.mjs";
 
 /** Guidance for a busy source. The backend sends a typed `reasonCode`
@@ -286,15 +284,4 @@ export async function retryWhileSourceBusy(attempt, {
     report = await attempt();
   }
   return { report, waited: waited("answered", tries) };
-}
-
-/** Whether this process runs inside the source a runtime observation names:
- * in its Terminal Session, or as a Chat Agent's tool shell. That source cannot
- * become idle while this process waits for it. */
-export function callerIsSource(observation, environment = process.env) {
-  const claim = callerClaim(environment);
-  if (claim?.agentId) return claim.agentId === observation?.receipt?.agentId;
-  const session = claim?.session && agentRuntimeTerminalSession(observation);
-  return Boolean(session && session.sessionId === claim.session.sessionId &&
-    session.workspaceId === claim.session.workspaceId);
 }

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { collectAgentRuntimeCommand, readAgentRuntimeChangeOutcome, stopUnconfirmedMessage } from "./agent-runtime-command.mjs";
+import { collectAgentRuntimeCommand, inspectRuntimeIntent, readAgentRuntimeChangeOutcome, stopUnconfirmedMessage } from "./agent-runtime-command.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { scheduledUntold } from "./background-work-summary.mjs";
 import { collectManagedRehostNamed } from "./managed-rehost-named.mjs";
@@ -12,7 +12,7 @@ import { readRegisteredAccountProfiles, registeredAccountLabel, registeredAccoun
 import { namedMessage, runCommandLine, sentence, withAgentId } from "./run-reference.mjs";
 import { conversationHolderSteps, runRecoverySteps } from "./run-recovery.mjs";
 import { serversStaying, serversStayingLine } from "./servers-staying.mjs";
-import { agentExecutionProfile, agentRuntimeRestartableClosedSource, agentRuntimeSelectionChange,
+import { agentExecutionProfile, agentRuntimeRepairTarget, agentRuntimeRestartableClosedSource, agentRuntimeSelectionChange,
   agentRuntimeSourceUnavailableReason, sameAgentExecutionProfile } from "./contracts/agent-runtime.mjs";
 import { accountsToShare, SHARE_CONVERSATIONS_FLAG, sharingLines, sharingParked, sharingUnsupported,
   staysBehindLines } from "./account-conversation-sharing.mjs";
@@ -22,7 +22,8 @@ import { agentRunningConversation } from "./conversation-holders.mjs";
 import { ownLoginFailure, PREPARATION_CHECK_WORDS, preparationCheck } from "./contracts/agent-login-failures.mjs";
 import { accountFolderSentence } from "./contracts/account-preparation-check.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
-import { WAIT_AGAIN, callerIsSource, isSourceBusyRefusal, isSourceRetained, ownLoginComesBack, refusalLabel,
+import { callerIsSource } from "./run-agent-selection.mjs";
+import { WAIT_AGAIN, isSourceBusyRefusal, isSourceRetained, ownLoginComesBack, refusalLabel,
   ownLoginPending, retryWhileSourceBusy,
   withSourceBusyGuidance } from "./runtime-source-busy.mjs";
 
@@ -33,6 +34,23 @@ import { WAIT_AGAIN, callerIsSource, isSourceBusyRefusal, isSourceRetained, ownL
 const BACKEND_TAKING_OVER = new Set(["backend_transport_unavailable", "backend_transport_timeout",
   "backend_transport_generation_mismatch", "local_backend_descriptor_changed"]);
 const takingOver = (failure) => failure?.retryable === true || BACKEND_TAKING_OVER.has(failure?.code);
+
+/** An admission still holds the source. Read its login and revision from
+ * that exact intent, never from the target the Agent has yet to run. */
+async function pendingAccountSwitch({ run, observation, backend, requestBackend }) {
+  const target = agentRuntimeRepairTarget(observation, "admitted");
+  if (!target || observation.deferredTarget || observation.agentId !== run.agentId ||
+      observation.projectionContext?.agent?.providerId !== run.providerId || !observation.providerConversationRef) return;
+  const { intent } = await inspectRuntimeIntent({ agentId: run.agentId, target, stage: observation.stage, backend, requestBackend });
+  if (!intent || intent.workspaceMovePlan || intent.sourceInteractionProfile !== observation.targetInteractionProfile ||
+      intent.targetInteractionProfile !== intent.sourceInteractionProfile ||
+      !sameAgentExecutionProfile(intent.targetExecutionProfile, observation.targetExecutionProfile) ||
+      !intent.sourceExecutionProfile || !intent.targetExecutionProfile ||
+      !intent.sourceLaunchSelection || !intent.targetLaunchSelection ||
+      ["model", "effort", "permissionMode"].some((key) => intent.sourceLaunchSelection[key] !== intent.targetLaunchSelection[key]) ||
+      sameAgentExecutionProfile(intent.sourceExecutionProfile, intent.targetExecutionProfile)) return;
+  return intent;
+}
 
 /** Prepare an exact invocation of the existing UI/backend transition for the
  * registered account an ID or name selects. This
@@ -53,22 +71,24 @@ export async function collectRunAccountSwitch({
   // A stopped close is restarted from its retained source with the selected
   // account; the backend resumes that source's conversation, as in the app.
   const closed = agentRuntimeRestartableClosedSource(observation);
-  const source = closed ? undefined : observation.receipt;
-  const sourceProfile = (closed ?? source)?.executionProfile;
-  const mode = closed?.interactionProfile ?? source?.authority?.interactionProfile;
-  const sourceRevision = closed?.selectionRevision ?? source?.selectionRevision;
+  const pending = onlyIfEnded ? undefined : await pendingAccountSwitch({ run, observation, backend, requestBackend });
+  const source = observation.state === "stable" ? observation.receipt : undefined;
+  const sourceProfile = pending?.sourceExecutionProfile ?? (closed ?? source)?.executionProfile;
+  const mode = pending?.sourceInteractionProfile ?? closed?.interactionProfile ?? source?.authority?.interactionProfile;
+  const sourceRevision = pending?.sourceSelectionRevision ?? closed?.selectionRevision ?? source?.selectionRevision;
   // What Apply restarts: a stable source's provider process, which takes the
   // background work it started with it, or a stopped close's retained source.
-  const sourceState = closed ? "stopped" : observation.state === "stable" ? "running" : undefined;
+  const sourceState = closed ? "stopped" : (source || pending) ? "running" : undefined;
   // A backend that never asked this Agent's Host recorded no conversation. The
   // switch asks it, and the running session says here which one that will be.
-  const recorded = source?.providerConversationRef ?? await runningConversation({ source, backend, native });
+  const recorded = pending ? observation.providerConversationRef
+    : source?.providerConversationRef ?? await runningConversation({ source, backend, native });
   const base = { agentId: run.agentId, providerId: run.providerId, account: requested,
     conversationId: closed ? null : recorded, execution: "not_requested",
     ...(sourceState ? { source: sourceState } : {}) };
   const failure = (code, message) => ({ ...base, ok: false, error: { code, message } });
   if (closed ? observation.projectionContext?.agent?.providerId !== run.providerId
-    : observation.state !== "stable" || source.providerId !== run.providerId ||
+    : (!pending && source?.providerId !== run.providerId) ||
       !["native_cli", "structured_protocol"].includes(mode) ||
       typeof recorded !== "string" || !recorded.trim()) {
     return failure("account_switch_source_unavailable", observation.state === "stable"
@@ -94,13 +114,20 @@ export async function collectRunAccountSwitch({
   }
   const account = profile?.referenceId ?? requested;
   const credentialGeneration = profile?.credentialGeneration;
+  const selected = agentExecutionProfile(account, credentialGeneration);
+  const replaces = pending && !sameAgentExecutionProfile(pending.targetExecutionProfile, selected)
+    ? pending.targetExecutionProfile.reference_id ?? "default" : undefined;
+  if (pending && sameAgentExecutionProfile(sourceProfile, selected)) {
+    return failure("account_switch_source_unavailable", `This Agent still uses ${accountLabel ?? account}. ` +
+      `The switch to ${replaces} is still pending. Choose a different account to replace that switch.`);
+  }
   // The backend keeps a running source already on this login as it is, so
   // the preview offers no Apply; an apply reports the backend's own answer.
   const unchanged = { ...base, account, ...(accountLabel ? { accountLabel } : {}), ok: true,
     state: "unchanged", execution: "not_needed", continuation: { resume: resumeCommand(run.agentId, backend),
       status: statusCommand(run.agentId, backend) } };
   if (!confirmRestart && !closed &&
-      sameAgentExecutionProfile(source.executionProfile, agentExecutionProfile(account, credentialGeneration))) {
+      sameAgentExecutionProfile(sourceProfile, selected)) {
     return unchanged;
   }
   const unsupported = sharingUnsupported({ providerId: run.providerId, profiles, backend });
@@ -131,7 +158,7 @@ export async function collectRunAccountSwitch({
   const leftProfile = profiles.find(({ referenceId }) => referenceId === left);
   const staying = names ? { serversStaying: { names,
     account: leftProfile ? registeredAccountLabel(profiles, leftProfile) : left } } : {};
-  const prepared = { ...base, account, ...(accountLabel ? { accountLabel } : {}), ...firstAgent, ...listing, ...staying,
+  const prepared = { ...base, account, ...(replaces ? { replaces } : {}), ...(accountLabel ? { accountLabel } : {}), ...firstAgent, ...listing, ...staying,
     target, ...(sharesConversations.length ? { sharesConversations } : {}), ok: true, state: "preview", continuation: {
     ...request(requestId),
     status: statusCommand(run.agentId, backend),
@@ -149,7 +176,7 @@ export async function collectRunAccountSwitch({
   };
   let undone = await failedTurn();
   if (!confirmRestart) return { ...prepared, ...undone };
-  if (whenIdle && callerIsSource(observation, whenIdle.environment)) {
+  if (whenIdle && await callerIsSource(observation, { environment: whenIdle.environment, backend, requestBackend })) {
     return failure("account_switch_waits_for_itself", `This command runs inside ${run.agentId}, which cannot ` +
       "become idle while the command waits for it. Nothing was stopped or switched. Run the same command from another terminal.");
   }
@@ -203,6 +230,11 @@ export async function collectRunAccountSwitch({
     }
     unanswered = undefined;
     if (!current.ok) return unsent(current.error);
+    if (pending && current.result.state === "transitioning" && current.result.stage === "admitted" &&
+        current.result.operationId === pending.operationId && current.result.journalRevision === pending.journalRevision) {
+      undone = await failedTurn();
+      return undefined;
+    }
     const latest = current.result.state === "stable" ? current.result.receipt : undefined;
     if (latest?.selectionRevision !== sourceRevision || typeof latest.providerConversationRef !== "string" ||
         !latest.providerConversationRef.trim()) {
@@ -267,10 +299,9 @@ export async function collectRunAccountSwitch({
     // An answer that leaves open whether the backend admitted the switch, as
     // for a login it refused, which a newer backend does before admitting the
     // switch and an older one after: the Agent's runtime tells (#2662, #2877).
-    const targetProfile = agentExecutionProfile(account, credentialGeneration);
     const { outcome, observed } = await readAgentRuntimeChangeOutcome(report.error, {
       agentId: run.agentId, backend, requestBackend,
-      ...agentRuntimeSelectionChange({ sourceRevision, interactionProfile: mode, executionProfile: targetProfile }),
+      ...agentRuntimeSelectionChange({ sourceRevision, interactionProfile: mode, executionProfile: selected }),
     });
     const failure = ownLoginFailure(report.error.remoteCode);
     const login = TARGET_LOGIN[failure] && `The login of ${accountLabel ?? account} ${TARGET_LOGIN[failure]}`;
@@ -494,6 +525,7 @@ export function formatRunAccountSwitch(report, reference) {
   const account = report.accountLabel ?? report.account;
   return withAgentId([
     `${reference.name}: account ${account} (${report.state ?? "unavailable"})`,
+    ...(report.state === "preview" && report.replaces ? [`This replaces the pending switch to ${report.replaces}.`] : []),
     ...(report.state === "preview" && SOURCE_PREVIEW[report.source] ? [SOURCE_PREVIEW[report.source]] : []),
     ...(report.state === "preview" && report.source === "running" &&
       report.target === "terminal" ? [SCHEDULED_PREVIEW] : []),

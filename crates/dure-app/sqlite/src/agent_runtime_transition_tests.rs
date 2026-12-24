@@ -1349,3 +1349,76 @@ async fn non_workspace_post_start_rejection_persists_and_rehost_advances_past_re
         Some(&rehost_op)
     );
 }
+
+#[tokio::test]
+async fn replacing_an_admitted_account_switch_is_atomic_and_stops_at_restart() {
+    let temp_dir = TempDir::new().unwrap();
+    let store = initialized_store(&database_path(&temp_dir)).await;
+    let source = store
+        .initialize_agent_runtime_selection(&native_selection())
+        .await
+        .unwrap();
+    let mut plan = intent("to-home", "switch-home");
+    plan.target_interaction_profile = source.interaction_profile;
+    plan.target_execution_profile = AgentExecutionProfileV1::CredentialReference {
+        reference_id: "home".into(),
+        credential_generation: Some("generation-home".into()),
+    };
+    let admitted = store.admit_agent_runtime_transition(&plan).await.unwrap();
+    let mut request = AgentRuntimeTransitionSupersedeRequestV1 {
+        schema_version: 1,
+        operation_id: plan.operation_id.clone(),
+        expected_journal_revision: 1,
+        successor_intent: AgentRuntimeTransitionIntentV1 {
+            operation_id: OperationIdV1::new("to-default").unwrap(),
+            idempotency_key: "switch-default".into(),
+            target_execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            requested_at_ms: 140,
+            ..plan.clone()
+        },
+        superseded_at_ms: 140,
+    };
+    sqlx::query("CREATE TRIGGER fail_new_switch BEFORE INSERT ON agent_runtime_transitions BEGIN SELECT RAISE(ABORT, 'injected switch failure'); END")
+        .execute(&store.pool).await.unwrap();
+    assert!(matches!(
+        store.supersede_agent_runtime_transition(&request).await,
+        Err(DomainStoreErrorV1::Storage { .. })
+    ));
+    assert_eq!(
+        store
+            .active_agent_runtime_transition(&source.agent_id)
+            .await
+            .unwrap(),
+        Some(admitted)
+    );
+    sqlx::query("DROP TRIGGER fail_new_switch")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+
+    let stopped = store
+        .advance_agent_runtime_transition(&advance(
+            &plan.operation_id,
+            1,
+            AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            120,
+        ))
+        .await
+        .unwrap();
+    assert!(matches!(
+        store.supersede_agent_runtime_transition(&request).await,
+        Err(DomainStoreErrorV1::RevisionConflict { .. })
+    ));
+    request.expected_journal_revision = stopped.journal_revision;
+    assert!(matches!(
+        store.supersede_agent_runtime_transition(&request).await,
+        Err(DomainStoreErrorV1::InvalidEventStream { .. })
+    ));
+    assert_eq!(
+        store
+            .active_agent_runtime_transition(&source.agent_id)
+            .await
+            .unwrap(),
+        Some(stopped)
+    );
+}
