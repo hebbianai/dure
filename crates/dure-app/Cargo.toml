@@ -52,19 +52,20 @@ resolver = "2"
 # plane on macOS grew past the 240 MiB its size test allows (#3769). The tests
 # that link no control plane build without it (`pnpm app:verify:tests`).
 #
-# Without thin LTO inside each crate, which takes the executable from about 130
-# to 142 MB, a rebuild after an edit of the control plane is up to a minute
-# faster.
+# Turning off thin LTO inside each crate makes the control plane that
+# `cargo build` links larger, about 142 MB instead of 130, and a rebuild after an
+# edit of it up to a minute faster.
 [profile.dev]
 split-debuginfo = "unpacked"
 debug = "line-tables-only"
 opt-level = "s"
 lto = "off"
 
-# `cargo test` leaves the control plane itself unoptimized: its own test binary
-# would take more than 10 GB of memory to compile. So the backend that
-# `cargo test` builds and starts is larger than the one of `cargo build`, and it
-# is the one the size test measures.
+# `cargo test` leaves the control plane itself unoptimized: optimized, its own
+# test binary takes about 9 GB of memory and four times as long to compile, as it
+# does with `cargo build --tests`. So the backend that `cargo test` builds and
+# starts is larger than the one of `cargo build`, and it is the one the size test
+# measures.
 [profile.test.package.dure-control-plane]
 opt-level = 0
 
