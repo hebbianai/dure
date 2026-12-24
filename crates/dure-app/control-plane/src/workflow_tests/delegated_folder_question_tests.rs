@@ -138,6 +138,10 @@ async fn a_delegated_worker_asks_again_about_a_folder_that_was_replaced() {
     let state = &on.state;
     let _app = state.folder_questions.changes().feed();
     let _here = state.folder_questions.answering_here();
+    let id = WorkspaceIdV1::new("workspace-1").unwrap();
+    let mut workspace = state.store.workspace(&id).await.unwrap().unwrap();
+    workspace.root_path = on.folder.clone();
+    state.store.upsert_workspace(&workspace).await.unwrap();
     let waiting = delegate(state).await;
     let folder = PathBuf::from(waiting["waitingForFolderTrust"].as_str().unwrap());
     fs::rename(&folder, folder.with_extension("before")).unwrap();
