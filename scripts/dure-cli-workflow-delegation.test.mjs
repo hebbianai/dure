@@ -332,7 +332,9 @@ describe("dure workflow delegate", () => {
     const text = formatWorkflowDelegation(report);
     expect(text).toContain("waits for the person to answer in Dure whether to trust /work/a\ufffdfolder");
     expect(text).toContain(`dure wait --task task.${digest}`);
-    expect(text).toContain(`--idempotency-key ${report.idempotencyKey}`);
+    expect(text).toContain(
+      `only if this command must run again: the same command with --idempotency-key ${report.idempotencyKey}`,
+    );
     expect(text).not.toContain("dure read");
   });
 

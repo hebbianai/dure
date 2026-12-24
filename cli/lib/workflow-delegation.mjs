@@ -416,7 +416,7 @@ export function formatWorkflowDelegation(report) {
       `${report.taskId} delegated, but its ${report.providerId} worker hasn't started: it waits for the person to answer in Dure whether to trust ${folder}`,
       `wait\tdure wait ${taskArguments(report)}`,
       `result\tdure workflow show ${taskArguments(report)}`,
-      `resend\tthe same command with --idempotency-key ${report.idempotencyKey}`,
+      `resend\tonly if this command must run again: the same command with --idempotency-key ${report.idempotencyKey}`,
     ].join("\n");
   }
   // The worker by the beginnings that read takes (#2924); the task, dispatch
