@@ -201,13 +201,19 @@ afterEach(() => {
 });
 
 it.each([
-	["a finished turn, which alerts nothing by itself (#3124)", { turnCompletedCount: "1" }, 0],
+	["a finished turn, which alerts nothing by itself (#3124)", { turnCompletedCount: "1" }, null],
 	[
 		"an approval, which alerts once",
 		{ attention: "approval_required", attentionId: "approval-a" },
-		1,
+		"agents.attention.approvalNeeded",
 	],
-] as const)("turns one background Host episode, %s, into one episode and its notifications", async (_name, change, notifications) => {
+	[
+		"a failed turn, which alerts once",
+		{ attention: "error", attentionId: "failure-a" },
+		"agents.chat.lifecycle.turn_failed",
+	],
+] as const)("turns one background Host episode, %s, into one episode and its notifications", async (_name, change, bodyKey) => {
+	const notifications = bodyKey ? 1 : 0;
 	let reconnectSnapshot = working;
 	const { client, connections } = fakeClient(() => reconnectSnapshot);
 	const stopWatch = installAgentAttentionWatch();
@@ -229,10 +235,10 @@ it.each([
 
 	expect(useAgentAttention.getState().episodes[agent.id]).toBe(1);
 	expect(mocks.systemNotify).toHaveBeenCalledTimes(notifications);
-	if (notifications > 0) {
+	if (bodyKey) {
 		expect(mocks.systemNotify).toHaveBeenCalledWith(
 			"background · Background Project",
-			expect.any(String),
+			t(bodyKey),
 			expect.objectContaining({ eventId: expect.any(String) }),
 		);
 	}

@@ -72,6 +72,7 @@ import {
   notifyAgentEvent,
   notifyAgentExited,
 } from "@/lib/agents/agentAttentionNotifier";
+import type { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { windowChatViews } from "@/lib/team/chatViews";
 
@@ -242,15 +243,16 @@ describe("notifyAgentExited", () => {
 });
 
 describe("episodeNotificationBody", () => {
-  it("gives an approval and a question distinct copy", () => {
-    expect(episodeNotificationBody("approval")).toBe("agents.attention.approvalNeeded");
-    expect(episodeNotificationBody("input")).toBe("agents.chat.questionRequired");
+  it("names a failed turn, an approval and a question separately", () => {
+    expect(episodeNotificationBody("approval", "error")).toBe("agents.chat.lifecycle.turn_failed");
+    expect(episodeNotificationBody("approval", "blocked")).toBe("agents.attention.approvalNeeded");
+    expect(episodeNotificationBody("input", "input")).toBe("agents.chat.questionRequired");
   });
 
   it("names a sign-out apart from an approval or a question", () => {
-    const signIn = episodeNotificationBody("signIn");
-    expect(signIn).not.toBe(episodeNotificationBody("approval"));
-    expect(signIn).not.toBe(episodeNotificationBody("input"));
+    const signIn = episodeNotificationBody("signIn", "signedOut");
+    expect(signIn).not.toBe(episodeNotificationBody("approval", "blocked"));
+    expect(signIn).not.toBe(episodeNotificationBody("input", "input"));
   });
 });
 
@@ -310,12 +312,12 @@ describe("desktop notification policy", () => {
     expect(mocks.systemNotify).toHaveBeenCalledWith("Codex · Workspace", "Approval needed", { eventId: `changed-${component}`, target: undefined });
   });
 
+  type EpisodeState = Pick<
+    ReturnType<typeof useAgentAttention.getState>,
+    "episodes" | "episodeKinds" | "episodeIds" | "displayStates"
+  >;
   type EpisodeSubscription = (
-    state: {
-      episodes: Record<string, number>;
-      episodeKinds: Record<string, "approval" | "done" | "input">;
-      episodeIds: Record<string, string>;
-    },
+    state: EpisodeState,
     previous: { episodes: Record<string, number> },
   ) => void;
 
@@ -330,13 +332,14 @@ describe("desktop notification policy", () => {
       {
         episodes: { "agent-a": 1 },
         episodeKinds: { "agent-a": "done" },
+        displayStates: { "agent-a": "waiting" },
         episodeIds: { "agent-a": "hmux:session-a:terminal-a:turn:1" },
       },
       { episodes: {} },
     );
     // Nor an episode whose kind is not known yet: a finished turn is its default.
     subscription?.(
-      { episodes: { "agent-a": 2 }, episodeKinds: {}, episodeIds: {} },
+      { episodes: { "agent-a": 2 }, episodeKinds: {}, episodeIds: {}, displayStates: {} },
       { episodes: { "agent-a": 1 } },
     );
     expect(mocks.systemNotify).not.toHaveBeenCalled();
@@ -344,18 +347,7 @@ describe("desktop notification policy", () => {
   });
 
   it("delivers one native dispatch for one stable episode", () => {
-    let subscription:
-      | ((
-          state: {
-            episodes: Record<string, number>;
-            episodeKinds: Record<string, "approval">;
-            episodeIds: Record<string, string>;
-          },
-          previous: {
-            episodes: Record<string, number>;
-          },
-        ) => void)
-      | undefined;
+    let subscription: EpisodeSubscription | undefined;
     mocks.attentionSubscribe.mockImplementation((callback) => {
       subscription = callback;
       return () => undefined;
@@ -363,25 +355,17 @@ describe("desktop notification policy", () => {
     installAgentAttentionNotifier();
 
     const episodes = { "agent-a": 1 };
-    subscription?.(
-      {
-        episodes,
-        episodeKinds: { "agent-a": "approval" },
-        episodeIds: { "agent-a": "hmux:session-a:terminal-a:approval:1" },
-      },
-      { episodes: {} },
-    );
+    const state: EpisodeState = {
+      episodes,
+      episodeKinds: { "agent-a": "approval" },
+      displayStates: { "agent-a": "blocked" },
+      episodeIds: { "agent-a": "hmux:session-a:terminal-a:approval:1" },
+    };
+    subscription?.(state, { episodes: {} });
     // The same episodes again: a refresh, and the outer dispatch of a change
     // during which the watcher recorded the episode, whose `previous` is older.
     for (const previous of [episodes, {}]) {
-      subscription?.(
-        {
-          episodes,
-          episodeKinds: { "agent-a": "approval" },
-          episodeIds: { "agent-a": "hmux:session-a:terminal-a:approval:1" },
-        },
-        { episodes: previous },
-      );
+      subscription?.({ ...state }, { episodes: previous });
     }
 
     expect(mocks.systemNotify).toHaveBeenCalledTimes(1);

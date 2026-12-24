@@ -14,6 +14,7 @@ import { isDispatchedAgent } from "@/lib/agents/agentDispatchOrigin";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
+import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { agentOnHost } from "@/lib/hub/agentOnHost";
 import { agentSeatKey } from "@/lib/hub/sidebarLayout";
 import { t } from "@/lib/i18n";
@@ -175,7 +176,13 @@ const EPISODE_NOTIFICATION_BODY: Readonly<Record<Exclude<AttentionEpisodeKind, "
   input: "agents.chat.questionRequired",
 };
 
-export function episodeNotificationBody(kind: Exclude<AttentionEpisodeKind, "done">): string {
+export function episodeNotificationBody(
+  kind: Exclude<AttentionEpisodeKind, "done">,
+  displayState: AgentDisplayState,
+): string {
+  // The desktop and phone share an approval episode for both waits. The
+  // watcher's state in the same update tells which one the desktop names.
+  if (kind === "approval" && displayState === "error") return t("agents.chat.lifecycle.turn_failed");
   return t(EPISODE_NOTIFICATION_BODY[kind]);
 }
 
@@ -363,7 +370,7 @@ export function installAgentAttentionNotifier(): () => void {
       const kind = state.episodeKinds[agentId] ?? "done";
       // A finished turn alerts nothing by itself (#3124).
       if (kind === "done") continue;
-      void notifyAgentEvent(agentId, kind, episodeNotificationBody(kind), {
+      void notifyAgentEvent(agentId, kind, episodeNotificationBody(kind, state.displayStates[agentId]), {
         eventId: state.episodeIds[agentId],
       });
     }
