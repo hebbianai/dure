@@ -901,10 +901,35 @@ dependencies = [
 ]
 
 [[package]]
-name = "dure-control-plane"
+name = "dure-browser-engine"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
+ "base64 0.23.1",
+ "chrono",
+ "dure-app",
+ "dure-private-files",
+ "futures-util",
+ "getrandom 0.4.3",
+ "hmux-client",
+ "hmux-host",
+ "hmux-session-protocol",
+ "image",
+ "libc",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "similar",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+]
+
+[[package]]
+name = "dure-control-plane"
+version = "0.1.0"
+dependencies = [
  "agent-orchestration",
  "base64 0.23.1",
  "chrono",
@@ -915,12 +940,14 @@ dependencies = [
  "dure-app-protocol",
  "dure-app-sqlite",
  "dure-backend-client",
+ "dure-browser-engine",
  "dure-control-plane",
  "dure-git-checkout",
  "dure-hub-client",
  "dure-hub-protocol",
  "dure-phone-hub",
  "dure-presence",
+ "dure-private-files",
  "dure-provider-adapter",
  "dure-provider-hooks",
  "dure-provider-profile",
@@ -940,7 +967,6 @@ dependencies = [
  "hmux-local-platform",
  "hmux-runtime-contract",
  "hmux-session-protocol",
- "image",
  "libc",
  "mach2",
  "reqwest",
@@ -949,7 +975,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "similar",
  "sqlx",
  "tempfile",
  "tokio",

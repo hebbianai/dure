@@ -73,7 +73,7 @@ impl BrowserService {
             .map_err(|_| BackendDispatchError::terminal("browser_directory_unavailable"))?;
         let selected = profile.clone();
         tokio::task::spawn_blocking(move || {
-            crate::browser_engine::retire_profile_storage(&directory, &selected)
+            dure_browser_engine::retire_profile_storage(&directory, &selected)
         })
         .await
         .map_err(|_| {

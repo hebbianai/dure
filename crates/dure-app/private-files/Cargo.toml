@@ -7,9 +7,10 @@ license = "Apache-2.0"
 publish = false
 description = "Saving the files a person hands to an agent, privately, for the Dure app and its backend"
 
-# Standard library, fs2, and libc on Unix. The desktop app's commands and the
-# backend's phone hub both link this, so it decides nothing about where files go or who may
-# send them: only how one message's files are written.
+# Standard library, fs2, and libc on Unix. The desktop app's commands, the
+# backend and its browser engine link this, so it decides nothing about where
+# files go or who may send them: only how one message's files are written, and
+# what counts as open to this account alone.
 [dependencies]
 # The free space a disk reports (`space.rs`).
 fs2 = "0.4"

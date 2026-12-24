@@ -68,7 +68,6 @@ pub mod backend_log;
 mod backend_runtime_root;
 mod backend_scope;
 mod bounded_log;
-pub mod browser_engine;
 mod browser_service;
 mod child_result_delivery;
 mod child_result_notices;
@@ -188,7 +187,7 @@ use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -235,6 +234,10 @@ use dure_app_sqlite::{
     OrchestrationDispatchContextRequestV1, OrchestrationDispatchGenerationV1,
     OrchestrationDispatchSessionRebindRequestV1, OrchestrationManagedCreateKeyStateV1,
     SqliteDomainStore, orchestration_session_identity,
+};
+use dure_private_files::{
+    NotOwnerOnly, assert_owner_directory, assert_owner_regular_file, ensure_owner_subdirectory,
+    owner_only,
 };
 use hmux_client::{
     ManagedRehostResolution, PermissionMode as HmuxPermissionMode,
@@ -430,6 +433,15 @@ impl std::fmt::Display for ControlPlaneError {
 }
 
 impl std::error::Error for ControlPlaneError {}
+
+impl From<NotOwnerOnly> for ControlPlaneError {
+    fn from(error: NotOwnerOnly) -> Self {
+        match error {
+            NotOwnerOnly::Io(error) => Self::Io(error),
+            NotOwnerOnly::Refused(reason) => Self::Invalid(reason),
+        }
+    }
+}
 
 impl From<io::Error> for ControlPlaneError {
     fn from(error: io::Error) -> Self {
@@ -1312,42 +1324,10 @@ fn valid_replacement_hmux(identity: &HmuxToolchainIdentity) -> bool {
         && decimal_identity(&identity.discovery_inode)
 }
 
-/// Whether this process's user owns the entry and nobody else has any access
-/// to it.
-fn owner_only(metadata: &fs::Metadata) -> bool {
-    metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o077 == 0
-}
-
-fn assert_owner_directory(path: &Path) -> Result<(), ControlPlaneError> {
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_dir() || metadata.file_type().is_symlink() {
-        return Err(ControlPlaneError::Invalid(
-            "backend root must be a non-symlink directory",
-        ));
-    }
-    if !owner_only(&metadata) {
-        return Err(ControlPlaneError::Invalid(
-            "backend root must be owner-only",
-        ));
-    }
-    Ok(())
-}
-
 fn ensure_backend_root(
     home: &Path,
 ) -> Result<backend_runtime_root::BackendRuntimeRoot, ControlPlaneError> {
     backend_runtime_root::ensure(home)
-}
-
-fn ensure_owner_subdirectory(parent: &Path, name: &str) -> Result<PathBuf, ControlPlaneError> {
-    let path = parent.join(name);
-    match fs::DirBuilder::new().mode(0o700).create(&path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error.into()),
-    }
-    assert_owner_directory(&path)?;
-    Ok(path.canonicalize()?)
 }
 
 fn owner_file(path: &Path) -> Result<File, ControlPlaneError> {
@@ -1934,21 +1914,6 @@ pub async fn gateway(options: GatewayOptions) -> Result<(), ControlPlaneError> {
 
 fn write_descriptor(path: &Path, descriptor: &ServiceDescriptor) -> Result<(), ControlPlaneError> {
     private_record::write(path, descriptor)
-}
-
-fn assert_owner_regular_file(path: &Path) -> Result<(), ControlPlaneError> {
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_file() || metadata.file_type().is_symlink() {
-        return Err(ControlPlaneError::Invalid(
-            "backend database must be a regular file",
-        ));
-    }
-    if !owner_only(&metadata) {
-        return Err(ControlPlaneError::Invalid(
-            "backend database must be owner-only",
-        ));
-    }
-    Ok(())
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]

@@ -14,7 +14,7 @@ async fn profile_deletion_preserves_an_unrelated_closed_resource_and_its_close_a
         workspace_id: BrowserWorkspaceId::new("workspace:dure-browser").unwrap(),
         generation: service.generation.clone(),
     };
-    let runtime = Arc::new(BrowserRuntime::new(identity.clone(), root.path()));
+    let runtime = Arc::new(BrowserRuntime::new(identity.clone(), root.path(), || {}));
     {
         let mut resources = service.resources.lock().await;
         service.target_created(&resources, &identity).unwrap();
