@@ -4240,7 +4240,7 @@ with open(lock_path, "a+") as lock:
     expect(runRequests[1].createdAtMs).toBe(2_000);
   });
 
-  it("opens the inbox when the Host becomes observable during session start", async () => {
+  it("opens the inbox as the Host and then its Agent binding become observable at startup", async () => {
     const { environment, receiptPath, context } = currentMcpContextFixture(fixture());
     const unavailable = (reasonCode) => new BackendTransportError("backend_transport_remote_error", {
       details: { code: "orchestration_session_unavailable", reasonCode, disposition: "retry_same" },
@@ -4251,16 +4251,55 @@ with open(lock_path, "a+") as lock:
         details: { code: "orchestration_generation_conflict", disposition: "unassigned" },
       }))
       .mockRejectedValueOnce(unavailable("hmux_descriptor_timeout"))
+      .mockRejectedValueOnce(new BackendTransportError("backend_transport_remote_error", {
+        details: { code: "orchestration_generation_conflict", reasonCode: "session_agent_binding_missing",
+          disposition: "stale_generation" },
+      }))
       .mockResolvedValueOnce({ receipt: { context } });
 
-    const payload = await resolveLifecycleHookPayload(environment, "session_start", { receiptPath, request });
+    const pause = vi.fn();
+    const payload = await resolveLifecycleHookPayload(environment, "session_start", { receiptPath, request, pause });
     expect(payload.hookSpecificOutput.additionalContext).toContain(context.endpointFence.endpointRef);
+    expect(pause).toHaveBeenCalledTimes(3);
     const operations = request.mock.calls.map(([, operation]) => operation);
     expect(operations.map(({ method }) => method)).toEqual([
-      "dispatch.context.get", "dispatch.context.get", "run.create", "run.create",
+      "dispatch.context.get", "dispatch.context.get", "run.create", "run.create", "run.create",
     ]);
     expect(operations[1]).toEqual(operations[0]);
     expect(operations[3]).toEqual(operations[2]);
+    expect(operations[4]).toEqual(operations[2]);
+  });
+
+  it("stops waiting for the Host at startup without enrolling an unobserved Session", async () => {
+    const { environment, receiptPath } = currentMcpContextFixture(fixture());
+    const error = new BackendTransportError("backend_transport_remote_error", {
+      details: { code: "orchestration_session_unavailable", reasonCode: "hmux_descriptor_unavailable",
+        disposition: "retry_same" },
+    });
+    const request = vi.fn().mockRejectedValue(error);
+    const pause = vi.fn();
+    await expect(resolveLifecycleHookPayload(environment, "session_start", { receiptPath, request, pause }))
+      .rejects.toBe(error);
+    expect(pause).toHaveBeenCalled();
+    expect(request.mock.calls.every(([, operation]) => operation.method === "dispatch.context.get")).toBe(true);
+  });
+
+  it("does not retry enrollment after the exact Session exits", async () => {
+    const { environment, receiptPath } = currentMcpContextFixture(fixture());
+    const exited = new BackendTransportError("backend_transport_remote_error", {
+      details: { code: "orchestration_generation_conflict", reasonCode: "hmux_session_exited",
+        disposition: "stale_generation" },
+    });
+    const request = vi.fn()
+      .mockRejectedValueOnce(new BackendTransportError("backend_transport_remote_error", {
+        details: { disposition: "unassigned" },
+      }))
+      .mockRejectedValue(exited);
+    const pause = vi.fn();
+    await expect(resolveLifecycleHookPayload(environment, "session_start", { receiptPath, request, pause }))
+      .rejects.toBe(exited);
+    expect(pause).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(2);
   });
 
   it("drains completion before creating one retry-stable successor", async () => {

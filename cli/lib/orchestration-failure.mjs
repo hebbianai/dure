@@ -1,9 +1,21 @@
 import { backendTransportErrorReport } from "./backend-transport.mjs";
 import { backendRefusalCode } from "./backend-transport-error.mjs";
 
-export function hostObservationPending(error) {
+function hostObservationPending(error) {
   return backendRefusalCode(error) === "orchestration_session_unavailable" &&
     ["hmux_descriptor_timeout", "hmux_descriptor_unavailable"].includes(error.details.reasonCode);
+}
+
+function sessionBindingMissing(error) {
+  return backendRefusalCode(error) === "orchestration_generation_conflict" &&
+    error.details.reasonCode === "session_agent_binding_missing";
+}
+
+// On first launch the provider can observe a live Host before the Agent
+// has bound it. Only its own start hook waits for that particular binding.
+export function sessionStartPending(error, method) {
+  return (hostObservationPending(error) && error.details.disposition === "retry_same") ||
+    (method === "run.create" && sessionBindingMissing(error) && error.details.disposition === "stale_generation");
 }
 
 // Only derive guidance from known codes. Backend messages may contain private
@@ -47,8 +59,7 @@ export function orchestrationFailureDetail(error) {
       "If it is a destination Session, resolve that Agent's current Session before sending. " +
       "Retrying from this generation cannot succeed." };
   }
-  if (detail.remoteCode === "orchestration_generation_conflict" &&
-      detail.reasonCode === "session_agent_binding_missing") {
+  if (sessionBindingMissing(error)) {
     return { ...detail, message:
       "This managed Session is live, but no Dure Agent binds it as its current Session, so it " +
       "cannot report through orchestration. If the Agent was just restarted or switched accounts, " +
