@@ -287,13 +287,13 @@ pub(crate) async fn preview_agent_spawn_at(
     }
     workspace_git::validate_preview_policy(project.root(), &request.worktree, existing.is_none())
         .await?;
+    if !cloud && existing.is_none() {
+        refuse_unusable_account(state, &request).await?;
+    }
     let account_notice = match incoming.account_choice {
         Some(choice) => account::choose(state, &mut request, choice, existing.as_ref()).await,
         None => None,
     };
-    if !cloud && existing.is_none() {
-        refuse_unusable_account(state, &request).await?;
-    }
     let recorded_at_ms = now_ms().map_err(|_| "agent_spawn_clock_unavailable".to_string())?;
     let receipt = if let Some((_, nonce, _)) = resolved {
         agent_spawn_api::preview_for_start(

@@ -3613,7 +3613,7 @@ async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan(
             .unwrap()
             .execution_profile()
     };
-    let preview = async |key: &str, id: &str, choice: &str| {
+    let start = |key: &str, id: &str, choice: &str| {
         let mut wire = orchestration_backend_request(&state, "start", "", Value::Null);
         wire.operation = crate::agent_start::OPERATION.into();
         wire.expected.required_capabilities = vec![
@@ -3624,7 +3624,10 @@ async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan(
                 "providerId":"codex", "place":{"kind":"project", "projectId":"child-result-project"},
                 "worktree":{"kind":"project_root"}, "prepareOnly":true,
                 "executionProfile":login(id), "accountChoice":choice});
-        let result = dispatch(&state, &wire).await.unwrap();
+        wire
+    };
+    let preview = async |key: &str, id: &str, choice: &str| {
+        let result = dispatch(&state, &start(key, id, choice)).await.unwrap();
         (
             result["receipt"]["plan"]["request"]["executionProfile"].clone(),
             result["accountNotice"].clone(),
@@ -3680,6 +3683,20 @@ async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan(
             .await
             .unwrap()
     };
+    // An eligible alternative must not bypass an existing refusal on work.
+    let sessions = state
+        .descriptor
+        .database_path
+        .parent()
+        .unwrap()
+        .join("accounts/codex-work/sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    fs::write(sessions.join("own"), b"keep").unwrap();
+    let blocked = dispatch(&state, &start("blocked", "work", "app_selected"))
+        .await
+        .unwrap_err();
+    assert_eq!(blocked.code, "credential_overlay_wrong_type");
+    fs::remove_file(sessions.join("own")).unwrap();
     // Home has more room, but was taken off the list.
     let listed = restrict("reserve-home", policy.revision, &["work", "busy"]).await;
     assert_eq!(
