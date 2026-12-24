@@ -52,6 +52,9 @@ mod slow_service_start;
 #[cfg(target_os = "linux")]
 #[path = "../../backend-client/tests/support/sshd.rs"]
 mod sshd;
+#[cfg(target_os = "linux")]
+#[path = "default_checkpoint/two_hosts_ssh.rs"]
+mod two_hosts_ssh;
 #[path = "default_checkpoint/unanswered_owner.rs"]
 mod unanswered_owner;
 
