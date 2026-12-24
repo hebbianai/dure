@@ -38,9 +38,10 @@ const TRANSITION_TIMEOUT: Duration = Duration::from_millis(200);
 const USUAL_WAIT: Duration = Duration::from_secs(60);
 
 /// Only the integration fixtures that deliberately stop a process shorten
-/// its waits. The ordinary executable has no deadline override.
+/// its waits. They run a debug build of the executable; a release build has no
+/// deadline override.
 pub(crate) fn wait_limit(normal: Duration) -> Duration {
-    #[cfg(feature = "test-support")]
+    #[cfg(debug_assertions)]
     if let Ok(ms) = std::env::var("DURE_TEST_REPLACEMENT_WAIT_MS") {
         return normal.min(Duration::from_millis(
             ms.parse().expect("fixture wait in ms"),

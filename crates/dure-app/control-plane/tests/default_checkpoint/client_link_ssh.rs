@@ -467,6 +467,13 @@ fn leave_result_on(
     entry_id
 }
 
+/// Wakes the link's waiting read of `remote`, by a message for an agent that
+/// no computer has. A result left in the store (`leave_result_on`) wakes none
+/// by itself: the link would find it at its next read, up to 25 s later.
+pub(super) fn wake_read(remote: &Path) {
+    send(remote, "agent-nobody-has", "wakes the waiting read");
+}
+
 /// Both backends, the remote machine between them, and the computer's
 /// profile of the remote. Each test has its own.
 pub(super) struct Lab {
@@ -834,6 +841,7 @@ fn a_child_result_from_the_remote_reaches_the_agent_here_that_started_the_run() 
     assert_eq!(delivered.len(), 1, "{delivered:?}");
     assert!(delivered[0].ends_with(".result"), "{delivered:?}");
     let forged = lab.leave_result(2, "operation-never-recorded");
+    wake_read(&lab.remote);
     assert_eq!(
         settled(&lab.remote, &forged, Duration::from_secs(40)).0,
         "not_delivered"
@@ -918,6 +926,7 @@ fn a_server_that_shows_anothers_key_is_still_another_server() {
         "not_delivered"
     );
     let forged = leave_result_on(&lab.runtime, &impostor.root, 1, "operation-of-the-first");
+    wake_read(&impostor.root);
     assert_eq!(
         settled(&impostor.root, &forged, Duration::from_secs(40)).0,
         "not_delivered"
