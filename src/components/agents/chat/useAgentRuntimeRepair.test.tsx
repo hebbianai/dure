@@ -4,6 +4,7 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAgentRuntimeRepair } from "@/components/agents/chat/useAgentRuntimeRepair";
 import type { AgentRuntimeRepair } from "@/lib/agents/agentRuntimeRepair";
+import { t } from "@/lib/i18n";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
@@ -33,7 +34,7 @@ beforeEach(() => {
 	mocks.refresh.mockReset();
 	park();
 });
-afterEach(() => useStore.setState({ agentRuntimeRepair: {} }));
+afterEach(() => useStore.setState({ agentRuntimeRepair: {}, accounts: [] }));
 
 describe("an Agent's runtime change that did not start it", () => {
 	it("offers nothing while no change is parked, and reads the Agent's runtime when it opens", async () => {
@@ -137,6 +138,29 @@ describe("an Agent's runtime change that did not start it", () => {
 				steps: ["resume", "choose_account"],
 			}),
 		);
+	});
+
+	it("names the accounts by the names this app lists them under (#2662)", () => {
+		useStore.setState({
+			accounts: [
+				{ id: "account-b", provider: "codex", name: "Work", dir: "/a/work" },
+			],
+		});
+		park({
+			check: "credential_overlay_wrong_type",
+			account: "account-b",
+			from: null,
+		});
+		expect(render().result.current!.presentation).toMatchObject({
+			account: "Work",
+			previousAccount: t("agents.account.defaultCli"),
+		});
+		// An account this app does not list goes by its ID.
+		park({ account: "account-z", from: "account-b" });
+		expect(render().result.current!.presentation).toMatchObject({
+			account: "account-z",
+			previousAccount: "Work",
+		});
 	});
 
 	it("turns to signing in again when a Resume could not prepare the account's sign-in", async () => {

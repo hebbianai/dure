@@ -42,6 +42,8 @@ const presentation: StructuredAgentPanePresentationV1 = {
 		change: "account",
 		cause: "sign_in",
 		check: null,
+		account: "Work",
+		previousAccount: "Home",
 		steps: ["resume"],
 		resuming: false,
 		resumeFailed: true,
@@ -194,6 +196,18 @@ describe("structured Agent pane presentation", () => {
 				runtimeRepair: {
 					...presentation.runtimeRepair,
 					check: "credential_overlay_new_check",
+				},
+			},
+			// An account's name is bounded text, or none (#2662).
+			{
+				...presentation,
+				runtimeRepair: { ...presentation.runtimeRepair, account: 7 },
+			},
+			{
+				...presentation,
+				runtimeRepair: {
+					...presentation.runtimeRepair,
+					previousAccount: "x".repeat(100_000),
 				},
 			},
 			{ ...presentation, waitingAccountId: 7 },

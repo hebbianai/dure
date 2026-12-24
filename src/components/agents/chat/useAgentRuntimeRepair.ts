@@ -6,6 +6,7 @@ import {
 	presentAgentRuntimeRepair,
 	resumeFailureCheck,
 } from "@/lib/agents/agentRuntimeRepair";
+import { credentialAccountName } from "@/lib/agents/agentLaunchCredential";
 import { agentChatErrorMessage } from "@/lib/agents/chat/agentChatConnectionError";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
@@ -69,6 +70,7 @@ export function useAgentRuntimeRepair(
 	surface: { canSignIn: boolean; canChooseAccount: boolean },
 ): AgentRuntimeRepairOwner | undefined {
 	const repair = useStore((state) => state.agentRuntimeRepair[agentId]);
+	const accounts = useStore((state) => state.accounts);
 	const [resuming, setResuming] = useState<string>();
 	const [attempt, setAttempt] = useState<ResumeAttempt>();
 	const [signedInFor, setSignedInFor] = useState<string>();
@@ -113,6 +115,7 @@ export function useAgentRuntimeRepair(
 			}),
 			resuming: current(resuming),
 			...(failure ? { resumeFailure: failure } : {}),
+			accountName: (account) => credentialAccountName(account, accounts),
 		}),
 		resume: () => void resume(),
 		noteSignIn,

@@ -3,6 +3,7 @@
 // where its facts are known, and travels as `<code>: <sentence>`, so the pane,
 // its large window, a waiting switch and the phone all say the same.
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
+import { credentialAccountName } from "@/lib/agents/agentLaunchCredential";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import {
 	agentRuntimeRepair,
@@ -130,13 +131,8 @@ export function isParkedSwitch(failure: unknown): boolean {
 }
 
 /** The account a switch was to move to, as the app names it. */
-function accountName(targetCredentialId: string | null): string {
-	if (targetCredentialId === null) return t("agents.account.defaultCli");
-	return (
-		useStore.getState().accounts.find(({ id }) => id === targetCredentialId)
-			?.name ?? targetCredentialId
-	);
-}
+const accountName = (targetCredentialId: string | null): string =>
+	credentialAccountName(targetCredentialId, useStore.getState().accounts);
 
 const unchanged = (why: string) =>
 	t("agents.accountSwitch.unchanged", { reason: why });
@@ -327,7 +323,11 @@ export async function accountSwitchFailure(
 					account: accountName(targetCredentialId),
 					holderOf: holderIn(agents, agent),
 				})
-			: (repair?.check && parkedCheckWords(repair.check)) ||
+			: (repair?.check &&
+					parkedCheckWords(repair.check, {
+						account: accountName(targetCredentialId),
+						next: "switch",
+					})) ||
 				t(
 					repair &&
 						presentAgentRuntimeRepair(repair, { steps: [], resuming: false })

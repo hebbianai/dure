@@ -44,6 +44,12 @@ export interface AgentRuntimeRepair {
 	/** Which change it was, from the backend's intent for it; `unknown` when
 	 * that could not be read, as from an older backend. */
 	readonly change?: AgentRuntimeRepairChange | "unknown";
+	/** The account whose login the change starts on: its credential
+	 * reference, `null` for the provider's own login. */
+	readonly account?: string | null;
+	/** The account the Agent ran on before the change, which Resume restarts
+	 * it on, from the backend's intent. */
+	readonly from?: string | null;
 }
 
 /** What a Chat surface shows of a parked change, as plain JSON a large
@@ -53,8 +59,12 @@ export interface AgentRuntimeRepairPresentationV1 {
 	readonly change: AgentRuntimeRepairChange | null;
 	readonly cause: AgentRuntimeRepairCause | null;
 	/** The check of the account's folder behind a `sign_in` cause, when the
-	 * app words it; `null` otherwise, and once a Resume failed. */
+	 * app words it: the change's, or the last Resume's once one failed. */
 	readonly check: string | null;
+	/** The name of the account whose login failed that check, when known. */
+	readonly account: string | null;
+	/** The name of the account Resume restarts it on, when known. */
+	readonly previousAccount: string | null;
 	readonly steps: readonly AgentRuntimeRepairStep[];
 	readonly resuming: boolean;
 	/** The last Resume of this change did not restart the Agent. */
@@ -109,7 +119,24 @@ export function agentRuntimeRepair(
 		failureKind: observation.failureKind,
 		providerCode: observation.providerCode,
 		...(check && { check }),
+		account: accountOf(observation.targetExecutionProfile),
 		routeAuthority: observation.routeAuthority,
+	};
+}
+
+/** The account a runtime profile runs on: its credential reference, `null`
+ * for the provider's own login. */
+export const accountOf = (profile: AgentExecutionProfileV1): string | null =>
+	profile.kind === "credential_reference" ? profile.reference_id : null;
+
+/** What the backend's intent for a parked change says of it: which change
+ * it was, and the account Resume restarts it on. */
+export function agentRuntimeRepairIntent(
+	intent: DureAgentRuntimeTransitionIntentV1,
+): Pick<AgentRuntimeRepair, "change" | "from"> {
+	return {
+		change: agentRuntimeRepairChange(intent),
+		from: accountOf(intent.sourceExecutionProfile),
 	};
 }
 
@@ -214,7 +241,7 @@ export function agentRuntimeFailureCause(
  * login whose folder it can't tell, cannot see one made elsewhere either, so
  * it keeps Resume after another account. A login that failed a check of
  * its account's folder is fixed as `CHECK_FIX` says: in that folder, so
- * Resume comes first, or by another account, which then does. A Resume
+ * Resume comes first, or by another account, with no Resume. A Resume
  * that itself failed on that sign-in
  * lasts the same way. Any other failure may clear, and Resume restarts it
  * as it was. */
@@ -245,7 +272,8 @@ export function agentRuntimeRepairSteps(
 	// The check the last Resume failed, once one did; else the change's.
 	const check = resumeFailure ? resumeFailure.check : repair.check;
 	const fix = check === undefined ? undefined : (CHECK_FIX[check] ?? "folder");
-	if (fix === "new_account") return [...another, "resume"];
+	// Resume would stop on the same check again: only another account helps.
+	if (fix === "new_account") return another;
 	if (signedIn || fix === "folder") return ["resume", ...another];
 	return canSignIn ? ["sign_in", ...another] : [...another, "resume"];
 }
@@ -261,12 +289,20 @@ export function presentAgentRuntimeRepair(
 		steps,
 		resuming,
 		resumeFailure,
+		accountName,
 	}: {
 		steps: readonly AgentRuntimeRepairStep[];
 		resuming: boolean;
 		resumeFailure?: AgentRuntimeRepairResumeFailure;
+		/** Names an account by its credential reference, `null` for the
+		 * provider's own login; without it, no account is named. */
+		accountName?: (account: string | null) => string;
 	},
 ): AgentRuntimeRepairPresentationV1 {
+	const named = (account: string | null | undefined) =>
+		accountName && account !== undefined ? accountName(account) : null;
+	// A switch's Resume restarts it on the account it ran on before.
+	const resumesOn = repair.change === "account" ? repair.from : repair.account;
 	const change = repair.change ?? "unknown";
 	// A sentence, not a bare code: the code stays in the details.
 	const reason =
@@ -279,6 +315,9 @@ export function presentAgentRuntimeRepair(
 		change: change === "unknown" ? null : change,
 		cause: repairCause(repair, resumeFailure),
 		check: (resumeFailure ? resumeFailure.check : repair.check) ?? null,
+		// Once a Resume failed, the login that failed is the one it restarts on.
+		account: named(resumeFailure ? resumesOn : repair.account),
+		previousAccount: named(resumesOn),
 		steps,
 		resuming,
 		resumeFailed: resumeFailure !== undefined,
@@ -317,6 +356,8 @@ export function sameAgentRuntimeRepair(
 		left.providerCode === right.providerCode &&
 		left.check === right.check &&
 		left.change === right.change &&
+		left.account === right.account &&
+		left.from === right.from &&
 		sameDureBackendRouteAuthority(left.routeAuthority, right.routeAuthority)
 	);
 }

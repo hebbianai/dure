@@ -378,6 +378,8 @@ function parseRuntimeRepair(
 			"change",
 			"cause",
 			"check",
+			"account",
+			"previousAccount",
 			"steps",
 			"resuming",
 			"resumeFailed",
@@ -394,6 +396,8 @@ function parseRuntimeRepair(
 		) ||
 		// Only a check the app words, which has no other text to mirror.
 		!(candidate.check === null || preparationCheck(candidate.check)) ||
+		!nullableText(candidate.account) ||
+		!nullableText(candidate.previousAccount) ||
 		!Array.isArray(candidate.steps) ||
 		candidate.steps.length > AGENT_RUNTIME_REPAIR_STEPS.length ||
 		!candidate.steps.every((step) => oneOf(AGENT_RUNTIME_REPAIR_STEPS, step)) ||
@@ -407,6 +411,8 @@ function parseRuntimeRepair(
 		change: candidate.change,
 		cause: candidate.cause,
 		check: candidate.check as string | null,
+		account: candidate.account as string | null,
+		previousAccount: candidate.previousAccount as string | null,
 		steps: [...candidate.steps],
 		resuming: candidate.resuming,
 		resumeFailed: candidate.resumeFailed,

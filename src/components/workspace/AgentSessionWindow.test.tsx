@@ -1600,6 +1600,8 @@ describe("AgentSessionWindowRoot", () => {
 			change: "restart",
 			cause: "sign_in",
 			check: null,
+			account: null,
+			previousAccount: null,
 			steps: ["sign_in", "choose_account"],
 			resuming: false,
 			resumeFailed: false,

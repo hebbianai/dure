@@ -645,6 +645,9 @@ describe("Resume of a runtime change parked for repair", () => {
 				...repair,
 				operationId: "repair-2",
 				change: "view",
+				// Both on the provider's own login (#2662).
+				account: null,
+				from: null,
 			}),
 		);
 		expect(mocks.inspectTransitionIntent).toHaveBeenLastCalledWith(parkedAgain);
@@ -702,8 +705,36 @@ describe("reading a parked change afresh", () => {
 				providerCode: parked.providerCode,
 				routeAuthority,
 				change: "view",
+				account: null,
+				from: null,
 			}),
 		);
+	});
+
+	it("keeps the account the change ran on before when the same change is read again (#2662)", async () => {
+		mocks.inspect.mockResolvedValue(parked);
+		mocks.inspectTransitionIntent.mockResolvedValue({
+			...intent,
+			...parked,
+			sourceExecutionProfile: {
+				kind: "credential_reference",
+				reference_id: "account-a",
+				credential_generation: "generation-0",
+			},
+		});
+		await refreshAgentRuntimeRepair("agent-1");
+		await vi.waitFor(() =>
+			expect(useStore.getState().agentRuntimeRepair["agent-1"]?.from).toBe(
+				"account-a",
+			),
+		);
+		const reads = mocks.inspectTransitionIntent.mock.calls.length;
+		await refreshAgentRuntimeRepair("agent-1");
+		expect(useStore.getState().agentRuntimeRepair["agent-1"]).toMatchObject({
+			change: "view",
+			from: "account-a",
+		});
+		expect(mocks.inspectTransitionIntent).toHaveBeenCalledTimes(reads);
 	});
 
 	it("keeps a change the backend could not name, and records nothing from an older read that answers later", async () => {

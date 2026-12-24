@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	agentRuntimeRepair,
 	agentRuntimeRepairChange,
+	agentRuntimeRepairIntent,
 	agentRuntimeRepairSteps,
 	presentAgentRuntimeRepair,
 	resumeFailureCheck,
@@ -66,7 +67,11 @@ function intent(
 
 describe("a runtime change parked for repair", () => {
 	it("reads the change an inspection shows parked", () => {
-		expect(agentRuntimeRepair(parked)).toEqual(repair);
+		// With the account whose login it starts on (#2662).
+		expect(agentRuntimeRepair(parked)).toEqual({
+			...repair,
+			account: "account-b",
+		});
 	});
 
 	it("reads nothing parked from a change in progress or a settled runtime", () => {
@@ -301,21 +306,20 @@ describe("a parked change whose login failed a check of its account's folder (#2
 			),
 		).toEqual(["sign_in", "choose_account"]);
 		// A sign-in file that can't be trusted stays with its account's name,
-		// so another account comes first; with none to choose, Resume stays.
+		// so Resume would stop on it again: only another account helps.
 		for (const check of [
 			"credential_file_untrusted",
 			"provider_account_login_untrusted",
 		]) {
 			expect(agentRuntimeRepairSteps({ ...restart, check }, surface)).toEqual([
 				"choose_account",
-				"resume",
 			]);
 			expect(
 				agentRuntimeRepairSteps(
 					{ ...restart, check },
 					{ ...surface, canChooseAccount: false },
 				),
-			).toEqual(["resume"]);
+			).toEqual([]);
 		}
 		// A surface that can't sign in keeps Resume after another account.
 		expect(
@@ -394,6 +398,88 @@ describe("a parked change whose login failed a check of its account's folder (#2
 		).toBeNull();
 		expect(
 			sameAgentRuntimeRepair(account, { ...repair, change: "account" }),
+		).toBe(false);
+	});
+
+	it("names the account that failed the check, and the one Resume restarts it on", () => {
+		const names: Record<string, string> = {
+			"account-a": "Home",
+			"account-b": "Work",
+		};
+		const accountName = (account: string | null) =>
+			account === null ? "Provider login" : (names[account] ?? account);
+		// A switch from account-a to account-b, as its intent says.
+		const switched = {
+			...agentRuntimeRepair(checked)!,
+			...agentRuntimeRepairIntent(intent()),
+		};
+		expect(switched).toMatchObject({
+			change: "account",
+			account: "account-b",
+			from: "account-a",
+		});
+		expect(
+			presentAgentRuntimeRepair(switched, {
+				steps: ["resume"],
+				resuming: false,
+				accountName,
+			}),
+		).toMatchObject({ account: "Work", previousAccount: "Home" });
+		// A switch's Resume runs on the account before: once it failed, that
+		// is the account whose login failed.
+		expect(
+			presentAgentRuntimeRepair(switched, {
+				steps: ["resume"],
+				resuming: false,
+				resumeFailure: {
+					code: "provider_credential_profile_unavailable",
+					message: "",
+					check: "credential_overlay_wrong_type",
+				},
+				accountName,
+			}),
+		).toMatchObject({ account: "Home", previousAccount: "Home" });
+		// Any other change resumes on the account it changed to.
+		const restarted = { ...switched, change: "restart" as const };
+		expect(
+			presentAgentRuntimeRepair(restarted, {
+				steps: ["resume"],
+				resuming: false,
+				resumeFailure: {
+					code: "provider_credential_profile_unavailable",
+					message: "",
+				},
+				accountName,
+			}),
+		).toMatchObject({ account: "Work", previousAccount: "Work" });
+		// The provider's own login has a name too; without a namer, or before
+		// the intent was read, no account is named.
+		expect(
+			agentRuntimeRepairIntent(
+				intent({ sourceExecutionProfile: { kind: "provider_default" } }),
+			).from,
+		).toBeNull();
+		expect(
+			presentAgentRuntimeRepair(
+				{ ...switched, from: null },
+				{ steps: [], resuming: false, accountName },
+			).previousAccount,
+		).toBe("Provider login");
+		expect(
+			presentAgentRuntimeRepair(switched, { steps: [], resuming: false }),
+		).toMatchObject({ account: null, previousAccount: null });
+		expect(
+			presentAgentRuntimeRepair(
+				{ ...switched, from: undefined },
+				{ steps: [], resuming: false, accountName },
+			).previousAccount,
+		).toBeNull();
+		// A repair on another account is another repair.
+		expect(
+			sameAgentRuntimeRepair(switched, { ...switched, from: "account-c" }),
+		).toBe(false);
+		expect(
+			sameAgentRuntimeRepair(switched, { ...switched, account: "account-c" }),
 		).toBe(false);
 	});
 

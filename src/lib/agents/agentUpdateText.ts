@@ -8,8 +8,10 @@ import {
 	oneRelease,
 } from "@/lib/agents/agentUpdate";
 import type { AgentUpdateRunState } from "@/lib/agents/agentUpdateRun";
+import { credentialAccountName } from "@/lib/agents/agentLaunchCredential";
 import { parkedCheckWords } from "@/lib/agents/ownLoginCause";
 import { sentences, t } from "@/lib/i18n";
+import { useStore } from "@/store";
 
 const WAIT_TEXT: Record<AgentUpdateWaitReason, string> = {
 	agent_working: "agents.update.state.working",
@@ -36,12 +38,17 @@ function stoppedText(
 	cause: AgentUpdateStopCause,
 	to: string,
 	check?: string,
+	account?: string | null,
 ): string {
 	if (cause === "cannot_restart") return t("agents.update.cannotRestart");
 	const stopped = t("agents.update.state.startFailed", { version: to });
+	const named =
+		account === undefined
+			? undefined
+			: credentialAccountName(account, useStore.getState().accounts);
 	if (cause === "sign_in")
 		return `${stopped} ${
-			(check && parkedCheckWords(check)) ||
+			(check && parkedCheckWords(check, { account: named, next: "resume" })) ||
 			t("agents.chat.runtimeRepair.signInCause")
 		}`;
 	if (cause === "start")
@@ -81,7 +88,7 @@ export function agentUpdateRowText(
 					})
 				: t("agents.update.state.notUpdated", { version: versions.from });
 		case "start_failed":
-			return stoppedText(state.cause, versions.to, state.check);
+			return stoppedText(state.cause, versions.to, state.check, state.account);
 		case "checking":
 			return t("agents.update.state.checking");
 	}

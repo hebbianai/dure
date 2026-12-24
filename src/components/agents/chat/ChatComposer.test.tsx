@@ -1342,6 +1342,8 @@ describe("ChatComposer while a runtime change did not start the session", () => 
 		change: "account",
 		cause: "sign_in",
 		check: null,
+		account: null,
+		previousAccount: null,
 		steps: ["resume"],
 		resuming: false,
 		resumeFailed: false,
@@ -1432,15 +1434,34 @@ describe("ChatComposer while a runtime change did not start the session", () => 
 			<ChatComposer
 				session={session("codex")}
 				disabled={false}
-				runtimeRepair={repairView({ check: "credential_overlay_wrong_type" })}
+				runtimeRepair={repairView({
+					check: "credential_overlay_wrong_type",
+					account: "Work",
+					previousAccount: "Home",
+				})}
 			/>,
 		);
-		const check = t("agents.chat.runtimeRepair.checkCause", {
-			check: t("agents.accountCheck.ownEntries"),
+		// The account, the fix ending in switching again, and the account
+		// Resume restarts it on.
+		const check = t("agents.chat.runtimeRepair.checkCauseNamed", {
+			account: "Work",
+			check: t("agents.parkedCheck.switch.ownEntries"),
 		});
 		expect(
-			screen.getByText(`${check} ${t("agents.chat.runtimeRepair.restores")}`),
+			screen.getByText(
+				`${check} ${t("agents.chat.runtimeRepair.restoresOn", { account: "Home" })}`,
+			),
 		).toBeTruthy();
+		// The change's sentence keeps the strip's width: the smallest box that
+		// holds the words and the controls doesn't hold it.
+		const resume = screen.getByRole("button", {
+			name: t("agents.chat.resumeSession"),
+		});
+		let row = screen.getByText(check, { exact: false });
+		while (!row.contains(resume)) row = row.parentElement!;
+		expect(
+			row.contains(screen.getByText(t("agents.chat.runtimeRepair.account"))),
+		).toBe(false);
 		expect(
 			screen.queryByText(t("agents.chat.runtimeRepair.signInCause"), {
 				exact: false,
@@ -1460,8 +1481,9 @@ describe("ChatComposer while a runtime change did not start the session", () => 
 				})}
 			/>,
 		);
+		// Not a switch: the fix ends in resuming it.
 		const check = t("agents.chat.runtimeRepair.checkCause", {
-			check: t("agents.accountCheck.unwritable"),
+			check: t("agents.parkedCheck.resume.unwritable"),
 		});
 		expect(
 			screen.getByText(

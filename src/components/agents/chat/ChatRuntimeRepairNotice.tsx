@@ -55,6 +55,8 @@ export function ChatRuntimeRepairNotice({
 		change,
 		cause,
 		check,
+		account,
+		previousAccount,
 		steps,
 		resuming,
 		resumeFailed,
@@ -65,17 +67,25 @@ export function ChatRuntimeRepairNotice({
 	} = view;
 	const restores =
 		steps.includes("resume") && change !== "restart" && !resumeFailed;
+	// What is next once a check is fixed: a switch switches again; anything
+	// else, or a switch whose Resume failed, resumes.
+	const next = change === "account" && !resumeFailed ? "switch" : "resume";
 	// Once a Resume failed, the cause is the Resume's, and its words follow.
 	const said = [
 		cause === "start" && restartReason && !resumeFailed
 			? restartReason
-			: (check && parkedCheckWords(check)) ||
+			: (check && parkedCheckWords(check, { account, next })) ||
 				(cause && t(CAUSE_SENTENCE[cause])),
 		resumeFailed &&
 			(resumeReason
 				? t("agents.chat.resumeFailed", { reason: resumeReason })
 				: t("agents.chat.runtimeRepair.resumeFailed")),
-		restores && t("agents.chat.runtimeRepair.restores"),
+		restores &&
+			(change === "account" && previousAccount
+				? t("agents.chat.runtimeRepair.restoresOn", {
+						account: previousAccount,
+					})
+				: t("agents.chat.runtimeRepair.restores")),
 	].filter(Boolean);
 	const label: Record<AgentRuntimeRepairStep, string> = {
 		resume: t(
@@ -84,44 +94,61 @@ export function ChatRuntimeRepairNotice({
 		sign_in: signInLabel ?? t("agents.chat.recovery.signIn"),
 		choose_account: t("agents.chat.runtimeRepair.chooseAccount"),
 	};
+	const title = (
+		<span data-selectable className="block">
+			{t(CHANGE_SENTENCE[change ?? "unknown"])}
+		</span>
+	);
+	const actions = (
+		<div className="-my-1 ml-auto flex max-w-full flex-wrap items-center justify-end gap-1.5">
+			{steps.map((step, index) => (
+				<Button
+					key={step}
+					type="button"
+					size="xs"
+					variant={index === 0 ? "attention" : "outline"}
+					wrap
+					disabled={disabled || resuming}
+					onClick={() => run(step)}
+				>
+					{label[step]}
+				</Button>
+			))}
+			<CopyFailureDetailsButton details={details} />
+			<ViewFailureDetailsButton
+				open={detailsOpen}
+				onToggle={() => setDetailsOpen(!detailsOpen)}
+			/>
+		</div>
+	);
 	return (
 		<>
 			<ChatAlert tone="warn" surface="strip" role="status">
-				{/* The controls sit beside the words while both fit, and under them
+				{/* The change's sentence keeps the strip's width, and the controls sit
+				    beside the words under it while both fit, and under them
 				    otherwise: a sign-in names an account and a computer, which can
-				    take a narrow pane's whole width. */}
-				<div className="flex flex-wrap items-center gap-x-3 gap-y-2.5">
-					<div className="min-w-0 flex-[1_1_14em]">
-						<span data-selectable className="block">
-							{t(CHANGE_SENTENCE[change ?? "unknown"])}
-						</span>
-						{said.length > 0 && (
-							<span className="mt-0.5 block text-[0.85em] text-muted-foreground">
-								{said.join(" ")}
-							</span>
-						)}
+				    take a narrow pane's whole width. With no words under it, they
+				    sit beside the sentence. */}
+				{said.length > 0 ? (
+					<div className="min-w-0">
+						{title}
+						<div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-2.5">
+							{/* The width the words need is in the strip's own size, as
+							    beside the sentence: the words are set smaller. */}
+							<div className="min-w-0 flex-[1_1_14em]">
+								<span className="block text-[0.85em] text-muted-foreground">
+									{said.join(" ")}
+								</span>
+							</div>
+							{actions}
+						</div>
 					</div>
-					<div className="-my-1 ml-auto flex max-w-full flex-wrap items-center justify-end gap-1.5">
-						{steps.map((step, index) => (
-							<Button
-								key={step}
-								type="button"
-								size="xs"
-								variant={index === 0 ? "attention" : "outline"}
-								wrap
-								disabled={disabled || resuming}
-								onClick={() => run(step)}
-							>
-								{label[step]}
-							</Button>
-						))}
-						<CopyFailureDetailsButton details={details} />
-						<ViewFailureDetailsButton
-							open={detailsOpen}
-							onToggle={() => setDetailsOpen(!detailsOpen)}
-						/>
+				) : (
+					<div className="flex flex-wrap items-center gap-x-3 gap-y-2.5">
+						<div className="min-w-0 flex-[1_1_14em]">{title}</div>
+						{actions}
 					</div>
-				</div>
+				)}
 			</ChatAlert>
 			{/* Below the strip, so opening it moves none of the strip's controls. */}
 			{detailsOpen && (

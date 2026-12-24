@@ -605,10 +605,19 @@ describe("afterRestart", () => {
 			cause: "sign_in",
 		});
 		// A login that can't be used names the check of its folder, when the
-		// app words it; a stale one doesn't (#2662).
+		// app words it, and the account it ran on; a stale one doesn't (#2662).
 		const checked = (failureKind: string, failureCheck: string) =>
 			afterRestart(
-				observed({ state: "repair_required", failureKind, failureCheck }),
+				observed({
+					state: "repair_required",
+					failureKind,
+					failureCheck,
+					targetExecutionProfile: {
+						kind: "credential_reference",
+						reference_id: "work",
+						credential_generation: "generation-1",
+					},
+				}),
 				4,
 				"",
 			);
@@ -618,6 +627,7 @@ describe("afterRestart", () => {
 			kind: "start_failed",
 			cause: "sign_in",
 			check: "credential_overlay_unwritable",
+			account: "work",
 		});
 		for (const [kind, check] of [
 			["credential_unavailable", "credential_overlay_new_check"],

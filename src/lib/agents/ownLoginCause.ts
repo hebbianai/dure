@@ -109,13 +109,93 @@ export function accountCheckWords(check: unknown): string | undefined {
 	return words && t(words);
 }
 
+/** What fixes each check of a parked change's login, ending in the step
+ * that is next: switching again for an account switch, and resuming it
+ * otherwise; for a sign-in file that can't be trusted, switching to the
+ * account added again (#2662). */
+const PARKED: Readonly<
+	Record<"switch" | "resume", ReadonlyMap<string, string>>
+> = {
+	switch: new Map([
+		["credential_overlay_wrong_type", "agents.parkedCheck.switch.ownEntries"],
+		["credential_overlay_wrong_target", "agents.parkedCheck.switch.ownEntries"],
+		["credential_overlay_io", "agents.parkedCheck.switch.inspect"],
+		[
+			"credential_overlay_source_untrusted",
+			"agents.parkedCheck.switch.sourceUntrusted",
+		],
+		[
+			"credential_overlay_home_unreadable",
+			"agents.parkedCheck.switch.homeUnreadable",
+		],
+		["credential_overlay_unwritable", "agents.parkedCheck.switch.unwritable"],
+		[
+			"provider_account_login_exposed",
+			"agents.parkedCheck.switch.loginExposed",
+		],
+		[
+			"provider_account_login_untrusted",
+			"agents.parkedCheck.switch.signInFile",
+		],
+		[
+			"provider_account_login_unreadable",
+			"agents.parkedCheck.switch.loginUnreadable",
+		],
+		["credential_file_untrusted", "agents.parkedCheck.switch.signInFile"],
+		[
+			"credential_directory_untrusted",
+			"agents.parkedCheck.switch.folderUntrusted",
+		],
+	]),
+	resume: new Map([
+		["credential_overlay_wrong_type", "agents.parkedCheck.resume.ownEntries"],
+		["credential_overlay_wrong_target", "agents.parkedCheck.resume.ownEntries"],
+		["credential_overlay_io", "agents.parkedCheck.resume.inspect"],
+		[
+			"credential_overlay_source_untrusted",
+			"agents.parkedCheck.resume.sourceUntrusted",
+		],
+		[
+			"credential_overlay_home_unreadable",
+			"agents.parkedCheck.resume.homeUnreadable",
+		],
+		["credential_overlay_unwritable", "agents.parkedCheck.resume.unwritable"],
+		[
+			"provider_account_login_exposed",
+			"agents.parkedCheck.resume.loginExposed",
+		],
+		[
+			"provider_account_login_untrusted",
+			"agents.parkedCheck.resume.signInFile",
+		],
+		[
+			"provider_account_login_unreadable",
+			"agents.parkedCheck.resume.loginUnreadable",
+		],
+		["credential_file_untrusted", "agents.parkedCheck.resume.signInFile"],
+		[
+			"credential_directory_untrusted",
+			"agents.parkedCheck.resume.folderUntrusted",
+		],
+	]),
+};
+
 /** Why a parked change's login can't be used, when it failed a check of
- * its account's folder that this app words: what the check means and what
- * fixes it, then trying again (#2662). The change's account, which is the
- * new one for an account switch. */
-export function parkedCheckWords(check: unknown): string | undefined {
-	const words = accountCheckWords(check);
-	return words && t("agents.chat.runtimeRepair.checkCause", { check: words });
+ * its account's folder that this app words: the account, when named, what
+ * the check means and what fixes it, then `next`, the step that is next
+ * (#2662). */
+export function parkedCheckWords(
+	check: unknown,
+	{ account, next }: { account?: string | null; next: "switch" | "resume" },
+): string | undefined {
+	const words = PARKED[next].get(preparationCheck(check) ?? "");
+	if (!words) return undefined;
+	return account
+		? t("agents.chat.runtimeRepair.checkCauseNamed", {
+				account,
+				check: t(words),
+			})
+		: t("agents.chat.runtimeRepair.checkCause", { check: t(words) });
 }
 
 /** Why a stop kept the session, when it was the session's own login: the
