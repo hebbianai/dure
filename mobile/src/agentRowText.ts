@@ -34,12 +34,14 @@ const NEEDS_PERSON_TEXT: Readonly<
 	folder_trust: "agents.startFailure.folderWaiting",
 };
 
-/** The words that name where the person acts, for an agent on a server:
- * there, not on the computer. Any other reason reads the same anywhere. */
+/** The words that name the server, for an agent on one: the person acts in
+ * another place than for the computer's own. Any other reason reads the same. */
 const NEEDS_PERSON_ON_SERVER_TEXT: Readonly<
 	Partial<Record<NeedsPersonStatus["kind"], string>>
 > = {
 	sign_in_exit: "home.needsYou.signInExitServer",
+	// A phone answers only its computer's own questions.
+	folder_trust: "agents.startFailure.folderWaitingServer",
 };
 
 function needsPersonText(status: NeedsPersonStatus): string {
