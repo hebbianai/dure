@@ -272,6 +272,114 @@ describe("menuBarModel", () => {
 		expect(texts(model.native.items)[0]).toBe(`${"😀".repeat(47)}…`);
 	});
 
+	describe("on Linux, where the tray has no tooltip and a desktop may draw no picture in a menu", () => {
+		const linux = (more: Partial<MenuBarFacts>) =>
+			menuBarModel(facts({ look: { platform: "linux", dark: false, pixelRatio: 1 }, ...more }));
+
+		it("says how many wait in a line of its own, has those rows under it and rules them off from the rest", () => {
+			const model = linux({
+				rows: [row("lead-agents", { waits: true }), row("release-notes"), row("docs", { waits: true })],
+				waiting: 2,
+				count: 2,
+			});
+			expect(texts(model.native.items)).toEqual([
+				t("app.menuBar.waitingLine", { count: 2 }),
+				"lead-agents",
+				"docs",
+				"—",
+				"release-notes",
+				...APP_ROWS,
+			]);
+			const [line] = items(model.native.items);
+			expect(line).toMatchObject({ id: "waiting", enabled: false });
+			expect(model.targets[line.id]).toBeUndefined();
+			// Each row still opens its own conversation.
+			expect(model.targets[items(model.native.items)[2].id]).toMatchObject({ key: "local\ndocs" });
+		});
+
+		it("keeps the way to the rest that wait, and Channels, with what waits", () => {
+			const rows = Array.from({ length: 12 }, (_, index) => row(`agent-${index}`, { waits: index < 10 }));
+			const model = linux({ rows, waiting: 10, count: 13, unreadChannels: 3 });
+			expect(texts(model.native.items)).toEqual([
+				t("app.menuBar.waitingLine", { count: 13 }),
+				...rows.slice(0, 8).map((each) => each.name),
+				t("app.menuBar.more", { count: 2 }),
+				t("team.title"),
+				...APP_ROWS,
+			]);
+		});
+
+		it("lists eight of twelve that wait, says how many more, and rules them off from the app's rows", () => {
+			const rows = Array.from({ length: 12 }, (_, index) => row(`agent-${index}`, { waits: true }));
+			const model = linux({ rows, waiting: 12, count: 12 });
+			expect(texts(model.native.items)).toEqual([
+				t("app.menuBar.waitingLine", { count: 12 }),
+				...rows.slice(0, 8).map((each) => each.name),
+				t("app.menuBar.more", { count: 4 }),
+				...APP_ROWS,
+			]);
+			expect(APP_ROWS[0]).toBe("—");
+		});
+
+		it("lists the rows as everywhere while nothing waits", () => {
+			const model = linux({ rows: [row("lead-agents"), row("release-notes")] });
+			expect(texts(model.native.items)).toEqual(["lead-agents", "release-notes", ...APP_ROWS]);
+		});
+
+		it("rules unread channels off from the rows when no conversation waits", () => {
+			const model = linux({ rows: [row("release-notes")], unreadChannels: 2, count: 2 });
+			expect(texts(model.native.items)).toEqual([
+				t("app.menuBar.waitingLine", { count: 2 }),
+				t("team.title"),
+				"—",
+				"release-notes",
+				...APP_ROWS,
+			]);
+		});
+
+		it("lists the schedules that wait with what waits, above the rule", () => {
+			const schedules = [{ scheduleId: "nightly", name: "Nightly review", provider: "codex" }];
+			const model = linux({
+				rows: [row("release-notes"), row("lead-agents", { waits: true })],
+				waiting: 1,
+				schedules,
+				count: 2,
+			});
+			expect(texts(model.native.items)).toEqual([
+				t("app.menuBar.waitingLine", { count: 2 }),
+				"lead-agents",
+				"Nightly review",
+				"—",
+				"release-notes",
+				...APP_ROWS,
+			]);
+		});
+
+		it("puts no rule above the line that says there is no conversation yet", () => {
+			expect(texts(linux({}).native.items)).toEqual([t("app.menuBar.empty"), ...APP_ROWS]);
+			expect(texts(linux({ unreadChannels: 1, count: 1 }).native.items)).toEqual([
+				t("app.menuBar.waitingLine", { count: 1 }),
+				t("team.title"),
+				t("app.menuBar.empty"),
+				...APP_ROWS,
+			]);
+		});
+
+		it("says the number on no other system, where the icon or its tooltip does", () => {
+			for (const platform of ["macos", "windows"] as const) {
+				const model = menuBarModel(
+					facts({
+						rows: [row("release-notes"), row("lead-agents", { waits: true })],
+						waiting: 1,
+						count: 1,
+						look: { platform, dark: false, pixelRatio: 1 },
+					}),
+				);
+				expect(texts(model.native.items), platform).toEqual(["release-notes", "lead-agents", ...APP_ROWS]);
+			}
+		});
+	});
+
 	it("puts the number beside the macOS icon, up to 99+, and nothing at zero", () => {
 		const title = (count: number) => menuBarModel(facts({ count })).native.title;
 		expect([title(0), title(2), title(99), title(100)]).toEqual([null, "2", "99", "99+"]);

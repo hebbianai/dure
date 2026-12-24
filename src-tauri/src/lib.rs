@@ -2156,6 +2156,10 @@ pub fn run() {
     }
     let mut context = tauri::generate_context!();
     worktree_release::apply(&mut context).expect("invalid worktree release profile");
+    // Linux: the name a desktop shows for the app where no window says it, as
+    // under the pointer on the tray icon. Unset, it is the program file's name.
+    #[cfg(target_os = "linux")]
+    gtk::glib::set_application_name(context.config().product_name.as_deref().unwrap_or("Dure"));
     #[cfg(target_os = "macos")]
     macos_dev_bundle::reexec_if_needed(
         context.config().product_name.as_deref().unwrap_or("Dure"),
