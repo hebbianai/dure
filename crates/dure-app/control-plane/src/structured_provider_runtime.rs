@@ -437,6 +437,18 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
         false
     }
 
+    /// The exact Hmux generation of the active slot. Never consult a
+    /// launch record when deciding which process can receive a value.
+    fn live_generation<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<
+        'a,
+        Option<crate::workflow_launch::started_hosts::Generation>,
+    > {
+        Box::pin(async { Ok(None) })
+    }
+
     /// The binding of the live Chat runtime of this adapter that runs in this
     /// exact Hmux Session generation. A provider there, and every tool it
     /// starts, carries that Session's `HMUX_*` identity, yet no Agent binds
@@ -933,6 +945,18 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
                 .await
                 .map_err(claude_error)
         })
+    }
+
+    fn live_generation<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<
+        'a,
+        Option<crate::workflow_launch::started_hosts::Generation>,
+    > {
+        Box::pin(
+            async move { Ok(ClaudeStructuredRuntimeManager::live_generation(self, binding).await) },
+        )
     }
 
     fn hosted_binding<'a>(

@@ -160,13 +160,14 @@ describe("dure secret run (#2843)", () => {
     const { call, output, runs } = secretRun({ answer: refusal("team_refused", "not_the_agent") });
     expect(await call(["run", "NPM_TOKEN=npm token", "npm", "publish"])).toBe(1);
     expect(output.stderr).toContain("Only the agent's own shell");
+    expect(output.stderr).toContain("A detached process that left the tree cannot use it.");
     expect(runs).toEqual([]);
   });
 
-  it("an agent whose terminal this backend did not start is told to restart it", async () => {
+  it("an agent without a verified session is told how to restart it", async () => {
     const { call, output, runs } = secretRun({ answer: refusal("team_refused", "started_before") });
     expect(await call(["run", "NPM_TOKEN=npm token", "npm", "publish"])).toBe(1);
-    expect(output.stderr).toContain("This agent's terminal must be restarted to use held passwords.");
+    expect(output.stderr).toContain("Dure could not verify this agent's session. Restart the agent in Chat or its terminal pane and try again.");
     expect(runs).toEqual([]);
   });
 

@@ -187,8 +187,7 @@ impl HmuxWorkflowSessionLauncher {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn started_hosts(&self) -> &started_hosts::StartedHosts {
+    pub(crate) fn started_hosts(&self) -> &Arc<started_hosts::StartedHosts> {
         &self.started
     }
 

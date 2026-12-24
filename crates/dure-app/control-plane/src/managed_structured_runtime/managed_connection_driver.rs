@@ -45,7 +45,10 @@ pub(super) struct RuntimeFiles {
 
 #[derive(Debug)]
 pub(super) enum ManagedConnectionDriverCreateOutcome {
-    Live(Box<SessionDescriptor>),
+    Live(
+        Box<SessionDescriptor>,
+        Option<hmux_client::ProcessDescriptor>,
+    ),
 }
 
 #[derive(Debug)]
@@ -242,9 +245,10 @@ pub(super) async fn create_managed_connection_driver(
         created.receipt().idempotency_key(),
     )
     .map_err(|_| recovery_pending())?;
-    Ok(ManagedConnectionDriverCreateOutcome::Live(Box::new(
-        descriptor,
-    )))
+    Ok(ManagedConnectionDriverCreateOutcome::Live(
+        Box::new(descriptor),
+        created.spawned_host().cloned(),
+    ))
 }
 
 pub(super) async fn wait_for_socket(path: &Path) -> Result<(), Error> {

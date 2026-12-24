@@ -362,6 +362,7 @@ struct ReplacementLineageRuntime {
 /// A Chat runtime that runs one binding in exactly one Hmux Session
 /// generation, whose launch record may name its relay Session, and whose
 /// provider answers for that binding as `activity` says.
+#[derive(Clone)]
 struct HostingChatRuntime {
     session: WorkflowSessionGenerationV1,
     binding: AgentInteractionBindingV1,
@@ -473,6 +474,21 @@ impl structured_provider_runtime::StructuredProviderRuntime for HostingChatRunti
         _binding: &'a AgentInteractionBindingV1,
     ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
         Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
+    }
+
+    fn live_generation<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
+        'a,
+        Option<workflow_launch::started_hosts::Generation>,
+    > {
+        Box::pin(async move {
+            Ok(self
+                .binding
+                .same_runtime_authority(binding)
+                .then(|| workflow_launch::started_hosts::Generation::of(&self.session)))
+        })
     }
 
     fn hosted_binding<'a>(

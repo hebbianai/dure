@@ -13,7 +13,7 @@
 //!
 //! **Who may fetch a held value.** A process that reached this backend over
 //! this computer's socket, as its user, whose parents include the root
-//! process of the named agent's own terminal session as Hmux started it,
+//! process of the named agent's own Hmux session as Hmux started it,
 //! and that names the same name, command and folder the card showed. A
 //! process outside that session is refused whatever agent it names, and so
 //! is one given the same process ID after the one that connected. The
@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 use hmux_client::ProcessDescriptor;
 use tokio::net::UnixStream;
 
-use dure_app::{AgentIdV1, DomainStore as _};
+use dure_app::{AgentIdV1, AgentTimelineStore as _, DomainStore as _};
 use dure_team::ask::{AskResponse, AskState, Question};
 use dure_team::id::{AgentRef, ClientId, ResourceId};
 use serde::de::{Deserializer, Visitor};
@@ -51,6 +51,7 @@ use super::personal_ops::{here, opened, personal_error, withdraw_removed};
 use crate::agent_spawn_parent_claim::{CurrentBinding, current_binding};
 use crate::caller_agent_claim::CallerAgentClaimV1;
 use crate::team::{Decided, Said};
+use crate::workflow_launch::started_hosts::Generation;
 use crate::{BackendDispatchError, ServiceState};
 
 pub(crate) const OPERATION: &str = "team.personal_secret";
@@ -509,30 +510,54 @@ fn descends(process: u32, root: u32, parents: &HashMap<u32, u32>) -> bool {
     false
 }
 
-/// The Hmux Host of the agent's own terminal session, as the runtime this
-/// backend ran started it and named it from the OS. Nothing is read from a
-/// file: a session this backend did not start, such as one from before it
-/// restarted, has none.
+/// Only the active runtime can name the Chat session for this binding.
+/// A recorded relay can populate a session listing but cannot authorize a run.
+async fn chat_generation(state: &ServiceState, agent: &AgentIdV1) -> Option<Generation> {
+    let binding = state
+        .store
+        .agent_interaction_for_agent(agent)
+        .await
+        .ok()??;
+    if binding.agent_id != *agent {
+        return None;
+    }
+    state
+        .structured_runtimes
+        .resolve(&binding.provider_id)?
+        .live_generation(&binding)
+        .await
+        .ok()?
+}
+
+/// The current session selects a proof. Only a Host the backend started for
+/// this agent or received in a verified handover can supply that proof.
 async fn session_root(
     state: &ServiceState,
     agent: &Sender,
 ) -> Result<ProcessDescriptor, &'static str> {
-    let CurrentBinding::Terminal(session) = current_binding(state, &agent.agent_id).await else {
-        return Err("not_in_a_terminal");
+    let generation = match current_binding(state, &agent.agent_id).await {
+        CurrentBinding::Terminal(session) => {
+            let authority = state
+                .store
+                .agent_checkpoint_binding_authority(&agent.agent_id)
+                .await
+                .ok()
+                .flatten()
+                .ok_or("not_in_a_terminal")?;
+            Generation::new(
+                &session.workspace_id,
+                &session.session_id,
+                &authority.host_instance_id,
+                &authority.terminal_epoch,
+            )
+        }
+        CurrentBinding::Chat if cfg!(any(target_os = "linux", target_os = "macos")) => {
+            chat_generation(state, &agent.agent_id)
+                .await
+                .ok_or("started_before")?
+        }
+        _ => return Err("not_in_a_terminal"),
     };
-    let authority = state
-        .store
-        .agent_checkpoint_binding_authority(&agent.agent_id)
-        .await
-        .ok()
-        .flatten()
-        .ok_or("not_in_a_terminal")?;
-    let generation = crate::workflow_launch::started_hosts::Generation::new(
-        &session.workspace_id,
-        &session.session_id,
-        &authority.host_instance_id,
-        &authority.terminal_epoch,
-    );
     state
         .credential_aware_workflow_launcher
         .started_host(agent.agent_id.as_str(), &generation)

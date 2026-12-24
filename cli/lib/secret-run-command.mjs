@@ -44,7 +44,8 @@ environment variable NAME. Only the command gets it.
   or PGPASSWORD, or a script that reads it. Never write the value, or
   "$NAME", in its arguments: your own shell expands "$NAME" first.
 
-Only an agent in a terminal pane runs it, from its own shell.`;
+Run it from the agent's own terminal pane or a local Chat tool shell on
+macOS or Linux. A process that leaves the agent's process tree cannot use it.`;
 
 /** What a refusal of the card's question means, by the host's reason. */
 const NOT_ASKED = {
@@ -61,9 +62,9 @@ const NOT_ASKED = {
 
 /** What the backend refusing the run means, by its reason. */
 const REFUSED = {
-  not_the_agent: "Only the agent's own shell, or a command it starts, runs dure secret run as that agent.",
-  not_in_a_terminal: "dure secret run works for an agent in a terminal pane only, for now.",
-  started_before: "This agent's terminal must be restarted to use held passwords.",
+  not_the_agent: "Only the agent's own shell or a process still in its tree can run this command. A detached process that left the tree cannot use it.",
+  not_in_a_terminal: "This backend requires an agent in a terminal pane. For Chat, update Dure on macOS or Linux.",
+  started_before: "Dure could not verify this agent's session. Restart the agent in Chat or its terminal pane and try again.",
   not_an_agent: "This process runs as no agent of this host's Dure backend.",
   processes_unreadable: "Dure could not read this computer's processes to tell whose shell this is: try again.",
 };
@@ -118,7 +119,7 @@ export async function runSecretCommand(args, {
   }
   const agent = callerClaim(environment);
   if (!agent) {
-    stderr("dure secret run asks the person for an agent: run it from an agent's pane.\n");
+    stderr("dure secret run asks the person for an agent: run it from an agent's pane or its Chat tool shell.\n");
     return 1;
   }
   const backend = await loadBackend();

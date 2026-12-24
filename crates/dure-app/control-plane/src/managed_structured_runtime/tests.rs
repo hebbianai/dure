@@ -1122,6 +1122,27 @@ async fn a_live_chat_runtime_hosts_only_its_exact_session_generation() {
     let activity = manager.source_activity(&binding).await.unwrap();
     assert_eq!(activity.busy_reason(), Some(AgentBusyReason::Working));
     assert_eq!(manager.source_activity(&replaced).await, None);
+    assert_eq!(
+        manager.live_generation(&binding).await,
+        Some(Generation::of(&session))
+    );
+    assert_eq!(manager.live_generation(&replaced).await, None);
+    let descriptor = live_descriptor(&session.session_id, &session.workspace_id);
+    let agent = binding.agent_id.as_str();
+    let host = hmux_client::exact_local_process_generation(std::process::id()).unwrap();
+    let proven_host =
+        |generation: Option<Generation>| manager.started_hosts.of(agent, &generation?);
+    manager
+        .started_hosts
+        .chat_started(&binding, &descriptor, None);
+    assert!(proven_host(manager.live_generation(&binding).await).is_none());
+    manager
+        .started_hosts
+        .chat_started(&binding, &descriptor, Some(host.clone()));
+    assert_eq!(
+        proven_host(manager.live_generation(&binding).await),
+        Some(host)
+    );
 
     assert_eq!(
         manager.hosted_binding(&session).await,
@@ -1134,6 +1155,7 @@ async fn a_live_chat_runtime_hosts_only_its_exact_session_generation() {
     elsewhere.workspace_id = "workspace-elsewhere".into();
     assert_eq!(manager.hosted_binding(&elsewhere).await, None);
     let busy = slot.lock().await;
+    assert_eq!(manager.live_generation(&binding).await, None);
     assert_eq!(
         manager.hosted_binding(&session).await,
         None,
@@ -1151,6 +1173,9 @@ async fn a_live_chat_runtime_hosts_only_its_exact_session_generation() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(manager.source_activity(&binding).await, None);
+    assert_eq!(manager.live_generation(&binding).await, None);
+    assert!(slot.lock().await.is_some());
+    assert!(proven_host(manager.live_generation(&binding).await).is_none());
 }
 
 #[tokio::test]

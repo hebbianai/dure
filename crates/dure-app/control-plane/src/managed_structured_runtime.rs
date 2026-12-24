@@ -41,6 +41,7 @@ use crate::structured_provider_runtime::{
     replacement_provider_conversation_ref, runs_session_generation,
     transition_owns_structured_source,
 };
+use crate::workflow_launch::started_hosts::{Generation, StartedHosts};
 
 use crate::managed_provider_connection::{
     AttachLogin, AttachedProviderConnection, ManagedProviderConnection, running_provider_answered,
@@ -150,6 +151,7 @@ where
         + ProviderCredentialProfileStore
         + 'static,
 {
+    started_hosts: Arc<StartedHosts>,
     slots: Arc<Mutex<BTreeMap<AgentInteractionSessionIdV1, RuntimeSlot>>>,
     /// Set once this backend has begun to end, and never cleared: from
     /// then on a connection's end leaves its provider to the next backend.
@@ -178,6 +180,7 @@ where
         store: Arc<S>,
     ) -> Self {
         Self {
+            started_hosts: Arc::default(),
             slots: Arc::new(Mutex::new(BTreeMap::new())),
             ending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             configuration,
@@ -187,6 +190,11 @@ where
             store,
             launch_failures: Arc::default(),
         }
+    }
+
+    pub(crate) fn with_started_hosts(mut self, hosts: Arc<StartedHosts>) -> Self {
+        self.started_hosts = hosts;
+        self
     }
 
     /// Counts a new runtime of `binding`'s conversation that failed to start,
@@ -756,7 +764,7 @@ where
                         started = false;
                         let prepared = self.launch_credential(&binding, credential).await?;
                         (
-                            ManagedConnectionDriverCreateOutcome::Live(descriptor),
+                            ManagedConnectionDriverCreateOutcome::Live(descriptor, None),
                             prepared,
                         )
                     }
@@ -796,9 +804,8 @@ where
             }
         };
         let expected_home = prepared_credential.expected_home;
-        let descriptor = match created {
-            ManagedConnectionDriverCreateOutcome::Live(descriptor) => *descriptor,
-        };
+        let ManagedConnectionDriverCreateOutcome::Live(descriptor, spawned_host) = created;
+        let descriptor = *descriptor;
         // A tokio instant, as the running provider's patience is
         // (`running_provider_answered`).
         let attach_began = tokio::time::Instant::now();
@@ -913,6 +920,8 @@ where
                 );
             }
         };
+        self.started_hosts
+            .chat_started(&binding, &descriptor, spawned_host);
         *active = Some(ActiveManagedRuntime {
             binding: binding.clone(),
             cwd,
@@ -1649,6 +1658,24 @@ where
         {
             slots.remove(&binding.interaction_session_id);
         }
+    }
+
+    pub(crate) async fn live_generation(
+        &self,
+        binding: &AgentInteractionBindingV1,
+    ) -> Option<Generation> {
+        let slot = self
+            .slots
+            .lock()
+            .await
+            .get(&binding.interaction_session_id)
+            .cloned()?;
+        let active = slot.try_lock().ok()?;
+        let runtime = active.as_ref()?;
+        if !runtime.binding.same_runtime_authority(binding) || !runtime.bridge.is_connected() {
+            return None;
+        }
+        Some(Generation::from_descriptor(&runtime.descriptor))
     }
 
     /// The binding of this manager's live runtime that runs in this exact

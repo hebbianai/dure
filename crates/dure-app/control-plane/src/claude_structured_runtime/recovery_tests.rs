@@ -224,6 +224,8 @@ async fn active_reopen_attempts_recovery_without_reusing_an_unproved_host_receip
         manager.hosted_binding(&relay_generation).await,
         Some(stale.clone())
     );
+    // The session listing can still name it, but no live Query backs it.
+    assert_eq!(manager.live_generation(&stale).await, None);
     let mut successor = relay_generation.clone();
     successor.terminal_epoch = "terminal-successor".into();
     assert_eq!(manager.hosted_binding(&successor).await, None);
