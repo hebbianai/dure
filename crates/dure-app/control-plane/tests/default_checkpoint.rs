@@ -29,6 +29,8 @@ mod killed_backend;
 mod launch_features;
 #[path = "default_checkpoint/launch_umask.rs"]
 mod launch_umask;
+#[path = "default_checkpoint/lock_holders.rs"]
+mod lock_holders;
 #[path = "default_checkpoint/previous_backend.rs"]
 mod previous_backend;
 #[path = "default_checkpoint/provider_sign_in.rs"]
@@ -1022,9 +1024,54 @@ fn assert_service_locks_stably_released(root: &Path) {
         }
         assert!(
             Instant::now() < deadline,
-            "service locks remained held: {locked:?}"
+            "service locks remained held: {locked:?}\n{}",
+            locked
+                .iter()
+                .map(|generation| {
+                    let lock = root.join(format!("backend/service.{generation}.lock"));
+                    lock_holders::lock_holders(&lock)
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
         );
         thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_service_lock_that_stays_held_names_the_process_that_holds_it() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
+    fs::create_dir(root.join("backend")).unwrap();
+    let lock = fs::File::create(root.join("backend/service.held.lock")).unwrap();
+    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+    // It inherits the lock as its input, and keeps it once this test's own
+    // copy is closed.
+    let mut holder = Command::new("sleep")
+        .arg("61")
+        .stdin(Stdio::from(lock))
+        .spawn()
+        .unwrap();
+
+    let failure = std::panic::catch_unwind(|| assert_service_locks_stably_released(root));
+    holder.kill().unwrap();
+    holder.wait().unwrap();
+
+    let failure = failure.unwrap_err();
+    let failure = failure.downcast_ref::<String>().unwrap();
+    assert!(
+        failure.starts_with("service locks remained held: [\"held\"]"),
+        "{failure}"
+    );
+    let named = failure
+        .lines()
+        .find(|line| line.ends_with("sleep 61"))
+        .unwrap_or_else(|| panic!("{failure}"));
+    for id in [holder.id(), std::process::id()] {
+        assert!(
+            named.split_whitespace().any(|word| word == id.to_string()),
+            "{failure}"
+        );
     }
 }
 
