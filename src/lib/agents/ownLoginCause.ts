@@ -31,7 +31,7 @@ const CHECKS: ReadonlyMap<string, string> = new Map([
 	["credential_overlay_home_unreadable", "agents.accountCheck.homeUnreadable"],
 	["credential_overlay_unwritable", "agents.accountCheck.unwritable"],
 	["provider_account_login_exposed", "agents.accountCheck.loginExposed"],
-	["provider_account_login_untrusted", "agents.accountCheck.loginUntrusted"],
+	["provider_account_login_untrusted", "agents.accountCheck.signInFile"],
 	["provider_account_login_unreadable", "agents.accountCheck.loginUnreadable"],
 	["credential_file_untrusted", "agents.accountCheck.signInFile"],
 ]);
@@ -42,14 +42,20 @@ const CHECKS: ReadonlyMap<string, string> = new Map([
 function causeOf(failure: unknown, check?: unknown): string | undefined {
 	if (typeof failure !== "string" || !AGENT_LOGIN_FAILURES.includes(failure))
 		return undefined;
+	const words = CHECKS.get(wordedCheck(failure, check) ?? "");
+	return words
+		? t("agents.runtime.keptLogin.check", { check: t(words) })
+		: t(CAUSES[failure]);
+}
+
+/** The check `causeOf` words for `failure`: only a login that can't be used
+ * names one, and only one this app words. */
+function wordedCheck(failure: string, check: unknown): string | undefined {
 	const known =
 		failure === "managed_provider_credential_unavailable"
 			? preparationCheck(check)
 			: undefined;
-	const words = known && CHECKS.get(known);
-	return words
-		? t("agents.runtime.keptLogin.check", { check: t(words) })
-		: t(CAUSES[failure]);
+	return known && CHECKS.has(known) ? known : undefined;
 }
 
 /** Why a stop kept the session, when it was the session's own login: the
@@ -95,17 +101,20 @@ export function ownLoginCause(
  * account again when that clears it, which reads that login anew. A Resume
  * doesn't by itself: what was added under the account may be another
  * account. A login that can't be used names the check of its account's
- * folder that failed, `reasonCheck`, when the backend names one. Undefined
- * for any other reason, which reads as before. */
+ * folder that failed, `reasonCheck`, when the backend names one, and
+ * returns it as `check`. Undefined for any other reason, which reads as
+ * before. */
 export function resumeLoginRefusal(
 	reasonCode: unknown,
 	reasonCheck?: unknown,
-): { failure: string; message: string } | undefined {
+): { failure: string; message: string; check?: string } | undefined {
 	const failure = resumeLoginFailure(reasonCode);
 	const reason = causeOf(failure, reasonCheck);
 	if (!failure || !reason) return undefined;
+	const check = wordedCheck(failure, reasonCheck);
 	return {
 		failure,
+		...(check && { check }),
 		message: clearsBySwitchingAgain(failure)
 			? t("agents.chat.resumeLoginChanged", { reason })
 			: reason,

@@ -326,7 +326,6 @@ export const agents: Record<string, string> = {
 	"agents.accountCheck.homeUnreadable": "El archivo de configuración del propio proveedor tiene un error. Corrige ese archivo y vuelve a intentarlo.",
 	"agents.accountCheck.unwritable": "Dure no pudo escribir sus archivos de configuración. Libera espacio en el disco o permite que el usuario con el que Dure se ejecuta allí escriba en la carpeta de la cuenta, y vuelve a intentarlo.",
 	"agents.accountCheck.loginExposed": "Otros usuarios de ese equipo pueden leer su inicio de sesión. Vuelve a iniciar sesión en la cuenta y vuelve a intentarlo.",
-	"agents.accountCheck.loginUntrusted": "Su inicio de sesión es un enlace u otro archivo que no es privado del usuario con el que Dure se ejecuta allí. Quita la cuenta, agrégala de nuevo y vuelve a intentarlo.",
 	"agents.accountCheck.loginUnreadable": "Dure no pudo comprobar que su inicio de sesión es privado. Comprueba que el usuario con el que Dure se ejecuta allí puede leer la carpeta de la cuenta y vuelve a intentarlo.",
 	"agents.accountCheck.signInFile": "Su archivo de inicio de sesión es un enlace u otro archivo que no es privado del usuario con el que Dure se ejecuta allí. Agrega la cuenta de nuevo con otro nombre, inicia sesión y vuelve a intentarlo.",
 	"agents.runtime.sourceKeptLogin": "{reason} No se cambió nada y el agente sigue ejecutándose como estaba.",

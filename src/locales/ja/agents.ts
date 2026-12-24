@@ -327,7 +327,6 @@ export const agents: Record<string, string> = {
 	"agents.accountCheck.homeUnreadable": "プロバイダー自身の設定ファイルに誤りがあります。そのファイルを直してから、もう一度お試しください。",
 	"agents.accountCheck.unwritable": "Dure は設定ファイルを書き込めませんでした。ディスクの空きを増やすか、そこで Dure が動いているユーザーがアカウントのフォルダーに書き込めるようにしてから、もう一度お試しください。",
 	"agents.accountCheck.loginExposed": "そのコンピューターの他のユーザーがサインイン情報を読めます。アカウントにもう一度サインインしてから、もう一度お試しください。",
-	"agents.accountCheck.loginUntrusted": "サインイン情報が、リンクなど、そこで Dure が動いているユーザー専用ではないファイルです。アカウントを削除して追加し直してから、もう一度お試しください。",
 	"agents.accountCheck.loginUnreadable": "Dure はサインイン情報が非公開であることを確認できませんでした。そこで Dure が動いているユーザーがアカウントのフォルダーを読めるか確認してから、もう一度お試しください。",
 	"agents.accountCheck.signInFile": "サインイン情報のファイルが、リンクなど、そこで Dure が動いているユーザー専用ではないファイルです。別の名前でアカウントを追加し直してサインインしてから、もう一度お試しください。",
 	"agents.runtime.sourceKeptLogin": "{reason}何も変更されておらず、エージェントはそのまま動き続けます。",

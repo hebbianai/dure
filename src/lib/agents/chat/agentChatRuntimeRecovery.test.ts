@@ -391,6 +391,7 @@ describe("resumeExitedProvider", () => {
 						check: t("agents.accountCheck.unwritable"),
 					}),
 					loginFailure: "managed_provider_credential_unavailable",
+					check: "credential_overlay_unwritable",
 				},
 			});
 			expect(resumeChoosesAccountAgain(current())).toBe(false);

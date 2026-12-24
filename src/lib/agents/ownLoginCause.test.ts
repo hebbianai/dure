@@ -128,15 +128,28 @@ describe("a failed check of the account's folder", () => {
 				check,
 			).toBe(sentence);
 		}
-		// The folder's own entries are one cause, whatever their kind.
-		expect(new Set(words).size).toBe(checks.length - 1);
+		// The folder's own entries are one cause, whatever their kind, and so
+		// is a sign-in that isn't private, with one fix.
+		expect(new Set(words).size).toBe(checks.length - 2);
+		for (const linked of [
+			"provider_account_login_untrusted",
+			"credential_file_untrusted",
+		]) {
+			expect(ownLoginCause(UNAVAILABLE, undefined, linked), linked).toBe(
+				t("agents.runtime.keptLogin.check", {
+					check: t("agents.accountCheck.signInFile"),
+				}),
+			);
+			expect(
+				resumeLoginRefusal("managed_provider_credential_unavailable", linked)
+					?.check,
+				linked,
+			).toBe(linked);
+		}
+		// No check named, none returned.
 		expect(
-			ownLoginCause(UNAVAILABLE, undefined, "provider_account_login_untrusted"),
-		).toBe(
-			t("agents.runtime.keptLogin.check", {
-				check: t("agents.accountCheck.loginUntrusted"),
-			}),
-		);
+			resumeLoginRefusal("managed_provider_credential_unavailable", "toString"),
+		).not.toHaveProperty("check");
 	});
 
 	it("reads a check it doesn't know, or another failure's, as before", () => {

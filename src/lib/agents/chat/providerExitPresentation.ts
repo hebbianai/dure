@@ -52,10 +52,14 @@ export function presentProviderExit(
 	// A Resume answers only the exit it was asked for.
 	const answered = resume?.exitItemId === exit.itemId ? resume : undefined;
 	const presentation = RESUME_PRESENTATION[answered?.state ?? "idle"];
+	// A refusal that names the failed check of the account's folder says
+	// what to do in full, so its code isn't shown under it (#2662).
 	const refusal =
-		answered?.state === "failed"
-			? presentBackendRefusal(answered.refusal)
-			: undefined;
+		answered?.state !== "failed"
+			? undefined
+			: answered.refusal.check
+				? { message: answered.refusal.message }
+				: presentBackendRefusal(answered.refusal);
 	return {
 		ended: {
 			message: t("agents.chat.providerExited"),

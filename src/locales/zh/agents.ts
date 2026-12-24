@@ -327,7 +327,6 @@ export const agents: Record<string, string> = {
 	"agents.accountCheck.homeUnreadable": "提供方自己的设置文件有错误。请修正该文件，然后重试。",
 	"agents.accountCheck.unwritable": "Dure 无法写入它的设置文件。请释放一些磁盘空间，或允许 Dure 在那里运行所用的用户写入该账户的文件夹，然后重试。",
 	"agents.accountCheck.loginExposed": "那台电脑上的其他用户可以读取它的登录信息。请重新登录该账户，然后重试。",
-	"agents.accountCheck.loginUntrusted": "它的登录信息是一个链接，或其他并非 Dure 在那里运行所用用户私有的文件。请移除该账户并重新添加，然后重试。",
 	"agents.accountCheck.loginUnreadable": "Dure 无法确认它的登录信息是私有的。请确认 Dure 在那里运行所用的用户能读取该账户的文件夹，然后重试。",
 	"agents.accountCheck.signInFile": "它的登录信息文件是一个链接，或其他并非 Dure 在那里运行所用用户私有的文件。请用另一个名称重新添加该账户并登录，然后重试。",
 	"agents.runtime.sourceKeptLogin": "{reason}未做任何更改，代理会照原样继续运行。",

@@ -326,7 +326,6 @@ export const agents: Record<string, string> = {
 	"agents.accountCheck.homeUnreadable": "Le fichier de réglages du fournisseur lui-même contient une erreur. Corrigez ce fichier, puis réessayez.",
 	"agents.accountCheck.unwritable": "Dure n’a pas pu écrire ses fichiers de réglages. Libérez de l’espace disque ou laissez l’utilisateur sous lequel Dure s’y exécute écrire dans le dossier du compte, puis réessayez.",
 	"agents.accountCheck.loginExposed": "D’autres utilisateurs de cet ordinateur peuvent lire sa connexion. Reconnectez-vous au compte, puis réessayez.",
-	"agents.accountCheck.loginUntrusted": "Sa connexion est un lien ou un autre fichier qui n’est pas privé pour l’utilisateur sous lequel Dure s’y exécute. Supprimez le compte et ajoutez-le à nouveau, puis réessayez.",
 	"agents.accountCheck.loginUnreadable": "Dure n’a pas pu vérifier que sa connexion est privée. Vérifiez que l’utilisateur sous lequel Dure s’y exécute peut lire le dossier du compte, puis réessayez.",
 	"agents.accountCheck.signInFile": "Son fichier de connexion est un lien ou un autre fichier qui n’est pas privé pour l’utilisateur sous lequel Dure s’y exécute. Ajoutez à nouveau le compte sous un autre nom, connectez-vous, puis réessayez.",
 	"agents.runtime.sourceKeptLogin": "{reason} Rien n’a été modifié et l’agent continue de s’exécuter comme avant.",

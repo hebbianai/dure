@@ -326,7 +326,6 @@ export const agents: Record<string, string> = {
 	"agents.accountCheck.homeUnreadable": "프로바이더 자체 설정 파일에 오류가 있습니다. 그 파일을 고친 뒤 다시 시도하세요.",
 	"agents.accountCheck.unwritable": "Dure가 설정 파일을 쓰지 못했습니다. 디스크 공간을 확보하거나 그곳에서 Dure가 실행되는 사용자가 계정 폴더에 쓸 수 있게 한 뒤 다시 시도하세요.",
 	"agents.accountCheck.loginExposed": "그 컴퓨터의 다른 사용자가 로그인 정보를 읽을 수 있습니다. 계정에 다시 로그인한 뒤 다시 시도하세요.",
-	"agents.accountCheck.loginUntrusted": "로그인 정보가 링크 등, 그곳에서 Dure가 실행되는 사용자만의 파일이 아닙니다. 계정을 제거하고 다시 추가한 뒤 다시 시도하세요.",
 	"agents.accountCheck.loginUnreadable": "Dure가 로그인 정보가 비공개인지 확인하지 못했습니다. 그곳에서 Dure가 실행되는 사용자가 계정 폴더를 읽을 수 있는지 확인한 뒤 다시 시도하세요.",
 	"agents.accountCheck.signInFile": "로그인 정보 파일이 링크 등, 그곳에서 Dure가 실행되는 사용자만의 파일이 아닙니다. 다른 이름으로 계정을 다시 추가하고 로그인한 뒤 다시 시도하세요.",
 	"agents.runtime.sourceKeptLogin": "{reason} 아무것도 바뀌지 않았고, 에이전트는 그대로 계속 실행됩니다.",

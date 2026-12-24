@@ -113,7 +113,12 @@ function refusalOf(error: unknown): AgentChatRefusal {
 		error.details?.reasonCheck,
 	);
 	return login
-		? { code: error.code, message: login.message, loginFailure: login.failure }
+		? {
+				code: error.code,
+				message: login.message,
+				loginFailure: login.failure,
+				...(login.check && { check: login.check }),
+			}
 		: { code: error.code, message };
 }
 
