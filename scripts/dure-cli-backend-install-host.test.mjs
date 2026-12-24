@@ -357,6 +357,8 @@ function hostHome(root, { system = "running", allowLingering = true, killUserPro
   mkdirSync(home);
   fakeSystemd(home, { system, allowLingering, killUserProcesses });
   if (!HAS_FLOCK) writeFileSync(join(home, "bin", "flock"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  // The rests between activation tries, recorded instead of spent.
+  writeFileSync(join(home, "bin", "sleep"), '#!/bin/sh\necho "$*" >> "$HOME/rests"\n', { mode: 0o755 });
   return home;
 }
 
@@ -702,8 +704,9 @@ describe("the host scripts under a real shell", () => {
 
     expect(installed.status, installed.stderr.toString()).toBe(0);
     expect(readFileSync(join(home, "activate-tries"), "utf8").split("\n").filter(Boolean)).toHaveLength(3);
+    expect(readFileSync(join(home, "rests"), "utf8")).toBe("3\n".repeat(2));
     expect(installedBuild(hostSteps(installed.stdout).steps)).toMatchObject({ current: true });
-  }, 30_000);
+  });
 
   it("gives up after its last try, and the failure rolls back", () => {
     const root = scratch("dure-backend-install-sh-");
@@ -718,7 +721,8 @@ describe("the host scripts under a real shell", () => {
     expect(stepRollsBack(last)).toBe(true);
     expect(steps.get("activate").join("\n").trim()).toBe('{"error":{"code":"recovering"}}');
     expect(readFileSync(join(home, "activate-tries"), "utf8").split("\n").filter(Boolean)).toHaveLength(10);
-  }, 60_000);
+    expect(readFileSync(join(home, "rests"), "utf8")).toBe("3\n".repeat(9));
+  });
 
   it.skipIf(!HAS_FLOCK)("refuses at once while another computer installs there", async () => {
     const root = scratch("dure-backend-install-sh-");

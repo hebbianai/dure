@@ -16,23 +16,24 @@ const NOTHING_MOVED = "Nothing was stopped or moved.";
 const STALE_PLAN = "The session or the destination changed since this move was previewed, so the plan no longer " +
   "matches them. Nothing was stopped or moved. Preview the move again.";
 
-/** A move the backend can't make, in words with what to do next, by the
- * contract's closed list (#2662). An Agent ID in them reads as the person's
+/** A move the backend can't make, by the contract's closed list: its cause,
+ * that nothing was stopped or moved, then what to do (#2662). An Agent ID in them reads as the person's
  * selector (`namedMessage`). */
 const CANNOT_MOVE = {
-  already_there: () => "The agent is already in that project.",
-  project_not_registered: ({ projectId, backend }) => "That project isn't registered on this backend: register " +
-    `its folder there with dure projects register ${projectId} --path <absolute-path> --backend ${backend.profile.id}, ` +
-    "then preview the move again.",
-  history_unavailable: () => "Dure can't find this conversation's saved history, so it can't continue in another " +
-    "project. A new conversation has none until it has answered once.",
-  kind_unsupported: () => "This kind of conversation can't move to another project yet: start a new agent there " +
-    "instead.",
-  version_unsupported: () => "Dure could not verify a safe provider version. Claude Terminal project moves " +
-    "currently require Claude Code 2.1.223–2.1.284; newer versions may attach a background session in its original " +
-    "folder.",
-  source_changing: ({ agentId }) => "The agent's session is changing, waiting to be resumed, or was closed, so it " +
-    `can't move now. See which with dure runs show ${agentId}, then preview the move again.`,
+  already_there: () => "The agent is already in that project, so nothing was stopped or moved.",
+  project_not_registered: ({ projectId, backend }) => "That project isn't registered on this backend, so nothing " +
+    `was stopped or moved. Register its folder there with dure projects register ${projectId} --path ` +
+    `<absolute-path> --backend ${backend.profile.id}, then preview the move again.`,
+  history_unavailable: () => "Dure can't find this conversation's saved history, so nothing was stopped or " +
+    "moved. If it's new, move it once it has answered.",
+  kind_unsupported: () => "This kind of conversation can't move to another project yet, so nothing was stopped " +
+    "or moved. Start a new agent there instead.",
+  version_unsupported: () => "Dure could not verify a safe provider version, so nothing was stopped or moved. " +
+    "Claude Terminal project moves currently require Claude Code 2.1.223–2.1.284; newer versions may attach a " +
+    "background session in its original folder.",
+  source_changing: ({ agentId }) => "The agent's session is changing, stopping, waiting to be resumed, or " +
+    "being removed, so nothing was stopped or moved. See where it stands with dure runs show " +
+    `${agentId}, then preview the move again.`,
 };
 const cannotMoveReason = (failure, move) =>
   CANNOT_MOVE[agentProjectMoveRefusal(failure.remoteCode ?? failure.code)]?.(move);
@@ -69,7 +70,7 @@ async function checkedApply(prepared, failure, { backend, requestBackend }) {
     const cannot = cannotMoveReason(failure, { ...prepared, backend });
     return { ...prepared, ok: false, state: "refused", execution: "refused",
       error: { ...failure, message: ownLoginReason(failure)
-        ? withOwnLoginGuidance(failure, NOTHING_MOVED).message : `${cannot ?? reason} ${NOTHING_MOVED}` },
+        ? withOwnLoginGuidance(failure, NOTHING_MOVED).message : cannot ?? `${reason} ${NOTHING_MOVED}` },
       ...(cannot ? { continuation: { preview: previewAgain(prepared, backend) } } : {}) };
   }
   // Only a login that comes back lets an admitted move finish by itself.
@@ -138,7 +139,7 @@ export async function collectAgentProjectMove({ agentId, projectId, projectSelec
     if (!prepared) {
       const reason = cannotMoveReason(failure, { ...base, backend });
       return { ...base, ok: false, state: "refused",
-        error: reason ? { ...failure, message: `${reason} ${NOTHING_MOVED}` }
+        error: reason ? { ...failure, message: reason }
           : withOwnLoginGuidance(withSourceBusyGuidance(failure, undefined, undefined, "retry", NOTHING_MOVED),
             NOTHING_MOVED) };
     }

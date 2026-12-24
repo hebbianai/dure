@@ -89,12 +89,17 @@ async function trackedInput(call, tracking) {
  * A reader of one tracked Chat input for `dure wait --message`: each call
  * reports `{ receipt }` with its state now (see chatInputOutcome). It
  * reads the timeline to its end, and remembers where, so each call reads
- * only newer rows.
+ * only newer rows while following the same input ID.
  */
 export function chatInputObserver(tracking, {
   requestBackend = performBackendProfileRequest, now = Date.now, listSessions = collectFilteredSessionQuery,
 } = {}) {
-  let cursor = tracking.cursor;
+  let cursor;
+  let lastStart;
+  let turn;
+  const turnFor = (inputId, turnId) => ({
+    inputId, turnId, prompt: lastStart?.turnId === turnId ? lastStart?.clientMessageId : inputId,
+  });
   let promptState;
   let turnEnd;
   let reachedAtMs;
@@ -126,8 +131,18 @@ export function chatInputObserver(tracking, {
     }
     const { inputId, found } = tracked;
     const { receipt } = found;
+    // A refusal can queue a fallback while reading the previous ID. Its
+    // prompt and end may already be behind the cursor when we switch.
+    if (turn?.inputId !== inputId) {
+      cursor = tracking.cursor;
+      lastStart = tracking.runningTurn;
+      turn = turnFor(inputId, receipt?.intent?.turnId);
+      promptState = undefined;
+      turnEnd = undefined;
+      reachedAtMs = undefined;
+    }
     const report = (state, details = {}) => ({ receipt: { kind: "chat_input", agentId: tracking.agentId,
-      interactionSessionId: tracking.interactionSessionId, inputId, turnId: receipt?.intent?.turnId ?? null, state,
+      interactionSessionId: tracking.interactionSessionId, inputId, turnId: turn.turnId ?? null, state,
       ...details } });
     if (found.kind === "queued" && receipt?.state === "queued") {
       return report("queued", await loginWait({ backend, deadlineMs, signal }));
@@ -142,8 +157,6 @@ export function chatInputObserver(tracking, {
     // What the timeline says of the prompt and its turn since the tracked
     // cursor. A provider names the end of a turn by the turn's own prompt:
     // the input itself, unless it was steered into the turn running then.
-    const { turnId } = receipt.intent;
-    const turnPrompt = turnId === tracking.runningTurn?.turnId ? tracking.runningTurn.clientMessageId : inputId;
     let activeTurn;
     for (;;) {
       const read = (await call(READ, {
@@ -156,9 +169,18 @@ export function chatInputObserver(tracking, {
       }
       for (const row of read.page.rows) {
         const { item } = row;
+        // The user row names the steer target, which may have started
+        // after send. Its provider names the end by the original prompt.
+        if (item?.body?.type === "lifecycle" && item.body.state === "turn_started") {
+          lastStart = { turnId: item.turnId, clientMessageId: item.clientMessageId };
+        }
+        if (item?.clientMessageId === inputId && item.body?.type === "message" && item.body.role === "user" &&
+            isDureDomainIdV1(item.turnId)) {
+          turn = turnFor(inputId, item.turnId);
+        }
         if (item?.clientMessageId === inputId && item.body?.type === "provider_evidence" &&
             item.body.kind === "prompt_state") promptState = item.body.value?.state;
-        if ((item?.turnId === turnId || item?.clientMessageId === turnPrompt) && item.body?.type === "lifecycle" &&
+        if ((item?.turnId === turn.turnId || item?.clientMessageId === turn.prompt) && item.body?.type === "lifecycle" &&
             TURN_ENDS.has(item.body.state)) turnEnd = item.body.state;
         cursor = row.cursor;
       }
@@ -167,10 +189,20 @@ export function chatInputObserver(tracking, {
     }
     if (promptState === "started") return report("taken_up");
     if (promptState === "canceled") return report("dropped", { reason: "provider_dropped" });
+    // A dispatched steer is journaled before the provider takes it. Until
+    // inspection confirms the target turn, silence cannot prove acceptance.
+    // A refusal may have queued its fallback since the first lookup.
+    if (found.kind === "queued" && turn.turnId !== receipt.intent.turnId && promptState !== "waiting") {
+      const latest = await trackedInput(call, tracking);
+      if (latest?.inputId !== inputId) return report("reaching");
+      if (latest.found.receipt?.intent?.turnId !== turn.turnId) {
+        return report(turnEnd || activeTurn?.turnId !== turn.turnId ? "uncertain" : "reaching");
+      }
+    }
     // A prompt whose turn ended waits for nothing (agent-prompt-take-up.mjs):
     // a turn completes only once its provider took up every prompt it held,
     // and one that failed or stopped says nothing more of them.
-    if (turnEnd || activeTurn?.turnId !== turnId) {
+    if (turnEnd || activeTurn?.turnId !== turn.turnId) {
       return turnEnd === "turn_completed" && promptState !== "waiting" ? report("taken_up")
         : report("turn_ended", { turnEnd: turnEnd ?? null });
     }

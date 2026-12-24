@@ -207,12 +207,33 @@ else{
 }
 `;
 
-const fakeGit = `#!/usr/bin/env node
+// Both of the repository's URLs reach the fixture's bare remote.
+const remotes = [
+  "https://github.com/hebbianai/dure.git",
+  "git@github.com:hebbianai/dure.git",
+];
+
+// A release command calls git about forty times, and starting Node for each took
+// most of the tests' time. Only what a test reads back goes through the recorder:
+// a push, and any call that received the tag deploy key.
+const fakeGit = `#!/bin/sh
+record=$RELEASE_TAG_KEY
+for arg do [ "$arg" != push ] || record=push; done
+[ -z "$record" ] || exec "$(dirname "$0")/record-git" "$@"
+for arg do
+  shift
+  case "$arg" in ${remotes.join("|")}) arg=$RELEASE_TEST_BARE ;; esac
+  set -- "$@" "$arg"
+done
+exec /usr/bin/git "$@"
+`;
+
+const recordGit = `#!/usr/bin/env node
 const cp=require('node:child_process');
 const fs=require('node:fs');
-// Both of the repository's URLs reach the fixture's bare remote. A push records
-// which credential it carried, and whether the deploy key was on disk then.
-const remotes=['https://github.com/hebbianai/dure.git','git@github.com:hebbianai/dure.git'];
+// A push records which credential it carried, and whether the deploy key was on
+// disk then.
+const remotes=${JSON.stringify(remotes)};
 const given=process.argv.slice(2);
 // Records any git child that received the tag deploy key in its environment.
 if(process.env.RELEASE_TAG_KEY)fs.appendFileSync(process.env.RELEASE_TEST_LEAKS,JSON.stringify(['git',...given.slice(0,2)])+'\\n');
@@ -421,6 +442,7 @@ export function createPublicReleaseFixture({ remoteVersion = true, linux = false
   for (const [name, contents] of [
     ["gh", fakeGh],
     ["git", fakeGit],
+    ["record-git", recordGit],
     ["curl", fakeCurl],
   ])
     fs.writeFileSync(path.join(bin, name), contents, { mode: 0o700 });
