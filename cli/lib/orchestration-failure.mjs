@@ -1,4 +1,22 @@
 import { backendTransportErrorReport } from "./backend-transport.mjs";
+import { backendRefusalCode } from "./backend-transport-error.mjs";
+
+function hostObservationPending(error) {
+  return backendRefusalCode(error) === "orchestration_session_unavailable" &&
+    ["hmux_descriptor_timeout", "hmux_descriptor_unavailable"].includes(error.details.reasonCode);
+}
+
+function sessionBindingMissing(error) {
+  return backendRefusalCode(error) === "orchestration_generation_conflict" &&
+    error.details.reasonCode === "session_agent_binding_missing";
+}
+
+// On first launch the provider can observe a live Host before the Agent
+// has bound it. Only its own start hook waits for that particular binding.
+export function sessionStartPending(error, method) {
+  return (hostObservationPending(error) && error.details.disposition === "retry_same") ||
+    (method === "run.create" && sessionBindingMissing(error) && error.details.disposition === "stale_generation");
+}
 
 // Only derive guidance from known codes. Backend messages may contain private
 // paths or provider output and must not be copied into CLI/MCP responses.
@@ -41,8 +59,7 @@ export function orchestrationFailureDetail(error) {
       "If it is a destination Session, resolve that Agent's current Session before sending. " +
       "Retrying from this generation cannot succeed." };
   }
-  if (detail.remoteCode === "orchestration_generation_conflict" &&
-      detail.reasonCode === "session_agent_binding_missing") {
+  if (sessionBindingMissing(error)) {
     return { ...detail, message:
       "This managed Session is live, but no Dure Agent binds it as its current Session, so it " +
       "cannot report through orchestration. If the Agent was just restarted or switched accounts, " +
@@ -66,16 +83,12 @@ export function orchestrationFailureDetail(error) {
   }
   if (detail.remoteCode !== "orchestration_session_unavailable") return detail;
   let message;
-  switch (detail.reasonCode) {
-    case "hmux_runtime_identity_changed":
-      message = "The backend's Hmux runtime changed after startup. Restart the Dure app that owns this backend, reconnect the orchestration tools, then retry the same context lookup.";
-      break;
-    case "hmux_descriptor_timeout":
-    case "hmux_descriptor_unavailable":
-      message = "The backend could not observe the managed session. Retry the same context lookup after connectivity recovers; do not reset the Dispatch or create another Run.";
-      break;
-    default:
-      message = "The backend could not validate the session observation. Run dure diagnostics --json and include this reason code in feedback if it persists; do not reset the Dispatch or create another Run.";
+  if (detail.reasonCode === "hmux_runtime_identity_changed") {
+    message = "The backend's Hmux runtime changed after startup. Restart the Dure app that owns this backend, reconnect the orchestration tools, then retry the same context lookup.";
+  } else if (hostObservationPending(error)) {
+    message = "The backend could not observe the managed session. Retry the same context lookup after connectivity recovers; do not reset the Dispatch or create another Run.";
+  } else {
+    message = "The backend could not validate the session observation. Run dure diagnostics --json and include this reason code in feedback if it persists; do not reset the Dispatch or create another Run.";
   }
   return { ...detail, message };
 }
