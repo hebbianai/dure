@@ -1244,7 +1244,11 @@ describe("public CI workflow wiring", () => {
     expect(job.strategy["fail-fast"]).toBe(false);
     expect(job.steps.at(-1)).toEqual({
       name: "Test app core",
-      env: { CARGO_INCREMENTAL: "0" },
+      env: {
+        CARGO_INCREMENTAL: "0",
+        // Only the parts that link the control plane need the members optimized.
+        CARGO_PROFILE_DEV_OPT_LEVEL: "${{ matrix.part == 'tests' && '0' || 's' }}",
+      },
       run: "pnpm app:verify:${{ matrix.part }}",
     });
     expect(parts).toEqual(["tests", "control-plane", "backends", "backend-replacement", "backend-links"]);
