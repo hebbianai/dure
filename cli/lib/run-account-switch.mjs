@@ -116,6 +116,12 @@ export async function collectRunAccountSwitch({
     conversationId: closed ? null : recorded, execution: "not_requested",
     ...(sourceState ? { source: sourceState } : {}) };
   const failure = (code, message) => ({ ...base, ok: false, error: { code, message } });
+  const stale = () => failure("account_switch_source_unavailable",
+    "The pending switch changed since the preview. Run the same command again to see what it does now.\n" +
+    `Preview: ${runCommandLine({ selector: run.agentId, backendId: backend.profile.id }, "switch-account", "--account", requested)}`);
+  if (stay && (!pending || stay.operationId !== pending.operationId || stay.journalRevision !== pending.journalRevision)) {
+    return stale();
+  }
   if (closed ? observation.projectionContext?.agent?.providerId !== run.providerId
     : (!pending && source?.providerId !== run.providerId) ||
       !["native_cli", "structured_protocol"].includes(mode) ||
@@ -147,9 +153,7 @@ export async function collectRunAccountSwitch({
   const replaces = pending && !sameAgentExecutionProfile(pending.targetExecutionProfile, selected)
     ? pending.targetExecutionProfile.reference_id ?? "default" : undefined;
   const keeping = pending && sameAgentExecutionProfile(sourceProfile, selected);
-  if (stay && (!keeping || stay.operationId !== pending.operationId || stay.journalRevision !== pending.journalRevision)) {
-    return failure("account_switch_source_unavailable", "The pending switch changed since the preview. Run the same command again to see what it does now.");
-  }
+  if (stay && !keeping) return stale();
   const target = mode === "native_cli" ? "terminal" : "chat";
   if (keeping) return keepCurrentLogin({ base, pending, stay, cancels: replaces, account, accountLabel,
     credentialGeneration, target, confirmRestart, backend, requestBackend });

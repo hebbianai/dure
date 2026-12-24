@@ -1171,12 +1171,12 @@ describe("Run account switching", () => {
         agents: [{ agentId: f.entry.agentId, workspaceId: "workspace-1", bindingGeneration: 1 }] } };
       if (request.operation === "agent_runtime.repair_intent.inspect.v1") {
         expect(request.body).toEqual({ schemaVersion: 1, agentId: f.entry.agentId,
-          operationId: "pending-home", expectedJournalRevision: 1 });
+          operationId: pending.operationId, expectedJournalRevision: pending.journalRevision });
         return { result: intent };
       }
       return answer(profile, request);
     });
-    return { f, lookup, pending, intent };
+    return { f, lookup, pending, intent, launch };
   }
 
   it.each(["native_cli", "structured_protocol"])("keeps the current login only for the previewed %s switch", async (mode) => {
@@ -1193,6 +1193,8 @@ describe("Run account switching", () => {
     const stale = await apply();
     expect(stale.ok).toBe(false);
     expect(formatRunsCommand(stale)).toContain("The pending switch changed since the preview.");
+    expect(formatRunsCommand(stale)).toContain("Preview: dure runs switch-account ");
+    expect(formatRunsCommand(stale)).not.toContain("--expected-operation-id");
     pending.operationId = intent.operationId = "pending-home";
     pending.journalRevision = intent.journalRevision = 2;
     expect((await apply()).ok).toBe(false);
@@ -1212,7 +1214,7 @@ describe("Run account switching", () => {
   });
 
   it.each(["native_cli", "structured_protocol"])("previews and confirms a new account over an admitted %s switch", async (mode) => {
-    const { f, lookup, pending, intent } = pendingSwitchFixture(mode);
+    const { f, lookup, pending, intent, launch } = pendingSwitchFixture(mode);
     const preview = await collectRunsCommand(f);
     expect(preview.accountSwitch).toMatchObject({ state: "preview", source: "running", conversationId: "conversation-1" });
     expect(formatRunsCommand(preview)).toContain("This replaces the pending switch to home.");
