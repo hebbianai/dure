@@ -12,6 +12,7 @@ import { useStore } from "@/store";
 interface Attempt {
 	conversation: string;
 	seq: number;
+	gone: boolean;
 	busy: boolean;
 	retry: boolean;
 	/** Its start was under way when last read, or is being read. */
@@ -54,21 +55,23 @@ export function installWorkAgentListing(
 		const wanted = new Set<string>();
 		// Rows of a backend that is away. What was read of them stands.
 		const away = new Set<string>();
-		const consider = (profile: string, agentId: string, conversation: string, seq: number) => {
+		// `gone`: this backend runs it no more. Only a start that the person ended
+		// at its folder's question still says why (#3460).
+		const consider = (profile: string, agentId: string, conversation: string, seq: number, gone = false) => {
 			if (listed.has(agentId)) return;
 			const key = agentKey(profile, agentId);
 			if (wanted.has(key)) return;
 			wanted.add(key);
 			const previous = attempts.get(key);
 			if (previous?.conversation === conversation) {
-				if (previous.seq === seq && picked !== key) return;
+				if (previous.seq === seq && previous.gone === gone && picked !== key) return;
 				if (previous.busy) {
 					previous.retry = true;
 					return;
 				}
 			}
 
-			const attempt: Attempt = { conversation, seq, busy: true, retry: false, underWay: false, missed: previous?.missed ?? 0 };
+			const attempt: Attempt = { conversation, seq, gone, busy: true, retry: false, underWay: false, missed: previous?.missed ?? 0 };
 			attempts.set(key, attempt);
 			const current = () => !stopped && attempts.get(key) === attempt &&
 				!useStore.getState().agents.some((agent) => agent.id === agentId);
@@ -97,13 +100,17 @@ export function installWorkAgentListing(
 					if (!current()) return;
 					const read = await start(profile, agentId);
 					if (!current()) return;
-					keep(key, read.is === "failed" ? read.start : undefined, read.is === "waits" ? { agentId, name: read.name } : undefined);
+					const failed = read.is === "failed" && (!gone || read.start.folderDeclined) ? read.start : undefined;
+					keep(key, failed, read.is === "waits" ? { agentId, name: read.name } : undefined);
 					attempt.missed = 0;
 					attempt.underWay = read.is === "starting" || read.is === "waits";
 					if (attempt.underWay) readLater();
 				} catch {
 					attempt.missed += 1;
-					if (current() && attempt.missed < MOST_MISSED) readLater();
+					if (!current()) return;
+					if (attempt.missed < MOST_MISSED) readLater();
+					// Its backend ended it, whatever was read of it before.
+					else if (gone && !useFailedStarts.getState().starts.get(key)?.folderDeclined) useFailedStarts.getState().keep(key, undefined);
 				} finally {
 					attempt.busy = false;
 					if (attempt.retry && current()) sync(key);
@@ -111,17 +118,23 @@ export function installWorkAgentListing(
 			});
 		};
 
+		const known = useFailedStarts.getState();
+		const { selected } = useWorkConversationStore.getState();
 		for (const row of rows) {
 			const { profile } = row.source;
 			if (pending?.profile === profile && pending.conversation === row.conversation) pending = null;
 			if (row.kind !== "dm") continue;
 			const [party, other] = row.with.filter((member) => member.kind === "agent");
-			if (other || !party?.agentId || party.here === false) continue;
+			if (other || !party?.agentId) continue;
+			const gone = party.here === false;
+			const key = agentKey(profile, party.agentId);
+			// The rows of removed agents add up, so one is read only where it shows.
+			if (gone && selected !== key && !known.waits.has(key) && !known.starts.get(key)?.folderDeclined) continue;
 			if (!ready.has(profile)) {
-				if (!listed.has(party.agentId)) away.add(agentKey(profile, party.agentId));
+				if (!listed.has(party.agentId)) away.add(key);
 				continue;
 			}
-			consider(profile, party.agentId, row.conversation, row.newest.seq);
+			consider(profile, party.agentId, row.conversation, row.newest.seq, gone);
 		}
 		if (pending) consider(pending.profile, pending.agentId, pending.conversation, pending.seq);
 		for (const key of attempts.keys()) if (!wanted.has(key)) attempts.delete(key);

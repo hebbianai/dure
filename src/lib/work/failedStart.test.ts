@@ -124,7 +124,8 @@ describe("a start that failed (#3532)", () => {
 
 	it.each(["agent_spawn_discarded", "agent_spawn_folder_not_trusted"])("leaves only Remove once its Run ended with %s", async (terminalCode) => {
 		const ended = { state: "failed", recovery: { kind: "none" }, terminalCode };
-		expect(await reading(ended)).toEqual({ is: "failed", start: { ...start, onlyRemove: true } });
+		const why = terminalCode === "agent_spawn_folder_not_trusted" ? { folderDeclined: true } : {};
+		expect(await reading(ended)).toEqual({ is: "failed", start: { ...start, onlyRemove: true, ...why } });
 	});
 
 	it("leaves only Remove when its first words are kept nowhere", async () => {
