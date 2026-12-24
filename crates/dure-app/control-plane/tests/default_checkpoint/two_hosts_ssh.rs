@@ -1,7 +1,7 @@
 //! One server that the person added as two Hosts, over real SSH as in
 //! `client_link_ssh`, whose lab these tests use. They are a module of their
-//! own so that CI can run them beside other tests than that module's, which
-//! take longest. Linux only.
+//! own so that CI can run them in another part than that module's, which take
+//! longest. Linux only.
 
 use super::client_link_ssh::{
     Lab, OTHER, PROFILE, RECIPIENT, ask, repin_profile, send, settled, state_of,

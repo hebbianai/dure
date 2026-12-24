@@ -1247,7 +1247,7 @@ describe("public CI workflow wiring", () => {
       env: { CARGO_INCREMENTAL: "0" },
       run: "pnpm app:verify:${{ matrix.part }}",
     });
-    expect(parts).toEqual(["tests", "control-plane", "backends", "backend-replacement", "backend-links"]);
+    expect(parts).toEqual(["tests", "control-plane", "control-plane-programs", "backends", "backend-replacement", "backend-links"]);
     const lints = workflow.jobs["app-lints"];
     expect([lints.needs].flat()).toEqual(["plan"]);
     // A change waits for the lints wherever it touches the app core.
@@ -1274,12 +1274,13 @@ describe("public CI workflow wiring", () => {
     expect(packageScripts["app:verify:tests"]).toBe(
       `${everyTest} --exclude dure-control-plane ${unoptimized} && ${hubTests} ${unoptimized}`,
     );
-    // The second has the control plane's library tests. Another has each of its programs but
-    // the one whose name starts with a d.
+    // The second has the control plane's library tests, and the third each of its programs
+    // but the one whose name starts with a d.
     const plane = `${cargoTest} -p dure-control-plane`;
     expect(packageScripts["app:verify:control-plane"]).toBe(`${plane} --lib`);
-    const programsAndDocs = `${plane} --profile dev --bins --test '[!d]*' && ${plane} --profile dev --doc && `;
-    expect(packageScripts["app:verify:backend-replacement"].startsWith(programsAndDocs)).toBe(true);
+    expect(packageScripts["app:verify:control-plane-programs"]).toBe(
+      `${plane} --profile dev --bins --test '[!d]*' && ${plane} --profile dev --doc`,
+    );
     // Cargo takes tests/<name>.rs and tests/<name>/main.rs as programs, and what a manifest names.
     const controlPlane = resolve(repositoryRoot, "crates/dure-app/control-plane");
     const programs = readdirSync(join(controlPlane, "tests"), { withFileTypes: true })
@@ -1289,12 +1290,11 @@ describe("public CI workflow wiring", () => {
     expect(readFileSync(join(controlPlane, "Cargo.toml"), "utf8")).not.toMatch(/^\s*(?:\[\[test\]\]|autotests\b)/m);
     // Of that one, a part skips exactly the names that the other two select.
     const backends = `${plane} --profile dev --test default_checkpoint --`;
-    const selected = [
-      packageScripts["app:verify:backend-replacement"].slice(programsAndDocs.length),
-      packageScripts["app:verify:backend-links"],
-    ].map((command) => command.slice(`${backends} `.length));
-    expect(packageScripts["app:verify:backend-replacement"]).toBe(`${programsAndDocs}${backends} ${selected[0]}`);
-    expect(packageScripts["app:verify:backend-links"]).toBe(`${backends} ${selected[1]}`);
+    const selected = ["backend-replacement", "backend-links"].flatMap((part) => {
+      const command = packageScripts[`app:verify:${part}`];
+      expect(command.startsWith(`${backends} `), part).toBe(true);
+      return command.slice(`${backends} `.length).split(" ");
+    });
     expect(packageScripts["app:verify:backends"]).toBe(`${backends} ${selected.map((name) => `--skip ${name}`).join(" ")}`);
     const backendTests = readFileSync(resolve(repositoryRoot, "crates/dure-app/control-plane/tests/default_checkpoint.rs"), "utf8");
     for (const name of selected) expect(backendTests).toMatch(new RegExp(`^mod ${name.replace(/::$/, "")};$`, "m"));

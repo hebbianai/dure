@@ -997,15 +997,14 @@ jobs:
     if: ${{ needs.plan.outputs.run_app_tests == 'true' }}
     # The tests of `pnpm app:verify`; app-lints runs the rest. The control plane's
     # take most of the time, so they have parts of their own, cut by test program.
-    # control-plane has its library tests, the only ones that compile it unoptimized.
-    # One program, default_checkpoint, starts and replaces whole backends, one test at
+    # control-plane has its library tests, the only ones that compile it unoptimized,
+    # and control-plane-programs every program but one, the size test's included.
+    # That one, default_checkpoint, starts and replaces whole backends, one test at
     # a time: it has three parts, of which one skips the names the other two select.
-    # Of the three, backend-replacement has the least to select, so it also runs every
-    # other program, the size test's included.
     strategy:
       fail-fast: false
       matrix:
-        part: [tests, control-plane, backends, backend-replacement, backend-links]
+        part: [tests, control-plane, control-plane-programs, backends, backend-replacement, backend-links]
     # Only this part compiles the control plane's library test harness. It
     # exceeds 6 GiB before linking, even with incremental compilation off.
     runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && (matrix.part == 'control-plane' && 'dure-queue-large' || 'dure-queue-v3') || 'ubuntu-24.04' }}
