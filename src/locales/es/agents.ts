@@ -499,6 +499,7 @@ export const agents: Record<string, string> = {
 	"agents.accountSwitch.accountFolder":
 		"La carpeta de la cuenta nueva ya tiene {entries} donde Dure enlaza lo compartido. Saca esos elementos de la carpeta y vuelve a cambiar de cuenta.",
 	"agents.accountSwitch.moreEntries": "{count} más",
+	"agents.accountSwitch.targetCheck": "La cuenta que elegiste no se puede usar donde se ejecuta el agente. {check}",
 	"agents.accountSwitch.unchanged": "{reason} No se cambió nada.",
 	"agents.accountSwitch.stopped": "{reason} El agente se ha detenido. Al reanudarlo, vuelve con su cuenta anterior.",
 	"agents.accountSharing.oldFolders": "Los inicios de sesión y los permisos de los proyectos siguen en sus cuentas. Las carpetas antiguas quedan como estaban:",
