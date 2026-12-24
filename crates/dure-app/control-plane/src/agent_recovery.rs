@@ -870,10 +870,12 @@ async fn advance_locked(
         // The deferred journal owns only the next explicit start. Even if
         // this process stopped before settling its attempt, recovery must
         // never wake it or resend the old failure, now or after that start.
-        if transition
-            .as_ref()
-            .is_some_and(|transition| transition.deferred_target.is_some())
-        {
+        // A stop that kept the source left no target to start: it fails
+        // below, as its first pass does.
+        if transition.as_ref().is_some_and(|transition| {
+            transition.deferred_target.is_some()
+                && transition.state != AgentRuntimeTransitionStateV1::SourceRetained
+        }) {
             return stop(state, &record, AgentRecoveryStopV1::Superseded).await;
         }
         let mut on_next_start = false;
@@ -890,15 +892,17 @@ async fn advance_locked(
                 record = set_aside_target(state, &record, REPAIR_REQUIRED).await?;
                 continue;
             }
+            // The stop kept the source, read again after its journal was
+            // written but before this attempt stopped: why, from the journal,
+            // as the first pass records it from the stop's refusal (#2662).
             Some(AgentRuntimeTransitionStateV1::SourceRetained) => {
-                return stop(
-                    state,
-                    &record,
-                    AgentRecoveryStopV1::Failed {
-                        code: REPAIR_REQUIRED.into(),
-                    },
-                )
-                .await;
+                let code = transition
+                    .as_ref()
+                    .and_then(|transition| transition.retained_reason.clone())
+                    .unwrap_or_else(|| {
+                        crate::agent_runtime_stop_boundary::SOURCE_RETAINED_CODE.to_owned()
+                    });
+                return stop(state, &record, AgentRecoveryStopV1::Failed { code }).await;
             }
             Some(AgentRuntimeTransitionStateV1::Superseded) => {
                 return stop(state, &record, AgentRecoveryStopV1::Superseded).await;
