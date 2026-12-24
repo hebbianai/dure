@@ -311,6 +311,7 @@ async fn plan(
         &selection,
         &selection.provider_id,
         &intent.target_execution_profile,
+        AccountLookup::Registered,
         &intent.effective_launch_selection(),
         match selection.interaction_profile {
             AgentInteractionProfileV1::NativeCli => TransitionKind::NativeTarget,

@@ -1938,11 +1938,10 @@ fn starts_failed() -> Error {
     )
 }
 
+pub(crate) const RECOVERY_REQUIRED: &str = "managed_provider_recovery_required";
+
 fn recovery_required() -> Error {
-    error(
-        ErrorKind::ExplicitRecoveryRequired,
-        "managed_provider_recovery_required",
-    )
+    error(ErrorKind::ExplicitRecoveryRequired, RECOVERY_REQUIRED)
 }
 
 fn stop_failed() -> Error {

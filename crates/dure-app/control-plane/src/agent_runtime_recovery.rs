@@ -703,9 +703,22 @@ async fn drive_observed(
                 )
                 .await
                 .map_err(|_| ())?;
+            let parked = transition.state == AgentRuntimeTransitionStateV1::RepairRequired;
+            if parked
+                && matches!(
+                    super::agent_runtime_transition_apply::retry_parked_chat(state, &transition)
+                        .await,
+                    Ok(true)
+                )
+            {
+                return Ok(RecoveryStep::Continue);
+            }
             match super::agent_runtime_transition_apply::drive_locked(state, transition).await {
                 Ok(TransitionDriveOutcome::Committed(_)) => Ok(RecoveryStep::Continue),
                 Ok(TransitionDriveOutcome::SourceRetained(_)) => Ok(RecoveryStep::Continue),
+                // Observe a newly parked target with its published failure
+                // and exact replacement authority before deciding a retry.
+                Ok(TransitionDriveOutcome::RepairRequired) if !parked => Ok(RecoveryStep::Continue),
                 Ok(TransitionDriveOutcome::RepairRequired)
                 | Ok(TransitionDriveOutcome::Deferred)
                 | Ok(TransitionDriveOutcome::Superseded) => Ok(RecoveryStep::Complete),

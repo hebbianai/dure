@@ -690,6 +690,7 @@ pub(super) async fn load_or_admit_with_activation(
         &source,
         target_provider_id,
         &target_execution_profile,
+        AccountLookup::Registered,
         &effective_launch,
         kind,
         source_already_stopped,
@@ -898,6 +899,7 @@ pub(super) async fn preflight_transition_target(
     source: &AgentRuntimeSelectionV1,
     target_provider: &ProviderIdV1,
     target_execution_profile: &AgentExecutionProfileV1,
+    lookup: AccountLookup,
     effective_launch: &AgentRuntimeLaunchSelectionV1,
     kind: TransitionKind,
     source_already_stopped: bool,
@@ -920,11 +922,20 @@ pub(super) async fn preflight_transition_target(
         .permission_mode
         .as_ref()
         .unwrap_or(&source.permission_mode);
-    let _resolved_credential = state
-        .credential_profiles
-        .resolve(target_provider, target_execution_profile)
-        .await
-        .map_err(|error| crate::BackendDispatchError::from(error.code().to_string()))?;
+    let profiles = &state.credential_profiles;
+    match lookup {
+        AccountLookup::Registered => {
+            profiles
+                .resolve(target_provider, target_execution_profile)
+                .await
+        }
+        AccountLookup::Bound => {
+            profiles
+                .resolve_bound(target_provider, target_execution_profile)
+                .await
+        }
+    }
+    .map_err(|error| crate::BackendDispatchError::from(error.code().to_string()))?;
     match runtime_workspace(state, source).await.map_err(String::from) {
         Ok(_) => {}
         // A target start, terminal or chat, restores a checkout the schedule

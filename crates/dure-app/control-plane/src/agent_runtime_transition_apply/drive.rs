@@ -120,7 +120,7 @@ pub(super) async fn drive_prepared(
                         replacement_authority,
                         replacement_workspace,
                     }) => {
-                        advance(
+                        let parked = advance(
                             state,
                             &transition,
                             AgentRuntimeTransitionAdvanceV1::RepairRequired {
@@ -131,6 +131,11 @@ pub(super) async fn drive_prepared(
                             },
                         )
                         .await?;
+                        // A synchronous wake may have no input waiting.
+                        // The incomplete scan skips parked transitions.
+                        if replacement::can_retry_parked_chat(&parked) {
+                            crate::agent_runtime_recovery::request_stable(state, &agent_id).await;
+                        }
                         return Ok(TransitionDriveOutcome::RepairRequired);
                     }
                     Err(TargetStartFailure::Retryable(error)) => return Err(error.into()),

@@ -569,7 +569,23 @@ impl structured_provider_runtime::StructuredProviderRuntime for RelaunchingRunti
                 .ok()
                 .flatten()
                 .ok_or_else(CountingStructuredRuntime::unavailable)?;
-            self.relaunch(&binding).await
+            match self.relaunch(&binding).await {
+                // A transition whose new process failed to attach hands
+                // its exact, stopped binding to the repair journal.
+                Err(error) if error.failed_relaunch.is_some() => {
+                    let failed = self
+                        .state_store
+                        .agent_interaction_for_agent(&request.agent_id)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    Err(structured_provider_runtime::StructuredProviderRuntimeErrorV1::new(
+                        structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::ExplicitRecoveryRequired,
+                        crate::managed_structured_runtime::RECOVERY_REQUIRED,
+                    ).with_failed_binding(failed))
+                }
+                result => result,
+            }
         })
     }
 
@@ -1947,12 +1963,86 @@ async fn queued_input_wakes_a_hibernated_headless_chat() {
     }
 }
 
-/// A hibernated Agent on an account the person forgot wakes on it, since a
-/// wake targets the Agent's own login (#3202). A switch there is another
-/// target and takes only a registered account.
 #[tokio::test]
-async fn a_hibernated_agent_wakes_on_its_forgotten_account() {
-    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+async fn a_failed_chat_wake_gets_one_successor_and_keeps_the_message() {
+    use dure_app::AgentQueuedTurnStore;
+    for failures in [1, 2] {
+        let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+        let first = hibernate_and_stay_asleep(&state, &binding, &runtime).await;
+        runtime.failed_launches.store(failures, Ordering::SeqCst);
+        queue_input(&state, &binding, "continue").await;
+        eventually(async || runtime.relaunch_attempts.load(Ordering::SeqCst) >= 1)
+            .await
+            .expect("the queued input did not wake the chat");
+        let current = async || {
+            state
+                .store
+                .agent_runtime_transition(&first)
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        eventually(async || current().await.superseded_by_operation_id.is_some())
+            .await
+            .expect("the failed attach stayed parked");
+        let retry = current().await.superseded_by_operation_id.unwrap();
+        let retried = async || {
+            state
+                .store
+                .agent_runtime_transition(&retry)
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        if failures == 1 {
+            eventually(async || !runtime.commands.inputs.lock().unwrap().is_empty())
+                .await
+                .expect("the retry never delivered the input");
+            let _woken = state.agent_operations.acquire(&binding.agent_id).await;
+            assert_eq!(
+                retried().await.state,
+                AgentRuntimeTransitionStateV1::Committed
+            );
+            assert_eq!(*runtime.commands.inputs.lock().unwrap(), ["continue"]);
+        } else {
+            eventually(async || {
+                retried().await.state == AgentRuntimeTransitionStateV1::RepairRequired
+            })
+            .await
+            .expect("the failed retry did not park");
+            crate::agent_runtime_recovery::request_stable(&state, &binding.agent_id).await;
+            tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+            assert_eq!(
+                retried().await.state,
+                AgentRuntimeTransitionStateV1::RepairRequired
+            );
+            assert!(runtime.commands.inputs.lock().unwrap().is_empty());
+            assert!(
+                state
+                    .store
+                    .has_queued_agent_turns(&binding.interaction_session_id)
+                    .await
+                    .unwrap()
+            );
+        }
+        assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(retried().await.predecessor_operation_id, Some(first));
+        for task in loops {
+            task.abort();
+        }
+    }
+}
+
+async fn hibernated_on_forgotten_account() -> (
+    TempDir,
+    Arc<ServiceState>,
+    AgentInteractionBindingV1,
+    Arc<RelaunchingRuntime>,
+    Vec<tokio::task::JoinHandle<()>>,
+    OperationIdV1,
+    AgentExecutionProfileV1,
+) {
+    let (root, mut state, _, _) = fixture(Vec::new()).await;
     make_fixture_mutation_authority(&mut state);
     let home = state.descriptor.database_path.parent().unwrap().to_owned();
     for folder in [home.join("accounts"), home.join("accounts/codex-own")] {
@@ -1996,6 +2086,68 @@ async fn a_hibernated_agent_wakes_on_its_forgotten_account() {
         .await
         .unwrap();
     assert!(forgotten.registered);
+
+    (root, state, binding, runtime, loops, hibernation, login)
+}
+
+#[tokio::test]
+async fn a_failed_chat_wake_on_a_forgotten_account_retries_without_input() {
+    use agent_runtime_transition_apply::deferred::{WakeBodyV1, wake};
+    let (_root, state, binding, runtime, loops, operation_id, _) =
+        hibernated_on_forgotten_account().await;
+    let journal = state
+        .store
+        .agent_runtime_transition(&operation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    runtime.failed_launches.store(1, Ordering::SeqCst);
+    let answer = wake(
+        &state,
+        "wake-forgotten",
+        WakeBodyV1 {
+            schema_version: 1,
+            agent_id: binding.agent_id.clone(),
+            operation_id,
+            expected_journal_revision: journal.journal_revision,
+            expected_provider_conversation_ref: binding.provider_conversation_ref.clone(),
+        },
+    )
+    .await;
+    assert!(answer.is_err(), "the first wake failed to attach");
+    eventually(async || {
+        let _guard = state.agent_operations.acquire(&binding.agent_id).await;
+        state
+            .store
+            .active_agent_runtime_transition(&binding.agent_id)
+            .await
+            .unwrap()
+            .is_none()
+    })
+    .await
+    .expect("the direct wake stayed parked");
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 2);
+    let active = state
+        .store
+        .agent_interaction_for_agent(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(active.execution_profile, binding.execution_profile);
+    assert!(runtime.registry.resolve(&active).is_ok());
+    for task in loops {
+        task.abort();
+    }
+}
+
+/// A hibernated Agent on an account the person forgot wakes on it, since a
+/// wake targets the Agent's own login (#3202). A switch there is another
+/// target and takes only a registered account.
+#[tokio::test]
+async fn a_hibernated_agent_wakes_on_its_forgotten_account() {
+    let (_root, state, binding, runtime, loops, hibernation, login) =
+        hibernated_on_forgotten_account().await;
+    let home = state.descriptor.database_path.parent().unwrap();
 
     queue_input(&state, &binding, "pick up where you left off").await;
 
