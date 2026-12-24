@@ -16,13 +16,15 @@ async fn unchanged_requests_bind_once_without_admitting_a_transition() {
             "unchanged",
             "fingerprint-1",
             &selection,
-            &authority
+            &authority,
+            None,
         ),
         peer.record_agent_runtime_unchanged_request(
             "unchanged",
             "fingerprint-1",
             &selection,
-            &authority
+            &authority,
+            None,
         ),
     );
     let receipt = a.unwrap();
@@ -62,7 +64,8 @@ async fn unchanged_requests_bind_once_without_admitting_a_transition() {
                 "unchanged",
                 "different-body",
                 &selection,
-                &authority
+                &authority,
+                None,
             )
             .await,
         Err(DomainStoreErrorV1::IdempotencyConflict { .. })
@@ -91,7 +94,8 @@ async fn unchanged_request_cannot_claim_an_admitted_request_key() {
                 &plan.idempotency_key,
                 "fingerprint",
                 &selection,
-                &native_authority()
+                &native_authority(),
+                None,
             )
             .await,
         Err(DomainStoreErrorV1::IdempotencyConflict { .. })
@@ -102,7 +106,8 @@ async fn unchanged_request_cannot_claim_an_admitted_request_key() {
                 "new-key",
                 "fingerprint",
                 &selection,
-                &native_authority()
+                &native_authority(),
+                None,
             )
             .await
             .is_err()

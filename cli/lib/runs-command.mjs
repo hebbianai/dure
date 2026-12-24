@@ -49,6 +49,8 @@ export const RUNS_HELP = `Usage:
   dure runs switch-account <agent> --account ACCOUNT|default
                            [--confirm-restart [--share-conversations] [--when-idle [--timeout SECONDS]]]
                            [--backend ID] [--json]
+  dure runs switch-account <agent> --account ACCOUNT|default
+                           --expected-operation-id ID --expected-revision REVISION [--backend ID] [--json]
   dure runs notify <agent> [all|attention|none] [--backend ID] [--json]
   dure runs recovery <agent> [on|off] [--backend ID] [--json]
   dure runs lifecycle <agent> [ephemeral|persistent] [--backend ID] [--json]
@@ -179,8 +181,9 @@ restarts: background work it started (shells, subagents or workflows) ends with 
 and is not resumed, so let that work finish before you apply. Cron jobs and
 wakeups it scheduled do not hold a Terminal switch: the resumed conversation is
 told the jobs' ids and schedules, and to create again only what is missing.
-Naming the account ID and sign-in a running Agent already uses is unchanged:
-nothing restarts; resume a stopped provider with resume --confirm-restart.
+Choosing the current login keeps the session running. If another switch is pending,
+use the preview's Apply command to cancel that switch without restarting the Agent.
+Resume a stopped provider with resume --confirm-restart.
 If a local Terminal provider exits as it starts on the new account, --confirm-restart
 restarts that conversation once through the same recovery as resume --confirm-restart.
 If the provider does not start on the new account and the switch reports
@@ -260,8 +263,19 @@ export function parseRunsOptions(args) {
       "idempotency-key": { type: "string" }, parent: { type: "string" }, "no-parent": { type: "boolean" },
       "run-parent": { type: "boolean" },
       "move-plan": { type: "string" }, "confirm-restart": { type: "boolean" }, "when-idle": { type: "boolean" },
+      "expected-operation-id": { type: "string" }, "expected-revision": { type: "string" },
       "share-conversations": { type: "boolean" },
       timeout: { type: "string" }, json: { type: "boolean" } } });
+  let stay;
+  if (values["expected-operation-id"] !== undefined || values["expected-revision"] !== undefined) {
+    const operationId = values["expected-operation-id"];
+    const journalRevision = Number(values["expected-revision"]);
+    if (positionals[0] !== "switch-account" || values.conversation !== undefined || values["confirm-restart"] ||
+        !isDureDomainIdV1(operationId) || !Number.isSafeInteger(journalRevision) || journalRevision < 1) {
+      throw Object.assign(new Error(RUNS_HELP), { code: "runs_request_invalid" });
+    }
+    stay = { operationId, journalRevision };
+  }
   // Parent takes only its own options, and no other action takes them.
   if (positionals[0] === "parent"
     ? Object.keys(values).some((option) => !PARENT_OPTIONS.has(option))
@@ -275,7 +289,7 @@ export function parseRunsOptions(args) {
   if (values.conversation === undefined && (values.agent !== undefined || values["new-agent"])) {
     throw Object.assign(new Error(RUNS_HELP), { code: "runs_request_invalid" });
   }
-  return { ...values, newAgent: values["new-agent"], movePlan: values["move-plan"], idempotencyKey: values["idempotency-key"], rest: positionals,
+  return { ...values, stay, newAgent: values["new-agent"], movePlan: values["move-plan"], idempotencyKey: values["idempotency-key"], rest: positionals,
     noParent: values["no-parent"], runParent: values["run-parent"], whenIdle: values["when-idle"], shareConversations: values["share-conversations"],
     confirmRestart: values["confirm-restart"], backendSpecified: values.backend !== undefined };
 }
@@ -474,6 +488,7 @@ export async function collectRunsCommand({
     }
     if (action === "switch-account") {
       const accountSwitch = withTypedRunsError(await collectRunAccountSwitch({ run: selected, observation: runtime.result,
+        stay: opts.stay,
         account: opts.account, confirmRestart: opts.confirmRestart, shareConversations: opts.shareConversations,
         backend, requestBackend, native: { command, run, settle }, whenIdle: opts.whenIdle ? {
           timeoutMs: Number(opts.timeout ?? WHEN_IDLE_MAX_SECONDS) * 1000, signal, environment, now, pause,

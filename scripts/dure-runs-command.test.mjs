@@ -1153,7 +1153,7 @@ describe("Run account switching", () => {
     return { ...f, profile, opts: { rest: ["switch-account", f.entry.name], account: "work" } };
   }
 
-  it.each(["native_cli", "structured_protocol"])("previews and confirms a new account over an admitted %s switch", async (mode) => {
+  function pendingSwitchFixture(mode) {
     const f = accountFixture("claude", "local", mode);
     const lookup = "agent_runtime.native_session.resolve.v1";
     f.backend.profile.expected = { capabilities: [lookup] };
@@ -1171,11 +1171,50 @@ describe("Run account switching", () => {
         agents: [{ agentId: f.entry.agentId, workspaceId: "workspace-1", bindingGeneration: 1 }] } };
       if (request.operation === "agent_runtime.repair_intent.inspect.v1") {
         expect(request.body).toEqual({ schemaVersion: 1, agentId: f.entry.agentId,
-          operationId: "pending-home", expectedJournalRevision: 1 });
+          operationId: pending.operationId, expectedJournalRevision: pending.journalRevision });
         return { result: intent };
       }
       return answer(profile, request);
     });
+    return { f, lookup, pending, intent, launch };
+  }
+
+  it.each(["native_cli", "structured_protocol"])("keeps the current login only for the previewed %s switch", async (mode) => {
+    const { f, pending, intent } = pendingSwitchFixture(mode);
+    const preview = await collectRunsCommand({ ...f, opts: { ...f.opts, account: "default" } });
+    expect(formatRunsCommand(preview)).toContain("This cancels the pending switch to home. The Agent stays on default and doesn't restart.");
+    expect(formatRunsCommand(preview)).not.toContain("Apply restarts");
+    const args = preview.accountSwitch.continuation.start.slice(1);
+    const opts = parseRunsOptions(args);
+    expect(() => parseRunsOptions([...args, "--confirm-restart"])).toThrow();
+    expect(() => parseRunsOptions(args.filter((item) => item !== "--expected-operation-id"))).toThrow();
+    const apply = () => collectRunsCommand({ ...f, opts });
+    pending.operationId = intent.operationId = "newer";
+    const stale = await apply();
+    expect(stale.ok).toBe(false);
+    expect(formatRunsCommand(stale)).toContain("The pending switch changed since the preview.");
+    expect(formatRunsCommand(stale)).toContain("Preview: dure runs switch-account ");
+    expect(formatRunsCommand(stale)).not.toContain("--expected-operation-id");
+    pending.operationId = intent.operationId = "pending-home";
+    pending.journalRevision = intent.journalRevision = 2;
+    expect((await apply()).ok).toBe(false);
+    pending.journalRevision = intent.journalRevision = 1;
+    expect(operations(f)).not.toContain("agent_runtime.transition");
+    const kept = await apply();
+    expect(kept.accountSwitch).toMatchObject({ state: "unchanged", execution: "completed", cancels: "home" });
+    expect(formatRunsCommand(kept)).toContain("Canceled the pending switch to home.");
+    const changes = f.requestBackend.mock.calls.filter(([, r]) => r.operation === "agent_runtime.transition");
+    expect(changes).toHaveLength(1);
+    expect(changes[0][1].body).toMatchObject({ expectedSourceRevision: 1, expectedOperationId: pending.operationId,
+      expectedJournalRevision: 1, targetInteractionProfile: mode, targetExecutionProfile: { kind: "provider_default" } });
+    f.runtime.receipt.providerConversationRef = "different";
+    const mismatch = await apply();
+    expect(mismatch.error.code).toBe("account_switch_receipt_mismatch");
+    expect(formatRunsCommand(mismatch)).toContain("See where it stands with dure runs show ");
+  });
+
+  it.each(["native_cli", "structured_protocol"])("previews and confirms a new account over an admitted %s switch", async (mode) => {
+    const { f, lookup, pending, intent, launch } = pendingSwitchFixture(mode);
     const preview = await collectRunsCommand(f);
     expect(preview.accountSwitch).toMatchObject({ state: "preview", source: "running", conversationId: "conversation-1" });
     expect(formatRunsCommand(preview)).toContain("This replaces the pending switch to home.");

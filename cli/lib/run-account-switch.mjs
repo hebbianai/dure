@@ -52,6 +52,35 @@ async function pendingAccountSwitch({ run, observation, backend, requestBackend 
   return intent;
 }
 
+/** Keep confirmation tied to the observed switch, even when another switch
+ * would have the same source revision. No restart, sharing or idle wait. */
+async function keepCurrentLogin({ base, pending, stay, cancels, account, accountLabel,
+  credentialGeneration, target, confirmRestart, backend, requestBackend }) {
+  const status = statusCommand(base.agentId, backend);
+  const kept = { ...base, account, ...(accountLabel ? { accountLabel } : {}), cancels, ok: true };
+  if (!stay) {
+    const start = ["runs", "switch-account", base.agentId, "--account", account,
+      "--expected-operation-id", pending.operationId, "--expected-revision", String(pending.journalRevision),
+      "--backend", backend.profile.id];
+    return { ...kept, state: "preview", continuation: { start, status },
+      ...(confirmRestart ? { ok: false, error: { code: "account_switch_source_unavailable",
+        message: `The switch to ${cancels} is still pending. Use the Apply command to stay on this login.` } } : {}) };
+  }
+  const report = await collectAgentRuntimeCommand({
+    args: ["switch", base.agentId, target], account, credentialGeneration,
+    expectedRevision: pending.sourceSelectionRevision, expectedOperationId: stay.operationId, expectedJournalRevision: stay.journalRevision,
+    resolveBackend: async () => backend, requestBackend,
+  });
+  if (!report.ok) return { ...base, ok: false, execution: "unconfirmed", error: report.error, continuation: { status } };
+  const receipt = report.result.receipt;
+  if (receipt.providerId !== base.providerId || receipt.providerConversationRef !== base.conversationId) {
+    return { ...base, ok: false, execution: "unconfirmed", continuation: { status },
+      error: { code: "account_switch_receipt_mismatch", message: "Dure couldn't confirm that the Agent kept the same conversation. " +
+        `See where it stands with ${runCommandLine({ selector: base.agentId, backendId: backend.profile.id }, "show")}.` } };
+  }
+  return { ...kept, state: "unchanged", execution: "completed", result: report.result, continuation: { status } };
+}
+
 /** Prepare an exact invocation of the existing UI/backend transition for the
  * registered account an ID or name selects. This
  * adapter owns no credential registry; `native` reaches the local Hmux only to
@@ -66,7 +95,7 @@ async function pendingAccountSwitch({ run, observation, backend, requestBackend 
  * agreement to what the preview's `sharesConversations` says. */
 export async function collectRunAccountSwitch({
   run, observation, account: requested, confirmRestart, backend, requestBackend, native = {}, whenIdle,
-  onlyIfEnded = false, shareConversations = false,
+  onlyIfEnded = false, shareConversations = false, stay,
 }) {
   // A stopped close is restarted from its retained source with the selected
   // account; the backend resumes that source's conversation, as in the app.
@@ -87,6 +116,12 @@ export async function collectRunAccountSwitch({
     conversationId: closed ? null : recorded, execution: "not_requested",
     ...(sourceState ? { source: sourceState } : {}) };
   const failure = (code, message) => ({ ...base, ok: false, error: { code, message } });
+  const stale = () => failure("account_switch_source_unavailable",
+    "The pending switch changed since the preview. Run the same command again to see what it does now.\n" +
+    `Preview: ${runCommandLine({ selector: run.agentId, backendId: backend.profile.id }, "switch-account", "--account", requested)}`);
+  if (stay && (!pending || stay.operationId !== pending.operationId || stay.journalRevision !== pending.journalRevision)) {
+    return stale();
+  }
   if (closed ? observation.projectionContext?.agent?.providerId !== run.providerId
     : (!pending && source?.providerId !== run.providerId) ||
       !["native_cli", "structured_protocol"].includes(mode) ||
@@ -117,10 +152,11 @@ export async function collectRunAccountSwitch({
   const selected = agentExecutionProfile(account, credentialGeneration);
   const replaces = pending && !sameAgentExecutionProfile(pending.targetExecutionProfile, selected)
     ? pending.targetExecutionProfile.reference_id ?? "default" : undefined;
-  if (pending && sameAgentExecutionProfile(sourceProfile, selected)) {
-    return failure("account_switch_source_unavailable", `This Agent still uses ${accountLabel ?? account}. ` +
-      `The switch to ${replaces} is still pending. Choose a different account to replace that switch.`);
-  }
+  const keeping = pending && sameAgentExecutionProfile(sourceProfile, selected);
+  if (stay && !keeping) return stale();
+  const target = mode === "native_cli" ? "terminal" : "chat";
+  if (keeping) return keepCurrentLogin({ base, pending, stay, cancels: replaces, account, accountLabel,
+    credentialGeneration, target, confirmRestart, backend, requestBackend });
   // The backend keeps a running source already on this login as it is, so
   // the preview offers no Apply; an apply reports the backend's own answer.
   const unchanged = { ...base, account, ...(accountLabel ? { accountLabel } : {}), ok: true,
@@ -134,7 +170,6 @@ export async function collectRunAccountSwitch({
   if (unsupported) return failure(unsupported.code, unsupported.message);
   // Read before the switch, which makes it a login an Agent ran on.
   const accountAgentRan = profile?.agentRan;
-  const target = mode === "native_cli" ? "terminal" : "chat";
   const sharesConversations = accountsToShare({ profiles, target: account,
     sourceAccount: sourceProfile && (sourceProfile.reference_id ?? null),
     labelOf: (one) => registeredAccountLabel(profiles, one) });
@@ -523,6 +558,16 @@ export function formatAccountSwitchWaiting(event, reference) {
 
 export function formatRunAccountSwitch(report, reference) {
   const account = report.accountLabel ?? report.account;
+  if (report.cancels) {
+    const preview = report.state === "preview";
+    return withAgentId([
+      `${reference.name}: account ${account} (${report.state})`,
+      ...(report.error ? [report.error.message] : []),
+      preview ? `This cancels the pending switch to ${report.cancels}. The Agent stays on ${account} and doesn't restart.`
+        : `Canceled the pending switch to ${report.cancels}. The Agent stayed on ${account} without restarting.`,
+      ...(preview ? [`Apply: ${dureCommandLine(report.continuation.start)}`] : []),
+    ], reference).join("\n");
+  }
   return withAgentId([
     `${reference.name}: account ${account} (${report.state ?? "unavailable"})`,
     ...(report.state === "preview" && report.replaces ? [`This replaces the pending switch to ${report.replaces}.`] : []),

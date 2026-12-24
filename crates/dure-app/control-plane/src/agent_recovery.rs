@@ -337,6 +337,7 @@ pub(crate) fn switch_body(
         target_interaction_profile: interaction,
         expected_source_revision: Some(revision),
         expected_operation_id: None,
+        expected_journal_revision: None,
         source_stop_policy: AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
         share_conversations: false,

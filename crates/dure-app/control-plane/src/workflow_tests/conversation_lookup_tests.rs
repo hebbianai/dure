@@ -333,6 +333,7 @@ async fn a_chat_agent_that_was_not_stopped_is_not_switched_only_if_ended() {
             target_interaction_profile: AgentInteractionProfileV1::NativeCli,
             expected_source_revision: Some(selection.revision),
             expected_operation_id: None,
+            expected_journal_revision: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
             only_if_ended: true,
             share_conversations: false,

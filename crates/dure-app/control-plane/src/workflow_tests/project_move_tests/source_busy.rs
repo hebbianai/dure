@@ -118,6 +118,7 @@ fn switch_to(
         target_interaction_profile: target,
         expected_source_revision: Some(1),
         expected_operation_id: None,
+        expected_journal_revision: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
         share_conversations: false,
@@ -992,6 +993,7 @@ async fn a_restart_is_told_what_carried_over_through_the_host_never_its_command_
             "scheduled-resume",
             agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
                 expected_operation_id: Some(admitted.intent.operation_id.clone()),
+                expected_journal_revision: None,
                 target_launch_selection: None,
                 ..switch
             },

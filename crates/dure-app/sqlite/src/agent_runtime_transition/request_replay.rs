@@ -99,6 +99,7 @@ pub(crate) async fn unchanged(
     fingerprint: &str,
     selection: &AgentRuntimeSelectionV1,
     authority: &AgentRuntimeBindingAuthorityV1,
+    retain: Option<&AgentRuntimeTransitionAdvanceRequestV1>,
 ) -> Result<AgentRuntimeRequestReceiptV1, DomainStoreErrorV1> {
     let mut connection = pool
         .acquire()
@@ -121,13 +122,12 @@ pub(crate) async fn unchanged(
             return Err(conflict());
         }
         authority.validate_for_selection(selection)?;
+        let pending = active_transition_on(&mut connection, &selection.agent_id).await?;
         if selection_on(&mut connection, &selection.agent_id)
             .await?
             .as_ref()
             != Some(selection)
-            || active_transition_on(&mut connection, &selection.agent_id)
-                .await?
-                .is_some()
+            || pending.is_some() != retain.is_some()
             || effective_close_for_agent_on(&mut connection, &selection.agent_id)
                 .await?
                 .is_some()
@@ -140,6 +140,22 @@ pub(crate) async fn unchanged(
         }
         require_current_runtime_authority_on(&mut connection, &selection.agent_id, authority)
             .await?;
+        if let (Some(current), Some(request)) = (pending, retain) {
+            if request.advance != AgentRuntimeTransitionAdvanceV1::SourceRetained
+                || current.intent.operation_id != request.operation_id
+                || current.journal_revision != request.expected_journal_revision
+                || current.intent.source != *selection
+                || current.intent.source_authority != *authority
+                || !current.is_pending_login_switch()
+            {
+                return Err(identity_conflict(
+                    "agent runtime transition",
+                    request.operation_id.as_str(),
+                    "the pending account switch changed before keeping the current login",
+                ));
+            }
+            advance_on(&mut connection, request).await?;
+        }
         let receipt = AgentRuntimeRequestReceiptV1 {
             fingerprint: fingerprint.into(),
             outcome: AgentRuntimeRequestOutcomeV1::Unchanged {
