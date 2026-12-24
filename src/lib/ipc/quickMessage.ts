@@ -195,6 +195,17 @@ export function onQuickMessageHidden(hidden: () => void): Promise<() => void> {
 	return listenWhenReady<unknown>(QUICK_MESSAGE_HIDDEN_EVENT, () => hidden());
 }
 
+/** Whether the box is on screen, as the native side has it. One that does
+ * not say counts as on screen. From the box only. */
+export async function quickMessageOnScreen(): Promise<boolean> {
+	try {
+		return (await invoke<unknown>("quick_message_in_box")) !== null;
+	} catch (error) {
+		console.warn("[quick-message] could not learn whether the box is on screen", error);
+		return true;
+	}
+}
+
 /** In the box, on macOS: calls `heard` each time the native side says the
  * person came into the box or left it, and once with where they are now if
  * the box is on screen: one shown as it is built is told before its page

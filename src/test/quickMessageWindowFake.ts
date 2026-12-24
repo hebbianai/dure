@@ -94,6 +94,7 @@ export const fakeQuickMessageIpc = {
 		};
 	},
 	quickMessageHide: () => quickWindow.hide(),
+	quickMessageOnScreen: async () => quickWindow.personIn !== undefined,
 	quickMessageResize: (height: number) => quickWindow.resize(height),
 	quickMessageTakeFocus: () => quickWindow.takeFocus(),
 	quickMessagePicture: {

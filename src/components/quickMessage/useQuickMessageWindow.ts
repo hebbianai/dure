@@ -6,6 +6,7 @@ import {
 	onQuickMessageShown,
 	onQuickMessageState,
 	quickMessageHide,
+	quickMessageOnScreen,
 	quickMessageTakeFocus,
 	quickMessageTell,
 } from "@/lib/ipc/quickMessage";
@@ -270,16 +271,24 @@ export function useQuickMessageWindow(me: string): {
 		// macOS tells the page that it is not seen also while another window
 		// covers the whole box, as the box's own file window does, and says
 		// which files were chosen before it says the page is seen again. The
-		// box is shown all along: there the native side says when it hid.
+		// box is shown all along: there the native side says when it hid, and
+		// is asked, as it may have said so before the page listened.
 		let covered = false;
+		const cover = async () => {
+			covered = true;
+			const showing = showings.current;
+			if (await quickMessageOnScreen()) return;
+			// Not of a box shown again since.
+			if (!hidden.current && showings.current === showing && document.visibilityState === "hidden") hid();
+		};
 		// Shown with no word from the native side, it says so.
 		const visibility = () => {
 			if (document.visibilityState === "visible") {
 				const uncovered = covered && !hidden.current;
 				covered = false;
 				if (!uncovered) open("page");
-			} else if (macos) covered = !hidden.current;
-			else hid();
+			} else if (!macos) hid();
+			else if (!hidden.current) void cover();
 		};
 		document.addEventListener("visibilitychange", visibility);
 		if (document.visibilityState === "visible") open("page");

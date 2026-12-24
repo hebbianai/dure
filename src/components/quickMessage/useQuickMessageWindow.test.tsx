@@ -394,6 +394,17 @@ describe("on macOS, a box that another window covers whole is shown all the same
 		expect(Math.max(...openings())).toBe(2);
 	});
 
+	it("says it closed where the native side said that it hid before the page thought it shown", async () => {
+		await shownInFront();
+		await becomes("hidden");
+		// The page is told late that it was seen, then that it is not.
+		await isSeen("visible");
+		expect(kinds()[kinds().length - 1]).toBe("opened");
+		quickWindow.personIn = undefined;
+		await isSeen("hidden");
+		expect(kinds()[kinds().length - 1]).toBe("closed");
+	});
+
 	it("is shown when it hid and shows again before its page is told that it is not seen", async () => {
 		await shownInFront();
 		await act(async () => {
