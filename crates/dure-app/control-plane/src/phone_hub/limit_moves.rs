@@ -165,7 +165,7 @@ impl LimitMoves {
             return Err("agent_runtime_transition_request_invalid".into());
         }
         let _pass = self.changing.lock().await;
-        let now = now_ms().map_err(|_| "limit_move_expired")?;
+        let now = now_ms().map_err(|_| "agent_runtime_selection_stale")?;
         let (key, mut offer) = {
             let mut book = self.book();
             let key = book
@@ -173,8 +173,11 @@ impl LimitMoves {
                 .iter()
                 .find(|(_, o)| o.id == id && o.until > now)
                 .map(|(k, _)| k.clone())
-                .ok_or("limit_move_expired")?;
-            let offer = book.offers.remove(&key).ok_or("limit_move_expired")?;
+                .ok_or("agent_runtime_selection_stale")?;
+            let offer = book
+                .offers
+                .remove(&key)
+                .ok_or("agent_runtime_selection_stale")?;
             (key, offer)
         };
         let mut moved = 0;
