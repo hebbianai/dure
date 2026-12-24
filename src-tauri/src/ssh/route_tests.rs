@@ -440,11 +440,12 @@ impl Lab {
 /// The logins in an sshd log, and how many of them it doesn't say have ended.
 /// A connection's lines name it by the client's port.
 fn logins_in(log: &str) -> (usize, usize) {
-    const ENDS: [&str; 4] = [
+    const ENDS: [&str; 5] = [
         "Received disconnect from",
         "Disconnected from",
         "Connection closed by",
         "Connection reset by",
+        "Read error from remote host",
     ];
     let port = |line: &str| {
         line.split_once(" port ")?
@@ -482,6 +483,7 @@ fn a_login_is_open_until_the_log_says_its_connection_ended() {
         "Disconnected from user me 127.0.0.1 port 501",
         "Connection closed by 127.0.0.1 port 501",
         "Connection reset by 127.0.0.1 port 501",
+        "Read error from remote host 127.0.0.1 port 501: Connection reset by peer",
     ] {
         assert_eq!(logins_in(&format!("{log}{end}\n")), (2, 1), "{end}");
     }

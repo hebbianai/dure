@@ -758,8 +758,12 @@ mod tests {
         )
         .unwrap();
         assert!(healthy.process_snapshot().is_ok());
+        // Half a minute later, their own observations are too old to answer.
         for client in &clients {
-            *client.fallback.retry_after.lock().unwrap() = Some(Instant::now());
+            let now = Instant::now();
+            let retry_after = client.fallback.retry_after.lock().unwrap().replace(now);
+            assert!(retry_after.unwrap() <= now + Duration::from_secs(30));
+            *client.fallback.state.lock().unwrap() = None;
         }
         let samples_before_recovery = source.samples.load(Ordering::SeqCst);
         for client in &clients {
