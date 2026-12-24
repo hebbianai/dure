@@ -1954,6 +1954,8 @@ mod tests;
 
 #[cfg(test)]
 mod allocation_tests;
+#[cfg(test)]
+mod move_availability_tests;
 
 #[cfg(test)]
 mod conformance_support;
