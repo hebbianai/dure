@@ -1560,14 +1560,16 @@ describe("public CI workflow wiring", () => {
 
   it("checks the desktop app in CI with the local gate's commands that need its Mac, and names where the others run", () => {
     const local = packageScripts["verify:push:desktop"].split(" && ");
-    // CI builds the dure crate's tests without debug info. On the 3-core macOS
-    // runner that took its unit-test build from 251 s to 147 s (#1598). Panic
-    // messages keep their file and line; only backtraces of dure frames lose
-    // line numbers (docs/maintainers/ci.md says how to get them back). The
-    // local gate keeps full debug info for a person's debugger.
-    const desktopTests = "cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets --package dure --package tauri-runtime";
+    // CI builds these tests without debug info. On the 3-core macOS runner that
+    // took the dure crate's unit-test build from 251 s to 147 s (#1598). Panic
+    // messages keep their file and line; only backtraces lose line numbers
+    // (docs/maintainers/ci.md says how to get them back). The local gate keeps
+    // full debug info for a person's debugger. The presence crate's tests run
+    // here because the app's build compiles it anyway.
+    const desktopTests =
+      "cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets --package dure --package tauri-runtime --package dure-presence";
     // cargo test builds every unit with the test profile.
-    const withoutDebugInfo = "--config profile.test.package.dure.debug=false";
+    const withoutDebugInfo = "--config profile.test.debug=false";
     const vitest = "pnpm vitest run scripts/linux-desktop-contract.test.mjs src/lib/workspace/window/windows.test.ts";
     const backendClient = "cargo test --locked --manifest-path crates/dure-app/backend-client/Cargo.toml";
     const lints = "cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets --package dure --package tauri-runtime -- -D warnings";
