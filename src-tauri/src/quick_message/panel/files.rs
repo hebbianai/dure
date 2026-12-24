@@ -35,7 +35,13 @@ extern "C-unwind" fn choose_files(
     // `WKUIDelegate` declares: itself, a `WKOpenPanelParameters`, a frame and
     // a block to call once. The other messages are AppKit's own.
     unsafe {
+        // One that hid since the press gets no file window: a sheet would
+        // bring it back.
         let window: Option<Retained<AnyObject>> = msg_send![page, window];
+        let window = window.filter(|window| {
+            let shown: bool = msg_send![&**window, isVisible];
+            shown
+        });
         // The system makes no file window where it cannot reach its own
         // helper, as after the app was replaced on disk.
         let files: Option<Retained<AnyObject>> = msg_send![class!(NSOpenPanel), openPanel];

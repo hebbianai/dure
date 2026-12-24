@@ -34,6 +34,11 @@ use shortcut::{held_or_taken, let_go, shortcuts, this_session_holds_none, wanted
 /// Told to the box each time it is shown or brought forward: its page then
 /// asks a full window for fresh state.
 const SHOWN_EVENT: &str = "quick-message:shown";
+/// macOS, told to the box each time it hid. There its page cannot tell by
+/// itself: it is told that it is not seen also while a window covers the
+/// whole box, as the box's own file window does.
+#[cfg(any(target_os = "macos", test))]
+const HIDDEN_EVENT: &str = "quick-message:hidden";
 /// macOS, told to the box with [`InBox`] each time the person comes into it
 /// or leaves it: there the box's page asks this, not its window, who has the
 /// keys ([`panel`]).
@@ -492,14 +497,23 @@ fn hide<R: Runtime>(
 }
 
 /// Takes the box off the screen. macOS: a file window open on it goes first,
-/// or its page would wait for files behind a box nobody sees.
+/// or its page would wait for files behind a box nobody sees, and the page is
+/// told that the box hid.
 fn off_screen<R: Runtime>(quick: &WebviewWindow<R>) -> Result<(), String> {
     #[cfg(all(target_os = "macos", not(test)))]
     {
         let shown = quick.clone();
         on_main(quick.app_handle(), move || panel::close_files(&shown))??;
     }
-    quick.hide().map_err(unavailable)
+    quick.hide().map_err(unavailable)?;
+    #[cfg(all(target_os = "macos", not(test)))]
+    if let Err(error) = quick
+        .app_handle()
+        .emit_to(QUICK_MESSAGE_LABEL, HIDDEN_EVENT, ())
+    {
+        eprintln!("[quick-message] the box's page was not told it hid: {error}");
+    }
+    Ok(())
 }
 
 /// Sets the box's height in logical points, between 80 and 640, as its page
@@ -1268,6 +1282,7 @@ mod tests {
 
     #[test]
     fn the_page_reads_where_the_person_is_by_these_names() {
+        assert_eq!(HIDDEN_EVENT, "quick-message:hidden");
         assert_eq!(IN_BOX_EVENT, "quick-message:in-box");
         assert_eq!(
             serde_json::to_value(InBox { in_box: true }).unwrap(),

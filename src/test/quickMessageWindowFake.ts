@@ -20,6 +20,8 @@ export const quickWindow = {
 	told: [] as QuickMessageIntent[],
 	heard: undefined as ((state: QuickMessageState) => void) | undefined,
 	shown: undefined as (() => void) | undefined,
+	/** The native side says it hid the box; heard on macOS alone. */
+	hidden: undefined as (() => void) | undefined,
 	hide: vi.fn(async () => {}),
 	resize: vi.fn(async (_height: number) => {}),
 	/** The box asked for the focus for its own window. */
@@ -49,6 +51,7 @@ export const quickWindow = {
 		quickWindow.told.length = 0;
 		quickWindow.heard = undefined;
 		quickWindow.shown = undefined;
+		quickWindow.hidden = undefined;
 		quickWindow.focused = false;
 		quickWindow.focusHeard.clear();
 		quickWindow.personIn = undefined;
@@ -73,6 +76,12 @@ export const fakeQuickMessageIpc = {
 		quickWindow.shown = shown;
 		return () => {
 			if (quickWindow.shown === shown) quickWindow.shown = undefined;
+		};
+	},
+	onQuickMessageHidden: async (hidden: () => void) => {
+		quickWindow.hidden = hidden;
+		return () => {
+			if (quickWindow.hidden === hidden) quickWindow.hidden = undefined;
 		};
 	},
 	onQuickMessageInBox: async (heard: (inBox: boolean) => void) => {

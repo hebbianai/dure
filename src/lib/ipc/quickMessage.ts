@@ -18,6 +18,7 @@ import {
 	readQuickPictureOf,
 } from "@/lib/quickMessage/quickMessagePicture";
 import {
+	QUICK_MESSAGE_HIDDEN_EVENT,
 	QUICK_MESSAGE_IN_BOX_EVENT,
 	QUICK_MESSAGE_INTENT_EVENT,
 	QUICK_MESSAGE_SHOWN_EVENT,
@@ -187,6 +188,11 @@ export function onQuickMessageState(heard: (state: QuickMessageState) => void): 
 /** In the box: calls `shown` each time the native side shows it. */
 export function onQuickMessageShown(shown: () => void): Promise<() => void> {
 	return listenWhenReady<unknown>(QUICK_MESSAGE_SHOWN_EVENT, () => shown());
+}
+
+/** In the box, on macOS: calls `hidden` each time the native side hid it. */
+export function onQuickMessageHidden(hidden: () => void): Promise<() => void> {
+	return listenWhenReady<unknown>(QUICK_MESSAGE_HIDDEN_EVENT, () => hidden());
 }
 
 /** In the box, on macOS: calls `heard` each time the native side says the
