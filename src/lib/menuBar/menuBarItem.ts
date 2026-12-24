@@ -191,7 +191,9 @@ async function openMenuBarTarget(target: MenuBarTarget): Promise<void> {
 		case "conversation":
 			return openWorkRow(target);
 		case "work":
-			return openWorkRow();
+			await bringWindowForward();
+			sidebar.setTab("work");
+			return;
 		case "channels":
 			await bringWindowForward();
 			sidebar.setTab("channels");

@@ -11,7 +11,7 @@ import {
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import { resolveNotificationPaneTarget } from "@/lib/settings/notificationPaneTarget";
 import { openTeamConversation } from "@/lib/team/openTeamConversation";
-import { openWorkRow } from "@/lib/work/openWorkRow";
+import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { openWorkConversation } from "@/lib/work/openWorkConversation";
 import { mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import { navigateToPanel } from "@/lib/workspace/dock/panelFocusHandoff";
@@ -56,9 +56,13 @@ async function openConversation(
 }
 
 /** A group opens Work without picking one of its agents. */
-async function openWork(target: NotificationWorkTarget): Promise<boolean> {
-	if (target.conversation === undefined) await openWorkRow();
-	else await openWorkConversation(target);
+async function openWork(target: NotificationWorkTarget, window: CurrentWindow): Promise<boolean> {
+	if (target.conversation === undefined) {
+		await bringWindowForward(window);
+		useWindowSidebarStore.getState().showTab("work");
+	} else {
+		await openWorkConversation(target);
+	}
 	return true;
 }
 

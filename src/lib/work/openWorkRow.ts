@@ -8,17 +8,17 @@ import { useWorkNewStore } from "@/lib/work/workNewStore";
 import type { WorkConversationPlace } from "@/lib/work/workConversationStore";
 import { bringWindowForward } from "@/lib/workspace/window/bringWindowForward";
 
-/** Brings Work forward, selecting a row only when the alert names one. */
-export async function openWorkRow(row?: {
+/** Brings this window forward and opens the row in Work. */
+export async function openWorkRow(row: {
 	key: string;
 	/** Where its backend keeps the person's conversation with it, once there
 	 * is one. */
 	place?: WorkConversationPlace;
 }): Promise<void> {
-	if (row?.place) return openWorkConversation(row.place);
+	if (row.place) return openWorkConversation(row.place);
 	await bringWindowForward();
 	useWorkNewStore.getState().close();
-	if (row) useWorkConversationStore.getState().select(row.key);
+	useWorkConversationStore.getState().select(row.key);
 	// As a conversation opens: a folded sidebar stays folded.
 	useWindowSidebarStore.getState().setTab("work");
 }
