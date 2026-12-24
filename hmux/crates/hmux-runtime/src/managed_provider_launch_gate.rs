@@ -1,7 +1,10 @@
+mod private_input;
+
 use fs2::FileExt;
 use hmux_client::{
     LocalProcessGenerationStatus, ProcessDescriptor, probe_local_process_generation,
 };
+use hmux_runtime_contract::PrivateLaunchInput;
 use portable_pty::{Child, CommandBuilder};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -30,10 +33,11 @@ pub(crate) struct ManagedProviderLaunchGate {
     status_path: PathBuf,
     release_path: PathBuf,
     status: Option<File>,
+    input: Option<PrivateLaunchInput>,
 }
 
 impl ManagedProviderLaunchGate {
-    pub(crate) fn prepare(runtime_directory: &Path) -> Self {
+    pub(crate) fn prepare(runtime_directory: &Path, input: Option<PrivateLaunchInput>) -> Self {
         let nonce = Uuid::new_v4().simple().to_string();
         let status_path = runtime_directory.join(format!("provider-gate-{nonce}.status"));
         let release_path = runtime_directory.join(format!("provider-gate-{nonce}.release"));
@@ -41,6 +45,7 @@ impl ManagedProviderLaunchGate {
             status_path,
             release_path,
             status: None,
+            input,
         }
     }
 
@@ -56,6 +61,7 @@ impl ManagedProviderLaunchGate {
         command.arg(&host_process.start_marker);
         command.arg(&self.status_path);
         command.arg(&self.release_path);
+        command.arg(if self.input.is_some() { "fd3" } else { "none" });
         command.arg(provider_program);
         command.args(provider_args);
         Ok(command)
@@ -107,6 +113,9 @@ impl ManagedProviderLaunchGate {
         &mut self,
         timeout: Duration,
     ) -> io::Result<()> {
+        if let Some(input) = self.input.take() {
+            private_input::send(&self.status_path.with_extension("input"), &input)?;
+        }
         let mut release = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -152,7 +161,11 @@ impl Drop for ManagedProviderLaunchGate {
         if let Some(status) = self.status.as_ref() {
             let _ = FileExt::unlock(status);
         }
-        for path in [&self.release_path, &self.status_path] {
+        for path in [
+            &self.release_path,
+            &self.status_path,
+            &self.status_path.with_extension("input"),
+        ] {
             match fs::remove_file(path) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -163,8 +176,15 @@ impl Drop for ManagedProviderLaunchGate {
 }
 
 pub(crate) fn run(arguments: &[String]) -> io::Result<()> {
-    let [host_process_id, host_start_marker, status_path, release_path, provider_program, provider_args @ ..] =
-        arguments
+    let [
+        host_process_id,
+        host_start_marker,
+        status_path,
+        release_path,
+        input_mode,
+        provider_program,
+        provider_args @ ..,
+    ] = arguments
     else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -201,6 +221,11 @@ pub(crate) fn run(arguments: &[String]) -> io::Result<()> {
     // release marker exists, while the PTY master closing kills either this
     // wrapper or the provider image reached by exec.
     default_sighup()?;
+    let input = match input_mode.as_str() {
+        "fd3" => Some(private_input::reader(&status_path.with_extension("input"))?),
+        "none" => None,
+        _ => return Err(io::Error::other("invalid managed provider input mode")),
+    };
     let mut status = OpenOptions::new()
         .read(true)
         .write(true)
@@ -234,7 +259,10 @@ pub(crate) fn run(arguments: &[String]) -> io::Result<()> {
 
     pause_after_release_observed_for_test()?;
     artifacts.remove();
-    let error = Command::new(provider_program).args(provider_args).exec();
+    let error = match input.as_ref().map(private_input::inherit).transpose() {
+        Ok(_) => Command::new(provider_program).args(provider_args).exec(),
+        Err(error) => error,
+    };
     status.set_len(0)?;
     status.seek(SeekFrom::Start(0))?;
     write!(status, "managed provider exec failed: {error}")?;
@@ -317,7 +345,7 @@ mod tests {
     #[test]
     fn an_empty_exec_status_completes_without_a_provider_liveness_guard() {
         let runtime = tempfile::tempdir().unwrap();
-        let mut gate = ManagedProviderLaunchGate::prepare(runtime.path());
+        let mut gate = ManagedProviderLaunchGate::prepare(runtime.path(), None);
         let status = OpenOptions::new()
             .read(true)
             .write(true)

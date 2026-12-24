@@ -52,6 +52,8 @@ pub const STANDALONE_CREATE_BROKER_SUBCOMMAND: &str = "internal-hmux-standalone-
 /// The full managed create grammar, including provider-state removals.
 /// Host attachment protocol compatibility does not imply broker compatibility.
 pub const MANAGED_CREATE_CAPABILITY: &str = "managed_create_v6";
+/// Local Unix managed creation can deliver one private input on descriptor 3.
+pub const MANAGED_CREATE_PRIVATE_INPUT_CAPABILITY: &str = "managed_create_private_input_v1";
 /// Request-bound standalone identities must never become general resurrection recipes.
 pub const STANDALONE_REQUEST_BOUND_CREATE_CAPABILITY: &str = "standalone_request_bound_create_v1";
 pub const MANAGED_CREATE_BROKER_SUBCOMMAND: &str = "internal-hmux-managed-create";
@@ -135,6 +137,8 @@ const MANAGED_CREATE_TERMINAL_DEFAULT_COLORS_SCHEMA: &str = "hmux-managed-create
 const MANAGED_CREATE_TERMINAL_DEFAULT_COLORS_SCHEMA_VERSION: u16 = 5;
 const MANAGED_CREATE_PROVIDER_STATE_REMOVAL_SCHEMA: &str = "hmux-managed-create-v6";
 const MANAGED_CREATE_PROVIDER_STATE_REMOVAL_SCHEMA_VERSION: u16 = 6;
+const MANAGED_CREATE_PRIVATE_INPUT_SCHEMA: &str = "hmux-managed-create-v7";
+const MANAGED_CREATE_PRIVATE_INPUT_SCHEMA_VERSION: u16 = 7;
 const MANAGED_CREATE_RECONCILE_SCHEMA: &str = "hmux-managed-create-reconcile-v1";
 const MANAGED_CREATE_RECONCILE_SCHEMA_VERSION: u16 = 1;
 const MANAGED_CREATE_ADVANCE_SCHEMA: &str = "hmux-managed-create-advance-v2";
@@ -1890,6 +1894,8 @@ pub struct ManagedCreateRequest {
     permission_mode: PermissionMode,
     provider_cwd: PathBuf,
     command: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    private_input: Option<PrivateLaunchInput>,
     initial_rows: u16,
     initial_columns: u16,
     #[serde(default, skip_serializing_if = "TerminalEnvironment::is_empty")]
@@ -1916,6 +1922,31 @@ pub struct ManagedCreateRequest {
     first_run_prompts: Vec<String>,
 }
 
+/// Transient broker and Host frames only. The ledger binds these bytes
+/// through the request digest. Rehost recipes never replay them.
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct PrivateLaunchInput(String);
+
+impl fmt::Debug for PrivateLaunchInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PrivateLaunchInput(..)")
+    }
+}
+
+impl PrivateLaunchInput {
+    pub fn as_bytes(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+
+    pub fn validate(&self) -> Result<(), RuntimeContractError> {
+        if !cfg!(unix) || self.0.is_empty() || self.0.len() > 16 * 1024 || self.0.contains('\0') {
+            return Err(RuntimeContractError::new("invalid managed launch input"));
+        }
+        Ok(())
+    }
+}
+
 impl ManagedCreateRequest {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -1939,6 +1970,7 @@ impl ManagedCreateRequest {
             permission_mode,
             provider_cwd: provider_cwd.into(),
             command,
+            private_input: None,
             initial_rows,
             initial_columns,
             terminal_environment: TerminalEnvironment::default(),
@@ -1952,6 +1984,18 @@ impl ManagedCreateRequest {
         };
         request.validate()?;
         Ok(request)
+    }
+
+    pub fn with_private_input(mut self, input: String) -> Result<Self, RuntimeContractError> {
+        self.private_input = Some(PrivateLaunchInput(input));
+        self.refresh_schema();
+        self.validate()?;
+        Ok(self)
+    }
+
+    #[must_use]
+    pub fn private_input(&self) -> Option<&PrivateLaunchInput> {
+        self.private_input.as_ref()
     }
 
     pub fn with_terminal_environment(
@@ -2219,7 +2263,10 @@ impl ManagedCreateRequest {
     }
 
     fn refresh_schema(&mut self) {
-        if !self.provider_state_environment.removals().is_empty() {
+        if self.private_input.is_some() {
+            self.schema = MANAGED_CREATE_PRIVATE_INPUT_SCHEMA.to_string();
+            self.schema_version = MANAGED_CREATE_PRIVATE_INPUT_SCHEMA_VERSION;
+        } else if !self.provider_state_environment.removals().is_empty() {
             self.schema = MANAGED_CREATE_PROVIDER_STATE_REMOVAL_SCHEMA.to_string();
             self.schema_version = MANAGED_CREATE_PROVIDER_STATE_REMOVAL_SCHEMA_VERSION;
         } else if self.terminal_default_colors.is_some() {
@@ -2272,37 +2319,31 @@ impl ManagedCreateRequest {
                 .is_some_and(|version| {
                     managed_create_stop_requirement_capability(version).is_some()
                 });
-        let terminal_default_colors_schema = self.schema
-            == MANAGED_CREATE_TERMINAL_DEFAULT_COLORS_SCHEMA
-            && self.schema_version == MANAGED_CREATE_TERMINAL_DEFAULT_COLORS_SCHEMA_VERSION
-            && !has_removals
-            && self.terminal_default_colors.is_some()
-            && self
-                .required_managed_stop_request_version
-                .is_none_or(|version| {
-                    managed_create_stop_requirement_capability(version).is_some()
-                })
+        let current_requirements = self
+            .required_managed_stop_request_version
+            .is_none_or(|version| managed_create_stop_requirement_capability(version).is_some())
             && (self.managed_rehost_recipe.is_none()
                 || self.required_managed_stop_request_version.is_some());
-        let provider_state_removal_schema = self.schema
-            == MANAGED_CREATE_PROVIDER_STATE_REMOVAL_SCHEMA
-            && self.schema_version == MANAGED_CREATE_PROVIDER_STATE_REMOVAL_SCHEMA_VERSION
-            && has_removals
-            && self
-                .required_managed_stop_request_version
-                .is_none_or(|version| {
-                    managed_create_stop_requirement_capability(version).is_some()
-                })
-            && (self.managed_rehost_recipe.is_none()
-                || self.required_managed_stop_request_version.is_some());
-        let previous_schema = legacy_schema
-            || provider_state_schema
-            || lifecycle_requirements_schema
-            || rehost_recipe_schema;
-        if !provider_state_removal_schema
-            && !terminal_default_colors_schema
-            && (self.terminal_default_colors.is_some() || !previous_schema)
-        {
+        let supported = if let Some(input) = &self.private_input {
+            input.validate()?;
+            self.schema == MANAGED_CREATE_PRIVATE_INPUT_SCHEMA
+                && self.schema_version == MANAGED_CREATE_PRIVATE_INPUT_SCHEMA_VERSION
+                && current_requirements
+        } else if has_removals {
+            self.schema == MANAGED_CREATE_PROVIDER_STATE_REMOVAL_SCHEMA
+                && self.schema_version == MANAGED_CREATE_PROVIDER_STATE_REMOVAL_SCHEMA_VERSION
+                && current_requirements
+        } else if self.terminal_default_colors.is_some() {
+            self.schema == MANAGED_CREATE_TERMINAL_DEFAULT_COLORS_SCHEMA
+                && self.schema_version == MANAGED_CREATE_TERMINAL_DEFAULT_COLORS_SCHEMA_VERSION
+                && current_requirements
+        } else {
+            legacy_schema
+                || provider_state_schema
+                || lifecycle_requirements_schema
+                || rehost_recipe_schema
+        };
+        if !supported {
             return Err(RuntimeContractError::new(
                 "managed create request has an unsupported schema",
             ));
@@ -2820,6 +2861,13 @@ impl ManagedCreateAdvanceRequest {
             && self.schema_version == MANAGED_CREATE_ADVANCE_SCHEMA_VERSION;
         let replaces = self.schema == MANAGED_CREATE_REPLACE_CURRENT_SCHEMA
             && self.schema_version == MANAGED_CREATE_REPLACE_CURRENT_SCHEMA_VERSION;
+        // Replacement freezes the entire source request in its recovery
+        // journal. Only ordinary create/advance has a digest-only record.
+        if replaces && self.request.private_input.is_some() {
+            return Err(RuntimeContractError::new(
+                "private input cannot be journaled for replacement",
+            ));
+        }
         if !advances && !replaces {
             return Err(RuntimeContractError::new(
                 "managed create advance request has an unsupported schema",

@@ -480,6 +480,22 @@ fn run() -> Result<()> {
             capacity_maintenance::run(Path::new(root))
         }
         [command] if command == BUILD_INFO_SUBCOMMAND => {
+            let capabilities = [
+                hmux_runtime_contract::MANAGED_CREATE_CAPABILITY,
+                // Only advertise where the gate can queue the full input bound.
+                #[cfg(target_os = "linux")]
+                hmux_runtime_contract::MANAGED_CREATE_PRIVATE_INPUT_CAPABILITY,
+                hmux_host::local_protocol::AGENT_PROGRESS_CAPABILITY,
+                hmux_host::local_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY,
+                hmux_runtime_contract::STANDALONE_REQUEST_BOUND_CREATE_CAPABILITY,
+                hmux_runtime_contract::STANDALONE_OPERATION_BOUND_CREATE_CAPABILITY,
+                hmux_runtime_contract::STANDALONE_LOCATED_OPERATION_CREATE_CAPABILITY,
+                MANAGED_CREATE_ADVANCE_CAPABILITY,
+                MANAGED_CREATE_CHAIN_STOP_CAPABILITY,
+                MANAGED_CREATE_CHAIN_STOP_CAPABILITY_V2,
+                hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_HANDOFF_CAPABILITY,
+                hmux_runtime_contract::MANAGED_STOP_ACCEPTANCE_CAPABILITY,
+            ];
             serde_json::to_writer(
                 io::stdout(),
                 &serde_json::json!({
@@ -493,19 +509,7 @@ fn run() -> Result<()> {
                         "minimum": "1.0",
                         "maximum": "1.0",
                     },
-                    "capabilities": [
-                        hmux_runtime_contract::MANAGED_CREATE_CAPABILITY,
-                        hmux_host::local_protocol::AGENT_PROGRESS_CAPABILITY,
-                        hmux_host::local_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY,
-                        hmux_runtime_contract::STANDALONE_REQUEST_BOUND_CREATE_CAPABILITY,
-                        hmux_runtime_contract::STANDALONE_OPERATION_BOUND_CREATE_CAPABILITY,
-                        hmux_runtime_contract::STANDALONE_LOCATED_OPERATION_CREATE_CAPABILITY,
-                        MANAGED_CREATE_ADVANCE_CAPABILITY,
-                        MANAGED_CREATE_CHAIN_STOP_CAPABILITY,
-                        MANAGED_CREATE_CHAIN_STOP_CAPABILITY_V2,
-                        hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_HANDOFF_CAPABILITY,
-                        hmux_runtime_contract::MANAGED_STOP_ACCEPTANCE_CAPABILITY,
-                    ],
+                    "capabilities": capabilities,
                 }),
             )?;
             Ok(())
@@ -763,6 +767,7 @@ fn launch_managed_with_handoff_and_lineage(
         presentation_handoff,
         conversation_identity: request.conversation_identity().cloned(),
         first_run_prompts: request.first_run_prompts().to_vec(),
+        private_input: request.private_input().cloned(),
     };
     // Run the injectable/fallible pre-spawn check while the durable state is
     // still `prepared`: a definite failure here can be retried immediately.
@@ -2122,6 +2127,12 @@ fn host() -> Result<()> {
 }
 
 fn validate_packet(packet: &HostLaunchPacket) -> Result<()> {
+    if let Some(input) = &packet.private_input {
+        if packet.session_class != SessionClass::Managed {
+            return Err("private input requires managed creation".into());
+        }
+        input.validate()?;
+    }
     if packet.schema != HOST_PACKET_SCHEMA
         || !packet.provider_cwd.is_absolute()
         || !packet.discovery_root.is_absolute()
@@ -2208,7 +2219,7 @@ fn apply_provider_state_environment(
     }
 }
 
-fn run_host(packet: HostLaunchPacket) -> Result<()> {
+fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
     let host_process = process_proof(std::process::id())?;
     let host_nonce = Uuid::new_v4().simple().to_string();
     let host_instance_id = format!("host_{host_nonce}");
@@ -2342,6 +2353,7 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
     let mut provider_gate = if packet.session_class == SessionClass::Managed {
         Some(managed_provider_launch_gate::ManagedProviderLaunchGate::prepare(
             &runtime_directory,
+            packet.private_input.take(),
         ))
     } else {
         None

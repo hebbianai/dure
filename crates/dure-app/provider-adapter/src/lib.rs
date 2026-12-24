@@ -108,6 +108,7 @@ enum PromptDelivery {
     Stdin,
     Positional,
     FramedPositional,
+    StdinOrFramedPositional,
     FreshFramedPositional,
     Named(LaunchFlag),
     /// Managed launches require a startup hook. The direct Windows
@@ -130,6 +131,7 @@ impl PromptDelivery {
             Self::Stdin
             | Self::Positional
             | Self::FramedPositional
+            | Self::StdinOrFramedPositional
             | Self::FreshFramedPositional
             | Self::Named(_)
             | Self::NamedWithoutHook(_) => AgentProviderPromptTargetV1::LaunchArgument,
@@ -150,9 +152,9 @@ impl PromptDelivery {
             // ponytail: these CLIs dispatch positional command words even after
             // --. A leading newline frames literal input until they expose an
             // unambiguous interactive prompt option.
-            Self::FramedPositional | Self::FreshFramedPositional => {
-                Ok(vec!["--".to_owned(), format!("\n{prompt}")])
-            }
+            Self::FramedPositional
+            | Self::StdinOrFramedPositional
+            | Self::FreshFramedPositional => Ok(vec!["--".to_owned(), format!("\n{prompt}")]),
             Self::Named(flag) | Self::NamedWithoutHook(flag) => flag
                 .resolve(conversation)
                 .map(|flag| {
@@ -517,7 +519,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         provider_id: "openclaude",
         executable: "openclaude",
         startup_arguments: &[],
-        prompt_delivery: PromptDelivery::FramedPositional,
+        prompt_delivery: PromptDelivery::StdinOrFramedPositional,
         default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
@@ -652,6 +654,22 @@ impl NativeProviderLaunch {
         conversation: Option<&str>,
     ) -> Option<AgentProviderPromptTargetV1> {
         adapter(provider_id).map(|adapter| self.delivery(adapter).target(conversation))
+    }
+}
+
+/// Eligible only when the managed runtime advertises private input. Keep
+/// the PTY on stdin through shell startup and setup. Switch to the one-shot
+/// descriptor at the provider boundary, before any provider flags.
+pub fn native_provider_stdin_prefix(provider_id: &str) -> Option<&'static [&'static str]> {
+    let id = ProviderIdV1::new(provider_id).ok()?;
+    match adapter(&id)?.prompt_delivery {
+        PromptDelivery::StdinOrFramedPositional => Some(&[
+            "/bin/sh",
+            "-c",
+            r#"exec "$@" <&3 3<&-"#,
+            "dure-provider-stdin",
+        ]),
+        _ => None,
     }
 }
 

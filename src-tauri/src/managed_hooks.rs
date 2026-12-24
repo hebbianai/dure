@@ -572,7 +572,19 @@ pub(crate) fn prepare_managed_exec(
     command: &str,
     context: &ManagedExecContext<'_>,
 ) -> Result<PreparedManagedExec, String> {
-    let command = inject_provider_settings(provider_id, command, context)?;
+    prepare_managed_exec_with_prefix(provider_id, command, context, &[])
+}
+
+pub(crate) fn prepare_managed_exec_with_prefix(
+    provider_id: &str,
+    command: &str,
+    context: &ManagedExecContext<'_>,
+    prefix: &[&str],
+) -> Result<PreparedManagedExec, String> {
+    let mut command = inject_provider_settings(provider_id, command, context)?;
+    if !prefix.is_empty() {
+        command = format!("{} {command}", shell_words::join(prefix.iter().copied()));
+    }
     let channel = crate::app_channel::current()
         .map_err(|error| format!("resolve Dure app channel for managed provider failed: {error}"))?;
     let home = dirs::home_dir()
