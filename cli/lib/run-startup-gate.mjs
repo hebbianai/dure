@@ -111,8 +111,8 @@ export function startupGateGuidance({ receipt, source }, presentation = null) {
  * they said no. Null for any other Run. */
 export function folderTrustGuidance({ receipt }) {
   if (receipt?.recovery?.error_code === "agent_spawn_waiting_for_folder_trust") {
-    return "The agent has not started: Dure's window is asking the person whether to trust its folder, and only " +
-      "they can answer. Once they trust it, the agent starts by itself: do not run the command again. See where " +
+    return "The agent has not started: Dure is asking the person, in its window or on their paired phone, whether to " +
+      "trust its folder, and only they can answer. Once they trust it, the agent starts by itself: do not run the command again. See where " +
       `it stands with ${dureCommandLine(["runs", "show", receipt.plan.agentId])}.`;
   }
   if (receipt?.terminalCode !== "agent_spawn_folder_not_trusted") return null;

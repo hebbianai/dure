@@ -153,8 +153,8 @@ command again: the worker starts by itself once they trust the folder. A Run tha
 ends with `agent_spawn_folder_not_trusted` means they said no: report it, and
 don't look for a way around it.
 
-Where no Dure app can ask (none is open there, or that backend is older), a Claude
-Run stops at Claude Code's own folder-trust prompt before it reads the brief. The
+Where Dure can't ask (no app is open there, that backend is older, or Dure can't
+edit the provider's settings), a Claude Run stops at Claude Code's own folder-trust prompt before it reads the brief. The
 receipt then ends with `state: prompt_delivery_uncertain`, `recovery.kind: do_not_replay_prompt`, the
 error `agent_spawn_prompt_behind_workspace_trust` and a `runtime_launch` stage
 whose evidence carries `startup_gate: { kind: "workspace_trust" }`; the
@@ -175,15 +175,12 @@ trust prompt yourself: only the person does. Instead:
    waits for their answer in its own pane. The receipt's
    `summary.error.message` (text form: the lines after the receipt) gives the
    `dure runs open` command that shows it to them in the app; pass it on. With
-   the app open, Dure asks about the next folder itself.
+   the app open, Dure usually asks about the next folder itself.
 3. Once trusted, Dure types the held brief into the parked worker by itself:
    watch for `activity: working` and continue. A Host that cannot hold the
    brief (a Windows Host, or a remote Host older than the hold) writes
    nothing instead: the receipt ends `retry_required` with the same error,
-   and you retry the Run once the folder is trusted. A worker that only reads and reports
-   can instead run in the already-trusted project root (omit `--worktree`);
-   never do that for a worker that edits files.
-
+   and you retry the Run once the folder is trusted.
 A Codex Run whose account has no usable login, missing or expired, parks the
 same way at Codex's sign-in screen: the error is
 `agent_spawn_prompt_behind_login` and the gate

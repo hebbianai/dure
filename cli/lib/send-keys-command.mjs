@@ -63,8 +63,8 @@ key, Escape then Enter as Alt+Enter): send it on its own first, as in
 --ignore-draft writes every key as typed: Enter then submits what the user typed,
 and Enter or a digit answers an open question, approval prompt or dialog meant for the
 user. It is the one way past such a dialog (dure send and dure enter --ignore-draft wait
-for it and never answer it), so use it only when the user asked you to answer it. A
-session whose Host predates guarded keys gets them as typed, with a warning on stderr;
+for it and never answer it), so use it only when the user asked you to answer it, and
+never for a question whether to trust a folder: only the user answers that. A session whose Host predates guarded keys gets them as typed, with a warning on stderr;
 restart it to guard them.
 
 Requires a local managed terminal and a current Hmux CLI. Headless Runs do not

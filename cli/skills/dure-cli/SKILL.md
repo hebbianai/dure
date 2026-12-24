@@ -156,8 +156,8 @@ starts with its brief by itself, so don't run the command again;
 `dure runs show AGENT_ID` says where it stands. If they don't trust it, the Run
 ends with `agent_spawn_folder_not_trusted`. Only they answer: never try to.
 
-Where no Dure app can ask (none is open there, or that backend is older), a
-Claude Run stops at Claude Code's own folder-trust prompt before it reads
+Where Dure can't ask (no app is open there, that backend is older, or Dure can't
+edit the provider's settings), a Claude Run stops at Claude Code's own folder-trust prompt before it reads
 anything. Dure holds the brief in the session's Host instead of typing it into
 that prompt. The receipt ends
 `prompt_delivery_uncertain` with
@@ -583,7 +583,8 @@ Alt+Enter): send it on its own first. `dure send-keys --ignore-draft` writes
 every key as typed, so an Enter or a digit answers an open question, approval
 prompt or dialog, the person's own included. It is the one way past such a
 dialog (`dure send` and `dure enter` with `--ignore-draft` wait for it), so use
-it only when the person asked you to answer it. A session whose Host predates
+it only when the person asked you to answer it, and never for a question whether
+to trust a folder: only the person answers that. A session whose Host predates
 guarded keys gets them as typed, with a stderr warning.
 
 ## Wait rather than poll `read`

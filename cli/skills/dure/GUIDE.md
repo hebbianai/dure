@@ -403,8 +403,8 @@ starts with its brief by itself, so don't run the command again;
 `dure runs show AGENT_ID` says where it stands. If they don't trust it, the Run
 ends with `agent_spawn_folder_not_trusted`. Only they answer: never try to.
 
-Where no Dure app can ask (none is open there, or that backend is older), a
-Claude Run stops at Claude Code's own folder-trust prompt before it reads
+Where Dure can't ask (no app is open there, that backend is older, or Dure can't
+edit the provider's settings), a Claude Run stops at Claude Code's own folder-trust prompt before it reads
 anything; Dure holds the brief in the session's Host. The receipt ends `prompt_delivery_uncertain` with
 `agent_spawn_prompt_behind_workspace_trust` and `dure ls` shows
 `folder_question` (`input_required` on a backend reached over SSH). Only
@@ -467,7 +467,8 @@ person answers it in the Dure app, on a computer or phone connected to that
 backend; no `dure` command does. A `dure send` joins the running turn or waits for
 the next one, and the request stays open. So tell the user what is asked, and go
 on with other work. A terminal agent is answered in its terminal, or with
-`dure send-keys … --ignore-draft` when the user asks you to.
+`dure send-keys … --ignore-draft` when the user asks you to. Never answer a
+question whether to trust a folder, also when asked: only the person does.
 
 When nobody can answer, the user chooses at launch what the Run does without
 asking. Ask them; don't widen it yourself:
@@ -1689,7 +1690,8 @@ Enter, so after the last Enter the keys through the last digit are one more guar
 those, such as `C-c`, `Escape` or arrows, go as typed. Send `Escape` on its own
 (`dure send-keys worker Escape`, then `dure send-keys worker Up Enter`). `dure send-keys --ignore-draft`
 writes everything as typed, where Enter or a digit answers what is open, the person's own question
-included: it is the one way past such a dialog, so use it only when the person asked you to answer it.
+included: it is the one way past such a dialog, so use it only when the person asked you to answer it, and
+never for a question whether to trust a folder: only the person answers that.
 
 ## Tell the person something
 
