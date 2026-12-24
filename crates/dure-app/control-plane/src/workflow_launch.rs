@@ -211,11 +211,7 @@ impl HmuxWorkflowSessionLauncher {
                 && dure_provider_adapter::native_provider_stdin_prefix(request.provider_id.as_str())
                     .is_some()
             {
-                Some(
-                    crate::hmux_build_info::read(&runtime_executable)
-                        .await
-                        .ok_or_else(|| failure("workflow_runtime_probe_failed"))?,
-                )
+                crate::hmux_build_info::read(&runtime_executable).await
             } else {
                 None
             };
@@ -1242,7 +1238,9 @@ mod permission_tests {
     fn private_stdin_is_negotiated_before_fresh_or_resumed_create() {
         let marker = "first line\n--literal $HOME";
         let old = serde_json::from_str(r#"{"capabilities":["managed_create_v6"]}"#).unwrap();
+        let unknown = serde_json::from_str(r#"{"error":"unavailable"}"#).unwrap();
         let capable = serde_json::from_value(serde_json::json!({"capabilities": [
+            hmux_runtime_contract::MANAGED_CREATE_CAPABILITY,
             hmux_runtime_contract::MANAGED_CREATE_PRIVATE_INPUT_CAPABILITY
         ]}))
         .unwrap();
@@ -1266,13 +1264,13 @@ mod permission_tests {
                         None,
                         info,
                     )
-                    .unwrap()
                 };
-                let legacy = prepare(Some(&old));
-                assert_eq!(legacy, prepare(None));
+                assert!(prepare(None).is_err());
+                assert!(prepare(Some(&unknown)).is_err());
+                let legacy = prepare(Some(&old)).unwrap();
                 assert!(legacy.private_input().is_none());
                 assert_eq!(legacy.command().last().unwrap(), &format!("\n{marker}"));
-                let negotiated = prepare(Some(&capable));
+                let negotiated = prepare(Some(&capable)).unwrap();
                 assert_eq!(
                     negotiated.private_input().unwrap().as_bytes(),
                     marker.as_bytes()

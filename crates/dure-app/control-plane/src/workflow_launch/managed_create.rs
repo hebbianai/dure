@@ -84,13 +84,21 @@ pub(super) fn prepare(
         }
     }
     let request = &request;
-    let private = request.initial_prompt.as_ref().and_then(|prompt| {
+    let private = match request.initial_prompt.as_ref().and_then(|prompt| {
         let prefix =
             dure_provider_adapter::native_provider_stdin_prefix(request.provider_id.as_str())?;
-        runtime?
-            .lists(hmux_runtime_contract::MANAGED_CREATE_PRIVATE_INPUT_CAPABILITY)
-            .then_some((prefix, prompt))
-    });
+        Some((prefix, prompt))
+    }) {
+        Some(input) => {
+            let runtime = runtime
+                .filter(|info| info.lists(hmux_runtime_contract::MANAGED_CREATE_CAPABILITY))
+                .ok_or_else(|| super::failure("workflow_runtime_probe_failed"))?;
+            runtime
+                .lists(hmux_runtime_contract::MANAGED_CREATE_PRIVATE_INPUT_CAPABILITY)
+                .then_some(input)
+        }
+        None => None,
+    };
     let managed = ManagedCreateRequest::new(
         &request.launch_idempotency_key,
         &request.session_id,

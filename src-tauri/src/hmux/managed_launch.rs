@@ -88,20 +88,24 @@ fn prepare_for_runtime(
             prompt,
         )
     });
-    let stdin_prefix = match (launch_prompt, runtime) {
-        (Some(_), Some(build)) => {
-            match dure_provider_adapter::native_provider_stdin_prefix(&provider_id) {
-                Some(prefix)
-                    if build.capabilities()?.iter().any(|cap| {
-                        cap == hmux_runtime_contract::MANAGED_CREATE_PRIVATE_INPUT_CAPABILITY
-                    }) =>
-                {
-                    Some(prefix)
-                }
-                _ => None,
+    let stdin_prefix = match launch_prompt
+        .and_then(|_| dure_provider_adapter::native_provider_stdin_prefix(&provider_id))
+    {
+        Some(prefix) => {
+            let caps = runtime
+                .ok_or("Missing managed launch runtime")?
+                .capabilities()?;
+            if !caps
+                .iter()
+                .any(|cap| cap == hmux_runtime_contract::MANAGED_CREATE_CAPABILITY)
+            {
+                return Err("Missing managed create capability".into());
             }
+            caps.iter()
+                .any(|cap| cap == hmux_runtime_contract::MANAGED_CREATE_PRIVATE_INPUT_CAPABILITY)
+                .then_some(prefix)
         }
-        _ => None,
+        None => None,
     };
     if replace_current && stdin_prefix.is_some() {
         return Err("Private launch input cannot be used for managed replacement".into());
