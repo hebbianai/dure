@@ -199,7 +199,9 @@ async fn moved_account(
     login: &AgentExecutionProfileV1,
     observed_at_ms: i64,
 ) -> Result<MovedAccountV1, &'static str> {
-    let name = account_name(state, provider_id, login).await?;
+    let name = account_name(state, provider_id, login)
+        .await?
+        .unwrap_or_else(|| login.reference_id().unwrap_or("default").to_owned());
     Ok(MovedAccountV1 {
         name,
         organization: state
@@ -213,7 +215,7 @@ pub(crate) async fn account_name(
     state: &ServiceState,
     provider_id: &ProviderIdV1,
     login: &AgentExecutionProfileV1,
-) -> Result<String, &'static str> {
+) -> Result<Option<String>, &'static str> {
     if let AgentExecutionProfileV1::CredentialReference {
         credential_generation: Some(generation),
         ..
@@ -226,7 +228,7 @@ pub(crate) async fn account_name(
             .into_iter()
             .find(|entry| &entry.credential_generation == generation)
     {
-        return Ok(named.name);
+        return Ok(Some(named.name));
     }
     let policy = state
         .store
@@ -234,12 +236,12 @@ pub(crate) async fn account_name(
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
     let name = match login {
-        AgentExecutionProfileV1::ProviderDefault => "default".to_owned(),
+        AgentExecutionProfileV1::ProviderDefault => None,
         AgentExecutionProfileV1::CredentialReference { reference_id, .. } => policy
             .iter()
             .flat_map(|policy| &policy.accounts)
             .find(|account| &account.profile.reference_id == reference_id)
-            .map_or_else(|| reference_id.clone(), |account| account.name.clone()),
+            .map(|account| account.name.clone()),
     };
     Ok(name)
 }

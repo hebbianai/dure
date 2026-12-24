@@ -651,6 +651,7 @@ export const settings: Record<string, string> = {
 	"notifications.agentMessage.serverCommandTitle": "{server}의 명령이 보낸 메시지",
 	"notifications.agentMessage.summaryOne": "작업에 새 메시지 1개",
 	"notifications.agentMessage.summaryMany": "작업에 새 메시지 {count}개",
+	"notifications.limit.thisAccount": "이",
 	"notifications.limit.stoppedOne": "작업이 멈췄습니다.",
 	"notifications.limit.stoppedMany": "에이전트 {count}명이 멈췄습니다",
 	"notifications.limit.unknownReset": "{account} 계정이 사용 한도에 도달했습니다.",

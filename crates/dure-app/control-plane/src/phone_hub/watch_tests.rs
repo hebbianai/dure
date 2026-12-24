@@ -2608,9 +2608,14 @@ async fn grouped_limit_reaches_a_desktop_without_a_hosted_hub() {
         watch.settled().await;
         if round == 0 {
             let event = events.try_recv().expect("one notice for the two agents");
+            assert!(
+                !serde_json::to_string(&event.limit)
+                    .unwrap()
+                    .contains("account-a")
+            );
             assert_eq!(
                 event.text,
-                "2 agents stopped. account-a is at its usage limit."
+                "2 agents stopped. This account is at its usage limit."
             );
         }
         assert!(events.try_recv().is_err());

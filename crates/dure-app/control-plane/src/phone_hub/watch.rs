@@ -545,9 +545,15 @@ impl Watch {
     /// phones is raised again on the next pass. Whether it was dealt with.
     async fn look(&mut self, shown: &Shown) -> bool {
         let limit = if let Some(state) = self.backend.upgrade() {
-            self.limits
+            let Some(limit) = self
+                .limits
                 .observe(&state, shown, (self.now_ms)() as i64)
                 .await
+            else {
+                // The chat feed publishes an unchanged error only once.
+                return false;
+            };
+            limit
         } else {
             false
         };

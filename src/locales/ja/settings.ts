@@ -651,6 +651,7 @@ export const settings: Record<string, string> = {
 	"notifications.agentMessage.serverCommandTitle": "{server} のコマンドからのメッセージ",
 	"notifications.agentMessage.summaryOne": "作業に新着メッセージが1件あります",
 	"notifications.agentMessage.summaryMany": "作業に新着メッセージが{count}件あります",
+	"notifications.limit.thisAccount": "このアカウント",
 	"notifications.limit.stoppedOne": "停止しました。",
 	"notifications.limit.stoppedMany": "{count} 件のエージェントが停止しました",
 	"notifications.limit.unknownReset": "{account} は使用上限に達しました。",

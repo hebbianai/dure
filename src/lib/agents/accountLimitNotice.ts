@@ -32,7 +32,8 @@ function afterReset(count: number, waiting: number): string {
 }
 
 export function limitNoticeMessage(limit: LimitNotice): { title?: string; body: string } {
-	const { count, account, window, scope, resetsAtMs, waiting } = limit;
+	const { count, window, scope, resetsAtMs, waiting } = limit;
+	const account = limit.account === "This account" ? t("notifications.limit.thisAccount") : limit.account;
 	const messages = count === 1 ? [t("notifications.limit.stoppedOne")] : [];
 	messages.push(resetsAtMs === undefined
 		? t("notifications.limit.unknownReset", { account })

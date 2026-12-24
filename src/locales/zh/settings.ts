@@ -651,6 +651,7 @@ export const settings: Record<string, string> = {
 	"notifications.agentMessage.serverCommandTitle": "来自 {server} 上命令的消息",
 	"notifications.agentMessage.summaryOne": "工作中有 1 条新消息",
 	"notifications.agentMessage.summaryMany": "工作中有 {count} 条新消息",
+	"notifications.limit.thisAccount": "此账号",
 	"notifications.limit.stoppedOne": "已停止。",
 	"notifications.limit.stoppedMany": "{count} 个智能体已停止",
 	"notifications.limit.unknownReset": "{account} 已达到用量上限。",

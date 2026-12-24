@@ -30,6 +30,11 @@ struct Stop {
     episode: String,
 }
 
+enum Lookup {
+    Absent,
+    Retry,
+}
+
 /// A lookup from the desktop has no pass observation. Inspect the current
 /// generation in that case only, and compare the whole event id in both.
 async fn current(
@@ -38,8 +43,11 @@ async fn current(
     event: &str,
     host: Option<&AgentRuntimeState>,
     now: i64,
-) -> Option<Stop> {
-    let (key, session, reading) = match child_runtime(state, agent).await.ok()? {
+) -> Result<Stop, Lookup> {
+    let (key, session, reading) = match child_runtime(state, agent)
+        .await
+        .map_err(|_| Lookup::Retry)?
+    {
         ChildRuntime::Terminal(selection, authority) => {
             let inspection;
             let runtime = match host {
@@ -47,21 +55,31 @@ async fn current(
                 None => {
                     inspection = inspect_terminal(state, &selection, &authority)
                         .await
-                        .ok()??;
-                    inspection.agent_runtime_state.as_ref()?
+                        .map_err(|_| Lookup::Retry)?
+                        .ok_or(Lookup::Absent)?;
+                    inspection
+                        .agent_runtime_state
+                        .as_ref()
+                        .ok_or(Lookup::Absent)?
                 }
             };
             let key = &authority.binding.session_id;
             if runtime.lifecycle != hmux_session_inspection::AgentRuntimeLifecycle::Running
                 || runtime.attention != hmux_session_inspection::AgentRuntimeAttention::Error
-                || event != event_id(key, &authority.terminal_epoch, runtime.attention_id()?)
+                || event
+                    != event_id(
+                        key,
+                        &authority.terminal_epoch,
+                        runtime.attention_id().ok_or(Lookup::Absent)?,
+                    )
             {
-                return None;
+                return Err(Lookup::Absent);
             }
             let reading =
                 terminal_reading(state, &selection, &authority.terminal_epoch, runtime, now)
                     .await
-                    .ok()??;
+                    .map_err(|_| Lookup::Retry)?
+                    .ok_or(Lookup::Absent)?;
             (
                 key.clone(),
                 Some(WorkflowSessionGenerationV1::from_checkpoint_authority(
@@ -72,27 +90,33 @@ async fn current(
             )
         }
         ChildRuntime::Chat(binding) if host.is_none() => {
-            let page = read_tail(&state.store, &binding, 1).await.ok()??;
+            let page = read_tail(&state.store, &binding, 1)
+                .await
+                .map_err(|_| Lookup::Retry)?
+                .ok_or(Lookup::Absent)?;
             let epoch = chat_count(
                 binding.interaction_session_id.as_str(),
                 binding.timeline_epoch.as_str(),
             );
             if ConversationActivity::from_page(&page).attention != ConversationAttention::Error {
-                return None;
+                return Err(Lookup::Absent);
             }
-            let failure = page.latest_failure.as_ref()?;
+            let failure = page.latest_failure.as_ref().ok_or(Lookup::Absent)?;
             if event != event_id(agent.as_str(), &epoch, failure.item_id.as_str()) {
-                return None;
+                return Err(Lookup::Absent);
             }
             (
                 agent.to_string(),
                 None,
-                chat_reading(state, &page, now).await.ok()??,
+                chat_reading(state, &page, now)
+                    .await
+                    .map_err(|_| Lookup::Retry)?
+                    .ok_or(Lookup::Absent)?,
             )
         }
-        _ => return None,
+        _ => return Err(Lookup::Absent),
     };
-    Some(Stop {
+    Ok(Stop {
         agent: agent.clone(),
         key,
         session,
@@ -116,7 +140,7 @@ pub(crate) async fn owns_limit(
     now: i64,
 ) -> bool {
     state.phone_hub.notices.subscribers() > 0
-        && current(state, agent, event, None, now).await.is_some()
+        && current(state, agent, event, None, now).await.is_ok()
 }
 
 fn opaque(key: &impl serde::Serialize) -> String {
@@ -167,16 +191,21 @@ impl LimitNotices {
         self.pending.contains_key(agent)
     }
 
-    pub(super) async fn observe(&mut self, state: &ServiceState, shown: &Shown, now: i64) -> bool {
+    pub(super) async fn observe(
+        &mut self,
+        state: &ServiceState,
+        shown: &Shown,
+        now: i64,
+    ) -> Option<bool> {
         self.forget(&shown.agent_id);
         if !state.phone_hub.notices.on() || shown.reading.attention != AgentRuntimeAttention::Error
         {
-            return false;
+            return Some(false);
         }
         let Some(episode) = attention::due(&shown.reading, None).0 else {
-            return false;
+            return Some(false);
         };
-        let Some(stop) = current(
+        let stop = match current(
             state,
             &shown.agent_id,
             &shown.event_id(&episode),
@@ -184,13 +213,19 @@ impl LimitNotices {
             now,
         )
         .await
-        else {
-            // A move can already hold the runtime while this pass still
-            // has the Host's typed stop. Never turn it into an approval.
-            return shown
-                .failure
-                .as_ref()
-                .is_some_and(|host| host.limit_failure().is_some());
+        {
+            Ok(stop) => stop,
+            Err(Lookup::Retry) => return None,
+            Err(Lookup::Absent) => {
+                // A move can already hold the runtime while this pass still
+                // has the Host's typed stop. Never turn it into an approval.
+                return Some(
+                    shown
+                        .failure
+                        .as_ref()
+                        .is_some_and(|host| host.limit_failure().is_some()),
+                );
+            }
         };
         // Recovery can give up without changing a chat's activity. Keep
         // rechecking it on the pass until it moves or its turn changes.
@@ -198,7 +233,7 @@ impl LimitNotices {
             self.since.entry(stop.episode.clone()).or_insert(now);
             self.pending.insert(stop.agent.clone(), stop);
         }
-        true
+        Some(true)
     }
 
     async fn groups(&mut self, state: &ServiceState, now: i64) -> BTreeMap<String, Vec<Stop>> {
@@ -328,7 +363,15 @@ async fn deliver(
     let Ok(count) = u16::try_from(group.len()) else {
         return false;
     };
-    let limit = LimitNotice::new(reading, &account, count, waiting.map(|n| n as u16));
+    let account = account
+        .as_deref()
+        .filter(|name| Some(*name) != reading.login.reference_id());
+    let limit = LimitNotice::new(
+        reading,
+        account.unwrap_or("This account"),
+        count,
+        waiting.map(|n| n as u16),
+    );
     announce_limit(state, &first.agent, &first.key, limit).await
 }
 

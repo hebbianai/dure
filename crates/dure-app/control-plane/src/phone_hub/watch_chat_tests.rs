@@ -1107,7 +1107,7 @@ async fn grouped_limit_on_chat_replaces_the_individual_phone_approvals() {
     let event = events.try_recv().unwrap();
     assert_eq!(
         event.text,
-        "2 agents stopped. default is at its usage limit."
+        "2 agents stopped. This account is at its usage limit."
     );
     assert!(events.try_recv().is_err());
     let sent = once("the phone message", || async {
@@ -1117,4 +1117,39 @@ async fn grouped_limit_on_chat_replaces_the_individual_phone_approvals() {
     .await;
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].1, "message");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grouped_limit_on_chat_survives_an_unavailable_lookup_without_a_new_turn() {
+    let mut watched = Watched::hosting().await;
+    watched.hosts.state.phone_hub.notices =
+        crate::phone_hub::notices::Notices::new(watched.home.path(), true);
+    let mut chat = Chat::join(&watched, "one").await;
+    chat.does(&watched, &[Did::Started("s"), Did::Limited("f")])
+        .await;
+    let state = Arc::new(watched.hosts.state);
+    let (_, mut events) = state.phone_hub.notices.join().unwrap();
+    let mut watch = Watch::new(&state, Arc::new(|| 1_000_000), Arc::default());
+    watch.backend = Arc::downgrade(&state);
+    watch.begin(None);
+
+    // The feed delivers the committed failure once while its lookup fails.
+    let mut unavailable = FakeHosts::new().await.state;
+    unavailable.phone_hub.notices =
+        crate::phone_hub::notices::Notices::new(watched.home.path(), true);
+    unavailable.store.close().await;
+    let unavailable = Arc::new(unavailable);
+    watch.backend = Arc::downgrade(&unavailable);
+    watch.include_opening_chats().await;
+    assert!(watch.untold.contains_key(chat.agent()));
+    assert!(events.try_recv().is_err());
+
+    watch.backend = Arc::downgrade(&state);
+    watch.tell_chats_again().await;
+    watch.limits.announce(&state, 1_000_000).await;
+    assert_eq!(
+        events.try_recv().unwrap().text,
+        "It stopped. This account is at its usage limit."
+    );
+    assert!(events.try_recv().is_err());
 }

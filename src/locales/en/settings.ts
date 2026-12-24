@@ -654,6 +654,7 @@ export const settingsEnglishTranslations = {
 	"notifications.agentMessage.serverCommandTitle": "Message from a command on {server}",
 	"notifications.agentMessage.summaryOne": "1 new message in Work",
 	"notifications.agentMessage.summaryMany": "{count} new messages in Work",
+	"notifications.limit.thisAccount": "This account",
 	"notifications.limit.stoppedOne": "It stopped.",
 	"notifications.limit.stoppedMany": "{count} agents stopped",
 	"notifications.limit.unknownReset": "{account} has reached its usage limit.",

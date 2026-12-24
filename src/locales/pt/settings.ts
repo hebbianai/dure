@@ -652,6 +652,7 @@ export const settings: Record<string, string> = {
 	"notifications.agentMessage.serverCommandTitle": "Mensagem de um comando em {server}",
 	"notifications.agentMessage.summaryOne": "1 nova mensagem em Trabalho",
 	"notifications.agentMessage.summaryMany": "{count} novas mensagens em Trabalho",
+	"notifications.limit.thisAccount": "Esta conta",
 	"notifications.limit.stoppedOne": "Ele parou.",
 	"notifications.limit.stoppedMany": "{count} agentes pararam",
 	"notifications.limit.unknownReset": "{account} atingiu o limite de uso.",
