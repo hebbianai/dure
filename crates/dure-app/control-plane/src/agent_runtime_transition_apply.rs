@@ -50,6 +50,7 @@ mod request_replay;
 pub(super) use request_replay::{apply, apply_locked, apply_recovery_locked};
 pub(super) mod native;
 mod replacement;
+pub(super) use replacement::retry_parked_chat;
 pub(super) mod schedule_notice;
 mod session_settings;
 pub(super) mod source_background_work;

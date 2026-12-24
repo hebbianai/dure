@@ -1,6 +1,64 @@
 use super::admission::preflight_transition_target;
 use super::*;
 
+/// A failed attach of a new managed Chat leaves the exact, stopped
+/// binding in the journal. Resume can replace it without another stop.
+/// Only the original operation gets an automatic successor, even across
+/// backend restarts. A different login, folder or conversation needs the
+/// person's decision.
+pub(super) fn can_retry_parked_chat(current: &AgentRuntimeTransitionRecordV1) -> bool {
+    let intent = &current.intent;
+    current.state == AgentRuntimeTransitionStateV1::RepairRequired
+        && current.predecessor_operation_id.is_none()
+        && current.last_repair_operation_id.is_none()
+        && intent.source.interaction_profile == AgentInteractionProfileV1::StructuredProtocol
+        && intent.target_interaction_profile == intent.source.interaction_profile
+        && intent.keeps_source_login()
+        && intent.workspace_move.is_none()
+        && intent.provider_conversation_ref.as_option().is_some()
+        && matches!(
+            current.replacement_authority,
+            Some(AgentRuntimeReplacementAuthorityV1(
+                AgentRuntimeBindingAuthorityV1::StructuredProtocol { .. }
+            ))
+        )
+        && current.target_failure.as_ref().is_some_and(|failure| {
+            failure.kind == AgentRuntimeTargetFailureKindV1::LaunchFailed
+                && failure.provider_code == crate::managed_structured_runtime::RECOVERY_REQUIRED
+        })
+}
+
+pub(crate) async fn retry_parked_chat(
+    state: &ServiceState,
+    current: &AgentRuntimeTransitionRecordV1,
+) -> Result<bool, crate::BackendDispatchError> {
+    if !can_retry_parked_chat(current) {
+        return Ok(false);
+    }
+    // This is the same admitted target. Keep its bound login as a wake
+    // does, including a forgotten account with its original generation.
+    let mut intent = current.intent.clone();
+    preflight_transition_target(
+        state,
+        &intent.source,
+        intent.target_provider_id(),
+        &intent.target_execution_profile,
+        AccountLookup::Bound,
+        &intent.effective_launch_selection(),
+        TransitionKind::StructuredTarget,
+        true,
+        &intent.provider_conversation_ref,
+    )
+    .await?;
+    (intent.operation_id, intent.idempotency_key) = runtime_operation_identity(
+        b"dure-agent-chat-attach-retry/v1\0",
+        &[intent.operation_id.as_str().as_bytes()],
+    )?;
+    intent.requested_at_ms = clock_at_least(current.updated_at_ms)?;
+    supersede(state, current, intent, None).await?;
+    Ok(true)
+}
+
 /// A user selects a target, not a recovery algorithm. The existing journal
 /// transfers the stopped source and any replacement fence to one successor.
 pub(super) async fn admit_replacement(
@@ -151,6 +209,7 @@ async fn corrected_successor_intent(
         source,
         target_provider,
         &target_execution_profile,
+        AccountLookup::Registered,
         &effective_launch,
         kind,
         true,
