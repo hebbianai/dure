@@ -242,6 +242,17 @@ describe("New's shared conversation box", () => {
 			screen.getByRole("button", { name: t("work.new.noProject") }),
 		).toBeTruthy();
 	});
+	it("warns before sending a registered pick even if the backend cannot suggest another", () => {
+		fixture.limited = true;
+		useWorkNewStore.getState().change({ accountId: "work" });
+		const launch = vi.fn<StartNewAgent>(() => new Promise(() => {}));
+		render(<WorkNewComposer launch={launch} />);
+		write("Keep my account");
+		expect(screen.getByText(t("work.new.limit"))).toBeTruthy();
+		fireEvent.keyDown(box(), { key: "Enter" });
+		expect(launch.mock.calls[0]?.[0]).toMatchObject({ accountId: "work", accountChoice: "fixed" });
+	});
+
 	it.each(["limited", "offline"] as const)(
 		"keeps the draft and sends nothing when %s",
 		(reason) => {

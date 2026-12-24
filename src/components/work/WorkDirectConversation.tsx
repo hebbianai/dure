@@ -1,5 +1,8 @@
 import { undelivered } from "@/lib/work/failedStart";
 import { useFailedStart } from "@/lib/work/failedStartStore";
+import { WorkAccount } from "@/components/work/WorkAccount";
+import { useClockValue } from "@/components/spaces/useNowTick";
+import { launchAccountNote } from "@/lib/work/launchAccountNotice";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { PanelRight, SquareTerminal, X } from "lucide-react";
@@ -651,7 +654,15 @@ function DirectTimeline({
 	const startedHere =
 		started?.profile === profile &&
 		started.conversation === conversationOf(key).conversation &&
-		!(messages ?? []).some((message) => message.seq > started.seq);
+		!(messages ?? []).some((message) =>
+			message.seq > started.seq && (!started.accountNotice || message.author === snapshot.viewer),
+		);
+	const account = startedHere ? started.accountNotice : undefined;
+	const reset = account?.notice.reason === "limit" ? account.notice.limit.resetsAtMs : undefined;
+	const expired = useClockValue((now) => reset !== undefined && now >= reset, reset !== undefined);
+	const notice = startedHere && account && launchAccountNote(
+		account, (messages ?? []).some((message) => message.seq > started.seq), expired,
+	);
 	const waiting = hasDeliveryWait(messages ?? []) || hasUnansweredReceipt(messages ?? []);
 	useEffect(() => {
 		if (!waiting || !actions.refreshMessages) return;
@@ -702,7 +713,22 @@ function DirectTimeline({
 				line={<WorkFailedStart row={row} name={name} line={<TeamAgentNow listed={listed} sideOpen={sideOpen} />} />}
 				onOpenTerminal={onOpenTerminal}
 			/>
-			{startedHere && <p className="m-0 px-4 pb-2 text-meta text-muted-foreground">{t("work.new.started", { name: name || started.name, place: started.place })}</p>}
+			{startedHere && (
+				<div className="px-4 pb-2 text-meta text-muted-foreground [overflow-wrap:anywhere]">
+					{t("work.new.started", { name: name || started.name, place: started.place })}
+					{notice && (
+						<div className="mt-1">
+							<span role="status">
+								{notice.text}
+								{notice.warning && <span className="text-status-warn"> {notice.warning}</span>}
+							</span>{" "}
+							{notice.suggestion && row.agent?.app && (
+								<WorkAccount agent={row.agent.app} suggestion={notice.suggestion} />
+							)}
+						</div>
+					)}
+				</div>
+			)}
 			{/* The box comes with the conversation: one that is not read has none,
 			    as one its workspace has yet to list. What was read stays while
 			    its backend is away, and says so over the box. */}

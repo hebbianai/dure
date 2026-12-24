@@ -178,6 +178,23 @@ fn not_wanted() -> DureBackendTransportError {
 }
 
 impl<'a> SupportedOperation<'a> {
+    fn required(
+        self,
+        selected: &SelectedProfile,
+        body: &Value,
+    ) -> Result<Vec<&'static str>, DureBackendTransportError> {
+        let mut required = required_capabilities(
+            selected,
+            declared_form(self.capability, &selected.profile.expected.capabilities),
+        )?;
+        // Account choice extends the start operation. The backend checks both.
+        if self.name == "agent_spawn.start" && body.get("accountChoice").is_some() {
+            required_capabilities(selected, operation_capability::ACCOUNT_CHOICE)?;
+            required.push(operation_capability::ACCOUNT_CHOICE);
+        }
+        Ok(required)
+    }
+
     fn parse(name: &'a str, body: &Value) -> Result<Self, DureBackendTransportError> {
         let capability = operation_body_capability(name, body).ok_or_else(|| {
             DureBackendTransportError::new(
@@ -441,10 +458,7 @@ impl DureBackendTransportState {
                 .await;
         }
         let input_origin = declared_input_origin(selected, operation.input_origin);
-        let mut required_capabilities = required_capabilities(
-            selected,
-            declared_form(operation.capability, &selected.profile.expected.capabilities),
-        )?;
+        let mut required_capabilities = operation.required(selected, body)?;
         if input_origin.is_some() {
             required_capabilities.push(AGENT_PERSON_INPUT_CAPABILITY_V1);
         }

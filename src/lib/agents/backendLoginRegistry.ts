@@ -52,6 +52,11 @@ function entryKey({ profileId, provider, routeAuthority }: Place): string {
 	return `${profileId}\u0000${provider}\u0000${route}`;
 }
 
+/** The picker’s last read, for naming a start without holding up its receipt. */
+export function knownBackendLogins(profileId: string, provider: Provider) {
+	return useEntries.getState()[entryKey({ profileId, provider })]?.registry;
+}
+
 const EMPTY: Entry = { loading: false, failed: false, observing: false };
 
 function patch(key: string, next: Partial<Entry>) {

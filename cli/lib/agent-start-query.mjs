@@ -4,8 +4,8 @@ import { validCloudEnvironment } from "./contracts/agent-spawn-worktree.mjs";
 import { isDureDomainIdV1, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { exactKeysWithOptional } from "./contracts/wire-validation.mjs";
 import { validProjectPath } from "./project-contract.mjs";
+import { ACCOUNT_CHOICE, validAccountNotice } from "./contracts/launch-account.mjs";
 
-const ACCOUNT_CHOICE = "agent_spawn.account_choice.v1";
 const REMOTE_WRITER = "agent_spawn.cloud_antigravity.v1";
 // Whether this build ships the writer at all: the start may go to a backend
 // on another platform.
@@ -74,17 +74,6 @@ export function startRequest(request, { prompt, implicitProject, name, prepareOn
     place: startPlace({ projectId, projectPath, implicitProject }),
     ...(name === undefined ? {} : { name }),
   };
-}
-
-function validAccountNotice(notice, choice) {
-  if (!choice || !exactKeysWithOptional(notice, ["reason"], ["limit", "alternative"])) return false;
-  const { reason, alternative, limit } = notice;
-  if (reason === "planned") return choice === "app_selected" && Object.keys(notice).length === 1;
-  return reason === "limit" && exactKeysWithOptional(limit, ["window", "resetsAtMs"], ["scope"]) &&
-    ["5h", "weekly", "usage"].includes(limit.window) && Number.isSafeInteger(limit.resetsAtMs) &&
-    limit.resetsAtMs > 0 && Number.isFinite(new Date(limit.resetsAtMs).getTime()) &&
-    (limit.scope === undefined || (typeof limit.scope === "string" && /^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,63}$/u.test(limit.scope))) &&
-    (alternative === undefined || (choice === "fixed" && isDureDomainIdV1(alternative)));
 }
 
 /** New adds place and first-note identity around the existing Run receipt.

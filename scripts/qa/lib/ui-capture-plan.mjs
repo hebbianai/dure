@@ -7,6 +7,11 @@ export const UI_CAPTURE_THEMES = Object.freeze(["light", "dark"]);
  * a fork's clone names the project's repository `upstream`. */
 export const UI_CAPTURE_BASE_BRANCHES = Object.freeze(["upstream/main", "origin/main", "main"]);
 
+const launchAccount = {
+  page: "scripts/qa/first-start.fixture.html",
+  scenes: ["account-switched", "account-picked", "account-full"],
+};
+
 /**
  * The pages a capture can show. `app` is the whole app over the canned
  * backend; the others are QA browser fixtures that render their components
@@ -25,6 +30,16 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1100, height: 800 },
     scenes: ["new", "reply", "phone", "empty", "minimum"],
     about: "First-start guidance and the empty New greeting, over read-only conversation fixtures",
+  },
+  "launch-account": {
+    ...launchAccount,
+    viewport: { width: 1100, height: 660 },
+    about: "The first message on another login, a picked login or a login with no alternative",
+  },
+  "launch-account-narrow": {
+    ...launchAccount,
+    viewport: { width: 380, height: 660 },
+    about: "The same launch choices in a 380px Work pane",
   },
   "work-new": {
     page: "scripts/qa/work-new.fixture.html",
