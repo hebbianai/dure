@@ -32,6 +32,7 @@ export const app: Record<string, string> = {
 	"app.menuBar.rowDetail": "{name} · {detail}",
 	"app.menuBar.settings": "Configuración…",
 	"app.menuBar.waiting": "Dure: {count} esperándote",
+	"app.menuBar.waitingLine": "{count} esperándote",
 	"app.notifications.agentProcessExited": "El proceso del agente finalizó",
 	"app.quickMessage.chooseAgent": "Elegir un agente",
 	"app.quickMessage.findAgent": "Buscar un agente",
