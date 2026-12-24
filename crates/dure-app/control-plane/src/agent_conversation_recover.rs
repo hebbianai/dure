@@ -45,6 +45,11 @@ pub(super) async fn recover(
 
     if let Err(error) = runtime.attach_existing(&selection, &expected).await {
         crate::agent_runtime_recovery::keep_refusal(state, &expected, &error).await;
+        if error.kind.is_login_failure() {
+            // A manual Resume can turn a park into a timed login check
+            // without registering a runtime or changing the binding.
+            state.goal_wakeup.notify_one();
+        }
         return Err(recovery_runtime_error(error));
     }
     state.stable_runtime_requests.resumed(&expected.agent_id);

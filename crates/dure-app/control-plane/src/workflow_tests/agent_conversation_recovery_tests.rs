@@ -817,49 +817,46 @@ async fn a_failed_chat_relaunch_stays_parked_after_the_retry_until_resume() {
 }
 
 #[tokio::test]
-async fn a_login_refused_after_resume_rotates_a_parked_runtime_waits_for_sign_in() {
-    let (_root, mut state, binding, _) =
-        selected_codex_recovery_fixture(AgentExecutionProfileV1::ProviderDefault).await;
-    let runtime = use_relaunching_runtime(&mut state, &binding, false);
-    runtime.failed_launches.store(1, Ordering::SeqCst);
-    queue_input(&state, &binding, "continue").await;
-    dispatch(&state, &recovery_request(&state, &binding))
-        .await
-        .unwrap_err();
-    let parked = state
-        .store
-        .agent_interaction_for_agent(&binding.agent_id)
-        .await
-        .unwrap()
-        .unwrap();
-    runtime.credential_unavailable.store(true, Ordering::SeqCst);
-    runtime
-        .login_checked_after_relaunch
-        .store(true, Ordering::SeqCst);
-    dispatch(&state, &recovery_request(&state, &parked))
-        .await
-        .unwrap_err();
-    let current = state
-        .store
-        .agent_interaction_for_agent(&binding.agent_id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_ne!(current.runtime, parked.runtime);
-    let state = Arc::new(state);
-    let loops = spawn_conversation_loops(&state);
-    eventually(async || runtime.relaunch_attempts.load(Ordering::SeqCst) >= 3)
-        .await
-        .expect("startup never checked the login");
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 3);
-    runtime.sign_in();
-    eventually(async || !runtime.commands.inputs.lock().unwrap().is_empty())
-        .await
-        .expect("the new login never released the queue");
-    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 4);
-    for task in loops {
-        task.abort();
+async fn a_parked_chat_whose_resume_needs_sign_in_keeps_its_timed_check() {
+    for rotated in [false, true] {
+        let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+        runtime.failed_launches.store(2, Ordering::SeqCst);
+        provider_ends_then_input_is_queued(&state, &binding, "continue").await;
+        eventually(async || runtime.relaunch_attempts.load(Ordering::SeqCst) >= 2)
+            .await
+            .expect("no automatic retry");
+        // Let the failed worker finish and the queue observe the park.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let parked = state
+            .store
+            .agent_interaction_for_agent(&binding.agent_id)
+            .await
+            .unwrap()
+            .unwrap();
+        runtime.credential_unavailable.store(true, Ordering::SeqCst);
+        runtime
+            .login_checked_after_relaunch
+            .store(rotated, Ordering::SeqCst);
+        dispatch(&state, &recovery_request(&state, &parked))
+            .await
+            .unwrap_err();
+        let current = state
+            .store
+            .agent_interaction_for_agent(&binding.agent_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(current.runtime != parked.runtime, rotated);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 3);
+        runtime.sign_in();
+        eventually(async || !runtime.commands.inputs.lock().unwrap().is_empty())
+            .await
+            .expect("the new login never released the queue");
+        assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 4);
+        for task in loops {
+            task.abort();
+        }
     }
 }
 

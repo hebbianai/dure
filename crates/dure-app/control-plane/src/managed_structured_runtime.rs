@@ -192,7 +192,12 @@ where
     /// Counts a new runtime of `binding`'s conversation that failed to start,
     /// and ends its session in the conversation once that holds it. True
     /// then.
-    async fn start_failed(&self, binding: &AgentInteractionBindingV1) -> bool {
+    async fn start_failed(&self, binding: &AgentInteractionBindingV1, kind: ErrorKind) -> bool {
+        // A signed-out provider can still answer. Keep the login refusal,
+        // even when Resume follows two failed automatic starts.
+        if kind.is_login_failure() {
+            return false;
+        }
         if !self
             .launch_failures
             .start_failed(&binding.interaction_session_id)
@@ -868,7 +873,7 @@ where
                     // Replaying a prepared create already spent one start.
                     // Return its failure to recovery before starting another.
                     if started {
-                        if self.start_failed(&binding).await {
+                        if self.start_failed(&binding, error.kind).await {
                             return Err(starts_failed());
                         }
                         return Err(error.after_relaunch(&binding));
@@ -884,7 +889,7 @@ where
                     stop_exact(&self.configuration, &descriptor).await?;
                     cleanup_runtime_files(&files);
                     if mode == ManagedLaunchMode::Ensure {
-                        if self.start_failed(&binding).await {
+                        if self.start_failed(&binding, error.kind).await {
                             return Err(starts_failed());
                         }
                         let next = self.rotate_failed_binding(&binding).await?;
