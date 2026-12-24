@@ -3842,6 +3842,8 @@ async fn limit_move_consumes_the_offer_and_only_reoffers_the_busy_agent() {
     assert_eq!(offers[0]["limit"]["count"], 2);
     assert_eq!(offers[0]["target"], "Shared account home");
     let body = json!({"schemaVersion":1,"limitMove":offers[0]["id"]});
+    let original_deadline = now_ms().unwrap() + 15_000;
+    moves.expire_first_at(original_deadline);
     let _busy = state.agent_operations.acquire(&busy).await;
     let reply = request_over_test_connection(
         Arc::clone(&state),
@@ -3864,6 +3866,8 @@ async fn limit_move_consumes_the_offer_and_only_reoffers_the_busy_agent() {
     assert_eq!(remaining[0]["name"], "Busy");
     assert_ne!(remaining[0]["id"], offers[0]["id"]);
     assert_eq!(result["retryOfferId"], remaining[0]["id"]);
+    let later = moves.list(&state, original_deadline + 1).await;
+    assert_eq!(later[0]["id"], result["retryOfferId"]);
     drop(_busy);
     let mute = |muted| dure_app::AgentMuteV1 {
         agent_id: busy.clone(),

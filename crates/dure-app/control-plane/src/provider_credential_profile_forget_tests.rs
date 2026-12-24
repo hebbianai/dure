@@ -443,7 +443,6 @@ async fn a_forgotten_policy_account_is_never_a_recovery_target() {
     let observe = async || {
         registry
             .observe_recovery_pool(
-                &claude(),
                 &AgentExecutionProfileV1::ProviderDefault,
                 None,
                 None,

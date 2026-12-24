@@ -146,23 +146,18 @@ impl ProviderLoginObservationV1 {
         limit: &LaunchLimit,
         models: &[Option<String>],
     ) -> Option<UsageWindowV1> {
+        let usage = &self.usage;
         let mut room = match &limit.identity {
-            Some(("model", name)) => {
-                self.usage
-                    .model_weekly
-                    .iter()
-                    .find(|m| m.model == *name)?
-                    .window
-            }
+            Some(("model", name)) => usage.model_weekly.iter().find(|m| m.model == *name)?.window,
             Some(("group", name)) => {
-                self.usage
+                usage
                     .group_windows
                     .iter()
                     .find(|g| g.group == *name && g.window == limit.window)?
                     .usage
             }
-            None if limit.window == "weekly" => self.usage.weekly?,
-            None if limit.window == "5h" => self.usage.five_hour?,
+            None if limit.window == "weekly" => usage.weekly?,
+            None if limit.window == "5h" => usage.five_hour?,
             _ => return None,
         };
         for model in models {

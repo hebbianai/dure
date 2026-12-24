@@ -359,14 +359,7 @@ pub(crate) async fn observe_pool(
 ) -> Result<crate::provider_credential_profile::RecoveryPoolObservationV1, &'static str> {
     let pool = state
         .credential_profiles
-        .observe_recovery_pool(
-            &policy.provider_id,
-            source,
-            model,
-            None,
-            policy,
-            observed_at_ms,
-        )
+        .observe_recovery_pool(source, model, None, policy, observed_at_ms)
         .await;
     for usage in &pool.usage {
         state

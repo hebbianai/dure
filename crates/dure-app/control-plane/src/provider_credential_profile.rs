@@ -1969,13 +1969,13 @@ where
     /// alone: the login registered for it now may be another one.
     pub(crate) async fn observe_recovery_pool(
         &self,
-        provider_id: &ProviderIdV1,
         source: &AgentExecutionProfileV1,
         model: Option<&str>,
         matching: Option<crate::provider_login_observation::MoveWindow<'_>>,
         policy: &ProviderRecoveryPolicyV1,
         observed_at_ms: i64,
     ) -> RecoveryPoolObservationV1 {
+        let provider_id = &policy.provider_id;
         let registered = self.store.provider_credential_profiles(provider_id).await;
         let read_registered = registered.is_ok();
         let registered = registered.unwrap_or_default();

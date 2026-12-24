@@ -105,26 +105,18 @@ function ProactiveBanner() {
 		primary.window === "weekly"
 			? t("usage.window.weekly")
 			: t("usage.window.fiveHour");
+	const details = {
+		server: primary.backendName,
+		provider: PROVIDERS[primary.provider].label,
+		login: primary.loginName,
+		window: windowLabel,
+		pct: Math.round(primary.usedPercent),
+		count: primary.agents.length,
+		names: formatAgents(primary.agents),
+	};
 	const message = reset
-		? t("work.recoveryRisk.messageWithReset", {
-				server: primary.backendName,
-				provider: PROVIDERS[primary.provider].label,
-				login: primary.loginName,
-				window: windowLabel,
-				pct: Math.round(primary.usedPercent),
-				reset: t("usage.reset.inlineShort", { reset }),
-				count: primary.agents.length,
-				names: formatAgents(primary.agents),
-			})
-		: t("work.recoveryRisk.message", {
-				server: primary.backendName,
-				provider: PROVIDERS[primary.provider].label,
-				login: primary.loginName,
-				window: windowLabel,
-				pct: Math.round(primary.usedPercent),
-				count: primary.agents.length,
-				names: formatAgents(primary.agents),
-			});
+		? t("work.recoveryRisk.messageWithReset", { ...details, reset: t("usage.reset.inlineShort", { reset }) })
+		: t("work.recoveryRisk.message", details);
 	const busy = busyId === primary.id;
 	const singleAlternative =
 		primary.canQuickEnable && primary.alternatives.length === 1

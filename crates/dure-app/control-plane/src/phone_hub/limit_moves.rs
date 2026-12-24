@@ -45,7 +45,6 @@ struct Offer {
     members: Vec<Member>,
     target: ProviderRecoveryAccountV1,
     limit: LimitNotice,
-    name: Option<String>,
     until: i64,
 }
 
@@ -68,7 +67,7 @@ impl LimitMoves {
         for (key, offer) in offers {
             if offer.until > now && self.available(state, &key, &offer, now).await.is_some() {
                 shown.push(json!({
-                    "id": offer.id, "limit": offer.limit, "name": offer.name,
+                    "id": offer.id, "limit": offer.limit, "name": single_name(state, &offer.members).await,
                     "target": shown_name(&redact(&offer.target.name).text)
                 }));
             }
@@ -130,22 +129,20 @@ impl LimitMoves {
             if members.is_empty() {
                 continue;
             }
-            let previous = self.book().offers.get(key).cloned();
-            let provider = &group[0].reading.provider;
-            if let Some(offer) = previous.filter(|o| o.members == members && o.until > now)
+            let reading = &group[0].reading;
+            let old = self.book().offers.get(key).cloned();
+            let previous = old.filter(|o| o.members == members);
+            let provider = &reading.provider;
+            if let Some(offer) = &previous
+                && offer.until > now
                 && let Ok(Some(name)) =
                     account_name(state, provider, &offer.target.execution_profile()).await
                 && name == offer.target.name
             {
-                offers.insert(key.clone(), offer);
-                continue;
-            }
-            if let Some(mut offer) = prepare(state, &group[0].reading, members, now).await {
-                if let Some(last) = self.book().offers.get(key)
-                    && last.members == offer.members
-                    && last.target == offer.target
-                {
-                    offer.id.clone_from(&last.id);
+                offers.insert(key.clone(), offer.clone());
+            } else if let Some(mut offer) = prepare(state, reading, members, now).await {
+                if let Some(last) = previous.filter(|o| o.target == offer.target) {
+                    offer.id = last.id;
                 }
                 offers.insert(key.clone(), offer);
             }
@@ -203,12 +200,14 @@ impl LimitMoves {
         let mut result =
             json!({"schemaVersion": 1, "moved": moved, "skipped": skipped, "reason": reason});
         if !retry.is_empty()
+            && let Ok(now) = now_ms()
+            && let Some(until) = deadline(offer.limit.resets_at_ms, now)
             && let Ok(id) = random_hex()
         {
             offer.id = id;
             offer.limit.count = retry.len() as u16;
             offer.members = retry;
-            offer.name = single_name(state, &offer.members).await;
+            offer.until = until;
             if self.available(state, &key, &offer, now).await.is_some() {
                 if moved > 0 && skipped == offer.members.len() {
                     result["retryOfferId"] = json!(offer.id);
@@ -342,6 +341,10 @@ async fn single_name(state: &ServiceState, members: &[Member]) -> Option<String>
     Some(shown_name(&redact(&name).text))
 }
 
+fn deadline(reset: Option<i64>, now: i64) -> Option<i64> {
+    reset.filter(|at| *at > now).map(|at| at.min(now + 60_000))
+}
+
 async fn prepare(
     state: &ServiceState,
     reading: &LimitReading,
@@ -352,7 +355,6 @@ async fn prepare(
     if target.name.is_empty() || target.name == target.profile.reference_id {
         return None;
     }
-    let name = single_name(state, &members).await;
     let account = limit_account(state, reading).await?;
     let limit = LimitNotice::new(reading, &account, members.len() as u16, None);
     Some(Offer {
@@ -360,13 +362,16 @@ async fn prepare(
         members,
         target,
         limit,
-        name,
-        until: reading.stop.resets_at_ms?.min(now + 60_000),
+        until: deadline(reading.stop.resets_at_ms, now)?,
     })
 }
 
 #[cfg(test)]
 impl LimitMoves {
+    pub(crate) fn expire_first_at(&self, until: i64) {
+        self.book().offers.values_mut().next().unwrap().until = until;
+    }
+
     pub(crate) async fn observe_failed_chats(&self, state: &ServiceState, agents: &[AgentIdV1]) {
         use dure_app::AgentTimelineStore as _;
         let mut groups = BTreeMap::<String, Vec<Stop>>::new();
