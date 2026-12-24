@@ -157,7 +157,8 @@ that fail the job if a check runs one, and Hmux's own tests run the runtime.
 They build only its unit tests: Cargo compiles the whole app once more for an
 integration test, an example or the program, so a new desktop test belongs in
 `src-tauri/src`. `Rust lints on Linux` compiles and lints everything else, for
-Linux and for macOS. CI builds the app's tests without debug info, which saves
+Linux and for macOS, and `pnpm verify:push:desktop`, which the nightly full
+verification runs, builds and links it on a Mac. CI builds the app's tests without debug info, which saves
 about 100 seconds; a failing test still names its file and line. For a backtrace with
 line numbers, run the test on a Mac with full debug info:
 `pnpm hmux:runtime:stage:dev`, then

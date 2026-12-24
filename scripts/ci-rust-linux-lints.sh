@@ -79,9 +79,11 @@ run cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets --p
 # The same lint for macOS: no other job compiles what the shipped app has there
 # and its tests don't, or lints any of it. A lint links nothing, so the C that
 # some dependencies compile for macOS, which needs Apple's SDK, is stood in for
-# by a compiler and an archiver that only leave empty files.
+# by a compiler and an archiver that only leave empty files. Their path stays the
+# same, because Cargo compiles those dependencies again when it changes.
 if [ -d "$(rustc --print target-libdir --target "$macos")" ]; then
-  macos_tools=$(mktemp -d)
+  macos_tools="$PWD/src-tauri/target/macos-lint-tools"
+  mkdir -p "$macos_tools"
   cat >"$macos_tools/cc" <<'STAND_IN'
 #!/bin/sh
 output=""

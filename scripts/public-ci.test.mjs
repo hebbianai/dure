@@ -1478,9 +1478,7 @@ describe("public CI workflow wiring", () => {
     const { cwd } = repositoryFixture();
     const bin = join(cwd, ".stub-bin");
     const log = join(cwd, "commands.log");
-    const temporary = join(cwd, "temporary");
     mkdirSync(bin);
-    mkdirSync(temporary);
     for (const target of targets) mkdirSync(join(cwd, "libdir", target), { recursive: true });
     mkdirSync(join(cwd, "src-tauri"));
     writeFileSync(
@@ -1506,11 +1504,11 @@ describe("public CI workflow wiring", () => {
       cwd,
       encoding: "utf8",
       // A proof for one target, as the macOS job exports, is never given to a lint.
-      env: { ...process.env, HMUX_GHOSTTY_VT_PROOF_PREFIX: join(cwd, "proof"), TMPDIR: temporary, PATH: `${bin}${posix.delimiter}${process.env.PATH}` },
+      env: { ...process.env, HMUX_GHOSTTY_VT_PROOF_PREFIX: join(cwd, "proof"), PATH: `${bin}${posix.delimiter}${process.env.PATH}` },
     });
     const commands = existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
     // Whatever the script made for itself is gone again.
-    expect(readdirSync(temporary)).toEqual([]);
+    expect(existsSync(join(cwd, "src-tauri/target/macos-lint-tools"))).toBe(false);
     return { cwd, run, commands };
   }
 
@@ -1598,7 +1596,11 @@ describe("public CI workflow wiring", () => {
     // full debug info for a person's debugger. The presence crate's tests run
     // here because the app's build compiles it anyway.
     const desktopTests =
-      "cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --package dure --package tauri-runtime --package dure-presence";
+      "cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets --package dure --package tauri-runtime --package dure-presence";
+    // CI builds only the unit tests. For the program and the examples Cargo
+    // compiles the whole app a second time, and none of them has a test of its
+    // own. The local gate, which also runs every night, builds and links them.
+    const unitTests = desktopTests.replace("--all-targets", "--lib");
     // cargo test builds every unit with the test profile.
     const withoutDebugInfo = "--config profile.test.debug=false";
     const vitest = "pnpm vitest run scripts/linux-desktop-contract.test.mjs src/lib/workspace/window/windows.test.ts";
@@ -1629,7 +1631,7 @@ describe("public CI workflow wiring", () => {
     expect(packageScripts["desktop:verify:ci"].split(" && ")).toEqual(
       local
         .filter((command) => !Object.hasOwn(elsewhere, command))
-        .map((command) => (command === desktopTests ? `${desktopTests} ${withoutDebugInfo}` : command)),
+        .map((command) => (command === desktopTests ? `${unitTests} ${withoutDebugInfo}` : command)),
     );
   });
 
