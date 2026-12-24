@@ -13,14 +13,14 @@ export interface LaunchAccountNotice {
 	notice: AccountNotice;
 	selected: string;
 	chosen: string;
-	suggestion?: { from: string; id: string; name: string };
+	suggestion?: { from: string | null; id: string; name: string };
 }
 
 /** Keep the names shown at launch. A local nickname never names a server login. */
 export function describeLaunchAccount(
 	notice: AccountNotice,
-	selected: string,
-	chosen: string,
+	selected: string | null,
+	chosen: string | null,
 	provider: Provider,
 	accounts: readonly AccountProfile[],
 	registry?: BackendLoginRegistry,
@@ -34,11 +34,13 @@ export function describeLaunchAccount(
 		accounts.find((item) => item.provider === provider && choiceOf(item.id) === choiceOf(id))?.id ?? choiceOf(id);
 	const target = notice.reason === "limit" ? notice.alternative : undefined;
 	const ids = [selected, chosen, target];
-	const label = (id: string) => {
+	const own = t("common.default");
+	const label = (id: string | null) => {
+		if (id === null) return own;
 		const row = pool.choices.find((item) => item.id === choiceOf(id));
 		if (!row) return id;
 		const name = accountChoiceLabel(row);
-		return (ids.includes(name) && name !== id) ||
+		return (name === own && ids.includes(null)) || (ids.includes(name) && name !== id) ||
 			pool.choices.some((other) => other !== row && accountChoiceLabel(other) === name)
 			? id : name;
 	};
@@ -47,7 +49,7 @@ export function describeLaunchAccount(
 		selected: label(selected),
 		chosen: label(chosen),
 		...(target ? {
-			suggestion: { from: menuId(chosen), id: menuId(target), name: label(target) },
+			suggestion: { from: chosen === null ? null : menuId(chosen), id: menuId(target), name: label(target) },
 		} : {}),
 	};
 }

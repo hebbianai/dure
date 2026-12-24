@@ -1,7 +1,11 @@
 import { isDureDomainIdV1 } from "./protocol-identity.mjs";
 import { exactKeysWithOptional } from "./wire-validation.mjs";
 
-export const ACCOUNT_CHOICE = "agent_spawn.account_choice.v1";
+/** Keep the original opt-in for registered local and remote logins. */
+export function accountChoiceCapability(profile, worktree) {
+  return profile?.kind === "credential_reference" && worktree?.kind !== "cloud"
+    ? "agent_spawn.account_choice.v1" : "agent_spawn.account_choice.v2";
+}
 
 export function validAccountNotice(notice, choice) {
   if (!choice || !exactKeysWithOptional(notice, ["reason"], ["limit", "alternative"])) return false;

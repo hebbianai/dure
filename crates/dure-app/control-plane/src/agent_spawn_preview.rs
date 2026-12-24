@@ -114,13 +114,13 @@ pub(crate) async fn preview_agent_spawn_at(
     let cloud = matches!(incoming.worktree, AgentSpawnPreviewWorktree::Cloud { .. });
     if incoming.account_choice.is_some()
         && (resolved.is_none()
-            || cloud
             || !matches!(
                 incoming.execution_profile,
-                AgentExecutionProfileV1::CredentialReference {
-                    credential_generation: Some(_),
-                    ..
-                }
+                AgentExecutionProfileV1::ProviderDefault
+                    | AgentExecutionProfileV1::CredentialReference {
+                        credential_generation: Some(_),
+                        ..
+                    }
             ))
     {
         return Err("agent_spawn_request_invalid".into());
@@ -291,7 +291,16 @@ pub(crate) async fn preview_agent_spawn_at(
         refuse_unusable_account(state, &request).await?;
     }
     let account_notice = match incoming.account_choice {
-        Some(choice) => account::choose(state, &mut request, choice, existing.as_ref()).await,
+        Some(choice) => {
+            account::choose(
+                state,
+                &mut request,
+                choice,
+                existing.as_ref(),
+                project.root(),
+            )
+            .await
+        }
         None => None,
     };
     let recorded_at_ms = now_ms().map_err(|_| "agent_spawn_clock_unavailable".to_string())?;

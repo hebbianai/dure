@@ -9,7 +9,8 @@ export const UI_CAPTURE_BASE_BRANCHES = Object.freeze(["upstream/main", "origin/
 
 const launchAccount = {
   page: "scripts/qa/first-start.fixture.html",
-  scenes: ["account-switched", "account-picked", "account-full"],
+  scenes: ["account-switched", "account-picked", "account-full",
+    "account-default-switched", "account-default-picked", "account-cloud"],
 };
 
 /**

@@ -43,6 +43,7 @@ export function acceptLaunchAccount(
 	start: PreparedNewAgent,
 	result: Record<string, unknown>,
 	choice: AccountChoice,
+	cloud?: CloudPlace,
 ): PreparedNewAgent {
 	const receipt = asRecord(result.receipt);
 	const plan = asRecord(receipt?.plan);
@@ -57,14 +58,16 @@ export function acceptLaunchAccount(
 		asRecord(plan?.authority)?.backendId !== start.route.backend.id ||
 		request?.idempotencyKey !== start.body.idempotencyKey ||
 		request?.providerId !== start.body.providerId ||
-		selected?.kind !== "credential_reference" ||
-		login?.kind !== "credential_reference" ||
-		!login.credential_generation ||
+		!selected || !login ||
+		(login.kind === "credential_reference" && !login.credential_generation) ||
+		!sameCloudPlace(request?.worktree, cloud) ||
 		(notice !== undefined && !validAccountNotice(notice, choice)) ||
 		(!sameAgentExecutionProfileV1(login, selected) &&
 			(!notice ||
 				choice !== "app_selected" ||
-				login.reference_id === selected.reference_id))
+				cloud?.environmentId !== undefined ||
+				login.kind !== "credential_reference" ||
+				(selected.kind === "credential_reference" && login.reference_id === selected.reference_id)))
 	)
 		throw invalidRunReceipt();
 	return {

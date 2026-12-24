@@ -2,7 +2,7 @@
 //! execution profile belongs in the plan, exactly as for an explicit pick.
 use dure_app::{
     AgentExecutionProfileV1, AgentSpawnJournalReceiptV1, AgentSpawnPreviewIntentV1,
-    ProviderRecoveryStore,
+    AgentSpawnWorktreePolicyV1, ProviderRecoveryStore,
 };
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +31,7 @@ pub(super) async fn choose(
     request: &mut AgentSpawnPreviewIntentV1,
     choice: Choice,
     existing: Option<&AgentSpawnJournalReceiptV1>,
+    root: &std::path::Path,
 ) -> Option<Notice> {
     let source = &request.execution_profile;
     if let Some(receipt) = existing {
@@ -57,12 +58,18 @@ pub(super) async fn choose(
         .observe_profile_login(&request.provider_id, source, now)
         .await?;
     let limit = login.launch_limit(model, now)?;
-    if existing.is_none() && login.signed_in != Some(false) {
+    // A recovery group alone cannot identify the provider's ambient login.
+    let known_source = !matches!(source, AgentExecutionProfileV1::ProviderDefault)
+        || login
+            .organization
+            .as_ref()
+            .is_some_and(|org| org.kind.is_some() && org.plan.is_some());
+    if existing.is_none() && known_source && login.signed_in != Some(false) {
         // Leave room for preview's own login check. Failure to establish
         // another login is never a reason to refuse the chosen one.
         if let Ok(Some(profile)) = tokio::time::timeout(
             std::time::Duration::from_millis(650),
-            alternative(state, request, model, now),
+            alternative(state, request, model, now, root),
         )
         .await
         {
@@ -86,9 +93,19 @@ async fn alternative(
     request: &AgentSpawnPreviewIntentV1,
     model: Option<&str>,
     now: i64,
+    root: &std::path::Path,
 ) -> Option<AgentExecutionProfileV1> {
     let provider = &request.provider_id;
     let source = &request.execution_profile;
+    let cloud = matches!(request.worktree, AgentSpawnWorktreePolicyV1::Cloud { .. });
+    // An environment ID belongs to the original login. The published
+    // catalog cannot prove that another login's default serves this repo.
+    // Only the checkout-based runtime verifies the repo in cloud preflight.
+    if let AgentSpawnWorktreePolicyV1::Cloud { environment_id } = &request.worktree
+        && (environment_id.is_some() || provider.as_str() != "claude")
+    {
+        return None;
+    }
     let policy = state
         .store
         .provider_recovery_policy(provider)
@@ -132,6 +149,17 @@ async fn alternative(
                 .await
                 .is_ok()
         {
+            // The checkout was verified before choosing. The target must
+            // already trust it, even when the source can ask about trust.
+            if cloud
+                && state
+                    .credential_profiles
+                    .workspace_trusted(provider, &target, root)
+                    .await
+                    != Ok(true)
+            {
+                return None;
+            }
             return Some(target);
         }
         excluded.push(account.profile);

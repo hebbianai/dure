@@ -1,5 +1,5 @@
 import { knownBackendLogins } from "@/lib/agents/backendLoginRegistry";
-import { ACCOUNT_CHOICE } from "../../../cli/lib/contracts/launch-account.mjs";
+import { accountChoiceCapability } from "../../../cli/lib/contracts/launch-account.mjs";
 import { describeLaunchAccount } from "./launchAccountNotice";
 import {
 	parseAgentExecutionProfileV1,
@@ -379,18 +379,20 @@ async function sendStart(attempt: NewAgentAttempt): Promise<DureBackendResponse>
 	const { prepared, request } = attempt;
 	const { body, route } = prepared;
 	const client = createAgentStartClient();
-	const choice = !request.cloud && !prepared.accountNotice &&
-		body.executionProfile?.kind === "credential_reference" && body.executionProfile.credential_generation
-		? request.accountChoice ?? "fixed" : undefined;
+	const profile = body.executionProfile;
+	const choice = !prepared.accountNotice && profile &&
+		(profile.kind === "provider_default" || profile.credential_generation)
+		? request.accountChoice ?? (!request.cloud && profile.kind === "credential_reference" ? "fixed" : undefined)
+		: undefined;
 	let preview: DureBackendResponse | undefined;
 	if (choice) {
 		try {
 			preview = await client.start({ ...body, prepareOnly: true, accountChoice: choice }, route);
 		} catch (cause) {
-			if (!dureBackendCapabilityMissing(cause, ACCOUNT_CHOICE)) throw cause;
+			if (!dureBackendCapabilityMissing(cause, accountChoiceCapability(profile, request.cloud))) throw cause;
 		}
 		if (preview) {
-			attempt.prepared = acceptLaunchAccount(prepared, preview.result, choice);
+			attempt.prepared = acceptLaunchAccount(prepared, preview.result, choice, request.cloud);
 			if (attempt.prepared.accountNotice) await keepNewAgentAttempt(attempt);
 		}
 	}
@@ -434,7 +436,7 @@ async function completeStart(
 		(planned?.idempotencyKey !== undefined &&
 			planned.idempotencyKey !== request.requestId) ||
 		!sameCloudPlace(planned?.worktree, request.cloud) ||
-		((request.cloud || start.body.executionProfile?.kind === "credential_reference") &&
+		((request.accountChoice || request.cloud || start.body.executionProfile?.kind === "credential_reference") &&
 			(planned?.providerId !== request.provider ||
 				!login ||
 				!start.body.executionProfile ||
@@ -490,9 +492,9 @@ async function completeStart(
 	return {
 		requestId: request.requestId,
 		agentId: plan.agentId,
-		...(start.accountNotice && login?.kind === "credential_reference" && request.accountId
+		...(start.accountNotice && login
 			? { accountNotice: describeLaunchAccount(
-				start.accountNotice, request.accountId, login.reference_id,
+				start.accountNotice, request.accountId, login.kind === "credential_reference" ? login.reference_id : null,
 				request.provider, request.hostId ? [] : useStore.getState().accounts,
 				knownBackendLogins(start.route.profileId, request.provider),
 			) } : {}),
@@ -501,9 +503,7 @@ async function completeStart(
 		conversation: conversation.conversation,
 		seq: Number(conversation.seq),
 		place: request.cloud
-			? t("work.cloud.runsOn", {
-					name: cloudProvider(request.provider)?.name ?? request.provider,
-				})
+			? cloudProvider(request.provider)?.name ?? request.provider
 			: place.path,
 	};
 }

@@ -242,8 +242,8 @@ async function resolveAppRunAccount({ descriptor, providerId, backendProfileId, 
 }
 
 function launchAccountWarning({ receipt, accountNotice }, selectedProfile, fixed) {
-  const cause = selectedProfile.reference_id;
-  const chosen = receipt.plan.request.executionProfile.reference_id;
+  const cause = selectedProfile.reference_id ?? "Default account";
+  const chosen = receipt.plan.request.executionProfile.reference_id ?? "Default account";
   const { reason, alternative, limit } = accountNotice;
   if (reason === "planned") {
     return { code: "account_already_planned", cause, message: `Using ${chosen} for this Run, as when it was first sent.` };
@@ -363,7 +363,7 @@ export async function collectAgentRun({
     model,
     effort,
     executionProfile: profile,
-    accountChoice: action === "preview" && executionProfile?.kind === "credential_reference"
+    accountChoice: action === "preview" && executionProfile
       ? fixedAccount ? "fixed" : "app_selected" : undefined,
     interactionPreference: selectedPreference,
     parent,

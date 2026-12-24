@@ -73,7 +73,7 @@ interface AgentCredentialSwitcherProps {
 	 * mark; `value` reads like an About detail row value with a trailing chevron. */
 	variant?: "toolbar" | "value";
 	/** A direct offer while the agent is still on the named account. */
-	suggestion?: { from: string; id: string; name: string };
+	suggestion?: { from: string | null; id: string; name: string };
 }
 
 export function AgentCredentialSwitcher({

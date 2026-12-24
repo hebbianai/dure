@@ -1,4 +1,6 @@
-export declare const ACCOUNT_CHOICE: "agent_spawn.account_choice.v1";
+export declare function accountChoiceCapability(
+  profile: { kind: string } | undefined, worktree?: { kind: string },
+): "agent_spawn.account_choice.v1" | "agent_spawn.account_choice.v2";
 export type AccountChoice = "app_selected" | "fixed";
 export type AccountNotice =
   | { reason: "planned" }

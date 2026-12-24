@@ -78,6 +78,10 @@ impl RecoveryRuntime {
 }
 
 impl StructuredProviderRuntime for RecoveryRuntime {
+    fn cloud_preflight(&self) -> StructuredProviderRuntimeFuture<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
     fn confirm_login<'a>(
         &'a self,
         _: &'a ProviderIdV1,
@@ -3717,5 +3721,86 @@ async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan(
     assert_eq!(
         preview("limited", "work", "app_selected").await,
         (json!(login("home")), json!({"reason":"planned"}))
+    );
+}
+
+#[tokio::test]
+async fn launch_account_default_requires_a_known_boundary_and_cloud_destination() {
+    let now = now_ms().unwrap() / 1000;
+    let (_root, state, _, _) = recovery_pool_fixture(&["home"], &[], |_, home| {
+        let reading = |id: Option<&str>, used: f64| {
+            json!({
+                "credentialId": id, "capturedAt": now-60, "attemptedAt": now-60, "error": null,
+                "rateLimits": [{"limitId":"codex", "usedPercent":used, "resetsAt":now+600}]
+            })
+        };
+        fs::write(
+            home.join("codex-usage-snapshots.json"),
+            json!({
+                "schemaVersion":1, "snapshots":[reading(None,100.0),reading(Some("home"),10.0)]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        false
+    })
+    .await;
+    let _repository = super::child_result_delivery_tests::register_child_project(&state).await;
+    let default = json!({"kind":"provider_default"});
+    let preview = async |key: &str, choice: &str, worktree: Value| {
+        let mut wire = orchestration_backend_request(&state, "start", "", Value::Null);
+        wire.operation = crate::agent_start::OPERATION.into();
+        wire.expected.required_capabilities = vec![
+            crate::agent_start::CAPABILITY.into(),
+            "agent_spawn.account_choice.v2".into(),
+        ];
+        if worktree["kind"] == "cloud" {
+            wire.expected
+                .required_capabilities
+                .push("agent_spawn.cloud.v1".into());
+        }
+        wire.body = json!({"schemaVersion":1, "idempotencyKey":key, "note":"Describe the changes",
+            "providerId":"codex", "place":{"kind":"project", "projectId":"child-result-project"},
+            "worktree":worktree, "prepareOnly":true, "executionProfile":default, "accountChoice":choice});
+        let result = dispatch(&state, &wire).await.unwrap();
+        (
+            result["receipt"]["plan"]["request"]["executionProfile"].clone(),
+            result["accountNotice"].clone(),
+        )
+    };
+    let local = json!({"kind":"project_root"});
+    let (chosen, notice) = preview("automatic", "app_selected", local.clone()).await;
+    assert_eq!(chosen["reference_id"], "home");
+    assert_eq!(notice["limit"]["window"], "5h");
+    let (kept, fixed) = preview("picked", "fixed", local.clone()).await;
+    assert_eq!(kept, default);
+    assert_eq!(fixed["alternative"], "home");
+    // A login with room has no verified environment for this repository.
+    for (key, place) in [
+        ("no-environment", json!({"kind":"cloud"})),
+        (
+            "saved",
+            json!({"kind":"cloud", "environmentId":"asenvcfg_qa"}),
+        ),
+    ] {
+        assert_eq!(
+            preview(key, "app_selected", place).await,
+            (default.clone(), notice.clone())
+        );
+    }
+    let home = state.descriptor.database_path.parent().unwrap();
+    write_provider_login(home, "codex", None, "personal-home", "unrecognized");
+    assert_eq!(
+        preview("unknown-plan", "app_selected", local.clone()).await,
+        (default.clone(), notice.clone())
+    );
+    write_provider_login(home, "codex", None, "", "plus");
+    assert_eq!(
+        preview("unknown-org", "app_selected", local.clone()).await,
+        (default.clone(), notice)
+    );
+    assert_eq!(
+        preview("automatic", "app_selected", local).await,
+        (chosen, json!({"reason":"planned"}))
     );
 }

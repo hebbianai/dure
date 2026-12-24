@@ -189,8 +189,9 @@ impl<'a> SupportedOperation<'a> {
         )?;
         // Account choice extends the start operation. The backend checks both.
         if self.name == "agent_spawn.start" && body.get("accountChoice").is_some() {
-            required_capabilities(selected, operation_capability::ACCOUNT_CHOICE)?;
-            required.push(operation_capability::ACCOUNT_CHOICE);
+            let choice = launch_account_capability(body);
+            required_capabilities(selected, choice)?;
+            required.push(choice);
         }
         Ok(required)
     }

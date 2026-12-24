@@ -128,13 +128,46 @@ describe("New's account preview", () => {
 	const work = { kind: "credential_reference", reference_id: "work", credential_generation: "work-1" };
 	const home = { ...work, reference_id: "home", credential_generation: "home-2" };
 	const limit = { reason: "limit", limit: { window: "weekly", scope: "Fable", resetsAtMs: 2_000_000_000_000 } };
-	function planned(sent: StartNewAgentRequest, executionProfile: typeof work, accountNotice?: unknown) {
+	function planned(sent: StartNewAgentRequest, executionProfile: typeof work | { kind: "provider_default" }, accountNotice?: unknown) {
 		const call = response({ plan: {
 			...response().result.receipt.plan,
-			request: { agentName: "review-3", providerId: sent.provider, idempotencyKey: sent.requestId, executionProfile },
+			request: { agentName: "review-3", providerId: sent.provider, idempotencyKey: sent.requestId, executionProfile, worktree: sent.cloud },
+			...(sent.cloud ? { launch: { interactionProfile: "structured_protocol" } } : {}),
 		} });
 		return { ...call, result: { ...call.result, accountNotice } };
 	}
+
+	it("names the provider default when it moves and when it is picked", async () => {
+		const own = { kind: "provider_default" } as const;
+		const name = t("common.default");
+		const sent = request({ accountChoice: "app_selected" });
+		fixture.request.mockResolvedValueOnce(planned(sent, home, limit)).mockResolvedValueOnce(planned(sent, home));
+		expect((await startNewAgent(sent)).accountNotice).toMatchObject({ selected: name, chosen: "home" });
+		const fixed = request({ accountChoice: "fixed" });
+		fixture.request.mockResolvedValueOnce(planned(fixed, own, { ...limit, alternative: "home" }))
+			.mockResolvedValueOnce(planned(fixed, own));
+		expect((await startNewAgent(fixed)).accountNotice).toMatchObject({
+			selected: name, chosen: name, suggestion: { from: null, id: "home" },
+		});
+	});
+
+	it("never applies a different login to a named cloud destination", async () => {
+		const sent = request({ accountChoice: "app_selected", accountId: "work",
+			cloud: { kind: "cloud", environmentId: "asenvcfg_qa" } });
+		fixture.credential.mockResolvedValue(work);
+		fixture.request.mockResolvedValueOnce(planned(sent, home, limit));
+		await expect(startNewAgent(sent)).rejects.toMatchObject({ code: "agent_run_receipt_invalid" });
+		expect(fixture.request).toHaveBeenCalledOnce();
+	});
+
+	it("applies a verified cloud preview without choosing twice", async () => {
+		const sent = request({ accountChoice: "app_selected", provider: "claude",
+			folderPath: "/repo", cloud: { kind: "cloud" } });
+		fixture.request.mockResolvedValueOnce(planned(sent, home, limit)).mockResolvedValueOnce(planned(sent, home));
+		expect((await startNewAgent(sent)).accountNotice?.chosen).toBe("home");
+		expect(fixture.request.mock.calls[1]?.[1]).toMatchObject({ executionProfile: home, worktree: sent.cloud });
+		expect(fixture.request.mock.calls[1]?.[1]).not.toHaveProperty("accountChoice");
+	});
 
 	it("shares the name preview, applies its exact login and recovers the notice after a lost answer", async () => {
 		const sent = request({ accountId: "work", accountChoice: "app_selected", name: "review", reportsTo: "lead" });
@@ -191,6 +224,18 @@ describe("New's account preview", () => {
 		expect(fixture.request.mock.calls[1]?.[1]).not.toHaveProperty("accountChoice");
 	});
 
+	it("retains the provider default on a peer supporting only registered previews", async () => {
+		const sent = request({ accountChoice: "app_selected" });
+		const own = { kind: "provider_default" } as const;
+		fixture.request.mockRejectedValueOnce(new DureBackendRequestError(
+			"backend_transport_capability_missing", "Unsupported", { kind: "transport" },
+			{ capability: "agent_spawn.account_choice.v2" },
+		)).mockResolvedValueOnce(planned(sent, own));
+		await expect(startNewAgent(sent)).resolves.toMatchObject({ agentId: "agent-1" });
+		expect(fixture.request.mock.calls[1]?.[1].executionProfile).toEqual(own);
+		expect(fixture.request.mock.calls[1]?.[1]).not.toHaveProperty("accountChoice");
+	});
+
 	it("never applies after losing the account preview", async () => {
 		fixture.credential.mockResolvedValue(work);
 		fixture.request.mockRejectedValueOnce(new Error("Lost preview"));
@@ -240,7 +285,7 @@ describe("New's shared start adapter", () => {
 			const sent = request({ cloud, provider, folderPath: "/repo", accountId: "codex-personal" });
 			const result = await startNewAgent(sent);
 			expect(result.place).toBe(
-				t("work.cloud.runsOn", { name: provider === "claude" ? "Claude Cloud" : "Codex Cloud" }),
+				provider === "claude" ? "Claude Cloud" : "Codex Cloud",
 			);
 			expect(fixture.request).toHaveBeenCalledExactlyOnceWith(
 				"agent_spawn.start",
