@@ -1,3 +1,4 @@
+import { validAccountNotice, type AccountNotice } from "../../../cli/lib/contracts/launch-account.mjs";
 import { cloudProblem, sameCloudPlace, type CloudPlace } from "./cloudPlace";
 import { t } from "@/lib/i18n";
 import type { AgentStartRequestV1 } from "@/lib/ipc/dureAgentStart";
@@ -16,6 +17,7 @@ type AttemptStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 export interface PreparedNewAgent {
 	route: DureBackendRouteAuthorityV1;
 	body: AgentStartRequestV1;
+	accountNotice?: AccountNotice;
 }
 export interface NewAgentAttempt {
 	schemaVersion: 1;
@@ -48,6 +50,9 @@ export function readNewAgentAttempt(
 			typeof request.requestId !== "string" ||
 			!request.requestId ||
 			typeof request.body !== "string" ||
+			(request.accountChoice !== undefined && request.accountChoice !== "app_selected" && request.accountChoice !== "fixed") ||
+			(prepared?.accountNotice !== undefined &&
+				!validAccountNotice(prepared.accountNotice, request.accountChoice ?? "fixed")) ||
 			!nonEmptyString(request.provider) ||
 			!Object.keys(PROVIDERS).includes(request.provider) ||
 			![
@@ -112,7 +117,7 @@ export function readNewAgentAttempt(
 			throw new Error();
 		return {
 			...value,
-			prepared: { route, body },
+			prepared: { route, body, accountNotice: prepared?.accountNotice },
 		} as unknown as NewAgentAttempt;
 	} catch {
 		// Never discard an unreadable pending key and silently admit a new one.

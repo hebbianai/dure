@@ -1,5 +1,6 @@
 import { undelivered } from "@/lib/work/failedStart";
 import { useFailedStart } from "@/lib/work/failedStartStore";
+import { launchAccountMessage } from "@/lib/work/launchAccountNotice";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { PanelRight, SquareTerminal, X } from "lucide-react";
@@ -702,7 +703,16 @@ function DirectTimeline({
 				line={<WorkFailedStart row={row} name={name} line={<TeamAgentNow listed={listed} sideOpen={sideOpen} />} />}
 				onOpenTerminal={onOpenTerminal}
 			/>
-			{startedHere && <p className="m-0 px-4 pb-2 text-meta text-muted-foreground">{t("work.new.started", { name: name || started.name, place: started.place })}</p>}
+			{startedHere && (
+				<div className="px-4 pb-2 text-meta text-muted-foreground [overflow-wrap:anywhere]">
+					{t("work.new.started", { name: name || started.name, place: started.place })}
+					{started.accountNotice && (
+						<p role="status" className="m-0 mt-1 text-foreground">
+							{launchAccountMessage(started.accountNotice)}
+						</p>
+					)}
+				</div>
+			)}
 			{/* The box comes with the conversation: one that is not read has none,
 			    as one its workspace has yet to list. What was read stays while
 			    its backend is away, and says so over the box. */}

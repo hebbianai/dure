@@ -59,6 +59,7 @@ export function useWorkNew(observe = true) {
 		projectId: initialProject?.id ?? null,
 		hostId: initialProject?.sshHostId ?? null,
 		provider,
+		accountChoice: "app_selected",
 		accountId: initialProject?.sshHostId
 			? null
 			: initialAgentLaunchAccountId(
@@ -172,7 +173,8 @@ export function useWorkNew(observe = true) {
 		!backend.profileId;
 	return {
 		weeklyPercent: weeklyPercent < 0 ? null : weeklyPercent,
-		limited,
+		// Registered launches can change accounts or warn in the start preview.
+		limited: limited && (!choices.accountId || Boolean(choices.cloud)),
 		offline,
 		...state,
 		activeSpaceId,

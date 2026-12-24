@@ -11,6 +11,8 @@ struct BodyCapability {
 /// What only the backend on this computer is asked: what it alone knows of a
 /// server's agents (#2823). No backend over SSH is checked for it.
 const ONLY_HERE: &str = "agent_manager.servers.v1";
+// A backend without account previews still accepts an exact login.
+const ACCOUNT_CHOICE: &str = "agent_spawn.account_choice.v1";
 const CLOUD_ENVIRONMENTS: &str = "agent_spawn.cloud_environments.v1";
 const CLOUD: &str = "agent_spawn.cloud.v1";
 const REMOTE_CLOUD: &str = "agent_spawn.cloud_antigravity.v1";
@@ -58,6 +60,11 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
                 == Some("cloud")
         },
         capability: CLOUD,
+    },
+    BodyCapability {
+        operations: &["agent_spawn.start"],
+        applies: |body| body.get("accountChoice").is_some(),
+        capability: ACCOUNT_CHOICE,
     },
     BodyCapability {
         operations: &["agent_spawn.status"],
@@ -297,7 +304,10 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
         .map(String::as_str)
         .chain(BODY_CAPABILITIES.iter().map(|variant| variant.capability))
         .filter(|capability| {
-            !matches!(*capability, ONLY_HERE | CLOUD | CLOUD_ENVIRONMENTS | FOLDER_QUESTIONS) && enabled_in_build(capability)
+            !matches!(
+                *capability,
+                ONLY_HERE | CLOUD | CLOUD_ENVIRONMENTS | FOLDER_QUESTIONS | ACCOUNT_CHOICE
+            ) && enabled_in_build(capability)
         })
 }
 
@@ -594,6 +604,26 @@ mod tests {
         assert_eq!(
             super::operation_body_capability(operation, &serde_json::json!({"agentId": "agent-1"})),
             super::operation_capability(operation)
+        );
+    }
+
+    #[test]
+    fn only_a_start_asking_for_account_choice_needs_the_capability() {
+        use super::operation_body_capability;
+        assert!(!super::requestable_capabilities().any(|name| name == super::ACCOUNT_CHOICE));
+        let operation = "agent_spawn.start";
+        for choice in ["fixed", "app_selected"] {
+            assert_eq!(
+                operation_body_capability(
+                    operation,
+                    &serde_json::json!({"prepareOnly":true,"accountChoice":choice})
+                ),
+                Some("agent_spawn.account_choice.v1")
+            );
+        }
+        assert_eq!(
+            operation_body_capability(operation, &serde_json::json!({"prepareOnly":true})),
+            Some("agent_spawn.start.v1")
         );
     }
 

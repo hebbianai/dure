@@ -124,6 +124,82 @@ beforeEach(() => {
 	fixture.request.mockResolvedValue(response());
 });
 
+describe("New's account preview", () => {
+	const work = { kind: "credential_reference", reference_id: "work", credential_generation: "work-1" };
+	const home = { ...work, reference_id: "home", credential_generation: "home-2" };
+	const limit = { reason: "limit", limit: { window: "weekly", scope: "Fable", resetsAtMs: 2_000_000_000_000 } };
+	function planned(sent: StartNewAgentRequest, executionProfile: typeof work, accountNotice?: unknown) {
+		const call = response({ plan: {
+			...response().result.receipt.plan,
+			request: { agentName: "review-3", providerId: sent.provider, idempotencyKey: sent.requestId, executionProfile },
+		} });
+		return { ...call, result: { ...call.result, accountNotice } };
+	}
+
+	it("shares the name preview, applies its exact login and recovers the notice after a lost answer", async () => {
+		const sent = request({ accountId: "work", accountChoice: "app_selected", name: "review", reportsTo: "lead" });
+		fixture.credential.mockResolvedValue(work);
+		fixture.request.mockResolvedValueOnce(planned(sent, home, limit))
+			.mockRejectedValueOnce(new Error("Lost reply"));
+		await expect(startNewAgent(sent)).rejects.toThrow("Lost reply");
+		const [preview, apply] = fixture.request.mock.calls;
+		expect(preview?.[1]).toMatchObject({ accountChoice: "app_selected", prepareOnly: true, executionProfile: work });
+		expect(apply?.[1]).toMatchObject({ executionProfile: home, idempotencyKey: sent.requestId });
+		expect(apply?.[1]).not.toHaveProperty("accountChoice");
+		expect(apply?.[1]).not.toHaveProperty("prepareOnly");
+		expect(fixture.rename).toHaveBeenCalledOnce();
+		expect(readNewAgentAttempt()?.prepared.body.executionProfile).toEqual(home);
+		fixture.status.mockResolvedValueOnce(planned(sent, home));
+		await expect(startNewAgent({ ...sent, checkOnly: true })).resolves.toMatchObject({
+			accountNotice: { selected: "work", chosen: "home", notice: limit },
+		});
+		expect(fixture.request).toHaveBeenCalledTimes(2);
+	});
+
+	it("keeps a picker choice and names the login with room", async () => {
+		const sent = request({ accountId: "work", accountChoice: "fixed" });
+		fixture.credential.mockResolvedValue(work);
+		fixture.request.mockResolvedValueOnce(planned(sent, work, { ...limit, alternative: "home" }))
+			.mockResolvedValueOnce(planned(sent, work));
+		await expect(startNewAgent(sent)).resolves.toMatchObject({
+			accountNotice: { selected: "work", chosen: "work", alternative: "home" },
+		});
+		expect(fixture.request.mock.calls[0]?.[1].accountChoice).toBe("fixed");
+		expect(fixture.request.mock.calls[1]?.[1].executionProfile).toEqual(work);
+	});
+
+	it.each([
+		["fixed", limit], ["app_selected", undefined], ["app_selected", { reason: "limit" }],
+	] as const)("never applies a contradictory or unexplained %s change", async (accountChoice, notice) => {
+		const sent = request({ accountId: "work", accountChoice });
+		fixture.credential.mockResolvedValue(work);
+		fixture.request.mockResolvedValueOnce(planned(sent, home, notice));
+		await expect(startNewAgent(sent)).rejects.toMatchObject({ code: "agent_run_receipt_invalid" });
+		expect(fixture.request).toHaveBeenCalledOnce();
+		expect(fixture.open).not.toHaveBeenCalled();
+	});
+
+	it("sends the original login to an older backend only after a definite capability refusal", async () => {
+		const sent = request({ accountId: "work", accountChoice: "app_selected" });
+		fixture.credential.mockResolvedValue(work);
+		fixture.request.mockRejectedValueOnce(new DureBackendRequestError(
+			"backend_transport_capability_missing", "Unsupported", { kind: "transport" },
+			{ capability: "agent_spawn.account_choice.v1" },
+		)).mockResolvedValueOnce(planned(sent, work));
+		await expect(startNewAgent(sent)).resolves.toMatchObject({ agentId: "agent-1" });
+		expect(fixture.request.mock.calls[1]?.[1].executionProfile).toEqual(work);
+		expect(fixture.request.mock.calls[1]?.[1]).not.toHaveProperty("accountChoice");
+	});
+
+	it("never applies after losing the account preview", async () => {
+		fixture.credential.mockResolvedValue(work);
+		fixture.request.mockRejectedValueOnce(new Error("Lost preview"));
+		await expect(startNewAgent(request({ accountId: "work", accountChoice: "app_selected" }))).rejects.toThrow("Lost preview");
+		expect(fixture.request).toHaveBeenCalledOnce();
+		expect(readNewAgentAttempt()?.prepared.body.executionProfile).toEqual(work);
+	});
+});
+
 describe("New's shared start adapter", () => {
 	it("refuses a remote project on the shipped build before a backend call", async () => {
 		const sent = request({
