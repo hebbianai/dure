@@ -49,14 +49,81 @@ pub(super) fn waits_for_an_older_backend(output: &Output) -> bool {
 }
 
 pub(super) fn output_with_recovery(command: &mut Command) -> Output {
-    let output = command.output().unwrap();
-    // A request racing a backend generation switch legitimately sees the
-    // canonical retry_same "recovering" receipt once. Retry exactly once.
-    if is_recovering_output(&output) {
-        command.output().unwrap()
-    } else {
-        output
+    output_with_recovery_from(command, || true)
+}
+
+/// Runs `command`, and once more when it is `recovering`: a request racing a
+/// backend generation switch legitimately sees that receipt once. The one retry
+/// counts from the first run that `reached` what the test breaks. A machine can
+/// be slower than the CLI waits for the backend it started, and then a run ends
+/// before that (#3848).
+pub(super) fn output_with_recovery_from(
+    command: &mut Command,
+    reached: impl Fn() -> bool,
+) -> Output {
+    let deadline = Instant::now() + START_LIMIT;
+    loop {
+        let output = command.output().unwrap();
+        if !is_recovering_output(&output) {
+            return output;
+        }
+        wait_for_started_backends(command);
+        if reached() {
+            return command.output().unwrap();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "it never got as far as the test needs: {output:?}"
+        );
     }
+}
+
+/// Only a backend that hangs takes this long to start.
+const START_LIMIT: Duration = Duration::from_secs(120);
+
+/// Waits until no backend that `command` started is still on its way: each one
+/// has published its descriptor, or is gone.
+fn wait_for_started_backends(command: &Command) {
+    let home = command
+        .get_envs()
+        .find_map(|(name, value)| (name == "DURE_HOME").then_some(value?));
+    let Some(home) = home else {
+        return;
+    };
+    let serve = format!(" serve --home {} ", home.to_str().unwrap());
+    until(START_LIMIT, "the backend's start", || {
+        // Listed first: one that publishes in between is then seen as ready.
+        let listed = Command::new("ps")
+            .args(["-A", "-ww", "-o", "pid=,args="])
+            .output()
+            .unwrap();
+        assert!(listed.status.success(), "{listed:?}");
+        let ready = published_processes(Path::new(home));
+        String::from_utf8_lossy(&listed.stdout)
+            .lines()
+            .filter(|line| line.contains(&serve))
+            .filter_map(|line| line.split_whitespace().next()?.parse().ok())
+            .all(|pid: i32| ready.contains(&pid))
+            .then_some(())
+    });
+}
+
+/// The processes that the descriptors in `home` name, staged ones too.
+fn published_processes(home: &Path) -> Vec<i32> {
+    let Ok(entries) = fs::read_dir(home.join("backend")) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("control-plane.") && name.ends_with(".json")
+        })
+        .filter_map(|entry| fs::read(entry.path()).ok())
+        .filter_map(|bytes| serde_json::from_slice::<Descriptor>(&bytes).ok())
+        .map(|descriptor| descriptor.process_id)
+        .collect()
 }
 
 #[test]

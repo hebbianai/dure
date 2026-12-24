@@ -4,7 +4,8 @@ use fixture_executable::{copy_fixture_executable, write_fixture_executable};
 #[path = "default_checkpoint/recovery_output.rs"]
 mod recovery_output;
 use recovery_output::{
-    is_recovering_output, output_with_recovery, until, waits_for_an_older_backend,
+    is_recovering_output, output_with_recovery, output_with_recovery_from, until,
+    waits_for_an_older_backend,
 };
 
 #[path = "default_checkpoint/build_upgrade.rs"]

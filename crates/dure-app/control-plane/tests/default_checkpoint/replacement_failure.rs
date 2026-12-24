@@ -15,11 +15,19 @@ fn a_lost_activation_receipt_recovers_on_the_next_command() {
     mislabeled_replacement_fixture(ActivationFailure::After);
 }
 
+// As on a slow machine: the first command stops waiting while the backend it
+// started is still on its way, so only a later one makes the switch (#3848).
+#[test]
+fn a_lost_activation_receipt_recovers_after_a_start_that_outlasts_its_command() {
+    mislabeled_replacement_fixture(ActivationFailure::AfterSlowStart);
+}
+
 #[derive(Clone, Copy)]
 enum ActivationFailure {
     None,
     Before,
     After,
+    AfterSlowStart,
 }
 
 fn finish_replacement_fixture(
@@ -177,16 +185,30 @@ fn run_replacement_fixture(root: &Path, failure: ActivationFailure) {
             "if [ \"$1\" = activate-staged ]; then printf 'attempt\\n' >> '{}'; exit 72; fi\n",
             activation_attempts.display(),
         ),
-        ActivationFailure::After => format!(
+        ActivationFailure::After | ActivationFailure::AfterSlowStart => format!(
             "if [ \"$1\" = activate-staged ]; then printf 'attempt\\n' >> '{}'; '{}' \"$@\" || exit $?; exit 72; fi\n",
             activation_attempts.display(),
             env!("CARGO_BIN_EXE_dure-control-plane"),
         ),
     };
+    let slow_start = if matches!(failure, ActivationFailure::AfterSlowStart) {
+        shorten_cli_wait(
+            root,
+            "local-backend-service-wait.mjs",
+            "const SERVICE_READY_MS = 15_000;",
+            1500,
+        );
+        format!(
+            "if [ \"$1\" = serve ] && mkdir '{}' 2>/dev/null; then sleep 4; fi\n",
+            root.join("slow-start").display(),
+        )
+    } else {
+        String::new()
+    };
     write_fixture_executable(
         &rejected_activation,
         format!(
-            "#!/bin/sh\n{activation}if [ \"$1\" = serve ]; then exec '{}' '{}' launch '{}' '{}' \"$@\"; fi\nexec '{}' \"$@\"\n",
+            "#!/bin/sh\n{activation}{slow_start}if [ \"$1\" = serve ]; then exec '{}' '{}' launch '{}' '{}' \"$@\"; fi\nexec '{}' \"$@\"\n",
             node.trim(),
             repository_root().join("crates/dure-app/control-plane/tests/default_checkpoint/retire_staged_fixture.mjs").display(),
             root.display(),
@@ -196,9 +218,10 @@ fn run_replacement_fixture(root: &Path, failure: ActivationFailure) {
         .as_bytes(),
     );
     let executable = rejected_activation.as_path();
-    let recovered = output_with_recovery(
+    let recovered = output_with_recovery_from(
         cli_command(root, &next_hmux, &["profiles", "list", "--json"])
             .env("DURE_CONTROL_PLANE_BIN", executable),
+        || matches!(failure, ActivationFailure::None) || activation_attempts.exists(),
     );
     let profile_catalog: Value =
         serde_json::from_slice(&fs::read(root.join("backend-profiles.json")).unwrap()).unwrap();
@@ -220,7 +243,7 @@ fn run_replacement_fixture(root: &Path, failure: ActivationFailure) {
         assert!(backend_ping_available(&source_descriptor));
         eprintln!("replacement-failure-fixture: {}", root.display());
     } else {
-        if matches!(failure, ActivationFailure::After) {
+        if !matches!(failure, ActivationFailure::None) {
             assert_eq!(attempts(), 1, "the switch was done");
         }
         // The new backend removes it once it is in charge.
