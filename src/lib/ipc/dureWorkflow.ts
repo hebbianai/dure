@@ -138,6 +138,13 @@ export interface DelegateOnceReceiptV1 {
 	updatedAtMs: number;
 }
 
+/** The worker waits for the person to say whether to trust its folder (#3460).
+ * The same request, sent again after their answer, tells what became of it. */
+export const DELEGATE_WAITS_FOR_FOLDER = "workflow_delegate_waits_for_folder_trust";
+
+export const delegateWaitsForFolder = (error: unknown): boolean =>
+	error instanceof DureWorkflowError && error.code === DELEGATE_WAITS_FOR_FOLDER;
+
 export interface DureWorkflowTransport {
 	ensureCoordinatorBinding(
 		routeAuthority: DureBackendRouteAuthorityV1,
@@ -647,6 +654,13 @@ export function createDureWorkflowTransport(options?: {
 					"workflow_receipt_invalid",
 					t("ipc.dureDelegation.receiptMismatch"),
 					{ kind: "contract" },
+				);
+			}
+			if (receipt.status === "starting" && typeof result.waitingForFolderTrust === "string") {
+				throw new DureWorkflowError(
+					DELEGATE_WAITS_FOR_FOLDER,
+					t("agents.startFailure.folderWaiting"),
+					{ kind: "operation", disposition: "retry_same" },
 				);
 			}
 			return receipt;

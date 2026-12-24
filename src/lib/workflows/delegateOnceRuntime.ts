@@ -12,6 +12,7 @@ import {
 } from "@/lib/ipc/dureOrchestration";
 import {
 	createDureWorkflowTransport,
+	delegateWaitsForFolder,
 	DureWorkflowError,
 	type DureWorkflowTransport,
 } from "@/lib/ipc/dureWorkflow";
@@ -468,6 +469,7 @@ export async function resumeInterruptedDelegateOnceIntents(
 					createDureOrchestrationTransport(),
 			});
 		} catch (error) {
+			if (delegateWaitsForFolder(error)) continue;
 			console.error(
 				`[workflow delegate recovery] ${intent.idempotencyKey}`,
 				error,

@@ -226,7 +226,9 @@ type Receipt = Record<string, unknown> | undefined;
  * others it let go on. */
 export function trustedOutcome(receipts: readonly Receipt[]): FolderTrustOutcome {
 	const own = receipts[0];
-	if (own?.state !== "succeeded" && own?.state !== "prompt_delivery_uncertain")
+	// A delegated worker's: the app lists it once its request is answered.
+	const delegated = own?.status === "active" || own?.status === "completed";
+	if (!delegated && own?.state !== "succeeded" && own?.state !== "prompt_delivery_uncertain")
 		return { kind: waitsForFolderTrust(own) ? "still_untrusted" : "failed" };
 	return {
 		kind: "started",

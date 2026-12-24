@@ -1505,6 +1505,12 @@ after trimming; CRLF line endings become LF. The summary is one line of up to
 in `dure ls`, or watch it with the printed `dure read <session> --workspace <id>`
 line.
 
+When the worker's provider doesn't trust the folder yet, Dure asks the person
+first. `delegate` then succeeds, says that the worker waits for their answer and
+names the folder (`waitingForFolderTrust` with `--json`). Don't send the task
+again: the worker starts once they trust the folder, and the task ends as
+`start_failed` if they don't. `dure wait --task …` covers both.
+
 After a timeout or a `workflow_delegate_start_uncertain` failure, run the same
 command again with the printed `--idempotency-key`. With that key, the backend
 returns the original task instead of starting another worker. Without it, a
