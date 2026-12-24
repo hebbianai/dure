@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +12,7 @@ import { installRemoteBackendFixture } from "./lib/dure-cli-ssh-fixture.mjs";
 import { assertNoConversationProjectOptions } from "../cli/lib/conversation-project-options.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { dureCommandLine } from "../cli/lib/dure-command-line.mjs";
+import { agentProjectMoveRefusalCodes } from "../cli/lib/contracts/agent-project-move.mjs";
 
 function fixture(profile = "native_cli") {
   const plan = { schemaVersion: 1, operationId: "move-1", idempotencyKey: "request-1",
@@ -213,6 +214,57 @@ describe("conversation project move command", () => {
   const answered = (code, reasonCode) => new BackendTransportError("backend_transport_remote_error",
     { details: { code, ...(reasonCode ? { reasonCode } : {}) } });
 
+  /** The words a refusal on the contract's closed list starts with. */
+  const CANNOT_MOVE = {
+    agent_project_move_already_in_project: "The agent is already in that project.",
+    agent_project_move_project_not_registered: "That project isn't registered on this backend: register its folder " +
+      "there with dure projects register new --path <absolute-path> --backend remote-owner, then preview the move again.",
+    agent_project_move_history_unavailable: "Dure can't find this conversation's saved history, so it can't continue",
+    agent_project_move_structured_unsupported: "This kind of conversation can't move to another project yet",
+    conversation_project_move_unsupported: "This kind of conversation can't move to another project yet",
+    agent_project_move_provider_version_unsupported: "Dure could not verify a safe provider version.",
+    agent_project_move_provider_version_unavailable: "Dure could not verify a safe provider version.",
+    agent_project_move_source_unavailable: "The agent's session is changing, waiting to be resumed, or was closed, so " +
+      "it can't move now. See which with dure runs show agent-1, then preview the move again.",
+  };
+  it("words every cause on the contract's closed list (#2662)", () => {
+    expect(Object.keys(CANNOT_MOVE).sort()).toEqual(agentProjectMoveRefusalCodes().sort());
+  });
+  it.each(Object.entries(CANNOT_MOVE))("says why the backend can't move it for %s, and that nothing moved (#2662)", async (code, words) => {
+    const f = fixture();
+    f.requestBackend.mockRejectedValue(answered(code));
+    const refused = await collectAgentProjectMove(f);
+    expect(refused).toMatchObject({ ok: false, state: "refused", error: { remoteCode: code } });
+    expect(refused.error.message.startsWith(words)).toBe(true);
+    expect(refused.error.message).toMatch(/\. Nothing was stopped or moved\.$/);
+    // The same cause at an apply that changed nothing says the same, and
+    // the next step is a new preview rather than this plan again.
+    const { result, text } = await applyAnswered(answered(code), stable(7));
+    expect(result).toMatchObject({ ok: false, state: "refused", execution: "refused",
+      continuation: { preview: ["runs", "move", "agent-1", "--project", "new", "--backend", "remote-owner", "--json"] } });
+    expect(result.error.message).toBe(refused.error.message);
+    expect(text).toContain("Preview again: ");
+    expect(text).not.toContain("Apply again");
+    // A command in the words names the agent as the person selected it.
+    if (code === "agent_project_move_source_unavailable") expect(text).toContain("See which with dure runs show worker,");
+  });
+  it.each([["under way", transitioning("move-1", "admitted")], ["unknown", undefined]])(
+    "keeps the exact plan for a cause on the list when the move may be %s (#2662)", async (_, observed) => {
+      const { preview, result, text } = await applyAnswered(answered("agent_project_move_history_unavailable"), observed);
+      expect(result).toMatchObject({ ok: false, state: "unconfirmed", execution: "unconfirmed" });
+      expect(result.continuation).toEqual(preview.continuation);
+      expect(text).not.toContain("Nothing was stopped or moved.");
+      expect(text).toContain("After response loss, inspect status and retain this exact plan; do not create another move.");
+    });
+  it("names only causes the backend sends outside its tests (#2662)", () => {
+    const crates = fileURLToPath(new URL("../crates", import.meta.url));
+    const sent = new Set(readdirSync(crates, { recursive: true })
+      .filter((name) => name.endsWith(".rs") && !/test/.test(name))
+      .flatMap((name) => readFileSync(join(crates, name), "utf8")
+        .match(/"(agent_project_move|conversation_project_move)_[a-z_]+/g) ?? [])
+      .map((quoted) => quoted.slice(1)));
+    expect(agentProjectMoveRefusalCodes().filter((code) => !sent.has(code))).toEqual([]);
+  });
   it("refuses an apply whose login was refused when the agent's runtime is as it was, with the same plan (#2662, #2877)", async () => {
     // A backend refuses that login before it admits a new move: the source
     // still reads the revision the plan was previewed at.

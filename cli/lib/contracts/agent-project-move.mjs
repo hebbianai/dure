@@ -78,3 +78,20 @@ export const agentProjectMoveChange = (plan) => ({
 const PLAN_ENDED = new Set(["agent_project_move_preview_stale", "agent_runtime_source_busy",
   "agent_runtime_source_retained"]);
 export const endsAgentProjectMovePlan = (code) => PLAN_ENDED.has(code);
+
+/** Why the backend can't make a move, by its answer's code: the closed list
+ * of causes a person can act on, which the CLI and the move dialog word
+ * alike. Any other code has no cause to name (#2662). */
+const MOVE_REFUSALS = new Map([
+  ["agent_project_move_already_in_project", "already_there"],
+  ["agent_project_move_project_not_registered", "project_not_registered"],
+  ["agent_project_move_history_unavailable", "history_unavailable"],
+  ["agent_project_move_structured_unsupported", "kind_unsupported"],
+  // A Terminal agent of a provider without project moves (provider-adapter).
+  ["conversation_project_move_unsupported", "kind_unsupported"],
+  ["agent_project_move_provider_version_unsupported", "version_unsupported"],
+  ["agent_project_move_provider_version_unavailable", "version_unsupported"],
+  ["agent_project_move_source_unavailable", "source_changing"],
+]);
+export const agentProjectMoveRefusal = (code) => MOVE_REFUSALS.get(code);
+export const agentProjectMoveRefusalCodes = () => [...MOVE_REFUSALS.keys()];
