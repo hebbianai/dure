@@ -44,8 +44,9 @@ environment variable NAME. Only the command gets it.
   or PGPASSWORD, or a script that reads it. Never write the value, or
   "$NAME", in its arguments: your own shell expands "$NAME" first.
 
-Run it from the agent's own terminal pane or a local Chat tool shell on
-macOS or Linux. A process that leaves the agent's process tree cannot use it.`;
+Run it from the agent's own shell: its terminal pane, or the shell a Chat
+agent runs its commands in (macOS and Linux). A process that has left the
+agent's process tree can't use it.`;
 
 /** What a refusal of the card's question means, by the host's reason. */
 const NOT_ASKED = {
@@ -63,8 +64,7 @@ const NOT_ASKED = {
 /** What the backend refusing the run means, by its reason. */
 const REFUSED = {
   not_the_agent: "Only the agent's own shell or a process still in its tree can run this command. A detached process that left the tree cannot use it.",
-  not_in_a_terminal: "This backend requires an agent in a terminal pane. For Chat, update Dure on macOS or Linux.",
-  started_before: "Dure could not verify this agent's session. Restart the agent in Chat or its terminal pane and try again.",
+  started_before: "Dure couldn't confirm this agent's session. Restart the agent (Resume in Dure, or restart its terminal), then try again.",
   not_an_agent: "This process runs as no agent of this host's Dure backend.",
   processes_unreadable: "Dure could not read this computer's processes to tell whose shell this is: try again.",
 };
@@ -92,6 +92,7 @@ function named(word) {
 
 export async function runSecretCommand(args, {
   environment = process.env,
+  platform = process.platform,
   loadBackend = recordedLocalBackend,
   requestBackend: requestOnce = performBackendProfileRequest,
   run = runWith,
@@ -119,7 +120,7 @@ export async function runSecretCommand(args, {
   }
   const agent = callerClaim(environment);
   if (!agent) {
-    stderr("dure secret run asks the person for an agent: run it from an agent's pane or its Chat tool shell.\n");
+    stderr("dure secret run asks the person for an agent: run it from an agent's pane or the shell a Chat agent runs its commands in (macOS and Linux).\n");
     return 1;
   }
   const backend = await loadBackend();
@@ -136,7 +137,7 @@ export async function runSecretCommand(args, {
   try {
     answer = (await request({ run: { agent, name, label, command: line, folder: cwd } })).result;
   } catch (error) {
-    stderr(`${refusedWords(error)}\n`);
+    stderr(`${refusedWords(error, platform)}\n`);
     return 1;
   }
   if (typeof answer?.value === "string") {
@@ -182,12 +183,17 @@ function notAskedWords(receipt) {
   return NOT_ASKED[why] ?? `Dure did not ask the person (${why ?? receipt?.notKept ?? "unknown"}).`;
 }
 
-/** What the backend refusing means, in one sentence. */
-function refusedWords(error) {
+/** What the backend refusing means on this computer. */
+function refusedWords(error, platform) {
   const code = backendRefusalCode(error);
   const reason = error?.details?.reasonCode;
   if (code === "backend_operation_unsupported") {
     return "This host's Dure backend can't hold a secret: update Dure on this host. Nothing was asked.";
+  }
+  if (code === "team_refused" && reason === "not_in_a_terminal") {
+    return platform === "win32"
+      ? "On Windows, only an agent in a terminal pane can run it, for now."
+      : "This computer's Dure is older than this command. Update it to use the command from a Chat agent.";
   }
   if (code === "team_refused" && REFUSED[reason]) return REFUSED[reason];
   return `Dure's backend did not answer the run (${reason ?? code ?? error?.code ?? "unknown"}). Nothing was asked.`;

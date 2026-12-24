@@ -64,12 +64,13 @@ describe("dure secret run takes the value out of what the command prints (#2843)
 /** `dure secret run` with this host's backend: `answer` is the backend's
  * to each request, and `run` stands in for the command unless it is given
  * as null, when the command really runs, in this test's own folder. */
-function secretRun({ answer, capabilities = ["team.personal_secret.v1"], run } = {}) {
+function secretRun({ answer, capabilities = ["team.personal_secret.v1"], run, platform } = {}) {
   const requests = [];
   const runs = [];
   const output = { stdout: "", stderr: "" };
   const call = (args, environment = { DURE_AGENT_ID: "agent-1" }) => runSecretCommand(args, {
     environment,
+    platform,
     cwd: run === null ? process.cwd() : "/work/site",
     loadBackend: async () => ({ profile: { id: "local", expected: { capabilities } }, transportOptions: {} }),
     requestBackend: async (_profile, request) => {
@@ -164,10 +165,21 @@ describe("dure secret run (#2843)", () => {
     expect(runs).toEqual([]);
   });
 
+  it.each([
+    ["win32", "On Windows, only an agent in a terminal pane can run it, for now."],
+    ["darwin", "This computer's Dure is older than this command. Update it to use the command from a Chat agent."],
+    ["linux", "This computer's Dure is older than this command. Update it to use the command from a Chat agent."],
+  ])("explains a terminal-only backend on %s", async (platform, words) => {
+    const { call, output, runs } = secretRun({ platform, answer: refusal("team_refused", "not_in_a_terminal") });
+    expect(await call(["run", "KEY=deploy key", "./deploy.sh"])).toBe(1);
+    expect(output.stderr.trim()).toBe(words);
+    expect(runs).toEqual([]);
+  });
+
   it("an agent without a verified session is told how to restart it", async () => {
     const { call, output, runs } = secretRun({ answer: refusal("team_refused", "started_before") });
     expect(await call(["run", "NPM_TOKEN=npm token", "npm", "publish"])).toBe(1);
-    expect(output.stderr).toContain("Dure could not verify this agent's session. Restart the agent in Chat or its terminal pane and try again.");
+    expect(output.stderr).toContain("Dure couldn't confirm this agent's session. Restart the agent (Resume in Dure, or restart its terminal), then try again.");
     expect(runs).toEqual([]);
   });
 
