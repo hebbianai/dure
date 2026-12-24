@@ -11,10 +11,10 @@ import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { collectAgentRuntimeCommand, readAgentRuntimeChangeOutcome, restartRefusedBeforeStop, stopUnconfirmedMessage,
   wakeAgentRuntime } from "./agent-runtime-command.mjs";
-import { agentRuntimeRestartChange, agentRuntimeTargetFailure } from "./contracts/agent-runtime.mjs";
+import { agentRuntimeRestartChange, agentRuntimeTargetCheck, agentRuntimeTargetFailure } from "./contracts/agent-runtime.mjs";
 import { recoverAgentConversation } from "./agent-conversation-recover.mjs";
 import { ManagedRuntimeRecoveryIncompleteError } from "./managed-runtime-recovery.mjs";
-import { isSourceBusyRefusal, resumeLoginSteps } from "./runtime-source-busy.mjs";
+import { isSourceBusyRefusal, parkedCheckWords, resumeLoginSteps } from "./runtime-source-busy.mjs";
 import { CONVERSATION_WRITER_REASONS } from "./contracts/conversation-writer-reasons.mjs";
 import { runningConversationHolder, sessionHolder } from "./conversation-holders.mjs";
 import { conversationHolderSteps, waitingRestartSteps } from "./run-recovery.mjs";
@@ -161,9 +161,13 @@ async function parkedRestart(prepared, error, {
       ...(writer ? { writer } : {}), ...(heldBy ? { heldBy } : {}), error: { ...error, message } };
   }
   const reason = error.targetFailure ? ` (${error.targetFailure})` : "";
+  // A check of the account's folder that its login failed is fixed there,
+  // not reported (#2662).
+  const fix = error.targetCheck && parkedCheckWords(error.targetCheck);
   return { ...prepared, ok: false, state: "failed", backendExecution: "failed", publication: "unchanged",
-    error: { ...error, message: `The restart did not start the provider${reason}, so nothing is ` +
-      "running now. dure runs resume tries again; if it fails the same way, report it with dure feedback." } };
+    error: { ...error, message: `The restart did not start the provider${reason}, so nothing is running now. ` +
+      (fix ? `${fix} Then dure runs resume tries again.`
+        : "dure runs resume tries again; if it fails the same way, report it with dure feedback.") } };
 }
 
 /** A restart the backend admitted and keeps trying by itself, though it could
@@ -212,7 +216,9 @@ async function restartBetweenTurns({ prepared, backend, requestBackend, command,
         "goes on once that process has ended.");
     }
     if (outcome === "repair_required") {
-      return parkedRestart(after, { ...report.error, targetFailure: agentRuntimeTargetFailure(observed) },
+      const targetCheck = agentRuntimeTargetCheck(observed);
+      return parkedRestart(after, { ...report.error, targetFailure: agentRuntimeTargetFailure(observed),
+        ...(targetCheck && { targetCheck }) },
         { backend, requestBackend, command, run, conversationId });
     }
     if (outcome === "completed") report = { ok: true, result: observed };

@@ -2,7 +2,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { formatBackgroundWork } from "./background-work-summary.mjs";
 import { isSourceBusyRefusal as isBusyRefusal } from "./contracts/agent-busy-reasons.mjs";
 import {
-  clearsBySwitchingAgain, OWN_LOGIN_WORDS, ownLoginFailure, ownLoginWords, pendingLoginWords, resumeLoginFailure,
+  clearsBySwitchingAgain, OWN_LOGIN_WORDS, ownLoginFailure, ownLoginWords, pendingLoginWords, PREPARATION_CHECK_WORDS,
+  resumeLoginFailure,
 } from "./contracts/agent-login-failures.mjs";
 import { runCommandLine } from "./run-reference.mjs";
 
@@ -145,6 +146,19 @@ export function ownLoginReason(error) {
   const failure = ownLoginFailure(error?.remoteCode ?? error?.code);
   return failure && ownLoginWords(failure, error.reasonCheck);
 }
+
+/** Why a parked change's new login, `who`, can't be used, by the check of
+ * its account's folder that failed (`agentRuntimeTargetCheck`), and what
+ * fixes it: one sentence, as a login refused before the change says it
+ * (#2662). */
+export const targetCheckWords = (who, check) =>
+  `${who} can't be used on this backend: ${PREPARATION_CHECK_WORDS[check]}`;
+
+/** The same for a parked change: the login of `account` for a switch to it,
+ * else the session's own, as for a restart or a change of mode (#2662). */
+export const parkedCheckWords = (check, account) => account === undefined
+  ? ownLoginWords("managed_provider_credential_unavailable", check)
+  : targetCheckWords(`The login of ${account}`, check);
 
 /** What a change the backend already admitted waits on, when the login it
  * starts on failed a check of its account's folder: the end of "It finishes
