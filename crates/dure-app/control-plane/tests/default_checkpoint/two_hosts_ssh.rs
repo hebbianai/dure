@@ -1,10 +1,10 @@
 //! One server that the person added as two Hosts, over real SSH as in
 //! `client_link_ssh`, whose lab these tests use. They are a module of their
-//! own so that CI can run them in another part than that module's, which take
-//! longest. Linux only.
+//! own so that CI can run them in another part when that one takes too long.
+//! Linux only.
 
 use super::client_link_ssh::{
-    Lab, OTHER, PROFILE, RECIPIENT, ask, repin_profile, send, settled, state_of,
+    Lab, OTHER, PROFILE, RECIPIENT, ask, repin_profile, send, settled, state_of, wake_read,
 };
 use super::*;
 
@@ -46,6 +46,7 @@ fn one_server_added_as_two_hosts_is_one_backend() {
             "delivered"
         );
         let result = lab.leave_result(n, &operation);
+        wake_read(&lab.remote);
         assert_eq!(
             settled(&lab.remote, &result, Duration::from_secs(40)).0,
             "delivered",
