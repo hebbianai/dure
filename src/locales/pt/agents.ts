@@ -499,7 +499,7 @@ export const agents: Record<string, string> = {
 	"agents.accountSwitch.accountFolder":
 		"A pasta da nova conta já tem {entries} onde o Dure vincula o que é compartilhado. Tire esses itens da pasta e troque de conta de novo.",
 	"agents.accountSwitch.moreEntries": "mais {count}",
-	"agents.accountSwitch.targetCheck": "A conta “{account}” não pode ser usada onde o agente é executado. {check}",
+	"agents.accountSwitch.targetCheck": "A conta “{account}” não pode ser usada onde o agente é executado, então nada foi alterado. {check}",
 	"agents.accountSwitch.unchanged": "{reason} Nada foi alterado.",
 	"agents.accountSwitch.stopped": "{reason} O agente parou. Ao retomar, ele volta com a conta anterior.",
 	"agents.accountSharing.oldFolders": "Os logins e as permissões dos projetos continuam em suas contas. As pastas antigas ficam como estavam:",

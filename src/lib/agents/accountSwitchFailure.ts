@@ -254,12 +254,11 @@ export async function accountSwitchFailure(
 		if (words)
 			return new AccountSwitchFailure(
 				"account_switch_target_login_failed",
-				unchanged(
-					t("agents.accountSwitch.targetCheck", {
-						account: accountName(targetCredentialId),
-						check: words,
-					}),
-				),
+				// What was left unchanged joins the cause, so the fix comes last.
+				t("agents.accountSwitch.targetCheck", {
+					account: accountName(targetCredentialId),
+					check: words,
+				}),
 				error,
 			);
 		if (failure && error.message === error.code)

@@ -89,6 +89,8 @@ describe("credentialSwitcherLabel", () => {
 		).toMatchObject({
 			state: "error",
 			description: `${t("agents.account.switchFailed")}: provider unavailable`,
+			// The trigger above the open menu already says the switch failed.
+			header: "provider unavailable",
 			status: t("agents.account.switchFailed"),
 			account: undefined,
 			scheduled: false,

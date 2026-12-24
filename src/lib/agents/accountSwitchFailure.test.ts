@@ -233,12 +233,10 @@ describe("why an account switch did not happen (#2046)", () => {
 			);
 		// The app names the account the switch was to move to: "work" is Work.
 		const said = (check: string) =>
-			unchanged(
-				t("agents.accountSwitch.targetCheck", {
-					account: "Work",
-					check: t(`agents.accountCheck.${check}`),
-				}),
-			);
+			t("agents.accountSwitch.targetCheck", {
+				account: "Work",
+				check: t(`agents.accountCheck.${check}`),
+			});
 		// The backend names the check beside the code, with the check's own
 		// message or the code alone.
 		for (const [message, check, words] of [
