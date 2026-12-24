@@ -23,4 +23,8 @@ export interface AgentProjectMovePlan {
 export function isAgentProjectMovePlan(value: unknown, agentId: string, projectId: string): value is AgentProjectMovePlan;
 export function isAgentProjectMoveReceipt(result: unknown, plan: AgentProjectMovePlan): boolean;
 export function endsAgentProjectMovePlan(code: unknown): boolean;
+export type AgentProjectMoveRefusal = "already_there" | "project_not_registered" | "history_unavailable"
+  | "kind_unsupported" | "version_unsupported" | "source_changing";
+export function agentProjectMoveRefusal(code: unknown): AgentProjectMoveRefusal | undefined;
+export function agentProjectMoveRefusalCodes(): string[];
 export function agentProjectMoveChange(plan: AgentProjectMovePlan): AgentRuntimeChange;
