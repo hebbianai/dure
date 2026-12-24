@@ -5209,8 +5209,8 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         if request.operation == folder_questions::SUBSCRIBE {
             let signs = |capability: &String| capability == "folder_trust.signed.v1";
             let required = &request.expected.required_capabilities;
-            let _here = (!required.iter().any(signs))
-                .then(|| state.folder_questions.answering_here());
+            let _here =
+                (!required.iter().any(signs)).then(|| state.folder_questions.answering_here());
             return agent_change_feed::handle_subscription(state, reader, request, |state| {
                 state.folder_questions.changes()
             })

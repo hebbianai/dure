@@ -11,9 +11,10 @@ export interface AgentProjectMoveFailure {
 }
 
 /** A move step's error, from the backend or across the window bridge, which
- * keeps the backend's `details.reasonCode`: a busy session says so, before
- * admission or kept by the stop, and a move refused for the agent's own
- * login names why, whether the check before it or the stop found it (#2662). */
+ * keeps the backend's `details.reasonCode` and `reasonCheck`: a busy session
+ * says so, before admission or kept by the stop, and a move refused for the
+ * agent's own login names why, whether the check before it or the stop found
+ * it, and which check of its account's folder failed (#2662). */
 export function agentProjectMoveFailure(
 	cause: unknown,
 ): AgentProjectMoveFailure {
@@ -22,7 +23,7 @@ export function agentProjectMoveFailure(
 			? (cause as {
 					code?: unknown;
 					submitted?: unknown;
-					details?: { reasonCode?: unknown };
+					details?: { reasonCode?: unknown; reasonCheck?: unknown };
 				})
 			: {};
 	const code = typeof fields.code === "string" ? fields.code : "";
@@ -37,7 +38,7 @@ export function agentProjectMoveFailure(
 	}
 	// The conversation may be stopped, so the move says only that it didn't
 	// happen, not that the agent keeps running.
-	const login = ownLoginCause(code, reasonCode);
+	const login = ownLoginCause(code, reasonCode, fields.details?.reasonCheck);
 	return {
 		message: login
 			? t("agents.projectMove.loginRefused", { reason: login })

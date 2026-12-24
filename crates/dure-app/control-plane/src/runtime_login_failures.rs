@@ -69,7 +69,7 @@ pub(crate) fn own_login_words(code: &str) -> Option<&'static str> {
 /// clients word (`PREPARATION_CHECK_WORDS` in the same contract): a closed
 /// list, so a refusal never carries more of the check than its code, such
 /// as a path or what a login file holds (#2662).
-const PREPARATION_CHECKS: [&str; 9] = [
+const PREPARATION_CHECKS: [&str; 10] = [
     "credential_overlay_wrong_type",
     "credential_overlay_wrong_target",
     "credential_overlay_io",
@@ -79,16 +79,31 @@ const PREPARATION_CHECKS: [&str; 9] = [
     "provider_account_login_exposed",
     "provider_account_login_untrusted",
     "provider_account_login_unreadable",
+    "credential_file_untrusted",
 ];
+
+/// The sign-in file a launch checks in the account's folder isn't a private
+/// file of the backend's user, a link for example. A start's message names
+/// only its code, and it is the check a person most often meets (#2662).
+const SIGN_IN_FILE_CHECK: &str = "credential_file_untrusted: ";
 
 /// The check a launch preparation's refusal names in its `detail`, as
 /// `ProviderCredentialLaunchFailureV1` keeps it ("code: sentence", the
 /// account in front of it or not), when it is one a person can do something
-/// about, as a start names it, and one of [`PREPARATION_CHECKS`]. A folder
-/// that couldn't be inspected is one; any other operation that failed on it
-/// is not, as its words would say the wrong cause.
+/// about, as a start names it or as its sign-in file, and one of
+/// [`PREPARATION_CHECKS`]. A folder that couldn't be inspected is one; any
+/// other operation that failed on it is not, as its words would say the
+/// wrong cause.
 pub(crate) fn preparation_check(detail: Option<&str>) -> Option<&'static str> {
-    let check = crate::provider_credential_profile::public_check_in(detail?)?;
+    let detail = detail?;
+    let check = crate::provider_credential_profile::public_check_in(detail).or_else(|| {
+        // The code starts the detail or follows a space, so a longer
+        // code that ends in it is not read as it.
+        detail
+            .match_indices(SIGN_IN_FILE_CHECK)
+            .find(|(at, _)| *at == 0 || detail.as_bytes()[at - 1] == b' ')
+            .map(|(at, _)| &detail[at..])
+    })?;
     let code = check.split(':').next()?;
     PREPARATION_CHECKS
         .iter()
@@ -126,6 +141,9 @@ pub(crate) fn preparation_check_words(check: &str) -> Option<&'static str> {
         }
         "provider_account_login_unreadable" => {
             "Dure couldn't check that its sign-in is private, so check that the backend's user can read the account's folder."
+        }
+        "credential_file_untrusted" => {
+            "its sign-in file is a link or another file that isn't private to this user, so add the account again under a different name and sign in."
         }
         _ => return None,
     })
@@ -466,6 +484,18 @@ mod tests {
             (
                 Some("credential_overlay_io: inspect shared folder: Permission denied"),
                 Some("credential_overlay_io"),
+            ),
+            // The sign-in file of a provider that keeps it in the folder.
+            (
+                Some(
+                    "codex account acc-1 could not be prepared for launch: credential_file_untrusted: Codex credential must be a real file owned by the current user",
+                ),
+                Some("credential_file_untrusted"),
+            ),
+            (Some("credential_file_untrusted_v2: later"), None),
+            (
+                Some("remote_credential_file_untrusted: Codex credential must be a real file"),
+                None,
             ),
             (
                 Some(

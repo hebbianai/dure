@@ -3,6 +3,7 @@ import {
 	AGENT_LOGIN_FAILURES,
 	clearsBySwitchingAgain,
 	ownLoginFailure,
+	preparationCheck,
 	resumeLoginFailure,
 } from "../../../cli/lib/contracts/agent-login-failures.mjs";
 
@@ -16,10 +17,46 @@ const CAUSES: Readonly<Record<string, string>> = {
 	codex_app_server_credential_stale: "agents.runtime.keptLogin.otherFolder",
 };
 
-const causeOf = (failure: unknown): string | undefined =>
-	typeof failure === "string" && AGENT_LOGIN_FAILURES.includes(failure)
-		? t(CAUSES[failure])
-		: undefined;
+/** What fixes each check of an account's folder that a login that can't be
+ * used failed, by the check the backend names beside its code as
+ * `reasonCheck`: the keys of the CLI's `PREPARATION_CHECK_WORDS` (#2662). */
+const CHECKS: ReadonlyMap<string, string> = new Map([
+	["credential_overlay_wrong_type", "agents.accountCheck.ownEntries"],
+	["credential_overlay_wrong_target", "agents.accountCheck.ownEntries"],
+	["credential_overlay_io", "agents.accountCheck.inspect"],
+	[
+		"credential_overlay_source_untrusted",
+		"agents.accountCheck.sourceUntrusted",
+	],
+	["credential_overlay_home_unreadable", "agents.accountCheck.homeUnreadable"],
+	["credential_overlay_unwritable", "agents.accountCheck.unwritable"],
+	["provider_account_login_exposed", "agents.accountCheck.loginExposed"],
+	["provider_account_login_untrusted", "agents.accountCheck.signInFile"],
+	["provider_account_login_unreadable", "agents.accountCheck.loginUnreadable"],
+	["credential_file_untrusted", "agents.accountCheck.signInFile"],
+]);
+
+/** The words for `failure`, the failed check `check` of the account's folder
+ * in place of the folder being missing when the login can't be used and the
+ * check is one this app words. */
+function causeOf(failure: unknown, check?: unknown): string | undefined {
+	if (typeof failure !== "string" || !AGENT_LOGIN_FAILURES.includes(failure))
+		return undefined;
+	const words = CHECKS.get(wordedCheck(failure, check) ?? "");
+	return words
+		? t("agents.runtime.keptLogin.check", { check: t(words) })
+		: t(CAUSES[failure]);
+}
+
+/** The check `causeOf` words for `failure`: only a login that can't be used
+ * names one, and only one this app words. */
+function wordedCheck(failure: string, check: unknown): string | undefined {
+	const known =
+		failure === "managed_provider_credential_unavailable"
+			? preparationCheck(check)
+			: undefined;
+	return known && CHECKS.has(known) ? known : undefined;
+}
 
 /** Why a stop kept the session, when it was the session's own login: the
  * stop needed it and could not use it, so the session runs on as it was.
@@ -51,23 +88,33 @@ export function keptLoginMessage(
 export function ownLoginCause(
 	code: unknown,
 	reasonCode: unknown,
+	reasonCheck?: unknown,
 ): string | undefined {
-	return keptLoginCause(code, reasonCode) ?? causeOf(ownLoginFailure(code));
+	return (
+		keptLoginCause(code, reasonCode) ??
+		causeOf(ownLoginFailure(code), reasonCheck)
+	);
 }
 
 /** A Resume refused for the session's own login, when the backend names it
  * as its reason (#2662): the failure, and its cause with choosing the
  * account again when that clears it, which reads that login anew. A Resume
  * doesn't by itself: what was added under the account may be another
- * account. Undefined for any other reason, which reads as before. */
+ * account. A login that can't be used names the check of its account's
+ * folder that failed, `reasonCheck`, when the backend names one, and
+ * returns it as `check`. Undefined for any other reason, which reads as
+ * before. */
 export function resumeLoginRefusal(
 	reasonCode: unknown,
-): { failure: string; message: string } | undefined {
+	reasonCheck?: unknown,
+): { failure: string; message: string; check?: string } | undefined {
 	const failure = resumeLoginFailure(reasonCode);
-	const reason = causeOf(failure);
+	const reason = causeOf(failure, reasonCheck);
 	if (!failure || !reason) return undefined;
+	const check = wordedCheck(failure, reasonCheck);
 	return {
 		failure,
+		...(check && { check }),
 		message: clearsBySwitchingAgain(failure)
 			? t("agents.chat.resumeLoginChanged", { reason })
 			: reason,

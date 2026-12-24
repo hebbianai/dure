@@ -149,6 +149,37 @@ fn unregistered() -> AgentExecutionProfileV1 {
     }
 }
 
+/// The project of a cloud start can change while the start waits for the
+/// person's answer, and the app that asks can quit.
+#[tokio::test]
+async fn a_cloud_start_checks_its_project_again_before_its_conversation() {
+    let fixture = fixture().await;
+    let home = fixture.root.path();
+    let folder = home.canonicalize().unwrap().join("workspace");
+    let agent = fixture.store.agent(&fixture.agent_id).await.unwrap();
+    let agent = agent.unwrap();
+    // An account that is gone is named as that, not as a folder to trust.
+    let gone = fixture
+        .manager
+        .ready_for_cloud(&agent, &unregistered())
+        .await;
+    assert_ne!(gone.unwrap_err().code, "cloud_claude_trust");
+    let mut codes = Vec::new();
+    for trusted in [false, true] {
+        let record = serde_json::json!({"projects": {
+            (folder.to_str().unwrap()): {"hasTrustDialogAccepted": trusted}
+        }});
+        fs::write(home.join(".claude.json"), record.to_string()).unwrap();
+        let ready = fixture
+            .manager
+            .ready_for_cloud(&agent, &AgentExecutionProfileV1::ProviderDefault)
+            .await;
+        codes.push(ready.unwrap_err().code);
+    }
+    // Trusted, the folder is still no checkout that GitHub has.
+    assert_eq!(codes, ["cloud_claude_trust", "cloud_claude_checkout"]);
+}
+
 /// The Agent's conversation, made as its first open makes it.
 async fn conversation(
     fixture: &Fixture,

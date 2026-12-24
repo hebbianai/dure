@@ -368,6 +368,35 @@ describe("resumeExitedProvider", () => {
 			},
 		);
 
+		it("names the check of the account's folder that the login failed", async () => {
+			const recover = vi.fn(async () =>
+				Promise.reject(
+					new DureBackendRequestError(
+						"agent_conversation_runtime_unavailable",
+						"agent_conversation_runtime_unavailable",
+						{ kind: "operation", disposition: "retry_same" },
+						{
+							reasonCode: "managed_provider_credential_unavailable",
+							reasonCheck: "credential_overlay_unwritable",
+						},
+					),
+				),
+			);
+			const { port, current } = resumeSession(recover);
+			await resumeExitedProvider(port).catch(() => {});
+			expect(current().providerResume).toMatchObject({
+				state: "failed",
+				refusal: {
+					message: t("agents.runtime.keptLogin.check", {
+						check: t("agents.accountCheck.unwritable"),
+					}),
+					loginFailure: "managed_provider_credential_unavailable",
+					check: "credential_overlay_unwritable",
+				},
+			});
+			expect(resumeChoosesAccountAgain(current())).toBe(false);
+		});
+
 		it.each([
 			["agent_conversation_conflict", "agents.chat.error.conflict"],
 			[

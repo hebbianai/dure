@@ -11,9 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use dure_app::{
-    AgentIdV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1, AgentSpawnJournalStore,
-    AgentSpawnRecoveryDirectiveV1, AgentTimelineStore, DomainStore, HeldAgentStartV1,
-    OperationIdV1,
+    AgentExecutionProfileV1, AgentIdV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1,
+    AgentSpawnJournalStore, AgentSpawnPreviewIntentV1, AgentSpawnRecoveryDirectiveV1,
+    AgentSpawnWorktreePolicyV1, AgentTimelineStore, DomainStore, HeldAgentStartV1, OperationIdV1,
+    ProviderIdV1,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -110,6 +111,23 @@ impl FolderQuestions {
         self.changes.followed() && Arc::strong_count(&self.here) > 1
     }
 
+    /// Whether a new start would wait for the person's answer in a folder its
+    /// provider doesn't trust.
+    pub(crate) async fn asks(
+        &self,
+        state: &ServiceState,
+        request: &AgentSpawnPreviewIntentV1,
+    ) -> bool {
+        self.changes.followed()
+            && matters(
+                state,
+                &request.provider_id,
+                &request.execution_profile,
+                &request.worktree,
+            )
+            .await
+    }
+
     /// Where this start waits if its folder isn't trusted: an app can ask the
     /// person now, or it waits already, and their answer can be written. One
     /// whose provider may run already goes on with it instead, in the folder
@@ -121,10 +139,13 @@ impl FolderQuestions {
     ) -> Result<FolderHold, String> {
         let request = &receipt.plan.request;
         let asks = (self.changes.followed() || held(state, &receipt.operation_id).await?.is_some())
-            && state
-                .credential_profiles
-                .takes_folder_trust(&request.provider_id, &request.execution_profile)
-                .await;
+            && matters(
+                state,
+                &request.provider_id,
+                &request.execution_profile,
+                &request.worktree,
+            )
+            .await;
         if !asks {
             return Ok(FolderHold::Nowhere);
         }
@@ -139,6 +160,23 @@ impl FolderQuestions {
         }
         Ok(FolderHold::Anywhere)
     }
+}
+
+/// Whether the provider looks at its trust in the folder, and an answer can be
+/// written for it. For a cloud start, the others still run their command in the
+/// folder and stop at their question; Codex only sends the task.
+async fn matters(
+    state: &ServiceState,
+    provider: &ProviderIdV1,
+    profile: &AgentExecutionProfileV1,
+    worktree: &AgentSpawnWorktreePolicyV1,
+) -> bool {
+    let cloud = matches!(worktree, AgentSpawnWorktreePolicyV1::Cloud { .. });
+    (!cloud || provider.as_str() != "codex")
+        && state
+            .credential_profiles
+            .takes_folder_trust(provider, profile)
+            .await
 }
 
 /// The folder an earlier try of this start was recorded in before it launched,

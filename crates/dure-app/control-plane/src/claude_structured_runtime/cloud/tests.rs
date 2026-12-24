@@ -131,7 +131,7 @@ async fn requires_clean_pushed_main_and_ignores_fork_pull_requests() {
     let root = dir.path().join("repo");
     let head = repo(&root);
     assert_eq!(
-        checkout(&root, Some(dir.path())).await.unwrap_err().code,
+        trusted(&root, Some(dir.path())).await.unwrap_err().code,
         "cloud_claude_trust"
     );
     assert!(!dir.path().join(".claude.json").exists());

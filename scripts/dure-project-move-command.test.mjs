@@ -228,6 +228,17 @@ describe("conversation project move command", () => {
     expect(text).toContain(`Apply again: ${dureCommandLine(preview.continuation.apply)}`);
     expect(text).not.toContain("After response loss");
   });
+  it("names the check of the account's folder that the agent's own login failed, and what fixes it (#2662)", async () => {
+    // The backend names the check beside the registry's code.
+    const refused = new BackendTransportError("backend_transport_remote_error", { details: {
+      code: "provider_credential_profile_unavailable", reasonCheck: "provider_account_login_untrusted" } });
+    const { result } = await applyAnswered(refused, stable(7));
+    expect(result).toMatchObject({ ok: false, state: "refused", execution: "refused" });
+    expect(result.error.message).toBe("The session's account can't be used on this backend: its sign-in is not a " +
+      "private file of this user, a link for example, so remove the account and add it again. Nothing was stopped " +
+      "or moved. Once that account can be used again, run the same command again.");
+    expect(result.error.message).not.toContain("folder is missing");
+  });
   it("says a move whose login was refused is under way when its runtime shows it admitted (#2662, #2877)", async () => {
     // An older backend, or a retry of a move it already admitted, refuses
     // that login after admission, and recovery finishes the move once the
