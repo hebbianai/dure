@@ -44,6 +44,9 @@ export class AccountSwitchFailure extends Error {
 	constructor(
 		readonly code: string,
 		readonly sentence: string,
+		/** The backend's refusal this words, when it is one: whether another
+		 * try may get past it is its own (#2662). */
+		readonly refusal?: DureBackendRequestError,
 	) {
 		super(`${code}: ${sentence}`);
 		this.name = "AccountSwitchFailure";
@@ -110,6 +113,15 @@ export function isParkedSwitch(failure: unknown): boolean {
 	return failure instanceof AccountSwitchFailure
 		? failure.code === PARKED
 		: WORDED.exec(textOf(failure))?.[1] === PARKED;
+}
+
+/** The account a switch was to move to, as the app names it. */
+function accountName(targetCredentialId: string | null): string {
+	if (targetCredentialId === null) return t("agents.account.defaultCli");
+	return (
+		useStore.getState().accounts.find(({ id }) => id === targetCredentialId)
+			?.name ?? targetCredentialId
+	);
 }
 
 const unchanged = (why: string) =>
@@ -242,12 +254,19 @@ export async function accountSwitchFailure(
 		if (words)
 			return new AccountSwitchFailure(
 				"account_switch_target_login_failed",
-				unchanged(t("agents.accountSwitch.targetCheck", { check: words })),
+				unchanged(
+					t("agents.accountSwitch.targetCheck", {
+						account: accountName(targetCredentialId),
+						check: words,
+					}),
+				),
+				error,
 			);
 		if (failure && error.message === error.code)
 			return new AccountSwitchFailure(
 				"account_switch_target_login_failed",
 				unchanged(t("agents.chat.runtimeRepair.signInCause")),
+				error,
 			);
 	}
 	if (
@@ -256,7 +275,7 @@ export async function accountSwitchFailure(
 	) {
 		return error;
 	}
-	const { agents, projects, accounts } = useStore.getState();
+	const { agents, projects } = useStore.getState();
 	const agent = agents.find(({ id }) => id === agentId);
 	const profileId =
 		agent &&
@@ -274,11 +293,7 @@ export async function accountSwitchFailure(
 		code && isSharingRefusal(code)
 			? reason(code, {
 					details: error.details,
-					account:
-						targetCredentialId === null
-							? t("agents.account.defaultCli")
-							: (accounts.find(({ id }) => id === targetCredentialId)?.name ??
-								targetCredentialId),
+					account: accountName(targetCredentialId),
 					holderOf: holderIn(agents, agent),
 				})
 			: t(

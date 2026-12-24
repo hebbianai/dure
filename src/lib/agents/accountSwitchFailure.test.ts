@@ -231,9 +231,11 @@ describe("why an account switch did not happen (#2046)", () => {
 					details,
 				),
 			);
+		// The app names the account the switch was to move to: "work" is Work.
 		const said = (check: string) =>
 			unchanged(
 				t("agents.accountSwitch.targetCheck", {
+					account: "Work",
 					check: t(`agents.accountCheck.${check}`),
 				}),
 			);
@@ -248,9 +250,12 @@ describe("why an account switch did not happen (#2046)", () => {
 				"unwritable",
 			],
 		] as const) {
-			const failure = await word(refusedBefore(message, { reasonCheck: check }));
+			const refused = refusedBefore(message, { reasonCheck: check });
+			const failure = await word(refused);
 			expect(accountSwitchFailureSentence(failure), check).toBe(said(words));
 			expect(String(failure), check).not.toContain(check);
+			// Whether another try may get past it stays the backend's.
+			expect(failure, check).toMatchObject({ refusal: refused });
 		}
 		// The folder's own entries keep their words, and a check this app
 		// doesn't word, or none, reads as before.
