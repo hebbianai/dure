@@ -90,8 +90,9 @@ pub(crate) struct AgentActivityV1 {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) background_work: Option<bool>,
     /// The runtime's code for the own login its runtime could not be
-    /// reattached on, beside the error that is (#2662;
-    /// `ConversationActivity::waiting_on_login`). The app's feed leaves it
+    /// reattached on, or for the refusal only a person can start it again
+    /// after, beside the error that is (#2662;
+    /// `ConversationActivity::waiting_on_person`). The app's feed leaves it
     /// out: the app's reader of this record, in every release so far,
     /// refuses a record with a field it doesn't know
     /// (`parseDureAgentActivityV1`). A Session listing names it beside the
@@ -157,7 +158,8 @@ pub(crate) enum ActivityEvent {
 /// changes nothing it shows sends nothing.
 pub(crate) struct ActivityFeed {
     notifications: broadcast::Receiver<AgentConversationNotificationV1>,
-    /// What runtime recovery keeps of each conversation's own login.
+    /// What runtime recovery keeps of each conversation's own login, or of
+    /// a runtime only a person can start again.
     runtimes: Arc<AgentConversationRuntimeRegistry>,
     agents: BTreeMap<AgentInteractionSessionIdV1, AgentIdV1>,
     sent: BTreeMap<AgentIdV1, AgentActivityV1>,
@@ -367,8 +369,9 @@ fn absorb(
 /// runtime runs, is changing or was stopped; the conversation says what it
 /// is doing. Observation takes no Agent lock, so it never waits behind a
 /// long operation: every runtime commit announces itself, and the next read
-/// sees it. What runtime recovery keeps of the conversation's own login
-/// (`runtimes`) is announced the same way.
+/// sees it. What runtime recovery keeps of the conversation's own login, or
+/// of a runtime only a person can start again (`runtimes`), is announced
+/// the same way.
 pub(crate) async fn observe(
     store: &SqliteDomainStore,
     runtimes: &AgentConversationRuntimeRegistry,
@@ -396,13 +399,13 @@ async fn activity(
     binding: AgentInteractionBindingV1,
 ) -> Result<AgentActivityV1, String> {
     let unavailable = |_| "agent_activity_unavailable".to_string();
-    let (working, attention, attention_id, login) = if lifecycle == ActivityLifecycle::Running {
+    let (working, attention, attention_id, wait) = if lifecycle == ActivityLifecycle::Running {
         let page = read_tail(store, &binding, 1)
             .await
             .map_err(unavailable)?
             .ok_or_else(|| "agent_activity_binding_changed".to_string())?;
         let outcome = ConversationOutcome::read(&page, runtimes);
-        let attention_id = match (outcome.activity.attention, &outcome.activity.login_wait) {
+        let attention_id = match (outcome.activity.attention, &outcome.activity.person_wait) {
             (ConversationAttention::Error, Some(wait)) => Some(wait.attention_id.clone()),
             (ConversationAttention::Error, None) => outcome
                 .latest_failure
@@ -413,12 +416,12 @@ async fn activity(
             outcome.activity.working,
             outcome.activity.attention,
             attention_id,
-            outcome.activity.login_wait,
+            outcome.activity.person_wait,
         )
     } else {
         (false, ConversationAttention::None, None, None)
     };
-    let reason_check = login.as_ref().and_then(|wait| wait.check);
+    let reason_check = wait.as_ref().and_then(|wait| wait.check);
     // `0` before the first finished turn, as a Host's count starts.
     let completed = latest_turn_completed(store, &binding)
         .await
@@ -439,7 +442,7 @@ async fn activity(
         timeline_epoch: binding.timeline_epoch,
         turn_completed_sequence: completed.to_string(),
         background_work: None,
-        reason_code: login.map(|wait| wait.reason_code),
+        reason_code: wait.map(|wait| wait.reason_code),
         reason_check,
     })
 }

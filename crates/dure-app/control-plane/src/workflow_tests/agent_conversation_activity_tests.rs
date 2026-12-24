@@ -1082,7 +1082,7 @@ async fn a_prompt_behind_a_login_recovery_could_not_reattach_on_waits_on_that_er
     );
     // Reading the newer binding dropped the failure of the one it replaced.
     assert_eq!(
-        state.agent_conversation_runtimes.login_failure(&binding),
+        state.agent_conversation_runtimes.reattach_failure(&binding),
         None
     );
 
@@ -1122,6 +1122,17 @@ async fn a_prompt_behind_a_login_recovery_could_not_reattach_on_waits_on_that_er
         ),
         "{row}"
     );
+    // A park is listed waiting on its error too, and its code, which isn't
+    // a login's, is no `reasonCode`: the clients would word it as one.
+    assert!(state.agent_conversation_runtimes.keep_park(
+        &moved,
+        "managed_provider_stop_failed",
+        crate::runtime_login_failures::WaitsFor::Resume,
+    ));
+    let mut listed = chat_runtime_row(&moved, "waiting");
+    listed["attention"] = json!("error");
+    listed["attentionId"] = json!("resume:managed_provider_stop_failed:message-queued");
+    assert_eq!(listed_chat_runtime(&state, &relay).await, listed);
     state
         .agent_conversation_runtimes
         .register(moved.clone(), Arc::new(UnansweredCommands))
@@ -1138,7 +1149,7 @@ async fn a_prompt_behind_a_login_recovery_could_not_reattach_on_waits_on_that_er
     assert_eq!(queued_on(&moved).await, 1);
     // Its readers are told, though nothing else they read changed.
     assert_eq!(
-        state.agent_conversation_runtimes.take_cleared_logins(),
+        state.agent_conversation_runtimes.take_cleared_waits(),
         std::slice::from_ref(&binding.agent_id)
     );
 }
