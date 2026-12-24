@@ -92,7 +92,7 @@ export const work: Record<string, string> = {
 	"work.cloud.claudeInstall": "백엔드에 Claude Code를 설치하거나 업데이트하세요.",
 	"work.cloud.claudeCheckout": "GitHub의 main과 같고 변경 사항이 없으며, 모든 브랜치와 태그의 커밋을 이미 푸시한 복제본을 선택하세요.",
 	"work.cloud.claudeGitHub": "GitHub CLI가 이 저장소와 PR을 읽을 수 있는지 확인하세요.",
-	"work.cloud.claudeTrust": "Claude가 이 폴더를 신뢰하지 않는데 Dure가 물어보지 못했습니다. 여기서 클라우드가 아닌 에이전트를 시작하고 그 질문에 답하세요.",
+	"work.cloud.claudeTrust": "Claude가 이 폴더를 신뢰하지 않는데 Dure가 물어보지 못했습니다. 이 폴더에서 클라우드가 아닌 Claude 에이전트를 시작하고 폴더를 신뢰할지 답하세요. 그런 다음 클라우드 에이전트를 다시 시작하세요.",
 	"work.cloud.claudeLogin": "클라우드 세션을 사용할 수 있는 계정으로 Claude Code에 로그인하세요.",
 	"work.cloud.claudeUnconfirmed": "Claude가 수신을 확인하지 않았습니다. 다시 보내기 전에 Claude에서 확인하세요.",
 	"work.cloud.claudeReview": "GitHub의 main과 같고 변경 사항이 없는 상태로 시작하세요. Claude가 저장소 기록을 업로드할 수 있습니다. 여기에 결과를 표시하려면 푸시 또는 PR을 요청하세요.",

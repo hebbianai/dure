@@ -93,7 +93,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.cloud.claudeInstall": "Install or update Claude Code on the backend.",
 	"work.cloud.claudeCheckout": "Choose a clean checkout of GitHub’s main branch with only published commits on all branches and tags.",
 	"work.cloud.claudeGitHub": "Check that GitHub CLI can read this repository and its pull requests.",
-	"work.cloud.claudeTrust": "Claude doesn't trust this folder, and Dure couldn't ask you about it. Start an agent here that isn't in the cloud, and answer its question.",
+	"work.cloud.claudeTrust": "Claude doesn't trust this folder, and Dure couldn't ask you about it. Start a Claude agent in this folder, not in the cloud, and answer whether to trust it. Then start the cloud agent again.",
 	"work.cloud.claudeLogin": "Sign in to Claude Code with access to cloud sessions.",
 	"work.cloud.claudeUnconfirmed": "Claude did not confirm delivery. Check Claude before sending again.",
 	"work.cloud.claudeReview": "Use a clean checkout of GitHub’s main branch. Claude may upload repository history. Ask for a push or PR to see a result here.",

@@ -211,7 +211,7 @@ export const automations: Record<string, string> = {
 	"automations.asleep": "En reposo · sin informe",
 	"automations.stopped": "Detenido · sin informe",
 	"automations.projectTrustRequired":
-		"No se inició: Claude no confía en su carpeta. Vuelve a ejecutarla con Dure abierto y Dure te preguntará.",
+		"No se inició: Claude no confía en su carpeta y Dure no estaba abierto para preguntarte. Usa «Ejecutar» y Dure te preguntará.",
 	"automations.folderWaits": "Espera tu respuesta sobre su carpeta",
 	"automations.folderNotTrusted": "No iniciada: no confiaste en su carpeta",
 	"automations.folderWaitsHere": "Espera tu respuesta sobre esta carpeta:",

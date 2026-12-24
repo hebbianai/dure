@@ -204,7 +204,7 @@ export const automations: Record<string, string> = {
 	"automations.asleep": "절전 중 · 보고서 없음",
 	"automations.stopped": "중지됨 · 보고서 없음",
 	"automations.projectTrustRequired":
-		"시작하지 않음: Claude가 폴더를 신뢰하지 않습니다. Dure를 연 상태로 다시 실행하면 Dure가 물어봅니다.",
+		"시작하지 않음: Claude가 폴더를 신뢰하지 않는데, Dure가 열려 있지 않아 물어보지 못했습니다. ‘실행’을 누르면 Dure가 물어봅니다.",
 	"automations.folderWaits": "폴더에 대한 답을 기다리는 중",
 	"automations.folderNotTrusted": "시작하지 않음: 폴더를 신뢰하지 않았습니다",
 	"automations.folderWaitsHere": "이 폴더에 대한 답을 기다리는 중:",

@@ -213,7 +213,7 @@ export const automations: Record<string, string> = {
 	"automations.asleep": "En veille · aucun rapport reçu",
 	"automations.stopped": "Arrêté · aucun rapport reçu",
 	"automations.projectTrustRequired":
-		"Non démarrée : Claude ne fait pas confiance à son dossier. Relancez-la avec Dure ouvert et Dure vous posera la question.",
+		"Non démarrée : Claude ne fait pas confiance à son dossier et Dure n’était pas ouvert pour vous poser la question. Utilisez « Exécuter » et Dure vous la posera.",
 	"automations.folderWaits": "Attend votre réponse au sujet de son dossier",
 	"automations.folderNotTrusted": "Non démarrée : vous n'avez pas fait confiance à son dossier",
 	"automations.folderWaitsHere": "Attend votre réponse au sujet de ce dossier :",

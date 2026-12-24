@@ -208,7 +208,7 @@ export const automationsEnglishTranslations: Record<string, string> = {
 	"automations.asleep": "Asleep · no report received",
 	"automations.stopped": "Stopped · no report received",
 	"automations.projectTrustRequired":
-		"Not started: Claude doesn't trust its folder. Run it again while Dure is open, and Dure asks you.",
+		"Not started: Claude doesn't trust its folder, and Dure wasn't open to ask you. Use Run, and Dure asks you.",
 	"automations.folderWaits": "Waiting for your answer about its folder",
 	"automations.folderNotTrusted": "Not started: you didn't trust its folder",
 	"automations.folderWaitsHere": "Waiting for your answer about this folder:",
