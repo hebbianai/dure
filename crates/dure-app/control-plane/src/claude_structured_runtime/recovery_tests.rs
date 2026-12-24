@@ -30,6 +30,9 @@ use tokio::time::{Duration, Instant};
 
 use super::*;
 use crate::agent_conversation_api::AgentConversationRuntimeRegistry;
+use crate::claude_sdk_host_client::{
+    ClaudeDch1ProviderRetirementAuthority, ClaudeDch1ProviderRetirementPhase,
+};
 use crate::claude_sdk_host_supervisor::ClaudeSdkHostSupervisorConfiguration;
 
 #[tokio::test]
@@ -932,6 +935,93 @@ async fn a_resume_relaunches_a_recorded_failure_until_its_starts_keep_failing() 
         })
         .count();
     assert_eq!(ended, 1);
+}
+
+/// A failed runtime that replaced another one is replaced in turn: the first
+/// one's retirement must stay reachable, or its host keeps that record.
+#[tokio::test(flavor = "current_thread")]
+async fn a_resume_hands_a_failed_runtime_s_predecessor_to_the_next_one() {
+    let RefusedHmuxFixture {
+        root: _root,
+        manager,
+        conversation_service,
+        binding,
+        selection,
+        workspace_id,
+        workspace,
+    } = refused_hmux_fixture().await;
+    let retired = ClaudeDch1QueryIdentity {
+        runtime_generation: "runtime-retired-first".into(),
+        query_epoch: "query-retired-first".into(),
+        relay_id: "relay-retired-first".into(),
+    };
+    let mut failed = manager
+        .create_runtime(
+            &binding,
+            workspace_id.as_str(),
+            &workspace,
+            Some(retired.clone()),
+        )
+        .unwrap();
+    failed
+        .journal
+        .failure_cleanup_pending(ClaudeStructuredRecordedFailureV1::RelayReadiness);
+    failed.journal.failure_cleanup_completed();
+    write_journal(&failed.files.runtime_directory, &failed.journal).unwrap();
+    let journal = |binding: &AgentInteractionBindingV1| {
+        manager
+            .read_runtime(binding, workspace_id.as_str(), &workspace)
+            .unwrap()
+            .unwrap()
+    };
+
+    let mut asked = binding.clone();
+    for owns_a_retirement in [false, true] {
+        let mut expected = retired.clone();
+        if owns_a_retirement {
+            // This one failed after it was bound: its own retirement is next.
+            let mut bound = journal(&asked);
+            expected = bound.journal.query_identity();
+            bound.journal.consume_provider_predecessor();
+            bound
+                .journal
+                .set_retirement_authority(ClaudeDch1ProviderRetirementAuthority {
+                    source: expected.clone(),
+                    allowed_target: None,
+                    source_host: ClaudeDch1HostIdentity {
+                        host_generation: "host-failed-target".into(),
+                        host_instance_id: "instance-failed-target".into(),
+                    },
+                    target_host: None,
+                    phase: ClaudeDch1ProviderRetirementPhase::Retired,
+                });
+            write_journal(&bound.files.runtime_directory, &bound.journal).unwrap();
+        }
+        assert_eq!(
+            manager
+                .resume_existing_with_detail(&selection, &asked)
+                .await
+                .err()
+                .unwrap()
+                .error,
+            ClaudeStructuredRuntimeErrorV1::ManagedCreateRecoveryRequired
+        );
+        let next = conversation_service
+            .binding(&binding.interaction_session_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            journal(&next).journal.provider_predecessor(),
+            Some(&expected)
+        );
+        // A retirement moves on only from a target on record as failed.
+        assert_eq!(
+            journal(&asked).journal.state(),
+            ClaudeRuntimeLaunchStateV1::Failed
+        );
+        asked = next;
+    }
 }
 
 /// The explicit starts a recorded launch failure waits for.

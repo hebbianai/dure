@@ -832,10 +832,18 @@ where
                 return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
             }
         }
-        if !matches!(
-            source.journal.state(),
-            ClaudeRuntimeLaunchStateV1::Failed | ClaudeRuntimeLaunchStateV1::Stopped
-        ) && let Some(descriptor) = source.journal.descriptor()
+        // A failed source stays on record as failed: only then can the
+        // retirement of the runtime it replaced move on to the next target.
+        let failed = source.journal.state() == ClaudeRuntimeLaunchStateV1::Failed;
+        let failed_replaces = if failed {
+            self.failed_target_replacement_source(&binding, workspace_id, cwd, &mut source)
+                .await?
+        } else {
+            None
+        };
+        if !failed
+            && source.journal.state() != ClaudeRuntimeLaunchStateV1::Stopped
+            && let Some(descriptor) = source.journal.descriptor()
         {
             stop_exact_or_confirm_absent(
                 &self.configuration,
@@ -845,14 +853,21 @@ where
             )
             .await?;
         }
-        source.journal.stopped();
-        write_journal(&source.files.runtime_directory, &source.journal)?;
+        if !failed {
+            source.journal.stopped();
+            write_journal(&source.files.runtime_directory, &source.journal)?;
+        }
         let target = match self.read_runtime(&expected, workspace_id, cwd)? {
             Some(target)
-                if source.journal.accepts_existing_target_predecessor(
-                    &target_identity,
-                    target.journal.provider_predecessor(),
-                ) && target.journal.state() == ClaudeRuntimeLaunchStateV1::Prepared =>
+                if target.journal.state() == ClaudeRuntimeLaunchStateV1::Prepared
+                    && if failed {
+                        target.journal.provider_predecessor() == failed_replaces.as_ref()
+                    } else {
+                        source.journal.accepts_existing_target_predecessor(
+                            &target_identity,
+                            target.journal.provider_predecessor(),
+                        )
+                    } =>
             {
                 target
             }
@@ -861,7 +876,11 @@ where
                 &expected,
                 workspace_id,
                 cwd,
-                source.journal.provider_predecessor_for_new_target()?,
+                if failed {
+                    failed_replaces
+                } else {
+                    source.journal.provider_predecessor_for_new_target()?
+                },
             )?,
         };
         let replacement = AgentRuntimeReplacementV1 {
