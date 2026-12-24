@@ -1780,8 +1780,9 @@ prints comes back with `[NAME]` in its place. The command runs as written,
 without a shell: use a variable the program reads itself, such as `NPM_TOKEN` or
 `PGPASSWORD`, or a script that reads `NAME`. Never put the value, or `"$NAME"`,
 in its arguments: your own shell expands `"$NAME"` first. It is used once: it
-goes when the command succeeds, and an hour after the person gave it. It works
-in a terminal pane on this computer.
+goes when the command succeeds or one hour after the person gave it, whichever
+comes first. Run it in your terminal pane or local Chat tool shell on macOS
+or Linux. Keep the command in the agent's process tree.
 
 ```sh
 dure secret run NPM_TOKEN="npm token" -- npm publish

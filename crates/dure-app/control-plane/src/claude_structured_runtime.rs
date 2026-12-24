@@ -50,6 +50,7 @@ use crate::structured_provider_runtime::{
     replacement_target_conversation_matches, runs_session_generation,
     transition_owns_structured_source,
 };
+use crate::workflow_launch::started_hosts::{Generation, StartedHosts};
 
 #[cfg(test)]
 mod credential_detail_tests;
@@ -337,6 +338,7 @@ struct ClaudeRuntimeFiles {
 }
 
 struct PreparedClaudeRuntime {
+    spawned_host: Option<hmux_client::ProcessDescriptor>,
     /// The relay's launch capability until the relay consumes it.
     capability: Option<String>,
     files: ClaudeRuntimeFiles,
@@ -365,6 +367,7 @@ impl PreparedClaudeRuntime {
 
 enum ManagedRelayCreateOutcome {
     Created {
+        spawned_host: Option<hmux_client::ProcessDescriptor>,
         descriptor: Box<SessionDescriptor>,
         identity: ClaudeManagedCreateIdentityV1,
     },
@@ -417,6 +420,7 @@ where
         + ProviderCredentialProfileStore
         + 'static,
 {
+    started_hosts: Arc<StartedHosts>,
     slots: Mutex<BTreeMap<AgentInteractionSessionIdV1, ClaudeRuntimeSlot>>,
     configuration: ClaudeStructuredRuntimeConfiguration,
     conversation_service: Arc<AgentConversationService<S>>,
@@ -442,6 +446,7 @@ where
         store: Arc<S>,
     ) -> Self {
         Self {
+            started_hosts: Arc::default(),
             slots: Mutex::new(BTreeMap::new()),
             configuration,
             conversation_service,
@@ -450,6 +455,11 @@ where
             store,
             claude_code_version: None,
         }
+    }
+
+    pub(crate) fn with_started_hosts(mut self, hosts: Arc<StartedHosts>) -> Self {
+        self.started_hosts = hosts;
+        self
     }
 
     /// Names the Claude Code version every Chat turn of this runtime runs.
@@ -890,6 +900,7 @@ where
         .await?
         {
             ManagedRelayCreateOutcome::Created {
+                spawned_host,
                 descriptor,
                 identity,
             } => {
@@ -902,6 +913,7 @@ where
                     // return it and retry this journal checkpoint.
                     return Err(ClaudeStructuredRuntimeErrorV1::JournalFailed);
                 }
+                prepared.spawned_host = spawned_host;
                 prepared.journal = relay_ready;
                 Ok(descriptor)
             }
@@ -1087,6 +1099,7 @@ where
         }
         let capability = read_owner_capability(&files.capability_file)?;
         Ok(Some(PreparedClaudeRuntime {
+            spawned_host: None,
             capability,
             files,
             journal,
@@ -1117,6 +1130,7 @@ where
         );
         write_journal(&files.runtime_directory, &journal)?;
         Ok(PreparedClaudeRuntime {
+            spawned_host: None,
             capability: Some(capability),
             files,
             journal,
@@ -1436,6 +1450,8 @@ where
         }
         self.finalize_replacement_authority(&binding, &workspace_id, &cwd, &mut prepared)
             .await?;
+        self.started_hosts
+            .chat_started(&binding, &descriptor, prepared.spawned_host);
         *active = Some(ActiveClaudeRuntime {
             binding,
             cwd,
@@ -1941,6 +1957,30 @@ where
         )
         .await?;
         Ok(())
+    }
+
+    pub(crate) async fn live_generation(
+        &self,
+        binding: &AgentInteractionBindingV1,
+    ) -> Option<Generation> {
+        let slot = self
+            .slots
+            .lock()
+            .await
+            .get(&binding.interaction_session_id)
+            .cloned()?;
+        let active = slot.try_lock().ok()?;
+        let runtime = active.as_ref()?;
+        if !runtime.binding.same_runtime_authority(binding)
+            || !self
+                .host
+                .attachment_is_live(&runtime.query_identity, &runtime.host_identity)
+                .await
+                .ok()?
+        {
+            return None;
+        }
+        Some(Generation::from_descriptor(&runtime.relay))
     }
 
     /// The binding of this manager's live runtime whose relay runs in this
@@ -3117,6 +3157,7 @@ async fn create_managed_relay(
                 created.receipt().idempotency_key(),
             )?;
             Ok(ManagedRelayCreateOutcome::Created {
+                spawned_host: created.spawned_host().cloned(),
                 descriptor: Box::new(created.session().descriptor().clone()),
                 identity,
             })

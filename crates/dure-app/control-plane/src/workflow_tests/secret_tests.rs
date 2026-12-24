@@ -458,6 +458,79 @@ async fn a_command_under_the_host_started_for_the_agents_session_is_the_agents()
     assert_eq!(reason(others), none);
 }
 
+/// The Chat names its agent. Its tool must still run under the Host of
+/// the exact live relay, including after a verified backend handover.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_tool_needs_its_own_live_generation_and_started_host() {
+    use super::agent_conversation_activity_tests::{host_chat_runtime, relay_of};
+    use crate::workflow_launch::{HmuxWorkflowSessionLauncher, started_hosts::Generation};
+    let (_root, mut state) = backend().await;
+    state.phone_hub.host(std::sync::Weak::new()).await.unwrap();
+    let (chat, _) = super::child_result_delivery_tests::chat_agent(
+        &state,
+        LEAD,
+        "Chat",
+        "chat-conversation",
+        "chat-interaction",
+    )
+    .await;
+    let relay = relay_of(&chat.binding);
+    let unavailable = ("team_refused".to_string(), "started_before".to_string());
+    let host = exact_local_process_generation(std::process::id()).unwrap();
+    let tool = Peer(host.clone());
+    let launcher =
+        || HmuxWorkflowSessionLauncher::new("/nowhere/runtime".into(), "/nowhere".into());
+    let before = launcher();
+    let generation = Generation::of(&relay);
+    before.started_hosts().started(generation.clone(), host);
+    before.started_hosts().give(LEAD, &generation);
+    state.credential_aware_workflow_launcher = Arc::new(before.clone());
+    let mut runtime = HostingChatRuntime {
+        session: relay.clone(),
+        binding: chat.binding,
+        recorded_relay: Some(relay.session_id.clone()),
+        activity: ProviderActivity::Unreported,
+    };
+    let request = lead_run();
+
+    runtime.session.terminal_epoch.push_str("-next");
+    host_chat_runtime(&mut state, runtime.clone());
+    assert_eq!(
+        reason(personal_secret::dispatch(&state, Some(&tool), &request).await),
+        unavailable
+    );
+    runtime.session = relay;
+    host_chat_runtime(&mut state, runtime.clone());
+    let card = personal_secret::dispatch(&state, Some(&tool), &request)
+        .await
+        .unwrap()["asked"]
+        .clone();
+    assert!(card["seq"].is_u64());
+    let after = launcher();
+    state.credential_aware_workflow_launcher = Arc::new(after.clone());
+    assert_eq!(
+        reason(personal_secret::dispatch(&state, Some(&tool), &request).await),
+        unavailable
+    );
+    assert_eq!(
+        after
+            .started_hosts()
+            .take_carried(before.started_hosts().to_carry()),
+        1
+    );
+    secret(&state, None, give(&card, MARKER)).await.unwrap();
+    let fetched = personal_secret::dispatch(&state, Some(&tool), &request)
+        .await
+        .unwrap();
+    assert!(fetched["value"] == MARKER);
+    runtime.binding.runtime.provider_epoch.push_str("-next");
+    host_chat_runtime(&mut state, runtime);
+    assert_eq!(
+        reason(personal_secret::dispatch(&state, Some(&tool), &request).await),
+        unavailable
+    );
+}
+
 /// After an update, the new backend has the Host the old one started for
 /// the lead's session, here this test process, as the old one's answer to
 /// `backend.shutdown` carried it: the value given for the lead's command
