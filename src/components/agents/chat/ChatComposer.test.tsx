@@ -1492,6 +1492,25 @@ describe("ChatComposer while a runtime change did not start the session", () => 
 		).toBeTruthy();
 	});
 
+	it("says to try again for a change it can't name, which may be a switch whose Resume goes back (#2662)", () => {
+		render(
+			<ChatComposer
+				session={session("codex")}
+				disabled={false}
+				runtimeRepair={repairView({
+					change: null,
+					check: "credential_overlay_unwritable",
+					account: "Work",
+				})}
+			/>,
+		);
+		const check = t("agents.chat.runtimeRepair.checkCauseNamed", {
+			account: "Work",
+			check: t("agents.accountCheck.unwritable"),
+		});
+		expect(screen.getByText(check, { exact: false })).toBeTruthy();
+	});
+
 	it("offers signing in again or another account, not Resume, when the session's own sign-in failed", () => {
 		const runtimeRepair = repairView({
 			change: "restart",

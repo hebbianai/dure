@@ -48,7 +48,7 @@ function stoppedText(
 			: credentialAccountName(account, useStore.getState().accounts);
 	if (cause === "sign_in")
 		return `${stopped} ${
-			(check && parkedCheckWords(check, { account: named, next: "resume" })) ||
+			(check && parkedCheckWords(check, { account: named })) ||
 			t("agents.chat.runtimeRepair.signInCause")
 		}`;
 	if (cause === "start")

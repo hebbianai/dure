@@ -172,6 +172,11 @@ export function resumeFailureCheck(
  * folder itself, after which Resume starts it: a new sign-in to the
  * account, or the account added again under another name, since a sign-in
  * file that can't be trusted stays with its name. */
+/** Whether a restart can only stop on `check` again, a sign-in file that
+ * can't be trusted: only another account helps. */
+export const needsAnotherAccount = (check: string | undefined): boolean =>
+	check !== undefined && CHECK_FIX[check] === "new_account";
+
 const CHECK_FIX: Readonly<Partial<Record<string, "sign_in" | "new_account">>> =
 	{
 		provider_account_login_exposed: "sign_in",
@@ -272,8 +277,7 @@ export function agentRuntimeRepairSteps(
 	// The check the last Resume failed, once one did; else the change's.
 	const check = resumeFailure ? resumeFailure.check : repair.check;
 	const fix = check === undefined ? undefined : (CHECK_FIX[check] ?? "folder");
-	// Resume would stop on the same check again: only another account helps.
-	if (fix === "new_account") return another;
+	if (needsAnotherAccount(check)) return another;
 	if (signedIn || fix === "folder") return ["resume", ...another];
 	return canSignIn ? ["sign_in", ...another] : [...another, "resume"];
 }
@@ -301,8 +305,9 @@ export function presentAgentRuntimeRepair(
 ): AgentRuntimeRepairPresentationV1 {
 	const named = (account: string | null | undefined) =>
 		accountName && account !== undefined ? accountName(account) : null;
-	// A switch's Resume restarts it on the account it ran on before.
-	const resumesOn = repair.change === "account" ? repair.from : repair.account;
+	// Resume restarts it on the account it ran on before, which the intent
+	// names: unknown while that wasn't read.
+	const resumesOn = repair.from;
 	const change = repair.change ?? "unknown";
 	// A sentence, not a bare code: the code stays in the details.
 	const reason =

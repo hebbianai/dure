@@ -129,10 +129,12 @@ describe("Update agents texts", () => {
 			),
 		).toBe(
 			`${stopped} ${t("agents.chat.runtimeRepair.checkCause", {
-				check: t("agents.parkedCheck.resume.unwritable"),
+				check: t("agents.accountCheck.unwritable"),
 			})}`,
 		);
-		// With the account it ran on, by the name this app lists it under.
+		// With the account it ran on, by the name this app lists it under; the
+		// plain ending, since its button is Start again and an earlier switch
+		// may have parked it.
 		useStore.setState({
 			accounts: [
 				{ id: "work", provider: "codex", name: "Work", dir: "/a/work" },
@@ -151,7 +153,7 @@ describe("Update agents texts", () => {
 		).toBe(
 			`${stopped} ${t("agents.chat.runtimeRepair.checkCauseNamed", {
 				account: "Work",
-				check: t("agents.parkedCheck.resume.unwritable"),
+				check: t("agents.accountCheck.unwritable"),
 			})}`,
 		);
 		expect(

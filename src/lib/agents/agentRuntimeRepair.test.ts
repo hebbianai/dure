@@ -439,8 +439,12 @@ describe("a parked change whose login failed a check of its account's folder (#2
 				accountName,
 			}),
 		).toMatchObject({ account: "Home", previousAccount: "Home" });
-		// Any other change resumes on the account it changed to.
-		const restarted = { ...switched, change: "restart" as const };
+		// A restart runs on the same account before and after.
+		const restarted = {
+			...switched,
+			change: "restart" as const,
+			from: "account-b",
+		};
 		expect(
 			presentAgentRuntimeRepair(restarted, {
 				steps: ["resume"],
@@ -452,6 +456,29 @@ describe("a parked change whose login failed a check of its account's folder (#2
 				accountName,
 			}),
 		).toMatchObject({ account: "Work", previousAccount: "Work" });
+		// A change whose intent wasn't read names the account it changed to,
+		// and none once its Resume failed: that Resume ran on the account
+		// before, which only the intent names.
+		const unread = { ...switched, change: "unknown" as const, from: undefined };
+		expect(
+			presentAgentRuntimeRepair(unread, {
+				steps: ["resume"],
+				resuming: false,
+				accountName,
+			}),
+		).toMatchObject({ account: "Work", previousAccount: null });
+		expect(
+			presentAgentRuntimeRepair(unread, {
+				steps: ["resume"],
+				resuming: false,
+				resumeFailure: {
+					code: "provider_credential_profile_unavailable",
+					message: "",
+					check: "credential_overlay_wrong_type",
+				},
+				accountName,
+			}),
+		).toMatchObject({ account: null, previousAccount: null });
 		// The provider's own login has a name too; without a namer, or before
 		// the intent was read, no account is named.
 		expect(

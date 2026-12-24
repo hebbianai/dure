@@ -182,13 +182,15 @@ const PARKED: Readonly<
 
 /** Why a parked change's login can't be used, when it failed a check of
  * its account's folder that this app words: the account, when named, what
- * the check means and what fixes it, then `next`, the step that is next
- * (#2662). */
+ * the check means and what fixes it, then `next`, the step that is next;
+ * without one, trying again (#2662). */
 export function parkedCheckWords(
 	check: unknown,
-	{ account, next }: { account?: string | null; next: "switch" | "resume" },
+	{ account, next }: { account?: string | null; next?: "switch" | "resume" },
 ): string | undefined {
-	const words = PARKED[next].get(preparationCheck(check) ?? "");
+	const words = (next ? PARKED[next] : CHECKS).get(
+		preparationCheck(check) ?? "",
+	);
 	if (!words) return undefined;
 	return account
 		? t("agents.chat.runtimeRepair.checkCauseNamed", {

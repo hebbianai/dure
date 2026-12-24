@@ -67,9 +67,16 @@ export function ChatRuntimeRepairNotice({
 	} = view;
 	const restores =
 		steps.includes("resume") && change !== "restart" && !resumeFailed;
-	// What is next once a check is fixed: a switch switches again; anything
-	// else, or a switch whose Resume failed, resumes.
-	const next = change === "account" && !resumeFailed ? "switch" : "resume";
+	// What is next once a check is fixed: a switch switches again; a failed
+	// Resume, or any other change, resumes. A change that can't be named might
+	// be a switch, whose Resume goes back: it says to try again.
+	const next = resumeFailed
+		? "resume"
+		: change === "account"
+			? "switch"
+			: change
+				? "resume"
+				: undefined;
 	// Once a Resume failed, the cause is the Resume's, and its words follow.
 	const said = [
 		cause === "start" && restartReason && !resumeFailed
