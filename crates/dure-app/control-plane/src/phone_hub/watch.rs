@@ -1,7 +1,8 @@
 //! The hub's own watch over this computer's terminal agents (#1246 S3).
 //!
 //! It is a reader of the Host pass (`host_pass.rs`). While this backend hosts
-//! a home of its own and a paired phone takes alerts, it widens the pass to
+//! a home of its own and a paired phone takes alerts, or while a desktop
+//! reads notices for grouped limits, it widens the pass to
 //! every open terminal agent and raises, through the alert owner, what each
 //! reading is due to tell (`dure_phone_hub::attention`), under the person's
 //! rules. What it heard of each agent is kept in the owner's record, not
@@ -29,6 +30,10 @@
 //!
 //! A backend lists it as `alerts.v1`.
 
+#[path = "limit_notices.rs"]
+mod limit_notices;
+
+pub(crate) use limit_notices::owns_limit;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -64,8 +69,7 @@ pub(super) type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 /// The watch's reader of the Host pass.
 pub(crate) struct AlertWatch {
-    /// Whether the watch may run: always in a backend, off in tests of what
-    /// the hub does while it does not.
+    /// Tests may turn off the watch to exercise the hub without it.
     on: bool,
     now_ms: Clock,
     /// Whether it runs in this pass: its task is told the pass.
@@ -114,6 +118,7 @@ struct Shown {
     agent_id: AgentIdV1,
     on: On,
     reading: Reading,
+    failure: Option<crate::hmux_session_inspection::AgentRuntimeState>,
     /// The request Allow once and Deny answer, when the Host holds one that
     /// can be answered now.
     answer: Option<PushApproval>,
@@ -129,6 +134,7 @@ impl Shown {
             agent_id: activity.agent_id.clone(),
             on: On::Chat(conversation),
             reading,
+            failure: None,
             answer: None,
         }
     }
@@ -163,6 +169,8 @@ impl Shown {
             on: On::Terminal {
                 workspace_id: host.authority.runtime_workspace_id.clone(),
             },
+            failure: (reading.attention == AgentRuntimeAttention::Error)
+                .then(|| host.runtime.clone()),
             reading,
             answer,
         })
@@ -210,17 +218,18 @@ impl Alerting {
 
 impl AlertWatch {
     /// The watch of this backend's hub.
-    pub(crate) fn new(state: &ServiceState) -> Self {
-        Self::start(state, true, Arc::new(now_ms))
+    pub(crate) fn new(state: &Arc<ServiceState>) -> Self {
+        Self::start(state, Arc::downgrade(state), Arc::new(now_ms))
     }
 
-    fn start(state: &ServiceState, on: bool, now_ms: Clock) -> Self {
+    fn start(state: &ServiceState, backend: std::sync::Weak<ServiceState>, now_ms: Clock) -> Self {
         let (told, heard) = mpsc::unbounded_channel();
         let behind = Arc::new(AtomicBool::new(false));
-        let watch = Watch::new(state, Arc::clone(&now_ms), Arc::clone(&behind));
+        let mut watch = Watch::new(state, Arc::clone(&now_ms), Arc::clone(&behind));
+        watch.backend = backend;
         tokio::spawn(watch.run(heard));
         Self {
-            on,
+            on: true,
             now_ms,
             runs: false,
             behind,
@@ -245,25 +254,20 @@ impl HostReader for AlertWatch {
     /// the pass is read for the hub's rows alone: an approval a phone may
     /// answer from an alert it already has stays served.
     fn widens(&mut self, state: &ServiceState) -> bool {
-        if self.behind.load(Ordering::Acquire) {
+        if self.on && self.behind.load(Ordering::Acquire) {
             self.runs = false;
-            let alerting = self
-                .on
-                .then(|| state.phone_hub.alerting())
-                .flatten()
-                .filter(Alerting::reached_a_phone);
+            let alerting = state.phone_hub.alerting().filter(Alerting::reached_a_phone);
             self.rows
                 .begin(alerting.as_ref().map(|alerting| &alerting.rows));
             return self.rows.writes();
         }
-        let alerting = self
-            .on
-            .then(|| state.phone_hub.alerting())
-            .flatten()
-            .filter(|alerting| alerting.reaches_a_phone(&self.now_ms));
+        let alerting = state
+            .phone_hub
+            .alerting()
+            .filter(|alerting| self.on && alerting.reaches_a_phone(&self.now_ms));
         self.rows
             .begin(alerting.as_ref().map(|alerting| &alerting.rows));
-        self.runs = alerting.is_some();
+        self.runs = self.on && (alerting.is_some() || state.phone_hub.notices.subscribers() > 0);
         self.behind.store(self.runs, Ordering::Release);
         let _ = self.told.send(Told::Begin(alerting));
         self.runs
@@ -275,7 +279,7 @@ impl HostReader for AlertWatch {
         agent: &NativeTerminalAgentV1,
         authority: Option<&AgentCheckpointBindingAuthorityV1>,
     ) -> bool {
-        let Some(authority) = authority.filter(|_| self.rows.writes()) else {
+        let Some(authority) = authority.filter(|_| self.runs || self.rows.writes()) else {
             return false;
         };
         self.rows.listed(&authority.binding.session_id);
@@ -343,6 +347,8 @@ impl HostReader for AlertWatch {
 
 /// The watch's task.
 struct Watch {
+    backend: std::sync::Weak<ServiceState>,
+    limits: limit_notices::LimitNotices,
     store: Arc<SqliteDomainStore>,
     /// Announces each change to a conversation.
     conversations: Arc<AgentConversationApi<SqliteDomainStore>>,
@@ -366,6 +372,8 @@ struct Watch {
 impl Watch {
     fn new(state: &ServiceState, now_ms: Clock, behind: Arc<AtomicBool>) -> Self {
         Self {
+            backend: Default::default(),
+            limits: Default::default(),
             store: Arc::clone(&state.store),
             conversations: Arc::clone(&state.agent_conversations),
             runtimes: Arc::clone(&state.agent_conversation_runtimes),
@@ -407,6 +415,9 @@ impl Watch {
                 Told::End { complete } => {
                     self.end(complete).await;
                     self.tell_chats_again().await;
+                    if complete && let Some(state) = self.backend.upgrade() {
+                        self.limits.announce(&state, (self.now_ms)() as i64).await;
+                    }
                     self.behind.store(false, Ordering::Release);
                     self.nudges.wake();
                 }
@@ -423,11 +434,17 @@ impl Watch {
     /// A pass begins. The owner hears when the watch starts or stops reading
     /// for it.
     fn begin(&mut self, alerting: Option<Alerting>) {
+        self.limits.begin();
         let before = self.alerting.take();
-        let same = before
-            .as_ref()
-            .zip(alerting.as_ref())
-            .is_some_and(|(before, now)| Arc::ptr_eq(&before.owner, &now.owner));
+        let desktop = self
+            .backend
+            .upgrade()
+            .is_some_and(|state| state.phone_hub.notices.subscribers() > 0);
+        let same = (desktop && before.is_none() && alerting.is_none())
+            || before
+                .as_ref()
+                .zip(alerting.as_ref())
+                .is_some_and(|(before, now)| Arc::ptr_eq(&before.owner, &now.owner));
         if !same {
             if let Some(before) = before {
                 before.owner.watch_stops();
@@ -440,15 +457,15 @@ impl Watch {
         }
         // One that failed starts over, with a list of every agent. It writes
         // the hub's chat rows too, so they need no feed of their own.
-        if let Some(now) = alerting.as_ref()
-            && self.chats.as_ref().is_none_or(ChatFeed::ended)
-        {
+        if (desktop || alerting.is_some()) && self.chats.as_ref().is_none_or(ChatFeed::ended) {
             let changes = self.conversations.notifications();
             self.chats = Some(ChatFeed::open(
                 Arc::clone(&self.store),
                 Arc::clone(&self.runtimes),
                 changes,
-                Some((Arc::clone(&now.rows), Writer::Alerts)),
+                alerting
+                    .as_ref()
+                    .map(|now| (Arc::clone(&now.rows), Writer::Alerts)),
             ));
         }
         self.alerting = alerting;
@@ -470,6 +487,7 @@ impl Watch {
         match news {
             ChatNews::Shows(activity) => self.look_at_chat(activity).await,
             ChatNews::Left(agent) => {
+                self.limits.forget(&agent);
                 self.untold.remove(&agent);
                 if let Some(alerting) = &self.alerting {
                     alerting.owner.chat_left(&agent);
@@ -490,7 +508,7 @@ impl Watch {
     /// that went, until what it was due to tell is dealt with: the feed says a
     /// state only once. The owner holds each try back until it is due.
     async fn look_at_chat(&mut self, activity: AgentActivityV1) {
-        if self.look(&Shown::chat(&activity)).await {
+        if self.look(&Shown::chat(&activity)).await && !self.limits.pending(&activity.agent_id) {
             self.untold.remove(&activity.agent_id);
         } else {
             self.untold.insert(activity.agent_id.clone(), activity);
@@ -507,6 +525,13 @@ impl Watch {
     /// kept only once the owner dealt with it, so what did not reach the
     /// phones is raised again on the next pass. Whether it was dealt with.
     async fn look(&mut self, shown: &Shown) -> bool {
+        let limit = if let Some(state) = self.backend.upgrade() {
+            self.limits
+                .observe(&state, shown, (self.now_ms)() as i64)
+                .await
+        } else {
+            false
+        };
         let Some(alerting) = self.alerting.clone() else {
             return true;
         };
@@ -543,7 +568,9 @@ impl Watch {
         // A finished turn alerts nothing by itself (#3124): an agent that has
         // something for the person writes to them, and that alerts. It is
         // heard all the same, so it is never told later.
-        let mut due = due.and_then(|episode| Some((occasion(&episode, shown)?, episode)));
+        let mut due = due
+            .filter(|_| !limit)
+            .and_then(|episode| Some((occasion(&episode, shown)?, episode)));
         if let (Some((_, episode)), On::Chat(conversation)) = (&due, &shown.on) {
             let now = (self.now_ms)();
             let past = conversation

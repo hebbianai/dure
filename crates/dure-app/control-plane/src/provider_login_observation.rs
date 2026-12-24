@@ -143,14 +143,18 @@ impl ProviderLoginObservationV1 {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LaunchLimit {
-    window: &'static str,
+    pub(crate) window: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    scope: Option<String>,
-    resets_at_ms: i64,
+    pub(crate) scope: Option<String>,
+    // Two windows can have the same safe display name.
+    #[serde(skip)]
+    pub(crate) identity: Option<String>,
+    pub(crate) resets_at_ms: i64,
 }
 
 impl LaunchLimit {
     fn new(window: &'static str, scope: Option<String>, resets_at_ms: i64) -> Self {
+        let identity = scope.clone();
         let scope = scope.map(|name| {
             if dure_provider_profile::login_usage::shown_model_name(&name) {
                 name
@@ -160,6 +164,7 @@ impl LaunchLimit {
         });
         Self {
             window,
+            identity,
             scope,
             resets_at_ms,
         }

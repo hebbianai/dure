@@ -131,6 +131,7 @@ pub(crate) fn offered() -> bool {
 /// Everything the backend keeps of notices, in memory but for the day's count.
 pub(crate) struct Notices {
     on: bool,
+    pub(super) limits_path: PathBuf,
     admission: Arc<Mutex<Admission>>,
     feed: Mutex<Feed>,
     /// What a paired phone reads by the id its alert named.
@@ -482,6 +483,7 @@ impl Notices {
     pub(crate) fn new(dure_home: &Path, on: bool) -> Self {
         Self {
             on,
+            limits_path: dure_home.join("limit-notices.json"),
             admission: Arc::new(Mutex::new(Admission {
                 senders: SenderBudgets::default(),
                 hub: SenderBudgets::new(HUB_PACE),
@@ -704,7 +706,6 @@ impl Notices {
     }
 
     /// How many apps read the notices now.
-    #[cfg(test)]
     pub(crate) fn subscribers(&self) -> usize {
         self.feed().subscribers.len()
     }
@@ -1592,6 +1593,54 @@ async fn held_for_decisions(
         "agent": sender.json(),
         "held": { "newest": newest, "since": read, "decisions": since },
     }))
+}
+
+/// A limit is an alert only. Charge the same budgets as a short notice
+/// and count it once an app or the phone service has taken it.
+pub(super) async fn announce_limit(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    key: &str,
+    text: String,
+) -> bool {
+    let notices = &state.phone_hub.notices;
+    if notices.subscribers() == 0
+        && state
+            .phone_hub
+            .notice_route(Some(key), Some(agent_id.as_str()), &[])
+            .is_err()
+    {
+        return false;
+    }
+    let claim = CallerAgentClaimV1 {
+        agent_id: Some(agent_id.clone()),
+        session: None,
+    };
+    let Some(sender) = resolve(state, &claim)
+        .await
+        .filter(|sender| sender.key == key)
+    else {
+        return false;
+    };
+    let Ok(id) = random_hex() else {
+        return false;
+    };
+    if notices
+        .admit(sender.key.clone(), Instant::now(), SystemTime::now())
+        .await
+        .is_err()
+    {
+        return false;
+    }
+    let event = FeedEvent {
+        id: format!("n.{id}"),
+        text,
+        sender: Some(sender),
+        kept: None,
+        summary_count: None,
+    };
+    let (desktop, phone) = alert_within(state, event, None, Duration::ZERO).await;
+    desktop.status != "not_sent" || phone == PhonePart::Queued
 }
 
 /// Admit, tell the apps, hand the phones their part and answer.

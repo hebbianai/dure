@@ -163,7 +163,7 @@ pub(crate) async fn agent_recovery_moves(
 const MAX_MOVED_NAME_CHARS: usize = 80;
 
 /// A name on one line, without quotes of its own, so a sentence can quote it.
-fn shown_name(name: &str) -> String {
+pub(crate) fn shown_name(name: &str) -> String {
     name.chars()
         .map(|character| match character {
             '"' => '\'',
@@ -199,6 +199,35 @@ async fn moved_account(
     login: &AgentExecutionProfileV1,
     observed_at_ms: i64,
 ) -> Result<MovedAccountV1, &'static str> {
+    let name = account_name(state, provider_id, login).await?;
+    Ok(MovedAccountV1 {
+        name,
+        organization: state
+            .credential_profiles
+            .observe_organization(provider_id, login, observed_at_ms)
+            .await,
+    })
+}
+
+pub(crate) async fn account_name(
+    state: &ServiceState,
+    provider_id: &ProviderIdV1,
+    login: &AgentExecutionProfileV1,
+) -> Result<String, &'static str> {
+    if let AgentExecutionProfileV1::CredentialReference {
+        credential_generation: Some(generation),
+        ..
+    } = login
+        && let Some(named) = state
+            .store
+            .provider_account_names(provider_id)
+            .await
+            .map_err(|_| "agent_recovery_store_failed")?
+            .into_iter()
+            .find(|entry| &entry.credential_generation == generation)
+    {
+        return Ok(named.name);
+    }
     let policy = state
         .store
         .provider_recovery_policy(provider_id)
@@ -212,13 +241,7 @@ async fn moved_account(
             .find(|account| &account.profile.reference_id == reference_id)
             .map_or_else(|| reference_id.clone(), |account| account.name.clone()),
     };
-    Ok(MovedAccountV1 {
-        name,
-        organization: state
-            .credential_profiles
-            .observe_organization(provider_id, login, observed_at_ms)
-            .await,
-    })
+    Ok(name)
 }
 
 /// What a move to another account ends, so the resumed conversation neither

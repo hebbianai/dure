@@ -377,14 +377,32 @@ pub(crate) async fn recorded_limit_reset(
         .agent_runtime_selection(&owner.binding.agent_id)
         .await
         .ok()??;
+    let now = now_ms().ok()?;
     state
         .credential_profiles
-        .observe_used_up_limit_reset(
-            &selection.provider_id,
-            &selection.execution_profile,
-            now_ms().ok()?,
+        .observe_profile_login(&selection.provider_id, &selection.execution_profile, now)
+        .await?
+        .launch_limit(selection.model.as_ref().map(|m| m.as_str()), now)
+        .map(|window| window.resets_at_ms)
+}
+
+/// A partial list cannot say which agents have nothing waiting.
+pub(crate) async fn held_at_limit(
+    state: &ServiceState,
+    now: i64,
+) -> Option<Vec<WorkflowSessionGenerationV1>> {
+    let queued = state
+        .store
+        .queued_orchestration_wakes(
+            &[HELD_AT_LIMIT_WAKE_REASON],
+            i64::MAX,
+            now - WAKE_RETRY_WINDOW_MS,
+            WAKE_RETRY_LIMIT,
         )
         .await
+        .ok()?;
+    (queued.len() < WAKE_RETRY_LIMIT as usize)
+        .then(|| queued.into_iter().map(|entry| entry.session).collect())
 }
 
 /// The exact Session generation as its Host shows it now, for the

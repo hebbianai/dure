@@ -11,6 +11,8 @@ import {
   useAgentAttention,
 } from "@/lib/agents/agentAttentionStore";
 import { isDispatchedAgent } from "@/lib/agents/agentDispatchOrigin";
+import { agentRecoveryBackendProfileId } from "@/lib/agents/agentRecoveryWaitRuntime";
+import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
@@ -352,6 +354,23 @@ export async function notifyAgentExited(agentId: string): Promise<void> {
   await notifyAgentEvent(agentId, "exited", t("app.notifications.agentProcessExited"));
 }
 
+/** One confirmed limit belongs to the backend's grouped notice on both
+ * surfaces. Keep the ordinary failure alert when the lookup is unavailable. */
+async function announceEpisode(
+  agentId: string,
+  kind: Exclude<AttentionEpisodeKind, "done">,
+  display: AgentDisplayState,
+  eventId?: string,
+): Promise<void> {
+  if (kind === "approval" && display === "error" && eventId) {
+    const { agents, projects } = useStore.getState();
+    const agent = agents.find((item) => item.id === agentId);
+    const profile = agent && agentRecoveryBackendProfileId(agent, projects);
+    if (profile && await createAccountRecoveryClient(profile).ownsLimit(agentId, eventId).catch(() => false)) return;
+  }
+  await notifyAgentEvent(agentId, kind, episodeNotificationBody(kind, display), { eventId });
+}
+
 /** 에피소드 → 알림 구독 설치. The window that shows the app's alerts runs it
  * while it does. 권한 판정과 receipt는 native adapter가 소유하고, 부팅 중에는
  * 권한을 요청하지 않는다. */
@@ -370,9 +389,7 @@ export function installAgentAttentionNotifier(): () => void {
       const kind = state.episodeKinds[agentId] ?? "done";
       // A finished turn alerts nothing by itself (#3124).
       if (kind === "done") continue;
-      void notifyAgentEvent(agentId, kind, episodeNotificationBody(kind, state.displayStates[agentId]), {
-        eventId: state.episodeIds[agentId],
-      });
+      void announceEpisode(agentId, kind, state.displayStates[agentId], state.episodeIds[agentId]);
     }
   });
 }

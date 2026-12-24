@@ -2058,19 +2058,6 @@ where
             .limit_resets_at_ms()
     }
 
-    /// When the login's used-up limit window resets, as this host's latest
-    /// usage reading records it; see `ProviderLoginObservationV1::used_up_until`.
-    pub(crate) async fn observe_used_up_limit_reset(
-        &self,
-        provider_id: &ProviderIdV1,
-        profile: &AgentExecutionProfileV1,
-        observed_at_ms: i64,
-    ) -> Option<i64> {
-        self.observe_profile_login(provider_id, profile, observed_at_ms)
-            .await?
-            .used_up_until(observed_at_ms)
-    }
-
     /// The organization one execution profile's login signs in to, as its
     /// provider records it on this host.
     pub(crate) async fn observe_organization(

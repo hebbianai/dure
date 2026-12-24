@@ -8,15 +8,44 @@
 //! together, for whoever tells a person or an agent about the stop.
 
 use dure_app::{
-    AccountRecoveryCauseV1, AgentIdV1, AgentNativeRecoveryContinuationV1, AgentRecoveryAttemptV1,
-    AgentRecoveryStore as _, AgentRuntimeTransitionStore as _, AgentTimelinePageV1,
-    AgentTimelineStore as _, AgentTurnFailureReasonV1, DomainStoreErrorV1, ProviderIdV1,
-    ProviderRecoveryStore as _,
+    AccountRecoveryCauseV1, AgentExecutionProfileV1, AgentIdV1, AgentNativeRecoveryContinuationV1,
+    AgentRecoveryAttemptV1, AgentRecoveryStore as _, AgentRuntimeSelectionV1,
+    AgentRuntimeTransitionStore as _, AgentTimelinePageV1, AgentTimelineStore as _,
+    AgentTurnFailureReasonV1, DomainStoreErrorV1, ProviderIdV1, ProviderRecoveryStore as _,
 };
 
 use crate::agent_conversation_outcome::read_tail;
-use crate::hmux_session_inspection::HmuxSessionInspection;
+use crate::hmux_session_inspection::{AgentRuntimeState, HmuxSessionInspection};
+use crate::provider_login_observation::LaunchLimit;
 use crate::{ServiceState, utc_minute};
+
+pub(crate) struct LimitReading {
+    pub(crate) stop: LimitStop,
+    pub(crate) window: Option<LaunchLimit>,
+    pub(crate) provider: ProviderIdV1,
+    pub(crate) login: AgentExecutionProfileV1,
+}
+
+impl LimitReading {
+    fn new(
+        provider: &ProviderIdV1,
+        login: &AgentExecutionProfileV1,
+        recovery: LimitRecovery,
+        reported: Option<i64>,
+        window: Option<LaunchLimit>,
+    ) -> Self {
+        let resets_at_ms = reported.or_else(|| window.as_ref().map(|limit| limit.resets_at_ms));
+        Self {
+            stop: LimitStop {
+                resets_at_ms,
+                recovery,
+            },
+            window: window.filter(|limit| Some(limit.resets_at_ms) == resets_at_ms),
+            provider: provider.clone(),
+            login: login.clone(),
+        }
+    }
+}
 
 /// How long recovery gets to say what it does with a new stop. It decides
 /// as soon as it sees one: a chat's at once, a terminal's within a Host pass.
@@ -103,7 +132,17 @@ pub(crate) async fn limit_stop(
     now_ms: i64,
 ) -> Result<Option<LimitStop>, DomainStoreErrorV1> {
     if let Some(host) = host {
-        return terminal_limit_stop(state, agent_id, host, now_ms).await;
+        let (Some(shown), Some(selection)) = (
+            host.agent_runtime_state.as_ref(),
+            state.store.agent_runtime_selection(agent_id).await?,
+        ) else {
+            return Ok(None);
+        };
+        return Ok(
+            terminal_reading(state, &selection, &host.terminal_epoch, shown, now_ms)
+                .await?
+                .map(|reading| reading.stop),
+        );
     }
     let Some(binding) = state.store.agent_interaction_for_agent(agent_id).await? else {
         return Ok(None);
@@ -120,6 +159,16 @@ pub(crate) async fn chat_limit_stop(
     page: &AgentTimelinePageV1,
     now_ms: i64,
 ) -> Result<Option<LimitStop>, DomainStoreErrorV1> {
+    Ok(chat_reading(state, page, now_ms)
+        .await?
+        .map(|reading| reading.stop))
+}
+
+pub(crate) async fn chat_reading(
+    state: &ServiceState,
+    page: &AgentTimelinePageV1,
+    now_ms: i64,
+) -> Result<Option<LimitReading>, DomainStoreErrorV1> {
     let Some(failure) = page
         .latest_failure
         .as_ref()
@@ -140,60 +189,63 @@ pub(crate) async fn chat_limit_stop(
     };
     // The failed turn stays the last one when the conversation moves to
     // another account, and that account's limit is not known from it.
-    if changed_account(state, &binding.agent_id, failure.created_at_ms).await? {
-        return Ok(Some(LimitStop {
-            resets_at_ms: None,
-            recovery: match recovery {
-                LimitRecovery::Underway => recovery,
-                _ => LimitRecovery::OnAnotherAccount,
-            },
-        }));
+    let selection = state
+        .store
+        .agent_runtime_selection(&binding.agent_id)
+        .await?;
+    if let Some(current) = &selection
+        && changed_account(state, current, failure.created_at_ms).await?
+    {
+        let recovery = match recovery {
+            LimitRecovery::Underway => recovery,
+            _ => LimitRecovery::OnAnotherAccount,
+        };
+        return Ok(Some(LimitReading::new(
+            &binding.provider_id,
+            &binding.execution_profile,
+            recovery,
+            None,
+            None,
+        )));
     }
-    let resets_at_ms = match state.store.reported_limit_reset(binding, failure).await? {
-        Some(reported) => Some(reported),
-        None => {
-            state
-                .credential_profiles
-                .observe_used_up_limit_reset(
-                    &binding.provider_id,
-                    &binding.execution_profile,
-                    now_ms,
-                )
-                .await
-        }
-    };
-    Ok(Some(LimitStop {
-        resets_at_ms,
+    let reported = state.store.reported_limit_reset(binding, failure).await?;
+    let model = selection
+        .as_ref()
+        .and_then(|s| s.model.as_ref())
+        .map(|m| m.as_str());
+    let window = state
+        .credential_profiles
+        .observe_profile_login(&binding.provider_id, &binding.execution_profile, now_ms)
+        .await
+        .and_then(|login| login.launch_limit(model, now_ms));
+    Ok(Some(LimitReading::new(
+        &binding.provider_id,
+        &binding.execution_profile,
         recovery,
-    }))
+        reported,
+        window,
+    )))
 }
 
-/// The limit a terminal Agent's Host shows its last turn stopped at, also
-/// with unsent text at its prompt. For an error the Host gives no reason
-/// for, recovery's attempt or the account's usage reading says whether it
-/// was one.
-async fn terminal_limit_stop(
+/// Read the Host observation already in hand, including unsent text at the prompt.
+pub(crate) async fn terminal_reading(
     state: &ServiceState,
-    agent_id: &AgentIdV1,
-    host: &HmuxSessionInspection,
+    selection: &AgentRuntimeSelectionV1,
+    epoch: &str,
+    shown: &AgentRuntimeState,
     now_ms: i64,
-) -> Result<Option<LimitStop>, DomainStoreErrorV1> {
-    let (Some(shown), Some(selection)) = (
-        host.agent_runtime_state.as_ref(),
-        state.store.agent_runtime_selection(agent_id).await?,
-    ) else {
-        return Ok(None);
-    };
+) -> Result<Option<LimitReading>, DomainStoreErrorV1> {
     let attempt = state
         .store
-        .agent_recovery_attempts(agent_id)
+        .agent_recovery_attempts(&selection.agent_id)
         .await?
         .into_iter()
         .rev()
         .find_map(|attempt| match attempt {
             AgentRecoveryAttemptV1::Native(record)
-                if record.native_failure.terminal_epoch == host.terminal_epoch
-                    && Some(record.native_failure.attention_id.as_str()) == host.attention_id() =>
+                if record.native_failure.terminal_epoch == epoch
+                    && Some(record.native_failure.attention_id.as_str())
+                        == shown.attention_id() =>
             {
                 Some(record)
             }
@@ -204,14 +256,17 @@ async fn terminal_limit_stop(
         .observe_profile_login(&selection.provider_id, &selection.execution_profile, now_ms)
         .await;
     let model = selection.model.as_ref().map(|model| model.as_str());
-    let used_up_group = shown
-        .settled_untyped_error()
-        .and_then(|_| login.as_ref()?.used_up_group(model, now_ms));
+    let window = login
+        .as_ref()
+        .and_then(|login| login.launch_limit(model, now_ms));
     if !shown
         .turn_failure()
         .or_else(|| Some(attempt.as_ref()?.native_failure.reason))
         .or_else(|| {
-            used_up_group
+            shown.settled_untyped_error()?;
+            window
+                .as_ref()?
+                .scope
                 .as_ref()
                 .map(|_| AgentTurnFailureReasonV1::UsageLimit)
         })
@@ -235,12 +290,13 @@ async fn terminal_limit_stop(
         }
         _ => None,
     };
-    Ok(Some(LimitStop {
-        resets_at_ms: awaited
-            .or_else(|| used_up_group.map(|group| group.resets_at_ms))
-            .or_else(|| login?.used_up_until(now_ms)),
+    Ok(Some(LimitReading::new(
+        &selection.provider_id,
+        &selection.execution_profile,
         recovery,
-    }))
+        awaited,
+        window,
+    )))
 }
 
 fn is_limit(reason: AgentTurnFailureReasonV1) -> bool {
@@ -279,12 +335,9 @@ async fn unattempted(
 /// runtime transitions committed since.
 async fn changed_account(
     state: &ServiceState,
-    agent_id: &AgentIdV1,
+    current: &AgentRuntimeSelectionV1,
     at_ms: i64,
 ) -> Result<bool, DomainStoreErrorV1> {
-    let Some(current) = state.store.agent_runtime_selection(agent_id).await? else {
-        return Ok(false);
-    };
     let mut then = current.clone();
     while then.updated_at_ms > at_ms {
         let Some(operation_id) = &then.selected_by_operation_id else {
