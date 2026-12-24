@@ -51,15 +51,21 @@ resolver = "2"
 # stays in the executable with its long symbol name, and the debug control
 # plane on macOS grew past the 240 MiB its size test allows (#3769). The tests
 # that link no control plane build without it (`pnpm app:verify:tests`).
+#
+# Without thin LTO inside each crate, which takes the executable from about 130
+# to 142 MB, a rebuild after an edit of the control plane is up to a minute
+# faster.
 [profile.dev]
 split-debuginfo = "unpacked"
 debug = "line-tables-only"
 opt-level = "s"
+lto = "off"
 
-# All but the control plane itself. Optimized, its own test binary takes more
-# than 10 GB of memory to compile. Non-generic code moved from it into another
-# member is optimized there.
-[profile.dev.package.dure-control-plane]
+# `cargo test` leaves the control plane itself unoptimized: its own test binary
+# would take more than 10 GB of memory to compile. So the backend that
+# `cargo test` builds and starts is larger than the one of `cargo build`, and it
+# is the one the size test measures.
+[profile.test.package.dure-control-plane]
 opt-level = 0
 
 # Dependencies, including first-party path crates outside this workspace such
