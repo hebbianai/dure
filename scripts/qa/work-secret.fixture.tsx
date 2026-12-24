@@ -3,10 +3,11 @@
 // `?scene=` picks what shows: `give` (the default) is the open card with its
 // masked box; `short` is it with a value too short to give typed in;
 // `held` is the value given and held, with Take it back; `used` is it once
-// the command used it; `elsewhere` is the open card on a server's backend,
+// the approval was used; `gone` has no status left on this computer.
+// `elsewhere` is the open card on a server's backend,
 // which names that computer; `unnamed` is it where no name is known, as on
 // this computer's backend from before the card; `declined` is the card the
-// person declined.
+// person declined. `?lang=` chooses a desktop language (English by default).
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
@@ -14,7 +15,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { WorkDirectConversation } from "@/components/work/WorkDirectConversation";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import { setLang } from "@/lib/i18n";
+import { ensureLangLoaded, langSettingFrom, resolveLang, setLang } from "@/lib/i18n";
 import { exposeQaHarnessGlobals } from "@/lib/qa/qaHarnessGlobals";
 import { channelsActions, channelsSnapshot } from "@/lib/team/client/channelsSource";
 import { createFakeTeamHost, type FakeOrganization } from "@/lib/team/client/fakeTeamClient";
@@ -25,8 +26,12 @@ import { useStore } from "@/store";
 import type { Agent, Project } from "@/types";
 import "@/index.css";
 
-const scene = new URLSearchParams(location.search).get("scene") ?? "give";
-setLang("en");
+const params = new URLSearchParams(location.search);
+const scene = params.get("scene") ?? "give";
+const lang = resolveLang(langSettingFrom(params.get("lang")));
+await ensureLangLoaded(lang);
+setLang(lang);
+document.documentElement.lang = lang;
 exposeQaHarnessGlobals(window, useStore, undefined);
 
 const ORG = "org-personal";
@@ -53,7 +58,7 @@ useStore.setState({ projects: [project], agents: [agent] });
 useAgentAttention.setState({ displayStates: { [agent.id]: scene === "give" || scene === "short" ? "waiting" : "working" } });
 
 /** The scenes where the person gave the value, or declined it. */
-const given = scene === "held" || scene === "used";
+const given = scene === "held" || scene === "used" || scene === "gone";
 const declined = scene === "declined";
 const settled = given || declined;
 

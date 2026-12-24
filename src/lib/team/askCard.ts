@@ -129,7 +129,8 @@ export type SecretCardView =
 	| { view: "give" }
 	| { view: "elsewhere" }
 	| { view: "held"; untilMs: number }
-	| { view: "used" | "takenBack" | "timeUp" | "declined" | "given" | "gone" | "closed" };
+	| { view: "used"; atMs?: number }
+	| { view: "takenBack" | "timeUp" | "declined" | "given" | "gone" | "closed" };
 
 /** The view of a secret's card, from the question, how it was settled, and
  * what this computer's backend holds of it. `held` is undefined where no
@@ -145,7 +146,7 @@ export function secretCardView(
 ): SecretCardView {
 	if (held !== undefined && held !== "none") {
 		if (held.state === "held") return held.untilMs > nowMs ? { view: "held", untilMs: held.untilMs } : { view: "timeUp" };
-		if (held.state === "used") return { view: "used" };
+		if (held.state === "used") return { view: "used", atMs: held.endedAtMs };
 		if (held.state === "taken_back") return { view: "takenBack" };
 		if (held.state === "time_up") return { view: "timeUp" };
 		return { view: "given" };

@@ -8,6 +8,7 @@ import { TeamDecidedCount, TeamDecisionsProvider } from "@/components/team/TeamD
 import { t } from "@/lib/i18n";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import { createProjectDecisions, type ProjectDecisions, type TeamDecision } from "@/lib/team/projectDecisions";
+import { momentLabel } from "@/lib/ui/moment";
 import { useStore } from "@/store";
 import {
 	type TeamAsk as Ask,
@@ -516,6 +517,15 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		expect(unsent.value).toBe("");
 	});
 
+	it("shows the recorded approval time alongside the used status", async () => {
+		const endedAtMs = Date.now() - 2 * 86_400_000;
+		showsSecret(asked({ state: "answered", settledBy: 4 }), [gave], () => [{ ...held("used"), endedAtMs }]);
+		const note = await screen.findByText(t("team.secret.used"));
+		const time = note.querySelector("time");
+		expect(time?.dateTime).toBe(new Date(endedAtMs).toISOString());
+		expect(time?.textContent).toBe(momentLabel(endedAtMs, Date.now()));
+	});
+
 	it("says where a value given stands, and takes it back while it is held", async () => {
 		let holds = [held("held")];
 		const { secrets } = showsSecret(asked({ state: "answered", settledBy: 4 }), [gave], () => holds);
@@ -527,6 +537,7 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		cleanup();
 		showsSecret(asked({ state: "answered", settledBy: 4 }), [gave], () => [held("used")]);
 		expect(await screen.findByText(t("team.secret.used"))).toBeTruthy();
+		expect(screen.getByText(t("team.secret.used")).querySelector("time")).toBeNull();
 		cleanup();
 		// Held past its hour: gone, though the backend has not said so yet.
 		showsSecret(asked({ state: "answered", settledBy: 4 }), [gave], () => [held("held", Date.now() - 1)]);

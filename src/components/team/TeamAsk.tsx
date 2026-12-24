@@ -410,7 +410,16 @@ function Secret({
 					</Button>
 				</div>
 			)}
-			{note && <p className="m-0 text-muted-foreground">{t(note)}</p>}
+			{note && (
+				<p className="m-0 text-muted-foreground">
+					{t(note)}
+					{view.view === "used" && view.atMs !== undefined && (
+						<time className="ml-2 tabular-nums" dateTime={new Date(view.atMs).toISOString()}>
+							{momentLabel(view.atMs, nowMs)}
+						</time>
+					)}
+				</p>
+			)}
 			{/* Why it can't be given here comes first, then what can be done. */}
 			{view.view === "elsewhere" && <GiveItOn computer={computer} />}
 			{view.view === "elsewhere" && decline.allowed && (
