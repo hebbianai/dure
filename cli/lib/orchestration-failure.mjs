@@ -1,4 +1,10 @@
 import { backendTransportErrorReport } from "./backend-transport.mjs";
+import { backendRefusalCode } from "./backend-transport-error.mjs";
+
+export function hostObservationPending(error) {
+  return backendRefusalCode(error) === "orchestration_session_unavailable" &&
+    ["hmux_descriptor_timeout", "hmux_descriptor_unavailable"].includes(error.details.reasonCode);
+}
 
 // Only derive guidance from known codes. Backend messages may contain private
 // paths or provider output and must not be copied into CLI/MCP responses.
@@ -66,16 +72,12 @@ export function orchestrationFailureDetail(error) {
   }
   if (detail.remoteCode !== "orchestration_session_unavailable") return detail;
   let message;
-  switch (detail.reasonCode) {
-    case "hmux_runtime_identity_changed":
-      message = "The backend's Hmux runtime changed after startup. Restart the Dure app that owns this backend, reconnect the orchestration tools, then retry the same context lookup.";
-      break;
-    case "hmux_descriptor_timeout":
-    case "hmux_descriptor_unavailable":
-      message = "The backend could not observe the managed session. Retry the same context lookup after connectivity recovers; do not reset the Dispatch or create another Run.";
-      break;
-    default:
-      message = "The backend could not validate the session observation. Run dure diagnostics --json and include this reason code in feedback if it persists; do not reset the Dispatch or create another Run.";
+  if (detail.reasonCode === "hmux_runtime_identity_changed") {
+    message = "The backend's Hmux runtime changed after startup. Restart the Dure app that owns this backend, reconnect the orchestration tools, then retry the same context lookup.";
+  } else if (hostObservationPending(error)) {
+    message = "The backend could not observe the managed session. Retry the same context lookup after connectivity recovers; do not reset the Dispatch or create another Run.";
+  } else {
+    message = "The backend could not validate the session observation. Run dure diagnostics --json and include this reason code in feedback if it persists; do not reset the Dispatch or create another Run.";
   }
   return { ...detail, message };
 }

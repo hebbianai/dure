@@ -1,9 +1,12 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { APP_ROOT_REFUSALS, appRootDirectory, ensureAppRoot } from "./app-control-location.mjs";
+import { askingAgain } from "./backend-admission.mjs";
 import { BackendTransportError } from "./backend-transport.mjs";
+import { hostObservationPending } from "./orchestration-failure.mjs";
 import { runEntryPoint } from "./process-exit.mjs";
 import {
   checkpointCursor,
@@ -296,6 +299,26 @@ export async function resolveSuccessorDispatchContext(
   );
 }
 
+// The provider can run its only start hook before the Host publishes Ready.
+// Share one bounded backoff across lookup and enrollment, repeating only
+// the refused request so its Session fence and enrollment key stay fixed.
+function sessionStartRequest(request = requestOrchestration) {
+  const { nextPauseMs } = askingAgain({});
+  let attempt = 0;
+  return async (...args) => {
+    for (;;) {
+      try {
+        return await request(...args);
+      } catch (error) {
+        if (!hostObservationPending(error) || error.details.disposition !== "retry_same") throw error;
+        const wait = nextPauseMs(attempt++);
+        if (wait === null) throw error;
+        await sleep(wait);
+      }
+    }
+  };
+}
+
 export async function resolveLifecycleHookPayload(
   environment = process.env,
   event = "session_start",
@@ -304,7 +327,9 @@ export async function resolveLifecycleHookPayload(
   const configured = lifecycleContext(environment, event);
   if (configured) return renderLifecycleHookPayload(configured);
   if (!EVENTS.has(event)) throw new Error(`unsupported orchestration lifecycle event: ${event}`);
-  const context = await resolveCurrentDispatchContext(environment, options);
+  const context = await resolveCurrentDispatchContext(environment, event === "session_start"
+    ? { ...options, request: sessionStartRequest(options.request) }
+    : options);
   if (!context) return {};
   const checkpoint = currentOrchestrationCheckpoint(environment, context?.endpointFence?.endpointRef);
   const checkpointPath = checkpoint.path;

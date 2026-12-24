@@ -4240,6 +4240,29 @@ with open(lock_path, "a+") as lock:
     expect(runRequests[1].createdAtMs).toBe(2_000);
   });
 
+  it("opens the inbox when the Host becomes observable during session start", async () => {
+    const { environment, receiptPath, context } = currentMcpContextFixture(fixture());
+    const unavailable = (reasonCode) => new BackendTransportError("backend_transport_remote_error", {
+      details: { code: "orchestration_session_unavailable", reasonCode, disposition: "retry_same" },
+    });
+    const request = vi.fn()
+      .mockRejectedValueOnce(unavailable("hmux_descriptor_unavailable"))
+      .mockRejectedValueOnce(new BackendTransportError("backend_transport_remote_error", {
+        details: { code: "orchestration_generation_conflict", disposition: "unassigned" },
+      }))
+      .mockRejectedValueOnce(unavailable("hmux_descriptor_timeout"))
+      .mockResolvedValueOnce({ receipt: { context } });
+
+    const payload = await resolveLifecycleHookPayload(environment, "session_start", { receiptPath, request });
+    expect(payload.hookSpecificOutput.additionalContext).toContain(context.endpointFence.endpointRef);
+    const operations = request.mock.calls.map(([, operation]) => operation);
+    expect(operations.map(({ method }) => method)).toEqual([
+      "dispatch.context.get", "dispatch.context.get", "run.create", "run.create",
+    ]);
+    expect(operations[1]).toEqual(operations[0]);
+    expect(operations[3]).toEqual(operations[2]);
+  });
+
   it("drains completion before creating one retry-stable successor", async () => {
     const root = fixture();
     const receiptPath = path.join(root, "install-receipt.json");
