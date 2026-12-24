@@ -212,7 +212,7 @@ async fn a_backend_that_starts_forgets_the_prompts_of_ended_starts() {
     let mut rows = state.store.held_agent_starts().await.unwrap();
     settle(state, &asked[1], "end").await.unwrap();
     let waits = rows[0].clone();
-    rows[0].operation_id = OperationIdV1::new("operation-whose-record-is-gone").unwrap();
+    rows[0].operation_id = OperationIdV1::new("spawn-whose-record-is-gone").unwrap();
     for row in &rows {
         state.store.hold_agent_start(row).await.unwrap();
     }
@@ -1357,6 +1357,9 @@ async fn a_retry_waits_where_a_link_took_the_place_of_its_folder() {
     let error = &again["receipt"]["recovery"]["error_code"];
     assert_eq!(error, WAITING, "{again}");
 }
+
+#[path = "delegated_folder_question_tests.rs"]
+mod delegated;
 
 /// Claude sends nothing to its cloud from a folder it doesn't trust, so the
 /// person is asked, as for a start here. Codex only sends the task.

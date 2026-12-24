@@ -265,6 +265,26 @@ describe("Dure workflow IPC", () => {
 		});
 	});
 
+	it("says that a worker waits for the person's answer, and keeps the request", async () => {
+		const waiting = createDureWorkflowTransport({
+			invokeCommand: vi.fn(async () =>
+				envelope({
+					receipt: receipt({
+						status: "starting",
+						session: undefined,
+						promptDelivery: undefined,
+						effectiveLaunchIdempotencyKey: undefined,
+					}),
+					waitingForFolderTrust: "/work/folder",
+				}),
+			),
+		});
+		await expect(waiting.delegateOnce(routeAuthority, delegateRequest)).rejects.toMatchObject({
+			code: "workflow_delegate_waits_for_folder_trust",
+			failure: { kind: "operation", disposition: "retry_same" },
+		});
+	});
+
 	it("rejects a foreign provider or malformed terminal receipt", async () => {
 		const foreign = createDureWorkflowTransport({
 			invokeCommand: vi.fn(async () =>

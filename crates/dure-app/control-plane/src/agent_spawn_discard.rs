@@ -184,7 +184,7 @@ async fn stop_unrecorded_chat(
         .map_err(structured_provider_runtime_error)
 }
 
-fn unreadable() -> BackendDispatchError {
+pub(crate) fn unreadable() -> BackendDispatchError {
     BackendDispatchError::from("agent_spawn_discard_runtime_unreadable")
         .with_message("Dure can't tell yet whether this agent's session is running. Try again. If that doesn't help, start the agent again, then remove it.")
         .with_disposition(BackendFailureDispositionV1::RetrySame)

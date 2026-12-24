@@ -133,6 +133,10 @@ const BACKEND_FEEDS: [BackendFeed; 7] = [
 /// What a server has that takes the person's answer about a folder.
 pub(super) const FOLDER_ANSWERS: &str = "folder_trust.signed.v1";
 
+/// What this app says it takes besides, of this computer's backend: the question
+/// of a delegated worker. A server's needs an answer the app can't sign yet.
+const DELEGATED_QUESTIONS: &str = "agent_spawn.delegated_folder_questions.v1";
+
 /// Every capability a subscription can need of every backend: one
 /// conversation's, and each feed's that every backend serves.
 pub(super) fn subscription_capabilities() -> impl Iterator<Item = &'static str> {
@@ -534,11 +538,17 @@ fn capabilities_for(
     use dure_backend_client::ProfileTransport;
     let is_server = matches!(selected.profile.transport, ProfileTransport::Ssh { .. });
     // Otherwise a start there would wait for an answer that can't reach it.
-    if is_server && *kind == SubscriptionKind::Feed(FOLDER_QUESTIONS_FEED) {
+    let asks = *kind == SubscriptionKind::Feed(FOLDER_QUESTIONS_FEED);
+    if is_server && asks {
         required_capabilities(selected, FOLDER_ANSWERS)?;
     }
     let declared = &selected.profile.expected.capabilities;
-    required_capabilities(selected, super::declared_form(kind.capability(), declared))
+    let form = super::declared_form(kind.capability(), declared);
+    let mut required = required_capabilities(selected, form)?;
+    if asks && !is_server && declared.iter().any(|it| it == DELEGATED_QUESTIONS) {
+        required.push(DELEGATED_QUESTIONS);
+    }
+    Ok(required)
 }
 
 fn resolve_subscription_authority(
@@ -1423,7 +1433,12 @@ mod tests {
         let asks = FOLDER_QUESTIONS_FEED.capability;
         let mut here = selected();
         here.profile.expected.capabilities.push(asks.into());
-        assert!(capabilities_for(&here, &kind).unwrap().contains(&asks));
+        let older = capabilities_for(&here, &kind).unwrap();
+        assert!(older.contains(&asks) && !older.contains(&DELEGATED_QUESTIONS));
+        let capabilities = &mut here.profile.expected.capabilities;
+        capabilities.push(DELEGATED_QUESTIONS.into());
+        let told = capabilities_for(&here, &kind).unwrap();
+        assert!(told.contains(&DELEGATED_QUESTIONS));
 
         let mut server = dure_backend_client::test_support::ssh_selected(ProfileEndpoint::Tcp {
             host: "127.0.0.1".into(),
@@ -1434,8 +1449,9 @@ mod tests {
         let refused = capabilities_for(&server, &kind).unwrap_err();
         assert_eq!(refused.details, Some(json!({ "capability": FOLDER_ANSWERS })));
         let capabilities = &mut server.profile.expected.capabilities;
-        capabilities.push(FOLDER_ANSWERS.into());
-        assert!(capabilities_for(&server, &kind).unwrap().contains(&asks));
+        capabilities.extend([FOLDER_ANSWERS.into(), DELEGATED_QUESTIONS.into()]);
+        let told = capabilities_for(&server, &kind).unwrap();
+        assert!(told.contains(&asks) && !told.contains(&DELEGATED_QUESTIONS));
     }
 
     #[test]

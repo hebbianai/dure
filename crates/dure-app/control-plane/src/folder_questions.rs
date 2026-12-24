@@ -8,6 +8,7 @@
 //! the person's answer.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use dure_app::{
     AgentExecutionProfileV1, AgentIdV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1,
@@ -25,8 +26,15 @@ use crate::agent_spawn_support::store_error;
 use crate::asked_folders::AskedFolders;
 use crate::{BackendDispatchError, BackendRequestAuthority, ServiceState, agent_spawn_apply};
 
+pub(crate) mod delegated;
+
+use delegated::Waiting;
+
 pub(crate) const LIST: &str = "agent_spawn.folder_questions";
 pub(crate) const SETTLE: &str = "agent_spawn.folder_question.settle";
+/// What an app that follows asks for when it takes a delegated worker's question
+/// too: on this computer only, as a server's app signs no answer for one yet.
+pub(crate) const ANSWERS_DELEGATED: &str = "agent_spawn.delegated_folder_questions.v1";
 pub(crate) const SUBSCRIBE: &str = "agent_spawn.folder_questions.changes.subscribe";
 /// Why a start that waits hasn't launched.
 pub(crate) const WAITING: &str = "agent_spawn_waiting_for_folder_trust";
@@ -37,6 +45,8 @@ pub(crate) const DECLINED: &str = "agent_spawn_folder_not_trusted";
 /// start launches as before, since nobody could answer.
 pub(crate) struct FolderQuestions {
     changes: AgentChangeTopic,
+    /// Held by each follower that writes the answer on this computer itself.
+    here: Arc<()>,
     /// One signed answer at a time, so that each counts once.
     pub(crate) signed: tokio::sync::Mutex<()>,
     pub(crate) folders: AskedFolders,
@@ -50,6 +60,7 @@ impl Default for FolderQuestions {
                 "agent_spawn_folder_questions_changes_request_invalid",
                 "agent_spawn_folder_questions_changes_closed",
             ),
+            here: Arc::default(),
             signed: tokio::sync::Mutex::default(),
             folders: AskedFolders::default(),
         }
@@ -90,6 +101,16 @@ pub(crate) enum UntrustedFolder {
 impl FolderQuestions {
     pub(crate) fn changes(&self) -> &AgentChangeTopic {
         &self.changes
+    }
+
+    /// For as long as an app follows that takes a delegated worker's question
+    /// ([`ANSWERS_DELEGATED`]).
+    pub(crate) fn answering_here(&self) -> Arc<()> {
+        Arc::clone(&self.here)
+    }
+
+    fn answered_here(&self) -> bool {
+        self.changes.followed() && Arc::strong_count(&self.here) > 1
     }
 
     /// Whether a new start would wait for the person's answer in a folder its
@@ -290,6 +311,14 @@ async fn forget(state: &ServiceState, operation_id: &OperationIdV1) -> Result<bo
 /// whose record is gone, while no backend ran to do it.
 pub(crate) async fn forget_ended(state: &ServiceState) -> Result<(), String> {
     for start in state.store.held_agent_starts().await.map_err(store_error)? {
+        match Waiting::of(&start.operation_id) {
+            Waiting::Start => {}
+            Waiting::Delegation(delegation) => {
+                delegated::forget_ended(state, &delegation).await?;
+                continue;
+            }
+            Waiting::Unknown => continue,
+        }
         let receipt = state.store.agent_spawn_receipt(&start.operation_id).await;
         match receipt.map_err(store_error)? {
             Some(receipt) => settle_held(state, &receipt).await?,
@@ -329,6 +358,14 @@ pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, St
     }
     let mut questions = Vec::new();
     for start in state.store.held_agent_starts().await.map_err(store_error)? {
+        match Waiting::of(&start.operation_id) {
+            Waiting::Start => {}
+            Waiting::Delegation(delegation) => {
+                questions.extend(delegated::question(state, &delegation, &start).await?);
+                continue;
+            }
+            Waiting::Unknown => continue,
+        }
         let receipt = state
             .store
             .agent_spawn_receipt(&start.operation_id)
@@ -478,6 +515,13 @@ pub(crate) async fn settle(
     let start = held(state, &body.operation_id)
         .await?
         .ok_or_else(|| "agent_spawn_operation_not_found".to_string())?;
+    match Waiting::of(&body.operation_id) {
+        Waiting::Start => {}
+        Waiting::Delegation(delegation) => {
+            return delegated::settle(state, &delegation, body.outcome).await;
+        }
+        Waiting::Unknown => return Err("agent_spawn_operation_not_found".into()),
+    }
     let receipt = state
         .store
         .agent_spawn_receipt(&body.operation_id)

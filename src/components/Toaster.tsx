@@ -31,6 +31,7 @@ import { SshRefusalStepsDialog } from "@/components/ssh/SshRefusalStepsDialog";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { useFolderQuestions } from "@/lib/agents/folderQuestions";
+import { useAnsweredDelegations } from "@/lib/workflows/answeredDelegations";
 import { t } from "@/lib/i18n";
 import {
   claimPaneToasts,
@@ -173,6 +174,7 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
   const keyAsks = useWaitingSshKeyAsks(mainWindow);
   const keyAsk = mainWindow && keyAsks.length > 0;
   const folderQuestions = useFolderQuestions(mainWindow);
+  useAnsweredDelegations(folderQuestions);
   const agentWaits = keyAsk || folderQuestions.length > 0;
   // Then a phone that may not answer for the person yet.
   const phonesToAllow = usePhonesToAllow(mainWindow);
