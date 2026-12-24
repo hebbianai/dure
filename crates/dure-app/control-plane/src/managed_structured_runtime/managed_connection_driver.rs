@@ -240,10 +240,9 @@ pub(super) async fn create_managed_connection_driver(
             | Err(_) => return Err(super::recovery_pending()),
             Ok(Err(create_error)) => {
                 return Err(match create_error.disposition() {
-                    ManagedCreateFailureDisposition::Rejected => error(
-                        ErrorKind::ExplicitRecoveryRequired,
-                        "managed_provider_managed_create_rejected",
-                    ),
+                    ManagedCreateFailureDisposition::Rejected => {
+                        error(ErrorKind::ExplicitRecoveryRequired, super::CREATE_REJECTED)
+                    }
                     ManagedCreateFailureDisposition::Retryable => launch_failed(),
                 });
             }

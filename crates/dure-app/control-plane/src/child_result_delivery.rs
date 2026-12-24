@@ -1727,20 +1727,13 @@ fn resume_wait_state(code: &str) -> String {
     )
 }
 
-/// What starts the child again, in words that are true for its refusal: a
-/// Resume, with the command that does, or only a person, when no step is
-/// known to (#3870).
+/// What starts the child again: a Resume, with its command, or only a person
+/// when no step is known to. Both hold also while recovery still tries it on
+/// a timer.
 fn resume_wait_next(agent: &str, waits_for: WaitsFor) -> String {
     match waits_for {
-        WaitsFor::Person { retried: true } => {
-            "Dure tries again now and then, but it waits for a person to start it again.".to_owned()
-        }
-        WaitsFor::Person { retried: false } => {
-            "Dure stopped trying to start it again: it waits for a person.".to_owned()
-        }
-        _ => format!(
-            "Dure stopped trying to start it again: resume it with `dure runs resume {agent} --confirm-restart`."
-        ),
+        WaitsFor::Person => "It waits for a person to start it again.".to_owned(),
+        _ => format!("Start it again with `dure runs resume {agent} --confirm-restart`."),
     }
 }
 
@@ -2801,43 +2794,31 @@ mod tests {
         assert_eq!(
             body,
             "Your child Run **fix-12** is waiting for a person: Dure couldn't start its runtime again (`managed_provider_stop_failed`), and it has a prompt queued that it has not started. Sending it more won't run: what you send waits behind that prompt.\n\
-             \nRead its conversation with `dure transcript agent-1`. Dure stopped trying to start it again: resume it with `dure runs resume agent-1 --confirm-restart`.\n\
+             \nRead its conversation with `dure transcript agent-1`. Start it again with `dure runs resume agent-1 --confirm-restart`.\n\
              Agent `agent-1` · Run `operation-1` · outcome `error`.\n"
         );
-        // With no step known to start it again, it says only that it waits
-        // for a person, and names no command that wouldn't work (#3870).
-        for (retried, next) in [
-            (
-                true,
-                "Dure tries again now and then, but it waits for a person to start it again.\n",
-            ),
-            (
-                false,
-                "Dure stopped trying to start it again: it waits for a person.\n",
-            ),
-        ] {
-            let (_, body) = resume_wait_message(
-                "fix-12",
-                &agent,
-                &operation,
-                &parked(
-                    "claude_conversation_host_attach_failed",
-                    WaitsFor::Person { retried },
-                ),
-            );
-            assert!(body.contains(next), "{body}");
-            assert!(!body.contains("dure runs resume"), "{body}");
-        }
+        // A computer's parent hears the same step, also for a recorded
+        // failure, which a Resume starts again (#3870).
         assert_eq!(
             person_wait_summary(
                 &agent,
-                &parked(
-                    "claude_conversation_host_attach_failed",
-                    WaitsFor::Person { retried: true }
-                )
+                &parked("claude_conversation_host_attach_failed", WaitsFor::Resume)
             ),
-            "It is waiting for a person: Dure couldn't start its runtime again (`claude_conversation_host_attach_failed`), and it has a prompt queued that it has not started. Sending it more won't run: what you send waits behind that prompt. Dure tries again now and then, but it waits for a person to start it again."
+            "It is waiting for a person: Dure couldn't start its runtime again (`claude_conversation_host_attach_failed`), and it has a prompt queued that it has not started. Sending it more won't run: what you send waits behind that prompt. Start it again with `dure runs resume agent-1 --confirm-restart`."
         );
+        // With no step known to start it again, it says only that it waits
+        // for a person, and names no command that wouldn't work.
+        let (_, body) = resume_wait_message(
+            "fix-12",
+            &agent,
+            &operation,
+            &parked("managed_provider_request_invalid", WaitsFor::Person),
+        );
+        assert!(
+            body.contains("It waits for a person to start it again.\n"),
+            "{body}"
+        );
+        assert!(!body.contains("dure runs resume"), "{body}");
     }
 
     #[test]

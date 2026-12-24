@@ -934,6 +934,79 @@ async fn a_resume_relaunches_a_recorded_failure_until_its_starts_keep_failing() 
     assert_eq!(ended, 1);
 }
 
+/// The next automatic attach names a recorded cause someone must fix as the
+/// failed start did, not as an attach a Resume starts again.
+#[tokio::test(flavor = "current_thread")]
+async fn a_recorded_cause_someone_must_fix_keeps_its_name_and_still_opens() {
+    for (reason, expected) in [
+        (
+            "bind_remote_runtime_provision_no_room",
+            ClaudeStructuredRuntimeErrorV1::RuntimeNoRoom,
+        ),
+        (
+            "bind_remote_runtime_executable_digest_mismatch",
+            ClaudeStructuredRuntimeErrorV1::RuntimeChanged,
+        ),
+        (
+            "bind_remote_internal_error",
+            ClaudeStructuredRuntimeErrorV1::HostAttachRecoveryRequired,
+        ),
+    ] {
+        let RefusedHmuxFixture {
+            root: _root,
+            manager,
+            conversation_service,
+            binding,
+            selection,
+            workspace_id,
+            workspace,
+        } = refused_hmux_fixture().await;
+        let mut failed = manager
+            .create_runtime(&binding, workspace_id.as_str(), &workspace, None)
+            .unwrap();
+        failed
+            .journal
+            .failure_cleanup_pending(ClaudeStructuredRecordedFailureV1::HostAttach {
+                reason: reason.into(),
+                detail: None,
+            });
+        failed.journal.failure_cleanup_completed();
+        write_journal(&failed.files.runtime_directory, &failed.journal).unwrap();
+        assert_eq!(
+            manager
+                .attach_existing(&selection, &binding)
+                .await
+                .unwrap_err(),
+            expected
+        );
+
+        // An explicit open still starts it on a new runtime.
+        assert_eq!(
+            manager
+                .open(ClaudeStructuredOpenRequestV1 {
+                    agent_id: binding.agent_id.clone(),
+                    execution_profile: binding.execution_profile.clone(),
+                    provider_conversation_ref: binding.provider_conversation_ref.clone(),
+                    permission_mode: selection.permission_mode.clone(),
+                    model: selection.model.clone(),
+                    effort: selection.effort.clone(),
+                })
+                .await
+                .unwrap_err(),
+            ClaudeStructuredRuntimeErrorV1::ManagedCreateRecoveryRequired
+        );
+        assert_ne!(
+            conversation_service
+                .binding(&binding.interaction_session_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .runtime,
+            binding.runtime
+        );
+    }
+}
+
 /// The explicit starts a recorded launch failure waits for.
 #[derive(Clone, Copy, Debug)]
 enum ExplicitStart {

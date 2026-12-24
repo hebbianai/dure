@@ -34,7 +34,7 @@ use tokio::time::{Duration, Instant};
 use crate::agent_conversation::{AgentConversationErrorV1, AgentConversationService};
 use crate::claude_conversation_host::{
     ClaudeConversationAttachmentV1, ClaudeConversationHost, ClaudeConversationHostErrorV1,
-    ClaudeConversationProcessBindingV1,
+    ClaudeConversationProcessBindingV1, NO_ROOM_REASON, PROGRAM_CHANGED_REASON,
 };
 use crate::claude_sdk_host_client::{ClaudeDch1HostIdentity, ClaudeDch1QueryIdentity};
 use crate::hmux_session_inspection::AgentActivityEvidence;
@@ -2297,6 +2297,8 @@ where
                         if matches!(
                             failure.error,
                             ClaudeStructuredRuntimeErrorV1::HostAttachRecoveryRequired
+                                | ClaudeStructuredRuntimeErrorV1::RuntimeNoRoom
+                                | ClaudeStructuredRuntimeErrorV1::RuntimeChanged
                                 | ClaudeStructuredRuntimeErrorV1::RelayReadinessRecoveryRequired
                                 | ClaudeStructuredRuntimeErrorV1::RuntimeLaunchRequired
                         ) =>
@@ -3061,6 +3063,16 @@ fn recorded_failure_error(
     failure: &ClaudeStructuredRecordedFailureV1,
 ) -> ClaudeStructuredRuntimeErrorV1 {
     match failure {
+        ClaudeStructuredRecordedFailureV1::HostAttach { reason, .. }
+            if reason == NO_ROOM_REASON =>
+        {
+            ClaudeStructuredRuntimeErrorV1::RuntimeNoRoom
+        }
+        ClaudeStructuredRecordedFailureV1::HostAttach { reason, .. }
+            if reason == PROGRAM_CHANGED_REASON =>
+        {
+            ClaudeStructuredRuntimeErrorV1::RuntimeChanged
+        }
         ClaudeStructuredRecordedFailureV1::HostAttach { .. } => {
             ClaudeStructuredRuntimeErrorV1::HostAttachRecoveryRequired
         }

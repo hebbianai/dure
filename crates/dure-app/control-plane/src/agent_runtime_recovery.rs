@@ -18,6 +18,7 @@ use crate::ServiceState;
 use crate::agent_runtime_close_apply::CloseDriveOutcome;
 use crate::agent_runtime_projection::{self, AgentRuntimeObservedV1};
 use crate::agent_runtime_transition_apply::TransitionDriveOutcome;
+use crate::claude_structured_runtime::ClaudeStructuredRuntimeErrorV1;
 use crate::runtime_login_failures::WaitsFor;
 use crate::structured_provider_runtime::{
     StructuredProviderRuntimeErrorKindV1, StructuredProviderRuntimeErrorV1,
@@ -159,7 +160,7 @@ pub(crate) async fn keep_refusal(
             .await
             .filter(|binding| &binding.runtime == failed)
         {
-            keep_park(state, &binding, refused, WaitsFor::Resume).await;
+            keep_park(state, &binding, refused).await;
         }
         return true;
     }
@@ -174,7 +175,7 @@ pub(crate) async fn keep_refusal(
             // A relaunch the attach tried may have written the binding it
             // refused, as Claude's does before its host attach.
             if let Some(binding) = stable_structured_binding(state, &asked.agent_id).await {
-                keep_park(state, &binding, refused, WaitsFor::Person { retried: true }).await;
+                keep_park(state, &binding, refused).await;
             }
             return true;
         }
@@ -195,15 +196,7 @@ pub(crate) async fn keep_refusal(
     };
     if !refused.kind.is_login_failure() {
         requests.hold(&asked.agent_id, binding.runtime.clone(), Retry::Resume);
-        // A Resume repeats an explicit recovery or an invalid request: no
-        // step is known to start it again (#3870).
-        let waits_for = match refused.kind {
-            Kind::ExplicitRecoveryRequired | Kind::RequestInvalid => {
-                WaitsFor::Person { retried: false }
-            }
-            _ => WaitsFor::Resume,
-        };
-        keep_park(state, &binding, refused, waits_for).await;
+        keep_park(state, &binding, refused).await;
         return true;
     }
     // Signing in again needs no explicit Resume (#670). A failed login
@@ -226,9 +219,29 @@ pub(crate) async fn keep_refusal(
     true
 }
 
+/// Whether a Resume by itself starts a runtime refused with `refused` again
+/// (#3870). It only repeats an invalid request, a creation Hmux refused, and
+/// a refusal whose cause someone must fix first: no room for Claude's
+/// program, that program changed, or the provider's program gone.
+fn waits_for(refused: &StructuredProviderRuntimeErrorV1) -> WaitsFor {
+    let repeated = refused.kind == StructuredProviderRuntimeErrorKindV1::RequestInvalid
+        || [
+            ClaudeStructuredRuntimeErrorV1::RuntimeNoRoom.code(),
+            ClaudeStructuredRuntimeErrorV1::RuntimeChanged.code(),
+            crate::managed_structured_runtime::RECOVERY_REQUIRED,
+            crate::managed_structured_runtime::CREATE_REJECTED,
+        ]
+        .contains(&refused.code.as_str());
+    if repeated {
+        WaitsFor::Person
+    } else {
+        WaitsFor::Resume
+    }
+}
+
 /// Keeps that only a person can start `binding`'s runtime again after its
 /// refusal, so input queued for it waits on that person (#2662), as
-/// `waits_for` says, and tells the conversation's readers when that is new.
+/// [`waits_for`] says, and tells the conversation's readers when that is new.
 /// It writes nothing to the conversation: a session exit there would end an
 /// active goal and read as an ended provider to every other reader, for a
 /// runtime a later attach of the same generation may take again. The start
@@ -238,14 +251,13 @@ async fn keep_park(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
     refused: &StructuredProviderRuntimeErrorV1,
-    waits_for: WaitsFor,
 ) {
     if refused.code == crate::launch_failures::STARTS_FAILED {
         return;
     }
     if state
         .agent_conversation_runtimes
-        .keep_park(binding, &refused.code, waits_for)
+        .keep_park(binding, &refused.code, waits_for(refused))
     {
         let _ = state
             .agent_conversations
