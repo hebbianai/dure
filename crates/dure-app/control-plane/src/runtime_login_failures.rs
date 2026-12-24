@@ -217,7 +217,8 @@ pub(crate) enum WaitsFor {
 }
 
 impl WaitsFor {
-    fn as_str(self) -> &'static str {
+    /// Its name: in the attention id, and in the activity feed's `wait`.
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Login => "login",
             Self::Resume => "resume",
