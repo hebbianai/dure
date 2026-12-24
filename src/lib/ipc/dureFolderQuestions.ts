@@ -145,8 +145,10 @@ export async function settleFolderQuestion(
 	return receipt;
 }
 
-/** Whether a start's receipt says it waits for the person's answer. */
+/** Whether a start's receipt says it waits for the person's answer. That of a
+ * delegated worker has a status instead, and reads `starting` only while it waits. */
 export function waitsForFolderTrust(receipt: Record<string, unknown> | undefined): boolean {
+	if (receipt?.status === "starting") return true;
 	return (
 		receipt?.state === "retry_required" && asRecord(receipt.recovery)?.error_code === FOLDER_WAITING
 	);

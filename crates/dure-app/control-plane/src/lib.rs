@@ -3075,6 +3075,13 @@ async fn delegate_once(
                 Path::new(&launch.working_directory),
             )
             .await;
+        if let Some(folder) =
+            folder_questions::delegated::waits_for(state, &receipt, &launch).await?
+        {
+            return Ok(json!({
+                "schemaVersion": 1, "receipt": receipt, "waitingForFolderTrust": folder,
+            }));
+        }
         let launched = match workflow_launch::launch_independent(
             state,
             launch.clone(),
@@ -3101,6 +3108,7 @@ async fn delegate_once(
                     })
                     .await
                     .map_err(workflow_store_error)?;
+                folder_questions::delegated::settled(state, &failed.dispatch_id).await?;
                 return Ok(json!({ "schemaVersion": 1, "receipt": failed }));
             }
             Err(failure) => {
@@ -3144,6 +3152,9 @@ async fn delegate_once(
 
     drop(workflow_guard);
     let delivered = deliver_delegate_once_prompt(state, &request, active).await?;
+    // Only now: until the worker has its task, the next backend goes on by this.
+    // What stays behind is forgotten when an app next lists the questions.
+    let _ = folder_questions::delegated::settled(state, &delivered.dispatch_id).await;
     let observed =
         observe_delegate_once_prompt_activity(state, delivered, &request.runtime_kind_id).await?;
     Ok(json!({ "schemaVersion": 1, "receipt": observed }))
@@ -5197,6 +5208,11 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
             return agent_mute::handle_subscription(state, reader, request).await;
         }
         if request.operation == folder_questions::SUBSCRIBE {
+            let required = &request.expected.required_capabilities;
+            let _here = required
+                .iter()
+                .any(|capability| capability == folder_questions::ANSWERS_DELEGATED)
+                .then(|| state.folder_questions.answering_here());
             return agent_change_feed::handle_subscription(state, reader, request, |state| {
                 state.folder_questions.changes()
             })

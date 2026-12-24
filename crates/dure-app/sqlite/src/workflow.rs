@@ -14,6 +14,7 @@ use crate::error::{corrupt_identifier, corrupt_row, map_sqlx, storage};
 use crate::schema::{begin_immediate, finish_transaction};
 
 pub(crate) mod launch;
+mod request;
 
 pub(crate) async fn create(
     pool: &SqlitePool,

@@ -65,6 +65,12 @@ describe("the person's answer to a folder question", () => {
 		expect(trustedOutcome([undefined, started("b")])).toEqual({ kind: "failed" });
 	});
 
+	it("reads a delegated worker's receipt by its status", () => {
+		expect(trustedOutcome([{ status: "active" }])).toEqual({ kind: "started", agentIds: [] });
+		expect(trustedOutcome([{ status: "starting" }])).toEqual({ kind: "still_untrusted" });
+		expect(trustedOutcome([{ status: "start_failed" }])).toEqual({ kind: "failed" });
+	});
+
 	it("trusts the folder before the start goes on", async () => {
 		const own = question();
 		await expect(answerFolderQuestion(own, true, [own])).resolves.toEqual({

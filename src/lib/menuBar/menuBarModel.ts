@@ -3,7 +3,9 @@
 // rows, Quick message first; beside the icon, the number the Dock shows. One
 // native row takes one picture and one line, so a row is the agent's avatar,
 // with the amber dot while it waits (unread words or an open question
-// alike), and its name.
+// alike), and its name. On Linux, where the tray has no tooltip and a desktop
+// may draw no picture in a menu, a line says how many wait, above the rows
+// that do.
 import { t } from "@/lib/i18n";
 import { MENU_BAR_QUIT_ID, type MenuBarNativeModel, type MenuBarRow } from "@/lib/ipc/menuBar";
 import {
@@ -48,6 +50,8 @@ export interface MenuBarCopy {
 	settings: string;
 	quit: string;
 	waiting(count: number): string;
+	/** The same, as a line of the menu itself. */
+	waitingLine(count: number): string;
 	/** A row's name and what tells it from another of that name. */
 	withDetail(name: string, detail: string): string;
 }
@@ -62,6 +66,7 @@ export function menuBarCopy(): MenuBarCopy {
 		settings: t("app.menuBar.settings"),
 		quit: t("app.menuBar.quit"),
 		waiting: (count) => t("app.menuBar.waiting", { count }),
+		waitingLine: (count) => t("app.menuBar.waitingLine", { count }),
 		withDetail: (name, detail) => t("app.menuBar.rowDetail", { name, detail }),
 	};
 }
@@ -179,35 +184,68 @@ export function menuBarModel({
 	// Two of Work's rows may share a key, as two conversations with one
 	// agent do, and the native side refuses an id named twice.
 	const ids = new Set<string>();
-	for (const row of listed) {
-		const text = (details.get(row.key) ?? []).reduce(copy.withDetail, row.name);
+	const named = listed.map((row) => {
 		let id = conversationId(row.key);
 		for (let more = 2; ids.has(id); more += 1) id = `${conversationId(row.key)}#${more}`;
 		ids.add(id);
-		item(id, text, avatar(providerGlyph(row.provider), row.waits), {
-			kind: "conversation",
-			key: row.key,
-			...(row.place ? { place: row.place } : {}),
-			...(row.agentId === undefined ? {} : { agentId: row.agentId }),
-		});
-	}
+		return { row, id };
+	});
+	const conversations = (which: typeof named) => {
+		for (const { row, id } of which) {
+			const text = (details.get(row.key) ?? []).reduce(copy.withDetail, row.name);
+			item(id, text, avatar(providerGlyph(row.provider), row.waits), {
+				kind: "conversation",
+				key: row.key,
+				...(row.place ? { place: row.place } : {}),
+				...(row.agentId === undefined ? {} : { agentId: row.agentId }),
+			});
+		}
+	};
 	const unlisted = waiting - listed.filter((row) => row.waits).length;
-	if (unlisted > 0) item("more", copy.more(unlisted), blank(), { kind: "work" });
+	const moreInWork = () => {
+		if (unlisted > 0) item("more", copy.more(unlisted), blank(), { kind: "work" });
+	};
 	// Windows draws the picture of a row that can't be chosen as a grey
 	// square, an empty one too, so that row has none there. Its words keep
 	// their place: Windows lines every row's words up past the widest picture.
-	if (rows.length === 0 && schedules.length === 0) {
+	const nothingYet = () => {
+		if (rows.length > 0 || schedules.length > 0) return;
 		const place = look.platform === "windows" ? undefined : blank();
 		item("empty", copy.empty, place, undefined, { enabled: false });
-	}
+	};
 	// Work has no row for these, and the number counts them.
-	for (const { scheduleId, name, provider } of schedules.slice(0, MENU_BAR_ROWS))
-		item(`schedule:${encodeURIComponent(scheduleId)}`, shortName(name), avatar(providerGlyph(provider), true), {
-			kind: "schedules",
-		});
+	const waitingSchedules = () => {
+		for (const { scheduleId, name, provider } of schedules.slice(0, MENU_BAR_ROWS))
+			item(`schedule:${encodeURIComponent(scheduleId)}`, shortName(name), avatar(providerGlyph(provider), true), {
+				kind: "schedules",
+			});
+	};
 	// The Dock's number counts unread channel messages too, and this row says
 	// where they are.
-	if (unreadChannels > 0) item("channels", copy.channels, avatar(CHANNELS_GLYPH, true), { kind: "channels" });
+	const channels = () => {
+		if (unreadChannels > 0) item("channels", copy.channels, avatar(CHANNELS_GLYPH, true), { kind: "channels" });
+	};
+	if (look.platform === "linux") {
+		// The tray has no tooltip there, and its icon is too small for the
+		// number at most scales: the menu says the number in a line of its own.
+		// A desktop may draw no picture in a menu, so what waits comes right
+		// under that line, and a rule parts it from the rows that rest.
+		if (count > 0) item("waiting", copy.waitingLine(count), blank(), undefined, { enabled: false });
+		conversations(named.filter(({ row }) => row.waits));
+		moreInWork();
+		waitingSchedules();
+		channels();
+		const resting = named.filter(({ row }) => !row.waits);
+		if (items.length > 0 && resting.length > 0) items.push({ kind: "separator" });
+		conversations(resting);
+		nothingYet();
+	} else {
+		conversations(named);
+		moreInWork();
+		nothingYet();
+		waitingSchedules();
+		channels();
+	}
 	items.push({ kind: "separator" });
 	// Always there: the box opens from here also where no key can be held. The
 	// system draws the key beside it while the key is held, where it can draw

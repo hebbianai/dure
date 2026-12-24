@@ -1,7 +1,10 @@
 import { sameHmuxManagedGeneration } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import { t } from "@/lib/i18n";
 import { resolveSelectedDureBackendRouteAuthority } from "@/lib/ipc/dureBackend";
-import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import {
+	type DureBackendRouteAuthorityV1,
+	sameDureBackendRouteTarget,
+} from "@/lib/ipc/dureBackendRoute";
 import {
 	createDureOrchestrationTransport,
 	type DispatchContextReceiptV1,
@@ -12,6 +15,8 @@ import {
 } from "@/lib/ipc/dureOrchestration";
 import {
 	createDureWorkflowTransport,
+	type DelegateOnceRequestV1,
+	delegateWaitsForFolder,
 	DureWorkflowError,
 	type DureWorkflowTransport,
 } from "@/lib/ipc/dureWorkflow";
@@ -291,17 +296,60 @@ async function executeExistingTargetIntent(
 	return agent;
 }
 
-async function executeIntent(
-	initial: DelegateOnceIntentV1,
+const running = new Map<string, Promise<Agent>>();
+
+/** Each request goes out once at a time: whoever asks meanwhile, the dialog or
+ * the recovery, gets the same outcome. */
+function executeIntent(
+	intent: DelegateOnceIntentV1,
 	dependencies: DelegateOnceRuntimeDependencies = {},
 ): Promise<Agent> {
+	const key = intent.idempotencyKey;
+	const already = running.get(key);
+	if (already) return already;
+	const run = sendIntent(intent, dependencies).finally(() => running.delete(key));
+	running.set(key, run);
+	return run;
+}
+
+/** Sends to the backend the request was made for, or to the same one after an
+ * update: a worker can wait for the person longer than one backend runs, and the
+ * request's key keeps it one worker. */
+async function sendAcrossUpdate<T>(
+	authority: DureBackendRouteAuthorityV1,
+	current: () => Promise<DureBackendRouteAuthorityV1>,
+	send: (authority: DureBackendRouteAuthorityV1) => Promise<T>,
+): Promise<T> {
+	try {
+		return await send(authority);
+	} catch (error) {
+		if (
+			!(error instanceof DureWorkflowError) ||
+			error.code !== "backend_transport_authority_changed"
+		)
+			throw error;
+		const successor = await current();
+		if (
+			successor.profileId !== authority.profileId ||
+			successor.backend.id !== authority.backend.id ||
+			!sameDureBackendRouteTarget(successor.target, authority.target)
+		)
+			throw error;
+		return send(successor);
+	}
+}
+
+async function sendIntent(
+	initial: DelegateOnceIntentV1,
+	dependencies: DelegateOnceRuntimeDependencies,
+): Promise<Agent> {
+	const resolveRouteAuthority =
+		dependencies.resolveRouteAuthority ??
+		(() => resolveSelectedDureBackendRouteAuthority("local"));
 	const transport = dependencies.transport ?? createDureWorkflowTransport();
 	let intent = initial;
 	if (!intent.routeAuthority) {
-		const authority = await (
-			dependencies.resolveRouteAuthority ??
-			(() => resolveSelectedDureBackendRouteAuthority("local"))
-		)();
+		const authority = await resolveRouteAuthority();
 		intent = await recordDelegateOnceRouteAuthority(
 			intent,
 			authority,
@@ -360,7 +408,7 @@ async function executeIntent(
 	}
 	let receipt: Awaited<ReturnType<DureWorkflowTransport["delegateOnce"]>>;
 	try {
-		receipt = await transport.delegateOnce(routeAuthority, {
+		const request: DelegateOnceRequestV1 = {
 			schemaVersion: 1,
 			contributionId: delegateOnceContributionId(intent),
 			coordinator: {
@@ -374,7 +422,10 @@ async function executeIntent(
 			targetReference: "backend-profile:local",
 			idempotencyKey: intent.idempotencyKey,
 			createdAtMs: intent.createdAtMs,
-		});
+		};
+		receipt = await sendAcrossUpdate(routeAuthority, resolveRouteAuthority, (authority) =>
+			transport.delegateOnce(authority, request),
+		);
 	} catch (error) {
 		if (isTerminalOperationFailure(error)) {
 			await completeDelegateOnceIntent(intent.idempotencyKey, dependencies.storage);
@@ -468,6 +519,7 @@ export async function resumeInterruptedDelegateOnceIntents(
 					createDureOrchestrationTransport(),
 			});
 		} catch (error) {
+			if (delegateWaitsForFolder(error)) continue;
 			console.error(
 				`[workflow delegate recovery] ${intent.idempotencyKey}`,
 				error,

@@ -299,6 +299,7 @@ export async function delegateWorkflowTask({
 
   let bindingGeneration;
   let receipt;
+  let folder;
   try {
     const binding = await requestBackend(
       backend.profile,
@@ -351,6 +352,7 @@ export async function delegateWorkflowTask({
       providerId: workerProvider,
       workspaceId: session.workspaceId,
     });
+    folder = receipt.status === "starting" ? waitingFolder(response?.result) : undefined;
     if (receipt.status === "start_failed") {
       fail("workflow_delegate_start_failed", {
         taskId: receipt.taskId,
@@ -358,7 +360,7 @@ export async function delegateWorkflowTask({
         disposition: "terminal",
       });
     }
-    if (receipt.status === "starting") {
+    if (receipt.status === "starting" && !folder) {
       fail("workflow_delegate_start_uncertain", {
         taskId: receipt.taskId,
         disposition: "retry_same",
@@ -390,8 +392,15 @@ export async function delegateWorkflowTask({
     generation: receipt.generation,
     status: receipt.status,
     worker: receipt.session,
+    // The worker starts once the person says in Dure that they trust it.
+    ...(folder ? { waitingForFolderTrust: folder } : {}),
     receipt,
   };
+}
+
+function waitingFolder(result) {
+  const folder = result?.waitingForFolderTrust;
+  return typeof folder === "string" && folder.length > 0 ? folder : undefined;
 }
 
 function taskArguments(report) {
@@ -399,6 +408,17 @@ function taskArguments(report) {
 }
 
 export function formatWorkflowDelegation(report) {
+  if (report.waitingForFolderTrust) {
+    const folder = [...report.waitingForFolderTrust]
+      .map((character) => (CONTROL.test(character) ? "\ufffd" : character))
+      .join("");
+    return [
+      `${report.taskId} delegated, but its ${report.providerId} worker hasn't started: it waits for the person to answer in Dure whether to trust ${folder}`,
+      `wait\tdure wait ${taskArguments(report)}`,
+      `result\tdure workflow show ${taskArguments(report)}`,
+      `resend\tonly if this command must run again: the same command with --idempotency-key ${report.idempotencyKey}`,
+    ].join("\n");
+  }
   // The worker by the beginnings that read takes (#2924); the task, dispatch
   // and generation whole, as wait and workflow show take them.
   const { sessionId, workspaceId } = report.worker;

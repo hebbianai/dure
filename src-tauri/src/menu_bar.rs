@@ -10,7 +10,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use tauri::image::Image;
-use tauri::menu::{IconMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tauri::menu::{IconMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow};
 
@@ -65,6 +65,22 @@ enum MenuBarEntry {
         reveal: Option<bool>,
     },
     Separator,
+}
+
+impl MenuBarEntry {
+    /// Whether `next` is the same row with other words.
+    fn says_other_words_only(&self, next: &Self) -> bool {
+        match (self, next) {
+            (Self::Item { .. }, Self::Item { text, .. }) => {
+                let mut same = self.clone();
+                if let Self::Item { text: words, .. } = &mut same {
+                    words.clone_from(text);
+                }
+                same == *next
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Raw pixels: the app decodes no image formats (Tauri's `image-png` is off).
@@ -142,6 +158,7 @@ struct Drawn<R: Runtime> {
 
 impl<R: Runtime> Drawn<R> {
     fn build(app: &AppHandle<R>) -> Result<Self, String> {
+        rows_carry_pictures();
         let menu = Menu::new(app).map_err(failed("make its menu"))?;
         let tray = TrayIconBuilder::with_id(TRAY_ID)
             .menu(&menu)
@@ -171,8 +188,17 @@ impl<R: Runtime> Drawn<R> {
                 .set_tooltip(Some(&model.tooltip))
                 .map_err(failed("set its tooltip"))?;
         }
-        if changes.entries {
-            replace_entries(app, &self.menu, &plan.entries).map_err(failed("set its menu"))?;
+        match changes.rows {
+            Rows::Same => {}
+            // Linux's first row counts what waits: it changes with a message,
+            // which may come while the menu is open.
+            Rows::Words(which) if cfg!(target_os = "linux") => {
+                replace_rows(app, &self.menu, &plan.entries, &which)
+                    .map_err(failed("set its menu's words"))?;
+            }
+            Rows::Words(_) | Rows::Others => {
+                replace_entries(app, &self.menu, &plan.entries).map_err(failed("set its menu"))?;
+            }
         }
         self.model = Some(model);
         Ok(())
@@ -200,55 +226,64 @@ fn replace_entries<R: Runtime>(
         menu.remove(&item)?;
     }
     for entry in entries {
-        match entry {
-            PlannedEntry::Separator => menu.append(&PredefinedMenuItem::separator(app)?)?,
-            PlannedEntry::Item {
-                menu_id,
-                text,
-                enabled,
-                picture,
-                accelerator,
-            } => {
-                let row = |keys: Option<&str>| {
-                    append_row(app, menu, menu_id, text, *enabled, picture.as_ref(), keys)
-                };
-                match accelerator.as_deref() {
-                    None => row(None)?,
-                    // The keys are only shown. A menu that cannot draw them
-                    // (Windows refuses the Windows key) draws the row
-                    // without them, so no row after it is lost.
-                    Some(keys) => {
-                        if row(Some(keys)).is_err() {
-                            row(None)?;
-                        }
-                    }
-                }
-            }
-        }
+        add_entry(app, entry, |row| menu.append(row))?;
     }
     Ok(())
 }
 
-fn append_row<R: Runtime>(
+/// Makes the row for `entry` and has `add` put it in the menu.
+fn add_entry<R: Runtime>(
     app: &AppHandle<R>,
-    menu: &Menu<R>,
-    menu_id: &str,
-    text: &str,
-    enabled: bool,
-    picture: Option<&Picture>,
-    keys: Option<&str>,
+    entry: &PlannedEntry,
+    add: impl Fn(&dyn IsMenuItem<R>) -> tauri::Result<()>,
 ) -> tauri::Result<()> {
-    match picture {
-        None => menu.append(&MenuItem::with_id(app, menu_id, text, enabled, keys)?),
-        Some(picture) => menu.append(&IconMenuItem::with_id(
+    let PlannedEntry::Item {
+        menu_id,
+        text,
+        enabled,
+        picture,
+        accelerator,
+    } = entry
+    else {
+        return add(&PredefinedMenuItem::separator(app)?);
+    };
+    let row = |keys: Option<&str>| match picture {
+        None => add(&MenuItem::with_id(app, menu_id, text, *enabled, keys)?),
+        Some(picture) => add(&IconMenuItem::with_id(
             app,
             menu_id,
             text,
-            enabled,
+            *enabled,
             Some(picture.image()),
             keys,
         )?),
+    };
+    match accelerator.as_deref() {
+        // The keys are only shown. A menu that cannot draw them (Windows
+        // refuses the Windows key) draws the row without them, so no row
+        // after it is lost.
+        Some(keys) if row(Some(keys)).is_ok() => Ok(()),
+        _ => row(None),
     }
+}
+
+/// Makes the rows at `which` again in their places and leaves the others as
+/// they are. The menu holds one row for each entry, in order. A row's words
+/// are not set on the row itself: GTK leaves those of a row with a picture as
+/// they were, and says nothing of it.
+fn replace_rows<R: Runtime>(
+    app: &AppHandle<R>,
+    menu: &Menu<R>,
+    entries: &[PlannedEntry],
+    which: &[usize],
+) -> tauri::Result<()> {
+    for &at in which {
+        if let Some(entry) = entries.get(at) {
+            menu.remove_at(at)?;
+            add_entry(app, entry, |row| menu.insert(row, at))?;
+        }
+    }
+    Ok(())
 }
 
 fn failed(what: &'static str) -> impl FnOnce(tauri::Error) -> String {
@@ -367,7 +402,42 @@ struct Changes {
     icon: bool,
     title: bool,
     tooltip: bool,
-    entries: bool,
+    rows: Rows,
+}
+
+/// What a new model changes in the menu.
+#[derive(Debug, PartialEq, Eq)]
+enum Rows {
+    Same,
+    /// Only the words of the rows at these places, as when one of them says
+    /// a number: the others can stay the rows they are.
+    Words(Vec<usize>),
+    /// Something else, so every row is made again.
+    Others,
+}
+
+impl Rows {
+    fn between(drawn: &MenuBarModel, next: &MenuBarModel) -> Self {
+        let (drawn, next) = (entries_of(drawn), entries_of(next));
+        if drawn.len() != next.len() {
+            return Self::Others;
+        }
+        let mut words = Vec::new();
+        for (at, (drawn, next)) in drawn.iter().zip(&next).enumerate() {
+            if drawn == next {
+                continue;
+            }
+            if drawn.1 != next.1 || !drawn.0.says_other_words_only(next.0) {
+                return Self::Others;
+            }
+            words.push(at);
+        }
+        if words.is_empty() {
+            Self::Same
+        } else {
+            Self::Words(words)
+        }
+    }
 }
 
 impl Changes {
@@ -377,14 +447,14 @@ impl Changes {
                 icon: true,
                 title: true,
                 tooltip: true,
-                entries: true,
+                rows: Rows::Others,
             };
         };
         Self {
             icon: icon_of(drawn) != icon_of(next),
             title: drawn.title != next.title,
             tooltip: drawn.tooltip != next.tooltip,
-            entries: entries_of(drawn) != entries_of(next),
+            rows: Rows::between(drawn, next),
         }
     }
 }
@@ -493,6 +563,31 @@ fn recipient(owner: Option<&str>, open: impl Fn(&str) -> bool) -> Option<&str> {
         .chain([MAIN_WINDOW_LABEL])
         .find(|label| open(label))
 }
+
+/// Linux: a tray menu's rows reach the desktop with their pictures only while
+/// the app's own GTK is set to show pictures in menus, which most desktops
+/// leave off. A row's avatar, with the mark of one that waits, is half of
+/// what the row says, so the app sets it for itself. Main thread, where GTK
+/// runs.
+#[cfg(all(target_os = "linux", not(test)))]
+fn rows_carry_pictures() {
+    use gtk::prelude::*;
+
+    const MENU_PICTURES: &str = "gtk-menu-images";
+    let Some(settings) = gtk::Settings::default() else {
+        return;
+    };
+    // An old setting: a GTK that has dropped it is left as it is.
+    let known = settings
+        .find_property(MENU_PICTURES)
+        .is_some_and(|setting| setting.value_type() == gtk::glib::Type::BOOL);
+    if known {
+        settings.set_property(MENU_PICTURES, true);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", not(test))))]
+fn rows_carry_pictures() {}
 
 /// Whether this desktop can draw the tray. Linux draws it through
 /// libappindicator, whose loader panics when the library is missing, so it is
@@ -756,8 +851,49 @@ mod tests {
                 icon: true,
                 title: true,
                 tooltip: true,
-                entries: true,
+                rows: Rows::Others,
             }
+        );
+    }
+
+    #[test]
+    fn only_the_rows_that_say_something_else_are_told_from_other_rows() {
+        let drawn = model(sample());
+        let rows = |change: fn(&mut serde_json::Value)| {
+            let mut value = sample();
+            change(&mut value);
+            Changes::between(Some(&drawn), &model(value)).rows
+        };
+
+        assert_eq!(
+            rows(|value| value["items"][2]["text"] = json!("3 waiting for you")),
+            Rows::Words(vec![2])
+        );
+        assert_eq!(
+            rows(|value| {
+                value["items"][0]["text"] = json!("Ship");
+                value["items"][3]["text"] = json!("Quit");
+            }),
+            Rows::Words(vec![0, 3])
+        );
+        // Anything else about a row makes the rows again.
+        let others: [fn(&mut serde_json::Value); 6] = [
+            |value| value["items"][2]["id"] = json!("agent:c"),
+            |value| value["items"][2]["enabled"] = json!(true),
+            |value| value["items"][2]["accelerator"] = json!("Control+K"),
+            |value| value["items"][2]["reveal"] = json!(true),
+            |value| value["items"][2]["picture"] = json!("dot"),
+            |value| drop(value["items"].as_array_mut().unwrap().pop()),
+        ];
+        for change in others {
+            assert_eq!(rows(change), Rows::Others);
+        }
+        assert_eq!(
+            rows(|value| {
+                value["items"][0]["text"] = json!("Ship");
+                value["items"][1] = json!({ "kind": "item", "id": "x", "text": "X" });
+            }),
+            Rows::Others
         );
     }
 
@@ -769,48 +905,54 @@ mod tests {
             change(&mut value);
             Changes::between(Some(&drawn), &model(value))
         };
-        let none = Changes {
+        let none = || Changes {
             icon: false,
             title: false,
             tooltip: false,
-            entries: false,
+            rows: Rows::Same,
         };
 
-        assert_eq!(changed(|_| {}), none);
+        assert_eq!(changed(|_| {}), none());
         assert_eq!(
             changed(|value| value["title"] = json!("3")),
             Changes {
                 title: true,
-                ..none
+                ..none()
             }
         );
         assert_eq!(
             changed(|value| value["tooltip"] = json!("Dure: 3")),
             Changes {
                 tooltip: true,
-                ..none
+                ..none()
             }
         );
         assert_eq!(
             changed(|value| value["iconTemplate"] = json!(false)),
-            Changes { icon: true, ..none }
+            Changes {
+                icon: true,
+                ..none()
+            }
         );
         assert_eq!(
             changed(|value| value["pictures"]["tray"]["rgba"] = json!(rgba(&[9, 9, 9, 255]))),
-            Changes { icon: true, ..none }
+            Changes {
+                icon: true,
+                ..none()
+            }
         );
         assert_eq!(
             changed(|value| value["items"][1] = json!({ "kind": "item", "id": "x", "text": "X" })),
             Changes {
-                entries: true,
-                ..none
+                rows: Rows::Others,
+                ..none()
             }
         );
         assert_eq!(
             changed(|value| value["pictures"]["dot"]["rgba"] = json!(rgba(&[0; 8]))),
             Changes {
-                entries: true,
-                ..none
+                rows: Rows::Others,
+                ..none()
             }
         );
         // A picture nothing draws changes nothing drawn.
@@ -819,7 +961,7 @@ mod tests {
                 value["pictures"]["spare"] =
                     json!({ "width": 1, "height": 1, "rgba": rgba(&[0; 4]) });
             }),
-            none
+            none()
         );
     }
 
