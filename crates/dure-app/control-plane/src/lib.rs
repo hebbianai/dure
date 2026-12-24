@@ -3075,6 +3075,13 @@ async fn delegate_once(
                 Path::new(&launch.working_directory),
             )
             .await;
+        if let Some(folder) =
+            folder_questions::delegated::waits_for(state, &receipt, &launch).await?
+        {
+            return Ok(json!({
+                "schemaVersion": 1, "receipt": receipt, "waitingForFolderTrust": folder,
+            }));
+        }
         let launched = match workflow_launch::launch_independent(
             state,
             launch.clone(),
@@ -3101,6 +3108,7 @@ async fn delegate_once(
                     })
                     .await
                     .map_err(workflow_store_error)?;
+                folder_questions::delegated::settled(state, &failed.dispatch_id).await?;
                 return Ok(json!({ "schemaVersion": 1, "receipt": failed }));
             }
             Err(failure) => {
@@ -3122,7 +3130,7 @@ async fn delegate_once(
         }
         let effective_launch_idempotency_key = launched.launch_idempotency_key;
         let launched_session = launched.session;
-        state
+        let bound = state
             .store
             .bind_delegate_once_session(&DelegateOnceSessionBindingRequestV1 {
                 schema_version: DELEGATE_ONCE_SCHEMA_VERSION_V1,
@@ -3137,7 +3145,9 @@ async fn delegate_once(
                     .max(receipt.created_at_ms),
             })
             .await
-            .map_err(workflow_store_error)?
+            .map_err(workflow_store_error)?;
+        folder_questions::delegated::settled(state, &bound.dispatch_id).await?;
+        bound
     } else {
         receipt
     };
@@ -5197,6 +5207,10 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
             return agent_mute::handle_subscription(state, reader, request).await;
         }
         if request.operation == folder_questions::SUBSCRIBE {
+            let signs = |capability: &String| capability == "folder_trust.signed.v1";
+            let required = &request.expected.required_capabilities;
+            let _here = (!required.iter().any(signs))
+                .then(|| state.folder_questions.answering_here());
             return agent_change_feed::handle_subscription(state, reader, request, |state| {
                 state.folder_questions.changes()
             })

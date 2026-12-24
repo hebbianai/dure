@@ -8,6 +8,7 @@
 //! the person's answer.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use dure_app::{
     AgentIdV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1, AgentSpawnJournalStore,
@@ -24,6 +25,10 @@ use crate::agent_spawn_support::store_error;
 use crate::asked_folders::AskedFolders;
 use crate::{BackendDispatchError, BackendRequestAuthority, ServiceState, agent_spawn_apply};
 
+pub(crate) mod delegated;
+
+use delegated::Waiting;
+
 pub(crate) const LIST: &str = "agent_spawn.folder_questions";
 pub(crate) const SETTLE: &str = "agent_spawn.folder_question.settle";
 pub(crate) const SUBSCRIBE: &str = "agent_spawn.folder_questions.changes.subscribe";
@@ -36,6 +41,8 @@ pub(crate) const DECLINED: &str = "agent_spawn_folder_not_trusted";
 /// start launches as before, since nobody could answer.
 pub(crate) struct FolderQuestions {
     changes: AgentChangeTopic,
+    /// Held by each follower that writes the answer on this computer itself.
+    here: Arc<()>,
     /// One signed answer at a time, so that each counts once.
     pub(crate) signed: tokio::sync::Mutex<()>,
     pub(crate) folders: AskedFolders,
@@ -49,6 +56,7 @@ impl Default for FolderQuestions {
                 "agent_spawn_folder_questions_changes_request_invalid",
                 "agent_spawn_folder_questions_changes_closed",
             ),
+            here: Arc::default(),
             signed: tokio::sync::Mutex::default(),
             folders: AskedFolders::default(),
         }
@@ -89,6 +97,17 @@ pub(crate) enum UntrustedFolder {
 impl FolderQuestions {
     pub(crate) fn changes(&self) -> &AgentChangeTopic {
         &self.changes
+    }
+
+    /// For as long as an app follows that writes the person's answer here
+    /// itself. One that signs answers for a server can't answer for a delegated
+    /// worker yet.
+    pub(crate) fn answering_here(&self) -> Arc<()> {
+        Arc::clone(&self.here)
+    }
+
+    fn answered_here(&self) -> bool {
+        self.changes.followed() && Arc::strong_count(&self.here) > 1
     }
 
     /// Where this start waits if its folder isn't trusted: an app can ask the
@@ -252,6 +271,14 @@ async fn forget(state: &ServiceState, operation_id: &OperationIdV1) -> Result<bo
 /// whose record is gone, while no backend ran to do it.
 pub(crate) async fn forget_ended(state: &ServiceState) -> Result<(), String> {
     for start in state.store.held_agent_starts().await.map_err(store_error)? {
+        match Waiting::of(&start.operation_id) {
+            Waiting::Start => {}
+            Waiting::Delegation(delegation) => {
+                delegated::forget_ended(state, &delegation).await?;
+                continue;
+            }
+            Waiting::Unknown => continue,
+        }
         let receipt = state.store.agent_spawn_receipt(&start.operation_id).await;
         match receipt.map_err(store_error)? {
             Some(receipt) => settle_held(state, &receipt).await?,
@@ -291,6 +318,14 @@ pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, St
     }
     let mut questions = Vec::new();
     for start in state.store.held_agent_starts().await.map_err(store_error)? {
+        match Waiting::of(&start.operation_id) {
+            Waiting::Start => {}
+            Waiting::Delegation(delegation) => {
+                questions.extend(delegated::question(state, &delegation, &start).await);
+                continue;
+            }
+            Waiting::Unknown => continue,
+        }
         let receipt = state
             .store
             .agent_spawn_receipt(&start.operation_id)
@@ -440,6 +475,13 @@ pub(crate) async fn settle(
     let start = held(state, &body.operation_id)
         .await?
         .ok_or_else(|| "agent_spawn_operation_not_found".to_string())?;
+    match Waiting::of(&body.operation_id) {
+        Waiting::Start => {}
+        Waiting::Delegation(delegation) => {
+            return delegated::settle(state, &delegation, body.outcome).await;
+        }
+        Waiting::Unknown => return Err("agent_spawn_operation_not_found".into()),
+    }
     let receipt = state
         .store
         .agent_spawn_receipt(&body.operation_id)
