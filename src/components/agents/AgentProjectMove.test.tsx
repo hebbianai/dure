@@ -276,6 +276,67 @@ it("names the agent's own login when the move is refused before anything stops (
 	expect(f.apply).not.toHaveBeenCalled();
 });
 
+it("lets a person choose again when the chosen project is gone (#2662)", async () => {
+	f.preview.mockRejectedValueOnce(
+		Object.assign(new Error("agent_project_move_project_not_registered"), {
+			code: "agent_project_move_project_not_registered",
+		}),
+	);
+	render(<AgentProjectMove port={port} />);
+	fireEvent.click(
+		screen.getByRole("button", { name: t("agents.projectMove.title") }),
+	);
+	await screen.findByRole("option", { name: "New" });
+	fireEvent.change(screen.getByRole("combobox"), { target: { value: "new" } });
+	fireEvent.click(
+		screen.getByRole("button", { name: t("agents.projectMove.preview") }),
+	);
+	expect(
+		await screen.findByText(t("agents.projectMove.projectNotRegistered")),
+	).toBeTruthy();
+	// Found first, so a missing Retry leaves no answer queued for later tests.
+	const retry = screen.getByRole("button", { name: t("common.retry") });
+	f.prepare.mockResolvedValueOnce({
+		projects: [{ id: "other", displayName: "Other" }],
+		complete: true,
+		preview: f.preview,
+		apply: f.apply,
+		status: f.status,
+		repair: f.repair,
+	});
+	fireEvent.click(retry);
+	await screen.findByRole("option", { name: "Other" });
+	expect((screen.getByRole("combobox") as HTMLSelectElement).value).toBe("");
+	expect(
+		(
+			screen.getByRole("button", {
+				name: t("agents.projectMove.preview"),
+			}) as HTMLButtonElement
+		).disabled,
+	).toBe(true);
+	expect(f.preview).toHaveBeenCalledOnce();
+});
+
+it("keeps the exact plan when an apply's refusal has no confirmed outcome (#2662)", async () => {
+	f.apply.mockRejectedValueOnce(
+		Object.assign(new Error("agent_project_move_source_unavailable"), {
+			code: "agent_project_move_source_unavailable",
+		}),
+	);
+	await preview();
+	fireEvent.click(
+		screen.getByRole("button", { name: t("agents.projectMove.confirm") }),
+	);
+	expect(
+		await screen.findByText(t("agents.projectMove.unconfirmed")),
+	).toBeTruthy();
+	expect(screen.getByText("/new")).toBeTruthy();
+	expect(
+		screen.getByRole("button", { name: t("agents.projectMove.status") }),
+	).toBeTruthy();
+	expect(f.prepare).toHaveBeenCalledOnce();
+});
+
 it("refreshes a locally stale preparation without closing the dialog", async () => {
 	f.preview.mockRejectedValueOnce(
 		Object.assign(new Error("client_project_move_preview_stale"), {

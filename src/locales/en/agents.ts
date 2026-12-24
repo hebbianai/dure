@@ -731,6 +731,16 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.projectMove.repair": "Resume in original folder",
 	"agents.projectMove.versionRequired":
 		"Dure could not verify a safe provider version. Claude Terminal project moves currently require Claude Code 2.1.223–2.1.284; newer versions may attach a background session in its original folder.",
+	"agents.projectMove.alreadyThere":
+		"This conversation is already in that project, so nothing was moved.",
+	"agents.projectMove.projectNotRegistered":
+		"That project is no longer registered where this agent runs, so nothing was moved. Try again, then choose another project.",
+	"agents.projectMove.historyUnavailable":
+		"Dure can't find this conversation's saved history, so nothing was moved. If it's new, move it once it has answered.",
+	"agents.projectMove.kindUnsupported":
+		"This kind of conversation can't move to another project yet, so nothing was moved. Start a new agent there instead.",
+	"agents.projectMove.sourceChanging":
+		"This conversation is changing, stopping, waiting to be resumed, or being removed, so nothing was moved. Open the agent to see where it stands, then try again.",
 	"agents.restoreAll.offerTitleOne": "An agent in another Space stopped",
 	"agents.restoreAll.offerTitleMany": "{count} agents in other Spaces stopped",
 	"agents.restoreAll.offerBody": "Their sessions ended, for example after a restart. Restore all continues each one in its own conversation, pane and worktree.",

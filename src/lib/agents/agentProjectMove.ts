@@ -42,6 +42,7 @@ export async function prepareAgentProjectMove(
 		client: runtime,
 		observation: source,
 		checkpoint,
+		projectionContext,
 	} = await observeAgentRuntimeAction(
 		agentId,
 		(value) => {
@@ -94,9 +95,14 @@ export async function prepareAgentProjectMove(
 		profileId: source.backendProfileId,
 	});
 	// Recovery does not depend on a projects-list request or the user's current selection.
-	const { projects, complete } = recoveredPlan
+	const listed = recoveredPlan
 		? { projects: [], complete: true }
 		: await client.projects(authority);
+	// The agent's own project is no destination: the backend refuses it
+	// (`agent_project_move_already_in_project`, #2662).
+	const here = projectionContext?.workspace.projectId;
+	const projects = listed.projects.filter((project) => project.id !== here);
+	const { complete } = listed;
 	let attempted = !!recoveredPlan;
 	/** What became of the plan's move, as the CLI reads it (#2662). A repair
 	 * back into the source folder also ends it. A fresh reader may observe a

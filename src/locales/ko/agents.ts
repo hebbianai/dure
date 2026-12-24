@@ -731,6 +731,16 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.repair": "기존 폴더에서 재개",
 	"agents.projectMove.versionRequired":
 		"안전하게 이동할 수 있는 버전을 확인하지 못했습니다. 현재 Claude Terminal 모드 이동은 Claude Code 2.1.223–2.1.284에서 지원됩니다. 이후 버전은 원래 폴더의 백그라운드 세션에 연결될 수 있습니다.",
+	"agents.projectMove.alreadyThere":
+		"이 대화는 이미 그 프로젝트에 있어서 아무것도 이동되지 않았습니다.",
+	"agents.projectMove.projectNotRegistered":
+		"그 프로젝트가 이 에이전트가 실행되는 곳에 더 이상 등록되어 있지 않아서 아무것도 이동되지 않았습니다. 다시 시도한 뒤 다른 프로젝트를 고르세요.",
+	"agents.projectMove.historyUnavailable":
+		"Dure가 이 대화의 저장된 기록을 찾을 수 없어서 아무것도 이동되지 않았습니다. 새 대화라면 한 번 답한 뒤에 옮기세요.",
+	"agents.projectMove.kindUnsupported":
+		"이런 종류의 대화는 아직 다른 프로젝트로 옮길 수 없어서 아무것도 이동되지 않았습니다. 대신 그곳에서 새 에이전트를 시작하세요.",
+	"agents.projectMove.sourceChanging":
+		"이 대화는 바뀌는 중이거나, 멈추는 중이거나, 재개를 기다리는 중이거나, 제거되는 중이어서 아무것도 이동되지 않았습니다. 에이전트를 열어 상태를 확인한 뒤 다시 시도하세요.",
 	"agents.restoreAll.offerTitleOne": "다른 스페이스의 에이전트 1개가 멈췄습니다",
 	"agents.restoreAll.offerTitleMany": "다른 스페이스의 에이전트 {count}개가 멈췄습니다",
 	"agents.restoreAll.offerBody": "재시작 등으로 세션이 끝났습니다. 모두 복원하면 각 에이전트가 자기 대화, pane, 워크트리에서 이어집니다.",

@@ -8,6 +8,7 @@ const f = vi.hoisted(() => ({
 	intent: vi.fn(),
 	resolveRoute: vi.fn(),
 	source: {} as Record<string, unknown>,
+	context: undefined as Record<string, unknown> | undefined,
 	project: vi.fn(),
 	inspect: vi.fn(),
 	inspectChange: vi.fn(),
@@ -57,6 +58,7 @@ vi.mock("@/lib/agents/agentRuntimeTransitionAction", () => ({
 			},
 			checkpoint: f.checkpoint,
 			observation: f.source,
+			projectionContext: f.context,
 		};
 	},
 }));
@@ -134,6 +136,7 @@ beforeEach(() => {
 	f.resolveRoute.mockResolvedValue(authority);
 	f.agent.pendingCmd = undefined;
 	f.agent.pendingCredentialSwitch = undefined;
+	f.context = undefined;
 	f.projects.mockResolvedValue({
 		projects: [{ id: "new", displayName: "New" }],
 		complete: true,
@@ -145,6 +148,21 @@ beforeEach(() => {
 });
 
 describe("desktop project moves through the runtime owner", () => {
+	it("leaves the agent's own project out of the destinations (#2662)", async () => {
+		f.projects.mockResolvedValue({
+			projects: [
+				{ id: "old", displayName: "Old" },
+				{ id: "new", displayName: "New" },
+			],
+			complete: true,
+		});
+		f.context = {
+			workspace: { workspaceId: "workspace-1", projectId: "old", rootPath: "/old" },
+		};
+		const move = await prepareAgentProjectMove("agent-1");
+		expect(move.projects).toEqual([{ id: "new", displayName: "New" }]);
+		expect(move.complete).toBe(true);
+	});
 	it("previews without relabeling and projects only the inspected committed operation", async () => {
 		const move = await prepareAgentProjectMove("agent-1");
 		const reviewed = await move.preview("new");

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { agentProjectMoveFailure } from "@/lib/agents/agentProjectMoveFailure";
+import { agentProjectMoveRefusalCodes } from "../../../cli/lib/contracts/agent-project-move.mjs";
 import { t } from "@/lib/i18n";
 import {
 	AgentSessionWindowCommandError,
@@ -125,7 +126,7 @@ describe("agentProjectMoveFailure", () => {
 		).toEqual({ message: t("agents.projectMove.failed"), startOver: true });
 	});
 
-	it("keeps the plan when the outcome is unknown or the provider version is unsafe", () => {
+	it("keeps the plan when the outcome is unknown", () => {
 		expect(agentProjectMoveFailure(new Error("response lost"))).toEqual({
 			message: t("agents.projectMove.failed"),
 			startOver: false,
@@ -134,13 +135,71 @@ describe("agentProjectMoveFailure", () => {
 			message: t("agents.projectMove.failed"),
 			startOver: false,
 		});
+	});
+
+	// Every code on the move contract's list, and the dialog's own look at the
+	// source, with its words and whether a refused preview starts over.
+	const CANNOT_MOVE: Record<string, readonly [string, boolean]> = {
+		agent_project_move_already_in_project: ["agents.projectMove.alreadyThere", false],
+		agent_project_move_project_not_registered: [
+			"agents.projectMove.projectNotRegistered",
+			true,
+		],
+		agent_project_move_history_unavailable: [
+			"agents.projectMove.historyUnavailable",
+			false,
+		],
+		agent_project_move_structured_unsupported: [
+			"agents.projectMove.kindUnsupported",
+			false,
+		],
+		conversation_project_move_unsupported: [
+			"agents.projectMove.kindUnsupported",
+			false,
+		],
+		agent_project_move_provider_version_unsupported: [
+			"agents.projectMove.versionRequired",
+			false,
+		],
+		agent_project_move_provider_version_unavailable: [
+			"agents.projectMove.versionRequired",
+			false,
+		],
+		agent_project_move_source_unavailable: [
+			"agents.projectMove.sourceChanging",
+			true,
+		],
+		client_project_move_source_unavailable: [
+			"agents.projectMove.sourceChanging",
+			true,
+		],
+	};
+
+	it.each(Object.entries(CANNOT_MOVE))(
+		"says why the backend can't move it for %s (#2662)",
+		(code, [key, startOver]) => {
+			expect(agentProjectMoveFailure({ code }, "prepare")).toEqual({
+				message: t(key),
+				startOver,
+			});
+			expect(t(key)).not.toBe(key);
+			// A reviewed plan keeps its plan unless a read found nothing changed.
+			expect(agentProjectMoveFailure({ code })).toEqual({
+				message: t(key),
+				startOver: false,
+			});
+			expect(agentProjectMoveFailure({ code, submitted: false })).toEqual({
+				message: t(key),
+				startOver: true,
+			});
+		},
+	);
+
+	it("words every cause the move contract lists, and only those (#2662)", () => {
 		expect(
-			agentProjectMoveFailure({
-				code: "agent_project_move_provider_version_unverified",
-			}),
-		).toEqual({
-			message: t("agents.projectMove.versionRequired"),
-			startOver: false,
-		});
+			Object.keys(CANNOT_MOVE)
+				.filter((code) => !code.startsWith("client_"))
+				.sort(),
+		).toEqual([...agentProjectMoveRefusalCodes()].sort());
 	});
 });
