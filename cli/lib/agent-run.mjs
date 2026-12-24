@@ -241,6 +241,20 @@ async function resolveAppRunAccount({ descriptor, providerId, backendProfileId, 
   return profile;
 }
 
+function launchAccountWarning({ receipt, accountNotice }, selectedProfile) {
+  const selected = selectedProfile.reference_id;
+  const chosen = receipt.plan.request.executionProfile.reference_id;
+  const { reason, alternative } = accountNotice;
+  const replay = reason === "planned";
+  return {
+    code: replay ? "account_already_planned" : "account_at_limit",
+    cause: selected,
+    message: replay ? `Using ${chosen} as planned for this Run.`
+      : `${selected} is at its usage limit. ${chosen === selected ? "Keeping" : "Using"} ${chosen} for this Run.` +
+        (alternative ? ` Account ${alternative} has room.` : ""),
+  };
+}
+
 export async function collectAgentRun({
   newAgent = false,
   appSelected = false,
@@ -428,17 +442,7 @@ export async function collectAgentRun({
 
   // Said before the start makes a worktree, and kept in the report.
   const hostWarnings = await readHostWarnings({ backend, requestBackend, receipt: previewReport.receipt, deadlineMs });
-  if (previewReport.accountNotice) {
-    const selected = executionProfile.reference_id;
-    const chosen = previewReport.receipt.plan.request.executionProfile.reference_id;
-    const replay = previewReport.accountNotice === "planned";
-    hostWarnings.unshift({
-      code: replay ? "account_already_planned" : "account_at_limit",
-      cause: selected,
-      message: replay ? `Using ${chosen} as planned for this Run.`
-        : `${selected} is at its usage limit. ${chosen === selected ? "Keeping" : "Using"} ${chosen} for this Run.`,
-    });
-  }
+  if (previewReport.accountNotice) hostWarnings.unshift(launchAccountWarning(previewReport, executionProfile));
   for (const { message } of hostWarnings) warn(`${message}\n`);
 
   const started = newAgent ? await preview(refusal ? undefined : interactionPreference, "apply",

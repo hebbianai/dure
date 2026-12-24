@@ -3626,12 +3626,15 @@ async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan(
     };
     assert_eq!(
         preview("fixed", "work", "fixed").await,
-        (json!(login("work")), json!("limit"))
+        (
+            json!(login("work")),
+            json!({"reason":"limit","alternative":"home"})
+        )
     );
     // A retry of a prepared but unstarted Run still warns.
     assert_eq!(
         preview("fixed", "work", "fixed").await,
-        (json!(login("work")), json!("limit"))
+        (json!(login("work")), json!({"reason":"limit"}))
     );
     assert_eq!(
         preview("room", "busy", "app_selected").await,
@@ -3639,29 +3642,45 @@ async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan(
     );
     assert_eq!(
         preview("limited", "work", "app_selected").await,
-        (json!(login("home")), json!("limit"))
+        (json!(login("home")), json!({"reason":"limit"}))
     );
-    let only_work = ProviderRecoveryPolicyPutV1 {
-        schema_version: 1,
-        provider_id: policy.provider_id.clone(),
-        expected_revision: policy.revision,
-        idempotency_key: "leave-work".into(),
-        enabled: true,
-        accounts: vec![policy.accounts[0].clone()],
-        continue_after_reset: false,
-        groups: vec![],
+    let restrict = async |key: &str, revision, ids: &[&str]| {
+        state
+            .store
+            .put_provider_recovery_policy(
+                &ProviderRecoveryPolicyPutV1 {
+                    schema_version: 1,
+                    provider_id: policy.provider_id.clone(),
+                    expected_revision: revision,
+                    idempotency_key: key.into(),
+                    enabled: true,
+                    accounts: policy
+                        .accounts
+                        .iter()
+                        .filter(|account| ids.contains(&account.profile.reference_id.as_str()))
+                        .cloned()
+                        .collect(),
+                    continue_after_reset: false,
+                    groups: vec![],
+                },
+                now_ms().unwrap(),
+            )
+            .await
+            .unwrap()
     };
-    state
-        .store
-        .put_provider_recovery_policy(&only_work, now_ms().unwrap())
-        .await
-        .unwrap();
+    // Home has more room, but was taken off the list.
+    let listed = restrict("reserve-home", policy.revision, &["work", "busy"]).await;
+    assert_eq!(
+        preview("reserved", "work", "app_selected").await,
+        (json!(login("busy")), json!({"reason":"limit"}))
+    );
+    restrict("leave-work", listed.revision, &["work"]).await;
     assert_eq!(
         preview("no-room", "work", "app_selected").await,
-        (json!(login("work")), json!("limit"))
+        (json!(login("work")), json!({"reason":"limit"}))
     );
     assert_eq!(
         preview("limited", "work", "app_selected").await,
-        (json!(login("home")), json!("planned"))
+        (json!(login("home")), json!({"reason":"planned"}))
     );
 }

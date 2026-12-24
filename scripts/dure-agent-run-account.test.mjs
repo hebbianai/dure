@@ -265,7 +265,7 @@ describe("a new Run on a registered login at its limit", () => {
   const feature = "agent_spawn.account_choice.v1";
   const home = { kind: "credential_reference", reference_id: "home", credential_generation: "generation-2" };
 
-  async function launch({ appSelected = true, noRecovery = false, chosen = profile, notice = "limit", older = false } = {}) {
+  async function launch({ appSelected = true, noRecovery = false, chosen = profile, notice = "limit", alternative, older = false } = {}) {
     const capabilities = ["agent_spawn.start.v1", "account_recovery.boundary.v1", ...(older ? [] : [feature])];
     const calls = [];
     const warn = vi.fn();
@@ -280,7 +280,7 @@ describe("a new Run on a registered login at its limit", () => {
       return {
         backend: { id: "fixture", generation: "fixture-1", protocol: { major: 1, minor: 0 }, capabilities, observedAtMs: Date.now() },
         result: { schemaVersion: 1, receipt, place: { kind: "project", path: "/repo" }, conversation: null,
-          ...(body.prepareOnly && notice ? { accountNotice: notice } : {}) },
+          ...(body.prepareOnly && notice ? { accountNotice: { reason: notice, ...(alternative ? { alternative } : {}) } } : {}) },
       };
     };
     const { report } = await collectAgentRun({ ...request(), newAgent: true, appSelected, noRecovery, warn, requestBackend,
@@ -310,6 +310,19 @@ describe("a new Run on a registered login at its limit", () => {
     expect(calls[0].body.accountChoice).toBe(choice);
     expect(calls[1].body.executionProfile).toEqual(profile);
     expect(warn).toHaveBeenCalledWith("work is at its usage limit. Keeping work for this Run.\n");
+  });
+
+  it("names the available account without changing a fixed launch", async () => {
+    const { report, calls, warn } = await launch({ appSelected: false, alternative: "home" });
+    expect(report.receipt.state).toBe("succeeded");
+    expect(calls[1].body.executionProfile).toEqual(profile);
+    expect(warn).toHaveBeenCalledWith("work is at its usage limit. Keeping work for this Run. Account home has room.\n");
+  });
+
+  it("tells a retry which login the plan already recorded", async () => {
+    const { calls, warn } = await launch({ chosen: home, notice: "planned" });
+    expect(calls[1].body.executionProfile).toEqual(home);
+    expect(warn).toHaveBeenCalledWith("Using home as planned for this Run.\n");
   });
 
   it("does not accept an unexplained switch, a changed pick or a new field from an older peer", async () => {

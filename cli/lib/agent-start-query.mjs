@@ -81,8 +81,12 @@ export function startRequest(request, { prompt, implicitProject, name, prepareOn
 export function startPayload(value, expected, handleSupplied, readReceipt, accountChoice) {
   const notice = value?.accountNotice;
   const optional = ["presentationProject"];
-  if (accountChoice && (notice === "limit" || (notice === "planned" && accountChoice === "app_selected"))) {
-    optional.push("accountNotice");
+  if (accountChoice && notice && exactKeysWithOptional(notice, ["reason"], ["alternative"])) {
+    const suggested = notice.alternative;
+    const limited = notice.reason === "limit" && (suggested === undefined ||
+      (accountChoice === "fixed" && isDureDomainIdV1(suggested)));
+    const replay = notice.reason === "planned" && accountChoice === "app_selected" && suggested === undefined;
+    if (limited || replay) optional.push("accountNotice");
   }
   if (!exactKeysWithOptional(value, ["schemaVersion", "receipt", "place", "conversation"], optional) ||
       value.schemaVersion !== 1 || !validProjectPath(value.place?.path) ||

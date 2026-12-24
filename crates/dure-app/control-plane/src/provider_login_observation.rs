@@ -99,9 +99,11 @@ impl ProviderLoginObservationV1 {
     /// reading must never become the recovery reading for the whole login.
     pub(crate) fn launch_window(&self, model: Option<&str>) -> Option<UsageWindowV1> {
         let group = self.quota_group(model);
-        self.usage
-            .limiting_window()
+        // Include a full general window even when the login could keep
+        // working on paid overage. It has no included room for a new Run.
+        [self.usage.five_hour, self.usage.weekly]
             .into_iter()
+            .flatten()
             .chain(self.model_windows(model))
             .chain(self.usage.group_windows.iter().filter_map(|window| {
                 (Some(window.group.as_str()) == group).then_some(window.usage)

@@ -646,6 +646,10 @@ fn claude_extra_usage_keeps_a_full_window_from_stopping_the_login() {
         );
         assert_eq!(login.limit_resets_at_ms(), None, "{id}");
         assert_eq!(login.used_up_until(NOW_MS), None, "{id}");
+        assert_eq!(
+            login.launch_window(Some("opus")).unwrap().used_percent,
+            100.0
+        );
         // The full window still shows; it just does not stop the login.
         assert_eq!(
             login.usage.weekly.map(|window| window.used_percent),
