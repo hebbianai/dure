@@ -14,7 +14,7 @@ pub fn required(provider_id: &str, prompt: Option<&str>) -> bool {
 
 pub fn sign_in(account: Option<&str>) -> String {
     format!(
-        "Sign in to the {} amp account with `amp login`, then retry.",
+        "Dure couldn't confirm that the {} amp account is signed in. Sign in with amp login, or retry.",
         account.unwrap_or("default")
     )
 }
