@@ -9,7 +9,6 @@ use hmux_client::{
     ProviderStateEnvironment, TerminalDefaultColors, TerminalEnvironment,
 };
 use std::path::PathBuf;
-use tauri::{AppHandle, Runtime};
 
 pub(crate) struct ManagedCreateLaunch {
     pub(crate) replace_current: bool,
@@ -112,8 +111,8 @@ pub(super) fn project_local_resolution(
     }
 }
 
-pub(super) fn advance_managed_create<R: Runtime>(
-    app: &AppHandle<R>,
+pub(super) fn advance_managed_create(
+    runtime: PathBuf,
     prepared: super::managed_launch::PreparedManagedCreateRequest,
     timing: &mut super::managed_create_timing::ManagedCreateTiming,
 ) -> Result<ManagedCreateAdvanceCommandResolution<ManagedCreateSummary>, String> {
@@ -127,8 +126,6 @@ pub(super) fn advance_managed_create<R: Runtime>(
     } = prepared;
     let request = super::require_conversation_fenced_managed_stop_lifecycle(request)?;
     timing.mark("fence.ready");
-    let runtime = super::runtime::resolve_runtime(app)?;
-    timing.mark("runtime.resolved");
     // Exact Resume is already attributed by its target-first backend projection.
     // The optional local usage journal must never become launch admission.
     let credential_intent = create_advance_credential_intent_for_mode(

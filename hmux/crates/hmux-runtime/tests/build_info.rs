@@ -44,6 +44,8 @@ fn build_info_exposes_the_compiled_product_profile() {
         hmux_host::local_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY,
         #[cfg(unix)]
         hmux_runtime_contract::STANDALONE_REQUEST_BOUND_CREATE_CAPABILITY,
+        #[cfg(unix)]
+        hmux_runtime_contract::MANAGED_CREATE_PRIVATE_INPUT_CAPABILITY,
     ] {
         assert!(
             payload["capabilities"]

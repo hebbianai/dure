@@ -1,5 +1,8 @@
 #![cfg(unix)]
 
+#[path = "managed_smoke/private_input.rs"]
+mod private_input;
+
 #[path = "managed_smoke/rehost_cli.rs"]
 mod rehost_cli;
 
