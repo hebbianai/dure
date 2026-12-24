@@ -12,7 +12,7 @@ use tokio::time::{Duration, Instant, sleep};
 /// outlasts one and leaves room for another (#3702). Callers hold the Agent's
 /// operation lock meanwhile: with that last attempt it stays under the 20 s
 /// that a read of the same Agent waits.
-const OUTCOME_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const OUTCOME_TIMEOUT: Duration = Duration::from_secs(10);
 const RETRY_INTERVAL: Duration = Duration::from_millis(25);
 
 /// Repeats `request`, which Hmux reconciles by its stop ID, while its outcome
@@ -24,7 +24,9 @@ pub(crate) async fn stop_until_known(
     stop_within(OUTCOME_TIMEOUT, stopper, request).await
 }
 
-async fn stop_within(
+/// [`stop_until_known`], given up after `timeout`. An attempt under way is
+/// always waited for, however late its Host answers.
+pub(crate) async fn stop_within(
     timeout: Duration,
     stopper: ManagedSessionStopper,
     request: ManagedStopRequest,

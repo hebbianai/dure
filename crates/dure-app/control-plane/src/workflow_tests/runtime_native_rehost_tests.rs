@@ -4963,6 +4963,7 @@ async fn converged_account_switch_apply_replays_idempotently_with_pre_convergenc
 
     // Make stop_exact fail retryably so the first apply converges rev 1 -> 2,
     // admits the rev 2 -> 3 transition, and returns retryable before commit.
+    state.stop_patience = UNKNOWN_STOP_PATIENCE;
     let runtime = state.hmux_identity.runtime_executable_path.clone();
     let reconcile_refused = ManagedStopBrokerResponse::refused(
         "hmux_managed_stop_intent_not_found",
@@ -5670,6 +5671,7 @@ async fn rotated_credential_after_managed_replacement_stays_unclaimed_and_is_not
     )
     .unwrap();
 
+    state.stop_patience = UNKNOWN_STOP_PATIENCE;
     let result = agent_runtime_transition_apply::apply(
         &state,
         "apply-rotated-account-a",
