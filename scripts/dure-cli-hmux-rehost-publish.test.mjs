@@ -445,7 +445,7 @@ it("says a restart whose provider didn't start left nothing running, as a switch
   installNative();
   const output = await runCommand([...textArgs, "--confirm-restart"]);
   expect(output.code).toBe(1);
-  expect(output.stderr).toContain("The restart did not start the provider, so nothing is running now. " +
+  expect(output.stderr).toContain("The restart didn't start the provider, so nothing is running now. " +
     "dure runs resume tries again");
   expect(output.stderr).not.toContain("Restart now");
   expect(output.stderr).not.toContain("Retry the original request");
@@ -976,7 +976,7 @@ it("says why a restart whose provider did not start failed, and offers no replay
   writeRegistry(root);
   const output = await runCommand([...previewArgs.filter((arg) => arg !== "--json"), "--confirm-restart"]);
   expect(output.code).toBe(1);
-  expect(output.stderr).toContain("The restart did not start the provider " +
+  expect(output.stderr).toContain("The restart didn't start the provider " +
     "(launch_failed (initial_prompt_launch_unsupported)), so nothing is running now.");
   expect(output.stderr).toContain("Backend execution: failed.");
   expect(output.stderr).not.toContain("Retry the original request");
@@ -1004,8 +1004,9 @@ it("says what to fix when a restart's login failed a check of its account's fold
   writeRegistry(root);
   const output = await runCommand([...previewArgs.filter((arg) => arg !== "--json"), "--confirm-restart"]);
   expect(output.code).toBe(1);
-  expect(output.stderr).toContain("so nothing is running now. The session's account can't be used on this backend: " +
+  expect(output.stderr).toContain("The restart didn't start the provider, so nothing is running now. " +
+    "The session's account can't be used on this backend: " +
     "Dure couldn't write its settings files, so free some disk space or let the backend's user write in the " +
-    "account's folder. Then dure runs resume tries again.");
+    "account's folder. Then run dure runs resume again.");
   expect(output.stderr).not.toContain("dure feedback");
 });

@@ -160,13 +160,13 @@ async function parkedRestart(prepared, error, {
     return { ...prepared, ok: false, state: "refused", backendExecution: "refused", publication: "unchanged",
       ...(writer ? { writer } : {}), ...(heldBy ? { heldBy } : {}), error: { ...error, message } };
   }
-  const reason = error.targetFailure ? ` (${error.targetFailure})` : "";
   // A check of the account's folder that its login failed is fixed there,
-  // not reported (#2662).
+  // not reported, and its words take the codes' place (#2662).
   const fix = error.targetCheck && parkedCheckWords(error.targetCheck);
+  const reason = error.targetFailure && !fix ? ` (${error.targetFailure})` : "";
   return { ...prepared, ok: false, state: "failed", backendExecution: "failed", publication: "unchanged",
-    error: { ...error, message: `The restart did not start the provider${reason}, so nothing is running now. ` +
-      (fix ? `${fix} Then dure runs resume tries again.`
+    error: { ...error, message: `The restart didn't start the provider${reason}, so nothing is running now. ` +
+      (fix ? `${fix} Then run dure runs resume again.`
         : "dure runs resume tries again; if it fails the same way, report it with dure feedback.") } };
 }
 

@@ -326,14 +326,15 @@ export async function collectRunAccountSwitch({
   // A target that did not start parks the switch for repair: its source is
   // stopped and nothing runs until resume restarts the Agent as it was.
   const parked = (error) => {
-    const reason = error.targetFailure ? ` (${error.targetFailure})` : "";
     // What to fix in the new account's folder, when the backend names the
-    // check its login failed (#3845) and this client words it (#2662).
+    // check its login failed (#3845) and this client words it (#2662). Its
+    // words take the codes' place, which stay in --json.
     const fix = error.targetCheck ? `${parkedCheckWords(error.targetCheck, accountLabel ?? account)} ` : "";
+    const reason = error.targetFailure && !fix ? ` (${error.targetFailure})` : "";
     return { ...applied, ok: false, state: "exited", execution: "failed",
       error: { ...error, message: (sharingParked(error.targetFailure)
         ? `The old session stopped, but the accounts could not share the conversation${reason}, so nothing is running now. `
-        : `The provider did not start on the new account${reason}, so nothing is running now. ${fix}`) +
+        : `The provider didn't start on the new account${reason}, so nothing is running now. ${fix}`) +
         "Resume restarts this Agent on its previous account with the same conversation; switch again once it runs." },
       continuation: { ...applied.continuation, resume: resumeCommand(run.agentId, backend) } };
   };
