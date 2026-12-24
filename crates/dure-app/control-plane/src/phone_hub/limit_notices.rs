@@ -172,6 +172,15 @@ impl Stop {
         opaque(&(&self.episode, self.reading.stop.resets_at_ms))
     }
 
+    fn muted(&self, state: &ServiceState, stored: Option<bool>) -> bool {
+        stored.unwrap_or_else(|| {
+            state
+                .phone_hub
+                .alerting()
+                .is_some_and(|a| a.muted(&self.key, self.agent.as_str()))
+        })
+    }
+
     fn window(&self) -> String {
         let reading = &self.reading;
         let login = match &reading.login {
@@ -280,12 +289,7 @@ impl LimitNotices {
             {
                 continue;
             }
-            if mutes.get(&agent).copied().unwrap_or_else(|| {
-                state
-                    .phone_hub
-                    .alerting()
-                    .is_some_and(|a| a.muted(&stop.key, agent.as_str()))
-            }) {
+            if stop.muted(state, mutes.get(&agent).copied()) {
                 continue;
             }
             self.since

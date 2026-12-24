@@ -3803,30 +3803,93 @@ async fn limit_move_consumes_the_offer_and_only_reoffers_the_busy_agent() {
     fail_chat(&state, binding, None, now_ms().unwrap()).await;
     let agents = [agent.clone(), busy.clone()];
     let moves = &state.limit_moves;
+    let read = async || {
+        let reply = request_over_test_connection(
+            Arc::clone(&state),
+            "agent_recovery.waits",
+            "account_recovery.waits.v1",
+            json!({"schemaVersion":1}),
+        )
+        .await;
+        assert_eq!(reply["result"]["schemaVersion"], 1);
+        reply["result"]["limitMoves"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    };
     moves.observe_failed_chats(&state, &agents).await;
-    assert!(
-        moves.list(now_ms().unwrap()).is_empty(),
-        "no automatic start"
-    );
+    assert!(read().await.is_empty(), "no automatic start");
     for id in &agents {
         moves.remember(id, &AgentExecutionProfileV1::ProviderDefault);
     }
     moves.observe_failed_chats(&state, &agents).await;
-    let offers = moves.list(now_ms().unwrap());
+    let offers = read().await;
     assert_eq!(offers.len(), 1);
     assert_eq!(offers[0]["limit"]["count"], 2);
     assert_eq!(offers[0]["target"], "Shared account home");
     let body = json!({"schemaVersion":1,"limitMove":offers[0]["id"]});
     let _busy = state.agent_operations.acquire(&busy).await;
-    let result = moves.apply(&state, &body).await.unwrap();
+    let reply = request_over_test_connection(
+        Arc::clone(&state),
+        "agent_runtime.transition",
+        "agent_runtime.transition",
+        body.clone(),
+    )
+    .await;
+    let result = &reply["result"];
     assert_eq!(
-        result,
-        json!({"schemaVersion":1,"moved":1,"skipped":1,"reason":"busy"})
+        (result["moved"].as_i64(), result["skipped"].as_i64()),
+        (Some(1), Some(1))
     );
+    assert_eq!(result["reason"], "busy");
+    assert_eq!(result["schemaVersion"], 1);
     assert!(moves.apply(&state, &body).await.is_err());
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
-    let remaining = moves.list(now_ms().unwrap());
+    let remaining = read().await;
     assert_eq!(remaining[0]["limit"]["count"], 1);
     assert_eq!(remaining[0]["name"], "Busy");
     assert_ne!(remaining[0]["id"], offers[0]["id"]);
+    assert_eq!(result["retryOfferId"], remaining[0]["id"]);
+    drop(_busy);
+    state
+        .store
+        .rename_provider_account(
+            &policy.provider_id,
+            "home",
+            &dure_app::ProviderAccountNameInputV1::new("Studio").unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(read().await.is_empty());
+    moves
+        .observe_failed_chats(&state, std::slice::from_ref(&busy))
+        .await;
+    let renamed = read().await;
+    assert_eq!(renamed[0]["target"], "Studio");
+    assert_ne!(renamed[0]["id"], result["retryOfferId"]);
+    assert!(
+        moves
+            .apply(
+                &state,
+                &json!({"schemaVersion":1,"limitMove": result["retryOfferId"]})
+            )
+            .await
+            .is_err()
+    );
+    state
+        .store
+        .put_agent_recovery_pin(&busy, true, now_ms().unwrap())
+        .await
+        .unwrap();
+    assert!(read().await.is_empty());
+    let pinned = moves
+        .apply(
+            &state,
+            &json!({"schemaVersion":1,"limitMove": renamed[0]["id"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pinned["moved"], 0);
+    assert_eq!(pinned["reason"], "changed");
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
 }

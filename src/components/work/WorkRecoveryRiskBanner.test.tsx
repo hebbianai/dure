@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+	act,
 	cleanup,
 	fireEvent,
 	render,
@@ -278,7 +279,7 @@ it("confirms the current group only and keeps the partial result after refresh",
 	useAgentAttention.setState({ limitMoves: [offer] });
 	mocks.move.mockImplementation(async () => {
 		useAgentAttention.setState({ limitMoves: [] });
-		return { moved: 3, skipped: 2, reason: "busy" };
+		return { moved: 3, skipped: 2, reason: "busy", retryOfferId: "c".repeat(32) };
 	});
 	render(<WorkRecoveryRiskBanner />);
 	expect(screen.getByText("5 agents stopped")).toBeTruthy();
@@ -286,8 +287,22 @@ it("confirms the current group only and keeps the partial result after refresh",
 	expect(mocks.move).not.toHaveBeenCalled();
 	expect(screen.getByText(/restart on Home and keep their conversations/)).toBeTruthy();
 	fireEvent.click(screen.getByText("Move"));
-	await screen.findByText("Moved 3 to Home. 2 couldn’t move. Another operation is in progress.");
+	const message = "Moved 3 to Home. 2 were busy and didn't move.";
+	await screen.findByText(message + " Try again in a moment.");
 	expect(mocks.move).toHaveBeenCalledWith(offer);
+	const remaining = { ...offer, id: "c".repeat(32), limit: { ...offer.limit, count: 2 } };
+	act(() => useAgentAttention.setState({ limitMoves: [
+		{ ...remaining, id: "d".repeat(32) },
+		{ ...remaining, authority: testDureBackendRouteAuthority("team", "process-2", "team") },
+	] }));
+	expect(screen.queryByText("Move the other 2 to Home")).toBeNull();
+	act(() => useAgentAttention.setState({ limitMoves: [remaining] }));
+	expect(screen.getByText(message)).toBeTruthy();
+	fireEvent.click(screen.getByText("Move the other 2 to Home"));
+	expect(mocks.move).toHaveBeenCalledTimes(1);
+	expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+	fireEvent.click(screen.getByText("Cancel"));
+	expect(screen.getByText("Move the other 2 to Home")).toBeTruthy();
 });
 
 it("names a single stopped agent and allows cancelling without moving", () => {
@@ -299,6 +314,7 @@ it("names a single stopped agent and allows cancelling without moving", () => {
 	render(<WorkRecoveryRiskBanner />);
 	expect(screen.getByText("Scout")).toBeTruthy();
 	fireEvent.click(screen.getByText("Move it to Home"));
+	expect(screen.getByText("It'll restart on Home and keep its conversation.")).toBeTruthy();
 	fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 	expect(screen.getByText("Move it to Home")).toBeTruthy();
 	expect(mocks.move).not.toHaveBeenCalled();

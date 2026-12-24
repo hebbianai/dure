@@ -1056,6 +1056,17 @@ fn a_used_up_model_is_matched_by_any_name_its_provider_gives() {
             .used_percent,
         100.
     );
+    let mut mixed = login.clone();
+    let mut general = mixed.usage.model_weekly[0].window;
+    general.used_percent = 99.;
+    mixed.usage.weekly = Some(general);
+    let older = NOW_MS - 40 * 60_000;
+    for model in &mut mixed.usage.model_weekly {
+        model.window.captured_at_ms = older;
+    }
+    limit.identity = None;
+    let room = mixed.move_window(&limit, &[Some("fable".into())]).unwrap();
+    assert_eq!((room.used_percent, room.captured_at_ms), (99., older));
     limit.identity = Some(("model", "Unknown".into()));
     assert!(login.move_window(&limit, &[Some("fable".into())]).is_none());
     assert_eq!(login.launch_window(None), None);

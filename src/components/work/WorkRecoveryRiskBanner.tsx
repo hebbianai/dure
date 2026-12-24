@@ -1,13 +1,13 @@
 import { TriangleAlert, X } from "lucide-react";
-import { useState } from "react";
-import { limitNoticeMessage } from "@/lib/agents/accountLimitNotice";
+import { useEffect, useState } from "react";
+import { limitNoticeMessage, type MoveResult, moveMessage, retryMove } from "@/lib/agents/accountLimitNotice";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { refreshAgentRecovery } from "@/lib/agents/agentRecoveryWaitRuntime";
 import { createAccountRecoveryClient, type LimitMove } from "@/lib/ipc/dureAccountRecovery";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { useWorkRecoveryRisks } from "@/components/work/useWorkRecoveryRisks";
-import { sentences, t } from "@/lib/i18n";
+import { t } from "@/lib/i18n";
 import { usageDurationLabel } from "@/lib/usage/usageLabels";
 import { fmtReset } from "@/lib/usage/usageMeter";
 import { type Agent, PROVIDERS } from "@/types";
@@ -24,24 +24,23 @@ function formatAgents(agents: readonly Agent[]): string {
 }
 
 export function WorkRecoveryRiskBanner() {
+	useEffect(() => refreshAgentRecovery(), []);
 	const offers = useAgentAttention((state) => state.limitMoves);
 	const [dismissed, dismissOffer] = useState<readonly string[]>([]);
 	const [confirm, setConfirm] = useState<string>();
 	const [moving, setMoving] = useState<LimitMove>();
-	const [result, setResult] = useState<string>();
-	const offer = moving ?? offers.find((item) => !dismissed.includes(item.id) &&
+	const [result, setResult] = useState<MoveResult>();
+	const available = offers.filter((item) => !dismissed.includes(item.id) &&
 		(item.limit.resetsAtMs ?? 0) > Date.now());
+	const offer = moving ?? (result ? retryMove(result, available) : available[0]);
 	async function move(item: LimitMove) {
 		setMoving(item);
 		try {
-			const { moved, skipped, reason } = await createAccountRecoveryClient(item.profileId).move(item);
+			const outcome = await createAccountRecoveryClient(item.profileId).move(item);
 			dismissOffer((ids) => [...ids, item.id]);
-			setResult(sentences([
-				...(moved ? [t("work.limit.moved", { moved, target: item.target })] : []),
-				...(reason ? [t("work.limit.skipped", { skipped }), t(`work.limit.${reason}`)] : []),
-			]));
+			setResult({ offer: item, outcome });
 		} catch {
-			setResult(t("work.limit.unknown"));
+			setResult({ offer: item });
 		} finally {
 			setMoving(undefined);
 			setConfirm(undefined);
@@ -56,26 +55,32 @@ export function WorkRecoveryRiskBanner() {
 			<Banner>
 				<div className="flex flex-wrap items-center gap-2">
 					<div className="min-w-0 flex-auto basis-64 break-words text-foreground">
-						{result || (offer && (confirming
+						{confirming
 							? t(single ? "work.limit.restartOne" : "work.limit.restartMany", { target: offer.target })
-							: <><strong>{notice?.title ?? offer.name}</strong> · {notice?.body}</>))}
+							: result ? moveMessage(result, !!offer)
+							: <><strong>{notice?.title ?? offer?.name}</strong> · {notice?.body}</>}
 					</div>
 					<div className="flex min-w-0 max-w-full items-center gap-1.5">
-						{offer && !result && (
+						{offer && (
 							<Button size="xs" disabled={!!moving} className="h-auto min-h-6 min-w-0 whitespace-normal [overflow-wrap:anywhere]"
 								onClick={() => confirming ? void move(offer) : setConfirm(offer.id)}>
 								{confirming ? t("work.row.move") :
+									result && !single ? t("work.limit.other", { count: offer.limit.count, target: offer.target }) :
 									t(single ? "work.limit.moveOne" : "work.limit.moveMany", { target: offer.target })}
 							</Button>
 						)}
-						<IconButton title={confirming ? t("common.cancel") : t("common.close")}
-							showTooltip={false} disabled={!!moving} onClick={() => {
-								if (result) setResult(undefined);
-								else if (confirming) setConfirm(undefined);
-								else if (offer) dismissOffer([...dismissed, offer.id]);
+						{confirming ? (
+							<Button size="xs" variant="ghost" disabled={!!moving} onClick={() => setConfirm(undefined)}>
+								{t("common.cancel")}
+							</Button>
+						) : (
+							<IconButton title={t("common.close")} showTooltip={false} onClick={() => {
+								if (offer) dismissOffer([...dismissed, offer.id]);
+								setResult(undefined);
 							}}>
-							<X />
-						</IconButton>
+								<X />
+							</IconButton>
+						)}
 					</div>
 				</div>
 			</Banner>

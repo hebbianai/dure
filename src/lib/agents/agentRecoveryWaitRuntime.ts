@@ -50,13 +50,13 @@ export interface BackendRecoveryReport {
 
 type RecoveryWaitState = Pick<AppState, "agents" | "projects"> & { workProfiles?: string[] };
 
-type RefreshListener = (backendProfileId: string) => void;
+type RefreshListener = (backendProfileId?: string) => void;
 const refreshListeners = new Set<RefreshListener>();
 
 /** Read one backend's lists again now, in this window: something here just
  * changed what it reports, such as an Agent's pin, so its rows and the phone
  * show it without waiting for the next refresh. */
-export function refreshAgentRecovery(backendProfileId: string): void {
+export function refreshAgentRecovery(backendProfileId?: string): void {
 	for (const listener of refreshListeners) listener(backendProfileId);
 }
 
@@ -263,6 +263,7 @@ export function installAgentRecoveryWaitRuntime(
 	// only an Agent no answer covers yet needs a read now.
 	const unsubscribe = deps.subscribe(readUnknown);
 	const unsubscribeRefresh = deps.subscribeRefresh((profileId) => {
+		if (profileId === undefined) return refresh();
 		if (disposed || !recoveryWaitProfiles(deps.readState()).includes(profileId))
 			return;
 		if (inflight.has(profileId)) again.add(profileId);

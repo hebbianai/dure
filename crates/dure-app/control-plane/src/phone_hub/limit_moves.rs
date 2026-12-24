@@ -8,6 +8,7 @@ use crate::{
 };
 use dure_app::{
     AgentRecoveryStore as _, AgentRuntimeTransitionStore as _, ProviderRecoveryAccountV1,
+    ProviderRecoveryStore as _,
 };
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -43,6 +44,7 @@ struct Offer {
     id: String,
     members: Vec<Member>,
     target: ProviderRecoveryAccountV1,
+    source: AgentExecutionProfileV1,
     limit: LimitNotice,
     name: Option<String>,
     until: i64,
@@ -61,18 +63,29 @@ impl LimitMoves {
         book.automatic.push_back((agent.clone(), login.clone()));
     }
 
-    pub(crate) fn list(&self, now: i64) -> Vec<Value> {
-        self.book()
+    pub(crate) async fn list(
+        &self,
+        state: &ServiceState,
+        now: i64,
+        pinned: &[AgentIdV1],
+    ) -> Vec<Value> {
+        let offers = self
+            .book()
             .offers
             .values()
-            .filter(|offer| offer.until > now)
-            .map(|offer| {
-                json!({
+            .filter(|o| o.until > now && !o.members.iter().any(|m| pinned.contains(&m.agent)))
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut shown = Vec::new();
+        for offer in offers {
+            if offer.listed(state).await {
+                shown.push(json!({
                     "id": offer.id, "limit": offer.limit, "name": offer.name,
                     "target": shown_name(&redact(&offer.target.name).text)
-                })
-            })
-            .collect()
+                }));
+            }
+        }
+        shown
     }
 
     async fn member(&self, state: &ServiceState, stop: &Stop) -> Option<Member> {
@@ -136,7 +149,9 @@ impl LimitMoves {
                 continue;
             }
             let previous = self.book().offers.get(key).cloned();
-            if let Some(offer) = previous.filter(|o| o.members == members && o.until > now) {
+            if let Some(offer) = previous.filter(|o| o.members == members && o.until > now)
+                && offer.listed(state).await
+            {
                 offers.insert(key.clone(), offer);
                 continue;
             }
@@ -197,16 +212,22 @@ impl LimitMoves {
         let skipped = offer.members.len() - moved;
         // Never reuse the consumed id, even for a busy member. The next
         // Host pass reconciles these with the current stops.
+        let mut result =
+            json!({"schemaVersion": 1, "moved": moved, "skipped": skipped, "reason": reason});
         if !retry.is_empty()
+            && offer.listed(state).await
             && let Ok(id) = random_hex()
         {
             offer.id = id;
             offer.limit.count = retry.len() as u16;
             offer.members = retry;
             offer.name = single_name(state, &offer.members).await;
+            if moved > 0 && skipped == offer.members.len() {
+                result["retryOfferId"] = json!(offer.id);
+            }
             self.book().offers.insert(key, offer);
         }
-        Ok(json!({"schemaVersion": 1, "moved": moved, "skipped": skipped, "reason": reason}))
+        Ok(result)
     }
 
     async fn switch(
@@ -236,13 +257,16 @@ impl LimitMoves {
                 LimitRecovery::LeavesStopped | LimitRecovery::Undecided
             )
             || self.member(state, &stop).await.as_ref() != Some(member)
-            || state
-                .store
-                .agent_mutes_of(std::slice::from_ref(agent))
-                .await
-                .map_err(|_| "changed")?
-                .iter()
-                .any(|m| m.muted)
+            || stop.muted(
+                state,
+                state
+                    .store
+                    .agent_mutes_of(std::slice::from_ref(agent))
+                    .await
+                    .map_err(|_| "changed")?
+                    .first()
+                    .map(|m| m.muted),
+            )
         {
             return Err("changed");
         }
@@ -264,6 +288,25 @@ impl LimitMoves {
     }
 }
 
+impl Offer {
+    // A policy edit or rename invalidates even a recently checked login.
+    async fn listed(&self, state: &ServiceState) -> bool {
+        let provider = &self.target.profile.provider_id;
+        let Ok(Some(policy)) = state.store.provider_recovery_policy(provider).await else {
+            return false;
+        };
+        policy.enabled
+            && policy.shares(&self.source)
+            && policy.shares(&self.target.execution_profile())
+            && account_name(state, provider, &self.target.execution_profile())
+                .await
+                .ok()
+                .flatten()
+                .as_ref()
+                == Some(&self.target.name)
+    }
+}
+
 async fn target(
     state: &ServiceState,
     reading: &LimitReading,
@@ -271,7 +314,7 @@ async fn target(
     now: i64,
 ) -> Option<ProviderRecoveryAccountV1> {
     let models: Vec<_> = members.iter().map(|m| m.model.clone()).collect();
-    agent_spawn_preview::alternative(
+    let mut target = agent_spawn_preview::alternative(
         state,
         &reading.provider,
         &reading.login,
@@ -279,7 +322,11 @@ async fn target(
         Some((reading.window.as_ref()?, &models)),
         now,
     )
-    .await
+    .await?;
+    target.name = account_name(state, &reading.provider, &target.execution_profile())
+        .await
+        .ok()??;
+    Some(target)
 }
 
 async fn single_name(state: &ServiceState, members: &[Member]) -> Option<String> {
@@ -318,6 +365,7 @@ async fn prepare(
         id: random_hex().ok()?,
         members,
         target,
+        source: reading.login.clone(),
         limit,
         name,
         until: reading.stop.resets_at_ms?.min(now + 60_000),

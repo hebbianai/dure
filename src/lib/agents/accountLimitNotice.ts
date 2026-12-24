@@ -1,5 +1,7 @@
 import type { AccountLimit } from "../../../cli/lib/contracts/launch-account.mjs";
 import { sentences, t } from "@/lib/i18n";
+import type { LimitMove, LimitMoveOutcome } from "@/lib/ipc/dureAccountRecovery";
+import { sameDureBackendRouteAuthority } from "@/lib/ipc/dureBackendRoute";
 import type { LimitNotice } from "@/lib/ipc/dureAgentNotices";
 import { momentLabel } from "@/lib/ui/moment";
 
@@ -44,4 +46,29 @@ export function limitNoticeMessage(limit: LimitNotice): { title?: string; body: 
 		title: count > 1 ? t("notifications.limit.stoppedMany", { count }) : undefined,
 		body: sentences(messages),
 	};
+}
+
+export interface MoveResult {
+	offer: LimitMove;
+	outcome?: LimitMoveOutcome;
+}
+
+/** Only a new read can offer the rest. Equal display names can belong to different logins. */
+export function retryMove(result: MoveResult, offers: readonly LimitMove[]) {
+	const { offer, outcome } = result;
+	if (!outcome?.retryOfferId) return;
+	return offers.find((item) =>
+		item.id === outcome.retryOfferId && item.target === offer.target &&
+		item.limit.count === outcome.skipped && sameDureBackendRouteAuthority(item.authority, offer.authority));
+}
+
+export function moveMessage({ offer, outcome }: MoveResult, retry: boolean) {
+	if (!outcome) return t("work.limit.unknown");
+	const { moved, skipped, reason } = outcome;
+	const parts = moved ? [t("work.limit.moved", { moved, target: offer.target })] : [];
+	if (reason) {
+		parts.push(t(skipped === 1 ? `work.limit.${reason}One` : `work.limit.${reason}`, { skipped }));
+		if (!retry) parts.push(t("work.limit.again"));
+	}
+	return sentences(parts);
 }

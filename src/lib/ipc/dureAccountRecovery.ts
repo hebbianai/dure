@@ -122,6 +122,10 @@ function providerProfiles(
 		: undefined;
 }
 
+function offerId(id: unknown): id is string {
+	return typeof id === "string" && /^[a-f0-9]{32}$/.test(id);
+}
+
 export interface LimitMove {
 	readonly profileId: string;
 	readonly authority: DureBackendRouteAuthorityV1;
@@ -129,6 +133,13 @@ export interface LimitMove {
 	readonly target: string;
 	readonly name?: string;
 	readonly limit: LimitNotice;
+}
+
+export interface LimitMoveOutcome {
+	moved: number;
+	skipped: number;
+	reason: "busy" | "changed" | "failed" | null;
+	retryOfferId?: string;
 }
 
 export interface RecoverySnapshot extends RecoveryWaits {
@@ -300,7 +311,7 @@ export function createAccountRecoveryClient(
 			const offers = response.result.limitMoves;
 			const limitMoves = Array.isArray(offers) ? offers.flatMap((raw): LimitMove[] => {
 				const { id, target, name, limit } = asRecord(raw) ?? {};
-				if (typeof id !== "string" || !/^[a-f0-9]{32}$/.test(id) ||
+				if (!offerId(id) ||
 					!displayName(target) || !validLimit(limit, { name }) ||
 					!limit.resetsAtMs || limit.resetsAtMs <= Date.now()) return [];
 				return [{ profileId, authority: response.routeAuthority, id, target, limit,
@@ -316,16 +327,18 @@ export function createAccountRecoveryClient(
 				...(limitsReached.length ? { limitsReached } : {}),
 			};
 		},
-		async move(offer: LimitMove) {
+		async move(offer: LimitMove): Promise<LimitMoveOutcome> {
 			const { result } = await request("agent_runtime.transition",
 				{ schemaVersion: 1, limitMove: offer.id },
 				{ kind: "exact", authority: offer.authority });
-			const { moved, skipped, reason } = result;
+			const { moved, skipped, reason, retryOfferId } = result;
 			if (!nonNegativeInteger(moved) || !nonNegativeInteger(skipped) ||
 				moved + skipped !== offer.limit.count ||
 				(reason !== null && reason !== "failed" && reason !== "busy" && reason !== "changed") ||
 				(skipped === 0) !== (reason === null)) invalid();
-			return { moved, skipped, reason } as const;
+			return { moved, skipped, reason,
+				...(skipped && moved && offerId(retryOfferId) && retryOfferId !== offer.id ? { retryOfferId } : {}),
+			} as const;
 		},
 		/** Why recovery keeps one Agent on its account, and every account
 		 * move it made for the Agent, oldest first. */
