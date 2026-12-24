@@ -333,6 +333,8 @@ const seconds = (now) => Math.floor(now() / 1000);
 const subscriptionOf = (change = {}) => ({ token: "ab".repeat(32), environment: "sandbox", preference: "all", language: "en", ...change });
 const approval = (eventId = "hmux:pane-1:7:attention:3") => ({ kind: "approval", eventId, sessionId: "managed_1", approval: { attentionId: "attention-3", terminalEpoch: "7" } });
 
+const failure = (eventId) => ({ kind: "failure", eventId, sessionId: "managed_1" });
+
 function phoneKey() {
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
   const jwk = publicKey.export({ format: "jwk" });
@@ -525,6 +527,22 @@ test("v2: the challenge and alerts reach APNs as fixed text and identifiers, nev
     const misplaced = { ...approval("hmux:pane-1:7:attention:4"), notice: message.notice };
     assert.deepEqual(await post("/v2/send", v2(now, "send", grantFor(phone, now, { subscription }), { subscription, event: misplaced })), { status: 403, body: { status: "refused" }, retryAfter: null });
     assert.equal(delivered.length, 5);
+
+    for (const [language, body] of [["en", "An agent's turn failed."], ["ko", "에이전트의 작업이 실패했습니다."]]) {
+      const recipient = subscriptionOf({ language });
+      const event = failure(`failed-${language}`);
+      const send = v2(now, "send", grantFor(phone, now, { subscription: recipient }), { subscription: recipient, event });
+      assert.equal((await post("/v2/send", send)).status, 202);
+      assert.deepEqual(delivered.at(-1).body, {
+        aps: { alert: { title: "Dure", body }, sound: "default", "mutable-content": 1 },
+        dure: { session: "managed_1", kind: "failure", hub: hubA.hub },
+      });
+    }
+    for (const extra of [{ approval: approval().approval }, { reply: { terminalEpoch: "7" } }, { notice: message.notice }]) {
+      const event = { ...failure("misplaced"), ...extra };
+      assert.equal((await post("/v2/send", v2(now, "send", grantFor(phone, now), { event }))).status, 403);
+    }
+    assert.equal(delivered.length, 7);
   } finally {
     apnsSender.close();
     for (const session of sessions) session.destroy();
@@ -812,6 +830,7 @@ test("v2: after a burst of other alerts, a computer's approval still goes at onc
   now.advance(60_000);
   assert.equal((await send(done("d10"))).status, 202);
   assert.equal((await send(done("d11"))).status, 429);
+  assert.equal((await send(failure("failed"))).status, 429, "a failure cannot spend the approval reserve");
   // The approvals that follow are not held back by them.
   for (let index = 0; index < 5; index++) assert.equal((await send(approval(`a${index}`))).status, 202, `approval ${index}`);
   assert.deepEqual(await send(approval("a5")), { status: 429, body: { status: "rate_limited" }, retryAfter: "60" });
@@ -921,7 +940,7 @@ test("v2: a kind this service does not send is answered as unsupported, to the b
   assert.equal(sender.sends.length, 0);
 });
 
-test("v2: a phone that asked for approvals only is not sent agents' messages", async () => {
+test("v2: a phone that asked for approvals only is sent neither messages nor failures", async () => {
   const now = clock();
   const sender = recorder();
   const post = await service({ sender, now });
@@ -930,6 +949,8 @@ test("v2: a phone that asked for approvals only is not sent agents' messages", a
   await bind(post, sender, phone, now, { subscription });
   const message = { kind: "message", eventId: "notify:n.1", sessionId: "managed_1", notice: "n.1" };
   assert.deepEqual(await post("/v2/send", v2(now, "send", grantFor(phone, now, { subscription }), { subscription, event: message })), { status: 200, body: { status: "filtered" }, retryAfter: null });
+  const failed = v2(now, "send", grantFor(phone, now, { subscription }), { subscription, event: failure("failed") });
+  assert.deepEqual(await post("/v2/send", failed), { status: 200, body: { status: "filtered" }, retryAfter: null });
   assert.equal(sender.sends.length, 0);
   assert.equal((await post("/v2/send", v2(now, "send", grantFor(phone, now, { subscription }), { subscription }))).status, 202, "its approvals still arrive");
   assert.equal(sender.sends.length, 1);
@@ -943,14 +964,14 @@ test("v1 lasts while an allowlist is set, padded or not; without one only v2 is 
     const post = await service({ sender, now, allowedHubs: [entry] });
     assert.equal((await post("/v1/register", legacy("register"))).status, 200, entry);
     assert.equal((await post("/v1/send", legacy("send"))).status, 202, entry);
-    assert.deepEqual(await post.health(), { status: 200, body: { status: "ready", api: [1, 2], kinds: ["approval", "done", "input", "message"], messagesPerPhonePerDay: 100 } });
+    assert.deepEqual(await post.health(), { status: 200, body: { status: "ready", api: [1, 2], kinds: ["approval", "done", "input", "message", "failure"], messagesPerPhonePerDay: 100 } });
   }
   const sender = recorder();
   const post = await service({ sender, now });
   assert.deepEqual(await post("/v1/register", legacy("register")), { status: 403, body: { status: "refused" }, retryAfter: null });
   assert.equal((await post("/v1/send", legacy("send"))).status, 403);
   assert.equal(sender.calls, 0);
-  assert.deepEqual(await post.health(), { status: 200, body: { status: "ready", api: [2], kinds: ["approval", "done", "input", "message"], messagesPerPhonePerDay: 100 } });
+  assert.deepEqual(await post.health(), { status: 200, body: { status: "ready", api: [2], kinds: ["approval", "done", "input", "message", "failure"], messagesPerPhonePerDay: 100 } });
   assert.throws(() => createPushServer({ sender, audiences: [AUDIENCE], allowedHubs: ["SHA256:short"] }), /fingerprint/);
 });
 

@@ -88,6 +88,7 @@ export const ko: Record<string, string> = {
   "notifications.push.approvalBody": "에이전트가 승인을 기다립니다.",
   "notifications.push.approvalMore": "Dure를 열어 요청 전체를 확인하세요.",
   "notifications.push.doneBody": "에이전트가 작업을 마쳤습니다.",
+  "notifications.push.failureBody": "에이전트의 작업이 실패했습니다.",
   "notifications.push.inputBody": "에이전트가 답을 기다립니다.",
   "notifications.push.messageBody": "에이전트가 메시지를 보냈습니다.",
   "notifications.push.commandMessageBody": "명령이 메시지를 보냈습니다.",

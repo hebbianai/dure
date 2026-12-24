@@ -16,14 +16,13 @@
 // phone's grant.
 import { createHash, verify, X509Certificate } from "node:crypto";
 import { createServer } from "node:http";
+import { ALERT_KINDS } from "./apns.mjs";
 import { bindingId, createBindings } from "./bindings.mjs";
 import { CHALLENGE_REPEAT_MS, createChallenges, createRefusedTokens } from "./challenges.mjs";
 import { grantFits, grantSignatureHolds, readGrant } from "./grant.mjs";
 import { charge, clientKey, createLimits, MESSAGES_PER_DAY } from "./limits.mjs";
 
 const MAX_REQUEST = 16 * 1024;
-/** The alert kinds this service sends. `message` is an agent's `dure notify` (#721). */
-const KINDS = ["approval", "done", "input", "message"];
 /** What each version's Hub signature covers before the message, and its largest base64 message. */
 const VERSIONS = {
   1: { context: Buffer.from("dure-push-request-v1\0"), maxMessage: 4096 },
@@ -125,7 +124,7 @@ function readEvent(event, version) {
   if (!plainObject(event) || typeof event.eventId !== "string" || !event.eventId || event.eventId.length > 512) refuse();
   // On v2 the event id is an identifier as well: the desktop hashes any other.
   if (version === 2 && !/^[A-Za-z0-9._:+-]{1,512}$/.test(event.eventId)) refuse();
-  if (!KINDS.includes(event.kind)) {
+  if (!ALERT_KINDS.includes(event.kind)) {
     if (version === 1 || !opaque(event.kind)) refuse();
     return { known: false };
   }
@@ -288,7 +287,7 @@ export function createPushServer({ allowedHubs = [], audiences = [], sender, now
       response.end(JSON.stringify({ status, ...fields }));
     };
     if (request.url === "/health" && request.method === "GET") {
-      reply(answer(200, "ready", { api, kinds: KINDS, messagesPerPhonePerDay: MESSAGES_PER_DAY }));
+      reply(answer(200, "ready", { api, kinds: ALERT_KINDS, messagesPerPhonePerDay: MESSAGES_PER_DAY }));
       return;
     }
     const route = ROUTES[request.url];
