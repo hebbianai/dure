@@ -1132,9 +1132,13 @@ const DEVELOPMENT_BUILDS = [
 // What in `text`, a script, a workflow or a Tauri config, would build a program
 // without --release or keep debug assertions in one.
 function developmentBuilds(text) {
-  const lines = text.replace(/\s*\\\r?\n\s*/g, " ");
+  const lines = text
+    .replace(/^\s*(?:#|\/\/).*$/gm, "")
+    .replace(/\s*\\\r?\n\s*/g, " ")
+    // `cargo test` and its like only run what they build.
+    .replace(/\bcargo (?:\+\S+ )?(?:test|clippy|check|run) (?:(?!&&|[;|\n]).)*/g, "");
   const commands = [
-    ...lines.matchAll(/\bcargo (?:\+\S+ )?(?:build|install|rustc|zigbuild) (?=[-$])(?:(?!&&|[;|\n]).)*/g),
+    ...lines.matchAll(/\bcargo (?:\+\S+ )?(?:build|install|rustc|zigbuild)(?: (?=[-$])|\s*$)(?:(?!&&|[;|\n]).)*/gm),
     ...lines.matchAll(/["']cargo["'],\s*\[?\s*["'](?:build|install|rustc|zigbuild)["'][^\]]*/g),
   ].map(([command]) => command);
   // Two staging scripts take the profile as an argument, "release" for what ships.
@@ -1146,27 +1150,23 @@ function developmentBuilds(text) {
 }
 
 test("nothing that builds what ships builds it for development (#3787)", () => {
-  const tracked = execFileSync("git", ["ls-files", "-z", "--", ".github", "scripts", "src-tauri/*.json", "*Cargo.toml", "*.cargo/config.toml"], {
+  const tracked = execFileSync("git", ["ls-files", "-z", "--", ".github", "scripts", "src-tauri/*.json", "*Dockerfile", "*Cargo.toml", "*.cargo/config.toml"], {
     encoding: "utf8",
   }).split("\0").filter(Boolean);
   const read = (file) => fs.readFileSync(file, "utf8");
   const scripts = JSON.parse(read("package.json")).scripts;
   const sources = [
     ...tracked
-      .filter((file) => /^\.github\/.*\.ya?ml$|^scripts\/.*\.(?:mjs|sh|ps1|py)$|^src-tauri\/tauri[^/]*\.json$/.test(file))
+      .filter((file) => /^\.github\/.*\.ya?ml$|^scripts\/.*\.(?:mjs|sh|ps1|py)$|^src-tauri\/tauri[^/]*\.json$|(?:^|\/)(?:Dockerfile|\.cargo\/config\.toml)$/.test(file))
       // The tests, and the checks of a program that is already built.
       .filter((file) => !/\.test\.mjs$|^scripts\/qa\//.test(file))
       .map((file) => [file, read(file)]),
-    // Test scripts, and `cargo test` and its like, only run what they build.
     ...Object.entries(scripts)
       .filter(([name]) => !name.split(":").includes("test"))
-      .map(([name, command]) => [
-        `package.json ${name}`,
-        command.replace(/\bcargo (?:test|clippy|check|run) (?:(?!&&|[;|]).)*/g, ""),
-      ]),
+      .map(([name, command]) => [`package.json ${name}`, command]),
   ];
-  // The one build of the backend that ships, and the workflow that starts it.
-  for (const file of ["scripts/install-dure-cli.mjs", "scripts/stage-hmux-runtime.sh", ".github/workflows/release.yml"])
+  // The builds of the backend, Hmux and the relay that ship, and the workflow of a release.
+  for (const file of ["scripts/install-dure-cli.mjs", "scripts/stage-hmux-runtime.sh", "crates/dure-relay/Dockerfile", ".github/workflows/release.yml"])
     expect(sources.map(([name]) => name)).toContain(file);
 
   const found = sources.filter(([, text]) => developmentBuilds(text).length > 0).map(([name]) => name);
@@ -1174,15 +1174,19 @@ test("nothing that builds what ships builds it for development (#3787)", () => {
   // What the packages are made with stages no debug program either.
   for (const [name, command] of Object.entries(scripts))
     if (/(?:^|:)build(?::|$)|:stage:release$/.test(name)) expect(command, name).not.toMatch(/:stage:dev\b|\bdebug\b/);
-  // No manifest turns them on in a release build, for one package either.
+  // Without its argument this script builds for development.
+  expect(scripts["hmux:runtime:stage:release"]).toBe("sh scripts/stage-hmux-runtime.sh release");
+  // No manifest turns debug assertions on, for one package either.
   const manifests = tracked.filter((file) => /(?:^|\/)(?:Cargo|config)\.toml$/.test(file));
   expect(manifests).toEqual(expect.arrayContaining(["crates/dure-app/Cargo.toml", ".cargo/config.toml"]));
-  expect(manifests.filter((file) => /debug[-_]assertions/i.test(read(file)))).toEqual([]);
+  expect(manifests.filter((file) => /^[^#\n]*debug[-_]assertions\s*=\s*true/m.test(read(file)))).toEqual([]);
 
   // Each way to write one is found, and a release build is not.
   for (const text of [
     "cargo build --locked -p dure-control-plane",
     "cargo build \\\n  --locked",
+    "cd hmux\ncargo build\n",
+    '"cargo", [\n"build",\n// "--release",\n]',
     "cargo build --release --profile dev",
     '"cargo",\n[\n"build",\n"--locked",\n]',
     '["--profile", "dev"]',
@@ -1192,6 +1196,6 @@ test("nothing that builds what ships builds it for development (#3787)", () => {
     "cargo build --locked $hmux_cargo_profile_args",
   ])
     expect(developmentBuilds(text), text).not.toEqual([]);
-  for (const text of ["cargo build \\\n  --locked --release", '"cargo", ["build", "--release"]', "tauri build --bundles app"])
+  for (const text of ["cargo build \\\n  --locked --release", '"cargo", ["build", "--release"]', "tauri build --bundles app", "cargo test --profile dev", "# cargo build --locked"])
     expect(developmentBuilds(text), text).toEqual([]);
 });
