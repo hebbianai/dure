@@ -9,7 +9,10 @@ import type {
 	RecoveryHold,
 	RecoveryObservation,
 } from "@/lib/agents/accountRecoveryContract";
-import { AccountSwitchFailure } from "@/lib/agents/accountSwitchFailure";
+import {
+	AccountSwitchFailure,
+	isSwitchUnderWay,
+} from "@/lib/agents/accountSwitchFailure";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
@@ -323,12 +326,15 @@ export function useUsageLimitHandoff({
 				offer: move,
 				failureAtMs,
 				error: error instanceof Error ? error.message : String(error),
-				// A worded refusal of the new login is the backend's to judge.
-				final: dureBackendRefusedForGood(
-					error instanceof AccountSwitchFailure && error.refusal
-						? error.refusal
-						: error,
-				),
+				// A worded refusal of the new login is the backend's to judge. A
+				// switch under way finishes by itself: nothing to press again.
+				final:
+					isSwitchUnderWay(error) ||
+					dureBackendRefusedForGood(
+						error instanceof AccountSwitchFailure && error.refusal
+							? error.refusal
+							: error,
+					),
 			});
 			throw error;
 		}

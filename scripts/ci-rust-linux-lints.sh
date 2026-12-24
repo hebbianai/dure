@@ -7,7 +7,8 @@
 # Rust (rustup installs it from rust-toolchain.toml) and the libraries the
 # desktop app builds against (`pnpm app:linux:doctor` names the missing ones).
 # The Windows lints need the x86_64-pc-windows-msvc target, which that
-# toolchain file lists; without it they are skipped with a note.
+# toolchain file lists, and the macOS lint needs aarch64-apple-darwin, which the
+# job adds; without its target a lint is skipped with a note.
 set -eu
 
 run() {
@@ -19,7 +20,9 @@ run() {
 # app. Stand in for the ones that are missing, and remove those stand-ins
 # again when the script ends.
 stand_ins=""
+macos_tools=""
 remove_stand_ins() {
+  [ -z "$macos_tools" ] || rm -rf -- "${macos_tools:?}"
   for stand_in in $stand_ins; do
     rm -f -- "${stand_in:?}"
   done
@@ -38,8 +41,13 @@ stand_in() {
 
 host=$(rustc -vV | sed -n 's/^host: //p')
 stand_in dist/index.html 644
+macos=aarch64-apple-darwin
 for program in $(node -e 'for (const path of require("./src-tauri/tauri.conf.json").bundle.externalBin) console.log(path)'); do
   stand_in "src-tauri/$program-$host" 755
+  stand_in "src-tauri/$program-$macos" 755
+done
+for framework in $(node -e 'for (const path of require("./src-tauri/tauri.conf.json").bundle.macOS.frameworks) console.log(path)'); do
+  stand_in "src-tauri/$framework" 644
 done
 
 # A lint links nothing, so it needs no proof of the Ghostty core. One that is
@@ -67,3 +75,33 @@ fi
 # Code that only macOS uses says so where it stands, with
 # #[cfg_attr(not(target_os = "macos"), allow(dead_code))].
 run cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets --package dure --package tauri-runtime -- -D warnings
+
+# The same lint for macOS: no other job compiles what the shipped app has there
+# and its tests don't, or lints any of it. A lint links nothing, so the C that
+# some dependencies compile for macOS, which needs Apple's SDK, is stood in for
+# by a compiler and an archiver that only leave empty files. Their path stays the
+# same, because Cargo compiles those dependencies again when it changes.
+if [ -d "$(rustc --print target-libdir --target "$macos")" ]; then
+  macos_tools="$PWD/src-tauri/target/macos-lint-tools"
+  mkdir -p "$macos_tools"
+  cat >"$macos_tools/cc" <<'STAND_IN'
+#!/bin/sh
+output=""
+for argument in "$@"; do
+  [ "$output" != next ] || { : >"$argument"; output=""; }
+  [ "$argument" != -o ] || output=next
+done
+STAND_IN
+  cat >"$macos_tools/ar" <<'STAND_IN'
+#!/bin/sh
+for argument in "$@"; do
+  case "$argument" in *.a) : >"$argument" ;; esac
+done
+STAND_IN
+  chmod 755 "$macos_tools/cc" "$macos_tools/ar"
+  export CC_aarch64_apple_darwin="$macos_tools/cc" CXX_aarch64_apple_darwin="$macos_tools/cc"
+  export AR_aarch64_apple_darwin="$macos_tools/ar" SDKROOT="$macos_tools"
+  run cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets --package dure --package tauri-runtime --target aarch64-apple-darwin -- -D warnings
+else
+  printf '\nSkipped the macOS lint: the %s target is not installed (rustup target add %s).\n' "$macos" "$macos"
+fi

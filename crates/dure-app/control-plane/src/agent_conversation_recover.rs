@@ -44,13 +44,15 @@ pub(super) async fn recover(
         .ok_or(AgentConversationApiErrorV1::RuntimeUnavailable)?;
 
     if let Err(error) = runtime.attach_existing(&selection, &expected).await {
-        // Refused for its own login, the input queued for it waits on that
-        // login, as when recovery's reattach is refused (#2662).
+        crate::agent_runtime_recovery::keep_refusal(state, &expected, &error).await;
         if error.kind.is_login_failure() {
-            crate::agent_runtime_recovery::keep_refused_login(state, &expected, &error).await;
+            // A manual Resume can turn a park into a timed login check
+            // without registering a runtime or changing the binding.
+            state.goal_wakeup.notify_one();
         }
         return Err(recovery_runtime_error(error));
     }
+    state.stable_runtime_requests.resumed(&expected.agent_id);
     let (current_selection, current_binding) =
         stable_structured_authority(state, &expected.agent_id).await?;
     if current_selection != selection {

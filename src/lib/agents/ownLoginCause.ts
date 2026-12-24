@@ -37,6 +37,49 @@ const CHECKS: ReadonlyMap<string, string> = new Map([
 	["credential_directory_untrusted", "agents.accountCheck.folderUntrusted"],
 ]);
 
+/** What a change the backend already admitted waits on, by the check its
+ * new login failed, which the backend names as `pendingCheck`: the same
+ * closed list, each a sentence on the fix in place. The change keeps the
+ * account it was admitted with and finishes by itself, so none says to try
+ * again or to add the account again (#2662). */
+const PENDING: ReadonlyMap<string, string> = new Map([
+	["credential_overlay_wrong_type", "agents.accountPending.ownEntries"],
+	["credential_overlay_wrong_target", "agents.accountPending.ownEntries"],
+	["credential_overlay_io", "agents.accountPending.inspect"],
+	[
+		"credential_overlay_source_untrusted",
+		"agents.accountPending.sourceUntrusted",
+	],
+	[
+		"credential_overlay_home_unreadable",
+		"agents.accountPending.homeUnreadable",
+	],
+	["credential_overlay_unwritable", "agents.accountPending.unwritable"],
+	["provider_account_login_exposed", "agents.accountPending.loginExposed"],
+	["provider_account_login_untrusted", "agents.accountPending.signInFile"],
+	[
+		"provider_account_login_unreadable",
+		"agents.accountPending.loginUnreadable",
+	],
+	["credential_file_untrusted", "agents.accountPending.signInFile"],
+	["credential_directory_untrusted", "agents.accountPending.folderUntrusted"],
+]);
+
+/** What a change the backend already admitted waits on, when it refused the
+ * login the change starts on, `code`, as one that can't be used and names a
+ * check this app words as `pendingCheck`: the sentence on its fix. Undefined
+ * otherwise, which reads as before (#2662). */
+export function pendingLoginWords(
+	code: unknown,
+	pendingCheck: unknown,
+): string | undefined {
+	const words =
+		ownLoginFailure(code) === "managed_provider_credential_unavailable"
+			? PENDING.get(preparationCheck(pendingCheck) ?? "")
+			: undefined;
+	return words && t(words);
+}
+
 /** The words for `failure`, the failed check `check` of the account's folder
  * in place of the folder being missing when the login can't be used and the
  * check is one this app words. */

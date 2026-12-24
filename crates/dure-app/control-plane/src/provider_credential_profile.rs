@@ -1969,12 +1969,13 @@ where
     /// alone: the login registered for it now may be another one.
     pub(crate) async fn observe_recovery_pool(
         &self,
-        provider_id: &ProviderIdV1,
         source: &AgentExecutionProfileV1,
         model: Option<&str>,
+        matching: Option<crate::provider_login_observation::MoveWindow<'_>>,
         policy: &ProviderRecoveryPolicyV1,
         observed_at_ms: i64,
     ) -> RecoveryPoolObservationV1 {
+        let provider_id = &policy.provider_id;
         let registered = self.store.provider_credential_profiles(provider_id).await;
         let read_registered = registered.is_ok();
         let registered = registered.unwrap_or_default();
@@ -1988,6 +1989,9 @@ where
                 .unwrap_or_default(),
         };
         let mut pool = RecoveryPoolObservationV1::default();
+        if matching.is_some() && !source_login.allows_alternative(source) {
+            return pool;
+        }
         for account in &policy.accounts {
             // A forgotten account takes no Agent, though the policy may still
             // list it: only one already on it keeps it.
@@ -2027,7 +2031,11 @@ where
                     observed_at_ms,
                 });
             }
-            if let Some(window) = login.launch_window(model) {
+            let room = match matching {
+                Some((limit, models)) => login.move_window(limit, models),
+                None => login.launch_window(model),
+            };
+            if let Some(window) = room {
                 pool.launch_usage.push(ProviderRecoveryUsageV1 {
                     profile: account.profile.clone(),
                     used_percent: Some(window.used_percent),

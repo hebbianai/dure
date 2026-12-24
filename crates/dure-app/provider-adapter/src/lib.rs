@@ -110,6 +110,9 @@ enum PromptDelivery {
     FramedPositional,
     FreshFramedPositional,
     Named(LaunchFlag),
+    /// Managed launches require a startup hook. The direct Windows
+    /// and SSH launchers do not install it yet (#2178).
+    NamedWithoutHook(LaunchFlag),
 }
 
 impl PromptDelivery {
@@ -119,14 +122,17 @@ impl PromptDelivery {
             Self::FreshFramedPositional if conversation.is_some() => {
                 AgentProviderPromptTargetV1::ProviderEvent
             }
-            Self::Named(flag) if flag.resolve(conversation).is_none() => {
+            Self::Named(flag) | Self::NamedWithoutHook(flag)
+                if flag.resolve(conversation).is_none() =>
+            {
                 AgentProviderPromptTargetV1::ProviderEvent
             }
             Self::Stdin
             | Self::Positional
             | Self::FramedPositional
             | Self::FreshFramedPositional
-            | Self::Named(_) => AgentProviderPromptTargetV1::LaunchArgument,
+            | Self::Named(_)
+            | Self::NamedWithoutHook(_) => AgentProviderPromptTargetV1::LaunchArgument,
         }
     }
 
@@ -135,9 +141,6 @@ impl PromptDelivery {
         conversation: Option<&str>,
         prompt: &str,
     ) -> Result<Vec<String>, ExtensionFailureCodeV1> {
-        if !agent_provider_launch_prompt_is_valid(prompt) {
-            return Err(failure("initial_prompt_invalid"));
-        }
         if self.target(conversation) != AgentProviderPromptTargetV1::LaunchArgument {
             return Err(failure("initial_prompt_launch_unsupported"));
         }
@@ -150,7 +153,7 @@ impl PromptDelivery {
             Self::FramedPositional | Self::FreshFramedPositional => {
                 Ok(vec!["--".to_owned(), format!("\n{prompt}")])
             }
-            Self::Named(flag) => flag
+            Self::Named(flag) | Self::NamedWithoutHook(flag) => flag
                 .resolve(conversation)
                 .map(|flag| {
                     if prompt.starts_with('-') {
@@ -396,7 +399,9 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         provider_id: "qwen-code",
         executable: "qwen",
         startup_arguments: &[],
-        prompt_delivery: PromptDelivery::Named(LaunchFlag::Always("--prompt-interactive")),
+        prompt_delivery: PromptDelivery::NamedWithoutHook(LaunchFlag::Always(
+            "--prompt-interactive",
+        )),
         // Qwen 0.24 defaults to auto mode.
         default_arguments: &["--approval-mode=default"],
         auto_edit_arguments: Some(&["--approval-mode=auto-edit"]),
@@ -626,11 +631,28 @@ pub fn native_provider_accepts_input_while_working(provider_id: &ProviderIdV1) -
     adapter(provider_id).is_some_and(|adapter| adapter.accepts_input_while_working)
 }
 
-pub fn native_provider_prompt_target(
-    provider_id: &ProviderIdV1,
-    conversation: Option<&str>,
-) -> Option<AgentProviderPromptTargetV1> {
-    adapter(provider_id).map(|adapter| adapter.prompt_delivery.target(conversation))
+/// Whether the launcher installs the required provider hooks.
+#[derive(Clone, Copy)]
+pub enum NativeProviderLaunch {
+    Managed,
+    Direct,
+}
+
+impl NativeProviderLaunch {
+    fn delivery(self, adapter: &NativeProviderAdapter) -> PromptDelivery {
+        match (self, adapter.prompt_delivery) {
+            (Self::Managed, PromptDelivery::NamedWithoutHook(_)) => PromptDelivery::ProviderEvent,
+            (_, delivery) => delivery,
+        }
+    }
+
+    pub fn prompt_target(
+        self,
+        provider_id: &ProviderIdV1,
+        conversation: Option<&str>,
+    ) -> Option<AgentProviderPromptTargetV1> {
+        adapter(provider_id).map(|adapter| self.delivery(adapter).target(conversation))
+    }
 }
 
 /// Apply initial input to an already prepared command, preserving pinned
@@ -638,18 +660,34 @@ pub fn native_provider_prompt_target(
 pub fn native_provider_command_with_initial_prompt(
     provider_id: &ProviderIdV1,
     conversation: Option<&str>,
-    mut command: Vec<String>,
+    command: Vec<String>,
     prompt: &str,
 ) -> Result<Vec<String>, ExtensionFailureCodeV1> {
     let adapter =
         adapter(provider_id).ok_or_else(|| failure("initial_prompt_launch_unsupported"))?;
+    command_with_initial_prompt(
+        provider_id,
+        NativeProviderLaunch::Managed.delivery(adapter),
+        conversation,
+        command,
+        prompt,
+    )
+}
+
+fn command_with_initial_prompt(
+    provider_id: &ProviderIdV1,
+    delivery: PromptDelivery,
+    conversation: Option<&str>,
+    mut command: Vec<String>,
+    prompt: &str,
+) -> Result<Vec<String>, ExtensionFailureCodeV1> {
     if !agent_provider_launch_prompt_is_valid(prompt) {
         return Err(failure("initial_prompt_invalid"));
     }
     if command.is_empty() {
         return Err(failure("launch_plan_missing"));
     }
-    if matches!(adapter.prompt_delivery, PromptDelivery::Stdin) {
+    if matches!(delivery, PromptDelivery::Stdin) {
         let mut wrapped = vec![
             "/bin/sh".into(),
             "-c".into(),
@@ -668,7 +706,7 @@ pub fn native_provider_command_with_initial_prompt(
         }
         command[3] = format!("--text={prompt}");
     } else {
-        command.extend(adapter.prompt_delivery.arguments(conversation, prompt)?);
+        command.extend(delivery.arguments(conversation, prompt)?);
     }
     Ok(command)
 }
@@ -851,8 +889,9 @@ pub fn native_provider_launch_plan_with_initial_prompt(
         arguments,
     };
     if let Some(prompt) = initial_prompt {
-        let mut command = native_provider_command_with_initial_prompt(
+        let mut command = command_with_initial_prompt(
             provider_id,
+            NativeProviderLaunch::Direct.delivery(adapter),
             conversation.as_option(),
             std::iter::once(plan.executable)
                 .chain(plan.arguments)
@@ -1449,11 +1488,11 @@ mod tests {
     #[test]
     fn codex_bootstraps_its_first_turn_in_the_managed_launch() {
         assert_eq!(
-            native_provider_prompt_target(&provider("codex"), None),
+            NativeProviderLaunch::Direct.prompt_target(&provider("codex"), None),
             Some(AgentProviderPromptTargetV1::LaunchArgument),
         );
         assert_eq!(
-            native_provider_prompt_target(&provider("unknown"), None),
+            NativeProviderLaunch::Direct.prompt_target(&provider("unknown"), None),
             None
         );
     }

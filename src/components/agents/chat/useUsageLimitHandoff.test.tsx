@@ -380,10 +380,19 @@ it.each([
 		offeredAgain: false,
 		worded: true,
 	},
+	// A switch the backend already admitted finishes by itself once its
+	// check passes: another press has nothing to do.
+	{
+		kind: "a switch the backend already admitted, which finishes by itself",
+		failure: { kind: "operation", disposition: "retry_same" } as const,
+		offeredAgain: false,
+		underWay: true,
+	},
 ])("keeps the pressed move on screen while it moves, and says why after $kind", async ({
 	failure,
 	offeredAgain,
 	worded,
+	underWay,
 }) => {
 	let refuse: (error: Error) => void = () => {};
 	const perform = vi.fn().mockImplementation(
@@ -419,13 +428,15 @@ it.each([
 		why,
 		failure,
 	);
-	const said = worded
-		? new AccountSwitchFailure(
-				"account_switch_target_login_failed",
-				why,
-				refusal,
-			)
-		: refusal;
+	const said = underWay
+		? new AccountSwitchFailure("account_switch_under_way", why, refusal)
+		: worded
+			? new AccountSwitchFailure(
+					"account_switch_target_login_failed",
+					why,
+					refusal,
+				)
+			: refusal;
 	await act(async () => {
 		refuse(said);
 		await pressed?.catch(() => undefined);

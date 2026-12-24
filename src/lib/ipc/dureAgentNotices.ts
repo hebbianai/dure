@@ -32,14 +32,14 @@ export interface LimitNotice {
 	readonly waiting?: number;
 }
 
-function displayName(value: unknown): value is string {
+export function displayName(value: unknown): value is string {
 	return nonBlankString(value) && Array.from(value).length <= 80 &&
 		!/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value);
 }
 
 /** A partial translation could change what the person expects at reset.
  * Ignore the entire optional explanation if any part is out of shape. */
-function validLimit(value: unknown, sender: DureAgentNoticeSenderV1): value is LimitNotice {
+export function validLimit(value: unknown, sender: { name: unknown; project?: unknown }): value is LimitNotice {
 	const limit = record(value);
 	if (!limit || !hasOnlyKeys(limit, ["count", "account", "window", "scope", "resetsAtMs", "waiting"])) return false;
 	const { count, window, account, resetsAtMs, waiting } = limit;

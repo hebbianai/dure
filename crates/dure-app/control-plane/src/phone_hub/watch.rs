@@ -33,7 +33,7 @@
 #[path = "limit_notices.rs"]
 mod limit_notices;
 
-pub(crate) use limit_notices::{LimitNotice, owns_limit};
+pub(crate) use limit_notices::{LimitMoves, LimitNotice, owns_limit};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 

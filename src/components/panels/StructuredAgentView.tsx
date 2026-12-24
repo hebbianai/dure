@@ -278,6 +278,7 @@ function StructuredAgentViewContent({
 							servers={servers.offer}
 							followsGlobal={false}
 							failure={accountFailure}
+							waitingAccountId={presentation.waitingAccountId}
 							hostName={remoteHost?.name ?? backend?.profileId}
 							accountBusy={presentation.accountBusy}
 							allowCurrentAccountReselect={

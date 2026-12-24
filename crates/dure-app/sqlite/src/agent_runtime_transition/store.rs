@@ -17,6 +17,7 @@ impl AgentRuntimeTransitionStore for SqliteDomainStore {
         fingerprint: &'a str,
         selection: &'a dure_app::AgentRuntimeSelectionV1,
         authority: &'a dure_app::AgentRuntimeBindingAuthorityV1,
+        retain: Option<&'a AgentRuntimeTransitionAdvanceRequestV1>,
     ) -> DomainStoreFuture<'a, dure_app::AgentRuntimeRequestReceiptV1> {
         Box::pin(request_replay::unchanged(
             &self.pool,
@@ -24,6 +25,7 @@ impl AgentRuntimeTransitionStore for SqliteDomainStore {
             fingerprint,
             selection,
             authority,
+            retain,
         ))
     }
 

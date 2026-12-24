@@ -1,14 +1,13 @@
 [package]
 name = "dure"
 license = "Apache-2.0"
-version = "0.3.41"
+version = "0.3.43"
 description = "Multi-agent AI workspace IDE"
 authors = ["kattpish"]
 edition = "2021"
 
 [lib]
 name = "agent_ide_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
 default = []
@@ -215,7 +214,7 @@ objc2-user-notifications = "0.3.2"
 [dev-dependencies]
 # The team space's tests run a relay of their own (team/e2e_tests.rs and
 # team/core_host.rs), and so do the phone hub's (hub/removed_phones_tests.rs
-# and tests/hub_handshake.rs). The team's put a host on it: `memory` is the
+# and hub/handshake_tests.rs). The team's put a host on it: `memory` is the
 # team core's own store in memory, and the rest of that host is dure-team-qa's.
 dure-relay = { path = "../crates/dure-relay" }
 dure-team = { path = "../crates/dure-app/team", features = ["memory"] }

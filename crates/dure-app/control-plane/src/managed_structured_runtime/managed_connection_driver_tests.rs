@@ -67,6 +67,23 @@ fn binding() -> AgentInteractionBindingV1 {
     }
 }
 
+#[test]
+fn a_ready_driver_needs_both_live_process_generations() {
+    let mut session = descriptor();
+    let running = |session: &SessionDescriptor| {
+        ManagedConnectionDriverExistingOutcome::Existing(Box::new(session.clone())).is_running()
+    };
+    let live = hmux_client::exact_local_process_generation(std::process::id()).unwrap();
+    session.host_process = live.clone();
+    session.provider_process = live.clone();
+    assert!(running(&session));
+    session.provider_process.start_marker.push('0');
+    assert!(!running(&session));
+    session.provider_process = live;
+    session.host_process.start_marker.push('0');
+    assert!(!running(&session));
+}
+
 fn descriptor() -> SessionDescriptor {
     SessionDescriptor {
         schema_version: 1,

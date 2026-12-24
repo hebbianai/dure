@@ -15,6 +15,7 @@ import {
   agentRuntimeWakeBody,
   agentRuntimeWakeTarget,
   parseAgentRuntimeInspectionEnvelope,
+  parseAgentRuntimeIntent,
   parseAgentRuntimeIdleInspection,
   parseRuntimeReclamation,
   parseAgentRuntimeTransitionEnvelope,
@@ -24,10 +25,28 @@ import { agentDisplayName } from "./client-registry.mjs";
 import { withAgentId } from "./run-reference.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { wakeManagedRuntime } from "./managed-runtime-recovery.mjs";
-import { refusalLabel, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
+import { ownLoginPending, refusalLabel, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
 import { agentMayRunOn } from "./client-registry.mjs";
 import { formatRunCandidates } from "./run-candidates.mjs";
 import { shortForm } from "./short-id.mjs";
+
+const REPAIR_INTENT_INSPECT = "agent_runtime.repair_intent.inspect.v1";
+
+/** Read the exact source of a pending switch or a parked repair. */
+export async function inspectRuntimeIntent({ agentId, target, stage, backend, requestBackend }) {
+  let response;
+  try {
+    response = await requestBackend(backend.profile, {
+      operation: REPAIR_INTENT_INSPECT, requiredCapabilities: [REPAIR_INTENT_INSPECT],
+      body: { schemaVersion: 1, agentId, ...target },
+    }, backend.transportOptions);
+  } catch (error) {
+    return { error: backendRequestFailure(error, backend.profile) };
+  }
+  const intent = parseAgentRuntimeIntent(response?.result, { agentId, stage, ...target });
+  return intent ? { intent } : { error: { code: "agent_runtime_repair_intent_invalid",
+    message: `The backend did not describe the ${stage === "admitted" ? "pending" : "failed"} change. Inspect it with dure runtime get ${agentId}; nothing was started.` } };
+}
 
 export const RUNTIME_HELP = `Usage:
   dure runtime idle [--backend ID] [--json]
@@ -182,6 +201,7 @@ export async function collectAgentRuntimeCommand({
   deadlineMs: ownDeadlineMs,
   expectedRevision,
   expectedOperationId,
+  expectedJournalRevision,
   operationId,
   conversationId,
   account,
@@ -212,6 +232,7 @@ export async function collectAgentRuntimeCommand({
   const deadlineMs = ownDeadlineMs ??
     (lifecycle || action === "switch" ? BACKEND_WORKFLOW_DEADLINE_MS : 45_000);
   const accountSwitch = action === "switch" && account !== undefined;
+  const stay = expectedJournalRevision !== undefined;
   const targetExecutionProfile = accountSwitch ? agentExecutionProfile(account, credentialGeneration) : undefined;
   const lifecycleBody = action === "hibernate"
     ? agentRuntimeHibernateBody({ agentId, expectedSourceRevision: expectedRevision, wakeAfterStop })
@@ -237,6 +258,8 @@ export async function collectAgentRuntimeCommand({
     (expectedOperationId !== undefined &&
       (action !== "switch" || !isDureDomainIdV1(expectedOperationId) ||
         !Number.isSafeInteger(expectedRevision) || expectedRevision < 1)) ||
+    (stay && (!accountSwitch || !expectedOperationId || !Number.isSafeInteger(expectedJournalRevision) ||
+      expectedJournalRevision < 1 || onlyIfEnded || shareConversations || provider !== undefined)) ||
     (account !== undefined && !accountSwitch) ||
     (provider !== undefined && (!accountSwitch || target !== "chat" || !isDureDomainIdV1(provider))) ||
     (onlyIfEnded && action !== "switch") ||
@@ -284,6 +307,7 @@ export async function collectAgentRuntimeCommand({
               targetInteractionProfile: PROFILES[target],
               expectedSourceRevision: expectedRevision,
               expectedOperationId,
+              expectedJournalRevision,
               onlyIfEnded,
               shareConversations,
               ...(accountSwitch ? { targetExecutionProfile } : {}),
@@ -296,7 +320,8 @@ export async function collectAgentRuntimeCommand({
     const result = idle ? parseAgentRuntimeIdleInspection(response.result) : action !== "switch"
       ? parseAgentRuntimeInspectionEnvelope(response.result, agentId)
       : parseAgentRuntimeTransitionEnvelope(response.result, agentId);
-    if (!result || (expectedOperationId !== undefined && (
+    if (!result || (stay && result.receipt.selectionRevision !== expectedRevision) ||
+      (!stay && expectedOperationId !== undefined && (
         result.receipt.transitionLineage?.predecessorOperationId !== expectedOperationId ||
         result.receipt.authority?.interactionProfile !== PROFILES[target] ||
         result.receipt.selectionRevision !== expectedRevision + 1
@@ -346,6 +371,11 @@ export async function collectAgentRuntimeCommand({
     if (action === "hibernate") {
       return failure(withHibernateGuidance(refusal, { agentId, backendProfileId: base.backendProfileId, wakeAfterStop }));
     }
+    // A switch the backend already admitted names the check its new login
+    // waits on: it is under way and finishes by itself, so sending it again
+    // isn't needed (#2662).
+    const pending = action === "switch" && ownLoginPending(refusal);
+    if (pending) return failure({ ...refusal, message: `The switch is under way. It finishes once ${pending}` });
     return failure(refusal);
   }
 }

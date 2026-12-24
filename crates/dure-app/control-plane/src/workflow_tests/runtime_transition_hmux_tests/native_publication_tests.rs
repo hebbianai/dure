@@ -519,6 +519,7 @@ async fn stuck_writer_conflict_account_switch_recovers_on_real_hmux() {
         target_interaction_profile: AgentInteractionProfileV1::NativeCli,
         expected_source_revision: Some(1),
         expected_operation_id: Some(stuck_operation.clone()),
+        expected_journal_revision: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
         share_conversations: false,

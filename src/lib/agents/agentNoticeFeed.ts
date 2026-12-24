@@ -14,6 +14,7 @@
 // The notifier is told where an agent's notice is kept, and sends the desktop
 // none while a window shows that conversation's newest message (#2968).
 
+import { refreshAgentRecovery } from "@/lib/agents/agentRecoveryWaitRuntime";
 import { limitNoticeMessage } from "@/lib/agents/accountLimitNotice";
 import { agentBackendProfileId, noticeProfiles } from "@/lib/agents/agentBackendProfile";
 import { agentNotificationTitle, notifyAgentEvent } from "@/lib/agents/agentAttentionNotifier";
@@ -289,6 +290,7 @@ export async function showBackendNotice(
 	// The app's `message` policy sends nothing to a phone
 	// (`NOTIFICATION_POLICY.message.phone`): a backend raises the phones' part.
 	const count = notice.summaryCount;
+	if (notice.limit) refreshAgentRecovery(profileId);
 	const limit = notice.limit && limitNoticeMessage(notice.limit);
 	const workTitle = limit?.title ?? (limit && !agentId && notice.sender
 		? agentNotificationTitle(notice.sender) : undefined);
@@ -334,9 +336,7 @@ export function installAgentNoticeFeed(
 		// Work remembers a server even if the desktop has no agent on it.
 		// Its source list already checks the saved connections and aliases.
 		profiles(state) {
-			const profiles = noticeProfiles(state);
-			for (const source of work.getState().sources) profiles.add(source.profile);
-			return profiles;
+			return noticeProfiles(state, work.getState().sources);
 		},
 		onProfilesChanged: work.subscribe,
 		subscribe,

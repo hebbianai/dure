@@ -1002,7 +1002,7 @@ fn until_tomorrow(wall: SystemTime) -> Duration {
         .max(Duration::from_millis(1))
 }
 
-fn random_hex() -> Result<String, BackendDispatchError> {
+pub(super) fn random_hex() -> Result<String, BackendDispatchError> {
     let mut bytes = [0_u8; 16];
     getrandom::fill(&mut bytes)
         .map_err(|_| BackendDispatchError::from("phone_hub_notice_entropy_unavailable"))?;

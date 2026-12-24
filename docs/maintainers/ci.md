@@ -154,10 +154,12 @@ local `pnpm hmux:test` runs every crate's tests and the fault matrix. The deskto
 checks run the desktop app's tests on macOS without either Hmux program:
 tauri-build copies both into the app, so CI stands in for them with programs
 that fail the job if a check runs one, and Hmux's own tests run the runtime.
-The desktop's lints run only in `Rust lints on Linux`, so code that only macOS
-builds is linted by `pnpm verify:push:desktop` alone. CI builds the app's
-tests without debug info, which saves about 100 seconds; a failing test still
-names its file and line. For a backtrace with
+They build only its unit tests: Cargo compiles the whole app once more for an
+integration test, an example or the program, so a new desktop test belongs in
+`src-tauri/src`. `Rust lints on Linux` compiles and lints everything else, for
+Linux and for macOS, and `pnpm verify:push:desktop`, which the nightly full
+verification runs, builds and links it on a Mac. CI builds the app's tests without debug info, which saves
+about 100 seconds; a failing test still names its file and line. For a backtrace with
 line numbers, run the test on a Mac with full debug info:
 `pnpm hmux:runtime:stage:dev`, then
 `RUST_BACKTRACE=1 cargo test --manifest-path src-tauri/Cargo.toml --package dure <test>`.

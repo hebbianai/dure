@@ -38,6 +38,7 @@ pub trait AgentRuntimeTransitionStore: Send + Sync {
         fingerprint: &'a str,
         selection: &'a AgentRuntimeSelectionV1,
         authority: &'a AgentRuntimeBindingAuthorityV1,
+        retain: Option<&'a AgentRuntimeTransitionAdvanceRequestV1>,
     ) -> DomainStoreFuture<'a, AgentRuntimeRequestReceiptV1>;
 
     fn initialize_agent_runtime_selection<'a>(

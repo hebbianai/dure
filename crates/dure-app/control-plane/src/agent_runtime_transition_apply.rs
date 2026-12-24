@@ -47,7 +47,7 @@ mod drive;
 pub(super) use drive::drive_locked;
 use drive::drive_prepared;
 mod request_replay;
-pub(super) use request_replay::{apply, apply_recovery_locked};
+pub(super) use request_replay::{apply, apply_locked, apply_recovery_locked};
 pub(super) mod native;
 mod replacement;
 pub(super) mod schedule_notice;
@@ -82,6 +82,9 @@ pub(crate) struct AgentRuntimeTransitionApplyBodyV1 {
     /// The exact journal being replaced, checked while holding the agent lock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) expected_operation_id: Option<OperationIdV1>,
+    /// Keeping the current login is valid only before this exact switch starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) expected_journal_revision: Option<i64>,
     #[serde(default)]
     pub(crate) source_stop_policy: AgentRuntimeSourceStopPolicyV1,
     /// Refuses a source that still runs, idle or not, so continuing an ended
@@ -208,7 +211,10 @@ enum InspectedIntentStatus {
 }
 
 enum AdmissionOutcome {
-    AlreadySelected(Box<(AgentRuntimeSelectionV1, AgentRuntimeBindingAuthorityV1)>),
+    AlreadySelected {
+        source: Box<(AgentRuntimeSelectionV1, AgentRuntimeBindingAuthorityV1)>,
+        retain: Option<Box<AgentRuntimeTransitionAdvanceRequestV1>>,
+    },
     /// A transition to drive, with its target login when the admission
     /// prepared it before admitting the change (#2662).
     Transition(

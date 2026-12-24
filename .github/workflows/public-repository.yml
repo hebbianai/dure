@@ -528,6 +528,10 @@ jobs:
           persist-credentials: false
       - name: Prepare repository-pinned Rust
         run: rustup show active-toolchain
+      - name: Add the macOS target
+        # The script lints the desktop app for it. rust-toolchain.toml doesn't
+        # list it: a Mac has it, and no other Linux job needs it.
+        run: rustup target add aarch64-apple-darwin
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         # Persistent runners keep their caches; this action's post step removes
         # existing cargo/bin files, including the runner's rustup executable.
@@ -1049,8 +1053,11 @@ jobs:
     name: Desktop checks
     needs: [plan, macos-turn]
     if: ${{ needs.plan.outputs.run_desktop_checks == 'true' && needs.macos-turn.outputs.stop == '' }}
-    # The desktop app's tests, on the Mac it ships for. Other jobs run the rest
-    # of `pnpm verify:push:desktop`: the lints and Windows lints in linux-lints,
+    # The desktop app's tests, on the Mac it ships for. They are unit tests:
+    # Cargo builds the whole app once more for an integration test, an example
+    # or the program, which took the longest here (#1598). linux-lints compiles
+    # those for macOS. Other jobs run the rest of `pnpm verify:push:desktop`:
+    # the lints and Windows lints in linux-lints,
     # the backend client's tests in app, and its two vitest files in the script
     # and frontend checks (#2866).
     runs-on: macos-15

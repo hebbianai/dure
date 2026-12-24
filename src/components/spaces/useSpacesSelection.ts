@@ -20,14 +20,17 @@ import {
   ask,
   message as messageDialog,
 } from "@tauri-apps/plugin-dialog";
-import { accountSwitchFailureSentence } from "@/lib/agents/accountSwitchFailure";
+import {
+  accountSwitchFailureSentence,
+  isSwitchUnderWay,
+} from "@/lib/agents/accountSwitchFailure";
 import { movePanelsToDesktop, openAgentPanel } from "@/lib/workspace/dock";
 import { openSessionDiffPanel } from "@/lib/workspace/dock/openScmPanel";
 import { navigateToPanel } from "@/lib/workspace/dock/panelFocusHandoff";
 import { killPanels } from "@/lib/workspace/pane/paneCloseCoordinator";
 import { openAgentDiffWindow } from "@/lib/workspace/window/windows";
 import { t } from "@/lib/i18n";
-import { showErrorToast } from "@/lib/toast";
+import { showErrorToast, showToast } from "@/lib/toast";
 import { useStore } from "@/store";
 import { switchProviderRowAccount } from "@/lib/terminal/terminalProviderAccountSwitch";
 import type { Agent, Provider } from "@/types";
@@ -325,10 +328,17 @@ export function useSpacesSelection({
         const space = stateRef.current.spaces.find((c) => c.key === key);
         if (space) {
           void switchProviderRowAccount(space, accountId, rowActionDeps).catch(
-            (error) =>
+            (error) => {
+              const sentence = accountSwitchFailureSentence(error);
+              // A switch under way finishes by itself: it didn't fail (#2662).
+              if (sentence && isSwitchUnderWay(error)) {
+                showToast(sentence);
+                return;
+              }
               showErrorToast(
-                `${t("agents.account.switchFailed")}: ${accountSwitchFailureSentence(error) ?? String(error)}`,
-              ),
+                `${t("agents.account.switchFailed")}: ${sentence ?? String(error)}`,
+              );
+            },
           );
         }
       },

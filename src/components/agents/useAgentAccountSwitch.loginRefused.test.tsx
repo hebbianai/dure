@@ -174,6 +174,39 @@ describe("a switch whose new account's login the backend refused (#2662)", () =>
 		});
 	});
 
+	it("shows a switch the backend already admitted as waiting, with what it waits on (#2662)", async () => {
+		const code = "provider_credential_profile_unavailable";
+		switchRuntime.mockRejectedValue(
+			new DureBackendRequestError(
+				code,
+				code,
+				{ kind: "operation", disposition: "retry_same" },
+				{ pendingCheck: "provider_account_login_exposed" },
+			),
+		);
+		render(<Control />);
+		openMenu();
+		fireEvent.click(await screen.findByRole("menuitem", { name: /Work/ }));
+		const sentence = t("agents.accountSwitch.underWay", {
+			account: "Work",
+			pending: t("agents.accountPending.loginExposed"),
+		});
+		await waitFor(() =>
+			expect(screen.getByRole("button").getAttribute("aria-label")).toBe(
+				sentence,
+			),
+		);
+		expect(screen.getByRole("button").textContent).not.toContain(
+			t("agents.account.switchFailed"),
+		);
+		openMenu();
+		const work = (await screen.findAllByRole("menuitem")).find((item) =>
+			item.textContent?.includes("Work"),
+		);
+		expect(work?.querySelector(".text-status-warn")).not.toBeNull();
+		expect((await screen.findByRole("menu")).textContent).toContain(sentence);
+	});
+
 	it.each([
 		"provider_credential_profile_unavailable",
 		"provider_credential_profile_stale_generation",

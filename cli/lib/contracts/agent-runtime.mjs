@@ -151,11 +151,10 @@ export function agentRuntimeWakeTarget(value) {
     : undefined;
 }
 
-/** A runtime change whose target did not start parks as repair_required. Its
- * exact operation and journal revision fence the repair intent read. */
-export function agentRuntimeRepairTarget(value) {
+/** The exact operation and journal revision fence a repair or pending switch read. */
+export function agentRuntimeRepairTarget(value, stage = "repair_required") {
   return record(value) && value.schemaVersion === 1 && value.state === "transitioning" &&
-    value.stage === "repair_required" && isDureDomainIdV1(value.agentId) && isDureDomainIdV1(value.operationId) &&
+    value.stage === stage && isDureDomainIdV1(value.agentId) && isDureDomainIdV1(value.operationId) &&
     Number.isSafeInteger(value.journalRevision) && value.journalRevision > 0
     ? { operationId: value.operationId, expectedJournalRevision: value.journalRevision }
     : undefined;
@@ -196,15 +195,14 @@ export function agentRuntimeChangeOutcome(value, { sourceRevision, ours, done })
   return agentRuntimeRestartableClosedSource(value)?.selectionRevision === sourceRevision ? "not_changed" : "unknown";
 }
 
-/** The source a parked change stopped, from the backend's repair intent. Only
- * the fields a repair to that source needs; the backend owns the rest. */
-export function parseAgentRuntimeRepairIntent(value, { agentId, operationId, expectedJournalRevision }) {
-  return record(value) && value.schemaVersion === 1 && value.state === "repair_required" &&
+/** The source of the exact change the caller observed. */
+export function parseAgentRuntimeIntent(value, { agentId, stage, operationId, expectedJournalRevision }) {
+  return record(value) && value.schemaVersion === 1 && value.state === stage &&
     value.agentId === agentId && value.operationId === operationId &&
     value.journalRevision === expectedJournalRevision &&
     Number.isSafeInteger(value.sourceSelectionRevision) && value.sourceSelectionRevision > 0 &&
     ["native_cli", "structured_protocol"].includes(value.sourceInteractionProfile)
-    ? { sourceSelectionRevision: value.sourceSelectionRevision, sourceInteractionProfile: value.sourceInteractionProfile }
+    ? value
     : undefined;
 }
 
@@ -458,6 +456,7 @@ export function agentRuntimeTransitionBody({
   targetInteractionProfile,
   expectedSourceRevision,
   expectedOperationId,
+  expectedJournalRevision,
   sourceStopPolicy = "preserve",
   onlyIfEnded = false,
   shareConversations = false,
@@ -471,6 +470,7 @@ export function agentRuntimeTransitionBody({
     targetInteractionProfile,
     ...(expectedSourceRevision === undefined ? {} : { expectedSourceRevision }),
     ...(expectedOperationId === undefined ? {} : { expectedOperationId }),
+    ...(expectedJournalRevision === undefined ? {} : { expectedJournalRevision }),
     ...(sourceStopPolicy === "preserve" ? {} : { sourceStopPolicy }),
     ...(onlyIfEnded ? { onlyIfEnded } : {}),
     ...(shareConversations ? { shareConversations } : {}),

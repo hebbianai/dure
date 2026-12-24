@@ -440,7 +440,7 @@ fn a_resumed_turn_is_no_report_of_the_agent() {
     let before = replay.agent_runtime_state().cloned();
     names_resumed_turn(&mut replay);
     assert_eq!(replay.agent_runtime_state().cloned(), before);
-    assert!(!replay.provider_reported);
+    assert_eq!(replay.provider_start, ProviderStart::Unreported);
     for contradictory in [
         AgentStateReportObservation {
             activity: AgentRuntimeActivity::Working,

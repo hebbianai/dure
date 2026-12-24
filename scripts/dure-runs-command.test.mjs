@@ -1153,6 +1153,98 @@ describe("Run account switching", () => {
     return { ...f, profile, opts: { rest: ["switch-account", f.entry.name], account: "work" } };
   }
 
+  function pendingSwitchFixture(mode) {
+    const f = accountFixture("claude", "local", mode);
+    const lookup = "agent_runtime.native_session.resolve.v1";
+    f.backend.profile.expected = { capabilities: [lookup] };
+    const pending = { schemaVersion: 1, state: "transitioning", agentId: f.entry.agentId,
+      projectionContext: f.runtime.projectionContext, operationId: "pending-home", stage: "admitted", journalRevision: 1,
+      providerConversationRef: "conversation-1", targetInteractionProfile: mode,
+      targetExecutionProfile: { kind: "credential_reference", reference_id: "home", credential_generation: "gen-home" } };
+    const launch = { model: null, effort: null, permissionMode: "default" };
+    const intent = { ...pending, state: "admitted", sourceSelectionRevision: 1, sourceInteractionProfile: mode,
+      sourceExecutionProfile: { kind: "provider_default" }, sourceLaunchSelection: launch, targetLaunchSelection: launch };
+    const answer = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (profile, request) => {
+      if (request.operation === "agent_runtime.projection.inspect") return { result: pending };
+      if (request.operation === lookup) return { result: { schemaVersion: 1, sessionId: "source-session", complete: true,
+        agents: [{ agentId: f.entry.agentId, workspaceId: "workspace-1", bindingGeneration: 1 }] } };
+      if (request.operation === "agent_runtime.repair_intent.inspect.v1") {
+        expect(request.body).toEqual({ schemaVersion: 1, agentId: f.entry.agentId,
+          operationId: pending.operationId, expectedJournalRevision: pending.journalRevision });
+        return { result: intent };
+      }
+      return answer(profile, request);
+    });
+    return { f, lookup, pending, intent, launch };
+  }
+
+  it.each(["native_cli", "structured_protocol"])("keeps the current login only for the previewed %s switch", async (mode) => {
+    const { f, pending, intent } = pendingSwitchFixture(mode);
+    const preview = await collectRunsCommand({ ...f, opts: { ...f.opts, account: "default" } });
+    expect(formatRunsCommand(preview)).toContain("This cancels the pending switch to home. The Agent stays on default and doesn't restart.");
+    expect(formatRunsCommand(preview)).not.toContain("Apply restarts");
+    const args = preview.accountSwitch.continuation.start.slice(1);
+    const opts = parseRunsOptions(args);
+    expect(() => parseRunsOptions([...args, "--confirm-restart"])).toThrow();
+    expect(() => parseRunsOptions(args.filter((item) => item !== "--expected-operation-id"))).toThrow();
+    const apply = () => collectRunsCommand({ ...f, opts });
+    pending.operationId = intent.operationId = "newer";
+    const stale = await apply();
+    expect(stale.ok).toBe(false);
+    expect(formatRunsCommand(stale)).toContain("The pending switch changed since the preview.");
+    expect(formatRunsCommand(stale)).toContain("Preview: dure runs switch-account ");
+    expect(formatRunsCommand(stale)).not.toContain("--expected-operation-id");
+    pending.operationId = intent.operationId = "pending-home";
+    pending.journalRevision = intent.journalRevision = 2;
+    expect((await apply()).ok).toBe(false);
+    pending.journalRevision = intent.journalRevision = 1;
+    expect(operations(f)).not.toContain("agent_runtime.transition");
+    const kept = await apply();
+    expect(kept.accountSwitch).toMatchObject({ state: "unchanged", execution: "completed", cancels: "home" });
+    expect(formatRunsCommand(kept)).toContain("Canceled the pending switch to home.");
+    const changes = f.requestBackend.mock.calls.filter(([, r]) => r.operation === "agent_runtime.transition");
+    expect(changes).toHaveLength(1);
+    expect(changes[0][1].body).toMatchObject({ expectedSourceRevision: 1, expectedOperationId: pending.operationId,
+      expectedJournalRevision: 1, targetInteractionProfile: mode, targetExecutionProfile: { kind: "provider_default" } });
+    f.runtime.receipt.providerConversationRef = "different";
+    const mismatch = await apply();
+    expect(mismatch.error.code).toBe("account_switch_receipt_mismatch");
+    expect(formatRunsCommand(mismatch)).toContain("See where it stands with dure runs show ");
+  });
+
+  it.each(["native_cli", "structured_protocol"])("previews and confirms a new account over an admitted %s switch", async (mode) => {
+    const { f, lookup, pending, intent, launch } = pendingSwitchFixture(mode);
+    const preview = await collectRunsCommand(f);
+    expect(preview.accountSwitch).toMatchObject({ state: "preview", source: "running", conversationId: "conversation-1" });
+    expect(formatRunsCommand(preview)).toContain("This replaces the pending switch to home.");
+    expect(operations(f)).not.toContain("agent_runtime.transition");
+    const confirm = () => collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
+    intent.operationId = "another";
+    expect((await confirm()).ok).toBe(false);
+    expect(operations(f)).not.toContain("agent_runtime.transition");
+    intent.operationId = pending.operationId;
+    intent.targetLaunchSelection = { ...launch, model: "different" };
+    expect((await confirm()).ok).toBe(false);
+    intent.targetLaunchSelection = launch;
+    const current = await collectRunsCommand({ ...f, opts: { ...f.opts, account: "default", confirmRestart: true } });
+    expect(current.error.message).toContain("The switch to home is still pending.");
+    const environment = mode === "native_cli" ? { HMUX_SESSION_ID: "source-session", HMUX_WORKSPACE_ID: "workspace-1" }
+      : { DURE_AGENT_ID: f.entry.agentId };
+    expect(await collectRunsCommand({ ...f, environment,
+      opts: { ...f.opts, confirmRestart: true, whenIdle: true } }))
+      .toMatchObject({ ok: false, error: { code: "account_switch_waits_for_itself" } });
+    if (mode === "native_cli") {
+      expect(f.requestBackend.mock.calls.find(([, r]) => r.operation === lookup)[1].body)
+        .toEqual({ schemaVersion: 1, sessionId: "source-session", workspaceId: "workspace-1" });
+    }
+    expect((await confirm()).accountSwitch).toMatchObject({ state: "completed", account: "work" });
+    const changes = f.requestBackend.mock.calls.filter(([, r]) => r.operation === "agent_runtime.transition");
+    expect(changes).toHaveLength(1);
+    expect(changes[0][1].body).toMatchObject({ expectedSourceRevision: 1, targetInteractionProfile: mode,
+      targetExecutionProfile: { reference_id: "work", credential_generation: "generation-2" } });
+  });
+
   it("tells a Terminal switch to an account no agent has run on to read the new session before sending", async () => {
     const notice = (f) => "The new session may open on a one-time provider notice; " +
       `check it with dure read ${f.entry.name} before sending.`;
@@ -1989,6 +2081,33 @@ describe("Run account switching", () => {
       "finishes it on its own once that is resolved.");
     expect(text).toContain("Running the switch again is not needed.");
     expect(text).not.toContain("Try again");
+  });
+
+  it("says what an admitted switch waits on when the backend names its new login's check (#2662)", async () => {
+    // A retry of a switch the backend already admitted names the check its
+    // new login failed as the one the switch waits on, and the code alone.
+    const code = "provider_credential_profile_unavailable";
+    const { report, text } = await switchRefused(code, switchAt("admitted"), code,
+      { pendingCheck: "credential_file_untrusted" });
+    expect(report.accountSwitch).toMatchObject({ state: "waiting", execution: "admitted",
+      error: { remoteCode: code, pendingCheck: "credential_file_untrusted" } });
+    expect(text).toContain("The switch to work is under way. It finishes once the account's sign-in file is a " +
+      "private file of the backend's user, not a link.");
+    expect(text).toContain("Running the switch again is not needed.");
+    expect(text).not.toContain("Nothing was");
+    expect(text).not.toContain("Try again");
+    // The backend names the check only for a switch it admitted, so a read
+    // that failed takes its word.
+    const unread = await switchRefused(code, (f) => { throw new Error(`read failed for ${f.entry.agentId}`); }, code,
+      { pendingCheck: "credential_file_untrusted" });
+    expect(unread.report.accountSwitch).toMatchObject({ state: "waiting", execution: "admitted" });
+    expect(unread.text).toContain("The switch to work is under way.");
+    // A check this client doesn't word reads as before.
+    for (const pendingCheck of ["provider_account_login_v9", "toString"]) {
+      const other = await switchRefused(code, switchAt("admitted"), code, { pendingCheck });
+      expect(other.text, pendingCheck).toContain("The login of work can't be used on this backend yet. The switch " +
+        "is under way: Dure finishes it on its own once that is resolved.");
+    }
   });
 
   it("says a switch parked for repair when the read after its refusal shows it so (#2662)", async () => {

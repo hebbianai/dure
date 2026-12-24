@@ -62,6 +62,7 @@ use crate::fixture_executable::write_fixture_executable;
 use convergence::{HANG_DEADLINE, eventually};
 
 mod account_server_tests;
+mod admitted_login_check_tests;
 mod agent_conversation_activity_tests;
 mod agent_conversation_history_tests;
 mod agent_conversation_recovery_tests;
@@ -362,6 +363,7 @@ struct ReplacementLineageRuntime {
 /// A Chat runtime that runs one binding in exactly one Hmux Session
 /// generation, whose launch record may name its relay Session, and whose
 /// provider answers for that binding as `activity` says.
+#[derive(Clone)]
 struct HostingChatRuntime {
     session: WorkflowSessionGenerationV1,
     binding: AgentInteractionBindingV1,
@@ -473,6 +475,21 @@ impl structured_provider_runtime::StructuredProviderRuntime for HostingChatRunti
         _binding: &'a AgentInteractionBindingV1,
     ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
         Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
+    }
+
+    fn live_generation<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
+        'a,
+        Option<workflow_launch::started_hosts::Generation>,
+    > {
+        Box::pin(async move {
+            Ok(self
+                .binding
+                .same_runtime_authority(binding)
+                .then(|| workflow_launch::started_hosts::Generation::of(&self.session)))
+        })
     }
 
     fn hosted_binding<'a>(
@@ -1652,6 +1669,7 @@ async fn fixture_with_source_launch_authority(
         native_recovery_watches: Default::default(),
         host_absences: Default::default(),
         native_limits: Default::default(),
+        limit_moves: Default::default(),
         stable_runtime_requests: Default::default(),
         managed_rehost_recovery_wake: Notify::new(),
         goal_wakeup: Notify::new(),
@@ -1953,6 +1971,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         native_recovery_watches: Default::default(),
         host_absences: Default::default(),
         native_limits: Default::default(),
+        limit_moves: Default::default(),
         stable_runtime_requests: Default::default(),
         managed_rehost_recovery_wake: Notify::new(),
         goal_wakeup: Notify::new(),
@@ -3500,6 +3519,7 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
         target_interaction_profile: AgentInteractionProfileV1::NativeCli,
         expected_source_revision: None,
         expected_operation_id: None,
+        expected_journal_revision: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
         share_conversations: false,
@@ -4255,6 +4275,7 @@ async fn native_transition_converges_a_missing_conversation_from_exact_hmux_iden
             target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
             expected_source_revision: None,
             expected_operation_id: None,
+            expected_journal_revision: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
             only_if_ended: false,
             share_conversations: false,

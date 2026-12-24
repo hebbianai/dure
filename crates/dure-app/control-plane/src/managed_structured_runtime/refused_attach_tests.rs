@@ -207,10 +207,13 @@ async fn a_conversation_whose_new_runtimes_keep_failing_ends_its_session_and_wai
     let fixture = refusing_chat(false).await;
     let session = &fixture.binding.interaction_session_id;
 
-    // Three new runtimes in a row fail to start.
-    assert!(!fixture.manager.start_failed(&fixture.binding).await);
-    assert!(!fixture.manager.start_failed(&fixture.binding).await);
-    assert!(fixture.manager.start_failed(&fixture.binding).await);
+    let failed = |kind| fixture.manager.start_failed(&fixture.binding, kind);
+    assert!(!failed(ErrorKind::LaunchFailed).await);
+    assert!(!failed(ErrorKind::LaunchFailed).await);
+    // A login refusal on Resume must still reach the sign-in check.
+    assert!(!failed(ErrorKind::CredentialUnavailable).await);
+    assert!(!failed(ErrorKind::CredentialStale).await);
+    assert!(failed(ErrorKind::LaunchFailed).await);
 
     let page = match fixture
         .manager
