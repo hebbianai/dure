@@ -1811,14 +1811,15 @@ fn prepare_reviewed_overlay(
         }
     }
 
-    let canonical = create_or_require_owned_directory(
-        &home.join(policy.canonical_directory_name),
-        "canonical provider state",
-        0o700,
-    )?;
     let mut transaction = OverlayTransaction::default();
-    overlay_topology::reserve_reviewed_sources(&canonical, policy)?;
-    entries.publish(&canonical, &account_directory, &mut transaction, &mut fault)?;
+    let canonical = overlay_topology::publish_shared_links(
+        home,
+        &account_directory,
+        policy,
+        entries,
+        &mut transaction,
+        &mut fault,
+    )?;
     let unrefreshed = match refresh_spawn_files(
         home,
         &canonical,

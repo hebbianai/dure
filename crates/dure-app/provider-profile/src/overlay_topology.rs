@@ -2,9 +2,30 @@
 
 use super::{
     FaultInjection, FileGeneration, OverlayPolicy, OverlayTransaction, PublishedPath,
-    ensure_overlay_parent_directories, inspect_canonical_entry, require_canonical_entry,
-    require_owned_real_directory, reviewed_overlay_policy, sync_parent_directory, typed_error,
+    create_or_require_owned_directory, ensure_overlay_parent_directories, inspect_canonical_entry,
+    lock_profile, require_canonical_entry, require_owned_real_directory, reviewed_overlay_policy,
+    sync_parent_directory, typed_error,
 };
+
+/// Publish an account's links to the provider's shared state, for a launch
+/// and for the usage check (#3866). Returns the provider's shared folder.
+pub(super) fn publish_shared_links(
+    home: &Path,
+    account: &Path,
+    policy: &OverlayPolicy,
+    entries: SharedEntries,
+    transaction: &mut OverlayTransaction,
+    fault: &mut FaultInjection,
+) -> Result<PathBuf, String> {
+    let canonical = create_or_require_owned_directory(
+        &home.join(policy.canonical_directory_name),
+        "canonical provider state",
+        0o700,
+    )?;
+    reserve_reviewed_sources(&canonical, policy)?;
+    entries.publish(&canonical, account, transaction, fault)?;
+    Ok(canonical)
+}
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::ErrorKind;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -36,6 +57,58 @@ pub fn check_provider_profile_links(
     };
     let account = require_owned_real_directory(account, "profile directory")?;
     SharedEntries::inspect(home, &account, policy).map(|_| ())
+}
+
+/// Make a registered account's links to the provider's shared state, under
+/// the profile lock, as a launch makes them, and touch nothing else. A
+/// provider that runs in the folder outside a launch, as the usage check's
+/// Codex App Server does, then writes its shared state through them. Without
+/// them it writes copies the folder keeps as its own, and every launch
+/// refuses those (#3866).
+pub(crate) fn link_provider_profile_shared_state(
+    provider: &str,
+    home: &Path,
+    account: &Path,
+) -> Result<(), String> {
+    let Ok(policy) = reviewed_overlay_policy(provider) else {
+        return Ok(());
+    };
+    // Only a provider's folder in an account root, never its own home.
+    let account_root = require_owned_real_directory(
+        account
+            .parent()
+            .filter(|root| root.file_name().is_some_and(|name| name == "accounts"))
+            .ok_or_else(|| {
+                typed_error(
+                    "credential_directory_untrusted",
+                    "profile is outside the provider account root",
+                )
+            })?,
+        "account root",
+    )?;
+    let account = require_owned_real_directory(account, "profile directory")?;
+    let profile_name = account
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| name.starts_with(&format!("{provider}-")))
+        .ok_or_else(|| {
+            typed_error(
+                "credential_directory_untrusted",
+                "profile is outside the provider account root",
+            )
+        })?;
+    let _lock = lock_profile(&account_root, profile_name)?;
+    let entries = SharedEntries::inspect(home, &account, policy)?;
+    let mut transaction = OverlayTransaction::default();
+    publish_shared_links(
+        home,
+        &account,
+        policy,
+        entries,
+        &mut transaction,
+        &mut FaultInjection::default(),
+    )?;
+    transaction.commit()
 }
 
 fn canonical_home(home: &Path, policy: &OverlayPolicy) -> Result<PathBuf, String> {
