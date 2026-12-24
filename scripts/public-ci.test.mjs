@@ -1257,8 +1257,8 @@ describe("public CI workflow wiring", () => {
     // in one part: the first has every package but the control plane.
     expect(packageScripts["app:verify"]).toBe("pnpm app:verify:lints && pnpm app:test");
     const cargoTest = "cargo test --locked --manifest-path crates/dure-app/Cargo.toml";
-    // A program that starts or measures a real backend builds the optimized one of
-    // `cargo build` (#3787); only the library tests, which start none, are too large
+    // A program that starts or measures a real backend builds it optimized, as
+    // `cargo build` does (#3787); only the library tests, which start none, are too large
     // to optimize. Each command names the whole workspace, so that no other crate compiles twice.
     const everyTest = `${cargoTest} --workspace`;
     const hubTests = `${cargoTest} -p dure-provider-transcript --features hub`;

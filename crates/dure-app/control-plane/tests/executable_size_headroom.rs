@@ -5,8 +5,8 @@
 //! the refusal (#1578).
 //!
 //! It measures the backend its own profile builds: with `--profile dev`, as the
-//! gate runs it, the one `cargo build` makes. A plain `cargo test` leaves this
-//! crate unoptimized, and its backend much larger.
+//! gate runs it, one optimized as `cargo build` does. A plain `cargo test`
+//! leaves this crate unoptimized, and its backend much larger.
 
 use std::io::Write;
 
