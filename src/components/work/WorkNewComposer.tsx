@@ -168,11 +168,13 @@ function NewComposer({
 		input.current?.focus();
 		attachments.take(files);
 	});
+	// Keep the meter’s warning even on a backend without account previews.
+	const blocked = state.offline || (state.limited && (!state.choices.accountId || Boolean(state.choices.cloud)));
+	const cannotStart = !state.attempt && (Boolean(problem) || blocked || state.environments?.loading);
 	const submit = async () => {
 		const current = draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT);
 		if (
-			(!state.attempt &&
-				(Boolean(problem) || state.limited || state.offline || state.environments?.loading)) ||
+			cannotStart ||
 			current.sending ||
 			folderOpen ||
 			(!shown.body.trim() && !shown.files.length) ||
@@ -189,7 +191,7 @@ function NewComposer({
 		checked.current = attempt.requestId;
 		await sendAttempt(
 			attempt,
-			Boolean(state.attempt && (state.limited || state.offline)),
+			Boolean(state.attempt && blocked),
 		);
 	};
 	const sendAttempt = async (
@@ -522,8 +524,7 @@ function NewComposer({
 									: undefined
 						}
 						disabled={
-							(!state.attempt &&
-								(Boolean(problem) || state.limited || state.offline || state.environments?.loading)) ||
+							cannotStart ||
 							draft.sending ||
 							(!shown.body.trim() && !shown.files.length)
 						}

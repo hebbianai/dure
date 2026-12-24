@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	describeLaunchAccount,
-	launchAccountMessage,
-	launchAccountWarning,
+	launchAccountNote,
 } from "./launchAccountNotice";
 import { momentLabel } from "@/lib/ui/moment";
 import { t } from "@/lib/i18n";
@@ -24,7 +23,7 @@ describe("the account in New's start confirmation", () => {
 			"codex",
 			accounts,
 		);
-		const line = launchAccountMessage(account);
+		const line = launchAccountNote(account, false, false).text;
 		expect(line).toContain(
 			t("work.new.modelLimited", {
 				selected: "Work",
@@ -45,12 +44,16 @@ describe("the account in New's start confirmation", () => {
 				"codex",
 				accounts,
 			);
-			const line = launchAccountMessage(account);
+			const line = launchAccountNote(account, false, false).text;
 			expect(line).toContain(t("work.new.fiveHourLimit"));
-			expect(launchAccountWarning(account)).toBe(
+			expect(launchAccountNote(account, false, false).warning).toBe(
 				alternative ? undefined : t("work.new.accountFirstReply"),
 			);
-			expect(account.suggestion).toEqual(
+			expect(launchAccountNote(account, true, false).warning).toBeUndefined();
+			expect(launchAccountNote(account, false, true)).toEqual({
+				text: t("work.new.accountSwitched", { chosen: "Work" }),
+			});
+			expect(launchAccountNote(account, false, false).suggestion).toEqual(
 				alternative ? { from: "work", id: "home", name: "Home" } : undefined,
 			);
 			expect(line).toContain(
@@ -92,7 +95,7 @@ describe("the account in New's start confirmation", () => {
 			same,
 		);
 		expect(account).toMatchObject({ selected: "work", chosen: "home" });
-		expect(launchAccountMessage(account)).toBe(
+		expect(launchAccountNote(account, false, false).text).toBe(
 			t("work.new.accountReplay", { chosen: "home" }),
 		);
 	});

@@ -101,13 +101,19 @@ export function describeLaunchAccount(
 	};
 }
 
-export function launchAccountWarning({ notice, selected, chosen, suggestion }: LaunchAccountNotice) {
-	return notice.reason === "limit" && selected === chosen && !suggestion
-		? t("work.new.accountFirstReply")
-		: undefined;
+export function launchAccountNote(account: LaunchAccountNotice, replied: boolean, expired: boolean) {
+	const { notice, selected, chosen, suggestion } = account;
+	if (expired) return { text: t("work.new.accountSwitched", { chosen }) };
+	return {
+		text: launchAccountMessage(account),
+		suggestion,
+		warning: !replied && notice.reason === "limit" && selected === chosen && !suggestion
+			? t("work.new.accountFirstReply")
+			: undefined,
+	};
 }
 
-export function launchAccountMessage({
+function launchAccountMessage({
 	notice,
 	selected,
 	chosen,

@@ -173,8 +173,7 @@ export function useWorkNew(observe = true) {
 		!backend.profileId;
 	return {
 		weeklyPercent: weeklyPercent < 0 ? null : weeklyPercent,
-		// Registered launches can change accounts or warn in the start preview.
-		limited: limited && (!choices.accountId || Boolean(choices.cloud)),
+		limited,
 		offline,
 		...state,
 		activeSpaceId,
