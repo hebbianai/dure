@@ -1166,7 +1166,7 @@ describe("Run account switching", () => {
   function pendingSwitchFixture(mode) {
     const f = accountFixture("claude", "local", mode);
     const lookup = "agent_runtime.native_session.resolve.v1";
-    f.backend.profile.expected = { capabilities: [lookup] };
+    f.backend.profile.expected = { capabilities: [lookup, "agent_runtime.transition.keep_current_login.v1"] };
     const pending = { schemaVersion: 1, state: "transitioning", agentId: f.entry.agentId,
       projectionContext: f.runtime.projectionContext, operationId: "pending-home", stage: "admitted", journalRevision: 1,
       providerConversationRef: "conversation-1", targetInteractionProfile: mode,
@@ -1217,10 +1217,30 @@ describe("Run account switching", () => {
     expect(changes).toHaveLength(1);
     expect(changes[0][1].body).toMatchObject({ expectedSourceRevision: 1, expectedOperationId: pending.operationId,
       expectedJournalRevision: 1, targetInteractionProfile: mode, targetExecutionProfile: { kind: "provider_default" } });
+    // Only a backend that says it keeps the login gets the request.
+    expect(changes[0][1].requiredCapabilities).toEqual(["agent_runtime.transition",
+      "agent_runtime.transition.keep_current_login.v1"]);
     f.runtime.receipt.providerConversationRef = "different";
     const mismatch = await apply();
     expect(mismatch.error.code).toBe("account_switch_receipt_mismatch");
     expect(formatRunsCommand(mismatch)).toContain("See where it stands with dure runs show ");
+  });
+
+  it("says a backend that predates keeping the current login needs an update, and sends nothing", async () => {
+    const { f } = pendingSwitchFixture("native_cli");
+    const preview = await collectRunsCommand({ ...f, opts: { ...f.opts, account: "default" } });
+    const opts = parseRunsOptions(preview.accountSwitch.continuation.start.slice(1));
+    f.backend.profile.expected.capabilities = ["agent_runtime.native_session.resolve.v1"];
+    for (const report of [await collectRunsCommand({ ...f, opts: { ...f.opts, account: "default" } }),
+      await collectRunsCommand({ ...f, opts })]) {
+      expect(report.ok).toBe(false);
+      const text = formatRunsCommand(report);
+      expect(text).toContain(`Backend ${f.backend.profile.id} is too old to keep the current login while a switch waits.`);
+      expect(text).toContain("The switch to home is still pending.");
+      expect(text).not.toContain("Apply:");
+      expect(text).not.toContain("This cancels");
+    }
+    expect(operations(f)).not.toContain("agent_runtime.transition");
   });
 
   it.each(["native_cli", "structured_protocol"])("previews and confirms a new account over an admitted %s switch", async (mode) => {

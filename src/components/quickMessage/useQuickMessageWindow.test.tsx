@@ -49,11 +49,19 @@ const state = (more: Partial<QuickMessageState> = {}): QuickMessageState => {
 };
 
 let visibility: DocumentVisibilityState = "visible";
-async function becomes(next: DocumentVisibilityState) {
+/** Only the page is told that it is seen or not. */
+async function isSeen(next: DocumentVisibilityState) {
 	visibility = next;
 	await act(async () => {
 		document.dispatchEvent(new Event("visibilitychange"));
 	});
+	await settleQuickWindow();
+}
+/** The box shows or hides: on macOS the native side says that it hid. */
+async function becomes(next: DocumentVisibilityState) {
+	await isSeen(next);
+	if (next === "visible") return;
+	await act(async () => quickWindow.hidden?.());
 	await settleQuickWindow();
 }
 
@@ -326,6 +334,88 @@ describe("on macOS, the native side says where the person is, not the box's wind
 		await settleQuickWindow();
 		await answerQuickWindow(state());
 		expect(quickWindow.hide).not.toHaveBeenCalled();
+	});
+});
+
+describe("on macOS, a box that another window covers whole is shown all the same (#3098)", () => {
+	// The page is told that it is not seen, as under the box's own file window.
+	beforeEach(() => setDesktopPlatform("macos"));
+
+	const picker = () => document.querySelector('input[type="file"]') as HTMLInputElement;
+	const openings = () => quickWindow.told.flatMap((intent) => (intent.kind === "opened" ? [intent.opening] : []));
+	const notes = { name: "notes.txt", type: "text/plain", size: 2, arrayBuffer: async () => new Uint8Array([1, 2]).buffer };
+	async function underItsFileWindow() {
+		await shownInFront();
+		fireEvent.change(field(), { target: { value: "See these" } });
+		fireEvent.click(screen.getByRole("button", { name: t("team.composer.attach") }));
+		await isSeen("hidden");
+	}
+	async function choose() {
+		await act(async () => {
+			fireEvent.change(picker(), { target: { files: [notes] } });
+		});
+		await settleQuickWindow();
+	}
+
+	it("takes the file that is chosen before its page is seen again, in the same showing", async () => {
+		await underItsFileWindow();
+		await choose();
+		await isSeen("visible");
+		expect(quickAsks().filter((ask) => ask.kind === "attach")).toEqual([
+			expect.objectContaining({ files: [expect.objectContaining({ fileName: "notes.txt" })] }),
+		]);
+		expect(screen.getByText("notes.txt")).toBeTruthy();
+		expect(new Set(openings())).toEqual(new Set([1]));
+		expect(kinds()).not.toContain("closed");
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		await becomes("hidden");
+		expect(kinds()[kinds().length - 1]).toBe("closed");
+	});
+
+	it("takes it also where a key reached the page before the file window did", async () => {
+		await shownInFront();
+		fireEvent.click(screen.getByRole("button", { name: t("team.composer.attach") }));
+		fireEvent.keyDown(field(), { key: "n" });
+		await isSeen("hidden");
+		await choose();
+		expect(quickAsks().map((ask) => ask.kind)).toEqual(["attach"]);
+	});
+
+	it("says it closed once the native side hid it under that window, its words first, and shows anew after", async () => {
+		await underItsFileWindow();
+		// The page hears no more of the hiding itself: it was not seen before.
+		fireEvent(picker(), new Event("cancel", { bubbles: true }));
+		await act(async () => quickWindow.hidden?.());
+		await settleQuickWindow();
+		expect(kinds().slice(-2)).toEqual(["write", "closed"]);
+		await choose();
+		expect(quickAsks().map((ask) => ask.kind)).toEqual(["write"]);
+		await isSeen("visible");
+		expect(Math.max(...openings())).toBe(2);
+	});
+
+	it("says it closed where the native side said that it hid before the page thought it shown", async () => {
+		await shownInFront();
+		await becomes("hidden");
+		// The page is told late that it was seen, then that it is not.
+		await isSeen("visible");
+		expect(kinds()[kinds().length - 1]).toBe("opened");
+		quickWindow.personIn = undefined;
+		await isSeen("hidden");
+		expect(kinds()[kinds().length - 1]).toBe("closed");
+	});
+
+	it("is shown when it hid and shows again before its page is told that it is not seen", async () => {
+		await shownInFront();
+		await act(async () => {
+			quickWindow.hidden?.();
+			quickWindow.shown?.();
+		});
+		await isSeen("hidden");
+		await isSeen("visible");
+		expect(Math.max(...openings())).toBe(2);
+		expect(kinds().filter((kind) => kind === "closed")).toHaveLength(1);
+		expect(kinds()[kinds().length - 1]).toBe("opened");
 	});
 });
 

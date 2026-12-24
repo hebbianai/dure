@@ -114,12 +114,13 @@ function sentWithItsFile(): number {
 	return sent?.kind === "send" ? sent.seq : 0;
 }
 
-/** The box's page is hidden, or shown again, as when its window is. */
+/** The box hides, or shows again: on macOS the native side says that it hid. */
 let visibility: DocumentVisibilityState = "visible";
 async function becomes(next: DocumentVisibilityState) {
 	visibility = next;
 	await act(async () => {
 		document.dispatchEvent(new Event("visibilitychange"));
+		if (next === "hidden") quickWindow.hidden?.();
 	});
 	await settleQuickWindow();
 }

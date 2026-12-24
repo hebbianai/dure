@@ -18,6 +18,7 @@ import {
 	readQuickPictureOf,
 } from "@/lib/quickMessage/quickMessagePicture";
 import {
+	QUICK_MESSAGE_HIDDEN_EVENT,
 	QUICK_MESSAGE_IN_BOX_EVENT,
 	QUICK_MESSAGE_INTENT_EVENT,
 	QUICK_MESSAGE_SHOWN_EVENT,
@@ -187,6 +188,22 @@ export function onQuickMessageState(heard: (state: QuickMessageState) => void): 
 /** In the box: calls `shown` each time the native side shows it. */
 export function onQuickMessageShown(shown: () => void): Promise<() => void> {
 	return listenWhenReady<unknown>(QUICK_MESSAGE_SHOWN_EVENT, () => shown());
+}
+
+/** In the box, on macOS: calls `hidden` each time the native side hid it. */
+export function onQuickMessageHidden(hidden: () => void): Promise<() => void> {
+	return listenWhenReady<unknown>(QUICK_MESSAGE_HIDDEN_EVENT, () => hidden());
+}
+
+/** Whether the box is on screen, as the native side has it. One that does
+ * not say counts as on screen. From the box only. */
+export async function quickMessageOnScreen(): Promise<boolean> {
+	try {
+		return (await invoke<unknown>("quick_message_in_box")) !== null;
+	} catch (error) {
+		console.warn("[quick-message] could not learn whether the box is on screen", error);
+		return true;
+	}
 }
 
 /** In the box, on macOS: calls `heard` each time the native side says the

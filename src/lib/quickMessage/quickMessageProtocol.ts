@@ -15,6 +15,9 @@ export const QUICK_MESSAGE_STATE_EVENT = "quick-message:state";
 export const QUICK_MESSAGE_INTENT_EVENT = "quick-message:intent";
 /** The native side to the box: it was shown, by its shortcut or by the app. */
 export const QUICK_MESSAGE_SHOWN_EVENT = "quick-message:shown";
+/** The native side to the box, on macOS: it hid. There a page is told that it
+ * is not seen while its window is only covered. */
+export const QUICK_MESSAGE_HIDDEN_EVENT = "quick-message:hidden";
 /** The native side to the box, on macOS: the person came into it or left
  * it. There the box's window is a panel, whose own word on the focus is not
  * to be relied on. */

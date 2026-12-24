@@ -2,6 +2,7 @@ use super::managed_create::advance_managed_create as execute_managed_create_adva
 use super::managed_create_timing::ManagedCreateTiming;
 use super::{validate_identifier, HmuxManager, ManagedCreateSummary};
 use crate::managed_create_resolution::ManagedCreateAdvanceCommandResolution;
+use dure_provider_adapter::ManagedInput;
 use hmux_client::{
     ManagedCreateRequest, ProviderConversationIdentitySeed, ProviderStateEnvironment,
     MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION,
@@ -111,33 +112,34 @@ fn prepare_for_runtime(
             prompt,
         )
     });
-    let stdin_prefix = match launch_prompt
-        .and_then(|_| dure_provider_adapter::native_provider_stdin_prefix(&provider_id))
-    {
-        Some(prefix) => {
+    let route = launch_prompt.and_then(|_| ManagedInput::for_provider(&provider_id));
+    let private = match route {
+        Some(input) => {
             let caps = runtime
                 .ok_or("Missing managed launch runtime")?
                 .capabilities()?;
-            if !caps
-                .iter()
-                .any(|cap| cap == hmux_runtime_contract::MANAGED_CREATE_CAPABILITY)
-            {
-                return Err("Missing managed create capability".into());
-            }
-            caps.iter()
-                .any(|cap| cap == hmux_runtime_contract::MANAGED_CREATE_PRIVATE_INPUT_CAPABILITY)
-                .then_some(prefix)
+            input.negotiate(|name| caps.iter().any(|cap| cap == name))?
         }
         None => None,
     };
-    if replace_current && stdin_prefix.is_some() {
+    if replace_current && private.is_some() {
         return Err("Private launch input cannot be used for managed replacement".into());
     }
+    let (command, prefix) = match (route, launch_prompt) {
+        (Some(_), Some(prompt)) => crate::managed_provider_launch::negotiated_command(
+            &provider_id,
+            permission_mode,
+            conversation_id.as_deref(),
+            prompt,
+            private,
+        )?,
+        _ => (command, &[][..]),
+    };
     let launch_command = crate::managed_hooks::prepare_managed_exec_with_prefix(
         &provider_id,
         &command,
         &exec_context,
-        stdin_prefix.unwrap_or_default(),
+        prefix,
     )?;
     let shell = std::env::var_os("SHELL")
         .filter(|value| !value.is_empty())
@@ -165,10 +167,14 @@ fn prepare_for_runtime(
     };
     let base_command = launch_command.clone().into_command_template(&shell);
     let (request, initial_prompt_accepted) = match launch_prompt {
-        Some(prompt) if stdin_prefix.is_some() => (
+        Some(prompt) if private.is_some() => (
             create_request(base_command)
                 .and_then(|request| request.with_private_input(prompt.to_owned()))
                 .map_err(|error| error.to_string())?,
+            true,
+        ),
+        Some(_) if route.is_some() => (
+            create_request(base_command).map_err(|error| error.to_string())?,
             true,
         ),
         other => match other.map(|prompt| {
@@ -278,7 +284,7 @@ impl HmuxManager {
         let build = launch
             .initial_prompt
             .as_ref()
-            .and_then(|_| dure_provider_adapter::native_provider_stdin_prefix(&launch.provider_id))
+            .and_then(|_| ManagedInput::for_provider(&launch.provider_id))
             .map(|_| super::runtime::ensure_current_build(app))
             .transpose()?;
         let prepared = prepare_for_runtime(launch, build.as_ref())?;

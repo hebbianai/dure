@@ -39,6 +39,7 @@ set -eu
 test -t 0
 cat <&3 >> first
 /bin/sh -c 'cat <&3 > second'
+cat /dev/fd/3 > reopened
 touch complete
 exec sleep 45
 "#
@@ -48,6 +49,11 @@ exec sleep 45
         80,
     )
     .unwrap();
+    assert!(
+        base.clone()
+            .with_private_input(format!("{input}x"))
+            .is_err()
+    );
     let request = base.clone().with_private_input(input.clone()).unwrap();
     let creator =
         ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime")).with_discovery_root(&root);
@@ -72,5 +78,6 @@ exec sleep 45
     stop_ready_managed_test_sessions(&root, &cwd);
     assert_eq!(fs::read_to_string(cwd.join("first")).unwrap(), input);
     assert_eq!(fs::read(cwd.join("second")).unwrap(), b"");
+    assert_eq!(fs::read(cwd.join("reopened")).unwrap(), b"");
     assert_marker_absent(&root, marker.as_bytes());
 }

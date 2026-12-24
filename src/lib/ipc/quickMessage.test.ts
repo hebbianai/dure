@@ -23,6 +23,7 @@ import {
 	onQuickMessageShortcutState,
 	type QuickMessageShortcutState,
 	quickMessageHide,
+	quickMessageOnScreen,
 	quickMessagePicture,
 	quickMessageShortcutSet,
 	quickMessageShortcutState,
@@ -85,6 +86,18 @@ describe("quickMessageHide", () => {
 			["quick_message_hide", { handedOver: false }],
 			["quick_message_hide", { handedOver: true }],
 		]);
+	});
+});
+
+describe("quickMessageOnScreen", () => {
+	it("is no only where the native side says the box is not on screen", async () => {
+		mocks.invoke.mockResolvedValueOnce(null);
+		expect(await quickMessageOnScreen()).toBe(false);
+		mocks.invoke.mockResolvedValueOnce(false);
+		expect(await quickMessageOnScreen()).toBe(true);
+		mocks.invoke.mockRejectedValueOnce(new Error("ipc unreachable"));
+		expect(await quickMessageOnScreen()).toBe(true);
+		expect(mocks.invoke.mock.calls.map(([command]) => command)).toEqual(Array(3).fill("quick_message_in_box"));
 	});
 });
 

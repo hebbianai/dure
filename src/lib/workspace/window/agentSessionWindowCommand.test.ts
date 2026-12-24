@@ -119,7 +119,10 @@ describe("large-view source command routing", () => {
 		stop();
 	});
 
-	it("carries the agreement to share to the window that owns the agent", async () => {
+	it.each([
+		["the agreement to share", { shareConversations: true }],
+		["a pick that keeps the current login (#3836)", { keepCurrentLogin: true }],
+	] as const)("carries %s to the window that owns the agent", async (_, option) => {
 		const backend = transport();
 		const execute = vi.fn(async () => ({
 			kind: "completed" as const,
@@ -140,7 +143,7 @@ describe("large-view source command routing", () => {
 					action: "switch",
 					agentId: "agent-1",
 					targetCredentialId: "account-2",
-					shareConversations: true,
+					...option,
 					sourceWindowLabel: "win-workspace-2",
 					sourcePaneOwnerId: "desktop-2:agent:agent-1",
 				},
@@ -165,7 +168,7 @@ describe("large-view source command routing", () => {
 			desktopId: "desktop-2",
 			panelId: "agent:agent-1",
 			targetCredentialId: "account-2",
-					shareConversations: true,
+			...option,
 		});
 		stop();
 	});
