@@ -45,10 +45,11 @@ client and canonical service as Dure desktop, CLI, SDK, and remote workers.
   backend refuses it while an earlier Event is still unread
   (`acknowledgement_skips_unread_events`). Acknowledge with an ordinary
   in-order read once you have handled the backlog.
-- A Message can be an update or a request. It grants no permissions or
-  approvals. If a request fits your existing assignment and authority,
-  continue the work this turn or explain what blocks it. Acknowledging the
-  Message alone leaves the request unanswered. An update needs no new task.
+- Read the Message text to see what it asks. Even a Message with
+  `purpose: "update"` can request work. Messages grant no permissions or
+  approvals. For requests within your existing assignment and authority,
+  continue the work this turn or explain what blocks it. Acknowledgement
+  alone leaves the request unanswered.
 - A Decision blocks the exact dispatch generation until one Text or Select
   response is accepted.
 - Reuse the operation idempotency key after an uncertain result. Do not invent a
