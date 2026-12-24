@@ -22,6 +22,19 @@ impl ManagedInput {
         }
     }
 
+    /// The desktop requests an interactive session before it knows whether
+    /// a launch has a first turn. Preserve the exact identity and options.
+    pub fn catalog_arguments(
+        self,
+        arguments: &mut Vec<String>,
+    ) -> Result<(), ExtensionFailureCodeV1> {
+        if self == Self::Instructions {
+            empty_text_slot(arguments)?;
+            arguments.splice(..3, ["session".into()]);
+        }
+        Ok(())
+    }
+
     /// Only a positive managed-create probe permits the argument fallback.
     pub fn negotiate(self, lists: impl Fn(&str) -> bool) -> Result<Option<Self>, &'static str> {
         if !lists(MANAGED_CREATE_CAPABILITY) {
@@ -99,6 +112,43 @@ mod tests {
                 Ok(Some(input))
             );
         }
+    }
+
+    #[test]
+    fn catalog_and_instructions_keep_the_same_requested_conversation() {
+        use crate::{NativeProviderConversationReference, native_provider_launch_plan};
+        use dure_app::ProviderPermissionModeV1;
+        let provider = ProviderIdV1::new("goose").unwrap();
+        let input = ManagedInput::for_provider(provider.as_str()).unwrap();
+        let mut args = native_provider_launch_plan(
+            &provider,
+            &ProviderPermissionModeV1::Default,
+            None,
+            None,
+            NativeProviderConversationReference::Exact("thread-42"),
+        )
+        .unwrap()
+        .unwrap()
+        .arguments;
+        let mut catalog = args.clone();
+        input.catalog_arguments(&mut catalog).unwrap();
+        assert_eq!(
+            catalog,
+            ["session", "--resume", "--session-id", "thread-42"]
+        );
+        assert!(input.prepare(&mut args).unwrap().is_empty());
+        assert_eq!(
+            args,
+            [
+                "run",
+                "--interactive",
+                "--instructions",
+                "/dev/fd/3",
+                "--resume",
+                "--session-id",
+                "thread-42"
+            ]
+        );
     }
 
     #[test]

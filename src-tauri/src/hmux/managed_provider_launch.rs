@@ -200,7 +200,19 @@ pub(crate) fn reviewed_plan_matching_command(
         Some(conversation_id) => exact_plan(provider_id, permission_mode, conversation_id),
         None => fresh_plan(provider_id, permission_mode),
     }?;
-    (command(&plan) == requested_command).then_some(plan)
+    if command(&plan) == requested_command {
+        return Some(plan);
+    }
+    #[cfg(unix)]
+    {
+        let input = dure_provider_adapter::ManagedInput::for_provider(provider_id)?;
+        let mut catalog = plan.clone();
+        input.catalog_arguments(&mut catalog.arguments).ok()?;
+        if command(&catalog) == requested_command {
+            return Some(plan);
+        }
+    }
+    None
 }
 
 #[cfg(any(not(windows), test))]
@@ -354,6 +366,31 @@ mod tests {
             &qwen_command,
             "ship it",
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn desktop_session_accepts_a_brief_only_for_the_reviewed_command() {
+        for (id, requested) in [
+            (None, "goose session"),
+            (
+                Some("thread-42"),
+                "goose session --resume --session-id thread-42",
+            ),
+        ] {
+            let accepts = |command| {
+                reviewed_command_accepts_launch_prompt(
+                    "goose",
+                    PermissionMode::Default,
+                    id,
+                    command,
+                    "task brief",
+                )
+            };
+            assert!(accepts(requested));
+            assert!(!accepts(&format!("{requested} --custom")));
+            assert!(!accepts("goose session --resume --session-id other"));
+        }
     }
 
     #[test]
