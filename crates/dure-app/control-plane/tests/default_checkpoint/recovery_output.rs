@@ -54,58 +54,73 @@ pub(super) fn output_with_recovery(command: &mut Command) -> Output {
 
 /// Runs `command`, and once more when it is `recovering`: a request racing a
 /// backend generation switch legitimately sees that receipt once. The one retry
-/// counts from the first run that `reached` what the test breaks. A machine can
-/// be slower than the CLI waits for the backend it started, and then a run ends
-/// before that (#3848).
+/// counts from the first run that `reached` what the test breaks.
 pub(super) fn output_with_recovery_from(
     command: &mut Command,
     reached: impl Fn() -> bool,
 ) -> Output {
+    let output = output_past_slow_start(command, reached);
+    if is_recovering_output(&output) {
+        wait_for_started_backends(command);
+        command.output().unwrap()
+    } else {
+        output
+    }
+}
+
+/// What `command` came to once its backend had started. On a slow machine the
+/// CLI is `recovering` when it stops waiting for the backend it started, before
+/// it `reached` what the test is about (#3848). Only then is it run again.
+pub(super) fn output_past_slow_start(command: &mut Command, reached: impl Fn() -> bool) -> Output {
     let deadline = Instant::now() + START_LIMIT;
     loop {
+        let started = Instant::now();
         let output = command.output().unwrap();
-        if !is_recovering_output(&output) {
+        // The backend may have got ready just as the CLI gave up on it.
+        let outlasted =
+            backend_is_starting(command) || started.elapsed() >= Duration::from_secs(15);
+        if !is_recovering_output(&output) || reached() || !outlasted {
             return output;
-        }
-        wait_for_started_backends(command);
-        if reached() {
-            return command.output().unwrap();
         }
         assert!(
             Instant::now() < deadline,
-            "it never got as far as the test needs: {output:?}"
+            "its backend never started in time: {output:?}"
         );
+        wait_for_started_backends(command);
     }
 }
 
 /// Only a backend that hangs takes this long to start.
 const START_LIMIT: Duration = Duration::from_secs(120);
 
-/// Waits until no backend that `command` started is still on its way: each one
-/// has published its descriptor, or is gone.
 fn wait_for_started_backends(command: &Command) {
+    until(START_LIMIT, "the backend's start", || {
+        (!backend_is_starting(command)).then_some(())
+    });
+}
+
+/// Whether a backend of `command`'s home runs and has not published its
+/// descriptor yet.
+fn backend_is_starting(command: &Command) -> bool {
     let home = command
         .get_envs()
         .find_map(|(name, value)| (name == "DURE_HOME").then_some(value?));
     let Some(home) = home else {
-        return;
+        return false;
     };
     let serve = format!(" serve --home {} ", home.to_str().unwrap());
-    until(START_LIMIT, "the backend's start", || {
-        // Listed first: one that publishes in between is then seen as ready.
-        let listed = Command::new("ps")
-            .args(["-A", "-ww", "-o", "pid=,args="])
-            .output()
-            .unwrap();
-        assert!(listed.status.success(), "{listed:?}");
-        let ready = published_processes(Path::new(home));
-        String::from_utf8_lossy(&listed.stdout)
-            .lines()
-            .filter(|line| line.contains(&serve))
-            .filter_map(|line| line.split_whitespace().next()?.parse().ok())
-            .all(|pid: i32| ready.contains(&pid))
-            .then_some(())
-    });
+    // Listed first: one that publishes in between is then seen as ready.
+    let listed = Command::new("ps")
+        .args(["-A", "-ww", "-o", "pid=,args="])
+        .output()
+        .unwrap();
+    assert!(listed.status.success(), "{listed:?}");
+    let ready = published_processes(Path::new(home));
+    String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .filter(|line| line.contains(&serve))
+        .filter_map(|line| line.split_whitespace().next()?.parse::<i32>().ok())
+        .any(|pid| !ready.contains(&pid))
 }
 
 /// The processes that the descriptors in `home` name, staged ones too.
