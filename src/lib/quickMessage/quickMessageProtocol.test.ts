@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+	QUICK_MESSAGE_HIDDEN_EVENT,
 	QUICK_MESSAGE_IN_BOX_EVENT,
 	type QuickMessageIntent,
 	type QuickMessageState,
@@ -134,6 +135,12 @@ describe("readQuickMessageState", () => {
 		]) {
 			expect(readQuickMessageState(bad)).toBeUndefined();
 		}
+	});
+});
+
+describe("QUICK_MESSAGE_HIDDEN_EVENT", () => {
+	it("is the name the native side says it by", () => {
+		expect(QUICK_MESSAGE_HIDDEN_EVENT).toBe("quick-message:hidden");
 	});
 });
 
