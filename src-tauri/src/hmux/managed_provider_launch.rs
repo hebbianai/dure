@@ -148,6 +148,15 @@ pub(crate) fn reviewed_command_accepts_launch_prompt(
     requested_command: &str,
     initial_prompt: &str,
 ) -> bool {
+    let Ok(provider) = ProviderIdV1::new(provider_id) else {
+        return false;
+    };
+    if dure_provider_adapter::NativeProviderLaunch::Managed
+        .prompt_target(&provider, conversation_id)
+        != Some(dure_app::AgentProviderPromptTargetV1::LaunchArgument)
+    {
+        return false;
+    }
     reviewed_create_plan(
         provider_id,
         permission_mode,
@@ -299,6 +308,29 @@ mod tests {
                 "custom command must remain on the legacy shell path: {changed}"
             );
         }
+    }
+
+    #[test]
+    fn only_direct_launches_use_the_interactive_argument_without_a_startup_hook() {
+        let qwen_command = fresh_command("qwen-code", PermissionMode::Default).unwrap();
+        assert!(
+            reviewed_create_plan(
+                "qwen-code",
+                PermissionMode::Default,
+                None,
+                &qwen_command,
+                Some("ship it"),
+            )
+            .unwrap()
+            .1
+        );
+        assert!(!reviewed_command_accepts_launch_prompt(
+            "qwen-code",
+            PermissionMode::Default,
+            None,
+            &qwen_command,
+            "ship it",
+        ));
     }
 
     #[test]
