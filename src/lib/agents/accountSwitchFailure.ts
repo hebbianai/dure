@@ -8,7 +8,10 @@ import {
 	agentRuntimeRepair,
 	presentAgentRuntimeRepair,
 } from "@/lib/agents/agentRuntimeRepair";
-import { accountCheckWords } from "@/lib/agents/ownLoginCause";
+import {
+	accountCheckWords,
+	pendingLoginWords,
+} from "@/lib/agents/ownLoginCause";
 import { listOf, t } from "@/lib/i18n";
 import {
 	createDureAgentRuntimeClient,
@@ -29,6 +32,8 @@ import {
 
 /** The agent stopped for the switch, which then could not be finished. */
 const PARKED = "agent_runtime_repair_required";
+/** A switch the backend admitted waits on a check of the new account's folder. */
+const UNDER_WAY = "account_switch_under_way";
 /** The backend predates sharing; the code `dure` uses for it too. */
 const BACKEND_OUTDATED = "account_switch_backend_outdated";
 /** Checks of the new account's folder its own entries fail: the switch's
@@ -106,6 +111,14 @@ export function isSharingNotAgreed(failure: unknown): boolean {
 			? failure.code
 			: WORDED.exec(textOf(failure))?.[1];
 	return code === SHARING_NOT_AGREED;
+}
+
+/** Whether a switch is under way and waits on a check of the new account's
+ * folder: not a failure to show as one, since it finishes by itself (#2662). */
+export function isSwitchUnderWay(failure: unknown): boolean {
+	return failure instanceof AccountSwitchFailure
+		? failure.code === UNDER_WAY
+		: WORDED.exec(textOf(failure))?.[1] === UNDER_WAY;
 }
 
 /** Whether the agent stopped for a switch that then was not finished. */
@@ -238,6 +251,24 @@ export async function accountSwitchFailure(
 	error: unknown,
 	client: typeof createDureAgentRuntimeClient = createDureAgentRuntimeClient,
 ): Promise<unknown> {
+	// A switch the backend already admitted names the check of the new
+	// account's folder it waits on beside the code: it is under way and
+	// finishes by itself once that passes, so it neither changed nothing nor
+	// needs another try (#2662).
+	const pending =
+		error instanceof DureBackendRequestError &&
+		!(error instanceof DureAgentRuntimeChangeRefusal)
+			? pendingLoginWords(error.code, error.details?.pendingCheck)
+			: undefined;
+	if (pending && error instanceof DureBackendRequestError)
+		return new AccountSwitchFailure(
+			UNDER_WAY,
+			t("agents.accountSwitch.underWay", {
+				account: accountName(targetCredentialId),
+				pending,
+			}),
+			error,
+		);
 	// The login the switch would start on can't be used, also read anew, and
 	// nothing changed, as the read after the refusal found (#2662). The check
 	// of the new account's folder it failed, which the backend names beside

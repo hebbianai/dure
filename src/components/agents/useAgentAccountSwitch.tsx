@@ -16,6 +16,7 @@ import {
 	accountSwitchFailureSentence,
 	isParkedSwitch,
 	isSharingNotAgreed,
+	isSwitchUnderWay,
 } from "@/lib/agents/accountSwitchFailure";
 import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
@@ -125,6 +126,11 @@ export function useAgentAccountSwitch({
 			: runtimeOwnerKey;
 	const [accountFailure, setAccountFailure] =
 		useRuntimeOwnedValue<string>(sessionKey);
+	// The account a switch the backend already admitted waits for, while
+	// the failure says it is under way (#2662).
+	const [waitingAccount, setWaitingAccount] = useRuntimeOwnedValue<{
+		accountId: string | null;
+	}>(sessionKey);
 	const [remoteRecoveryAccount, setRemoteRecoveryAccount] =
 		useRuntimeOwnedValue<AccountProfile>(runtimeOwnerKey);
 
@@ -183,6 +189,12 @@ export function useAgentAccountSwitch({
 	// Say why it was blocked: waiting for the first message and a conflict the
 	// user must resolve are different states.
 	const reportAccountFailure = (error: unknown) => {
+		// A switch under way keeps its code, which the switcher reads as a
+		// waiting switch rather than a failed one (#2662).
+		if (isSwitchUnderWay(error)) {
+			setAccountFailure(error instanceof Error ? error.message : String(error));
+			return;
+		}
 		const worded = accountSwitchFailureSentence(error);
 		if (worded) {
 			setAccountFailure(worded);
@@ -273,7 +285,10 @@ export function useAgentAccountSwitch({
 					setBusyChat({ accountId, revision: error.expectedSourceRevision, agreed });
 					return;
 				}
-				if (agreed) {
+				// A switch under way finishes by itself: the sharing dialog that
+				// asked for it closes, and the switcher says what it waits on.
+				if (agreed && isSwitchUnderWay(error)) setSharing(undefined);
+				else if (agreed) {
 					// Said where the person is looking, and where they can try again.
 					const text = error instanceof Error ? error.message : String(error);
 					setSharing({
@@ -284,6 +299,7 @@ export function useAgentAccountSwitch({
 					if (!isParkedSwitch(error)) return;
 				}
 				setRemoteRecoveryAccount(localTarget);
+				setWaitingAccount(isSwitchUnderWay(error) ? { accountId } : undefined);
 				reportAccountFailure(error);
 			},
 		}).then((outcome) => {
@@ -354,6 +370,7 @@ export function useAgentAccountSwitch({
 					followsGlobal: false,
 					pending: pendingCredentialSwitch,
 					failure: accountFailure,
+					waitingAccountId: waitingAccount?.accountId,
 					hostName: port.remote?.hostName ?? backend?.profileId,
 					accountBusy: port.remote?.busy ?? false,
 					disabled:

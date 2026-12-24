@@ -1,11 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import {
 	keptLoginCause,
 	keptLoginMessage,
 	ownLoginCause,
+	pendingLoginWords,
 	resumeLoginRefusal,
 } from "@/lib/agents/ownLoginCause";
-import { t } from "@/lib/i18n";
+import { currentLang, setLang, t } from "@/lib/i18n";
 import { AGENT_BUSY_REASONS } from "../../../cli/lib/contracts/agent-busy-reasons.mjs";
 import {
 	AGENT_LOGIN_FAILURES,
@@ -185,5 +186,46 @@ describe("a failed check of the account's folder", () => {
 				linked,
 			),
 		).toBe(t("agents.runtime.keptLogin.unavailable"));
+	});
+});
+
+// A change the backend already admitted names the check its new login waits
+// on as `pendingCheck`: the same closed list, each a sentence on the fix in
+// place, as the change keeps its account (#2662).
+describe("a check an admitted change waits on", () => {
+	const UNAVAILABLE = "provider_credential_profile_unavailable";
+	const checks = Object.keys(PREPARATION_CHECK_WORDS);
+
+	it("words each check the CLI words, and only for a login that can't be used", () => {
+		// The words are read in English, where "try again" is spelt so.
+		const lang = currentLang();
+		setLang("en");
+		onTestFinished(() => setLang(lang));
+		const words = checks.map((check) => pendingLoginWords(UNAVAILABLE, check));
+		for (const [index, sentence] of words.entries()) {
+			const check = checks[index];
+			expect(sentence, check).toBeTruthy();
+			expect(sentence, check).not.toMatch(/agents\./);
+			expect(sentence, check).not.toContain(check);
+			expect(sentence, check).not.toMatch(/try again|different name/u);
+		}
+		// The folder's own entries are one fix, whatever their kind, and so is
+		// a sign-in that isn't private.
+		expect(new Set(words).size).toBe(checks.length - 2);
+		expect(pendingLoginWords(UNAVAILABLE, "credential_file_untrusted")).toBe(
+			t("agents.accountPending.signInFile"),
+		);
+		for (const other of ["credential_v9", "toString", "", undefined, 7]) {
+			expect(
+				pendingLoginWords(UNAVAILABLE, other),
+				String(other),
+			).toBeUndefined();
+		}
+		expect(
+			pendingLoginWords(
+				"provider_credential_profile_stale_generation",
+				"credential_file_untrusted",
+			),
+		).toBeUndefined();
 	});
 });

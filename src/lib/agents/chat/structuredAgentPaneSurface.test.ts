@@ -72,6 +72,14 @@ describe("structured Agent pane presentation", () => {
 		expect(
 			parseStructuredAgentPanePresentation(JSON.parse(JSON.stringify(resuming))),
 		).toEqual(resuming);
+		// The account an admitted switch waits for crosses too, the default
+		// account as null (#2662).
+		for (const waitingAccountId of ["work", null]) {
+			const waiting = { ...presentation, waitingAccountId };
+			expect(
+				parseStructuredAgentPanePresentation(JSON.parse(JSON.stringify(waiting))),
+			).toEqual(waiting);
+		}
 	});
 
 	it("refuses a presentation it cannot trust", () => {
@@ -157,6 +165,7 @@ describe("structured Agent pane presentation", () => {
 				...presentation,
 				runtimeRepair: { ...presentation.runtimeRepair, operationId: "x" },
 			},
+			{ ...presentation, waitingAccountId: 7 },
 		]) {
 			expect(parseStructuredAgentPanePresentation(candidate)).toBeUndefined();
 		}
