@@ -146,6 +146,7 @@ async fn rejected_workspace_cleanup_and_source_repair_survive_missing_destinatio
         transition.target_failure = Some(AgentRuntimeTargetFailureV1 {
             kind: AgentRuntimeTargetFailureKindV1::TargetInvalid,
             provider_code: "destination_changed".into(),
+            check: None,
         });
         transition.post_start_rejections = 1;
         transition.journal_revision = 4;

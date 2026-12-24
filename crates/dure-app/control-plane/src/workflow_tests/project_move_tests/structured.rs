@@ -627,6 +627,29 @@ async fn a_chat_switch_whose_stop_finds_the_source_busy_says_why() {
         "agent_state_unavailable"
     );
     assert_eq!(error.disposition, BackendFailureDispositionV1::Terminal);
+    // A retry after a lost answer reads the journal: the same answer, with
+    // the same reason, and nothing stopped again (#2662).
+    let replayed = agent_runtime_transition_apply::apply(
+        &state,
+        "chat-busy-stop-switch",
+        chat_account_switch(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        (
+            replayed.code.as_str(),
+            replayed.message.as_str(),
+            replayed.details.as_ref(),
+            replayed.disposition,
+        ),
+        (
+            error.code.as_str(),
+            error.message.as_str(),
+            error.details.as_ref(),
+            error.disposition,
+        )
+    );
     assert_eq!(runtime.stops.load(Ordering::SeqCst), 1);
     assert!(runtime.opens.lock().unwrap().is_empty());
     let selection = state

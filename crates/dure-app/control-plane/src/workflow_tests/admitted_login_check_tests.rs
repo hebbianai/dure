@@ -186,4 +186,68 @@ async fn a_replayed_admitted_switch_names_the_check_it_waits_on() {
             provider_credential_profile::ProviderCredentialProfileErrorV1::Unavailable.code()
         ),
     }
+
+    // Once the source has stopped, the same refusal parks the switch for
+    // repair. Its journal keeps the check, and inspect names it beside the
+    // code, so the repair can say what to fix (#2662).
+    let admitted = state
+        .store
+        .agent_runtime_transition(&operation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let stopped = state
+        .store
+        .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: operation_id.clone(),
+            expected_journal_revision: admitted.journal_revision,
+            advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            advanced_at_ms: 30,
+        })
+        .await
+        .unwrap();
+    agent_runtime_transition_apply::drive_locked(&state, stopped)
+        .await
+        .unwrap();
+    let parked = state
+        .store
+        .agent_runtime_transition(&operation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(parked.state, AgentRuntimeTransitionStateV1::RepairRequired);
+    assert_eq!(
+        parked.target_failure,
+        Some(
+            AgentRuntimeTargetFailureV1::new(
+                AgentRuntimeTargetFailureKindV1::CredentialUnavailable,
+                provider_credential_profile::ProviderCredentialProfileErrorV1::Unavailable.code(),
+            )
+            .unwrap()
+            .with_check(Some("credential_overlay_wrong_type"))
+        )
+    );
+    let observed = serde_json::to_value(
+        agent_runtime_transition_apply::inspect_projection(
+            &state,
+            agent_runtime_transition_apply::AgentRuntimeInspectBodyV1 {
+                schema_version: 1,
+                agent_id: parked.intent.source.agent_id.clone(),
+            },
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        observed["targetFailure"],
+        json!({
+            "kind": "credential_unavailable",
+            "providerCode": "provider_credential_profile_unavailable",
+            "check": "credential_overlay_wrong_type",
+        }),
+        "{observed}"
+    );
+    assert!(launcher.requests().is_empty());
 }

@@ -731,7 +731,7 @@ async fn retained_source_releases_the_active_slot_without_discarding_history() {
         .advance_agent_runtime_transition(&advance(
             &first.operation_id,
             1,
-            AgentRuntimeTransitionAdvanceV1::SourceRetained,
+            AgentRuntimeTransitionAdvanceV1::SourceRetained { reason: None },
             120,
         ))
         .await
@@ -1051,7 +1051,7 @@ async fn schema_twenty_eight_migration_preserves_an_admitted_transition() {
         .advance_agent_runtime_transition(&advance(
             &plan.operation_id,
             1,
-            AgentRuntimeTransitionAdvanceV1::SourceRetained,
+            AgentRuntimeTransitionAdvanceV1::SourceRetained { reason: None },
             120,
         ))
         .await
@@ -1446,7 +1446,7 @@ async fn keeping_the_login_rolls_back_with_the_receipt_and_refuses_after_stop() 
     let keep = advance(
         &plan.operation_id,
         1,
-        AgentRuntimeTransitionAdvanceV1::SourceRetained,
+        AgentRuntimeTransitionAdvanceV1::SourceRetained { reason: None },
         120,
     );
     let stay = || {

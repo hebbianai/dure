@@ -3942,6 +3942,23 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 )
                 .await?;
             }
+            93 => {
+                // A transition keeps why its stop kept the source, and a
+                // target failure the login check it failed (#2662). The
+                // table keeps its shape; the version tells an older host,
+                // which would reject such a record on load, to refuse this
+                // store instead.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    93,
+                    94,
+                    &[],
+                    "migrate_v93_to_v94",
+                )
+                .await?;
+            }
             version => {
                 return Err(DomainStoreErrorV1::Compatibility {
                     code: "unsupported_migration_source",

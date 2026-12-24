@@ -242,7 +242,7 @@ async fn concurrent_resume_requests_bind_once_and_survive_source_retention() {
         .advance_agent_runtime_transition(&advance(
             &plan.operation_id,
             1,
-            AgentRuntimeTransitionAdvanceV1::SourceRetained,
+            AgentRuntimeTransitionAdvanceV1::SourceRetained { reason: None },
             120,
         ))
         .await
@@ -298,7 +298,7 @@ async fn resume_request_cannot_be_reassigned_to_a_new_transition() {
         .advance_agent_runtime_transition(&advance(
             &plan.operation_id,
             1,
-            AgentRuntimeTransitionAdvanceV1::SourceRetained,
+            AgentRuntimeTransitionAdvanceV1::SourceRetained { reason: None },
             120,
         ))
         .await

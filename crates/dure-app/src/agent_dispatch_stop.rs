@@ -225,7 +225,7 @@ impl AgentDispatchStopPlanV1 {
         };
         let advance = match record.state {
             AgentRuntimeTransitionStateV1::Admitted => {
-                Some(AgentRuntimeTransitionAdvanceV1::SourceRetained)
+                Some(AgentRuntimeTransitionAdvanceV1::SourceRetained { reason: None })
             }
             AgentRuntimeTransitionStateV1::SourceStopped if !record.is_dormant() => {
                 Some(AgentRuntimeTransitionAdvanceV1::RepairRequired {

@@ -20,7 +20,7 @@ const DEFAULT = { kind: "provider_default" };
 function transitionRow({
   operation, agent = "agent-secret-1", state = "committed", provider = "claude", from = "native_cli", to = from,
   fromLogin = account("acct-secret-a"), toLogin = account("acct-secret-b"), requestedAt = START + HOUR,
-  endedAt = requestedAt + 2_000, failure, supersededBy, predecessor,
+  endedAt = requestedAt + 2_000, failure, supersededBy, predecessor, retainedReason,
 }) {
   const record = {
     schemaVersion: 1, state, journalRevision: 3, createdAtMs: requestedAt, updatedAtMs: endedAt,
@@ -31,6 +31,7 @@ function transitionRow({
     ...(failure ? { targetFailure: failure } : {}),
     ...(supersededBy ? { supersededByOperationId: supersededBy } : {}),
     ...(predecessor ? { predecessorOperationId: predecessor } : {}),
+    ...(retainedReason === undefined ? {} : { retainedReason }),
   };
   return {
     operation_id: operation, agent_id: agent, state, record_json: JSON.stringify(record),
@@ -63,6 +64,9 @@ describe("the account-switch records report", () => {
     expect(reason({ operation: "b", state: "superseded", failure: WRITER, supersededBy: "op-next" }))
       .toBe("launch_failed (hmux_managed_conversation_writer_conflict); superseded by op-next");
     expect(reason({ operation: "c", state: "source_retained" })).toBe("the record holds no reason");
+    // Since store version 94 the record keeps why the source was kept (#2662).
+    expect(reason({ operation: "c2", state: "source_retained", retainedReason: "agent_working" })).toBe("agent_working");
+    expect(reason({ operation: "c3", state: "source_retained", retainedReason: "said: `rm` /x" })).toBe("unreadable");
     expect(reason({ operation: "d", state: "source_stopped" })).toBe("still source_stopped");
     expect(reason({ operation: "e", state: "repair_required", failure: { kind: "launch_failed", providerCode: "said: `rm` /x" } }))
       .toBe("launch_failed (unreadable)");
