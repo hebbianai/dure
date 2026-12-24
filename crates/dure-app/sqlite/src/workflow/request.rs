@@ -60,7 +60,8 @@ pub(crate) async fn read(
         idempotency_key: text("idempotency_key"),
         created_at_ms: row.get("created_at_ms"),
     };
-    let prepared = prepare_delegate_once(&request)?;
+    let prepared = prepare_delegate_once(&request)
+        .map_err(|_| corrupt_link("delegate_once rows make no valid request"))?;
     if prepared.request_digest != text("request_digest")
         || prepared.receipt.dispatch_id != *dispatch_id
     {

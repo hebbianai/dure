@@ -206,6 +206,13 @@ async fn a_delegation_whose_question_was_deleted_can_be_sent_again() {
 
 #[tokio::test]
 async fn a_delegation_that_is_not_the_recorded_one_starts_nothing() {
+    // The second makes no valid request at all.
+    for instructions in ["Something else.", "a\u{7}b"] {
+        nothing_starts_with(instructions).await;
+    }
+}
+
+async fn nothing_starts_with(instructions: &str) {
     let on = untrusting().await;
     let state = &on.state;
     let _app = state.folder_questions.changes().feed();
@@ -215,7 +222,7 @@ async fn a_delegation_that_is_not_the_recorded_one_starts_nothing() {
     let file = on._root.path().join("domain.sqlite");
     let options = sqlx::sqlite::SqliteConnectOptions::new().filename(file);
     let pool = sqlx::SqlitePool::connect_with(options).await.unwrap();
-    let changed = sqlx::query("UPDATE workflow_tasks SET instructions = 'Something else.'");
+    let changed = sqlx::query("UPDATE workflow_tasks SET instructions = ?1").bind(instructions);
     assert_eq!(changed.execute(&pool).await.unwrap().rows_affected(), 1);
     on.given.store(true, Ordering::SeqCst);
     settle(state, &asked[0], "go_on").await.unwrap_err();

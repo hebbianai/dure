@@ -16,7 +16,6 @@ export const workflows: Record<string, string> = {
 	"workflows.delegation.sessionGenerationMultiplePanes": "선택한 Session generation이 여러 Agent pane에 연결되어 있습니다.",
 	"workflows.delegation.selectedAgentNotDurableTarget": "선택한 기존 Agent는 durable 작업 대상이 아닙니다.",
 	"workflows.delegation.selectedAgentNotSinglePane": "선택한 기존 Agent를 하나의 pane으로 확인할 수 없습니다.",
-	"workflows.delegation.completeRequestNotFound": "완료할 위임 요청을 찾지 못했습니다.",
 	"workflows.delegation.bindingGenerationInvalid": "위임 바인딩 세대가 올바르지 않습니다.",
 	"workflows.delegation.recoveryStoreUnavailable": "위임 복구 저장소를 사용할 수 없습니다.",
 	"workflows.delegation.receiptNoAttachableWorker": "위임 영수증에 연결 가능한 worker 세션이 없습니다.",
