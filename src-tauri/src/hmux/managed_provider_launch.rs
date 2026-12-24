@@ -378,6 +378,8 @@ mod tests {
                 "goose session --resume --session-id thread-42",
             ),
         ] {
+            // Declared before the closure, so it outlives the closure's borrow.
+            let custom = format!("{requested} --custom");
             let accepts = |command| {
                 reviewed_command_accepts_launch_prompt(
                     "goose",
@@ -388,7 +390,7 @@ mod tests {
                 )
             };
             assert!(accepts(requested));
-            assert!(!accepts(&format!("{requested} --custom")));
+            assert!(!accepts(&custom));
             assert!(!accepts("goose session --resume --session-id other"));
         }
     }
