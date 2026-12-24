@@ -244,16 +244,19 @@ pub(in crate::quick_message) fn close_files<R: Runtime>(
     Ok(())
 }
 
-/// Gives the box the keys, if its window does not have them.
+/// Gives the box the keys, if its window does not have them. A file window
+/// open on the box takes them instead.
 pub(in crate::quick_message) fn take_keys<R: Runtime>(
     window: &WebviewWindow<R>,
 ) -> Result<(), String> {
     let window = native(window)?;
     // SAFETY: the box's live `NSWindow`, on the main thread.
     unsafe {
-        let has_them: bool = msg_send![window.as_ptr(), isKeyWindow];
+        let sheet: Option<Retained<AnyObject>> = msg_send![window.as_ptr(), attachedSheet];
+        let takes = sheet.as_deref().unwrap_or(window.as_ref());
+        let has_them: bool = msg_send![takes, isKeyWindow];
         if !has_them {
-            let _: () = msg_send![window.as_ptr(), makeKeyWindow];
+            let _: () = msg_send![takes, makeKeyWindow];
         }
     }
     Ok(())

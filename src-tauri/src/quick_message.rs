@@ -259,10 +259,22 @@ fn person_back<R: Runtime>(app: &AppHandle<R>) {
     }
     if let Ok(Some(quick)) = state.window(app) {
         if quick.is_visible().unwrap_or(false) {
+            // The app that got the front back may have come over a box that
+            // had made room for the system's question.
+            float(&quick);
             if let Err(error) = panel::take_keys(&quick) {
                 eprintln!("[quick-message] the box did not get the keys back: {error}");
             }
         }
+    }
+}
+
+/// macOS: the box is over every window again, after a question of the
+/// system's that it made room for (`capture`).
+#[cfg(all(target_os = "macos", not(test)))]
+fn float<R: Runtime>(quick: &WebviewWindow<R>) {
+    if let Err(error) = quick.set_always_on_top(true) {
+        eprintln!("[quick-message] the box may be under other windows: {error}");
     }
 }
 
@@ -474,16 +486,20 @@ fn hide<R: Runtime>(
     let in_box = !handed_over
         && quick.is_visible().unwrap_or(false)
         && state.has_keys(|| quick.is_focused().unwrap_or(false));
-    // macOS: a file window open on the box goes with it, or its page would
-    // wait for files behind a box nobody sees.
+    off_screen(quick)?;
+    state.hidden(in_box);
+    Ok(())
+}
+
+/// Takes the box off the screen. macOS: a file window open on it goes first,
+/// or its page would wait for files behind a box nobody sees.
+fn off_screen<R: Runtime>(quick: &WebviewWindow<R>) -> Result<(), String> {
     #[cfg(all(target_os = "macos", not(test)))]
     {
         let shown = quick.clone();
         on_main(quick.app_handle(), move || panel::close_files(&shown))??;
     }
-    quick.hide().map_err(unavailable)?;
-    state.hidden(in_box);
-    Ok(())
+    quick.hide().map_err(unavailable)
 }
 
 /// Sets the box's height in logical points, between 80 and 640, as its page
@@ -594,11 +610,11 @@ fn window_event<R: Runtime>(window: &tauri::Window<R>, event: &WindowEvent) {
                 api.prevent_close();
                 // Quitting asks this of a box that is hidden too, and then no
                 // other app may come in front of the windows that close.
-                let in_box = window.is_visible().unwrap_or(false)
-                    && state.has_keys(|| window.is_focused().unwrap_or(false));
-                match window.hide() {
-                    Ok(()) => state.hidden(in_box),
-                    Err(error) => eprintln!("[quick-message] hiding the box failed: {error}"),
+                let hidden = state
+                    .window(app)
+                    .and_then(|quick| quick.map_or(Ok(()), |quick| hide(&state, &quick, false)));
+                if let Err(error) = hidden {
+                    eprintln!("[quick-message] hiding the box failed: {error}");
                 }
             } else {
                 state.plain();
@@ -910,11 +926,7 @@ fn press<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
         shown(&state, quick.as_ref(), state.focus_just_taken()),
         full_window_open,
     ) {
-        Press::Hide => quick.map_or(Ok(()), |quick| {
-            quick.hide().map_err(unavailable)?;
-            state.hidden(true);
-            Ok(())
-        }),
+        Press::Hide => quick.map_or(Ok(()), |quick| hide(&state, &quick, false)),
         Press::Show { main_first, place } => {
             if main_first {
                 bring_main_back(app)?;
@@ -967,12 +979,8 @@ fn show<R: Runtime>(
     if let Err(error) = quick.set_visible_on_all_workspaces(true) {
         eprintln!("[quick-message] the box shows on one workspace: {error}");
     }
-    // macOS: over every window again, after a question of the system's the box
-    // made room for (`capture`).
-    #[cfg(target_os = "macos")]
-    if let Err(error) = quick.set_always_on_top(true) {
-        eprintln!("[quick-message] the box may show under other windows: {error}");
-    }
+    #[cfg(all(target_os = "macos", not(test)))]
+    float(&quick);
     quick.show().map_err(unavailable)?;
     // macOS: a panel takes the keys as it shows, and the app stays where it
     // is. Bringing the app to the front would take the person off another
@@ -1049,7 +1057,7 @@ fn tell_where_seen<R: Runtime>(
     })?;
     if !seen {
         eprintln!("[quick-message] the box is not on the desktop in front: it hides again");
-        quick.hide().map_err(unavailable)?;
+        off_screen(quick)?;
         state.hidden(true);
     }
     Ok(())
