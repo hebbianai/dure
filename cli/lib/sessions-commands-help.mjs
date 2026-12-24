@@ -91,8 +91,9 @@ Claude's question whether to trust the folder, before it read anything.
 folderQuestion ({agentId, name, backendProfileId}) names the agent, from its Run's
 record on this machine's backend; it is null on every other row, for a backend
 reached over SSH and when the backend cannot say, and ACTIVITY then shows
-input_required. A person answers in the agent's pane; Dure never does. The brief
-goes in after that, so don't send it again.
+input_required. Dure asks the person itself while its app is open there, so this shows
+only where it couldn't. They answer in the agent's pane in the app. The brief goes in
+after that, so don't send it again.
 ACTIVITY shows code_mode_question, and runtime.agentRuntimeState.startupGate says
 code_mode, when Claude asks once per account whether to turn on Code Mode, after a
 start, a move or a resume. Only a person answers it, in the agent's terminal.

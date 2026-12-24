@@ -9,7 +9,7 @@ A lead Run is an ordinary `dure run` whose prompt is a goal plus the bundled lea
 
 - A registered project (`dure projects list`) whose folder is a Git checkout with a GitHub remote, and `gh` signed in with permission to open issues and pull requests there.
 - A provider signed in on the execution host. The examples use Claude Code.
-- For Claude workers, trust the project folder once in that account. Claude Code shows a folder-trust prompt the first time an account opens a folder, and a worker parked on it has not read its brief. Trusting the project root covers the worktrees Dure creates under `<project>/.worktrees/`. Open one Claude session in the project root with the same account, accept the prompt, then start the lead.
+- A person who can answer Dure's folder question. Worktrees that Dure makes in a project the provider already trusts ask nobody. For any other folder, Dure asks once, in its window or on your paired phone, and the worker starts after you choose **Trust**. Keep the app open: without it, the provider asks in the worker's own terminal.
 - Decide how many workers may run at once. The default is three; put another cap in the goal.
 
 ## Start the lead
@@ -62,7 +62,9 @@ dure read work-118 -n 60        # a worker's screen, by name once a client regis
 dure runs list --json           # durable Run records, including headless workers
 ```
 
-A worker whose ACTIVITY is `folder_question` (`input_required` on a backend reached over SSH) or `signed_out` right after it started is waiting on a first-run prompt: Claude's folder-trust prompt, or Codex's sign-in screen when the worker's Codex account is no longer signed in. Its `dure run` receipt ends `prompt_delivery_uncertain` with a `startup_gate` (`workspace_trust` or `login`). The brief is queued inside the agent and must not be sent again: trust the folder as described above, or answer the prompt or sign in in that worker's pane, and the worker continues by itself. The lead reports this instead of assuming the worker started.
+A worker whose `dure run` reports `agent_spawn_waiting_for_folder_trust` hasn't started: Dure is asking you whether to trust its folder. It starts by itself once you do. If you choose **Don't trust**, the run ends.
+
+A worker whose ACTIVITY is `folder_question` (`input_required` on a backend reached over SSH) or `signed_out` right after it started is waiting on a first-run prompt: the provider's own folder question, which appears only where no Dure app could ask you, or Codex's sign-in screen when the worker's Codex account is no longer signed in. Its `dure run` receipt ends `prompt_delivery_uncertain` with a `startup_gate` (`workspace_trust` or `login`). The brief is queued inside the agent and must not be sent again: answer the prompt or sign in in that worker's pane, and the worker continues by itself. The lead reports both cases instead of assuming the worker started.
 
 ## Read the report
 

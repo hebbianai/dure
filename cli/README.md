@@ -247,8 +247,8 @@ never start later. After Trust the waiting run starts. After Don't trust it ends
 existing trust decision in the selected account: for that folder, for its
 repository's main folder or, outside any repository, for a parent. Without one it
 fails with `schedule_claude_project_trust_required`; Dure does not accept trust
-dialogs or turn bypass approvals into folder trust. Trust the folder, then use a
-new run-once key or wait for the next occurrence.
+dialogs or turn bypass approvals into folder trust. While the app is open there,
+Dure asks at the next run: use a new run-once key or wait for the next occurrence.
 
 `dure schedule runs` and `inspect` distinguish launch acceptance, current provider
 attention, and the retained completion report. Backends advertising
