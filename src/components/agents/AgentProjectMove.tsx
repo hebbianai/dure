@@ -39,7 +39,10 @@ export function AgentProjectMove({
 	const [projects, setProjects] = useState<PreparedAgentProjectMove["projects"]>([]);
 	const [projectId, setProjectId] = useState("");
 	const [plan, setPlan] = useState<AgentProjectMovePlan>();
-	const [error, setError] = useState<string>();
+	const [error, setError] = useState<{
+		message: string;
+		underWay?: true;
+	}>();
 	const [attempted, setAttempted] = useState(false);
 	const [repairAvailable, setRepairAvailable] = useState(false);
 	const finish = () => {
@@ -73,8 +76,13 @@ export function AgentProjectMove({
 		try {
 			await action();
 		} catch (cause) {
-			const failure = agentProjectMoveFailure(cause, plan ? "plan" : "prepare");
-			setError(failure.message);
+			const failure = agentProjectMoveFailure(
+				cause,
+				plan ? "plan" : "prepare",
+				projects.find((project) => project.id === projectId)?.displayName ??
+					plan?.workspaceMove.targetWorkspace.rootPath,
+			);
+			setError(failure);
 			if (failure.startOver) {
 				setPlan(undefined);
 				setAttempted(false);
@@ -166,7 +174,9 @@ export function AgentProjectMove({
 								variant="outline"
 								size="sm"
 								disabled={busy}
-								onClick={() =>
+								onClick={() => {
+									// A move still under way keeps saying what it waits on.
+									const waiting = error?.underWay ? error : undefined;
 									void run(async () => {
 										const status = await prepared?.status(plan);
 										setRepairAvailable(status === "repair_required");
@@ -175,9 +185,10 @@ export function AgentProjectMove({
 											setAttempted(false);
 											setPrepared(undefined);
 										} else if (status === "completed") finish();
-										else setError("unconfirmed");
-									})
-								}
+										else if (status === "under_way" && waiting) setError(waiting);
+										else setError({ message: "unconfirmed" });
+									});
+								}}
 							>
 								{t("agents.projectMove.status")}
 							</Button>
@@ -198,14 +209,29 @@ export function AgentProjectMove({
 							)}
 						</div>
 					)}
-					{error && (
-						<ErrorText>
-							{attempted ? t("agents.projectMove.unconfirmed") : error}
-						</ErrorText>
+					{/* A move the backend already admitted waits, as a waiting account
+					    switch does: it finishes by itself, so it isn't an error and
+					    isn't applied again (#2662). */}
+					{error?.underWay ? (
+						<p role="status" className="text-xs text-status-warn">
+							{error.message}
+						</p>
+					) : (
+						error && (
+							<ErrorText>
+								{attempted
+									? t("agents.projectMove.unconfirmed")
+									: error.message}
+							</ErrorText>
+						)
 					)}
 					<DialogActionFooter
 						busy={busy}
-						disabled={repairAvailable || (!!prepared && !projectId)}
+						disabled={
+							repairAvailable ||
+							(!!prepared && !projectId) ||
+							error?.underWay === true
+						}
 						onCancel={() => setOpen(false)}
 						confirmLabel={t(
 							!prepared

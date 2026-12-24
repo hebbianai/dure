@@ -38,6 +38,59 @@ describe("AgentCredentialSwitcher", () => {
 		expect(screen.queryByRole("button")).toBeNull();
 	});
 
+	it("marks the account a switch the backend admitted waits for, only while it is under way (#2662)", () => {
+		const work = { id: "work", name: "Work" };
+		const home = { id: "home", name: "Home" };
+		const sentence = t("agents.accountSwitch.underWay", {
+			account: work.name,
+			pending: t("agents.accountPending.loginExposed"),
+		});
+		const props = {
+			provider: "codex" as const,
+			accounts: [home, work],
+			currentAccount: home,
+			followsGlobal: false,
+			accountBusy: false,
+			disabled: false,
+			disabledTitle: "Pane account",
+			onSwitch: vi.fn(),
+			onApplyNow: vi.fn(),
+			onCancel: vi.fn(),
+			open: true,
+			onOpenChange: vi.fn(),
+			waitingAccountId: work.id,
+		};
+		const marked = (name: string) =>
+			screen
+				.getAllByRole("menuitem")
+				.find((item) => item.textContent?.includes(name))
+				?.querySelector(".text-status-warn") ?? null;
+		const view = render(
+			<AgentCredentialSwitcher
+				{...props}
+				failure={`account_switch_under_way: ${sentence}`}
+			/>,
+		);
+		expect(marked("Work")).not.toBeNull();
+		expect(marked("Home")).toBeNull();
+		expect(screen.getAllByText(sentence).length).toBeGreaterThan(0);
+		// Once the agent runs on Work, the switch has finished: nothing waits.
+		view.rerender(
+			<AgentCredentialSwitcher
+				{...props}
+				currentAccount={work}
+				failure={`account_switch_under_way: ${sentence}`}
+			/>,
+		);
+		expect(marked("Work")).toBeNull();
+		expect(screen.queryByText(sentence)).toBeNull();
+		// Any other failure marks nothing.
+		view.rerender(
+			<AgentCredentialSwitcher {...props} failure="provider unavailable" />,
+		);
+		expect(marked("Work")).toBeNull();
+	});
+
 	it("announces both an immediate request and an automatic replacement without waiting for a hover", () => {
 		const props = {
 			agentId: "agent-feedback",

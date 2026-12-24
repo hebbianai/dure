@@ -117,6 +117,48 @@ describe("agentProjectMoveFailure", () => {
 		);
 	});
 
+	it("says what a move the backend already admitted waits on, across the window bridge too, and keeps its plan (#2662)", () => {
+		// The registry's refusal names the check the admitted move waits on
+		// beside its code alone.
+		const waiting = {
+			code: "provider_credential_profile_unavailable",
+			details: {
+				pendingCheck: "credential_file_untrusted",
+				disposition: "retry_same",
+			},
+		};
+		const words = t("agents.projectMove.underWay", {
+			project: "Website",
+			pending: t("agents.accountPending.signInFile"),
+		});
+		expect(agentProjectMoveFailure(waiting, "plan", "Website")).toEqual({
+			message: words,
+			startOver: false,
+			underWay: true,
+		});
+		const crossed = new AgentSessionWindowCommandError(
+			"refused",
+			agentSessionWindowCommandRefusal(waiting),
+		);
+		expect(crossed.details).toEqual({
+			pendingCheck: "credential_file_untrusted",
+		});
+		expect(agentProjectMoveFailure(crossed, "plan", "Website").message).toBe(
+			words,
+		);
+		// Without a destination's name, a check this app doesn't word, or a
+		// read that found nothing changed, it reads as before.
+		for (const [cause, project] of [
+			[waiting, undefined],
+			[{ ...waiting, details: { pendingCheck: "credential_v9" } }, "Website"],
+			[{ ...waiting, submitted: false }, "Website"],
+		] as const) {
+			expect(
+				agentProjectMoveFailure(cause, "plan", project).message,
+			).not.toContain("Website");
+		}
+	});
+
 	it("starts over after any step that wasn't submitted", () => {
 		expect(
 			agentProjectMoveFailure({

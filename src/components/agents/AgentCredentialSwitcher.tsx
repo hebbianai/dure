@@ -16,6 +16,7 @@ import {
 	type CredentialSwitcherLabel,
 	credentialSwitcherLabel,
 } from "@/lib/agents/credentialSwitcherLabel";
+import { isSwitchUnderWay } from "@/lib/agents/accountSwitchFailure";
 import { accountChoiceName } from "@/lib/agents/agentAccountChoices";
 import { recoveryMovesAccounts } from "@/lib/agents/providers";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
@@ -44,6 +45,10 @@ interface AgentCredentialSwitcherProps {
 	followsGlobal: boolean;
 	pending?: DeferredCredentialSwitchIntentV1;
 	failure?: string;
+	/** The account a switch the backend already admitted waits to start on,
+	 * marked in the list while `failure` says that switch is under way
+	 * (#2662). */
+	waitingAccountId?: string | null;
 	hostName?: string;
 	accountBusy: boolean;
 	/** Disables runtime mutations, not login or account management. */
@@ -87,7 +92,8 @@ export function AgentCredentialSwitcher({
 	addLogin,
 	followsGlobal,
 	pending,
-	failure,
+	failure: reportedFailure,
+	waitingAccountId,
 	hostName,
 	accountBusy,
 	disabled,
@@ -111,6 +117,12 @@ export function AgentCredentialSwitcher({
 	const switching = accountBusy || replacing;
 	const mutationDisabled = disabled || switching;
 	const selectedAccountId = currentAccount?.id ?? null;
+	// A switch under way that has since finished on the account it waited
+	// for has nothing more to say.
+	const failure =
+		isSwitchUnderWay(reportedFailure) && waitingAccountId === selectedAccountId
+			? undefined
+			: reportedFailure;
 	const switchAccount = (accountId: string | null) => {
 		if (accountId === selectedAccountId && !allowCurrentAccountReselect) return;
 		onSwitch(accountId);
@@ -153,7 +165,13 @@ export function AgentCredentialSwitcher({
 			provider={provider}
 			accounts={accounts}
 			currentAccountId={selectedAccountId}
-			pendingAccountId={pending?.targetCredentialId}
+			pendingAccountId={
+				pending
+					? pending.targetCredentialId
+					: isSwitchUnderWay(failure)
+						? waitingAccountId
+						: undefined
+			}
 			followsGlobal={followsGlobal}
 			hostName={hostName}
 			disabled={mutationDisabled}
@@ -243,7 +261,7 @@ export function AgentCredentialSwitcher({
 			{pending && (
 				<>
 					<DropdownMenuSeparator />
-					{pending.lastError && (
+					{pending.lastError && !isSwitchUnderWay(pending.lastError) && (
 						<DropdownMenuLabel className="text-[10px] text-destructive">
 							{t("agents.account.switchFailedReselect")}
 						</DropdownMenuLabel>

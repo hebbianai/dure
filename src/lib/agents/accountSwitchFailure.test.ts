@@ -270,6 +270,35 @@ describe("why an account switch did not happen (#2046)", () => {
 		expect(inspect).not.toHaveBeenCalled();
 	});
 
+	it("says what a switch the backend already admitted waits on, and never that nothing changed (#2662)", async () => {
+		const UNAVAILABLE = "provider_credential_profile_unavailable";
+		// A retry of an admitted switch: the code alone, and the check it waits
+		// on, from a read that didn't find it unchanged.
+		const waiting = (pendingCheck: unknown) =>
+			new DureBackendRequestError(
+				UNAVAILABLE,
+				UNAVAILABLE,
+				{ kind: "operation", disposition: "retry_same" },
+				{ pendingCheck },
+			);
+		const refusal = waiting("credential_overlay_wrong_type");
+		const failure = await word(refusal);
+		const words = t("agents.accountSwitch.underWay", {
+			account: "Work",
+			pending: t("agents.accountPending.ownEntries"),
+		});
+		expect(accountSwitchFailureSentence(failure)).toBe(words);
+		// Its sentence travels as text, to another window or a waiting switch.
+		expect(accountSwitchFailureSentence(String(failure))).toBe(words);
+		expect(words).not.toContain(unchanged("").trim());
+		// Whether another try may get past it stays the backend's.
+		expect(failure).toMatchObject({ refusal });
+		// A check this app doesn't word reads as before.
+		const unknown = waiting("credential_v9");
+		expect(await word(unknown)).toBe(unknown);
+		expect(inspect).not.toHaveBeenCalled();
+	});
+
 	it("leaves every other failure as it is, and asks the backend nothing", async () => {
 		for (const error of [
 			refused("provider_credential_profile_unavailable"),

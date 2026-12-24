@@ -386,6 +386,27 @@ describe("createHubSessionAccountAnswerer", () => {
 		expect(replies[1].outcome).toBe("switched");
 	});
 
+	it("says a switch the backend already admitted is still running, with what it waits on (#2662)", async () => {
+		const sentence = t("agents.accountSwitch.underWay", {
+			account: "Spare",
+			pending: t("agents.accountPending.loginExposed"),
+		});
+		const switchAccount = vi.fn(async () => {
+			throw new AccountSwitchFailure("account_switch_under_way", sentence);
+		});
+		const { answer, replies } = harness({ switchAccount });
+		await answer(press("acct-spare", "press-1"));
+		expect(replies[0]).toMatchObject({
+			outcome: "in_progress",
+			code: "still_switching",
+			detail: sentence,
+		});
+		// The phone's retry of that press is the same switch, not a second one.
+		await answer(press("acct-spare", "press-1"));
+		expect(switchAccount).toHaveBeenCalledOnce();
+		expect(replies[1]).toMatchObject({ outcome: "in_progress" });
+	});
+
 	it("refuses an account outside the provider's pool and the account in use", async () => {
 		const switchAccount = vi.fn();
 		const { answer, replies } = harness({ switchAccount });

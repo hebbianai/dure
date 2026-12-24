@@ -103,6 +103,46 @@ describe("credentialSwitcherLabel", () => {
 		});
 	});
 
+	it("shows a switch the backend admitted as waiting on its account's folder, not as failed (#2662)", () => {
+		const sentence = t("agents.accountSwitch.underWay", {
+			account: "Work",
+			pending: t("agents.accountPending.loginExposed"),
+		});
+		expect(
+			credentialSwitcherLabel({
+				...resting,
+				failure: `account_switch_under_way: ${sentence}`,
+			}),
+		).toMatchObject({
+			state: "pending",
+			description: sentence,
+			header: sentence,
+			status: undefined,
+			account: "Personal",
+			scheduled: true,
+		});
+	});
+
+	it("shows a switch that waited for the turn and then met an admitted switch's check as waiting (#2662)", () => {
+		const sentence = t("agents.accountSwitch.underWay", {
+			account: "Work",
+			pending: t("agents.accountPending.loginExposed"),
+		});
+		expect(
+			credentialSwitcherLabel({
+				...resting,
+				pending: waitingFor(work.id, `account_switch_under_way: ${sentence}`),
+			}),
+		).toMatchObject({
+			state: "pending",
+			description: sentence,
+			header: sentence,
+			status: undefined,
+			account: "→ Work",
+			scheduled: true,
+		});
+	});
+
 	it("lets a running switch speak over a waiting one", () => {
 		expect(
 			credentialSwitcherLabel({
