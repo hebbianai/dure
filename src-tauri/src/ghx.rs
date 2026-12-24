@@ -90,6 +90,7 @@ pub fn exec(repo: Option<&str>, args: &[String], timeout_ms: u64) -> GhExecOut {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     non_interactive(&mut command);
+    hebbian_bounded_process::without_console_window(&mut command);
 
     let mut child = match command.spawn() {
         Ok(child) => child,

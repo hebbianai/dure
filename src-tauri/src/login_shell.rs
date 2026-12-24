@@ -29,7 +29,7 @@ pub fn run(command: &str) -> std::io::Result<Output> {
     if let Some(path) = login_command_path(dirs::home_dir(), std::env::var_os("PATH")) {
         process.env("PATH", path);
     }
-    process.output()
+    hebbian_bounded_process::without_console_window(&mut process).output()
 }
 
 pub(crate) fn login_command_path(
