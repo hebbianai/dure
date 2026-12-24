@@ -1190,7 +1190,9 @@ describe("Run account switching", () => {
     expect(() => parseRunsOptions(args.filter((item) => item !== "--expected-operation-id"))).toThrow();
     const apply = () => collectRunsCommand({ ...f, opts });
     pending.operationId = intent.operationId = "newer";
-    expect((await apply()).ok).toBe(false);
+    const stale = await apply();
+    expect(stale.ok).toBe(false);
+    expect(formatRunsCommand(stale)).toContain("The pending switch changed since the preview.");
     pending.operationId = intent.operationId = "pending-home";
     pending.journalRevision = intent.journalRevision = 2;
     expect((await apply()).ok).toBe(false);
@@ -1203,6 +1205,10 @@ describe("Run account switching", () => {
     expect(changes).toHaveLength(1);
     expect(changes[0][1].body).toMatchObject({ expectedSourceRevision: 1, expectedOperationId: pending.operationId,
       expectedJournalRevision: 1, targetInteractionProfile: mode, targetExecutionProfile: { kind: "provider_default" } });
+    f.runtime.receipt.providerConversationRef = "different";
+    const mismatch = await apply();
+    expect(mismatch.error.code).toBe("account_switch_receipt_mismatch");
+    expect(formatRunsCommand(mismatch)).toContain("See where it stands with dure runs show ");
   });
 
   it.each(["native_cli", "structured_protocol"])("previews and confirms a new account over an admitted %s switch", async (mode) => {

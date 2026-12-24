@@ -75,7 +75,8 @@ async function keepCurrentLogin({ base, pending, stay, cancels, account, account
   const receipt = report.result.receipt;
   if (receipt.providerId !== base.providerId || receipt.providerConversationRef !== base.conversationId) {
     return { ...base, ok: false, execution: "unconfirmed", continuation: { status },
-      error: { code: "account_switch_receipt_mismatch", message: "Dure could not confirm that the Agent kept the same conversation." } };
+      error: { code: "account_switch_receipt_mismatch", message: "Dure couldn't confirm that the Agent kept the same conversation. " +
+        `See where it stands with ${runCommandLine({ selector: base.agentId, backendId: backend.profile.id }, "show")}.` } };
   }
   return { ...kept, state: "unchanged", execution: "completed", result: report.result, continuation: { status } };
 }
@@ -147,7 +148,7 @@ export async function collectRunAccountSwitch({
     ? pending.targetExecutionProfile.reference_id ?? "default" : undefined;
   const keeping = pending && sameAgentExecutionProfile(sourceProfile, selected);
   if (stay && (!keeping || stay.operationId !== pending.operationId || stay.journalRevision !== pending.journalRevision)) {
-    return failure("account_switch_source_unavailable", "The pending switch changed. Preview the current login again.");
+    return failure("account_switch_source_unavailable", "The pending switch changed since the preview. Run the same command again to see what it does now.");
   }
   const target = mode === "native_cli" ? "terminal" : "chat";
   if (keeping) return keepCurrentLogin({ base, pending, stay, cancels: replaces, account, accountLabel,
