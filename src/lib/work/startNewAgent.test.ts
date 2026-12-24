@@ -139,15 +139,14 @@ describe("New's account preview", () => {
 
 	it("names the provider default when it moves and when it is picked", async () => {
 		const own = { kind: "provider_default" } as const;
-		const name = t("common.default");
 		const sent = request({ accountChoice: "app_selected" });
 		fixture.request.mockResolvedValueOnce(planned(sent, home, limit)).mockResolvedValueOnce(planned(sent, home));
-		expect((await startNewAgent(sent)).accountNotice).toMatchObject({ selected: name, chosen: "home" });
+		expect((await startNewAgent(sent)).accountNotice).toMatchObject({ selected: null, chosen: "home" });
 		const fixed = request({ accountChoice: "fixed" });
 		fixture.request.mockResolvedValueOnce(planned(fixed, own, { ...limit, alternative: "home" }))
 			.mockResolvedValueOnce(planned(fixed, own));
 		expect((await startNewAgent(fixed)).accountNotice).toMatchObject({
-			selected: name, chosen: name, suggestion: { from: null, id: "home" },
+			selected: null, chosen: null, suggestion: { from: null, id: "home" },
 		});
 	});
 

@@ -133,10 +133,10 @@ export function AgentCredentialSwitcher({
 			!accounts.some((account) => account.id === suggestion.id)) return null;
 		return (
 			<Button
-				variant="link"
+				variant="outline"
 				size="xs"
 				wrap
-				className="h-auto max-w-full px-0 text-meta"
+				className="text-foreground"
 				disabled={mutationDisabled}
 				title={mutationDisabled ? label.description : undefined}
 				onClick={() => switchAccount(suggestion.id)}

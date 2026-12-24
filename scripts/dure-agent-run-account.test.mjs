@@ -308,11 +308,11 @@ describe("a new Run on a registered login at its limit", () => {
     const moved = await launch({ source, chosen: home, v2: true });
     expect(moved.calls[0].requiredCapabilities).toContain("agent_spawn.account_choice.v2");
     expect(moved.calls[1].body.executionProfile).toEqual(home);
-    expect(moved.warn).toHaveBeenCalledWith("Default account is at its weekly limit for Fable until Tue 09:00. Using home for this Run.\n");
+    expect(moved.warn).toHaveBeenCalledWith("The default account is at its weekly limit for Fable until Tue 09:00. Using home for this Run.\n");
     const fixed = await launch({ source, chosen: source, appSelected: false, v2: true });
     expect(fixed.calls[0].body.accountChoice).toBe("fixed");
     expect(fixed.calls[1].body.executionProfile).toEqual(source);
-    expect(fixed.warn.mock.calls[0][0]).toContain("Keeping Default account, as you chose it.");
+    expect(fixed.warn.mock.calls[0][0]).toContain("Keeping the default account, as you chose it.");
     const older = await launch({ source, chosen: source, notice: null });
     expect(older.calls[0].body).not.toHaveProperty("accountChoice");
     expect(older.calls[1].body.executionProfile).toEqual(source);

@@ -243,7 +243,8 @@ async function resolveAppRunAccount({ descriptor, providerId, backendProfileId, 
 
 function launchAccountWarning({ receipt, accountNotice }, selectedProfile, fixed) {
   const cause = selectedProfile.reference_id ?? "Default account";
-  const chosen = receipt.plan.request.executionProfile.reference_id ?? "Default account";
+  const { executionProfile, worktree } = receipt.plan.request;
+  const chosen = executionProfile.reference_id ?? "the default account";
   const { reason, alternative, limit } = accountNotice;
   if (reason === "planned") {
     return { code: "account_already_planned", cause, message: `Using ${chosen} for this Run, as when it was first sent.` };
@@ -253,10 +254,13 @@ function launchAccountWarning({ receipt, accountNotice }, selectedProfile, fixed
   const reset = new Date(limit.resetsAtMs).toLocaleString("en-GB", {
     weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
   });
-  const action = chosen !== cause ? `Using ${chosen} for this Run.`
-    : `Keeping ${cause}${fixed ? ", as you chose it" : ""}. ` +
+  const reasonKept = worktree?.kind === "cloud" && worktree.environmentId
+    ? ", because this cloud environment belongs to it"
+    : fixed ? ", as you chose it" : "";
+  const action = executionProfile.reference_id !== selectedProfile.reference_id ? `Using ${chosen} for this Run.`
+    : `Keeping ${chosen}${reasonKept}. ` +
       (alternative ? `Account ${alternative} has room. Use --account ${alternative}.` : "This Run may stop at its first answer.");
-  return { code: "account_at_limit", cause, message: `${cause} is at its ${window} limit${scope} until ${reset}. ${action}` };
+  return { code: "account_at_limit", cause, message: `${selectedProfile.reference_id ?? "The default account"} is at its ${window} limit${scope} until ${reset}. ${action}` };
 }
 
 export async function collectAgentRun({

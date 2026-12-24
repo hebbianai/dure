@@ -496,7 +496,7 @@ async function completeStart(
 			? { accountNotice: describeLaunchAccount(
 				start.accountNotice, request.accountId, login.kind === "credential_reference" ? login.reference_id : null,
 				request.provider, request.hostId ? [] : useStore.getState().accounts,
-				knownBackendLogins(start.route.profileId, request.provider),
+				knownBackendLogins(start.route.profileId, request.provider), request.cloud,
 			) } : {}),
 		name: planned.agentName,
 		profile: start.route.profileId,

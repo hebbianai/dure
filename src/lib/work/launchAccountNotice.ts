@@ -8,11 +8,13 @@ import type { BackendLoginRegistry } from "@/lib/agents/backendLoginRegistry";
 import { sentences, t } from "@/lib/i18n";
 import { momentLabel } from "@/lib/ui/moment";
 import type { AccountProfile, Provider } from "@/types";
+import type { CloudPlace } from "./cloudPlace";
 
 export interface LaunchAccountNotice {
 	notice: AccountNotice;
-	selected: string;
-	chosen: string;
+	selected: string | null;
+	chosen: string | null;
+	cloud?: CloudPlace;
 	suggestion?: { from: string | null; id: string; name: string };
 }
 
@@ -24,6 +26,7 @@ export function describeLaunchAccount(
 	provider: Provider,
 	accounts: readonly AccountProfile[],
 	registry?: BackendLoginRegistry,
+	cloud?: CloudPlace,
 ): LaunchAccountNotice {
 	const pool = registry
 		? registryLoginChoices(provider, registry, accounts)
@@ -34,20 +37,19 @@ export function describeLaunchAccount(
 		accounts.find((item) => item.provider === provider && choiceOf(item.id) === choiceOf(id))?.id ?? choiceOf(id);
 	const target = notice.reason === "limit" ? notice.alternative : undefined;
 	const ids = [selected, chosen, target];
-	const own = t("common.default");
-	const label = (id: string | null) => {
-		if (id === null) return own;
+	const label = (id: string) => {
 		const row = pool.choices.find((item) => item.id === choiceOf(id));
 		if (!row) return id;
 		const name = accountChoiceLabel(row);
-		return (name === own && ids.includes(null)) || (ids.includes(name) && name !== id) ||
+		return (ids.includes(null) && name === t("agents.quickDispatch.defaultAccount")) || (ids.includes(name) && name !== id) ||
 			pool.choices.some((other) => other !== row && accountChoiceLabel(other) === name)
 			? id : name;
 	};
 	return {
 		notice,
-		selected: label(selected),
-		chosen: label(chosen),
+		selected: selected === null ? null : label(selected),
+		chosen: chosen === null ? null : label(chosen),
+		cloud,
 		...(target ? {
 			suggestion: { from: chosen === null ? null : menuId(chosen), id: menuId(target), name: label(target) },
 		} : {}),
@@ -56,7 +58,7 @@ export function describeLaunchAccount(
 
 export function launchAccountNote(account: LaunchAccountNotice, replied: boolean, expired: boolean) {
 	const { notice, selected, chosen, suggestion } = account;
-	if (expired) return { text: t("work.new.accountSwitched", { chosen }) };
+	if (expired) return { text: t("work.new.accountSwitched", { chosen: chosen ?? t("work.new.defaultAccount") }) };
 	return {
 		text: launchAccountMessage(account),
 		suggestion,
@@ -66,12 +68,10 @@ export function launchAccountNote(account: LaunchAccountNotice, replied: boolean
 	};
 }
 
-function launchAccountMessage({
-	notice,
-	selected,
-	chosen,
-	suggestion,
-}: LaunchAccountNotice): string {
+function launchAccountMessage(account: LaunchAccountNotice): string {
+	const { notice } = account;
+	const selected = account.selected ?? t("work.new.defaultAccountSubject");
+	const chosen = account.chosen ?? t("work.new.defaultAccount");
 	if (notice.reason === "planned")
 		return t("work.new.accountReplay", { chosen });
 	const { window, scope, resetsAtMs } = notice.limit;
@@ -88,11 +88,14 @@ function launchAccountMessage({
 				scope: scope === "this model" ? t("work.new.thisModel") : scope,
 			})
 		: t("work.new.accountLimited", vars);
-	const outcome =
-		selected !== chosen
-			? t("work.new.accountSwitched", { chosen })
-			: suggestion
-				? t("work.new.accountAlternative", { chosen, alternative: suggestion.name })
-				: t("work.new.accountKept", { chosen });
-	return sentences([why, outcome]);
+	return sentences([why, launchOutcome(account, chosen)]);
+}
+
+function launchOutcome(account: LaunchAccountNotice, chosen: string) {
+	const { suggestion, cloud } = account;
+	if (account.selected !== account.chosen) return t("work.new.accountSwitched", { chosen });
+	if (suggestion) return t("work.new.accountAlternative", { chosen, alternative: suggestion.name });
+	if (cloud?.environmentId) return t("work.new.accountCloudOwned", { chosen });
+	if (cloud) return t("work.new.accountCloudUnverified", { chosen });
+	return t("work.new.accountKept", { chosen });
 }

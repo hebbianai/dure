@@ -103,7 +103,8 @@ if (launch) {
   accountNotice: describeLaunchAccount({
    reason: "limit", limit: { window: switched ? "weekly" : "5h", ...(switched ? { scope: "Fable" } : {}), resetsAtMs: reset.getTime() },
    ...(fixed ? { alternative: "home" } : {}),
-  }, selected, chosen, "codex", useStore.getState().accounts),
+  }, selected, chosen, "codex", useStore.getState().accounts, undefined,
+   cloud ? { kind: "cloud", environmentId: "asenvcfg_qa" } : undefined),
  });
 }
 useWorkConversationStore.setState({ selected: launch ? "local\ntarget" : ids.length ? "local\nother" : null });
