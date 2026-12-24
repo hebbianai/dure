@@ -1155,6 +1155,8 @@ describe("Run account switching", () => {
 
   it.each(["native_cli", "structured_protocol"])("previews and confirms a new account over an admitted %s switch", async (mode) => {
     const f = accountFixture("claude", "local", mode);
+    const lookup = "agent_runtime.native_session.resolve.v1";
+    f.backend.profile.expected = { capabilities: [lookup] };
     const pending = { schemaVersion: 1, state: "transitioning", agentId: f.entry.agentId,
       projectionContext: f.runtime.projectionContext, operationId: "pending-home", stage: "admitted", journalRevision: 1,
       providerConversationRef: "conversation-1", targetInteractionProfile: mode,
@@ -1165,6 +1167,8 @@ describe("Run account switching", () => {
     const answer = f.requestBackend.getMockImplementation();
     f.requestBackend.mockImplementation(async (profile, request) => {
       if (request.operation === "agent_runtime.projection.inspect") return { result: pending };
+      if (request.operation === lookup) return { result: { schemaVersion: 1, sessionId: "source-session", complete: true,
+        agents: [{ agentId: f.entry.agentId, workspaceId: "workspace-1", bindingGeneration: 1 }] } };
       if (request.operation === "agent_runtime.repair_intent.inspect.v1") {
         expect(request.body).toEqual({ schemaVersion: 1, agentId: f.entry.agentId,
           operationId: "pending-home", expectedJournalRevision: 1 });
@@ -1184,7 +1188,11 @@ describe("Run account switching", () => {
     intent.targetLaunchSelection = { ...launch, model: "different" };
     expect((await confirm()).ok).toBe(false);
     intent.targetLaunchSelection = launch;
-    expect(await collectRunsCommand({ ...f, environment: { DURE_AGENT_ID: f.entry.agentId },
+    const current = await collectRunsCommand({ ...f, opts: { ...f.opts, account: "default", confirmRestart: true } });
+    expect(current.error.message).toContain("The switch to home is still pending.");
+    const environment = mode === "native_cli" ? { HMUX_SESSION_ID: "source-session", HMUX_WORKSPACE_ID: "workspace-1" }
+      : { DURE_AGENT_ID: f.entry.agentId };
+    expect(await collectRunsCommand({ ...f, environment,
       opts: { ...f.opts, confirmRestart: true, whenIdle: true } }))
       .toMatchObject({ ok: false, error: { code: "account_switch_waits_for_itself" } });
     expect((await confirm()).accountSwitch).toMatchObject({ state: "completed", account: "work" });

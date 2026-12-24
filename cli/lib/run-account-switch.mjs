@@ -22,7 +22,8 @@ import { agentRunningConversation } from "./conversation-holders.mjs";
 import { ownLoginFailure, PREPARATION_CHECK_WORDS, preparationCheck } from "./contracts/agent-login-failures.mjs";
 import { accountFolderSentence } from "./contracts/account-preparation-check.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
-import { WAIT_AGAIN, callerIsSource, isSourceBusyRefusal, isSourceRetained, ownLoginComesBack, refusalLabel,
+import { callerIsSource } from "./run-agent-selection.mjs";
+import { WAIT_AGAIN, isSourceBusyRefusal, isSourceRetained, ownLoginComesBack, refusalLabel,
   retryWhileSourceBusy,
   withSourceBusyGuidance } from "./runtime-source-busy.mjs";
 
@@ -114,11 +115,12 @@ export async function collectRunAccountSwitch({
   const account = profile?.referenceId ?? requested;
   const credentialGeneration = profile?.credentialGeneration;
   const selected = agentExecutionProfile(account, credentialGeneration);
-  if (pending && sameAgentExecutionProfile(sourceProfile, selected)) {
-    return failure("account_switch_source_unavailable", "This Agent still uses that login. Its pending switch is unchanged.");
-  }
   const replaces = pending && !sameAgentExecutionProfile(pending.targetExecutionProfile, selected)
     ? pending.targetExecutionProfile.reference_id ?? "default" : undefined;
+  if (pending && sameAgentExecutionProfile(sourceProfile, selected)) {
+    return failure("account_switch_source_unavailable", `This Agent still uses ${accountLabel ?? account}. ` +
+      `The switch to ${replaces} is still pending. Choose a different account to replace that switch.`);
+  }
   // The backend keeps a running source already on this login as it is, so
   // the preview offers no Apply; an apply reports the backend's own answer.
   const unchanged = { ...base, account, ...(accountLabel ? { accountLabel } : {}), ok: true,
@@ -174,7 +176,7 @@ export async function collectRunAccountSwitch({
   };
   let undone = await failedTurn();
   if (!confirmRestart) return { ...prepared, ...undone };
-  if (whenIdle && callerIsSource(observation, whenIdle.environment)) {
+  if (whenIdle && await callerIsSource(observation, { environment: whenIdle.environment, backend, requestBackend })) {
     return failure("account_switch_waits_for_itself", `This command runs inside ${run.agentId}, which cannot ` +
       "become idle while the command waits for it. Nothing was stopped or switched. Run the same command from another terminal.");
   }

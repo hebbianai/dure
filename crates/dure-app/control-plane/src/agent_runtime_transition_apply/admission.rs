@@ -529,11 +529,6 @@ pub(super) async fn load_or_admit_with_activation(
                 }
                 let mut in_place = false;
                 if let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = &authority {
-                    if replacing.is_some()
-                        && state.agent_conversation_runtimes.resolve(binding).is_err()
-                    {
-                        return Err("agent_runtime_transition_conflict".into());
-                    }
                     if !source_already_stopped {
                         // A Chat that takes a pick of its model and effort
                         // with its next turn keeps running through it, busy
@@ -552,7 +547,20 @@ pub(super) async fn load_or_admit_with_activation(
                             && (body.source_stop_policy.requires_idle()
                                 || activation.stops_background_work())
                         {
-                            refuse_busy_structured_source(state, &source, binding).await?;
+                            let observed_live =
+                                refuse_busy_structured_source(state, &source, binding).await?;
+                            // An admitted stop can outlive its backend. A detached
+                            // source must still be running on its original host.
+                            if replacing.is_some() && !observed_live {
+                                let runtime = state
+                                    .structured_runtimes
+                                    .resolve(&source.provider_id)
+                                    .ok_or("agent_runtime_transition_conflict")?;
+                                if !matches!(runtime.source_driver_running(binding).await, Ok(true))
+                                {
+                                    return Err("agent_runtime_transition_conflict".into());
+                                }
+                            }
                         }
                     }
                     stopped_turn = chat_stopped_turn(state, binding).await;

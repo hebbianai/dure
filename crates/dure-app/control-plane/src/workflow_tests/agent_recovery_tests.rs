@@ -181,6 +181,21 @@ impl StructuredProviderRuntime for RecoveryRuntime {
     ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
         Box::pin(async { Ok(crate::structured_provider_runtime::StructuredStop::fixture()) })
     }
+    fn source_activity<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<
+        'a,
+        Option<crate::hmux_session_inspection::AgentActivityEvidence>,
+    > {
+        Box::pin(async move {
+            Ok(self
+                .registry
+                .resolve(binding)
+                .ok()
+                .map(|_| Default::default()))
+        })
+    }
     fn takes_turn_settings<'a>(
         &'a self,
         _: &'a AgentInteractionBindingV1,
@@ -3939,6 +3954,11 @@ async fn only_a_persons_switch_replaces_an_admitted_account_and_replays_once() {
         )
         .unwrap()
     };
+    // The provider still answers for the source after a backend restart,
+    // before the new backend has registered its commands.
+    Arc::get_mut(&mut state)
+        .unwrap()
+        .agent_conversation_runtimes = Arc::default();
     let work = switch(accounts[1].execution_profile());
     assert_eq!(
         apply_recovery_locked(&state, "automatic", work.clone(), false)
@@ -3966,10 +3986,8 @@ async fn only_a_persons_switch_replaces_an_admitted_account_and_replays_once() {
     assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
 
     let receipt = apply(&state, "to-work", work.clone()).await.unwrap();
-    let reopened = SqliteDomainStore::open(state.store.database_path())
-        .await
-        .unwrap();
-    Arc::get_mut(&mut state).unwrap().store = Arc::new(reopened);
+    state.store.close().await;
+    let state = reopen_goal_runtime_fixture(&state, state.store.database_path()).await;
     let retired = state
         .store
         .agent_runtime_transition(&operation_id)

@@ -6,7 +6,7 @@ import {
   agentDisplayName, agentMayRunOn, agentNameKey, agentNamedBackend, agentSelector, agentsByBeginning, candidateDetails,
   matchingAgents, severalMeanings,
 } from "./client-registry.mjs";
-import { agentRuntimeWakeTarget } from "./contracts/agent-runtime.mjs";
+import { agentRuntimeTerminalSession, agentRuntimeWakeTarget } from "./contracts/agent-runtime.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
@@ -644,6 +644,22 @@ export async function sessionAgentIds({ sessionId, backend, requestBackend }) {
     throw Object.assign(new Error("The backend returned an invalid Session lookup."), { code: "runs_response_invalid" });
   }
   return response.result.agents.map((owner) => owner.agentId);
+}
+
+/** Whether this process runs inside the source a runtime observation names:
+ * in its Terminal Session, or as a Chat Agent's tool shell. That source cannot
+ * become idle while this process waits for it. */
+export async function callerIsSource(observation, { environment, backend, requestBackend }) {
+  const claim = callerClaim(environment);
+  if (claim?.agentId) return claim.agentId === (observation?.receipt?.agentId ?? observation?.agentId);
+  // A pending switch names the Agent but carries no session receipt.
+  if (claim?.session && observation?.state === "transitioning") {
+    const owners = await sessionAgentIds({ sessionId: claim.session.sessionId, backend, requestBackend });
+    return owners?.includes(observation.agentId) ?? false;
+  }
+  const session = claim?.session && agentRuntimeTerminalSession(observation);
+  return Boolean(session && session.sessionId === claim.session.sessionId &&
+    session.workspaceId === claim.session.workspaceId);
 }
 
 /** The Agent this process runs for (callerClaim): the one a Chat agent's

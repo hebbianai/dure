@@ -401,6 +401,15 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
         Box::pin(async { Ok(None) })
     }
 
+    /// Whether the provider can confirm the original driver is running
+    /// without a live activity report. Never start or reattach a driver here.
+    fn source_driver_running<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
+
     /// Whether `binding`'s exact live runtime, attached by this backend,
     /// takes a pick of its model and effort from its next turn, without a
     /// restart (#2718). `false` when it can't say: a pick replaces it.
