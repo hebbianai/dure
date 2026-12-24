@@ -250,14 +250,25 @@ impl HmuxManager {
         timing: &mut ManagedCreateTiming,
     ) -> Result<ManagedCreateAdvanceCommandResolution<ManagedCreateSummary>, String> {
         timing.mark("launch.prepare");
-        let build = super::runtime::ensure_current_build(app)?;
-        timing.mark("runtime.resolved");
-        let prepared = prepare_for_runtime(launch, Some(&build))?;
+        // Only a launch that negotiates prompt delivery needs a build
+        // before composition. Refresh prepares its settings first.
+        let build = launch
+            .initial_prompt
+            .as_ref()
+            .and_then(|_| dure_provider_adapter::native_provider_stdin_prefix(&launch.provider_id))
+            .map(|_| super::runtime::ensure_current_build(app))
+            .transpose()?;
+        let prepared = prepare_for_runtime(launch, build.as_ref())?;
         timing.mark("launch.prepared");
         timing.mark("operations.wait");
         let _operation = self.operations.lock().expect("Hmux operations poisoned");
         timing.mark("operations.acquired");
-        let result = execute_managed_create_advance(build.runtime, prepared, timing);
+        let runtime = match build {
+            Some(build) => build.runtime,
+            None => super::runtime::resolve_runtime(app)?,
+        };
+        timing.mark("runtime.resolved");
+        let result = execute_managed_create_advance(runtime, prepared, timing);
         timing.mark("adapter.returned");
         result
     }
