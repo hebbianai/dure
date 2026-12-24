@@ -758,8 +758,9 @@ mod tests {
         )
         .unwrap();
         assert!(healthy.process_snapshot().is_ok());
-        thread::sleep(Duration::from_secs(31));
-        assert!(healthy.process_snapshot().is_ok());
+        for client in &clients {
+            *client.fallback.retry_after.lock().unwrap() = Some(Instant::now());
+        }
         let samples_before_recovery = source.samples.load(Ordering::SeqCst);
         for client in &clients {
             assert!(client.process_snapshot().is_ok());

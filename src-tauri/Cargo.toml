@@ -233,5 +233,10 @@ terminal-state-protocol = { path = "../hmux/crates/terminal-state-protocol" }
 [profile.dev.package.terminal-state-protocol]
 opt-level = 2
 
+# Unoptimized hashing was about two thirds of the plugin permission tests' time
+# (#1598).
+[profile.dev.package.sha2]
+opt-level = 3
+
 [patch.crates-io]
 tauri-runtime = { path = "vendor/tauri-runtime" }

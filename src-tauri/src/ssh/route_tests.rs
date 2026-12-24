@@ -21,6 +21,7 @@ use hmux_ssh_transport::{
     ShownKey, SshAuthentication, SshEndpoint,
 };
 use serde_json::json;
+use std::collections::HashSet;
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -57,6 +58,12 @@ fn keygen(key_type: &str, path: &Path) {
     let status = Command::new("ssh-keygen")
         .args(["-q", "-t", key_type, "-N", "", "-C", "", "-f"])
         .arg(path)
+        // Every lab makes one, and the default 3072 bits take several times as long.
+        .args(if key_type == "rsa" {
+            &["-b", "2048"][..]
+        } else {
+            &[]
+        })
         .status()
         .unwrap();
     assert!(status.success(), "ssh-keygen failed for {}", path.display());
@@ -396,29 +403,87 @@ impl Lab {
 
     /// The logins sshd has logged. The listener hands each connection to a
     /// child of its own, which writes that connection's lines to the log, so
-    /// once the listener has no child left every finished connection is in
-    /// it. A fixed wait instead read 0 where a loaded runner wrote the line
-    /// late. A connection still open keeps its child: then this reads after
-    /// the deadline, when its login, logged before it was let in, is there.
+    /// this waits until every child left is a connection that logged in. A
+    /// fixed wait instead read 0 where a loaded runner wrote the line late.
+    /// The app keeps a connection for its next command, so waiting for the
+    /// last child to go would wait until the deadline.
     fn logins(&self) -> usize {
         let deadline = Instant::now() + Duration::from_secs(5);
-        while self.handles_a_connection() && Instant::now() < deadline {
+        loop {
+            // The children first: one that ends before the log is read is
+            // then no longer among the open ones, and this looks again.
+            let connections = self.connections();
+            let log = std::fs::read_to_string(self.path("sshd.log")).unwrap_or_default();
+            let (logins, open) = logins_in(&log);
+            if connections == open || Instant::now() >= deadline {
+                return logins;
+            }
             std::thread::sleep(Duration::from_millis(20));
         }
-        std::fs::read_to_string(self.path("sshd.log"))
-            .unwrap_or_default()
-            .matches("Accepted publickey")
-            .count()
     }
 
-    /// Whether the listener still has a child, a connection it handles.
+    /// How many children the listener has, each a connection it handles.
     /// Without pgrep this would wait for nothing, so it fails instead.
-    fn handles_a_connection(&self) -> bool {
+    fn connections(&self) -> usize {
         let listed = Command::new("pgrep")
             .args(["-P", &self.server.id().to_string()])
             .output()
             .expect("pgrep lists the sshd listener's children");
-        !listed.stdout.is_empty()
+        listed
+            .stdout
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .count()
+    }
+}
+
+/// The logins in an sshd log, and how many of them it doesn't say have ended.
+/// A connection's lines name it by the client's port.
+fn logins_in(log: &str) -> (usize, usize) {
+    const ENDS: [&str; 4] = [
+        "Received disconnect from",
+        "Disconnected from",
+        "Connection closed by",
+        "Connection reset by",
+    ];
+    let port = |line: &str| {
+        line.split_once(" port ")?
+            .1
+            .split([' ', ':'])
+            .next()
+            .map(String::from)
+    };
+    let (mut logins, mut open) = (0, HashSet::new());
+    for line in log.lines() {
+        if line.starts_with("Accepted publickey") {
+            logins += 1;
+            open.extend(port(line));
+        } else if ENDS.iter().any(|end| line.starts_with(end)) {
+            if let Some(port) = port(line) {
+                open.remove(&port);
+            }
+        }
+    }
+    (logins, open.len())
+}
+
+/// As OpenSSH 9.2 and 10.3 write them: two logins, one of them ended, and a
+/// connection that was refused.
+#[test]
+fn a_login_is_open_until_the_log_says_its_connection_ended() {
+    let log = "Connection from 127.0.0.1 port 501 on 127.0.0.1 port 22\n\
+        Accepted publickey for me from 127.0.0.1 port 501 ssh2: ED25519 SHA256:x\n\
+        Accepted publickey for me from 127.0.0.1 port 502 ssh2: ED25519 SHA256:x\n\
+        Failed publickey for me from 127.0.0.1 port 503 ssh2: ED25519 SHA256:y\n\
+        Connection closed by authenticating user me 127.0.0.1 port 503 [preauth]\n";
+    assert_eq!(logins_in(log), (2, 2));
+    for end in [
+        "Received disconnect from 127.0.0.1 port 501:11: disconnected by user",
+        "Disconnected from user me 127.0.0.1 port 501",
+        "Connection closed by 127.0.0.1 port 501",
+        "Connection reset by 127.0.0.1 port 501",
+    ] {
+        assert_eq!(logins_in(&format!("{log}{end}\n")), (2, 1), "{end}");
     }
 }
 
@@ -711,7 +776,8 @@ fn answers_are_taken_for_what_they_are() {
     let served = |answers: &[Vec<u8>]| served_by("said", answers);
     let (path, block) = (Path::new("/x"), 32 * 1024);
 
-    let listed = served(&[named(1, b"a", 1), ended(2)]).names(path).unwrap();
+    // The closing is answered too, or the client waits as long as it may.
+    let listed = served(&[named(1, b"a", 1), ended(2), ended(3)]).names(path).unwrap();
     assert_eq!(listed.len(), 1);
     // Cut off after the second question, a listing is not a shorter one.
     let cut = served_by("cut", &[named(1, b"a", 1)]);
@@ -735,7 +801,7 @@ fn answers_are_taken_for_what_they_are() {
         data(0, b"abc"),
         data(1, b"longer than asked"),
     ] {
-        assert!(served(&[wrong]).read(path, 0, 3).is_err());
+        assert!(served(&[wrong, ended(2)]).read(path, 0, 3).is_err());
     }
     let twice = served(&[data(1, b"abc"), data(1, b"abc")]);
     assert!(twice.read(path, 0, 2 * block).is_err());
