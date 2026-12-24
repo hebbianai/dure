@@ -81,6 +81,15 @@ describe("the line of a start that failed (#3532)", () => {
 		expect(screen.getByRole("button", { name: t("common.remove") })).toBeTruthy();
 	});
 
+	it("says that its folder wasn't trusted, and offers only Remove (#3460)", () => {
+		useFailedStarts.setState({
+			starts: new Map([["row", { ...start, step: undefined, onlyRemove: true, folderDeclined: true }]]),
+		});
+		shows();
+		expect(screen.getByText(t("agents.startFailure.folderNotTrusted"))).toBeTruthy();
+		expect(screen.getAllByRole("button").map(({ textContent }) => textContent)).toEqual([t("common.remove")]);
+	});
+
 	it("tries again on the row's backend, once", async () => {
 		calls.retry.mockReturnValue(new Promise(() => {}));
 		shows();

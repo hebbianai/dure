@@ -71,7 +71,15 @@ export function WorkFailedStart({ row, name, line }: { row: WorkRow; name: strin
 								details={startStepDetails(step)}
 							/>
 						) : (
-							<span className="text-status-warn">{t(start.onlyRemove ? "work.failedStart.onlyRemove" : "work.failedStart.cutOff")}</span>
+							<span className="text-status-warn">
+								{t(
+									start.folderDeclined
+										? "agents.startFailure.folderNotTrusted"
+										: start.onlyRemove
+											? "work.failedStart.onlyRemove"
+											: "work.failedStart.cutOff",
+								)}
+							</span>
 						)}
 					</span>
 					<span className="flex min-w-0 flex-wrap items-center gap-2">
