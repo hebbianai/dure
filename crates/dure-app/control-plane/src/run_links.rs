@@ -201,7 +201,11 @@ pub(crate) async fn child_runtime(
     agent_id: &AgentIdV1,
 ) -> Result<ChildRuntime, BackendDispatchError> {
     let (observed, busy) = read_unwaited(state, agent_id).await?;
-    Ok(match observed {
+    Ok(observed_child(observed, busy))
+}
+
+pub(crate) fn observed_child(observed: AgentRuntimeObservedV1, busy: bool) -> ChildRuntime {
+    match observed {
         AgentRuntimeObservedV1::Closed { close, .. }
             if close.state == AgentRuntimeCloseStateV1::Stopped =>
         {
@@ -226,7 +230,7 @@ pub(crate) async fn child_runtime(
         AgentRuntimeObservedV1::Unmanaged
         | AgentRuntimeObservedV1::Closed { .. }
         | AgentRuntimeObservedV1::Transitioning { .. } => ChildRuntime::Changing,
-    })
+    }
 }
 
 /// Whether a terminal child's Host says it exited.

@@ -67,13 +67,7 @@ pub(super) async fn choose(
         .observe_profile_login(&request.provider_id, source, now)
         .await?;
     let limit = login.launch_limit(model, now)?;
-    // A recovery group alone cannot identify the provider's ambient login.
-    let known_source = !matches!(source, AgentExecutionProfileV1::ProviderDefault)
-        || login
-            .organization
-            .as_ref()
-            .is_some_and(|org| org.kind.is_some() && org.plan.is_some());
-    if existing.is_none() && known_source && login.signed_in != Some(false) {
+    if existing.is_none() && login.allows_alternative(source) {
         // Leave room for preview's own login check. Failure to establish
         // another login is never a reason to refuse the chosen one.
         if let Ok(Some(profile)) = tokio::time::timeout(
@@ -115,6 +109,29 @@ pub(crate) async fn alternative(
     {
         return None;
     }
+    candidate(
+        state,
+        provider,
+        source,
+        model,
+        None,
+        now,
+        cloud.then_some(root),
+    )
+    .await
+    .map(|account| account.execution_profile())
+}
+
+/// Launch and explicit moves use the same list, exclusions and ranking.
+pub(crate) async fn candidate(
+    state: &ServiceState,
+    provider: &dure_app::ProviderIdV1,
+    source: &AgentExecutionProfileV1,
+    model: Option<&str>,
+    matching: Option<crate::provider_login_observation::MoveWindow<'_>>,
+    now: i64,
+    cloud_root: Option<&std::path::Path>,
+) -> Option<dure_app::ProviderRecoveryAccountV1> {
     let policy = state
         .store
         .provider_recovery_policy(provider)
@@ -123,9 +140,17 @@ pub(crate) async fn alternative(
     if !policy.enabled || !policy.shares(source) {
         return None;
     }
-    let mut pool = crate::agent_recovery::observe_pool(state, &policy, source, model, now)
-        .await
-        .ok()?;
+    let mut pool = if matching.is_some() {
+        // Offering a move must not reconcile or update the recovery journal.
+        state
+            .credential_profiles
+            .observe_recovery_pool(source, model, matching, &policy, now)
+            .await
+    } else {
+        crate::agent_recovery::observe_pool(state, &policy, source, model, now)
+            .await
+            .ok()?
+    };
     let excluded = &mut pool.set_aside.unusable;
     excluded.extend(pool.set_aside.other_organization);
     while let Some(account) = state
@@ -135,7 +160,7 @@ pub(crate) async fn alternative(
         .ok()?
     {
         let target = account.execution_profile();
-        if cloud {
+        if let Some(root) = cloud_root {
             // Read the candidate's own trust before any launch preparation.
             // Preparing a profile synchronizes shared provider state.
             let credential = state
@@ -164,13 +189,19 @@ pub(crate) async fn alternative(
             None => false,
         };
         if signed_in
+            && (matching.is_none()
+                || state
+                    .credential_profiles
+                    .unshared(provider, [source, &target])
+                    .await
+                    .is_ok_and(|folders| folders.is_empty()))
             && state
                 .credential_profiles
                 .check_launch_links(provider, &target)
                 .await
                 .is_ok()
         {
-            return Some(target);
+            return Some(account);
         }
         excluded.push(account.profile);
     }

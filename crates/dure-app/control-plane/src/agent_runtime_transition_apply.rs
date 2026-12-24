@@ -47,7 +47,7 @@ mod drive;
 pub(super) use drive::drive_locked;
 use drive::drive_prepared;
 mod request_replay;
-pub(super) use request_replay::{apply, apply_recovery_locked};
+pub(super) use request_replay::{apply, apply_locked, apply_recovery_locked};
 pub(super) mod native;
 mod replacement;
 pub(super) mod schedule_notice;

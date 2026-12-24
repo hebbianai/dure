@@ -2,7 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { formatBackgroundWork } from "./background-work-summary.mjs";
 import { isSourceBusyRefusal as isBusyRefusal } from "./contracts/agent-busy-reasons.mjs";
 import {
-  clearsBySwitchingAgain, OWN_LOGIN_WORDS, ownLoginFailure, ownLoginWords, resumeLoginFailure,
+  clearsBySwitchingAgain, OWN_LOGIN_WORDS, ownLoginFailure, ownLoginWords, pendingLoginWords, resumeLoginFailure,
 } from "./contracts/agent-login-failures.mjs";
 import { runCommandLine } from "./run-reference.mjs";
 
@@ -144,6 +144,14 @@ export function withSourceBusyGuidance(error, providerId, interactionProfile, ne
 export function ownLoginReason(error) {
   const failure = ownLoginFailure(error?.remoteCode ?? error?.code);
   return failure && ownLoginWords(failure, error.reasonCheck);
+}
+
+/** What a change the backend already admitted waits on, when the login it
+ * starts on failed a check of its account's folder: the end of "It finishes
+ * once …", by the check the refusal names as `pendingCheck`. Undefined for
+ * any other error, which reads as before (#2662). */
+export function ownLoginPending(error) {
+  return pendingLoginWords(ownLoginFailure(error?.remoteCode ?? error?.code), error?.pendingCheck);
 }
 
 /** A Resume the backend refused for the session's own login, in its words:

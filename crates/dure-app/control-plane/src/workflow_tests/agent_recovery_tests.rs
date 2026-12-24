@@ -375,6 +375,17 @@ async fn recovery_pool_fixture_on(
     state.structured_runtimes = Arc::new(runtimes);
     state.agent_conversation_runtimes = Arc::clone(&registry);
     state.agent_conversations = Arc::new(AgentConversationApi::new(service.clone(), registry));
+    fail_chat(&state, binding, reset_at_ms, failed_at_ms).await;
+    (root, Arc::new(state), runtime, agent_id)
+}
+
+async fn fail_chat(
+    state: &ServiceState,
+    binding: AgentInteractionBindingV1,
+    reset_at_ms: Option<i64>,
+    failed_at_ms: i64,
+) {
+    let service = AgentConversationService::new(Arc::clone(&state.store));
     let input = AgentStartTurnIntentV1 {
         schema_version: 1,
         interaction_session_id: binding.interaction_session_id.clone(),
@@ -433,7 +444,6 @@ async fn recovery_pool_fixture_on(
         })
         .await
         .unwrap();
-    (root, Arc::new(state), runtime, agent_id)
 }
 
 /// Waits for the recovery worker's first input to be accepted. The worker
@@ -3738,6 +3748,185 @@ async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan(
         preview("limited", "work", "app_selected").await,
         (json!(login("home")), json!({"reason":"planned"}))
     );
+}
+
+#[tokio::test]
+async fn limit_move_consumes_the_offer_and_only_reoffers_the_busy_agent() {
+    let now = now_ms().unwrap() / 1000;
+    let (_root, state, runtime, agent) =
+        recovery_pool_fixture(&["home", "reserved"], &[], |state, home| {
+            logins_signed_in(state, home);
+            let usage = |id: Option<&str>, used: f64| {
+                json!({
+                    "credentialId": id, "capturedAt": now-10, "attemptedAt": now-10, "error": null,
+                    "rateLimits": [{"limitId":"codex","usedPercent":used,"resetsAt":now+600}]
+                })
+            };
+            fs::write(
+                home.join("codex-usage-snapshots.json"),
+                json!({"schemaVersion":1,"snapshots":[
+                    usage(None,100.),usage(Some("home"),30.),usage(Some("reserved"),1.)
+                ]})
+                .to_string(),
+            )
+            .unwrap();
+            false
+        })
+        .await;
+    let provider_id = ProviderIdV1::new("codex").unwrap();
+    let policy = state
+        .store
+        .provider_recovery_policy(&provider_id)
+        .await
+        .unwrap()
+        .unwrap();
+    state
+        .store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                schema_version: 1,
+                provider_id: provider_id.clone(),
+                expected_revision: policy.revision,
+                idempotency_key: "reserve-one".into(),
+                enabled: true,
+                accounts: policy.accounts[..1].to_vec(),
+                continue_after_reset: false,
+                groups: vec![],
+            },
+            now_ms().unwrap(),
+        )
+        .await
+        .unwrap();
+    let busy = AgentIdV1::new("busy-agent").unwrap();
+    state
+        .store
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: busy.clone(),
+            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+            provider_id: provider_id.clone(),
+            display_name: "Busy".into(),
+            created_at_ms: 2,
+            updated_at_ms: 2,
+        })
+        .await
+        .unwrap();
+    let (_, binding) = initialize_structured_source_as(
+        &state,
+        busy.clone(),
+        provider_id,
+        Some("other"),
+        None,
+        AgentExecutionProfileV1::ProviderDefault,
+        "busy-conversation",
+    )
+    .await;
+    fail_chat(&state, binding, None, now_ms().unwrap()).await;
+    let agents = [agent.clone(), busy.clone()];
+    let moves = &state.limit_moves;
+    let read = async || {
+        let reply = request_over_test_connection(
+            Arc::clone(&state),
+            "agent_recovery.waits",
+            "account_recovery.waits.v1",
+            json!({"schemaVersion":1}),
+        )
+        .await;
+        assert_eq!(reply["result"]["schemaVersion"], 1);
+        reply["result"]["limitMoves"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    };
+    moves.observe_failed_chats(&state, &agents).await;
+    assert!(read().await.is_empty(), "no automatic start");
+    for id in &agents {
+        moves.remember(id, &AgentExecutionProfileV1::ProviderDefault);
+    }
+    moves.observe_failed_chats(&state, &agents).await;
+    let offers = read().await;
+    assert_eq!(offers.len(), 1);
+    assert_eq!(offers[0]["limit"]["count"], 2);
+    assert_eq!(offers[0]["target"], "Shared account home");
+    let body = json!({"schemaVersion":1,"limitMove":offers[0]["id"]});
+    let original_deadline = now_ms().unwrap() + 15_000;
+    moves.expire_first_at(original_deadline);
+    let _busy = state.agent_operations.acquire(&busy).await;
+    let reply = request_over_test_connection(
+        Arc::clone(&state),
+        "agent_runtime.transition",
+        "agent_runtime.transition",
+        body.clone(),
+    )
+    .await;
+    let result = &reply["result"];
+    assert_eq!(
+        (result["moved"].as_i64(), result["skipped"].as_i64()),
+        (Some(1), Some(1))
+    );
+    assert_eq!(result["reason"], "busy");
+    assert_eq!(result["schemaVersion"], 1);
+    assert!(moves.apply(&state, &body).await.is_err());
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
+    let remaining = read().await;
+    assert_eq!(remaining[0]["limit"]["count"], 1);
+    assert_eq!(remaining[0]["name"], "Busy");
+    assert_ne!(remaining[0]["id"], offers[0]["id"]);
+    assert_eq!(result["retryOfferId"], remaining[0]["id"]);
+    let later = moves.list(&state, original_deadline + 1).await;
+    assert_eq!(later[0]["id"], result["retryOfferId"]);
+    drop(_busy);
+    let mute = |muted| dure_app::AgentMuteV1 {
+        agent_id: busy.clone(),
+        muted,
+    };
+    state.agent_mutes.set(mute(true), false).await.unwrap();
+    assert!(
+        read().await.is_empty(),
+        "a mute takes effect before the next watch pass"
+    );
+    state.agent_mutes.set(mute(false), false).await.unwrap();
+    assert_eq!(read().await, remaining);
+    state
+        .store
+        .rename_provider_account(
+            &policy.provider_id,
+            "home",
+            &dure_app::ProviderAccountNameInputV1::new("Studio").unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(read().await.is_empty());
+    moves
+        .observe_failed_chats(&state, std::slice::from_ref(&busy))
+        .await;
+    let renamed = read().await;
+    assert_eq!(renamed[0]["target"], "Studio");
+    assert_ne!(renamed[0]["id"], result["retryOfferId"]);
+    assert!(
+        moves
+            .apply(
+                &state,
+                &json!({"schemaVersion":1,"limitMove": result["retryOfferId"]})
+            )
+            .await
+            .is_err()
+    );
+    state
+        .store
+        .put_agent_recovery_pin(&busy, true, now_ms().unwrap())
+        .await
+        .unwrap();
+    assert!(read().await.is_empty());
+    let pinned = moves
+        .apply(
+            &state,
+            &json!({"schemaVersion":1,"limitMove": renamed[0]["id"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pinned["moved"], 0);
+    assert_eq!(pinned["reason"], "changed");
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

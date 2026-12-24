@@ -62,6 +62,7 @@ use crate::fixture_executable::write_fixture_executable;
 use convergence::{HANG_DEADLINE, eventually};
 
 mod account_server_tests;
+mod admitted_login_check_tests;
 mod agent_conversation_activity_tests;
 mod agent_conversation_history_tests;
 mod agent_conversation_recovery_tests;
@@ -1652,6 +1653,7 @@ async fn fixture_with_source_launch_authority(
         native_recovery_watches: Default::default(),
         host_absences: Default::default(),
         native_limits: Default::default(),
+        limit_moves: Default::default(),
         stable_runtime_requests: Default::default(),
         managed_rehost_recovery_wake: Notify::new(),
         goal_wakeup: Notify::new(),
@@ -1953,6 +1955,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         native_recovery_watches: Default::default(),
         host_absences: Default::default(),
         native_limits: Default::default(),
+        limit_moves: Default::default(),
         stable_runtime_requests: Default::default(),
         managed_rehost_recovery_wake: Notify::new(),
         goal_wakeup: Notify::new(),

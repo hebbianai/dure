@@ -1036,6 +1036,39 @@ fn a_used_up_model_is_matched_by_any_name_its_provider_gives() {
         login.launch_window(Some("opus")).unwrap().used_percent,
         100.0
     );
+    let mut limit = super::LaunchLimit {
+        window: "weekly",
+        identity: Some(("model", "Fable".into())),
+        scope: Some("Fable".into()),
+        resets_at_ms: NOW_MS + 1000,
+    };
+    assert_eq!(
+        login
+            .move_window(&limit, &[Some("fable".into())])
+            .unwrap()
+            .used_percent,
+        90.
+    );
+    assert_eq!(
+        login
+            .move_window(&limit, &[Some("fable".into()), Some("opus".into())])
+            .unwrap()
+            .used_percent,
+        100.
+    );
+    let mut mixed = login.clone();
+    let mut general = mixed.usage.model_weekly[0].window;
+    general.used_percent = 99.;
+    mixed.usage.weekly = Some(general);
+    let older = NOW_MS - 40 * 60_000;
+    for model in &mut mixed.usage.model_weekly {
+        model.window.captured_at_ms = older;
+    }
+    limit.identity = None;
+    let room = mixed.move_window(&limit, &[Some("fable".into())]).unwrap();
+    assert_eq!((room.used_percent, room.captured_at_ms), (99., older));
+    limit.identity = Some(("model", "Unknown".into()));
+    assert!(login.move_window(&limit, &[Some("fable".into())]).is_none());
     assert_eq!(login.launch_window(None), None);
     assert_eq!(
         json!(login.launch_limit(Some("opus"), NOW_MS)),

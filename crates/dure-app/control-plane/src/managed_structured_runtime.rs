@@ -508,20 +508,11 @@ where
         })
     }
 
-    /// Asks Codex whether `execution_profile` is signed in, before a start
-    /// or a switch changes anything. The other providers aren't asked.
-    async fn confirm_login(
+    async fn probe_login(
         &self,
-        provider_id: &ProviderIdV1,
-        execution_profile: &AgentExecutionProfileV1,
+        prepared: PreparedProviderCredential,
         within: std::time::Duration,
     ) -> Result<bool, Error> {
-        if self.configuration.provider.kind != ManagedProviderKind::Codex {
-            return Ok(false);
-        }
-        let prepared = self
-            .prepare_credential(provider_id, execution_profile, AccountLookup::Registered)
-            .await?;
         let Ok(executable) = self.configuration.provider.current() else {
             return Ok(false);
         };
@@ -1118,10 +1109,18 @@ where
             == dure_app::AgentInteractionProfileV1::StructuredProtocol
             && transition.intent.target_provider_id() == &binding.provider_id
             && transition.intent.target_execution_profile != binding.execution_profile
+            && self.configuration.provider.kind == ManagedProviderKind::Codex
         {
-            self.confirm_login(
-                &binding.provider_id,
-                &transition.intent.target_execution_profile,
+            let target = self
+                .prepare_credential(
+                    &binding.provider_id,
+                    &transition.intent.target_execution_profile,
+                    AccountLookup::Registered,
+                )
+                .await
+                .map_err(Error::retaining_source)?;
+            self.probe_login(
+                target,
                 crate::codex_structured_connection::SWITCH_LOGIN_PROBE,
             )
             .await

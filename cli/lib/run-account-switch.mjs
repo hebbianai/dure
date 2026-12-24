@@ -24,7 +24,7 @@ import { accountFolderSentence } from "./contracts/account-preparation-check.mjs
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { callerIsSource } from "./run-agent-selection.mjs";
 import { WAIT_AGAIN, isSourceBusyRefusal, isSourceRetained, ownLoginComesBack, refusalLabel,
-  retryWhileSourceBusy,
+  ownLoginPending, retryWhileSourceBusy,
   withSourceBusyGuidance } from "./runtime-source-busy.mjs";
 
 /** What a local backend answers while an update replaces it: nothing, a
@@ -322,10 +322,15 @@ export async function collectRunAccountSwitch({
       return refused(folderRefusal || (login ? `${login}, so nothing was stopped or switched.`
         : `${sentence(report.error.message)} Nothing was stopped or switched.`));
     }
-    // Only a login that comes back lets an admitted switch finish by itself.
-    if (outcome === "under_way" && ownLoginComesBack(report.error)) {
+    // Only a login that comes back lets an admitted switch finish by itself,
+    // once the check its account's folder failed passes, when the backend
+    // names that check. It names one only for a switch it admitted, so a
+    // read that failed takes its word (#2662).
+    const pending = ownLoginPending(report.error);
+    if ((outcome === "under_way" || (pending && !observed)) && ownLoginComesBack(report.error)) {
       return { ...applied, ok: false, state: "waiting", execution: "admitted", error: { ...report.error,
-        message: `${login} yet. The switch is under way: Dure finishes it on its own once that is resolved.` } };
+        message: pending ? `The switch to ${accountLabel ?? account} is under way. It finishes once ${pending}`
+          : `${login} yet. The switch is under way: Dure finishes it on its own once that is resolved.` } };
     }
     if (outcome === "repair_required") return parked(report.error);
     if (outcome !== "completed") {
