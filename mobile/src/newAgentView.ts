@@ -39,6 +39,7 @@ import {
 	type NewResult,
 	type NewStatus,
 } from "./newAgent";
+import { drawParts, partsAround } from "./textParts";
 
 export { opensOnNew } from "./newAgentFollow";
 
@@ -334,14 +335,19 @@ export function createNewAgentView(ports: NewAgentPorts) {
 							? t("new.loading")
 							: undefined);
 		if (said?.said) feedback.append(element("p", undefined, said.said));
-		if (text) feedback.append(element("p", undefined, text));
+		const elsewhere = hub?.server && said?.folderQuestion ? hub.label : undefined;
+		if (elsewhere) {
+			const waits = element("p");
+			waits.append(...drawParts(partsAround("new.folderWaitingServer", "server", elsewhere)));
+			feedback.append(waits);
+		} else if (text) feedback.append(element("p", undefined, text));
 		if (said?.details)
 			feedback.append(
 				troubleDetails(said.details, detailsOpen, (open) => {
 					detailsOpen = open;
 				}),
 			);
-		const question = hub?.reachable ? said?.folderQuestion : undefined;
+		const question = hub?.reachable && !elsewhere ? said?.folderQuestion : undefined;
 		if (!busy && question) {
 			feedback.append(
 				button(t("new.showQuestion"), () =>

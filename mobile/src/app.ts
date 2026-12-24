@@ -907,7 +907,7 @@ export function startApp(root: HTMLElement): () => void {
   const newAgent = createNewAgentView({
     storage: localStorage,
     computers: () => sortHubs(state.hubs).map((hub) => ({
-      id: hub.id, label: hubTitle(hub), reachable: !!state.hubSessions[hub.id]?.reachable && !state.hubErrors[hub.id],
+      id: hub.id, label: hubTitle(hub), server: !!hub.account, reachable: !!state.hubSessions[hub.id]?.reachable && !state.hubErrors[hub.id],
       offered: state.hubSessions[hub.id]?.agentSpawn?.capabilities.includes(NEW_CAPABILITY) === true,
     })),
     refresh: () => readHubs({ fresh: true }), browse: ipc.hubBrowseFolder, createFolder: ipc.hubCreateFolder,
