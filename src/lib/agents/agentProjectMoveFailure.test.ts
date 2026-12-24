@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { agentProjectMoveFailure } from "@/lib/agents/agentProjectMoveFailure";
 import { t } from "@/lib/i18n";
+import {
+	AgentSessionWindowCommandError,
+	agentSessionWindowCommandRefusal,
+} from "@/lib/workspace/window/agentSessionWindowCommandRefusal";
 
 const kept = (reasonCode?: string) => ({
 	code: "agent_runtime_source_retained",
@@ -77,6 +81,40 @@ describe("agentProjectMoveFailure", () => {
 			);
 		},
 	);
+
+	it("names the check of the account's folder that the agent's own login failed, across the window bridge too (#2662)", () => {
+		// The registry's refusal names the check alone beside its code.
+		const refused = {
+			code: "provider_credential_profile_unavailable",
+			details: {
+				reasonCheck: "provider_account_login_exposed",
+				disposition: "retry_same",
+			},
+		};
+		const words = t("agents.projectMove.loginRefused", {
+			reason: t("agents.runtime.keptLogin.check", {
+				check: t("agents.accountCheck.loginExposed"),
+			}),
+		});
+		expect(agentProjectMoveFailure(refused).message).toBe(words);
+		const crossed = new AgentSessionWindowCommandError(
+			"refused",
+			agentSessionWindowCommandRefusal(refused),
+		);
+		expect(crossed.details).toEqual({
+			reasonCheck: "provider_account_login_exposed",
+		});
+		expect(agentProjectMoveFailure(crossed).message).toBe(words);
+		// A check that isn't text doesn't cross; the code alone reads as before.
+		const odd = agentSessionWindowCommandRefusal({
+			...refused,
+			details: { reasonCheck: { path: "/tmp" } },
+		});
+		expect(odd.details).toBeUndefined();
+		expect(agentProjectMoveFailure(odd).message).toBe(
+			loginSentence("agents.runtime.keptLogin.unavailable"),
+		);
+	});
 
 	it("starts over after any step that wasn't submitted", () => {
 		expect(

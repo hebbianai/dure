@@ -27,6 +27,9 @@ export interface AgentChatRefusal {
 	/** The session's own login failure a Resume was refused for, one of
 	 * `AGENT_LOGIN_FAILURES` (#2662). */
 	readonly loginFailure?: string;
+	/** The check of the account's folder `message` names, with its fix: the
+	 * sentence says all a person needs, so the code isn't shown (#2662). */
+	readonly check?: string;
 }
 
 /** The person's Resume of the provider behind an exited conversation, for

@@ -74,7 +74,7 @@ test("only a login registered again clears by switching to its account again", (
 // reads these words and the backend's closed list (#2662).
 test("a check of the account's folder words what fixes it, never where", () => {
   const checks = Object.keys(PREPARATION_CHECK_WORDS);
-  expect(checks.length).toBe(9);
+  expect(checks.length).toBe(10);
   for (const check of checks) {
     const words = PREPARATION_CHECK_WORDS[check];
     expect(words, check).toMatch(/^[a-zD].*, so .+\.$/u);

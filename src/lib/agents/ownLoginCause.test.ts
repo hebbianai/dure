@@ -3,12 +3,14 @@ import {
 	keptLoginCause,
 	keptLoginMessage,
 	ownLoginCause,
+	resumeLoginRefusal,
 } from "@/lib/agents/ownLoginCause";
 import { t } from "@/lib/i18n";
 import { AGENT_BUSY_REASONS } from "../../../cli/lib/contracts/agent-busy-reasons.mjs";
 import {
 	AGENT_LOGIN_FAILURES,
 	OWN_LOGIN_REFUSALS,
+	PREPARATION_CHECK_WORDS,
 } from "../../../cli/lib/contracts/agent-login-failures.mjs";
 
 const RETAINED = "agent_runtime_source_retained";
@@ -98,5 +100,90 @@ describe("ownLoginCause", () => {
 		]) {
 			expect(ownLoginCause(code, undefined), String(code)).toBeUndefined();
 		}
+	});
+});
+
+// A login that can't be used names the check of its account's folder that
+// failed beside its code; the app words the checks the CLI does (#2662).
+describe("a failed check of the account's folder", () => {
+	const UNAVAILABLE = "provider_credential_profile_unavailable";
+	const checks = Object.keys(PREPARATION_CHECK_WORDS);
+
+	it("words each check the CLI words, in place of the folder being missing", () => {
+		expect(checks).toHaveLength(10);
+		const words = checks.map((check) =>
+			ownLoginCause(UNAVAILABLE, undefined, check),
+		);
+		for (const [index, sentence] of words.entries()) {
+			const check = checks[index];
+			expect(sentence, check).toBeTruthy();
+			expect(sentence, check).not.toMatch(/agents\./);
+			expect(sentence, check).not.toBe(
+				t("agents.runtime.keptLogin.unavailable"),
+			);
+			expect(sentence, check).not.toContain(check);
+			expect(
+				resumeLoginRefusal("claude_conversation_credential_unavailable", check)
+					?.message,
+				check,
+			).toBe(sentence);
+		}
+		// The folder's own entries are one cause, whatever their kind, and so
+		// is a sign-in that isn't private, with one fix.
+		expect(new Set(words).size).toBe(checks.length - 2);
+		for (const linked of [
+			"provider_account_login_untrusted",
+			"credential_file_untrusted",
+		]) {
+			expect(ownLoginCause(UNAVAILABLE, undefined, linked), linked).toBe(
+				t("agents.runtime.keptLogin.check", {
+					check: t("agents.accountCheck.signInFile"),
+				}),
+			);
+			expect(
+				resumeLoginRefusal("managed_provider_credential_unavailable", linked)
+					?.check,
+				linked,
+			).toBe(linked);
+		}
+		// No check named, none returned.
+		expect(
+			resumeLoginRefusal("managed_provider_credential_unavailable", "toString"),
+		).not.toHaveProperty("check");
+	});
+
+	it("reads a check it doesn't know, or another failure's, as before", () => {
+		for (const other of [
+			"provider_account_login_v9",
+			"toString",
+			"",
+			7,
+			undefined,
+		]) {
+			expect(ownLoginCause(UNAVAILABLE, undefined, other), String(other)).toBe(
+				t("agents.runtime.keptLogin.unavailable"),
+			);
+		}
+		const linked = "provider_account_login_untrusted";
+		expect(
+			ownLoginCause(
+				"provider_credential_profile_stale_generation",
+				undefined,
+				linked,
+			),
+		).toBe(t("agents.runtime.keptLogin.stale"));
+		expect(
+			resumeLoginRefusal("codex_app_server_credential_unavailable", linked)
+				?.message,
+		).toBe(t("agents.runtime.keptLogin.signedOut"));
+		// A kept session names no check: its stop's reason has none, so a check
+		// beside it is not read.
+		expect(
+			ownLoginCause(
+				RETAINED,
+				"managed_provider_credential_unavailable",
+				linked,
+			),
+		).toBe(t("agents.runtime.keptLogin.unavailable"));
 	});
 });

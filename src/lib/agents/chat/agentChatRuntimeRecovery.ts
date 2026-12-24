@@ -1,4 +1,3 @@
-import { clearsBySwitchingAgain } from "../../../../cli/lib/contracts/agent-login-failures.mjs";
 import { agentChatErrorMessage } from "@/lib/agents/chat/agentChatConnectionError";
 import type {
 	AgentChatProviderResume,
@@ -22,6 +21,7 @@ import {
 	dureBackendRefused,
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import { clearsBySwitchingAgain } from "../../../../cli/lib/contracts/agent-login-failures.mjs";
 
 /** The backend has no runtime for the conversation: recovering one can help. */
 export const runtimeUnavailable = (error: unknown) =>
@@ -108,9 +108,17 @@ function refusalOf(error: unknown): AgentChatRefusal {
 	const message = agentChatErrorMessage(error);
 	if (!(error instanceof DureBackendRequestError))
 		return { code: message, message };
-	const login = resumeLoginRefusal(error.details?.reasonCode);
+	const login = resumeLoginRefusal(
+		error.details?.reasonCode,
+		error.details?.reasonCheck,
+	);
 	return login
-		? { code: error.code, message: login.message, loginFailure: login.failure }
+		? {
+				code: error.code,
+				message: login.message,
+				loginFailure: login.failure,
+				...(login.check && { check: login.check }),
+			}
 		: { code: error.code, message };
 }
 

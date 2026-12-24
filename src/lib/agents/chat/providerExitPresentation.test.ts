@@ -65,6 +65,26 @@ describe("presentProviderExit", () => {
 			},
 		],
 		[
+			"a Resume refused for a check of the account's folder, without its code",
+			{
+				exitItemId: "lifecycle-2",
+				state: "failed",
+				refusal: {
+					code: "agent_conversation_runtime_unavailable",
+					message: "The account can't be used. Fix it, then try again.",
+					loginFailure: "managed_provider_credential_unavailable",
+					check: "credential_file_untrusted",
+				},
+			},
+			resume,
+			false,
+			{
+				message: t("agents.chat.resumeFailed", {
+					reason: "The account can't be used. Fix it, then try again.",
+				}),
+			},
+		],
+		[
 			"a Resume refused with a bare code",
 			{
 				exitItemId: "lifecycle-2",
