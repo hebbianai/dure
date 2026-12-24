@@ -15,7 +15,9 @@ const execute = promisify(execFile);
 const repository = fs.realpathSync(new URL("../..", import.meta.url));
 
 await checkActivity("native-openclaude-activity");
-await checkActivity("native-openclaude-stdin", "Write the fixture file.\nDURE_PRIVATE_FIRST_TURN ' $HOME ☃");
+if (process.platform === "linux") {
+  await checkActivity("native-openclaude-stdin", "Write the fixture file.\nDURE_PRIVATE_FIRST_TURN ' $HOME ☃");
+}
 
 async function checkActivity(sessionId, privateInput) {
   const root = path.join(fs.realpathSync(process.env.DURE_HMUX_TEST_STATE_ROOT), sessionId);

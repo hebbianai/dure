@@ -480,6 +480,22 @@ fn run() -> Result<()> {
             capacity_maintenance::run(Path::new(root))
         }
         [command] if command == BUILD_INFO_SUBCOMMAND => {
+            let capabilities = [
+                hmux_runtime_contract::MANAGED_CREATE_CAPABILITY,
+                // Only advertise where the gate can queue the full input bound.
+                #[cfg(target_os = "linux")]
+                hmux_runtime_contract::MANAGED_CREATE_PRIVATE_INPUT_CAPABILITY,
+                hmux_host::local_protocol::AGENT_PROGRESS_CAPABILITY,
+                hmux_host::local_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY,
+                hmux_runtime_contract::STANDALONE_REQUEST_BOUND_CREATE_CAPABILITY,
+                hmux_runtime_contract::STANDALONE_OPERATION_BOUND_CREATE_CAPABILITY,
+                hmux_runtime_contract::STANDALONE_LOCATED_OPERATION_CREATE_CAPABILITY,
+                MANAGED_CREATE_ADVANCE_CAPABILITY,
+                MANAGED_CREATE_CHAIN_STOP_CAPABILITY,
+                MANAGED_CREATE_CHAIN_STOP_CAPABILITY_V2,
+                hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_HANDOFF_CAPABILITY,
+                hmux_runtime_contract::MANAGED_STOP_ACCEPTANCE_CAPABILITY,
+            ];
             serde_json::to_writer(
                 io::stdout(),
                 &serde_json::json!({
@@ -493,20 +509,7 @@ fn run() -> Result<()> {
                         "minimum": "1.0",
                         "maximum": "1.0",
                     },
-                    "capabilities": [
-                        hmux_runtime_contract::MANAGED_CREATE_CAPABILITY,
-                        hmux_runtime_contract::MANAGED_CREATE_PRIVATE_INPUT_CAPABILITY,
-                        hmux_host::local_protocol::AGENT_PROGRESS_CAPABILITY,
-                        hmux_host::local_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY,
-                        hmux_runtime_contract::STANDALONE_REQUEST_BOUND_CREATE_CAPABILITY,
-                        hmux_runtime_contract::STANDALONE_OPERATION_BOUND_CREATE_CAPABILITY,
-                        hmux_runtime_contract::STANDALONE_LOCATED_OPERATION_CREATE_CAPABILITY,
-                        MANAGED_CREATE_ADVANCE_CAPABILITY,
-                        MANAGED_CREATE_CHAIN_STOP_CAPABILITY,
-                        MANAGED_CREATE_CHAIN_STOP_CAPABILITY_V2,
-                        hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_HANDOFF_CAPABILITY,
-                        hmux_runtime_contract::MANAGED_STOP_ACCEPTANCE_CAPABILITY,
-                    ],
+                    "capabilities": capabilities,
                 }),
             )?;
             Ok(())
