@@ -328,6 +328,7 @@ export const agents: Record<string, string> = {
 	"agents.accountCheck.loginExposed": "Outros usuários desse computador podem ler o login dela. Entre na conta de novo e tente outra vez.",
 	"agents.accountCheck.loginUnreadable": "O Dure não conseguiu confirmar que o login dela é privado. Verifique se o usuário com que o Dure é executado lá consegue ler a pasta da conta, e tente outra vez.",
 	"agents.accountCheck.signInFile": "O arquivo de login dela é um link ou outro arquivo que não é privado do usuário com que o Dure é executado lá. Adicione a conta de novo com outro nome, faça login e tente outra vez.",
+	"agents.accountCheck.folderUntrusted": "A pasta dela, ou uma pasta em que o Dure a guarda, é um link ou não pertence ao usuário com que o Dure é executado lá. Transforme-a em uma pasta real desse usuário e tente outra vez.",
 	"agents.runtime.sourceKeptLogin": "{reason} Nada foi alterado, e o agente continua sendo executado como estava.",
 	"agents.runtime.sourceKeptWriter": "Outra sessão reservou esta conversa, e o Dure ainda não a viu liberá-la. Nada mudou, e o agente continua em execução. Tente de novo quando essa sessão terminar.",
 	"agents.runtime.switchingToChat": "Mudando para o Chat…",

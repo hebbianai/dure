@@ -3312,6 +3312,28 @@ mod tests {
             missing.contains("dure accounts register claude"),
             "{missing}"
         );
+
+        // The folder is back, as a link to a real folder elsewhere, as when
+        // someone keeps it in a synced folder. The refusal names the folder
+        // check, without where either folder is, and the clients word it
+        // (#2662).
+        let elsewhere = platform_home.join("synced-folder");
+        owner_directory_at(&elsewhere);
+        std::os::unix::fs::symlink(&elsewhere, &profile_path).unwrap();
+        let linked = failure("acc-profile-a", profile.credential_generation.clone()).await;
+        assert!(
+            linked.starts_with(
+                "claude account acc-profile-a could not be prepared for launch: \
+                 credential_directory_untrusted: "
+            ),
+            "{linked}"
+        );
+        assert!(!linked.contains("synced-folder"), "{linked}");
+        assert_eq!(
+            crate::runtime_login_failures::preparation_check(Some(&linked)),
+            Some("credential_directory_untrusted"),
+            "{linked}"
+        );
     }
 
     #[test]
