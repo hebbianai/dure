@@ -732,6 +732,16 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.repair": "在原文件夹中恢复",
 	"agents.projectMove.versionRequired":
 		"无法确认可安全移动的提供方版本。目前移动 Claude Terminal 模式对话需要 Claude Code 2.1.223–2.1.284；更新版本可能连接到原文件夹中的后台会话。",
+	"agents.projectMove.alreadyThere":
+		"此对话已在该项目中，因此未移动任何内容。",
+	"agents.projectMove.projectNotRegistered":
+		"该项目已不再在此代理运行的位置注册，因此未移动任何内容。请重试，然后选择其他项目。",
+	"agents.projectMove.historyUnavailable":
+		"Dure 找不到此对话保存的历史记录，因此未移动任何内容。如果是新对话，请在它回复一次后再移动。",
+	"agents.projectMove.kindUnsupported":
+		"此类对话暂时无法移动到其他项目，因此未移动任何内容。请改为在那里启动新的代理。",
+	"agents.projectMove.sourceChanging":
+		"此对话正在变更、正在停止、等待恢复或正在被移除，因此未移动任何内容。请打开代理查看其状态，然后重试。",
 	"agents.restoreAll.offerTitleOne": "另一个空间中的 1 个代理已停止",
 	"agents.restoreAll.offerTitleMany": "其他空间中的 {count} 个代理已停止",
 	"agents.restoreAll.offerBody": "它们的会话已结束，例如因为重启。全部恢复会让每个代理在自己的对话、面板和工作树中继续。",

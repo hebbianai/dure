@@ -732,6 +732,16 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.repair": "元のフォルダーで再開",
 	"agents.projectMove.versionRequired":
 		"安全に移動できるバージョンを確認できませんでした。現在、Claude の Terminal モードの移動には Claude Code 2.1.223–2.1.284 が必要です。新しいバージョンでは元のフォルダーのバックグラウンドセッションに接続する場合があります。",
+	"agents.projectMove.alreadyThere":
+		"この会話はすでにそのプロジェクトにあるため、何も移動されていません。",
+	"agents.projectMove.projectNotRegistered":
+		"そのプロジェクトはこのエージェントが動いている場所にもう登録されていないため、何も移動されていません。もう一度試してから、別のプロジェクトを選んでください。",
+	"agents.projectMove.historyUnavailable":
+		"Dure がこの会話の保存された履歴を見つけられないため、何も移動されていません。新しい会話なら、一度応答してから移動してください。",
+	"agents.projectMove.kindUnsupported":
+		"この種類の会話はまだ別のプロジェクトに移動できないため、何も移動されていません。代わりにそこで新しいエージェントを開始してください。",
+	"agents.projectMove.sourceChanging":
+		"この会話は変更中か、停止中か、再開待ちか、削除中のため、何も移動されていません。エージェントを開いて状態を確認してから、もう一度お試しください。",
 	"agents.restoreAll.offerTitleOne": "別のスペースのエージェント 1 件が停止しました",
 	"agents.restoreAll.offerTitleMany": "別のスペースのエージェント {count} 件が停止しました",
 	"agents.restoreAll.offerBody": "再起動などでセッションが終了しました。すべて復元すると、各エージェントが自分の会話、ペイン、ワークツリーで再開します。",

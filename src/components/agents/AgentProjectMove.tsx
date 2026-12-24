@@ -55,6 +55,10 @@ export function AgentProjectMove({
 		const next = await port.prepare();
 		setPrepared(next);
 		setProjects(next.projects);
+		// A project the backend no longer lists can't stay chosen.
+		setProjectId((id) =>
+			next.projects.some((project) => project.id === id) ? id : "",
+		);
 		if (next.recoveredPlan) {
 			setPlan(next.recoveredPlan);
 			setProjectId(next.recoveredPlan.workspaceMove.targetProject.projectId);
@@ -69,7 +73,7 @@ export function AgentProjectMove({
 		try {
 			await action();
 		} catch (cause) {
-			const failure = agentProjectMoveFailure(cause);
+			const failure = agentProjectMoveFailure(cause, plan ? "plan" : "prepare");
 			setError(failure.message);
 			if (failure.startOver) {
 				setPlan(undefined);

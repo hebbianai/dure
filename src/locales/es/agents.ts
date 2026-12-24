@@ -732,6 +732,16 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.repair": "Reanudar en la carpeta original",
 	"agents.projectMove.versionRequired":
 		"No se pudo verificar una versión segura del proveedor. Mover Claude en modo Terminal requiere actualmente Claude Code 2.1.223–2.1.284; versiones posteriores pueden conectarse a una sesión en segundo plano en su carpeta original.",
+	"agents.projectMove.alreadyThere":
+		"Esta conversación ya está en ese proyecto, así que no se trasladó nada.",
+	"agents.projectMove.projectNotRegistered":
+		"Ese proyecto ya no está registrado donde se ejecuta este agente, así que no se trasladó nada. Vuelve a intentarlo y elige otro proyecto.",
+	"agents.projectMove.historyUnavailable":
+		"Dure no encuentra el historial guardado de esta conversación, así que no se trasladó nada. Si es nueva, trasládala cuando haya respondido una vez.",
+	"agents.projectMove.kindUnsupported":
+		"Este tipo de conversación todavía no se puede trasladar a otro proyecto, así que no se trasladó nada. Inicia allí un agente nuevo en su lugar.",
+	"agents.projectMove.sourceChanging":
+		"Esta conversación está cambiando, deteniéndose, esperando a que se reanude o quitándose, así que no se trasladó nada. Abre el agente para ver en qué estado está y vuelve a intentarlo.",
 	"agents.restoreAll.offerTitleOne": "Se detuvo un agente en otro espacio",
 	"agents.restoreAll.offerTitleMany": "Se detuvieron {count} agentes en otros espacios",
 	"agents.restoreAll.offerBody": "Sus sesiones terminaron, por ejemplo tras un reinicio. Restaurar todo continúa cada uno en su propia conversación, panel y worktree.",

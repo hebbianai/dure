@@ -732,6 +732,16 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.repair": "Retomar na pasta original",
 	"agents.projectMove.versionRequired":
 		"Não foi possível verificar uma versão segura do fornecedor. Mover Claude no modo Terminal requer atualmente Claude Code 2.1.223–2.1.284; versões posteriores podem conectar uma sessão em segundo plano à pasta original.",
+	"agents.projectMove.alreadyThere":
+		"Esta conversa já está nesse projeto, então nada foi movido.",
+	"agents.projectMove.projectNotRegistered":
+		"Esse projeto não está mais registrado onde o agente é executado, então nada foi movido. Tente de novo e escolha outro projeto.",
+	"agents.projectMove.historyUnavailable":
+		"O Dure não encontra o histórico salvo desta conversa, então nada foi movido. Se ela for nova, mova-a depois que responder uma vez.",
+	"agents.projectMove.kindUnsupported":
+		"Este tipo de conversa ainda não pode ser movido para outro projeto, então nada foi movido. Em vez disso, inicie um novo agente lá.",
+	"agents.projectMove.sourceChanging":
+		"Esta conversa está mudando, parando, aguardando para ser retomada ou sendo removida, então nada foi movido. Abra o agente para ver como ele está e tente de novo.",
 	"agents.restoreAll.offerTitleOne": "Um agente em outro espaço parou",
 	"agents.restoreAll.offerTitleMany": "{count} agentes em outros espaços pararam",
 	"agents.restoreAll.offerBody": "As sessões deles terminaram, por exemplo após uma reinicialização. Restaurar tudo continua cada um na própria conversa, painel e worktree.",
