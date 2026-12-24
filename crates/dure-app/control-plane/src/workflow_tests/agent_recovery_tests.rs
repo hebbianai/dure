@@ -3558,10 +3558,16 @@ async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan(
         "expired",
         "stale",
         "unconfirmed",
+        "blocked",
     ];
+    let now = now_ms().unwrap() / 1000;
+    let limit = json!({"window":"weekly", "resetsAtMs":(now+6000)*1000});
     let (_root, state, _, _) = recovery_pool_fixture(&accounts, &[], |_, home| {
         write_provider_login(home, "codex", Some("codex-company"), "business", "team");
-        let now = now_ms().unwrap() / 1000;
+        // A populated local sessions folder prevents the shared launch link.
+        let sessions = home.join("accounts/codex-blocked/sessions");
+        fs::create_dir(&sessions).unwrap();
+        fs::write(sessions.join("retained"), b"local").unwrap();
         let reading = |id: &str, short: f64, weekly: f64| {
             let at = now - if id == "stale" { 1900 } else { 60 };
             json!({"credentialId":id, "capturedAt":at, "attemptedAt":at, "error":null,
@@ -3570,7 +3576,7 @@ async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan(
         };
         fs::write(home.join("codex-usage-snapshots.json"), json!({"schemaVersion":1, "snapshots":[
             reading("work", 5.0, 100.0), reading("busy", 1.0, 80.0), reading("home", 40.0, 30.0),
-            reading("unconfirmed", 1.0, 1.0), reading("company", 2.0, 2.0), reading("stale", 3.0, 3.0),
+            reading("unconfirmed", 1.0, 1.0), reading("blocked", 1.0, 1.0), reading("company", 2.0, 2.0), reading("stale", 3.0, 3.0),
             {"credentialId":"expired", "capturedAt":null, "attemptedAt":now-10,
                 "error":"codex_usage_not_signed_in", "rateLimits":[]}
         ]}).to_string()).unwrap();
@@ -3628,13 +3634,16 @@ async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan(
         preview("fixed", "work", "fixed").await,
         (
             json!(login("work")),
-            json!({"reason":"limit","alternative":"home"})
+            json!({"reason":"limit", "limit":limit,"alternative":"home"})
         )
     );
     // A retry of a prepared but unstarted Run still warns.
     assert_eq!(
         preview("fixed", "work", "fixed").await,
-        (json!(login("work")), json!({"reason":"limit"}))
+        (
+            json!(login("work")),
+            json!({"reason":"limit", "limit":limit})
+        )
     );
     assert_eq!(
         preview("room", "busy", "app_selected").await,
@@ -3642,7 +3651,10 @@ async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan(
     );
     assert_eq!(
         preview("limited", "work", "app_selected").await,
-        (json!(login("home")), json!({"reason":"limit"}))
+        (
+            json!(login("home")),
+            json!({"reason":"limit", "limit":limit})
+        )
     );
     let restrict = async |key: &str, revision, ids: &[&str]| {
         state
@@ -3672,12 +3684,18 @@ async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan(
     let listed = restrict("reserve-home", policy.revision, &["work", "busy"]).await;
     assert_eq!(
         preview("reserved", "work", "app_selected").await,
-        (json!(login("busy")), json!({"reason":"limit"}))
+        (
+            json!(login("busy")),
+            json!({"reason":"limit", "limit":limit})
+        )
     );
     restrict("leave-work", listed.revision, &["work"]).await;
     assert_eq!(
         preview("no-room", "work", "app_selected").await,
-        (json!(login("work")), json!({"reason":"limit"}))
+        (
+            json!(login("work")),
+            json!({"reason":"limit", "limit":limit})
+        )
     );
     assert_eq!(
         preview("limited", "work", "app_selected").await,

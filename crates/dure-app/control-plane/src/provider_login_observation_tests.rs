@@ -912,6 +912,7 @@ fn a_registered_login_is_served_as_its_windows_check_and_sign_in() {
     let login = RegisteredLoginObservationV1 {
         credential_generation: "credential-v2-work".into(),
         signed_in: Some(false),
+        confirmed: false,
         renewed_at_ms: Some(NOW_MS),
         usage: Some(LoginUsageV1 {
             captured_at_ms: Some(captured * 1000),
@@ -1036,6 +1037,10 @@ fn a_used_up_model_is_matched_by_any_name_its_provider_gives() {
         100.0
     );
     assert_eq!(login.launch_window(None), None);
+    assert_eq!(
+        json!(login.launch_limit(Some("opus"), NOW_MS)),
+        json!({"window":"weekly","scope":"this model","resetsAtMs":(NOW_S + 6000) * 1000})
+    );
     let served = serde_json::to_value(&login.usage).unwrap();
     assert_eq!(
         served["modelWeekly"],
@@ -1535,10 +1540,17 @@ fn a_models_group_is_used_up_until_its_last_full_window_resets() {
     let mut reversed = unknown_reset.clone();
     reversed.usage.group_windows.reverse();
     for reading in [unknown_reset, reversed] {
-        assert!(!reading.at_launch_limit(Some("gemini-4-neon"), NOW_MS));
+        assert!(
+            reading
+                .launch_limit(Some("gemini-4-neon"), NOW_MS)
+                .is_none()
+        );
     }
-    assert!(full.at_launch_limit(Some("gemini-4-neon"), NOW_MS));
-    assert!(!full.at_launch_limit(Some("claude-sonnet-5"), NOW_MS));
+    assert_eq!(
+        json!(full.launch_limit(Some("gemini-4-neon"), NOW_MS)),
+        json!({"window":"weekly","scope":"Gemini Models","resetsAtMs":(NOW_S + 7200) * 1000})
+    );
+    assert!(full.launch_limit(Some("claude-sonnet-5"), NOW_MS).is_none());
     // A reset already passed is no wait; the group has room since.
     let passed = reading(vec![group("Gemini Models", "5h", 100.0, Some(NOW_S + 600))]);
     assert_eq!(

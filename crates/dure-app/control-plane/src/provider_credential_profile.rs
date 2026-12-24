@@ -2207,6 +2207,7 @@ where
         let observation = |sign_in: &ListedSignIn| RegisteredLoginObservationV1 {
             credential_generation: generation.clone(),
             signed_in: sign_in.signed_in,
+            confirmed: sign_in.confirmed,
             renewed_at_ms: sign_in.written_at_ms.max(login.usage.captured_at_ms),
             usage: Some(login.usage.clone()).filter(|usage| !usage.is_unknown()),
             organization: login.organization.clone(),
@@ -4029,6 +4030,11 @@ mod tests {
                 .await;
             assert_eq!(logins.len(), 1, "{case}");
             assert_eq!(logins[0].signed_in, listed, "listing, {case}");
+            assert_eq!(
+                logins[0].confirmed,
+                stored != Some(false) && status == Some(true),
+                "launch, {case}"
+            );
             // The listing needs no question for a confirmed-missing
             // credential; recovery always asks.
             assert_eq!(

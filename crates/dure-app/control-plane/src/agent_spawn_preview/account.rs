@@ -19,6 +19,7 @@ pub(super) enum Choice {
 #[serde(tag = "reason", rename_all = "snake_case")]
 pub(super) enum Notice {
     Limit {
+        limit: crate::provider_login_observation::LaunchLimit,
         #[serde(skip_serializing_if = "Option::is_none")]
         alternative: Option<String>,
     },
@@ -55,9 +56,7 @@ pub(super) async fn choose(
         .credential_profiles
         .observe_profile_login(&request.provider_id, source, now)
         .await?;
-    if !login.at_launch_limit(model, now) {
-        return None;
-    }
+    let limit = login.launch_limit(model, now)?;
     if existing.is_none() && login.signed_in != Some(false) {
         // Leave room for preview's own login check. Failure to establish
         // another login is never a reason to refuse the chosen one.
@@ -69,13 +68,17 @@ pub(super) async fn choose(
         {
             if choice == Choice::Fixed {
                 return Some(Notice::Limit {
+                    limit,
                     alternative: profile.reference_id().map(str::to_owned),
                 });
             }
             request.execution_profile = profile;
         }
     }
-    Some(Notice::Limit { alternative: None })
+    Some(Notice::Limit {
+        limit,
+        alternative: None,
+    })
 }
 
 async fn alternative(
@@ -110,11 +113,11 @@ async fn alternative(
             .observe_registered_logins(provider, std::slice::from_ref(&account.profile), None, now)
             .await;
         let target = account.execution_profile();
-        let signed_in = match observed.first().map(|login| login.signed_in) {
-            Some(Some(confirmed)) => confirmed,
+        let signed_in = match observed.first() {
+            Some(login) if login.signed_in.is_some() => login.confirmed,
             // Some providers can only answer through the runtime's own
             // login check. An inconclusive answer never selects a login.
-            Some(None) => state
+            Some(_) => state
                 .structured_runtimes
                 .resolve(provider)?
                 .confirm_login(provider, &target, super::LOGIN_PROBE)
@@ -122,7 +125,13 @@ async fn alternative(
                 .unwrap_or(false),
             None => false,
         };
-        if signed_in {
+        if signed_in
+            && state
+                .credential_profiles
+                .check_launch_links(provider, &target)
+                .await
+                .is_ok()
+        {
             return Some(target);
         }
         excluded.push(account.profile);

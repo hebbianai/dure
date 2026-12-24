@@ -265,7 +265,9 @@ describe("a new Run on a registered login at its limit", () => {
   const feature = "agent_spawn.account_choice.v1";
   const home = { kind: "credential_reference", reference_id: "home", credential_generation: "generation-2" };
 
-  async function launch({ appSelected = true, noRecovery = false, chosen = profile, notice = "limit", alternative, older = false } = {}) {
+  const weekly = { window: "weekly", scope: "Fable", resetsAtMs: new Date(2030, 0, 1, 9).getTime() };
+
+  async function launch({ limit = weekly, appSelected = true, noRecovery = false, chosen = profile, notice = "limit", alternative, older = false } = {}) {
     const capabilities = ["agent_spawn.start.v1", "account_recovery.boundary.v1", ...(older ? [] : [feature])];
     const calls = [];
     const warn = vi.fn();
@@ -280,7 +282,7 @@ describe("a new Run on a registered login at its limit", () => {
       return {
         backend: { id: "fixture", generation: "fixture-1", protocol: { major: 1, minor: 0 }, capabilities, observedAtMs: Date.now() },
         result: { schemaVersion: 1, receipt, place: { kind: "project", path: "/repo" }, conversation: null,
-          ...(body.prepareOnly && notice ? { accountNotice: { reason: notice, ...(alternative ? { alternative } : {}) } } : {}) },
+          ...(body.prepareOnly && notice ? { accountNotice: { reason: notice, ...(notice === "limit" ? { limit } : {}), ...(alternative ? { alternative } : {}) } } : {}) },
       };
     };
     const { report } = await collectAgentRun({ ...request(), newAgent: true, appSelected, noRecovery, warn, requestBackend,
@@ -296,7 +298,7 @@ describe("a new Run on a registered login at its limit", () => {
     expect(calls[0].body).toMatchObject({ accountChoice: "app_selected", executionProfile: profile, prepareOnly: true });
     expect(calls[1].body).toMatchObject({ executionProfile: home, prepareOnly: false });
     expect(calls[1].body).not.toHaveProperty("accountChoice");
-    expect(warn).toHaveBeenCalledWith("work is at its usage limit. Using home for this Run.\n");
+    expect(warn).toHaveBeenCalledWith("work is at its weekly limit for Fable until Tue 09:00. Using home for this Run.\n");
     expect(report.hostWarnings[0].message).toBe(warn.mock.calls[0][0].trim());
   });
 
@@ -309,20 +311,21 @@ describe("a new Run on a registered login at its limit", () => {
     expect(report.receipt?.state, JSON.stringify(report)).toBe("succeeded");
     expect(calls[0].body.accountChoice).toBe(choice);
     expect(calls[1].body.executionProfile).toEqual(profile);
-    expect(warn).toHaveBeenCalledWith("work is at its usage limit. Keeping work for this Run.\n");
+    const kept = choice === "fixed" ? "Keeping work, as you chose it." : "Keeping work.";
+    expect(warn).toHaveBeenCalledWith(`work is at its weekly limit for Fable until Tue 09:00. ${kept} This Run may stop at its first answer.\n`);
   });
 
   it("names the available account without changing a fixed launch", async () => {
-    const { report, calls, warn } = await launch({ appSelected: false, alternative: "home" });
+    const { report, calls, warn } = await launch({ appSelected: false, alternative: "home", limit: { window: "5h", resetsAtMs: weekly.resetsAtMs } });
     expect(report.receipt.state).toBe("succeeded");
     expect(calls[1].body.executionProfile).toEqual(profile);
-    expect(warn).toHaveBeenCalledWith("work is at its usage limit. Keeping work for this Run. Account home has room.\n");
+    expect(warn).toHaveBeenCalledWith("work is at its 5-hour limit until Tue 09:00. Keeping work, as you chose it. Account home has room. Use --account home.\n");
   });
 
   it("tells a retry which login the plan already recorded", async () => {
     const { calls, warn } = await launch({ chosen: home, notice: "planned" });
     expect(calls[1].body.executionProfile).toEqual(home);
-    expect(warn).toHaveBeenCalledWith("Using home as planned for this Run.\n");
+    expect(warn).toHaveBeenCalledWith("Using home for this Run, as when it was first sent.\n");
   });
 
   it("does not accept an unexplained switch, a changed pick or a new field from an older peer", async () => {
@@ -331,6 +334,11 @@ describe("a new Run on a registered login at its limit", () => {
       expect(report.error.code).toBe(options.older || options.notice === "unknown"
         ? "backend_agent_spawn_payload_invalid" : "backend_agent_spawn_identity_mismatch");
       expect(calls).toHaveLength(1);
+    }
+    for (const limit of [null, { ...weekly, resetsAtMs: 9e15 }, { ...weekly, scope: "bad\nname" }]) {
+      const invalid = await launch({ chosen: home, limit });
+      expect(invalid.report.error.code).toBe("backend_agent_spawn_payload_invalid");
+      expect(invalid.calls).toHaveLength(1);
     }
     const { report, calls } = await launch({ older: true, notice: null });
     expect(report.receipt.state).toBe("succeeded");

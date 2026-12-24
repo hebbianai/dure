@@ -241,18 +241,22 @@ async function resolveAppRunAccount({ descriptor, providerId, backendProfileId, 
   return profile;
 }
 
-function launchAccountWarning({ receipt, accountNotice }, selectedProfile) {
-  const selected = selectedProfile.reference_id;
+function launchAccountWarning({ receipt, accountNotice }, selectedProfile, fixed) {
+  const cause = selectedProfile.reference_id;
   const chosen = receipt.plan.request.executionProfile.reference_id;
-  const { reason, alternative } = accountNotice;
-  const replay = reason === "planned";
-  return {
-    code: replay ? "account_already_planned" : "account_at_limit",
-    cause: selected,
-    message: replay ? `Using ${chosen} as planned for this Run.`
-      : `${selected} is at its usage limit. ${chosen === selected ? "Keeping" : "Using"} ${chosen} for this Run.` +
-        (alternative ? ` Account ${alternative} has room.` : ""),
-  };
+  const { reason, alternative, limit } = accountNotice;
+  if (reason === "planned") {
+    return { code: "account_already_planned", cause, message: `Using ${chosen} for this Run, as when it was first sent.` };
+  }
+  const window = limit.window === "5h" ? "5-hour" : limit.window;
+  const scope = limit.scope ? ` for ${limit.scope}` : "";
+  const reset = new Date(limit.resetsAtMs).toLocaleString("en-GB", {
+    weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  });
+  const action = chosen !== cause ? `Using ${chosen} for this Run.`
+    : `Keeping ${cause}${fixed ? ", as you chose it" : ""}. ` +
+      (alternative ? `Account ${alternative} has room. Use --account ${alternative}.` : "This Run may stop at its first answer.");
+  return { code: "account_at_limit", cause, message: `${cause} is at its ${window} limit${scope} until ${reset}. ${action}` };
 }
 
 export async function collectAgentRun({
@@ -344,6 +348,7 @@ export async function collectAgentRun({
       { disposition: "terminal", message: choice.error }), presentationProject: null };
     worktree = { kind: "cloud", ...choice };
   }
+  const fixedAccount = !appSelected || noRecovery;
   const preview = (selectedPreference, action = "preview", profile = executionProfile) => collectAgentSpawnQuery({
     action,
     newAgent,
@@ -359,7 +364,7 @@ export async function collectAgentRun({
     effort,
     executionProfile: profile,
     accountChoice: action === "preview" && executionProfile?.kind === "credential_reference"
-      ? appSelected && !noRecovery ? "app_selected" : "fixed" : undefined,
+      ? fixedAccount ? "fixed" : "app_selected" : undefined,
     interactionPreference: selectedPreference,
     parent,
     sendDelivery,
@@ -442,7 +447,7 @@ export async function collectAgentRun({
 
   // Said before the start makes a worktree, and kept in the report.
   const hostWarnings = await readHostWarnings({ backend, requestBackend, receipt: previewReport.receipt, deadlineMs });
-  if (previewReport.accountNotice) hostWarnings.unshift(launchAccountWarning(previewReport, executionProfile));
+  if (previewReport.accountNotice) hostWarnings.unshift(launchAccountWarning(previewReport, executionProfile, fixedAccount));
   for (const { message } of hostWarnings) warn(`${message}\n`);
 
   const started = newAgent ? await preview(refusal ? undefined : interactionPreference, "apply",
