@@ -191,6 +191,19 @@ const SECRET_NOTE = {
 	gone: "team.secret.gone",
 } as const;
 
+function UsedAt({ atMs, nowMs }: { atMs: number; nowMs: number }) {
+	const [before, after] = tAround("team.secret.usedAt", "time");
+	return (
+		<>
+			{before}
+			<time className="tabular-nums" dateTime={new Date(atMs).toISOString()}>
+				{momentLabel(atMs, nowMs)}
+			</time>
+			{after}
+		</>
+	);
+}
+
 /** Where a value can't be given from here: in Work on the computer the
  * agent's backend runs on, named whole as the person calls it where this
  * app knows the name. */
@@ -412,12 +425,7 @@ function Secret({
 			)}
 			{note && (
 				<p className="m-0 text-muted-foreground">
-					{t(note)}
-					{view.view === "used" && view.atMs !== undefined && (
-						<time className="ml-2 tabular-nums" dateTime={new Date(view.atMs).toISOString()}>
-							{momentLabel(view.atMs, nowMs)}
-						</time>
-					)}
+					{view.view === "used" && view.atMs !== undefined ? <UsedAt atMs={view.atMs} nowMs={nowMs} /> : t(note)}
 				</p>
 			)}
 			{/* Why it can't be given here comes first, then what can be done. */}

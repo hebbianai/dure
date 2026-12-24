@@ -520,7 +520,8 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 	it("shows the recorded approval time alongside the used status", async () => {
 		const endedAtMs = Date.now() - 2 * 86_400_000;
 		showsSecret(asked({ state: "answered", settledBy: 4 }), [gave], () => [{ ...held("used"), endedAtMs }]);
-		const note = await screen.findByText(t("team.secret.used"));
+		const words = t("team.secret.usedAt", { time: momentLabel(endedAtMs, Date.now()) });
+		const note = await screen.findByText((_, node) => node?.tagName === "P" && node.textContent === words);
 		const time = note.querySelector("time");
 		expect(time?.dateTime).toBe(new Date(endedAtMs).toISOString());
 		expect(time?.textContent).toBe(momentLabel(endedAtMs, Date.now()));
