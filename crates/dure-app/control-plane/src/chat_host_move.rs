@@ -29,12 +29,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dure_app::{
-    AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentIdV1, AgentInteractionBindingV1,
-    AgentProviderEventCommitV1, AgentProviderEventIdentityV1, AgentRuntimeBindingAuthorityV1,
-    AgentRuntimeSelectionV1, AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore,
-    AgentTimelineItemBodyV1, AgentTimelineItemDraftV1, AgentTimelineItemIdV1,
-    AgentTimelineLifecycleStateV1, AgentTimelineMutationV1, AgentTimelineStore,
-    MAX_AGENT_TIMELINE_PAGE_ITEMS_V1,
+    AgentIdV1, AgentInteractionBindingV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1,
+    AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore, AgentTimelineItemBodyV1,
+    AgentTimelineLifecycleStateV1, AgentTimelineStore, MAX_AGENT_TIMELINE_PAGE_ITEMS_V1,
 };
 use sha2::{Digest, Sha256};
 
@@ -336,41 +333,10 @@ async fn close_withheld_session(
     if ended == Some(true) {
         return Ok(false);
     }
-    let service = &state.agent_conversations;
-    let cursor = service
-        .provider_cursor(&binding.interaction_session_id, &binding.runtime)
-        .await
-        .map_err(|error| error.to_string())?;
-    let at = now_ms().map_err(|error| error.to_string())?;
-    let item_id = AgentTimelineItemIdV1::new(format!(
-        "query-exited-{}",
-        move_attempt(&binding, cursor.committed_through_sequence)
-    ))
-    .map_err(|error| error.to_string())?;
-    service
-        .commit_provider_event(&AgentProviderEventCommitV1 {
-            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-            interaction_session_id: binding.interaction_session_id.clone(),
-            event: AgentProviderEventIdentityV1 {
-                runtime: binding.runtime.clone(),
-                sequence: cursor.committed_through_sequence + 1,
-            },
-            source_fingerprint: format!("chat-move-exit:{reason}"),
-            mutations: vec![AgentTimelineMutationV1::Append {
-                item: AgentTimelineItemDraftV1 {
-                    item_id,
-                    turn_id: None,
-                    client_message_id: None,
-                    provider_message_id: None,
-                    body: AgentTimelineItemBodyV1::Lifecycle {
-                        state: AgentTimelineLifecycleStateV1::SessionExited,
-                        detail: Some(serde_json::json!({ "reason": reason }).to_string()),
-                    },
-                    created_at_ms: at,
-                },
-            }],
-            recorded_at_ms: at,
-        })
+    state
+        .agent_conversations
+        .service()
+        .record_session_ended(&binding.interaction_session_id, &binding.runtime, reason)
         .await
         .map_err(|error| error.to_string())?;
     Ok(true)

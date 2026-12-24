@@ -163,6 +163,36 @@ describe("dure wait --message on a tracked Chat input", () => {
     expect(await wait()).toMatchObject({ state: "completed", observation: { state: "taken_up" } });
   });
 
+  it("tells the queued sender why restarting stopped and how to resume without resending", async () => {
+    const c = conversation({ answers: { "agent_conversation.start_turn": refusal("agent_conversation_conflict") } });
+    const { tracking } = await trackedSend(c);
+    const request = c.f.requestBackend;
+    const queryMessage = chatInputObserver(tracking, { now: c.now, listSessions: async () => null,
+      requestBackend: async (profile, message, options) => {
+        if (message.operation === "agent_conversation.read" && message.body.limit > 1) {
+          throw Object.assign(new Error("large history"), { code: "backend_transport_output_limit" });
+        }
+        return request(profile, message, options);
+      } });
+    const exit = (reason) => append(c.f, { body: { type: "lifecycle", state: "session_exited",
+      detail: JSON.stringify({ reason }) } });
+    exit("exit 143");
+    const options = parseWaitArguments(["--message", "/private/receipt.json", "--timeout", "30"]);
+    const parked = await collectWait(options, { backend: c.f.backend, tracking, queryMessage, now: c.now,
+      pause: async () => {
+        c.clock.now += LOGIN_CHECK_MS;
+        exit("managed_provider_launch_failed: codex: thread/resume refused attempt 2");
+      } });
+    expect(parked.diagnostic).toBeUndefined();
+    expect(parked).toMatchObject({ exitCode: 2, observation: { state: "queued" },
+      error: { code: "wait_response_attention_required" } });
+    expect(parked.error.message).toContain("agent-chat couldn't restart. Codex said: “thread/resume refused attempt 2”. " +
+      "The message stays queued; don't send it again. Resume it with: dure runs resume agent-chat --confirm-restart");
+    append(c.f, { body: { type: "lifecycle", state: "session_ready" } });
+    c.clock.now += LOGIN_CHECK_MS;
+    expect(await waiter(c, tracking)()).toMatchObject({ exitCode: 124, observation: { state: "queued" } });
+  });
+
   describe("a queued message whose agent waits on its own login (#2662)", () => {
     /** A message queued behind a running turn, and the backend's listing of
      * its Sessions, whose Chat rows `rows` gives for the tracking. */

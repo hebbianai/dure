@@ -36,6 +36,10 @@ import {
 	type PreparedAgentRuntimeReplacementTargetV1,
 	resolveAgentRuntimeReplacementTarget,
 } from "@/lib/agents/agentRuntimeReplacementTarget";
+import {
+	keepLogin,
+	keepLoginRequest,
+} from "@/lib/agents/agentRuntimeKeepLogin";
 import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
 import { createStructuredAgentRuntimeProjectionRecovery } from "@/lib/agents/agentRuntimeStructuredProjectionRecovery";
 import {
@@ -92,6 +96,10 @@ export interface AgentRuntimeTransitionRequest {
 	targetProviderId?: Provider;
 	/** The person agreed that the accounts share their conversations. */
 	shareConversations?: true;
+	/** End the switch that waits by keeping the login the agent still runs
+	 * on, `credentialAction`'s (#3836). Refused, never sent as a switch, once
+	 * that switch is gone or the login is another. */
+	keepCurrentLogin?: true;
 	/** Recheck a queued UI request after preparation, immediately before dispatch. */
 	beforeTransition?(): void;
 }
@@ -128,6 +136,7 @@ async function transitionOnce(
 		credentialAction,
 		targetProviderId,
 		shareConversations,
+		keepCurrentLogin,
 		beforeTransition,
 	}: AgentRuntimeTransitionRequest,
 	observer?: AgentRuntimeTransitionObserver,
@@ -360,6 +369,24 @@ async function transitionOnce(
 		}
 		return plan;
 	};
+	if (keepCurrentLogin) {
+		checkpoint();
+		const keep =
+			transitionIntent &&
+			keepLoginRequest({
+				agentId,
+				routeAuthority: observation.routeAuthority,
+				waiting: transitionIntent,
+				targetCredentialId: credentialAction?.targetCredentialId,
+			});
+		if (!keep || keep.expectedSourceRevision !== sourceRevision)
+			throw new Error("client_agent_runtime_transition_conflict");
+		if (assertSelectedAuthority) await assertSelectedAuthority();
+		beforeTransition?.();
+		const kept = await keepLogin(client, keep);
+		validateAgentRuntimeProjection(agentId, kept, backendProfileId);
+		return commit(kept);
+	}
 	let executionProfile = targetExecutionProfile;
 	if (!repairIntent && targetCredentialPreparation) {
 		executionProfile = await prepareCredential();
@@ -441,6 +468,7 @@ export function switchAgentRuntimeCredential(
 		expectedSourceRevision?: number;
 		shareConversations?: true;
 		targetProviderId?: Provider;
+		keepCurrentLogin?: true;
 		beforeTransition?(): void;
 	},
 ) {

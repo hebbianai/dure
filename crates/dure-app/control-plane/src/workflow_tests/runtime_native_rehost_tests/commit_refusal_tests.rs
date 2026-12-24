@@ -369,6 +369,7 @@ async fn deterministic_commit_refusal_at_target_started_parks_in_repair_required
         Some(AgentRuntimeTargetFailureV1 {
             kind: AgentRuntimeTargetFailureKindV1::AuthorityPublishFailed,
             provider_code: agent_runtime_transition_apply::COMMIT_REFUSED_CODE.to_owned(),
+            check: None,
         })
     );
     assert_eq!(

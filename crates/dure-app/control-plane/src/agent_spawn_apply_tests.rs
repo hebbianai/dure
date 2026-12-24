@@ -1686,6 +1686,101 @@ async fn apply_journals_runtime_launch_and_persists_reasoning_effort() {
 }
 
 #[tokio::test]
+async fn brief_waits_for_sign_in() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+        .await
+        .unwrap();
+    register_project(&store).await;
+    let prompt = "yesterday's first turn";
+    let mut request = request();
+    request.provider_id = ProviderIdV1::new("amp").unwrap();
+    request.prompt_digest = Some(AgentSpawnPromptDigestV1::sha256(prompt));
+    let planned = agent_spawn_api::preview(
+        &store,
+        &crate::provider_extension::test_local_agent_provider_registry(),
+        "dure-local",
+        "generation-1",
+        project(),
+        request,
+        1,
+    )
+    .await
+    .unwrap();
+    let body = apply_body(&planned, prompt);
+    let executable = root.path().join("amp");
+    std::fs::write(
+        &executable,
+        r#"#!/bin/sh
+printf '%s' "$*" > checked
+/bin/cat > received
+exit 1
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let launcher = RecordingLauncher::default();
+    let deliverer = FixturePromptDeliverer {
+        calls: Arc::default(),
+        uncertain: false,
+    };
+    let observer = FixturePromptActivityObserver::observed();
+    let mut execution = execution_with_prompt_target(
+        &launcher,
+        &deliverer,
+        &FIXTURE_PROVIDER_STATE_PREPARER,
+        &observer,
+        dure_app::AgentProviderPromptTargetV1::LaunchArgument,
+    );
+    execution.project_root = root.path().into();
+    let AgentSpawnLaunchExecution::NativeCli {
+        provider_executable,
+        provider_arguments,
+        ..
+    } = &mut execution.launch
+    else {
+        unreachable!()
+    };
+    let mut command =
+        dure_provider_adapter::managed_environment::unix_managed_launch_prefix("stable", None);
+    command.push(executable.to_str().unwrap().into());
+    *provider_executable = command.remove(0);
+    *provider_arguments = command;
+    let result = apply(
+        &store,
+        authorize(&store, "dure-local", &body).await.unwrap(),
+        &body,
+        Some(execution),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read(root.path().join("checked")).unwrap(),
+        b"usage"
+    );
+    assert!(
+        std::fs::read(root.path().join("received"))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(launcher.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(deliverer.calls.load(Ordering::SeqCst), 0);
+    let AgentSpawnRecoveryDirectiveV1::RetryRequired {
+        stage: AgentSpawnStageV1::RuntimeLaunch,
+        error_code,
+        error_detail: Some(detail),
+        ..
+    } = result.recovery
+    else {
+        panic!("expected sign-in refusal")
+    };
+    assert_eq!(error_code, "managed_provider_credential_unavailable");
+    assert!(detail.contains("default amp account") && detail.contains("amp login"));
+}
+
+#[tokio::test]
 async fn launch_argument_prompt_never_crosses_the_pty_delivery_path() {
     let root = tempfile::tempdir().unwrap();
     let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))

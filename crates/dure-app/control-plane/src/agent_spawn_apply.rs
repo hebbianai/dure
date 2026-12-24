@@ -961,10 +961,25 @@ async fn execute_prepared_stage(
                     launch_prompt_carried,
                 }),
             };
-            match launcher
-                .launch_with_provider_state(launch.clone(), provider_state_environment, None)
-                .await
+            let launched = if dure_provider_profile::amp_login::required(
+                launch.provider_id.as_str(),
+                body.prompt.as_deref(),
+            ) && !amp_login_confirmed(&launch, &provider_state_environment).await
             {
+                use dure_provider_profile::amp_login;
+                Err(
+                    dure_app::WorkflowSessionLaunchFailureV1::rejected(amp_login::REFUSAL)
+                        .expect("static login refusal is valid")
+                        .with_detail(Some(amp_login::sign_in(
+                            receipt.plan.request.execution_profile.reference_id(),
+                        ))),
+                )
+            } else {
+                launcher
+                    .launch_with_provider_state(launch.clone(), provider_state_environment, None)
+                    .await
+            };
+            match launched {
                 Ok(launch_receipt) if launch_receipt.validate_for_request(&launch).is_ok() => {
                     let WorkflowSessionLaunchReceiptV1 {
                         launch_idempotency_key,
@@ -1871,6 +1886,37 @@ fn held_prompt_detail() -> String {
      its terminal; Dure holds the prompt and types it once the agent is ready, so it must not \
      be sent again"
         .into()
+}
+
+async fn amp_login_confirmed(
+    launch: &WorkflowSessionLaunchRequestV1,
+    state: &ProviderStateEnvironment,
+) -> bool {
+    let command: Vec<_> = std::iter::once(&launch.provider_executable)
+        .chain(&launch.provider_arguments)
+        .cloned()
+        .collect();
+    let Some(executable) =
+        dure_provider_adapter::managed_environment::unix_managed_launch_program(&command)
+            .map(PathBuf::from)
+            .filter(|program| {
+                program.is_absolute() && program.file_name().is_some_and(|name| name == "amp")
+            })
+    else {
+        return false;
+    };
+    let cwd = PathBuf::from(&launch.working_directory);
+    let state = state.clone();
+    tokio::task::spawn_blocking(move || {
+        dure_provider_profile::amp_login::confirmed(
+            &executable,
+            &cwd,
+            crate::provider_executable::provider_environment(),
+            &state,
+        )
+    })
+    .await
+    .unwrap_or(false)
 }
 
 /// Whether the launch command carries the prompt itself.

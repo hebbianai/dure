@@ -10,6 +10,7 @@
 mod account_servers;
 #[cfg(test)]
 mod account_servers_tests;
+pub mod amp_login;
 mod antigravity_trust;
 pub mod claude_account_settings;
 pub mod claude_login;

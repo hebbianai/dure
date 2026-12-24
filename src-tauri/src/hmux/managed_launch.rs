@@ -72,6 +72,29 @@ fn prepare_for_runtime(
     if !cwd.is_dir() {
         return Err("managed Hmux cwd must be a directory".to_string());
     }
+    if dure_provider_profile::amp_login::required(&provider_id, initial_prompt.as_deref()) {
+        use dure_provider_profile::amp_login;
+        let confirmed = crate::provider_preflight::resolve_login_command_environment(
+            "amp",
+            &cwd,
+            terminal_environment.clone(),
+        )
+        .is_ok_and(|resolved| {
+            amp_login::confirmed(
+                &resolved.executable,
+                &cwd,
+                resolved.environment,
+                &provider_state_environment,
+            )
+        });
+        if !confirmed {
+            return Err(format!(
+                "{}: {}",
+                amp_login::REFUSAL,
+                amp_login::sign_in(credential_id.as_deref())
+            ));
+        }
+    }
     let path_supplement = crate::managed_hooks::managed_launch_path_supplement(&provider_id, &cwd);
     let exec_context = crate::managed_hooks::ManagedExecContext {
         provider_state_environment: &provider_state_environment,

@@ -285,6 +285,22 @@ impl TargetStartFailure {
         }
     }
 
+    /// The same repair, naming the login check its target failed (#2662).
+    pub(super) fn with_check(self, check: Option<&str>) -> Self {
+        match self {
+            Self::RepairRequired {
+                failure,
+                replacement_authority,
+                replacement_workspace,
+            } => Self::RepairRequired {
+                failure: failure.with_check(check),
+                replacement_authority,
+                replacement_workspace,
+            },
+            retryable => retryable,
+        }
+    }
+
     pub(super) fn with_replacement_authority(
         self,
         authority: Option<AgentRuntimeBindingAuthorityV1>,
@@ -409,7 +425,9 @@ async fn observe_replayed_repair(
         | AgentRuntimeTransitionStateV1::TargetStarted => Err(
             super::BackendDispatchError::terminal("agent_runtime_repair_in_progress"),
         ),
-        AgentRuntimeTransitionStateV1::SourceRetained => Err(source_retained(None)),
+        AgentRuntimeTransitionStateV1::SourceRetained => {
+            Err(source_retained(transition.retained_reason.clone()))
+        }
     }
 }
 
@@ -785,13 +803,24 @@ async fn start_structured_target(
         }
         (receipt.binding, Some(receipt.workspace))
     } else {
-        (
-            runtime
-                .open_replacement(request, transition, prepared_profile.environment())
-                .await
-                .map_err(structured_target_failure)?,
-            None,
-        )
+        use crate::structured_provider_runtime::StructuredProviderTargetQuiescenceV1::ExactFailedBinding;
+        let opened = runtime
+            .open_replacement(request, transition, prepared_profile.environment())
+            .await;
+        if let Err(error) = &opened
+            && error.code == crate::managed_structured_runtime::RECOVERY_REQUIRED
+            && replacement::is_chat_retry(transition)
+            && let ExactFailedBinding(binding) = &error.target_quiescence
+        {
+            crate::agent_runtime_recovery::record_failed_restart(
+                state,
+                binding,
+                &binding.runtime,
+                error,
+            )
+            .await;
+        }
+        (opened.map_err(structured_target_failure)?, None)
     };
     advance(
         state,

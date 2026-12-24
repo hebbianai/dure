@@ -80,6 +80,17 @@ describe("structured Agent pane presentation", () => {
 				parseStructuredAgentPanePresentation(JSON.parse(JSON.stringify(waiting))),
 			).toEqual(waiting);
 		}
+		// And whether the account the agent runs on ends that switch (#3836).
+		for (const waitingKeepsCurrent of [true, false]) {
+			const keeps = {
+				...presentation,
+				waitingAccountId: "work",
+				waitingKeepsCurrent,
+			};
+			expect(
+				parseStructuredAgentPanePresentation(JSON.parse(JSON.stringify(keeps))),
+			).toEqual(keeps);
+		}
 	});
 
 	it("refuses a presentation it cannot trust", () => {
@@ -166,6 +177,7 @@ describe("structured Agent pane presentation", () => {
 				runtimeRepair: { ...presentation.runtimeRepair, operationId: "x" },
 			},
 			{ ...presentation, waitingAccountId: 7 },
+			{ ...presentation, waitingKeepsCurrent: "yes" },
 		]) {
 			expect(parseStructuredAgentPanePresentation(candidate)).toBeUndefined();
 		}

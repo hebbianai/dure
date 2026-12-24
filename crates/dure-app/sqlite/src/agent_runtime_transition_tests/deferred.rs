@@ -29,7 +29,7 @@ async fn reclamation_journal_page_is_bounded_validated_and_survives_reopen() {
             .advance_agent_runtime_transition(&advance(
                 &plan.operation_id,
                 1,
-                AgentRuntimeTransitionAdvanceV1::SourceRetained,
+                AgentRuntimeTransitionAdvanceV1::SourceRetained { reason: None },
                 120,
             ))
             .await
@@ -368,7 +368,7 @@ async fn deferred_admission_rejects_discard_and_profile_changes() {
         .advance_agent_runtime_transition(&advance(
             &plan.operation_id,
             1,
-            AgentRuntimeTransitionAdvanceV1::SourceRetained,
+            AgentRuntimeTransitionAdvanceV1::SourceRetained { reason: None },
             120,
         ))
         .await
@@ -717,7 +717,7 @@ async fn a_retained_source_or_a_refused_wake_leaves_the_runtime_waiting() {
         .advance_agent_runtime_transition(&advance(
             &plan.operation_id,
             1,
-            AgentRuntimeTransitionAdvanceV1::SourceRetained,
+            AgentRuntimeTransitionAdvanceV1::SourceRetained { reason: None },
             120,
         ))
         .await

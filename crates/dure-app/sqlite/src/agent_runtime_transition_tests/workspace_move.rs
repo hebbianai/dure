@@ -527,6 +527,7 @@ async fn structured_workspace_move_transfers_failed_placement_to_source_folder_r
     let failure = AgentRuntimeTargetFailureV1 {
         kind: AgentRuntimeTargetFailureKindV1::TargetInvalid,
         provider_code: "destination_changed".into(),
+        check: None,
     };
     let replacement_authority = AgentRuntimeReplacementAuthorityUpdateV1::Replace {
         authority: Some(Box::new(dure_app::AgentRuntimeReplacementAuthorityV1(

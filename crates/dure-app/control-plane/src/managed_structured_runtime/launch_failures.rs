@@ -13,15 +13,8 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use dure_app::{
-    AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentInteractionBindingV1, AgentInteractionSessionIdV1,
-    AgentProviderEventCommitV1, AgentProviderEventIdentityV1, AgentTimelineItemBodyV1,
-    AgentTimelineItemDraftV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1,
-    AgentTimelineMutationV1, AgentTimelineStore,
-};
+use dure_app::AgentInteractionSessionIdV1;
 use tokio::time::{Duration, Instant};
-
-use crate::agent_conversation::AgentConversationService;
 
 /// New runtimes in a row that may fail to start before the conversation gets
 /// no more for [`FAILED_STARTS_HOLD`].
@@ -123,59 +116,6 @@ impl LaunchFailures {
             attaches.remove(session);
         }
     }
-}
-
-/// Ends `binding`'s session in its conversation, as a provider that exited
-/// does: the conversation no longer reads as working, and what waits for it
-/// stays, as for any session that ended, until a runtime starts.
-pub(super) async fn record_session_ended<S>(
-    service: &AgentConversationService<S>,
-    binding: &AgentInteractionBindingV1,
-) where
-    S: AgentTimelineStore + 'static,
-{
-    let Ok(cursor) = service
-        .provider_cursor(&binding.interaction_session_id, &binding.runtime)
-        .await
-    else {
-        return;
-    };
-    let Ok(at) = super::now_ms() else {
-        return;
-    };
-    let Ok(item_id) = AgentTimelineItemIdV1::new(format!(
-        "starts-failed-{}-{}",
-        binding.runtime.runtime_generation, cursor.committed_through_sequence,
-    )) else {
-        return;
-    };
-    let _ = service
-        .commit_provider_event(&AgentProviderEventCommitV1 {
-            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-            interaction_session_id: binding.interaction_session_id.clone(),
-            event: AgentProviderEventIdentityV1 {
-                runtime: binding.runtime.clone(),
-                sequence: cursor.committed_through_sequence + 1,
-            },
-            source_fingerprint: STARTS_FAILED_REASON.into(),
-            mutations: vec![AgentTimelineMutationV1::Append {
-                item: AgentTimelineItemDraftV1 {
-                    item_id,
-                    turn_id: None,
-                    client_message_id: None,
-                    provider_message_id: None,
-                    body: AgentTimelineItemBodyV1::Lifecycle {
-                        state: AgentTimelineLifecycleStateV1::SessionExited,
-                        detail: Some(
-                            serde_json::json!({ "reason": STARTS_FAILED_REASON }).to_string(),
-                        ),
-                    },
-                    created_at_ms: at,
-                },
-            }],
-            recorded_at_ms: at,
-        })
-        .await;
 }
 
 #[cfg(test)]

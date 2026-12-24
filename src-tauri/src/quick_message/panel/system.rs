@@ -19,7 +19,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSPoint, NSString, NSURL};
 use tauri::{AppHandle, Runtime, WebviewWindow};
 
-use super::{fits, press_leaves, Owner};
+use super::{files, fits, press_leaves, Owner};
 
 /// `NSWindowStyleMaskNonactivatingPanel`: taking the keys does not bring the
 /// panel's app to the front.
@@ -52,12 +52,14 @@ pub(in crate::quick_message) struct Panel {
 unsafe impl Send for Panel {}
 
 impl Panel {
-    /// Gives the window its first style and class back and lets go of it.
+    /// Gives the window its first style and class back and lets go of it. Its
+    /// page's file window goes first.
     pub(in crate::quick_message) fn turn_back(self) {
         let window = self.window.as_ptr();
         // SAFETY: our reference keeps the window alive until the last line,
         // and it is an `NSWindow` of the class this was turned from.
         unsafe {
+            files::close_on(&*window);
             let style: usize = msg_send![window, styleMask];
             let _: () = msg_send![window, setStyleMask: style & !NONACTIVATING_PANEL];
             object_setClass(window, self.first);
@@ -231,16 +233,30 @@ fn named(notification: NonNull<NSNotification>) -> Option<(Owner, i32)> {
     }
 }
 
-/// Gives the box the keys, if its window does not have them.
+/// Closes the file window that the box's page has open, if one is, with
+/// nothing chosen.
+pub(in crate::quick_message) fn close_files<R: Runtime>(
+    window: &WebviewWindow<R>,
+) -> Result<(), String> {
+    let window = native(window)?;
+    // SAFETY: the box's live `NSWindow`, on the main thread.
+    unsafe { files::close_on(window.as_ref()) };
+    Ok(())
+}
+
+/// Gives the box the keys, if its window does not have them. A file window
+/// open on the box takes them instead.
 pub(in crate::quick_message) fn take_keys<R: Runtime>(
     window: &WebviewWindow<R>,
 ) -> Result<(), String> {
     let window = native(window)?;
     // SAFETY: the box's live `NSWindow`, on the main thread.
     unsafe {
-        let has_them: bool = msg_send![window.as_ptr(), isKeyWindow];
+        let sheet: Option<Retained<AnyObject>> = msg_send![window.as_ptr(), attachedSheet];
+        let takes = sheet.as_deref().unwrap_or(window.as_ref());
+        let has_them: bool = msg_send![takes, isKeyWindow];
         if !has_them {
-            let _: () = msg_send![window.as_ptr(), makeKeyWindow];
+            let _: () = msg_send![takes, makeKeyWindow];
         }
     }
     Ok(())

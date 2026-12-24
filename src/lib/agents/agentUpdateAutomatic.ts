@@ -1,6 +1,9 @@
 import type { AgentUpdateCandidate } from "@/lib/agents/agentUpdate";
 import type { AgentUpdateAsks } from "@/lib/agents/agentUpdateAsk";
-import type { DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
+import {
+	backendProfileDeclares,
+	type DureBackendProfileSummary,
+} from "@/lib/ipc/dureBackendProfiles";
 
 /** What a backend lists when an agent's restart can wait for its scheduled
  * tasks (#2694). The automatic run asks for that on every restart, and the
@@ -29,11 +32,10 @@ export function backendSupportsStopBackgroundWork(
 	profileId: string,
 	profiles: readonly DureBackendProfileSummary[],
 ): boolean {
-	const profile = profiles.find((one) => one.id === profileId);
-	return (
-		profile !== undefined &&
-		profile.protocolSupported &&
-		!profile.missingCapabilities.includes(STOP_BACKGROUND_WORK_CAPABILITY)
+	return backendProfileDeclares(
+		profileId,
+		profiles,
+		STOP_BACKGROUND_WORK_CAPABILITY,
 	);
 }
 

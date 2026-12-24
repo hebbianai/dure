@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { collectAgentRuntimeCommand, inspectRuntimeIntent, readAgentRuntimeChangeOutcome, stopUnconfirmedMessage } from "./agent-runtime-command.mjs";
+import { collectAgentRuntimeCommand, inspectRuntimeIntent, KEEP_CURRENT_LOGIN_CAPABILITY, readAgentRuntimeChangeOutcome,
+  stopUnconfirmedMessage } from "./agent-runtime-command.mjs";
+import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { scheduledUntold } from "./background-work-summary.mjs";
 import { collectManagedRehostNamed } from "./managed-rehost-named.mjs";
@@ -57,6 +59,14 @@ async function pendingAccountSwitch({ run, observation, backend, requestBackend 
 async function keepCurrentLogin({ base, pending, stay, cancels, account, accountLabel,
   credentialGeneration, target, confirmRestart, backend, requestBackend }) {
   const status = statusCommand(base.agentId, backend);
+  // Only a backend that says it keeps the login gets the request; the
+  // pending switch stays as it is on any other.
+  if (!backend.profile?.expected?.capabilities?.includes(KEEP_CURRENT_LOGIN_CAPABILITY)) {
+    return { ...base, account, ...(accountLabel ? { accountLabel } : {}), ok: false, continuation: { status },
+      error: { code: "backend_transport_profile_capability_missing", message: `Backend ${backend.profile?.id} is too old ` +
+        `to keep the current login while a switch waits. ${backendUpdateAdvice(backend.profile)}. ` +
+        `The switch to ${cancels} is still pending.` } };
+  }
   const kept = { ...base, account, ...(accountLabel ? { accountLabel } : {}), cancels, ok: true };
   if (!stay) {
     const start = ["runs", "switch-account", base.agentId, "--account", account,

@@ -39,6 +39,10 @@ interface CredentialSwitcherLabelInput {
 	currentAccount?: Pick<AccountProfile, "name">;
 	/** The sentence when no switch is running, waiting or failed. */
 	restingDescription: string;
+	/** While a switch is under way, the account the agent still runs on:
+	 * choosing it keeps it and ends that switch (#3836), unless its backend
+	 * is `outdated` and needs an update first. */
+	staysOn?: { readonly account: string; readonly outdated?: true };
 }
 
 /** A waiting switch names its target, not the words "switch pending": the
@@ -50,6 +54,7 @@ export function credentialSwitcherLabel({
 	accounts,
 	currentAccount,
 	restingDescription,
+	staysOn,
 }: CredentialSwitcherLabelInput): CredentialSwitcherLabel {
 	const failureDescription = credentialSwitchFailureDescription(failure);
 	const pendingError = credentialSwitchFailureDescription(pending?.lastError);
@@ -88,13 +93,21 @@ export function credentialSwitcherLabel({
 				: target
 					? t("agents.account.switchAfterTurn", { name: target })
 					: restingDescription;
-	// Another pick replaces the switch that waits (#3827): the menu says so.
+	// Another pick replaces the switch that waits (#3827), and the account
+	// the agent still runs on can end it (#3836): the menu says so.
 	const waitsOn = underWay ? (failureDescription ?? pendingError) : undefined;
 	return {
 		state,
 		description,
 		header: waitsOn
-			? t("agents.accountSwitch.underWayOrChoose", { sentence: waitsOn })
+			? staysOn !== undefined
+				? t(
+						staysOn.outdated
+							? "agents.accountSwitch.underWayStayNeedsUpdate"
+							: "agents.accountSwitch.underWayOrStay",
+						{ sentence: waitsOn, account: staysOn.account },
+					)
+				: t("agents.accountSwitch.underWayOrChoose", { sentence: waitsOn })
 			: !switching && failureDescription
 				? failureDescription
 				: description,

@@ -64,24 +64,11 @@ pub(crate) fn own_login_words(code: &str) -> Option<&'static str> {
     })
 }
 
-/// The checks of an account's folder a launch prepares it by, which a
-/// refusal of that login names beside its code as `reasonCheck`, and the
-/// clients word (`PREPARATION_CHECK_WORDS` in the same contract): a closed
-/// list, so a refusal never carries more of the check than its code, such
-/// as a path or what a login file holds (#2662).
-const PREPARATION_CHECKS: [&str; 11] = [
-    "credential_overlay_wrong_type",
-    "credential_overlay_wrong_target",
-    "credential_overlay_io",
-    "credential_overlay_source_untrusted",
-    "credential_overlay_home_unreadable",
-    "credential_overlay_unwritable",
-    "provider_account_login_exposed",
-    "provider_account_login_untrusted",
-    "provider_account_login_unreadable",
-    "credential_file_untrusted",
-    "credential_directory_untrusted",
-];
+// The checks of an account's folder a launch prepares it by, which a
+// refusal of that login names beside its code as `reasonCheck`, and the
+// clients word (`PREPARATION_CHECK_WORDS` in the same contract): the
+// domain's closed list, which a transition's journal also keeps (#2662).
+use dure_app::AGENT_RUNTIME_LOGIN_CHECKS as PREPARATION_CHECKS;
 
 /// Checks a start's message names only by their code, which its detail
 /// still names, with the endings of the messages that are read as them (any,
