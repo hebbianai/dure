@@ -166,12 +166,18 @@ impl LimitMoves {
         }
         let _pass = self.changing.lock().await;
         let now = now_ms().map_err(|_| "agent_runtime_selection_stale")?;
-        let (key, mut offer) = self
-            .book()
-            .offers
-            .extract_if(.., |_, o| o.id == id && o.until > now)
-            .next()
-            .ok_or("agent_runtime_selection_stale")?;
+        let (key, mut offer) = {
+            let mut book = self.book();
+            let key = book
+                .offers
+                .iter()
+                .find(|(_, o)| o.id == id && o.until > now)
+                .map(|(k, _)| k.clone())
+                .ok_or("agent_runtime_selection_stale")?;
+            book.offers
+                .remove_entry(&key)
+                .ok_or("agent_runtime_selection_stale")?
+        };
         let mut moved = 0;
         let mut reason = None;
         let mut retry = Vec::new();
