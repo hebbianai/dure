@@ -375,18 +375,14 @@ fn claude_conversation<'a>(
 
 /// Refuses an idle-only transition of a live Chat source its provider's host
 /// reports busy, with the reason a Terminal source gives. A host that cannot
-/// say leaves the busy check to the stop. Returns whether the host observed
-/// the exact live source, even when this backend has yet to attach it.
+/// say admits the transition, and its idle-only stop still refuses busy work.
 pub(crate) async fn refuse_busy_structured_source(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
     binding: &AgentInteractionBindingV1,
-) -> Result<bool, crate::BackendDispatchError> {
-    let Some(activity) = state.structured_runtimes.source_activity(binding).await else {
-        return Ok(false);
-    };
-    let Some(reason) = activity.busy_reason() else {
-        return Ok(true);
+) -> Result<(), crate::BackendDispatchError> {
+    let Some(reason) = structured_source_busy_reason(state, binding).await else {
+        return Ok(());
     };
     // The binding last changed when its current provider process attached.
     let since = u64::try_from(binding.updated_at_ms).ok();

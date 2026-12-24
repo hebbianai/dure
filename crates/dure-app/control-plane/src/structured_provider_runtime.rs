@@ -401,8 +401,8 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
         Box::pin(async { Ok(None) })
     }
 
-    /// Whether the provider can confirm the original driver is running
-    /// without a live activity report. Never start or reattach a driver here.
+    /// Whether the provider can confirm the original driver is running,
+    /// even across a backend restart. Never start or reattach a driver here.
     fn source_driver_running<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
@@ -928,6 +928,17 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
     ) -> StructuredProviderRuntimeFuture<'a, ()> {
         Box::pin(async move {
             ClaudeStructuredRuntimeManager::stop_replacement_source(self, transition)
+                .await
+                .map_err(claude_error)
+        })
+    }
+
+    fn source_driver_running<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, bool> {
+        Box::pin(async move {
+            self.source_query_running(binding)
                 .await
                 .map_err(claude_error)
         })

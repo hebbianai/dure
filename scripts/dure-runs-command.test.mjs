@@ -1195,6 +1195,10 @@ describe("Run account switching", () => {
     expect(await collectRunsCommand({ ...f, environment,
       opts: { ...f.opts, confirmRestart: true, whenIdle: true } }))
       .toMatchObject({ ok: false, error: { code: "account_switch_waits_for_itself" } });
+    if (mode === "native_cli") {
+      expect(f.requestBackend.mock.calls.find(([, r]) => r.operation === lookup)[1].body)
+        .toEqual({ schemaVersion: 1, sessionId: "source-session", workspaceId: "workspace-1" });
+    }
     expect((await confirm()).accountSwitch).toMatchObject({ state: "completed", account: "work" });
     const changes = f.requestBackend.mock.calls.filter(([, r]) => r.operation === "agent_runtime.transition");
     expect(changes).toHaveLength(1);

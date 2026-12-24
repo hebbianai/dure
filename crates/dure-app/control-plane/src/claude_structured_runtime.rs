@@ -662,8 +662,33 @@ where
         if prepared.relay_is_unclaimed() {
             return Ok(true);
         }
-        let descriptor = prepared
-            .journal
+        self.attached_query_is_live(&prepared.journal).await
+    }
+
+    /// A replacement may interrupt only the exact query still running. The
+    /// host may have kept it alive after the last backend disconnected.
+    pub(crate) async fn source_query_running(
+        &self,
+        binding: &AgentInteractionBindingV1,
+    ) -> Result<bool, ClaudeStructuredRuntimeErrorV1> {
+        let files = runtime_files(&self.configuration, binding)?;
+        if !runtime_directory_exists(&files.runtime_directory)? {
+            return Ok(false);
+        }
+        let journal = read_journal(&files.runtime_directory)?;
+        if journal.state() != ClaudeRuntimeLaunchStateV1::Attached
+            || journal.query_identity() != runtime_query_identity(&self.configuration, binding)?
+        {
+            return Ok(false);
+        }
+        self.attached_query_is_live(&journal).await
+    }
+
+    async fn attached_query_is_live(
+        &self,
+        journal: &ClaudeRuntimeLaunchJournalV1,
+    ) -> Result<bool, ClaudeStructuredRuntimeErrorV1> {
+        let descriptor = journal
             .descriptor()
             .ok_or(ClaudeStructuredRuntimeErrorV1::JournalFailed)?;
         // A failed probe proves no absence; the Host still decides.
@@ -671,7 +696,7 @@ where
             return Ok(false);
         }
         self.host
-            .hosts_live_query(&prepared.journal.query_identity())
+            .hosts_live_query(&journal.query_identity())
             .await
             .map_err(|_| ClaudeStructuredRuntimeErrorV1::HostAttachUncertain)
     }

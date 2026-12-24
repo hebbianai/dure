@@ -228,7 +228,8 @@ impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainS
                     &files
                 )
                 .await,
-                ManagedConnectionDriverExistingOutcome::Existing(_)
+                ManagedConnectionDriverExistingOutcome::Existing(descriptor)
+                    if descriptor.lifecycle == hmux_client::SessionLifecycle::Ready
             ))
         })
     }

@@ -547,11 +547,9 @@ pub(super) async fn load_or_admit_with_activation(
                             && (body.source_stop_policy.requires_idle()
                                 || activation.stops_background_work())
                         {
-                            let observed_live =
-                                refuse_busy_structured_source(state, &source, binding).await?;
-                            // An admitted stop can outlive its backend. A detached
-                            // source must still be running on its original host.
-                            if replacing.is_some() && !observed_live {
+                            // A stop may have begun before a backend restart.
+                            // Check the provider itself before replacing its intent.
+                            if replacing.is_some() {
                                 let runtime = state
                                     .structured_runtimes
                                     .resolve(&source.provider_id)
@@ -561,6 +559,7 @@ pub(super) async fn load_or_admit_with_activation(
                                     return Err("agent_runtime_transition_conflict".into());
                                 }
                             }
+                            refuse_busy_structured_source(state, &source, binding).await?;
                         }
                     }
                     stopped_turn = chat_stopped_turn(state, binding).await;

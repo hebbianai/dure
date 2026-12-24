@@ -181,20 +181,11 @@ impl StructuredProviderRuntime for RecoveryRuntime {
     ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
         Box::pin(async { Ok(crate::structured_provider_runtime::StructuredStop::fixture()) })
     }
-    fn source_activity<'a>(
+    fn source_driver_running<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
-    ) -> StructuredProviderRuntimeFuture<
-        'a,
-        Option<crate::hmux_session_inspection::AgentActivityEvidence>,
-    > {
-        Box::pin(async move {
-            Ok(self
-                .registry
-                .resolve(binding)
-                .ok()
-                .map(|_| Default::default()))
-        })
+    ) -> StructuredProviderRuntimeFuture<'a, bool> {
+        Box::pin(async move { Ok(self.registry.resolve(binding).is_ok()) })
     }
     fn takes_turn_settings<'a>(
         &'a self,
