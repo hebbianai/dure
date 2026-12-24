@@ -39,6 +39,7 @@ export function requestAgentCredentialTransition({
 	shareConversations,
 	stopAtRevision,
 	targetProviderId,
+	keepCurrentLogin,
 }: {
 	agentId: string;
 	backendProfileId?: string;
@@ -53,6 +54,9 @@ export function requestAgentCredentialTransition({
 	 * `targetCredentialId` (#2857): a conversation of its own there, so no
 	 * account shares one. */
 	targetProviderId?: Provider;
+	/** End the switch that waits by keeping `targetCredentialId`, the login
+	 * the agent still runs on (#3836): never a switch. */
+	keepCurrentLogin?: true;
 }): Promise<AgentCredentialTransitionResult> {
 	return withManagedCredentialSwitchTransition(agentId, async () => {
 		const agent = resolveTargetAgent(agentId, backendProfileId);
@@ -67,6 +71,7 @@ export function requestAgentCredentialTransition({
 			if (
 				!shareConversations &&
 				!movesProvider &&
+				!keepCurrentLogin &&
 				(await readAccountsToShare(agent, targetCredentialId)).length > 0
 			) {
 				throw sharingNotAgreed();
@@ -80,6 +85,7 @@ export function requestAgentCredentialTransition({
 						shareConversations,
 						backendProfileId,
 						...(targetProviderId && { targetProviderId }),
+						...(keepCurrentLogin && { keepCurrentLogin }),
 						...(stopAtRevision !== undefined && {
 							sourceStopPolicy: "discard",
 							expectedSourceRevision: stopAtRevision,
@@ -120,6 +126,7 @@ export function requestAgentCredentialTransition({
 		}
 		if (
 			targetProviderId ||
+			keepCurrentLogin ||
 			agent.runtimeBinding?.runtime !== "hmux_managed_v1"
 		) {
 			throw new Error("client_agent_runtime_transition_unavailable");

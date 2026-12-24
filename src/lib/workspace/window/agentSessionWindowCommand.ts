@@ -68,6 +68,8 @@ type AgentSessionCredentialCommand =
 			targetCredentialId: string | null;
 			/** The person agreed that the accounts share conversations. */
 			shareConversations?: true;
+			/** End the switch that waits by keeping this login (#3836). */
+			keepCurrentLogin?: true;
 	  }
 	| { action: "apply_pending" }
 	| { action: "cancel_pending" };
@@ -323,7 +325,9 @@ function parseCommand(value: unknown): CommandPayload | undefined {
 			(payload.targetCredentialId !== null &&
 				!commandId(payload.targetCredentialId)) ||
 			(payload.shareConversations !== undefined &&
-				payload.shareConversations !== true)
+				payload.shareConversations !== true) ||
+			(payload.keepCurrentLogin !== undefined &&
+				payload.keepCurrentLogin !== true)
 		) {
 			return undefined;
 		}
@@ -536,7 +540,7 @@ export function agentSessionWindowCredentialPort(
 	return {
 		switch: (
 			targetCredentialId: string | null,
-			options?: { shareConversations?: true },
+			options?: { shareConversations?: true; keepCurrentLogin?: true },
 		) => send({ action: "switch", targetCredentialId, ...options }),
 		applyPending: () => send({ action: "apply_pending" }),
 		cancelPending: () => send({ action: "cancel_pending" }),
@@ -799,6 +803,7 @@ function commandExecution(
 				...target,
 				targetCredentialId: payload.targetCredentialId,
 				...(payload.shareConversations ? { shareConversations: true } : {}),
+				...(payload.keepCurrentLogin ? { keepCurrentLogin: true } : {}),
 			};
 		case "apply_pending":
 		case "cancel_pending":

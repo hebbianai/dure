@@ -130,6 +130,14 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         applies: |body| body.get("prioritized").is_some(),
         capability: "sessions.list.bounded_catalog_v1",
     },
+    // The login an agent still runs on, chosen while a switch to another
+    // waits, keeps it and ends that switch (#3836); an older backend refuses
+    // the field.
+    BodyCapability {
+        operations: &["agent_runtime.transition"],
+        applies: |body| body.get("expectedJournalRevision").is_some(),
+        capability: "agent_runtime.transition.keep_current_login.v1",
+    },
     // A move to another provider's Chat, which stays the same agent (#2857);
     // an older backend refuses the field.
     BodyCapability {
@@ -596,6 +604,29 @@ mod tests {
         );
         assert_eq!(
             super::operation_body_capability(operation, &serde_json::json!({"agentId": "agent-1"})),
+            super::operation_capability(operation)
+        );
+    }
+
+    #[test]
+    fn keeping_the_current_login_needs_the_backend_that_keeps_it() {
+        let operation = "agent_runtime.transition";
+        assert_eq!(
+            super::operation_body_capability(
+                operation,
+                &serde_json::json!({
+                    "agentId": "agent-1",
+                    "expectedOperationId": "operation-1",
+                    "expectedJournalRevision": 2
+                })
+            ),
+            Some("agent_runtime.transition.keep_current_login.v1")
+        );
+        assert_eq!(
+            super::operation_body_capability(
+                operation,
+                &serde_json::json!({"agentId": "agent-1", "expectedOperationId": "operation-1"})
+            ),
             super::operation_capability(operation)
         );
     }

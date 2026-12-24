@@ -512,6 +512,8 @@ export const agents: Record<string, string> = {
 	"agents.accountSwitch.targetCheck": "La cuenta «{account}» no se puede usar donde se ejecuta el agente, así que no se cambió nada. {check}",
 	"agents.accountSwitch.underWay": "El cambio a la cuenta «{account}» está en curso. {pending}",
 	"agents.accountSwitch.underWayOrChoose": "{sentence} O elige otra cuenta.",
+	"agents.accountSwitch.underWayOrStay": "{sentence} O elige otra cuenta, o «{account}» para quedarte en ella.",
+	"agents.accountSwitch.underWayStayNeedsUpdate": "{sentence} O elige otra cuenta. Actualiza Dure en el ordenador que ejecuta este agente para quedarte en «{account}».",
 	"agents.accountSwitch.unchanged": "{reason} No se cambió nada.",
 	"agents.accountSwitch.stopped": "{reason} El agente se ha detenido. Al reanudarlo, vuelve con su cuenta anterior.",
 	"agents.accountSharing.oldFolders": "Los inicios de sesión y los permisos de los proyectos siguen en sus cuentas. Las carpetas antiguas quedan como estaban:",

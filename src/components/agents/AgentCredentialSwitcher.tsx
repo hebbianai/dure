@@ -49,6 +49,10 @@ interface AgentCredentialSwitcherProps {
 	 * marked in the list while `failure` says that switch is under way
 	 * (#2662). */
 	waitingAccountId?: string | null;
+	/** Whether choosing the account the agent still runs on, while that
+	 * switch is under way, keeps it and ends the switch (#3836); false when
+	 * the agent's backend needs an update for that, unset when not known. */
+	waitingKeepsCurrent?: boolean;
 	hostName?: string;
 	accountBusy: boolean;
 	/** Disables runtime mutations, not login or account management. */
@@ -94,6 +98,7 @@ export function AgentCredentialSwitcher({
 	pending,
 	failure: reportedFailure,
 	waitingAccountId,
+	waitingKeepsCurrent,
 	hostName,
 	accountBusy,
 	disabled,
@@ -123,14 +128,30 @@ export function AgentCredentialSwitcher({
 		isSwitchUnderWay(reportedFailure) && waitingAccountId === selectedAccountId
 			? undefined
 			: reportedFailure;
-	const switchAccount = (accountId: string | null) => {
-		if (accountId === selectedAccountId && !allowCurrentAccountReselect) return;
-		onSwitch(accountId);
-	};
 	const named = (account: AccountChoice) => ({
 		id: account.id,
 		name: accountChoiceName(account).name,
 	});
+	// The account the agent still runs on ends a switch under way, on a
+	// backend that keeps it (#3836).
+	const staysOn =
+		waitingKeepsCurrent !== undefined &&
+		isSwitchUnderWay(failure) &&
+		currentAccount
+			? {
+					account: named(currentAccount).name,
+					...(!waitingKeepsCurrent && { outdated: true as const }),
+				}
+			: undefined;
+	const switchAccount = (accountId: string | null) => {
+		if (
+			accountId === selectedAccountId &&
+			!allowCurrentAccountReselect &&
+			!(staysOn && !staysOn.outdated)
+		)
+			return;
+		onSwitch(accountId);
+	};
 	const label = credentialSwitcherLabel({
 		switching,
 		failure,
@@ -138,6 +159,7 @@ export function AgentCredentialSwitcher({
 		accounts: accounts.map(named),
 		currentAccount: currentAccount && named(currentAccount),
 		restingDescription: disabled ? t("common.paneAccount") : disabledTitle,
+		...(staysOn !== undefined && { staysOn }),
 	});
 
 	if (suggestion && !pending && !failure) {

@@ -92,6 +92,74 @@ describe("AgentCredentialSwitcher", () => {
 		expect(marked("Work")).toBeNull();
 	});
 
+	it("lets the account the agent still runs on end a switch under way, only on a backend that keeps it (#3836)", () => {
+		const work = { id: "work", name: "Work" };
+		const home = { id: "home", name: "Home" };
+		const sentence = t("agents.accountSwitch.underWay", {
+			account: work.name,
+			pending: t("agents.accountPending.loginExposed"),
+		});
+		const props = {
+			provider: "codex" as const,
+			accounts: [home, work],
+			currentAccount: home,
+			followsGlobal: false,
+			accountBusy: false,
+			disabled: false,
+			disabledTitle: "Pane account",
+			onSwitch: vi.fn(),
+			onApplyNow: vi.fn(),
+			onCancel: vi.fn(),
+			open: true,
+			onOpenChange: vi.fn(),
+			waitingAccountId: work.id,
+			failure: `account_switch_under_way: ${sentence}`,
+		};
+		const pick = (name: string) => {
+			const item = screen
+				.getAllByRole("menuitem")
+				.find((one) => one.textContent?.includes(name));
+			if (!item) throw new Error(`no ${name} row`);
+			fireEvent.click(item);
+		};
+		// A backend that predates it: it says so, and Home stays as it is.
+		const view = render(
+			<AgentCredentialSwitcher {...props} waitingKeepsCurrent={false} />,
+		);
+		expect(
+			screen.getByText(
+				t("agents.accountSwitch.underWayStayNeedsUpdate", {
+					sentence,
+					account: home.name,
+				}),
+			),
+		).toBeTruthy();
+		pick("Home");
+		expect(props.onSwitch).not.toHaveBeenCalled();
+		view.rerender(<AgentCredentialSwitcher {...props} waitingKeepsCurrent />);
+		expect(
+			screen.getByText(
+				t("agents.accountSwitch.underWayOrStay", {
+					sentence,
+					account: home.name,
+				}),
+			),
+		).toBeTruthy();
+		pick("Home");
+		expect(props.onSwitch).toHaveBeenCalledExactlyOnceWith(home.id);
+		// Nothing is under way: Home is only the account it runs on.
+		props.onSwitch.mockClear();
+		view.rerender(
+			<AgentCredentialSwitcher
+				{...props}
+				waitingKeepsCurrent
+				failure="provider unavailable"
+			/>,
+		);
+		pick("Home");
+		expect(props.onSwitch).not.toHaveBeenCalled();
+	});
+
 	it("announces both an immediate request and an automatic replacement without waiting for a hover", () => {
 		const props = {
 			agentId: "agent-feedback",

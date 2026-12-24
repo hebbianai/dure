@@ -180,6 +180,87 @@ describe("admitted runtime actions", () => {
 	});
 });
 
+describe("the login an agent still runs on, chosen while a switch waits (#3836)", () => {
+	const home = {
+		kind: "credential_reference",
+		reference_id: "home",
+		credential_generation: "gen-1",
+	} as const;
+	const work = { ...home, reference_id: "work" } as const;
+	beforeEach(() => {
+		const waiting = {
+			...admitted,
+			journalRevision: 4,
+			targetInteractionProfile: "native_cli",
+			targetExecutionProfile: work,
+		} as const;
+		mocks.inspect.mockResolvedValue(waiting);
+		mocks.inspectTransitionIntent.mockResolvedValue({
+			...intent,
+			...waiting,
+			sourceExecutionProfile: home,
+		});
+	});
+
+	const keep = () =>
+		switchAgentRuntimeCredential("agent-1", "home", { keepCurrentLogin: true });
+
+	it("keeps it: the request names that exact switch and the login the agent runs on", async () => {
+		await keep();
+		expect(mocks.prepare).not.toHaveBeenCalled();
+		expect(mocks.transition).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				targetInteractionProfile: intent.sourceInteractionProfile,
+				expectedSourceRevision: intent.sourceSelectionRevision,
+				expectedOperationId: admitted.operationId,
+				expectedJournalRevision: 4,
+				targetExecutionProfile: home,
+			}),
+		);
+	});
+
+	it("never turns into a switch once that switch is gone or the login is another", async () => {
+		await expect(
+			switchAgentRuntimeCredential("agent-1", "other", {
+				keepCurrentLogin: true,
+			}),
+		).rejects.toThrow("client_agent_runtime_transition_conflict");
+		mocks.inspectTransitionIntent.mockResolvedValue({
+			...intent,
+			journalRevision: 4,
+			sourceExecutionProfile: work,
+		});
+		await expect(keep()).rejects.toThrow(
+			"client_agent_runtime_transition_conflict",
+		);
+		expect(mocks.transition).not.toHaveBeenCalled();
+	});
+
+	it("reads a kept login as kept when the answer is lost", async () => {
+		const stayed = {
+			...asItWas,
+			executionProfile: home,
+			selectionRevision: intent.sourceSelectionRevision,
+		};
+		mocks.transition.mockImplementation(async () => {
+			mocks.inspect.mockResolvedValue(stayed);
+			throw refused("backend_transport_timeout");
+		});
+		await expect(keep()).resolves.toMatchObject({
+			state: "stable",
+			selectionRevision: intent.sourceSelectionRevision,
+		});
+	});
+
+	it("is never sent for a change that doesn't ask to stay, even on that login", async () => {
+		mocks.prepare.mockResolvedValue(home);
+		await switchAgentRuntimeCredential("agent-1", "home");
+		const [request] = mocks.transition.mock.calls[0];
+		expect(request).not.toHaveProperty("expectedOperationId");
+		expect(request).not.toHaveProperty("expectedJournalRevision");
+	});
+});
+
 describe("a move to another provider (#2857)", () => {
 	const onCodex = {
 		...result,

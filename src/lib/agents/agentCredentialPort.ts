@@ -30,7 +30,11 @@ export function agentCredentialPort(agentId: string, backendProfileId?: string) 
 	return {
 		switch: async (
 			targetCredentialId: string | null,
-			options?: { shareConversations?: true; stopAtRevision?: number },
+			options?: {
+				shareConversations?: true;
+				stopAtRevision?: number;
+				keepCurrentLogin?: true;
+			},
 		) =>
 			requestAgentCredentialTransition({
 				agentId,
