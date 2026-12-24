@@ -26,6 +26,7 @@ mod conversation_projects;
 pub mod conversation_sharing;
 pub mod left_undone;
 pub mod login_usage;
+pub mod regenerated_copy;
 mod trust_file;
 mod trust_grants;
 mod trust_ledger;
@@ -431,6 +432,9 @@ pub struct OverlayPolicy {
     /// The spawn-synced files a person's changes are saved in, and not the
     /// provider's caches and markers.
     settings_files: &'static [SettingsFile],
+    /// The shared directory the provider fills with a copy of its own when
+    /// it starts, which is set aside to make its link (#3866).
+    regenerated_copy: Option<regenerated_copy::RegeneratedCopy>,
 }
 
 impl OverlayPolicy {
@@ -481,6 +485,7 @@ const CODEX_OVERLAY_POLICY: OverlayPolicy = OverlayPolicy {
     append_files: CODEX_APPEND_FILES,
     spawn_sync_files: CODEX_SPAWN_SYNC_FILES,
     settings_files: kept_settings::CODEX_FILES,
+    regenerated_copy: Some(regenerated_copy::CODEX_SYSTEM_SKILLS),
 };
 const CLAUDE_OVERLAY_POLICY: OverlayPolicy = OverlayPolicy {
     canonical_directory_name: ".claude",
@@ -491,6 +496,7 @@ const CLAUDE_OVERLAY_POLICY: OverlayPolicy = OverlayPolicy {
     append_files: CLAUDE_APPEND_FILES,
     spawn_sync_files: CLAUDE_SPAWN_SYNC_FILES,
     settings_files: kept_settings::CLAUDE_FILES,
+    regenerated_copy: None,
 };
 static OVERLAY_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 const MAX_TRANSFER_CREDENTIAL_BYTES: u64 = 4 * 1024 * 1024;
@@ -1274,6 +1280,7 @@ struct OverlayTransaction {
     created: Vec<PublishedPath>,
     created_directories: Vec<PublishedPath>,
     removed_directories: Vec<overlay_topology::RemovedDirectory>,
+    set_aside: Vec<regenerated_copy::SetAsideDirectory>,
     replacements: Vec<Replacement>,
     committed: bool,
 }
@@ -1295,6 +1302,9 @@ impl OverlayTransaction {
         // The overlay is already published. Backup cleanup must never make
         // Drop interpret it as uncommitted and remove a live destination.
         self.committed = true;
+        for set_aside in &self.set_aside {
+            set_aside.report();
+        }
         let mut cleanup_error = None;
         for replacement in &self.replacements {
             if let Err(error) = std::fs::remove_file(&replacement.backup) {
@@ -1332,6 +1342,9 @@ impl Drop for OverlayTransaction {
                 let _ = std::fs::remove_file(&created.path);
                 let _ = sync_parent_directory(&created.path);
             }
+        }
+        for set_aside in self.set_aside.iter().rev() {
+            set_aside.restore();
         }
         for removed in self.removed_directories.iter().rev() {
             let _ = removed.restore();

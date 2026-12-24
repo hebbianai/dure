@@ -26,6 +26,7 @@ pub(super) fn publish_shared_links(
     entries.publish(&canonical, account, transaction, fault)?;
     Ok(canonical)
 }
+use super::regenerated_copy::RegeneratedCopy;
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::ErrorKind;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -253,6 +254,19 @@ struct PendingLink {
     name: &'static str,
     link: Link,
     empty_directory: Option<FileGeneration>,
+    /// The provider's own copy, set aside before the link is made (#3866).
+    set_aside: Option<(FileGeneration, RegeneratedCopy)>,
+}
+
+/// Whether the owned directory inspected as `original` is still the one at
+/// `destination`, unchanged.
+fn same_directory(destination: &Path, original: FileGeneration) -> bool {
+    std::fs::symlink_metadata(destination).is_ok_and(|current| {
+        current.is_dir()
+            && current.uid() == unsafe { libc::geteuid() }
+            && current.mode() == original.mode
+            && FileGeneration::from(&current).identity() == original.identity()
+    })
 }
 
 impl PendingLink {
@@ -265,14 +279,25 @@ impl PendingLink {
     ) -> Result<(), String> {
         let directory = matches!(self.link, Link::Directory);
         let shared = require_canonical_entry(source, directory)?;
+        if let Some((original, copy)) = self.set_aside {
+            if !same_directory(destination, original) || copy.found_at(destination).is_none() {
+                return Err(blocked_error(
+                    "credential_overlay_wrong_type",
+                    &[folder(self.name)],
+                ));
+            }
+            let set_aside = copy.set_aside(destination)?;
+            if !set_aside.moved(original) {
+                set_aside.put_back();
+                return Err(blocked_error(
+                    "credential_overlay_wrong_type",
+                    &[folder(self.name)],
+                ));
+            }
+            transaction.set_aside.push(set_aside);
+        }
         if let Some(original) = self.empty_directory {
-            let unchanged = std::fs::symlink_metadata(destination).is_ok_and(|current| {
-                current.is_dir()
-                    && current.uid() == unsafe { libc::geteuid() }
-                    && current.mode() == original.mode
-                    && FileGeneration::from(&current).identity() == original.identity()
-            });
-            if !unchanged || std::fs::remove_dir(destination).is_err() {
+            if !same_directory(destination, original) || std::fs::remove_dir(destination).is_err() {
                 return Err(blocked_error(
                     "credential_overlay_wrong_type",
                     &[folder(self.name)],
@@ -356,7 +381,10 @@ impl SharedEntries {
         let canonical = &canonical_home(home, policy)?;
         let mut entries = Self::default();
         for &name in policy.shared_directories {
-            entries.record(name, Link::Directory, canonical, account)?;
+            let copy = policy
+                .regenerated_copy
+                .filter(|copy| copy.directory == name);
+            entries.record(name, Link::Directory, canonical, account, copy)?;
         }
         for &name in policy.shared_tooling_directories {
             let path = Path::new(name);
@@ -372,10 +400,10 @@ impl SharedEntries {
                 continue;
             }
             entries.tooling.push(name);
-            entries.record(name, Link::Directory, canonical, account)?;
+            entries.record(name, Link::Directory, canonical, account, None)?;
         }
         for &name in policy.append_files {
-            entries.record(name, Link::AppendFile, canonical, account)?;
+            entries.record(name, Link::AppendFile, canonical, account, None)?;
         }
         if let Some(code) = entries.blocked_code {
             return Err(blocked_error(code, &entries.blocked));
@@ -389,7 +417,20 @@ impl SharedEntries {
         link: Link,
         canonical: &Path,
         account: &Path,
+        copy: Option<RegeneratedCopy>,
     ) -> Result<(), String> {
+        if let Some(original) = copy.and_then(|copy| copy.found_at(&account.join(name))) {
+            // An unreadable or untrusted source still blocks, as for a
+            // missing link.
+            inspect_canonical_entry(&canonical.join(name), true)?;
+            self.pending.push(PendingLink {
+                name,
+                link,
+                empty_directory: None,
+                set_aside: copy.map(|copy| (original, copy)),
+            });
+            return Ok(());
+        }
         let empty_directory = match link.inspect(&canonical.join(name), &account.join(name))? {
             SharedEntry::Missing => None,
             SharedEntry::EmptyDirectory(original) => Some(original),
@@ -403,6 +444,7 @@ impl SharedEntries {
             name,
             link,
             empty_directory,
+            set_aside: None,
         });
         Ok(())
     }

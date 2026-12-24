@@ -423,9 +423,10 @@ async fn a_real_codex_app_server_answers_a_profile_with_no_login() {
 /// A real `codex`, named by `DURE_QA_CODEX_BIN`, read by the usage check in
 /// two registered accounts Dure never started in. App Server installs its
 /// system skills into CODEX_HOME when it starts. Started in the folder as the
-/// reader used to start it, it leaves the folder its own `skills`, which the
-/// launch refuses; read as the reader reads now, the folder keeps its link
-/// and starts (#3866). Run it as the test above, with network.
+/// reader used to start it, it leaves the folder its own `skills`, of exactly
+/// the shape that is set aside, and the next read sets it aside; read as the
+/// reader reads now, the folder keeps its link and starts (#3866). Run it as
+/// the test above, with network.
 #[tokio::test]
 #[ignore = "needs a real codex: set DURE_QA_CODEX_BIN"]
 async fn a_real_codex_read_leaves_an_unstarted_account_able_to_start() {
@@ -446,11 +447,25 @@ async fn a_real_codex_read_leaves_an_unstarted_account_able_to_start() {
     std::fs::write(before.join("auth.json"), b"{}\n").unwrap();
 
     let _ = probe_profile(&command, "1.2.3", &home, directory.path(), &before).await;
-    let refused = crate::check_provider_profile_links("codex", &home, &before).unwrap_err();
-    eprintln!("started in the folder: {refused}");
+    let own = std::fs::symlink_metadata(before.join("skills")).unwrap();
+    assert!(own.is_dir() && !own.file_type().is_symlink());
     assert!(
-        refused.starts_with("credential_overlay_wrong_type:"),
-        "{refused}"
+        crate::regenerated_copy::CODEX_SYSTEM_SKILLS
+            .found_at(&before.join("skills"))
+            .is_some(),
+        "Codex left another shape: {:?}",
+        std::fs::read_dir(before.join("skills"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>()
+    );
+    let _ = read_profile(&command, "1.2.3", &home, directory.path(), true, &before).await;
+    crate::check_provider_profile_links("codex", &home, &before).unwrap();
+    assert!(
+        std::fs::symlink_metadata(before.join("skills"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
     );
 
     let reading = read_profile(&command, "1.2.3", &home, directory.path(), true, &folder).await;
