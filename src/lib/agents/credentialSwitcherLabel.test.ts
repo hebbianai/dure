@@ -27,6 +27,7 @@ describe("credentialSwitcherLabel", () => {
 		expect(credentialSwitcherLabel(resting)).toEqual({
 			state: "ready",
 			description: "Pane account",
+			header: "Pane account",
 			status: undefined,
 			account: "Personal",
 			scheduled: false,
@@ -43,6 +44,7 @@ describe("credentialSwitcherLabel", () => {
 		).toEqual({
 			state: "pending",
 			description: "Switches to Work after this turn",
+			header: "Switches to Work after this turn",
 			status: undefined,
 			account: "→ Work",
 			scheduled: true,
@@ -75,6 +77,10 @@ describe("credentialSwitcherLabel", () => {
 		).toEqual({
 			state: "error",
 			description: t("agents.account.scheduleSwitchFailed", {
+				error: "credential unavailable",
+			}),
+			// Its own sentence says more than the trigger: it was scheduled.
+			header: t("agents.account.scheduleSwitchFailed", {
 				error: "credential unavailable",
 			}),
 			status: t("agents.account.switchFailed"),
