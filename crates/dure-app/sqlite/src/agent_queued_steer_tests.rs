@@ -136,6 +136,51 @@ async fn a_refused_drain_keeps_origin_and_notice_through_retry_and_recovery() {
 }
 
 #[tokio::test]
+async fn inspecting_a_queued_steer_follows_its_turn_only_after_acceptance() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("tracked-steer.sqlite")).await;
+    let running = start_turn();
+    store
+        .record_agent_turn_intent(&running, None)
+        .await
+        .unwrap();
+    let input = queued_input(1);
+    store.enqueue_agent_turn(&input, None).await.unwrap();
+    let session = &input.interaction_session_id;
+    store
+        .prepare_queued_agent_steer(session, &input.runtime, 200)
+        .await
+        .unwrap()
+        .unwrap();
+    let inspect = async || {
+        let receipt = store
+            .inspect_agent_input(session, &input.client_message_id)
+            .await
+            .unwrap()
+            .unwrap();
+        receipt.intent().turn_id.clone()
+    };
+    assert_eq!(inspect().await, input.turn_id);
+    store
+        .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+            schema_version: 1,
+            interaction_session_id: session.clone(),
+            runtime: input.runtime.clone(),
+            client_message_id: input.client_message_id.clone(),
+            state: AgentTurnEffectStateV1::Accepted,
+            provider_receipt: Some(json!({"accepted": true})),
+            updated_at_ms: 201,
+        })
+        .await
+        .unwrap();
+    assert_eq!(inspect().await, running.turn_id);
+    assert_eq!(
+        store.enqueue_agent_turn(&input, None).await.unwrap().intent,
+        input
+    );
+}
+
+#[tokio::test]
 async fn a_recorded_drain_survives_restart_as_unconfirmed_without_replaying() {
     let root = TempDir::new().unwrap();
     let path = root.path().join("unconfirmed-drain.sqlite");
