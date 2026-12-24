@@ -154,8 +154,8 @@ ends with `agent_spawn_folder_not_trusted` means they said no: report it, and
 don't look for a way around it.
 
 Where no Dure app can ask (none is open there, or that backend is older), a Claude
-Run stops at Claude Code's own folder-trust prompt before it reads the brief. The receipt then ends with
-`state: prompt_delivery_uncertain`, `recovery.kind: do_not_replay_prompt`, the
+Run stops at Claude Code's own folder-trust prompt before it reads the brief. The
+receipt then ends with `state: prompt_delivery_uncertain`, `recovery.kind: do_not_replay_prompt`, the
 error `agent_spawn_prompt_behind_workspace_trust` and a `runtime_launch` stage
 whose evidence carries `startup_gate: { kind: "workspace_trust" }`; the
 `--json` head carries `summary.startupGate: "workspace_trust"` and the text

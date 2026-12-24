@@ -95,7 +95,7 @@ export const work: Record<string, string> = {
 	"work.cloud.claudeTrust": "Claude はこのフォルダーを信頼していません。エージェントをもう一度開始すると、Dure が確認します。",
 	"work.cloud.claudeLogin": "クラウドセッションを利用できるアカウントで Claude Code にログインしてください。",
 	"work.cloud.claudeUnconfirmed": "Claude から受信確認がありません。再送する前に Claude で確認してください。",
-	"work.cloud.claudeReview": "信頼済みのフォルダで、GitHub の main と一致し変更のない状態から開始します。Claude がリポジトリの履歴をアップロードする場合があります。ここに結果を表示するには、プッシュまたは PR を依頼してください。",
+	"work.cloud.claudeReview": "GitHub の main と一致し、変更のない状態から開始します。Claude がリポジトリの履歴をアップロードする場合があります。ここに結果を表示するには、プッシュまたは PR を依頼してください。",
 	"work.cloud.claudeQueued": "Claude のクラウドで作業中です。追加のメッセージは待機中です。",
 	"work.cloud.claudeWorking": "送信しました。Claude のクラウドで作業中です。",
 	"work.cloud.claudeResult": "GitHub に結果があります",

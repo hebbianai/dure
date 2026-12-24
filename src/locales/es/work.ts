@@ -95,7 +95,7 @@ export const work: Record<string, string> = {
 	"work.cloud.claudeTrust": "Claude no confía en esta carpeta. Vuelve a iniciar el agente y Dure te preguntará.",
 	"work.cloud.claudeLogin": "Inicia sesión en Claude Code con acceso a sesiones en la nube.",
 	"work.cloud.claudeUnconfirmed": "Claude no confirmó la entrega. Revisa Claude antes de volver a enviar.",
-	"work.cloud.claudeReview": "Usa una copia limpia de main de GitHub en una carpeta de confianza. Claude puede subir el historial del repositorio. Pide que se suban los cambios o se abra un PR para ver el resultado aquí.",
+	"work.cloud.claudeReview": "Usa una copia limpia de main de GitHub. Claude puede subir el historial del repositorio. Pide que se suban los cambios o se abra un PR para ver el resultado aquí.",
 	"work.cloud.claudeQueued": "Trabajando en la nube de Claude. Mensaje en cola.",
 	"work.cloud.claudeWorking": "Enviado. Trabajando en la nube de Claude.",
 	"work.cloud.claudeResult": "Resultado en GitHub",

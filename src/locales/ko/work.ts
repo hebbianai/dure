@@ -95,7 +95,7 @@ export const work: Record<string, string> = {
 	"work.cloud.claudeTrust": "Claude가 이 폴더를 신뢰하지 않습니다. 에이전트를 다시 시작하면 Dure가 물어봅니다.",
 	"work.cloud.claudeLogin": "클라우드 세션을 사용할 수 있는 계정으로 Claude Code에 로그인하세요.",
 	"work.cloud.claudeUnconfirmed": "Claude가 수신을 확인하지 않았습니다. 다시 보내기 전에 Claude에서 확인하세요.",
-	"work.cloud.claudeReview": "신뢰한 폴더에서 GitHub의 main과 같고 변경 사항이 없는 상태로 시작하세요. Claude가 저장소 기록을 업로드할 수 있습니다. 여기에 결과를 표시하려면 푸시 또는 PR을 요청하세요.",
+	"work.cloud.claudeReview": "GitHub의 main과 같고 변경 사항이 없는 상태로 시작하세요. Claude가 저장소 기록을 업로드할 수 있습니다. 여기에 결과를 표시하려면 푸시 또는 PR을 요청하세요.",
 	"work.cloud.claudeQueued": "Claude 클라우드에서 작업 중입니다. 추가 메시지는 대기 중입니다.",
 	"work.cloud.claudeWorking": "보냈습니다. Claude 클라우드에서 작업 중입니다.",
 	"work.cloud.claudeResult": "GitHub에 결과가 있습니다",

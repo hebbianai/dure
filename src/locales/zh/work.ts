@@ -95,7 +95,7 @@ export const work: Record<string, string> = {
 	"work.cloud.claudeTrust": "Claude 尚未信任此文件夹。请重新启动代理，Dure 会询问你。",
 	"work.cloud.claudeLogin": "请使用可访问云会话的账号登录 Claude Code。",
 	"work.cloud.claudeUnconfirmed": "Claude 未确认收到消息。请在重发前查看 Claude。",
-	"work.cloud.claudeReview": "请从受信任的文件夹启动，确保 main 与 GitHub 一致且没有本地更改。Claude 可能会上传仓库历史。要在此查看结果，请要求推送或创建 PR。",
+	"work.cloud.claudeReview": "请确保 main 与 GitHub 一致且没有本地更改。Claude 可能会上传仓库历史。要在此查看结果，请要求推送或创建 PR。",
 	"work.cloud.claudeQueued": "正在 Claude 云端工作。后续消息已排队。",
 	"work.cloud.claudeWorking": "已发送。正在 Claude 云端工作。",
 	"work.cloud.claudeResult": "GitHub 上已有结果",
