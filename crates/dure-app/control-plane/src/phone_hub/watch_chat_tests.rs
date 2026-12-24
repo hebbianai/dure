@@ -296,7 +296,7 @@ async fn each_episode_of_a_chat_agent_is_told_once() {
         .await;
     assert_eq!(
         watched.told().await,
-        [chat.alert("approval", "attention:f-2")]
+        [chat.alert("failure", "attention:f-2")]
     );
     watched.later(MINUTE);
     assert_eq!(watched.pass().await, []);
@@ -457,7 +457,7 @@ async fn history_a_conversation_gains_is_not_announced() {
         .await;
     assert_eq!(
         watched.told().await,
-        [failed.alert("approval", "attention:f-2")]
+        [failed.alert("failure", "attention:f-2")]
     );
 }
 
@@ -514,7 +514,7 @@ async fn an_old_failure_of_an_agent_seen_starting_is_not_announced() {
     watch.look_at_chat(new).await;
     assert_eq!(
         watched.pushes.take(),
-        [chat.alert("approval", "attention:f-2")]
+        [chat.alert("failure", "attention:f-2")]
     );
 }
 

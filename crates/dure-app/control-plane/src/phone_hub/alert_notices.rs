@@ -178,10 +178,10 @@ impl AlertOwner {
                 .filter(|(_, delivery)| *delivery == Delivery::Delivered)
                 .count();
             refused = refused.or_else(|| {
-                delivered.iter().find_map(|(_, delivery)| match delivery {
-                    Delivery::Refused(why) => Some(why.clone()),
-                    _ => None,
-                })
+                delivered
+                    .iter()
+                    .find_map(|(_, delivery)| delivery.refusal())
+                    .map(str::to_owned)
             });
             let later_why = delivered.iter().find_map(|(_, delivery)| match delivery {
                 Delivery::Later { why, .. } => Some(why.clone()),

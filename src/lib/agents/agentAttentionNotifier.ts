@@ -16,7 +16,6 @@ import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
-import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { agentOnHost } from "@/lib/hub/agentOnHost";
 import { agentSeatKey } from "@/lib/hub/sidebarLayout";
 import { t } from "@/lib/i18n";
@@ -73,6 +72,7 @@ interface AgentNotificationPolicy {
 
 const NOTIFICATION_POLICY: Readonly<Record<AgentNotificationKind, AgentNotificationPolicy>> = {
   approval: { pref: "approvalRequired", suppressWhenVisible: true, dispatchedWorkers: true, phone: "approval", answeredInWork: true },
+  failure: { pref: "approvalRequired", suppressWhenVisible: true, dispatchedWorkers: true, phone: "failure", answeredInWork: false },
   // A question or trust prompt open in the terminal waits for the person, as
   // an approval does, under the same switch. A dispatched worker's question
   // is not a separate cue for the user: its unread dot remains.
@@ -176,17 +176,14 @@ function desktopReceipt(receipt: NotificationDispatchReceipt): AgentNotification
  *  the phone card say. */
 const EPISODE_NOTIFICATION_BODY: Readonly<Record<Exclude<AttentionEpisodeKind, "done">, string>> = {
   approval: "agents.attention.approvalNeeded",
+  failure: "agents.chat.lifecycle.turn_failed",
   signIn: "agents.status.signedOutGuidance",
   input: "agents.chat.questionRequired",
 };
 
 export function episodeNotificationBody(
   kind: Exclude<AttentionEpisodeKind, "done">,
-  displayState: AgentDisplayState,
 ): string {
-  // The desktop and phone share an approval episode for both waits. The
-  // watcher's state in the same update tells which one the desktop names.
-  if (kind === "approval" && displayState === "error") return t("agents.chat.lifecycle.turn_failed");
   return t(EPISODE_NOTIFICATION_BODY[kind]);
 }
 
@@ -363,16 +360,15 @@ export async function notifyAgentExited(agentId: string): Promise<void> {
 async function announceEpisode(
   agentId: string,
   kind: Exclude<AttentionEpisodeKind, "done">,
-  display: AgentDisplayState,
   eventId?: string,
 ): Promise<void> {
-  if (kind === "approval" && display === "error" && eventId) {
+  if (kind === "failure" && eventId) {
     const { agents, projects } = useStore.getState();
     const agent = agents.find((item) => item.id === agentId);
     const profile = agent && agentRecoveryBackendProfileId(agent, projects);
     if (profile && await createAccountRecoveryClient(profile).ownsLimit(agentId, eventId).catch(() => false)) return;
   }
-  await notifyAgentEvent(agentId, kind, episodeNotificationBody(kind, display), { eventId });
+  await notifyAgentEvent(agentId, kind, episodeNotificationBody(kind), { eventId });
 }
 
 /** 에피소드 → 알림 구독 설치. The window that shows the app's alerts runs it
@@ -393,7 +389,7 @@ export function installAgentAttentionNotifier(): () => void {
       const kind = state.episodeKinds[agentId] ?? "done";
       // A finished turn alerts nothing by itself (#3124).
       if (kind === "done") continue;
-      void announceEpisode(agentId, kind, state.displayStates[agentId], state.episodeIds[agentId]);
+      void announceEpisode(agentId, kind, state.episodeIds[agentId]);
     }
   });
 }

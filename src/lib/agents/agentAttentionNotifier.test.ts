@@ -211,12 +211,14 @@ describe("phone push delivery", () => {
       // Its dialog is not on the terminal.
       [[], "approval"],
       [["approve", "deny"], "input"],
+      [["approve", "deny"], "failure"],
     ] as const) {
       mocks.storeState.sessionAgentRuntimeState = { "pane-session-a": runtime([...choices]) };
       notifyAgentEvent("agent-a", kind, "Body", { eventId: `event-${kind}-${choices.length}` });
     }
     expect(mocks.pushAgentNotification.mock.calls.map(([event]) => event.approval)).toEqual([
       { attentionId: "attention-3", terminalEpoch: "7" },
+      undefined,
       undefined,
       undefined,
       undefined,
@@ -251,15 +253,15 @@ describe("notifyAgentExited", () => {
 
 describe("episodeNotificationBody", () => {
   it("names a failed turn, an approval and a question separately", () => {
-    expect(episodeNotificationBody("approval", "error")).toBe("agents.chat.lifecycle.turn_failed");
-    expect(episodeNotificationBody("approval", "blocked")).toBe("agents.attention.approvalNeeded");
-    expect(episodeNotificationBody("input", "input")).toBe("agents.chat.questionRequired");
+    expect(episodeNotificationBody("failure")).toBe("agents.chat.lifecycle.turn_failed");
+    expect(episodeNotificationBody("approval")).toBe("agents.attention.approvalNeeded");
+    expect(episodeNotificationBody("input")).toBe("agents.chat.questionRequired");
   });
 
   it("names a sign-out apart from an approval or a question", () => {
-    const signIn = episodeNotificationBody("signIn", "signedOut");
-    expect(signIn).not.toBe(episodeNotificationBody("approval", "blocked"));
-    expect(signIn).not.toBe(episodeNotificationBody("input", "input"));
+    const signIn = episodeNotificationBody("signIn");
+    expect(signIn).not.toBe(episodeNotificationBody("approval"));
+    expect(signIn).not.toBe(episodeNotificationBody("input"));
   });
 });
 
@@ -365,8 +367,8 @@ describe("desktop notification policy", () => {
     const eventId = "hmux:agent-a:session:timeline:attention:failure";
     subscription?.({
       episodes: { "agent-a": 1 },
-      episodeKinds: { "agent-a": "approval" },
-      displayStates: { "agent-a": "error" },
+      episodeKinds: { "agent-a": "failure" },
+      displayStates: { "agent-a": "working" },
       episodeIds: { "agent-a": eventId },
     }, { episodes: {} });
     expect(mocks.ownsLimit).toHaveBeenCalledWith("agent-a", eventId);
@@ -375,6 +377,12 @@ describe("desktop notification policy", () => {
     const alerts = result === "limit" ? 0 : 1;
     expect(mocks.systemNotify).toHaveBeenCalledTimes(alerts);
     expect(mocks.pushAgentNotification).toHaveBeenCalledTimes(alerts);
+    if (alerts) {
+      const [event] = mocks.pushAgentNotification.mock.calls[0];
+      expect(event).toMatchObject({ kind: "failure", eventId });
+      expect(event).not.toHaveProperty("approval");
+      expect(mocks.systemNotify.mock.calls[0][1]).toBe("agents.chat.lifecycle.turn_failed");
+    }
   });
 
   it("delivers one native dispatch for one stable episode", () => {
@@ -530,12 +538,12 @@ describe("an agent another agent manages", () => {
       agentMessage: true,
       suppressWhenVisible: false,
     });
-    for (const kind of ["approval", "input", "exited", "message"] as const) {
+    for (const kind of ["approval", "failure", "input", "exited", "message"] as const) {
       expect((await notifyAgentEvent("sub", kind, "Body", { eventId: `sub-${kind}` })).desktop)
         .toEqual({ status: "shown" });
     }
     expect(mocks.pushAgentNotification.mock.calls.map(([event]) => event.kind))
-      .toEqual(["approval", "input"]);
+      .toEqual(["approval", "failure", "input"]);
   });
 });
 
@@ -549,7 +557,7 @@ describe("an agent the person muted", () => {
 
   it("sends no desktop notification and no phone push for any kind", () => {
     mocks.storeState.agents = [mutedAgent];
-    for (const kind of ["approval", "input", "exited", "message"] as const) {
+    for (const kind of ["approval", "failure", "input", "exited", "message"] as const) {
       notifyAgentEvent("agent-a", kind, "Body", { eventId: `event-${kind}` });
       notifyAgentEvent("agent-a", kind, "Body");
     }

@@ -18,7 +18,7 @@ export interface AlertingHost {
 
 export const pushAgentNotification = (
 	event: {
-		kind: "approval" | "input";
+		kind: "approval" | "failure" | "input";
 		eventId: string;
 		/** The phone's key for the agent, so a tap on the alert opens it. */
 		sessionId?: string;

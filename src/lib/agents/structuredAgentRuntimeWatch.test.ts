@@ -198,6 +198,7 @@ describe("installStructuredAgentRuntimeWatch", () => {
 			removed: [],
 		});
 		expect(display("worker")).toBe("error");
+		expect(episodeKind("worker")).toBe("failure");
 
 		backend.emit({
 			kind: "changes",

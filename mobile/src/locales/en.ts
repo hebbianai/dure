@@ -88,6 +88,7 @@ export const en: Record<string, string> = {
   "notifications.push.approvalBody": "An agent is waiting for your approval.",
   "notifications.push.approvalMore": "Open Dure to read the whole request.",
   "notifications.push.doneBody": "An agent finished its turn.",
+  "notifications.push.turnFailed": "Turn failed",
   "notifications.push.failureBody": "An agent's turn failed.",
   "notifications.push.inputBody": "An agent is waiting for your answer.",
   "notifications.push.messageBody": "An agent sent you a message.",

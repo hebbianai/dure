@@ -79,6 +79,8 @@ impl PushPreference {
 #[serde(rename_all = "snake_case")]
 pub enum PushKind {
     Approval,
+    /// The turn failed. The phone can open the session but has nothing to answer.
+    Failure,
     /// The agent finished its turn and waits for its next prompt.
     Done,
     /// The provider asks a question, or shows a trust or sign-in prompt, in
@@ -320,11 +322,17 @@ mod tests {
             language: PushLanguage::En,
         };
         assert!(subscription.accepts(PushKind::Approval));
-        for kind in [PushKind::Done, PushKind::Input, PushKind::Message] {
+        for kind in [
+            PushKind::Done,
+            PushKind::Failure,
+            PushKind::Input,
+            PushKind::Message,
+        ] {
             assert!(!subscription.accepts(kind), "{kind:?}");
         }
         subscription.preference = PushPreference::All;
         assert!(subscription.accepts(PushKind::Done));
+        assert!(subscription.accepts(PushKind::Failure));
         assert!(subscription.accepts(PushKind::Message));
     }
 

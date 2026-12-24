@@ -22,7 +22,7 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
  *  question or trust prompt open in the terminal, which a prompt would
  *  answer, so it takes none; `signIn` is a provider whose account is signed
  *  out, which runs nothing until someone signs in or switches its account. */
-export type AttentionEpisodeKind = "approval" | "done" | "input" | "signIn";
+export type AttentionEpisodeKind = "approval" | "failure" | "done" | "input" | "signIn";
 
 export interface AttentionBump {
   agentId: string;
