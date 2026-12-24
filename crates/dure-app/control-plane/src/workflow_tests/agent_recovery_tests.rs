@@ -2263,12 +2263,14 @@ async fn a_target_that_fails_to_start_moves_the_conversation_to_the_next_account
 /// A stop that kept the source, read again before the attempt stopped (a
 /// crash between the journal's write and the attempt's stop), records why
 /// the source stayed, as its first pass does, and never starts a target
-/// (#2662).
+/// (#2662). So does one whose target waited for the next start: the kept
+/// source left none to start.
 #[tokio::test]
 async fn a_kept_source_read_again_records_why_it_was_kept() {
-    for (reason, code) in [
-        (Some("agent_working"), "agent_working"),
-        (None, "agent_runtime_source_retained"),
+    for (deferred, reason, code) in [
+        (false, Some("agent_working"), "agent_working"),
+        (false, None, "agent_runtime_source_retained"),
+        (true, Some("agent_working"), "agent_working"),
     ] {
         let (_root, state, runtime, agent_id) =
             recovery_pool_fixture(&["work"], &[], |_, _| false).await;
@@ -2278,7 +2280,9 @@ async fn a_kept_source_read_again_records_why_it_was_kept() {
             .await
             .unwrap()
             .unwrap();
-        // The journal this attempt's apply writes, left kept.
+        // A journal at this attempt's own operation, left kept by its stop.
+        // Its target is not the one recovery would choose: the re-read reads
+        // only the journal's state, deferral and kept reason.
         let (operation_id, idempotency_key) =
             agent_runtime_transition_identity(&record.runtime_attempt_id()).unwrap();
         let binding = state
@@ -2287,38 +2291,49 @@ async fn a_kept_source_read_again_records_why_it_was_kept() {
             .await
             .unwrap()
             .unwrap();
-        let admitted = state
-            .store
-            .admit_agent_runtime_transition(&AgentRuntimeTransitionIntentV1 {
-                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-                operation_id: operation_id.clone(),
-                idempotency_key,
-                source: state
-                    .store
-                    .agent_runtime_selection(&agent_id)
-                    .await
-                    .unwrap()
-                    .unwrap(),
-                source_authority: AgentRuntimeBindingAuthorityV1::StructuredProtocol {
-                    binding: binding.clone(),
-                },
-                source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
-                provider_conversation_ref: binding
-                    .provider_conversation_ref
-                    .as_deref()
-                    .map(|id| dure_app::AgentProviderConversationPlanV1::resume(id).unwrap())
-                    .unwrap_or_default(),
-                target_interaction_profile: AgentInteractionProfileV1::NativeCli,
-                target_execution_profile: binding.execution_profile.clone(),
-                target_launch_selection: None,
-                workspace_move: None,
-                requested_at_ms: now_ms().unwrap(),
-                pending_scheduled_prompts: None,
-                continues_turn_stopped_by: None,
-                target_provider_id: None,
-            })
-            .await
-            .unwrap();
+        let intent = AgentRuntimeTransitionIntentV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            operation_id: operation_id.clone(),
+            idempotency_key,
+            source: state
+                .store
+                .agent_runtime_selection(&agent_id)
+                .await
+                .unwrap()
+                .unwrap(),
+            source_authority: AgentRuntimeBindingAuthorityV1::StructuredProtocol {
+                binding: binding.clone(),
+            },
+            source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+            provider_conversation_ref: binding
+                .provider_conversation_ref
+                .as_deref()
+                .map(|id| dure_app::AgentProviderConversationPlanV1::resume(id).unwrap())
+                .unwrap_or_default(),
+            // A waiting journal keeps the Chat's runtime, as recovery's
+            // switch for the next start does.
+            target_interaction_profile: if deferred {
+                AgentInteractionProfileV1::StructuredProtocol
+            } else {
+                AgentInteractionProfileV1::NativeCli
+            },
+            target_execution_profile: binding.execution_profile.clone(),
+            target_launch_selection: None,
+            workspace_move: None,
+            requested_at_ms: now_ms().unwrap(),
+            pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
+            target_provider_id: None,
+        };
+        let admitted = if deferred {
+            state
+                .store
+                .admit_deferred_agent_runtime_transition(&intent)
+                .await
+        } else {
+            state.store.admit_agent_runtime_transition(&intent).await
+        }
+        .unwrap();
         state
             .store
             .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
@@ -2341,7 +2356,7 @@ async fn a_kept_source_read_again_records_why_it_was_kept() {
         assert_eq!(
             record.stopped,
             Some(AgentRecoveryStopV1::Failed { code: code.into() }),
-            "{reason:?}"
+            "deferred {deferred}, {reason:?}"
         );
         assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
         assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);

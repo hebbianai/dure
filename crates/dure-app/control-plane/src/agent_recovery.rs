@@ -870,10 +870,12 @@ async fn advance_locked(
         // The deferred journal owns only the next explicit start. Even if
         // this process stopped before settling its attempt, recovery must
         // never wake it or resend the old failure, now or after that start.
-        if transition
-            .as_ref()
-            .is_some_and(|transition| transition.deferred_target.is_some())
-        {
+        // A stop that kept the source left no target to start: it fails
+        // below, as its first pass does.
+        if transition.as_ref().is_some_and(|transition| {
+            transition.deferred_target.is_some()
+                && transition.state != AgentRuntimeTransitionStateV1::SourceRetained
+        }) {
             return stop(state, &record, AgentRecoveryStopV1::Superseded).await;
         }
         let mut on_next_start = false;
