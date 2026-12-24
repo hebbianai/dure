@@ -397,7 +397,7 @@ pub(crate) async fn invoke(
                 "kept": kept,
                 "limitsReached": limits_reached,
             });
-            let offers = state.limit_moves.list(state, observed_at_ms, &pinned).await;
+            let offers = state.limit_moves.list(state, observed_at_ms).await;
             if !offers.is_empty() {
                 response["limitMoves"] = json!(offers);
             }

@@ -1,14 +1,14 @@
 //! Work can offer only the backend's own settled stops. The notice names
 //! no target and carries no authority to restart anything.
 use super::*;
-use crate::phone_hub::notices::{random_hex, resolve};
+use crate::phone_hub::notices::random_hex;
 use crate::{
     BackendDispatchError, agent_recovery, agent_runtime_projection, agent_runtime_transition_apply,
     agent_spawn_preview, now_ms,
 };
 use dure_app::{
-    AgentRecoveryStore as _, AgentRuntimeTransitionStore as _, ProviderRecoveryAccountV1,
-    ProviderRecoveryStore as _,
+    AgentRecoveryStore as _, AgentRuntimeTransitionStore as _, DomainStore as _,
+    ProviderRecoveryAccountV1,
 };
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -44,7 +44,6 @@ struct Offer {
     id: String,
     members: Vec<Member>,
     target: ProviderRecoveryAccountV1,
-    source: AgentExecutionProfileV1,
     limit: LimitNotice,
     name: Option<String>,
     until: i64,
@@ -63,22 +62,11 @@ impl LimitMoves {
         book.automatic.push_back((agent.clone(), login.clone()));
     }
 
-    pub(crate) async fn list(
-        &self,
-        state: &ServiceState,
-        now: i64,
-        pinned: &[AgentIdV1],
-    ) -> Vec<Value> {
-        let offers = self
-            .book()
-            .offers
-            .values()
-            .filter(|o| o.until > now && !o.members.iter().any(|m| pinned.contains(&m.agent)))
-            .cloned()
-            .collect::<Vec<_>>();
+    pub(crate) async fn list(&self, state: &ServiceState, now: i64) -> Vec<Value> {
+        let offers = self.book().offers.clone();
         let mut shown = Vec::new();
-        for offer in offers {
-            if offer.listed(state).await {
+        for (key, offer) in offers {
+            if offer.until > now && self.available(state, &key, &offer, now).await.is_some() {
                 shown.push(json!({
                     "id": offer.id, "limit": offer.limit, "name": offer.name,
                     "target": shown_name(&redact(&offer.target.name).text)
@@ -149,8 +137,11 @@ impl LimitMoves {
                 continue;
             }
             let previous = self.book().offers.get(key).cloned();
+            let provider = &group[0].reading.provider;
             if let Some(offer) = previous.filter(|o| o.members == members && o.until > now)
-                && offer.listed(state).await
+                && let Ok(Some(name)) =
+                    account_name(state, provider, &offer.target.execution_profile()).await
+                && name == offer.target.name
             {
                 offers.insert(key.clone(), offer);
                 continue;
@@ -202,8 +193,13 @@ impl LimitMoves {
             match self.switch(state, &key, &offer, member, index).await {
                 Ok(()) => moved += 1,
                 Err(code) => {
-                    reason.get_or_insert(code);
-                    if code != "changed" {
+                    // A group with different outcomes has no single specific cause.
+                    reason = Some(if reason.is_some_and(|prior| prior != code) {
+                        "failed"
+                    } else {
+                        code
+                    });
+                    if code == "busy" {
                         retry.push(member.clone());
                     }
                 }
@@ -215,17 +211,18 @@ impl LimitMoves {
         let mut result =
             json!({"schemaVersion": 1, "moved": moved, "skipped": skipped, "reason": reason});
         if !retry.is_empty()
-            && offer.listed(state).await
             && let Ok(id) = random_hex()
         {
             offer.id = id;
             offer.limit.count = retry.len() as u16;
             offer.members = retry;
             offer.name = single_name(state, &offer.members).await;
-            if moved > 0 && skipped == offer.members.len() {
-                result["retryOfferId"] = json!(offer.id);
+            if self.available(state, &key, &offer, now).await.is_some() {
+                if moved > 0 && skipped == offer.members.len() {
+                    result["retryOfferId"] = json!(offer.id);
+                }
+                self.book().offers.insert(key, offer);
             }
-            self.book().offers.insert(key, offer);
         }
         Ok(result)
     }
@@ -251,25 +248,9 @@ impl LimitMoves {
         let stop = current_on(state, agent, &member.event, None, now, runtime)
             .await
             .map_err(|_| "changed")?;
-        if stop.window() != key
-            || !matches!(
-                stop.reading.stop.recovery,
-                LimitRecovery::LeavesStopped | LimitRecovery::Undecided
-            )
-            || self.member(state, &stop).await.as_ref() != Some(member)
-            || stop.muted(
-                state,
-                state
-                    .store
-                    .agent_mutes_of(std::slice::from_ref(agent))
-                    .await
-                    .map_err(|_| "changed")?
-                    .first()
-                    .map(|m| m.muted),
-            )
-        {
-            return Err("changed");
-        }
+        self.check(state, key, member, &stop)
+            .await
+            .ok_or("changed")?;
         let target = target(state, &stop.reading, &offer.members, now)
             .await
             .ok_or("changed")?;
@@ -279,31 +260,72 @@ impl LimitMoves {
         let body =
             agent_recovery::switch_body(agent, member.interaction, 1, target.execution_profile());
         let request = format!("limit-move-{}-{index}", offer.id);
-        Box::pin(agent_runtime_transition_apply::apply_locked(
+        if Box::pin(agent_runtime_transition_apply::apply_locked(
             state, &request, body,
         ))
         .await
-        .map(|_| ())
-        .map_err(|_| "failed")
+        .is_ok()
+        {
+            return Ok(());
+        }
+        // An interrupted journaled switch can still commit. Only count a
+        // settled target and leave all pending transitions to recovery.
+        match agent_runtime_projection::read_locked(state, agent).await {
+            Ok(agent_runtime_projection::AgentRuntimeObservedV1::Stable { selection, .. })
+                if selection.execution_profile == target.execution_profile() =>
+            {
+                Ok(())
+            }
+            _ => Err("failed"),
+        }
     }
-}
 
-impl Offer {
-    // A policy edit or rename invalidates even a recently checked login.
-    async fn listed(&self, state: &ServiceState) -> bool {
-        let provider = &self.target.profile.provider_id;
-        let Ok(Some(policy)) = state.store.provider_recovery_policy(provider).await else {
-            return false;
-        };
-        policy.enabled
-            && policy.shares(&self.source)
-            && policy.shares(&self.target.execution_profile())
-            && account_name(state, provider, &self.target.execution_profile())
+    async fn check(
+        &self,
+        state: &ServiceState,
+        key: &str,
+        member: &Member,
+        stop: &Stop,
+    ) -> Option<()> {
+        if stop.window() != key
+            || !matches!(
+                stop.reading.stop.recovery,
+                LimitRecovery::LeavesStopped | LimitRecovery::Undecided
+            )
+            || self.member(state, stop).await.as_ref() != Some(member)
+            || stop.muted(
+                state,
+                state
+                    .store
+                    .agent_mutes_of(std::slice::from_ref(&member.agent))
+                    .await
+                    .ok()?
+                    .first()
+                    .map(|m| m.muted),
+            )
+        {
+            return None;
+        }
+        Some(())
+    }
+
+    async fn available(
+        &self,
+        state: &ServiceState,
+        key: &str,
+        offer: &Offer,
+        now: i64,
+    ) -> Option<()> {
+        let mut reading = None;
+        for member in &offer.members {
+            let stop = current(state, &member.agent, &member.event, None, now)
                 .await
-                .ok()
-                .flatten()
-                .as_ref()
-                == Some(&self.target.name)
+                .ok()?;
+            self.check(state, key, member, &stop).await?;
+            reading = Some(stop.reading);
+        }
+        let selected = target(state, &reading?, &offer.members, now).await?;
+        (selected == offer.target).then_some(())
     }
 }
 
@@ -314,15 +336,17 @@ async fn target(
     now: i64,
 ) -> Option<ProviderRecoveryAccountV1> {
     let models: Vec<_> = members.iter().map(|m| m.model.clone()).collect();
-    let mut target = agent_spawn_preview::alternative(
+    let lookup = agent_spawn_preview::alternative(
         state,
         &reading.provider,
         &reading.login,
         models.first()?.as_deref(),
         Some((reading.window.as_ref()?, &models)),
         now,
-    )
-    .await?;
+    );
+    let mut target = tokio::time::timeout(std::time::Duration::from_millis(650), lookup)
+        .await
+        .ok()??;
     target.name = account_name(state, &reading.provider, &target.execution_profile())
         .await
         .ok()??;
@@ -330,17 +354,10 @@ async fn target(
 }
 
 async fn single_name(state: &ServiceState, members: &[Member]) -> Option<String> {
-    if members.len() == 1 {
-        let claim = crate::caller_agent_claim::CallerAgentClaimV1 {
-            agent_id: Some(members[0].agent.clone()),
-            session: None,
-        };
-        Some(shown_name(
-            &redact(&resolve(state, &claim).await?.name).text,
-        ))
-    } else {
-        None
-    }
+    let [member] = members else { return None };
+    let agent = state.store.agent(&member.agent).await.ok()??;
+    let name = state.phone_hub.agent_name(&state.store, agent).await;
+    Some(shown_name(&redact(&name).text))
 }
 
 async fn prepare(
@@ -349,12 +366,7 @@ async fn prepare(
     members: Vec<Member>,
     now: i64,
 ) -> Option<Offer> {
-    let target = tokio::time::timeout(
-        std::time::Duration::from_millis(650),
-        target(state, reading, &members, now),
-    )
-    .await
-    .ok()??;
+    let target = target(state, reading, &members, now).await?;
     if target.name.is_empty() || target.name == target.profile.reference_id {
         return None;
     }
@@ -365,7 +377,6 @@ async fn prepare(
         id: random_hex().ok()?,
         members,
         target,
-        source: reading.login.clone(),
         limit,
         name,
         until: reading.stop.resets_at_ms?.min(now + 60_000),

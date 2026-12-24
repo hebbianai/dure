@@ -67,7 +67,7 @@ export function moveMessage({ offer, outcome }: MoveResult, retry: boolean) {
 	const { moved, skipped, reason } = outcome;
 	const parts = moved ? [t("work.limit.moved", { moved, target: offer.target })] : [];
 	if (reason) {
-		parts.push(t(skipped === 1 ? `work.limit.${reason}One` : `work.limit.${reason}`, { skipped }));
+		parts.push(t(skipped === 1 && reason !== "failed" ? `work.limit.${reason}One` : `work.limit.${reason}`, { skipped }));
 		if (!retry) parts.push(t("work.limit.again"));
 	}
 	return sentences(parts);

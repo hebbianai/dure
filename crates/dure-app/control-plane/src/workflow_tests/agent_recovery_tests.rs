@@ -3851,6 +3851,17 @@ async fn limit_move_consumes_the_offer_and_only_reoffers_the_busy_agent() {
     assert_ne!(remaining[0]["id"], offers[0]["id"]);
     assert_eq!(result["retryOfferId"], remaining[0]["id"]);
     drop(_busy);
+    let mute = |muted| dure_app::AgentMuteV1 {
+        agent_id: busy.clone(),
+        muted,
+    };
+    state.agent_mutes.set(mute(true), false).await.unwrap();
+    assert!(
+        read().await.is_empty(),
+        "a mute takes effect before the next watch pass"
+    );
+    state.agent_mutes.set(mute(false), false).await.unwrap();
+    assert_eq!(read().await, remaining);
     state
         .store
         .rename_provider_account(
