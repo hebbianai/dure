@@ -12,9 +12,6 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
 	getCurrentWebviewWindow: () => ({ label: "main" }),
 }));
-vi.mock("@/lib/ipc/dureAccountRecovery", () => ({
-	createAccountRecoveryClient: () => ({ ownsLimit: async () => false }),
-}));
 vi.mock("@/lib/settings/notify", () => ({
 	notifyPrefs: mocks.notifyPrefs,
 	systemNotify: mocks.systemNotify,
@@ -235,7 +232,6 @@ it.each([
 		...change,
 	};
 	connections[0].emit(completed);
-	await flushMicrotasks();
 
 	expect(useAgentAttention.getState().episodes[agent.id]).toBe(1);
 	expect(mocks.systemNotify).toHaveBeenCalledTimes(notifications);
