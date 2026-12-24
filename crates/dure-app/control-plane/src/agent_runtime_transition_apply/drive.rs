@@ -84,19 +84,23 @@ pub(super) async fn drive_prepared(
                 match stopped {
                     Ok(stopped) => stopped,
                     Err(SourceStopFailure::SourceRetained(reason)) => {
-                        advance(
+                        // The journal keeps why, and this answer says what it
+                        // keeps, so a replay answers the same (#2662).
+                        let kept = advance(
                             state,
                             &transition,
-                            AgentRuntimeTransitionAdvanceV1::SourceRetained,
+                            AgentRuntimeTransitionAdvanceV1::source_retained(reason.as_deref()),
                         )
                         .await?;
-                        return Ok(TransitionDriveOutcome::SourceRetained(reason));
+                        return Ok(TransitionDriveOutcome::SourceRetained(kept.retained_reason));
                     }
                     Err(SourceStopFailure::Failed(error)) => return Err(error.into()),
                 }
             }
             AgentRuntimeTransitionStateV1::SourceRetained => {
-                return Ok(TransitionDriveOutcome::SourceRetained(None));
+                return Ok(TransitionDriveOutcome::SourceRetained(
+                    transition.retained_reason.clone(),
+                ));
             }
             AgentRuntimeTransitionStateV1::SourceStopped => {
                 if !transition.permits_target_effects() {
@@ -111,7 +115,7 @@ pub(super) async fn drive_prepared(
                         Ok(()) => start_target(state, &transition, prepared).await,
                         Err(failure) => Err(failure),
                     },
-                    Err(failure) => Err(credential_failure(failure.error)),
+                    Err(failure) => Err(credential_failure(&failure)),
                 };
                 match target {
                     Ok(started) => started,
@@ -232,6 +236,7 @@ async fn reject_workspace_target(
             failure: AgentRuntimeTargetFailureV1 {
                 kind: AgentRuntimeTargetFailureKindV1::TargetInvalid,
                 provider_code: code,
+                check: None,
             },
             replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::Replace {
                 authority: transition
@@ -302,6 +307,7 @@ async fn reject_uncommitted_target(
             failure: AgentRuntimeTargetFailureV1 {
                 kind: AgentRuntimeTargetFailureKindV1::AuthorityPublishFailed,
                 provider_code: code.to_owned(),
+                check: None,
             },
             replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::Replace {
                 authority: transition
@@ -316,7 +322,13 @@ async fn reject_uncommitted_target(
     Ok(TransitionDriveOutcome::RepairRequired)
 }
 
-fn credential_failure(error: ProviderCredentialProfileErrorV1) -> TargetStartFailure {
+/// The repair a target's login refusal needs, naming the check of the
+/// account's folder its preparation failed, so the repair can say what to
+/// fix (#2662).
+fn credential_failure(
+    failure: &crate::provider_credential_profile::ProviderCredentialLaunchFailureV1,
+) -> TargetStartFailure {
+    let error = failure.error;
     let kind = match error {
         ProviderCredentialProfileErrorV1::StaleGeneration => {
             AgentRuntimeTargetFailureKindV1::CredentialStale
@@ -330,5 +342,7 @@ fn credential_failure(error: ProviderCredentialProfileErrorV1) -> TargetStartFai
             return TargetStartFailure::retryable(error.code());
         }
     };
-    TargetStartFailure::repair(kind, error.code())
+    TargetStartFailure::repair(kind, error.code()).with_check(
+        crate::runtime_login_failures::preparation_check(failure.detail.as_deref()),
+    )
 }

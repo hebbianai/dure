@@ -2424,3 +2424,5 @@ CREATE TABLE IF NOT EXISTS agent_start_names (
     name TEXT NOT NULL,
     named_by TEXT NOT NULL CHECK (named_by IN ('person', 'agent'))
 );
+
+-- step 93 -> 94 (oldest reader 53, oldest writer 53)

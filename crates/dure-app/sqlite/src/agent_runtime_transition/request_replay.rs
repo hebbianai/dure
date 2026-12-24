@@ -141,8 +141,10 @@ pub(crate) async fn unchanged(
         require_current_runtime_authority_on(&mut connection, &selection.agent_id, authority)
             .await?;
         if let (Some(current), Some(request)) = (pending, retain) {
-            if request.advance != AgentRuntimeTransitionAdvanceV1::SourceRetained
-                || current.intent.operation_id != request.operation_id
+            if !matches!(
+                request.advance,
+                AgentRuntimeTransitionAdvanceV1::SourceRetained { reason: None }
+            ) || current.intent.operation_id != request.operation_id
                 || current.journal_revision != request.expected_journal_revision
                 || current.intent.source != *selection
                 || current.intent.source_authority != *authority

@@ -774,6 +774,7 @@ async fn a_woken_native_agent_whose_worktree_was_removed_needs_repair() {
         Some(AgentRuntimeTargetFailureV1 {
             kind: AgentRuntimeTargetFailureKindV1::TargetInvalid,
             provider_code: "agent_runtime_workspace_unavailable".into(),
+            check: None,
         })
     );
     assert!(launcher.requests().is_empty(), "nothing was launched");

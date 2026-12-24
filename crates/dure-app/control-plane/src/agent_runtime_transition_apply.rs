@@ -284,6 +284,22 @@ impl TargetStartFailure {
         }
     }
 
+    /// The same repair, naming the login check its target failed (#2662).
+    pub(super) fn with_check(self, check: Option<&str>) -> Self {
+        match self {
+            Self::RepairRequired {
+                failure,
+                replacement_authority,
+                replacement_workspace,
+            } => Self::RepairRequired {
+                failure: failure.with_check(check),
+                replacement_authority,
+                replacement_workspace,
+            },
+            retryable => retryable,
+        }
+    }
+
     pub(super) fn with_replacement_authority(
         self,
         authority: Option<AgentRuntimeBindingAuthorityV1>,
@@ -408,7 +424,9 @@ async fn observe_replayed_repair(
         | AgentRuntimeTransitionStateV1::TargetStarted => Err(
             super::BackendDispatchError::terminal("agent_runtime_repair_in_progress"),
         ),
-        AgentRuntimeTransitionStateV1::SourceRetained => Err(source_retained(None)),
+        AgentRuntimeTransitionStateV1::SourceRetained => {
+            Err(source_retained(transition.retained_reason.clone()))
+        }
     }
 }
 
