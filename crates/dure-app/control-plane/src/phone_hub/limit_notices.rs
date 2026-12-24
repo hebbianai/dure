@@ -20,7 +20,7 @@ use crate::hmux_session_inspection::{self, AgentRuntimeState};
 use crate::limit_stop::{LimitReading, LimitRecovery, chat_reading, terminal_reading};
 use crate::phone_hub::notices::announce_limit;
 use crate::run_links::{ChildRuntime, child_runtime};
-use crate::{interaction_wake, private_record, utc_minute};
+use crate::{interaction_wake, private_record};
 
 struct Stop {
     agent: AgentIdV1,
@@ -185,13 +185,16 @@ impl LimitNotices {
         )
         .await
         else {
-            return false;
+            // A move can already hold the runtime while this pass still
+            // has the Host's typed stop. Never turn it into an approval.
+            return shown
+                .failure
+                .as_ref()
+                .is_some_and(|host| host.limit_failure().is_some());
         };
-        if matches!(
-            stop.reading.stop.recovery,
-            LimitRecovery::Undecided | LimitRecovery::LeavesStopped
-        ) && stop.reading.stop.resets_at_ms.is_none_or(|at| at > now)
-        {
+        // Recovery can give up without changing a chat's activity. Keep
+        // rechecking it on the pass until it moves or its turn changes.
+        if stop.reading.stop.recovery != LimitRecovery::OnAnotherAccount {
             self.since.entry(stop.episode.clone()).or_insert(now);
             self.pending.insert(stop.agent.clone(), stop);
         }
@@ -213,6 +216,13 @@ impl LimitNotices {
         };
         let mut groups = BTreeMap::<String, Vec<Stop>>::new();
         for (agent, stop) in pending {
+            if !matches!(
+                stop.reading.stop.recovery,
+                LimitRecovery::LeavesStopped | LimitRecovery::Undecided
+            ) || stop.reading.stop.resets_at_ms.is_some_and(|at| at <= now)
+            {
+                continue;
+            }
             if mutes.iter().find(|m| m.agent_id == agent).map_or_else(
                 || {
                     state
@@ -233,18 +243,23 @@ impl LimitNotices {
         let before = sent.clone();
         sent.retain(|_, until| *until > now);
         let mut held = None;
-        for (id, group) in groups {
-            if group
-                .iter()
-                .any(|s| s.reading.stop.is_settling(self.since[&s.episode], now))
+        for (id, mut group) in groups {
+            let reset = group[0].reading.stop.resets_at_ms;
+            // A Host may keep showing yesterday's stop when a peer hits a
+            // fresh limit. A receipt follows its own episode, never the peer.
+            let overlaps = reset.is_none()
+                && group
+                    .iter()
+                    .any(|s| sent.contains_key(&opaque(&(&id, &s.episode))));
+            group.retain(|s| !sent.contains_key(&s.episode) || overlaps);
+            if group.is_empty()
+                || group
+                    .iter()
+                    .any(|s| s.reading.stop.is_settling(self.since[&s.episode], now))
             {
                 continue;
             }
-            let first = &group[0];
-            let reset = first.reading.stop.resets_at_ms;
-            // Without a reset, overlapping episodes identify one window.
-            // A new stop after the last one cleared has a new episode.
-            if !sent.contains_key(&id) && !group.iter().any(|s| sent.contains_key(&s.episode)) {
+            if !sent.contains_key(&id) && !overlaps {
                 if reset.is_some() && held.is_none() {
                     held = interaction_wake::held_at_limit(state, now).await;
                 }
@@ -253,13 +268,24 @@ impl LimitNotices {
                 }
             }
             if let Some(at) = reset {
-                sent.insert(id, at.saturating_add(MARGIN));
+                sent.insert(id.clone(), at.saturating_add(MARGIN));
             }
             for stop in group {
-                let expiry = sent.entry(stop.episode).or_default();
-                if *expiry <= now.saturating_add(MARGIN / 2) {
-                    *expiry = reset.unwrap_or(now).saturating_add(MARGIN);
+                if reset.is_none() {
+                    let link = opaque(&(&id, &stop.episode));
+                    if sent
+                        .get(&link)
+                        .is_none_or(|until| *until <= now + MARGIN / 2)
+                    {
+                        sent.insert(link, now + MARGIN);
+                    }
                 }
+                sent.insert(
+                    stop.episode,
+                    reset
+                        .unwrap_or(now / MARGIN * MARGIN + MARGIN)
+                        .saturating_add(MARGIN),
+                );
             }
         }
         while sent.len() > MAX_SENT {
@@ -295,8 +321,11 @@ async fn deliver(
             })
             .count()
     });
-    let text = words(reading, &account, group.len(), waiting);
-    announce_limit(state, &first.agent, &first.key, text).await
+    let Ok(count) = u16::try_from(group.len()) else {
+        return false;
+    };
+    let limit = LimitNotice::new(reading, &account, count, waiting.map(|n| n as u16));
+    announce_limit(state, &first.agent, &first.key, limit).await
 }
 
 const MAX_SENT: usize = 2048;
@@ -316,42 +345,98 @@ fn load(path: &Path) -> BTreeMap<String, i64> {
         .unwrap_or_default()
 }
 
-fn words(reading: &LimitReading, account: &str, count: usize, held: Option<usize>) -> String {
-    let agents = if count == 1 {
-        "1 agent".to_owned()
-    } else {
-        format!("{count} agents")
-    };
-    let window = reading.window.as_ref();
-    let kind = match window.map(|w| w.window) {
-        Some("weekly") => "weekly",
-        Some("5h") => "5-hour",
-        _ => "usage",
-    };
-    let scope = window
-        .and_then(|w| w.scope.as_ref())
-        .map_or_else(String::new, |s| format!(" for {s}"));
-    let account = shown_name(&redact(account).text);
-    let mut text = format!("{agents} stopped at the {kind} limit{scope} on {account}.");
-    if let Some(at) = reading.stop.resets_at_ms {
-        text += &format!(" It resets at {}.", utc_minute(at));
-        match held {
-            Some(0) => text += " They wait until you give them work.",
-            Some(n) if n == count => text += " They go on when it resets.",
-            Some(1) => {
-                text += " One has a message waiting and goes on then. The rest wait for work."
-            }
-            Some(n) => {
-                text +=
-                    &format!(" {n} have messages waiting and go on then. The rest wait for work.")
-            }
-            None => {}
+/// The same facts as the English alert, for a desktop to render in
+/// the reader's language and time zone. Never sent to a team conversation.
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LimitNotice {
+    count: u16,
+    account: String,
+    window: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope: Option<Scope>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resets_at_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waiting: Option<u16>,
+}
+
+#[derive(Clone, serde::Serialize)]
+struct Scope {
+    kind: &'static str,
+    name: String,
+}
+
+impl LimitNotice {
+    fn new(reading: &LimitReading, account: &str, count: u16, waiting: Option<u16>) -> Self {
+        let window = reading.window.as_ref();
+        let resets_at_ms = reading.stop.resets_at_ms;
+        Self {
+            count,
+            account: shown_name(&redact(account).text),
+            window: window.map_or("usage", |w| w.window),
+            scope: window.and_then(|w| {
+                Some(Scope {
+                    kind: w.identity.as_ref()?.0,
+                    name: w.scope.clone()?,
+                })
+            }),
+            resets_at_ms,
+            waiting: resets_at_ms.and(waiting),
         }
     }
-    if check_notice_text(&text).is_ok() {
-        text
-    } else {
-        format!("{agents} stopped at the {kind} limit.")
+
+    pub(crate) fn words(self, agent: &str, now: i64) -> (String, Option<Self>) {
+        let one = self.count == 1;
+        let agents = if one {
+            shown_name(&redact(agent).text)
+        } else {
+            format!("{} agents", self.count)
+        };
+        let kind = match self.window {
+            "weekly" => "weekly",
+            "5h" => "5-hour",
+            _ => "usage",
+        };
+        let scope = self
+            .scope
+            .as_ref()
+            .map_or_else(String::new, |s| format!(" for {}", s.name));
+        let mut text = format!(
+            "{agents} stopped at the {kind} limit{scope} on {}.",
+            self.account
+        );
+        if let Some(at) = self.resets_at_ms {
+            let remaining = at.saturating_sub(now).max(1);
+            let (unit, length) = if remaining >= MARGIN {
+                ("day", MARGIN)
+            } else if remaining >= 3_600_000 {
+                ("hour", 3_600_000)
+            } else {
+                ("minute", 60_000)
+            };
+            let n = remaining.saturating_add(length - 1) / length;
+            text += &format!(" It resets in {n} {unit}{}.", if n == 1 { "" } else { "s" });
+            text += &match self.waiting {
+                Some(0) if one => " It waits until you give it work.".into(),
+                Some(0) => " They wait until you give them work.".into(),
+                Some(1) if one => " It goes on when the limit resets.".into(),
+                Some(n) if n == self.count => " They go on when it resets.".into(),
+                Some(1) => {
+                    " One has a message waiting and goes on then. The rest wait for work.".into()
+                }
+                Some(n) => {
+                    format!(" {n} have messages waiting and go on then. The rest wait for work.")
+                }
+                None => String::new(),
+            };
+        }
+        if check_notice_text(&text).is_ok() && !agents.is_empty() && !self.account.is_empty() {
+            (text, Some(self))
+        } else {
+            let subject = if one { "An agent" } else { &agents };
+            (format!("{subject} stopped at the {kind} limit."), None)
+        }
     }
 }
 
@@ -384,7 +469,8 @@ mod tests {
             provider: dure_app::ProviderIdV1::new("provider").unwrap(),
             login: AgentExecutionProfileV1::ProviderDefault,
         };
-        let prefix = "5 agents stopped at the weekly limit for Fable on Work. It resets at 1970-01-01 00:01 UTC.";
+        let prefix =
+            "5 agents stopped at the weekly limit for Fable on Work. It resets in 1 minute.";
         for (held, suffix) in [
             (None, ""),
             (Some(0), " They wait until you give them work."),
@@ -395,7 +481,9 @@ mod tests {
             (Some(5), " They go on when it resets."),
         ] {
             assert_eq!(
-                words(&reading, "Work", 5, held),
+                LimitNotice::new(&reading, "Work", 5, held)
+                    .words("worker", 0)
+                    .0,
                 format!("{prefix}{suffix}")
             );
         }

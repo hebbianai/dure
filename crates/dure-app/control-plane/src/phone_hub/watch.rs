@@ -33,7 +33,7 @@
 #[path = "limit_notices.rs"]
 mod limit_notices;
 
-pub(crate) use limit_notices::owns_limit;
+pub(crate) use limit_notices::{LimitNotice, owns_limit};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -356,6 +356,7 @@ struct Watch {
     runtimes: Arc<AgentConversationRuntimeRegistry>,
     /// The feed of the chat agents, while the watch runs.
     chats: Option<ChatFeed>,
+    opening_chats: bool,
     /// The chat agents whose alert did not get out yet.
     untold: Untold,
     now_ms: Clock,
@@ -378,6 +379,7 @@ impl Watch {
             conversations: Arc::clone(&state.agent_conversations),
             runtimes: Arc::clone(&state.agent_conversation_runtimes),
             chats: None,
+            opening_chats: false,
             untold: Untold::new(),
             now_ms,
             alerting: None,
@@ -416,6 +418,7 @@ impl Watch {
                     self.end(complete).await;
                     self.tell_chats_again().await;
                     if complete && let Some(state) = self.backend.upgrade() {
+                        self.include_opening_chats().await;
                         self.limits.announce(&state, (self.now_ms)() as i64).await;
                     }
                     self.behind.store(false, Ordering::Release);
@@ -459,6 +462,7 @@ impl Watch {
         // the hub's chat rows too, so they need no feed of their own.
         if (desktop || alerting.is_some()) && self.chats.as_ref().is_none_or(ChatFeed::ended) {
             let changes = self.conversations.notifications();
+            self.opening_chats = true;
             self.chats = Some(ChatFeed::open(
                 Arc::clone(&self.store),
                 Arc::clone(&self.runtimes),
@@ -482,6 +486,20 @@ impl Watch {
         alerting.owner.end_pass(complete, pass).await;
     }
 
+    /// The Hosts may finish before the first chat snapshot. Give it a pass
+    /// to join the count, but never let an unavailable feed block the Hosts.
+    async fn include_opening_chats(&mut self) {
+        use tokio::time::{Duration, Instant, timeout_at};
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while self.opening_chats {
+            let Ok(news) = timeout_at(deadline, next_of(self.chats.as_ref())).await else {
+                self.opening_chats = false;
+                break;
+            };
+            self.chat_news(news).await;
+        }
+    }
+
     /// What the feed of the chat agents has to say.
     async fn chat_news(&mut self, news: ChatNews) {
         match news {
@@ -494,6 +512,7 @@ impl Watch {
                 }
             }
             ChatNews::Listed(listed) => {
+                self.opening_chats = false;
                 if listed.complete {
                     self.untold.retain(|agent, _| listed.agents.contains(agent));
                 }

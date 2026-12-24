@@ -9,7 +9,7 @@ import {
 	type DureBackendFeedV1,
 	subscribeDureBackendFeed,
 } from "@/lib/ipc/dureBackendFeed";
-import { asRecord as record } from "@/lib/payloadGuards";
+import { asRecord as record, hasOnlyKeys, nonBlankString, nonNegativeInteger, positiveInteger } from "@/lib/payloadGuards";
 import type { ChatMessagePlace } from "@/lib/team/chatAlerts";
 
 /** The agent a notice is from, as the backend's records name it. */
@@ -22,6 +22,38 @@ interface DureAgentNoticeSenderV1 {
 	readonly project?: string;
 }
 
+export interface LimitNotice {
+	readonly count: number;
+	readonly account: string;
+	readonly window: "weekly" | "5h" | "usage";
+	readonly scope?: { kind: "model" | "group"; name: string };
+	readonly resetsAtMs?: number;
+	readonly waiting?: number;
+}
+
+function displayName(value: unknown): value is string {
+	return nonBlankString(value) && Array.from(value).length <= 80 &&
+		!/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value);
+}
+
+/** A partial translation could change what the person expects at reset.
+ * Ignore the entire optional explanation if any part is out of shape. */
+function validLimit(value: unknown, senderName?: string): value is LimitNotice {
+	const limit = record(value);
+	if (!limit || !hasOnlyKeys(limit, ["count", "account", "window", "scope", "resetsAtMs", "waiting"])) return false;
+	const { count, window, account, resetsAtMs, waiting } = limit;
+	if (!positiveInteger(count) || count > 65535 || !displayName(account) ||
+		(count === 1 && !displayName(senderName)) ||
+		(window !== "weekly" && window !== "5h" && window !== "usage")) return false;
+	if (resetsAtMs === undefined) return window === "usage" && limit.scope === undefined && waiting === undefined;
+	if (!positiveInteger(resetsAtMs) || !Number.isFinite(new Date(resetsAtMs).getTime()) ||
+		(waiting !== undefined && (!nonNegativeInteger(waiting) || waiting > count))) return false;
+	const scope = record(limit.scope);
+	return limit.scope === undefined || (!!scope && hasOnlyKeys(scope, ["kind", "name"]) &&
+		(scope.kind === "model" || scope.kind === "group") &&
+		typeof scope.name === "string" && /^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,63}$/u.test(scope.name));
+}
+
 /** One notice (`dure notify`) the backend admitted, as this app is told it.
  * `subscriber` is who this app is on the feed now: its answer goes under it. */
 export interface DureAgentNoticeV1 {
@@ -29,6 +61,7 @@ export interface DureAgentNoticeV1 {
 	readonly id: string;
 	readonly text: string;
 	readonly summaryCount?: number;
+	readonly limit?: LimitNotice;
 	readonly subscriber: string;
 	readonly sender: DureAgentNoticeSenderV1 | null;
 	/** The conversation an agent's notice is kept in as its message (#2651). */
@@ -112,6 +145,9 @@ function parseDureAgentNoticeEvent(
 		kind: "notice",
 		id: notice.id,
 		text: notice.text,
+		...(from && !place && count === undefined && validLimit(notice.limit, from.name)
+			? { limit: notice.limit }
+			: {}),
 		...(place && typeof count === "number" && Number.isSafeInteger(count) && count > 0
 			? { summaryCount: count }
 			: {}),

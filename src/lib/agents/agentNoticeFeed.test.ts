@@ -18,7 +18,9 @@ import type {
 	RelayedAgentNotice,
 } from "@/lib/ipc/notifications";
 import { useStore } from "@/store";
-import { t } from "@/lib/i18n";
+import { currentLang, ensureLangLoaded, sentences, setLang, t } from "@/lib/i18n";
+import { momentLabel } from "@/lib/ui/moment";
+import { LANGUAGES } from "@/locales/languages";
 import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 
 type StoreState = ReturnType<typeof useStore.getState>;
@@ -354,6 +356,45 @@ describe("showBackendNotice", () => {
 			subscriber: reopened,
 			status: "shown",
 		});
+	});
+
+	it.each(LANGUAGES)("delivers the local reset, named agent and group outcomes in $id", async ({ id }) => {
+		const previous = currentLang();
+		await ensureLangLoaded(id);
+		setLang(id);
+		try {
+			const reset = Date.now() + 4 * 86400000;
+			const target = dependencies();
+			const base = notice({ agentId: "unlisted", name: "Builder", key: "agent-seat" });
+			const scoped = {
+				account: "Work", window: "weekly", resetsAtMs: reset,
+				scope: { kind: "model", name: "Fable" },
+			} as const;
+			const why = t("work.new.modelLimited", {
+				selected: "Work", limit: t("work.new.weeklyLimit"), scope: "Fable", reset: momentLabel(reset, Date.now()),
+			});
+			for (const [count, waiting, last] of [
+				[1, 0, t("notifications.limit.waitOne")],
+				[1, 1, t("notifications.limit.resumeOne")],
+				[5, 0, t("notifications.limit.waitMany")],
+				[5, 1, t("notifications.limit.mixedOne")],
+				[5, 2, t("notifications.limit.mixedMany", { waiting: 2 })],
+				[5, 5, t("notifications.limit.resumeMany")],
+			] as const) {
+				await showBackendNotice("local", { ...base, limit: { ...scoped, count, waiting } }, target);
+				const first = count === 1
+					? t("notifications.limit.stoppedOne", { name: "Builder" })
+					: t("notifications.limit.stoppedMany", { count });
+				expect(target.notify).toHaveBeenLastCalledWith(null, "message", sentences([first, why, last]), { eventId: "notify:n.7" });
+			}
+			await showBackendNotice("local", { ...base, limit: { count: 2, window: "usage", account: "Work" } }, target);
+			expect(target.notify).toHaveBeenLastCalledWith(null, "message", sentences([
+				t("notifications.limit.stoppedMany", { count: 2 }),
+				t("notifications.limit.unknownReset", { account: "Work" }),
+			]), { eventId: "notify:n.7" });
+		} finally {
+			setLang(previous);
+		}
 	});
 
 	it("tells the notifier where a kept notice is, and answers what it did with it", async () => {

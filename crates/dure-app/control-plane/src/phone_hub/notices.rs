@@ -231,6 +231,7 @@ struct Relayed {
 /// One notice as a subscribed app is told it.
 #[derive(Clone)]
 pub(crate) struct FeedEvent {
+    pub(crate) limit: Option<super::watch::LimitNotice>,
     pub(crate) id: String,
     pub(crate) summary_count: Option<u32>,
     /// Its beginning, as the alert shows it.
@@ -1323,6 +1324,7 @@ async fn kept_alert(
     let (desktop, phone) = if limit.is_none() || summary.is_some_and(|s| s.pending_until.is_none())
     {
         let event = FeedEvent {
+            limit: None,
             id: id.clone(),
             text: text.as_deref().unwrap_or(shown).to_string(),
             sender: Some(sender.clone()),
@@ -1388,6 +1390,7 @@ async fn schedule_summary(state: &ServiceState, due: Instant, sender: Sender, at
             );
         if let Some(summary) = summary {
             let event = FeedEvent {
+                limit: None,
                 id: at.notice(),
                 text: summary.text(),
                 sender: Some(sender),
@@ -1601,7 +1604,7 @@ pub(super) async fn announce_limit(
     state: &ServiceState,
     agent_id: &AgentIdV1,
     key: &str,
-    text: String,
+    limit: super::watch::LimitNotice,
 ) -> bool {
     let notices = &state.phone_hub.notices;
     if notices.subscribers() == 0
@@ -1632,7 +1635,9 @@ pub(super) async fn announce_limit(
     {
         return false;
     }
+    let (text, limit) = limit.words(&sender.name, super::alerts::now_ms() as i64);
     let event = FeedEvent {
+        limit,
         id: format!("n.{id}"),
         text,
         sender: Some(sender),
@@ -1672,6 +1677,7 @@ async fn alert(
     relayed: Option<&Origin>,
 ) -> (DesktopReceipt, PhonePart) {
     let event = FeedEvent {
+        limit: None,
         id: id.to_string(),
         text: text.to_string(),
         sender: sender.cloned(),
@@ -2034,6 +2040,9 @@ async fn stream(
                 "kept": event.kept.as_ref().map_or(Value::Null, KeptAt::json),
             },
         });
+        if let Some(limit) = event.limit {
+            body["notice"]["limit"] = json!(limit);
+        }
         if let Some(count) = event.summary_count {
             body["notice"]["summaryCount"] = json!(count);
         }

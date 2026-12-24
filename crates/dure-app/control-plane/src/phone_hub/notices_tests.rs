@@ -345,6 +345,7 @@ fn notices(home: &Path) -> Notices {
 
 fn event(id: &str) -> FeedEvent {
     FeedEvent {
+        limit: None,
         id: id.into(),
         summary_count: None,
         text: CANARY.into(),

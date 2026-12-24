@@ -103,7 +103,7 @@ impl ProviderLoginObservationV1 {
         });
         let weekly = self
             .full_model_window(model)
-            .map(|(at, name)| LaunchLimit::new("weekly", Some(name.to_owned()), at));
+            .map(|(at, name)| LaunchLimit::new("weekly", Some(("model", name.to_owned())), at));
         let group = self.used_up_group(model, now).and_then(|full| {
             let window = self.usage.group_windows.iter().find(|window| {
                 window.group == full.group
@@ -115,7 +115,11 @@ impl ProviderLoginObservationV1 {
                 "weekly" => "weekly",
                 _ => "usage",
             };
-            Some(LaunchLimit::new(kind, Some(full.group), full.resets_at_ms))
+            Some(LaunchLimit::new(
+                kind,
+                Some(("group", full.group)),
+                full.resets_at_ms,
+            ))
         });
         [general, weekly, group]
             .into_iter()
@@ -148,14 +152,14 @@ pub(crate) struct LaunchLimit {
     pub(crate) scope: Option<String>,
     // Two windows can have the same safe display name.
     #[serde(skip)]
-    pub(crate) identity: Option<String>,
+    pub(crate) identity: Option<(&'static str, String)>,
     pub(crate) resets_at_ms: i64,
 }
 
 impl LaunchLimit {
-    fn new(window: &'static str, scope: Option<String>, resets_at_ms: i64) -> Self {
+    fn new(window: &'static str, scope: Option<(&'static str, String)>, resets_at_ms: i64) -> Self {
         let identity = scope.clone();
-        let scope = scope.map(|name| {
+        let scope = scope.map(|(_, name)| {
             if dure_provider_profile::login_usage::shown_model_name(&name) {
                 name
             } else {

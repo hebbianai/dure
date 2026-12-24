@@ -1080,6 +1080,11 @@ async fn grouped_limit_on_chat_replaces_the_individual_phone_approvals() {
     peer.does(&watched, &[Did::Started("s"), Did::Limited("f")])
         .await;
     let alerting = watched.alerting();
+    alerting
+        .owner
+        .follow_rules(dure_phone_hub::alerts::AlertRules {
+            agent_messages: true,
+        });
     let state = Arc::new(watched.hosts.state);
     let (_, mut events) = state.phone_hub.notices.join().unwrap();
     let now = 1_000_000;
@@ -1096,18 +1101,7 @@ async fn grouped_limit_on_chat_replaces_the_individual_phone_approvals() {
             complete: true,
         })
         .await;
-    tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            let news = next_of(watch.chats.as_ref()).await;
-            let listed = matches!(news, ChatNews::Listed(_));
-            watch.chat_news(news).await;
-            if listed {
-                break;
-            }
-        }
-    })
-    .await
-    .unwrap();
+    watch.include_opening_chats().await;
     assert_eq!(watched.pushes.take(), []);
     watch.limits.announce(&state, now).await;
     let event = events.try_recv().unwrap();

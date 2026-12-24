@@ -2557,50 +2557,50 @@ async fn the_approval_the_watch_read_is_never_kept() {
 async fn grouped_limit_reaches_a_desktop_without_a_hosted_hub() {
     use crate::host_pass::tests::usage_limit;
     let home = tempfile::tempdir().unwrap();
-    let mut hosts = FakeHosts::new().await;
-    for name in ["alpha", "beta", "silent"] {
-        let agent_id = hosts.add(name, OTHER).await;
-        if name == "silent" {
-            hosts
-                .state
-                .agent_mutes
-                .set(
-                    dure_app::AgentMuteV1 {
-                        agent_id,
-                        muted: true,
-                    },
-                    false,
-                )
-                .await
-                .unwrap();
-        }
-        let mut failure = usage_limit("stop");
-        failure["terminal_epoch"] = format!("{name}-terminal").into();
-        hosts.inspect(name, OTHER, &failure);
-        hosts.show(name, failure);
-    }
-    hosts.state.phone_hub.notices = crate::phone_hub::notices::Notices::new(home.path(), true);
-    let state = Arc::new(hosts.state);
-    let (_, mut events) = state.phone_hub.notices.join().unwrap();
-    let agent = AgentIdV1::new("alpha").unwrap();
-    let now = crate::now_ms().unwrap();
-    assert!(
-        owns_limit(
-            &state,
-            &agent,
-            "hmux:alpha-session:alpha-terminal:attention:stop",
-            now
-        )
-        .await
-    );
-    for stale in [
-        "hmux:alpha-session:old:attention:stop",
-        "hmux:alpha-session:alpha-terminal:attention:old",
-    ] {
-        assert!(!owns_limit(&state, &agent, stale, now).await);
-    }
-    let mut pass = HostPass::default();
     for round in 0..2 {
+        let mut hosts = FakeHosts::new().await;
+        for name in ["alpha", "beta", "silent"] {
+            let agent_id = hosts.add(name, OTHER).await;
+            if name == "silent" {
+                hosts
+                    .state
+                    .agent_mutes
+                    .set(
+                        dure_app::AgentMuteV1 {
+                            agent_id,
+                            muted: true,
+                        },
+                        false,
+                    )
+                    .await
+                    .unwrap();
+            }
+            let mut failure = usage_limit("stop");
+            failure["terminal_epoch"] = format!("{name}-terminal").into();
+            hosts.inspect(name, OTHER, &failure);
+            hosts.show(name, failure);
+        }
+        hosts.state.phone_hub.notices = crate::phone_hub::notices::Notices::new(home.path(), true);
+        let state = Arc::new(hosts.state);
+        let (_, mut events) = state.phone_hub.notices.join().unwrap();
+        let agent = AgentIdV1::new("alpha").unwrap();
+        let now = crate::now_ms().unwrap();
+        assert!(
+            owns_limit(
+                &state,
+                &agent,
+                "hmux:alpha-session:alpha-terminal:attention:stop",
+                now
+            )
+            .await
+        );
+        for stale in [
+            "hmux:alpha-session:old:attention:stop",
+            "hmux:alpha-session:alpha-terminal:attention:old",
+        ] {
+            assert!(!owns_limit(&state, &agent, stale, now).await);
+        }
+        let mut pass = HostPass::default();
         let mut watch = AlertWatch::new(&state);
         pass.read(&state, &mut [&mut watch as &mut dyn HostReader])
             .await
