@@ -3,6 +3,7 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
+import { AccountSwitchFailure } from "@/lib/agents/accountSwitchFailure";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { t } from "@/lib/i18n";
 import { usageRecent } from "@/lib/ipc";
@@ -364,9 +365,25 @@ it.each([
 		failure: { kind: "operation", disposition: "terminal" } as const,
 		offeredAgain: false,
 	},
+	// The new login's refusal, worded as a switch words it, is the backend's
+	// to judge: a check of its folder the person fixes, then presses again
+	// (#2662).
+	{
+		kind: "a worded refusal of the new login, which another press may get past",
+		failure: { kind: "operation", disposition: "retry_same" } as const,
+		offeredAgain: true,
+		worded: true,
+	},
+	{
+		kind: "a worded refusal another press can't change",
+		failure: { kind: "operation", disposition: "terminal" } as const,
+		offeredAgain: false,
+		worded: true,
+	},
 ])("keeps the pressed move on screen while it moves, and says why after $kind", async ({
 	failure,
 	offeredAgain,
+	worded,
 }) => {
 	let refuse: (error: Error) => void = () => {};
 	const perform = vi.fn().mockImplementation(
@@ -397,19 +414,25 @@ it.each([
 
 	const why =
 		"Work moves to another provider only between personal logins. Nothing was stopped or changed.";
-	await act(async () => {
-		refuse(
-			new DureBackendRequestError(
-				"agent_runtime_transition_request_invalid",
+	const refusal = new DureBackendRequestError(
+		"agent_runtime_transition_request_invalid",
+		why,
+		failure,
+	);
+	const said = worded
+		? new AccountSwitchFailure(
+				"account_switch_target_login_failed",
 				why,
-				failure,
-			),
-		);
+				refusal,
+			)
+		: refusal;
+	await act(async () => {
+		refuse(said);
 		await pressed?.catch(() => undefined);
 	});
 	expect(hook.result.current.providerMoveFailure).toEqual({
 		provider: "codex",
-		error: why,
+		error: said.message,
 	});
 	// The failure's own choices are read again either way.
 	await waitFor(() =>

@@ -8,6 +8,7 @@ import {
 	agentRuntimeRepair,
 	presentAgentRuntimeRepair,
 } from "@/lib/agents/agentRuntimeRepair";
+import { accountCheckWords } from "@/lib/agents/ownLoginCause";
 import { listOf, t } from "@/lib/i18n";
 import {
 	createDureAgentRuntimeClient,
@@ -30,12 +31,22 @@ import {
 const PARKED = "agent_runtime_repair_required";
 /** The backend predates sharing; the code `dure` uses for it too. */
 const BACKEND_OUTDATED = "account_switch_backend_outdated";
+/** Checks of the new account's folder its own entries fail: the switch's
+ * message lists them, worded with them (#2733), and the accounts dialog may
+ * offer a new account for them. */
+const OWN_ENTRY_CHECKS: readonly unknown[] = [
+	"credential_overlay_wrong_type",
+	"credential_overlay_wrong_target",
+];
 const WORDED = new RegExp(`\\b(account_[a-z_]+|${PARKED}): (.+)$`, "s");
 
 export class AccountSwitchFailure extends Error {
 	constructor(
 		readonly code: string,
 		readonly sentence: string,
+		/** The backend's refusal this words, when it is one: whether another
+		 * try may get past it is its own (#2662). */
+		readonly refusal?: DureBackendRequestError,
 	) {
 		super(`${code}: ${sentence}`);
 		this.name = "AccountSwitchFailure";
@@ -102,6 +113,15 @@ export function isParkedSwitch(failure: unknown): boolean {
 	return failure instanceof AccountSwitchFailure
 		? failure.code === PARKED
 		: WORDED.exec(textOf(failure))?.[1] === PARKED;
+}
+
+/** The account a switch was to move to, as the app names it. */
+function accountName(targetCredentialId: string | null): string {
+	if (targetCredentialId === null) return t("agents.account.defaultCli");
+	return (
+		useStore.getState().accounts.find(({ id }) => id === targetCredentialId)
+			?.name ?? targetCredentialId
+	);
 }
 
 const unchanged = (why: string) =>
@@ -219,17 +239,34 @@ export async function accountSwitchFailure(
 	client: typeof createDureAgentRuntimeClient = createDureAgentRuntimeClient,
 ): Promise<unknown> {
 	// The login the switch would start on can't be used, also read anew, and
-	// nothing changed, as the read after the refusal found (#2662). A refusal
-	// naming a check keeps it, for its words or the new-account dialog.
-	if (
-		error instanceof DureAgentRuntimeChangeRefusal &&
-		ownLoginFailure(error.code) &&
-		error.message === error.code
-	) {
-		return new AccountSwitchFailure(
-			"account_switch_target_login_failed",
-			unchanged(t("agents.chat.runtimeRepair.signInCause")),
-		);
+	// nothing changed, as the read after the refusal found (#2662). The check
+	// of the new account's folder it failed, which the backend names beside
+	// the code, says why and what fixes it. A refusal that lists the folder's
+	// own entries keeps them, for their words or the new-account dialog.
+	if (error instanceof DureAgentRuntimeChangeRefusal) {
+		const failure = ownLoginFailure(error.code);
+		const check = error.details?.reasonCheck;
+		const words =
+			failure === "managed_provider_credential_unavailable" &&
+			!OWN_ENTRY_CHECKS.includes(check)
+				? accountCheckWords(check)
+				: undefined;
+		if (words)
+			return new AccountSwitchFailure(
+				"account_switch_target_login_failed",
+				// What was left unchanged joins the cause, so the fix comes last.
+				t("agents.accountSwitch.targetCheck", {
+					account: accountName(targetCredentialId),
+					check: words,
+				}),
+				error,
+			);
+		if (failure && error.message === error.code)
+			return new AccountSwitchFailure(
+				"account_switch_target_login_failed",
+				unchanged(t("agents.chat.runtimeRepair.signInCause")),
+				error,
+			);
 	}
 	if (
 		!(error instanceof DureBackendRequestError) ||
@@ -237,7 +274,7 @@ export async function accountSwitchFailure(
 	) {
 		return error;
 	}
-	const { agents, projects, accounts } = useStore.getState();
+	const { agents, projects } = useStore.getState();
 	const agent = agents.find(({ id }) => id === agentId);
 	const profileId =
 		agent &&
@@ -255,11 +292,7 @@ export async function accountSwitchFailure(
 		code && isSharingRefusal(code)
 			? reason(code, {
 					details: error.details,
-					account:
-						targetCredentialId === null
-							? t("agents.account.defaultCli")
-							: (accounts.find(({ id }) => id === targetCredentialId)?.name ??
-								targetCredentialId),
+					account: accountName(targetCredentialId),
 					holderOf: holderIn(agents, agent),
 				})
 			: t(

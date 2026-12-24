@@ -499,6 +499,7 @@ export const agents: Record<string, string> = {
 	"agents.accountSwitch.accountFolder":
 		"Le dossier du nouveau compte contient déjà {entries}, là où Dure relie les éléments partagés. Sortez ces éléments du dossier, puis changez de compte à nouveau.",
 	"agents.accountSwitch.moreEntries": "{count} autres",
+	"agents.accountSwitch.targetCheck": "Le compte «\u00a0{account}\u00a0» est inutilisable là où l’agent s’exécute, donc rien n’a été modifié. {check}",
 	"agents.accountSwitch.unchanged": "{reason} Rien n'a été modifié.",
 	"agents.accountSwitch.stopped": "{reason} L'agent s'est arrêté. Reprendre le relance avec son compte précédent.",
 	"agents.accountSharing.oldFolders": "Les connexions et les autorisations des projets restent dans leurs comptes. Les anciens dossiers restent tels quels :",
