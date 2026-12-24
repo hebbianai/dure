@@ -181,14 +181,13 @@ describe("dure wait --message on a tracked Chat input", () => {
     const parked = await collectWait(options, { backend: c.f.backend, tracking, queryMessage, now: c.now,
       pause: async () => {
         c.clock.now += LOGIN_CHECK_MS;
-        exit("managed_provider_launch_failed: thread/resume refused attempt 2");
+        exit("managed_provider_launch_failed: codex: thread/resume refused attempt 2");
       } });
     expect(parked.diagnostic).toBeUndefined();
     expect(parked).toMatchObject({ exitCode: 2, observation: { state: "queued" },
       error: { code: "wait_response_attention_required" } });
-    expect(parked.error.message).toContain("thread/resume refused attempt 2");
-    expect(parked.error.message).toContain("dure runs resume agent-chat --confirm-restart");
-    expect(parked.error.message).toContain("Do not resend");
+    expect(parked.error.message).toContain("agent-chat couldn't restart. Codex said: “thread/resume refused attempt 2”. " +
+      "The message stays queued; don't send it again. Resume it with: dure runs resume agent-chat --confirm-restart");
     append(c.f, { body: { type: "lifecycle", state: "session_ready" } });
     c.clock.now += LOGIN_CHECK_MS;
     expect(await waiter(c, tracking)()).toMatchObject({ exitCode: 124, observation: { state: "queued" } });

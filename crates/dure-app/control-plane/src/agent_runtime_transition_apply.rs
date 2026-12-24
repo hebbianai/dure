@@ -785,17 +785,22 @@ async fn start_structured_target(
         }
         (receipt.binding, Some(receipt.workspace))
     } else {
+        use crate::structured_provider_runtime::StructuredProviderTargetQuiescenceV1::ExactFailedBinding;
         let opened = runtime
             .open_replacement(request, transition, prepared_profile.environment())
             .await;
         if let Err(error) = &opened
             && error.code == crate::managed_structured_runtime::RECOVERY_REQUIRED
             && replacement::is_chat_retry(transition)
-            && let crate::structured_provider_runtime::StructuredProviderTargetQuiescenceV1::ExactFailedBinding(binding) = &error.target_quiescence
+            && let ExactFailedBinding(binding) = &error.target_quiescence
         {
             crate::agent_runtime_recovery::record_failed_restart(
-                state, &binding.interaction_session_id, &binding.runtime, error,
-            ).await;
+                state,
+                binding,
+                &binding.runtime,
+                error,
+            )
+            .await;
         }
         (opened.map_err(structured_target_failure)?, None)
     };

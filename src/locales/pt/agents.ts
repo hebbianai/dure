@@ -451,6 +451,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.resumeSession": "Retomar",
 	"agents.chat.resumingSession": "Retomando…",
 	"agents.chat.resumeNotRestarted": "Ela não reiniciou. Atualize o Dure no host do backend e retome-a novamente.",
+	"agents.chat.restartRefused": "Não foi possível reiniciar a sessão. {provider} informou: “{reason}”.",
 	"agents.chat.resumeFailed": "Não foi possível reiniciá-la: {reason}",
 	"agents.chat.resumeLoginChanged": "{reason} Escolha essa conta de novo no menu de conta para retomar com ela.",
 	"agents.chat.retrySend": "Repetir o mesmo envio",

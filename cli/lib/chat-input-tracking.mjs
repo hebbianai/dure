@@ -5,7 +5,7 @@ import {
 } from "./chat-input.mjs";
 import { OWN_LOGIN_WORDS, ownLoginWords, preparationCheck, resumeLoginFailure } from "./contracts/agent-login-failures.mjs";
 import { observedProviderExit, parkedLaunchReason } from "./contracts/agent-session-exit.mjs";
-import { runCommandLine, sentence } from "./run-reference.mjs";
+import { runCommandLine } from "./run-reference.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { OUTCOME_UNKNOWN, SendFailure } from "./send-failure.mjs";
@@ -123,8 +123,8 @@ export function chatInputObserver(tracking, {
     const check = preparationCheck(chat?.reasonCheck);
     if (login) return { login, name: chat.name, ...(check ? { check } : {}) };
     const page = await readConversationTail(call, tracking.interactionSessionId, PAGE_ROWS).catch(() => undefined);
-    const detail = parkedLaunchReason(observedProviderExit(page)?.reason);
-    return detail ? { reason: "restart_failed", detail } : {};
+    const restart = parkedLaunchReason(observedProviderExit(page)?.reason);
+    return restart ? { reason: "restart_failed", ...restart } : {};
   };
   return async ({ backend, deadlineMs, signal }) => {
     if (backend.profile.id !== tracking.backendId) throw new Error("Message receipt belongs to a different backend.");
@@ -233,8 +233,9 @@ const DROPPED = {
 export function chatInputOutcome(observation, { agentId, backendId }) {
   if (observation.state === "queued" && observation.reason === "restart_failed") {
     const resume = runCommandLine({ selector: agentId, backendId }, "resume", "--confirm-restart");
-    return { unknown: ["wait_response_attention_required",
-      `${agentId} could not restart. ${sentence(observation.detail)} The message stays queued. Do not resend it. Resume with ${resume}`] };
+    const said = observation.detail ? ` ${observation.provider} said: “${observation.detail}”.` : "";
+    return { unknown: ["wait_response_attention_required", `${agentId} couldn't restart.${said} ` +
+      `The message stays queued; don't send it again. Resume it with: ${resume}`] };
   }
   if (observation.state === "queued" && Object.hasOwn(OWN_LOGIN_WORDS, observation.login ?? "")) {
     return { unknown: ["wait_response_attention_required", `${observation.name ?? agentId} is waiting for its ` +

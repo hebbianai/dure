@@ -920,7 +920,7 @@ where
                             ErrorKind::LaunchFailed | ErrorKind::RuntimeUnavailable
                         )
                     {
-                        recovery_required().with_detail(error.detail.or(Some(error.code)))
+                        recovery_required().with_detail(error.detail)
                     } else {
                         error
                     },

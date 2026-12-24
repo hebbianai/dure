@@ -1355,7 +1355,7 @@ describe("ChatComposer while a runtime change did not start the session", () => 
 		(change) => {
 			const reason = "thread/resume refused attempt 2";
 			const value = exitedSession(
-				JSON.stringify({ reason: `managed_provider_launch_failed: ${reason}` }),
+				JSON.stringify({ reason: `managed_provider_launch_failed: codex: ${reason}` }),
 			);
 			render(
 				<ChatComposer
@@ -1366,10 +1366,11 @@ describe("ChatComposer while a runtime change did not start the session", () => 
 					}
 				/>,
 			);
+			const said = t("agents.chat.restartRefused", { provider: "Codex", reason });
 			const words =
 				change === "settings"
-					? `${reason} ${t("agents.chat.runtimeRepair.restores")}`
-					: reason;
+					? `${said} ${t("agents.chat.runtimeRepair.restores")}`
+					: said;
 			expect(screen.getByText(words)).toBeTruthy();
 			expect(screen.queryByText(/managed_provider_launch_failed/)).toBeNull();
 			const resume = screen.getByRole("button", {

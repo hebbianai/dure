@@ -452,6 +452,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.resumeSession": "再開",
 	"agents.chat.resumingSession": "再開中…",
 	"agents.chat.resumeNotRestarted": "再起動されませんでした。バックエンドのホストで Dure を更新してから、もう一度再開してください。",
+	"agents.chat.restartRefused": "再起動できませんでした。{provider} からのメッセージは「{reason}」です。",
 	"agents.chat.resumeFailed": "再起動できませんでした：{reason}",
 	"agents.chat.resumeLoginChanged": "{reason} アカウントメニューでそのアカウントをもう一度選ぶと、そのアカウントで再開します。",
 	"agents.chat.retrySend": "同じ送信を再試行",

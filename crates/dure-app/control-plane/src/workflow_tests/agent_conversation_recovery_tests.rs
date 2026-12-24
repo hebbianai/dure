@@ -799,7 +799,7 @@ async fn a_failed_chat_relaunch_retries_on_the_same_conversation_and_delivers_on
 }
 
 async fn assert_retry_reason(state: &ServiceState, binding: &AgentInteractionBindingV1) {
-    let reason = "managed_provider_launch_failed: thread/resume refused attempt 2";
+    let reason = "managed_provider_launch_failed: codex: thread/resume refused attempt 2";
     assert_eq!(
         newest_session_row(state, binding).await,
         Some((

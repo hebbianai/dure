@@ -43,10 +43,14 @@ export function sessionHeldUntil(
 /** Use the provider's diagnosis when it gave one. A bare runtime code
  * conveys only that the provider did not start. */
 export function restartDetail(reason: string | null | undefined) {
-	const detail = parkedLaunchReason(reason);
-	return detail?.startsWith("managed_provider_")
-		? t("agents.chat.runtimeRepair.startCause")
-		: detail;
+	const restart = parkedLaunchReason(reason);
+	if (!restart) return undefined;
+	return restart.detail
+		? t("agents.chat.restartRefused", {
+				provider: restart.provider,
+				reason: restart.detail,
+			})
+		: t("agents.chat.runtimeRepair.startCause");
 }
 
 /** How a session ended, as the transcript and the composer's exit strip

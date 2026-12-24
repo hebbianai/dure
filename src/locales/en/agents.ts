@@ -451,6 +451,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.chat.resumeSession": "Resume",
 	"agents.chat.resumingSession": "Resuming…",
 	"agents.chat.resumeNotRestarted": "It did not restart. Update Dure on the backend's host, then resume it again.",
+	"agents.chat.restartRefused": "It couldn't restart. {provider} said: “{reason}”.",
 	"agents.chat.resumeFailed": "It could not restart: {reason}",
 	"agents.chat.resumeLoginChanged": "{reason} Choose that account again in the account menu to resume with it.",
 	"agents.chat.retrySend": "Retry same send",

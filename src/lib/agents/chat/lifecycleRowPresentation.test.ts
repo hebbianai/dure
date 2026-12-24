@@ -39,12 +39,17 @@ describe("presentLifecycleRow", () => {
 	});
 
 	it("keeps a failed restart separate from the timed hold", () => {
-		const reason = "managed_provider_launch_failed: thread/resume refused";
+		const reason = "managed_provider_launch_failed: codex: thread/resume refused";
 		expect(sessionHeldUntil(reason, 1_000)).toBeUndefined();
-		expect(sessionExitDetail(reason, undefined)).toBe("thread/resume refused");
+		expect(sessionExitDetail(reason, undefined)).toBe(
+			t("agents.chat.restartRefused", {
+				provider: "Codex",
+				reason: "thread/resume refused",
+			}),
+		);
 		expect(
 			sessionExitDetail(
-				"managed_provider_launch_failed: managed_provider_readiness_failed",
+				"managed_provider_launch_failed: codex",
 				undefined,
 			),
 		).toBe(t("agents.chat.runtimeRepair.startCause"));

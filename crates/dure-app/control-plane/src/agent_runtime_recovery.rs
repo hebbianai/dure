@@ -118,17 +118,24 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
 /// Only write on the exact runtime the failed launch left behind.
 pub(crate) async fn record_failed_restart(
     state: &ServiceState,
-    session: &dure_app::AgentInteractionSessionIdV1,
+    binding: &AgentInteractionBindingV1,
     runtime: &AgentProviderRuntimeFenceV1,
     error: &StructuredProviderRuntimeErrorV1,
 ) {
     let code = crate::managed_structured_runtime::LAUNCH_FAILED;
-    let detail = error.detail.as_deref().unwrap_or(&error.code);
-    let reason = crate::wire_error_message(&format!("{code}: {detail}"), code);
+    // A later switch may give this conversation another provider. Keep
+    // the one that actually spoke alongside its words in the exit reason.
+    let provider = binding.provider_id.as_str();
+    let reason = match error.detail.as_deref().map(str::trim) {
+        Some(detail) if !detail.is_empty() => {
+            crate::wire_error_message(&format!("{code}: {provider}: {detail}"), code)
+        }
+        _ => format!("{code}: {provider}"),
+    };
     let _ = state
         .agent_conversations
         .service()
-        .record_session_ended(session, runtime, &reason)
+        .record_session_ended(&binding.interaction_session_id, runtime, &reason)
         .await;
 }
 
@@ -145,7 +152,7 @@ pub(crate) async fn keep_refusal(
     let requests = &state.stable_runtime_requests;
     if let Some(failed) = refused.failed_relaunch.as_deref() {
         requests.hold(&asked.agent_id, failed.clone(), Retry::Resume);
-        record_failed_restart(state, &asked.interaction_session_id, failed, refused).await;
+        record_failed_restart(state, asked, failed, refused).await;
         return true;
     }
     match refused.kind {
