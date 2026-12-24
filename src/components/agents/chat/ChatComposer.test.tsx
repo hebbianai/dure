@@ -1350,6 +1350,35 @@ describe("ChatComposer while a runtime change did not start the session", () => 
 		...patch,
 	});
 
+	it.each([null, "restart", "settings"] as const)(
+		"shows the last failed restart beside a single Resume (change %s)",
+		(change) => {
+			const reason = "thread/resume refused attempt 2";
+			const value = exitedSession(
+				JSON.stringify({ reason: `managed_provider_launch_failed: ${reason}` }),
+			);
+			render(
+				<ChatComposer
+					session={value}
+					disabled={false}
+					runtimeRepair={
+						change ? repairView({ change, cause: "start" }) : undefined
+					}
+				/>,
+			);
+			const words =
+				change === "settings"
+					? `${reason} ${t("agents.chat.runtimeRepair.restores")}`
+					: reason;
+			expect(screen.getByText(words)).toBeTruthy();
+			expect(screen.queryByText(/managed_provider_launch_failed/)).toBeNull();
+			const resume = screen.getByRole("button", {
+				name: t("agents.chat.resumeSession"),
+			}) as HTMLButtonElement;
+			expect(resume.disabled).toBe(false);
+		},
+	);
+
 	it("names the change in words, offers its Resume in place of the exit's, keeps codes behind details, and says queued messages wait for the session", () => {
 		const value = exitedSession('{"code":143,"signal":null}');
 		value.queuedMessages = [

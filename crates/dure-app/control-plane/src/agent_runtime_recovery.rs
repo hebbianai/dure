@@ -113,6 +113,25 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
     }
 }
 
+/// A failed restart is a session exit with the provider's last reason.
+/// As on Resume, keep it on one line and within the error message budget.
+/// Only write on the exact runtime the failed launch left behind.
+pub(crate) async fn record_failed_restart(
+    state: &ServiceState,
+    session: &dure_app::AgentInteractionSessionIdV1,
+    runtime: &AgentProviderRuntimeFenceV1,
+    error: &StructuredProviderRuntimeErrorV1,
+) {
+    let code = crate::managed_structured_runtime::LAUNCH_FAILED;
+    let detail = error.detail.as_deref().unwrap_or(&error.code);
+    let reason = crate::wire_error_message(&format!("{code}: {detail}"), code);
+    let _ = state
+        .agent_conversations
+        .service()
+        .record_session_ended(session, runtime, &reason)
+        .await;
+}
+
 /// Records a refusal under the Agent operation lock, for automatic recovery
 /// and explicit Resume alike. A failed launch or login check may already
 /// have replaced the binding. Only the successor may be held. Returns
@@ -126,6 +145,7 @@ pub(crate) async fn keep_refusal(
     let requests = &state.stable_runtime_requests;
     if let Some(failed) = refused.failed_relaunch.as_deref() {
         requests.hold(&asked.agent_id, failed.clone(), Retry::Resume);
+        record_failed_restart(state, &asked.interaction_session_id, failed, refused).await;
         return true;
     }
     match refused.kind {

@@ -78,10 +78,16 @@ export async function inspectConversation(call, agentId) {
 
 /** The newest page of a conversation, with its running turn and its latest
  * failure, or undefined when the conversation was replaced as it was read. */
-export async function readConversationTail(call, interactionSessionId) {
-  const read = (await call(READ, {
-    schemaVersion: 1, interactionSessionId, direction: "tail", limit: 1,
-  }, READ_CAPABILITY))?.read;
+export async function readConversationTail(call, interactionSessionId, limit = 1) {
+  const tail = (rows) => call(READ, {
+    schemaVersion: 1, interactionSessionId, direction: "tail", limit: rows,
+  }, READ_CAPABILITY);
+  // Old messages can fill the transport budget. Keep the newest row,
+  // where a provider that cannot restart leaves its reason.
+  const { read } = await tail(limit).catch((error) => {
+    if (limit > 1 && error.code === "backend_transport_output_limit") return tail(1);
+    throw error;
+  }) ?? {};
   return read?.type === "page" && record(read.page) ? read.page : undefined;
 }
 

@@ -1,9 +1,11 @@
 import fs from "node:fs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import {
-  INSPECT_INPUT, READ, READ_CAPABILITY, conversationRequest, providerFailure, sendChatInput,
+  INSPECT_INPUT, READ, READ_CAPABILITY, conversationRequest, providerFailure, readConversationTail, sendChatInput,
 } from "./chat-input.mjs";
 import { OWN_LOGIN_WORDS, ownLoginWords, preparationCheck, resumeLoginFailure } from "./contracts/agent-login-failures.mjs";
+import { observedProviderExit, parkedLaunchReason } from "./contracts/agent-session-exit.mjs";
+import { runCommandLine, sentence } from "./run-reference.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { OUTCOME_UNKNOWN, SendFailure } from "./send-failure.mjs";
@@ -103,7 +105,7 @@ export function chatInputObserver(tracking, {
   let promptState;
   let turnEnd;
   let reachedAtMs;
-  let loginReadAtMs;
+  let queueReadAtMs;
   // A queued input whose agent waits on its own login runs only once someone
   // signs in again (#2662). Its conversation can't say so: a provider that
   // ended and is being relaunched for the input reads the same. The backend's
@@ -111,15 +113,18 @@ export function chatInputObserver(tracking, {
   // whole census, as the row may be past its first page.
   const ours = ({ chatRuntime: chat }) =>
     chat?.agentId === tracking.agentId && chat.interactionSessionId === tracking.interactionSessionId;
-  const loginWait = async ({ backend, deadlineMs, signal }) => {
-    if (loginReadAtMs !== undefined && now() - loginReadAtMs < LOGIN_CHECK_MS) return {};
-    loginReadAtMs = now();
+  const queueWait = async (call, { backend, deadlineMs, signal }) => {
+    if (queueReadAtMs !== undefined && now() - queueReadAtMs < LOGIN_CHECK_MS) return {};
+    queueReadAtMs = now();
     const listed = await listSessions({ action: "list", backend, requestBackend, deadlineMs, signal, prioritized: [] },
       ours).catch(() => null);
     const chat = listed?.kind === "dure.sessions.list" ? listed.sessions.find(ours)?.chatRuntime : undefined;
     const login = resumeLoginFailure(chat?.reasonCode);
     const check = preparationCheck(chat?.reasonCheck);
-    return login ? { login, name: chat.name, ...(check ? { check } : {}) } : {};
+    if (login) return { login, name: chat.name, ...(check ? { check } : {}) };
+    const page = await readConversationTail(call, tracking.interactionSessionId, PAGE_ROWS).catch(() => undefined);
+    const detail = parkedLaunchReason(observedProviderExit(page)?.reason);
+    return detail ? { reason: "restart_failed", detail } : {};
   };
   return async ({ backend, deadlineMs, signal }) => {
     if (backend.profile.id !== tracking.backendId) throw new Error("Message receipt belongs to a different backend.");
@@ -145,7 +150,7 @@ export function chatInputObserver(tracking, {
       interactionSessionId: tracking.interactionSessionId, inputId, turnId: turn.turnId ?? null, state,
       ...details } });
     if (found.kind === "queued" && receipt?.state === "queued") {
-      return report("queued", await loginWait({ backend, deadlineMs, signal }));
+      return report("queued", await queueWait(call, { backend, deadlineMs, signal }));
     }
     if (found.kind === "queued" && receipt?.state === "canceled") return report("dropped", { reason: "queue_canceled" });
     if (found.kind === "turn" && receipt?.state === "failed") {
@@ -225,7 +230,12 @@ const DROPPED = {
  * `{ completed: true }` once a turn took it up, `{ failed | unknown:
  * [code, message] }` when no turn will, and otherwise `{ diagnostic }`.
  */
-export function chatInputOutcome(observation, { agentId }) {
+export function chatInputOutcome(observation, { agentId, backendId }) {
+  if (observation.state === "queued" && observation.reason === "restart_failed") {
+    const resume = runCommandLine({ selector: agentId, backendId }, "resume", "--confirm-restart");
+    return { unknown: ["wait_response_attention_required",
+      `${agentId} could not restart. ${sentence(observation.detail)} The message stays queued. Do not resend it. Resume with ${resume}`] };
+  }
   if (observation.state === "queued" && Object.hasOwn(OWN_LOGIN_WORDS, observation.login ?? "")) {
     return { unknown: ["wait_response_attention_required", `${observation.name ?? agentId} is waiting for its ` +
       `account to be signed in again, so the message stays queued until it is. ${ownLoginWords(observation.login, observation.check)} ` +

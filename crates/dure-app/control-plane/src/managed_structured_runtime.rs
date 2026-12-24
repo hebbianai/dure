@@ -212,7 +212,14 @@ where
         {
             return false;
         }
-        launch_failures::record_session_ended(&self.conversation_service, binding).await;
+        let _ = self
+            .conversation_service
+            .record_session_ended(
+                &binding.interaction_session_id,
+                &binding.runtime,
+                launch_failures::STARTS_FAILED_REASON,
+            )
+            .await;
         true
     }
 
@@ -913,7 +920,7 @@ where
                             ErrorKind::LaunchFailed | ErrorKind::RuntimeUnavailable
                         )
                     {
-                        recovery_required()
+                        recovery_required().with_detail(error.detail.or(Some(error.code)))
                     } else {
                         error
                     },
@@ -1909,8 +1916,10 @@ fn source_busy() -> Error {
     error(ErrorKind::SourceBusy, "managed_provider_source_busy")
 }
 
+pub(crate) const LAUNCH_FAILED: &str = "managed_provider_launch_failed";
+
 pub(crate) fn launch_failed() -> Error {
-    error(ErrorKind::LaunchFailed, "managed_provider_launch_failed")
+    error(ErrorKind::LaunchFailed, LAUNCH_FAILED)
 }
 
 fn recovery_pending() -> Error {

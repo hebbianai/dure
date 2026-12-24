@@ -483,6 +483,7 @@ async fn end_recovery_source(
         .unwrap();
     state
         .agent_conversations
+        .service()
         .commit_provider_event(&dure_app::AgentProviderEventCommitV1 {
             schema_version: 1,
             interaction_session_id: binding.interaction_session_id,

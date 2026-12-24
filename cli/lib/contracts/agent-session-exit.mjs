@@ -32,3 +32,10 @@ export function observedProviderExit(page) {
   }
   return undefined;
 }
+
+/** Only an exhausted restart asks for Resume. An ordinary exit may still
+ * be recovering, and a later ready session clears the exit altogether. */
+export function parkedLaunchReason(reason) {
+  const prefix = "managed_provider_launch_failed: ";
+  return typeof reason === "string" && reason.startsWith(prefix) ? reason.slice(prefix.length) : undefined;
+}

@@ -60,8 +60,8 @@ both mean a turn took it up: the provider said it started it, its turn completed
 provider has had it for a few seconds without saying it holds it (diagnostic says when it
 is queued or held). It fails with wait_message_dropped when the queue or the provider
 dropped it; a turn that ended failed first leaves it unknown (wait_message_turn_ended).
-While its agent waits for its account to be signed in again, it is unknown
-(wait_response_attention_required): it stays queued and runs then; do not resend it.
+If the agent needs a sign-in or a restart failed and needs Resume, the result is
+unknown (wait_response_attention_required). The message stays queued. Do not resend it.
 It is never acknowledged.
 Turn started proves the wake prompt began a provider turn, not inbox read or comprehension.
 Unsupported or unavailable provider evidence remains unknown; no messages are resent.
@@ -430,10 +430,10 @@ export async function collectWait(options, {
       if (chatInput) {
         observation = report.receipt;
         const judged = chatInputOutcome(observation, tracking);
+        diagnostic = judged.diagnostic;
         if (judged.completed) return result("completed", 0);
         if (judged.failed) return result("failed", 1, ...judged.failed);
         if (judged.unknown) return result("unknown", 2, ...judged.unknown);
-        diagnostic = judged.diagnostic;
       } else if (subject === "message") {
         observation = report.receipt;
         const met = options.until === "turn_started" ? observation.wakeTurnStarted : observation[options.until];
