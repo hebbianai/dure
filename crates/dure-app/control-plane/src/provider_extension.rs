@@ -20,9 +20,8 @@ use dure_app::{
     ProviderRuntimeIntegrationsV1, RegistrationOutcomeV1, is_app_channel_name_v1,
 };
 use dure_provider_adapter::{
-    NativeProviderConversationReference, apply_provider_runtime_integration,
-    native_provider_launch_plan, native_provider_preflight_plan, native_provider_prompt_target,
-    reviewed_native_provider_ids,
+    NativeProviderConversationReference, NativeProviderLaunch, apply_provider_runtime_integration,
+    native_provider_launch_plan, native_provider_preflight_plan, reviewed_native_provider_ids,
 };
 
 const BUNDLED_PROBE_TIMEOUT: Duration = Duration::from_millis(50);
@@ -945,6 +944,10 @@ mod tests {
         assert_eq!(
             registry.prompt_target(&ProviderIdV1::new("codex").unwrap(), None),
             Some(AgentProviderPromptTargetV1::LaunchArgument),
+        );
+        assert_eq!(
+            registry.prompt_target(&ProviderIdV1::new("qwen-code").unwrap(), None),
+            Some(AgentProviderPromptTargetV1::ProviderEvent),
         );
         assert_eq!(
             registry.prompt_target(&ProviderIdV1::new("claude").unwrap(), None),

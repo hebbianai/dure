@@ -1094,8 +1094,13 @@ pub(crate) async fn remote_hmux_initial_agent_prompt(
     let input = tauri::async_runtime::spawn_blocking(move || {
         let mut surface = attach_agent_prompt_over_ssh(ssh, fence)
             .map_err(|error| HmuxInputFailure::not_written(error.code(), error.to_string()))?;
-        let projected =
-            send_fresh_agent_prompt(&mut surface, &provider_id, request.prompt, INPUT_TIMEOUT)?;
+        let projected = send_fresh_agent_prompt(
+            &mut surface,
+            dure_provider_adapter::NativeProviderLaunch::Direct,
+            &provider_id,
+            request.prompt,
+            INPUT_TIMEOUT,
+        )?;
         let _ = surface.detach();
         Ok::<_, HmuxInputFailure>(projected)
     })

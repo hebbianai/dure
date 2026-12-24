@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use dure_app::{AgentProviderPromptTargetV1, ProviderIdV1};
-use dure_provider_adapter::native_provider_prompt_target;
+use dure_provider_adapter::NativeProviderLaunch;
 use hmux_client::{
     ClientError, FreshAgentPromptDelivery, SessionFence, SessionSelector,
     TerminalAgentPromptError, TerminalAgentPromptReceipt, TerminalCommandInputError,
@@ -254,10 +254,13 @@ fn project_fresh_agent_prompt_delivery(
     }
 }
 
-fn provider_fresh_prompt_target(provider_id: &str) -> AgentProviderPromptTargetV1 {
+fn provider_fresh_prompt_target(
+    launch: NativeProviderLaunch,
+    provider_id: &str,
+) -> AgentProviderPromptTargetV1 {
     ProviderIdV1::new(provider_id)
         .ok()
-        .and_then(|provider_id| native_provider_prompt_target(&provider_id, None))
+        .and_then(|provider_id| launch.prompt_target(&provider_id, None))
         .unwrap_or_default()
 }
 
@@ -267,11 +270,12 @@ fn provider_fresh_prompt_target(provider_id: &str) -> AgentProviderPromptTargetV
 /// hold refuses it as not written instead.
 pub(crate) fn send_fresh_agent_prompt(
     surface: &mut TerminalSurfaceAttachment,
+    launch: NativeProviderLaunch,
     provider_id: &str,
     prompt: String,
     timeout: Duration,
 ) -> Result<HmuxInitialAgentPromptReceipt, HmuxInputFailure> {
-    let delivery = match provider_fresh_prompt_target(provider_id) {
+    let delivery = match provider_fresh_prompt_target(launch, provider_id) {
         AgentProviderPromptTargetV1::ProviderEvent => {
             surface.send_or_hold_fresh_agent_prompt_confirmed(prompt, timeout)
         }
@@ -294,14 +298,24 @@ mod tests {
     #[test]
     fn provider_adapter_is_the_only_fresh_prompt_target_authority() {
         assert_eq!(
-            provider_fresh_prompt_target("codex"),
+            provider_fresh_prompt_target(NativeProviderLaunch::Direct, "qwen-code"),
             AgentProviderPromptTargetV1::LaunchArgument
         );
-        for provider_id in ["claude", "kimi", "unknown"] {
+        assert_eq!(
+            provider_fresh_prompt_target(NativeProviderLaunch::Managed, "qwen-code"),
+            AgentProviderPromptTargetV1::ProviderEvent
+        );
+        for launch in [NativeProviderLaunch::Managed, NativeProviderLaunch::Direct] {
             assert_eq!(
-                provider_fresh_prompt_target(provider_id),
-                AgentProviderPromptTargetV1::ProviderEvent
+                provider_fresh_prompt_target(launch, "codex"),
+                AgentProviderPromptTargetV1::LaunchArgument
             );
+            for provider_id in ["claude", "kimi", "unknown"] {
+                assert_eq!(
+                    provider_fresh_prompt_target(launch, provider_id),
+                    AgentProviderPromptTargetV1::ProviderEvent
+                );
+            }
         }
     }
 

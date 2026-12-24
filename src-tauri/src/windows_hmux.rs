@@ -1051,6 +1051,7 @@ impl WindowsHmuxState {
             .map_err(HmuxInputFailure::from_client)?;
         let projected = send_fresh_agent_prompt(
             &mut surface,
+            dure_provider_adapter::NativeProviderLaunch::Direct,
             &provider_id,
             request.prompt,
             COMMAND_INPUT_TIMEOUT,
