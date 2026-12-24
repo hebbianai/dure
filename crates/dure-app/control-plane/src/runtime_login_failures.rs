@@ -167,7 +167,7 @@ pub(crate) fn preparation_check_words(check: &str) -> Option<&'static str> {
             "its sign-in file is a link or another file that isn't private to this user, so add the account again under a different name and sign in."
         }
         "credential_directory_untrusted" => {
-            "its folder, or a folder Dure keeps it in, is a link or isn't a private folder of the backend's user, so make it a real folder that only that user can open."
+            "its folder, or Dure's accounts folder, is a link or isn't private to the backend's user, so make it a real folder that only that user can open."
         }
         _ => return None,
     })
