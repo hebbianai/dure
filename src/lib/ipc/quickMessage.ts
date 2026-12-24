@@ -18,19 +18,23 @@ import {
 	readQuickPictureOf,
 } from "@/lib/quickMessage/quickMessagePicture";
 import {
+	QUICK_MESSAGE_IN_BOX_EVENT,
 	QUICK_MESSAGE_INTENT_EVENT,
 	QUICK_MESSAGE_SHOWN_EVENT,
 	QUICK_MESSAGE_STATE_EVENT,
 	QUICK_MESSAGE_WINDOW,
 	type QuickMessageIntent,
 	type QuickMessageState,
+	readQuickMessageInBox,
 	readQuickMessageIntent,
 	readQuickMessageState,
 } from "@/lib/quickMessage/quickMessageProtocol";
 
-/** Hides the box; its words stay with the main window. From the box or a
+/** Hides the box; its words stay with the main window. `handedOver`: this
+ * app's own window came forward for the person and keeps the front, which
+ * otherwise goes back to the other app that had it last. From the box or a
  * full window. */
-export const quickMessageHide = () => invoke<void>("quick_message_hide");
+export const quickMessageHide = (handedOver = false) => invoke<void>("quick_message_hide", { handedOver });
 
 /** Shows the box, as the person's shortcut does. From a full window. */
 export const quickMessageShow = () => invoke<void>("quick_message_show");
@@ -183,4 +187,28 @@ export function onQuickMessageState(heard: (state: QuickMessageState) => void): 
 /** In the box: calls `shown` each time the native side shows it. */
 export function onQuickMessageShown(shown: () => void): Promise<() => void> {
 	return listenWhenReady<unknown>(QUICK_MESSAGE_SHOWN_EVENT, () => shown());
+}
+
+/** In the box, on macOS: calls `heard` each time the native side says the
+ * person came into the box or left it, and once with where they are now if
+ * the box is on screen: one shown as it is built is told before its page
+ * listens. `false` always means that they were in it. */
+export async function onQuickMessageInBox(heard: (inBox: boolean) => void): Promise<() => void> {
+	let told = false;
+	const stop = await listenWhenReady<unknown>(QUICK_MESSAGE_IN_BOX_EVENT, ({ payload }) => {
+		const inBox = readQuickMessageInBox(payload);
+		if (inBox === undefined) return;
+		told = true;
+		heard(inBox);
+	});
+	invoke<boolean | null>("quick_message_in_box")
+		.then((inBox) => {
+			// What was said since it asked is newer.
+			if (!told && typeof inBox === "boolean") heard(inBox);
+		})
+		.catch((error) => console.warn("[quick-message] could not ask whether the person is in the box", error));
+	return () => {
+		told = true;
+		stop();
+	};
 }

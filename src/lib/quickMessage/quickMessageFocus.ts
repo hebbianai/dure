@@ -23,12 +23,17 @@ export interface QuickFocus {
 	taking: boolean;
 	/** It lost the focus while its words were on their way. */
 	afterSend: boolean;
+	/** The person was in it and left before it counted as shown: it closes as
+	 * it does. */
+	left: boolean;
 }
 
 export type QuickFocusEvent =
 	| { kind: "shown" }
 	| { kind: "hidden" }
-	| { kind: "focus"; focused: boolean; sending: boolean }
+	/** `had`: the box had the focus it now lost, though nobody said so here:
+	 * macOS may say it before the box's page listens. */
+	| { kind: "focus"; focused: boolean; sending: boolean; had?: boolean }
 	| { kind: "picker"; open: boolean }
 	| { kind: "handOver" }
 	/** The taking of a picture for its draft began, or ended with the picture
@@ -40,7 +45,7 @@ export type QuickFocusEvent =
 	| { kind: "state"; sending: boolean };
 
 export function quickFocus(focused = false): QuickFocus {
-	return { shown: false, focused, had: false, picking: false, handingOver: false, taking: false, afterSend: false };
+	return { shown: false, focused, had: false, picking: false, handingOver: false, taking: false, afterSend: false, left: false };
 }
 
 /** The box's focus after `event`, and whether the box hides now. */
@@ -49,7 +54,10 @@ export function quickFocusAfter(focus: QuickFocus, event: QuickFocusEvent): { fo
 	switch (event.kind) {
 		case "shown":
 			// The focus may come before the box hears it is shown.
-			return stay({ ...quickFocus(focus.focused), shown: true, had: focus.focused, taking: focus.taking });
+			return {
+				focus: { ...quickFocus(focus.focused), shown: true, had: focus.focused, taking: focus.taking },
+				hide: focus.left,
+			};
 		case "hidden":
 			return stay(quickFocus(focus.focused));
 		case "picker":
@@ -80,8 +88,9 @@ export function quickFocusAfter(focus: QuickFocus, event: QuickFocusEvent): { fo
 					taking: focus.taking,
 				});
 			}
-			const lost = { ...focus, focused: false };
-			if (!focus.shown || !focus.had || focus.picking || focus.handingOver || focus.taking) return stay(lost);
+			const lost = { ...focus, focused: false, had: focus.had || event.had === true };
+			if (!focus.shown) return stay({ ...lost, left: event.had === true });
+			if (!lost.had || focus.picking || focus.handingOver || focus.taking) return stay(lost);
 			if (event.sending) return stay({ ...lost, afterSend: true });
 			return { focus: lost, hide: true };
 		}

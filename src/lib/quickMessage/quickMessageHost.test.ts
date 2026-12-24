@@ -131,7 +131,7 @@ function rig({ defer = (run: () => void) => void setTimeout(run, 0) } = {}) {
 			heard = listener;
 			return () => {};
 		},
-		hide: vi.fn(async () => {}),
+		hide: vi.fn(async (_handedOver: boolean) => {}),
 		read: (chosen?: string) => (typeof targets === "function" ? targets(chosen) : targets),
 		follow: (listener: () => void) => {
 			changed = listener;
@@ -378,6 +378,8 @@ describe("installQuickMessageHost", () => {
 		expect(host.last().draft?.sending).toBe(true);
 		host.answer({ taken: true });
 		await vi.waitFor(() => expect(host.deps.hide).toHaveBeenCalledOnce());
+		// The person goes back to the app the box came over.
+		expect(host.deps.hide).toHaveBeenLastCalledWith(false);
 		expect(draftAt(useComposerDrafts.getState(), LEAD_PLACE)).toMatchObject({ body: "", sending: false });
 		// Shown again, the box is on the one it sent to.
 		await host.tell({ kind: "opened" });
@@ -560,6 +562,8 @@ describe("installQuickMessageHost", () => {
 		inFront();
 		await host.flush();
 		expect(host.deps.hide).toHaveBeenCalledOnce();
+		// Dure has the front now: the app the box came over does not get it back.
+		expect(host.deps.hide).toHaveBeenLastCalledWith(true);
 		// New that failed to open still puts the box away, after Dure came forward.
 		const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
 		host.deps.newAgent.mockRejectedValueOnce(new Error("New did not open"));

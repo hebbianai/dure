@@ -15,6 +15,10 @@ export const QUICK_MESSAGE_STATE_EVENT = "quick-message:state";
 export const QUICK_MESSAGE_INTENT_EVENT = "quick-message:intent";
 /** The native side to the box: it was shown, by its shortcut or by the app. */
 export const QUICK_MESSAGE_SHOWN_EVENT = "quick-message:shown";
+/** The native side to the box, on macOS: the person came into it or left
+ * it. There the box's window is a panel, whose own word on the focus is not
+ * to be relied on. */
+export const QUICK_MESSAGE_IN_BOX_EVENT = "quick-message:in-box";
 
 /** How the box writes to an agent, as Work's screen decides it
  * (workRowBox): into their conversation (`message`), with the first words
@@ -321,6 +325,12 @@ function readAdded(value: unknown): QuickFileAdded | undefined {
 	if (!file || !text(file.id) || !text(file.fileName) || !text(file.mediaType) || !count(file.bytes)) return undefined;
 	if (!text(file.dataB64)) return undefined;
 	return { id: file.id, fileName: file.fileName, mediaType: file.mediaType, bytes: file.bytes, dataB64: file.dataB64 };
+}
+
+/** Whether the person is in the box, as the native side says it on macOS. */
+export function readQuickMessageInBox(value: unknown): boolean | undefined {
+	const said = fields(value);
+	return typeof said?.inBox === "boolean" ? said.inBox : undefined;
 }
 
 /** What the box asked, as the main window takes it, or nothing. */

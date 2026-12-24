@@ -19,8 +19,10 @@ vi.mock("@/lib/platform/tauriBridge", async (importOriginal) => ({
 }));
 
 import {
+	onQuickMessageInBox,
 	onQuickMessageShortcutState,
 	type QuickMessageShortcutState,
+	quickMessageHide,
 	quickMessagePicture,
 	quickMessageShortcutSet,
 	quickMessageShortcutState,
@@ -72,6 +74,76 @@ describe("quickMessageShortcutSet", () => {
 		mocks.invoke.mockRejectedValueOnce(refusal);
 		await expect(quickMessageShortcutSet("Shift+KeyK")).resolves.toBeUndefined();
 		expect(warn).toHaveBeenCalledOnce();
+	});
+});
+
+describe("quickMessageHide", () => {
+	it("says whether this app's own window keeps the front", async () => {
+		await quickMessageHide();
+		await quickMessageHide(true);
+		expect(mocks.invoke.mock.calls).toEqual([
+			["quick_message_hide", { handedOver: false }],
+			["quick_message_hide", { handedOver: true }],
+		]);
+	});
+});
+
+describe("onQuickMessageInBox", () => {
+	const says = (inBox: unknown) => mocks.listeners.get("quick-message:in-box")?.({ payload: { inBox } });
+	/** The native side's answer to where the person is, given when it is. */
+	const asked = () => {
+		let answer = (_inBox: boolean | null) => {};
+		mocks.invoke.mockReturnValueOnce(
+			new Promise((done) => {
+				answer = done;
+			}),
+		);
+		return async (inBox: boolean | null) => {
+			answer(inBox);
+			await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("quick_message_in_box"));
+			await Promise.resolve();
+		};
+	};
+
+	it("starts with where the person is, which may have been said before it listened", async () => {
+		const heard = vi.fn();
+		const answer = asked();
+		await onQuickMessageInBox(heard);
+		await answer(true);
+		says(false);
+		says("yes");
+		expect(heard.mock.calls).toEqual([[true], [false]]);
+	});
+
+	it("drops an answer older than what was said since, or that comes once it stopped", async () => {
+		const heard = vi.fn();
+		const late = asked();
+		await onQuickMessageInBox(heard);
+		says(false);
+		await late(true);
+		expect(heard.mock.calls).toEqual([[false]]);
+		const after = asked();
+		const stop = await onQuickMessageInBox(heard);
+		stop();
+		await after(true);
+		expect(heard).toHaveBeenCalledOnce();
+	});
+
+	it("hears nothing of a box that is not on screen", async () => {
+		const heard = vi.fn();
+		const answer = asked();
+		await onQuickMessageInBox(heard);
+		await answer(null);
+		expect(heard).not.toHaveBeenCalled();
+	});
+
+	it("still hears what is said when the question fails", async () => {
+		const heard = vi.fn();
+		mocks.invoke.mockRejectedValueOnce(new Error("ipc unreachable"));
+		await onQuickMessageInBox(heard);
+		await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
+		says(true);
+		expect(heard.mock.calls).toEqual([[true]]);
 	});
 });
 

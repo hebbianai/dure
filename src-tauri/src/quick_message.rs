@@ -23,8 +23,8 @@ pub(crate) use crate::durable_window_exit::QUICK_MESSAGE_LABEL;
 use crate::full_window::FullWindows;
 
 pub(crate) mod capture;
-#[cfg(target_os = "macos")]
-mod front;
+#[cfg(any(target_os = "macos", test))]
+mod panel;
 mod placement;
 mod shortcut;
 
@@ -34,6 +34,11 @@ use shortcut::{held_or_taken, let_go, shortcuts, this_session_holds_none, wanted
 /// Told to the box each time it is shown or brought forward: its page then
 /// asks a full window for fresh state.
 const SHOWN_EVENT: &str = "quick-message:shown";
+/// macOS, told to the box with [`InBox`] each time the person comes into it
+/// or leaves it: there the box's page asks this, not its window, who has the
+/// keys ([`panel`]).
+#[cfg(any(target_os = "macos", test))]
+const IN_BOX_EVENT: &str = "quick-message:in-box";
 /// Told to every window each time the shortcut's setting settles, with
 /// [`QuickMessageShortcutState`]: Settings says in whichever window it is open
 /// what the system answered, and the menu bar's row shows the key held.
@@ -101,9 +106,19 @@ pub(crate) struct QuickMessage {
     blurred: Mutex<Option<Instant>>,
     /// How the box Rust built last is drawn.
     form: Mutex<Form>,
-    /// macOS: the app that was in front when the box came forward over it.
-    #[cfg(target_os = "macos")]
-    front: Mutex<Option<front::OtherApp>>,
+    /// macOS: the box's window while it is a panel.
+    #[cfg(all(target_os = "macos", not(test)))]
+    panel: Mutex<Option<panel::Panel>>,
+    /// macOS: the person left the box that is on screen. Says nothing of a
+    /// hidden one.
+    #[cfg(all(target_os = "macos", not(test)))]
+    away: AtomicBool,
+    /// macOS: who has the front, and who gets it back from the box.
+    #[cfg(all(target_os = "macos", not(test)))]
+    over: Mutex<panel::Front>,
+    /// macOS: what tells where the person is has been started.
+    #[cfg(all(target_os = "macos", not(test)))]
+    watched: AtomicBool,
     /// One change to the box or its shortcut at a time, so a press and a new
     /// setting that come together never build two boxes.
     turn: Mutex<()>,
@@ -140,29 +155,133 @@ impl QuickMessage {
             && blurred.is_some_and(|at| at.elapsed() < GRAB_BLUR)
     }
 
-    /// Notes the app in front, as the hidden box is about to come forward
-    /// over it. macOS alone: there a window that hides leaves its own app in
-    /// front, where Windows and Linux give the front to the window below.
-    fn note_front(&self) {
-        #[cfg(target_os = "macos")]
+    /// The box has hidden. The other app that had the front last gets it back
+    /// when the person was still in the box (`in_box`); one who went to
+    /// another window stays there. macOS alone: there a window that hides can
+    /// leave its own app in front, where the person's next keys would go to a
+    /// Dure window. Windows and Linux give the front to the window below.
+    fn hidden(&self, in_box: bool) {
+        #[cfg(all(target_os = "macos", not(test)))]
+        if in_box {
+            let back = lock(&self.over).back();
+            if let Some(app) = back {
+                panel::come_forward(app);
+            }
+        }
+        #[cfg(not(all(target_os = "macos", not(test))))]
+        let _ = in_box;
+    }
+
+    /// Whether the person is in the box, which is on screen. Its window says
+    /// so (`focused`), except on macOS, where a panel's own word on the keys
+    /// is not to be relied on and what is seen of the person decides
+    /// ([`panel`]).
+    fn has_keys(&self, focused: impl FnOnce() -> bool) -> bool {
+        #[cfg(all(target_os = "macos", not(test)))]
         {
-            *lock(&self.front) = front::other_app();
+            let _ = focused;
+            !self.away.load(Ordering::SeqCst)
+        }
+        #[cfg(not(all(target_os = "macos", not(test))))]
+        focused()
+    }
+
+    /// macOS: the person is in the box or has left it; its page is told.
+    #[cfg(all(target_os = "macos", not(test)))]
+    fn person_is<R: Runtime>(&self, app: &AppHandle<R>, in_box: bool) {
+        self.away.store(!in_box, Ordering::SeqCst);
+        if let Err(error) = app.emit_to(QUICK_MESSAGE_LABEL, IN_BOX_EVENT, InBox { in_box }) {
+            eprintln!("[quick-message] the box's page was not told where the person is: {error}");
         }
     }
 
-    /// The box has hidden. The app it came forward over gets the front back
-    /// when the person was still in the box (`in_box`); one who went to
-    /// another window stays there.
-    fn hidden(&self, in_box: bool) {
-        #[cfg(target_os = "macos")]
-        {
-            let over = lock(&self.front).take();
-            if let Some(over) = over.filter(|_| in_box) {
-                over.come_forward();
+    /// The box's window is about to be destroyed, or was. On macOS it gets
+    /// its first class back, as it must before it leaves memory. Main thread
+    /// only.
+    fn plain(&self) {
+        #[cfg(all(target_os = "macos", not(test)))]
+        if let Some(panel) = lock(&self.panel).take() {
+            panel.turn_back();
+        }
+    }
+}
+
+/// What the box's page is told with [`IN_BOX_EVENT`].
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InBox {
+    in_box: bool,
+}
+
+/// macOS: the person went somewhere else. A box on screen that they were in
+/// is told so once.
+#[cfg(all(target_os = "macos", not(test)))]
+fn person_left<R: Runtime>(app: &AppHandle<R>) {
+    let Some(state) = app.try_state::<QuickMessage>() else {
+        return;
+    };
+    if state.away.load(Ordering::SeqCst) {
+        return;
+    }
+    let on_screen =
+        matches!(state.window(app), Ok(Some(quick)) if quick.is_visible().unwrap_or(false));
+    if on_screen {
+        state.person_is(app, false);
+    }
+}
+
+/// macOS: `who`, if the system said, came to the front.
+#[cfg(all(target_os = "macos", not(test)))]
+fn came_to_the_front<R: Runtime>(app: &AppHandle<R>, who: Option<(panel::Owner, i32)>) {
+    let Some(state) = app.try_state::<QuickMessage>() else {
+        return;
+    };
+    let came = who.map_or(panel::Came::Left, |(owner, pid)| {
+        lock(&state.over).came(owner, pid)
+    });
+    match came {
+        panel::Came::Left => person_left(app),
+        panel::Came::Back => person_back(app),
+        panel::Came::Stays => {}
+    }
+}
+
+/// macOS: a helper of the system that took the front, such as the emoji
+/// picker, gave it back. A person who has not left the box types on in it.
+#[cfg(all(target_os = "macos", not(test)))]
+fn person_back<R: Runtime>(app: &AppHandle<R>) {
+    let Some(state) = app.try_state::<QuickMessage>() else {
+        return;
+    };
+    if state.away.load(Ordering::SeqCst) {
+        return;
+    }
+    if let Ok(Some(quick)) = state.window(app) {
+        if quick.is_visible().unwrap_or(false) {
+            if let Err(error) = panel::take_keys(&quick) {
+                eprintln!("[quick-message] the box did not get the keys back: {error}");
             }
         }
-        #[cfg(not(target_os = "macos"))]
-        let _ = in_box;
+    }
+}
+
+/// macOS: a key or a press reached `window`, one of the app's own. In the
+/// box they had left, the person is back in it.
+#[cfg(all(target_os = "macos", not(test)))]
+fn person_touched<R: Runtime>(app: &AppHandle<R>, window: *mut std::ffi::c_void) {
+    let Some(state) = app.try_state::<QuickMessage>() else {
+        return;
+    };
+    if !state.away.load(Ordering::SeqCst) || window.is_null() {
+        return;
+    }
+    let in_box = matches!(
+        state.window(app),
+        Ok(Some(quick)) if quick.is_visible().unwrap_or(false) && quick.ns_window().is_ok_and(|own| own == window)
+    );
+    if in_box {
+        state.person_is(app, true);
     }
 }
 
@@ -287,29 +406,74 @@ pub(crate) fn quick_message_show<R: Runtime>(window: WebviewWindow<R>) -> Result
     let state = app.state::<QuickMessage>();
     let _turn = lock(&state.turn);
     let quick = state.window(app)?;
-    let place = shown(quick.as_ref(), false) == Shown::Hidden;
+    let place = shown(&state, quick.as_ref(), false) == Shown::Hidden;
     show(app, &state, quick, place)
 }
 
 /// Hides the box; it is never destroyed here. The box itself or a full window
-/// may ask.
+/// may ask. `handed_over`: the app's own window came forward for the person,
+/// and keeps the front.
 #[tauri::command]
-pub(crate) fn quick_message_hide<R: Runtime>(window: WebviewWindow<R>) -> Result<(), String> {
+pub(crate) fn quick_message_hide<R: Runtime>(
+    window: WebviewWindow<R>,
+    handed_over: Option<bool>,
+) -> Result<(), String> {
     if !is_box(window.as_ref()) {
         full_window_caller(&window)?;
     }
     let app = window.app_handle();
     let state = app.state::<QuickMessage>();
+    let handed_over = handed_over.unwrap_or(false);
+    #[cfg(all(target_os = "macos", not(test)))]
+    if handed_over && !is_box(window.as_ref()) {
+        show_hidden_app(&window)?;
+    }
     match state.window(app)? {
-        Some(quick) => hide(&state, &quick),
+        Some(quick) => hide(&state, &quick, handed_over),
         None => Ok(()),
     }
 }
 
-/// Hides the box, and gives the front back to the app the box came forward
-/// over if the person was still in the box.
-fn hide<R: Runtime>(state: &QuickMessage, quick: &WebviewWindow<R>) -> Result<(), String> {
-    let in_box = quick.is_visible().unwrap_or(false) && quick.is_focused().unwrap_or(false);
+/// macOS: shows the app if Command+H hid it, with `window` in front. The box
+/// shows without the app, and a window of a hidden app that is asked to come
+/// forward stays hidden.
+#[cfg(all(target_os = "macos", not(test)))]
+fn show_hidden_app<R: Runtime>(window: &WebviewWindow<R>) -> Result<(), String> {
+    let app = window.app_handle();
+    if on_main(app, panel::app_is_hidden)? {
+        app.show().map_err(unavailable)?;
+        window.set_focus().map_err(unavailable)?;
+    }
+    Ok(())
+}
+
+/// Whether the person is in the box or has left it; `None` while it is not on
+/// screen. Its page asks once as it starts to listen for [`IN_BOX_EVENT`]: a
+/// box shown as it is built is told before its page can hear. Only the box
+/// may ask.
+#[tauri::command]
+pub(crate) fn quick_message_in_box<R: Runtime>(
+    window: WebviewWindow<R>,
+) -> Result<Option<bool>, String> {
+    if !is_box(window.as_ref()) {
+        return Err("quick_message_window_required".to_owned());
+    }
+    let state = window.app_handle().state::<QuickMessage>();
+    let on_screen = window.is_visible().unwrap_or(false);
+    Ok(on_screen.then(|| state.has_keys(|| window.is_focused().unwrap_or(false))))
+}
+
+/// Hides the box, and gives the front back to the other app that had it last
+/// if the person was still in the box and was not `handed_over` to the app's
+/// own window.
+fn hide<R: Runtime>(
+    state: &QuickMessage,
+    quick: &WebviewWindow<R>,
+    handed_over: bool,
+) -> Result<(), String> {
+    let in_box = !handed_over
+        && quick.is_visible().unwrap_or(false)
+        && state.has_keys(|| quick.is_focused().unwrap_or(false));
     quick.hide().map_err(unavailable)?;
     state.hidden(in_box);
     Ok(())
@@ -421,21 +585,38 @@ fn window_event<R: Runtime>(window: &tauri::Window<R>, event: &WindowEvent) {
         WindowEvent::CloseRequested { api, .. } if quick && state.built.load(Ordering::SeqCst) => {
             if !alone(app.webview_windows().keys().map(String::as_str)) {
                 api.prevent_close();
-                let in_box = window.is_focused().unwrap_or(false);
+                // Quitting asks this of a box that is hidden too, and then no
+                // other app may come in front of the windows that close.
+                let in_box = window.is_visible().unwrap_or(false)
+                    && state.has_keys(|| window.is_focused().unwrap_or(false));
                 match window.hide() {
                     Ok(()) => state.hidden(in_box),
                     Err(error) => eprintln!("[quick-message] hiding the box failed: {error}"),
                 }
+            } else {
+                state.plain();
             }
         }
+        // macOS: the keys came to the box, or to another of the app's
+        // windows while the box is on screen.
+        #[cfg(all(target_os = "macos", not(test)))]
+        WindowEvent::Focused(true) if quick => state.person_is(app, true),
+        #[cfg(all(target_os = "macos", not(test)))]
+        WindowEvent::Focused(true) => person_left(app),
         // A box that hides loses the focus too; only one still on screen
         // lost it to something else.
         WindowEvent::Focused(false) if quick && window.is_visible().unwrap_or(false) => {
             *lock(&state.blurred) = Some(Instant::now());
         }
-        WindowEvent::Destroyed if quick => state.built.store(false, Ordering::SeqCst),
+        WindowEvent::Destroyed if quick => {
+            state.built.store(false, Ordering::SeqCst);
+            // Whatever destroyed it: on macOS a closed panel stays in memory
+            // until it is a window again.
+            state.plain();
+        }
         WindowEvent::Destroyed if alone(app.webview_windows().keys().map(String::as_str)) => {
             if let Some(quick) = app.get_webview_window(QUICK_MESSAGE_LABEL) {
+                state.plain();
                 if let Err(error) = quick.destroy() {
                     eprintln!("[quick-message] the box outlived the app's windows: {error}");
                 }
@@ -570,10 +751,14 @@ fn build<R: Runtime>(app: &AppHandle<R>, state: &QuickMessage) -> Result<Webview
     }
     *lock(&state.form) = form;
     state.record(app);
+    #[cfg(all(target_os = "macos", not(test)))]
+    become_panel(app, &window);
     // The app's last other window may have closed while the box was being
     // built, before the box counted as a window: it would keep the app open
     // with nothing on screen.
     if alone(app.webview_windows().keys().map(String::as_str)) {
+        #[cfg(all(target_os = "macos", not(test)))]
+        plain_on_main(app);
         if let Err(error) = window.destroy() {
             eprintln!("[quick-message] the box outlived the app's windows: {error}");
         }
@@ -582,11 +767,57 @@ fn build<R: Runtime>(app: &AppHandle<R>, state: &QuickMessage) -> Result<Webview
     Ok(window)
 }
 
+/// macOS: makes the box that was just built a panel, and starts telling it
+/// where the person is. A box that could not be made one stays a window,
+/// which brings the app to the front when it shows, as it did before.
+#[cfg(all(target_os = "macos", not(test)))]
+fn become_panel<R: Runtime>(app: &AppHandle<R>, window: &WebviewWindow<R>) {
+    let (handle, built) = (app.clone(), window.clone());
+    let turned = on_main(app, move || {
+        let state = handle.state::<QuickMessage>();
+        if !state.watched.swap(true, Ordering::SeqCst) {
+            panel::watch(&handle);
+            let front = panel::in_front_now();
+            if let Some((owner, pid)) = front {
+                lock(&state.over).came(owner, pid);
+            }
+        }
+        panel::turn(&built).map(|panel| *lock(&state.panel) = Some(panel))
+    });
+    if let Err(error) = turned.and_then(|turned| turned) {
+        eprintln!("[quick-message] the box stays a window: {error}");
+    }
+}
+
+/// macOS: the box's window gets its first class back, from any thread.
+#[cfg(all(target_os = "macos", not(test)))]
+fn plain_on_main<R: Runtime>(app: &AppHandle<R>) {
+    let handle = app.clone();
+    if let Err(error) = on_main(app, move || handle.state::<QuickMessage>().plain()) {
+        eprintln!("[quick-message] the box keeps a panel's class: {error}");
+    }
+}
+
+/// Runs `work` on the main thread and waits for what it answers.
+fn on_main<R: Runtime, T: Send + 'static>(
+    app: &AppHandle<R>,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    let (done, finished) = mpsc::channel();
+    app.run_on_main_thread(move || {
+        let _ = done.send(work());
+    })
+    .map_err(unavailable)?;
+    finished.recv().map_err(unavailable)
+}
+
 /// Without a shortcut, a hidden box only holds memory: it goes, unless it
 /// shows now.
 fn put_away<R: Runtime>(app: &AppHandle<R>, state: &QuickMessage) {
     match state.window(app) {
         Ok(Some(quick)) if !quick.is_visible().unwrap_or(true) => {
+            #[cfg(all(target_os = "macos", not(test)))]
+            plain_on_main(app);
             if let Err(error) = quick.destroy() {
                 eprintln!("[quick-message] the hidden box stays: {error}");
             }
@@ -605,11 +836,15 @@ enum Shown {
 }
 
 /// How the box shows now.
-fn shown<R: Runtime>(window: Option<&WebviewWindow<R>>, focus_just_taken: bool) -> Shown {
+fn shown<R: Runtime>(
+    state: &QuickMessage,
+    window: Option<&WebviewWindow<R>>,
+    focus_just_taken: bool,
+) -> Shown {
     window.map_or(Shown::Hidden, |window| {
         shows(
             window.is_visible().unwrap_or(false),
-            window.is_focused().unwrap_or(false),
+            state.has_keys(|| window.is_focused().unwrap_or(false)),
             focus_just_taken,
         )
     })
@@ -662,7 +897,7 @@ fn press<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
         .try_state::<FullWindows>()
         .is_some_and(|windows| windows.any_open().is_some());
     match pressed(
-        shown(quick.as_ref(), state.focus_just_taken()),
+        shown(&state, quick.as_ref(), state.focus_just_taken()),
         full_window_open,
     ) {
         Press::Hide => quick.map_or(Ok(()), |quick| {
@@ -682,16 +917,12 @@ fn press<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
 /// Brings `main` back the one way the app has, the macOS Reopen handler's,
 /// on the main thread, where that handler runs.
 fn bring_main_back<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
-    let (done, finished) = mpsc::channel();
     let handle = app.clone();
-    app.run_on_main_thread(move || {
+    on_main(app, move || {
         crate::full_window::main_rebuilt_by(&handle, || {
             crate::durable_window_exit::reopen_main(&handle);
         });
-        let _ = done.send(());
     })
-    .map_err(unavailable)?;
-    finished.recv().map_err(unavailable)
 }
 
 #[derive(Clone, Serialize)]
@@ -709,9 +940,9 @@ fn show<R: Runtime>(
         Some(quick) => quick,
         None => build(app, state)?,
     };
+    #[cfg(all(target_os = "macos", not(test)))]
+    note_front(app, place)?;
     if place {
-        // It was hidden: the app in front now is the one it comes over.
-        state.note_front();
         let width = lock(&state.form).width();
         if let Some(spot) = spot(app, width) {
             if let Err(error) = quick.set_position(spot) {
@@ -727,11 +958,83 @@ fn show<R: Runtime>(
         eprintln!("[quick-message] the box shows on one workspace: {error}");
     }
     quick.show().map_err(unavailable)?;
-    if let Err(error) = quick.set_focus() {
-        eprintln!("[quick-message] the box shows unfocused: {error}");
+    // macOS: a panel takes the keys as it shows, and the app stays where it
+    // is. Bringing the app to the front would take the person off another
+    // app's full screen.
+    #[cfg(all(target_os = "macos", not(test)))]
+    let takes_keys_itself = lock(&state.panel).is_some();
+    #[cfg(not(all(target_os = "macos", not(test))))]
+    let takes_keys_itself = false;
+    if !takes_keys_itself {
+        if let Err(error) = quick.set_focus() {
+            eprintln!("[quick-message] the box shows unfocused: {error}");
+        }
     }
+    #[cfg(all(target_os = "macos", not(test)))]
+    {
+        tell_where_seen(app, state, &quick)
+    }
+    #[cfg(not(all(target_os = "macos", not(test))))]
+    {
+        tell_shown(app);
+        Ok(())
+    }
+}
+
+/// Tells the box's page that the box shows.
+fn tell_shown<R: Runtime>(app: &AppHandle<R>) {
     if let Err(error) = app.emit_to(QUICK_MESSAGE_LABEL, SHOWN_EVENT, ShownPayload {}) {
         eprintln!("[quick-message] the box's page was not told it shows: {error}");
+    }
+}
+
+/// macOS: notes who has the front, as the box, `hidden` or left on screen, is
+/// about to show over it. A box the person is in keeps the app it came over.
+#[cfg(all(target_os = "macos", not(test)))]
+fn note_front<R: Runtime>(app: &AppHandle<R>, hidden: bool) -> Result<(), String> {
+    let handle = app.clone();
+    on_main(app, move || {
+        let state = handle.state::<QuickMessage>();
+        let front = panel::in_front_now();
+        let mut over = lock(&state.over);
+        if let Some((owner, pid)) = front {
+            over.came(owner, pid);
+        }
+        if hidden || state.away.load(Ordering::SeqCst) {
+            over.box_shows();
+        }
+    })
+}
+
+/// macOS: tells the page of a box that has just shown on the desktop the
+/// person is looking at that it shows and that they are in it. One that is
+/// not there hides again and gives back the keys it took: nobody types into a
+/// box they cannot see.
+#[cfg(all(target_os = "macos", not(test)))]
+fn tell_where_seen<R: Runtime>(
+    app: &AppHandle<R>,
+    state: &QuickMessage,
+    quick: &WebviewWindow<R>,
+) -> Result<(), String> {
+    let (handle, shown) = (app.clone(), quick.clone());
+    let seen = on_main(app, move || {
+        let state = handle.state::<QuickMessage>();
+        let seen = panel::on_the_desktop_in_front(&shown).unwrap_or_else(|error| {
+            eprintln!("[quick-message] the box's desktop is not known: {error}");
+            true
+        });
+        // Told within this turn of the main thread, which is where a leave
+        // is seen: one that follows at once is told after, not before.
+        if seen {
+            state.person_is(&handle, true);
+            tell_shown(&handle);
+        }
+        seen
+    })?;
+    if !seen {
+        eprintln!("[quick-message] the box is not on the desktop in front: it hides again");
+        quick.hide().map_err(unavailable)?;
+        state.hidden(true);
     }
     Ok(())
 }
@@ -940,6 +1243,19 @@ mod tests {
     }
 
     #[test]
+    fn the_page_reads_where_the_person_is_by_these_names() {
+        assert_eq!(IN_BOX_EVENT, "quick-message:in-box");
+        assert_eq!(
+            serde_json::to_value(InBox { in_box: true }).unwrap(),
+            json!({ "inBox": true })
+        );
+        assert_eq!(
+            serde_json::to_value(InBox { in_box: false }).unwrap(),
+            json!({ "inBox": false })
+        );
+    }
+
+    #[test]
     fn the_box_goes_when_it_is_the_last_window_and_hides_while_another_is_open() {
         assert!(alone([QUICK_MESSAGE_LABEL]));
         assert!(!alone([]));
@@ -1034,6 +1350,7 @@ mod tests {
                 quick_message_shortcut_state,
                 quick_message_show,
                 quick_message_hide,
+                quick_message_in_box,
                 quick_message_resize,
                 capture::quick_message_capture,
                 capture::quick_message_capture_ask,
@@ -1120,6 +1437,26 @@ mod tests {
         );
         // JSON has no NaN or infinity: such a number arrives as null.
         assert!(invoke(&quick, "quick_message_resize", json!({ "height": null })).is_err());
+    }
+
+    #[test]
+    fn only_the_box_itself_asks_where_the_person_is() {
+        let app = app();
+        let main = app.get_webview_window(MAIN_WINDOW_LABEL).unwrap();
+        let quick = quick_box(&app);
+        for page in [&main, &window(&app, "win-popout-desk-a")] {
+            assert_eq!(
+                invoke(page, "quick_message_in_box", json!({})),
+                Err("\"quick_message_window_required\"".to_owned()),
+                "{}",
+                page.label()
+            );
+        }
+        // A test's window is on screen and never has the focus.
+        assert_eq!(
+            answer(&quick, "quick_message_in_box", json!({})),
+            Ok(json!(false))
+        );
     }
 
     /// The system is asked for its permission, and a picture is taken, only

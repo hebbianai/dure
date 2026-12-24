@@ -2345,6 +2345,7 @@ pub fn run() {
             quick_message::quick_message_shortcut_state,
             quick_message::quick_message_show,
             quick_message::quick_message_hide,
+            quick_message::quick_message_in_box,
             quick_message::quick_message_resize,
             quick_message::capture::quick_message_capture,
             quick_message::capture::quick_message_capture_ask,

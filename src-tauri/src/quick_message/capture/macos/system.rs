@@ -16,6 +16,9 @@ use super::super::Listed;
 const ON_SCREEN_ONLY: u32 = 1 << 0;
 /// `kCGWindowListOptionOnScreenBelowWindow`.
 const ON_SCREEN_BELOW_WINDOW: u32 = 1 << 2;
+/// `kCGWindowListOptionIncludingWindow`.
+#[cfg(not(test))]
+const INCLUDING_WINDOW: u32 = 1 << 3;
 /// `kCGWindowListExcludeDesktopElements`.
 const EXCLUDE_DESKTOP_ELEMENTS: u32 = 1 << 4;
 
@@ -97,6 +100,18 @@ pub(super) fn under(above: u32) -> Vec<Listed> {
         .iter()
         .filter_map(|info| listed(info))
         .collect()
+}
+
+/// The process that owns the window `window`, whichever app's it is. The
+/// box asks when something outside it is pressed (`panel`).
+#[cfg(not(test))]
+pub(in crate::quick_message) fn owner(window: u32) -> Option<i64> {
+    copied(INCLUDING_WINDOW, window).iter().find_map(|info| {
+        // SAFETY: the key is the system's own constant, alive for the whole
+        // run.
+        let pid = number(info, unsafe { kCGWindowOwnerPID })?;
+        Some(pid.longLongValue())
+    })
 }
 
 /// Whether the system lets this app see other apps' windows, asking nobody.

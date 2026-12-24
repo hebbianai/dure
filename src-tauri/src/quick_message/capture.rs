@@ -18,6 +18,9 @@ use super::is_box;
 #[cfg(target_os = "macos")]
 mod macos;
 
+#[cfg(all(target_os = "macos", not(test)))]
+pub(super) use macos::window_owner;
+
 /// What a press would take now. Only macOS names one for now.
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

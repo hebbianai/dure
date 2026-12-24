@@ -8,9 +8,11 @@ import { setDesktopPlatform } from "@/test/desktopPlatform";
 import {
 	answerQuickWindow,
 	focusQuickWindow,
+	personInQuickBox,
 	quickAsks,
 	quickBoxRun,
 	quickWindow,
+	quickWindowSaysFocus,
 	settleQuickWindow,
 } from "@/test/quickMessageWindowFake";
 
@@ -109,6 +111,7 @@ describe("the quick message box closes when its window loses the focus (#3098)",
 	});
 
 	it("loses nothing while the system never gave it the focus, nor while it was hidden", async () => {
+		setDesktopPlatform("windows");
 		visibility = "hidden";
 		render(<QuickMessageRoot />);
 		await settleQuickWindow();
@@ -267,6 +270,62 @@ describe("a Send that waits for a file or a picture is a Send on its way (#3098)
 		await becomes("hidden");
 		expect(kinds()[kinds().length - 1]).toBe("closed");
 		expect(box().takesIn()).toBe(false);
+	});
+});
+
+describe("on macOS, the native side says where the person is, not the box's window (#3098)", () => {
+	beforeEach(() => setDesktopPlatform("macos"));
+
+	it("stays when its window says it lost the focus, as it does when the emoji picker takes the keys", async () => {
+		await shownInFront();
+		await quickWindowSaysFocus(false);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+	});
+
+	it("hides once the native side says the person left it", async () => {
+		await shownInFront();
+		await personInQuickBox(false);
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+		expect(kinds()[kinds().length - 1]).toBe("closed");
+	});
+
+	it("hides for a person who was in it before its page listened, as in a box shown as it is built", async () => {
+		quickWindow.personIn = true;
+		render(<QuickMessageRoot />);
+		await settleQuickWindow();
+		await answerQuickWindow(state());
+		await personInQuickBox(false);
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+	});
+
+	it("hides at once for a person who left before its page listened", async () => {
+		quickWindow.personIn = false;
+		render(<QuickMessageRoot />);
+		await settleQuickWindow();
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+	});
+
+	it("hides as it shows for a person who came into it and left before that", async () => {
+		visibility = "hidden";
+		render(<QuickMessageRoot />);
+		await settleQuickWindow();
+		await personInQuickBox(true);
+		await personInQuickBox(false);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		await becomes("visible");
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+		// Shown again with the person in it, it stays.
+		await becomes("hidden");
+		await personInQuickBox(true);
+		await becomes("visible");
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+	});
+
+	it("stays while nobody has said where the person is", async () => {
+		render(<QuickMessageRoot />);
+		await settleQuickWindow();
+		await answerQuickWindow(state());
+		expect(quickWindow.hide).not.toHaveBeenCalled();
 	});
 });
 

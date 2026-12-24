@@ -20,6 +20,9 @@ mod system;
 
 use system::{allowed, screencapture, under};
 
+#[cfg(not(test))]
+pub(in crate::quick_message) use system::owner as window_owner;
+
 /// How long the system gets to draw the display again without the box
 /// before the picture of the display is taken.
 const BOX_OUT_OF_THE_WAY: Duration = Duration::from_millis(80);
