@@ -42,7 +42,7 @@ pub(crate) fn apply_recovery_locked<'a>(
         if on_next_start {
             admission::TargetActivation::OnNextStart
         } else {
-            admission::TargetActivation::Immediate
+            admission::TargetActivation::Recovery
         },
     )
 }

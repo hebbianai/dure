@@ -631,6 +631,16 @@ impl AgentRuntimeTransitionIntentV1 {
         Ok(())
     }
 
+    /// A login change that keeps the session's provider, mode and launch settings.
+    pub fn changes_only_login(&self) -> bool {
+        self.source_stop_policy.is_preserve()
+            && self.source.execution_profile != self.target_execution_profile
+            && self.source.interaction_profile == self.target_interaction_profile
+            && !self.moves_provider()
+            && self.workspace_move.is_none()
+            && !self.launch_selection_changed()
+    }
+
     /// Whether the target runs on another account than the source. A renewed
     /// login of the same account is not a move. Another provider's login is
     /// always another account.
@@ -1454,12 +1464,18 @@ pub fn supersede_agent_runtime_transition_v1(
             actual_revision: Some(current.journal_revision),
         });
     }
-    if current.state != AgentRuntimeTransitionStateV1::RepairRequired {
+    let successor = &request.successor_intent;
+    let before_stop = current.state == AgentRuntimeTransitionStateV1::Admitted
+        && current.deferred_target.is_none()
+        && current.intent.changes_only_login()
+        && successor.changes_only_login()
+        && successor.target_execution_profile != current.intent.target_execution_profile;
+    if !before_stop && current.state != AgentRuntimeTransitionStateV1::RepairRequired {
         return Err(DomainStoreErrorV1::InvalidEventStream {
-            reason: "only repair_required transitions may be superseded".into(),
+            reason: "only an admitted account switch or a failed transition may be superseded"
+                .into(),
         });
     }
-    let successor = &request.successor_intent;
     if successor.source != current.intent.source
         || successor.source_authority != current.intent.source_authority
         || successor.source_stop_policy != current.intent.source_stop_policy
@@ -1468,7 +1484,7 @@ pub fn supersede_agent_runtime_transition_v1(
         return Err(DomainStoreErrorV1::IdentityConflict {
             entity: "agent runtime transition successor",
             id: successor.operation_id.as_str().into(),
-            reason: "successor changed the stopped source or provider conversation".into(),
+            reason: "successor changed the source or provider conversation".into(),
         });
     }
     if successor.operation_id == current.intent.operation_id
@@ -1482,12 +1498,17 @@ pub fn supersede_agent_runtime_transition_v1(
         return Err(invalid("supersededAtMs", "must not move backward"));
     }
 
-    let successor_record = AgentRuntimeTransitionRecordV1::successor_after_stopped_source(
-        successor.clone(),
-        current.intent.operation_id.clone(),
-        current.replacement_authority.clone(),
-        current.replacement_workspace.clone(),
-    )?;
+    // A predecessor would say the source had stopped and skip its stop.
+    let successor_record = if before_stop {
+        AgentRuntimeTransitionRecordV1::admitted(successor.clone())?
+    } else {
+        AgentRuntimeTransitionRecordV1::successor_after_stopped_source(
+            successor.clone(),
+            current.intent.operation_id.clone(),
+            current.replacement_authority.clone(),
+            current.replacement_workspace.clone(),
+        )?
+    };
     let mut superseded = current.clone();
     superseded.state = AgentRuntimeTransitionStateV1::Superseded;
     // The atomic supersede transaction moves the one live replacement fence

@@ -425,8 +425,17 @@ pub(crate) async fn supersede(
             return Err(identity_conflict(
                 "agent runtime selection",
                 current.intent.source.agent_id.as_str(),
-                "the stopped source selection changed before supersede",
+                "the source selection changed before supersede",
             ));
+        }
+        if current.state == AgentRuntimeTransitionStateV1::Admitted {
+            require_agent_provider(&mut connection, &current.intent.source).await?;
+            require_current_runtime_authority_on(
+                &mut connection,
+                &current.intent.source.agent_id,
+                &current.intent.source_authority,
+            )
+            .await?;
         }
         if transition_on(&mut connection, &successor.intent.operation_id)
             .await?

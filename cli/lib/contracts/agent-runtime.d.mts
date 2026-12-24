@@ -163,12 +163,12 @@ export function agentRuntimeWakeTarget(
 ): { readonly operationId: string; readonly expectedJournalRevision: number } | undefined;
 
 export function agentRuntimeRepairTarget(
-  value: unknown,
+  value: unknown, stage?: "repair_required" | "admitted",
 ): { readonly operationId: string; readonly expectedJournalRevision: number } | undefined;
 
-export function parseAgentRuntimeRepairIntent(
+export function parseAgentRuntimeIntent(
   value: unknown,
-  required: { readonly agentId: string; readonly operationId: string; readonly expectedJournalRevision: number },
+  required: { readonly agentId: string; readonly stage: "repair_required" | "admitted"; readonly operationId: string; readonly expectedJournalRevision: number },
 ): { readonly sourceSelectionRevision: number; readonly sourceInteractionProfile: RuntimeInteractionProfile } | undefined;
 
 export type AgentRuntimeChangeOutcome = "under_way" | "repair_required" | "completed" | "not_changed" | "unknown";

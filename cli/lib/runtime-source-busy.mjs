@@ -285,7 +285,7 @@ export async function retryWhileSourceBusy(attempt, {
  * become idle while this process waits for it. */
 export function callerIsSource(observation, environment = process.env) {
   const claim = callerClaim(environment);
-  if (claim?.agentId) return claim.agentId === observation?.receipt?.agentId;
+  if (claim?.agentId) return claim.agentId === (observation?.receipt?.agentId ?? observation?.agentId);
   const session = claim?.session && agentRuntimeTerminalSession(observation);
   return Boolean(session && session.sessionId === claim.session.sessionId &&
     session.workspaceId === claim.session.workspaceId);

@@ -3880,3 +3880,126 @@ async fn launch_account_cloud_reads_the_candidates_own_trust_without_preparing_i
     trust(&candidate);
     assert_eq!(alternative().await.unwrap().reference_id(), Some("home"));
 }
+
+#[tokio::test]
+async fn only_a_persons_switch_replaces_an_admitted_account_and_replays_once() {
+    use agent_runtime_transition_apply::{apply, apply_recovery_locked};
+    let (_root, mut state, runtime, agent_id) =
+        recovery_pool_fixture(&["home", "work"], &[], |_, _| false).await;
+    let source = state
+        .store
+        .agent_runtime_selection(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let binding = state
+        .store
+        .agent_interaction_for_agent(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let accounts = state
+        .store
+        .provider_recovery_policy(&source.provider_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .accounts;
+    let (operation_id, idempotency_key) = agent_runtime_transition_identity("to-home").unwrap();
+    let admitted = state
+        .store
+        .admit_agent_runtime_transition(&AgentRuntimeTransitionIntentV1 {
+            schema_version: 1,
+            operation_id: operation_id.clone(),
+            idempotency_key,
+            source,
+            source_authority: AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding },
+            source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+            provider_conversation_ref: dure_app::AgentProviderConversationPlanV1::resume(
+                "conversation-retained",
+            )
+            .unwrap(),
+            target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+            target_execution_profile: accounts[0].execution_profile(),
+            target_launch_selection: None,
+            workspace_move: None,
+            requested_at_ms: now_ms().unwrap(),
+            pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
+            target_provider_id: None,
+        })
+        .await
+        .unwrap();
+    let switch = |target| {
+        serde_json::from_value::<agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1>(
+            json!({
+                "schemaVersion": 1, "agentId": agent_id, "expectedSourceRevision": 1,
+                "targetInteractionProfile": "structured_protocol", "targetExecutionProfile": target,
+            }),
+        )
+        .unwrap()
+    };
+    let work = switch(accounts[1].execution_profile());
+    assert_eq!(
+        apply_recovery_locked(&state, "automatic", work.clone(), false)
+            .await
+            .unwrap_err()
+            .code,
+        "agent_runtime_transition_conflict"
+    );
+    let missing = switch(AgentExecutionProfileV1::CredentialReference {
+        reference_id: "missing".into(),
+        credential_generation: Some("generation".into()),
+    });
+    assert_eq!(
+        apply(&state, "missing", missing).await.unwrap_err().code,
+        "provider_credential_profile_unavailable"
+    );
+    assert_eq!(
+        state
+            .store
+            .active_agent_runtime_transition(&agent_id)
+            .await
+            .unwrap(),
+        Some(admitted)
+    );
+    assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
+
+    let receipt = apply(&state, "to-work", work.clone()).await.unwrap();
+    let reopened = SqliteDomainStore::open(state.store.database_path())
+        .await
+        .unwrap();
+    Arc::get_mut(&mut state).unwrap().store = Arc::new(reopened);
+    let retired = state
+        .store
+        .agent_runtime_transition(&operation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(retired.state, AgentRuntimeTransitionStateV1::Superseded);
+    assert_eq!(retired.journal_revision, 2);
+    assert_eq!(
+        retired.superseded_by_operation_id,
+        Some(agent_runtime_transition_identity("to-work").unwrap().0)
+    );
+    assert_eq!(
+        apply(&state, "to-home", switch(accounts[0].execution_profile()))
+            .await
+            .unwrap_err()
+            .code,
+        "agent_runtime_transition_superseded"
+    );
+    assert_eq!(apply(&state, "to-work", work).await.unwrap(), receipt);
+    assert_eq!(
+        state
+            .store
+            .agent_runtime_selection(&agent_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .execution_profile,
+        accounts[1].execution_profile()
+    );
+    assert_eq!(runtime.stops.load(Ordering::SeqCst), 1);
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
+}

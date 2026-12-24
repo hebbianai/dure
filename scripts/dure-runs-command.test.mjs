@@ -1153,6 +1153,47 @@ describe("Run account switching", () => {
     return { ...f, profile, opts: { rest: ["switch-account", f.entry.name], account: "work" } };
   }
 
+  it.each(["native_cli", "structured_protocol"])("previews and confirms a new account over an admitted %s switch", async (mode) => {
+    const f = accountFixture("claude", "local", mode);
+    const pending = { schemaVersion: 1, state: "transitioning", agentId: f.entry.agentId,
+      projectionContext: f.runtime.projectionContext, operationId: "pending-home", stage: "admitted", journalRevision: 1,
+      providerConversationRef: "conversation-1", targetInteractionProfile: mode,
+      targetExecutionProfile: { kind: "credential_reference", reference_id: "home", credential_generation: "gen-home" } };
+    const launch = { model: null, effort: null, permissionMode: "default" };
+    const intent = { ...pending, state: "admitted", sourceSelectionRevision: 1, sourceInteractionProfile: mode,
+      sourceExecutionProfile: { kind: "provider_default" }, sourceLaunchSelection: launch, targetLaunchSelection: launch };
+    const answer = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (profile, request) => {
+      if (request.operation === "agent_runtime.projection.inspect") return { result: pending };
+      if (request.operation === "agent_runtime.repair_intent.inspect.v1") {
+        expect(request.body).toEqual({ schemaVersion: 1, agentId: f.entry.agentId,
+          operationId: "pending-home", expectedJournalRevision: 1 });
+        return { result: intent };
+      }
+      return answer(profile, request);
+    });
+    const preview = await collectRunsCommand(f);
+    expect(preview.accountSwitch).toMatchObject({ state: "preview", source: "running", conversationId: "conversation-1" });
+    expect(formatRunsCommand(preview)).toContain("This replaces the pending switch to home.");
+    expect(operations(f)).not.toContain("agent_runtime.transition");
+    const confirm = () => collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
+    intent.operationId = "another";
+    expect((await confirm()).ok).toBe(false);
+    expect(operations(f)).not.toContain("agent_runtime.transition");
+    intent.operationId = pending.operationId;
+    intent.targetLaunchSelection = { ...launch, model: "different" };
+    expect((await confirm()).ok).toBe(false);
+    intent.targetLaunchSelection = launch;
+    expect(await collectRunsCommand({ ...f, environment: { DURE_AGENT_ID: f.entry.agentId },
+      opts: { ...f.opts, confirmRestart: true, whenIdle: true } }))
+      .toMatchObject({ ok: false, error: { code: "account_switch_waits_for_itself" } });
+    expect((await confirm()).accountSwitch).toMatchObject({ state: "completed", account: "work" });
+    const changes = f.requestBackend.mock.calls.filter(([, r]) => r.operation === "agent_runtime.transition");
+    expect(changes).toHaveLength(1);
+    expect(changes[0][1].body).toMatchObject({ expectedSourceRevision: 1, targetInteractionProfile: mode,
+      targetExecutionProfile: { reference_id: "work", credential_generation: "generation-2" } });
+  });
+
   it("tells a Terminal switch to an account no agent has run on to read the new session before sending", async () => {
     const notice = (f) => "The new session may open on a one-time provider notice; " +
       `check it with dure read ${f.entry.name} before sending.`;

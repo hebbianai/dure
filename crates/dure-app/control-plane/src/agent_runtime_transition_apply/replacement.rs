@@ -41,6 +41,15 @@ pub(super) async fn admit_replacement(
     .await?;
     account_conversations::admit_stopped(state, &successor_intent, body.share_conversations)
         .await?;
+    supersede(state, current, successor_intent, None).await
+}
+
+pub(super) async fn supersede(
+    state: &ServiceState,
+    current: &AgentRuntimeTransitionRecordV1,
+    successor_intent: AgentRuntimeTransitionIntentV1,
+    prepared: Option<Box<PreparedProviderCredentialLaunchV1>>,
+) -> Result<AdmissionOutcome, crate::BackendDispatchError> {
     let authorization = state
         .store
         .supersede_agent_runtime_transition(&AgentRuntimeTransitionSupersedeRequestV1 {
@@ -51,11 +60,21 @@ pub(super) async fn admit_replacement(
             successor_intent,
         })
         .await
-        .map_err(repair_store_error)?;
+        .map_err(|error| match current.state {
+            AgentRuntimeTransitionStateV1::Admitted => {
+                crate::BackendDispatchError::from(store_error(error))
+            }
+            _ => repair_store_error(error),
+        })?;
     super::release_unused_handoffs(state, Some(&current.intent.source.agent_id)).await;
-    let (AgentRuntimeTransitionEffectAuthorizationV1::Authorized(successor)
-    | AgentRuntimeTransitionEffectAuthorizationV1::Replayed(successor)) = authorization;
-    Ok(AdmissionOutcome::Transition(Box::new(successor), None))
+    Ok(match authorization {
+        AgentRuntimeTransitionEffectAuthorizationV1::Authorized(successor) => {
+            AdmissionOutcome::Transition(Box::new(successor), prepared)
+        }
+        AgentRuntimeTransitionEffectAuthorizationV1::Replayed(successor) => {
+            AdmissionOutcome::Replayed(Box::new(successor))
+        }
+    })
 }
 
 /// `target_provider_id` names another provider the successor moves to,
