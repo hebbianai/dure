@@ -85,6 +85,7 @@ if [ "$mode" = deterministic ]; then
     DURE_HMUX_RUNTIME_BIN="$hmux_runtime" \
       cargo test --locked --manifest-path crates/dure-app/Cargo.toml \
         --package dure-control-plane \
+        --profile dev \
         --test claude_structured_runtime_scale_hmux \
         "$claude_test" -- --ignored --exact --nocapture
   fi
@@ -113,6 +114,7 @@ if [ "$provider" != codex ]; then
     DURE_SCALE_CLAUDE_CONFIG_DIR="$DURE_SCALE_CLAUDE_CONFIG_DIR" \
       cargo test --locked --manifest-path crates/dure-app/Cargo.toml \
         --package dure-control-plane \
+        --profile dev \
         --test claude_structured_runtime_scale_hmux \
         "$claude_test" -- --ignored --exact --nocapture
 fi

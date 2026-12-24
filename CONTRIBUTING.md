@@ -205,8 +205,11 @@ Each Rust workspace has its own `Cargo.toml`: [hmux/](hmux/),
 other directory in [crates/](crates/). Name the workspace and the package:
 
 ```sh
-cargo test --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane <test name>
+cargo test --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --lib <test name>
+cargo test --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --profile dev --test default_checkpoint <test name>
 ```
+
+The second starts real backends, so it [builds them optimized](#checks-and-review).
 
 `pnpm verify:push:desktop` needs an Apple Silicon Mac. The Hmux tests that link
 the terminal core run there and [on Linux x86_64](#hmux-tests-on-linux).
@@ -1004,7 +1007,9 @@ the code that differs on macOS, the test guardian's fault matrix and the lints;
 app for macOS too. `app:verify`
 checks the generated extension contracts and formats, lints and tests the
 `crates/dure-app` workspace and its provider driver; CI runs the lints and the
-tests, in five parts, side by side.
+tests, in six parts, side by side. A test that starts a real backend, or measures
+its size, runs with `--profile dev`, which optimizes the backend as `cargo build`
+does; a plain `cargo test` leaves it unoptimized and much larger.
 `verify:push:desktop` stages the Hmux runtime sidecar, then tests and lints the
 desktop crate in `src-tauri`; CI tests it on a Mac with stand-ins for the Hmux
 programs and lints it on Linux. `verify:push:hmux-core` and `verify:push:desktop`
