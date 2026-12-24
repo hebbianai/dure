@@ -20,8 +20,9 @@
 //
 // The Mac jobs hold no token that can change the repository's Actions, so they
 // delete no copy. The workflow's Linux job deletes a part's older copies once
-// that part has taken in a copy, or found none to restore, and the part saves
-// about an hour later. A copy that could not be restored stays.
+// that part has taken in the week's newest copy, or found none to restore, and
+// the part saves about an hour later. A copy for tonight's exact dependencies
+// stays, and is not saved again; so does a copy that could not be restored.
 // The merge queue's cleanup (`removeReplacedCopies` in lib/main-caches.mjs)
 // also removes a copy that a newer one of the same week replaced; both keep a
 // part's newest copy. A missing or unreadable copy, or a lookup that fails,
@@ -379,10 +380,12 @@ export async function run(
     }
   } else if (command === "adopt") {
     // After the restore step: what it found, if anything, goes into the target.
-    // `done` lets the Linux job delete the part's older copies: once a copy is
-    // taken in, or there was none to restore. actions/cache answers a download
-    // that failed with a warning and no match, so a copy that the week had and
-    // that was not restored stays.
+    // `done` lets the Linux job delete the part's older copies: once the
+    // week's newest copy is taken in, or there was none to restore. A copy for
+    // tonight's exact dependencies stays, since tonight's would take its key
+    // and its room (#3630). actions/cache answers a download that failed with
+    // a warning and no match, so a copy that the week had and that was not
+    // restored stays too.
     let done = false;
     try {
       if (state.clean) {
@@ -390,10 +393,9 @@ export async function run(
         done = true;
       } else if (environment.MATCHED_KEY) {
         moveContents(staging, leasedTarget(environment));
-        record({
-          used: environment.CACHE_HIT === "true" ? "Used the copy for these exact dependencies" : "Used the week's newest copy; cargo rebuilt what changed since",
-        });
-        done = true;
+        const exact = environment.CACHE_HIT === "true";
+        record({ used: exact ? "Used the copy for these exact dependencies" : "Used the week's newest copy; cargo rebuilt what changed since" });
+        done = !exact;
       } else {
         remove(staging);
         record({
