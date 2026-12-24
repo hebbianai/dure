@@ -205,8 +205,11 @@ Each Rust workspace has its own `Cargo.toml`: [hmux/](hmux/),
 other directory in [crates/](crates/). Name the workspace and the package:
 
 ```sh
-cargo test --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane <test name>
+cargo test --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --lib <test name>
+cargo test --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --profile dev --test default_checkpoint <test name>
 ```
+
+The second starts real backends, so it [builds them optimized](#checks-and-review).
 
 `pnpm verify:push:desktop` needs an Apple Silicon Mac. The Hmux tests that link
 the terminal core run there and [on Linux x86_64](#hmux-tests-on-linux).

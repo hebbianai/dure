@@ -1259,7 +1259,7 @@ describe("public CI workflow wiring", () => {
     const cargoTest = "cargo test --locked --manifest-path crates/dure-app/Cargo.toml";
     // A program that starts or measures a real backend builds the optimized one of
     // `cargo build` (#3787); only the library tests, which start none, are too large
-    // to optimize. Each command names the whole workspace, so that no crate compiles twice.
+    // to optimize. Each command names the whole workspace, so that no other crate compiles twice.
     const everyTest = `${cargoTest} --workspace`;
     const hubTests = `${cargoTest} -p dure-provider-transcript --features hub`;
     expect(packageScripts["app:test"].split(" && ")).toEqual([
