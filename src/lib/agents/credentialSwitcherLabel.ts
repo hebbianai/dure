@@ -88,10 +88,16 @@ export function credentialSwitcherLabel({
 				: target
 					? t("agents.account.switchAfterTurn", { name: target })
 					: restingDescription;
+	// Another pick replaces the switch that waits (#3827): the menu says so.
+	const waitsOn = underWay ? (failureDescription ?? pendingError) : undefined;
 	return {
 		state,
 		description,
-		header: !switching && failureDescription ? failureDescription : description,
+		header: waitsOn
+			? t("agents.accountSwitch.underWayOrChoose", { sentence: waitsOn })
+			: !switching && failureDescription
+				? failureDescription
+				: description,
 		status,
 		account: status
 			? undefined

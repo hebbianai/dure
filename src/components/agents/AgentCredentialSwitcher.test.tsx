@@ -73,7 +73,8 @@ describe("AgentCredentialSwitcher", () => {
 		);
 		expect(marked("Work")).not.toBeNull();
 		expect(marked("Home")).toBeNull();
-		expect(screen.getAllByText(sentence).length).toBeGreaterThan(0);
+		const header = t("agents.accountSwitch.underWayOrChoose", { sentence });
+		expect(screen.getByText(header)).toBeTruthy();
 		// Once the agent runs on Work, the switch has finished: nothing waits.
 		view.rerender(
 			<AgentCredentialSwitcher
@@ -83,7 +84,7 @@ describe("AgentCredentialSwitcher", () => {
 			/>,
 		);
 		expect(marked("Work")).toBeNull();
-		expect(screen.queryByText(sentence)).toBeNull();
+		expect(screen.queryByText(header)).toBeNull();
 		// Any other failure marks nothing.
 		view.rerender(
 			<AgentCredentialSwitcher {...props} failure="provider unavailable" />,

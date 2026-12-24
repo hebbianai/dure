@@ -512,6 +512,7 @@ export const agents: Record<string, string> = {
 	"agents.accountSwitch.moreEntries": "另外 {count} 项",
 	"agents.accountSwitch.targetCheck": "账户“{account}”在代理运行的位置无法使用，因此未做任何更改。{check}",
 	"agents.accountSwitch.underWay": "切换到账户“{account}”的操作正在进行中。{pending}",
+	"agents.accountSwitch.underWayOrChoose": "{sentence}或者选择其他账户。",
 	"agents.accountSwitch.unchanged": "{reason}未做任何更改。",
 	"agents.accountSwitch.stopped": "{reason}代理已停止。恢复后，它会回到之前的账户。",
 	"agents.accountSharing.oldFolders": "登录信息和项目权限仍留在各自的账户中。旧文件夹保持原样：",

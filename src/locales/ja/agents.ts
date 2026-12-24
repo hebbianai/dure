@@ -512,6 +512,7 @@ export const agents: Record<string, string> = {
 	"agents.accountSwitch.moreEntries": "ほか {count} 件",
 	"agents.accountSwitch.targetCheck": "アカウント「{account}」はエージェントが動いている場所で使えないため、何も変更していません。{check}",
 	"agents.accountSwitch.underWay": "アカウント「{account}」への切り替えは進行中です。{pending}",
+	"agents.accountSwitch.underWayOrChoose": "{sentence}または、別のアカウントを選んでください。",
 	"agents.accountSwitch.unchanged": "{reason}何も変更していません。",
 	"agents.accountSwitch.stopped": "{reason}エージェントは停止しました。再開すると、以前のアカウントで戻ります。",
 	"agents.accountSharing.oldFolders": "サインイン情報とプロジェクトの権限は各アカウントに残ります。以前のフォルダもそのまま残ります:",

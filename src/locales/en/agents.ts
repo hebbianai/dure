@@ -511,6 +511,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.accountSwitch.moreEntries": "{count} more",
 	"agents.accountSwitch.targetCheck": "The account “{account}” can't be used where the agent runs, so nothing was changed. {check}",
 	"agents.accountSwitch.underWay": "The switch to “{account}” is under way. {pending}",
+	"agents.accountSwitch.underWayOrChoose": "{sentence} Or choose another account.",
 	"agents.accountSwitch.unchanged": "{reason} Nothing was changed.",
 	"agents.accountSwitch.stopped": "{reason} The agent has stopped. Resume brings it back on its previous account.",
 	"agents.accountSharing.oldFolders": "Sign-ins and project permissions stay with their accounts. Old folders stay as they were:",

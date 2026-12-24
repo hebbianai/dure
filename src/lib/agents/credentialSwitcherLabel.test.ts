@@ -116,7 +116,7 @@ describe("credentialSwitcherLabel", () => {
 		).toMatchObject({
 			state: "pending",
 			description: sentence,
-			header: sentence,
+			header: t("agents.accountSwitch.underWayOrChoose", { sentence }),
 			status: undefined,
 			account: "Personal",
 			scheduled: true,
@@ -136,7 +136,7 @@ describe("credentialSwitcherLabel", () => {
 		).toMatchObject({
 			state: "pending",
 			description: sentence,
-			header: sentence,
+			header: t("agents.accountSwitch.underWayOrChoose", { sentence }),
 			status: undefined,
 			account: "→ Work",
 			scheduled: true,
