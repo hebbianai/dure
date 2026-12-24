@@ -485,6 +485,8 @@ fn run() -> Result<()> {
                 // Only advertise where the gate can queue the full input bound.
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 hmux_runtime_contract::MANAGED_CREATE_PRIVATE_INPUT_CAPABILITY,
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                hmux_runtime_contract::MANAGED_CREATE_PRIVATE_INPUT_FILE_CAPABILITY,
                 hmux_host::local_protocol::AGENT_PROGRESS_CAPABILITY,
                 hmux_host::local_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY,
                 hmux_runtime_contract::STANDALONE_REQUEST_BOUND_CREATE_CAPABILITY,
