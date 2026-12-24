@@ -9,6 +9,7 @@ import {
 } from "@/lib/agents/accountSwitchFailure";
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
 import { listOf, t } from "@/lib/i18n";
+import { DureAgentRuntimeChangeRefusal } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
@@ -216,6 +217,56 @@ describe("why an account switch did not happen (#2046)", () => {
 				),
 			),
 		).toBeUndefined();
+		expect(inspect).not.toHaveBeenCalled();
+	});
+
+	it("names the check of the new account's folder its login failed, and what fixes it (#2662)", async () => {
+		const UNAVAILABLE = "provider_credential_profile_unavailable";
+		const refusedBefore = (message: string, details?: Record<string, unknown>) =>
+			new DureAgentRuntimeChangeRefusal(
+				new DureBackendRequestError(
+					UNAVAILABLE,
+					message,
+					{ kind: "operation", disposition: "retry_same" },
+					details,
+				),
+			);
+		// The app names the account the switch was to move to: "work" is Work.
+		const said = (check: string) =>
+			t("agents.accountSwitch.targetCheck", {
+				account: "Work",
+				check: t(`agents.accountCheck.${check}`),
+			});
+		// The backend names the check beside the code, with the check's own
+		// message or the code alone.
+		for (const [message, check, words] of [
+			[UNAVAILABLE, "credential_file_untrusted", "signInFile"],
+			[UNAVAILABLE, "provider_account_login_exposed", "loginExposed"],
+			[
+				"credential_overlay_unwritable: write the new file: No space left on device",
+				"credential_overlay_unwritable",
+				"unwritable",
+			],
+		] as const) {
+			const refused = refusedBefore(message, { reasonCheck: check });
+			const failure = await word(refused);
+			expect(accountSwitchFailureSentence(failure), check).toBe(said(words));
+			expect(String(failure), check).not.toContain(check);
+			// Whether another try may get past it stays the backend's.
+			expect(failure, check).toMatchObject({ refusal: refused });
+		}
+		// The folder's own entries keep their words, and a check this app
+		// doesn't word, or none, reads as before.
+		const own = refusedBefore(
+			"credential_overlay_wrong_type: the account folder has its own skills where Dure links the shared ones from the provider's home; move them out of the folder and try again",
+			{ reasonCheck: "credential_overlay_wrong_type" },
+		);
+		expect(await word(own)).toBe(own);
+		for (const details of [{ reasonCheck: "credential_v9" }, undefined]) {
+			expect(await sentence(refusedBefore(UNAVAILABLE, details))).toBe(
+				unchanged(t("agents.chat.runtimeRepair.signInCause")),
+			);
+		}
 		expect(inspect).not.toHaveBeenCalled();
 	});
 

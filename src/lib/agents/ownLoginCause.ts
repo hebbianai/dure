@@ -58,6 +58,13 @@ function wordedCheck(failure: string, check: unknown): string | undefined {
 	return known && CHECKS.has(known) ? known : undefined;
 }
 
+/** What a failed check `check` of an account's folder means and what fixes
+ * it, when it is one this app words, whoever's account it is. */
+export function accountCheckWords(check: unknown): string | undefined {
+	const words = CHECKS.get(preparationCheck(check) ?? "");
+	return words && t(words);
+}
+
 /** Why a stop kept the session, when it was the session's own login: the
  * stop needed it and could not use it, so the session runs on as it was.
  * Undefined for any other refusal or reason, a busy one included. */

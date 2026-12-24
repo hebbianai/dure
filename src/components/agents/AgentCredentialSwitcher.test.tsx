@@ -349,6 +349,37 @@ describe("AgentCredentialSwitcher", () => {
 		expect(trigger.getAttribute("data-credential-state")).toBe("error");
 	});
 
+	it("opens its menu on the failure's own sentence, which the trigger above names a failed switch (#2662)", async () => {
+		render(
+			<AgentCredentialSwitcher
+				provider="codex"
+				accounts={[]}
+				followsGlobal={false}
+				accountBusy={false}
+				disabled={false}
+				disabledTitle=""
+				failure="provider unavailable"
+				onSwitch={vi.fn()}
+				onApplyNow={vi.fn()}
+				onCancel={vi.fn()}
+				onManageAccounts={vi.fn()}
+			/>,
+		);
+		const failed = t("agents.account.switchFailed");
+		const trigger = screen.getByRole("button", {
+			name: `${failed}: provider unavailable`,
+		});
+		expect(trigger.textContent).toContain(failed);
+		fireEvent.pointerDown(trigger, {
+			button: 0,
+			ctrlKey: false,
+			pointerType: "mouse",
+		});
+		const menu = await screen.findByRole("menu");
+		expect(menu.textContent).toContain("provider unavailable");
+		expect(menu.textContent).not.toContain(failed);
+	});
+
 	it.each([false, true])(
 		"shows actionable conversation recovery in the menu (deferred: %s)",
 		async (deferred) => {

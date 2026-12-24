@@ -154,7 +154,7 @@ export function AgentCredentialSwitcher({
 			header={
 				label.state !== "ready" ? (
 					<DropdownMenuLabel className="whitespace-normal text-xs text-muted-foreground">
-						{label.description}
+						{label.header}
 					</DropdownMenuLabel>
 				) : (
 					// Why the accounts below can't be chosen, before anyone tries.

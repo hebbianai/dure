@@ -11,8 +11,11 @@ type CredentialSwitcherState =
 /** What a pane's account trigger says about its switch, in one place. */
 export interface CredentialSwitcherLabel {
 	state: CredentialSwitcherState;
-	/** Full sentence: the accessible name, tooltip and menu header. */
+	/** Full sentence: the accessible name and tooltip. */
 	description: string;
+	/** The open menu's header: the sentence without the "Account switch
+	 * failed" the trigger right above it already says (#2662). */
+	header: string;
 	/** Visible words that never fold: only a running or failed switch. */
 	status?: string;
 	/** The account the trigger shows, "→ Work" while a switch waits. Absent
@@ -61,17 +64,19 @@ export function credentialSwitcherLabel({
 		: state === "error"
 			? t("agents.account.switchFailed")
 			: undefined;
+	const description = switching
+		? t("agents.account.switchInProgress")
+		: failureDescription
+			? `${t("agents.account.switchFailed")}: ${failureDescription}`
+			: pendingError
+				? t("agents.account.scheduleSwitchFailed", { error: pendingError })
+				: target
+					? t("agents.account.switchAfterTurn", { name: target })
+					: restingDescription;
 	return {
 		state,
-		description: switching
-			? t("agents.account.switchInProgress")
-			: failureDescription
-				? `${t("agents.account.switchFailed")}: ${failureDescription}`
-				: pendingError
-					? t("agents.account.scheduleSwitchFailed", { error: pendingError })
-					: target
-						? t("agents.account.switchAfterTurn", { name: target })
-						: restingDescription,
+		description,
+		header: !switching && failureDescription ? failureDescription : description,
 		status,
 		account: status
 			? undefined
