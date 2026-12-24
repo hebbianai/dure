@@ -1,10 +1,11 @@
 import { expect, test } from "vitest";
 import { AGENT_BUSY_REASONS } from "../cli/lib/contracts/agent-busy-reasons.mjs";
 import {
-  AGENT_LOGIN_FAILURES, OWN_LOGIN_REFUSALS, OWN_LOGIN_WORDS, PREPARATION_CHECK_WORDS, RESUME_LOGIN_REFUSALS,
-  clearsBySwitchingAgain, ownLoginFailure, ownLoginWords, preparationCheck, resumeLoginFailure,
+  AGENT_LOGIN_FAILURES, OWN_LOGIN_REFUSALS, OWN_LOGIN_WORDS, PENDING_CHECK_WORDS, PREPARATION_CHECK_WORDS,
+  RESUME_LOGIN_REFUSALS, clearsBySwitchingAgain, ownLoginFailure, ownLoginWords, pendingLoginWords, preparationCheck,
+  resumeLoginFailure,
 } from "../cli/lib/contracts/agent-login-failures.mjs";
-import { withOwnLoginGuidance, withSourceBusyGuidance } from "../cli/lib/runtime-source-busy.mjs";
+import { ownLoginPending, withOwnLoginGuidance, withSourceBusyGuidance } from "../cli/lib/runtime-source-busy.mjs";
 
 // The backend keeps a session whose own login failed with these reason
 // codes. Rust's `login_failure_codes_are_the_clients_list` reads the same
@@ -94,5 +95,29 @@ test("a check of the account's folder words what fixes it, never where", () => {
     expect(preparationCheck(other), String(other)).toBeUndefined();
     expect(ownLoginWords("managed_provider_credential_unavailable", other), String(other))
       .toBe(OWN_LOGIN_WORDS.managed_provider_credential_unavailable);
+  }
+});
+
+// A change the backend already admitted names the check its new login
+// failed as `pendingCheck`: the same closed list, worded as what the change
+// waits on, which it finishes by itself (#2662).
+test("a check an admitted change waits on words the fix in place, never a retry", () => {
+  expect(Object.keys(PENDING_CHECK_WORDS)).toEqual(Object.keys(PREPARATION_CHECK_WORDS));
+  for (const [check, words] of Object.entries(PENDING_CHECK_WORDS)) {
+    expect(words, check).toMatch(/^[a-z].+\.$/u);
+    // Signing in again is a fix in place; doing the change again is not.
+    expect(words, check).not.toMatch(/[/~]|try|nothing|remove|add|different name|(switch|move|run|change|command) again/iu);
+    expect(pendingLoginWords("managed_provider_credential_unavailable", check), check).toBe(words);
+    expect(ownLoginPending({ code: "backend_transport_remote_error",
+      remoteCode: "provider_credential_profile_unavailable", pendingCheck: check }), check).toBe(words);
+    // `reasonCheck` is a refusal before admission, not this.
+    expect(ownLoginPending({ remoteCode: "provider_credential_profile_unavailable", reasonCheck: check }), check)
+      .toBeUndefined();
+  }
+  for (const failure of AGENT_LOGIN_FAILURES.filter((failure) => failure !== "managed_provider_credential_unavailable")) {
+    expect(pendingLoginWords(failure, "credential_file_untrusted"), failure).toBeUndefined();
+  }
+  for (const other of ["provider_account_login_v9", "toString", "", undefined, 7]) {
+    expect(pendingLoginWords("managed_provider_credential_unavailable", other), String(other)).toBeUndefined();
   }
 });

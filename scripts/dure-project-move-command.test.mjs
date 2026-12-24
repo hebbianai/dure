@@ -312,6 +312,31 @@ describe("conversation project move command", () => {
     expect(text).toContain("Status: dure runs show worker");
     expect(text).not.toContain("--move-plan");
   });
+  it("says what an admitted move waits on when the backend names its login's check (#2662)", async () => {
+    // A retry of a move the backend already admitted names the check its
+    // login failed as the one the move waits on, beside the registry's code.
+    const waiting = (pendingCheck) => new BackendTransportError("backend_transport_remote_error", { details: {
+      code: "provider_credential_profile_unavailable", pendingCheck } });
+    const { result } = await applyAnswered(waiting("credential_overlay_wrong_type"), transitioning("move-1", "admitted"));
+    expect(result).toMatchObject({ ok: false, state: "waiting", execution: "admitted",
+      error: { pendingCheck: "credential_overlay_wrong_type" } });
+    expect(result.error.message).toBe("The move to /new is under way. It finishes once the account folder's own " +
+      "files, folders or links where Dure shares the provider's are moved out of it.");
+    // The backend names the check only for a move it admitted, so a read
+    // that failed takes its word; a read that shows another change doesn't.
+    const unread = await applyAnswered(waiting("credential_overlay_wrong_type"), undefined);
+    expect(unread.result).toMatchObject({ ok: false, state: "waiting", execution: "admitted" });
+    expect(unread.result.error.message).toBe(result.error.message);
+    expect(unread.text).not.toContain("run the same command again");
+    const other = await applyAnswered(waiting("credential_overlay_wrong_type"), transitioning("move-2", "admitted"));
+    expect(other.result).toMatchObject({ ok: false, state: "unconfirmed", execution: "unconfirmed" });
+    // A check this client doesn't word reads as before.
+    for (const pendingCheck of ["provider_account_login_v9", "toString"]) {
+      const unknown = await applyAnswered(waiting(pendingCheck), transitioning("move-1", "admitted"));
+      expect(unknown.result.error.message, pendingCheck)
+        .toContain("The move is under way: Dure finishes it on its own once that is resolved.");
+    }
+  });
   it.each([
     ["parked for repair", transitioning("move-1", "repair_required"), "repair_required",
       "Resume in the source folder: dure runs resume worker --confirm-restart"],

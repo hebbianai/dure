@@ -5,5 +5,7 @@ export declare function ownLoginFailure(code: unknown): string | undefined;
 export declare function resumeLoginFailure(reasonCode: unknown): string | undefined;
 export declare function clearsBySwitchingAgain(failure: unknown): boolean;
 export declare const PREPARATION_CHECK_WORDS: Readonly<Record<string, string>>;
+export declare const PENDING_CHECK_WORDS: Readonly<Record<string, string>>;
+export declare function pendingLoginWords(failure: unknown, check: unknown): string | undefined;
 export declare function ownLoginWords(failure: unknown, check: unknown): string | undefined;
 export declare function preparationCheck(check: unknown): string | undefined;
