@@ -584,6 +584,27 @@ pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
     result
 }
 
+/// Holds the start gate and `generation` for this process, which decided to
+/// start while the backend `current` was in place. Before it has the lock,
+/// another process of this generation may take that place and end, which frees
+/// the lock for a start that nothing needs any more. Refused here, that start
+/// lets go of it at once (#3831).
+fn take_generation(
+    root: &Path,
+    generation: &str,
+    current: Option<&str>,
+) -> Result<(File, File), ControlPlaneError> {
+    let starting = start_gate::start(root)?;
+    let lock = generation_lock::acquire(root, generation)?;
+    let now = read_descriptor(&root.join("control-plane.json"))?;
+    if now.map(|descriptor| descriptor.generation).as_deref() != current {
+        return Err(ControlPlaneError::Invalid(
+            "control-plane descriptor generation conflicts",
+        ));
+    }
+    Ok((starting, lock))
+}
+
 pub async fn prepare_with_agent_conversation_runtimes(
     options: ServeOptions,
     agent_conversation_runtimes: Arc<agent_conversation_api::AgentConversationRuntimeRegistry>,
@@ -663,8 +684,13 @@ pub async fn prepare_with_agent_conversation_runtimes(
         assert_owner_regular_file(&intent_directory.join(format!("{source}.json")))?;
     }
 
-    let starting = start_gate::start(&root)?;
-    let generation_lock = generation_lock::acquire(&root, &generation)?;
+    let (starting, generation_lock) = take_generation(
+        &root,
+        &generation,
+        current_descriptor
+            .as_ref()
+            .map(|current| current.generation.as_str()),
+    )?;
     // It serves again, so how an earlier process of it was ended is no longer
     // what makes way for the next backend.
     previous_backend::forget_ended(&root, &generation);
@@ -1220,7 +1246,7 @@ mod tests {
         let candidate = candidate_descriptor_path(&root, own);
         write_descriptor(&canonical_path, &a).unwrap();
         let staged = || write_descriptor(&candidate, &b).unwrap();
-        let ends = |late| replacement::ends_unused(&root, source, own, late);
+        let ends = |late| replacement::ends_unused(&root, source, &b, late);
 
         staged();
         write_replacement_intent(&root, &a, &b);
@@ -1244,6 +1270,11 @@ mod tests {
         // In its place it stays, however late, until another one is there.
         write_descriptor(&canonical_path, &b).unwrap();
         assert_eq!(ends(true), None);
+        // Not when what is there is an earlier process of its generation, which
+        // ended just before the switch to it (#3831).
+        write_descriptor(&canonical_path, &descriptor(&root, own, Some(source), 4)).unwrap();
+        let switched = "an earlier process of it was switched to".to_owned();
+        assert_eq!(ends(false), Some(switched));
         write_descriptor(&canonical_path, &c).unwrap();
         assert_eq!(ends(false), Some(overtaken));
     }
@@ -1344,6 +1375,44 @@ mod tests {
         activate_staged(options).unwrap();
         assert_eq!(read_descriptor(&canonical_path).unwrap(), Some(target));
         assert!(generation_lock::released(&root, source_generation));
+    }
+
+    // A second start of a staged backend is still on its way when the first
+    // one takes the place of its source and ends (#3831).
+    #[test]
+    fn a_start_decided_before_its_generation_was_switched_to_lets_go_of_the_lock() {
+        let home = tempfile::tempdir().unwrap();
+        let backend_root = ensure_backend_root(home.path()).unwrap();
+        let root = backend_root.durable().to_path_buf();
+        let canonical_path = root.join("control-plane.json");
+        let generations = ["a", "b"].map(|name| format!("local-v1-{}", name.repeat(32)));
+        let [source, target] = generations.each_ref().map(String::as_str);
+        write_descriptor(&canonical_path, &descriptor(&root, source, None, 1)).unwrap();
+        let (_starting, first) = take_generation(&root, target, Some(source)).unwrap();
+        assert!(matches!(
+            take_generation(&root, target, Some(source)),
+            Err(ControlPlaneError::GenerationRunning)
+        ));
+
+        let switched = descriptor(&root, target, Some(source), 2);
+        write_descriptor(&canonical_path, &switched).unwrap();
+        drop(first);
+        // A process that another test starts may hold the freed lock on for a
+        // moment, so only that answer is asked again.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let late = loop {
+            match take_generation(&root, target, Some(source)) {
+                Err(ControlPlaneError::GenerationRunning) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                late => break late,
+            }
+        };
+        assert!(matches!(late, Err(ControlPlaneError::Invalid(_))));
+        while !generation_lock::released(&root, target) {
+            assert!(Instant::now() < deadline, "the late start keeps the lock");
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     #[test]
