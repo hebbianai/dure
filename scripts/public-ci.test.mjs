@@ -1256,16 +1256,30 @@ describe("public CI workflow wiring", () => {
     // The whole gate is the lints and every test. Every test, a new one included, runs
     // in one part: the first has every package but the control plane.
     expect(packageScripts["app:verify"]).toBe("pnpm app:verify:lints && pnpm app:test");
-    const [everyTest, hubTests] = packageScripts["app:test"].split(" && ");
+    const cargoTest = "cargo test --locked --manifest-path crates/dure-app/Cargo.toml";
+    // A program that starts or measures a real backend builds the optimized one of
+    // `cargo build` (#3787); only the library tests, which start none, are too large
+    // to optimize. Each command names the whole workspace, so that no crate compiles twice.
+    const everyTest = `${cargoTest} --workspace`;
+    const hubTests = `${cargoTest} -p dure-provider-transcript --features hub`;
+    expect(packageScripts["app:test"].split(" && ")).toEqual([
+      `${everyTest} --lib`,
+      `${everyTest} --profile dev --bins --test '*'`,
+      `${everyTest} --profile dev --doc`,
+      hubTests,
+    ]);
     // It links no control plane, whose size limit is what the members are optimized for,
     // and unoptimized they compile in a third of the time.
     const unoptimized = "--config profile.dev.opt-level=0";
     expect(packageScripts["app:verify:tests"]).toBe(
       `${everyTest} --exclude dure-control-plane ${unoptimized} && ${hubTests} ${unoptimized}`,
     );
-    // The second has each of its programs but the one whose name starts with a d.
-    const plane = everyTest.replace("--workspace", "-p dure-control-plane");
-    expect(packageScripts["app:verify:control-plane"]).toBe(`${plane} --lib --bins --test '[!d]*' && ${plane} --doc`);
+    // The second has the control plane's library tests. Another has each of its programs but
+    // the one whose name starts with a d.
+    const plane = `${cargoTest} -p dure-control-plane`;
+    expect(packageScripts["app:verify:control-plane"]).toBe(`${plane} --lib`);
+    const programsAndDocs = `${plane} --profile dev --bins --test '[!d]*' && ${plane} --profile dev --doc && `;
+    expect(packageScripts["app:verify:backend-replacement"].startsWith(programsAndDocs)).toBe(true);
     // Cargo takes tests/<name>.rs and tests/<name>/main.rs as programs, and what a manifest names.
     const controlPlane = resolve(repositoryRoot, "crates/dure-app/control-plane");
     const programs = readdirSync(join(controlPlane, "tests"), { withFileTypes: true })
@@ -1274,9 +1288,12 @@ describe("public CI workflow wiring", () => {
     expect(programs.filter((name) => name.startsWith("d"))).toEqual(["default_checkpoint.rs"]);
     expect(readFileSync(join(controlPlane, "Cargo.toml"), "utf8")).not.toMatch(/^\s*(?:\[\[test\]\]|autotests\b)/m);
     // Of that one, a part skips exactly the names that the other two select.
-    const backends = `${plane} --test default_checkpoint --`;
-    const selected = ["backend-replacement", "backend-links"].map((part) => packageScripts[`app:verify:${part}`].slice(`${backends} `.length));
-    expect(packageScripts["app:verify:backend-replacement"]).toBe(`${backends} ${selected[0]}`);
+    const backends = `${plane} --profile dev --test default_checkpoint --`;
+    const selected = [
+      packageScripts["app:verify:backend-replacement"].slice(programsAndDocs.length),
+      packageScripts["app:verify:backend-links"],
+    ].map((command) => command.slice(`${backends} `.length));
+    expect(packageScripts["app:verify:backend-replacement"]).toBe(`${programsAndDocs}${backends} ${selected[0]}`);
     expect(packageScripts["app:verify:backend-links"]).toBe(`${backends} ${selected[1]}`);
     expect(packageScripts["app:verify:backends"]).toBe(`${backends} ${selected.map((name) => `--skip ${name}`).join(" ")}`);
     const backendTests = readFileSync(resolve(repositoryRoot, "crates/dure-app/control-plane/tests/default_checkpoint.rs"), "utf8");

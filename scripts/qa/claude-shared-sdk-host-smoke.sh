@@ -60,6 +60,7 @@ DURE_HMUX_RUNTIME_BIN="$hmux_runtime" \
 DURE_NODE_BIN="$node_bin" \
   cargo test --locked --manifest-path crates/dure-app/Cargo.toml \
     --package dure-control-plane \
+    --profile dev \
     --test claude_process_relay_hmux \
     native_claude_relay_stays_inside_one_exact_hmux_generation \
     -- --ignored --exact --nocapture
@@ -68,6 +69,7 @@ DURE_HMUX_RUNTIME_BIN="$hmux_runtime" \
 DURE_NODE_BIN="$node_bin" \
   cargo test --locked --manifest-path crates/dure-app/Cargo.toml \
     --package dure-control-plane \
+    --profile dev \
     --test claude_structured_runtime_hmux \
     reconnect:: \
     -- --ignored --nocapture
