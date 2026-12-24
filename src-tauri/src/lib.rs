@@ -60,9 +60,7 @@ mod hardware_profile;
 mod hmux;
 mod hmux_exact_termination;
 mod hmux_input_contract;
-// 통합 시험이 진짜 TLS 소켓 위에서 붙는 과정을 검사한다. 가짜 스트림으로는
-// 인증서가 rustls 가 받는 모양인지, 프레임이 TLS 레코드 경계를 넘는지 알 수 없다.
-pub mod hub;
+mod hub;
 mod hmux_diagnostics;
 mod pane_recovery_diagnostics;
 mod webview_diagnostics;
