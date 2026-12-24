@@ -8,11 +8,10 @@
 //! was given a single key for it: whoever answers holds [`OneMachine::key`].
 //! Nothing the server says or sends is asked for that.
 
-use super::operation_capability::declared_form;
 use super::{
-    app_root, coordinator_error, parse_response, request_id, required_capabilities,
-    selected_profile, serialize_request, DureBackendTransportError, DureBackendTransportState,
-    PersistentConnection, RuntimeConfig, SelectedProfile, SupportedOperation,
+    app_root, coordinator_error, parse_response, request_id, selected_profile, serialize_request,
+    DureBackendTransportError, DureBackendTransportState, PersistentConnection, RuntimeConfig,
+    SelectedProfile, SupportedOperation,
 };
 use dure_backend_client::pinned_keys::PinnedKey;
 use dure_backend_client::{pinned_keys_of, run_script_pinned_to, ssh_references};
@@ -134,13 +133,7 @@ impl OneMachine {
         deadline: Instant,
     ) -> Result<Value, DureBackendTransportError> {
         let operation = SupportedOperation::parse(operation, &body)?;
-        let required = required_capabilities(
-            &self.selected,
-            declared_form(
-                operation.capability,
-                &self.selected.profile.expected.capabilities,
-            ),
-        )?;
+        let required = operation.required(&self.selected, &body)?;
         let id = request_id()?;
         let request =
             serialize_request(&self.selected, &id, operation.name, &body, &required, None)?;

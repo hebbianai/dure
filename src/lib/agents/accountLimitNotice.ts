@@ -1,3 +1,4 @@
+import type { AccountLimit } from "../../../cli/lib/contracts/launch-account.mjs";
 import { sentences, t } from "@/lib/i18n";
 import type { LimitNotice } from "@/lib/ipc/dureAgentNotices";
 import { momentLabel } from "@/lib/ui/moment";
@@ -5,7 +6,7 @@ import { momentLabel } from "@/lib/ui/moment";
 /** The same login and window in New and in a notice about stopped agents. */
 export function accountLimitMessage(
 	selected: string,
-	{ window, scope, resetsAtMs }: { window: LimitNotice["window"]; scope?: string; resetsAtMs: number },
+	{ window, scope, resetsAtMs }: AccountLimit,
 ): string {
 	const limit =
 		window === "5h"

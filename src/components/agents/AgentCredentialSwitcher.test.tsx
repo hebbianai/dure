@@ -14,6 +14,30 @@ import { beginManagedCredentialSwitchTransition } from "@/lib/sessions/managed/m
 afterEach(cleanup);
 
 describe("AgentCredentialSwitcher", () => {
+	it("runs a launch suggestion through the menu switch only while it still applies", () => {
+		const work = { id: "work", name: "Work" };
+		const home = { id: "home", name: "Home" };
+		const props = {
+			provider: "codex" as const, accounts: [work, home], currentAccount: work,
+			suggestion: { from: work.id, ...home },
+			followsGlobal: false, accountBusy: false, disabled: false,
+			disabledTitle: "Pane account", onSwitch: vi.fn(), onApplyNow: vi.fn(), onCancel: vi.fn(),
+		};
+		const view = render(<AgentCredentialSwitcher {...props} disabled />);
+		const button = () => screen.getByRole("button", {
+			name: t("work.new.switchAccount", { account: home.name }),
+		});
+		fireEvent.click(button());
+		expect(props.onSwitch).not.toHaveBeenCalled();
+		view.rerender(<AgentCredentialSwitcher {...props} />);
+		fireEvent.click(button());
+		expect(props.onSwitch).toHaveBeenCalledExactlyOnceWith(home.id);
+		view.rerender(<AgentCredentialSwitcher {...props} currentAccount={home} />);
+		expect(screen.queryByRole("button")).toBeNull();
+		view.rerender(<AgentCredentialSwitcher {...props} accounts={[work]} />);
+		expect(screen.queryByRole("button")).toBeNull();
+	});
+
 	it("announces both an immediate request and an automatic replacement without waiting for a hover", () => {
 		const props = {
 			agentId: "agent-feedback",

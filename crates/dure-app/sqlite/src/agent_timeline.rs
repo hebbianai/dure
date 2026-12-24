@@ -23,6 +23,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::{Row, SqliteConnection, SqlitePool};
 
+use crate::agent_queue::{DirectInput, ensure_direct_input_order_on};
 use crate::agent_runtime_close::{ensure_open_on, ensure_runtime_binding_write_on};
 use crate::error::{corrupt_identifier, corrupt_row, map_sqlx, serialization, storage};
 use crate::records::agent_from_row;
@@ -2951,6 +2952,7 @@ pub(crate) async fn record_turn_intent(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| map_sqlx("record_agent_turn_intent", error))?;
+    ensure_direct_input_order_on(&mut connection, intent, DirectInput::Start).await?;
     let result = record_turn_intent_on(&mut connection, intent).await?;
     if result.newly_prepared {
         crate::agent_person_inputs::record_on(&mut connection, intent, origin).await?;
@@ -3052,6 +3054,7 @@ pub(crate) async fn record_steer_intent(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| map_sqlx("record_agent_steer_intent", error))?;
+    ensure_direct_input_order_on(&mut connection, intent, DirectInput::Steer(origin)).await?;
     let result = record_steer_intent_with_policy_on(&mut connection, intent, notice, false).await?;
     if result.newly_prepared {
         crate::agent_person_inputs::record_on(&mut connection, intent, origin).await?;

@@ -719,15 +719,25 @@ fn create_or_require_owned_directory(
         }
     }
     let canonical = require_owned_real_directory(path, label)?;
-    std::fs::set_permissions(&canonical, std::fs::Permissions::from_mode(mode)).map_err(
-        |error| {
-            typed_error(
-                "credential_directory_create_failed",
-                format!("secure {label}: {error}"),
-            )
-        },
-    )?;
+    restrict_mode(&canonical, mode).map_err(|error| {
+        typed_error(
+            "credential_directory_create_failed",
+            format!("secure {label}: {error}"),
+        )
+    })?;
     Ok(canonical)
+}
+
+/// Give `path` the mode `mode` unless it has it. Setting the mode a file
+/// already has still changes its attributes, and a running provider that
+/// watches its home takes that for a change: Codex reports its skills changed
+/// and redraws an idle screen, so a move or a switch no longer finds the Agent
+/// as it was previewed (#2662).
+fn restrict_mode(path: &Path, mode: u32) -> std::io::Result<()> {
+    if std::fs::metadata(path)?.permissions().mode() & 0o7777 == mode {
+        return Ok(());
+    }
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
 }
 
 fn validate_legacy_app_root_alias(home: &Path) -> Result<Option<PathBuf>, String> {
@@ -1113,14 +1123,12 @@ fn lock_profile(account_root: &Path, profile_name: &str) -> Result<ProfileLock, 
             ));
         }
     }
-    std::fs::set_permissions(&lock_directory, std::fs::Permissions::from_mode(0o700)).map_err(
-        |error| {
-            typed_error(
-                "credential_overlay_io",
-                format!("secure lock root: {error}"),
-            )
-        },
-    )?;
+    restrict_mode(&lock_directory, 0o700).map_err(|error| {
+        typed_error(
+            "credential_overlay_io",
+            format!("secure lock root: {error}"),
+        )
+    })?;
     let lock_path = lock_directory.join(format!("{profile_name}.lock"));
     if let Ok(metadata) = std::fs::symlink_metadata(&lock_path) {
         if !metadata.is_file() || metadata.file_type().is_symlink() {
@@ -1155,13 +1163,15 @@ fn lock_profile(account_root: &Path, profile_name: &str) -> Result<ProfileLock, 
             "profile lock must be a regular file owned by the current user",
         ));
     }
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))
-        .map_err(|error| {
-            typed_error(
-                "credential_overlay_io",
-                format!("secure profile lock: {error}"),
-            )
-        })?;
+    if lock_metadata.permissions().mode() & 0o7777 != 0o600 {
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|error| {
+                typed_error(
+                    "credential_overlay_io",
+                    format!("secure profile lock: {error}"),
+                )
+            })?;
+    }
     file.lock_exclusive().map_err(|error| {
         typed_error(
             "credential_overlay_lock_failed",
@@ -1740,14 +1750,12 @@ fn prepare_reviewed_overlay(
         })?,
         "account root",
     )?;
-    std::fs::set_permissions(&account_root, std::fs::Permissions::from_mode(0o700)).map_err(
-        |error| {
-            typed_error(
-                "credential_overlay_io",
-                format!("secure account root: {error}"),
-            )
-        },
-    )?;
+    restrict_mode(&account_root, 0o700).map_err(|error| {
+        typed_error(
+            "credential_overlay_io",
+            format!("secure account root: {error}"),
+        )
+    })?;
     let account_directory = require_owned_real_directory(account_directory, "profile directory")?;
     let profile_name = account_directory
         .file_name()
@@ -1761,14 +1769,12 @@ fn prepare_reviewed_overlay(
     let _lock = lock_profile(&account_root, profile_name)?;
 
     let entries = overlay_topology::SharedEntries::inspect(home, &account_directory, policy)?;
-    std::fs::set_permissions(&account_directory, std::fs::Permissions::from_mode(0o700)).map_err(
-        |error| {
-            typed_error(
-                "credential_overlay_io",
-                format!("secure profile directory: {error}"),
-            )
-        },
-    )?;
+    restrict_mode(&account_directory, 0o700).map_err(|error| {
+        typed_error(
+            "credential_overlay_io",
+            format!("secure profile directory: {error}"),
+        )
+    })?;
     let credential = account_directory.join(policy.credential_file_name);
     match std::fs::symlink_metadata(&credential) {
         Ok(metadata) => {
@@ -1785,14 +1791,15 @@ fn prepare_reviewed_overlay(
                     ),
                 ));
             }
-            std::fs::set_permissions(&credential, std::fs::Permissions::from_mode(0o600)).map_err(
-                |error| {
-                    typed_error(
-                        "credential_overlay_io",
-                        format!("secure credential file: {error}"),
-                    )
-                },
-            )?;
+            if metadata.permissions().mode() & 0o7777 != 0o600 {
+                std::fs::set_permissions(&credential, std::fs::Permissions::from_mode(0o600))
+                    .map_err(|error| {
+                        typed_error(
+                            "credential_overlay_io",
+                            format!("secure credential file: {error}"),
+                        )
+                    })?;
+            }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => {

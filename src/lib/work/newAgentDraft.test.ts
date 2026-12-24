@@ -23,6 +23,10 @@ describe("New agent draft", () => {
 		expect(changeNewAgentChoices(current, { name: "review" }).cloud).toEqual(
 			current.cloud,
 		);
+		const initial = { ...current, accountChoice: "app_selected" as const };
+		expect(changeNewAgentChoices(initial, { name: "review" }).accountChoice).toBe("app_selected");
+		expect(changeNewAgentChoices(initial, { accountId: initial.accountId }).accountChoice).toBe("fixed");
+		expect(changeNewAgentChoices(initial, { accountId: "two" }).accountChoice).toBe("fixed");
 		for (const patch of [{ projectId: "two" }, { folderPath: "/other" }]) {
 			expect(changeNewAgentChoices(current, patch).cloud).toEqual({
 				kind: "cloud",

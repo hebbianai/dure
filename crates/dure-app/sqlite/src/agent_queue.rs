@@ -329,6 +329,42 @@ pub(crate) async fn settle_for_selection_on(
     }
 }
 
+pub(crate) enum DirectInput {
+    Start,
+    Steer(Option<AgentInputOriginV1>),
+}
+
+/// A new client input waits behind earlier inputs eligible for the same
+/// delivery. A person's follow-up may still join a running turn ahead of
+/// background work. Replays always return the original effect.
+pub(crate) async fn ensure_direct_input_order_on(
+    connection: &mut SqliteConnection,
+    intent: &AgentStartTurnIntentV1,
+    delivery: DirectInput,
+) -> Result<(), DomainStoreErrorV1> {
+    let session = &intent.interaction_session_id;
+    let waiting = match delivery {
+        DirectInput::Start => has_pending_on(connection, session).await?,
+        DirectInput::Steer(origin) => {
+            let person = origin == Some(AgentInputOriginV1::Person);
+            crate::agent_queued_steer::next_on(connection, session, person)
+                .await?
+                .is_some()
+        }
+    };
+    if waiting
+        && turn_effect_on(connection, session, &intent.client_message_id)
+            .await?
+            .is_none()
+    {
+        return Err(conflict(
+            &intent.client_message_id,
+            "earlier input is waiting in the conversation queue",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) async fn ensure_not_queued_on(
     connection: &mut SqliteConnection,
     intent: &AgentStartTurnIntentV1,
@@ -439,6 +475,14 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                     receipt.intent =
                         crate::child_result_notices::as_it_reads_on(&mut tx, receipt.intent)
                             .await?;
+                } else if receipt.state == AgentQueuedTurnStateV1::Dispatched
+                    && let Some(effect) = turn_effect_on(&mut tx, session, message).await?
+                    && effect.state == dure_app::AgentTurnEffectStateV1::Accepted
+                {
+                    // A queued steer joins an existing turn. Only inspection
+                    // follows its confirmed turn. Keep the stored admission
+                    // intact for retries under the original idempotency key.
+                    receipt.intent.turn_id = effect.intent.turn_id;
                 }
                 Some(AgentInputReceiptV1::Queued { receipt })
             } else {

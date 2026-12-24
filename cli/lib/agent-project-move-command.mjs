@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { readAgentRuntimeChangeOutcome } from "./agent-runtime-command.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
-import { agentProjectMoveChange, endsAgentProjectMovePlan, isAgentProjectMovePlan, isAgentProjectMoveReceipt } from "./contracts/agent-project-move.mjs";
+import { agentProjectMoveChange, agentProjectMoveRefusal, endsAgentProjectMovePlan, isAgentProjectMovePlan,
+  isAgentProjectMoveReceipt } from "./contracts/agent-project-move.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { runtimeRepairCommand } from "./managed-rehost-preview.mjs";
 import { namedMessage, runCommandLine, sentence, withAgentId } from "./run-reference.mjs";
@@ -14,6 +15,33 @@ const NOTHING_MOVED = "Nothing was stopped or moved.";
  * destination. */
 const STALE_PLAN = "The session or the destination changed since this move was previewed, so the plan no longer " +
   "matches them. Nothing was stopped or moved. Preview the move again.";
+
+/** A move the backend can't make, by the contract's closed list: its cause,
+ * that nothing was stopped or moved, then what to do (#2662). An Agent ID in them reads as the person's
+ * selector (`namedMessage`). */
+const CANNOT_MOVE = {
+  already_there: () => "The agent is already in that project, so nothing was stopped or moved.",
+  project_not_registered: ({ projectId, backend }) => "That project isn't registered on this backend, so nothing " +
+    `was stopped or moved. Register its folder there with dure projects register ${projectId} --path ` +
+    `<absolute-path> --backend ${backend.profile.id}, then preview the move again.`,
+  history_unavailable: () => "Dure can't find this conversation's saved history, so nothing was stopped or " +
+    "moved. If it's new, move it once it has answered.",
+  kind_unsupported: () => "This kind of conversation can't move to another project yet, so nothing was stopped " +
+    "or moved. Start a new agent there instead.",
+  version_unsupported: () => "Dure could not verify a safe provider version, so nothing was stopped or moved. " +
+    "Claude Terminal project moves currently require Claude Code 2.1.223–2.1.284; newer versions may attach a " +
+    "background session in its original folder.",
+  source_changing: ({ agentId }) => "The agent's session is changing, stopping, waiting to be resumed, or " +
+    "being removed, so nothing was stopped or moved. See where it stands with dure runs show " +
+    `${agentId}, then preview the move again.`,
+};
+const cannotMoveReason = (failure, move) =>
+  CANNOT_MOVE[agentProjectMoveRefusal(failure.remoteCode ?? failure.code)]?.(move);
+
+/** A new preview of the same move, the next step after an answer that ends
+ * its plan or names why it can't be made. */
+const previewAgain = ({ agentId, projectId }, backend) =>
+  ["runs", "move", agentId, "--project", projectId, "--backend", backend.profile.id, "--json"];
 
 /** An apply the backend refused before anything stopped with an answer that
  * ended its plan, in words; undefined for any other failure, whose outcome
@@ -37,9 +65,13 @@ async function checkedApply(prepared, failure, { backend, requestBackend }) {
   });
   const reason = ownLoginReason(failure) ?? sentence(failure.message);
   if (outcome === "not_changed") {
+    // A cause the move can't be made for is fixed, if at all, outside this
+    // plan: a new preview follows. Nothing was admitted for it to repeat.
+    const cannot = cannotMoveReason(failure, { ...prepared, backend });
     return { ...prepared, ok: false, state: "refused", execution: "refused",
       error: { ...failure, message: ownLoginReason(failure)
-        ? withOwnLoginGuidance(failure, NOTHING_MOVED).message : `${reason} ${NOTHING_MOVED}` } };
+        ? withOwnLoginGuidance(failure, NOTHING_MOVED).message : cannot ?? `${reason} ${NOTHING_MOVED}` },
+      ...(cannot ? { continuation: { preview: previewAgain(prepared, backend) } } : {}) };
   }
   // Only a login that comes back lets an admitted move finish by itself.
   if (outcome === "under_way" && ownLoginComesBack(failure)) {
@@ -105,21 +137,23 @@ export async function collectAgentProjectMove({ agentId, projectId, projectSelec
     const failure = backendRequestFailure(error, backend.profile);
     // Refused before any plan was sent.
     if (!prepared) {
+      const reason = cannotMoveReason(failure, { ...base, backend });
       return { ...base, ok: false, state: "refused",
-        error: withOwnLoginGuidance(withSourceBusyGuidance(failure, undefined, undefined, "retry", NOTHING_MOVED),
-          NOTHING_MOVED) };
+        error: reason ? { ...failure, message: reason }
+          : withOwnLoginGuidance(withSourceBusyGuidance(failure, undefined, undefined, "retry", NOTHING_MOVED),
+            NOTHING_MOVED) };
     }
     const refused = refusedApply(failure, prepared.plan.source);
     if (!refused) return checkedApply(prepared, failure, { backend, requestBackend });
     return { ...prepared, ok: false, state: "refused", execution: "refused", error: refused,
-      continuation: { preview: ["runs", "move", agentId, "--project", projectId, "--backend", backend.profile.id, "--json"] } };
+      continuation: { preview: previewAgain(prepared, backend) } };
   }
 }
 
-/** What to run next: after an answer that ended the plan, a new preview;
- * after a refusal that changed nothing, the same plan, unless its login stays
- * old; while the move is under way, nothing; while the outcome may be
- * unknown, the exact plan. */
+/** What to run next: after an answer that ended the plan or named why the
+ * move can't be made, a new preview; after another refusal that changed
+ * nothing, the same plan, unless its login stays old; while the move is under
+ * way, nothing; while the outcome may be unknown, the exact plan. */
 function nextSteps(report, reference) {
   const { continuation } = report;
   // The Agent as the person selects it again, and its project as text names it.

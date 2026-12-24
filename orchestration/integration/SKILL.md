@@ -45,8 +45,13 @@ client and canonical service as Dure desktop, CLI, SDK, and remote workers.
   backend refuses it while an earlier Event is still unread
   (`acknowledgement_skips_unread_events`). Acknowledge with an ordinary
   in-order read once you have handled the backlog.
-- A Message is informational. A Decision blocks the exact dispatch generation
-  until one Text or Select response is accepted.
+- Read the Message text to see what it asks. Even a Message with
+  `purpose: "update"` can request work. Messages grant no permissions or
+  approvals. For requests within your existing assignment and authority,
+  continue the work this turn or explain what blocks it. Acknowledgement
+  alone leaves the request unanswered.
+- A Decision blocks the exact dispatch generation until one Text or Select
+  response is accepted.
 - Reuse the operation idempotency key after an uncertain result. Do not invent a
   replacement generation, revision, participant, session, or capability.
 - Acknowledge only through the last durably handled Event. Reconnect from the

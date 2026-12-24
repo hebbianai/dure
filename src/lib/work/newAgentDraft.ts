@@ -1,3 +1,5 @@
+import type { AccountChoice } from "../../../cli/lib/contracts/launch-account.mjs";
+import type { LaunchAccountNotice } from "./launchAccountNotice";
 import type { TeamDraftFile } from "@/lib/team/teamModel";
 import type { CloudPlace } from "./cloudPlace";
 import type { Provider } from "@/types";
@@ -53,6 +55,8 @@ export interface NewAgentChoices {
 	cloud?: CloudPlace;
 	provider: Provider;
 	accountId: string | null;
+	/** Only an initial app selection may move. An older saved pick stays fixed. */
+	accountChoice?: AccountChoice;
 	model: string | null;
 	effort: string | null;
 	permission: LaunchPermissionSelection;
@@ -97,6 +101,9 @@ export function changeNewAgentChoices(
 				? { cloud: { kind: "cloud" as const } }
 				: {}),
 		...patch,
+		...(patch.accountId !== undefined || moved || providerChanged
+			? { accountChoice: "fixed" as const }
+			: {}),
 	};
 }
 
@@ -116,4 +123,5 @@ export interface StartedNewAgent {
 	conversation: string;
 	seq: number;
 	place: string;
+	accountNotice?: LaunchAccountNotice;
 }

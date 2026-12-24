@@ -18,10 +18,10 @@ afterEach(() => {
 });
 
 /** A Chat agent's conversation on a backend without the app, and a clock. */
-function conversation({ answers, running } = {}) {
+function conversation({ running, ...backend } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "dure-chat-track-"));
   homes.push(home);
-  const f = sendBackend({ answers, timeline: { rows: [], activeTurn: running ?? null } });
+  const f = sendBackend({ ...backend, timeline: { rows: [], activeTurn: running ?? null } });
   const clock = { now: 1_000 };
   return { f, clock, environment: { DURE_HOME: home }, now: () => clock.now };
 }
@@ -88,6 +88,60 @@ describe("dure wait --message on a tracked Chat input", () => {
     expect(await wait()).toMatchObject({ observation: { state: "reached" } });
     c.clock.now += PROMPT_HOLD_SETTLE_MS;
     expect(await wait()).toMatchObject({ observation: { state: "taken_up" } });
+  });
+
+  async function queuedSteer() {
+    const c = conversation({ delivers: true, queues: "" });
+    const { input, tracking } = await trackedSend(c);
+    const id = input.receipt.inputId;
+    const earlier = { turnId: "turn-earlier", clientMessageId: "prompt-earlier" };
+    c.f.timeline.activeTurn = earlier;
+    append(c.f, { ...earlier, body: { type: "lifecycle", state: "turn_started" } });
+    const { receipt } = c.f.inputs.get(id);
+    receipt.state = "dispatched";
+    append(c.f, { turnId: earlier.turnId, clientMessageId: id, body: { type: "message", role: "user", markdown: "hello" } });
+    return { c, tracking, earlier, receipt, id };
+  }
+
+  it.each([true, false])("tracks a queued steer in the earlier input's turn (held: %s)", async (held) => {
+    const { c, tracking, earlier, receipt, id } = await queuedSteer();
+    const wait = waiter(c, tracking);
+    c.clock.now += PROMPT_HOLD_SETTLE_MS;
+    expect(await wait()).toMatchObject({ observation: { state: "reaching" } });
+    c.clock.now += PROMPT_HOLD_SETTLE_MS;
+    expect(await wait()).toMatchObject({ observation: { state: "reaching" } });
+    receipt.intent.turnId = earlier.turnId;
+    if (held) append(c.f, promptState(id, earlier.turnId, "waiting"));
+    expect(await wait()).toMatchObject({ exitCode: 124,
+      observation: { state: held ? "held" : "reached", turnId: earlier.turnId } });
+    c.clock.now += PROMPT_HOLD_SETTLE_MS;
+    expect(await wait()).toMatchObject({ observation: { state: held ? "held" : "taken_up", turnId: earlier.turnId } });
+    append(c.f, turnEnded(earlier.clientMessageId, "turn_completed"));
+    c.f.timeline.activeTurn = null;
+    expect(await waiter(c, tracking)()).toMatchObject({ observation: held
+      ? { state: "turn_ended", turnEnd: "turn_completed" } : { state: "taken_up" } });
+  });
+
+  it.each(["queued", "dispatched"])("follows a fallback already %s during inspection of a refused steer", async (state) => {
+    const { c, tracking, earlier } = await queuedSteer();
+    append(c.f, turnEnded(earlier.clientMessageId, "turn_completed"));
+    c.f.timeline.activeTurn = null;
+    const request = c.f.requestBackend;
+    c.f.requestBackend = async (...args) => {
+      const answer = await request(...args);
+      const clientMessageId = tracking.messageIds.queued;
+      if (!c.f.inputs.has(clientMessageId)) {
+        c.f.inputs.set(clientMessageId, { kind: "queued", receipt: {
+          state, intent: { turnId: "fallback", clientMessageId },
+        } });
+        if (state === "dispatched") append(c.f, turnEnded(clientMessageId, "turn_completed"));
+      }
+      return answer;
+    };
+    const wait = waiter(c, tracking);
+    expect(await wait()).toMatchObject({ exitCode: 124, observation: { state: "reaching" } });
+    expect(await wait()).toMatchObject({ observation: { state: state === "queued" ? "queued" : "taken_up",
+      inputId: tracking.messageIds.queued } });
   });
 
   it("follows a queued message into the turn the queue starts for it", async () => {

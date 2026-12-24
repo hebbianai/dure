@@ -1,0 +1,83 @@
+import type { AccountNotice } from "../../../cli/lib/contracts/launch-account.mjs";
+import {
+	accountChoiceLabel,
+	appAccountChoices,
+	registryLoginChoices,
+} from "@/lib/agents/agentAccountChoices";
+import type { BackendLoginRegistry } from "@/lib/agents/backendLoginRegistry";
+import { sentences, t } from "@/lib/i18n";
+import { accountLimitMessage } from "@/lib/agents/accountLimitNotice";
+import type { AccountProfile, Provider } from "@/types";
+
+export interface LaunchAccountNotice {
+	notice: AccountNotice;
+	selected: string;
+	chosen: string;
+	suggestion?: { from: string; id: string; name: string };
+}
+
+/** Keep the names shown at launch. A local nickname never names a server login. */
+export function describeLaunchAccount(
+	notice: AccountNotice,
+	selected: string,
+	chosen: string,
+	provider: Provider,
+	accounts: readonly AccountProfile[],
+	registry?: BackendLoginRegistry,
+): LaunchAccountNotice {
+	const pool = registry
+		? registryLoginChoices(provider, registry, accounts)
+		: appAccountChoices(provider, accounts);
+	const { choiceOf } = pool;
+	// A local menu takes the app ID even when a recovery group names its alias.
+	const menuId = (id: string) =>
+		accounts.find((item) => item.provider === provider && choiceOf(item.id) === choiceOf(id))?.id ?? choiceOf(id);
+	const target = notice.reason === "limit" ? notice.alternative : undefined;
+	const ids = [selected, chosen, target];
+	const label = (id: string) => {
+		const row = pool.choices.find((item) => item.id === choiceOf(id));
+		if (!row) return id;
+		const name = accountChoiceLabel(row);
+		return (ids.includes(name) && name !== id) ||
+			pool.choices.some((other) => other !== row && accountChoiceLabel(other) === name)
+			? id : name;
+	};
+	return {
+		notice,
+		selected: label(selected),
+		chosen: label(chosen),
+		...(target ? {
+			suggestion: { from: menuId(chosen), id: menuId(target), name: label(target) },
+		} : {}),
+	};
+}
+
+export function launchAccountNote(account: LaunchAccountNotice, replied: boolean, expired: boolean) {
+	const { notice, selected, chosen, suggestion } = account;
+	if (expired) return { text: t("work.new.accountSwitched", { chosen }) };
+	return {
+		text: launchAccountMessage(account),
+		suggestion,
+		warning: !replied && notice.reason === "limit" && selected === chosen && !suggestion
+			? t("work.new.accountFirstReply")
+			: undefined,
+	};
+}
+
+function launchAccountMessage({
+	notice,
+	selected,
+	chosen,
+	suggestion,
+}: LaunchAccountNotice): string {
+	if (notice.reason === "planned")
+		return t("work.new.accountReplay", { chosen });
+	const why = accountLimitMessage(selected, notice.limit);
+	const outcome =
+		selected !== chosen
+			? t("work.new.accountSwitched", { chosen })
+			: suggestion
+				? t("work.new.accountAlternative", { chosen, alternative: suggestion.name })
+				: t("work.new.accountKept", { chosen });
+	return sentences([why, outcome]);
+}

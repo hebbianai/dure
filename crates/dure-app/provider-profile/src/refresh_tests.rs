@@ -66,6 +66,63 @@ fn repeated_profile_preparation_preserves_unchanged_spawn_files() {
 }
 
 #[test]
+fn repeated_profile_preparation_leaves_folder_attributes_alone() {
+    // Setting a mode a folder already has still changes its attributes, and
+    // a running provider that watches its home takes that for a change: Codex
+    // reports its skills changed and redraws an idle screen, so a move or a
+    // switch no longer finds the Agent as it previewed it (#2662).
+    for provider in ["codex", "claude"] {
+        let temporary = tempfile::tempdir().unwrap();
+        let home = temporary.path();
+        let policy = reviewed_overlay_policy(provider).unwrap();
+        let canonical = home.join(policy.canonical_directory_name);
+        let account_root = home.join(".dure/accounts");
+        let account = account_root.join(format!("{provider}-attributes"));
+        std::fs::create_dir_all(&canonical).unwrap();
+        std::fs::create_dir_all(&account).unwrap();
+        // Synthetic login file only; no real account or credential data.
+        let credential = account.join(policy.credential_file_name);
+        std::fs::write(&credential, b"{}").unwrap();
+        let prepare = || {
+            prepare_managed_provider_profile(
+                provider,
+                home.to_str().unwrap(),
+                Some("attributes"),
+                Some(account.to_str().unwrap()),
+            )
+            .unwrap()
+        };
+        prepare();
+        let locks = account_root.join(".overlay-locks");
+        let watched = [
+            canonical.clone(),
+            account_root.clone(),
+            account.clone(),
+            credential.clone(),
+            locks.clone(),
+            locks.join(format!("{provider}-attributes.lock")),
+        ];
+        let changed = |path: &std::path::Path| {
+            let metadata = std::fs::metadata(path).unwrap();
+            (metadata.ctime(), metadata.ctime_nsec())
+        };
+        let before: Vec<_> = watched.iter().map(|path| changed(path)).collect();
+        // Past the file system's timestamp step, so a change would show.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        prepare();
+        prepare();
+        for (path, previous) in watched.iter().zip(before) {
+            assert_eq!(
+                changed(path),
+                previous,
+                "{provider}: a repeated preparation changed the attributes of {}",
+                path.strip_prefix(home).unwrap().display()
+            );
+        }
+    }
+}
+
+#[test]
 fn changed_spawn_state_is_published_even_with_the_same_size_and_modification_time() {
     let temporary = tempfile::tempdir().unwrap();
     let source = temporary.path().join("source");

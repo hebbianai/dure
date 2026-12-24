@@ -37,6 +37,22 @@ pub(crate) const NEXT_PERSON_INPUT: &str = "SELECT queued.record_json FROM agent
           AND substr(queued.client_message_id, -7) = '-queued' AND failed.state = 'failed') \
     ORDER BY queued.queued_sequence LIMIT 1";
 
+pub(crate) async fn next_on(
+    connection: &mut SqliteConnection,
+    session: &AgentInteractionSessionIdV1,
+    person_only: bool,
+) -> Result<Option<String>, DomainStoreErrorV1> {
+    sqlx::query_scalar(if person_only {
+        NEXT_PERSON_INPUT
+    } else {
+        NEXT_INPUT
+    })
+    .bind(session.as_str())
+    .fetch_optional(connection)
+    .await
+    .map_err(|error| map_sqlx("prepare_queued_steer", error))
+}
+
 pub(crate) async fn prepare(
     pool: &SqlitePool,
     session: &AgentInteractionSessionIdV1,
@@ -56,15 +72,7 @@ pub(crate) async fn prepare(
             .await?;
     // A refused steer's second ID waits for a new turn instead of retrying
     // the same provider endlessly. Each claim takes at most one input.
-    let source: Option<String> = sqlx::query_scalar(if person_turn {
-        NEXT_PERSON_INPUT
-    } else {
-        NEXT_INPUT
-    })
-    .bind(session.as_str())
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|error| map_sqlx("prepare_queued_steer", error))?;
+    let source = next_on(&mut tx, session, person_turn).await?;
     let Some(source) = source else {
         return Ok(None);
     };

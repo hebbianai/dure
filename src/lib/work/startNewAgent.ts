@@ -1,3 +1,6 @@
+import { knownBackendLogins } from "@/lib/agents/backendLoginRegistry";
+import { ACCOUNT_CHOICE } from "../../../cli/lib/contracts/launch-account.mjs";
+import { describeLaunchAccount } from "./launchAccountNotice";
 import {
 	parseAgentExecutionProfileV1,
 	sameAgentExecutionProfileV1,
@@ -30,6 +33,7 @@ import {
 } from "@/lib/ipc/dureAgentRun";
 import { sameDureBackendRouteTarget } from "@/lib/ipc/dureBackendRoute";
 import {
+	acceptLaunchAccount,
 	readNewAgentAttempt,
 	keepNewAgentAttempt,
 	forgetNewAgentAttempt,
@@ -284,9 +288,7 @@ export const startNewAgent: StartNewAgent = async (request) => {
 		throw cause;
 	}
 	const retained = attempt;
-	await claimPlannedName(attempt.prepared);
-	const call = await createAgentStartClient()
-		.start(attempt.prepared.body, attempt.prepared.route)
+	const call = await sendStart(attempt)
 		.catch(async (cause: unknown) => {
 			if (
 				!previousUncertainty &&
@@ -371,25 +373,40 @@ async function folderAnswered(
 	}
 }
 
-/** The backend takes the agent a new one reports to for the one who named it.
- * A person did, and only a person changes that name, so it is recorded as
- * theirs once the start is planned and before it launches. A name that is kept
- * already stands. The start itself reports a refused plan. Where only this
- * can't be recorded, the agent runs under the name as one an agent gave. */
-async function claimPlannedName({ body, route }: PreparedNewAgent) {
-	const { name, parentClaim } = body;
-	if (!name || !parentClaim) return;
-	try {
-		const { result } = await createAgentStartClient().start(
-			{ ...body, prepareOnly: true },
-			route,
-		);
-		const agentId = asRecord(asRecord(result.receipt)?.plan)?.agentId;
-		if (typeof agentId === "string")
-			await setAgentName(route.profileId, { agentId, name, initial: true });
-	} catch {
-		// The start goes on, and reports what is wrong with it.
+/** One preview for both a person's typed name and the account decision.
+ * Only a missing capability proves that the backend never saw the preview. */
+async function sendStart(attempt: NewAgentAttempt): Promise<DureBackendResponse> {
+	const { prepared, request } = attempt;
+	const { body, route } = prepared;
+	const client = createAgentStartClient();
+	const choice = !request.cloud && !prepared.accountNotice &&
+		body.executionProfile?.kind === "credential_reference" && body.executionProfile.credential_generation
+		? request.accountChoice ?? "fixed" : undefined;
+	let preview: DureBackendResponse | undefined;
+	if (choice) {
+		try {
+			preview = await client.start({ ...body, prepareOnly: true, accountChoice: choice }, route);
+		} catch (cause) {
+			if (!dureBackendCapabilityMissing(cause, ACCOUNT_CHOICE)) throw cause;
+		}
+		if (preview) {
+			attempt.prepared = acceptLaunchAccount(prepared, preview.result, choice);
+			if (attempt.prepared.accountNotice) await keepNewAgentAttempt(attempt);
+		}
 	}
+	if (body.name && body.parentClaim) {
+		// Name attribution is optional. A refused name-only preview is
+		// reported by the start itself.
+		try {
+			preview ??= await client.start({ ...body, prepareOnly: true }, route);
+			const agentId = asRecord(asRecord(preview.result.receipt)?.plan)?.agentId;
+			if (typeof agentId === "string")
+				await setAgentName(route.profileId, { agentId, name: body.name, initial: true });
+		} catch {
+			// An older backend may not record who named the agent.
+		}
+	}
+	return client.start(attempt.prepared.body, route);
 }
 
 async function completeStart(
@@ -417,13 +434,12 @@ async function completeStart(
 		(planned?.idempotencyKey !== undefined &&
 			planned.idempotencyKey !== request.requestId) ||
 		!sameCloudPlace(planned?.worktree, request.cloud) ||
-		(request.cloud &&
+		((request.cloud || start.body.executionProfile?.kind === "credential_reference") &&
 			(planned?.providerId !== request.provider ||
 				!login ||
 				!start.body.executionProfile ||
-				!sameAgentExecutionProfileV1(login, start.body.executionProfile) ||
-				asRecord(plan?.launch)?.interactionProfile !==
-					"structured_protocol")) ||
+				!sameAgentExecutionProfileV1(login, start.body.executionProfile))) ||
+		(request.cloud && asRecord(plan?.launch)?.interactionProfile !== "structured_protocol") ||
 		!isDureDomainIdV1(plan?.agentId) ||
 		typeof planned?.agentName !== "string" ||
 		!planned.agentName.trim()
@@ -474,6 +490,12 @@ async function completeStart(
 	return {
 		requestId: request.requestId,
 		agentId: plan.agentId,
+		...(start.accountNotice && login?.kind === "credential_reference" && request.accountId
+			? { accountNotice: describeLaunchAccount(
+				start.accountNotice, request.accountId, login.reference_id,
+				request.provider, request.hostId ? [] : useStore.getState().accounts,
+				knownBackendLogins(start.route.profileId, request.provider),
+			) } : {}),
 		name: planned.agentName,
 		profile: start.route.profileId,
 		conversation: conversation.conversation,

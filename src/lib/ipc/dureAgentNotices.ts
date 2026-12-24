@@ -1,3 +1,4 @@
+import { type AccountLimit, validAccountLimit } from "../../../cli/lib/contracts/launch-account.mjs";
 import { t } from "@/lib/i18n";
 import {
 	DureBackendRequestError,
@@ -25,7 +26,7 @@ interface DureAgentNoticeSenderV1 {
 export interface LimitNotice {
 	readonly count: number;
 	readonly account: string;
-	readonly window: "weekly" | "5h" | "usage";
+	readonly window: AccountLimit["window"];
 	readonly scope?: { kind: "model" | "group"; name: string };
 	readonly resetsAtMs?: number;
 	readonly waiting?: number;
@@ -42,16 +43,15 @@ function validLimit(value: unknown, sender: DureAgentNoticeSenderV1): value is L
 	const limit = record(value);
 	if (!limit || !hasOnlyKeys(limit, ["count", "account", "window", "scope", "resetsAtMs", "waiting"])) return false;
 	const { count, window, account, resetsAtMs, waiting } = limit;
-	if (!positiveInteger(count) || count > 65535 || !displayName(account) ||
-		(count === 1 && (!displayName(sender.name) || (sender.project !== undefined && !displayName(sender.project)))) ||
-		(window !== "weekly" && window !== "5h" && window !== "usage")) return false;
+	if (!positiveInteger(count) || count > 65535 || !displayName(account)) return false;
+	if (count === 1 && (!displayName(sender.name) ||
+		(sender.project !== undefined && !displayName(sender.project)))) return false;
 	if (resetsAtMs === undefined) return window === "usage" && limit.scope === undefined && waiting === undefined;
-	if (!positiveInteger(resetsAtMs) || !Number.isFinite(new Date(resetsAtMs).getTime()) ||
-		(waiting !== undefined && (!nonNegativeInteger(waiting) || waiting > count))) return false;
+	if (waiting !== undefined && (!nonNegativeInteger(waiting) || waiting > count)) return false;
 	const scope = record(limit.scope);
-	return limit.scope === undefined || (!!scope && hasOnlyKeys(scope, ["kind", "name"]) &&
-		(scope.kind === "model" || scope.kind === "group") &&
-		typeof scope.name === "string" && /^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,63}$/u.test(scope.name));
+	if (limit.scope !== undefined && (!scope || !hasOnlyKeys(scope, ["kind", "name"]) ||
+		(scope.kind !== "model" && scope.kind !== "group") || typeof scope.name !== "string")) return false;
+	return validAccountLimit({ window, resetsAtMs, scope: scope?.name });
 }
 
 /** One notice (`dure notify`) the backend admitted, as this app is told it.
