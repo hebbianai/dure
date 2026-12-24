@@ -11,6 +11,8 @@ import type { PersonalCalls } from "@/lib/team/client/personalTeamClient";
 import type { FileCalls } from "@/lib/team/client/workspaceFiles";
 import { createDirectConversations, type DirectConversations } from "@/lib/team/direct/directConversations";
 import { READ_DEADLINE_MS } from "@/lib/work/conversationWait";
+import type { FailedStart } from "@/lib/work/failedStart";
+import { useFailedStarts } from "@/lib/work/failedStartStore";
 
 const held = vi.hoisted(() => ({ list: undefined as unknown }));
 vi.mock("@/lib/team/direct/appDirectConversations", () => ({ directConversations: () => held.list }));
@@ -290,6 +292,24 @@ describe("a conversation with an agent on a server", () => {
 		expect(screen.getByPlaceholderText(t("team.composer.placeholder", { name: "docs-site" }))).toBeTruthy();
 		// Only what a server is asked was asked of it.
 		expect(new Set(there.asked)).toEqual(new Set(["recent", "timeline"]));
+		stop();
+	});
+
+	it("has no box once the person didn't trust its agent's folder, and keeps its messages (#3460)", async () => {
+		const list = listOf(server());
+		const stop = list.watch();
+		await pass(2_000);
+		const row = rowOf(list);
+		show(row);
+		await pass(2_000);
+		const keep = (start?: Partial<FailedStart>) => act(() => useFailedStarts.getState().keep(row.key, start as FailedStart | undefined));
+		keep({ onlyRemove: true });
+		expect(box()).toBeTruthy();
+		keep({ onlyRemove: true, folderDeclined: true });
+		expect(box()).toBeNull();
+		expect(messages()).toHaveLength(1);
+		expect(screen.getByText(t("agents.startFailure.folderNotTrusted"))).toBeTruthy();
+		keep();
 		stop();
 	});
 

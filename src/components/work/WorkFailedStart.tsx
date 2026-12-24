@@ -75,7 +75,7 @@ export function WorkFailedStart({ row, name, line }: { row: WorkRow; name: strin
 								details={startStepDetails(step)}
 							/>
 						) : (
-							<span className="text-status-warn">
+							<span className={start.folderDeclined ? "text-muted-foreground" : "text-status-warn"}>
 								{t(
 									start.folderDeclined
 										? "agents.startFailure.folderNotTrusted"

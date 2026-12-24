@@ -710,15 +710,18 @@ function DirectTimeline({
 				<>
 					<WorkConversationAway profile={profile} onAgain={readAgain} />
 					{reviewAction}
-					<TeamComposer
-						key={String(key)}
-						conversation={key}
-						granted={granted}
-						placeholder={name ? t("team.composer.placeholder", { name }) : t("team.composer.placeholderUnnamed")}
-						focusRequested={focusRequested}
-						onFocusRequestHandled={focusHandled}
-						fileContext={fileContext}
-					/>
+					{/* Its start ended with the person's answer: no message reaches it. */}
+					{!failedStart?.folderDeclined && (
+						<TeamComposer
+							key={String(key)}
+							conversation={key}
+							granted={granted}
+							placeholder={name ? t("team.composer.placeholder", { name }) : t("team.composer.placeholderUnnamed")}
+							focusRequested={focusRequested}
+							onFocusRequestHandled={focusHandled}
+							fileContext={fileContext}
+						/>
+					)}
 				</>
 			)}
 		</FileDropArea>
