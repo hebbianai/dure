@@ -451,6 +451,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.resumeSession": "다시 시작",
 	"agents.chat.resumingSession": "다시 시작하는 중…",
 	"agents.chat.resumeNotRestarted": "다시 시작되지 않았습니다. 백엔드 호스트의 Dure를 업데이트한 뒤 다시 시도하세요.",
+	"agents.chat.restartRefused": "다시 시작하지 못했습니다. {provider}에서 “{reason}”라고 응답했습니다.",
 	"agents.chat.resumeFailed": "다시 시작하지 못했습니다: {reason}",
 	"agents.chat.resumeLoginChanged": "{reason} 계정 메뉴에서 그 계정을 다시 선택하면 그 계정으로 다시 시작합니다.",
 	"agents.chat.retrySend": "같은 요청 다시 보내기",

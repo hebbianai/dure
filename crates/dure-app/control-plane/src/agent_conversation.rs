@@ -308,6 +308,59 @@ where
             .await?)
     }
 
+    /// End a session on the exact runtime the backend knows stopped. As
+    /// with a bridge's exit, queued messages wait for the next session.
+    pub(crate) async fn record_session_ended(
+        &self,
+        session: &AgentInteractionSessionIdV1,
+        runtime: &AgentProviderRuntimeFenceV1,
+        reason: &str,
+    ) -> Result<(), AgentConversationErrorV1> {
+        use dure_app::{
+            AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentProviderEventIdentityV1,
+            AgentTimelineItemBodyV1, AgentTimelineItemDraftV1, AgentTimelineItemIdV1,
+            AgentTimelineLifecycleStateV1, AgentTimelineMutationV1,
+        };
+        use sha2::{Digest, Sha256};
+
+        let cursor = self.provider_cursor(session, runtime).await?;
+        let sequence = cursor.committed_through_sequence + 1;
+        let at = now_ms()?;
+        let item_id = AgentTimelineItemIdV1::new(format!(
+            "session-exited-{:x}-{sequence}",
+            Sha256::digest(runtime.runtime_generation.as_bytes())
+        ))
+        .map_err(|error| DomainStoreErrorV1::InvalidRecord {
+            field: "itemId",
+            reason: error.to_string(),
+        })?;
+        self.commit_provider_event(&AgentProviderEventCommitV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: session.clone(),
+            event: AgentProviderEventIdentityV1 {
+                runtime: runtime.clone(),
+                sequence,
+            },
+            source_fingerprint: format!("session-exited-{:x}", Sha256::digest(reason.as_bytes())),
+            mutations: vec![AgentTimelineMutationV1::Append {
+                item: AgentTimelineItemDraftV1 {
+                    item_id,
+                    turn_id: None,
+                    client_message_id: None,
+                    provider_message_id: None,
+                    body: AgentTimelineItemBodyV1::Lifecycle {
+                        state: AgentTimelineLifecycleStateV1::SessionExited,
+                        detail: Some(json!({ "reason": reason }).to_string()),
+                    },
+                    created_at_ms: at,
+                },
+            }],
+            recorded_at_ms: at,
+        })
+        .await?;
+        Ok(())
+    }
+
     pub async fn commit_provider_event(
         &self,
         event: &AgentProviderEventCommitV1,

@@ -1,6 +1,9 @@
 import { currentLang, t } from "@/lib/i18n";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
-import { sessionExitReason } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
+import {
+	parkedLaunchReason,
+	sessionExitReason,
+} from "../../../../cli/lib/contracts/agent-session-exit.mjs";
 
 /** Presentation policy for standalone lifecycle rows. The quiet-normal rule:
  * expected transitions are not announced — a ready session shows itself by
@@ -37,15 +40,28 @@ export function sessionHeldUntil(
 		: undefined;
 }
 
+/** Use the provider's diagnosis when it gave one. A bare runtime code
+ * conveys only that the provider did not start. */
+export function restartDetail(reason: string | null | undefined) {
+	const restart = parkedLaunchReason(reason);
+	if (!restart) return undefined;
+	return restart.detail
+		? t("agents.chat.restartRefused", {
+				provider: restart.provider,
+				reason: restart.detail,
+			})
+		: t("agents.chat.runtimeRepair.startCause");
+}
+
 /** How a session ended, as the transcript and the composer's exit strip
- * both say it: a held session says until when, and any other reason stays
+ * both say it: a held session says until when, and a provider diagnosis stays
  * verbatim so an operator never loses the one fact they need. */
 export function sessionExitDetail(
 	reason: string,
 	heldUntilMs: number | undefined,
 ): string {
 	return heldUntilMs === undefined
-		? reason
+		? (restartDetail(reason) ?? reason)
 		: t("agents.chat.sessionStartsFailed", {
 				time: clockTimeLabel(heldUntilMs, currentLang()),
 			});

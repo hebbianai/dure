@@ -582,7 +582,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for RelaunchingRunti
                     Err(structured_provider_runtime::StructuredProviderRuntimeErrorV1::new(
                         structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::ExplicitRecoveryRequired,
                         crate::managed_structured_runtime::RECOVERY_REQUIRED,
-                    ).with_failed_binding(failed))
+                    ).with_detail(error.detail).with_failed_binding(failed))
                 }
                 result => result,
             }
@@ -798,6 +798,17 @@ async fn a_failed_chat_relaunch_retries_on_the_same_conversation_and_delivers_on
     }
 }
 
+async fn assert_retry_reason(state: &ServiceState, binding: &AgentInteractionBindingV1) {
+    let reason = "managed_provider_launch_failed: codex: thread/resume refused attempt 2";
+    assert_eq!(
+        newest_session_row(state, binding).await,
+        Some((
+            dure_app::AgentTimelineLifecycleStateV1::SessionExited,
+            Some(json!({ "reason": reason }).to_string())
+        ))
+    );
+}
+
 #[tokio::test]
 async fn a_failed_chat_relaunch_stays_parked_after_the_retry_until_resume() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
@@ -812,6 +823,7 @@ async fn a_failed_chat_relaunch_stays_parked_after_the_retry_until_resume() {
     tokio::time::sleep(std::time::Duration::from_secs(6)).await;
     assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 2);
     assert!(runtime.commands.inputs.lock().unwrap().is_empty());
+    assert_retry_reason(&state, &binding).await;
     runtime.failed_launches.store(0, Ordering::SeqCst);
     let parked = state
         .store
@@ -1025,11 +1037,13 @@ async fn the_move_loop_ends_once_no_older_host_is_left() {
 async fn session_started(state: &ServiceState, binding: &AgentInteractionBindingV1) {
     let cursor = state
         .agent_conversations
+        .service()
         .provider_cursor(&binding.interaction_session_id, &binding.runtime)
         .await
         .unwrap();
     state
         .agent_conversations
+        .service()
         .commit_provider_event(&dure_app::AgentProviderEventCommitV1 {
             schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
             interaction_session_id: binding.interaction_session_id.clone(),
@@ -2017,6 +2031,7 @@ async fn a_failed_chat_wake_gets_one_successor_and_keeps_the_message() {
                 AgentRuntimeTransitionStateV1::RepairRequired
             );
             assert!(runtime.commands.inputs.lock().unwrap().is_empty());
+            assert_retry_reason(&state, &binding).await;
             assert!(
                 state
                     .store

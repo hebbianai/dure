@@ -452,6 +452,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.resumeSession": "恢复",
 	"agents.chat.resumingSession": "正在恢复…",
 	"agents.chat.resumeNotRestarted": "它没有重新启动。请在后端主机上更新 Dure，然后再次恢复。",
+	"agents.chat.restartRefused": "无法重新启动。{provider} 提示：“{reason}”。",
 	"agents.chat.resumeFailed": "无法重新启动：{reason}",
 	"agents.chat.resumeLoginChanged": "{reason} 在账户菜单中再次选择该账户，即可用它恢复。",
 	"agents.chat.retrySend": "重试同一发送",
