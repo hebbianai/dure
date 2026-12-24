@@ -143,6 +143,54 @@ fn explicit_environment_survives_clear() {
     assert_eq!(output.stdout, b"isolated");
 }
 
+/// A program given by name is the first one the command's own `PATH` can run,
+/// and is started by that name.
+#[cfg(unix)]
+#[test]
+fn a_named_program_is_found_on_the_commands_own_path() {
+    const NAME: &str = "dure-bounded-process-named-shell";
+    let folders = tempfile::tempdir().unwrap();
+    let [not_runnable, a_folder, dead, runnable] = ["1", "2", "3", "4"].map(|name| {
+        let folder = folders.path().join(name);
+        std::fs::create_dir(&folder).unwrap();
+        folder
+    });
+    std::fs::write(not_runnable.join(NAME), "not a program").unwrap();
+    std::fs::create_dir(a_folder.join(NAME)).unwrap();
+    // A script whose interpreter is gone: only starting it tells.
+    // Another process writes it, so no child of a parallel test holds it open.
+    let written = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            r##"printf '#!/nowhere/interpreter\n' >"$0" && chmod 700 "$0""##,
+        ])
+        .arg(dead.join(NAME))
+        .status();
+    assert!(written.unwrap().success());
+    std::os::unix::fs::symlink("/bin/sh", runnable.join(NAME)).unwrap();
+    let named = |path: &[&std::path::Path]| {
+        let mut command = CommandSpec::new(NAME);
+        command
+            .args(["-c", r#"printf '%s' "$0""#])
+            .clear_env()
+            .env("PATH", std::env::join_paths(path).unwrap());
+        run(&command, PROCESS_TIMEOUT, 64)
+    };
+
+    for path in [
+        &[&*not_runnable, &*a_folder, &*runnable][..],
+        &[&*dead, &*runnable],
+    ] {
+        let output = named(path).unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, NAME.as_bytes());
+    }
+    assert_eq!(
+        named(&[folders.path()]).unwrap_err(),
+        CommandFailure::ProgramNotFound
+    );
+}
+
 #[test]
 fn limit_plus_one_does_not_hide_process_exit_timeout() {
     let mut command = fixture();

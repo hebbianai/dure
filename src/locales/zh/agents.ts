@@ -329,6 +329,7 @@ export const agents: Record<string, string> = {
 	"agents.accountCheck.loginExposed": "那台电脑上的其他用户可以读取它的登录信息。请重新登录该账户，然后重试。",
 	"agents.accountCheck.loginUnreadable": "Dure 无法确认它的登录信息是私有的。请确认 Dure 在那里运行所用的用户能读取该账户的文件夹，然后重试。",
 	"agents.accountCheck.signInFile": "它的登录信息文件是一个链接，或其他并非 Dure 在那里运行所用用户私有的文件。请用另一个名称重新添加该账户并登录，然后重试。",
+	"agents.accountCheck.folderUntrusted": "它的文件夹，或 Dure 的账户文件夹，是一个链接，或并非 Dure 在那里运行所用用户私有。请把它改为只有该用户能打开的真实文件夹，然后重试。",
 	"agents.runtime.sourceKeptLogin": "{reason}未做任何更改，代理会照原样继续运行。",
 	"agents.runtime.sourceKeptWriter": "另一个会话占用了此对话，Dure 尚未看到它释放。没有任何更改，代理会继续运行。请在该会话结束后重试。",
 	"agents.runtime.switchingToChat": "正在切换到 Chat…",
@@ -500,6 +501,7 @@ export const agents: Record<string, string> = {
 	"agents.accountSwitch.accountFolder":
 		"新账户的文件夹里有自己的 {entries}，占用了 Dure 链接共享内容的位置。把它们移出该文件夹，然后再切换一次。",
 	"agents.accountSwitch.moreEntries": "另外 {count} 项",
+	"agents.accountSwitch.targetCheck": "账户“{account}”在代理运行的位置无法使用，因此未做任何更改。{check}",
 	"agents.accountSwitch.unchanged": "{reason}未做任何更改。",
 	"agents.accountSwitch.stopped": "{reason}代理已停止。恢复后，它会回到之前的账户。",
 	"agents.accountSharing.oldFolders": "登录信息和项目权限仍留在各自的账户中。旧文件夹保持原样：",

@@ -328,6 +328,7 @@ export const agents: Record<string, string> = {
 	"agents.accountCheck.loginExposed": "그 컴퓨터의 다른 사용자가 로그인 정보를 읽을 수 있습니다. 계정에 다시 로그인한 뒤 다시 시도하세요.",
 	"agents.accountCheck.loginUnreadable": "Dure가 로그인 정보가 비공개인지 확인하지 못했습니다. 그곳에서 Dure가 실행되는 사용자가 계정 폴더를 읽을 수 있는지 확인한 뒤 다시 시도하세요.",
 	"agents.accountCheck.signInFile": "로그인 정보 파일이 링크 등, 그곳에서 Dure가 실행되는 사용자만의 파일이 아닙니다. 다른 이름으로 계정을 다시 추가하고 로그인한 뒤 다시 시도하세요.",
+	"agents.accountCheck.folderUntrusted": "계정 폴더나 Dure의 계정 보관 폴더가 링크이거나, 그곳에서 Dure가 실행되는 사용자만의 폴더가 아닙니다. 그 사용자만 열 수 있는 실제 폴더로 바꾼 뒤 다시 시도하세요.",
 	"agents.runtime.sourceKeptLogin": "{reason} 아무것도 바뀌지 않았고, 에이전트는 그대로 계속 실행됩니다.",
 	"agents.runtime.sourceKeptWriter": "다른 세션이 이 대화를 차지했고, Dure는 아직 놓았다는 신호를 보지 못했습니다. 아무것도 바뀌지 않았고 에이전트는 계속 실행됩니다. 그 세션이 끝난 뒤 다시 시도하세요.",
 	"agents.runtime.switchingToChat": "Chat으로 전환하는 중…",
@@ -499,6 +500,7 @@ export const agents: Record<string, string> = {
 	"agents.accountSwitch.accountFolder":
 		"새 계정 폴더에서 Dure가 공유 항목을 연결하는 자리에 자체 {entries} 항목이 있습니다. 이 항목을 폴더 밖으로 옮긴 뒤 다시 전환하세요.",
 	"agents.accountSwitch.moreEntries": "그 밖의 {count}개",
+	"agents.accountSwitch.targetCheck": "‘{account}’ 계정을 에이전트가 실행되는 곳에서 쓸 수 없어 아무것도 바뀌지 않았습니다. {check}",
 	"agents.accountSwitch.unchanged": "{reason} 아무것도 바뀌지 않았습니다.",
 	"agents.accountSwitch.stopped": "{reason} 에이전트가 멈췄습니다. 재개하면 이전 계정으로 다시 시작합니다.",
 	"agents.accountSharing.oldFolders": "로그인 정보와 프로젝트 권한은 각 계정에 그대로 남습니다. 이전 폴더도 그대로 보관됩니다:",

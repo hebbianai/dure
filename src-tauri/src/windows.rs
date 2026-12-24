@@ -436,6 +436,7 @@ pub fn run() {
             crate::quick_message::quick_message_shortcut_state,
             crate::quick_message::quick_message_show,
             crate::quick_message::quick_message_hide,
+            crate::quick_message::quick_message_in_box,
             crate::quick_message::quick_message_resize,
             crate::quick_message::capture::quick_message_capture,
             crate::quick_message::capture::quick_message_capture_ask,

@@ -1043,10 +1043,6 @@ jobs:
         env:
           # Persistent runners skip the cache action that sets this on hosted runners.
           CARGO_INCREMENTAL: "0"
-          # The members are optimized for the control plane's size limit
-          # (crates/dure-app/Cargo.toml). This part links no control plane, and
-          # without that work it compiles in less than half the time.
-          CARGO_PROFILE_DEV_OPT_LEVEL: ${{ matrix.part == 'tests' && '0' || 's' }}
         run: pnpm app:verify:${{ matrix.part }}
 
   desktop:

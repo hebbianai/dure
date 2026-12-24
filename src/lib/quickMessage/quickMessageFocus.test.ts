@@ -39,6 +39,17 @@ describe("the quick message box's focus (#3098)", () => {
 		]);
 	});
 
+	it("closes on a loss of a focus it had, though nobody said so before", () => {
+		const left = { kind: "focus", focused: false, sending: false, had: true } as const;
+		expect(hides([{ kind: "shown" }, left])).toEqual([false, true]);
+		// With its own picker open it stays, as ever.
+		expect(hidesLast([{ kind: "shown" }, { kind: "picker", open: true }, left])).toBe(false);
+		// Lost before it was shown, it closes as it shows, unless the focus came again or it was hidden since.
+		expect(hides([left, { kind: "shown" }])).toEqual([false, true]);
+		expect(hides([left, focused, { kind: "shown" }])).toEqual([false, false, false]);
+		expect(hides([left, { kind: "hidden" }, { kind: "shown" }])).toEqual([false, false, false]);
+	});
+
 	it("stays while its own file picker has the focus, picked or not, and closes on a loss after", () => {
 		const opened = [{ kind: "shown" }, focused, { kind: "picker", open: true }, lost] as QuickFocusEvent[];
 		expect(hides(opened)).toEqual([false, false, false, false]);

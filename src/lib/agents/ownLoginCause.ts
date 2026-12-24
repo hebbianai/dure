@@ -34,6 +34,7 @@ const CHECKS: ReadonlyMap<string, string> = new Map([
 	["provider_account_login_untrusted", "agents.accountCheck.signInFile"],
 	["provider_account_login_unreadable", "agents.accountCheck.loginUnreadable"],
 	["credential_file_untrusted", "agents.accountCheck.signInFile"],
+	["credential_directory_untrusted", "agents.accountCheck.folderUntrusted"],
 ]);
 
 /** The words for `failure`, the failed check `check` of the account's folder
@@ -56,6 +57,13 @@ function wordedCheck(failure: string, check: unknown): string | undefined {
 			? preparationCheck(check)
 			: undefined;
 	return known && CHECKS.has(known) ? known : undefined;
+}
+
+/** What a failed check `check` of an account's folder means and what fixes
+ * it, when it is one this app words, whoever's account it is. */
+export function accountCheckWords(check: unknown): string | undefined {
+	const words = CHECKS.get(preparationCheck(check) ?? "");
+	return words && t(words);
 }
 
 /** Why a stop kept the session, when it was the session's own login: the

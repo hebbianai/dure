@@ -105,6 +105,8 @@ export interface NewOffer {
 export interface NewComputer {
 	id: string;
 	label: string;
+	/** A server, whose questions no phone shows. */
+	server?: boolean;
 	reachable: boolean;
 	offered: boolean;
 }

@@ -25,6 +25,8 @@ pub(crate) use existing_checkout::{
     frozen_checkout_root_is,
 };
 #[cfg(test)]
+use process::checkout_limit;
+#[cfg(test)]
 pub(crate) use process::slow_reads;
 use process::{GitRead, git_output, git_output_bound, git_read};
 

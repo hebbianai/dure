@@ -49,9 +49,8 @@ resolver = "2"
 #
 # They are optimized for size too: unoptimized, every small generic function
 # stays in the executable with its long symbol name, and the debug control
-# plane on macOS grew past the 240 MiB its size test allows (#3769). CI's tests
-# part links no control plane, so it builds the members unoptimized
-# (.github/workflows/public-repository.yml).
+# plane on macOS grew past the 240 MiB its size test allows (#3769). The tests
+# that link no control plane build without it (`pnpm app:verify:tests`).
 [profile.dev]
 split-debuginfo = "unpacked"
 debug = "line-tables-only"

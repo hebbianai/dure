@@ -339,6 +339,8 @@ pub(crate) struct PhoneHubService {
     runtime_root: BackendRuntimeRoot,
     /// This backend's generation, which a screen must name.
     generation: String,
+    /// The pace of [`Self::host_while`]: [`FOLLOW_PACE`], but in a test.
+    follow_pace: Duration,
     hosting: Mutex<Option<Hosting>>,
     /// What the watch raises through, kept beside `hosting` for a reader
     /// that cannot wait for it.
@@ -464,6 +466,20 @@ struct Hosting {
     /// Last, so that it goes last: whatever above still writes to the home does
     /// so before another process may host it.
     lock: HostLock,
+}
+
+/// Each link's thread holds what the link serves, so nothing here would go
+/// while one runs. A hub that is only dropped ends both here, but does not
+/// wait for them: only [`PhoneHubService::shutdown`], which has, lets go of the
+/// host lock after their last write.
+impl Drop for Hosting {
+    fn drop(&mut self) {
+        self.link.stop();
+        self.team_link.stop();
+        if let Some(gate) = self.team_gate.take() {
+            gate.end();
+        }
+    }
 }
 
 impl Hosting {
@@ -758,6 +774,7 @@ impl PhoneHubService {
             chat_deadline: ROUND_TRIP_DEADLINE,
             runtime_root,
             generation: generation.to_string(),
+            follow_pace: FOLLOW_PACE,
             hosting: Mutex::new(None),
             alerting: std::sync::Mutex::new(None),
             layout: std::sync::Mutex::new(None),
@@ -1262,7 +1279,7 @@ impl PhoneHubService {
             let (wait, cannot_host) = match followed {
                 Ok(()) => {
                     rest = FIRST_REST;
-                    (FOLLOW_PACE, None)
+                    (self.follow_pace, None)
                 }
                 Err(failed) => {
                     record(failed.event);
@@ -1761,7 +1778,6 @@ impl PhoneHubService {
         let _ = tokio::task::spawn_blocking(move || boxes.close()).await;
         self.switch
             .keep_stopped(&hosting.lock, &mut hosting.unsaved);
-        drop(hosting.lock);
     }
 
     /// What names the messages behind this backend's inbox wakes, as the

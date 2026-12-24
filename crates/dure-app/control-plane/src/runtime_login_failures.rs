@@ -69,7 +69,7 @@ pub(crate) fn own_login_words(code: &str) -> Option<&'static str> {
 /// clients word (`PREPARATION_CHECK_WORDS` in the same contract): a closed
 /// list, so a refusal never carries more of the check than its code, such
 /// as a path or what a login file holds (#2662).
-const PREPARATION_CHECKS: [&str; 10] = [
+const PREPARATION_CHECKS: [&str; 11] = [
     "credential_overlay_wrong_type",
     "credential_overlay_wrong_target",
     "credential_overlay_io",
@@ -80,17 +80,33 @@ const PREPARATION_CHECKS: [&str; 10] = [
     "provider_account_login_untrusted",
     "provider_account_login_unreadable",
     "credential_file_untrusted",
+    "credential_directory_untrusted",
 ];
 
-/// The sign-in file a launch checks in the account's folder isn't a private
-/// file of the backend's user, a link for example. A start's message names
-/// only its code, and it is the check a person most often meets (#2662).
-const SIGN_IN_FILE_CHECK: &str = "credential_file_untrusted: ";
+/// Checks a start's message names only by their code, which its detail
+/// still names, with the endings of the messages that are read as them (any,
+/// when none is listed): the sign-in file a launch checks in the account's
+/// folder, or that folder or one Dure keeps it in, isn't a private file or
+/// folder of the backend's user, a link for example. They are the checks a
+/// person most often meets (#2662). A folder Dure couldn't inspect, or one
+/// that changed while it was prepared, names the folder's code too, and its
+/// words would say the wrong cause.
+const CODE_ONLY_CHECKS: [(&str, &[&str]); 2] = [
+    ("credential_file_untrusted: ", &[]),
+    (
+        "credential_directory_untrusted: ",
+        &[
+            " must be a real directory",
+            " must be owned by the current user",
+            " must be a real directory that only the current user can open",
+        ],
+    ),
+];
 
 /// The check a launch preparation's refusal names in its `detail`, as
 /// `ProviderCredentialLaunchFailureV1` keeps it ("code: sentence", the
 /// account in front of it or not), when it is one a person can do something
-/// about, as a start names it or as its sign-in file, and one of
+/// about, as a start names it or as only its code names it, and one of
 /// [`PREPARATION_CHECKS`]. A folder that couldn't be inspected is one; any
 /// other operation that failed on it is not, as its words would say the
 /// wrong cause.
@@ -99,10 +115,15 @@ pub(crate) fn preparation_check(detail: Option<&str>) -> Option<&'static str> {
     let check = crate::provider_credential_profile::public_check_in(detail).or_else(|| {
         // The code starts the detail or follows a space, so a longer
         // code that ends in it is not read as it.
-        detail
-            .match_indices(SIGN_IN_FILE_CHECK)
-            .find(|(at, _)| *at == 0 || detail.as_bytes()[at - 1] == b' ')
-            .map(|(at, _)| &detail[at..])
+        CODE_ONLY_CHECKS.iter().find_map(|(check, endings)| {
+            detail
+                .match_indices(check)
+                .find(|(at, _)| *at == 0 || detail.as_bytes()[at - 1] == b' ')
+                .map(|(at, _)| &detail[at..])
+                .filter(|found| {
+                    endings.is_empty() || endings.iter().any(|ending| found.ends_with(ending))
+                })
+        })
     })?;
     let code = check.split(':').next()?;
     PREPARATION_CHECKS
@@ -144,6 +165,9 @@ pub(crate) fn preparation_check_words(check: &str) -> Option<&'static str> {
         }
         "credential_file_untrusted" => {
             "its sign-in file is a link or another file that isn't private to this user, so add the account again under a different name and sign in."
+        }
+        "credential_directory_untrusted" => {
+            "its folder, or Dure's accounts folder, is a link or isn't private to the backend's user, so make it a real folder that only that user can open."
         }
         _ => return None,
     })
@@ -495,6 +519,54 @@ mod tests {
             (Some("credential_file_untrusted_v2: later"), None),
             (
                 Some("remote_credential_file_untrusted: Codex credential must be a real file"),
+                None,
+            ),
+            // The account's folder, or one Dure keeps it in, is a link.
+            (
+                Some(
+                    "claude account acc-2 could not be prepared for launch: credential_directory_untrusted: profile directory must be a real directory",
+                ),
+                Some("credential_directory_untrusted"),
+            ),
+            (
+                Some(
+                    "credential_directory_untrusted: account root must be owned by the current user",
+                ),
+                Some("credential_directory_untrusted"),
+            ),
+            (
+                Some(crate::provider_credential_profile::PRIVATE_FOLDER_REFUSAL),
+                Some("credential_directory_untrusted"),
+            ),
+            // The folder's code for what isn't a link or someone else's
+            // folder: a race, a folder that couldn't be inspected, a home
+            // that couldn't be found.
+            (
+                Some(
+                    "codex account acc-1 could not be prepared for launch: credential_directory_untrusted: profile changed while it was prepared",
+                ),
+                None,
+            ),
+            (
+                Some(
+                    "credential_directory_untrusted: profile directory: Permission denied (os error 13)",
+                ),
+                None,
+            ),
+            (
+                Some(
+                    "credential_directory_untrusted: inspect profile directory: Input/output error (os error 5)",
+                ),
+                None,
+            ),
+            (
+                Some("credential_directory_untrusted: provider home is unavailable"),
+                None,
+            ),
+            (
+                Some(
+                    "remote_credential_directory_untrusted: profile directory must be a real directory",
+                ),
                 None,
             ),
             (

@@ -328,6 +328,7 @@ export const agents: Record<string, string> = {
 	"agents.accountCheck.loginExposed": "Outros usuários desse computador podem ler o login dela. Entre na conta de novo e tente outra vez.",
 	"agents.accountCheck.loginUnreadable": "O Dure não conseguiu confirmar que o login dela é privado. Verifique se o usuário com que o Dure é executado lá consegue ler a pasta da conta, e tente outra vez.",
 	"agents.accountCheck.signInFile": "O arquivo de login dela é um link ou outro arquivo que não é privado do usuário com que o Dure é executado lá. Adicione a conta de novo com outro nome, faça login e tente outra vez.",
+	"agents.accountCheck.folderUntrusted": "A pasta dela, ou a pasta de contas do Dure, é um link ou não é privada do usuário com que o Dure é executado lá. Transforme-a em uma pasta real que só esse usuário possa abrir e tente outra vez.",
 	"agents.runtime.sourceKeptLogin": "{reason} Nada foi alterado, e o agente continua sendo executado como estava.",
 	"agents.runtime.sourceKeptWriter": "Outra sessão reservou esta conversa, e o Dure ainda não a viu liberá-la. Nada mudou, e o agente continua em execução. Tente de novo quando essa sessão terminar.",
 	"agents.runtime.switchingToChat": "Mudando para o Chat…",
@@ -499,6 +500,7 @@ export const agents: Record<string, string> = {
 	"agents.accountSwitch.accountFolder":
 		"A pasta da nova conta já tem {entries} onde o Dure vincula o que é compartilhado. Tire esses itens da pasta e troque de conta de novo.",
 	"agents.accountSwitch.moreEntries": "mais {count}",
+	"agents.accountSwitch.targetCheck": "A conta “{account}” não pode ser usada onde o agente é executado, então nada foi alterado. {check}",
 	"agents.accountSwitch.unchanged": "{reason} Nada foi alterado.",
 	"agents.accountSwitch.stopped": "{reason} O agente parou. Ao retomar, ele volta com a conta anterior.",
 	"agents.accountSharing.oldFolders": "Os logins e as permissões dos projetos continuam em suas contas. As pastas antigas ficam como estavam:",

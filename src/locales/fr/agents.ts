@@ -328,6 +328,7 @@ export const agents: Record<string, string> = {
 	"agents.accountCheck.loginExposed": "D’autres utilisateurs de cet ordinateur peuvent lire sa connexion. Reconnectez-vous au compte, puis réessayez.",
 	"agents.accountCheck.loginUnreadable": "Dure n’a pas pu vérifier que sa connexion est privée. Vérifiez que l’utilisateur sous lequel Dure s’y exécute peut lire le dossier du compte, puis réessayez.",
 	"agents.accountCheck.signInFile": "Son fichier de connexion est un lien ou un autre fichier qui n’est pas privé pour l’utilisateur sous lequel Dure s’y exécute. Ajoutez à nouveau le compte sous un autre nom, connectez-vous, puis réessayez.",
+	"agents.accountCheck.folderUntrusted": "Son dossier, ou le dossier des comptes de Dure, est un lien ou n’est pas privé pour l’utilisateur sous lequel Dure s’y exécute. Faites-en un vrai dossier que seul cet utilisateur peut ouvrir, puis réessayez.",
 	"agents.runtime.sourceKeptLogin": "{reason} Rien n’a été modifié et l’agent continue de s’exécuter comme avant.",
 	"agents.runtime.sourceKeptWriter": "Une autre session a réservé cette conversation, et Dure ne l’a pas encore vue la libérer. Rien n’a changé et l’agent continue de s’exécuter. Réessayez une fois cette session terminée.",
 	"agents.runtime.switchingToChat": "Passage au Chat…",
@@ -499,6 +500,7 @@ export const agents: Record<string, string> = {
 	"agents.accountSwitch.accountFolder":
 		"Le dossier du nouveau compte contient déjà {entries}, là où Dure relie les éléments partagés. Sortez ces éléments du dossier, puis changez de compte à nouveau.",
 	"agents.accountSwitch.moreEntries": "{count} autres",
+	"agents.accountSwitch.targetCheck": "Le compte «\u00a0{account}\u00a0» est inutilisable là où l’agent s’exécute, donc rien n’a été modifié. {check}",
 	"agents.accountSwitch.unchanged": "{reason} Rien n'a été modifié.",
 	"agents.accountSwitch.stopped": "{reason} L'agent s'est arrêté. Reprendre le relance avec son compte précédent.",
 	"agents.accountSharing.oldFolders": "Les connexions et les autorisations des projets restent dans leurs comptes. Les anciens dossiers restent tels quels :",

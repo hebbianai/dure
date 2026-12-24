@@ -61,7 +61,10 @@ fn install_stop_broker(
             .unwrap();
             "exec cat \"$0.stop\""
         }
-        StopBrokerBehavior::FailRetryable => "exit 75",
+        StopBrokerBehavior::FailRetryable => {
+            state.stop_patience = UNKNOWN_STOP_PATIENCE;
+            "exit 75"
+        }
         StopBrokerBehavior::Refuse => {
             let response = ManagedStopBrokerResponse::refused(
                 "hmux_managed_stop_generation_mismatch",

@@ -525,6 +525,7 @@ async fn project_move_failed_start_rolls_back_through_existing_runtime_repair() 
 async fn project_move_post_start_rejection_retains_target_before_uncertain_cleanup() {
     for boundary in ["registration", "source"] {
         let (_root, _destination, mut state, launcher) = setup(vec![LaunchOutcome::Succeed]).await;
+        state.stop_patience = UNKNOWN_STOP_PATIENCE;
         let plan = preview(&state, "move-post-start").await.unwrap()["plan"].clone();
         write_inspection(&state, "exited", Some(&plan));
         state.hmux_identity = resolve_hmux_toolchain_identity(

@@ -328,6 +328,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.accountCheck.loginExposed": "Other users of that computer can read its sign-in. Sign in to the account again, then try again.",
 	"agents.accountCheck.loginUnreadable": "Dure couldn't check that its sign-in is private. Check that the user Dure runs as there can read the account's folder, then try again.",
 	"agents.accountCheck.signInFile": "Its sign-in file is a link or another file that isn't private to the user Dure runs as there. Add the account again under a different name and sign in, then try again.",
+	"agents.accountCheck.folderUntrusted": "Its folder, or Dure's accounts folder, is a link or isn't private to the user Dure runs as there. Make it a real folder that only that user can open, then try again.",
 	"agents.runtime.sourceKeptLogin": "{reason} Nothing was changed, and the agent keeps running as it was.",
 	"agents.runtime.sourceKeptWriter": "Another session claimed this conversation, and Dure hasn't seen it let go. Nothing changed, and the agent keeps running. Try again once that session ends.",
 	"agents.runtime.switchingToChat": "Switching to Chat…",
@@ -499,6 +500,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.accountSwitch.accountFolder":
 		"The new account's folder has its own {entries} where Dure links the shared ones. Move them out of the folder, then switch again.",
 	"agents.accountSwitch.moreEntries": "{count} more",
+	"agents.accountSwitch.targetCheck": "The account “{account}” can't be used where the agent runs, so nothing was changed. {check}",
 	"agents.accountSwitch.unchanged": "{reason} Nothing was changed.",
 	"agents.accountSwitch.stopped": "{reason} The agent has stopped. Resume brings it back on its previous account.",
 	"agents.accountSharing.oldFolders": "Sign-ins and project permissions stay with their accounts. Old folders stay as they were:",

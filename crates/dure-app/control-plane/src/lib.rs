@@ -901,6 +901,9 @@ struct ServiceState {
     connection_slots: Arc<Semaphore>,
     storage_inspection: storage_api::InspectionWalk,
     replacement: replacement::Replacement,
+    /// How long a terminal's stop is asked again while its outcome is
+    /// unknown: `managed_stop::OUTCOME_TIMEOUT` outside tests.
+    stop_patience: Duration,
     shutdown: Notify,
 }
 

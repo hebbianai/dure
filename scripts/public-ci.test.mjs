@@ -1244,11 +1244,7 @@ describe("public CI workflow wiring", () => {
     expect(job.strategy["fail-fast"]).toBe(false);
     expect(job.steps.at(-1)).toEqual({
       name: "Test app core",
-      env: {
-        CARGO_INCREMENTAL: "0",
-        // Only the parts that link the control plane need the members optimized.
-        CARGO_PROFILE_DEV_OPT_LEVEL: "${{ matrix.part == 'tests' && '0' || 's' }}",
-      },
+      env: { CARGO_INCREMENTAL: "0" },
       run: "pnpm app:verify:${{ matrix.part }}",
     });
     expect(parts).toEqual(["tests", "control-plane", "backends", "backend-replacement", "backend-links"]);
@@ -1261,7 +1257,12 @@ describe("public CI workflow wiring", () => {
     // in one part: the first has every package but the control plane.
     expect(packageScripts["app:verify"]).toBe("pnpm app:verify:lints && pnpm app:test");
     const [everyTest, hubTests] = packageScripts["app:test"].split(" && ");
-    expect(packageScripts["app:verify:tests"]).toBe(`${everyTest} --exclude dure-control-plane && ${hubTests}`);
+    // It links no control plane, whose size limit is what the members are optimized for,
+    // and unoptimized they compile in a third of the time.
+    const unoptimized = "--config profile.dev.opt-level=0";
+    expect(packageScripts["app:verify:tests"]).toBe(
+      `${everyTest} --exclude dure-control-plane ${unoptimized} && ${hubTests} ${unoptimized}`,
+    );
     // The second has each of its programs but the one whose name starts with a d.
     const plane = everyTest.replace("--workspace", "-p dure-control-plane");
     expect(packageScripts["app:verify:control-plane"]).toBe(`${plane} --lib --bins --test '[!d]*' && ${plane} --doc`);

@@ -329,6 +329,7 @@ export const agents: Record<string, string> = {
 	"agents.accountCheck.loginExposed": "そのコンピューターの他のユーザーがサインイン情報を読めます。アカウントにもう一度サインインしてから、もう一度お試しください。",
 	"agents.accountCheck.loginUnreadable": "Dure はサインイン情報が非公開であることを確認できませんでした。そこで Dure が動いているユーザーがアカウントのフォルダーを読めるか確認してから、もう一度お試しください。",
 	"agents.accountCheck.signInFile": "サインイン情報のファイルが、リンクなど、そこで Dure が動いているユーザー専用ではないファイルです。別の名前でアカウントを追加し直してサインインしてから、もう一度お試しください。",
+	"agents.accountCheck.folderUntrusted": "アカウントのフォルダー、または Dure のアカウント用フォルダーが、リンクになっているか、そこで Dure が動いているユーザー専用ではありません。そのユーザーだけが開ける本物のフォルダーにしてから、もう一度お試しください。",
 	"agents.runtime.sourceKeptLogin": "{reason}何も変更されておらず、エージェントはそのまま動き続けます。",
 	"agents.runtime.sourceKeptWriter": "別のセッションがこの会話を確保しており、Dure はまだ解放を確認していません。何も変わっておらず、エージェントは動き続けます。そのセッションが終了してから、もう一度お試しください。",
 	"agents.runtime.switchingToChat": "Chatに切り替え中…",
@@ -500,6 +501,7 @@ export const agents: Record<string, string> = {
 	"agents.accountSwitch.accountFolder":
 		"新しいアカウントのフォルダーに独自の {entries} があり、Dure が共有のものをつなぐ場所をふさいでいます。フォルダーの外へ移してから、もう一度切り替えてください。",
 	"agents.accountSwitch.moreEntries": "ほか {count} 件",
+	"agents.accountSwitch.targetCheck": "アカウント「{account}」はエージェントが動いている場所で使えないため、何も変更していません。{check}",
 	"agents.accountSwitch.unchanged": "{reason}何も変更していません。",
 	"agents.accountSwitch.stopped": "{reason}エージェントは停止しました。再開すると、以前のアカウントで戻ります。",
 	"agents.accountSharing.oldFolders": "サインイン情報とプロジェクトの権限は各アカウントに残ります。以前のフォルダもそのまま残ります:",

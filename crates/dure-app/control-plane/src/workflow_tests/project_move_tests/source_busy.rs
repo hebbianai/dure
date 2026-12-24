@@ -58,6 +58,7 @@ fn write_restart_inspection(
         target
     });
     write_session_inspections(state, &source, &target);
+    state.stop_patience = UNKNOWN_STOP_PATIENCE;
     state.hmux_identity = resolve_hmux_toolchain_identity(
         &state.hmux_identity.executable_path,
         &state.hmux_identity.runtime_executable_path,

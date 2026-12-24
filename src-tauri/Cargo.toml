@@ -192,7 +192,7 @@ objc2-app-kit = { version = "0.3", features = [
   "NSImageRep",
   "NSBitmapImageRep",
   # The app the quick message box comes forward over gets the front back
-  # when the box hides (quick_message/front.rs).
+  # when the box hides (quick_message/panel/system.rs).
   "NSRunningApplication",
   "NSWorkspace",
   "libc",
