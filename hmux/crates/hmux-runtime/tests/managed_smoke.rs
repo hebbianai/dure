@@ -1,6 +1,6 @@
 #![cfg(unix)]
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "managed_smoke/private_input.rs"]
 mod private_input;
 

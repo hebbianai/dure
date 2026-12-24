@@ -15,7 +15,7 @@ const execute = promisify(execFile);
 const repository = fs.realpathSync(new URL("../..", import.meta.url));
 
 await checkActivity("native-openclaude-activity");
-if (process.platform === "linux") {
+if (process.platform === "linux" || process.platform === "darwin") {
   await checkActivity("native-openclaude-stdin", "Write the fixture file.\nDURE_PRIVATE_FIRST_TURN ' $HOME ☃");
 }
 
@@ -73,7 +73,7 @@ async function checkActivity(sessionId, privateInput) {
   const environment = {
     HOME: home, DURE_HOME: path.join(home, ".dure"), TERM: "xterm-256color", LANG: "en_US.UTF-8",
     PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
-    HMUX_DISCOVERY_ROOT: process.env.HMUX_DISCOVERY_ROOT, TMPDIR: root,
+    HMUX_DISCOVERY_ROOT: process.env.HMUX_DISCOVERY_ROOT, TMPDIR: process.env.TMPDIR,
     CLAUDE_CODE_USE_OPENAI: "1", OPENAI_API_KEY: "fixture-only", OPENAI_MODEL: "fixture-model",
     DISABLE_AUTOUPDATER: "1", DISABLE_TELEMETRY: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
   };
