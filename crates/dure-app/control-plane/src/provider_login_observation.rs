@@ -88,6 +88,13 @@ impl ProviderLoginObservationV1 {
         })
     }
 
+    /// Each scope uses recovery's own evidence of exhaustion.
+    pub(crate) fn at_launch_limit(&self, model: Option<&str>, now: i64) -> bool {
+        self.used_up_until(now).is_some()
+            || self.exhausted_for_model(model)
+            || self.used_up_group(model, now).is_some()
+    }
+
     /// The fullest window that applies to this launch. A model's own
     /// reading must never become the recovery reading for the whole login.
     pub(crate) fn launch_window(&self, model: Option<&str>) -> Option<UsageWindowV1> {

@@ -33,7 +33,7 @@ pub(super) async fn choose(
         let planned = &receipt.plan.request;
         if choice == Choice::AppSelected
             && planned.provider_id == request.provider_id
-            && planned.execution_profile != *source
+            && planned.execution_profile.reference_id() != source.reference_id()
             && matches!(
                 planned.execution_profile,
                 AgentExecutionProfileV1::CredentialReference {
@@ -45,7 +45,6 @@ pub(super) async fn choose(
             request.execution_profile = planned.execution_profile.clone();
             return Some(Notice::Planned);
         }
-        return None;
     }
     let now = crate::now_ms().ok()?;
     let model = request.model.as_ref().map(|selection| selection.as_str());
@@ -53,11 +52,10 @@ pub(super) async fn choose(
         .credential_profiles
         .observe_profile_login(&request.provider_id, source, now)
         .await?;
-    let window = login.launch_window(model)?;
-    if window.used_percent < 100.0 || window.resets_at_ms.is_none_or(|reset| reset <= now) {
+    if !login.at_launch_limit(model, now) {
         return None;
     }
-    if choice == Choice::AppSelected && login.signed_in != Some(false) {
+    if existing.is_none() && choice == Choice::AppSelected && login.signed_in != Some(false) {
         // Leave room for preview's own login check. Failure to establish
         // another login is never a reason to refuse the chosen one.
         if let Ok(Some(profile)) = tokio::time::timeout(
@@ -88,10 +86,9 @@ async fn alternative(
     if !policy.enabled || !policy.shares(source) {
         return None;
     }
-    let mut pool = state
-        .credential_profiles
-        .observe_recovery_pool(provider, source, model, &policy, now)
-        .await;
+    let mut pool = crate::agent_recovery::observe_pool(state, &policy, source, model, now)
+        .await
+        .ok()?;
     let excluded = &mut pool.set_aside.unusable;
     excluded.extend(pool.set_aside.other_organization);
     while let Some(account) = state
@@ -104,11 +101,21 @@ async fn alternative(
             .credential_profiles
             .observe_registered_logins(provider, std::slice::from_ref(&account.profile), None, now)
             .await;
-        if observed
-            .first()
-            .is_some_and(|login| login.signed_in == Some(true))
-        {
-            return Some(account.execution_profile());
+        let target = account.execution_profile();
+        let signed_in = match observed.first().map(|login| login.signed_in) {
+            Some(Some(confirmed)) => confirmed,
+            // Some providers can only answer through the runtime's own
+            // login check. An inconclusive answer never selects a login.
+            Some(None) => state
+                .structured_runtimes
+                .resolve(provider)?
+                .confirm_login(provider, &target, super::LOGIN_PROBE)
+                .await
+                .unwrap_or(false),
+            None => false,
+        };
+        if signed_in {
+            return Some(target);
         }
         excluded.push(account.profile);
     }

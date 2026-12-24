@@ -78,6 +78,15 @@ impl RecoveryRuntime {
 }
 
 impl StructuredProviderRuntime for RecoveryRuntime {
+    fn confirm_login<'a>(
+        &'a self,
+        _: &'a ProviderIdV1,
+        login: &'a AgentExecutionProfileV1,
+        _: std::time::Duration,
+    ) -> StructuredProviderRuntimeFuture<'a, bool> {
+        Box::pin(async move { Ok(login.reference_id() != Some("unconfirmed")) })
+    }
+
     fn open(
         &self,
         _: StructuredProviderOpenRequestV1,
@@ -3541,10 +3550,16 @@ async fn a_pinned_agent_waits_on_its_own_account_instead_of_moving() {
 #[tokio::test]
 async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan() {
     let accounts = [
-        "work", "busy", "home", "unknown", "company", "expired", "stale",
+        "work",
+        "busy",
+        "home",
+        "unknown",
+        "company",
+        "expired",
+        "stale",
+        "unconfirmed",
     ];
-    let (_root, state, _, _) = recovery_pool_fixture(&accounts, &[], |state, home| {
-        logins_signed_in(state, home);
+    let (_root, state, _, _) = recovery_pool_fixture(&accounts, &[], |_, home| {
         write_provider_login(home, "codex", Some("codex-company"), "business", "team");
         let now = now_ms().unwrap() / 1000;
         let reading = |id: &str, short: f64, weekly: f64| {
@@ -3555,7 +3570,7 @@ async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan(
         };
         fs::write(home.join("codex-usage-snapshots.json"), json!({"schemaVersion":1, "snapshots":[
             reading("work", 5.0, 100.0), reading("busy", 1.0, 80.0), reading("home", 40.0, 30.0),
-            reading("company", 2.0, 2.0), reading("stale", 3.0, 3.0),
+            reading("unconfirmed", 1.0, 1.0), reading("company", 2.0, 2.0), reading("stale", 3.0, 3.0),
             {"credentialId":"expired", "capturedAt":null, "attemptedAt":now-10,
                 "error":"codex_usage_not_signed_in", "rateLimits":[]}
         ]}).to_string()).unwrap();
@@ -3568,6 +3583,21 @@ async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan(
         .provider_recovery_policy(&ProviderIdV1::new("codex").unwrap())
         .await
         .unwrap()
+        .unwrap();
+    // The newer reading from home supersedes a full window on file.
+    let home = policy
+        .accounts
+        .iter()
+        .find(|account| account.profile.reference_id == "home")
+        .unwrap();
+    state
+        .store
+        .observe_provider_recovery_usage(&dure_app::ProviderRecoveryUsageV1 {
+            profile: home.profile.clone(),
+            used_percent: Some(100.0),
+            observed_at_ms: now_ms().unwrap() - 120_000,
+        })
+        .await
         .unwrap();
     let login = |id: &str| {
         policy
@@ -3594,6 +3624,11 @@ async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan(
             result["accountNotice"].clone(),
         )
     };
+    assert_eq!(
+        preview("fixed", "work", "fixed").await,
+        (json!(login("work")), json!("limit"))
+    );
+    // A retry of a prepared but unstarted Run still warns.
     assert_eq!(
         preview("fixed", "work", "fixed").await,
         (json!(login("work")), json!("limit"))

@@ -372,6 +372,7 @@ async fn refuse_unusable_account(
             LOGIN_PROBE,
         )
         .await
+        .map(|_| ())
         .map_err(|error| match error.detail {
             Some(detail) => format!("{}: {detail}", error.code),
             None => error.code,

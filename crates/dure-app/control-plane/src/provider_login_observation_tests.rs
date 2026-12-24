@@ -1528,6 +1528,13 @@ fn a_models_group_is_used_up_until_its_last_full_window_resets() {
         unknown_reset.used_up_group(Some("gemini-4-neon"), NOW_MS),
         None
     );
+    let mut reversed = unknown_reset.clone();
+    reversed.usage.group_windows.reverse();
+    for reading in [unknown_reset, reversed] {
+        assert!(!reading.at_launch_limit(Some("gemini-4-neon"), NOW_MS));
+    }
+    assert!(full.at_launch_limit(Some("gemini-4-neon"), NOW_MS));
+    assert!(!full.at_launch_limit(Some("claude-sonnet-5"), NOW_MS));
     // A reset already passed is no wait; the group has room since.
     let passed = reading(vec![group("Gemini Models", "5h", 100.0, Some(NOW_S + 600))]);
     assert_eq!(
