@@ -189,7 +189,10 @@ pub(crate) async fn start(
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
     let incoming: Start = serde_json::from_value(body.clone()).map_err(|_| invalid())?;
-    if incoming.schema_version != 1 || !crate::valid_token(&incoming.idempotency_key) {
+    if incoming.schema_version != 1
+        || !crate::valid_token(&incoming.idempotency_key)
+        || (!incoming.prepare_only && incoming.launch.contains_key("accountChoice"))
+    {
         return Err(invalid());
     }
     if incoming

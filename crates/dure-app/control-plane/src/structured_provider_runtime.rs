@@ -265,14 +265,14 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
     /// Refuses a login that the provider itself says a new conversation
     /// can't use, without starting one. A provider that can't be asked, or
     /// doesn't answer `within` the time given, refuses nothing: the launch
-    /// checks again.
+    /// checks again. Only a positive answer returns true.
     fn confirm_login<'a>(
         &'a self,
         _provider_id: &'a ProviderIdV1,
         _execution_profile: &'a AgentExecutionProfileV1,
         _within: std::time::Duration,
-    ) -> StructuredProviderRuntimeFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
+    ) -> StructuredProviderRuntimeFuture<'a, bool> {
+        Box::pin(async { Ok(false) })
     }
 
     fn cloud_preflight(&self) -> StructuredProviderRuntimeFuture<'_, ()> {

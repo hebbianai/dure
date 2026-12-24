@@ -8,7 +8,7 @@ impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainS
         provider_id: &'a ProviderIdV1,
         execution_profile: &'a AgentExecutionProfileV1,
         within: std::time::Duration,
-    ) -> StructuredProviderRuntimeFuture<'a, ()> {
+    ) -> StructuredProviderRuntimeFuture<'a, bool> {
         Box::pin(self.confirm_login(provider_id, execution_profile, within))
     }
 

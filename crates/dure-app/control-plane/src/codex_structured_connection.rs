@@ -344,12 +344,14 @@ const MAX_TARGET_LOGIN_PROBE_BYTES: u64 = 1024 * 1024;
 /// Refuses (retaining the source) when Codex confirms the target is signed out
 /// or running on a different home; inconclusive probe errors fall through to
 /// the normal target launch path.
+/// Returns true only for a positive answer. An inconclusive probe still
+/// allows a named login, but cannot nominate a different one.
 pub(crate) async fn confirm_target_login(
     executable: &Path,
     environment: &hmux_client::ProviderStateEnvironment,
     expected_home: Option<&Path>,
     within: std::time::Duration,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
     let mut command = tokio::process::Command::new(executable);
@@ -361,12 +363,12 @@ pub(crate) async fn confirm_target_login(
         .kill_on_drop(true);
     crate::provider_executable::apply_provider_environment(&mut command, environment);
     let Ok(mut child) = command.spawn() else {
-        return Ok(());
+        return Ok(false);
     };
     let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         let _ = child.kill().await;
         let _ = child.wait().await;
-        return Ok(());
+        return Ok(false);
     };
 
     let probe = async {
@@ -390,19 +392,19 @@ pub(crate) async fn confirm_target_login(
         let mut payload = init.to_string();
         payload.push('\n');
         if stdin.write_all(payload.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
-            return Ok(());
+            return Ok(false);
         }
         let mut initialized_seen = false;
         loop {
             let mut line = Vec::new();
             let Ok(size) = reader.read_until(b'\n', &mut line).await else {
-                return Ok(());
+                return Ok(false);
             };
             if size == 0 {
-                return Ok(());
+                return Ok(false);
             }
             let Some(next_remaining) = remaining.checked_sub(size as u64) else {
-                return Ok(());
+                return Ok(false);
             };
             remaining = next_remaining;
             let Ok(message) = serde_json::from_slice::<serde_json::Value>(&line) else {
@@ -410,7 +412,7 @@ pub(crate) async fn confirm_target_login(
             };
             if !initialized_seen && message.get("id") == Some(&serde_json::json!(1)) {
                 let Some(result) = message.get("result") else {
-                    return Ok(());
+                    return Ok(false);
                 };
                 if expected_home.is_some_and(|expected| {
                     result
@@ -434,21 +436,23 @@ pub(crate) async fn confirm_target_login(
                 if stdin.write_all(follow_up.as_bytes()).await.is_err()
                     || stdin.flush().await.is_err()
                 {
-                    return Ok(());
+                    return Ok(false);
                 }
             } else if initialized_seen && message.get("id") == Some(&serde_json::json!(2)) {
                 let Some(account) = message.get("result") else {
-                    return Ok(());
+                    return Ok(false);
                 };
                 if !dure_provider_adapter::codex_account_confirmed(account) {
                     return Err(signed_out().retaining_source());
                 }
-                return Ok(());
+                return Ok(true);
             }
         }
     };
 
-    let result = tokio::time::timeout(within, probe).await.unwrap_or(Ok(()));
+    let result = tokio::time::timeout(within, probe)
+        .await
+        .unwrap_or(Ok(false));
     drop(stdin);
     let _ = child.kill().await;
     let _ = child.wait().await;
@@ -1389,9 +1393,11 @@ mod tests {
             &format!(r#"{{"codexHome":"{}"}}"#, target_home.display()),
             r#"{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true}"#,
         );
-        confirm_target_login(&signed_in_exe, &env, Some(&target_home), SWITCH_LOGIN_PROBE)
-            .await
-            .unwrap();
+        assert!(
+            confirm_target_login(&signed_in_exe, &env, Some(&target_home), SWITCH_LOGIN_PROBE)
+                .await
+                .unwrap()
+        );
 
         // A Codex that doesn't answer in time refuses nothing (#3532).
         let silent_exe = temp.path().join("codex-silent");
@@ -1400,9 +1406,11 @@ mod tests {
             "#!/bin/sh\nexec sleep 60\n",
         );
         let budget = std::time::Duration::from_millis(50);
-        confirm_target_login(&silent_exe, &env, Some(&target_home), budget)
-            .await
-            .unwrap();
+        assert!(
+            !confirm_target_login(&silent_exe, &env, Some(&target_home), budget)
+                .await
+                .unwrap()
+        );
     }
 
     #[test]

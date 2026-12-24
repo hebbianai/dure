@@ -5,6 +5,7 @@ import { isDureDomainIdV1, isDureSlugV1 } from "./contracts/protocol-identity.mj
 import { exactKeysWithOptional } from "./contracts/wire-validation.mjs";
 import { validProjectPath } from "./project-contract.mjs";
 
+const ACCOUNT_CHOICE = "agent_spawn.account_choice.v1";
 const REMOTE_WRITER = "agent_spawn.cloud_antigravity.v1";
 // Whether this build ships the writer at all: the start may go to a backend
 // on another platform.
@@ -31,7 +32,7 @@ export function cloudRunProblem(providerId, opts) {
   }
 }
 
-export function startSupport(profile, worktree, providerId) {
+export function startSupport(profile, worktree, providerId, choice) {
   const required = worktree.kind === "cloud"
     ? ["agent_spawn.start.v1", "agent_spawn.cloud_reader.v1", "agent_spawn.cloud.v1"]
     : ["agent_spawn.start.v1"];
@@ -39,6 +40,9 @@ export function startSupport(profile, worktree, providerId) {
   const remote = worktree.kind === "cloud" && providerId === "antigravity";
   if (remote) required.push(REMOTE_WRITER);
   if ((!remote || supportsRemote) && required.every((capability) => profile.expected?.capabilities?.includes(capability))) {
+    if (choice && worktree.kind !== "cloud" && profile.expected.capabilities.includes(ACCOUNT_CHOICE)) {
+      return { required: [...required, ACCOUNT_CHOICE], accountChoice: choice };
+    }
     return { required };
   }
   return { unsupported: {
@@ -62,19 +66,34 @@ export function startPlace({ projectId, projectPath, implicitProject }) {
  * name in plain words, or from the task when there is no name. */
 export const startHandle = (name) => isDureSlugV1(name) ? name : "agent";
 
-export function startRequest(request, { prompt, implicitProject, name, prepareOnly }) {
+export function startRequest(request, { prompt, implicitProject, name, prepareOnly, accountChoice }) {
   const { projectId, projectPath, agentName: _handle, agentNameSupplied: _supplied,
     promptDigest: _digest, includePresentationProject: _presentation, ...settings } = request;
   return { ...settings, note: prompt, prepareOnly,
+    ...(accountChoice ? { accountChoice } : {}),
     place: startPlace({ projectId, projectPath, implicitProject }),
     ...(name === undefined ? {} : { name }),
   };
 }
 
+function validAccountNotice(notice, choice) {
+  if (!choice || !exactKeysWithOptional(notice, ["reason"], ["limit", "alternative"])) return false;
+  const { reason, alternative, limit } = notice;
+  if (reason === "planned") return choice === "app_selected" && Object.keys(notice).length === 1;
+  return reason === "limit" && exactKeysWithOptional(limit, ["window", "resetsAtMs"], ["scope"]) &&
+    ["5h", "weekly", "usage"].includes(limit.window) && Number.isSafeInteger(limit.resetsAtMs) &&
+    limit.resetsAtMs > 0 && Number.isFinite(new Date(limit.resetsAtMs).getTime()) &&
+    (limit.scope === undefined || (typeof limit.scope === "string" && /^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,63}$/u.test(limit.scope))) &&
+    (alternative === undefined || (choice === "fixed" && isDureDomainIdV1(alternative)));
+}
+
 /** New adds place and first-note identity around the existing Run receipt.
  * The caller's receipt parser remains the one owner of its validation. */
-export function startPayload(value, expected, handleSupplied, readReceipt) {
-  if (!exactKeysWithOptional(value, ["schemaVersion", "receipt", "place", "conversation"], ["presentationProject"]) ||
+export function startPayload(value, expected, handleSupplied, readReceipt, accountChoice) {
+  const notice = value?.accountNotice;
+  const optional = ["presentationProject"];
+  if (validAccountNotice(notice, accountChoice)) optional.push("accountNotice");
+  if (!exactKeysWithOptional(value, ["schemaVersion", "receipt", "place", "conversation"], optional) ||
       value.schemaVersion !== 1 || !validProjectPath(value.place?.path) ||
       !["project", "no_project"].includes(value.place.kind) ||
       (value.conversation !== null && (!isDureDomainIdV1(value.conversation?.conversation) ||
@@ -87,10 +106,16 @@ export function startPayload(value, expected, handleSupplied, readReceipt) {
     ...(!handleSupplied ? { agentName: actual.agentName } : {}),
     includePresentationProject: value.presentationProject !== undefined,
   };
+  // Only a requested choice with a reason may change the credential.
+  // The receipt parser still validates the full, generation-pinned profile.
+  if (notice && accountChoice === "app_selected" && actual.executionProfile?.kind === "credential_reference"
+      && actual.executionProfile.reference_id !== expected.executionProfile.reference_id) {
+    wanted.executionProfile = actual.executionProfile;
+  }
   if (wanted.projectId === undefined) wanted.projectId = actual.projectId;
   delete wanted.projectPath;
   const parsed = readReceipt({ schemaVersion: value.schemaVersion, receipt: value.receipt,
     ...(value.presentationProject ? { presentationProject: value.presentationProject } : {}),
   }, "preview", wanted);
-  return { ...parsed, place: value.place, conversation: value.conversation };
+  return { ...parsed, place: value.place, conversation: value.conversation, accountNotice: notice };
 }

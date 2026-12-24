@@ -297,6 +297,8 @@ pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
 pub(crate) struct RecoveryPoolObservationV1 {
     /// The app's latest reading for each account, for the usage owner.
     pub(crate) usage: Vec<ProviderRecoveryUsageV1>,
+    /// Per-model readings for a new launch only, never written to the store.
+    pub(crate) launch_usage: Vec<ProviderRecoveryUsageV1>,
     /// Accounts known to be signed out or to be the source's own login, and
     /// accounts outside the source's organization the policy does not group
     /// with it.
@@ -1999,6 +2001,13 @@ where
                     observed_at_ms,
                 });
             }
+            if let Some(window) = login.launch_window(model) {
+                pool.launch_usage.push(ProviderRecoveryUsageV1 {
+                    profile: account.profile.clone(),
+                    used_percent: Some(window.used_percent),
+                    observed_at_ms: window.captured_at_ms,
+                });
+            }
             if login.signed_in == Some(false)
                 || login.exhausted_for_model(model)
                 || (login.account.is_some() && login.account == source_login.account)
@@ -2198,6 +2207,7 @@ where
         let observation = |sign_in: &ListedSignIn| RegisteredLoginObservationV1 {
             credential_generation: generation.clone(),
             signed_in: sign_in.signed_in,
+            confirmed: sign_in.confirmed,
             renewed_at_ms: sign_in.written_at_ms.max(login.usage.captured_at_ms),
             usage: Some(login.usage.clone()).filter(|usage| !usage.is_unknown()),
             organization: login.organization.clone(),
@@ -4020,6 +4030,11 @@ mod tests {
                 .await;
             assert_eq!(logins.len(), 1, "{case}");
             assert_eq!(logins[0].signed_in, listed, "listing, {case}");
+            assert_eq!(
+                logins[0].confirmed,
+                stored != Some(false) && status == Some(true),
+                "launch, {case}"
+            );
             // The listing needs no question for a confirmed-missing
             // credential; recovery always asks.
             assert_eq!(

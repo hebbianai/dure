@@ -13,8 +13,8 @@ use std::time::SystemTime;
 
 use dure_app::{ProviderOrganizationKindV1, ProviderOrganizationV1, ProviderRecoverySignedOutV1};
 use dure_provider_profile::login_usage::{
-    ANTIGRAVITY_USAGE_CHECK, CODEX_NOT_SIGNED_IN, LoginUsageLocation, read_json, read_login_usage,
-    shown_identifier,
+    ANTIGRAVITY_USAGE_CHECK, CODEX_NOT_SIGNED_IN, LoginUsageLocation, UsageWindowV1, read_json,
+    read_login_usage, shown_identifier,
 };
 pub(crate) use dure_provider_profile::login_usage::{LoginUsageV1, UsageCheckV1};
 use serde::Serialize;
@@ -75,13 +75,94 @@ impl ProviderLoginObservationV1 {
     /// selected model the provider picks one, so only the windows over every
     /// model apply.
     pub(crate) fn exhausted_for_model(&self, model: Option<&str>) -> bool {
-        model.is_some_and(|model| {
-            self.usage.model_weekly.iter().any(|limited| {
-                limited.window.used_percent >= 100.0
-                    && limited.window.resets_at_ms.is_some()
-                    && selects_model(model, &limited.model)
-            })
-        })
+        self.full_model_window(model).is_some()
+    }
+
+    fn model_windows<'a>(
+        &'a self,
+        model: Option<&'a str>,
+    ) -> impl Iterator<Item = &'a dure_provider_profile::login_usage::ModelUsageWindowV1> {
+        self.usage
+            .model_weekly
+            .iter()
+            .filter(move |limited| model.is_some_and(|id| selects_model(id, &limited.model)))
+    }
+
+    fn full_model_window<'a>(&'a self, model: Option<&'a str>) -> Option<(i64, &'a str)> {
+        self.model_windows(model)
+            .filter(|limited| limited.window.used_percent >= 100.0)
+            .filter_map(|limited| Some((limited.window.resets_at_ms?, limited.model.as_str())))
+            .max()
+    }
+
+    /// Name the window that keeps the selected model waiting the longest.
+    pub(crate) fn launch_limit(&self, model: Option<&str>, now: i64) -> Option<LaunchLimit> {
+        let general = self.used_up_until(now).map(|at| {
+            let weekly = self.usage.weekly == self.usage.limiting_window();
+            LaunchLimit::new(if weekly { "weekly" } else { "5h" }, None, at)
+        });
+        let weekly = self
+            .full_model_window(model)
+            .map(|(at, name)| LaunchLimit::new("weekly", Some(name.to_owned()), at));
+        let group = self.used_up_group(model, now).and_then(|full| {
+            let window = self.usage.group_windows.iter().find(|window| {
+                window.group == full.group
+                    && window.usage.used_percent >= 100.0
+                    && window.usage.resets_at_ms == Some(full.resets_at_ms)
+            })?;
+            let kind = match window.window.as_str() {
+                "5h" => "5h",
+                "weekly" => "weekly",
+                _ => "usage",
+            };
+            Some(LaunchLimit::new(kind, Some(full.group), full.resets_at_ms))
+        });
+        [general, weekly, group]
+            .into_iter()
+            .flatten()
+            .max_by_key(|limit| limit.resets_at_ms)
+    }
+
+    /// The fullest window that applies to this launch. A model's own
+    /// reading must never become the recovery reading for the whole login.
+    pub(crate) fn launch_window(&self, model: Option<&str>) -> Option<UsageWindowV1> {
+        let group = self.quota_group(model);
+        // Include a full general window even when the login could keep
+        // working on paid overage. It has no included room for a new Run.
+        [self.usage.five_hour, self.usage.weekly]
+            .into_iter()
+            .flatten()
+            .chain(self.model_windows(model).map(|limited| limited.window))
+            .chain(self.usage.group_windows.iter().filter_map(|window| {
+                (Some(window.group.as_str()) == group).then_some(window.usage)
+            }))
+            .max_by(|left, right| left.used_percent.total_cmp(&right.used_percent))
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LaunchLimit {
+    window: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope: Option<String>,
+    resets_at_ms: i64,
+}
+
+impl LaunchLimit {
+    fn new(window: &'static str, scope: Option<String>, resets_at_ms: i64) -> Self {
+        let scope = scope.map(|name| {
+            if dure_provider_profile::login_usage::shown_model_name(&name) {
+                name
+            } else {
+                "this model".into()
+            }
+        });
+        Self {
+            window,
+            scope,
+            resets_at_ms,
+        }
     }
 }
 
@@ -190,6 +271,9 @@ pub(crate) struct RegisteredLoginObservationV1 {
     /// Whether a launch with this login finds it signed in, as recovery
     /// would find it; `None` when unknown.
     pub(crate) signed_in: Option<bool>,
+    /// The provider confirmed the login, beyond a stored credential.
+    #[serde(skip)]
+    pub(crate) confirmed: bool,
     /// The latest sign that the login was signed in: a usage reading, which
     /// only a signed-in login produces, or its credential being written.
     #[serde(skip)]
