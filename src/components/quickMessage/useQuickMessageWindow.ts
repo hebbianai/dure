@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type QuickMessageSession, useQuickMessageMirror } from "@/components/quickMessage/useQuickMessageMirror";
 import {
+	onQuickMessageInBox,
 	onQuickMessageShown,
 	onQuickMessageState,
 	quickMessageHide,
@@ -181,7 +182,7 @@ export function useQuickMessageWindow(me: string): {
 		// one that already told of this showing is the box shown again, as is
 		// any word after the box hid.
 		const open = (by: "native" | "page") => {
-			step({ kind: "shown" });
+			const left = step({ kind: "shown" });
 			if (hidden.current || toldBy.current[by]) {
 				hidden.current = false;
 				toldBy.current = { native: false, page: false };
@@ -195,6 +196,7 @@ export function useQuickMessageWindow(me: string): {
 			toldBy.current[by] = true;
 			// Asked either way what to show: the same showing, by its number.
 			say({ kind: "opened", opening: showings.current });
+			if (left) now.current.hide();
 		};
 		const stopState = disposableListener(
 			onQuickMessageState((state) => {
@@ -211,25 +213,33 @@ export function useQuickMessageWindow(me: string): {
 			}),
 		);
 		const stopShown = disposableListener(onQuickMessageShown(() => open("native")));
-		const linux = detectDesktopPlatform() === "linux";
-		const focusIs = (focused: boolean) => {
-			if (step({ kind: "focus", focused, sending: onItsWay() })) now.current.hide();
+		const platform = detectDesktopPlatform();
+		const linux = platform === "linux";
+		const focusIs = (focused: boolean, had = false) => {
+			if (step({ kind: "focus", focused, had, sending: onItsWay() })) now.current.hide();
 		};
 		// The box's own window's focus, from the native side: a move between
-		// the field and the list stays inside it.
-		const stopFocus = subscribeCurrentWindowFocus((focused) => {
-			clearTimeout(losing.current);
-			losing.current = undefined;
-			// A hidden box waits for nothing: what it lost, it lost.
-			if (linux && !focused && !hidden.current) {
-				losing.current = setTimeout(() => {
-					losing.current = undefined;
-					focusIs(false);
-				}, OTHER_PROGRAMS_KEY_MS);
-				return;
-			}
-			focusIs(focused);
-		});
+		// the field and the list stays inside it. On macOS the window is a
+		// panel, which is not told when the person goes to another app and is
+		// told it lost the keys when the system's emoji picker takes them: the
+		// native side says where the person is instead, and that they left only
+		// of one who was in the box.
+		const stopFocus =
+			platform === "macos"
+				? disposableListener(onQuickMessageInBox((inBox) => focusIs(inBox, true)))
+				: subscribeCurrentWindowFocus((focused) => {
+						clearTimeout(losing.current);
+						losing.current = undefined;
+						// A hidden box waits for nothing: what it lost, it lost.
+						if (linux && !focused && !hidden.current) {
+							losing.current = setTimeout(() => {
+								losing.current = undefined;
+								focusIs(false);
+							}, OTHER_PROGRAMS_KEY_MS);
+							return;
+						}
+						focusIs(focused);
+					});
 		// Its file picker takes the window's focus and gives it back. It is
 		// closed once it says what was picked or that nothing was, or once
 		// the page takes a key or a press again.
