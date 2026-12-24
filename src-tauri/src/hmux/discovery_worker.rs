@@ -37,7 +37,12 @@ mod tests {
         // tauri-build stages the programs in the folder that holds `deps`,
         // where the desktop is built; this test's own program is in `deps`.
         let test_program = std::env::current_exe().unwrap();
-        let staged = test_program.parent().unwrap().parent().unwrap().join("hmux");
+        let staged = test_program
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("hmux");
         let real_worker = resolve(&staged).unwrap();
         std::os::unix::fs::symlink(real_worker, root.path().join("hmux-runtime")).unwrap();
         assert!(resolve(&executable).unwrap_err().contains("bundled reader"));
