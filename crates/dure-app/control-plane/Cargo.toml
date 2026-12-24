@@ -75,12 +75,7 @@ security-framework = "3"
 # lookup takes it.
 core-foundation = "0.10"
 
-[features]
-# Integration tests run the control-plane executable, built without cfg(test).
-test-support = []
-
 [dev-dependencies]
-dure-control-plane = { path = ".", features = ["test-support"] }
 # The in-memory host the rules are held to, which only tests may build.
 dure-team = { path = "../team", features = ["memory"] }
 # The phone hub's relay registration is tested against a real relay.

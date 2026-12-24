@@ -941,7 +941,6 @@ dependencies = [
  "dure-app-sqlite",
  "dure-backend-client",
  "dure-browser-engine",
- "dure-control-plane",
  "dure-git-checkout",
  "dure-hub-client",
  "dure-hub-protocol",
