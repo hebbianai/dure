@@ -230,8 +230,9 @@ describe("conversation project move command", () => {
       "stopped or moved. Claude Terminal project moves currently require Claude Code 2.1.223–2.1.284;",
     agent_project_move_provider_version_unavailable: "Dure could not verify a safe provider version, so nothing was " +
       "stopped or moved. Claude Terminal project moves currently require Claude Code 2.1.223–2.1.284;",
-    agent_project_move_source_unavailable: "The agent's session is changing, waiting to be resumed, or closed, so " +
-      "nothing was stopped or moved. See where it stands with dure runs show agent-1, then preview the move again.",
+    agent_project_move_source_unavailable: "The agent's session is changing, stopping, waiting to be resumed, or " +
+      "being removed, so nothing was stopped or moved. See where it stands with dure runs show agent-1, then " +
+      "preview the move again.",
   };
   it("words every cause on the contract's closed list (#2662)", () => {
     expect(Object.keys(CANNOT_MOVE).sort()).toEqual(agentProjectMoveRefusalCodes().sort());

@@ -31,9 +31,9 @@ const CANNOT_MOVE = {
   version_unsupported: () => "Dure could not verify a safe provider version, so nothing was stopped or moved. " +
     "Claude Terminal project moves currently require Claude Code 2.1.223–2.1.284; newer versions may attach a " +
     "background session in its original folder.",
-  source_changing: ({ agentId }) => "The agent's session is changing, waiting to be resumed, or closed, so " +
-    `nothing was stopped or moved. See where it stands with dure runs show ${agentId}, then preview the move ` +
-    "again.",
+  source_changing: ({ agentId }) => "The agent's session is changing, stopping, waiting to be resumed, or " +
+    "being removed, so nothing was stopped or moved. See where it stands with dure runs show " +
+    `${agentId}, then preview the move again.`,
 };
 const cannotMoveReason = (failure, move) =>
   CANNOT_MOVE[agentProjectMoveRefusal(failure.remoteCode ?? failure.code)]?.(move);
