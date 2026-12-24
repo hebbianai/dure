@@ -1116,3 +1116,82 @@ test("the launch check counts only on a Mac that stops what no profile vouches f
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });
+
+// A debug build of the backend reads DURE_TEST_REPLACEMENT_WAIT_MS, and keeps
+// its debug assertions. What builds a program outside the tests therefore builds
+// it with --release, but for these, whose programs never ship.
+const DEVELOPMENT_BUILDS = [
+  // The debug backend that a QA run asks for by commit.
+  ".github/workflows/control-plane-macos-artifact.yml",
+  // The app on the maintainer's own iPhone.
+  "scripts/ios-device-dev.mjs",
+  // A helper that development scripts on Windows build for themselves.
+  "scripts/lib/windows-process-job.mjs",
+];
+
+// What in `text`, a script, a workflow or a Tauri config, would build a program
+// without --release or keep debug assertions in one.
+function developmentBuilds(text) {
+  const lines = text.replace(/\s*\\\r?\n\s*/g, " ");
+  const commands = [
+    ...lines.matchAll(/\bcargo (?:\+\S+ )?(?:build|install|rustc|zigbuild) (?=[-$])(?:(?!&&|[;|\n]).)*/g),
+    ...lines.matchAll(/["']cargo["'],\s*\[?\s*["'](?:build|install|rustc|zigbuild)["'][^\]]*/g),
+  ].map(([command]) => command);
+  // Two staging scripts take the profile as an argument, "release" for what ships.
+  const chosen = /^\s*release\)\s*hmux_cargo_profile_args=--release\b/m.test(text) ? "$hmux_cargo_profile_args" : "--release";
+  return [
+    ...commands.filter((command) => !command.includes("--release") && !command.includes(chosen)),
+    ...[...lines.matchAll(/--profile(?:["',\s=]+)(?:dev|test)\b|debug[-_]assertions|--debug\b/gi)].map(([found]) => found),
+  ];
+}
+
+test("nothing that builds what ships builds it for development (#3787)", () => {
+  const tracked = execFileSync("git", ["ls-files", "-z", "--", ".github", "scripts", "src-tauri/*.json", "*Cargo.toml", "*.cargo/config.toml"], {
+    encoding: "utf8",
+  }).split("\0").filter(Boolean);
+  const read = (file) => fs.readFileSync(file, "utf8");
+  const scripts = JSON.parse(read("package.json")).scripts;
+  const sources = [
+    ...tracked
+      .filter((file) => /^\.github\/.*\.ya?ml$|^scripts\/.*\.(?:mjs|sh|ps1|py)$|^src-tauri\/tauri[^/]*\.json$/.test(file))
+      // The tests, and the checks of a program that is already built.
+      .filter((file) => !/\.test\.mjs$|^scripts\/qa\//.test(file))
+      .map((file) => [file, read(file)]),
+    // Test scripts, and `cargo test` and its like, only run what they build.
+    ...Object.entries(scripts)
+      .filter(([name]) => !name.split(":").includes("test"))
+      .map(([name, command]) => [
+        `package.json ${name}`,
+        command.replace(/\bcargo (?:test|clippy|check|run) (?:(?!&&|[;|]).)*/g, ""),
+      ]),
+  ];
+  // The one build of the backend that ships, and the workflow that starts it.
+  for (const file of ["scripts/install-dure-cli.mjs", "scripts/stage-hmux-runtime.sh", ".github/workflows/release.yml"])
+    expect(sources.map(([name]) => name)).toContain(file);
+
+  const found = sources.filter(([, text]) => developmentBuilds(text).length > 0).map(([name]) => name);
+  expect(found.sort()).toEqual([...DEVELOPMENT_BUILDS].sort());
+  // What the packages are made with stages no debug program either.
+  for (const [name, command] of Object.entries(scripts))
+    if (/(?:^|:)build(?::|$)|:stage:release$/.test(name)) expect(command, name).not.toMatch(/:stage:dev\b|\bdebug\b/);
+  // No manifest turns them on in a release build, for one package either.
+  const manifests = tracked.filter((file) => /(?:^|\/)(?:Cargo|config)\.toml$/.test(file));
+  expect(manifests).toEqual(expect.arrayContaining(["crates/dure-app/Cargo.toml", ".cargo/config.toml"]));
+  expect(manifests.filter((file) => /debug[-_]assertions/i.test(read(file)))).toEqual([]);
+
+  // Each way to write one is found, and a release build is not.
+  for (const text of [
+    "cargo build --locked -p dure-control-plane",
+    "cargo build \\\n  --locked",
+    "cargo build --release --profile dev",
+    '"cargo",\n[\n"build",\n"--locked",\n]',
+    '["--profile", "dev"]',
+    "tauri build --debug",
+    "CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: true",
+    "RUSTFLAGS='-C debug-assertions'",
+    "cargo build --locked $hmux_cargo_profile_args",
+  ])
+    expect(developmentBuilds(text), text).not.toEqual([]);
+  for (const text of ["cargo build \\\n  --locked --release", '"cargo", ["build", "--release"]', "tauri build --bundles app"])
+    expect(developmentBuilds(text), text).toEqual([]);
+});
