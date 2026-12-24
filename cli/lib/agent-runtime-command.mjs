@@ -24,7 +24,7 @@ import { agentDisplayName } from "./client-registry.mjs";
 import { withAgentId } from "./run-reference.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { wakeManagedRuntime } from "./managed-runtime-recovery.mjs";
-import { refusalLabel, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
+import { ownLoginPending, refusalLabel, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
 import { agentMayRunOn } from "./client-registry.mjs";
 import { formatRunCandidates } from "./run-candidates.mjs";
 import { shortForm } from "./short-id.mjs";
@@ -346,6 +346,11 @@ export async function collectAgentRuntimeCommand({
     if (action === "hibernate") {
       return failure(withHibernateGuidance(refusal, { agentId, backendProfileId: base.backendProfileId, wakeAfterStop }));
     }
+    // A switch the backend already admitted names the check its new login
+    // waits on: it is under way and finishes by itself, so sending it again
+    // isn't needed (#2662).
+    const pending = action === "switch" && ownLoginPending(refusal);
+    if (pending) return failure({ ...refusal, message: `The switch is under way. It finishes once ${pending}` });
     return failure(refusal);
   }
 }

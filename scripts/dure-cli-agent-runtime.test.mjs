@@ -587,6 +587,33 @@ describe("headless runtime command", () => {
     );
   });
 
+  it("says what a switch the backend already admitted waits on, once, without sending it again (#2662)", async () => {
+    const refusedWith = async (pendingCheck) => {
+      let calls = 0;
+      const report = await collectAgentRuntimeCommand({
+        args: ["switch", "agent-1", "chat"],
+        requestId: "admitted-switch",
+        resolveBackend: async () => ({ profile: { id: "selected" } }),
+        requestBackend: async () => {
+          calls++;
+          throw new BackendTransportError("backend_transport_remote_error", {
+            details: { code: "provider_credential_profile_unavailable", pendingCheck },
+          });
+        },
+      });
+      expect(calls).toBe(1);
+      return report;
+    };
+    const report = await refusedWith("provider_account_login_exposed");
+    expect(report).toMatchObject({ ok: false, error: { pendingCheck: "provider_account_login_exposed" } });
+    expect(formatAgentRuntimeCommand(report)).toContain(
+      "provider_credential_profile_unavailable: The switch is under way. It finishes once the account is signed in again.",
+    );
+    // A check this client doesn't word reads as before.
+    const other = await refusedWith("provider_account_login_v9");
+    expect(other.error.message).not.toContain("under way");
+  });
+
   it.each(["switch", "hibernate"])("names why a busy source refused runtime %s", async (action) => {
     const report = await collectAgentRuntimeCommand({
       args: action === "switch" ? ["switch", "agent-1", "chat"] : ["hibernate", "agent-1"],

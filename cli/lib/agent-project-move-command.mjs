@@ -7,7 +7,8 @@ import { dureCommandLine } from "./dure-command-line.mjs";
 import { runtimeRepairCommand } from "./managed-rehost-preview.mjs";
 import { namedMessage, runCommandLine, sentence, withAgentId } from "./run-reference.mjs";
 import { shortId } from "./short-id.mjs";
-import { ownLoginComesBack, ownLoginReason, refusalLabel, withOwnLoginGuidance, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
+import { ownLoginComesBack, ownLoginPending, ownLoginReason, refusalLabel, withOwnLoginGuidance, withSourceBusyGuidance }
+  from "./runtime-source-busy.mjs";
 
 const NOTHING_MOVED = "Nothing was stopped or moved.";
 
@@ -73,10 +74,15 @@ async function checkedApply(prepared, failure, { backend, requestBackend }) {
         ? withOwnLoginGuidance(failure, NOTHING_MOVED).message : cannot ?? `${reason} ${NOTHING_MOVED}` },
       ...(cannot ? { continuation: { preview: previewAgain(prepared, backend) } } : {}) };
   }
-  // Only a login that comes back lets an admitted move finish by itself.
-  if (outcome === "under_way" && ownLoginComesBack(failure)) {
+  // Only a login that comes back lets an admitted move finish by itself,
+  // once the check its account's folder failed passes, when the backend
+  // names that check. It names one only for a move it admitted, so a read
+  // that failed takes its word (#2662).
+  const pending = ownLoginPending(failure);
+  if ((outcome === "under_way" || (pending && !observed)) && ownLoginComesBack(failure)) {
     return { ...prepared, ok: false, state: "waiting", execution: "admitted", error: { ...failure,
-      message: `${reason} The move is under way: Dure finishes it on its own once that is resolved.` } };
+      message: pending ? `The move to ${plan.workspaceMove.targetWorkspace.rootPath} is under way. It finishes once ${pending}`
+        : `${reason} The move is under way: Dure finishes it on its own once that is resolved.` } };
   }
   if (outcome === "repair_required") {
     return { ...prepared, ok: false, state: "repair_required", execution: "failed", error: { ...failure,

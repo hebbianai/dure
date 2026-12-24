@@ -1991,6 +1991,33 @@ describe("Run account switching", () => {
     expect(text).not.toContain("Try again");
   });
 
+  it("says what an admitted switch waits on when the backend names its new login's check (#2662)", async () => {
+    // A retry of a switch the backend already admitted names the check its
+    // new login failed as the one the switch waits on, and the code alone.
+    const code = "provider_credential_profile_unavailable";
+    const { report, text } = await switchRefused(code, switchAt("admitted"), code,
+      { pendingCheck: "credential_file_untrusted" });
+    expect(report.accountSwitch).toMatchObject({ state: "waiting", execution: "admitted",
+      error: { remoteCode: code, pendingCheck: "credential_file_untrusted" } });
+    expect(text).toContain("The switch to work is under way. It finishes once the account's sign-in file is a " +
+      "private file of the backend's user, not a link.");
+    expect(text).toContain("Running the switch again is not needed.");
+    expect(text).not.toContain("Nothing was");
+    expect(text).not.toContain("Try again");
+    // The backend names the check only for a switch it admitted, so a read
+    // that failed takes its word.
+    const unread = await switchRefused(code, (f) => { throw new Error(`read failed for ${f.entry.agentId}`); }, code,
+      { pendingCheck: "credential_file_untrusted" });
+    expect(unread.report.accountSwitch).toMatchObject({ state: "waiting", execution: "admitted" });
+    expect(unread.text).toContain("The switch to work is under way.");
+    // A check this client doesn't word reads as before.
+    for (const pendingCheck of ["provider_account_login_v9", "toString"]) {
+      const other = await switchRefused(code, switchAt("admitted"), code, { pendingCheck });
+      expect(other.text, pendingCheck).toContain("The login of work can't be used on this backend yet. The switch " +
+        "is under way: Dure finishes it on its own once that is resolved.");
+    }
+  });
+
   it("says a switch parked for repair when the read after its refusal shows it so (#2662)", async () => {
     const { report, text } = await switchRefused("provider_credential_profile_unavailable", switchAt("repair_required"));
     expect(report.accountSwitch).toMatchObject({ state: "exited", execution: "failed",
