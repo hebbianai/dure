@@ -216,16 +216,22 @@ describe("conversation project move command", () => {
 
   /** The words a refusal on the contract's closed list starts with. */
   const CANNOT_MOVE = {
-    agent_project_move_already_in_project: "The agent is already in that project.",
-    agent_project_move_project_not_registered: "That project isn't registered on this backend: register its folder " +
-      "there with dure projects register new --path <absolute-path> --backend remote-owner, then preview the move again.",
-    agent_project_move_history_unavailable: "Dure can't find this conversation's saved history, so it can't continue",
-    agent_project_move_structured_unsupported: "This kind of conversation can't move to another project yet",
-    conversation_project_move_unsupported: "This kind of conversation can't move to another project yet",
-    agent_project_move_provider_version_unsupported: "Dure could not verify a safe provider version.",
-    agent_project_move_provider_version_unavailable: "Dure could not verify a safe provider version.",
-    agent_project_move_source_unavailable: "The agent's session is changing, waiting to be resumed, or was closed, so " +
-      "it can't move now. See which with dure runs show agent-1, then preview the move again.",
+    agent_project_move_already_in_project: "The agent is already in that project, so nothing was stopped or moved.",
+    agent_project_move_project_not_registered: "That project isn't registered on this backend, so nothing was stopped " +
+      "or moved. Register its folder there with dure projects register new --path <absolute-path> --backend " +
+      "remote-owner, then preview the move again.",
+    agent_project_move_history_unavailable: "Dure can't find this conversation's saved history, so nothing was " +
+      "stopped or moved. If it's new, move it once it has answered.",
+    agent_project_move_structured_unsupported: "This kind of conversation can't move to another project yet, so " +
+      "nothing was stopped or moved. Start a new agent there instead.",
+    conversation_project_move_unsupported: "This kind of conversation can't move to another project yet, so " +
+      "nothing was stopped or moved. Start a new agent there instead.",
+    agent_project_move_provider_version_unsupported: "Dure could not verify a safe provider version, so nothing was " +
+      "stopped or moved. Claude Terminal project moves currently require Claude Code 2.1.223–2.1.284;",
+    agent_project_move_provider_version_unavailable: "Dure could not verify a safe provider version, so nothing was " +
+      "stopped or moved. Claude Terminal project moves currently require Claude Code 2.1.223–2.1.284;",
+    agent_project_move_source_unavailable: "The agent's session is changing, waiting to be resumed, or closed, so " +
+      "nothing was stopped or moved. See where it stands with dure runs show agent-1, then preview the move again.",
   };
   it("words every cause on the contract's closed list (#2662)", () => {
     expect(Object.keys(CANNOT_MOVE).sort()).toEqual(agentProjectMoveRefusalCodes().sort());
@@ -236,7 +242,8 @@ describe("conversation project move command", () => {
     const refused = await collectAgentProjectMove(f);
     expect(refused).toMatchObject({ ok: false, state: "refused", error: { remoteCode: code } });
     expect(refused.error.message.startsWith(words)).toBe(true);
-    expect(refused.error.message).toMatch(/\. Nothing was stopped or moved\.$/);
+    // The cause, that nothing moved, then what to do.
+    expect(refused.error.message).not.toContain("Nothing was stopped or moved.");
     // The same cause at an apply that changed nothing says the same, and
     // the next step is a new preview rather than this plan again.
     const { result, text } = await applyAnswered(answered(code), stable(7));
@@ -246,7 +253,7 @@ describe("conversation project move command", () => {
     expect(text).toContain("Preview again: ");
     expect(text).not.toContain("Apply again");
     // A command in the words names the agent as the person selected it.
-    if (code === "agent_project_move_source_unavailable") expect(text).toContain("See which with dure runs show worker,");
+    if (code === "agent_project_move_source_unavailable") expect(text).toContain("with dure runs show worker, then");
   });
   it.each([["under way", transitioning("move-1", "admitted")], ["unknown", undefined]])(
     "keeps the exact plan for a cause on the list when the move may be %s (#2662)", async (_, observed) => {
