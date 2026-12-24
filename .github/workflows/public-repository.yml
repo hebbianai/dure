@@ -997,8 +997,11 @@ jobs:
     if: ${{ needs.plan.outputs.run_app_tests == 'true' }}
     # The tests of `pnpm app:verify`; app-lints runs the rest. The control plane's
     # take most of the time, so they have parts of their own, cut by test program.
+    # control-plane has its library tests, the only ones that compile it unoptimized.
     # One program, default_checkpoint, starts and replaces whole backends, one test at
     # a time: it has three parts, of which one skips the names the other two select.
+    # Of the three, backend-replacement has the least to select, so it also runs every
+    # other program, the size test's included.
     strategy:
       fail-fast: false
       matrix:

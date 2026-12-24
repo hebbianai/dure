@@ -1004,7 +1004,9 @@ the code that differs on macOS, the test guardian's fault matrix and the lints;
 app for macOS too. `app:verify`
 checks the generated extension contracts and formats, lints and tests the
 `crates/dure-app` workspace and its provider driver; CI runs the lints and the
-tests, in five parts, side by side.
+tests, in five parts, side by side. A test that starts a real backend, or measures
+its size, runs with `--profile dev`, which optimizes the backend as `cargo build`
+does; a plain `cargo test` leaves it unoptimized and much larger.
 `verify:push:desktop` stages the Hmux runtime sidecar, then tests and lints the
 desktop crate in `src-tauri`; CI tests it on a Mac with stand-ins for the Hmux
 programs and lints it on Linux. `verify:push:hmux-core` and `verify:push:desktop`
