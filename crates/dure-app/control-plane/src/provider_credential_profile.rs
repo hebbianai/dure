@@ -2058,19 +2058,6 @@ where
             .limit_resets_at_ms()
     }
 
-    /// When the login's used-up limit window resets, as this host's latest
-    /// usage reading records it; see `ProviderLoginObservationV1::used_up_until`.
-    pub(crate) async fn observe_used_up_limit_reset(
-        &self,
-        provider_id: &ProviderIdV1,
-        profile: &AgentExecutionProfileV1,
-        observed_at_ms: i64,
-    ) -> Option<i64> {
-        self.observe_profile_login(provider_id, profile, observed_at_ms)
-            .await?
-            .used_up_until(observed_at_ms)
-    }
-
     /// The organization one execution profile's login signs in to, as its
     /// provider records it on this host.
     pub(crate) async fn observe_organization(
@@ -2131,17 +2118,26 @@ where
                         .map(|account| account.credential_generation.clone())
                 });
                 Some(
-                    self.resolve(provider_id, &registered_now)
-                        .await
-                        .ok()
-                        .flatten()?,
+                    self.inspect_registration(
+                        provider_id,
+                        &registered_now,
+                        AccountLookup::Registered,
+                    )
+                    .await
+                    .ok()
+                    .flatten()?,
                 )
             }
         };
         Some(self.observe_resolved_login(
             provider_id,
             registered,
-            resolved.as_ref(),
+            resolved.as_ref().map(|seen| {
+                (
+                    &seen.registration.profile,
+                    seen.directory.canonical_path.as_path(),
+                )
+            }),
             observed_at_ms,
         ))
     }
@@ -2150,21 +2146,21 @@ where
         &self,
         provider_id: &ProviderIdV1,
         registered: &[ProviderCredentialProfileV1],
-        resolved: Option<&ResolvedProviderCredentialProfileV1>,
+        resolved: Option<(&ProviderCredentialProfileV1, &Path)>,
         observed_at_ms: i64,
     ) -> ProviderLoginObservationV1 {
-        let reference_ids = resolved.map_or_else(Vec::new, |resolved| {
+        let reference_ids = resolved.map_or_else(Vec::new, |(profile, _)| {
             registered
                 .iter()
                 .filter(|registered| {
-                    registered.credential_generation == resolved.profile().credential_generation
+                    registered.credential_generation == profile.credential_generation
                 })
                 .map(|registered| registered.reference_id.clone())
                 .collect()
         });
         self.launch_preparer.observe_login(
             provider_id,
-            resolved.map(ResolvedProviderCredentialProfileV1::directory),
+            resolved.map(|(_, directory)| directory),
             &reference_ids,
             observed_at_ms,
         )
@@ -2227,8 +2223,12 @@ where
             .await
             .ok()
             .flatten()?;
-        let login =
-            self.observe_resolved_login(provider_id, registered, Some(&resolved), observed_at_ms);
+        let login = self.observe_resolved_login(
+            provider_id,
+            registered,
+            Some((resolved.profile(), resolved.directory())),
+            observed_at_ms,
+        );
         let generation = &profile.credential_generation;
         let observation = |sign_in: &ListedSignIn| RegisteredLoginObservationV1 {
             credential_generation: generation.clone(),
@@ -3612,6 +3612,13 @@ mod tests {
             .check_launch_links(&provider, &selected)
             .await
             .unwrap();
+        assert!(!profile_generation_path(&profile_path).exists());
+        assert!(
+            registry
+                .observe_profile_login(&provider, &selected, 1)
+                .await
+                .is_some()
+        );
         assert!(!profile_generation_path(&profile_path).exists());
         let resolved = registry
             .resolve(&provider, &selected)

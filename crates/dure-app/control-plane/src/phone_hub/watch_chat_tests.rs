@@ -35,6 +35,7 @@ enum Did {
     Started(&'static str),
     Finished(&'static str),
     Failed(&'static str),
+    Limited(&'static str),
 }
 
 impl Chat {
@@ -108,9 +109,8 @@ impl Chat {
         let at = i64::try_from(at_ms).unwrap();
         let turn = || Some(AgentTurnIdV1::new("turn").unwrap());
         let message = || AgentClientMessageIdV1::new("message").unwrap();
-        let ends = |id: &str, state| {
-            let detail = (state == AgentTimelineLifecycleStateV1::TurnFailed)
-                .then(|| "provider_error".to_owned());
+        let ends = |id: &str, state, detail: Option<&str>| {
+            let detail = detail.map(str::to_owned);
             AgentTimelineMutationV1::Append {
                 item: AgentTimelineItemDraftV1 {
                     item_id: AgentTimelineItemIdV1::new(id).unwrap(),
@@ -142,9 +142,18 @@ impl Chat {
                     outcome: json!({ "allowed": true }),
                     resolved_at_ms: at,
                 },
-                Did::Started(id) => ends(id, AgentTimelineLifecycleStateV1::TurnStarted),
-                Did::Finished(id) => ends(id, AgentTimelineLifecycleStateV1::TurnCompleted),
-                Did::Failed(id) => ends(id, AgentTimelineLifecycleStateV1::TurnFailed),
+                Did::Started(id) => ends(id, AgentTimelineLifecycleStateV1::TurnStarted, None),
+                Did::Finished(id) => ends(id, AgentTimelineLifecycleStateV1::TurnCompleted, None),
+                Did::Failed(id) => ends(
+                    id,
+                    AgentTimelineLifecycleStateV1::TurnFailed,
+                    Some("provider_error"),
+                ),
+                Did::Limited(id) => ends(
+                    id,
+                    AgentTimelineLifecycleStateV1::TurnFailed,
+                    Some("usage_limit"),
+                ),
             })
             .collect();
         let event = AgentProviderEventCommitV1 {
@@ -1056,4 +1065,91 @@ async fn a_phone_that_takes_no_alerts_reads_its_chat_agents_rows() {
     })
     .await;
     assert_eq!(watched.chat_row("c").await, None, "no feed tells it");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn grouped_limit_on_chat_replaces_the_individual_phone_approvals() {
+    let mut watched = Watched::hosting().await;
+    watched.phone("aa", PushPreference::All);
+    watched.hosts.state.phone_hub.notices =
+        crate::phone_hub::notices::Notices::new(watched.home.path(), true);
+    let mut chat = Chat::join(&watched, "one").await;
+    chat.does(&watched, &[Did::Started("s"), Did::Limited("f")])
+        .await;
+    let mut peer = Chat::join(&watched, "two").await;
+    peer.does(&watched, &[Did::Started("s"), Did::Limited("f")])
+        .await;
+    let alerting = watched.alerting();
+    alerting
+        .owner
+        .follow_rules(dure_phone_hub::alerts::AlertRules {
+            agent_messages: true,
+        });
+    let state = Arc::new(watched.hosts.state);
+    let (_, mut events) = state.phone_hub.notices.join().unwrap();
+    let now = 1_000_000;
+    assert!(owns_limit(&state, chat.agent(), &chat.event_id("attention:f"), now).await);
+    assert!(!owns_limit(&state, peer.agent(), &chat.event_id("attention:f"), now).await);
+
+    let mut watch = Watch::new(&state, Arc::new(|| 1_000_000), Arc::default());
+    watch.backend = Arc::downgrade(&state);
+    watch.begin(Some(alerting.clone()));
+    alerting
+        .owner
+        .end_chats(ListedChats {
+            agents: BTreeSet::new(),
+            complete: true,
+        })
+        .await;
+    watch.include_opening_chats().await;
+    assert_eq!(watched.pushes.take(), []);
+    watch.limits.announce(&state, now).await;
+    let event = events.try_recv().unwrap();
+    assert_eq!(
+        event.text,
+        "2 agents stopped. This account is at its usage limit."
+    );
+    assert!(events.try_recv().is_err());
+    let sent = once("the phone message", || async {
+        let sent = watched.pushes.take();
+        (!sent.is_empty()).then_some(sent)
+    })
+    .await;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].1, "message");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grouped_limit_on_chat_survives_an_unavailable_lookup_without_a_new_turn() {
+    let mut watched = Watched::hosting().await;
+    watched.hosts.state.phone_hub.notices =
+        crate::phone_hub::notices::Notices::new(watched.home.path(), true);
+    let mut chat = Chat::join(&watched, "one").await;
+    chat.does(&watched, &[Did::Started("s"), Did::Limited("f")])
+        .await;
+    let state = Arc::new(watched.hosts.state);
+    let (_, mut events) = state.phone_hub.notices.join().unwrap();
+    let mut watch = Watch::new(&state, Arc::new(|| 1_000_000), Arc::default());
+    watch.backend = Arc::downgrade(&state);
+    watch.begin(None);
+
+    // The feed delivers the committed failure once while its lookup fails.
+    let mut unavailable = FakeHosts::new().await.state;
+    unavailable.phone_hub.notices =
+        crate::phone_hub::notices::Notices::new(watched.home.path(), true);
+    unavailable.store.close().await;
+    let unavailable = Arc::new(unavailable);
+    watch.backend = Arc::downgrade(&unavailable);
+    watch.include_opening_chats().await;
+    assert!(watch.untold.contains_key(chat.agent()));
+    assert!(events.try_recv().is_err());
+
+    watch.backend = Arc::downgrade(&state);
+    watch.tell_chats_again().await;
+    watch.limits.announce(&state, 1_000_000).await;
+    assert_eq!(
+        events.try_recv().unwrap().text,
+        "It stopped. This account is at its usage limit."
+    );
+    assert!(events.try_recv().is_err());
 }

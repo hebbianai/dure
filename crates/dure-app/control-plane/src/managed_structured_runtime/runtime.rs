@@ -39,7 +39,13 @@ impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainS
 
     fn workspace_move_availability(&self) -> Result<(), Error> {
         if self.configuration.provider.kind != ManagedProviderKind::Codex {
-            return Err(invalid().without_target());
+            // The move's own answer, as every Chat runtime without moves
+            // gives it, so a person reads why (#2662).
+            return Err(error(
+                ErrorKind::RequestInvalid,
+                "agent_project_move_structured_unsupported",
+            )
+            .without_target());
         }
         self.new_session_availability()
     }

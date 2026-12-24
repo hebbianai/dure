@@ -377,14 +377,40 @@ pub(crate) async fn recorded_limit_reset(
         .agent_runtime_selection(&owner.binding.agent_id)
         .await
         .ok()??;
+    let now = now_ms().ok()?;
     state
         .credential_profiles
-        .observe_used_up_limit_reset(
-            &selection.provider_id,
-            &selection.execution_profile,
-            now_ms().ok()?,
+        .observe_profile_login(&selection.provider_id, &selection.execution_profile, now)
+        .await?
+        .launch_limit(selection.model.as_ref().map(|m| m.as_str()), now)
+        .map(|window| window.resets_at_ms)
+}
+
+/// A partial list cannot say which agents have nothing waiting.
+pub(crate) async fn held_at_limit(
+    state: &ServiceState,
+    now: i64,
+) -> Option<Vec<WorkflowSessionGenerationV1>> {
+    let queued = state
+        .store
+        .queued_orchestration_wakes(
+            &[HELD_AT_LIMIT_WAKE_REASON],
+            i64::MAX,
+            now - WAKE_RETRY_WINDOW_MS,
+            WAKE_RETRY_LIMIT,
         )
         .await
+        .ok()?;
+    if queued.len() >= WAKE_RETRY_LIMIT as usize {
+        return None;
+    }
+    Some(
+        eligible_wakes(state, queued)
+            .await
+            .into_iter()
+            .map(|entry| entry.session)
+            .collect(),
+    )
 }
 
 /// The exact Session generation as its Host shows it now, for the
@@ -690,23 +716,11 @@ pub(crate) async fn flush_session_wakes(
     else {
         return;
     };
-    let reaching = if queued.iter().any(|entry| remote_profile(entry).is_some()) {
-        crate::client_link::reaching_profile_tags(state).await
-    } else {
-        None
-    };
-    let due: Vec<&QueuedOrchestrationWakeV1> = queued
+    let queued = eligible_wakes(state, queued).await;
+    let due = queued
         .iter()
-        .filter(|entry| {
-            sessions.contains(&SessionWatchKey::of_session(&entry.session))
-                && remote_profile(entry).is_none_or(|profile| {
-                    reaching
-                        .as_ref()
-                        .is_some_and(|reaching| reaching.contains(profile))
-                })
-        })
-        .take(WAKE_RETRY_ATTEMPTS_PER_TICK)
-        .collect();
+        .filter(|entry| sessions.contains(&SessionWatchKey::of_session(&entry.session)))
+        .take(WAKE_RETRY_ATTEMPTS_PER_TICK);
     for entry in due {
         attempted.insert(entry.delivery.receipt_id.to_string(), now);
         let _ = retry_queued_wake(state, entry).await;
@@ -733,24 +747,7 @@ pub(crate) async fn retry_queued_wakes(
     else {
         return;
     };
-    // A remote backend's message wakes its agent only while the consent it
-    // came under holds: once it stops, the message waits in the inbox
-    // without starting a turn (#1799).
-    let reaching = if queued.iter().any(|queued| remote_profile(queued).is_some()) {
-        crate::client_link::reaching_profile_tags(state).await
-    } else {
-        None
-    };
-    let queued: Vec<&QueuedOrchestrationWakeV1> = queued
-        .iter()
-        .filter(|queued| {
-            remote_profile(queued).is_none_or(|profile| {
-                reaching
-                    .as_ref()
-                    .is_some_and(|reaching| reaching.contains(profile))
-            })
-        })
-        .collect();
+    let queued = eligible_wakes(state, queued).await;
     attempted.retain(|receipt_id, _| {
         queued
             .iter()
@@ -775,6 +772,30 @@ pub(crate) async fn retry_queued_wakes(
         attempted.insert(queued.delivery.receipt_id.to_string(), now);
         let _ = retry_queued_wake(state, queued).await;
     }
+}
+
+async fn eligible_wakes(
+    state: &ServiceState,
+    queued: Vec<QueuedOrchestrationWakeV1>,
+) -> Vec<QueuedOrchestrationWakeV1> {
+    // A remote backend's message wakes its agent only while the consent it
+    // came under holds: once it stops, the message waits in the inbox
+    // without starting a turn (#1799).
+    let reaching = if queued.iter().any(|queued| remote_profile(queued).is_some()) {
+        crate::client_link::reaching_profile_tags(state).await
+    } else {
+        None
+    };
+    queued
+        .into_iter()
+        .filter(|queued| {
+            remote_profile(queued).is_none_or(|profile| {
+                reaching
+                    .as_ref()
+                    .is_some_and(|reaching| reaching.contains(profile))
+            })
+        })
+        .collect()
 }
 
 /// The profile tag of the remote backend whose message `queued` is a wake

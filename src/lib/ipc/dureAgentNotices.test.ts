@@ -160,6 +160,27 @@ describe("subscribeDureAgentNotices", () => {
 		]);
 	});
 
+	it("keeps the whole English notice on any invalid limit fact", async () => {
+		const { events, opened, channel } = subscribe(async () =>
+			envelope({ schemaVersion: 1, subscriber: SUBSCRIBER }),
+		);
+		const subscription = await opened;
+		const sender = { agentId: "a", key: "seat", name: "Alice" };
+		const base = { id: "n.1", text: "English fallback", sender };
+		const good = { window: "weekly", scope: { kind: "model", name: "Fable" }, count: 2, account: "Work", resetsAtMs: 1000, waiting: 1 };
+		const invalid = [
+			{ window: "annual" }, { account: "a".repeat(81) }, { count: 0 }, { count: 65536 },
+			{ scope: { kind: "unknown", name: "Other" } }, { waiting: 3 }, { waiting: -1 },
+			{ resetsAtMs: undefined }, { resetsAtMs: Number.MAX_SAFE_INTEGER }, { account: null },
+		];
+		for (const limit of [good, ...invalid.map((bad) => ({ ...good, ...bad }))]) {
+			channel.onmessage(event({ subscriber: SUBSCRIBER, notice: { ...base, limit } }));
+		}
+		const normal = { ...base, kind: "notice", subscriber: SUBSCRIBER, kept: null };
+		expect(events).toEqual([{ ...normal, limit: good }, ...invalid.map(() => normal)]);
+		await subscription?.close();
+	});
+
 	it("reads the v1 text and Work target even with a summary count", async () => {
 		const { events, opened, channel } = subscribe(async () =>
 			envelope({ schemaVersion: 1, subscriber: SUBSCRIBER }),

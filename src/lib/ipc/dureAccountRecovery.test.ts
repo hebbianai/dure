@@ -507,3 +507,19 @@ it("keeps an agent on its account only against the backend that served its pin",
 		client.setPin("agent-1", true, read.routeAuthority),
 	).rejects.toMatchObject({ code: "provider_recovery_response_invalid" });
 });
+
+it("asks only a backend that offered limit notices, on that exact route", async () => {
+	const invoke = vi.fn()
+		.mockResolvedValueOnce(envelope({ waits: [] }))
+		.mockResolvedValueOnce(envelope({ waits: [], limitNotices: true }))
+		.mockResolvedValueOnce(envelope({ limit: true }));
+	const client = createAccountRecoveryClient("team", invoke);
+	expect(await client.ownsLimit("a", "episode")).toBe(false);
+	expect(invoke).toHaveBeenCalledTimes(1);
+	expect(await client.ownsLimit("a", "episode")).toBe(true);
+	expect(invoke.mock.calls[2]?.[1]).toMatchObject({
+		operation: "agent_recovery.waits",
+		route: { kind: "exact", authority },
+		body: { schemaVersion: 1, limitEpisode: { agentId: "a", eventId: "episode" } },
+	});
+});

@@ -6,7 +6,7 @@ import {
 } from "@/lib/agents/agentAccountChoices";
 import type { BackendLoginRegistry } from "@/lib/agents/backendLoginRegistry";
 import { sentences, t } from "@/lib/i18n";
-import { momentLabel } from "@/lib/ui/moment";
+import { accountLimitMessage } from "@/lib/agents/accountLimitNotice";
 import type { AccountProfile, Provider } from "@/types";
 import type { CloudPlace } from "./cloudPlace";
 
@@ -74,21 +74,7 @@ function launchAccountMessage(account: LaunchAccountNotice): string {
 	const chosen = account.chosen ?? t("work.new.defaultAccount");
 	if (notice.reason === "planned")
 		return t("work.new.accountReplay", { chosen });
-	const { window, scope, resetsAtMs } = notice.limit;
-	const limit =
-		window === "5h"
-			? t("work.new.fiveHourLimit")
-			: window === "weekly"
-				? t("work.new.weeklyLimit")
-				: t("work.new.usageLimit");
-	const vars = { selected, limit, reset: momentLabel(resetsAtMs, Date.now()) };
-	const why = scope
-		? t("work.new.modelLimited", {
-				...vars,
-				scope: scope === "this model" ? t("work.new.thisModel") : scope,
-			})
-		: t("work.new.accountLimited", vars);
-	return sentences([why, launchOutcome(account, chosen)]);
+	return sentences([accountLimitMessage(selected, notice.limit), launchOutcome(account, chosen)]);
 }
 
 function launchOutcome(account: LaunchAccountNotice, chosen: string) {

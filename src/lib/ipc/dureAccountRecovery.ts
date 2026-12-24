@@ -142,7 +142,25 @@ export function createAccountRecoveryClient(
 			{ kind: "contract" },
 		);
 	}
+	const readWaits = () =>
+		request(
+			"agent_recovery.waits",
+			{ schemaVersion: 1 },
+			{ kind: "complete_selected_snapshot" },
+		);
 	return {
+		/** Ask only the generation that said it delivers limit notices.
+		 * Older backends reject extra fields on the waits request. */
+		async ownsLimit(agentId: string, eventId: string): Promise<boolean> {
+			const snapshot = await readWaits();
+			if (snapshot.result.limitNotices !== true) return false;
+			const response = await request(
+				"agent_recovery.waits",
+				{ schemaVersion: 1, limitEpisode: { agentId, eventId } },
+				{ kind: "exact", authority: snapshot.routeAuthority },
+			);
+			return response.result.limit === true;
+		},
 		/** The provider's registered logins and recovery policy. With
 		 * `observeLogins` the backend also observes each login on its host,
 		 * which asks the provider about every one, so only a caller that
@@ -245,11 +263,7 @@ export function createAccountRecoveryClient(
 		 * stopped that nothing continues by itself. A backend without the
 		 * list fails with its capability. */
 		async waits(): Promise<RecoveryWaits> {
-			const response = await request(
-				"agent_recovery.waits",
-				{ schemaVersion: 1 },
-				{ kind: "complete_selected_snapshot" },
-			);
+			const response = await readWaits();
 			const waits = parseRecoveryWaits(response.result.waits);
 			const signedOutSwitches = parseSignedOutSwitches(
 				response.result.signedOutSwitches,

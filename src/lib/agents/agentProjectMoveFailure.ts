@@ -1,7 +1,29 @@
 import { ownLoginCause } from "@/lib/agents/ownLoginCause";
 import { t } from "@/lib/i18n";
 import { isSourceBusyRefusal } from "../../../cli/lib/contracts/agent-busy-reasons.mjs";
-import { endsAgentProjectMovePlan } from "../../../cli/lib/contracts/agent-project-move.mjs";
+import {
+	type AgentProjectMoveRefusal,
+	agentProjectMoveRefusal,
+	endsAgentProjectMovePlan,
+} from "../../../cli/lib/contracts/agent-project-move.mjs";
+
+/** A move the backend can't make, by the move contract's closed list, which
+ * `dure runs move` words alike (#2662). */
+const CANNOT_MOVE: Record<AgentProjectMoveRefusal, string> = {
+	already_there: "agents.projectMove.alreadyThere",
+	project_not_registered: "agents.projectMove.projectNotRegistered",
+	history_unavailable: "agents.projectMove.historyUnavailable",
+	kind_unsupported: "agents.projectMove.kindUnsupported",
+	version_unsupported: "agents.projectMove.versionRequired",
+	source_changing: "agents.projectMove.sourceChanging",
+};
+/** Trying again needs a fresh look at the source or the project list. Only
+ * a refused preview starts over for it: a refused apply whose outcome no read
+ * confirmed keeps its exact plan (#2662). */
+const FRESH_LOOK: ReadonlySet<AgentProjectMoveRefusal> = new Set([
+	"project_not_registered",
+	"source_changing",
+]);
 
 /** What a failed move step says, and whether the dialog starts over with a
  * fresh preparation because the refusal changed nothing. */
@@ -10,13 +32,16 @@ export interface AgentProjectMoveFailure {
 	readonly startOver: boolean;
 }
 
-/** A move step's error, from the backend or across the window bridge, which
- * keeps the backend's `details.reasonCode` and `reasonCheck`: a busy session
- * says so, before admission or kept by the stop, and a move refused for the
- * agent's own login names why, whether the check before it or the stop found
- * it, and which check of its account's folder failed (#2662). */
+/** A move step's error, from the backend or across the window bridge, by
+ * its step: preparing or previewing, which sends nothing, or a step on a
+ * reviewed plan. The error keeps the backend's `details.reasonCode` and
+ * `reasonCheck`: a busy session says so, before admission or kept by the
+ * stop, and a move refused for the agent's own login names why, whether the
+ * check before it or the stop found it, and which check of its account's
+ * folder failed (#2662). */
 export function agentProjectMoveFailure(
 	cause: unknown,
+	step: "prepare" | "plan" = "plan",
 ): AgentProjectMoveFailure {
 	const fields =
 		cause && typeof cause === "object"
@@ -30,9 +55,16 @@ export function agentProjectMoveFailure(
 	const reasonCode = fields.details?.reasonCode;
 	const startOver =
 		endsAgentProjectMovePlan(code) || fields.submitted === false;
-	if (code.startsWith("agent_project_move_provider_version_")) {
-		return { message: t("agents.projectMove.versionRequired"), startOver };
-	}
+	// The dialog's own look at the source finds the same cause.
+	const cannot =
+		code === "client_project_move_source_unavailable"
+			? "source_changing"
+			: agentProjectMoveRefusal(code);
+	if (cannot)
+		return {
+			message: t(CANNOT_MOVE[cannot]),
+			startOver: startOver || (step === "prepare" && FRESH_LOOK.has(cannot)),
+		};
 	if (isSourceBusyRefusal(code, reasonCode)) {
 		return { message: t("agents.projectMove.sourceBusy"), startOver };
 	}
