@@ -403,6 +403,21 @@ describe("an agent with nothing to list (#3532)", () => {
 		expect(read).toHaveBeenCalledTimes(readings);
 	});
 
+	it("no longer says one waits once its backend has it no more and can't be read", async () => {
+		vi.useFakeTimers();
+		const direct = feed(row);
+		const list = vi.fn<typeof listUnlistedAgent>().mockResolvedValue(false);
+		const read = reads({ is: "waits", name: "review" }).mockRejectedValue(new Error("away"));
+		stop = installWorkAgentListing(direct, list, read);
+		await vi.advanceTimersByTimeAsync(0);
+		direct.change({ rows: [gone] });
+		await vi.advanceTimersByTimeAsync(31_000);
+		expect(useFailedStarts.getState().waits.has(key)).toBe(true);
+		await vi.advanceTimersByTimeAsync(600_000);
+		expect(useFailedStarts.getState().waits.has(key)).toBe(false);
+		expect(read).toHaveBeenCalledTimes(6);
+	});
+
 	it("drops a failed start that was removed elsewhere, also while it is selected", async () => {
 		const direct = feed(row);
 		const list = vi.fn<typeof listUnlistedAgent>().mockResolvedValue(false);

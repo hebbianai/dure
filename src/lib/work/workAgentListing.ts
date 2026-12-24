@@ -107,7 +107,10 @@ export function installWorkAgentListing(
 					if (attempt.underWay) readLater();
 				} catch {
 					attempt.missed += 1;
-					if (current() && attempt.missed < MOST_MISSED) readLater();
+					if (!current()) return;
+					if (attempt.missed < MOST_MISSED) readLater();
+					// Its backend ended it, whatever was read of it before.
+					else if (gone && !useFailedStarts.getState().starts.get(key)?.folderDeclined) useFailedStarts.getState().keep(key, undefined);
 				} finally {
 					attempt.busy = false;
 					if (attempt.retry && current()) sync(key);

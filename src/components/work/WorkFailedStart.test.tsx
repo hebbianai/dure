@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import type { FailedStart } from "@/lib/work/failedStart";
+import { useWorkListChoices } from "@/lib/work/workListStore";
+import { noChoices } from "@/lib/work/workSections";
 
 const calls = vi.hoisted(() => ({ retry: vi.fn(), remove: vi.fn(), change: vi.fn(), toast: vi.fn() }));
 vi.mock("@/lib/work/failedStart", () => ({ retryStart: calls.retry, removeStart: calls.remove }));
@@ -31,6 +33,7 @@ const question = () => screen.queryByRole("alertdialog", { name: t("work.failedS
 beforeEach(() => useFailedStarts.setState({ ...useFailedStarts.getInitialState(), starts: new Map([["row", start]]) }, true));
 afterEach(() => {
 	cleanup();
+	useWorkListChoices.setState(noChoices);
 	for (const call of Object.values(calls)) call.mockReset();
 });
 
@@ -85,9 +88,15 @@ describe("the line of a start that failed (#3532)", () => {
 		useFailedStarts.setState({
 			starts: new Map([["row", { ...start, step: undefined, onlyRemove: true, folderDeclined: true }]]),
 		});
-		shows();
+		const there = { ...row, direct: { ...row.direct, newest: { seq: 1 } } } as unknown as WorkRow;
+		render(<WorkFailedStart row={there} name="review" line={null} />);
+		const buttons = () => screen.queryAllByRole("button").map(({ textContent }) => textContent);
 		expect(screen.getByText(t("agents.startFailure.folderNotTrusted"))).toBeTruthy();
-		expect(screen.getAllByRole("button").map(({ textContent }) => textContent)).toEqual([t("common.remove")]);
+		expect(buttons()).toEqual([t("common.remove")]);
+		// Removed, its row is hidden, and the conversation still says why.
+		act(() => useWorkListChoices.setState({ hidden: { row: JSON.stringify(["dm-a", 1]) } }));
+		expect(screen.getByText(t("agents.startFailure.folderNotTrusted"))).toBeTruthy();
+		expect(buttons()).toEqual([]);
 	});
 
 	it("tries again on the row's backend, once", async () => {
