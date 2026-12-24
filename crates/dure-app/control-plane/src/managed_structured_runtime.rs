@@ -1941,11 +1941,11 @@ fn attach_pending() -> Error {
 /// The conversation's new runtimes stopped starting
 /// ([`launch_failures::LaunchFailures`]): none starts for a while.
 fn starts_failed() -> Error {
-    error(
-        ErrorKind::ExplicitRecoveryRequired,
-        "managed_provider_starts_failed",
-    )
+    error(ErrorKind::ExplicitRecoveryRequired, STARTS_FAILED)
 }
+
+/// [`starts_failed`]'s code: a hold that ends by itself.
+pub(crate) const STARTS_FAILED: &str = "managed_provider_starts_failed";
 
 pub(crate) const RECOVERY_REQUIRED: &str = "managed_provider_recovery_required";
 

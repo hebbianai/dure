@@ -24,7 +24,7 @@ use crate::agent_conversation::{
     AgentConversationErrorV1, AgentConversationNotificationV1, AgentConversationService,
     AgentProviderCommandErrorV1, AgentProviderCommands,
 };
-use crate::runtime_login_failures::{LoginFailure, LoginFailures};
+use crate::runtime_login_failures::{ReattachFailure, ReattachFailures, WaitsFor};
 use crate::{
     BACKEND_ERROR_KIND, BACKEND_PROTOCOL_API, BACKEND_RESPONSE_KIND, BackendDispatchError,
     BackendRequest, MAX_RESPONSE_BYTES, REQUEST_DEADLINE, REQUEST_IO_TIMEOUT, ServiceState,
@@ -232,8 +232,9 @@ pub struct AgentConversationRuntimeRegistry {
     /// (#3099).
     registered_since: Mutex<BTreeSet<AgentInteractionSessionIdV1>>,
     /// Each conversation whose exact runtime recovery or a Resume could not
-    /// reattach on its own login, until a runtime registers for it (#2662).
-    login_failures: LoginFailures,
+    /// reattach on its own login, or that only a person can start again,
+    /// until a runtime registers for it (#2662).
+    reattach_failures: ReattachFailures,
 }
 
 impl AgentConversationRuntimeRegistry {
@@ -274,7 +275,7 @@ impl AgentConversationRuntimeRegistry {
             BoundRuntime { binding, commands },
         );
         drop(runtimes);
-        self.login_failures.registered(&interaction_session_id);
+        self.reattach_failures.registered(&interaction_session_id);
         if let Ok(mut since) = self.registered_since.lock() {
             since.insert(interaction_session_id);
         }
@@ -294,37 +295,63 @@ impl AgentConversationRuntimeRegistry {
         reason_code: &str,
         check: Option<&'static str>,
     ) -> bool {
-        self.login_failures.keep(binding, reason_code, check, || {
-            self.runtimes.read().is_ok_and(|runtimes| {
-                runtimes
-                    .get(&binding.interaction_session_id)
-                    .is_some_and(|bound| bound.binding.same_runtime_authority(binding))
-            })
-        })
+        self.keep_reattach_failure(binding, reason_code, check, WaitsFor::Login)
     }
 
-    /// Why recovery or a Resume could not reattach `binding`'s runtime on its
-    /// own login, while that holds for this binding.
-    pub(crate) fn login_failure(
+    /// Keeps that only a person can start `binding`'s runtime again after
+    /// its refusal, with the refusal's code and `waits_for`, which is not a
+    /// login's, as a login failure is kept and cleared (#2662).
+    pub(crate) fn keep_park(
         &self,
         binding: &AgentInteractionBindingV1,
-    ) -> Option<LoginFailure> {
-        self.login_failures.of(binding)
+        reason_code: &str,
+        waits_for: WaitsFor,
+    ) -> bool {
+        debug_assert_ne!(waits_for, WaitsFor::Login);
+        self.keep_reattach_failure(binding, reason_code, None, waits_for)
     }
 
-    /// The Agents whose login failure a registration cleared since the last
+    fn keep_reattach_failure(
+        &self,
+        binding: &AgentInteractionBindingV1,
+        reason_code: &str,
+        check: Option<&'static str>,
+        waits_for: WaitsFor,
+    ) -> bool {
+        self.reattach_failures
+            .keep(binding, reason_code, check, waits_for, || {
+                self.runtimes.read().is_ok_and(|runtimes| {
+                    runtimes
+                        .get(&binding.interaction_session_id)
+                        .is_some_and(|bound| bound.binding.same_runtime_authority(binding))
+                })
+            })
+    }
+
+    /// Why recovery or a Resume could not reattach `binding`'s runtime, on
+    /// its own login or at all until a person resumes it, while that holds
+    /// for this binding.
+    pub(crate) fn reattach_failure(
+        &self,
+        binding: &AgentInteractionBindingV1,
+    ) -> Option<ReattachFailure> {
+        self.reattach_failures.of(binding)
+    }
+
+    /// The Agents whose login failure or park a registration cleared since the last
     /// call, so their readers read them again: a registration that doesn't
     /// start their queued input changes nothing else they read.
-    pub(crate) fn take_cleared_logins(&self) -> Vec<AgentIdV1> {
-        self.login_failures.take_cleared()
+    pub(crate) fn take_cleared_waits(&self) -> Vec<AgentIdV1> {
+        self.reattach_failures.take_cleared()
     }
 
-    /// The conversation was stopped: nothing of it waits on its login.
-    pub(crate) fn forget_login_failure(
+    /// The conversation was stopped: nothing of it waits on its login or a
+    /// Resume.
+    pub(crate) fn forget_reattach_failure(
         &self,
         interaction_session_id: &AgentInteractionSessionIdV1,
     ) {
-        self.login_failures.forget(interaction_session_id);
+        self.reattach_failures.forget(interaction_session_id);
     }
 
     /// Resolves once a runtime has been registered. A registration while
@@ -1598,7 +1625,7 @@ mod tests {
         assert!(registry.keep_login_failure(&binding, "codex_app_server_credential_stale", None));
         assert_eq!(
             registry
-                .login_failure(&binding)
+                .reattach_failure(&binding)
                 .map(|login| login.reason_code),
             Some("codex_app_server_credential_stale".into())
         );
@@ -1606,18 +1633,18 @@ mod tests {
         registry
             .register(binding.clone(), Arc::new(FakeCommands))
             .unwrap();
-        assert_eq!(registry.login_failure(&binding), None);
+        assert_eq!(registry.reattach_failure(&binding), None);
         assert_eq!(
-            registry.take_cleared_logins(),
+            registry.take_cleared_waits(),
             std::slice::from_ref(&binding.agent_id)
         );
         assert!(!registry.keep_login_failure(&binding, "codex_app_server_credential_stale", None));
-        assert_eq!(registry.login_failure(&binding), None);
+        assert_eq!(registry.reattach_failure(&binding), None);
         // Registering again clears nothing more.
         registry
             .register(binding.clone(), Arc::new(FakeCommands))
             .unwrap();
-        assert!(registry.take_cleared_logins().is_empty());
+        assert!(registry.take_cleared_waits().is_empty());
     }
 
     /// A kept Agent resumed after its stop gets a new runtime in the same
