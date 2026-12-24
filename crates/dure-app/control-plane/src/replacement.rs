@@ -331,8 +331,9 @@ pub(crate) async fn finish(state: Arc<ServiceState>) {
 }
 
 /// Why the backend `own`, staged to replace `source`, will never be in its
-/// place: another one will be, or it is too `late`. From then on nothing can
-/// switch to it any more. None while it is there.
+/// place: another one will be, an earlier process of it was, or it is too
+/// `late`. From then on nothing can switch to it any more. None while it is
+/// there.
 pub(crate) fn ends_unused(
     root: &Path,
     source: &str,
