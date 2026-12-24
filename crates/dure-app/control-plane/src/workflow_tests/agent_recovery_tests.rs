@@ -3537,3 +3537,96 @@ async fn a_pinned_agent_waits_on_its_own_account_instead_of_moving() {
     assert_eq!(waits["result"]["pinned"], json!([]), "{waits}");
     assert_eq!(waits["result"]["kept"], json!([]), "{waits}");
 }
+
+#[tokio::test]
+async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan() {
+    let accounts = [
+        "work", "busy", "home", "unknown", "company", "expired", "stale",
+    ];
+    let (_root, state, _, _) = recovery_pool_fixture(&accounts, &[], |state, home| {
+        logins_signed_in(state, home);
+        write_provider_login(home, "codex", Some("codex-company"), "business", "team");
+        let now = now_ms().unwrap() / 1000;
+        let reading = |id: &str, short: f64, weekly: f64| {
+            let at = now - if id == "stale" { 1900 } else { 60 };
+            json!({"credentialId":id, "capturedAt":at, "attemptedAt":at, "error":null,
+                "rateLimits":[{"limitId":"codex", "usedPercent":short, "resetsAt":now+600,
+                    "usedPercentWeekly":weekly, "weeklyResetsAt":now+6000}]})
+        };
+        fs::write(home.join("codex-usage-snapshots.json"), json!({"schemaVersion":1, "snapshots":[
+            reading("work", 5.0, 100.0), reading("busy", 1.0, 80.0), reading("home", 40.0, 30.0),
+            reading("company", 2.0, 2.0), reading("stale", 3.0, 3.0),
+            {"credentialId":"expired", "capturedAt":null, "attemptedAt":now-10,
+                "error":"codex_usage_not_signed_in", "rateLimits":[]}
+        ]}).to_string()).unwrap();
+        false
+    })
+    .await;
+    let _repository = super::child_result_delivery_tests::register_child_project(&state).await;
+    let policy = state
+        .store
+        .provider_recovery_policy(&ProviderIdV1::new("codex").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let login = |id: &str| {
+        policy
+            .accounts
+            .iter()
+            .find(|account| account.profile.reference_id == id)
+            .unwrap()
+            .execution_profile()
+    };
+    let preview = async |key: &str, id: &str, choice: &str| {
+        let mut wire = orchestration_backend_request(&state, "start", "", Value::Null);
+        wire.operation = crate::agent_start::OPERATION.into();
+        wire.expected.required_capabilities = vec![
+            crate::agent_start::CAPABILITY.into(),
+            "agent_spawn.account_choice.v1".into(),
+        ];
+        wire.body = json!({"schemaVersion":1, "idempotencyKey":key, "note":"Describe the changes",
+                "providerId":"codex", "place":{"kind":"project", "projectId":"child-result-project"},
+                "worktree":{"kind":"project_root"}, "prepareOnly":true,
+                "executionProfile":login(id), "accountChoice":choice});
+        let result = dispatch(&state, &wire).await.unwrap();
+        (
+            result["receipt"]["plan"]["request"]["executionProfile"].clone(),
+            result["accountNotice"].clone(),
+        )
+    };
+    assert_eq!(
+        preview("fixed", "work", "fixed").await,
+        (json!(login("work")), json!("limit"))
+    );
+    assert_eq!(
+        preview("room", "busy", "app_selected").await,
+        (json!(login("busy")), Value::Null)
+    );
+    assert_eq!(
+        preview("limited", "work", "app_selected").await,
+        (json!(login("home")), json!("limit"))
+    );
+    let only_work = ProviderRecoveryPolicyPutV1 {
+        schema_version: 1,
+        provider_id: policy.provider_id.clone(),
+        expected_revision: policy.revision,
+        idempotency_key: "leave-work".into(),
+        enabled: true,
+        accounts: vec![policy.accounts[0].clone()],
+        continue_after_reset: false,
+        groups: vec![],
+    };
+    state
+        .store
+        .put_provider_recovery_policy(&only_work, now_ms().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        preview("no-room", "work", "app_selected").await,
+        (json!(login("work")), json!("limit"))
+    );
+    assert_eq!(
+        preview("limited", "work", "app_selected").await,
+        (json!(login("home")), json!("planned"))
+    );
+}

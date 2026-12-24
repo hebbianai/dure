@@ -13,8 +13,8 @@ use std::time::SystemTime;
 
 use dure_app::{ProviderOrganizationKindV1, ProviderOrganizationV1, ProviderRecoverySignedOutV1};
 use dure_provider_profile::login_usage::{
-    ANTIGRAVITY_USAGE_CHECK, CODEX_NOT_SIGNED_IN, LoginUsageLocation, read_json, read_login_usage,
-    shown_identifier,
+    ANTIGRAVITY_USAGE_CHECK, CODEX_NOT_SIGNED_IN, LoginUsageLocation, UsageWindowV1, read_json,
+    read_login_usage, shown_identifier,
 };
 pub(crate) use dure_provider_profile::login_usage::{LoginUsageV1, UsageCheckV1};
 use serde::Serialize;
@@ -75,13 +75,31 @@ impl ProviderLoginObservationV1 {
     /// selected model the provider picks one, so only the windows over every
     /// model apply.
     pub(crate) fn exhausted_for_model(&self, model: Option<&str>) -> bool {
-        model.is_some_and(|model| {
-            self.usage.model_weekly.iter().any(|limited| {
-                limited.window.used_percent >= 100.0
-                    && limited.window.resets_at_ms.is_some()
-                    && selects_model(model, &limited.model)
-            })
+        self.model_windows(model)
+            .any(|window| window.used_percent >= 100.0 && window.resets_at_ms.is_some())
+    }
+
+    fn model_windows<'a>(
+        &'a self,
+        model: Option<&'a str>,
+    ) -> impl Iterator<Item = UsageWindowV1> + 'a {
+        self.usage.model_weekly.iter().filter_map(move |limited| {
+            selects_model(model?, &limited.model).then_some(limited.window)
         })
+    }
+
+    /// The fullest window that applies to this launch. A model's own
+    /// reading must never become the recovery reading for the whole login.
+    pub(crate) fn launch_window(&self, model: Option<&str>) -> Option<UsageWindowV1> {
+        let group = self.quota_group(model);
+        self.usage
+            .limiting_window()
+            .into_iter()
+            .chain(self.model_windows(model))
+            .chain(self.usage.group_windows.iter().filter_map(|window| {
+                (Some(window.group.as_str()) == group).then_some(window.usage)
+            }))
+            .max_by(|left, right| left.used_percent.total_cmp(&right.used_percent))
     }
 }
 

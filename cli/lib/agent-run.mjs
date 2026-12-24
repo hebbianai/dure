@@ -243,6 +243,7 @@ async function resolveAppRunAccount({ descriptor, providerId, backendProfileId, 
 
 export async function collectAgentRun({
   newAgent = false,
+  appSelected = false,
   implicitProject = false,
   projectId,
   projectPath,
@@ -329,7 +330,7 @@ export async function collectAgentRun({
       { disposition: "terminal", message: choice.error }), presentationProject: null };
     worktree = { kind: "cloud", ...choice };
   }
-  const preview = (selectedPreference, action = "preview") => collectAgentSpawnQuery({
+  const preview = (selectedPreference, action = "preview", profile = executionProfile) => collectAgentSpawnQuery({
     action,
     newAgent,
     implicitProject,
@@ -342,7 +343,9 @@ export async function collectAgentRun({
     permissionOverride,
     model,
     effort,
-    executionProfile,
+    executionProfile: profile,
+    accountChoice: action === "preview" && executionProfile?.kind === "credential_reference"
+      ? appSelected && !noRecovery ? "app_selected" : "fixed" : undefined,
     interactionPreference: selectedPreference,
     parent,
     sendDelivery,
@@ -425,9 +428,21 @@ export async function collectAgentRun({
 
   // Said before the start makes a worktree, and kept in the report.
   const hostWarnings = await readHostWarnings({ backend, requestBackend, receipt: previewReport.receipt, deadlineMs });
+  if (previewReport.accountNotice) {
+    const selected = executionProfile.reference_id;
+    const chosen = previewReport.receipt.plan.request.executionProfile.reference_id;
+    const replay = previewReport.accountNotice === "planned";
+    hostWarnings.unshift({
+      code: replay ? "account_already_planned" : "account_at_limit",
+      cause: selected,
+      message: replay ? `Using ${chosen} as planned for this Run.`
+        : `${selected} is at its usage limit. ${chosen === selected ? "Keeping" : "Using"} ${chosen} for this Run.`,
+    });
+  }
   for (const { message } of hostWarnings) warn(`${message}\n`);
 
-  const started = newAgent ? await preview(refusal ? undefined : interactionPreference, "apply") : await collectAgentSpawnQuery({
+  const started = newAgent ? await preview(refusal ? undefined : interactionPreference, "apply",
+    previewReport.receipt.plan.request.executionProfile) : await collectAgentSpawnQuery({
     action: "apply",
     operationId: previewReport.receipt.operationId,
     planToken: previewReport.receipt.plan.planToken,

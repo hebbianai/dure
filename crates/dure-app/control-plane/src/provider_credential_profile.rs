@@ -297,6 +297,8 @@ pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
 pub(crate) struct RecoveryPoolObservationV1 {
     /// The app's latest reading for each account, for the usage owner.
     pub(crate) usage: Vec<ProviderRecoveryUsageV1>,
+    /// Per-model readings for a new launch only, never written to the store.
+    pub(crate) launch_usage: Vec<ProviderRecoveryUsageV1>,
     /// Accounts known to be signed out or to be the source's own login, and
     /// accounts outside the source's organization the policy does not group
     /// with it.
@@ -1997,6 +1999,13 @@ where
                     profile: account.profile.clone(),
                     used_percent,
                     observed_at_ms,
+                });
+            }
+            if let Some(window) = login.launch_window(model) {
+                pool.launch_usage.push(ProviderRecoveryUsageV1 {
+                    profile: account.profile.clone(),
+                    used_percent: Some(window.used_percent),
+                    observed_at_ms: window.captured_at_ms,
                 });
             }
             if login.signed_in == Some(false)
