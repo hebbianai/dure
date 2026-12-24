@@ -10,6 +10,7 @@ import {
   agentRuntimeChangeOutcome,
   agentRuntimeIdleConfigureBody,
   agentRuntimeRepairTarget,
+  agentRuntimeTargetCheck,
   agentRuntimeTargetFailure,
   agentRuntimeTransitionBody,
   agentRuntimeWakeBody,
@@ -25,7 +26,7 @@ import { agentDisplayName } from "./client-registry.mjs";
 import { withAgentId } from "./run-reference.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { wakeManagedRuntime } from "./managed-runtime-recovery.mjs";
-import { ownLoginPending, refusalLabel, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
+import { ownLoginPending, parkedCheckWords, refusalLabel, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
 import { agentMayRunOn } from "./client-registry.mjs";
 import { formatRunCandidates } from "./run-candidates.mjs";
 import { shortForm } from "./short-id.mjs";
@@ -370,7 +371,11 @@ export async function collectAgentRuntimeCommand({
       const parked = await collectAgentRuntimeCommand({ args: ["get", agentId],
         resolveBackend: async () => backend, requestBackend });
       const targetFailure = parked.ok ? agentRuntimeTargetFailure(parked.result) : undefined;
-      return failure(targetFailure ? { ...refusal, targetFailure } : refusal);
+      // Only this change's own target: another may have parked since.
+      const targetCheck = parked.ok && (!accountSwitch || parked.result.targetExecutionProfile?.reference_id === account)
+        ? agentRuntimeTargetCheck(parked.result) : undefined;
+      return failure({ ...refusal, ...(targetFailure && { targetFailure }), ...(targetCheck && { targetCheck,
+        targetFix: parkedCheckWords(targetCheck, accountSwitch ? account : undefined) }) });
     }
     if (action === "hibernate") {
       return failure(withHibernateGuidance(refusal, { agentId, backendProfileId: base.backendProfileId, wakeAfterStop }));
@@ -484,6 +489,7 @@ export function formatAgentRuntimeCommand(report, { registry } = {}) {
     return [`${refusalLabel(report.error)}: ${report.error.message ?? "Runtime request failed"}`,
       ...formatRunCandidates(report.error.candidates, { short: true, besides: [report.agentId] }),
       ...(report.error.targetFailure ? [`Target failed: ${report.error.targetFailure}`] : []),
+      ...(report.error.targetFix ? [report.error.targetFix] : []),
       ...(report.targetExited ? scheduledUntold(report.result.receipt) : []),
       `Request: ${report.requestId}`,
       // Inspect only by a whole ID: a beginning get refused would be refused

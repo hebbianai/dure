@@ -547,7 +547,18 @@ describe("durable Run commands", () => {
   it("says a restart whose target did not start left nothing running, when only the runtime shows it (#3702)", async () => {
     const { report, text } = await failedRestart("hmux_descriptor_unavailable", (f) => restartAt("repair_required", f));
     expect(report).toMatchObject({ ok: false, recovery: { state: "failed", backendExecution: "failed" } });
-    expect(text).toContain("The restart did not start the provider, so nothing is running now.");
+    expect(text).toContain("The restart didn't start the provider, so nothing is running now.");
+  });
+
+  it("says what to fix when the restart's login failed a check of its folder, when only the runtime shows it (#2662)", async () => {
+    const { text } = await failedRestart("hmux_descriptor_unavailable", (f) => ({ ...restartAt("repair_required", f),
+      targetFailure: { kind: "credential_unavailable", providerCode: "provider_credential_profile_unavailable",
+        check: "credential_overlay_unwritable" } }));
+    expect(text).toContain("The restart didn't start the provider, so nothing is running now. " +
+      "The session's account can't be used on this backend: " +
+      "Dure couldn't write its settings files, so free some disk space or let the backend's user write in the " +
+      "account's folder. Then run dure runs resume again.");
+    expect(text).not.toContain("dure feedback");
   });
 
   it.each(["agent_runtime_provider_conversation_unavailable", "agent_runtime_transition_request_invalid"])(
@@ -1696,7 +1707,7 @@ describe("Run account switching", () => {
       "--backend", "local", "--json"]);
     expect(runsCommandExitCode(report)).toBe(2);
     const text = formatRunsCommand(report);
-    expect(text).toContain("The provider did not start on the new account, so nothing is running now.");
+    expect(text).toContain("The provider didn't start on the new account, so nothing is running now.");
     expect(text).toContain(`Resume: dure runs resume ${f.entry.name} --confirm-restart`);
     expect(text).not.toContain("Retry:");
     expect(text).not.toContain("After an uncertain response");
@@ -1748,14 +1759,39 @@ describe("Run account switching", () => {
     expect(refused.error.message).toContain(reason.replace("AGENT", f.entry.agentId));
   });
 
-  it("names why the new account's provider did not start, from the change the switch parked", async () => {
+  it.each([
+    ["names why the new account's provider did not start, from the change the switch parked",
+      { kind: "launch_failed", providerCode: "initial_prompt_launch_unsupported" },
+      " (launch_failed (initial_prompt_launch_unsupported)), so nothing is running now. Resume restarts"],
+    // The check its login failed, which a backend since #3845 names (#2662).
+    ["says what to fix when the new login failed a check of the account's folder",
+      { kind: "credential_unavailable", providerCode: "provider_credential_profile_unavailable",
+        check: "provider_account_login_exposed" },
+      ", so nothing is running now. " +
+      "The login of work can't be used on this backend: other users of this computer can read its sign-in, " +
+      "so sign the account in again. Resume restarts"],
+    // The same when the backend's answer ran out of time and the runtime, read after it,
+    // shows the switch parked.
+    ["says what to fix when the switch's answer was lost and it parked",
+      { kind: "credential_unavailable", providerCode: "provider_credential_profile_unavailable",
+        check: "provider_account_login_exposed" },
+      ", so nothing is running now. " +
+      "The login of work can't be used on this backend: other users of this computer can read its sign-in, " +
+      "so sign the account in again. Resume restarts",
+      new BackendTransportError("backend_transport_remote_error",
+        { details: { code: "backend_request_deadline_exceeded" } })],
+    ["reads as before for a check this client doesn't know",
+      { kind: "credential_unavailable", providerCode: "provider_credential_profile_unavailable",
+        check: "credential_overlay_new_check" },
+      " (credential_unavailable (provider_credential_profile_unavailable)), so nothing is running now. Resume restarts"],
+  ])("%s", async (_, targetFailure, words, lost) => {
     const f = accountFixture("claude", "local", "native_cli");
     const answer = f.requestBackend.getMockImplementation();
     let parked = false;
     f.requestBackend.mockImplementation(async (profile, request) => {
       if (request.operation === "agent_runtime.transition") {
         parked = true;
-        throw new BackendTransportError("backend_transport_remote_error",
+        throw lost ?? new BackendTransportError("backend_transport_remote_error",
           { details: { code: "agent_runtime_repair_required", disposition: "terminal" } });
       }
       if (parked && request.operation === "agent_runtime.projection.inspect") {
@@ -1763,14 +1799,15 @@ describe("Run account switching", () => {
           projectionContext: f.runtime.projectionContext, operationId: "switch-operation", stage: "repair_required",
           journalRevision: 2, targetInteractionProfile: "native_cli",
           targetExecutionProfile: { kind: "credential_reference", reference_id: "work", credential_generation: "generation-2" },
-          targetFailure: { kind: "launch_failed", providerCode: "initial_prompt_launch_unsupported" } } };
+          targetFailure } };
       }
       return answer(profile, request);
     });
     const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
     expect(report).toMatchObject({ ok: false, accountSwitch: { state: "exited", execution: "failed" } });
-    expect(formatRunsCommand(report)).toContain("The provider did not start on the new account " +
-      "(launch_failed (initial_prompt_launch_unsupported)), so nothing is running now.");
+    expect(formatRunsCommand(report)).toContain(`The provider didn't start on the new account${words}`);
+    // The codes stay in --json.
+    expect(report.accountSwitch.error.targetFailure).toBe(`${targetFailure.kind} (${targetFailure.providerCode})`);
   });
 
   it.each([
@@ -4029,7 +4066,7 @@ describe("Unfinished runtime changes", () => {
     expect(runsCommandExitCode(report)).toBe(2);
     expect(operations(f).slice(-2)).toEqual(["agent_runtime.transition", "agent_runtime.projection.inspect"]);
     const text = formatRunsCommand(report);
-    expect(text).toContain("The restart did not start the provider " +
+    expect(text).toContain("The restart didn't start the provider " +
       "(launch_failed (claude_conversation_host_attach_failed)), so nothing is running now.");
     expect(text).toContain(`Resume again: dure runs resume ${f.entry.name} --confirm-restart`);
     expect(text).not.toContain("the backend rejected the request");
@@ -4104,7 +4141,7 @@ describe("Unfinished runtime changes", () => {
       "so Hmux started nothing here. Open that Agent, below, to continue there.");
     expect(text).toContain(`${f.entry.name}: refused (backend refused)`);
     expect(text).toContain("Open: dure runs open agent-observer --space <space-id>");
-    expect(text).not.toContain("The restart did not start the provider");
+    expect(text).not.toContain("The restart didn't start the provider");
     expect(text).not.toContain("dure feedback");
     expect(text).not.toContain("Resume again:");
     expect(text).not.toContain("Retry");
