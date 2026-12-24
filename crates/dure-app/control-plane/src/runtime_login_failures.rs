@@ -96,8 +96,14 @@ const SIGN_IN_FILE_CHECK: &str = "credential_file_untrusted: ";
 /// wrong cause.
 pub(crate) fn preparation_check(detail: Option<&str>) -> Option<&'static str> {
     let detail = detail?;
-    let check = crate::provider_credential_profile::public_check_in(detail)
-        .or_else(|| detail.find(SIGN_IN_FILE_CHECK).map(|at| &detail[at..]))?;
+    let check = crate::provider_credential_profile::public_check_in(detail).or_else(|| {
+        // The code starts the detail or follows a space, so a longer
+        // code that ends in it is not read as it.
+        detail
+            .match_indices(SIGN_IN_FILE_CHECK)
+            .find(|(at, _)| *at == 0 || detail.as_bytes()[at - 1] == b' ')
+            .map(|(at, _)| &detail[at..])
+    })?;
     let code = check.split(':').next()?;
     PREPARATION_CHECKS
         .iter()
@@ -137,7 +143,7 @@ pub(crate) fn preparation_check_words(check: &str) -> Option<&'static str> {
             "Dure couldn't check that its sign-in is private, so check that the backend's user can read the account's folder."
         }
         "credential_file_untrusted" => {
-            "its sign-in file is a link or another file that isn't private to this user, so replace it with a private copy of the real file."
+            "its sign-in file is a link or another file that isn't private to this user, so add the account again under a different name and sign in."
         }
         _ => return None,
     })
@@ -487,6 +493,10 @@ mod tests {
                 Some("credential_file_untrusted"),
             ),
             (Some("credential_file_untrusted_v2: later"), None),
+            (
+                Some("remote_credential_file_untrusted: Codex credential must be a real file"),
+                None,
+            ),
             (
                 Some(
                     "claude account acc-2 could not be prepared for launch: credential_overlay_unwritable: write the new file: No space left on device",
