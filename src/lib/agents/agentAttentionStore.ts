@@ -1,3 +1,4 @@
+import type { LimitMove } from "@/lib/ipc/dureAccountRecovery";
 import { pageWork } from "@/lib/workspace/performance/pageWork";
 import { create } from "zustand";
 import type {
@@ -36,6 +37,7 @@ export interface AttentionBump {
 /** What each Agent's backend recovery does without a person, as the Agent's
  * own backend last reported it. */
 export interface AgentRecoveryFacts {
+  readonly limitMoves?: readonly LimitMove[];
   /** agentId → when the same account continues it after its usage limit
    *  resets (Unix ms). */
   readonly waits: Record<string, number>;
@@ -113,6 +115,7 @@ interface AgentAttentionStore extends AgentReadFacts {
   recoveryKept: Record<string, boolean>;
   /** agentId → when the quota group whose limit stopped the Agent runs
    *  again, as its backend last listed, while nothing continues it. */
+  limitMoves: readonly LimitMove[];
   recoveryLimits: Record<string, number>;
   /** Recovery wait runtime only — the merged facts of every backend. Equal
    *  content keeps the previous records, so readers keyed on them hold. */
@@ -192,6 +195,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
   recoveryUnknown: {},
   recoveryHeld: {},
   recoveryKept: {},
+  limitMoves: [],
   recoveryLimits: {},
   setRecoveryFacts: ({
     waits,
@@ -200,9 +204,12 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
     held = {},
     kept = {},
     limitsReached = {},
+    limitMoves = [],
   }) =>
     set((s) => {
       const next: Partial<AgentAttentionStore> = {};
+      if (s.limitMoves.length !== limitMoves.length ||
+          limitMoves.some((offer, i) => offer !== s.limitMoves[i])) next.limitMoves = limitMoves;
       if (!sameRecord(s.recoveryWaits, waits)) next.recoveryWaits = waits;
       if (!sameSignedOutSwitches(s.signedOutSwitches, signedOutSwitches)) {
         next.signedOutSwitches = signedOutSwitches;

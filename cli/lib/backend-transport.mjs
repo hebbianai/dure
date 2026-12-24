@@ -872,6 +872,9 @@ export function backendTransportErrorReport(error, profile) {
       ...(validToken(typed.details?.reasonCheck)
         ? { reasonCheck: typed.details.reasonCheck }
         : {}),
+      ...(validToken(typed.details?.pendingCheck)
+        ? { pendingCheck: typed.details.pendingCheck }
+        : {}),
       ...(validToken(typed.details?.providerCode)
         ? { providerCode: typed.details.providerCode }
         : {}),

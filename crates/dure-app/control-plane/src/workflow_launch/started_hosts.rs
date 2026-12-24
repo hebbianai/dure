@@ -1,4 +1,4 @@
-//! The Hmux Host each terminal session this backend started runs in (#2843),
+//! The Hmux Host each session this backend started runs in (#2843),
 //! as the runtime it ran named the Host from the OS when it spawned it. Kept
 //! in this process's memory only: no file says which Host is an agent's, the
 //! store included, since a process of the same user can write any of them
@@ -11,8 +11,8 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::sync::{Mutex, PoisonError};
 
-use dure_app::WorkflowSessionGenerationV1;
-use hmux_client::ProcessDescriptor;
+use dure_app::{AgentInteractionBindingV1, WorkflowSessionGenerationV1};
+use hmux_client::{ProcessDescriptor, SessionDescriptor};
 use serde::{Deserialize, Serialize};
 
 /// The most Hosts kept that no agent was given yet.
@@ -36,7 +36,7 @@ pub(crate) struct Carried {
     start_marker: String,
 }
 
-/// One generation of a terminal session, as its Host started it.
+/// One generation of an Hmux session, as its Host started it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Generation {
     workspace_id: String,
@@ -58,6 +58,15 @@ impl Generation {
             host_instance_id: host_instance_id.to_owned(),
             terminal_epoch: terminal_epoch.to_owned(),
         }
+    }
+
+    pub(crate) fn from_descriptor(session: &SessionDescriptor) -> Self {
+        Self::new(
+            &session.workspace_id,
+            &session.session_id,
+            &session.host_instance_id,
+            &session.terminal_epoch,
+        )
     }
 
     pub(crate) fn of(session: &WorkflowSessionGenerationV1) -> Self {
@@ -103,6 +112,22 @@ impl StartedHosts {
             Some(host) => kept.agents.insert(agent.to_owned(), host),
             None => kept.agents.remove(agent),
         };
+    }
+
+    /// Chat knows its agent at launch. Only a fresh create can supply the
+    /// Host. Reattaching leaves any verified handover intact.
+    pub(crate) fn chat_started(
+        &self,
+        binding: &AgentInteractionBindingV1,
+        session: &SessionDescriptor,
+        spawned_host: Option<ProcessDescriptor>,
+    ) {
+        if let Some(host) = spawned_host {
+            self.kept().agents.insert(
+                binding.agent_id.to_string(),
+                (Generation::from_descriptor(session), host),
+            );
+        }
     }
 
     /// The Host of `agent`'s session `generation`, when this backend started

@@ -108,7 +108,7 @@ impl TerminalReplay {
     pub(super) fn fresh_prompt_on_its_way(&self, now: Instant) -> bool {
         self.awaited_fresh_prompts != 0
             || self.held_fresh_prompt.is_some_and(|held| {
-                self.provider_reported
+                self.provider_start != super::ProviderStart::Unreported
                     || now.saturating_duration_since(held.start_moved_at) < HELD_BRIEF_START_GRACE
             })
             || self.brief_enter_untaken(now)
@@ -132,6 +132,6 @@ impl TerminalReplay {
     pub(super) fn fresh_prompt_spent(&self, target: &AgentPromptTarget) -> bool {
         target.is_fresh()
             && (self.fresh_agent_prompt_consumed
-                || (self.input_before_provider_report && !target.started_by_report()))
+                || (self.input_before_provider_start && !target.started_by_report()))
     }
 }

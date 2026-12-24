@@ -272,6 +272,16 @@ impl CursorRow {
                 .all(|cell| cell.is_blank() || cell.is_faint_text())
     }
 
+    /// A marked editor between two rules, with its cursor on the first
+    /// blank before the placeholder. The placeholder itself is localized.
+    pub(super) fn at_framed_prompt_start(&self) -> bool {
+        self.column == 2
+            && matches!(self.cells.as_slice(),
+                [RowCell::Text { text, faint: false }, RowCell::Blank, RowCell::Blank, ..]
+                    if matches!(text.as_str(), ">" | "*"))
+            && self.rule_above_line().is_some()
+    }
+
     /// The first empty prompt after a startup panel, as Codex draws it.
     /// Without a known frame, require its marker and a space, the cursor
     /// immediately after them, a faint hint and blank rows or rules on

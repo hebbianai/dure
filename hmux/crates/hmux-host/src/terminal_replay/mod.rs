@@ -55,7 +55,9 @@ pub use agent_runtime::{
     AgentRuntimeObservation, AgentStateReportFold, AgentStateReportObservation, AttentionResponse,
     ControllerDraftEdit, DraftGuardScope, ProgramStatusRead, SubmitWrite,
 };
-use agent_runtime::{ControllerDraft, KeysSinceRaised, PendingControllerInput, SubmittedInput};
+use agent_runtime::{
+    ControllerDraft, KeysSinceRaised, PendingControllerInput, ProviderStart, SubmittedInput,
+};
 pub use canonical_snapshot::TerminalProjections;
 pub use draft_resolution::MAX_RESOLVABLE_DRAFT_CHARS;
 pub use draft_text::DraftText;
@@ -649,19 +651,18 @@ pub struct TerminalReplay {
     // non-empty PTY prefix consumes it through the common controller-input
     // fold; read-only preparation never changes this fact.
     fresh_agent_prompt_consumed: bool,
-    /// The provider reported that it started, in this terminal epoch
-    /// (`acknowledge_provider_report`).
-    provider_reported: bool,
+    /// How far the provider's start has progressed in this terminal epoch.
+    provider_start: ProviderStart,
     /// The provider reported a turn in this terminal epoch, or a key reached
     /// the terminal that may have answered a question it asks as it starts
     /// (`start_question_takes`): a submit, Escape, Ctrl+C or another key that
     /// inserts nothing, or an answer a dialog took.
     past_start_question: bool,
-    /// Input reached the PTY before the provider reported anything. A
-    /// provider that reports its turns settles it with its first report; one
-    /// only its process shows may have taken it as its first turn unseen
+    /// Input reached the PTY during startup. A provider that reports its
+    /// turns settles this when its start finishes. One only its process
+    /// shows may have taken the input as its first turn unseen
     /// (`AgentPromptTarget::started_by_report`).
-    input_before_provider_report: bool,
+    input_before_provider_start: bool,
     /// A fresh brief its sender left with the Host, by its text; see
     /// `held_brief`.
     held_fresh_prompt: Option<held_brief::HeldBrief>,
@@ -1033,9 +1034,9 @@ impl TerminalReplay {
             line_view: line_reading::LineView::default(),
             held_agent_prompts: HeldAgentPrompts::default(),
             fresh_agent_prompt_consumed: false,
-            provider_reported: false,
+            provider_start: ProviderStart::Unreported,
             past_start_question: false,
-            input_before_provider_report: false,
+            input_before_provider_start: false,
             held_fresh_prompt: None,
             awaited_fresh_prompts: 0,
             interrupt_requested: false,
@@ -1195,6 +1196,7 @@ impl TerminalReplay {
         if presentation_changed {
             self.line_view.program_drew();
         }
+        self.follow_startup_editor();
         let line_changed = self.read_person_line(received_at);
         self.follow_answerable_dialog(received_at, false);
         let agent_runtime_state = if program_status.records_changed {
@@ -1528,7 +1530,7 @@ impl TerminalReplay {
                 self.terminal_dialog_open()
                     || self.first_run_prompt_may_show()
                     || self.agent_startup_gate().is_some()
-                    || (!self.provider_reported && target.started_by_report())
+                    || (self.provider_start != ProviderStart::Ready && target.started_by_report())
             } else {
                 self.only_their_enter_holds_prompt(target.accepts_input_while_working(), now)
                     && self.admission_past_the_person(target) == AgentPromptAdmission::Eligible
@@ -1611,6 +1613,9 @@ impl TerminalReplay {
         let Some(runtime) = self.agent_runtime_state.as_ref() else {
             return target.unresolved_authority();
         };
+        if target.started_by_report() && self.startup_editor_pending() {
+            return AgentPromptAdmission::Pending;
+        }
         runtime_agent_prompt_admission(
             target,
             runtime,

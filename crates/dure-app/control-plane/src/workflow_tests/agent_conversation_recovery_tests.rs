@@ -421,6 +421,7 @@ pub(super) struct RelaunchingRuntime {
     commands: Arc<RecordingCommands>,
     kept_live: AtomicUsize,
     relaunch_attempts: AtomicUsize,
+    failed_launches: AtomicUsize,
     credential_unavailable: AtomicBool,
     /// Whether that login is refused only after the relaunch wrote the
     /// conversation's new binding, as Codex's runtime does for a provider
@@ -502,6 +503,11 @@ impl RelaunchingRuntime {
             .map_err(|_| CountingStructuredRuntime::unavailable())?;
         if signed_out {
             return Err(login_refused());
+        }
+        if attempt <= self.failed_launches.load(Ordering::SeqCst) {
+            return Err(crate::managed_structured_runtime::launch_failed()
+                .with_detail(Some(format!("thread/resume refused attempt {attempt}")))
+                .after_relaunch(&relaunched));
         }
         self.registry
             .register(relaunched.clone(), self.commands.clone())
@@ -683,6 +689,7 @@ fn use_relaunching_runtime(
         commands: Arc::new(RecordingCommands::default()),
         kept_live: AtomicUsize::new(0),
         relaunch_attempts: AtomicUsize::new(0),
+        failed_launches: AtomicUsize::new(0),
         credential_unavailable: AtomicBool::new(credential_unavailable),
         login_checked_after_relaunch: AtomicBool::new(false),
         on_older_hosts: std::sync::Mutex::new(None),
@@ -744,6 +751,151 @@ async fn queue_input(state: &ServiceState, binding: &AgentInteractionBindingV1, 
         )
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_chat_relaunch_retries_on_the_same_conversation_and_delivers_once() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    runtime.failed_launches.store(1, Ordering::SeqCst);
+    provider_ends_then_input_is_queued(&state, &binding, "continue").await;
+    eventually(async || !runtime.commands.inputs.lock().unwrap().is_empty())
+        .await
+        .expect("the retry never delivered the queued input");
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(*runtime.commands.inputs.lock().unwrap(), ["continue"]);
+    let current = state
+        .store
+        .agent_interaction_for_agent(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        current.provider_conversation_ref,
+        binding.provider_conversation_ref
+    );
+    assert_eq!(
+        *runtime.commands.started_on.lock().unwrap(),
+        [current.runtime.runtime_generation]
+    );
+    for task in loops {
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn a_failed_chat_relaunch_stays_parked_after_the_retry_until_resume() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    runtime.failed_launches.store(usize::MAX, Ordering::SeqCst);
+    provider_ends_then_input_is_queued(&state, &binding, "continue").await;
+    eventually(async || runtime.relaunch_attempts.load(Ordering::SeqCst) >= 2)
+        .await
+        .expect("no automatic retry");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    crate::agent_runtime_recovery::request_stable(&state, &binding.agent_id).await;
+    state.agent_runtime_recovery_wake.notify_one();
+    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 2);
+    assert!(runtime.commands.inputs.lock().unwrap().is_empty());
+    runtime.failed_launches.store(0, Ordering::SeqCst);
+    let parked = state
+        .store
+        .agent_interaction_for_agent(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    dispatch(&state, &recovery_request(&state, &parked))
+        .await
+        .unwrap();
+    eventually(async || !runtime.commands.inputs.lock().unwrap().is_empty())
+        .await
+        .expect("explicit Resume did not release the queue");
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 3);
+    assert_eq!(*runtime.commands.inputs.lock().unwrap(), ["continue"]);
+    for task in loops {
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn a_parked_chat_whose_resume_needs_sign_in_keeps_its_timed_check() {
+    for rotated in [false, true] {
+        let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+        runtime.failed_launches.store(2, Ordering::SeqCst);
+        provider_ends_then_input_is_queued(&state, &binding, "continue").await;
+        eventually(async || runtime.relaunch_attempts.load(Ordering::SeqCst) >= 2)
+            .await
+            .expect("no automatic retry");
+        // Let the failed worker finish and the queue observe the park.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let parked = state
+            .store
+            .agent_interaction_for_agent(&binding.agent_id)
+            .await
+            .unwrap()
+            .unwrap();
+        runtime.credential_unavailable.store(true, Ordering::SeqCst);
+        runtime
+            .login_checked_after_relaunch
+            .store(rotated, Ordering::SeqCst);
+        dispatch(&state, &recovery_request(&state, &parked))
+            .await
+            .unwrap_err();
+        let current = state
+            .store
+            .agent_interaction_for_agent(&binding.agent_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(current.runtime != parked.runtime, rotated);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 3);
+        runtime.sign_in();
+        eventually(async || !runtime.commands.inputs.lock().unwrap().is_empty())
+            .await
+            .expect("the new login never released the queue");
+        assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 4);
+        for task in loops {
+            task.abort();
+        }
+    }
+}
+
+#[tokio::test]
+async fn queued_work_does_not_repeat_a_refused_stop_or_retry_a_missing_folder() {
+    use structured_provider_runtime::StructuredProviderRuntimeErrorKindV1 as Kind;
+    for kind in [Kind::StopFailed, Kind::RequestInvalid] {
+        let (_root, mut state, binding, _) =
+            selected_codex_recovery_fixture(AgentExecutionProfileV1::ProviderDefault).await;
+        let count = Arc::new(AtomicUsize::new(0));
+        let mut runtimes =
+            structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+        runtimes
+            .register(
+                binding.provider_id.clone(),
+                Arc::new(CountingStructuredRuntime {
+                    supports_new_sessions: true,
+                    attach_count: count.clone(),
+                    attach_error: Some(kind),
+                }),
+            )
+            .unwrap();
+        state.structured_runtimes = Arc::new(runtimes);
+        let state = Arc::new(state);
+        let recovery = tokio::spawn(crate::agent_runtime_recovery::run(Arc::clone(&state)));
+        eventually(async || count.load(Ordering::SeqCst) > 0)
+            .await
+            .unwrap();
+        let guard = state.agent_operations.acquire(&binding.agent_id).await;
+        drop(guard);
+        crate::agent_runtime_recovery::request_stable(&state, &binding.agent_id).await;
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(600)).await;
+        tokio::time::resume();
+        state.agent_runtime_recovery_wake.notify_one();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(count.load(Ordering::SeqCst), 1, "{kind:?}");
+        recovery.abort();
+    }
 }
 
 #[tokio::test]

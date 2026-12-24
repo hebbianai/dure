@@ -42,7 +42,7 @@ pub(crate) fn apply_recovery_locked<'a>(
         if on_next_start {
             admission::TargetActivation::OnNextStart
         } else {
-            admission::TargetActivation::Immediate
+            admission::TargetActivation::Recovery
         },
     )
 }
@@ -82,6 +82,9 @@ async fn apply_with_activation(
         .await
         .map_err(store_error)?
     {
+        if body.expected_journal_revision.is_some() {
+            return Err("agent_runtime_transition_idempotency_conflict".into());
+        }
         validate_replay(state, &existing, &body, &operation_id).await?;
         if existing.predecessor_operation_id.is_some() {
             return observe_replayed_repair(state, &existing).await;
@@ -99,7 +102,7 @@ async fn apply_with_activation(
         .await?
     };
     let (transition, prepared) = match admission {
-        AdmissionOutcome::AlreadySelected(source) => {
+        AdmissionOutcome::AlreadySelected { source, retain } => {
             let (selection, authority) = *source;
             let receipt = state
                 .store
@@ -108,9 +111,14 @@ async fn apply_with_activation(
                     &fingerprint,
                     &selection,
                     &authority,
+                    retain.as_deref(),
                 )
                 .await
                 .map_err(store_error)?;
+            if retain.is_some() {
+                release_unused_handoffs(state, Some(&selection.agent_id)).await;
+                crate::agent_runtime_changes::announce(state, &selection.agent_id).await;
+            }
             return respond(state, &fingerprint, receipt).await;
         }
         AdmissionOutcome::Transition(transition, prepared) => (*transition, prepared),

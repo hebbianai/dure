@@ -42,6 +42,29 @@ export const PREPARATION_CHECK_WORDS = Object.freeze({
   credential_directory_untrusted: "its folder, or Dure's accounts folder, is a link or isn't private to the backend's user, so make it a real folder that only that user can open.",
 });
 
+const SIGN_IN_FILE = "the account's sign-in file is a private file of the backend's user, not a link.";
+const OWN_ENTRIES_MOVED = "the account folder's own files, folders or links where Dure shares the provider's are moved out of it.";
+/** What a change the backend already admitted waits on when its new login
+ * failed a check of the account's folder, by the check the refusal names as
+ * `pendingCheck`: the end of "It finishes once …". The keys are those above.
+ * The change is under way and finishes by itself, so these words say what to
+ * fix in place, never to try again, and never to add the account again or
+ * under another name: the change keeps the account it was admitted with
+ * (#2662). */
+export const PENDING_CHECK_WORDS = Object.freeze({
+  credential_overlay_wrong_type: OWN_ENTRIES_MOVED,
+  credential_overlay_wrong_target: OWN_ENTRIES_MOVED,
+  credential_overlay_io: "the backend's user can read and enter the provider's folder and the account's.",
+  credential_overlay_source_untrusted: "the backend's user owns the provider's shared files and each shared folder in the provider's home is a real folder.",
+  credential_overlay_home_unreadable: "the mistake in the provider's own settings file is corrected.",
+  credential_overlay_unwritable: "there is free disk space and the backend's user can write in the account's folder.",
+  provider_account_login_exposed: "the account is signed in again.",
+  provider_account_login_untrusted: SIGN_IN_FILE,
+  provider_account_login_unreadable: "the backend's user can read the account's folder.",
+  credential_file_untrusted: SIGN_IN_FILE,
+  credential_directory_untrusted: "the account's folder and Dure's accounts folder are real folders that only the backend's user can open.",
+});
+
 /** A change that restarts the session on its own login, such as a project
  * move, checks that login before anything stops. The account registry's
  * refusal then names one of the failures above, as the backend maps it for a
@@ -79,6 +102,13 @@ export const ownLoginWords = (failure, check) =>
   failure === "managed_provider_credential_unavailable" && preparationCheck(check)
     ? `The session's account can't be used on this backend: ${PREPARATION_CHECK_WORDS[check]}`
     : OWN_LOGIN_WORDS[failure];
+
+/** What an admitted change whose new login can't be used waits on, by the
+ * check the refusal names as `pendingCheck`, when this client words it;
+ * undefined otherwise, which reads as before (#2662). */
+export const pendingLoginWords = (failure, check) =>
+  failure === "managed_provider_credential_unavailable" && preparationCheck(check)
+    ? PENDING_CHECK_WORDS[check] : undefined;
 
 /** `check` when it is one this client words, else undefined. */
 export const preparationCheck = (check) => (Object.hasOwn(PREPARATION_CHECK_WORDS, check ?? "") ? check : undefined);

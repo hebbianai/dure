@@ -1,5 +1,6 @@
 use super::*;
 use crate::managed_launch_left::LaunchLeft;
+use crate::provider_credential_profile::native_provider_state_environment;
 use cloud::require_local;
 
 impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainStore> {
@@ -9,7 +10,23 @@ impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainS
         execution_profile: &'a AgentExecutionProfileV1,
         within: std::time::Duration,
     ) -> StructuredProviderRuntimeFuture<'a, bool> {
-        Box::pin(self.confirm_login(provider_id, execution_profile, within))
+        Box::pin(async move {
+            let kind = self.configuration.provider.kind;
+            if kind != ManagedProviderKind::Codex {
+                return Ok(false);
+            }
+            // A preview must not prepare shared files in the account.
+            let login = self
+                .credential_profiles
+                .resolve(provider_id, execution_profile)
+                .await
+                .map_err(map_credential_error)?;
+            let env = native_provider_state_environment(provider_id, login.as_ref())
+                .map_err(map_credential_error)?;
+            let target =
+                prepared_provider_credential_from_environment(kind, execution_profile, env)?;
+            self.probe_login(target, within).await
+        })
     }
 
     fn cloud_preflight(&self) -> StructuredProviderRuntimeFuture<'_, ()> {
@@ -214,6 +231,23 @@ impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainS
         })
     }
 
+    fn source_driver_running<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, bool> {
+        Box::pin(async move {
+            let (workspace_id, _) = self.runtime_place(binding, true, None).await?;
+            let files = runtime_files(&self.configuration, binding)?;
+            Ok(reconcile_existing_managed_connection_driver(
+                &self.configuration,
+                &workspace_id,
+                &files,
+            )
+            .await
+            .is_running())
+        })
+    }
+
     fn takes_turn_settings<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
@@ -230,6 +264,18 @@ impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainS
     ) -> StructuredProviderRuntimeFuture<'a, bool> {
         Box::pin(async move {
             Ok(ManagedStructuredRuntimeManager::take_turn_settings(self, binding, settings).await)
+        })
+    }
+
+    fn live_generation<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<
+        'a,
+        Option<crate::workflow_launch::started_hosts::Generation>,
+    > {
+        Box::pin(async move {
+            Ok(ManagedStructuredRuntimeManager::live_generation(self, binding).await)
         })
     }
 

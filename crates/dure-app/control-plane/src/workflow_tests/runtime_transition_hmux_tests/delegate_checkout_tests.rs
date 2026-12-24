@@ -665,6 +665,7 @@ async fn replace_worker_native(
             target_interaction_profile: AgentInteractionProfileV1::NativeCli,
             expected_source_revision: Some(1),
             expected_operation_id: None,
+            expected_journal_revision: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Discard,
             only_if_ended: false,
             share_conversations: false,

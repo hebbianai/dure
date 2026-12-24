@@ -1,3 +1,4 @@
+import { isSwitchUnderWay } from "@/lib/agents/accountSwitchFailure";
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
 import { t } from "@/lib/i18n";
 import type { AccountProfile, DeferredCredentialSwitchIntentV1 } from "@/types";
@@ -22,7 +23,8 @@ export interface CredentialSwitcherLabel {
 	 * beside status words: they fill the capped trigger on their own, and the
 	 * name would only show as a clipped fragment. */
 	account?: string;
-	/** A switch waits for the turn to end (or failed to apply). */
+	/** A switch waits for the turn to end (or failed to apply), or for a
+	 * check of the new account's folder. */
 	scheduled: boolean;
 }
 
@@ -52,13 +54,22 @@ export function credentialSwitcherLabel({
 	const failureDescription = credentialSwitchFailureDescription(failure);
 	const pendingError = credentialSwitchFailureDescription(pending?.lastError);
 	const target = pending && accountName(pending.targetCredentialId, accounts);
+	// A switch the backend admitted waits on a check of the new account's
+	// folder: it says so, as a waiting switch, and finishes by itself, also
+	// when a switch that waited for the turn met it (#2662).
+	const underWay =
+		!switching &&
+		(isSwitchUnderWay(failure) ||
+			(!failureDescription && isSwitchUnderWay(pending?.lastError)));
 	const state: CredentialSwitcherState = switching
 		? "switching"
-		: failureDescription || pendingError
-			? "error"
-			: pending
-				? "pending"
-				: "ready";
+		: underWay
+			? "pending"
+			: failureDescription || pendingError
+				? "error"
+				: pending
+					? "pending"
+					: "ready";
 	const status = switching
 		? t("agents.account.switchInProgress")
 		: state === "error"
@@ -66,24 +77,34 @@ export function credentialSwitcherLabel({
 			: undefined;
 	const description = switching
 		? t("agents.account.switchInProgress")
-		: failureDescription
-			? `${t("agents.account.switchFailed")}: ${failureDescription}`
+		: underWay && failureDescription
+			? failureDescription
+			: failureDescription
+				? `${t("agents.account.switchFailed")}: ${failureDescription}`
+			: underWay && pendingError
+				? pendingError
 			: pendingError
 				? t("agents.account.scheduleSwitchFailed", { error: pendingError })
 				: target
 					? t("agents.account.switchAfterTurn", { name: target })
 					: restingDescription;
+	// Another pick replaces the switch that waits (#3827): the menu says so.
+	const waitsOn = underWay ? (failureDescription ?? pendingError) : undefined;
 	return {
 		state,
 		description,
-		header: !switching && failureDescription ? failureDescription : description,
+		header: waitsOn
+			? t("agents.accountSwitch.underWayOrChoose", { sentence: waitsOn })
+			: !switching && failureDescription
+				? failureDescription
+				: description,
 		status,
 		account: status
 			? undefined
 			: target
 				? t("agents.account.switchTarget", { name: target })
 				: (currentAccount?.name ?? t("common.default")),
-		scheduled: target !== undefined,
+		scheduled: target !== undefined || underWay,
 	};
 }
 

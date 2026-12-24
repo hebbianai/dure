@@ -842,13 +842,16 @@ mod tests {
 
     fn write_claude_transcript(path: &Path, cwd: &Path, prompts: &[&str]) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // A listing keeps only the newest of the transcripts that share a first
+        // message's id, as a resumed conversation's do.
+        let conversation = path.file_stem().unwrap().to_str().unwrap();
         let content = prompts
             .iter()
             .enumerate()
             .map(|(index, prompt)| {
                 serde_json::json!({
                     "type": "user",
-                    "uuid": format!("message-{index}"),
+                    "uuid": format!("{conversation}-message-{index}"),
                     "cwd": cwd,
                     "gitBranch": "feat/exact-read",
                     "message": {"content": prompt}

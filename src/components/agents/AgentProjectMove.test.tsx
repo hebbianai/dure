@@ -99,6 +99,52 @@ describe("project move confirmation", () => {
 		);
 		await waitFor(() => expect(f.apply).toHaveBeenCalledWith(plan));
 	});
+	it("says what a move the backend already admitted waits on, and keeps its plan (#2662)", async () => {
+		f.apply.mockRejectedValue(
+			Object.assign(new Error("provider_credential_profile_unavailable"), {
+				code: "provider_credential_profile_unavailable",
+				details: { pendingCheck: "provider_account_login_exposed" },
+			}),
+		);
+		await preview();
+		fireEvent.click(
+			screen.getByRole("button", { name: t("agents.projectMove.confirm") }),
+		);
+		await screen.findByText(
+			t("agents.projectMove.underWay", {
+				project: "New",
+				pending: t("agents.accountPending.loginExposed"),
+			}),
+		);
+		expect(screen.queryByText(t("agents.projectMove.unconfirmed"))).toBeNull();
+		expect(screen.queryByRole("alert")).toBeNull();
+		// It isn't applied again; the plan stays, with its status check.
+		expect(
+			(
+				screen.getByRole("button", {
+					name: t("agents.projectMove.confirm"),
+				}) as HTMLButtonElement
+			).disabled,
+		).toBe(true);
+		expect(screen.getByText("/new")).toBeTruthy();
+		expect(
+			screen.getByRole("button", { name: t("agents.projectMove.status") }),
+		).toBeTruthy();
+		expect(f.preview).toHaveBeenCalledOnce();
+		// A status check that finds it still under way keeps saying so.
+		f.status.mockResolvedValue("under_way");
+		fireEvent.click(
+			screen.getByRole("button", { name: t("agents.projectMove.status") }),
+		);
+		await waitFor(() => expect(f.status).toHaveBeenCalledOnce());
+		await screen.findByText(
+			t("agents.projectMove.underWay", {
+				project: "New",
+				pending: t("agents.accountPending.loginExposed"),
+			}),
+		);
+		expect(screen.queryByText(t("agents.projectMove.unconfirmed"))).toBeNull();
+	});
 	it("retains an uncertain plan and offers repair only after an exact status check", async () => {
 		f.apply.mockRejectedValue(new Error("response lost"));
 		f.status.mockResolvedValue("repair_required");

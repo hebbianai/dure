@@ -119,6 +119,9 @@ pub(crate) struct StructuredProviderRuntimeErrorV1 {
     /// idle check could not run touched nothing. Its kind and code still say
     /// why, so a stop that failed to launch isn't reported as busy (#2662).
     pub source_retained: bool,
+    /// The exact runtime left after trying to start a replacement for a
+    /// missing provider. An uncertain attach or a refused stop has none.
+    pub failed_relaunch: Option<Box<dure_app::AgentProviderRuntimeFenceV1>>,
 }
 
 impl StructuredProviderRuntimeErrorV1 {
@@ -130,6 +133,7 @@ impl StructuredProviderRuntimeErrorV1 {
             target_workspace: None,
             detail: None,
             source_retained: false,
+            failed_relaunch: None,
         }
     }
 
@@ -139,6 +143,13 @@ impl StructuredProviderRuntimeErrorV1 {
             StructuredProviderTargetQuiescenceV1::ExactFailedBinding(_)
         ) {
             self.target_workspace = Some(Box::new(workspace.clone()));
+        }
+        self
+    }
+
+    pub(crate) fn after_relaunch(mut self, binding: &AgentInteractionBindingV1) -> Self {
+        if self.kind == StructuredProviderRuntimeErrorKindV1::LaunchFailed {
+            self.failed_relaunch = Some(Box::new(binding.runtime.clone()));
         }
         self
     }
@@ -401,6 +412,15 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
         Box::pin(async { Ok(None) })
     }
 
+    /// Whether the provider can confirm the original driver is running,
+    /// even across a backend restart. Never start or reattach a driver here.
+    fn source_driver_running<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
+
     /// Whether `binding`'s exact live runtime, attached by this backend,
     /// takes a pick of its model and effort from its next turn, without a
     /// restart (#2718). `false` when it can't say: a pick replaces it.
@@ -435,6 +455,18 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
     /// asks no provider that never gives it.
     fn reports_background_work(&self) -> bool {
         false
+    }
+
+    /// The exact Hmux generation of the active slot. Never consult a
+    /// launch record when deciding which process can receive a value.
+    fn live_generation<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<
+        'a,
+        Option<crate::workflow_launch::started_hosts::Generation>,
+    > {
+        Box::pin(async { Ok(None) })
     }
 
     /// The binding of the live Chat runtime of this adapter that runs in this
@@ -924,6 +956,17 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
         })
     }
 
+    fn source_driver_running<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, bool> {
+        Box::pin(async move {
+            self.source_query_running(binding)
+                .await
+                .map_err(claude_error)
+        })
+    }
+
     fn source_activity<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
@@ -933,6 +976,18 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
                 .await
                 .map_err(claude_error)
         })
+    }
+
+    fn live_generation<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<
+        'a,
+        Option<crate::workflow_launch::started_hosts::Generation>,
+    > {
+        Box::pin(
+            async move { Ok(ClaudeStructuredRuntimeManager::live_generation(self, binding).await) },
+        )
     }
 
     fn hosted_binding<'a>(

@@ -1,6 +1,7 @@
 mod account;
 #[cfg(test)]
 pub(crate) use account::alternative;
+pub(crate) use account::candidate;
 
 use super::*;
 use crate::agent_spawn_parent_claim::{self, AgentSpawnParentClaimV1, ParentFields};
@@ -340,6 +341,18 @@ pub(crate) async fn preview_agent_spawn_at(
         )
         .await?
     };
+    // A replay cannot change how the original account was chosen.
+    if !cloud
+        && incoming.account_choice == Some(account::Choice::AppSelected)
+        && existing.is_none()
+        && receipt.created_at_ms == recorded_at_ms
+        && !receipt.plan.request.resumes_on_chosen_account()
+    {
+        state.limit_moves.remember(
+            &receipt.plan.agent_id,
+            &receipt.plan.request.execution_profile,
+        );
+    }
     let mut response = json!({ "schemaVersion": 1, "receipt": receipt });
     if let Some(notice) = account_notice {
         response["accountNotice"] = json!(notice);

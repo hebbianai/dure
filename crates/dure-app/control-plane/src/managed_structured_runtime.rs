@@ -41,6 +41,7 @@ use crate::structured_provider_runtime::{
     replacement_provider_conversation_ref, runs_session_generation,
     transition_owns_structured_source,
 };
+use crate::workflow_launch::started_hosts::{Generation, StartedHosts};
 
 use crate::managed_provider_connection::{
     AttachLogin, AttachedProviderConnection, ManagedProviderConnection, running_provider_answered,
@@ -150,6 +151,7 @@ where
         + ProviderCredentialProfileStore
         + 'static,
 {
+    started_hosts: Arc<StartedHosts>,
     slots: Arc<Mutex<BTreeMap<AgentInteractionSessionIdV1, RuntimeSlot>>>,
     /// Set once this backend has begun to end, and never cleared: from
     /// then on a connection's end leaves its provider to the next backend.
@@ -178,6 +180,7 @@ where
         store: Arc<S>,
     ) -> Self {
         Self {
+            started_hosts: Arc::default(),
             slots: Arc::new(Mutex::new(BTreeMap::new())),
             ending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             configuration,
@@ -189,10 +192,20 @@ where
         }
     }
 
+    pub(crate) fn with_started_hosts(mut self, hosts: Arc<StartedHosts>) -> Self {
+        self.started_hosts = hosts;
+        self
+    }
+
     /// Counts a new runtime of `binding`'s conversation that failed to start,
     /// and ends its session in the conversation once that holds it. True
     /// then.
-    async fn start_failed(&self, binding: &AgentInteractionBindingV1) -> bool {
+    async fn start_failed(&self, binding: &AgentInteractionBindingV1, kind: ErrorKind) -> bool {
+        // A signed-out provider can still answer. Keep the login refusal,
+        // even when Resume follows two failed automatic starts.
+        if kind.is_login_failure() {
+            return false;
+        }
         if !self
             .launch_failures
             .start_failed(&binding.interaction_session_id)
@@ -508,20 +521,11 @@ where
         })
     }
 
-    /// Asks Codex whether `execution_profile` is signed in, before a start
-    /// or a switch changes anything. The other providers aren't asked.
-    async fn confirm_login(
+    async fn probe_login(
         &self,
-        provider_id: &ProviderIdV1,
-        execution_profile: &AgentExecutionProfileV1,
+        prepared: PreparedProviderCredential,
         within: std::time::Duration,
     ) -> Result<bool, Error> {
-        if self.configuration.provider.kind != ManagedProviderKind::Codex {
-            return Ok(false);
-        }
-        let prepared = self
-            .prepare_credential(provider_id, execution_profile, AccountLookup::Registered)
-            .await?;
         let Ok(executable) = self.configuration.provider.current() else {
             return Ok(false);
         };
@@ -723,22 +727,30 @@ where
         }
         let files = runtime_files(&self.configuration, &binding)?;
         let mut started = true;
+        let create = async || {
+            let prepared = self.launch_credential(&binding, credential).await?;
+            ensure_runtime_directory(&files.directory)?;
+            let created = create_managed_connection_driver(
+                &self.configuration,
+                &binding,
+                &workspace_id,
+                &cwd,
+                &files,
+                prepared.environment.clone(),
+                settings,
+            )
+            .await
+            .map_err(|error| {
+                if expected_selection.is_some() {
+                    error.after_relaunch(&binding)
+                } else {
+                    error
+                }
+            })?;
+            Ok::<_, Error>((created, prepared))
+        };
         let (created, prepared_credential) = match mode {
-            ManagedLaunchMode::Ensure | ManagedLaunchMode::TransitionEnsure => {
-                let prepared = self.launch_credential(&binding, credential).await?;
-                ensure_runtime_directory(&files.directory)?;
-                let created = create_managed_connection_driver(
-                    &self.configuration,
-                    &binding,
-                    &workspace_id,
-                    &cwd,
-                    &files,
-                    prepared.environment.clone(),
-                    settings,
-                )
-                .await?;
-                (created, prepared)
-            }
+            ManagedLaunchMode::Ensure | ManagedLaunchMode::TransitionEnsure => create().await?,
             ManagedLaunchMode::RecoverExisting | ManagedLaunchMode::RecoverExistingForStop => {
                 match reconcile_existing_managed_connection_driver(
                     &self.configuration,
@@ -756,7 +768,7 @@ where
                         started = false;
                         let prepared = self.launch_credential(&binding, credential).await?;
                         (
-                            ManagedConnectionDriverCreateOutcome::Live(descriptor),
+                            ManagedConnectionDriverCreateOutcome::Live(descriptor, None),
                             prepared,
                         )
                     }
@@ -764,19 +776,7 @@ where
                         if mode == ManagedLaunchMode::RecoverExisting
                             && self.configuration.supports_new_sessions() =>
                     {
-                        let prepared = self.launch_credential(&binding, credential).await?;
-                        ensure_runtime_directory(&files.directory)?;
-                        let created = create_managed_connection_driver(
-                            &self.configuration,
-                            &binding,
-                            &workspace_id,
-                            &cwd,
-                            &files,
-                            prepared.environment.clone(),
-                            settings,
-                        )
-                        .await?;
-                        (created, prepared)
+                        create().await?
                     }
                     ManagedConnectionDriverExistingOutcome::ReplayPrepared => {
                         return Err(source_busy());
@@ -796,9 +796,8 @@ where
             }
         };
         let expected_home = prepared_credential.expected_home;
-        let descriptor = match created {
-            ManagedConnectionDriverCreateOutcome::Live(descriptor) => *descriptor,
-        };
+        let ManagedConnectionDriverCreateOutcome::Live(descriptor, spawned_host) = created;
+        let descriptor = *descriptor;
         // A tokio instant, as the running provider's patience is
         // (`running_provider_answered`).
         let attach_began = tokio::time::Instant::now();
@@ -878,8 +877,13 @@ where
                     self.runtime_registry
                         .retire(&binding.interaction_session_id, &binding.runtime)
                         .map_err(|_| unavailable())?;
-                    if started && self.start_failed(&binding).await {
-                        return Err(starts_failed());
+                    // Replaying a prepared create already spent one start.
+                    // Return its failure to recovery before starting another.
+                    if started {
+                        if self.start_failed(&binding, error.kind).await {
+                            return Err(starts_failed());
+                        }
+                        return Err(error.after_relaunch(&binding));
                     }
                     return Ok(ManagedLaunchOutcome::RetiredExact(
                         ReplaceCause::AttachFailed,
@@ -892,11 +896,14 @@ where
                     stop_exact(&self.configuration, &descriptor).await?;
                     cleanup_runtime_files(&files);
                     if mode == ManagedLaunchMode::Ensure {
-                        if self.start_failed(&binding).await {
+                        if self.start_failed(&binding, error.kind).await {
                             return Err(starts_failed());
                         }
-                        self.rotate_failed_binding(&binding).await?;
+                        let next = self.rotate_failed_binding(&binding).await?;
                         record_replaced(&binding, ReplaceCause::NewRuntimeFailed);
+                        if expected_selection.is_some() {
+                            return Err(error.after_relaunch(&next));
+                        }
                     }
                 }
                 return Err(
@@ -913,6 +920,8 @@ where
                 );
             }
         };
+        self.started_hosts
+            .chat_started(&binding, &descriptor, spawned_host);
         *active = Some(ActiveManagedRuntime {
             binding: binding.clone(),
             cwd,
@@ -1118,10 +1127,18 @@ where
             == dure_app::AgentInteractionProfileV1::StructuredProtocol
             && transition.intent.target_provider_id() == &binding.provider_id
             && transition.intent.target_execution_profile != binding.execution_profile
+            && self.configuration.provider.kind == ManagedProviderKind::Codex
         {
-            self.confirm_login(
-                &binding.provider_id,
-                &transition.intent.target_execution_profile,
+            let target = self
+                .prepare_credential(
+                    &binding.provider_id,
+                    &transition.intent.target_execution_profile,
+                    AccountLookup::Registered,
+                )
+                .await
+                .map_err(Error::retaining_source)?;
+            self.probe_login(
+                target,
                 crate::codex_structured_connection::SWITCH_LOGIN_PROBE,
             )
             .await
@@ -1649,6 +1666,24 @@ where
         {
             slots.remove(&binding.interaction_session_id);
         }
+    }
+
+    pub(crate) async fn live_generation(
+        &self,
+        binding: &AgentInteractionBindingV1,
+    ) -> Option<Generation> {
+        let slot = self
+            .slots
+            .lock()
+            .await
+            .get(&binding.interaction_session_id)
+            .cloned()?;
+        let active = slot.try_lock().ok()?;
+        let runtime = active.as_ref()?;
+        if !runtime.binding.same_runtime_authority(binding) || !runtime.bridge.is_connected() {
+            return None;
+        }
+        Some(Generation::from_descriptor(&runtime.descriptor))
     }
 
     /// The binding of this manager's live runtime that runs in this exact

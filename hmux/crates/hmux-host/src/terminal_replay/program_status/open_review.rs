@@ -181,7 +181,9 @@ impl TerminalReplay {
         {
             return Ok(AgentStateReportFold::DroppedExited);
         }
-        if self.provider_reported || self.program_status.open_reviews.resume_over {
+        if self.provider_start != crate::terminal_replay::ProviderStart::Unreported
+            || self.program_status.open_reviews.resume_over
+        {
             return Ok(AgentStateReportFold::NoOp);
         }
         Ok(match self.hear_of_turn(Some(NamedTurn::Resumed), now)? {

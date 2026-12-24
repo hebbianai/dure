@@ -5,11 +5,13 @@ import { boundedNonEmptyString, isRecord } from "@/lib/payloadGuards";
  * pane's own surface does, and the backend's typed reason as the backend sent
  * it (`details.reasonCode`), such as why a stop kept the source, with the
  * check of an account's folder that a refused login failed beside it
- * (`reasonCheck`, #2662).
+ * (`reasonCheck`, #2662), or the one a change the backend already admitted
+ * waits on (`pendingCheck`).
  * `submitted: false` says the refused step started nothing. */
 interface RefusalDetails {
 	reasonCode?: string;
 	reasonCheck?: string;
+	pendingCheck?: string;
 }
 
 export interface AgentSessionWindowCommandRefusal {
@@ -44,6 +46,9 @@ export function agentSessionWindowCommandRefusal(
 			: {}),
 		...(isRecord(details) && boundedNonEmptyString(details.reasonCheck, 256)
 			? { reasonCheck: details.reasonCheck }
+			: {}),
+		...(isRecord(details) && boundedNonEmptyString(details.pendingCheck, 256)
+			? { pendingCheck: details.pendingCheck }
 			: {}),
 	};
 	return {

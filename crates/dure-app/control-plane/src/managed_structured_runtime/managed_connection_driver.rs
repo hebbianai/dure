@@ -45,7 +45,10 @@ pub(super) struct RuntimeFiles {
 
 #[derive(Debug)]
 pub(super) enum ManagedConnectionDriverCreateOutcome {
-    Live(Box<SessionDescriptor>),
+    Live(
+        Box<SessionDescriptor>,
+        Option<hmux_client::ProcessDescriptor>,
+    ),
 }
 
 #[derive(Debug)]
@@ -55,6 +58,24 @@ pub(super) enum ManagedConnectionDriverExistingOutcome {
     NotFound,
     Terminal,
     RetrySame,
+}
+
+impl ManagedConnectionDriverExistingOutcome {
+    pub(super) fn is_running(&self) -> bool {
+        let Self::Existing(descriptor) = self else {
+            return false;
+        };
+        // A crash can leave a Ready manifest behind.
+        descriptor.lifecycle == hmux_client::SessionLifecycle::Ready
+            && [&descriptor.host_process, &descriptor.provider_process]
+                .into_iter()
+                .all(|process| {
+                    matches!(
+                        hmux_client::probe_local_process_generation(process),
+                        Ok(hmux_client::LocalProcessGenerationStatus::Live)
+                    )
+                })
+    }
 }
 
 #[derive(Debug)]
@@ -242,9 +263,10 @@ pub(super) async fn create_managed_connection_driver(
         created.receipt().idempotency_key(),
     )
     .map_err(|_| recovery_pending())?;
-    Ok(ManagedConnectionDriverCreateOutcome::Live(Box::new(
-        descriptor,
-    )))
+    Ok(ManagedConnectionDriverCreateOutcome::Live(
+        Box::new(descriptor),
+        created.spawned_host().cloned(),
+    ))
 }
 
 pub(super) async fn wait_for_socket(path: &Path) -> Result<(), Error> {

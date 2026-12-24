@@ -202,7 +202,7 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
         }
     }
 
-    async fn unshared(
+    pub(crate) async fn unshared(
         &self,
         provider_id: &ProviderIdV1,
         profiles: [&AgentExecutionProfileV1; 2],

@@ -1,5 +1,18 @@
 /** Work view copy: the list of every agent and the selected agent. */
 export const workEnglishTranslations: Record<string, string> = {
+	"work.limit.moveOne": "Move it to {target}",
+	"work.limit.moveMany": "Move them to {target}",
+	"work.limit.restartOne": "It'll restart on {target} and keep its conversation.",
+	"work.limit.restartMany": "They’ll restart on {target} and keep their conversations.",
+	"work.limit.moved": "Moved {moved} to {target}.",
+	"work.limit.busy": "{skipped} were busy and didn't move.",
+	"work.limit.busyOne": "{skipped} was busy and didn't move.",
+	"work.limit.changed": "{skipped} couldn’t move because the agents or account changed.",
+	"work.limit.changedOne": "{skipped} couldn’t move because the agent or account changed.",
+	"work.limit.failed": "Dure couldn’t confirm the move for {skipped}.",
+	"work.limit.other": "Move the other {count} to {target}",
+	"work.limit.again": "Try again in a moment.",
+	"work.limit.unknown": "Couldn’t confirm the move. Check Work before trying again.",
 	"work.title": "Work",
 	"work.list.empty": "No agents yet. Agents you start in any project appear here.",
 	"work.list.starting": "An agent is starting. It appears here when it's ready.",

@@ -774,6 +774,10 @@ pub async fn prepare_with_agent_conversation_runtimes(
             Arc::clone(&store),
         ),
     );
+    let launcher = workflow_launch::HmuxWorkflowSessionLauncher::new(
+        hmux_identity.runtime_executable_path.clone(),
+        hmux_identity.discovery_root.clone(),
+    );
     let claude_runtime = match options.claude_structured_runtime.as_ref() {
         Some(runtime) => Some(
             structured_provider_composition::prepare_claude_structured_runtime(
@@ -782,6 +786,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
                     backend_root: &backend_root,
                     descriptor: &descriptor,
                     hmux_identity: &hmux_identity,
+                    started_hosts: Arc::clone(launcher.started_hosts()),
                     credential_profiles: Arc::clone(&credential_profiles),
                     store: Arc::clone(&store),
                     conversation_service: Arc::clone(&agent_conversation_service),
@@ -806,6 +811,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
                     descriptor: &descriptor,
                     provider_launcher_executable: &launch_executable,
                     hmux_identity: &hmux_identity,
+                    started_hosts: Arc::clone(launcher.started_hosts()),
                     credential_profiles: Arc::clone(&credential_profiles),
                     store: Arc::clone(&store),
                     conversation_service: Arc::clone(&agent_conversation_service),
@@ -903,12 +909,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         runtime_adapters: Arc::new(runtime_extension::local_hmux_runtime_registry(
             hmux_identity.clone(),
         )),
-        credential_aware_workflow_launcher: Arc::new(
-            workflow_launch::HmuxWorkflowSessionLauncher::new(
-                hmux_identity.runtime_executable_path.clone(),
-                hmux_identity.discovery_root.clone(),
-            ),
-        ),
+        credential_aware_workflow_launcher: Arc::new(launcher),
         workflow_prompt_deliverer: Arc::new(workflow_launch::HmuxWorkflowPromptDeliverer::new(
             hmux_identity.discovery_root.clone(),
             agent_providers,
@@ -966,6 +967,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         native_recovery_watches: Default::default(),
         host_absences: Default::default(),
         native_limits: Default::default(),
+        limit_moves: Default::default(),
         stable_runtime_requests: Default::default(),
         managed_rehost_recovery_wake: Notify::new(),
         goal_wakeup: Notify::new(),

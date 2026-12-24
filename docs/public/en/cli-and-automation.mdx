@@ -119,7 +119,7 @@ The value goes when the command succeeds, when you take it back, an hour after y
 What Dure does:
 
 - It keeps the value in memory only, on this computer, and nothing writes it to a file, a log or a message.
-- It hands the value only to the agent's own terminal session, and to what that session starts, for the command the card showed.
+- It checks that the caller still runs in the agent's own terminal or Chat session and that the command matches the card. A process that has left that session's process tree cannot fetch the value.
 - It refuses a command that already holds what looks like a key, and one over 1 KiB, which belongs in a script.
 
 What it can't do:
@@ -131,15 +131,15 @@ What it can't do:
 - **Some commands keep it themselves.** A sign-in command may write it to a file the agent can read later.
 - **What the command leaves running keeps it.** Its output after the command ended isn't shown.
 - **Dure never puts the value on the clipboard**, but if you paste it, it's on the clipboard, where the agent's shell can read it.
-- **On Linux, Dure relies on its own folder of releases.** When Dure updates, the new backend takes over each agent's terminal from the one it replaces once it has checked that one. On macOS it checks Dure's signature. On Linux it checks that the backend runs from the folder Dure installs its releases in, which your user can write to.
+- **On Linux, Dure relies on its own folder of releases.** When Dure updates, the new backend takes over each agent's session from the one it replaces once it has checked that one. On macOS it checks Dure's signature. On Linux it checks that the backend runs from the folder Dure installs its releases in, which your user can write to.
 
-When Dure updates while an agent runs, the agent goes on using values in the same terminal. In some cases `dure secret run` says the agent's terminal must be restarted first:
+After a verified update, the same terminal or Chat session can request a new value. If Dure cannot verify the session, restart the agent. You may need to do this in the following cases.
 
 - the agent was started by a Dure from before this feature;
 - Dure's backend stopped without an update, or the update came from a build that isn't a Dure release, such as one built from source;
 - on Linux, a kernel older than 6.5.
 
-For now this works for an agent in a terminal pane on this computer, not on a server, and the card is in Work only. Your phone shows that the agent asked, not the card.
+Use this on the same Mac or Linux computer as the agent, in a terminal pane or a Chat tool shell. Give the value in Work on that computer. Your phone shows that the agent asked. You cannot give a value from your phone or send it to a server.
 
 ## Move between agents from a terminal
 

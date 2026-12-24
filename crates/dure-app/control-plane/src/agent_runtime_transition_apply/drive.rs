@@ -4,7 +4,55 @@ pub(crate) async fn drive_locked(
     state: &ServiceState,
     transition: AgentRuntimeTransitionRecordV1,
 ) -> Result<TransitionDriveOutcome, String> {
-    drive_prepared(state, transition, None).await
+    drive_prepared(state, transition, None)
+        .await
+        .map_err(|error| match error {
+            DriveError::Failed(error) => error,
+            // As it answered before: the registry's code.
+            DriveError::Login(failure) => failure.error.code().to_string(),
+        })
+}
+
+/// What stopped a drive: a failure in the backend's own words, or the
+/// target login its preparation refused, kept whole so that a request which
+/// drives an admitted change says which check it waits on (#2662).
+pub(super) enum DriveError {
+    Failed(String),
+    Login(Box<crate::provider_credential_profile::ProviderCredentialLaunchFailureV1>),
+}
+
+impl From<String> for DriveError {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<&str> for DriveError {
+    fn from(error: &str) -> Self {
+        Self::Failed(error.to_string())
+    }
+}
+
+/// A login refused while an admitted change waits on it answers with the
+/// registry's code alone, as before, and the check from the closed list as
+/// `pendingCheck`. `reasonCheck` stays on a refusal before admission, which
+/// clients read as one that changed nothing; this change is under way and
+/// finishes by itself once the check passes (#2662).
+impl From<DriveError> for crate::BackendDispatchError {
+    fn from(error: DriveError) -> Self {
+        match error {
+            DriveError::Failed(error) => error.into(),
+            DriveError::Login(failure) => {
+                let refused = Self::from(failure.error.code());
+                match crate::runtime_login_failures::preparation_check(failure.detail.as_deref()) {
+                    Some(check) => {
+                        refused.with_details(serde_json::json!({ "pendingCheck": check }))
+                    }
+                    None => refused,
+                }
+            }
+        }
+    }
 }
 
 /// `drive_locked` for a transition whose caller prepared its target login
@@ -15,7 +63,7 @@ pub(super) async fn drive_prepared(
     state: &ServiceState,
     mut transition: AgentRuntimeTransitionRecordV1,
     mut prepared_profile: Option<PreparedProviderCredentialLaunchV1>,
-) -> Result<TransitionDriveOutcome, String> {
+) -> Result<TransitionDriveOutcome, DriveError> {
     let agent_id = transition.intent.source.agent_id.clone();
 
     loop {
@@ -25,7 +73,7 @@ pub(super) async fn drive_prepared(
                     Some(prepared) => prepared,
                     None => prepare_target(state, &transition.intent)
                         .await
-                        .map_err(|error| error.code().to_string())?,
+                        .map_err(|failure| DriveError::Login(Box::new(failure)))?,
                 };
                 let stopped =
                     match native::hand_off_before_stop(state, &transition, &prepared).await {
@@ -44,7 +92,7 @@ pub(super) async fn drive_prepared(
                         .await?;
                         return Ok(TransitionDriveOutcome::SourceRetained(reason));
                     }
-                    Err(SourceStopFailure::Failed(error)) => return Err(error),
+                    Err(SourceStopFailure::Failed(error)) => return Err(error.into()),
                 }
             }
             AgentRuntimeTransitionStateV1::SourceRetained => {
@@ -63,7 +111,7 @@ pub(super) async fn drive_prepared(
                         Ok(()) => start_target(state, &transition, prepared).await,
                         Err(failure) => Err(failure),
                     },
-                    Err(error) => Err(credential_failure(error)),
+                    Err(failure) => Err(credential_failure(failure.error)),
                 };
                 match target {
                     Ok(started) => started,
@@ -85,7 +133,7 @@ pub(super) async fn drive_prepared(
                         .await?;
                         return Ok(TransitionDriveOutcome::RepairRequired);
                     }
-                    Err(TargetStartFailure::Retryable(error)) => return Err(error),
+                    Err(TargetStartFailure::Retryable(error)) => return Err(error.into()),
                 }
             }
             AgentRuntimeTransitionStateV1::RepairRequired => {
@@ -100,7 +148,9 @@ pub(super) async fn drive_prepared(
                 if let Err(code) =
                     super::project_move::verify_target_project(state, &transition.intent).await
                 {
-                    return reject_workspace_target(state, &transition, code).await;
+                    return reject_workspace_target(state, &transition, code)
+                        .await
+                        .map_err(Into::into);
                 }
                 match advance_transition(
                     state,
@@ -123,16 +173,18 @@ pub(super) async fn drive_prepared(
                             ) =>
                     {
                         return reject_workspace_target(state, &transition, store_error(error))
-                            .await;
+                            .await
+                            .map_err(Into::into);
                     }
                     Err(AdvanceError::Store(error))
                         if transition.intent.workspace_move.is_none()
                             && is_deterministic_commit_refusal(&error) =>
                     {
                         return reject_uncommitted_target(state, &transition, COMMIT_REFUSED_CODE)
-                            .await;
+                            .await
+                            .map_err(Into::into);
                     }
-                    Err(error) => return Err(error.into_code()),
+                    Err(error) => return Err(error.into_code().into()),
                 }
             }
 
@@ -157,7 +209,8 @@ pub(super) async fn drive_prepared(
                 return transition_receipt(state, &selection, authority, &transition)
                     .await
                     .map(Box::new)
-                    .map(TransitionDriveOutcome::Committed);
+                    .map(TransitionDriveOutcome::Committed)
+                    .map_err(Into::into);
             }
             AgentRuntimeTransitionStateV1::Superseded => {
                 return Ok(TransitionDriveOutcome::Superseded);
@@ -200,7 +253,10 @@ async fn reject_workspace_target(
 async fn prepare_target(
     state: &ServiceState,
     intent: &AgentRuntimeTransitionIntentV1,
-) -> Result<PreparedProviderCredentialLaunchV1, ProviderCredentialProfileErrorV1> {
+) -> Result<
+    PreparedProviderCredentialLaunchV1,
+    crate::provider_credential_profile::ProviderCredentialLaunchFailureV1,
+> {
     let lookup = if intent.keeps_source_login() {
         AccountLookup::Bound
     } else {
@@ -214,7 +270,6 @@ async fn prepare_target(
             lookup,
         )
         .await
-        .map_err(|failure| failure.error)
 }
 
 /// Deterministic store refusals at commit cannot be resolved by retrying the

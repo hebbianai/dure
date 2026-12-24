@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { collectAgentRuntimeCommand, restartsAfterStop, runtimeWakeArgs } from "./agent-runtime-command.mjs";
+import { collectAgentRuntimeCommand, inspectRuntimeIntent, restartsAfterStop, runtimeWakeArgs } from "./agent-runtime-command.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { agentDisplayName, loadSessionClientProjection, matchingAgents } from "./client-registry.mjs";
@@ -19,11 +19,9 @@ import {
   agentRuntimeRestartableClosedSource,
   agentRuntimeSourceUnavailableReason,
   agentRuntimeWakeTarget,
-  parseAgentRuntimeRepairIntent,
 } from "./contracts/agent-runtime.mjs";
 
 const RUNTIME_TARGETS = { native_cli: "terminal", structured_protocol: "chat" };
-const REPAIR_INTENT_INSPECT = "agent_runtime.repair_intent.inspect.v1";
 const ACCOUNT_LIST_CAPABILITY = "account_recovery.v1";
 
 /** Why a terminal Agent can't restart on its account: its backend no longer
@@ -59,22 +57,6 @@ async function unregisteredAccount({ observation, backend, requestBackend = perf
 export const runtimeRepairCommand = ({ agentId, interactionProfile, sourceRevision, operationId, idempotencyKey, backendId }) => [
   "runtime", "switch", agentId, RUNTIME_TARGETS[interactionProfile], "--expected-revision", String(sourceRevision),
   "--expected-operation-id", operationId, "--idempotency-key", idempotencyKey, "--backend", backendId, "--json"];
-
-/** The source a parked change stopped, read through the same backend intent the app's repair uses. */
-async function inspectRepairIntent({ agentId, target, backend, requestBackend }) {
-  let response;
-  try {
-    response = await requestBackend(backend.profile, {
-      operation: REPAIR_INTENT_INSPECT, requiredCapabilities: [REPAIR_INTENT_INSPECT],
-      body: { schemaVersion: 1, agentId, ...target },
-    }, backend.transportOptions);
-  } catch (error) {
-    return { error: backendRequestFailure(error, backend.profile) };
-  }
-  const intent = parseAgentRuntimeRepairIntent(response?.result, { agentId, ...target });
-  return intent ? { intent } : { error: { code: "agent_runtime_repair_intent_invalid",
-    message: `The backend did not describe the failed change. Inspect it with dure runtime get ${agentId}; nothing was started.` } };
-}
 
 /** Name candidates carry exact selectors: project/name when that is unique,
  * and the Agent ID, which runs resume accepts with or without a Run record. */
@@ -230,7 +212,7 @@ export async function collectManagedRehostPreview({
     // A change whose target never started (an account switch whose provider
     // exited as it started) keeps no provider running. The app's repair
     // replaces that exact change with the stopped source.
-    const { intent, error } = await inspectRepairIntent({ agentId, target: repair, backend, requestBackend });
+    const { intent, error } = await inspectRuntimeIntent({ agentId, target: repair, stage: observation.stage, backend, requestBackend });
     if (error) return failure(error, { agentId, observation });
     const requestId = randomUUID();
     const start = runtimeRepairCommand({ agentId, interactionProfile: intent.sourceInteractionProfile,

@@ -19,6 +19,7 @@ import {
 	useAgentRuntimeRepair,
 } from "@/components/agents/chat/useAgentRuntimeRepair";
 import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
+import { isSwitchUnderWay } from "@/lib/agents/accountSwitchFailure";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { structuredAgentPaneMoves } from "@/lib/agents/chat/structuredAgentPaneSurface";
 import { useAgentPaneAttentionAck } from "@/components/agents/useAgentPaneAttentionAck";
@@ -171,6 +172,11 @@ export function StructuredAgentPanel({
 	}, [agent.id, chatActivity, setAgentActivity]);
 	const [accountFailure, setAccountFailure] =
 		useRuntimeOwnedValue<string>(runtimeOwnerKey);
+	// The account a switch the backend already admitted waits for, while
+	// the failure says it is under way (#2662).
+	const [waitingAccount, setWaitingAccount] = useRuntimeOwnedValue<{
+		accountId: string | null;
+	}>(runtimeOwnerKey);
 	const [ownedAccountBusy, setAccountBusy] =
 		useRuntimeOwnedValue<boolean>(runtimeOwnerKey);
 	const [ownedProfileBusy, setProfileBusy] =
@@ -399,6 +405,7 @@ export function StructuredAgentPanel({
 						error: error instanceof Error ? error.message : String(error),
 					});
 				}
+				setWaitingAccount(isSwitchUnderWay(error) ? { accountId } : undefined);
 				setAccountFailure(
 					error instanceof Error ? error.message : String(error),
 				);
@@ -550,6 +557,9 @@ export function StructuredAgentPanel({
 			accountMovesLocked,
 			accountBusy,
 			accountFailure: boundedPaneText(presentedAccountFailure),
+			...(waitingAccount && isSwitchUnderWay(presentedAccountFailure)
+				? { waitingAccountId: waitingAccount.accountId }
+				: {}),
 			runtimeSwitchLocked,
 			runtimeSwitchBusy: runtimeProfileSwitchBusy,
 			newConversation: newConversationOffered,

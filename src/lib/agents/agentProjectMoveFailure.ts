@@ -1,4 +1,4 @@
-import { ownLoginCause } from "@/lib/agents/ownLoginCause";
+import { ownLoginCause, pendingLoginWords } from "@/lib/agents/ownLoginCause";
 import { t } from "@/lib/i18n";
 import { isSourceBusyRefusal } from "../../../cli/lib/contracts/agent-busy-reasons.mjs";
 import {
@@ -30,25 +30,34 @@ const FRESH_LOOK: ReadonlySet<AgentProjectMoveRefusal> = new Set([
 export interface AgentProjectMoveFailure {
 	readonly message: string;
 	readonly startOver: boolean;
+	/** The message says the move is under way and finishes by itself, which
+	 * a reviewed plan's "unconfirmed" sentence would contradict. */
+	readonly underWay?: true;
 }
 
 /** A move step's error, from the backend or across the window bridge, by
  * its step: preparing or previewing, which sends nothing, or a step on a
- * reviewed plan. The error keeps the backend's `details.reasonCode` and
- * `reasonCheck`: a busy session says so, before admission or kept by the
- * stop, and a move refused for the agent's own login names why, whether the
- * check before it or the stop found it, and which check of its account's
- * folder failed (#2662). */
+ * reviewed plan to `project`, as the dialog names it. The error keeps the
+ * backend's `details.reasonCode`, `reasonCheck` and `pendingCheck`: a busy
+ * session says so, before admission or kept by the stop; a move refused for
+ * the agent's own login names why, whether the check before it or the stop
+ * found it, and which check of its account's folder failed; and a move the
+ * backend already admitted says what it waits on (#2662). */
 export function agentProjectMoveFailure(
 	cause: unknown,
 	step: "prepare" | "plan" = "plan",
+	project?: string,
 ): AgentProjectMoveFailure {
 	const fields =
 		cause && typeof cause === "object"
 			? (cause as {
 					code?: unknown;
 					submitted?: unknown;
-					details?: { reasonCode?: unknown; reasonCheck?: unknown };
+					details?: {
+						reasonCode?: unknown;
+						reasonCheck?: unknown;
+						pendingCheck?: unknown;
+					};
 				})
 			: {};
 	const code = typeof fields.code === "string" ? fields.code : "";
@@ -64,6 +73,18 @@ export function agentProjectMoveFailure(
 		return {
 			message: t(CANNOT_MOVE[cannot]),
 			startOver: startOver || (step === "prepare" && FRESH_LOOK.has(cannot)),
+		};
+	// The backend names the check a move it already admitted waits on: the
+	// move is under way and finishes by itself, so its plan stays.
+	const pending =
+		step === "plan" && fields.submitted !== false
+			? pendingLoginWords(code, fields.details?.pendingCheck)
+			: undefined;
+	if (pending && project)
+		return {
+			message: t("agents.projectMove.underWay", { project, pending }),
+			startOver: false,
+			underWay: true,
 		};
 	if (isSourceBusyRefusal(code, reasonCode)) {
 		return { message: t("agents.projectMove.sourceBusy"), startOver };

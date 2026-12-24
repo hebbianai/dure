@@ -5,6 +5,8 @@
 
 mod autostart;
 mod backend_hub;
+#[cfg(test)]
+mod handshake_tests;
 mod held_watches;
 pub(crate) use backend_hub::{ask, BackendHubError};
 /// The backend's phone hub and the team space's hosting over it, as the
