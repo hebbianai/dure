@@ -513,6 +513,8 @@ export const agents: Record<string, string> = {
 	"agents.accountSwitch.targetCheck": "‘{account}’ 계정을 에이전트가 실행되는 곳에서 쓸 수 없어 아무것도 바뀌지 않았습니다. {check}",
 	"agents.accountSwitch.underWay": "‘{account}’ 계정으로 전환하는 중입니다. {pending}",
 	"agents.accountSwitch.underWayOrChoose": "{sentence} 또는 다른 계정을 선택하세요.",
+	"agents.accountSwitch.underWayOrStay": "{sentence} 다른 계정을 선택하거나, ‘{account}’ 계정을 선택해 지금 계정을 유지하세요.",
+	"agents.accountSwitch.underWayStayNeedsUpdate": "{sentence} 또는 다른 계정을 선택하세요. ‘{account}’ 계정을 유지하려면 에이전트가 실행 중인 컴퓨터의 Dure를 업데이트하세요.",
 	"agents.accountSwitch.unchanged": "{reason} 아무것도 바뀌지 않았습니다.",
 	"agents.accountSwitch.stopped": "{reason} 에이전트가 멈췄습니다. 재개하면 이전 계정으로 다시 시작합니다.",
 	"agents.accountSharing.oldFolders": "로그인 정보와 프로젝트 권한은 각 계정에 그대로 남습니다. 이전 폴더도 그대로 보관됩니다:",

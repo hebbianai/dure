@@ -1083,6 +1083,7 @@ export function createDureAgentRuntimeClient(options?: {
 			targetInteractionProfile,
 			expectedSourceRevision,
 			expectedOperationId,
+			expectedJournalRevision,
 			targetExecutionProfile,
 			targetLaunchSelection,
 			targetProviderId,
@@ -1097,6 +1098,9 @@ export function createDureAgentRuntimeClient(options?: {
 					!positiveInteger(expectedSourceRevision)) ||
 				(expectedOperationId !== undefined &&
 					!isDureDomainIdV1(expectedOperationId)) ||
+				(expectedJournalRevision !== undefined &&
+					(expectedOperationId === undefined ||
+						!positiveInteger(expectedJournalRevision))) ||
 				routeAuthority.profileId !== backendProfileId
 			) {
 				throw contractError();
@@ -1126,6 +1130,7 @@ export function createDureAgentRuntimeClient(options?: {
 					targetInteractionProfile,
 					expectedSourceRevision,
 					expectedOperationId,
+					expectedJournalRevision,
 					sourceStopPolicy,
 					shareConversations,
 					targetExecutionProfile,

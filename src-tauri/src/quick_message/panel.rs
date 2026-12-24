@@ -18,12 +18,16 @@
 //! moment: the person is still in the box, and it gets the keys back after.
 
 #[cfg(all(target_os = "macos", not(test)))]
+mod files;
+#[cfg(all(target_os = "macos", not(test)))]
 mod system;
 
 #[cfg(all(target_os = "macos", not(test)))]
+pub(super) use files::open_on as open_files_on;
+#[cfg(all(target_os = "macos", not(test)))]
 pub(super) use system::{
-    app_is_hidden, come_forward, in_front_now, on_the_desktop_in_front, take_keys, turn, watch,
-    Panel,
+    app_is_hidden, close_files, come_forward, in_front_now, on_the_desktop_in_front, take_keys,
+    turn, watch, Panel,
 };
 
 /// Whose window was pressed, or who came to the front.

@@ -123,6 +123,39 @@ describe("credentialSwitcherLabel", () => {
 		});
 	});
 
+	it("offers the account the agent still runs on as the way to end a switch under way (#3836)", () => {
+		const sentence = t("agents.accountSwitch.underWay", {
+			account: "Work",
+			pending: t("agents.accountPending.loginExposed"),
+		});
+		const failure = `account_switch_under_way: ${sentence}`;
+		expect(
+			credentialSwitcherLabel({
+				...resting,
+				failure,
+				staysOn: { account: "Personal" },
+			}).header,
+		).toBe(
+			t("agents.accountSwitch.underWayOrStay", {
+				sentence,
+				account: "Personal",
+			}),
+		);
+		// A backend from before that says it needs an update for it.
+		expect(
+			credentialSwitcherLabel({
+				...resting,
+				failure,
+				staysOn: { account: "Personal", outdated: true },
+			}).header,
+		).toBe(
+			t("agents.accountSwitch.underWayStayNeedsUpdate", {
+				sentence,
+				account: "Personal",
+			}),
+		);
+	});
+
 	it("shows a switch that waited for the turn and then met an admitted switch's check as waiting (#2662)", () => {
 		const sentence = t("agents.accountSwitch.underWay", {
 			account: "Work",

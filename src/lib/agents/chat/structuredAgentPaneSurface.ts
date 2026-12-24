@@ -136,6 +136,9 @@ export interface StructuredAgentPanePresentationV1 {
 	/** The account a switch the backend already admitted waits to start
 	 * on, while `accountFailure` says it is under way (#2662). */
 	readonly waitingAccountId?: string | null;
+	/** Whether choosing the account the agent still runs on keeps it and
+	 * ends that switch, or its backend needs an update for that (#3836). */
+	readonly waitingKeepsCurrent?: boolean;
 	readonly runtimeSwitchLocked: boolean;
 	/** A View switch the pane runs is in flight. */
 	readonly runtimeSwitchBusy: boolean;
@@ -426,6 +429,8 @@ export function parseStructuredAgentPanePresentation(
 		!nullableText(candidate.accountFailure) ||
 		(candidate.waitingAccountId !== undefined &&
 			!nullableText(candidate.waitingAccountId)) ||
+		(candidate.waitingKeepsCurrent !== undefined &&
+			typeof candidate.waitingKeepsCurrent !== "boolean") ||
 		!nullableText(candidate.conversationFailure)
 	)
 		return undefined;
@@ -440,6 +445,9 @@ export function parseStructuredAgentPanePresentation(
 		accountFailure: candidate.accountFailure as string | null,
 		...(candidate.waitingAccountId !== undefined && {
 			waitingAccountId: candidate.waitingAccountId as string | null,
+		}),
+		...(typeof candidate.waitingKeepsCurrent === "boolean" && {
+			waitingKeepsCurrent: candidate.waitingKeepsCurrent,
 		}),
 		runtimeSwitchLocked: candidate.runtimeSwitchLocked as boolean,
 		runtimeSwitchBusy: candidate.runtimeSwitchBusy as boolean,

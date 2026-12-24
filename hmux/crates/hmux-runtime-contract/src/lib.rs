@@ -1935,12 +1935,18 @@ impl fmt::Debug for PrivateLaunchInput {
 }
 
 impl PrivateLaunchInput {
+    pub const MAX_BYTES: usize = 16 * 1024;
+
     pub fn as_bytes(&self) -> &[u8] {
         self.0.as_bytes()
     }
 
     pub fn validate(&self) -> Result<(), RuntimeContractError> {
-        if !cfg!(unix) || self.0.is_empty() || self.0.len() > 16 * 1024 || self.0.contains('\0') {
+        if !cfg!(unix)
+            || self.0.is_empty()
+            || self.0.len() > Self::MAX_BYTES
+            || self.0.contains('\0')
+        {
             return Err(RuntimeContractError::new("invalid managed launch input"));
         }
         Ok(())

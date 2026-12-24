@@ -244,6 +244,13 @@ pub(crate) fn quick_message_capture_ask<R: Runtime>(
     }
     #[cfg(target_os = "macos")]
     {
+        // The system's question is an ordinary window, and opens where the
+        // box is: under a box that floats over every window nobody could read
+        // or answer it. The box floats again once the question gives the
+        // front back, or when it next shows.
+        if let Err(error) = window.set_always_on_top(false) {
+            eprintln!("[quick-message] the box may cover the system's question: {error}");
+        }
         Ok(macos::ask())
     }
     #[cfg(not(target_os = "macos"))]

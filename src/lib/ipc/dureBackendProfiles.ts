@@ -131,6 +131,20 @@ export async function listDureBackendProfiles(): Promise<
 	});
 }
 
+/** Whether `profileId`'s backend speaks this app's protocol and declared
+ * `capability` when the profile was added. */
+export function backendProfileDeclares(
+	profileId: string,
+	profiles: readonly DureBackendProfileSummary[],
+	capability: string,
+): boolean {
+	const profile = profiles.find((one) => one.id === profileId);
+	return (
+		profile?.protocolSupported === true &&
+		!profile.missingCapabilities.includes(capability)
+	);
+}
+
 /** A computer whose backend was never set up has no catalog: it has no
  * profiles. A catalog that is there and can't be read stays an error. */
 export async function listDureBackendProfilesIfAny(
