@@ -322,7 +322,7 @@ fn a_successor_takes_authority_only_once_a_source_that_acknowledged_its_stop_is_
     shorten_takeover_wait(root);
     let refused = output_past_slow_start(
         &mut cli_command(root, &hmux, &["profiles", "list", "--json"]),
-        || false,
+        || read_descriptor(root).generation != generation,
     );
     let successor = read_descriptor(root);
     if successor.generation == generation {

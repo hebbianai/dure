@@ -84,7 +84,7 @@ pub(super) fn output_past_slow_start(command: &mut Command, reached: impl Fn() -
         }
         assert!(
             Instant::now() < deadline,
-            "its backend never started in time: {output:?}"
+            "it kept outlasting its command: {output:?}"
         );
         wait_for_started_backends(command);
     }
@@ -123,7 +123,8 @@ fn backend_is_starting(command: &Command) -> bool {
         .any(|pid| !ready.contains(&pid))
 }
 
-/// The processes that the descriptors in `home` name, staged ones too.
+/// The processes that the descriptors in `home` name: the backend in place,
+/// staged ones and the ones that were replaced.
 fn published_processes(home: &Path) -> Vec<i32> {
     let Ok(entries) = fs::read_dir(home.join("backend")) else {
         return Vec::new();
