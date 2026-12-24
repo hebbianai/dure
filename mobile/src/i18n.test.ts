@@ -42,6 +42,7 @@ describe("mobile message resolution", () => {
 			"home.needsYou.unexpectedExit",
 			"home.needsYou.signInExit",
 			"home.needsYou.signInExitServer",
+			"new.folderWaitingServer",
 			"home.row.continuesAt",
 			"home.row.limitReached",
 			"chat.returned.rateLimited",

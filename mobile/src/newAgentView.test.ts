@@ -563,6 +563,26 @@ describe("phone New", () => {
 		expect(input().value).toBe("");
 		expect(input().readOnly).toBe(false);
 	});
+	it("sends the person to their computer for a server's folder question", async () => {
+		const waits = newFailed("structured_launch", "agent_spawn_waiting_for_folder_trust");
+		const { root, write, send } = setup({
+			computers: () => [
+				{ id: "computer", label: "build-box", server: true, reachable: true, offered: true },
+			],
+			start: vi.fn(async () => answered(waits)),
+		});
+		await settle();
+		write("Look at the cache");
+		send().click();
+		await settle();
+		const feedback = root.querySelector(".new-agent__feedback")!;
+		expect(feedback.querySelector("p")?.textContent).toBe(
+			t("new.folderWaitingServer", { server: "build-box" }),
+		);
+		expect([...feedback.querySelectorAll("button")].map((node) => node.textContent)).toEqual([
+			t("new.checkAgain"),
+		]);
+	});
 	it("stops asking after a waiting start once New is left", async () => {
 		const waits = newFailed("structured_launch", "agent_spawn_waiting_for_folder_trust");
 		const { root, write, send, ports } = setup({ start: vi.fn(async () => answered(waits)) });

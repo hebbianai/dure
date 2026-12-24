@@ -1,6 +1,7 @@
 /** Canonical English copy. New messages use semantic IDs; legacy source keys remain supported. */
 export const en: Record<string, string> = {
-  "new.folderWaiting": "The agent starts once you answer whether to trust its folder, on this phone or in Dure on the computer.",
+  "new.folderWaiting": "The agent waits for you to answer whether to trust its folder, on this phone or in Dure on your computer.",
+  "new.folderWaitingServer": "The agent on {server} waits for you to answer, in Dure on your computer, whether to trust its folder.",
   "new.showQuestion": "Show the question",
   "new.runBlocked": "The note is saved, but the run needs attention. Check its recovery on the computer, then check again here.",
   "new.errorDetails": "Error details",
@@ -13,7 +14,7 @@ export const en: Record<string, string> = {
   "agents.startFailure.notRepository": "The worktree couldn't be created: the project's folder can't be read as a Git repository.",
   "agents.startFailure.signInSameAccount": "That account's sign-in can't be used. Sign in again.",
   "agents.startFailure.folderGone": "The agent's folder is no longer there.",
-  "agents.startFailure.folderWaiting": "The agent starts once you answer, in Dure on the computer it runs on, whether to trust its folder.",
+  "agents.startFailure.folderWaiting": "The agent waits for you to answer whether to trust its folder, on this phone or in Dure on your computer.",
   "agents.startFailure.chatThere": "{provider}'s chat program didn't start on {host}.",
   "agents.startFailure.terminalThere": "{provider} didn't start in its terminal on {host}.",
   "agents.startFailure.notConnected": "{provider} started, but Dure couldn't connect to it.",
