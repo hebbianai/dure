@@ -928,6 +928,22 @@ impl From<ProviderCredentialProfileErrorV1> for ProviderCredentialLaunchFailureV
     }
 }
 
+/// Why an account's folder that is there can't be used, in the words the
+/// launch's own folder checks use (`credential_directory_untrusted`).
+pub(crate) const PRIVATE_FOLDER_REFUSAL: &str = "credential_directory_untrusted: account folder must \
+     be a real directory that only the current user can open";
+
+/// Whether something is at the account's folder, a link included, and at the
+/// folder of accounts: what a refusal of one that isn't private says.
+fn profile_directory_present(
+    home: &Path,
+    profile_directory_name: &ProviderCredentialProfileDirectoryNameV1,
+) -> bool {
+    let accounts = home.join("accounts");
+    std::fs::symlink_metadata(&accounts).is_ok()
+        && std::fs::symlink_metadata(accounts.join(profile_directory_name.as_str())).is_ok()
+}
+
 const MAX_PREPARATION_CHECK_BYTES: usize = 240;
 
 /// The provider-profile layer reports `code: message`, with messages naming
@@ -1477,6 +1493,16 @@ where
             ProviderCredentialProfileErrorV1::Unavailable,
         )
         .map_err(|_| {
+            // A folder that is there, but a link, someone else's or open to
+            // other users, is refused as the launch refuses one, so that the
+            // clients name that check and its fix, not a missing folder
+            // (#2662).
+            if profile_directory_present(&self.home, &registration.profile_directory_name) {
+                return ProviderCredentialLaunchFailureV1::unavailable(
+                    PRIVATE_FOLDER_REFUSAL.to_owned(),
+                )
+                .for_account(provider_id, reference_id);
+            }
             ProviderCredentialLaunchFailureV1::unavailable(format!(
                 "the profile directory registered for {provider} account {reference_id} is \
                  missing from accounts/ in this backend's Dure home, or is not a real directory \
@@ -3321,18 +3347,44 @@ mod tests {
         owner_directory_at(&elsewhere);
         std::os::unix::fs::symlink(&elsewhere, &profile_path).unwrap();
         let linked = failure("acc-profile-a", profile.credential_generation.clone()).await;
-        assert!(
-            linked.starts_with(
-                "claude account acc-profile-a could not be prepared for launch: \
-                 credential_directory_untrusted: "
-            ),
-            "{linked}"
+        let untrusted_folder = format!(
+            "claude account acc-profile-a could not be prepared for launch: {PRIVATE_FOLDER_REFUSAL}"
         );
+        assert_eq!(linked, untrusted_folder);
         assert!(!linked.contains("synced-folder"), "{linked}");
         assert_eq!(
             crate::runtime_login_failures::preparation_check(Some(&linked)),
             Some("credential_directory_untrusted"),
             "{linked}"
+        );
+        // As a switch, a move or a Resume sends it: the registry's code, and
+        // the check beside it.
+        let Err(refused) = registry
+            .prepare_for_launch_with_detail(
+                &ProviderIdV1::new("claude").unwrap(),
+                &AgentExecutionProfileV1::CredentialReference {
+                    reference_id: "acc-profile-a".into(),
+                    credential_generation: Some(profile.credential_generation.clone()),
+                },
+            )
+            .await
+        else {
+            panic!("a linked folder is refused");
+        };
+        let refused = crate::BackendDispatchError::from(refused);
+        assert_eq!(refused.code, "provider_credential_profile_unavailable");
+        assert_eq!(
+            refused.details,
+            Some(serde_json::json!({ "reasonCheck": "credential_directory_untrusted" }))
+        );
+
+        // A real folder that other users can open is refused alike.
+        fs::remove_file(&profile_path).unwrap();
+        fs::create_dir(&profile_path).unwrap();
+        fs::set_permissions(&profile_path, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            failure("acc-profile-a", profile.credential_generation.clone()).await,
+            untrusted_folder
         );
     }
 

@@ -84,19 +84,29 @@ const PREPARATION_CHECKS: [&str; 11] = [
 ];
 
 /// Checks a start's message names only by their code, which its detail
-/// still names: the sign-in file a launch checks in the account's folder, or
-/// that folder or one Dure keeps it in, isn't a private file or a real folder
-/// of the backend's user, a link for example. They are the checks a person
-/// most often meets (#2662).
-const CODE_ONLY_CHECKS: [&str; 2] = [
-    "credential_file_untrusted: ",
-    "credential_directory_untrusted: ",
+/// still names, with the endings of the messages that are read as them (any,
+/// when none is listed): the sign-in file a launch checks in the account's
+/// folder, or that folder or one Dure keeps it in, isn't a private file or
+/// folder of the backend's user, a link for example. They are the checks a
+/// person most often meets (#2662). A folder Dure couldn't inspect, or one
+/// that changed while it was prepared, names the folder's code too, and its
+/// words would say the wrong cause.
+const CODE_ONLY_CHECKS: [(&str, &[&str]); 2] = [
+    ("credential_file_untrusted: ", &[]),
+    (
+        "credential_directory_untrusted: ",
+        &[
+            " must be a real directory",
+            " must be owned by the current user",
+            " must be a real directory that only the current user can open",
+        ],
+    ),
 ];
 
 /// The check a launch preparation's refusal names in its `detail`, as
 /// `ProviderCredentialLaunchFailureV1` keeps it ("code: sentence", the
 /// account in front of it or not), when it is one a person can do something
-/// about, as a start names it or as its sign-in file, and one of
+/// about, as a start names it or as only its code names it, and one of
 /// [`PREPARATION_CHECKS`]. A folder that couldn't be inspected is one; any
 /// other operation that failed on it is not, as its words would say the
 /// wrong cause.
@@ -105,11 +115,14 @@ pub(crate) fn preparation_check(detail: Option<&str>) -> Option<&'static str> {
     let check = crate::provider_credential_profile::public_check_in(detail).or_else(|| {
         // The code starts the detail or follows a space, so a longer
         // code that ends in it is not read as it.
-        CODE_ONLY_CHECKS.iter().find_map(|check| {
+        CODE_ONLY_CHECKS.iter().find_map(|(check, endings)| {
             detail
                 .match_indices(check)
                 .find(|(at, _)| *at == 0 || detail.as_bytes()[at - 1] == b' ')
                 .map(|(at, _)| &detail[at..])
+                .filter(|found| {
+                    endings.is_empty() || endings.iter().any(|ending| found.ends_with(ending))
+                })
         })
     })?;
     let code = check.split(':').next()?;
@@ -154,7 +167,7 @@ pub(crate) fn preparation_check_words(check: &str) -> Option<&'static str> {
             "its sign-in file is a link or another file that isn't private to this user, so add the account again under a different name and sign in."
         }
         "credential_directory_untrusted" => {
-            "its folder, or a folder Dure keeps it in, is a link or isn't owned by the backend's user, so make it a real folder that user owns."
+            "its folder, or a folder Dure keeps it in, is a link or isn't a private folder of the backend's user, so make it a real folder that only that user can open."
         }
         _ => return None,
     })
@@ -520,6 +533,35 @@ mod tests {
                     "credential_directory_untrusted: account root must be owned by the current user",
                 ),
                 Some("credential_directory_untrusted"),
+            ),
+            (
+                Some(crate::provider_credential_profile::PRIVATE_FOLDER_REFUSAL),
+                Some("credential_directory_untrusted"),
+            ),
+            // The folder's code for what isn't a link or someone else's
+            // folder: a race, a folder that couldn't be inspected, a home
+            // that couldn't be found.
+            (
+                Some(
+                    "codex account acc-1 could not be prepared for launch: credential_directory_untrusted: profile changed while it was prepared",
+                ),
+                None,
+            ),
+            (
+                Some(
+                    "credential_directory_untrusted: profile directory: Permission denied (os error 13)",
+                ),
+                None,
+            ),
+            (
+                Some(
+                    "credential_directory_untrusted: inspect profile directory: Input/output error (os error 5)",
+                ),
+                None,
+            ),
+            (
+                Some("credential_directory_untrusted: provider home is unavailable"),
+                None,
             ),
             (
                 Some(
