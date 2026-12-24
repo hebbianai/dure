@@ -194,7 +194,7 @@ export const automations: Record<string, string> = {
 	"automations.asleep": "休眠中 · 未收到报告",
 	"automations.stopped": "已停止 · 未收到报告",
 	"automations.projectTrustRequired":
-		"启动已阻止：请在 Claude 中检查并信任已注册的项目文件夹，然后重新运行",
+		"未启动：Claude 尚未信任其文件夹，而当时 Dure 没有打开，无法询问你。使用“运行”，Dure 会询问你。",
 	"automations.folderWaits": "正在等待你回答是否信任其文件夹",
 	"automations.folderNotTrusted": "未启动：你没有信任其文件夹",
 	"automations.folderWaitsHere": "正在等待你回答是否信任此文件夹：",

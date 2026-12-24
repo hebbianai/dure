@@ -302,6 +302,29 @@ async fn policy_allows(
 
 const REPAIR_REQUIRED: &str = "agent_runtime_repair_required";
 
+/// A fresh login-wide reading can supersede an earlier sign-out or
+/// limit report. Reconcile it before either launch or recovery ranks logins.
+pub(crate) async fn observe_pool(
+    state: &ServiceState,
+    policy: &dure_app::ProviderRecoveryPolicyV1,
+    source: &AgentExecutionProfileV1,
+    model: Option<&str>,
+    observed_at_ms: i64,
+) -> Result<crate::provider_credential_profile::RecoveryPoolObservationV1, &'static str> {
+    let pool = state
+        .credential_profiles
+        .observe_recovery_pool(&policy.provider_id, source, model, policy, observed_at_ms)
+        .await;
+    for usage in &pool.usage {
+        state
+            .store
+            .observe_provider_recovery_usage(usage)
+            .await
+            .map_err(|_| "agent_recovery_store_failed")?;
+    }
+    Ok(pool)
+}
+
 /// Before a target's first apply, read what this host observes about the pool:
 /// the app's latest usage feeds the usage owner, and logins known signed out,
 /// out of the agent's model or shared with the source are set aside before the
@@ -328,23 +351,14 @@ async fn check_target(
         .await
         .map_err(|_| "agent_recovery_store_failed")?
         .and_then(|selection| selection.model);
-    let pool = state
-        .credential_profiles
-        .observe_recovery_pool(
-            record.provider_id(),
-            &record.source_login(),
-            model.as_ref().map(|model| model.as_str()),
-            &policy,
-            observed_at_ms,
-        )
-        .await;
-    for usage in &pool.usage {
-        state
-            .store
-            .observe_provider_recovery_usage(usage)
-            .await
-            .map_err(|_| "agent_recovery_store_failed")?;
-    }
+    let pool = observe_pool(
+        state,
+        &policy,
+        &record.source_login(),
+        model.as_ref().map(|model| model.as_str()),
+        observed_at_ms,
+    )
+    .await?;
     let last_turn_finished_at_ms = native_turn_finished_at(state, &record).await?;
     let mut record = state
         .store

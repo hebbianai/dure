@@ -78,6 +78,15 @@ impl RecoveryRuntime {
 }
 
 impl StructuredProviderRuntime for RecoveryRuntime {
+    fn confirm_login<'a>(
+        &'a self,
+        _: &'a ProviderIdV1,
+        login: &'a AgentExecutionProfileV1,
+        _: std::time::Duration,
+    ) -> StructuredProviderRuntimeFuture<'a, bool> {
+        Box::pin(async move { Ok(login.reference_id() != Some("unconfirmed")) })
+    }
+
     fn open(
         &self,
         _: StructuredProviderOpenRequestV1,
@@ -3536,4 +3545,177 @@ async fn a_pinned_agent_waits_on_its_own_account_instead_of_moving() {
     .await;
     assert_eq!(waits["result"]["pinned"], json!([]), "{waits}");
     assert_eq!(waits["result"]["kept"], json!([]), "{waits}");
+}
+
+#[tokio::test]
+async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan() {
+    let accounts = [
+        "work",
+        "busy",
+        "home",
+        "unknown",
+        "company",
+        "expired",
+        "stale",
+        "unconfirmed",
+        "blocked",
+    ];
+    let now = now_ms().unwrap() / 1000;
+    let limit = json!({"window":"weekly", "resetsAtMs":(now+6000)*1000});
+    let (_root, state, _, _) = recovery_pool_fixture(&accounts, &[], |_, home| {
+        write_provider_login(home, "codex", Some("codex-company"), "business", "team");
+        // A populated local sessions folder prevents the shared launch link.
+        let sessions = home.join("accounts/codex-blocked/sessions");
+        fs::create_dir(&sessions).unwrap();
+        fs::write(sessions.join("retained"), b"local").unwrap();
+        let reading = |id: &str, short: f64, weekly: f64| {
+            let at = now - if id == "stale" { 1900 } else { 60 };
+            json!({"credentialId":id, "capturedAt":at, "attemptedAt":at, "error":null,
+                "rateLimits":[{"limitId":"codex", "usedPercent":short, "resetsAt":now+600,
+                    "usedPercentWeekly":weekly, "weeklyResetsAt":now+6000}]})
+        };
+        fs::write(home.join("codex-usage-snapshots.json"), json!({"schemaVersion":1, "snapshots":[
+            reading("work", 5.0, 100.0), reading("busy", 1.0, 80.0), reading("home", 40.0, 30.0),
+            reading("unconfirmed", 1.0, 1.0), reading("blocked", 1.0, 1.0), reading("company", 2.0, 2.0), reading("stale", 3.0, 3.0),
+            {"credentialId":"expired", "capturedAt":null, "attemptedAt":now-10,
+                "error":"codex_usage_not_signed_in", "rateLimits":[]}
+        ]}).to_string()).unwrap();
+        false
+    })
+    .await;
+    let _repository = super::child_result_delivery_tests::register_child_project(&state).await;
+    let policy = state
+        .store
+        .provider_recovery_policy(&ProviderIdV1::new("codex").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    // The newer reading from home supersedes a full window on file.
+    let home = policy
+        .accounts
+        .iter()
+        .find(|account| account.profile.reference_id == "home")
+        .unwrap();
+    state
+        .store
+        .observe_provider_recovery_usage(&dure_app::ProviderRecoveryUsageV1 {
+            profile: home.profile.clone(),
+            used_percent: Some(100.0),
+            observed_at_ms: now_ms().unwrap() - 120_000,
+        })
+        .await
+        .unwrap();
+    let login = |id: &str| {
+        policy
+            .accounts
+            .iter()
+            .find(|account| account.profile.reference_id == id)
+            .unwrap()
+            .execution_profile()
+    };
+    let start = |key: &str, id: &str, choice: &str| {
+        let mut wire = orchestration_backend_request(&state, "start", "", Value::Null);
+        wire.operation = crate::agent_start::OPERATION.into();
+        wire.expected.required_capabilities = vec![
+            crate::agent_start::CAPABILITY.into(),
+            "agent_spawn.account_choice.v1".into(),
+        ];
+        wire.body = json!({"schemaVersion":1, "idempotencyKey":key, "note":"Describe the changes",
+                "providerId":"codex", "place":{"kind":"project", "projectId":"child-result-project"},
+                "worktree":{"kind":"project_root"}, "prepareOnly":true,
+                "executionProfile":login(id), "accountChoice":choice});
+        wire
+    };
+    let preview = async |key: &str, id: &str, choice: &str| {
+        let result = dispatch(&state, &start(key, id, choice)).await.unwrap();
+        (
+            result["receipt"]["plan"]["request"]["executionProfile"].clone(),
+            result["accountNotice"].clone(),
+        )
+    };
+    assert_eq!(
+        preview("fixed", "work", "fixed").await,
+        (
+            json!(login("work")),
+            json!({"reason":"limit", "limit":limit,"alternative":"home"})
+        )
+    );
+    // A retry of a prepared but unstarted Run still warns.
+    assert_eq!(
+        preview("fixed", "work", "fixed").await,
+        (
+            json!(login("work")),
+            json!({"reason":"limit", "limit":limit})
+        )
+    );
+    assert_eq!(
+        preview("room", "busy", "app_selected").await,
+        (json!(login("busy")), Value::Null)
+    );
+    assert_eq!(
+        preview("limited", "work", "app_selected").await,
+        (
+            json!(login("home")),
+            json!({"reason":"limit", "limit":limit})
+        )
+    );
+    let restrict = async |key: &str, revision, ids: &[&str]| {
+        state
+            .store
+            .put_provider_recovery_policy(
+                &ProviderRecoveryPolicyPutV1 {
+                    schema_version: 1,
+                    provider_id: policy.provider_id.clone(),
+                    expected_revision: revision,
+                    idempotency_key: key.into(),
+                    enabled: true,
+                    accounts: policy
+                        .accounts
+                        .iter()
+                        .filter(|account| ids.contains(&account.profile.reference_id.as_str()))
+                        .cloned()
+                        .collect(),
+                    continue_after_reset: false,
+                    groups: vec![],
+                },
+                now_ms().unwrap(),
+            )
+            .await
+            .unwrap()
+    };
+    // An eligible alternative must not bypass an existing refusal on work.
+    let sessions = state
+        .descriptor
+        .database_path
+        .parent()
+        .unwrap()
+        .join("accounts/codex-work/sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    fs::write(sessions.join("own"), b"keep").unwrap();
+    let blocked = dispatch(&state, &start("blocked", "work", "app_selected"))
+        .await
+        .unwrap_err();
+    assert_eq!(blocked.code, "credential_overlay_wrong_type");
+    fs::remove_file(sessions.join("own")).unwrap();
+    // Home has more room, but was taken off the list.
+    let listed = restrict("reserve-home", policy.revision, &["work", "busy"]).await;
+    assert_eq!(
+        preview("reserved", "work", "app_selected").await,
+        (
+            json!(login("busy")),
+            json!({"reason":"limit", "limit":limit})
+        )
+    );
+    restrict("leave-work", listed.revision, &["work"]).await;
+    assert_eq!(
+        preview("no-room", "work", "app_selected").await,
+        (
+            json!(login("work")),
+            json!({"reason":"limit", "limit":limit})
+        )
+    );
+    assert_eq!(
+        preview("limited", "work", "app_selected").await,
+        (json!(login("home")), json!({"reason":"planned"}))
+    );
 }

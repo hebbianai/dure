@@ -529,7 +529,7 @@ impl HubHome {
         if path.exists() {
             fs::remove_dir_all(&path)?;
         }
-        ensure_owner_subdirectory(&self.dure_home, name)
+        Ok(ensure_owner_subdirectory(&self.dure_home, name)?)
     }
 
     /// Whether this home notes that it had no phone ([`NO_PHONE`]).

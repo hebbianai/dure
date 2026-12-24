@@ -515,15 +515,15 @@ where
         provider_id: &ProviderIdV1,
         execution_profile: &AgentExecutionProfileV1,
         within: std::time::Duration,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         if self.configuration.provider.kind != ManagedProviderKind::Codex {
-            return Ok(());
+            return Ok(false);
         }
         let prepared = self
             .prepare_credential(provider_id, execution_profile, AccountLookup::Registered)
             .await?;
         let Ok(executable) = self.configuration.provider.current() else {
-            return Ok(());
+            return Ok(false);
         };
         crate::codex_structured_connection::confirm_target_login(
             &executable,

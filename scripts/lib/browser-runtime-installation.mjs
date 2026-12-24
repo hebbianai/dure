@@ -22,7 +22,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 const metadata = JSON.parse(
 	await readFile(
 		new URL(
-			"../../crates/dure-app/control-plane/resources/browser-engine.json",
+			"../../crates/dure-app/browser-engine/resources/browser-engine.json",
 			import.meta.url,
 		),
 		"utf8",

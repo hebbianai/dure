@@ -73,7 +73,7 @@ pub(crate) fn diagnostic(code: &str) -> Option<&'static str> {
             "Check that GitHub CLI can read this repository and its pull requests."
         }
         "cloud_claude_trust" => {
-            "Open Claude Code in this project and review the folder trust prompt."
+            "Claude doesn't trust this folder, and Dure couldn't ask you about it. Start a Claude agent in this folder, not in the cloud, and answer whether to trust it. Then start the cloud agent again."
         }
         "cloud_claude_login" => "Sign in to Claude Code with a login that can use cloud sessions.",
         "cloud_claude_terminal" => "Could not start Claude Code in a terminal on this backend.",
