@@ -54,6 +54,9 @@ pub const STANDALONE_CREATE_BROKER_SUBCOMMAND: &str = "internal-hmux-standalone-
 pub const MANAGED_CREATE_CAPABILITY: &str = "managed_create_v6";
 /// Local Unix managed creation can deliver one private input on descriptor 3.
 pub const MANAGED_CREATE_PRIVATE_INPUT_CAPABILITY: &str = "managed_create_private_input_v1";
+/// The read-once descriptor can also be opened as /dev/fd/3.
+pub const MANAGED_CREATE_PRIVATE_INPUT_FILE_CAPABILITY: &str =
+    "managed_create_private_input_file_v1";
 /// Request-bound standalone identities must never become general resurrection recipes.
 pub const STANDALONE_REQUEST_BOUND_CREATE_CAPABILITY: &str = "standalone_request_bound_create_v1";
 pub const MANAGED_CREATE_BROKER_SUBCOMMAND: &str = "internal-hmux-managed-create";
