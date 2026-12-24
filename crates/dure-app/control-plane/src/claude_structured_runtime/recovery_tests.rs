@@ -691,7 +691,10 @@ async fn refused_hmux_fixture() -> RefusedHmuxFixture {
         relay_executable: executable,
         address_root: runtime_state_root.clone(),
         state_root: runtime_state_root,
-        environment: BTreeMap::new(),
+        environment: BTreeMap::from([
+            ("HOME".into(), root.path().to_string_lossy().into_owned()),
+            ("PATH".into(), std::env::var("PATH").unwrap_or_default()),
+        ]),
     };
     let manager = ClaudeStructuredRuntimeManager::new(
         configuration.clone(),
@@ -817,9 +820,140 @@ async fn failed_launch_cleanup_finishes_for_a_relay_proven_gone() {
     assert!(root.path().join("fake-hmux-runtime.requests").exists());
 }
 
+/// Automatic recovery parks on a recorded launch failure. A Resume starts the
+/// same conversation again, and after three failed starts in a row none more
+/// for a while, since an open Chat asks by itself (#3870).
+#[tokio::test]
+async fn a_resume_relaunches_a_recorded_failure_until_its_starts_keep_failing() {
+    let RefusedHmuxFixture {
+        root,
+        manager,
+        conversation_service,
+        binding,
+        selection,
+        workspace_id,
+        workspace,
+    } = refused_hmux_fixture().await;
+    let mut failed = manager
+        .create_runtime(&binding, workspace_id.as_str(), &workspace, None)
+        .unwrap();
+    failed
+        .journal
+        .failure_cleanup_pending(ClaudeStructuredRecordedFailureV1::RelayReadiness);
+    failed.journal.failure_cleanup_completed();
+    write_journal(&failed.files.runtime_directory, &failed.journal).unwrap();
+    let hmux_requests = root.path().join("fake-hmux-runtime.requests");
+    let requested = || fs::read(&hmux_requests).map_or(0, |requests| requests.len());
+    let current = || async {
+        conversation_service
+            .binding(&binding.interaction_session_id)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+
+    assert_eq!(
+        manager
+            .attach_existing(&selection, &binding)
+            .await
+            .unwrap_err(),
+        ClaudeStructuredRuntimeErrorV1::RelayReadinessRecoveryRequired
+    );
+    assert_eq!(current().await, binding);
+    assert_eq!(requested(), 0);
+
+    let mut asked = binding.clone();
+    for expected in [
+        ClaudeStructuredRuntimeErrorV1::ManagedCreateRecoveryRequired,
+        ClaudeStructuredRuntimeErrorV1::ManagedCreateRecoveryRequired,
+        ClaudeStructuredRuntimeErrorV1::StartsFailed,
+    ] {
+        let before = requested();
+        let refused = manager
+            .resume_existing_with_detail(&selection, &asked)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(refused.error, expected);
+        assert!(requested() > before, "the Resume asks Hmux for a new relay");
+        let next = current().await;
+        assert_eq!(next.binding_revision, asked.binding_revision + 1);
+        assert_ne!(next.runtime, asked.runtime);
+        assert_eq!(
+            next.provider_conversation_ref,
+            binding.provider_conversation_ref
+        );
+        // Automatic recovery still parks on the failure this start recorded.
+        let before = requested();
+        assert_eq!(
+            manager
+                .attach_existing(&selection, &next)
+                .await
+                .unwrap_err(),
+            ClaudeStructuredRuntimeErrorV1::ManagedCreateRecoveryRequired
+        );
+        assert_eq!(requested(), before);
+        asked = next;
+    }
+
+    // Held: nothing starts, and the conversation says its session ended.
+    let before = requested();
+    let held = manager
+        .resume_existing_with_detail(&selection, &asked)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(held.error.code(), "managed_provider_starts_failed");
+    assert_eq!(requested(), before);
+    assert_eq!(current().await, asked);
+    let page = match conversation_service
+        .read(&dure_app::AgentTimelineReadRequestV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            direction: dure_app::AgentTimelineReadDirectionV1::Tail,
+            cursor: None,
+            limit: 10,
+        })
+        .await
+        .unwrap()
+    {
+        dure_app::AgentTimelineReadV1::Page { page } => page,
+        other => panic!("{other:?}"),
+    };
+    let ended = page
+        .rows
+        .iter()
+        .filter(|row| {
+            matches!(
+                &row.item.body,
+                dure_app::AgentTimelineItemBodyV1::Lifecycle { detail: Some(detail), .. }
+                    if detail == r#"{"reason":"runtime_start_failed"}"#
+            )
+        })
+        .count();
+    assert_eq!(ended, 1);
+}
+
+/// The explicit starts a recorded launch failure waits for.
+#[derive(Clone, Copy, Debug)]
+enum ExplicitStart {
+    Open,
+    Resume,
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires built Hmux, relay, pinned Node, and Claude driver dependencies"]
 async fn failed_published_target_parks_until_the_next_explicit_open() {
+    failed_published_target_parks_until(ExplicitStart::Open).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires built Hmux, relay, pinned Node, and Claude driver dependencies"]
+async fn failed_published_target_parks_until_the_next_resume() {
+    failed_published_target_parks_until(ExplicitStart::Resume).await;
+}
+
+async fn failed_published_target_parks_until(start: ExplicitStart) {
     let node = PathBuf::from(std::env::var_os("DURE_NODE_BIN").unwrap())
         .canonicalize()
         .unwrap();
@@ -1321,24 +1455,36 @@ async fn failed_published_target_parks_until_the_next_explicit_open() {
     );
     assert!(relay_generation_is_absent(&failed_relay_descriptor).unwrap());
 
-    let opened = manager
-        .open(ClaudeStructuredOpenRequestV1 {
-            agent_id: binding.agent_id.clone(),
-            execution_profile: binding.execution_profile.clone(),
-            provider_conversation_ref: binding.provider_conversation_ref.clone(),
-            permission_mode: selection.permission_mode.clone(),
-            model: selection.model.clone(),
-            effort: selection.effort.clone(),
-        })
-        .await
-        .unwrap();
-    let recovered = opened.binding;
+    let recovered = match start {
+        ExplicitStart::Open => {
+            let opened = manager
+                .open(ClaudeStructuredOpenRequestV1 {
+                    agent_id: binding.agent_id.clone(),
+                    execution_profile: binding.execution_profile.clone(),
+                    provider_conversation_ref: binding.provider_conversation_ref.clone(),
+                    permission_mode: selection.permission_mode.clone(),
+                    model: selection.model.clone(),
+                    effort: selection.effort.clone(),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                opened.launch.runtime_generation,
+                opened.binding.runtime.runtime_generation
+            );
+            assert_eq!(
+                opened.launch.query_epoch,
+                opened.binding.runtime.provider_epoch
+            );
+            opened.binding
+        }
+        ExplicitStart::Resume => manager
+            .resume_existing_with_detail(&selection, &failed_binding)
+            .await
+            .map_err(|failure| (failure.error, failure.detail))
+            .unwrap(),
+    };
     assert_eq!(recovered.binding_revision, 3);
-    assert_eq!(
-        opened.launch.runtime_generation,
-        recovered.runtime.runtime_generation
-    );
-    assert_eq!(opened.launch.query_epoch, recovered.runtime.provider_epoch);
     assert_eq!(
         conversation_service
             .binding(&binding.interaction_session_id)
