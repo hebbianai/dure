@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { t } from "@/lib/i18n";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import type { FailedStart } from "@/lib/work/failedStart";
 
 const calls = vi.hoisted(() => ({ retry: vi.fn(), remove: vi.fn(), change: vi.fn(), toast: vi.fn() }));
@@ -48,8 +49,14 @@ describe("the line of a start that failed (#3532)", () => {
 
 	it.each([
 		["local", "work.new.folderWaits"],
-		["server", "agents.startFailure.folderWaiting"],
-	])("says a start on %s waits for the person's answer about its folder (#3460)", (profile, words) => {
+		["server", "work.new.folderWaits"],
+		["old-server", "agents.startFailure.folderWaiting"],
+	])("says where a start on %s waits for the person's answer about its folder (#3460)", (profile, words) => {
+		const servers = [
+			{ id: "server", takesFolderAnswers: true },
+			{ id: "old-server" },
+		];
+		useBackendCompatibilityStore.setState({ profiles: servers as never });
 		useFailedStarts.setState({ starts: new Map(), waits: new Map([["row", start]]) });
 		const there = { ...row, direct: { ...row.direct, source: { profile } } } as WorkRow;
 		render(<WorkFailedStart row={there} name="review" line={<p>agent line</p>} />);

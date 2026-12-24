@@ -9,7 +9,8 @@
 //! A full Host's own hub has no app beside it. It takes the answer from its
 //! backend's `phone_hub.phone_answers`, signed by this app with a key it made for
 //! that ([`AppKey`]). It goes by the key that this app put there over SSH
-//! (`host_key.rs`).
+//! (`host_key.rs`). The answers about folders on a server are signed the same way
+//! (`crate::folder_trust::server`).
 
 use super::backend_hub::BackendHubError;
 use super::host_hub::{HostHub, HostHubFailure};
@@ -109,12 +110,18 @@ struct Signer {
     /// When the last answer was signed. A Host takes only a newer one, also where
     /// this computer's clock was set back.
     last_at_ms: u64,
+    /// The same for the answers about folders, which a server takes only near the
+    /// time on its own clock.
+    last_folder_at_ms: u64,
 }
 
-pub(super) struct SignedAnswer {
-    pub(super) at_ms: u64,
-    pub(super) key: String,
-    pub(super) signature: String,
+/// Also as the requests that carry one name it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SignedAnswer {
+    pub(crate) at_ms: u64,
+    pub(crate) key: String,
+    pub(crate) signature: String,
 }
 
 /// What a Host's backend refuses with while no app's key is there.
@@ -152,11 +159,9 @@ fn app_key(app_data: &Path) -> Result<AppKey, String> {
 pub(crate) async fn put_key_on_host(app: &tauri::AppHandle, profile_id: &str) {
     let put = async {
         let app_data = super::commands::hub_root(app).map_err(unprepared)?;
-        let key = in_the_keystore(move || app_key(&app_data).map(|key| key.public())).await;
-        let key = key.map_err(unprepared)?;
         let machine = machine(app, profile_id).await?;
         let pinned = pin_ids(app, (profile_id, &machine)).await;
-        host_key::put(&machine, &key, false).await.and(pinned)
+        put_key(&app_data, &machine, false).await.and(pinned)
     };
     if let Err(failure) = put.await {
         eprintln!(
@@ -189,7 +194,7 @@ fn unprepared(why: String) -> HostHubFailure {
     HostHubFailure::new("host_hub_computer_not_ready", why)
 }
 
-async fn machine<R: tauri::Runtime>(
+pub(crate) async fn machine<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     profile_id: &str,
 ) -> Result<OneMachine, HostHubFailure> {
@@ -202,22 +207,41 @@ async fn machine<R: tauri::Runtime>(
     machine.map_err(|error| BackendHubError::from_transport(&error).into())
 }
 
-/// Sign, for the hub `server_id` alone, what the person answered at `now_ms`.
+/// How far a server lets the time of an answer about a folder be from its own.
+const FOLDER_ANSWER_MS: u64 = 5 * 60 * 1000;
+
+impl Signer {
+    /// When an answer about a phone that is given `now_ms` counts as given.
+    fn phone_answer_at(&mut self, now_ms: u64) -> u64 {
+        self.last_at_ms = now_ms.max(self.last_at_ms + 1);
+        self.last_at_ms
+    }
+
+    /// The same for one about a folder. No server took one from further ahead, so
+    /// that one doesn't count: this computer's clock was wrong then.
+    fn folder_answer_at(&mut self, now_ms: u64) -> u64 {
+        let last = self.last_folder_at_ms;
+        self.last_folder_at_ms = if last > now_ms + FOLDER_ANSWER_MS {
+            now_ms
+        } else {
+            now_ms.max(last + 1)
+        };
+        self.last_folder_at_ms
+    }
+}
+
+/// Sign what the person answered: `bytes`, by when it counts as given (`at`).
 fn sign(
     app_data: &Path,
-    server_id: &PinnedId,
-    device_id: &str,
-    allow: bool,
-    now_ms: u64,
+    server: &PinnedId,
+    at: impl FnOnce(&mut Signer) -> u64,
+    bytes: impl FnOnce(&str, u64) -> Vec<u8>,
 ) -> Result<SignedAnswer, String> {
     let key = app_key(app_data)?;
-    let mut at_ms = now_ms;
-    signer(app_data).change(|signer| {
-        at_ms = now_ms.max(signer.last_at_ms + 1);
-        signer.last_at_ms = at_ms;
-    })?;
+    let mut at_ms = 0;
+    signer(app_data).change(|signer| at_ms = at(signer))?;
     let signature = key
-        .sign(&signed_bytes(server_id.as_str(), device_id, allow, at_ms))
+        .sign(&bytes(server.as_str(), at_ms))
         .map_err(|error| error.to_string())?;
     Ok(SignedAnswer {
         at_ms,
@@ -249,24 +273,65 @@ pub(crate) async fn hub_host_phone_answers<R: tauri::Runtime>(
             let server = (profile_id.as_str(), &machine);
             let pinned = server_ids::may_sign_for(&app_data, server, server_ids::PHONES, server_id);
             async move {
-                let server_id = pinned?;
-                let sign = move || sign(&app_data, &server_id, &device_id, allow, now_ms());
+                let server = pinned?;
+                let sign = move || {
+                    let at = |signer: &mut Signer| signer.phone_answer_at(now_ms());
+                    sign(&app_data, &server, at, |server, at_ms| {
+                        signed_bytes(server, &device_id, allow, at_ms)
+                    })
+                };
                 in_the_keystore(sign).await.map_err(unprepared)
             }
         })
     };
-    let put = || async {
-        let app_data = app_data.clone();
-        let key = in_the_keystore(move || app_key(&app_data).map(|key| key.public())).await;
-        host_key::put(&machine, &key.map_err(unprepared)?, replace).await
+    let put = || put_key(&app_data, &machine, replace);
+    answer_with_key(replace, NO_KEY, answer, put).await
+}
+
+async fn put_key(
+    app_data: &Path,
+    machine: &OneMachine,
+    replace: bool,
+) -> Result<(), HostHubFailure> {
+    let app_data = app_data.to_owned();
+    let key = in_the_keystore(move || app_key(&app_data).map(|key| key.public())).await;
+    host_key::put(machine, &key.map_err(unprepared)?, replace).await
+}
+
+/// Sign the person's answer about a folder for the server `machine` (`bytes`, by its
+/// ID and when it counts as given), and `send` it. The server refuses with `no_key` while no
+/// app's key is there. The caller has checked that the person gave it.
+pub(crate) async fn answer_server<R, S>(
+    app: &tauri::AppHandle<R>,
+    (profile_id, machine): (&str, &OneMachine),
+    (replace, no_key): (bool, &str),
+    bytes: impl Fn(&str, u64) -> Vec<u8> + Clone + Send + 'static,
+    send: impl Fn(SignedAnswer) -> S,
+) -> Result<(), HostHubFailure>
+where
+    R: tauri::Runtime,
+    S: Future<Output = Result<(), HostHubFailure>>,
+{
+    let app_data = super::commands::hub_root(app).map_err(unprepared)?;
+    let id = HostHub::through(machine).backend_id().await?;
+    let server = (profile_id, machine);
+    let server = server_ids::may_sign_for(&app_data, server, server_ids::BACKEND, id)?;
+    let answer = || async {
+        let (app_data, server, bytes) = (app_data.clone(), server.clone(), bytes.clone());
+        let at = |signer: &mut Signer| signer.folder_answer_at(now_ms());
+        let signed = in_the_keystore(move || sign(&app_data, &server, at, bytes)).await;
+        send(signed.map_err(unprepared)?).await
     };
-    answer_with_key(replace, answer, put).await
+    let put = || put_key(&app_data, machine, replace);
+    answer_with_key(replace, no_key, answer, put).await
 }
 
 /// Give `answer`, after `put` put this app's key there where the person replaces
-/// another's, or where the Host has none: its backend was set up before an app did.
+/// another's, or where the Host has none, which it refuses with `no_key`: its
+/// backend was set up before an app did.
 async fn answer_with_key<A, P>(
     replace: bool,
+    no_key: &str,
     answer: impl Fn() -> A,
     put: impl FnOnce() -> P,
 ) -> Result<(), HostHubFailure>
@@ -276,7 +341,7 @@ where
 {
     if !replace {
         match answer().await {
-            Err(failure) if failure.code == NO_KEY => {}
+            Err(failure) if failure.code == no_key => {}
             answered => return answered,
         }
     }
@@ -341,7 +406,7 @@ mod tests {
             done.lock().unwrap().0.push_str("put ");
             said(put)
         };
-        let ended = answer_with_key(replace, answer, place).await;
+        let ended = answer_with_key(replace, NO_KEY, answer, place).await;
         let did = done.lock().unwrap().0.trim().to_owned();
         (
             did,
@@ -370,7 +435,15 @@ mod tests {
     fn the_first_answers_at_once_are_signed_by_one_key() {
         let app_data = tempfile::tempdir().unwrap();
         let server = PinnedId::of("server-1");
-        let first = || sign(app_data.path(), &server, "device_1", true, 1).unwrap();
+        let first = || {
+            sign(
+                app_data.path(),
+                &server,
+                |signer| signer.phone_answer_at(1),
+                |_, at_ms| at_ms.to_be_bytes().to_vec(),
+            )
+            .unwrap()
+        };
         let (one, other) = std::thread::scope(|scope| {
             let one = scope.spawn(first);
             let other = scope.spawn(first);
@@ -386,7 +459,11 @@ mod tests {
         let app_data = tempfile::tempdir().unwrap();
         let signed = |now_ms| {
             let server = PinnedId::of("server-1");
-            let answer = sign(app_data.path(), &server, "device_1", true, now_ms).unwrap();
+            let at = |signer: &mut Signer| signer.phone_answer_at(now_ms);
+            let answer = sign(app_data.path(), &server, at, |server, at_ms| {
+                signed_bytes(server, "device_1", true, at_ms)
+            })
+            .unwrap();
             assert!(crate::team::verify(
                 &PublicKey::parse(&answer.key).unwrap(),
                 &signed_bytes("server-1", "device_1", true, answer.at_ms),
@@ -401,6 +478,18 @@ mod tests {
         // The key is gone, and Hosts that went by it don't go by the next.
         std::fs::remove_dir_all(app_data.path().join("app-keys")).unwrap();
         assert_ne!(signed(200).0, key);
+    }
+
+    #[test]
+    fn a_clock_that_was_ahead_keeps_no_later_answer_about_a_folder_from_counting() {
+        let mut signer = Signer::default();
+        let hour = 60 * 60 * 1000;
+        assert_eq!(signer.folder_answer_at(2 * hour), 2 * hour);
+        // It was an hour ahead, so no server took that one.
+        assert_eq!(signer.folder_answer_at(hour), hour);
+        // A little ahead: a server may have, and takes only a newer one.
+        assert_eq!(signer.folder_answer_at(hour - 1000), hour + 1);
+        assert_eq!(signer.phone_answer_at(5), 5);
     }
 
     #[test]

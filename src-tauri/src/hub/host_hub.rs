@@ -60,7 +60,7 @@ pub struct HostHubFailure {
 }
 
 impl HostHubFailure {
-    pub(super) fn new(code: &str, message: impl Into<String>) -> Self {
+    pub(crate) fn new(code: &str, message: impl Into<String>) -> Self {
         Self {
             code: code.to_owned(),
             message: message.into(),
@@ -328,19 +328,25 @@ impl<R: PhoneHubRequests> HostHub<R> {
         Ok(self.status().await?.and_then(|status| status.hub.server_id))
     }
 
+    /// The ID that the Host's backend says it goes by.
+    pub(super) async fn backend_id(&self) -> Result<String, BackendHubError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Scope {
+            scope_id: String,
+        }
+        let scope: Scope = ask(&self.0, "backend.scope", json!({})).await?;
+        Ok(scope.scope_id)
+    }
+
     /// Hand `each` the IDs the Host goes by: its backend's, and its own hub's
     /// once a phone's code was drawn there.
     pub(super) async fn each_id(
         &self,
         each: impl Fn((&'static str, String)) -> Result<(), HostHubFailure>,
     ) -> Result<(), HostHubFailure> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Scope {
-            scope_id: String,
-        }
-        match ask::<Scope>(&self.0, "backend.scope", json!({})).await {
-            Ok(scope) => each((server_ids::BACKEND, scope.scope_id))?,
+        match self.backend_id().await {
+            Ok(id) => each((server_ids::BACKEND, id))?,
             // An older backend, which takes no answer that names it.
             Err(BackendHubError::Unsupported) => {}
             Err(error) => return Err(error.into()),

@@ -5,6 +5,7 @@ import {
 import { cloudProblem, cloudProvider, cloudWriter, sameCloudPlace } from "./cloudPlace";
 import { setAgentName } from "@/lib/ipc/dureAgentManager";
 import { createAgentStartClient } from "@/lib/ipc/dureAgentStart";
+import { folderAnswersHere } from "@/lib/agents/folderAnswersHere";
 import { FOLDER_TRUST_DECLINED, waitsForFolderTrust } from "@/lib/ipc/dureFolderQuestions";
 import { createPromptAttachmentSave } from "@/lib/agents/promptAttachmentSave";
 import { resolveAgentRuntimeCredentialPreparation } from "@/lib/agents/agentRuntimeCredentialSwitch";
@@ -333,13 +334,17 @@ const FOLDER_ANSWER_START_MS = 180_000;
 
 /** The start once the person has answered whether to trust its folder. This
  * computer's main window asks; the backend then starts the agent or ends the
- * start. Another computer's question is answered there, so New says so. */
+ * start. An older server's question is answered there, so New says so. */
 async function folderAnswered(
 	attempt: NewAgentAttempt,
 	call: DureBackendResponse,
 ): Promise<DureBackendResponse> {
 	let latest = call;
-	if (attempt.request.hostId || !waitsForFolderTrust(asRecord(latest.result.receipt)))
+	const { profileId } = attempt.prepared.route;
+	if (
+		(attempt.request.hostId && !folderAnswersHere(profileId)) ||
+		!waitsForFolderTrust(asRecord(latest.result.receipt))
+	)
 		return latest;
 	let started = 0;
 	const tellWaits = (folderWaits: boolean) => {

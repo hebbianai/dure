@@ -1,7 +1,9 @@
+import { quickDispatchFailureMessage } from "@/lib/agents/quickDispatch/quickDispatchFailure";
 import { t } from "@/lib/i18n";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { readNewAgentAttempt } from "./newAgentAttempt";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import {
@@ -358,6 +360,35 @@ describe("New's shared start adapter", () => {
 				await expect(started).resolves.toMatchObject({ agentId: "agent-1" });
 				expect(fixture.request).toHaveBeenCalledTimes(1);
 			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it.each([
+			["waits for the answer about a server's folder, which is given here", true],
+			["says where to answer when the server is too old for that", false],
+		])("%s", async (_, waits) => {
+			vi.useFakeTimers();
+			const profiles = [{ id: "box-1", ...(waits && { takesFolderAnswers: true }) }] as never;
+			useBackendCompatibilityStore.setState({ profiles });
+			try {
+				fixture.route.mockResolvedValueOnce(
+					testDureBackendRouteAuthority("backend-1", "generation-1", "box-1"),
+				);
+				fixture.request.mockResolvedValueOnce(response(waiting));
+				fixture.status.mockResolvedValue(response());
+				const started = startNewAgent(request({ hostId: "box-1" }));
+				const ended = waits
+					? expect(started).resolves.toMatchObject({ agentId: "agent-1" })
+					: expect(
+							started.catch((cause: unknown) => quickDispatchFailureMessage(cause, "box-1")),
+						).resolves.toBe(t("agents.startFailure.folderWaiting"));
+				await vi.advanceTimersByTimeAsync(1_400);
+				expect(useWorkNewStore.getState().folderWaits).toBe(waits);
+				await vi.advanceTimersByTimeAsync(1_600);
+				await ended;
+			} finally {
+				useBackendCompatibilityStore.setState({ profiles: [] });
 				vi.useRealTimers();
 			}
 		});

@@ -218,6 +218,7 @@ const APP_FEATURES: &[&str] = &[
     // accepts or declines it (#1787).
     "ssh.host-key-asks-v1",
     "folder-trust.answers-v1",
+    "folder-trust.server-answers-v1",
     "git.remote-checkout-helper-v1",
     "git.existing-worktree-v1",
     // A Host's own listening ports, and loopback forwards to them (#1944).
@@ -2607,6 +2608,9 @@ pub fn run() {
             folder_trust::folder_trust_given,
             folder_trust::folder_trust_take_back,
             folder_trust::phone::folder_question_names,
+            folder_trust::server::server_folder_trust_give,
+            folder_trust::server::server_folder_trust_given,
+            folder_trust::server::server_folder_trust_take_back,
             design_mode::design_mode_open_browser,
             design_mode::design_mode_screenshot,
             design_mode::design_mode_close_browser,

@@ -3,9 +3,18 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FolderQuestionCorner } from "@/components/agents/FolderQuestionCard";
 import { t } from "@/lib/i18n";
+import type { DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
 import type { FolderQuestion } from "@/lib/ipc/dureFolderQuestions";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 
-const answer = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => ({ kind: "ended" as const })));
+const answer = vi.hoisted(() =>
+	vi.fn(async (..._args: unknown[]): Promise<{ kind: string }> => ({ kind: "ended" })),
+);
+const errors = vi.hoisted(() => ({ show: vi.fn() }));
+vi.mock("@/lib/toast", async (original) => ({
+	...(await original<typeof import("@/lib/toast")>()),
+	showErrorToast: errors.show,
+}));
 vi.mock("@/lib/agents/folderQuestions", async (original) => ({
 	...(await original<typeof import("@/lib/agents/folderQuestions")>()),
 	answerFolderQuestion: answer,
@@ -52,7 +61,7 @@ describe("the card that asks whether to trust a folder", () => {
 			t("agents.folderTrust.title", { provider: "Antigravity" }),
 			"agy-work",
 			t("agents.folderTrust.askedBy", { asker: "agent-lead", agent: "review" }),
-			t("agents.folderTrust.effectAntigravity"),
+			t("agents.folderTrust.effectAntigravity", { where: t("agents.folderTrust.here") }),
 			t("agents.folderTrust.more", { count: 1 }),
 		])
 			expect(text).toContain(said);
@@ -60,7 +69,9 @@ describe("the card that asks whether to trust a folder", () => {
 		expect(path?.textContent).toBe(folder);
 		expect(path?.className).not.toMatch(/truncate|line-clamp|text-ellipsis/u);
 		// It breaks after a slash only, so no wrap reads as part of a name.
-		expect(within(card()).getAllByText("a-long-folder-name")[0].parentElement?.className).toContain("inline-block");
+		expect(within(card()).getAllByText("a-long-folder-name")[0].parentElement?.className).toContain(
+			"inline-block",
+		);
 	});
 
 	it("says what trust covers for each provider that asks", () => {
@@ -69,16 +80,19 @@ describe("the card that asks whether to trust a folder", () => {
 			["codex", "agents.folderTrust.effectCodex"],
 		] as const) {
 			render(show([question({ provider })]));
-			expect(card().textContent).toContain(t(effect));
+			expect(card().textContent).toContain(t(effect, { where: t("agents.folderTrust.here") }));
 			cleanup();
 		}
 	});
 
 	it("says a Codex answer reaches the accounts only for the person's own login", () => {
 		const effect = t("agents.folderTrust.effectCodex");
-		const said = () => document.getElementById(card().getAttribute("aria-describedby") ?? "")?.textContent;
+		const said = () =>
+			document.getElementById(card().getAttribute("aria-describedby") ?? "")?.textContent;
 		render(show([question({ provider: "codex", account: null })]));
-		expect(said()).toBe(t("agents.folderTrust.effectCodexOwnLogin", { effect }));
+		expect(said()).toBe(
+			t("agents.folderTrust.effectCodexOwnLogin", { effect, where: t("agents.folderTrust.here") }),
+		);
 		cleanup();
 		render(show([question({ provider: "codex", account: "codex-work" })]));
 		expect(said()).toBe(effect);
@@ -95,15 +109,19 @@ describe("the card that asks whether to trust a folder", () => {
 		expect(text).not.toContain(t("agents.folderTrust.ownLogin"));
 		expect(within(card()).getAllByRole("button")).toHaveLength(1);
 		await act(async () => press(button("agents.folderTrust.endStart")));
-		expect(answer).toHaveBeenLastCalledWith(asked, false, [asked]);
+		expect(answer).toHaveBeenLastCalledWith(asked, false, [asked], false);
 	});
 
 	it("says Don't trust pauses the schedule whose run it is, not when only ending it", () => {
 		const schedule = { id: "nightly", name: "Nightly review" };
 		render(show([question({ askedBy: null, schedule })]));
-		expect(card().textContent).toContain(t("agents.folderTrust.forSchedule", { schedule: schedule.name }));
+		expect(card().textContent).toContain(
+			t("agents.folderTrust.forSchedule", { schedule: schedule.name }),
+		);
 		const pauses = button("agents.folderTrust.dontTrust").getAttribute("aria-describedby") ?? "";
-		expect(document.getElementById(pauses)?.textContent).toBe(t("agents.folderTrust.pausesSchedule"));
+		expect(document.getElementById(pauses)?.textContent).toBe(
+			t("agents.folderTrust.pausesSchedule"),
+		);
 		cleanup();
 		render(show([question({ schedule, accountGone: true })]));
 		expect(card().textContent).not.toContain(t("agents.folderTrust.pausesSchedule"));
@@ -113,10 +131,11 @@ describe("the card that asks whether to trust a folder", () => {
 		render(show([question()]));
 		await act(() => vi.advanceTimersByTimeAsync(600));
 		expect(document.activeElement).toBe(document.body);
-		expect(within(card()).getAllByRole("button").map((it) => it.textContent)).toEqual([
-			t("agents.folderTrust.dontTrust"),
-			t("agents.folderTrust.trust"),
-		]);
+		expect(
+			within(card())
+				.getAllByRole("button")
+				.map((it) => it.textContent),
+		).toEqual([t("agents.folderTrust.dontTrust"), t("agents.folderTrust.trust")]);
 	});
 
 	it("answers nothing for a press or a key that came while it was new", async () => {
@@ -134,9 +153,9 @@ describe("the card that asks whether to trust a folder", () => {
 		render(show([asked]));
 		await act(() => vi.advanceTimersByTimeAsync(600));
 		await act(async () => press(button("agents.folderTrust.trust")));
-		expect(answer).toHaveBeenLastCalledWith(asked, true, [asked]);
+		expect(answer).toHaveBeenLastCalledWith(asked, true, [asked], false);
 		await act(async () => press(button("agents.folderTrust.dontTrust")));
-		expect(answer).toHaveBeenLastCalledWith(asked, false, [asked]);
+		expect(answer).toHaveBeenLastCalledWith(asked, false, [asked], false);
 	});
 
 	it("holds again for the next question and after a modal", async () => {
@@ -155,5 +174,72 @@ describe("the card that asks whether to trust a folder", () => {
 		view.rerender(show([next]));
 		press(button("agents.folderTrust.trust"));
 		expect(answer).not.toHaveBeenCalled();
+	});
+
+	describe("on a server", () => {
+		const server = "build-box-with-a-long-name";
+		const there = question({ server });
+		beforeEach(() => {
+			const profiles = [{ id: server, kind: "ssh", target: { source: "ssh" } }];
+			useBackendCompatibilityStore.setState({
+				profiles: profiles as unknown as DureBackendProfileSummary[],
+			});
+		});
+
+		it("names the server whole, and as where the trust holds", () => {
+			render(show([there]));
+			const title = t("agents.folderTrust.titleOnServer", { provider: "Antigravity", server });
+			expect(within(card()).getByRole("heading").textContent).toBe(title);
+			expect(within(card()).getAllByText(server)[0].className).toContain("whitespace-nowrap");
+			const where = t("agents.folderTrust.onServer", { server });
+			expect(card().textContent).toContain(t("agents.folderTrust.effectAntigravity", { where }));
+			cleanup();
+			render(show([question({ server, accountGone: true })]));
+			expect(card().textContent).toContain(server);
+		});
+
+		it("says where to confirm a server whose ID isn't pinned, and keeps the question", async () => {
+			answer.mockRejectedValueOnce({ code: "backend_scope_mismatch", message: "" });
+			render(show([there]));
+			await act(() => vi.advanceTimersByTimeAsync(600));
+			await act(async () => press(button("agents.folderTrust.trust")));
+			const page = t("settings.nav.servers");
+			expect(errors.show).toHaveBeenCalledWith(
+				t("settings.mobile.answers.serverId", { server, page }),
+			);
+			expect(button("agents.folderTrust.trust")).toBeTruthy();
+		});
+
+		it("asks before it replaces the app the server goes by, and holds again", async () => {
+			answer.mockResolvedValueOnce({ kind: "other_app" });
+			answer.mockResolvedValueOnce({ kind: "other_app" });
+			render(show([there]));
+			await act(() => vi.advanceTimersByTimeAsync(600));
+			await act(async () => press(button("agents.folderTrust.trust")));
+			expect(card().textContent).toContain(
+				t("settings.mobile.answers.otherAppReplace", { server }),
+			);
+			await act(async () => press(button("agents.folderTrust.replace")));
+			expect(answer).toHaveBeenCalledOnce();
+			await act(() => vi.advanceTimersByTimeAsync(600));
+			await act(async () => press(button("agents.folderTrust.replace")));
+			expect(answer).toHaveBeenLastCalledWith(there, true, [there], true);
+			await act(() => vi.advanceTimersByTimeAsync(600));
+			await act(async () => press(button("common.cancel")));
+			expect(button("agents.folderTrust.trust")).toBeTruthy();
+			expect(answer).toHaveBeenCalledTimes(2);
+		});
+
+		it("asks anew after a replacement that failed", async () => {
+			answer.mockResolvedValueOnce({ kind: "other_app" });
+			answer.mockRejectedValueOnce({ code: "backend_transport_timeout", message: "timed out" });
+			render(show([there]));
+			for (const id of ["agents.folderTrust.trust", "agents.folderTrust.replace"]) {
+				await act(() => vi.advanceTimersByTimeAsync(600));
+				await act(async () => press(button(id)));
+			}
+			expect(answer).toHaveBeenCalledTimes(2);
+			expect(button("agents.folderTrust.trust")).toBeTruthy();
+		});
 	});
 });

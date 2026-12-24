@@ -14,6 +14,9 @@ const ONLY_HERE: &str = "agent_manager.servers.v1";
 const CLOUD_ENVIRONMENTS: &str = "agent_spawn.cloud_environments.v1";
 const CLOUD: &str = "agent_spawn.cloud.v1";
 const REMOTE_CLOUD: &str = "agent_spawn.cloud_antigravity.v1";
+/// The questions about folders (#3460). A server is asked for them only once it
+/// can take the person's answer, so one that can't isn't missing them.
+const FOLDER_QUESTIONS: &str = "agent_spawn.folder_questions.v1";
 
 // A newer backend alone must not enable an unshipped writer. Keep the same
 // rule in the request gate and the list used to describe a profile's fit.
@@ -294,7 +297,7 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
         .map(String::as_str)
         .chain(BODY_CAPABILITIES.iter().map(|variant| variant.capability))
         .filter(|capability| {
-            !matches!(*capability, ONLY_HERE | CLOUD | CLOUD_ENVIRONMENTS) && enabled_in_build(capability)
+            !matches!(*capability, ONLY_HERE | CLOUD | CLOUD_ENVIRONMENTS | FOLDER_QUESTIONS) && enabled_in_build(capability)
         })
 }
 
@@ -422,8 +425,6 @@ mod tests {
             [
                 "agent_runtime.native_session.resolve.v1",
                 "agent_spawn.cloud_environments",
-                "agent_spawn.folder_question.settle",
-                "agent_spawn.folder_questions",
                 "client_link.consent.ask",
                 "client_link.consent.put",
                 "client_link.consent.remove",
@@ -452,6 +453,7 @@ mod tests {
             super::CLOUD,
             super::CLOUD_ENVIRONMENTS,
             super::REMOTE_CLOUD,
+            super::FOLDER_QUESTIONS,
             "agent_runtime.native_session.resolve.v1",
             "client_link.v1",
             "client_link.relay.v1",

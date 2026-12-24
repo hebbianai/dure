@@ -250,6 +250,7 @@ fn change<T>(
 }
 
 /// An ID this app may sign for. Only a look at the pins makes one.
+#[derive(Clone)]
 pub(super) struct PinnedId(String);
 
 impl PinnedId {

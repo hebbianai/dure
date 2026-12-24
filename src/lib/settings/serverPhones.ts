@@ -19,6 +19,9 @@ import type { SshHostConfig } from "@/types";
  * a server's agents twice and alerts twice (#2495, #2533, #2537).
  * Two more things come before this is set (#2247): a server's agents show
  * their state on a phone (#1246 S4), and the relay says how many hubs it has.
+ * With this set, the page must list each server's phones and be able to remove
+ * one there: a phone stays allowed to answer when another app takes over the
+ * server's answers (#3460). Stopping only its answers would be better still.
  */
 export const SERVER_PHONES_SINCE: string | undefined = undefined;
 
@@ -184,17 +187,22 @@ export function serverRowCopy(read: ServerPhonesRead, gone = false): ServerRowCo
 }
 
 /** The server takes answers about its phones from the Dure app on another
- *  computer (`phone_hub/signed_answers.rs`). */
+ *  computer (`phone_hub/signed_answers.rs`, `signed_folder_trust.rs`). */
 export const goesByOtherApp = (cause: unknown): boolean =>
-	refusal(cause).code === "phone_answers_other_app";
+	refusal(cause).code === "phone_answers_other_app" ||
+	refusal(cause).code === "folder_trust_other_app";
 
 const UNPINNED: ReadonlySet<string | undefined> = new Set([
 	"backend_scope_mismatch",
 	"server_id_shared",
 ]);
 
-/** This app signs no answer for the server, whose row in Settings says why. */
-const serverIdUnpinned = (cause: unknown): boolean => UNPINNED.has(refusal(cause).code);
+/** What the person reads when this app signs no answer for `server`: its row in
+ *  Settings says why. */
+export const unpinnedServerLine = (cause: unknown, server: string): string | undefined =>
+	UNPINNED.has(refusal(cause).code)
+		? t("settings.mobile.answers.serverId", { server, page: t("settings.nav.servers") })
+		: undefined;
 
 /** What the person reads when their answer about a phone didn't get through;
  *  `server` names the server the phone is paired with, if it is one's. */
@@ -203,8 +211,8 @@ export function answerRefusal(cause: unknown, server?: string): string {
 		if (goesByOtherApp(cause)) return t("settings.mobile.answers.otherApp", { server });
 		if (refusal(cause).code === "phone_answers_clock_behind")
 			return t("settings.mobile.answers.clockBehind", { server });
-		if (serverIdUnpinned(cause))
-			return t("settings.mobile.answers.serverId", { server, page: t("settings.nav.servers") });
+		const unpinned = unpinnedServerLine(cause, server);
+		if (unpinned) return unpinned;
 	}
 	return t("settings.mobile.answers.failed", { error: refusalDetails(cause) });
 }

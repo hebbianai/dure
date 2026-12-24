@@ -60,8 +60,19 @@ fn trust(state: &ServiceState, seed: u8, operation: &Value, folder: &str, at_ms:
 }
 
 fn take_back(state: &ServiceState, folder: &str, given_at_ms: u64, at_ms: u64) -> Value {
+    take_back_by(state, 1, folder, given_at_ms, at_ms)
+}
+
+/// Take back, signed by the app with the key of `seed`.
+fn take_back_by(
+    state: &ServiceState,
+    seed: u8,
+    folder: &str,
+    given_at_ms: u64,
+    at_ms: u64,
+) -> Value {
     let bytes = folder_take_back_bytes(&state.scope_id, &claudes(folder), given_at_ms, at_ms);
-    let mut body = body(&json!(""), folder, sealed(1, &bytes, at_ms));
+    let mut body = body(&json!(""), folder, sealed(seed, &bytes, at_ms));
     body.as_object_mut().unwrap().remove("operationId");
     body["givenAtMs"] = json!(given_at_ms);
     body
@@ -80,6 +91,31 @@ async fn server() -> Untrusting {
     with_claudes_record(&mut on);
     on.state.home = on._root.path().canonicalize().unwrap();
     on
+}
+
+#[tokio::test]
+async fn another_app_takes_a_trust_back_only_once_its_key_is_there() {
+    let on = server().await;
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    start(state, claude("held", &on.folder)).await.unwrap();
+    let question = questions(state).await.remove(0);
+    put_key(state, 1);
+    let at = now();
+    let given = trust(state, 1, &question["operationId"], &on.folder, at);
+    call(state, GIVE, given).await.unwrap();
+
+    // The person hasn't confirmed that this app replaces the other.
+    let back = take_back_by(state, 2, &on.folder, at, at + 1);
+    assert_eq!(
+        refusal(state, TAKE_BACK, back.clone()).await,
+        "folder_trust_other_app"
+    );
+    assert_eq!(trusted(&on), [on.folder.as_str()]);
+
+    put_key(state, 2);
+    call(state, TAKE_BACK, back).await.unwrap();
+    assert!(trusted(&on).is_empty());
 }
 
 #[tokio::test]

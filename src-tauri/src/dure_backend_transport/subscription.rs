@@ -109,14 +109,14 @@ const NOTICES_FEED: BackendFeed = BackendFeed {
     every_backend: false,
 };
 
-/// Which Agents' starts wait for the person to trust a folder, on this
-/// computer's backend (#3460). Listening says that this app asks them.
+/// Which Agents' starts wait for the person to trust a folder (#3460).
+/// Listening says that this app asks them, and so makes the starts wait.
 const FOLDER_QUESTIONS_FEED: BackendFeed = BackendFeed {
     operation: "agent_spawn.folder_questions.changes.subscribe",
     capability: "agent_spawn.folder_questions.v1",
     topic: "agent_spawn.folder_questions.changes",
     reconnect: FeedReconnect::Resync,
-    // Only the backend on this computer is asked.
+    // Of a server, only one that can take the answer is asked.
     every_backend: false,
 };
 
@@ -129,6 +129,9 @@ const BACKEND_FEEDS: [BackendFeed; 7] = [
     FOLDER_QUESTIONS_FEED,
     NOTICES_FEED,
 ];
+
+/// What a server has that takes the person's answer about a folder.
+pub(super) const FOLDER_ANSWERS: &str = "folder_trust.signed.v1";
 
 /// Every capability a subscription can need of every backend: one
 /// conversation's, and each feed's that every backend serves.
@@ -523,6 +526,21 @@ struct SubscriptionAuthority {
     required: Vec<&'static str>,
 }
 
+/// What the backend of `selected` needs to serve `kind`.
+fn capabilities_for(
+    selected: &SelectedProfile,
+    kind: &SubscriptionKind,
+) -> Result<Vec<&'static str>, DureBackendTransportError> {
+    use dure_backend_client::ProfileTransport;
+    let is_server = matches!(selected.profile.transport, ProfileTransport::Ssh { .. });
+    // Otherwise a start there would wait for an answer that can't reach it.
+    if is_server && *kind == SubscriptionKind::Feed(FOLDER_QUESTIONS_FEED) {
+        required_capabilities(selected, FOLDER_ANSWERS)?;
+    }
+    let declared = &selected.profile.expected.capabilities;
+    required_capabilities(selected, super::declared_form(kind.capability(), declared))
+}
+
 fn resolve_subscription_authority(
     root: &Path,
     config: &super::RuntimeConfig,
@@ -532,10 +550,7 @@ fn resolve_subscription_authority(
     body: &Value,
 ) -> Result<SubscriptionAuthority, DureBackendTransportError> {
     let selected = route_authority::select(root, config, route)?;
-    let required = required_capabilities(
-        &selected,
-        super::declared_form(kind.capability(), &selected.profile.expected.capabilities),
-    )?;
+    let required = capabilities_for(&selected, kind)?;
     let request =
         serialize_request(&selected, request_id, kind.operation(), body, &required, None)?;
     Ok(SubscriptionAuthority {
@@ -1398,6 +1413,29 @@ mod tests {
             &conversation,
         )
         .is_err());
+    }
+
+    /// Listening makes a server's starts wait, so one that can't take the answer
+    /// is not listened to (#3460).
+    #[test]
+    fn a_servers_folder_questions_are_followed_only_where_it_takes_the_answer() {
+        let kind = SubscriptionKind::Feed(FOLDER_QUESTIONS_FEED);
+        let asks = FOLDER_QUESTIONS_FEED.capability;
+        let mut here = selected();
+        here.profile.expected.capabilities.push(asks.into());
+        assert!(capabilities_for(&here, &kind).unwrap().contains(&asks));
+
+        let mut server = dure_backend_client::test_support::ssh_selected(ProfileEndpoint::Tcp {
+            host: "127.0.0.1".into(),
+            port: 4681,
+        });
+        let capabilities = &mut server.profile.expected.capabilities;
+        capabilities.extend([asks.into(), super::super::PERSISTENT_CAPABILITY.into()]);
+        let refused = capabilities_for(&server, &kind).unwrap_err();
+        assert_eq!(refused.details, Some(json!({ "capability": FOLDER_ANSWERS })));
+        let capabilities = &mut server.profile.expected.capabilities;
+        capabilities.push(FOLDER_ANSWERS.into());
+        assert!(capabilities_for(&server, &kind).unwrap().contains(&asks));
     }
 
     #[test]

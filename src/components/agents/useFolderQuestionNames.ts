@@ -8,15 +8,27 @@ import {
 	type FolderTrustScope,
 	nameFolderQuestions,
 } from "@/lib/ipc/dureFolderQuestions";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { phoneServers } from "@/lib/settings/serverPhones";
 import { useStore } from "@/store";
-import type { Agent } from "@/types";
+import type { AccountProfile, Agent } from "@/types";
 
 /** The most questions the app takes names for at once. */
 const MAX_NAMED = 64;
 
-/** The provider and account by the names the person knows. */
-export function useFolderTrustNames(scope: Pick<FolderTrustScope, "provider" | "account">) {
-	return folderTrustNames(scope, useStore((state) => state.accounts));
+/** A server's accounts aren't this app's. */
+const NOT_LISTED: readonly AccountProfile[] = [];
+
+/** The provider and account by the names the person knows; an account of a
+ *  `server` by its folder. */
+export function useFolderTrustNames(
+	scope: Pick<FolderTrustScope, "provider" | "account">,
+	server?: string,
+) {
+	return folderTrustNames(
+		scope,
+		useStore((state) => (server ? NOT_LISTED : state.accounts)),
+	);
 }
 
 /** The Agent that asked for the start: by its ID while the app doesn't list
@@ -29,10 +41,17 @@ function askerName({ askedBy }: FolderQuestion, agents: readonly Agent[]): strin
 	return agent ? agentDisplayName(agent) : (askedBy.agentId ?? askedBy.sessionId);
 }
 
-/** The same, and the Agent that asked for the start. */
+/** The same, the Agent that asked for the start, and the server it is on by its
+ *  whole name, as the Hosts list has it. */
 export function useFolderQuestionNames(question: FolderQuestion) {
 	const askedBy = useStore((state) => askerName(question, state.agents));
-	return { ...useFolderTrustNames(question), askedBy };
+	const hosts = useStore((state) => state.sshHosts);
+	const profiles = useBackendCompatibilityStore((state) => state.profiles);
+	const { server: profileId } = question;
+	const server =
+		profileId &&
+		(phoneServers(profiles, hosts).find((it) => it.profileId === profileId)?.name ?? profileId);
+	return { ...useFolderTrustNames(question, profileId), askedBy, server };
 }
 
 /** Names the questions for the person's own paired phones each time they are

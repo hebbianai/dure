@@ -2,7 +2,8 @@
 //! (#3460): given on the main window's card or on their own
 //! paired phone ([`phone`]), listed and taken back in Settings.
 //!
-//! Only here does Dure trust a folder on the person's word. The backend that
+//! Only here does Dure trust a folder on the person's word. A server's backend
+//! goes by this app's signature on it instead ([`server`]). The backend that
 //! holds the start back can't, and the CLI's control server has no way here,
 //! so no agent answers for the person. The answer is one entry in the
 //! provider's own record, for that account alone, and is kept so that the
@@ -19,6 +20,7 @@ use tauri::Manager as _;
 use crate::dure_backend_transport::DureBackendTransportState;
 
 pub(crate) mod phone;
+pub(crate) mod server;
 
 /// What the card names: whom the folder would be trusted for.
 #[derive(Clone, Debug, Deserialize)]

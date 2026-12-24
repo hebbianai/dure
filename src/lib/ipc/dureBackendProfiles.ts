@@ -43,6 +43,8 @@ export interface DureBackendProfileSummary extends DureBackendProfileChoice {
 	missingCapabilities: readonly string[];
 	/** Whether the profile's backend speaks this app's protocol. */
 	protocolSupported: boolean;
+	/** A server whose backend takes this app's answers about folders (#3460). */
+	takesFolderAnswers?: true;
 }
 
 const MAX_MISSING_CAPABILITIES = 1024;
@@ -124,6 +126,7 @@ export async function listDureBackendProfiles(): Promise<
 			...followedUpdate(entry.lastAutomaticRepin),
 			missingCapabilities,
 			protocolSupported: entry.protocolSupported,
+			...(entry.takesFolderAnswers === true && { takesFolderAnswers: true as const }),
 		};
 	});
 }
