@@ -1597,7 +1597,7 @@ where
                     self.complete_failed_runtime_cleanup(&context.cwd, &mut prepared)
                         .await?;
                 }
-                if recorded_failure == RecordedFailure::Park {
+                if recorded_failure == RecordedFailure::Report {
                     return Err(recorded_failure_error(&failure).into());
                 }
                 if self
@@ -1605,6 +1605,9 @@ where
                     .held(&authoritative_binding.interaction_session_id)
                 {
                     return Err(ClaudeStructuredRuntimeErrorV1::StartsFailed.into());
+                }
+                if recorded_failure == RecordedFailure::Park {
+                    return Err(parked_failure_error(&failure).into());
                 }
                 drop(active);
                 return self
@@ -2284,7 +2287,7 @@ where
                 .map_err(|_| ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable)?;
             match selection {
                 Some(selection) => match self
-                    .attach_existing_found(&selection, &binding, lookup, RecordedFailure::Park)
+                    .attach_existing_found(&selection, &binding, lookup, RecordedFailure::Report)
                     .await
                 {
                     Ok(attached) => ClaudeStructuredLaunchReceiptV1 {
@@ -2297,8 +2300,6 @@ where
                         if matches!(
                             failure.error,
                             ClaudeStructuredRuntimeErrorV1::HostAttachRecoveryRequired
-                                | ClaudeStructuredRuntimeErrorV1::RuntimeNoRoom
-                                | ClaudeStructuredRuntimeErrorV1::RuntimeChanged
                                 | ClaudeStructuredRuntimeErrorV1::RelayReadinessRecoveryRequired
                                 | ClaudeStructuredRuntimeErrorV1::RuntimeLaunchRequired
                         ) =>
@@ -3059,7 +3060,9 @@ fn map_conversation_error(error: AgentConversationErrorV1) -> ClaudeStructuredRu
     }
 }
 
-fn recorded_failure_error(
+/// [`recorded_failure_error`], with a cause someone must fix first under its
+/// own name, as the start that failed named it.
+fn parked_failure_error(
     failure: &ClaudeStructuredRecordedFailureV1,
 ) -> ClaudeStructuredRuntimeErrorV1 {
     match failure {
@@ -3073,6 +3076,14 @@ fn recorded_failure_error(
         {
             ClaudeStructuredRuntimeErrorV1::RuntimeChanged
         }
+        _ => recorded_failure_error(failure),
+    }
+}
+
+fn recorded_failure_error(
+    failure: &ClaudeStructuredRecordedFailureV1,
+) -> ClaudeStructuredRuntimeErrorV1 {
+    match failure {
         ClaudeStructuredRecordedFailureV1::HostAttach { .. } => {
             ClaudeStructuredRuntimeErrorV1::HostAttachRecoveryRequired
         }

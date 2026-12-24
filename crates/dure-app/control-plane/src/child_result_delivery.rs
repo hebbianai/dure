@@ -1727,9 +1727,9 @@ fn resume_wait_state(code: &str) -> String {
     )
 }
 
-/// What starts the child again: a Resume, with its command, or only a person
-/// when no step is known to. Both hold also while recovery still tries it on
-/// a timer.
+/// What starts the child again: a Resume, with its command, or first a person
+/// who fixes the cause. Both hold also while recovery still tries it on a
+/// timer.
 fn resume_wait_next(agent: &str, waits_for: WaitsFor) -> String {
     match waits_for {
         WaitsFor::Person => "It waits for a person to fix what keeps it from starting.".to_owned(),

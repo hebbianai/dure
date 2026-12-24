@@ -11,8 +11,11 @@ use super::*;
 /// What an attach does with a recorded launch failure.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RecordedFailure {
-    /// Refuses with it.
+    /// Refuses with it, or with the hold while starts are held: a Resume
+    /// can't start it then.
     Park,
+    /// Refuses with it as recorded, for an open, which then launches itself.
+    Report,
     /// Starts the conversation on a new runtime, unless starts are held.
     Relaunch,
 }

@@ -883,14 +883,20 @@ async fn a_resume_relaunches_a_recorded_failure_until_its_starts_keep_failing() 
             next.provider_conversation_ref,
             binding.provider_conversation_ref
         );
-        // Automatic recovery still parks on the failure this start recorded.
+        // Automatic recovery still parks on the failure this start recorded,
+        // or on the hold, which a Resume can't start it in.
+        let parked = if expected == ClaudeStructuredRuntimeErrorV1::StartsFailed {
+            expected
+        } else {
+            ClaudeStructuredRuntimeErrorV1::ManagedCreateRecoveryRequired
+        };
         let before = requested();
         assert_eq!(
             manager
                 .attach_existing(&selection, &next)
                 .await
                 .unwrap_err(),
-            ClaudeStructuredRuntimeErrorV1::ManagedCreateRecoveryRequired
+            parked
         );
         assert_eq!(requested(), before);
         asked = next;

@@ -1074,17 +1074,14 @@ async fn reattach_claude(
         .map_err(|_| claude_error(ClaudeStructuredRuntimeErrorV1::RuntimeConflict))?;
         return manager.attach_cloud(binding.clone(), run).await;
     }
-    match recorded_failure {
-        RecordedFailure::Park => {
-            manager
-                .attach_existing_with_detail(selection, binding)
-                .await
-        }
-        RecordedFailure::Relaunch => {
-            manager
-                .resume_existing_with_detail(selection, binding)
-                .await
-        }
+    if recorded_failure == RecordedFailure::Relaunch {
+        manager
+            .resume_existing_with_detail(selection, binding)
+            .await
+    } else {
+        manager
+            .attach_existing_with_detail(selection, binding)
+            .await
     }
     .map_err(|failure| claude_error(failure.error).with_detail(failure.detail))
 }
