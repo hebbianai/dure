@@ -49,6 +49,7 @@ import { installPaneShortcuts } from "@/lib/workspace/pane/paneShortcuts";
 import { startFocusCtxBroadcast } from "@/lib/scm/focusCtxBroadcast";
 import { startSelectedAccountPublication } from "@/lib/agents/selectedAccountPublication";
 import { returnPopoutPanels } from "@/lib/workspace/window/popout";
+import { startPopoutWindowReopening } from "@/lib/workspace/window/popoutWindowReopening";
 import { installHmuxControlPlaneCensusRuntime } from "@/lib/hmux/identity/hmuxControlPlaneCensusRuntime";
 import { openSettingsPage } from "@/lib/settings/settingsBus";
 import { DesignModeLayer } from "@/components/design/DesignModeLayer";
@@ -264,6 +265,7 @@ export default function App() {
   useEffect(() => startWindowSync(), []);
   useEffect(() => startRemotePortForwardLifecycle(), []);
   useEffect(() => (isMainWindow() ? startSavedPortForwardReopening() : undefined), []);
+  useEffect(() => (isMainWindow() ? startPopoutWindowReopening() : undefined), []);
   useEffect(() => (isMainWindow() ? startLearnedSshRouteRecording() : undefined), []);
   useEffect(() => {
     let stop: (() => void) | undefined;
