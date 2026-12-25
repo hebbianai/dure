@@ -651,12 +651,16 @@ function getAgentById(agentId: string) {
 		.agents.find((candidate) => candidate.id === agentId);
 }
 
-function isRestartableClosedObservation(
+/** A stopped close that names its source is the source of an explicit
+ * successor, unless Agent removal owns the close: the backend keeps that one
+ * as a permanent fence (`agentRuntimeRestartableClosedSource`). */
+export function isRestartableClosedObservation(
 	observation: AgentRuntimeInspection,
 ): observation is RestartableClosedAgentRuntimeInspection {
 	return (
 		observation.state === "closed" &&
 		observation.stage === "stopped" &&
+		observation.closedBy !== "agent_removal" &&
 		observation.source !== undefined
 	);
 }
