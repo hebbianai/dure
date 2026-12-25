@@ -7,8 +7,10 @@ use std::collections::BTreeSet;
 
 use dure_team::ask::{Answers, AskAnswer, AskResponse, AskState};
 use dure_team::conversation::{Message, dm_parties};
+use dure_team::home::HomeChange;
 use dure_team::host::{
-    Command, HostFacts, MAX_OPEN_ASKS, Refusal, Reply, Served, serve_held_command,
+    Change, Command, HostFacts, MAX_OPEN_ASKS, Refusal, Reply, Served, serve_command,
+    serve_held_command,
 };
 use dure_team::id::{AgentRef, ClientId, HomeId, ResourceId};
 
@@ -23,6 +25,7 @@ pub(crate) struct Card {
     pub(crate) given_by: Option<ClientId>,
     pub(crate) conversation: ResourceId,
     pub(crate) agent: AgentRef,
+    pub(crate) label: String,
     pub(crate) name: String,
     pub(crate) command: String,
     pub(crate) folder: String,
@@ -35,11 +38,13 @@ impl Opened {
         &self,
         message: ResourceId,
         at_ms: i64,
+        offered_command: Option<String>,
     ) -> Result<(), PersonalError> {
-        self.store
-            .use_secret(message, at_ms)
-            .await
-            .map_err(PersonalError::Store)
+        match offered_command {
+            Some(command) => self.store.release_offer(message, at_ms, command).await,
+            None => self.store.use_secret(message, at_ms).await,
+        }
+        .map_err(PersonalError::Store)
     }
 
     pub(crate) async fn used_secrets(
@@ -52,6 +57,78 @@ impl Opened {
             .used_secrets(conversation, seq, limit)
             .await
             .map_err(PersonalError::Store)
+    }
+
+    pub(crate) async fn secret_offer(
+        &self,
+        message: ResourceId,
+    ) -> Result<Option<serde_json::Value>, PersonalError> {
+        self.store
+            .secret_offer(message)
+            .await
+            .map_err(PersonalError::Store)
+    }
+
+    pub(crate) async fn direct_with(
+        &self,
+        home: HomeId,
+        agent: AgentRef,
+        conversation: ResourceId,
+    ) -> Result<bool, PersonalError> {
+        let person = self.person.clone();
+        self.look(move |facts| {
+            direct(facts, &home, &person, &agent).as_ref() == Some(&conversation)
+        })
+        .await
+    }
+
+    /// Reserve only for a new post in this exact direct conversation. The
+    /// transaction carries the label and the slot, never the value.
+    pub(crate) async fn offer_secret<T: Send + 'static>(
+        &self,
+        home: HomeId,
+        agent: AgentRef,
+        conversation: ResourceId,
+        client_id: ClientId,
+        label: String,
+        reserve: impl FnOnce(&Message) -> Result<T, &'static str> + Send + 'static,
+    ) -> Result<Result<T, &'static str>, PersonalError> {
+        let caller = super::local_caller(&self.person, &home, None, (self.clock)());
+        let served = self.store.serve_home(move |host,_,ids| {
+            let refuse = |reason| (Served {answer:Ok(Err(reason)), changes:Vec::new(),effects:Vec::new()},Vec::new());
+            let facts = host.facts;
+            if direct(facts,&home,&caller.principal,&agent).as_ref()!=Some(&conversation) {
+                return refuse("target_unavailable");
+            }
+            if facts.message_by_client(&caller.principal,&client_id).is_some() {
+                return refuse("settled_card");
+            }
+            if facts.open_asks(&conversation,MAX_OPEN_ASKS).into_iter().any(|seq| {
+                facts.message(&conversation,seq).and_then(|m| card_of(facts,&home,&conversation,m)).is_some_and(|card| card.label==label)
+            }) {
+                return refuse("label_unavailable");
+            }
+            let post = Command::Post {
+                conversation, thread: None,
+                body: format!("I sent a password labelled {label:?} for one command within an hour. Use dure secret run NAME=LABEL -- COMMAND with that label."),
+                mentions: Vec::new(), attachments: Vec::new(), client_id, ask: None, answers: None, signed: None,
+            };
+            let Served {changes,effects,answer} = serve_command(host,ids,&caller,&post);
+            let Some(message) = changes.iter().find_map(|change| match change {
+                Change::AppendMessage(message) => Some(message),
+                _ => None,
+            }) else {return refuse("target_unavailable")};
+            if answer.is_err() || !message.not_delivered.is_empty() {
+                return refuse("target_unavailable");
+            }
+            let slot = match reserve(message) {
+                Ok(slot)=>slot,
+                Err(reason)=>return refuse(reason),
+            };
+            let keep = HomeChange::SecretOffer {message:message.id.clone(),label};
+            (Served{answer:Ok(Ok(slot)),changes,effects},vec![keep])
+        }).await.map_err(PersonalError::Store)?;
+        Ok(served.unwrap_or(Err("target_unavailable")))
     }
 
     /// The secret's card at `seq` of `conversation`, asked there by an agent
@@ -79,10 +156,7 @@ impl Opened {
     ) -> Result<Vec<(u64, Card)>, PersonalError> {
         let (home, person) = (home.clone(), self.person.clone());
         self.look(move |facts| {
-            let Some(principal) = facts.agent_principal(&home, &agent) else {
-                return Vec::new();
-            };
-            let Some(conversation) = facts.dm_between(&dm_parties(&person, &principal)) else {
+            let Some(conversation) = direct(facts, &home, &person, &agent) else {
                 return Vec::new();
             };
             let open = facts.open_asks(&conversation, MAX_OPEN_ASKS).into_iter();
@@ -156,6 +230,16 @@ impl Opened {
     }
 }
 
+fn direct(
+    facts: &dyn HostFacts,
+    home: &HomeId,
+    person: &dure_team::id::PrincipalId,
+    agent: &AgentRef,
+) -> Option<ResourceId> {
+    let principal = facts.agent_principal(home, agent)?;
+    facts.dm_between(&dm_parties(person, &principal))
+}
+
 /// The secret's card `message` holds, asked by an agent of `home`.
 fn card_of(
     facts: &dyn HostFacts,
@@ -171,7 +255,7 @@ fn card_of(
         name,
         command,
         folder,
-        ..
+        label,
     }) = ask.question.response
     else {
         return None;
@@ -191,6 +275,7 @@ fn card_of(
             .map(|answer| answer.client_id),
         conversation: conversation.clone(),
         agent,
+        label,
         name,
         command,
         folder,

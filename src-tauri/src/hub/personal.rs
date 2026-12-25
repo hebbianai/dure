@@ -133,7 +133,8 @@ fn place(backend: &Backend, operation: PersonalOperation, body: &Value) -> Optio
 fn failed_for(operation: PersonalOperation, code: &str, body: &Value) -> TeamError {
     match code {
         "backend_transport_peer_untrusted"
-            if operation == PersonalOperation::Secret && body.get("give").is_some() =>
+            if operation == PersonalOperation::Secret
+                && (body.get("give").is_some() || body.get("sendFirst").is_some()) =>
         {
             TeamError::hosting("secret_not_sent")
         }
@@ -244,6 +245,10 @@ mod tests {
         };
         assert_eq!(
             refused(json!({"give": {}})).because,
+            Some("secret_not_sent")
+        );
+        assert_eq!(
+            refused(json!({"sendFirst":{}})).because,
             Some("secret_not_sent")
         );
         assert_ne!(
