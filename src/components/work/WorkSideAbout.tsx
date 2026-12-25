@@ -267,7 +267,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 					</Fact>
 					{launch.kept && (
 						<KeptChange
-							failure={launch.kept.failure}
+							failure={launch.kept.error}
 							onCancel={launch.onCancelKept}
 						/>
 					)}

@@ -1248,7 +1248,25 @@ describe("WorkSide right panel", () => {
 		expect(
 			(await within(aside).findByRole("alert")).textContent,
 		).toBe(t("agents.runtime.pendingSettingsFailed"));
+		// An account switch that waits alone is the account row's to show.
+		keep({
+			...kept,
+			targetLaunchSelection: undefined,
+			targetCredentialId: "account-b",
+			targetCredentialDirectory: "/account-b",
+		});
+		await waitFor(() => {
+			expect(
+				aside.querySelector('[data-slot="work-side-about-kept"]'),
+			).toBeNull();
+		});
+		expect(model().textContent).toContain("Opus 4.6");
 		keep(kept);
+		await waitFor(() => {
+			expect(
+				aside.querySelector('[data-slot="work-side-about-kept"]'),
+			).not.toBeNull();
+		});
 
 		const line = aside.querySelector(
 			'[data-slot="work-side-about-kept"]',

@@ -9,14 +9,19 @@ import {
 	scheduleBusyAgentCredentialSwitch,
 } from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
-import { withManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
+import {
+	getManagedCredentialSwitchTransition,
+	withManagedCredentialSwitchTransition,
+} from "@/lib/sessions/managed/managedCredentialSwitchTransition";
 import type { PaneActionExecution } from "@/lib/workspace/pane/paneAction";
 import { useStore } from "@/store";
+import type { Agent } from "@/types";
 import { resolveBackendAgentTarget } from "./agentBackendProfile";
 import { agentCredentialReferenceId } from "./agentLaunchCredential";
 import {
 	type AgentRuntimeLaunchExpectation,
 	type AgentRuntimeLaunchSelectionUpdateV1,
+	type AgentRuntimeLaunchSelectionView,
 	agentRuntimeLaunchApplied,
 } from "./agentRuntimeLaunchSelection";
 import {
@@ -24,6 +29,33 @@ import {
 	transitionAgentRuntime,
 } from "./agentRuntimeTransitionAction";
 import { deferredQueueTakes } from "./agentRuntimeTransitionTarget";
+
+/** The settings change the queue keeps for a working agent, with the account
+ * a switch waiting with it goes to. An account switch alone is not one: the
+ * account control shows that. Every surface that shows the change reads it
+ * here. */
+export function pendingLaunchSelectionChange(
+	agent: Pick<Agent, "pendingCredentialSwitch"> | undefined,
+): AgentRuntimeLaunchSelectionView["pending"] {
+	const intent = agent?.pendingCredentialSwitch;
+	if (!intent?.targetLaunchSelection) return undefined;
+	return {
+		requestId: intent.requestId,
+		selection: intent.targetLaunchSelection,
+		error: intent.lastError,
+	};
+}
+
+/** Drops that change, whole. One being applied right now stays. */
+export function cancelPendingLaunchSelectionChange(
+	agentId: string,
+	requestId: string | undefined,
+): boolean {
+	return (
+		!getManagedCredentialSwitchTransition(agentId) &&
+		cancelDeferredCredentialSwitch(agentId, requestId)
+	);
+}
 
 /** Settings share the existing durable account-change queue and stop boundary.
  * Active work and retained input enqueue; neither permits discarding the source.

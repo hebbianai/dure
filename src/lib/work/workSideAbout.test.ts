@@ -9,7 +9,6 @@ import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import {
 	aboutKeptChange,
-	cancelAboutKeptChange,
 	inspectAgentLaunchSelection,
 	resolveAboutActionTarget,
 	resolveAboutLaunchFacts,
@@ -356,54 +355,54 @@ describe("inspectAgentLaunchSelection & updateAgentLaunchSelection", () => {
 		expect(outcome.error).toBe(t("agents.runtime.sourceActive"));
 	});
 
-	it("lets a kept change that could not be applied give way to the next choice", async () => {
-		useStore.setState({
-			projects: [localProject],
-			agents: [
-				{
-					...localAgent,
-					pendingCredentialSwitch: keptIntent({
-						lastError: "source_terminal_epoch_changed",
-					}),
-				},
-			],
-		});
-		const request = vi.fn(async () => {
-			// The failed change is gone before the new one is asked.
+	it.each([undefined, "source_terminal_epoch_changed"])(
+		"never drops a kept change itself, waiting or not applied (%s): the shared change builds on it",
+		async (lastError) => {
+			const waiting = keptIntent({
+				targetCredentialId: "account-b",
+				targetCredentialDirectory: "/account-b",
+				...(lastError ? { lastError } : {}),
+			});
+			useStore.setState({
+				projects: [localProject],
+				agents: [{ ...localAgent, pendingCredentialSwitch: waiting }],
+			});
+			const request = vi.fn(async () => {
+				// Its model and its account are still there for the change to build on.
+				expect(useStore.getState().agents[0].pendingCredentialSwitch).toBe(
+					waiting,
+				);
+				return { outcome: "pending" as const };
+			});
 			expect(
-				useStore.getState().agents[0].pendingCredentialSwitch,
-			).toBeUndefined();
-			return { outcome: "pending" as const };
-		});
-		expect(
-			await updateAgentLaunchSelection(
-				"agent-a",
-				"model",
-				null,
-				{ backendProfileId: "local" },
-				request as never,
-			),
-		).toEqual({});
-		expect(request).toHaveBeenCalledTimes(1);
-	});
+				await updateAgentLaunchSelection(
+					"agent-a",
+					"effort",
+					"low",
+					{ backendProfileId: "local" },
+					request as never,
+				),
+			).toEqual({});
+			expect(request).toHaveBeenCalledTimes(1);
+			expect(useStore.getState().agents[0].pendingCredentialSwitch).toBe(
+				waiting,
+			);
+		},
+	);
 
-	it("builds on a kept change that still waits", async () => {
-		const waiting = keptIntent();
-		useStore.setState({
-			projects: [localProject],
-			agents: [{ ...localAgent, pendingCredentialSwitch: waiting }],
-		});
-		const request = vi.fn().mockResolvedValue({ outcome: "pending" });
-		await updateAgentLaunchSelection(
+	it("surfaces a clear message when the change declines an ambiguous target", async () => {
+		useStore.setState({ projects: [remoteProject], agents: [remoteAgent] });
+		const outcome = await updateAgentLaunchSelection(
 			"agent-a",
-			"effort",
-			"low",
-			{ backendProfileId: "local" },
-			request as never,
+			"model",
+			"claude-sonnet-4-6",
+			{ backendProfileId: "ssh-dev" },
+			vi.fn().mockRejectedValue(new AmbiguousAgentRuntimeTargetError()) as never,
 		);
-		expect(useStore.getState().agents[0].pendingCredentialSwitch).toBe(
-			waiting,
-		);
+		expect(outcome).toEqual({
+			error: t("work.side.about.duplicateTarget"),
+			errorTitle: "client_agent_runtime_transition_conflict",
+		});
 	});
 
 	it("surfaces a clear message when two entries match the agent on one computer", async () => {
@@ -421,14 +420,14 @@ describe("inspectAgentLaunchSelection & updateAgentLaunchSelection", () => {
 		);
 		expect(outcome).toEqual({
 			error: t("work.side.about.duplicateTarget"),
-			errorTitle: new AmbiguousAgentRuntimeTargetError().message,
+			errorTitle: "client_agent_runtime_transition_conflict",
 		});
 		expect(request).not.toHaveBeenCalled();
 	});
 });
 
 describe("a change kept for a working agent", () => {
-	it("is absent without one, and names its launch selection and its failure", () => {
+	it("is the settings change the pane's pills show, with its failure", () => {
 		expect(aboutKeptChange({})).toBeUndefined();
 		expect(aboutKeptChange({ pendingCredentialSwitch: keptIntent() })).toEqual(
 			{
@@ -438,25 +437,31 @@ describe("a change kept for a working agent", () => {
 					effort: "high",
 					permissionMode: "default",
 				},
+				error: undefined,
 			},
 		);
-		// An account switch alone is kept too, with no launch selection.
+		expect(
+			aboutKeptChange({
+				pendingCredentialSwitch: keptIntent({
+					lastError: "source_terminal_epoch_changed",
+				}),
+			})?.error,
+		).toBe("source_terminal_epoch_changed");
+	});
+
+	it("leaves an account switch alone to the account row", () => {
 		expect(
 			aboutKeptChange({
 				pendingCredentialSwitch: keptIntent({
 					targetLaunchSelection: undefined,
 					targetCredentialId: "account-1",
 					targetCredentialDirectory: "/account-1",
-					lastError: "source_terminal_epoch_changed",
 				}),
 			}),
-		).toEqual({
-			requestId: "kept-1",
-			failure: "source_terminal_epoch_changed",
-		});
+		).toBeUndefined();
 	});
 
-	it("leaves a switch the backend already admitted to the account row", () => {
+	it("leaves a change the backend already admitted to the account row", () => {
 		expect(
 			aboutKeptChange({
 				pendingCredentialSwitch: keptIntent({
@@ -490,21 +495,11 @@ describe("a change kept for a working agent", () => {
 		).toBeUndefined();
 	});
 
-	it("is dropped whole by Cancel, by its request", () => {
-		const localAgent: Agent = {
-			...AGENT,
-			runtimeBinding: managedBindingFixture({ sessionId: AGENT.sessionId }),
-			pendingCredentialSwitch: keptIntent(),
-		};
-		useStore.setState({ agents: [localAgent] });
-		cancelAboutKeptChange("agent-a", { requestId: "another-request" });
+	it("marks no row while what the agent runs on is unknown", () => {
+		const kept = { model: "claude-sonnet-4-6", effort: "high" };
 		expect(
-			useStore.getState().agents[0].pendingCredentialSwitch?.requestId,
-		).toBe("kept-1");
-		cancelAboutKeptChange("agent-a", { requestId: "kept-1" });
-		expect(
-			useStore.getState().agents[0].pendingCredentialSwitch,
-		).toBeUndefined();
+			resolveAboutLaunchFacts({ provider: "claude", kept, editable: true }),
+		).toEqual(resolveAboutLaunchFacts({ provider: "claude", editable: true }));
 	});
 });
 

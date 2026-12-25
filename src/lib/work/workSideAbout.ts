@@ -12,7 +12,10 @@ import { isSwitchUnderWay } from "@/lib/agents/accountSwitchFailure";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
 import { agentSourcePanelId } from "@/lib/agents/agentCredentialPort";
 import { agentRuntimeLaunchFailure } from "@/lib/agents/agentRuntimeLaunchSelection";
-import { requestAgentLaunchSelectionChange } from "@/lib/agents/agentRuntimeLaunchSelectionChange";
+import {
+	pendingLaunchSelectionChange,
+	requestAgentLaunchSelectionChange,
+} from "@/lib/agents/agentRuntimeLaunchSelectionChange";
 import {
 	type AgentRuntimeProjectionProjectV1,
 	agentRuntimeTransitionBackendProfileId,
@@ -33,8 +36,6 @@ import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import type { WorkClaimV1 } from "@/lib/ipc/dureWorkClaims";
 import type { GitHubIssueSummary } from "@/lib/ipc/github";
-import { cancelDeferredCredentialSwitch } from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
-import { getManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
 import type { Agent, Provider } from "@/types";
 
 interface AboutLaunchOption {
@@ -62,29 +63,13 @@ type AboutLaunchSelection = Pick<
 	"model" | "effort"
 >;
 
-/** The change kept for a working agent until it rests (#3902). */
-export interface AboutKeptChange {
-	readonly requestId: string;
-	/** The model and effort it starts with then, when it changes either. */
-	readonly selection?: AboutLaunchSelection;
-	/** Why it could not be applied, as its queue recorded it. */
-	readonly failure?: string;
-}
-
-/** `agent`'s kept change. A switch its backend already admitted is under way
- * rather than kept: the account row says what that one waits on. */
-export function aboutKeptChange(
-	agent: Pick<Agent, "pendingCredentialSwitch">,
-): AboutKeptChange | undefined {
-	const intent = agent.pendingCredentialSwitch;
-	if (!intent || isSwitchUnderWay(intent.lastError)) return undefined;
-	return {
-		requestId: intent.requestId,
-		...(intent.targetLaunchSelection
-			? { selection: intent.targetLaunchSelection }
-			: {}),
-		...(intent.lastError ? { failure: intent.lastError } : {}),
-	};
+/** The settings change kept for a working agent until it rests (#3902), as
+ * About shows it: the one the pane's pills show. A change its backend already
+ * admitted is under way rather than kept: the account row says what that one
+ * waits on. */
+export function aboutKeptChange(agent: Pick<Agent, "pendingCredentialSwitch">) {
+	const pending = pendingLaunchSelectionChange(agent);
+	return pending && !isSwitchUnderWay(pending.error) ? pending : undefined;
 }
 
 export interface AboutLaunchFacts {
@@ -119,7 +104,8 @@ function humanizeEffort(effort: string): string {
 /** Resolves the Model and Effort rows for the About tab from the backend's
  * committed launch selection and on-demand provider catalog, with no dependency
  * on an open pane. Any unknown fact is omitted. A row whose kept choice
- * (`kept`) differs from what the agent runs on shows that choice. */
+ * (`kept`) differs from what the agent runs on shows that choice; until what
+ * it runs on is known, no row can say it changes. */
 export function resolveAboutLaunchFacts({
 	provider,
 	selection,
@@ -145,9 +131,9 @@ export function resolveAboutLaunchFacts({
 		models,
 		catalog?.chatRuntimeVersion,
 	);
-	const shown = kept ?? selection;
+	const shown = selection && kept ? kept : selection;
 	const isKept = (field: keyof AboutLaunchSelection) =>
-		kept !== undefined && kept[field] !== (selection?.[field] ?? null);
+		shown !== selection && shown?.[field] !== (selection?.[field] ?? null);
 	const shownAs = (field: keyof AboutLaunchSelection, name: string) =>
 		isKept(field)
 			? {
@@ -385,8 +371,7 @@ export async function inspectAgentLaunchSelection(
  * pane's pills use, targeting both backend profile and agent ID so two hosts
  * sharing an ID never write to the wrong agent. A working agent's change is
  * kept for when it rests (the store's agent then carries it), built on the
- * change already kept; one that could not be applied gives way to this
- * choice. */
+ * change already kept, as that change decides. */
 export async function updateAgentLaunchSelection(
 	agentId: string,
 	field: "model" | "effort",
@@ -399,8 +384,6 @@ export async function updateAgentLaunchSelection(
 ): Promise<{ readonly error?: string; readonly errorTitle?: string }> {
 	try {
 		const agent = resolveTargetAgent(agentId, options.backendProfileId);
-		const kept = aboutKeptChange(agent);
-		if (kept?.failure) cancelDeferredCredentialSwitch(agentId, kept.requestId);
 		await request({
 			agentId,
 			backendProfileId: options.backendProfileId,
@@ -421,16 +404,6 @@ export async function updateAgentLaunchSelection(
 		const failure = agentRuntimeLaunchFailure(error);
 		return { error: failure.message, errorTitle: failure.detail };
 	}
-}
-
-/** Drops an agent's kept change, whole: its model, effort and account. One
- * that is being applied right now stays. */
-export function cancelAboutKeptChange(
-	agentId: string,
-	kept: Pick<AboutKeptChange, "requestId">,
-): void {
-	if (getManagedCredentialSwitchTransition(agentId)) return;
-	cancelDeferredCredentialSwitch(agentId, kept.requestId);
 }
 
 /** Stops an agent's session while keeping the agent, its conversation, and its

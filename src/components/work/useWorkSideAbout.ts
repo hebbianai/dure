@@ -13,6 +13,7 @@ import {
 	agentTargetBackendProfileId,
 } from "@/lib/agents/agentBackendProfile";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
+import { cancelPendingLaunchSelectionChange } from "@/lib/agents/agentRuntimeLaunchSelectionChange";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { agentProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
 import { t } from "@/lib/i18n";
@@ -25,10 +26,8 @@ import {
 import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
 import {
 	type AboutComputerChoice,
-	type AboutKeptChange,
 	type AboutLaunchFacts,
 	aboutKeptChange,
-	cancelAboutKeptChange,
 	type InspectedAgentLaunchSelection,
 	inspectAgentLaunchSelection,
 	resolveAboutActionTarget,
@@ -145,7 +144,7 @@ export function useWorkSideAboutLaunch(
 	readonly facts: AboutLaunchFacts;
 	readonly computerChoices?: readonly AboutComputerChoice[];
 	readonly duplicateTarget: boolean;
-	readonly kept?: AboutKeptChange;
+	readonly kept?: ReturnType<typeof aboutKeptChange>;
 	readonly onCancelKept: () => void;
 	readonly error?: string;
 	readonly errorTitle?: string;
@@ -373,7 +372,7 @@ export function useWorkSideAboutLaunch(
 	}, []);
 
 	const onCancelKept = useCallback(() => {
-		if (kept) cancelAboutKeptChange(agent.id, kept);
+		if (kept) cancelPendingLaunchSelectionChange(agent.id, kept.requestId);
 	}, [agent.id, kept]);
 
 	return {

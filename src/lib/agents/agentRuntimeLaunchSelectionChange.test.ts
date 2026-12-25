@@ -9,7 +9,12 @@ import {
 } from "@/test/agentFixtures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import type { DeferredCredentialSwitchIntentV1, Project } from "@/types";
-import { requestAgentLaunchSelectionChange } from "./agentRuntimeLaunchSelectionChange";
+import { withManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
+import {
+	cancelPendingLaunchSelectionChange,
+	pendingLaunchSelectionChange,
+	requestAgentLaunchSelectionChange,
+} from "./agentRuntimeLaunchSelectionChange";
 import type {
 	AgentRuntimeTransitionObserver,
 	AgentRuntimeTransitionRequest,
@@ -178,6 +183,52 @@ describe("pending runtime setting edits", () => {
 		expect(
 			useStore.getState().agents[0].pendingCredentialSwitch?.requestId,
 		).toBe("pending-1");
+	});
+});
+
+describe("the settings change kept for a working agent", () => {
+	const keptRequest = () =>
+		useStore.getState().agents[0].pendingCredentialSwitch?.requestId;
+
+	it("is read in one place: its request, its selection and why it was not applied", () => {
+		expect(pendingLaunchSelectionChange(undefined)).toBeUndefined();
+		expect(pendingLaunchSelectionChange({})).toBeUndefined();
+		expect(
+			pendingLaunchSelectionChange({
+				pendingCredentialSwitch: { ...pending, lastError: "not_applied" },
+			}),
+		).toEqual({
+			requestId: "pending-1",
+			selection: pending.targetLaunchSelection,
+			error: "not_applied",
+		});
+	});
+
+	it("is not an account switch that waits alone", () => {
+		expect(
+			pendingLaunchSelectionChange({
+				pendingCredentialSwitch: {
+					...pending,
+					targetLaunchSelection: undefined,
+				},
+			}),
+		).toBeUndefined();
+	});
+
+	it("is dropped whole by its own request, and never while it is being applied", async () => {
+		expect(cancelPendingLaunchSelectionChange("agent-1", "another")).toBe(
+			false,
+		);
+		await withManagedCredentialSwitchTransition("agent-1", async () => {
+			expect(cancelPendingLaunchSelectionChange("agent-1", "pending-1")).toBe(
+				false,
+			);
+		});
+		expect(keptRequest()).toBe("pending-1");
+		expect(cancelPendingLaunchSelectionChange("agent-1", "pending-1")).toBe(
+			true,
+		);
+		expect(keptRequest()).toBeUndefined();
 	});
 });
 
