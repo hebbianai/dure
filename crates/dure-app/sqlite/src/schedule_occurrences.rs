@@ -1,6 +1,6 @@
 use dure_app::{
     AgentIdV1, DomainStoreErrorV1, OperationIdV1, SCHEDULE_OCCURRENCE_SCHEMA_VERSION_V2,
-    ScheduleIdV1, ScheduleLaunchStateV1, ScheduleOccurrenceRecordV2, ScheduleRunTemplateV1,
+    ScheduleIdV1, ScheduleLaunchStateV1, ScheduleOccurrenceRecordV2, ScheduleTargetV1,
     ScheduleTriggerV1,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
@@ -8,8 +8,8 @@ use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 use crate::SqliteDomainStore;
 use crate::error::{corrupt_row, map_sqlx, serialization, storage};
 use crate::schedules::{
-    invalid_contract, revision_conflict, schedule_admitted_through_on, schedule_on, to_i64, to_u64,
-    valid_token, validate_observed_at,
+    invalid_contract, revision_conflict, schedule_admitted_through_on, schedule_on, stored_target,
+    target_from_stored, to_i64, to_u64, valid_token, validate_observed_at,
 };
 use crate::schema::{begin_immediate, finish_transaction};
 
@@ -23,8 +23,7 @@ impl SqliteDomainStore {
         scheduled_for_ms: i64,
         idempotency_key: &str,
         observed_at_ms: i64,
-    ) -> Result<Option<(ScheduleOccurrenceRecordV2, ScheduleRunTemplateV1)>, DomainStoreErrorV1>
-    {
+    ) -> Result<Option<(ScheduleOccurrenceRecordV2, ScheduleTargetV1)>, DomainStoreErrorV1> {
         self.admit_schedule_occurrence(
             schedule_id,
             schedule_revision,
@@ -68,8 +67,7 @@ impl SqliteDomainStore {
         trigger: ScheduleTriggerV1,
         idempotency_key: &str,
         observed_at_ms: i64,
-    ) -> Result<Option<(ScheduleOccurrenceRecordV2, ScheduleRunTemplateV1)>, DomainStoreErrorV1>
-    {
+    ) -> Result<Option<(ScheduleOccurrenceRecordV2, ScheduleTargetV1)>, DomainStoreErrorV1> {
         validate_observed_at(observed_at_ms)?;
         if schedule_revision == 0
             || !valid_token(idempotency_key)
@@ -90,18 +88,20 @@ impl SqliteDomainStore {
         begin_immediate(&mut connection, "admit_schedule_occurrence").await?;
         let result = async {
             if let Some(existing) = occurrence_on(&mut connection, idempotency_key).await? {
+                // A minute is admitted once, whatever its schedule was saved
+                // as since. A run asked for by hand names the revision it
+                // was asked of.
+                let by_hand = trigger == ScheduleTriggerV1::Manual;
                 if existing.0.schedule_id != *schedule_id
                     || existing.0.trigger != trigger
-                    || existing.0.schedule_revision != schedule_revision
+                    || (by_hand && existing.0.schedule_revision != schedule_revision)
                 {
                     return Err(DomainStoreErrorV1::IdempotencyConflict {
                         reason: "schedule occurrence identity changed".into(),
                     });
                 }
                 return Ok(
-                    if trigger == ScheduleTriggerV1::Manual
-                        || existing.0.launch_state == ScheduleLaunchStateV1::Pending
-                    {
+                    if by_hand || existing.0.launch_state == ScheduleLaunchStateV1::Pending {
                         Some(existing)
                     } else {
                         None
@@ -134,14 +134,9 @@ impl SqliteDomainStore {
                     return Ok(None);
                 }
             }
-            // Only a schedule that starts an agent has occurrences so far:
-            // what one that sends to an existing agent records comes with
-            // its sending (#3508).
-            let Some(template) = schedule.target.run_template() else {
-                return Ok(None);
-            };
-            let template = serde_json::to_string(template)
-                .map_err(|e| serialization("schedule occurrence run template", e))?;
+            // The target as it was when this was admitted: a later edit of
+            // the schedule doesn't change what an admitted occurrence does.
+            let target = stored_target(&schedule.target)?;
             sqlx::query(
                 r#"INSERT INTO schedule_occurrences (
                 idempotency_key, schedule_id, scheduled_for_ms, schema_version, schedule_revision,
@@ -152,7 +147,7 @@ impl SqliteDomainStore {
             .bind(schedule_id.as_str())
             .bind(trigger.scheduled_for_ms())
             .bind(to_i64("schedule revision", schedule_revision)?)
-            .bind(template)
+            .bind(target)
             .bind(observed_at_ms)
             .execute(&mut *connection)
             .await
@@ -174,7 +169,7 @@ impl SqliteDomainStore {
     pub async fn pending_schedule_occurrences(
         &self,
         maximum: usize,
-    ) -> Result<Vec<(ScheduleOccurrenceRecordV2, ScheduleRunTemplateV1)>, DomainStoreErrorV1> {
+    ) -> Result<Vec<(ScheduleOccurrenceRecordV2, ScheduleTargetV1)>, DomainStoreErrorV1> {
         validate_limit(maximum)?;
         let rows = sqlx::query("SELECT * FROM schedule_occurrences WHERE state = 'pending' ORDER BY created_at_ms, idempotency_key LIMIT ?1")
             .bind(maximum as i64).fetch_all(&self.pool).await.map_err(|e| map_sqlx("pending_schedule_occurrences", e))?;
@@ -311,13 +306,15 @@ impl SqliteDomainStore {
                 .bind(key).bind(launch_state.as_str()).bind(operation_id).bind(error_code).bind(observed_at_ms)
                 .execute(&mut *connection).await.map_err(|e| map_sqlx("finish_schedule_launch", e))?;
             let (record, _) = occurrence_on(&mut connection, key).await?.ok_or_else(|| storage("schedule_occurrence_missing", key))?;
-            // Keep pending work and missing reports. Manual keys stay durable so
+            // Keep pending work and missing reports. A prompt that was sent
+            // starts no Run and has no report to come. Manual keys stay durable so
             // retrying a manual request can never admit the same effect again.
             sqlx::query(r#"DELETE FROM schedule_occurrences WHERE rowid IN (
                 SELECT occurrence.rowid FROM schedule_occurrences AS occurrence
                 LEFT JOIN workflow_dispatches AS dispatch ON dispatch.dispatch_id = occurrence.dispatch_id
                 WHERE occurrence.schedule_id = ?1 AND occurrence.scheduled_for_ms IS NOT NULL
-                  AND (occurrence.state = 'failed' OR dispatch.state = 'completed')
+                  AND (occurrence.state = 'failed' OR dispatch.state = 'completed'
+                    OR (occurrence.state = 'started' AND json_type(occurrence.run_template_json, '$.agentPrompt') IS NOT NULL))
                 ORDER BY occurrence.scheduled_for_ms DESC LIMIT -1 OFFSET 256
             )"#).bind(record.schedule_id.as_str()).execute(&mut *connection).await
                 .map_err(|e| map_sqlx("compact_finished_schedule_occurrences", e))?;
@@ -373,7 +370,7 @@ impl SqliteDomainStore {
 pub(crate) async fn occurrence_on(
     connection: &mut SqliteConnection,
     key: &str,
-) -> Result<Option<(ScheduleOccurrenceRecordV2, ScheduleRunTemplateV1)>, DomainStoreErrorV1> {
+) -> Result<Option<(ScheduleOccurrenceRecordV2, ScheduleTargetV1)>, DomainStoreErrorV1> {
     sqlx::query("SELECT * FROM schedule_occurrences WHERE idempotency_key = ?1")
         .bind(key)
         .fetch_optional(&mut *connection)
@@ -385,7 +382,7 @@ pub(crate) async fn occurrence_on(
 
 fn from_row(
     row: SqliteRow,
-) -> Result<(ScheduleOccurrenceRecordV2, ScheduleRunTemplateV1), DomainStoreErrorV1> {
+) -> Result<(ScheduleOccurrenceRecordV2, ScheduleTargetV1), DomainStoreErrorV1> {
     let read_error = |error| corrupt_row("schedule_occurrences", error);
     let state: String = row.try_get("state").map_err(read_error)?;
     let launch_state = match state.as_str() {
@@ -399,9 +396,9 @@ fn from_row(
             ));
         }
     };
-    let template: String = row.try_get("run_template_json").map_err(read_error)?;
-    let template: ScheduleRunTemplateV1 =
-        serde_json::from_str(&template).map_err(|e| serialization("schedule run template", e))?;
+    let target: String = row.try_get("run_template_json").map_err(read_error)?;
+    let target =
+        target_from_stored(&target).map_err(|e| serialization("schedule occurrence target", e))?;
     let scheduled_for_ms: Option<i64> = row.try_get("scheduled_for_ms").map_err(read_error)?;
     let record = ScheduleOccurrenceRecordV2 {
         schema_version: SCHEDULE_OCCURRENCE_SCHEMA_VERSION_V2,
@@ -417,14 +414,15 @@ fn from_row(
         idempotency_key: row.try_get("idempotency_key").map_err(read_error)?,
         launch_state,
         run: None,
+        agent_id: target.agent_prompt().map(|agent| agent.agent_id.clone()),
         operation_id: row.try_get("operation_id").map_err(read_error)?,
         error_code: row.try_get("error_code").map_err(read_error)?,
         created_at_ms: row.try_get("created_at_ms").map_err(read_error)?,
         updated_at_ms: row.try_get("updated_at_ms").map_err(read_error)?,
     };
     record.validate().map_err(invalid_contract)?;
-    template.validate().map_err(invalid_contract)?;
-    Ok((record, template))
+    target.validate().map_err(invalid_contract)?;
+    Ok((record, target))
 }
 
 fn validate_limit(maximum: usize) -> Result<(), DomainStoreErrorV1> {

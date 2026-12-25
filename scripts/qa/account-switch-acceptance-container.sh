@@ -9,6 +9,8 @@
 #   installed), results.json and each case's records.
 # Reads DURE_QA_CLAUDE_VERSION and DURE_QA_CODEX_VERSION (npm versions or tags,
 # default latest) and DURE_QA_IMAGE (default the pinned Node image below).
+# DURE_QA_RUN names another run of scripts/qa on the same bundle, such as
+# chat-restart-smoke.mjs (default account-switch-acceptance.mjs).
 # Needs Docker. Exits as the run does: 0 only when every case passed.
 set -euo pipefail
 umask 022
@@ -54,4 +56,4 @@ container --network none -v "$repo:/src:ro" -w /src \
   -e DURE_QA_CLAUDE_BIN=/work/providers/node_modules/.bin/claude \
   -e DURE_QA_CODEX_BIN=/work/providers/node_modules/.bin/codex \
   -e DURE_QA_CLAUDE_CHAT_RUNTIME=/work/claude-runtime -e DURE_QA_OUT=/work/runs \
-  "$image" node scripts/qa/account-switch-acceptance.mjs /work/bundle "$@"
+  "$image" node "scripts/qa/${DURE_QA_RUN:-account-switch-acceptance.mjs}" /work/bundle "$@"

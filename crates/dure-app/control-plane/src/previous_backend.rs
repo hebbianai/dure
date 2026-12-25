@@ -380,13 +380,10 @@ impl Previous {
             Some(found(&owner, |owner| owner.effective_user.to_string())),
         );
 
-        let recorded = descriptor.control_plane_identity.as_ref();
-        let recorded_file = recorded.and_then(|identity| {
-            Some(LocalFileIdentity {
-                device: identity.executable_device.parse().ok()?,
-                inode: identity.executable_inode.parse().ok()?,
-            })
-        });
+        let recorded_file = descriptor
+            .control_plane_identity
+            .as_ref()
+            .and_then(crate::LocalExecutableIdentity::file_identity);
         let file = |file: &LocalFileIdentity| format!("{}:{}", file.device, file.inode);
         let executable = held.executable();
         checks.add(

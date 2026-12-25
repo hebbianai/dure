@@ -7,6 +7,7 @@
 
 use std::path::Path;
 
+use dure_backend_client::peer::BackendProgram;
 use dure_backend_client::{
     exchange_alone, parse_response, selected_profile, serialize_request_alone, DureBackendRouteV1,
     DureBackendTransportError, DureBackendTransportResult, SelectedProfile, PERSISTENT_CAPABILITY,
@@ -15,6 +16,23 @@ use serde_json::Value;
 use tokio::time::Instant;
 
 use super::{DureBackendTransportState, SupportedOperation};
+
+/// The app selects the program independently of the profile and socket.
+fn backend_program() -> Option<BackendProgram> {
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    return BackendProgram::this_build();
+    #[cfg(all(not(test), target_os = "macos"))]
+    return Some(BackendProgram::Release);
+    #[cfg(all(not(test), target_os = "linux"))]
+    {
+        let channel = crate::app_channel::current_name().ok()?;
+        let companion =
+            crate::dure_cli_install::installed_companion(&channel, &dirs::home_dir()?).ok()?;
+        BackendProgram::installed(companion)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    None
+}
 
 impl DureBackendTransportState {
     /// `operation` on a connection of its own to `selected`, this computer's
@@ -32,7 +50,8 @@ impl DureBackendTransportState {
         required.retain(|capability| *capability != PERSISTENT_CAPABILITY);
         let request = serialize_request_alone(selected, id, operation.name, body, &required)?;
         let deadline = Instant::now() + selected.profile.deadline();
-        let answer = exchange_alone(selected, &self.config, &request, deadline).await?;
+        let program = backend_program().ok_or_else(DureBackendTransportError::untrusted_peer)?;
+        let answer = exchange_alone(&program, selected, &request, deadline).await?;
         let answered = parse_response(&answer, id, selected, &required)?;
         let current = selected_profile(root, &self.config, route.profile_id())?;
         if !current.same_connection_identity(selected) {

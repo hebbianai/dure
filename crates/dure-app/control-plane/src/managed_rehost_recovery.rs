@@ -31,6 +31,13 @@
 //! predecessors as itself: an Agent still bound to one of them holds the
 //! conversation through it until that rehost is published.
 //!
+//! One whose Agent was stopped after it was admitted ends too (#3249): only
+//! an explicit start brings a stopped Agent back, and a restart that was left
+//! unfinished before the stop is not one. The stop itself finishes one whose
+//! replacement already reached the ledger, and ends the session that created
+//! (`before_stop`); one it could not finish stays as it is. One admitted after
+//! the stop is an explicit start, and runs.
+//!
 //! One it finished is published to the Agent whose binding still names its
 //! source, as `dure hmux rehost publish` would (#2958). Without that, the
 //! client that admitted it is gone, and its session runs without the
@@ -78,8 +85,11 @@ use crate::backend_log::{
 };
 use crate::{BackendFailureDispositionV1, HmuxToolchainIdentity, ServiceState};
 
+mod before_stop;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use before_stop::settle_restart_before_stop;
 
 /// A reservation younger than this still belongs to the client that admitted
 /// it: that client finishes it, or reports its refusal and retries itself.
@@ -138,8 +148,23 @@ pub(crate) struct RehostSource<'a> {
     pub(crate) session_id: &'a str,
     pub(crate) workspace_id: &'a str,
     pub(crate) conversation: Option<&'a ProviderConversationIdentitySeed>,
+    /// When its client admitted it.
+    pub(crate) created_unix_ms: u64,
     /// The sessions its source was rehosted from, nearest first.
     pub(crate) predecessors: &'a [AgentSpawnParentV1],
+}
+
+impl RehostSource<'_> {
+    /// Its source, then the sessions that one was rehosted from.
+    fn lineage(&self) -> Vec<AgentSpawnParentV1> {
+        let source = AgentSpawnParentV1 {
+            session_id: self.session_id.to_owned(),
+            workspace_id: self.workspace_id.to_owned(),
+        };
+        std::iter::once(source)
+            .chain(self.predecessors.iter().cloned())
+            .collect()
+    }
 }
 
 impl<'a> From<&'a PendingManagedRehostOperation> for RehostSource<'a> {
@@ -148,6 +173,7 @@ impl<'a> From<&'a PendingManagedRehostOperation> for RehostSource<'a> {
             session_id: &operation.source_session_id,
             workspace_id: &operation.source_workspace_id,
             conversation: operation.conversation.as_ref(),
+            created_unix_ms: operation.created_unix_ms,
             predecessors: &[],
         }
     }
@@ -159,21 +185,27 @@ impl<'a> From<&'a CompletedManagedRehostOperation> for RehostSource<'a> {
             session_id: &operation.source_session_id,
             workspace_id: &operation.source_workspace_id,
             conversation: operation.conversation.as_ref(),
+            created_unix_ms: operation.created_unix_ms,
             predecessors: &[],
         }
     }
 }
 
-/// What this backend recorded of a rehost's conversation. Production reads
-/// the store; tests script the answer.
-pub(crate) trait ConversationRecords: Send + Sync {
+/// What this backend recorded of a rehost's conversation and Agent. Production
+/// reads the store; tests script the answer.
+pub(crate) trait RehostRecords: Send + Sync {
     /// Whether the conversation went on in another session after the
     /// rehost's source held it. A rehost that names no conversation, or one
     /// the store doesn't know, did not.
     fn went_on<'a>(&'a self, rehost: RehostSource<'a>) -> BoxFuture<'a, Result<bool, String>>;
+
+    /// Whether the Agent the rehost restarts was stopped after its client
+    /// admitted it, and not started since.
+    fn agent_stopped<'a>(&'a self, rehost: RehostSource<'a>)
+    -> BoxFuture<'a, Result<bool, String>>;
 }
 
-impl ConversationRecords for SqliteDomainStore {
+impl RehostRecords for SqliteDomainStore {
     fn went_on<'a>(&'a self, rehost: RehostSource<'a>) -> BoxFuture<'a, Result<bool, String>> {
         Box::pin(async move {
             let Some(conversation) = rehost.conversation else {
@@ -182,20 +214,26 @@ impl ConversationRecords for SqliteDomainStore {
             let Ok(provider_id) = ProviderIdV1::new(conversation.provider_id()) else {
                 return Ok(false);
             };
-            let source = AgentSpawnParentV1 {
-                session_id: rehost.session_id.to_owned(),
-                workspace_id: rehost.workspace_id.to_owned(),
-            };
-            let lineage: Vec<_> = std::iter::once(source)
-                .chain(rehost.predecessors.iter().cloned())
-                .collect();
             self.conversation_went_on_elsewhere(
                 &provider_id,
                 conversation.conversation_id(),
-                &lineage,
+                &rehost.lineage(),
             )
             .await
             .map_err(|error| error.to_string())
+        })
+    }
+
+    fn agent_stopped<'a>(
+        &'a self,
+        rehost: RehostSource<'a>,
+    ) -> BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async move {
+            let admitted_at_ms =
+                i64::try_from(rehost.created_unix_ms).map_err(|error| error.to_string())?;
+            self.session_agent_stopped_since(&rehost.lineage(), admitted_at_ms)
+                .await
+                .map_err(|error| error.to_string())
         })
     }
 }
@@ -404,14 +442,14 @@ impl RehostPublisher for ServiceState {
     }
 }
 
-struct RuntimeResumer {
+pub(crate) struct RuntimeResumer {
     runtime_executable: PathBuf,
     working_directory: PathBuf,
     discovery_root: PathBuf,
 }
 
 impl RuntimeResumer {
-    fn new(identity: &HmuxToolchainIdentity) -> Self {
+    pub(crate) fn new(identity: &HmuxToolchainIdentity) -> Self {
         Self {
             runtime_executable: identity.runtime_executable_path.clone(),
             working_directory: identity
@@ -496,7 +534,7 @@ pub(crate) struct SweepReport {
     /// destructive had happened.
     pub(crate) expired: usize,
     /// Reserved records removed because their conversation went on in another
-    /// session.
+    /// session, or their Agent was stopped after they were admitted.
     pub(crate) ended: usize,
     /// Pending operations left for the next sweep or for reconciliation.
     pub(crate) retained: usize,
@@ -550,6 +588,10 @@ impl SweepReport {
                 self.ended += 1;
                 backend_log::record(move_given_up(MoveEnd::ConversationWentOn));
             }
+            ManagedRehostExpiryCause::AgentStopped => {
+                self.ended += 1;
+                backend_log::record(move_given_up(MoveEnd::AgentStopped));
+            }
         }
     }
 }
@@ -561,13 +603,14 @@ impl SweepReport {
 /// operation lock already serializes executors, and a sweep must not launch
 /// several providers at once on a machine that is still coming back. An
 /// operation whose conversation `records` say went on ends without running,
-/// unless its replacement already reached the managed create ledger. One it
-/// runs to its receipt goes to `publisher`, and so does a completed one
-/// `minimum_age` after its completion, unless `completed` settled it already.
+/// unless its replacement already reached the managed create ledger, and one
+/// whose Agent was stopped since never runs. One it runs to its receipt goes
+/// to `publisher`, and so does a completed one `minimum_age` after its
+/// completion, unless `completed` settled it already.
 pub(crate) async fn sweep(
     discovery_root: PathBuf,
     resumer: Arc<dyn PendingRehostResumer>,
-    records: &dyn ConversationRecords,
+    records: &dyn RehostRecords,
     publisher: &dyn RehostPublisher,
     completed: &mut CompletedRehosts,
     minimum_age: Duration,
@@ -616,12 +659,27 @@ pub(crate) async fn sweep(
             continue;
         }
         let predecessors = predecessors(&created_by, &operation);
-        let went_on = records
-            .went_on(RehostSource {
-                predecessors: &predecessors,
-                ..RehostSource::from(&operation)
-            })
-            .await;
+        let rehost = RehostSource {
+            predecessors: &predecessors,
+            ..RehostSource::from(&operation)
+        };
+        match records.agent_stopped(rehost).await {
+            Ok(false) => {}
+            Ok(true) => {
+                let cause = ManagedRehostExpiryCause::AgentStopped;
+                let expiry = expire(&discovery_root, &operation, minimum_age, cause).await?;
+                report.retire(expiry, cause);
+                continue;
+            }
+            // Nothing else would refuse to start a stopped Agent, so an
+            // unanswered question waits for the next sweep.
+            Err(_) => {
+                backend_log::record(move_check_failed(MoveCheckStep::AgentStop));
+                report.retained += 1;
+                continue;
+            }
+        }
+        let went_on = records.went_on(rehost).await;
         match went_on {
             Ok(false) => {}
             Ok(true) => {

@@ -206,7 +206,7 @@ pub(crate) async fn move_if_quiet(
     if let Err(code) = &moved
         && stopped_unstarted(state, &binding.agent_id).await
     {
-        let closed = close_withheld_session(
+        let closed = close_ended_session(
             state,
             &binding.agent_id,
             &format!("chat_move_failed:{code}"),
@@ -233,7 +233,7 @@ pub(crate) async fn settle_interrupted_moves(state: &ServiceState) -> Result<(),
         if !stopped_unstarted(state, &agent_id).await {
             continue;
         }
-        let closed = close_withheld_session(state, &agent_id, "chat_move_interrupted").await;
+        let closed = close_ended_session(state, &agent_id, "chat_move_interrupted").await;
         report_unclosed(&agent_id, closed);
     }
     Ok(())
@@ -293,16 +293,17 @@ async fn restart_locked(
     .map_err(|error| error.code)
 }
 
-/// Writes the row a move withheld, for a caller that saw the Agent's Chat
-/// stopped with nothing started in its place: the conversation then reads as
-/// stopped, with `reason`, as any Chat that stopped (#2553). It goes on the
+/// Writes the row a move withheld, or no backend was there to write, for a
+/// caller that saw the Agent's Chat stopped with nothing started in its place:
+/// the conversation then reads as stopped, with `reason`, as any Chat that
+/// stopped (#2553). It goes on the
 /// conversation's current runtime, also when a failed start left a new one,
 /// which stopped too. Nothing is written while the newest session row already
 /// says it ended; a page with none reads as running, as a long Chat's does.
 /// The stop's own replay is committed by then: its Query was retired before
 /// its source counted as stopped, so nothing else takes the row's place in
 /// its numbering. True when it wrote the row.
-async fn close_withheld_session(
+pub(crate) async fn close_ended_session(
     state: &ServiceState,
     agent_id: &AgentIdV1,
     reason: &str,

@@ -16,6 +16,19 @@ use crate::agent_runtime_close::{EFFECTIVE_CLOSE, REMOVAL_OWNS_CLOSE};
 use crate::checkpoint_bindings::AUTHORITY_TABLES;
 use crate::error::{corrupt_identifier, map_sqlx, serialization};
 
+/// The Sessions of `lineage_json`, bound as the first parameter.
+const LINEAGE: &str = "WITH lineage(session_id, workspace_id) AS ( \
+    SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?1))";
+
+/// A Session and the Sessions it was rehosted from, for `LINEAGE`.
+fn lineage_json(lineage: &[AgentSpawnParentV1]) -> Result<String, DomainStoreErrorV1> {
+    let sessions: Vec<_> = lineage
+        .iter()
+        .map(|session| [&session.session_id, &session.workspace_id])
+        .collect();
+    serde_json::to_string(&sessions).map_err(|error| serialization("rehost lineage", error))
+}
+
 /// Each Session an Agent's binding authority named, appended once and never
 /// rewritten. A removed Agent's history goes with it.
 pub(crate) const CREATE_SESSION_HISTORY: &str = r#"
@@ -214,22 +227,12 @@ impl crate::SqliteDomainStore {
         conversation: &str,
         lineage: &[AgentSpawnParentV1],
     ) -> Result<bool, DomainStoreErrorV1> {
-        let lineage = serde_json::to_string(
-            &lineage
-                .iter()
-                .map(|session| [&session.session_id, &session.workspace_id])
-                .collect::<Vec<_>>(),
-        )
-        .map_err(|error| serialization("rehost lineage", error))?;
         sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-            "WITH lineage(session_id, workspace_id) AS ( \
-                SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') \
-                FROM json_each(?3)) \
-             SELECT EXISTS ( \
+            "{LINEAGE} SELECT EXISTS ( \
                 SELECT 1 FROM {AUTHORITY_TABLES} \
                 JOIN agents ON agents.agent_id = sb.agent_id \
-                WHERE agents.provider_id = ?1 \
-                  AND sb.provider_conversation_id = ?2 \
+                WHERE agents.provider_id = ?2 \
+                  AND sb.provider_conversation_id = ?3 \
                   AND NOT EXISTS (SELECT 1 FROM lineage \
                       WHERE lineage.session_id = authority.session_id \
                         AND lineage.workspace_id = authority.runtime_workspace_id) \
@@ -238,13 +241,39 @@ impl crate::SqliteDomainStore {
                       JOIN lineage ON lineage.session_id = authority.session_id \
                         AND lineage.workspace_id = authority.runtime_workspace_id), -1))"
         )))
+        .bind(lineage_json(lineage)?)
         .bind(provider_id.as_str())
         .bind(conversation)
-        .bind(lineage)
         .fetch_one(&self.pool)
         .await
         .map(|went_on| went_on != 0)
         .map_err(|error| map_sqlx("read_conversation_went_on", error))
+    }
+
+    /// Whether the Agent bound to a Session of `lineage` was stopped at or
+    /// after `since_ms` and not started since (#3249). Nobody's Session is
+    /// not stopped, and neither is one another Agent still runs.
+    pub async fn session_agent_stopped_since(
+        &self,
+        lineage: &[AgentSpawnParentV1],
+        since_ms: i64,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+            "{LINEAGE} SELECT COUNT(*) > 0 AND COUNT(*) = COUNT(closes.operation_id) \
+             FROM {AUTHORITY_TABLES} \
+             JOIN lineage ON lineage.session_id = authority.session_id \
+               AND lineage.workspace_id = authority.runtime_workspace_id \
+             LEFT JOIN agent_runtime_selections AS selections \
+               ON selections.agent_id = sb.agent_id \
+             LEFT JOIN agent_runtime_closes AS closes \
+               ON {EFFECTIVE_CLOSE} AND closes.created_at_ms >= ?2"
+        )))
+        .bind(lineage_json(lineage)?)
+        .bind(since_ms)
+        .fetch_one(&self.pool)
+        .await
+        .map(|stopped| stopped != 0)
+        .map_err(|error| map_sqlx("read_session_agent_stopped", error))
     }
 
     /// The terminal Agents of this provider whose binding never recorded a

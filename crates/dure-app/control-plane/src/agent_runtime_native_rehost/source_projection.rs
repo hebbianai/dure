@@ -8,9 +8,9 @@ use crate::agent_runtime_projection::AgentRuntimeObservedV1;
 
 use super::{BackendDispatchError, ServiceState, conflict, failure::Stage};
 
-pub(super) struct NativeSourceProjection {
+pub(crate) struct NativeSourceProjection {
     pub(super) selection: AgentRuntimeSelectionV1,
-    pub(super) authority: AgentCheckpointBindingAuthorityV1,
+    pub(crate) authority: AgentCheckpointBindingAuthorityV1,
     pub(super) repair_record: Option<AgentRuntimeTransitionRecordV1>,
     pub(super) source_stopped: bool,
     pub(super) updated_at_ms: i64,

@@ -77,7 +77,10 @@ async fn require_running_chat(
         .structured_runtimes
         .resolve(&binding.provider_id)
         .ok_or("agent_runtime_transition_conflict")?;
-    if !matches!(runtime.source_driver_running(binding).await, Ok(true)) {
+    if !matches!(
+        runtime.source_driver(binding).await,
+        Ok(SourceDriver::Running)
+    ) {
         return Err("agent_runtime_transition_conflict".into());
     }
     Ok(())

@@ -318,6 +318,8 @@ pub fn run() {
     // As on the other desktops: main is a full window, and the quick message
     // box is the app's own.
     let builder = crate::full_window::configure(tauri::Builder::default());
+    // And a window whose web process ended loads its page again.
+    let builder = crate::webview_recovery::configure(builder);
     let app = crate::quick_message::configure(builder)
         .manage(std::sync::Arc::new(
             crate::windows_hmux::WindowsHmuxState::default(),

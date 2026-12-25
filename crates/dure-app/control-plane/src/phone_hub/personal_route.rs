@@ -159,9 +159,11 @@ async fn read_runtime(
             // (#2662): that prompt is the turn the home holds for whoever
             // asked, and runs once someone signs in. Read as ended, it would
             // hand the next teammate's mention on behind it, and the turn it
-            // runs would be counted as that teammate's.
+            // runs would be counted as that teammate's. A Chat a backend start
+            // left ended rests: its conversation takes a Message, which
+            // starts it (#3248).
             let reading = ConversationOutcome::from_page(&page);
-            if reading.provider_exit.is_some() {
+            if reading.exit_to_report().is_some() {
                 return Ok(AgentTurns::Ended);
             }
             let activity = reading.activity;

@@ -1,4 +1,5 @@
 import { withAgentChatDraftMoves } from "@/lib/agents/chat/agentChatDraftMoveCoordinator";
+import { confirmArrivingAgentChatDrafts } from "@/lib/agents/chat/agentChatDraftMoveRecovery";
 import { popoutWindowLabel } from "./windowLabel";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import { planDesktopPaneMove } from "@/lib/workspace/desktop/desktopPaneMove";
@@ -112,6 +113,15 @@ export async function popOutPanels(
  *  popout 창이면 창도 닫는다. 이동은 persisted-layout 경유라 대상 데스크탑이
  *  다른 창(메인)에 있어도 창 간 동기화로 반영된다. */
 export async function returnPopoutPanels(popoutDesktopId: string): Promise<boolean> {
+  // A draft still arriving in this Space is confirmed first. Begun over it, the
+  // move back is refused, and a window that closes then leaves its pane in a
+  // Space no window shows (#3635).
+  try {
+    await confirmArrivingAgentChatDrafts(popoutDesktopId);
+  } catch (error) {
+    console.error(`[pane return:${popoutDesktopId}]`, error);
+    return false;
+  }
   const state = useStore.getState();
   const desktop = state.spaces.find((d) => d.id === popoutDesktopId);
   if (desktop?.kind !== "popout") return false;
