@@ -49,8 +49,8 @@ pub(crate) struct SocketsAt {
     /// a connection that socket accepted, which keeps the name for as long
     /// as it is open.
     pub(crate) named: bool,
-    /// One of them could not be read as a Unix socket, so nothing says what
-    /// it is.
+    /// An open file could not be read as a Unix socket, or was closed while
+    /// they were read, so nothing says what it was.
     pub(crate) unread: bool,
 }
 
@@ -237,7 +237,7 @@ mod platform {
     }
 
     /// A Unix socket as the table of its network namespace shows it.
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     struct TableSocket<'a> {
         listens: bool,
         /// The path it was bound to, or its listener was; none when unbound.
@@ -252,9 +252,12 @@ mod platform {
         Ok(String::from_utf8_lossy(&table).into_owned())
     }
 
-    /// The table's sockets by inode. A line is `Num RefCount Protocol Flags
-    /// Type St Inode`, then one space and the path when the socket has one.
-    fn table_sockets(table: &str) -> HashMap<&str, TableSocket<'_>> {
+    /// The table's sockets by inode, None for an inode that more than one
+    /// line has. A line is `Num RefCount Protocol Flags Type St Inode`, then
+    /// one space and the name when the socket has one. A name is printed as
+    /// it was bound, line breaks included, so only an inode's single line
+    /// says what that socket is.
+    fn table_sockets(table: &str) -> HashMap<&str, Option<TableSocket<'_>>> {
         const ACCEPTS_CONNECTIONS: u32 = 0x0001_0000;
         fn field<'a>(rest: &mut &'a str) -> Option<&'a str> {
             let from = rest.trim_start_matches(' ');
@@ -262,89 +265,134 @@ mod platform {
             *rest = after;
             (!field.is_empty()).then_some(field)
         }
-        table
-            .lines()
-            .filter_map(|line| {
-                let mut rest = line;
-                for _ in 0..3 {
-                    field(&mut rest)?;
-                }
-                let flags = u32::from_str_radix(field(&mut rest)?, 16).ok()?;
-                for _ in 0..2 {
-                    field(&mut rest)?;
-                }
-                let inode = field(&mut rest)?;
-                let socket = TableSocket {
-                    listens: flags & ACCEPTS_CONNECTIONS != 0,
-                    name: rest.strip_prefix(' ').filter(|name| !name.is_empty()),
-                };
-                Some((inode, socket))
-            })
-            .collect()
-    }
-
-    /// The inode of the socket this open file of a process is, or None for
-    /// another kind of file and for one closed since the folder was listed.
-    fn open_socket(file: &Path) -> io::Result<Option<String>> {
-        match fs::read_link(file) {
-            Ok(open) => Ok(open
-                .to_str()
-                .and_then(|open| open.strip_prefix("socket:[")?.strip_suffix(']'))
-                .map(str::to_owned)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
+        fn row(line: &str) -> Option<(&str, TableSocket<'_>)> {
+            let mut rest = line;
+            for _ in 0..3 {
+                field(&mut rest)?;
+            }
+            let flags = u32::from_str_radix(field(&mut rest)?, 16).ok()?;
+            for _ in 0..2 {
+                field(&mut rest)?;
+            }
+            let inode = field(&mut rest)?;
+            let socket = TableSocket {
+                listens: flags & ACCEPTS_CONNECTIONS != 0,
+                name: rest.strip_prefix(' ').filter(|name| !name.is_empty()),
+            };
+            Some((inode, socket))
         }
+        let mut sockets = HashMap::new();
+        for (inode, socket) in table.lines().filter_map(row) {
+            sockets
+                .entry(inode)
+                .and_modify(|seen| *seen = None)
+                .or_insert(Some(socket));
+        }
+        sockets
     }
 
-    impl SocketsAt {
-        fn see(&mut self, socket: TableSocket<'_>, path: &str) {
-            if socket.name == Some(path) {
-                self.named = true;
-                self.listens |= socket.listens;
+    /// How often a process's open files are listed before the answer is that
+    /// they keep changing.
+    const LISTINGS: usize = 4;
+
+    /// The inodes of the sockets a process has open, and whether every file
+    /// that was listed could still be read.
+    fn open_sockets(process_id: u32) -> io::Result<(Vec<String>, bool)> {
+        let mut open = Vec::new();
+        let mut whole = true;
+        for (index, entry) in fs::read_dir(format!("/proc/{process_id}/fd"))?.enumerate() {
+            if index >= MAX_OPEN_FILES {
+                return Err(io::Error::other("the process has too many open files"));
+            }
+            match fs::read_link(entry?.path()) {
+                Ok(file) => {
+                    let socket = file
+                        .to_str()
+                        .and_then(|file| file.strip_prefix("socket:[")?.strip_suffix(']'));
+                    if let Some(inode) = socket {
+                        open.push(inode.to_owned());
+                    }
+                }
+                // Closed since the folder was listed.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => whole = false,
+                Err(error) => return Err(error),
             }
         }
+        Ok((open, whole))
     }
 
     /// The process's open files say which sockets of the table are its own.
-    /// The table is read before them, so a socket that was there then is
-    /// read as it was then, and it is read once more for those opened since.
+    /// A file closed while they were listed may have been a socket, so they
+    /// are listed again. The table is read after them, so it has the line of
+    /// every Unix socket among them that is still open.
     pub(super) fn sockets_at(process_id: u32, path: &Path) -> io::Result<SocketsAt> {
         let path = path
             .to_str()
             // The table gives a socket one line, so it shows no such path.
             .filter(|path| !path.contains('\n'))
             .ok_or_else(|| io::Error::other("the socket table cannot show this path"))?;
-        let table = socket_table(process_id)?;
-        let sockets = table_sockets(&table);
-        let mut found = SocketsAt::default();
-        let mut missing = Vec::new();
-        for (index, entry) in fs::read_dir(format!("/proc/{process_id}/fd"))?.enumerate() {
-            if index >= MAX_OPEN_FILES {
-                return Err(io::Error::other("the process has too many open files"));
+        let (mut open, mut whole) = open_sockets(process_id)?;
+        for _ in 1..LISTINGS {
+            if whole {
+                break;
             }
-            let file = entry?.path();
-            let Some(inode) = open_socket(&file)? else {
-                continue;
-            };
-            match sockets.get(inode.as_str()) {
-                Some(socket) => found.see(*socket, path),
-                None => missing.push((file, inode)),
-            }
+            (open, whole) = open_sockets(process_id)?;
         }
-        if missing.is_empty() {
+        let mut found = SocketsAt {
+            unread: !whole,
+            ..SocketsAt::default()
+        };
+        if open.is_empty() {
             return Ok(found);
         }
         let table = socket_table(process_id)?;
         let sockets = table_sockets(&table);
-        for (file, inode) in missing {
+        for inode in open {
             match sockets.get(inode.as_str()) {
-                Some(socket) => found.see(*socket, path),
-                // In neither table: closed in between, or still open and not
-                // a Unix socket of this namespace.
-                None => found.unread |= open_socket(&file)?.as_deref() == Some(inode.as_str()),
+                Some(Some(socket)) if socket.name == Some(path) => {
+                    found.named = true;
+                    found.listens |= socket.listens;
+                }
+                Some(Some(_)) => {}
+                Some(None) => {
+                    return Err(io::Error::other(
+                        "the socket table has more than one line for a socket",
+                    ));
+                }
+                // Closed since the files were listed, or not a Unix socket
+                // of this namespace.
+                None => found.unread = true,
             }
         }
         Ok(found)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{TableSocket, table_sockets};
+
+        #[test]
+        fn only_the_single_line_of_an_inode_says_what_the_socket_is() {
+            let sockets = table_sockets(
+                "Num       RefCount Protocol Flags    Type St Inode Path\n\
+                 0000000000000000: 00000002 00000000 00010000 0001 01 41234 /run/a socket\n\
+                 0000000000000000: 00000003 00000000 00000000 0001 03 41235\n\
+                 0000000000000000: 00000003 00000000 00000000 0001 03 41236 /run/a socket\n\
+                 0000000000000000: 00000002 00000000 00000000 0001 01 41236\n",
+            );
+            let listener = TableSocket {
+                listens: true,
+                name: Some("/run/a socket"),
+            };
+            let unbound = TableSocket {
+                listens: false,
+                name: None,
+            };
+            assert_eq!(sockets.get("41234"), Some(&Some(listener)));
+            assert_eq!(sockets.get("41235"), Some(&Some(unbound)));
+            assert_eq!(sockets.get("41236"), Some(&None));
+            assert_eq!(sockets.len(), 3);
+        }
     }
 }
 
@@ -558,6 +606,8 @@ mod platform {
             let Some(socket) =
                 open_file_info::<SocketDescriptor>(process, open.proc_fd, PROC_PIDFDSOCKETINFO)?
             else {
+                // Closed since the files were listed.
+                found.unread = true;
                 continue;
             };
             if socket.kind != SOCKINFO_UN {
@@ -762,6 +812,8 @@ mod tests {
     fn a_socket_keeps_the_name_it_was_bound_or_accepted_under_and_no_other_has_it() {
         use std::os::fd::OwnedFd;
         use std::os::unix::net::{UnixListener, UnixStream};
+        use std::thread;
+        use std::time::{Duration, Instant};
 
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("socket");
@@ -786,35 +838,47 @@ mod tests {
         let mut asking = child(asking.into());
         let mut elsewhere = child(elsewhere.into());
         let mut internet = child(internet.into());
-        let sockets = |child: &Child| sockets_at(child.id(), &path).unwrap();
         let named = SocketsAt {
             listens: false,
             named: true,
             unread: false,
         };
+        // A child still has this test's other sockets until its program
+        // starts, so each is read until it shows only its own.
+        let has = |child: &Child, expected: SocketsAt| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let sockets = sockets_at(child.id(), &path).ok();
+                if sockets == Some(expected) {
+                    return;
+                }
+                assert!(Instant::now() < deadline, "{sockets:?} is not {expected:?}");
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
 
-        assert_eq!(
-            sockets(&listening),
+        has(
+            &listening,
             SocketsAt {
                 listens: true,
                 ..named
-            }
+            },
         );
-        assert_eq!(sockets(&accepted), named);
+        has(&accepted, named);
         // Neither the side that asked nor a socket bound elsewhere has it.
-        assert_eq!(sockets(&asking), SocketsAt::default());
-        assert_eq!(sockets(&elsewhere), SocketsAt::default());
-        assert_eq!(
-            sockets(&internet),
+        has(&asking, SocketsAt::default());
+        has(&elsewhere, SocketsAt::default());
+        has(
+            &internet,
             SocketsAt {
                 unread: true,
                 ..SocketsAt::default()
-            }
+            },
         );
         // A connection outlives the socket that accepted it.
         listening.kill().unwrap();
         listening.wait().unwrap();
-        assert_eq!(sockets(&accepted), named);
+        has(&accepted, named);
         for child in [&mut accepted, &mut asking, &mut elsewhere, &mut internet] {
             child.kill().unwrap();
             child.wait().unwrap();

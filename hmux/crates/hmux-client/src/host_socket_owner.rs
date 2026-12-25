@@ -14,8 +14,9 @@ use crate::{
 /// neither the one it listens on nor a connection that one accepted, which
 /// keeps the name. The Host has sockets that reach no session, as when it
 /// serves or asks the process sampler, and those are not the endpoint's. A
-/// socket that cannot be read, an incomplete census or an unsupported
-/// platform preserves the source. This is not a probe of provider activity.
+/// socket that cannot be read, open files that changed while they were read,
+/// an incomplete census or an unsupported platform preserves the source.
+/// This is not a probe of provider activity.
 #[must_use]
 pub fn local_host_socket_owner_absent(session: &SessionDescriptor) -> bool {
     session.endpoint.kind == EndpointKind::UnixSocket
