@@ -110,16 +110,19 @@ export async function waitForSecondaryWindowCreation<T extends CreatedSecondaryW
 	}
 }
 
-/** Reveals a helper window without letting a lost native callback block retries. */
+/** Reveals a helper window without letting a lost native callback block
+ *  retries. With `focus: false` the window is shown and the keyboard stays
+ *  where it is. */
 export async function revealSecondaryWindow(
 	window: RevealableSecondaryWindow,
+	{ focus = true }: { focus?: boolean } = {},
 ): Promise<void> {
 	let active = true;
 	const reveal = (async () => {
 		await window.show();
 		if (!active) return;
 		await window.unminimize();
-		if (!active) return;
+		if (!active || !focus) return;
 		await window.setFocus();
 	})();
 	try {

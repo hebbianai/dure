@@ -310,6 +310,9 @@ interface SecondaryWindowConfig {
   url: string;
   title: string;
   frame: SecondaryWindowFrameOptions;
+  /** Whether the window takes the keyboard, as one a person just opened does.
+   *  A window that opens by itself leaves the keyboard where it is. */
+  focus?: boolean;
 }
 
 /** Shared open-or-focus flow for single-instance secondary windows
@@ -322,6 +325,7 @@ async function revealOrCreateSecondaryWindow({
   url,
   title,
   frame,
+  focus = true,
 }: SecondaryWindowConfig): Promise<SecondaryWindowOpening> {
   // 빠른 더블클릭 방지: getByLabel~생성 사이 비동기 창에서 두 호출이 모두
   // "없음"을 보고 같은 label로 생성하면 두 번째가 거부된다. 진행 중 표시로 막는다.
@@ -331,7 +335,7 @@ async function revealOrCreateSecondaryWindow({
     const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
     const existing = await lookupSecondaryWindow(() => WebviewWindow.getByLabel(label));
     if (existing) {
-      await revealSecondaryWindow(existing);
+      await revealSecondaryWindow(existing, { focus });
       return "revealed";
     }
     const w = new WebviewWindow(label, {
@@ -341,11 +345,11 @@ async function revealOrCreateSecondaryWindow({
       ...frame,
       ...GLASS_WINDOW_NATIVE_OPTIONS,
       ...keepOnTopWindowOptions(label),
-      focus: true,
+      focus,
       backgroundThrottling: "disabled" as BackgroundThrottlingPolicy,
     });
     const created = await waitForSecondaryWindowCreation(w, () => WebviewWindow.getByLabel(label));
-    await revealSecondaryWindow(created);
+    await revealSecondaryWindow(created, { focus });
     return "created";
   } finally {
     openingSecondaryWindows.delete(label);
@@ -489,14 +493,21 @@ export async function openAgentSessionWindow(
   }
 }
 
-/** pane 분리(popout) 경량 창 — 사이드바·데스크탑 바 없이 그 데스크탑의
- *  pane들만 렌더한다(diff/소스 제어 창과 같은 bare-root 문법, 사용자 요청).
- *  label이 desktopId로 안정적이라 같은 popout을 다시 열면 기존 창을 포커스한다. */
-export async function openPopoutWindow(desktopId: string, title?: string) {
+/** The light window of a popout Space: it renders that Space's panes without
+ *  the sidebar or the Space bar, as the diff and source control windows do.
+ *  Its label is stable, so opening the same popout again brings the window
+ *  that is there forward. `focus: false` opens it without the keyboard, for a
+ *  window the person did not just ask for. */
+export async function openPopoutWindow(
+  desktopId: string,
+  title?: string,
+  { focus }: { focus?: boolean } = {},
+) {
   return openOrFocusSecondaryWindow({
     label: popoutWindowLabel(desktopId),
     url: windowRoleUrl({ kind: "popout", desktopId }),
     title: title || "Dure",
+    focus,
     frame: {
       ...POPOUT_WINDOW_GEOMETRY,
       titleBarStyle: "overlay",
