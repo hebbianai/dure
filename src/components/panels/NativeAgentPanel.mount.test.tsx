@@ -1075,7 +1075,8 @@ describe("NativeAgentPanel mount", () => {
 			}),
 		);
 
-		await act(async () => (mocks.historyProps?.onLoad as () => unknown)());
+		const onLoad = mocks.historyProps?.onLoad as (() => unknown) | undefined;
+		await act(async () => onLoad?.());
 		expect(mocks.listConversations).toHaveBeenCalledWith(
 			agent.worktreePath,
 			agent.provider,
