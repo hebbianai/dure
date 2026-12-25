@@ -37,6 +37,11 @@ describe("the personal workspace over the app's local link", () => {
 		expect(mocks.invoke).toHaveBeenCalledWith("hub_personal", { backend: HERE, operation: "status", body: {} });
 	});
 
+	it("knows which backend it asked even before the personal space opens", async () => {
+		mocks.invoke.mockRejectedValueOnce({ code: "team_unreachable" });
+		expect(await turnPersonal(true)).toEqual({ taken: false, notice: { reason: "unavailable", profile: "local" } });
+	});
+
 	it("turns it, and tells why it wasn't turned", async () => {
 		mocks.invoke.mockResolvedValueOnce({ schemaVersion: 1, personal: { on: true } });
 		expect(await turnPersonal(true)).toEqual({ taken: true });

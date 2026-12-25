@@ -205,7 +205,7 @@ pub struct AgentRuntimeStateDescriptor {
     pub input_reason: Option<hmux_session_protocol::AgentInputReason>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ProviderConversationIdentityDescriptor {
     pub session_id: String,
     pub workspace_id: String,

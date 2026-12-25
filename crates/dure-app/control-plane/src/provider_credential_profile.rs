@@ -812,12 +812,22 @@ pub(crate) fn native_provider_state_environment(
         return ProviderStateEnvironment::from_mutations(BTreeMap::new(), removals)
             .map_err(|_| ProviderCredentialProfileErrorV1::Unavailable);
     };
-    let policy = policy.ok_or(ProviderCredentialProfileErrorV1::Unavailable)?;
     if resolved.profile().provider_id != *provider_id {
         return Err(ProviderCredentialProfileErrorV1::Unavailable);
     }
-    let directory = resolved
-        .directory()
+    account_folder_environment(provider_id, resolved.directory())
+}
+
+/// The environment in which the provider uses the account kept in `folder`.
+/// It proves nothing about the login there: a launch takes it from a resolved
+/// profile.
+pub(crate) fn account_folder_environment(
+    provider_id: &ProviderIdV1,
+    folder: &Path,
+) -> Result<ProviderStateEnvironment, ProviderCredentialProfileErrorV1> {
+    let policy = provider_credential_environment_policy_v1(provider_id.as_str())
+        .ok_or(ProviderCredentialProfileErrorV1::Unavailable)?;
+    let directory = folder
         .to_str()
         .ok_or(ProviderCredentialProfileErrorV1::Unavailable)?;
     let values = if provider_id.as_str() == "codex" {

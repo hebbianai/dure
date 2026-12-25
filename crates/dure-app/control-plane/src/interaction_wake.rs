@@ -297,6 +297,7 @@ pub(crate) async fn prepare_wake_request(
             held_messages,
         },
         handoff,
+        start_wait: None,
     };
     Ok(request)
 }

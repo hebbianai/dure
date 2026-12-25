@@ -883,6 +883,77 @@ async fn a_claude_terminal_moves_only_when_no_background_session_runs_its_conver
     }
 }
 
+/// A session goes on in the account it began on after Dure switched the
+/// conversation to another one, and only that account's list shows it (#3893).
+#[tokio::test]
+async fn a_background_session_on_an_account_the_conversation_left_holds_the_move_back() {
+    let (root, _destination, mut state, launcher) = setup_provider(Vec::new(), "claude").await;
+    let left = root.path().join("accounts/claude-left");
+    fs::create_dir(&left).unwrap();
+    fs::set_permissions(&left, fs::Permissions::from_mode(0o700)).unwrap();
+    let registered = state
+        .credential_profiles
+        .register(
+            provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+                schema_version: 1,
+                provider_id: "claude".into(),
+                reference_id: "left-account".into(),
+                profile_directory_name: "claude-left".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let answers = root.path().join("left-list");
+    fs::write(&answers, background_entry("working")).unwrap();
+    background_claude(
+        root.path(),
+        &mut state,
+        &format!(
+            "case \"$CLAUDE_CONFIG_DIR\" in */claude-left) cat '{}';; *) echo '[]';; esac",
+            answers.display()
+        ),
+    );
+    // Nothing is known of the other account until a switch left it. Which login
+    // it had then may be unrecorded, or another one than its folder has now.
+    let mut switch = preview(&state, "before-the-switch").await.unwrap()["plan"].clone();
+    switch["source"]["executionProfile"] = json!({"kind": "credential_reference",
+        "reference_id": registered.reference_id, "credential_generation": null});
+    let committed = json!({"schemaVersion": 1, "intent": switch, "state": "committed",
+        "targetAuthority": null, "journalRevision": 4, "createdAtMs": 1, "updatedAtMs": 1});
+    let _: dure_app::AgentRuntimeTransitionRecordV1 =
+        serde_json::from_value(committed.clone()).unwrap();
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO agent_runtime_transitions (operation_id, idempotency_key, agent_id, state, \
+         journal_revision, record_json, created_at_ms, updated_at_ms) \
+         VALUES ('left-switch', 'left-switch', 'coordinator-1', 'committed', 4, ?1, 1, 1)",
+    )
+    .bind(committed.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+
+    let refused = preview(&state, "left-account-runs").await.unwrap_err();
+    assert_eq!(refused.code, "agent_project_move_background_session");
+    // `claude stop` finds it only in that account's folder.
+    assert_eq!(
+        refused.details.unwrap()["accountFolder"],
+        json!(left.canonicalize().unwrap())
+    );
+    fs::write(&answers, background_entry("stopped")).unwrap();
+    preview(&state, "left-account-stopped").await.unwrap();
+    // A folder that is gone lists nothing, and holds no later move back.
+    fs::write(&answers, background_entry("working")).unwrap();
+    fs::rename(&left, root.path().join("claude-left-gone")).unwrap();
+    preview(&state, "left-account-gone").await.unwrap();
+    assert!(launcher.requests().is_empty());
+}
+
 /// The person can send the conversation to the background between the preview
 /// and the stop, which then keeps the running source.
 #[tokio::test]

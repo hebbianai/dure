@@ -9,6 +9,7 @@ import {
 	pastesLines,
 	secretCardView,
 	secretValueProblem,
+	secretLabelProblem,
 	settledAnswer,
 	withinFieldBytes,
 } from "@/lib/team/askCard";
@@ -119,6 +120,12 @@ describe("the card under a question", () => {
 });
 
 describe("the card of a value an agent's command asks for (#2843)", () => {
+	it("uses the trimmed visible label and counts Unicode characters", () => {
+		expect(secretLabelProblem("   ")).toBe("empty");
+		expect(secretLabelProblem(` ${"🗝".repeat(80)} `)).toBeUndefined();
+		expect(secretLabelProblem("🗝".repeat(81))).toBe("long");
+	});
+
 	const secret: TeamAsk["response"] = {
 		kind: "secret",
 		label: "npm token",

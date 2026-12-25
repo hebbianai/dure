@@ -66,6 +66,12 @@ async fn apply_with_activation(
         return Err("agent_runtime_transition_request_invalid".into());
     }
 
+    let cause = match activation {
+        admission::TargetActivation::Recovery | admission::TargetActivation::OnNextStart => {
+            dure_app::AgentStartCauseV1::AccountRecovery
+        }
+        _ => dure_app::AgentStartCauseV1::Request,
+    };
     let (operation_id, idempotency_key) = runtime_transition_identity(attempt_id)?;
     let fingerprint = fingerprint(&body)?;
     if let Some(receipt) = state
@@ -128,7 +134,15 @@ async fn apply_with_activation(
     };
 
     state.agent_runtime_recovery_wake.notify_one();
-    drive_outcome(drive_prepared(state, transition, prepared.map(|prepared| *prepared)).await?)
+    drive_outcome(
+        drive_prepared(
+            state,
+            transition,
+            prepared.map(|prepared| *prepared),
+            Some(cause),
+        )
+        .await?,
+    )
 }
 
 pub(super) fn fingerprint(body: &AgentRuntimeTransitionApplyBodyV1) -> Result<String, String> {

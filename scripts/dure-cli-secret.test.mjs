@@ -120,6 +120,15 @@ describe("dure secret run (#2843)", () => {
     expect(output.stderr).not.toContain("tok-3141-marker");
   });
 
+  it("uses a value sent first only with the negotiated capability and exact label", async () => {
+    const capabilities = ["team.personal_secret.v1", "agent_secret.release_once.v1", "agent_secret.send_first.v1"];
+    const { call, requests } = secretRun({ capabilities, answer: () => ({ result: { value: VALUE.toString(), card: CARD } }) });
+    expect(await call(["run", "KEY=deploy key", "./deploy.sh"])).toBe(0);
+    expect(requests).toHaveLength(1);
+    expect(requests[0].requiredCapabilities).toEqual(capabilities);
+    expect(requests[0].body.run.label).toBe("deploy key");
+  });
+
   it.each([0, 3, 127])("uses one release without a success receipt on exit %i", async (exit) => {
     const capabilities = ["team.personal_secret.v1", "agent_secret.release_once.v1"];
     let bytes;

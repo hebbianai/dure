@@ -50,20 +50,27 @@ pub(crate) struct Said {
 impl Opened {
     /// The person's own words at this exact place, while the message is
     /// still present. An agent speaking on their behalf is not the person.
-    pub(crate) async fn person_message(
+    pub(crate) async fn authored_message(
         &self,
         conversation: ResourceId,
         seq: u64,
     ) -> Result<Option<Message>, PersonalError> {
         let person = self.person.clone();
-        let place = conversation.clone();
-        let message = self
-            .look(move |facts| {
-                facts
-                    .message(&place, seq)
-                    .filter(|message| message.author == person && message.deleted_at_ms.is_none())
-            })
-            .await?;
+        self.look(move |facts| {
+            facts
+                .message(&conversation, seq)
+                .filter(|message| message.author == person && message.deleted_at_ms.is_none())
+        })
+        .await
+    }
+
+    /// The person's message if it still awaits an answer.
+    pub(crate) async fn person_message(
+        &self,
+        conversation: ResourceId,
+        seq: u64,
+    ) -> Result<Option<Message>, PersonalError> {
+        let message = self.authored_message(conversation.clone(), seq).await?;
         if let Some(status) = self.reply_status(conversation).await?
             && seq <= status.answered
         {

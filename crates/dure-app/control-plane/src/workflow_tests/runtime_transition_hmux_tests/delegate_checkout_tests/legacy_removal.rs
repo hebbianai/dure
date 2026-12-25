@@ -197,7 +197,7 @@ pub(super) async fn replace_before_upgrade(
         .await
         .unwrap();
     assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(&fixture.state, transition)
+        agent_runtime_transition_apply::drive_locked(&fixture.state, transition, None)
             .await
             .unwrap(),
         agent_runtime_transition_apply::TransitionDriveOutcome::Committed(_)

@@ -592,7 +592,7 @@ async fn an_ended_chat_rebinds_after_a_limit_without_starting_or_resending() {
         .await
         .unwrap();
     assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(&reopened, transition.clone())
+        agent_runtime_transition_apply::drive_locked(&reopened, transition.clone(), None)
             .await
             .unwrap(),
         agent_runtime_transition_apply::TransitionDriveOutcome::Deferred
@@ -629,6 +629,8 @@ async fn an_ended_chat_rebinds_after_a_limit_without_starting_or_resending() {
             .execution_profile,
         record.target().unwrap().execution_profile()
     );
+    // Recovery chose the account, and the person's start is the cause.
+    assert_eq!(last_start(&reopened, &agent_id).await.0, "request");
 }
 
 #[tokio::test]
@@ -794,6 +796,8 @@ async fn queued_work_still_starts_an_ended_chat_on_the_recovered_account() {
             .unwrap();
     }
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
+    // The message let it start, and recovery started it, on another account.
+    assert_eq!(last_start(&state, &agent_id).await.0, "account_recovery");
     let inputs = runtime.commands.inputs.lock().unwrap();
     assert_eq!(inputs.len(), 1);
     assert_eq!(inputs[0].input, message.input);
@@ -837,6 +841,7 @@ async fn account_recovery_worker_starts_without_any_mounted_client() {
             .revision,
         2
     );
+    assert_eq!(last_start(&state, &agent_id).await.0, "account_recovery");
 }
 
 #[tokio::test]
@@ -1097,6 +1102,7 @@ async fn switch_to_first_account(
     )
     .await
     .unwrap();
+    assert_eq!(last_start(state, agent_id).await.0, "request");
     serde_json::to_value(&receipt).unwrap()
 }
 

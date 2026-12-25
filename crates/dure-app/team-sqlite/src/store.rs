@@ -97,6 +97,16 @@ pub struct UsedSecret {
     pub used_at_ms: i64,
 }
 
+/// This computer's private record. Never part of a shared Message.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretOffer {
+    pub label: String,
+    pub source: String,
+    pub command: Option<String>,
+    pub used_at_ms: Option<i64>,
+}
+
 enum Work {
     Serve(Box<dyn FnOnce(&mut Organization) + Send>),
     Close(oneshot::Sender<Result<(), StoreError>>),
@@ -337,6 +347,35 @@ impl TeamStore {
     pub async fn use_secret(&self, message: ResourceId, at_ms: i64) -> Result<(), StoreError> {
         self.on_connection(move |connection| {
             sql::USE_SECRET.write_one(connection, rusqlite::params![message.as_str(), at_ms])
+        })
+        .await
+    }
+
+    /// The personal card's local record, deliberately outside Message.
+    pub async fn secret_offer(
+        &self,
+        message: ResourceId,
+    ) -> Result<Option<SecretOffer>, StoreError> {
+        self.on_connection(move |connection| {
+            sql::SECRET_OFFER.one(connection, [message.as_str()], |row| {
+                row::decoded(row, "secret_offer")
+            })
+        })
+        .await
+    }
+
+    /// Spend an offer, recording what requested it in the same synced write.
+    pub async fn release_offer(
+        &self,
+        message: ResourceId,
+        at_ms: i64,
+        command: String,
+    ) -> Result<(), StoreError> {
+        self.on_connection(move |connection| {
+            sql::RELEASE_OFFER.write_one(
+                connection,
+                rusqlite::params![message.as_str(), at_ms, command],
+            )
         })
         .await
     }

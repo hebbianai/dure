@@ -260,6 +260,7 @@ async fn project_inspection(
                     state,
                     &receipt.agent_id,
                     &receipt.provider_id,
+                    &receipt.authority,
                 )
                 .await?,
             ),

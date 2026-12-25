@@ -714,7 +714,15 @@ stays at the limit until recovery or someone sends it input after the reset.
 including headless Runs after an app restart. Follow `nextCursor` with `--cursor`
 until null, keeping the same backend. `launchState` records the original launch;
 it does not prove that a process is still running. For a Run that did not launch,
-`dure runs show` names the stage and the error (`launch` in `--json`).
+`dure runs show` names the stage and the error (`launch` in `--json`). For one
+that has a runtime, `Last started` says when it was started and by what: a
+request from the app, a phone or the CLI, account recovery, a message that
+waited for it, a schedule, or Dure itself, after an update or because the process
+had stopped (`runtime.projectionContext.lastStart` in `--json`). An agent that
+last started before its backend kept this has no such line, nor does one whose
+start can't be told for sure: a terminal restarted through its host
+(`dure hmux rehost`), a Chat started again with Resume, or a start that was tried
+again or waited for an answer about its folder. A deadline starts nothing.
 
 ```sh
 dure runs show worker --json
@@ -725,7 +733,10 @@ dure runs resume worker --confirm-restart --json
 
 After a reboot, `dure resume --all --json` restores every agent whose Host is
 proven gone and lists the rest with reasons; add `--dry-run` to preview. It never
-replaces a running or unresponsive Host.
+replaces a running or unresponsive Host. A restored Claude terminal agent whose
+own records name a cron job or a pending wakeup gets one first prompt: when its
+last record is from, the cron jobs to check and the wakeup to set again. Any
+other restored agent gets no prompt.
 
 A name selects an Agent in the app's list before earlier Runs of that name. Use
 `project/name`, or the exact Agent or operation ID, when names are ambiguous. `open` places the
@@ -813,9 +824,9 @@ If one does, the move is refused with `agent_project_move_background_session`: s
 the `claude stop <id>` command the refusal gives, from another shell on the agent's computer, then
 preview again. What is typed in the agent's own terminal while Claude Code shows its agents counts as
 unsent input, which also holds the move back. Dure never stops the session itself. The list and
-the record are those of the account the agent uses now, so after an account switch, stop a background
-session of the earlier account first. When
-Claude Code can't be checked, for example with its agent view turned off, the move is refused
+the record are read for the account the agent uses now and for those Dure switched the
+conversation away from, as `claude stop` finds a session only on its own account: the command
+names that account's folder, or none for Claude Code's default one. When Claude Code can't be checked, for example with its agent view turned off, the move is refused
 too, and Chat is the way. On Windows these versions can't move a Terminal conversation yet: switch the Agent to Chat
 with `dure runtime switch <agent-id> chat` or in the app, then move it.
 

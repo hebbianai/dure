@@ -4,6 +4,7 @@ mod commit_refusal_tests;
 mod limit_stop_tests;
 mod publication_observation_tests;
 mod recorded_rehost_fixture;
+mod restore_notice_tests;
 mod resume_publication_failure_tests;
 mod target_registration_fold_tests;
 
@@ -3914,7 +3915,7 @@ async fn admitted_native_stop_retains_source_when_hmux_already_replaced_it() {
         .unwrap();
 
     let _guard = state.agent_operations.acquire(&agent_id).await;
-    let outcome = agent_runtime_transition_apply::drive_locked(&state, admitted)
+    let outcome = agent_runtime_transition_apply::drive_locked(&state, admitted, None)
         .await
         .unwrap();
     assert!(matches!(
@@ -5936,7 +5937,7 @@ async fn stop_source_retains_source_when_replacement_completes_during_stop_exact
 
     {
         let _guard = state.agent_operations.acquire(&agent_id).await;
-        let outcome = agent_runtime_transition_apply::drive_locked(&state, admitted)
+        let outcome = agent_runtime_transition_apply::drive_locked(&state, admitted, None)
             .await
             .unwrap();
         assert!(
@@ -6007,7 +6008,7 @@ async fn stop_source_retains_source_when_replacement_completes_during_stop_exact
         .unwrap();
     {
         let _guard = state.agent_operations.acquire(&agent_id).await;
-        let outcome = agent_runtime_transition_apply::drive_locked(&state, second)
+        let outcome = agent_runtime_transition_apply::drive_locked(&state, second, None)
             .await
             .unwrap();
         assert!(matches!(

@@ -413,6 +413,7 @@ async fn exact_resume_adopts_the_source_workspace_through_the_shared_acquirer() 
     let workspace = RecordingWorkspace::default();
     let launcher = FixtureStructuredLauncher::for_provider("claude");
     let execution = AgentSpawnExecution {
+        start_cause: Some(dure_app::AgentStartCauseV1::Request),
         project_root: PathBuf::from("/fixture/project"),
         project_display_name: "Dure".into(),
         workspace_acquirer: &workspace,
@@ -501,6 +502,7 @@ async fn structured_spawn_uses_one_chat_runtime_and_typed_prompt_effect() {
     let body = apply_body(&planned, "private prompt");
     let launcher = FixtureStructuredLauncher::for_provider("claude");
     let execution = AgentSpawnExecution {
+        start_cause: Some(dure_app::AgentStartCauseV1::Request),
         project_root: PathBuf::from("/fixture/project"),
         project_display_name: "Dure".into(),
         workspace_acquirer: &FIXTURE_WORKSPACE,
@@ -782,6 +784,7 @@ async fn apply_codex(
     let body = apply_body(&planned, "private prompt");
     let launcher = FixtureStructuredLauncher::for_provider("codex");
     let execution = AgentSpawnExecution {
+        start_cause: Some(dure_app::AgentStartCauseV1::Request),
         project_root: PathBuf::from("/fixture/project"),
         project_display_name: "Dure".into(),
         workspace_acquirer: &FIXTURE_WORKSPACE,
@@ -1369,6 +1372,7 @@ async fn dedicated_worktree_is_acquired_once_and_drives_the_runtime_directory() 
         uncertain: false,
     };
     let execution = AgentSpawnExecution {
+        start_cause: Some(dure_app::AgentStartCauseV1::Request),
         project_root: PathBuf::from("/fixture/project"),
         project_display_name: "Dure".into(),
         workspace_acquirer: &workspace,
@@ -1567,6 +1571,7 @@ fn execution_with_prompt_target<'a>(
     prompt_target: dure_app::AgentProviderPromptTargetV1,
 ) -> AgentSpawnExecution<'a> {
     AgentSpawnExecution {
+        start_cause: Some(dure_app::AgentStartCauseV1::Request),
         project_root: PathBuf::from("/fixture/project"),
         project_display_name: "Dure".into(),
         workspace_acquirer: &FIXTURE_WORKSPACE,
@@ -2246,6 +2251,14 @@ async fn a_binding_lost_after_launch_names_the_running_session_and_binds_it_on_r
         session_id
     );
     assert_eq!(prompt_calls.load(Ordering::SeqCst), 0);
+    // The provider runs since the first try, and the retry doesn't say that it
+    // started the Agent, or when (#3249).
+    let runtime = dure_app::native_runtime_ref(&session.session_id, &session.terminal_epoch);
+    for _ in 0..20 {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let start = store.agent_last_start(&bound.plan.agent_id, &runtime).await;
+        assert_eq!(start.unwrap(), None);
+    }
 }
 
 /// A single transient `Busy` on the checkpoint binding read after the provider
