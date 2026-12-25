@@ -1193,8 +1193,6 @@ mod tests {
         );
     }
 
-    /// #660: an alert from a computer this phone does not hold, such as one
-    /// it forgot, opens nothing and answers nothing, with or without Face ID.
     /// A message from a command on a server names its computer and its
     /// notice, and no agent: a tap on it opens the app, and no agent (#1297).
     #[test]
@@ -1209,6 +1207,8 @@ mod tests {
         );
     }
 
+    /// #660: an alert from a computer this phone does not hold, such as one
+    /// it forgot, opens nothing and answers nothing, with or without Face ID.
     #[test]
     fn an_alert_from_a_computer_that_is_not_paired_opens_and_answers_nothing() {
         let other = paired_with(&dure_hub_protocol::fingerprint::of_der(b"other"));
