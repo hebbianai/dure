@@ -158,7 +158,8 @@ pub(crate) async fn apply(
             .map_err(store_error)?;
         (admitted, Some(prepared))
     };
-    let outcome = drive_prepared(state, transition, prepared).await?;
+    let cause = Some(dure_app::AgentStartCauseV1::Request);
+    let outcome = drive_prepared(state, transition, prepared, cause).await?;
     if let TransitionDriveOutcome::SourceRetained(RetainedReason {
         code: Some(reason), ..
     }) = &outcome

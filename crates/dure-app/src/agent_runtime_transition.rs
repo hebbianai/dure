@@ -991,7 +991,7 @@ pub struct AgentRuntimeTransitionRecordV1 {
     /// one it applies, or the one a person's newer change replaces. The
     /// commit removes that row in its own transaction, and the stop reads
     /// from here alone that a change applying itself never ends work.
-    /// Stores before version 96 have none.
+    /// Stores before version 97 have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ends_at_rest: Option<crate::AgentRuntimeAtRestEndV1>,
     /// The repair that started the target again in this same journal. Backends

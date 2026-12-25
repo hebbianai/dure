@@ -123,7 +123,7 @@ async fn definitive_selected_source_refusal_is_durably_retained_once() {
         .unwrap();
 
     assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(&state, admitted)
+        agent_runtime_transition_apply::drive_locked(&state, admitted, None)
             .await
             .unwrap(),
         agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained(_)
@@ -142,7 +142,7 @@ async fn definitive_selected_source_refusal_is_durably_retained_once() {
     assert_eq!(open_count.load(Ordering::SeqCst), 0);
 
     assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(&state, retained)
+        agent_runtime_transition_apply::drive_locked(&state, retained, None)
             .await
             .unwrap(),
         agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained(_)
@@ -182,7 +182,7 @@ async fn failed_target_cleanup_refusal_stays_source_stopped_and_retryable() {
         .unwrap();
 
     assert_eq!(
-        agent_runtime_transition_apply::drive_locked(&state, stopped)
+        agent_runtime_transition_apply::drive_locked(&state, stopped, None)
             .await
             .unwrap_err(),
         "fixture_target_cleanup_incomplete"
@@ -217,7 +217,7 @@ async fn partial_source_stop_retries_without_retaining_source_or_starting_target
         assert_eq!(admitted.state, AgentRuntimeTransitionStateV1::Admitted);
         let revision = admitted.journal_revision;
         assert_eq!(
-            agent_runtime_transition_apply::drive_locked(&state, admitted)
+            agent_runtime_transition_apply::drive_locked(&state, admitted, None)
                 .await
                 .unwrap_err(),
             "fixture_selected_source_refused",

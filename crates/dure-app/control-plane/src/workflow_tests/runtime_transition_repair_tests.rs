@@ -29,7 +29,7 @@ async fn a_journal_an_older_backend_repaired_is_driven_to_its_commit() {
             .unwrap()
     };
     assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(&state, journal().await)
+        agent_runtime_transition_apply::drive_locked(&state, journal().await, None)
             .await
             .unwrap(),
         agent_runtime_transition_apply::TransitionDriveOutcome::RepairRequired
@@ -62,7 +62,7 @@ async fn a_journal_an_older_backend_repaired_is_driven_to_its_commit() {
     let stored = journal().await;
     assert_eq!(stored, repaired);
     assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(&state, stored)
+        agent_runtime_transition_apply::drive_locked(&state, stored, None)
             .await
             .unwrap(),
         agent_runtime_transition_apply::TransitionDriveOutcome::Committed(_)
@@ -118,7 +118,7 @@ async fn explicit_transition_replaces_failed_target(change_model: bool) {
         .unwrap()
         .unwrap();
     assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(&state, admitted)
+        agent_runtime_transition_apply::drive_locked(&state, admitted, None)
             .await
             .unwrap(),
         agent_runtime_transition_apply::TransitionDriveOutcome::RepairRequired
@@ -210,7 +210,7 @@ async fn explicit_transition_replaces_failed_target(change_model: bool) {
         "response replay must not launch again"
     );
     assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(&state, successor)
+        agent_runtime_transition_apply::drive_locked(&state, successor, None)
             .await
             .unwrap(),
         agent_runtime_transition_apply::TransitionDriveOutcome::Committed(_)
@@ -652,7 +652,7 @@ async fn transient_target_failure_remains_recoverable_after_control_plane_restar
         .unwrap()
         .unwrap();
     assert_eq!(
-        agent_runtime_transition_apply::drive_locked(&state, admitted)
+        agent_runtime_transition_apply::drive_locked(&state, admitted, None)
             .await
             .unwrap_err(),
         "fixture_target_start_failed"
@@ -737,7 +737,7 @@ async fn native_failure_after_structured_retirement_moves_the_returned_tombstone
         .unwrap()
         .unwrap();
     assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(&state, admitted)
+        agent_runtime_transition_apply::drive_locked(&state, admitted, None)
             .await
             .unwrap(),
         agent_runtime_transition_apply::TransitionDriveOutcome::RepairRequired
@@ -900,7 +900,7 @@ async fn replacement_fences_the_exact_failed_operation_at_an_unchanged_selection
         .unwrap()
         .unwrap();
     assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(&state, admitted)
+        agent_runtime_transition_apply::drive_locked(&state, admitted, None)
             .await
             .unwrap(),
         agent_runtime_transition_apply::TransitionDriveOutcome::RepairRequired

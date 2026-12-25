@@ -452,6 +452,7 @@ pub(crate) async fn start(
         authority,
         apply,
         crate::folder_questions::UntrustedFolder::Ask,
+        dure_app::AgentStartCauseV1::Request,
     )
     .await?;
     let mut result = applied;

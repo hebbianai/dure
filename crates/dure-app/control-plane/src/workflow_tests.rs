@@ -145,6 +145,38 @@ mod terminal_inbox_tests;
 mod work_claim_tests;
 mod worktree_trust;
 
+/// A start as a person's request makes it, launching also in a folder its
+/// provider doesn't trust.
+async fn apply_agent_spawn(
+    state: &ServiceState,
+    authority: &BackendRequestAuthority,
+    body: agent_spawn_apply::AgentSpawnApplyBody,
+) -> Result<Value, BackendDispatchError> {
+    let cause = dure_app::AgentStartCauseV1::Request;
+    apply_agent_spawn_in(state, authority, body, UntrustedFolder::Launch, cause).await
+}
+
+/// What the backend answers for the start of the runtime the Agent is on
+/// (#3249): its cause and its time. It is written beside the start, so this
+/// waits for it.
+async fn last_start(state: &ServiceState, agent_id: &AgentIdV1) -> (String, i64) {
+    let read = async || {
+        let observed = agent_runtime_projection::read_from(&state.store, agent_id).await;
+        let Ok(agent_runtime_projection::AgentRuntimeObservedV1::Stable { authority, .. }) =
+            observed
+        else {
+            return None;
+        };
+        agent_last_start::read(&state.store, agent_id, &authority).await
+    };
+    eventually(async || read().await.is_some())
+        .await
+        .expect("nothing says what started the Agent");
+    let start = serde_json::to_value(read().await.unwrap()).unwrap();
+    let cause = start["cause"].as_str().unwrap().to_owned();
+    (cause, start["atMs"].as_i64().unwrap())
+}
+
 #[derive(Clone)]
 enum LaunchOutcome {
     Succeed,
@@ -4518,7 +4550,9 @@ async fn native_transition_refreshes_quiescence_after_an_idle_redraw_refuses_sto
         .await
         .unwrap();
 
-    let drive_error = match agent_runtime_transition_apply::drive_locked(&state, transition).await {
+    let drive_error = match agent_runtime_transition_apply::drive_locked(&state, transition, None)
+        .await
+    {
         Ok(_) => panic!("the absent structured target must leave the stopped transition pending"),
         Err(error) => error,
     };
@@ -4733,7 +4767,7 @@ async fn native_transition_same_quiescence_refusal_is_not_replayed() {
         .await
         .unwrap();
 
-    let outcome = agent_runtime_transition_apply::drive_locked(&state, transition)
+    let outcome = agent_runtime_transition_apply::drive_locked(&state, transition, None)
         .await
         .unwrap();
     assert!(matches!(
@@ -4850,7 +4884,7 @@ async fn native_transition_same_quiescence_refusal_is_not_replayed() {
         .unwrap();
     state.structured_runtimes = Arc::new(runtimes);
     let discard_result =
-        agent_runtime_transition_apply::drive_locked(&state, discard_transition).await;
+        agent_runtime_transition_apply::drive_locked(&state, discard_transition, None).await;
     assert!(
         hmux_runtime.with_extension("discard-stop-count").exists(),
         "explicit discard must reach the exact Hmux stop boundary"

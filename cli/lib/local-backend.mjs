@@ -5,7 +5,6 @@ import {
   closeSync,
   constants as fsConstants,
   fsyncSync,
-  existsSync,
   lstatSync,
   linkSync,
   mkdirSync,
@@ -67,11 +66,10 @@ import {
 } from "./local-backend-profile.mjs";
 import { readOwnerFile } from "./owner-file-read.mjs";
 import {
+  ALREADY_RUNNING,
   SERVICE_ANSWER_MS,
-  SERVICE_POLL_MS,
   startedProcess,
   untilServiceReady,
-  wait,
 } from "./local-backend-service-wait.mjs";
 import {
   activateStagedTarget,
@@ -79,9 +77,10 @@ import {
   descriptorRecordsInstallation,
   descriptorRecordsPayload,
   ensureLocalBackendReplacementIntent,
+  generationState,
   replacementIntentForDescriptor,
 } from "./local-backend-replacement.mjs";
-import { predatesWaitReport, RELEASE_AND_WAIT } from "./backend-release.mjs";
+import { untilTakenOver, waitsForACli } from "./local-backend-take-over.mjs";
 import { currentChannelLauncher } from "./runtime-diagnostics.mjs";
 
 const DESCRIPTOR_FILE = "control-plane.json";
@@ -621,7 +620,7 @@ export function resolveHmuxToolchainIdentity(environment) {
   };
 }
 
-async function pingObservation(descriptor) {
+async function pingObservation(descriptor, deadlineMs = SERVICE_ANSWER_MS) {
   try {
     const response = await performBackendProfileRequest(
       profileForDescriptor(descriptor, []),
@@ -629,7 +628,7 @@ async function pingObservation(descriptor) {
         body: { schemaVersion: 1 },
         operation: "backend.ping",
       },
-      { deadlineMs: SERVICE_ANSWER_MS },
+      { deadlineMs },
     );
     return response.backend;
   } catch {
@@ -779,15 +778,28 @@ function waitForCurrentService(
   });
 }
 
+// How a join fails while the owner is only slow to take it.
+const NO_ANSWER_YET = new Set(["backend_transport_unavailable", "backend_transport_timeout"]);
+
 // An owner that does not answer restarts from the installation it records, at
 // its generation, whichever bundle this CLI comes from: many releases share a
-// build, so this CLI's own may be older than the owner's (#1724). The control
-// plane refuses a generation whose process still holds its lock, so an owner
-// that is only slow is joined once it answers, never replaced.
-async function restartRecordedService(descriptor, root, options) {
-  const { claudeRuntime, controlPlaneIdentity, environment } = options;
+// build, so this CLI's own may be older than the owner's (#1724). An owner
+// whose process holds its generation's lock is only slow: a busy computer's
+// backend refuses connections while its queue is full (#3957). It is joined
+// once it answers, never replaced, and nothing is started beside it. The
+// control plane checks the lock again, for a start that this probe missed.
+// `answered`: it did just now, so it runs.
+async function recoverRecordedService(descriptor, root, options) {
+  const { answered, claudeRuntime, controlPlaneIdentity, environment } = options;
   const recorded = observeRecordedInstallation(descriptor, environment);
-  const started = startService({
+  const holdsItsLock = () => generationState({
+    executable: controlPlaneIdentity.executablePath,
+    root,
+    generation: descriptor.generation,
+    environment,
+  }) === "running";
+  const runs = answered || holdsItsLock();
+  const started = runs ? ALREADY_RUNNING : startService({
     activationSourceGeneration: descriptor.activationSourceGeneration,
     claudeRuntime: claudeRuntimeForControlPlane({
       controlPlaneIdentity: recorded.controlPlaneIdentity,
@@ -802,21 +814,26 @@ async function restartRecordedService(descriptor, root, options) {
     launchReason: "restart_unreachable",
     root,
   });
-  const restarted = await untilServiceReady(started, async () => {
+  const restarted = await untilServiceReady(started, async (remainingMs) => {
     const current = readDescriptor(root);
-    if (current?.generation !== descriptor.generation || !(await pingObservation(current))) {
-      return null;
-    }
+    if (current?.generation !== descriptor.generation) return null;
+    // A slow owner that accepted a request gets the time that is left for it.
+    if (!(await pingObservation(current, runs ? remainingMs() : undefined))) return null;
     try {
-      return await joinCompatibleService(current, root, environment);
+      return await joinCompatibleService(current, root, environment, { deadlineMs: remainingMs() });
     } catch (error) {
+      if (NO_ANSWER_YET.has(error?.code)) return null;
       // A restarted service binds the generation's socket before it publishes
       // its descriptor, so a join may have checked the stopped one's.
       if (isDeepStrictEqual(readDescriptor(root), current)) throw error;
       return null;
     }
   });
-  if (!restarted) fail("recovering");
+  if (!restarted) {
+    fail("recovering", {
+      ownerRunning: readDescriptor(root)?.generation === descriptor.generation && holdsItsLock(),
+    });
+  }
   return restarted;
 }
 
@@ -880,53 +897,6 @@ async function activateStagedService(
   return activated;
 }
 
-/** How long an activation waits until the service it activated takes changes.
- * A replaced one usually stops within seconds. */
-const TAKE_OVER_TIMEOUT_MS = 15_000;
-
-function askWhetherItWaits(descriptor) {
-  return performBackendProfileRequest(profileForDescriptor(descriptor, []), RELEASE_AND_WAIT, { deadlineMs: SERVICE_ANSWER_MS });
-}
-
-// Returns once the service of `descriptor` takes changes: it finishes its
-// replacement by itself, and answers without authority whether it still waits.
-async function untilTakenOver(descriptor) {
-  const deadline = Date.now() + TAKE_OVER_TIMEOUT_MS;
-  let waits = false;
-  do {
-    try {
-      const { result } = await askWhetherItWaits(descriptor);
-      if (result?.waitsForPrevious === null) return;
-      waits = Boolean(result?.waitsForPrevious);
-      // It waited so long already that a few seconds more change nothing.
-      if (result?.waitsForPrevious?.long) break;
-    } catch (error) {
-      if (!(error instanceof BackendTransportError)) throw error;
-      // `waitsForACli` already told one that still waits.
-      if (predatesWaitReport(error)) return;
-      // It may be busy or only slow. Nothing it didn't say blames the older one.
-      waits = false;
-    }
-    await wait(SERVICE_POLL_MS);
-  } while (Date.now() < deadline);
-  fail("recovering", { previousRunning: waits });
-}
-
-// Whether the service waits for a CLI to finish the update that put it in its
-// place, as one of 0.2.147 and older does while that update's intent is there.
-// No CLI does that any more, so this one's own service takes its place, and
-// finishes both.
-async function waitsForACli(descriptor, root) {
-  const source = descriptor.activationSourceGeneration;
-  if (!source || !existsSync(join(root, "backend", "replacement-intents", `${source}.json`))) return false;
-  try {
-    await askWhetherItWaits(descriptor);
-    return false;
-  } catch (error) {
-    return predatesWaitReport(error);
-  }
-}
-
 // Re-read the on-disk descriptor and require it to still equal the one this
 // replacement decision was based on before recording a replacement intent;
 // a concurrent descriptor change fails instead of replacing the wrong service.
@@ -980,17 +950,18 @@ function observeRecordedInstallation(descriptor, environment) {
 }
 
 // The profile of a compatible owner, which may serve only part of what this
-// client knows (servedProfile); `required` is what the join needs of it.
+// client knows (servedProfile); `required` is what the join needs of it, and
+// `deadlineMs` how long it has to answer, the profile's own when not given.
 // Connection does not activate the caller's payload; an owner that refuses the
 // ping while busy answered, so it is asked again. Explicit updates and
 // unavailable-service recovery retain the exact lifecycle contract below.
-async function joinCompatibleService(descriptor, root, environment, required = []) {
+async function joinCompatibleService(descriptor, root, environment, { required = [], deadlineMs } = {}) {
   if (parseLocalExecutableIdentity(descriptor.controlPlaneIdentity) === null) {
     fail("cli_update_required");
   }
   const { hmuxIdentity } = observeRecordedInstallation(descriptor, environment);
   const response = await requestPastAdmission(() => performBackendProfileRequest(
-    profileForDescriptor(descriptor, required), { body: { schemaVersion: 1 }, operation: "backend.ping" }));
+    profileForDescriptor(descriptor, required), { body: { schemaVersion: 1 }, operation: "backend.ping" }, { deadlineMs }));
   if (response.result?.schemaVersion !== 1 || response.result.status !== "ready") {
     fail("local_backend_unavailable");
   }
@@ -1013,7 +984,7 @@ const OUTGROWN_HANDSHAKES = new Set([
 
 async function joinNewerService(descriptor, root, { cliScriptPath, environment }) {
   try {
-    return await joinCompatibleService(descriptor, root, environment, LOCAL_CAPABILITIES);
+    return await joinCompatibleService(descriptor, root, environment, { required: LOCAL_CAPABILITIES });
   } catch (error) {
     if (!(error instanceof BackendTransportError) || !OUTGROWN_HANDSHAKES.has(error.code)) throw error;
     fail("cli_older_than_backend", {
@@ -1072,8 +1043,23 @@ async function ensureService(options) {
   });
   if (existingDescriptor) {
     const observation = await pingObservation(existingDescriptor);
-    if (reuseCompatible && observation) {
-      return joinCompatibleService(existingDescriptor, root, options.environment);
+    // An owner of this build that does not answer restarts where it is
+    // installed; only an activation puts another installation in its place,
+    // and only once that owner's process is gone (activateStagedService).
+    if (
+      reuseCompatible ||
+      (!observation &&
+        currentServiceAuthority(
+          existingDescriptor,
+          { capabilities: LOCAL_CAPABILITIES },
+          controlPlaneIdentity,
+          hmuxIdentity,
+          { running: false },
+        ))
+    ) {
+      return recoverRecordedService(existingDescriptor, root, {
+        answered: Boolean(observation), claudeRuntime, controlPlaneIdentity, environment: options.environment,
+      });
     }
     // Activation selects the complete immutable installation. Its sibling CLI
     // launches connectors, so an identical binary in another bundle is not the
@@ -1088,24 +1074,6 @@ async function ensureService(options) {
       )
     ) {
       return profileForDescriptor(existingDescriptor);
-    }
-    // An owner of this build that does not answer restarts where it is
-    // installed; only an activation puts another installation in its place,
-    // and only once that owner's process is gone (activateStagedService).
-    if (
-      !observation &&
-      (reuseCompatible ||
-        currentServiceAuthority(
-          existingDescriptor,
-          { capabilities: LOCAL_CAPABILITIES },
-          controlPlaneIdentity,
-          hmuxIdentity,
-          { running: false },
-        ))
-    ) {
-      return restartRecordedService(existingDescriptor, root, {
-        claudeRuntime, controlPlaneIdentity, environment: options.environment,
-      });
     }
     const replacementIntent = guardedReplacementIntent({
       root,

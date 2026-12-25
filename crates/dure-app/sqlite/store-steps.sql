@@ -2430,6 +2430,14 @@ CREATE TABLE IF NOT EXISTS agent_start_names (
 -- step 94 -> 95 (oldest reader 53, oldest writer 53)
 
 -- step 95 -> 96 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS agent_last_starts (
+    agent_id TEXT PRIMARY KEY NOT NULL,
+    runtime_ref TEXT NOT NULL,
+    cause TEXT NOT NULL,
+    started_at_ms INTEGER NOT NULL CHECK (started_at_ms >= 0)
+);
+
+-- step 96 -> 97 (oldest reader 53, oldest writer 53)
 CREATE TABLE IF NOT EXISTS agent_runtime_at_rest_changes (
     agent_id TEXT PRIMARY KEY NOT NULL,
     change_id TEXT NOT NULL,

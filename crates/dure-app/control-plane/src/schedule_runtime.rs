@@ -2,10 +2,10 @@ use std::sync::Arc;
 
 use dure_app::{
     AGENT_SPAWN_SCHEMA_VERSION_V1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1,
-    AgentSpawnPromptDigestV1, AgentSpawnStageV1, OperationIdV1, ProviderLaunchPermissionOverrideV1,
-    SCHEDULE_SCHEMA_VERSION_V1, ScheduleDeleteRequestV1, ScheduleIdV1, ScheduleOccurrenceRecordV2,
-    SchedulePutRequestV1, ScheduleRecordV1, ScheduleRunTemplateV1, ScheduleTargetV1,
-    ScheduleWorkspacePolicyV1,
+    AgentSpawnPromptDigestV1, AgentSpawnStageV1, AgentStartCauseV1, OperationIdV1,
+    ProviderLaunchPermissionOverrideV1, SCHEDULE_SCHEMA_VERSION_V1, ScheduleDeleteRequestV1,
+    ScheduleIdV1, ScheduleOccurrenceRecordV2, SchedulePutRequestV1, ScheduleRecordV1,
+    ScheduleRunTemplateV1, ScheduleTargetV1, ScheduleTriggerV1, ScheduleWorkspacePolicyV1,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -621,14 +621,18 @@ async fn start_agent(
         "permissionOverride": permission_override,
         "promptDigest": AgentSpawnPromptDigestV1::sha256(&template.prompt),
     });
+    let cause = match occurrence.trigger {
+        ScheduleTriggerV1::Scheduled { .. } => AgentStartCauseV1::Schedule,
+        ScheduleTriggerV1::Manual => AgentStartCauseV1::Request,
+    };
     // Once bound, its start's own record says where it stands, also after its
     // account or project is gone.
     let bound = occurrence.operation_id.clone().map(OperationIdV1::new);
     let outcome = match bound {
         Some(Ok(operation_id)) => {
-            go_on_with_occurrence(state, authority, operation_id, template.prompt).await
+            go_on_with_occurrence(state, authority, operation_id, template.prompt, cause).await
         }
-        _ => spawn_occurrence(state, authority, preview_body, template.prompt).await,
+        _ => spawn_occurrence(state, authority, preview_body, template.prompt, cause).await,
     };
 
     let completed_at_ms = || now_ms().unwrap_or(observed_at_ms);
@@ -679,6 +683,7 @@ async fn spawn_occurrence(
     authority: BackendRequestAuthority,
     preview_body: Value,
     prompt: String,
+    cause: AgentStartCauseV1,
 ) -> Result<Option<OperationIdV1>, (Option<OperationIdV1>, String)> {
     let preview = preview_agent_spawn(state, &authority, &preview_body)
         .await
@@ -701,7 +706,7 @@ async fn spawn_occurrence(
                 "schedule_spawn_binding_failed".into(),
             )
         })?;
-    go_on_with_occurrence(state, authority, operation_id, prompt).await
+    go_on_with_occurrence(state, authority, operation_id, prompt, cause).await
 }
 
 /// The same for one whose start is recorded.
@@ -710,6 +715,7 @@ async fn go_on_with_occurrence(
     authority: BackendRequestAuthority,
     operation_id: OperationIdV1,
     prompt: String,
+    cause: AgentStartCauseV1,
 ) -> Result<Option<OperationIdV1>, (Option<OperationIdV1>, String)> {
     let failed = |code: String| (Some(operation_id.clone()), code);
     let (question, receipt) = folder_questions::standing(state, &operation_id)
@@ -765,6 +771,7 @@ async fn go_on_with_occurrence(
             prompt: Some(prompt),
         },
         UntrustedFolder::Decided(hold),
+        cause,
     )
     .await;
     let applied = match applied {

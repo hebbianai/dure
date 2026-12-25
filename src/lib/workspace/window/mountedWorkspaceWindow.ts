@@ -184,6 +184,20 @@ export async function resolveMountedWorkspaceWindow(
 	return candidates[0].mount!;
 }
 
+/** How long a pane move lets the windows take: a window it has just opened to
+ * show its Space, and every window to answer. A window that is still loading
+ * its page hears a question only once it listens, and a move asks every window
+ * where a Space and a pane are shown. With half a second, a move made while
+ * another window loaded failed, and a "Return" then left its pane in a Space
+ * no window shows (#3635). */
+export const LOADING_WINDOW_WAIT_MS = 30_000;
+
+/** What is left of a limit for the windows. A question gets half a second at
+ * the least. */
+export function windowWaitLeft(deadline: number) {
+	return Math.max(500, deadline - Date.now());
+}
+
 /** Await observable frontend readiness before any transfer mutation. Repeated
  * samples are reads; an unanswered/new native window never authorizes a move.
  * `waitMs` is how long the caller lets an open window take; the wait ends at
@@ -237,12 +251,21 @@ export function revalidateMountedWorkspaceWindow(
 }
 
 /** A cold normal Space uses WorkspaceDeck's existing admission policy. Read
- * every window again afterward; prewarming never resolves a missing peer. */
+ * every window again afterward; prewarming never resolves a missing peer.
+ * `waitMs` is how long the caller lets the windows take to answer, over both
+ * reads; warming a cold Space has its own five seconds between them. */
 export async function resolveReadyWorkspaceWindow(
 	desktopId: string,
+	waitMs: number,
 ): Promise<MountedWorkspaceWindow> {
+	const deadline = Date.now() + waitMs;
 	try {
-		return await resolveMountedWorkspaceWindow(desktopId);
+		return await resolveMountedWorkspaceWindow(
+			desktopId,
+			undefined,
+			undefined,
+			waitMs,
+		);
 	} catch (error) {
 		if (!(error instanceof PaneCommandError) || error.code !== "pane_not_found")
 			throw error;
@@ -265,6 +288,11 @@ export async function resolveReadyWorkspaceWindow(
 				},
 			);
 		await waitForMountedWorkspaceWindow(desktopId, label);
-		return resolveMountedWorkspaceWindow(desktopId);
+		return resolveMountedWorkspaceWindow(
+			desktopId,
+			undefined,
+			undefined,
+			windowWaitLeft(deadline),
+		);
 	}
 }

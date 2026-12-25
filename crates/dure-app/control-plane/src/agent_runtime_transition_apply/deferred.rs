@@ -1,6 +1,6 @@
 //! Headless entry points reuse transition admission, fenced stop, and recovery.
 use super::*;
-use dure_app::{AgentQueuedTurnStore, AgentRuntimeTransitionWakeRequestV1};
+use dure_app::{AgentQueuedTurnStore, AgentRuntimeTransitionWakeRequestV1, AgentStartCauseV1};
 
 pub(crate) mod idle;
 mod idle_policy;
@@ -117,15 +117,17 @@ pub(crate) async fn hibernate(
     body: HibernateBodyV1,
 ) -> Result<AgentRuntimeProjectionInspectObservationV1, crate::BackendDispatchError> {
     let _guard = state.agent_operations.acquire(&body.agent_id).await;
-    hibernate_locked(state, attempt_id, body).await
+    hibernate_locked(state, attempt_id, body, AgentStartCauseV1::Request).await
 }
 
 /// [`hibernate`], for a caller that holds the Agent's operation lock from
-/// its own check on: a Chat's move to this build (#2553).
+/// its own check on: a Chat's move to this build (#2553). `cause` is what
+/// starts the Agent when it wakes after its stop.
 pub(crate) async fn hibernate_locked(
     state: &ServiceState,
     attempt_id: &str,
     body: HibernateBodyV1,
+    cause: AgentStartCauseV1,
 ) -> Result<AgentRuntimeProjectionInspectObservationV1, crate::BackendDispatchError> {
     if body.schema_version != AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1
         || body.expected_source_revision < 1
@@ -288,7 +290,13 @@ pub(crate) async fn hibernate_locked(
     state.agent_runtime_recovery_wake.notify_one();
     // A stop that woke its runtime goes on to start it here, as recovery
     // would after a restart.
-    let outcome = drive_prepared(state, *transition, prepared.map(|prepared| *prepared)).await?;
+    let outcome = drive_prepared(
+        state,
+        *transition,
+        prepared.map(|prepared| *prepared),
+        Some(cause),
+    )
+    .await?;
     hibernate_answer(body.wake_after_stop, outcome)?;
     inspect_projection_locked(state, body.agent_id)
         .await
@@ -385,7 +393,7 @@ pub(crate) async fn wake(
     .await?;
     if let AgentRuntimeTransitionEffectAuthorizationV1::Authorized(transition) = authorization {
         state.agent_runtime_recovery_wake.notify_one();
-        drive_outcome(drive_locked(state, transition).await?)?;
+        drive_outcome(drive_locked(state, transition, Some(AgentStartCauseV1::Request)).await?)?;
     }
     inspect_projection_locked(state, body.agent_id)
         .await
@@ -398,13 +406,15 @@ pub(crate) async fn wake(
 /// once its provider runs again: whoever queued it, such as `dure send`
 /// through the app, the composer or a Message the backend writes, like a
 /// child's result (#2071). Any other transition is returned as it is; a
-/// dormant runtime nobody gave input to stays asleep.
+/// dormant runtime nobody gave input to stays asleep. The cause says that the
+/// input starts the Agent.
 pub(crate) async fn wake_for_queued_input(
     state: &ServiceState,
     transition: AgentRuntimeTransitionRecordV1,
-) -> Result<AgentRuntimeTransitionRecordV1, crate::BackendDispatchError> {
+) -> Result<(AgentRuntimeTransitionRecordV1, Option<AgentStartCauseV1>), crate::BackendDispatchError>
+{
     let Some(conversation) = transition.dormant_conversation() else {
-        return Ok(transition);
+        return Ok((transition, None));
     };
     if !state
         .store
@@ -412,7 +422,7 @@ pub(crate) async fn wake_for_queued_input(
         .await
         .map_err(store_error)?
     {
-        return Ok(transition);
+        return Ok((transition, None));
     }
     // One wake for each sleep: a retry after a lost answer replays it.
     let (wake_operation_id, _) = runtime_operation_identity(
@@ -430,7 +440,7 @@ pub(crate) async fn wake_for_queued_input(
         wake_operation_id,
     )
     .await?;
-    Ok(woken)
+    Ok((woken, Some(AgentStartCauseV1::Message)))
 }
 
 /// Records in `current`'s journal, at `expected_journal_revision`, that

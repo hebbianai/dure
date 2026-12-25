@@ -42,6 +42,8 @@ mod recovery;
 mod remote_message_notices;
 #[path = "tool_call_input_tests.rs"]
 mod tool_call_input;
+#[path = "agent_unread_message_tests.rs"]
+mod unread_message;
 #[path = "write_receipt_tests.rs"]
 mod write_receipts;
 

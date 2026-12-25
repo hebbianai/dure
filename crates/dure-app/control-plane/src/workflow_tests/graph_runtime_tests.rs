@@ -257,7 +257,7 @@ async fn workflow_graph_reopened_started_command_is_uncertain_and_never_replayed
     assert!(!root.path().join("must-not-repeat").exists());
 }
 
-async fn admit_agent_graph(state: &ServiceState, directory: &Path) -> String {
+fn agent_graph_draft(directory: &Path) -> Value {
     let mut draft = graph_draft();
     draft["definition"]["nodes"][0] = json!({"nodeId": "collect", "name": "Review", "action": {"actionId": "agent", "version": 1}, "inputs": {
         "projectId": {"kind": "literal", "value": "project-1"}, "providerId": {"kind": "literal", "value": "codex"},
@@ -266,6 +266,11 @@ async fn admit_agent_graph(state: &ServiceState, directory: &Path) -> String {
     draft["definition"]["nodes"][1]["inputs"]["stdin"]["field"] = json!("resultMarkdown");
     draft["definition"]["nodes"][1]["inputs"]["directory"] =
         json!({"kind": "literal", "value": directory});
+    draft
+}
+
+async fn admit_agent_graph(state: &ServiceState, directory: &Path) -> String {
+    let draft = agent_graph_draft(directory);
     invoke_orchestration(state, "put", "workflow.graph.put", draft).await;
     let run = invoke_orchestration(state, "run", "workflow.graph.run_once", json!({"schemaVersion": 1, "workflowId": "daily-review", "expectedRevision": 1, "idempotencyKey": "agent-run"})).await;
     run["receipt"]["run"]["runId"].as_str().unwrap().into()
@@ -338,6 +343,41 @@ async fn complete_agent_graph(
         panic!("downstream command missing")
     };
     assert_eq!(outputs["stdout"], "Actual agent report.");
+}
+
+/// The same workflow, started by its schedule and by a person (#3249).
+#[tokio::test]
+async fn an_agent_a_workflow_starts_names_the_schedule_or_the_request() {
+    for cause in ["schedule", "request"] {
+        let (root, mut state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+        make_fixture_mutation_authority(&mut state);
+        schedule_runtime_tests::prepare_project(&root, &state).await;
+        let id = if cause == "schedule" {
+            let mut draft = agent_graph_draft(root.path());
+            draft["trigger"] =
+                json!({"kind": "schedule", "expression": "* * * * *", "timezone": "UTC"});
+            invoke_orchestration(&state, "put", "workflow.graph.put", draft).await;
+            invoke_orchestration(&state, "activate", "workflow.graph.activate", json!({"schemaVersion": 1, "workflowId": "daily-review", "expectedRevision": 1, "idempotencyKey": "activate-1"})).await;
+            crate::workflow_graph::runtime::admit_schedules(&state, now_ms().unwrap())
+                .await
+                .unwrap();
+            let runs = state.store.workflow_runs(Some("daily-review"), false).await;
+            runs.unwrap()[0].run_id.as_str().to_owned()
+        } else {
+            admit_agent_graph(&state, root.path()).await
+        };
+        crate::workflow_graph::runtime::advance(&state, &id, "executor")
+            .await
+            .unwrap();
+        let run = state.store.workflow_run(&id).await.unwrap().unwrap().0;
+        let spawn = state
+            .store
+            .agent_spawn_receipt_by_idempotency_key(run.tasks[0].dispatch_id.as_str())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(last_start(&state, &spawn.plan.agent_id).await.0, cause);
+    }
 }
 
 #[tokio::test]

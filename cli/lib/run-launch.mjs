@@ -3,6 +3,7 @@
 import { collectAgentSpawnQuery, plannedStages } from "./agent-spawn-query.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { unfinishedLaunch } from "./run-children.mjs";
+import { ageAgo } from "./phrases.mjs";
 import { runReceiptSummary } from "./run-presentation.mjs";
 import { folderTrustStanding } from "./run-startup-gate.mjs";
 
@@ -59,6 +60,25 @@ export function noRuntimeReason({ run, backendId }) {
   return launch
     ? `${none} Its launch stopped (${run.launchState}) before it recorded one; ${show} names the stage and the error.`
     : `${none} Its launch succeeded, so it may run on another backend: select that one with --backend.`;
+}
+
+const STARTED_BY = {
+  request: "a request from the app, a phone or the CLI",
+  account_recovery: "account recovery",
+  message: "a message that waited for it",
+  schedule: "a schedule",
+  update: "Dure, to move it to an updated version",
+  unexpected_stop: "Dure, because its process had stopped",
+};
+
+/** The line `dure runs show` prints for what last started the Agent, and when.
+ * None where its backend recorded no such start, or names a cause that this
+ * CLI doesn't know. */
+export function formatLastStart(runtime, nowMs) {
+  const { cause = "", atMs } = runtime?.projectionContext?.lastStart ?? {};
+  const at = new Date(Number.isSafeInteger(atMs) ? atMs : Number.NaN);
+  if (!Object.hasOwn(STARTED_BY, cause) || Number.isNaN(at.getTime())) return [];
+  return [`Last started: ${ageAgo(nowMs - atMs)} (${at.toISOString()}), by ${STARTED_BY[cause]}`];
 }
 
 /** The lines `dure runs show` prints for collectRunLaunch's facts, if any. */
