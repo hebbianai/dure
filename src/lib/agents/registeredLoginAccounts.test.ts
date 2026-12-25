@@ -78,6 +78,19 @@ describe("accountOfLoginId (#3901)", () => {
 		expect(accountOfLoginId([work, listedByFolder], "claude-work")).toBe(listedByFolder);
 	});
 
+	it("matches the folder's whole name only: a near miss names no account", () => {
+		for (const near of ["claude-wor", "claude-work2", "Claude-Work", "work", "accounts/claude-work", "Work"]) {
+			expect(accountOfLoginId([work, spare], near)).toBeUndefined();
+		}
+	});
+
+	it("names neither of two accounts whose folders have one name in different places", () => {
+		const elsewhere = { id: "acc-3", name: "Old work", dir: "/backup/accounts/claude-work" };
+		expect(accountOfLoginId([work, elsewhere], "claude-work")).toBeUndefined();
+		// Each is still found by its own ID.
+		expect(accountOfLoginId([work, elsewhere], "acc-3")).toBe(elsewhere);
+	});
+
 	it("finds none by folder among accounts given without theirs", () => {
 		expect(accountOfLoginId([{ id: "acc-1", name: "Work" }], "claude-work")).toBeUndefined();
 	});

@@ -43,6 +43,7 @@ import { pendingApproval } from "@/lib/agents/approvalRequest";
 import { pendingQuestion } from "@/lib/agents/questionRequest";
 import { hostWaitOf } from "@/lib/agents/inputReason";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
+import { agentLoginBackendProfileId } from "@/lib/agents/agentAccountChoices";
 import { agentAccountName } from "@/lib/agents/agentLaunchCredential";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentResultRead } from "@/lib/agents/agentReadMarks";
@@ -194,6 +195,21 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 		[recoveryWaits, recoveryLimits, switchingAccount, recoveryHeld, recoveryKept, accounts],
 	);
 
+	/** The session's account line. A remote backend's logins are not this
+	 * computer's to name: the line keeps such a login's ID. */
+	const accountOf = useMemo(
+		() => (agent: Agent) =>
+			sessionAccountSummary(
+				agent,
+				accounts,
+				agentLoginBackendProfileId(
+					agent,
+					projectIndexFor(projects).byId.get(agent.projectId),
+				) !== undefined,
+			),
+		[accounts, projects],
+	);
+
 	/** How far the person has read the agent's turns, once its backend's
 	 * marks are known here and its runtime names its turn count. */
 	const readOf = useMemo(
@@ -269,12 +285,12 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 					...recoveryOf(agent),
 					...readOf(agent),
 					hostWait: hostWaitOf(runtimeStates[agent.sessionId]),
-				}, sessionAccountSummary(agent, accounts), agentRelation(relations, shells, agent.id)),
+				}, accountOf(agent), agentRelation(relations, shells, agent.id)),
 			};
 		});
 		// `titleRevision` is not read; it is what makes a newly published live
 		// title re-run this and reach the phone.
-	}, [agents, accounts, projects, spaces, branchOf, sessionTitle, conversationIndex, titleRevision, sshHosts, displayStates, activity, sessionActivity, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder, pinOf]);
+	}, [agents, accountOf, projects, spaces, branchOf, sessionTitle, conversationIndex, titleRevision, sshHosts, displayStates, activity, sessionActivity, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder, pinOf]);
 
 	// 브랜치는 space 자체의 값이 아니라 그 space 가 붙어 있는 에이전트의 값이라,
 	// 표를 만들기 직전에 얹는다.
@@ -297,11 +313,11 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 					...(agent && recoveryOf(agent)),
 					...(agent && readOf(agent)),
 					hostWait: agent && hostWaitOf(runtimeStates[agent.sessionId]),
-				}, agent && sessionAccountSummary(agent, accounts),
+				}, agent && accountOf(agent),
 				agent && agentRelation(relations, shells, agent.id)),
 			};
 		}),
-		[spaces, agents, accounts, branchOf, pinnedPanes, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder, pinOf],
+		[spaces, agents, accountOf, branchOf, pinnedPanes, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder, pinOf],
 	);
 
 	useEffect(() => {

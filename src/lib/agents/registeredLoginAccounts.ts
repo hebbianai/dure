@@ -58,17 +58,20 @@ export function accountUsingDirectory(
 /** The listed account a login's ID names: the account with that ID, else the
  * one whose profile directory the ID names, as the ID the CLI registers for
  * a directory does. That is the same login under another of its IDs, so
- * every surface that names or marks an agent's account asks here. */
+ * every surface that names or marks an agent's account asks here. The
+ * directory's name must be the ID exactly, and only one of `accounts` may
+ * have it: of two folders with one name the ID names neither, since a wrong
+ * account would be marked as the one in use and a real switch to it refused. */
 export function accountOfLoginId<
 	Account extends Pick<AccountProfile, "id"> &
 		Partial<Pick<AccountProfile, "dir">>,
 >(accounts: readonly Account[], id: string): Account | undefined {
-	return (
-		accounts.find((account) => account.id === id) ??
-		accounts.find(
-			({ dir }) => dir !== undefined && directoryName({ dir }) === id,
-		)
+	const listed = accounts.find((account) => account.id === id);
+	if (listed) return listed;
+	const using = accounts.filter(
+		({ dir }) => dir !== undefined && directoryName({ dir }) === id,
 	);
+	return using.length === 1 ? using[0] : undefined;
 }
 
 /** Whether `id` names one of the provider's profile directories, as the ID

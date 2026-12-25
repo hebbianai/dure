@@ -92,9 +92,12 @@ it("reads an Agent on a login that goes by its folder's name as on that account,
 	// that folder has its own ID.
 	expect(result.current.current("codex-work")).toEqual(work);
 	expect(result.current.localAccount("codex-work")).toBe(work);
-	// A login no account lists is not that account.
-	expect(result.current.current("codex-team")).toBeUndefined();
+	// A login no account lists is not that account, and not the default: it
+	// reads by its registration's name, and is none of the choices.
+	expect(result.current.current("codex-team")).toEqual({ id: "codex-team", name: "team" });
+	expect(result.current.choiceOf("codex-team")).toBeUndefined();
 	expect(result.current.localAccount("codex-team")).toBeUndefined();
+	expect(result.current.current(null)).toBeUndefined();
 });
 
 it("reads nothing of this computer's backend for an Agent on an SSH Host, whose copy of a login may differ (#2658)", () => {

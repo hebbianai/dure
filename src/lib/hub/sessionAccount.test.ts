@@ -92,6 +92,56 @@ describe("sessionAccountSummary", () => {
 		expect(current.map((choice) => choice.accountId)).toEqual(["acct-work"]);
 	});
 
+	it("takes neither of two accounts whose folders have that name: no row is marked", () => {
+		const onFolder = agent({
+			executionProfile: { kind: "credential_reference" as const, reference_id: "claude-work", credential_generation: null },
+		} as Partial<Agent>);
+		const twice: AccountProfile[] = [
+			...accounts,
+			{ id: "acct-old", provider: "claude", name: "Old work", dir: "/backup/claude-work" },
+		];
+		// Neither account's name: the login's own, from its registration.
+		expect(sessionAccountSummary(onFolder, twice)).toEqual({ label: "work" });
+		// A wrong mark would refuse a real switch to that account as already
+		// current.
+		expect(
+			sessionAccountChoices(onFolder, appAccountChoices("claude", twice)).filter(
+				(choice) => choice.current,
+			),
+		).toEqual([]);
+	});
+
+	it("names a login no account here lists by its registration, by its ID where that names no folder, and a server's by its ID (#3901)", () => {
+		const on = (reference_id: string) =>
+			agent({
+				executionProfile: {
+					kind: "credential_reference",
+					reference_id,
+					credential_generation: null,
+				},
+			} as Partial<Agent>);
+		expect(sessionAccountSummary(on("claude-team"), accounts)).toEqual({ label: "team" });
+		// Never the desktop's words for an unnamed login: the phone shows the
+		// label as sent.
+		expect(sessionAccountSummary(on("acct-gone"), accounts)).toEqual({ label: "acct-gone" });
+		// A remote backend's login is not this computer's to name.
+		expect(sessionAccountSummary(on("claude-team"), accounts, true)).toEqual({
+			label: "claude-team",
+		});
+		// A queued switch's target reads the same way.
+		expect(
+			sessionAccountSummary(
+				agent({
+					pendingCredentialSwitch: {
+						targetCredentialId: "claude-team",
+						sourceCredentialId: "acct-work",
+					},
+				} as Partial<Agent>),
+				accounts,
+			),
+		).toEqual({ label: "Work", pending: { label: "team" } });
+	});
+
 	it("carries a queued switch, including one back to the default", () => {
 		const queued = (targetCredentialId: string | null) =>
 			agent({
@@ -146,6 +196,46 @@ const ranOn = (referenceId: string) => ({
 	providerId: "claude",
 	referenceId,
 	credentialGeneration: `generation-${referenceId}`,
+});
+
+describe("sessionAccountChoices and the row in use (#3901)", () => {
+	const on = (reference_id: string) =>
+		agent({
+			executionProfile: {
+				kind: "credential_reference",
+				reference_id,
+				credential_generation: null,
+			},
+		} as Partial<Agent>);
+	const inUse = (who: Agent, pool = appAccountChoices("claude", accounts)) =>
+		sessionAccountChoices(who, pool)
+			.filter((choice) => choice.current)
+			.map((choice) => choice.accountId);
+
+	it("marks the default only for the provider's own login", () => {
+		expect(
+			inUse(agent({ executionProfile: { kind: "provider_default" } } as Partial<Agent>)),
+		).toEqual([null]);
+		expect(inUse(on("acct-spare"))).toEqual(["acct-spare"]);
+	});
+
+	it("marks no row for a login the pool does not list, a server's included: unknown is not the default", () => {
+		// No account here has it.
+		expect(inUse(on("claude-team"))).toEqual([]);
+		// A server's login among this computer's accounts.
+		expect(inUse(on("acct-on-the-server"))).toEqual([]);
+		// A remote backend's registry that does not list the login either.
+		expect(
+			inUse(
+				on("acct-work"),
+				registryLoginChoices("claude", {
+					profiles: [ranOn("claude-spare")],
+					policy: null,
+					logins: null,
+				}),
+			),
+		).toEqual([]);
+	});
 });
 
 describe("sessionAccountChoices", () => {

@@ -241,6 +241,39 @@ describe("NativeAgentToolbar surfaces", () => {
 		]);
 	});
 
+	it("names a login no account here lists by its registration, never as Default, and checks no row (#3901)", async () => {
+		const unlisted = {
+			...agent,
+			executionProfile: {
+				kind: "credential_reference" as const,
+				reference_id: "codex-team",
+				credential_generation: null,
+			},
+		};
+		useStore.setState({ agents: [unlisted] });
+		const { container } = render(
+			<NativeAgentToolbar
+				agent={unlisted}
+				binding={binding}
+				runtime={completeRuntime("large_window")}
+			/>,
+		);
+		const control = container.querySelector(
+			'[data-agent-toolbar-control="account"] button',
+		) as HTMLButtonElement;
+		expect(control.textContent).toContain("team");
+		expect(control.textContent).not.toContain(t("common.default"));
+		fireEvent.pointerDown(control, { button: 0 });
+		await screen.findByRole("menu");
+		// Unknown is not the default: no row is the one in use, so every pick
+		// is a real switch.
+		expect(
+			screen
+				.getAllByRole("menuitem")
+				.filter((item) => item.querySelector("svg.text-status-run")),
+		).toEqual([]);
+	});
+
 	it("disables every source-pane control while the source pane is unknown", async () => {
 		const { container } = render(
 			<NativeAgentToolbar

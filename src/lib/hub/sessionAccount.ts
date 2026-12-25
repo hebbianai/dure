@@ -52,9 +52,10 @@ import {
 	tightestSeparateLimit,
 } from "@/lib/usage/accountUsageMeter";
 import { separateLimitReading } from "@/lib/usage/usageMeter";
-import type {
-	AccountChoice,
-	AccountChoices,
+import {
+	type AccountChoice,
+	type AccountChoices,
+	registeredLoginChoice,
 } from "@/lib/agents/registeredLoginAccounts";
 import type { AccountProfile, Agent } from "@/types";
 
@@ -100,30 +101,35 @@ function choiceIn(pool: AccountChoices, id: string | null | undefined) {
 		: undefined;
 }
 
-/** The account line a catalog entry carries, or nothing when the phone may not switch it. */
+/** The account line a catalog entry carries, or nothing when the phone may
+ * not switch it. `serverLogins`: the session's logins are a remote
+ * backend's (`agentLoginBackendProfileId`), which this computer's accounts
+ * do not list, so such a login keeps its ID on the line. */
 export function sessionAccountSummary(
 	agent: AccountAgent,
 	accounts: readonly AccountProfile[],
+	serverLogins = false,
 ): SessionAccountSummary | undefined {
 	if (!sessionAccountSwitchable(agent)) return undefined;
 	const pool = appAccountChoices(agent.provider, accounts);
-	// A server login need not be in the desktop's pool. Keep its non-secret
-	// reference visible as on desktop rather than naming the default login.
+	// A login this computer lists goes by its account's name. One it does not
+	// list is still never the default: it goes by its registration's name
+	// where its ID names a folder (#3901), else by its ID, as a server's
+	// login does. Never by the desktop's words for an unnamed login: the
+	// phone shows this label as sent, in this computer's language.
+	const nameOf = (id: string) => {
+		const listed = choiceIn(pool, id);
+		if (listed) return listed.name;
+		const registered = registeredLoginChoice(agent.provider, id);
+		return serverLogins || registered.unnamed ? id : registered.name;
+	};
 	const id = agentCredentialReferenceId(agent);
-	const current = choiceIn(pool, id)?.name ?? id;
 	const pending = pendingAccountSwitch(agent);
 	const pendingTarget = pending?.targetCredentialId ?? null;
 	return {
-		...(current ? { label: current } : {}),
+		...(id ? { label: nameOf(id) } : {}),
 		...(pending
-			? {
-					pending:
-						pendingTarget === null
-							? {}
-							: {
-									label: choiceIn(pool, pendingTarget)?.name ?? pendingTarget,
-								},
-				}
+			? { pending: pendingTarget === null ? {} : { label: nameOf(pendingTarget) } }
 			: {}),
 	};
 }
@@ -194,8 +200,14 @@ export function sessionAccountChoices(
 	readings: SessionAccountReadings = UNREAD,
 ): SessionAccountChoiceReply[] {
 	const { usage: report, nowSec } = readings;
+	// The provider's own login is the default's row. A login the pool does
+	// not list marks no row: unknown is not the default, so a press on the
+	// default is a real switch, never "already current" (#3901).
+	const reference = agentCredentialReferenceId(agent);
 	const currentId =
-		choiceIn(pool, agentCredentialReferenceId(agent))?.id ?? null;
+		reference === undefined
+			? null
+			: (choiceIn(pool, reference)?.id ?? reference);
 	const pendingTarget = pendingAccountSwitch(agent)?.targetCredentialId;
 	const pendingId =
 		pendingTarget === undefined
