@@ -32,8 +32,8 @@ export function NativeAgentRehostNotice({
 	const row = held ?? refused;
 	const rowText =
 		row &&
-		(row.restart && stoppedAt === undefined
-			? agentRestartText(row, row.state)
+		(row.restart
+			? agentRestartText(row, row.state, stoppedAt)
 			: agentUpdatePaneText(
 					row.state,
 					{ from: row.fromVersion, to: row.toVersion },

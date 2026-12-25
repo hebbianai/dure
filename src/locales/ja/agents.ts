@@ -818,6 +818,8 @@ export const agents: Record<string, string> = {
 	"agents.restart.done": "{name} を再起動しました。",
 	"agents.restart.refused": "{name} は再起動されず、そのまま動いています。",
 	"agents.restart.startFailed": "{name} は停止しましたが、再び起動しませんでした。",
+	"agents.restart.openToResume": "開いて再開してください。",
+	"agents.restart.stoppedLine": "{agent} は再起動を待っています。「{name}」で更新が止まりました。ほかのエージェントはそのまま動き続けます。",
 	"agents.restart.cannot": "Dure は {name} を再起動できません。",
 	"agents.restart.usageLimit": "使用上限に達しています。次のターンの後に再起動します。",
 	"agents.restart.noConversation": "まだメッセージがないため、再起動するものがありません。",

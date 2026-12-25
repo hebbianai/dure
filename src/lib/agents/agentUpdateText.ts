@@ -33,23 +33,31 @@ const WAIT_TEXT: Record<AgentUpdateWaitReason, string> = {
 const sentence = (message: string) =>
 	/[.!?。！？]$/u.test(message) ? message : `${message}.`;
 
-/** Why a stopped agent isn't running, in the words its pane uses, after
- * `stopped`, which says that it stopped. */
-function stoppedText(
-	cause: AgentUpdateStopCause,
-	stopped: string,
-	check?: string,
-	account?: string | null,
-): string {
-	if (cause === "cannot_restart") return t("agents.update.cannotRestart");
+/** The failed check of a stopped agent's account, with its fix, in the words
+ * its pane uses; undefined when the app doesn't word it. */
+function checkCause(
+	check: string | undefined,
+	account: string | null | undefined,
+): string | undefined {
 	const named =
 		account === undefined
 			? undefined
 			: credentialAccountName(account, useStore.getState().accounts);
+	return (check && parkedCheckWords(check, { account: named })) || undefined;
+}
+
+/** Why a stopped agent isn't running. */
+function stoppedText(
+	cause: AgentUpdateStopCause,
+	to: string,
+	check?: string,
+	account?: string | null,
+): string {
+	if (cause === "cannot_restart") return t("agents.update.cannotRestart");
+	const stopped = t("agents.update.state.startFailed", { version: to });
 	if (cause === "sign_in")
 		return `${stopped} ${
-			(check && parkedCheckWords(check, { account: named })) ||
-			t("agents.chat.runtimeRepair.signInCause")
+			checkCause(check, account) ?? t("agents.chat.runtimeRepair.signInCause")
 		}`;
 	if (cause === "start")
 		return `${stopped} ${t("agents.chat.runtimeRepair.startCause")}`;
@@ -88,23 +96,23 @@ export function agentUpdateRowText(
 					})
 				: t("agents.update.state.notUpdated", { version: versions.from });
 		case "start_failed":
-			return stoppedText(
-				state.cause,
-				t("agents.update.state.startFailed", { version: versions.to }),
-				state.check,
-				state.account,
-			);
+			return stoppedText(state.cause, versions.to, state.check, state.account);
 		case "checking":
 			return t("agents.update.state.checking");
 	}
 }
 
 /** The state of a restart the person asked of one agent: the same states,
- * without a word of an update. How it ended names the agent. */
+ * without a word of an update. How it ended names the agent, and one that
+ * stopped says the way on. `stoppedAt` names the agent the update stopped
+ * at: until the person goes on there, this one waits too. */
 export function agentRestartText(
 	{ name, fromVersion: from, toVersion: to }: AgentUpdateCandidate,
 	state: AgentUpdateRowState,
+	stoppedAt?: string,
 ): string {
+	if (stoppedAt !== undefined)
+		return t("agents.restart.stoppedLine", { agent: name, name: stoppedAt });
 	switch (state.kind) {
 		case "ready":
 			return t("agents.update.betweenTurns");
@@ -116,15 +124,18 @@ export function agentRestartText(
 			const kept = t("agents.restart.refused", { name });
 			return state.message ? `${kept} ${sentence(state.message)}` : kept;
 		}
-		case "start_failed":
-			return state.cause === "cannot_restart"
-				? t("agents.restart.cannot", { name })
-				: stoppedText(
-						state.cause,
-						t("agents.restart.startFailed", { name }),
-						state.check,
-						state.account,
-					);
+		case "start_failed": {
+			if (state.cause === "cannot_restart")
+				return t("agents.restart.cannot", { name });
+			const stopped = t("agents.restart.startFailed", { name });
+			// A failed check ends with its own way on.
+			const checked = checkCause(state.check, state.account);
+			if (checked) return `${stopped} ${checked}`;
+			const open = t("agents.restart.openToResume");
+			return state.cause === "sign_in"
+				? `${stopped} ${t("agents.chat.runtimeRepair.signInCause")} ${open}`
+				: `${stopped} ${open}`;
+		}
 		default:
 			return state.kind === "waiting" && state.reason === "agent_provider_limit"
 				? t("agents.restart.usageLimit")

@@ -818,6 +818,8 @@ export const agents: Record<string, string> = {
 	"agents.restart.done": "{name} se reinició.",
 	"agents.restart.refused": "{name} no se reinició y sigue en ejecución.",
 	"agents.restart.startFailed": "{name} se detuvo, pero no volvió a iniciarse.",
+	"agents.restart.openToResume": "Ábrelo para reanudarlo.",
+	"agents.restart.stoppedLine": "{agent} espera para reiniciarse: la actualización se detuvo en «{name}». Los demás agentes siguen funcionando como están.",
 	"agents.restart.cannot": "Dure no puede reiniciar {name}.",
 	"agents.restart.usageLimit": "Alcanzó su límite de uso. Se reinicia después de su próximo turno.",
 	"agents.restart.noConversation": "Aún no tiene mensajes, así que no hay nada que reiniciar.",

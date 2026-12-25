@@ -15,8 +15,8 @@ import type {
 import { agentRuntimeTransitionRoute } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { agentRuntimeRepair } from "@/lib/agents/agentRuntimeRepair";
 import { structuredAgentTierInputs } from "@/lib/agents/structuredAgentRuntime";
+import { sayAgentRestart } from "@/lib/agents/agentRestartToast";
 import { agentUpdateRefusal } from "@/lib/agents/agentUpdateRefusal";
-import { agentRestartText } from "@/lib/agents/agentUpdateText";
 import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
 import { resumeAgentRuntimeRepair } from "@/lib/agents/agentRuntimeTransitionAction";
 import { t } from "@/lib/i18n";
@@ -36,7 +36,6 @@ import {
 	clearMaintenanceLaneInterval,
 	setMaintenanceLaneInterval,
 } from "@/lib/scheduling/maintenanceLaneInterval";
-import { showErrorToast, showToast } from "@/lib/toast";
 import { useStore } from "@/store";
 import { wakeManagedRuntime } from "../../../cli/lib/managed-runtime-recovery.mjs";
 
@@ -256,9 +255,7 @@ function restartAnswered(
 ): void {
 	// Deleted while it waited: there is nothing left to say it of.
 	if (!useStore.getState().agents.some((one) => one.id === row.agentId)) return;
-	const text = agentRestartText(row, answer);
-	if (answer.kind === "updated" || answer.kind === "waiting") showToast(text);
-	else showErrorToast(text);
+	sayAgentRestart(row, answer);
 }
 
 /** Agents shown in the active pane of a Space this window has mounted. */

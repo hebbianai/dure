@@ -363,11 +363,24 @@ describe("agentRestartText", () => {
 		expect(
 			agentRestartText(docs, { kind: "refused", message: "It is away" }),
 		).toBe(`${kept} It is away.`);
+		const stopped = t("agents.restart.startFailed", { name: "Docs" });
+		const open = t("agents.restart.openToResume");
 		expect(
 			agentRestartText(docs, { kind: "start_failed", cause: "start" }),
+		).toBe(`${stopped} ${open}`);
+		expect(
+			agentRestartText(docs, { kind: "start_failed", cause: "sign_in" }),
 		).toBe(
-			`${t("agents.restart.startFailed", { name: "Docs" })} ${t("agents.chat.runtimeRepair.startCause")}`,
+			`${stopped} ${t("agents.chat.runtimeRepair.signInCause")} ${open}`,
 		);
+		// A failed check names its own way on.
+		const checked = agentRestartText(docs, {
+			kind: "start_failed",
+			cause: "sign_in",
+			check: "credential_overlay_unwritable",
+		});
+		expect(checked).toContain(stopped);
+		expect(checked).not.toContain(open);
 		expect(
 			agentRestartText(docs, { kind: "start_failed", cause: "cannot_restart" }),
 		).toBe(t("agents.restart.cannot", { name: "Docs" }));
@@ -380,6 +393,9 @@ describe("agentRestartText", () => {
 			t("agents.update.state.unsentText"),
 		);
 		expect(waits("agent_provider_limit")).toBe(t("agents.restart.usageLimit"));
+		expect(
+			agentRestartText(docs, { kind: "ready", scheduled: false }, "Build"),
+		).toBe(t("agents.restart.stoppedLine", { agent: "Docs", name: "Build" }));
 		expect(agentRestartText(docs, { kind: "updating" })).toBe(
 			t("agents.restart.restarting"),
 		);
