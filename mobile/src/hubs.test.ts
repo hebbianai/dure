@@ -194,6 +194,8 @@ describe("hubListing", () => {
   });
 
   it("keeps the secret offer only while the hub says it serves it", () => {
+    expect(hubListing(hub(), probe({ personal: true, secret_until_v1: true }))).not.toHaveProperty("secretUntilV1");
+    expect(hubListing(hub(), probe({ personal: true, secret_v1: true, secret_until_v1: true })).secretUntilV1).toBe(true);
     expect(hubListing(hub(), probe({ personal: true, secret_v1: true })).secretV1).toBe(true);
     expect(hubListing(hub(), probe({ personal: true, personal_answers: true }))).not.toHaveProperty("secretV1");
   });

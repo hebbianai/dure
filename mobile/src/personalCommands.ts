@@ -18,6 +18,7 @@ export interface PersonalWire {
 	/** It takes what the person chose or filled in for an agent's question. */
 	personal_answers?: boolean;
 	secret_v1?: boolean;
+	secret_until_v1?: boolean;
 }
 
 /** Why a computer gave no document (`PersonalFailure`). With `unavailable` it

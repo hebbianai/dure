@@ -2902,6 +2902,9 @@ fn describe(
         secret_v1: catalog
             .personal
             .is_some_and(|served| served.readable() && served.secret_v1),
+        secret_until_v1: catalog
+            .personal
+            .is_some_and(|served| served.readable() && served.secret_v1 && served.secret_until_v1),
         personal_answers: catalog
             .personal
             .is_some_and(|served| served.readable() && served.answers),
@@ -3059,6 +3062,8 @@ pub struct HubProbe {
     pub personal_answers: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub secret_v1: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub secret_until_v1: bool,
     /// The account the computer reached each of its boxes as, from the
     /// catalog's `boxes` (#2247): the screen tells by it which of the
     /// computer's rows a full Host's own hub brings too. None from an older
@@ -3734,6 +3739,7 @@ mod tests {
         let later = HubPersonal {
             version: HUB_PERSONAL_VERSION + 1,
             secret_v1: false,
+            secret_until_v1: false,
             answers: true,
         };
         let before: dure_hub_protocol::catalog::HubCatalog =

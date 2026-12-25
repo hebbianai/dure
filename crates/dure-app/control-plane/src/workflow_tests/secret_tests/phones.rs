@@ -46,6 +46,7 @@ fn inspect(conversation: &str, seq: Option<u64>) -> Header {
         conversation: conversation.into(),
         agent_id: LEAD.into(),
         seq,
+        until: false,
     }
 }
 
@@ -113,6 +114,7 @@ async fn a_phone_previews_and_answers_only_its_holders_direct_card() {
         conversation: conversation.clone(),
         agent_id: OTHER.into(),
         seq: Some(seq),
+        until: false,
     };
     assert!(matches!(
         call(&phone, wrong).await,
@@ -194,7 +196,7 @@ async fn a_phone_and_the_desktop_share_the_same_offer_and_take_back() {
     assert_eq!(status["offer"]["phoneName"], "phone");
     let read = call(&phone, inspect(&conversation, Some(seq))).await;
     assert!(
-        matches!(read,Reply::Preview{card:Preview::Held{label,source:Source::Phone{name}},..} if label=="Publishing" && name=="phone")
+        matches!(read,Reply::Preview{card:Preview::Held{label,source:Source::Phone{name},deadline_ms:None, repeated:false},..} if label=="Publishing" && name=="phone")
     );
     let page = timeline(&state, &json!(conversation)).await;
     let page = serde_json::to_string(&page).unwrap();

@@ -113,6 +113,7 @@ pub(super) fn serve(
             });
             catalog.personal = hub.has_messages().then_some(HubPersonal {
                 secret_v1: hub.secrets.is_some(),
+                secret_until_v1: hub.secrets.is_some(),
                 ..HubPersonal::SERVED
             });
             catalog.agent_spawn = hub
