@@ -219,7 +219,10 @@ export class AgentChatSubmissionController {
 			const { turn } = retention;
 			const refused = dureBackendRefused(error, RUNTIME_UNAVAILABLE);
 			if (turn && refused)
-				this.update({ inputRefusedFor: turn.request.runtime });
+				this.update({
+					inputRefusedFor: turn.request.runtime,
+					startingInputId: undefined,
+				});
 			// What this send retained is offered as Retry or Edit while it stays
 			// retained; anything else goes back to the composer. Refused, nothing
 			// was sent: the composer takes its text back too, and only then does
@@ -317,6 +320,8 @@ export class AgentChatSubmissionController {
 		// word is not confirmed, and the input stays offered as Retry.
 		const delivered = delivery === "withdrawn" ? "queued" : DELIVERED[delivery];
 		if (!delivered) throw deliveryUnconfirmed({ delivery });
+		if (delivery === "relaunching")
+			this.update({ startingInputId: turn.request.clientMessageId });
 		if (retention) await this.release(turn);
 		return delivered;
 	}

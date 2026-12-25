@@ -3,6 +3,7 @@ import type {
 	AgentChatProviderResume,
 	AgentChatRefusal,
 	AgentChatSessionSnapshot,
+	AgentChatSettledSnapshot,
 	RestoreUnsentInput,
 } from "@/lib/agents/chat/agentChatSessionView";
 import {
@@ -17,7 +18,10 @@ import {
 import { resumeLoginRefusal } from "@/lib/agents/ownLoginCause";
 import type { StructuredAgentWait } from "@/lib/agents/structuredAgentRuntime";
 import type { DureAgentActivityWaitV1 } from "@/lib/ipc/dureAgentActivity";
-import type { DureAgentConversationClient } from "@/lib/ipc/dureAgentConversation";
+import {
+	type DureAgentConversationClient,
+	requeuedInputId,
+} from "@/lib/ipc/dureAgentConversation";
 import {
 	DureBackendRequestError,
 	dureBackendAuthorityChanged,
@@ -120,6 +124,32 @@ export function currentProviderExit(snapshot: {
 		sameAgentRuntimeFence(resume.runtime, snapshot.page?.binding.runtime)
 		? undefined
 		: exit;
+}
+
+/** The Resume that `exit` shows. The backend starting the conversation again
+ * for input it queued reads as a Resume that runs, whichever began it, for as
+ * long as that input is queued and neither a wait nor a hold keeps the
+ * backend from starting it. */
+export function exitResume(
+	session: Pick<AgentChatSettledSnapshot, "providerResume"> &
+		Partial<
+			Pick<AgentChatSettledSnapshot, "queuedMessages" | "startingInputId">
+		> & { readonly runtimeWait?: StructuredAgentWait },
+	exit: ChatProviderExit,
+	nowMs: number = Date.now(),
+): AgentChatProviderResume | undefined {
+	const { startingInputId: id, queuedMessages } = session;
+	const starting =
+		id !== undefined &&
+		!session.runtimeWait &&
+		!(exit.heldUntilMs !== undefined && nowMs < exit.heldUntilMs) &&
+		queuedMessages?.some(
+			({ clientMessageId }) =>
+				clientMessageId === id || clientMessageId === requeuedInputId(id),
+		);
+	return starting
+		? { exitItemId: exit.itemId, state: "resuming" }
+		: session.providerResume;
 }
 
 /** The session controller's state and reads, as the operations it delegates

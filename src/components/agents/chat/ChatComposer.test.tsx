@@ -1086,6 +1086,42 @@ describe("ChatComposer after its provider exited", () => {
 		).toBeTruthy();
 	});
 
+	it("shows a start for a sent message as a running Resume, until the message leaves the queue or waits on a person", () => {
+		const value = exitedSession('{"code":143,"signal":null}');
+		value.startingInputId = "message-1";
+		value.queuedMessages = [
+			{ clientMessageId: "message-1", sequence: 1, preview: "still here" },
+		];
+		const { rerender } = render(<ChatComposer session={value} disabled={false} />);
+		const resuming = screen.getByRole("button", {
+			name: t("agents.chat.resumingSession"),
+		}) as HTMLButtonElement;
+		expect(resuming.disabled).toBe(true);
+		fireEvent.click(resuming);
+		expect(value.resumeProvider).not.toHaveBeenCalled();
+
+		const resumable = () => {
+			const button = screen.getByRole("button", {
+				name: t("agents.chat.resumeSession"),
+			}) as HTMLButtonElement;
+			expect(button.disabled).toBe(false);
+		};
+		rerender(
+			<ChatComposer
+				session={{
+					...value,
+					runtimeWait: { kind: "resume", attentionId: "wait:resume:message-1" },
+				}}
+				disabled={false}
+			/>,
+		);
+		resumable();
+		rerender(
+			<ChatComposer session={{ ...value, queuedMessages: [] }} disabled={false} />,
+		);
+		resumable();
+	});
+
 	it("says a clean exit ended the session without a reason", () => {
 		const value = exitedSession('{"code":0,"signal":null}');
 		const { container } = render(<ChatComposer session={value} disabled={false} />);

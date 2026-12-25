@@ -4064,6 +4064,10 @@ describe("input whose backend decides where it goes (deliver_input)", () => {
 		});
 		const restore = vi.fn();
 		await controller.send("hello", restore);
+		expect(controller.getSnapshot().startingInputId).toBe(
+			vi.mocked(fixture.transport.deliverInput).mock.calls[0]?.[0]
+				.clientMessageId,
+		);
 		expect(await controller.deliverFromSender("from an agent")).toBe("queued");
 		expect(asked(fixture)).toMatchObject([
 			{ input: "hello", origin: "person" },
@@ -4140,6 +4144,11 @@ describe("input whose backend decides where it goes (deliver_input)", () => {
 		deliver.mockResolvedValueOnce("relaunching");
 		await controller.send("hello", vi.fn());
 		expect(controller.getSnapshot().inputRefusedFor).toBeUndefined();
+		// Stopped while it started: the next refusal ends that start.
+		expect(controller.getSnapshot().startingInputId).toBeDefined();
+		deliver.mockRejectedValueOnce(refused());
+		await expect(controller.send("again", vi.fn())).rejects.toThrow();
+		expect(controller.getSnapshot().startingInputId).toBeUndefined();
 		controller.stop();
 	});
 

@@ -66,6 +66,9 @@ export interface AgentChatSessionSnapshot {
 	/** The runtime for which the backend last refused the composer's input, as
 	 * it does for a Chat its person stopped. A Resume starts another one. */
 	inputRefusedFor?: AgentProviderRuntimeFenceV1;
+	/** The input the backend last queued to start the conversation's provider
+	 * again for (`relaunching`). Whether it still does: `exitResume`. */
+	startingInputId?: string;
 	answeringRequestId?: string;
 	interrupting: boolean;
 	loadingOlder: boolean;
