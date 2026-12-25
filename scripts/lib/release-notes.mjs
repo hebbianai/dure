@@ -45,7 +45,7 @@ const COMPATIBILITY_NOTES = Object.freeze([
   },
   {
     appliesTo: (source) => source.contains(ATTACHED_FILE_LINE_WRITER),
-    text: "A computer on a Dure older than this release, and the phone app up to 0.2.1 (build 19), show the files of a message sent from now on as lines of text, without thumbnails, when one of them is not a picture.",
+    text: "On a computer with an older Dure, and in the phone app 0.2.1 (build 19) or older, a message with a file that is not a picture shows its files as text, without thumbnails.",
   },
 ]);
 
