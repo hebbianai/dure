@@ -179,7 +179,7 @@ async fn a_replayed_admitted_switch_names_the_check_it_waits_on() {
         .unwrap()
         .unwrap();
     assert_eq!(admitted.state, AgentRuntimeTransitionStateV1::Admitted);
-    match agent_runtime_transition_apply::drive_locked(&state, admitted).await {
+    match agent_runtime_transition_apply::drive_locked(&state, admitted, None).await {
         Ok(_) => panic!("the login still fails its check"),
         Err(error) => assert_eq!(
             error,
@@ -207,7 +207,7 @@ async fn a_replayed_admitted_switch_names_the_check_it_waits_on() {
         })
         .await
         .unwrap();
-    agent_runtime_transition_apply::drive_locked(&state, stopped)
+    agent_runtime_transition_apply::drive_locked(&state, stopped, None)
         .await
         .unwrap();
     let parked = state

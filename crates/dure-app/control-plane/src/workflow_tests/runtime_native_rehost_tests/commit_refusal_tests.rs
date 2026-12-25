@@ -322,7 +322,7 @@ async fn park_via_drive(state: &ServiceState, operation_id: &OperationIdV1) {
         .unwrap()
         .unwrap();
     assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(state, started)
+        agent_runtime_transition_apply::drive_locked(state, started, None)
             .await
             .unwrap(),
         agent_runtime_transition_apply::TransitionDriveOutcome::RepairRequired
@@ -479,7 +479,7 @@ async fn transient_commit_failure_at_target_started_keeps_retrying_and_reads_as_
     .await
     .unwrap();
 
-    let err = agent_runtime_transition_apply::drive_locked(&state, started.clone())
+    let err = agent_runtime_transition_apply::drive_locked(&state, started.clone(), None)
         .await
         .unwrap_err();
     assert_eq!(err, "agent_runtime_transition_store_failed");
@@ -653,9 +653,10 @@ async fn repair_on_running_native_target_stops_it_first_and_never_starts_a_secon
     )
     .unwrap();
 
-    let outcome = agent_runtime_transition_apply::drive_locked(&fixture.state, successor.clone())
-        .await
-        .unwrap();
+    let outcome =
+        agent_runtime_transition_apply::drive_locked(&fixture.state, successor.clone(), None)
+            .await
+            .unwrap();
     assert!(matches!(
         outcome,
         agent_runtime_transition_apply::TransitionDriveOutcome::Committed(_)

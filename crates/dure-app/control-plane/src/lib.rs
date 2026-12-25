@@ -22,6 +22,7 @@ mod agent_conversation_outcome;
 mod agent_conversation_recover;
 mod agent_dispatch_stop_apply;
 mod agent_final_response;
+mod agent_last_start;
 mod agent_manager;
 mod agent_mute;
 mod agent_name;
@@ -212,7 +213,7 @@ use dure_app::{
     AgentSpawnInteractionPreferenceV1, AgentSpawnLaunchPlanV1, AgentSpawnModelSelectionV1,
     AgentSpawnParentAgentV1, AgentSpawnParentClientV1, AgentSpawnParentV1,
     AgentSpawnPreviewIntentV1, AgentSpawnPromptDigestV1, AgentSpawnSendDeliveryV1,
-    AgentSpawnWorktreePolicyV1, CLIENT_VIEW_STATE_SCHEMA_VERSION_V1,
+    AgentSpawnWorktreePolicyV1, AgentStartCauseV1, CLIENT_VIEW_STATE_SCHEMA_VERSION_V1,
     ClientViewGenerationAdvanceRequestV1, ClientViewIdentityV1, ClientViewNamespaceV1,
     ClientViewWriteRequestV1, DELEGATE_ONCE_SCHEMA_VERSION_V1, DelegateOnceCompletionRequestV1,
     DelegateOncePromptActivityRequestV1, DelegateOncePromptClaimRequestV1,
@@ -2496,25 +2497,16 @@ async fn show_agent_spawn(
     Ok(shown)
 }
 
-/// Applies a workflow's start, whose own record has no place for a wait yet: in
-/// a folder its provider doesn't trust it launches, and the provider asks in
-/// its own dialog.
-async fn apply_agent_spawn(
-    state: &ServiceState,
-    authority: &BackendRequestAuthority,
-    body: agent_spawn_apply::AgentSpawnApplyBody,
-) -> Result<Value, BackendDispatchError> {
-    apply_agent_spawn_in(state, authority, body, UntrustedFolder::Launch).await
-}
-
+/// Applies a start. `cause` is what starts the Agent (#3249).
 async fn apply_agent_spawn_in(
     state: &ServiceState,
     authority: &BackendRequestAuthority,
     body: agent_spawn_apply::AgentSpawnApplyBody,
     untrusted_folder: UntrustedFolder,
+    cause: AgentStartCauseV1,
 ) -> Result<Value, BackendDispatchError> {
     let operation_id = body.operation_id.clone();
-    let applied = apply_agent_spawn_once(state, authority, body, untrusted_folder).await;
+    let applied = apply_agent_spawn_once(state, authority, body, untrusted_folder, cause).await;
     if applied.is_err() {
         folder_questions::broke_off(state, &operation_id).await;
     }
@@ -2526,6 +2518,7 @@ async fn apply_agent_spawn_once(
     authority: &BackendRequestAuthority,
     body: agent_spawn_apply::AgentSpawnApplyBody,
     untrusted_folder: UntrustedFolder,
+    cause: AgentStartCauseV1,
 ) -> Result<Value, BackendDispatchError> {
     // The request authority already fences this dispatch to the active service
     // generation. The persisted plan generation identifies its creator; it
@@ -2662,6 +2655,7 @@ async fn apply_agent_spawn_once(
                 UntrustedFolder::Launch => folder_questions::FolderHold::Nowhere,
             },
             keep_folder: &keep_folder,
+            start_cause: Some(cause),
             launch,
         })
     } else {
@@ -4563,8 +4557,11 @@ async fn dispatch_authorized(
             let body: agent_spawn_apply::AgentSpawnApplyBody =
                 serde_json::from_value(request.body.clone())
                     .map_err(|_| "agent_spawn_apply_request_invalid".to_string())?;
-            boxed_operation(|| apply_agent_spawn_in(state, &authority, body, UntrustedFolder::Ask))
-                .await
+            let cause = AgentStartCauseV1::Request;
+            boxed_operation(|| {
+                apply_agent_spawn_in(state, &authority, body, UntrustedFolder::Ask, cause)
+            })
+            .await
         }
         agent_spawn_discard::OPERATION => {
             boxed_operation(|| agent_spawn_discard::discard(state, &authority, &request.body)).await

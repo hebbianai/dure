@@ -910,20 +910,32 @@ fn project(
         .flatten();
     // The store's latest failure, by the row the phone shows it as. A phone
     // offers to send the message again whenever it is given one, so it gets
-    // the message only while that would repeat nothing the agent did.
+    // the message only while that would repeat nothing the agent did, and not
+    // while the message waits in the queue again, where the replacement of a
+    // runtime that never read it put it (#3633).
     let latest_failure = page.latest_failure.as_ref().and_then(|failure| {
         page.rows
             .iter()
             .find(|row| row.item.item_id == failure.item_id)
-            .map(|row| AgentChatLatestFailure {
-                sequence: sequence(row.cursor.sequence),
-                user_input: failure.user_input.clone().filter(|_| {
-                    failed_turn_holds_only_its_message(
-                        &page.rows,
-                        &page.live_text,
-                        &failure.item_id,
-                    )
-                }),
+            .map(|row| {
+                let waits_again = row.item.client_message_id.as_ref().is_some_and(|message| {
+                    let again = dure_app::refused_steer_queue_id(message.as_str());
+                    page.queued_inputs
+                        .inputs
+                        .iter()
+                        .any(|input| input.client_message_id.as_str() == again)
+                });
+                AgentChatLatestFailure {
+                    sequence: sequence(row.cursor.sequence),
+                    user_input: failure.user_input.clone().filter(|_| {
+                        !waits_again
+                            && failed_turn_holds_only_its_message(
+                                &page.rows,
+                                &page.live_text,
+                                &failure.item_id,
+                            )
+                    }),
+                }
             })
     });
     // A refused notice stays in the journal. Its queued fallback is

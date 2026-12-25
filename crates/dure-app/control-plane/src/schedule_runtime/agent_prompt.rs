@@ -3,7 +3,7 @@
 //! how a Message reaches a conversation or a terminal: a hibernated
 //! conversation wakes for it, and nothing answers an open question. An agent
 //! that hibernated in a terminal has no inbox until it runs, so the prompt
-//! asks for its wake first. The prompt takes a turn of its own
+//! wakes it first. The prompt takes a turn of its own
 //! ([`Hearing::NextTurn`]) and is never sent on top of a running one. While
 //! the agent works, waits on its person or is stopped at its account, a
 //! usage limit or a sign-in, the occurrence keeps the prompt and stays

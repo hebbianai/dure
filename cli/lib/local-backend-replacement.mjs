@@ -470,7 +470,8 @@ function writeIntent(root, intent, { executable, environment }) {
       persisted = readIntent(path);
       if (persisted !== null) {
         if (same(persisted.source, intent.source) && same(persisted.target, intent.target)) return persisted;
-        const stopped = generationStopped({ executable, root, generation: persisted.target.generation, environment });
+        const stopped =
+          generationState({ executable, root, generation: persisted.target.generation, environment }) === "stopped";
         // Same installation after a remount with a stopped target: refresh the
         // journaled device numbers in place instead of refusing as recovering.
         const remountedSame = stopped &&
@@ -504,15 +505,17 @@ function writeIntent(root, intent, { executable, environment }) {
   return persisted;
 }
 
-/** Whether `executable`, a control plane of this CLI's own bundle, finds no
- * process that serves `generation`: its lock is free. */
-function generationStopped({ executable, root, generation, environment }) {
+/** What the lock of `generation` proves to `executable`, a control plane of
+ * this CLI's own bundle: "stopped" when no process serves it, "running" when
+ * one does, or null when it could not tell. */
+export function generationState({ executable, root, generation, environment }) {
   const result = spawnSync(
     executable,
     ["await-generation-stopped", "--home", root, "--generation", generation, "--timeout-ms", "0"],
     { encoding: "utf8", env: environment, maxBuffer: MAX_INTENT_BYTES, timeout: 5_000, windowsHide: true },
   );
-  return !result.error && result.status === 0;
+  if (result.error) return null;
+  return { 0: "stopped", [GENERATION_RUNNING_STATUS]: "running" }[result.status] ?? null;
 }
 
 /** Whether `target` is a newer Dure than `other`, by control-plane build, then

@@ -38,7 +38,7 @@ async fn commit(
 ) -> (Vec<WorkflowPromptDeliveryRequestV1>, Value) {
     let started = start_a_terminal(state, &active_switch(state).await.unwrap()).await;
     assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(state, started)
+        agent_runtime_transition_apply::drive_locked(state, started, None)
             .await
             .unwrap(),
         agent_runtime_transition_apply::TransitionDriveOutcome::Committed(_)
@@ -264,7 +264,7 @@ async fn recovery_continues_its_own_move_and_a_person_who_replaces_it_tells_the_
         .await
         .unwrap();
     assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(&state, stopped)
+        agent_runtime_transition_apply::drive_locked(&state, stopped, None)
             .await
             .unwrap(),
         agent_runtime_transition_apply::TransitionDriveOutcome::RepairRequired

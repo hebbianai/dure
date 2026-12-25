@@ -221,9 +221,8 @@ async fn idle_schedule_run_uses_real_hmux() {
 }
 
 /// A schedule's prompt for an agent asleep in its terminal (#3508). The
-/// prompt asks for the agent's wake and waits. Runtime recovery starts what
-/// the journal asks for, in the agent's folder, and a later tick types the
-/// prompt into its terminal.
+/// prompt wakes the agent, which starts in its folder, and waits. A later
+/// tick types the prompt into its terminal.
 #[tokio::test]
 #[ignore = "requires DURE_QA_HMUX_BIN and DURE_QA_HMUX_RUNTIME; run pnpm test:hmux-schedule"]
 async fn a_prompt_for_a_hibernated_schedule_run_uses_real_hmux() {
@@ -239,6 +238,7 @@ async fn a_prompt_for_a_hibernated_schedule_run_uses_real_hmux() {
 
     // Within the minute the agent was started in: its own schedule is not
     // due again.
+    let before = now_ms().unwrap();
     tick(&state, 120_001).await;
     let woken = state
         .store
@@ -246,22 +246,19 @@ async fn a_prompt_for_a_hibernated_schedule_run_uses_real_hmux() {
         .await
         .unwrap()
         .unwrap();
-    assert!(
-        !woken.is_dormant(),
-        "the prompt asks for the wake: {woken:?}"
-    );
-    let recovers = state.store.agent_runtime_incomplete_recovery_candidates();
-    assert!(recovers.await.unwrap().contains(&agent));
-    // As runtime recovery drives its candidates.
-    let started = Box::pin(agent_runtime_transition_apply::drive_locked(&state, woken)).await;
-    assert!(
-        matches!(
-            started,
-            Ok(agent_runtime_transition_apply::TransitionDriveOutcome::Committed(_))
-        ),
-        "the woken agent starts"
+    assert_eq!(
+        woken.state,
+        AgentRuntimeTransitionStateV1::Committed,
+        "the prompt wakes the agent: {woken:?}"
     );
     assert_woke_in_its_checkout(&hmux, &checkout);
+    // Its first start was its schedule's too: this one is the newer.
+    let (cause, started_at_ms) = last_start(&state, &agent).await;
+    assert_eq!(cause, "schedule");
+    assert!(
+        started_at_ms >= before,
+        "{started_at_ms} is before {before}"
+    );
 
     // The Host learns the conversation from the provider, as with a real one.
     let awake = native_account_recovery_tests::current_generation(&state, &agent).await;

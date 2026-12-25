@@ -172,7 +172,7 @@ async fn deferred_api_reuses_stop_recovery_and_observation_only_replay() {
         .unwrap()
         .unwrap();
     assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(&state, pending)
+        agent_runtime_transition_apply::drive_locked(&state, pending, None)
             .await
             .unwrap(),
         agent_runtime_transition_apply::TransitionDriveOutcome::Committed(_)
@@ -329,7 +329,7 @@ async fn a_hibernation_that_wakes_after_its_stop_restarts_the_same_conversation_
     );
 
     assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(&state, woken)
+        agent_runtime_transition_apply::drive_locked(&state, woken, None)
             .await
             .unwrap(),
         agent_runtime_transition_apply::TransitionDriveOutcome::Committed(_)
@@ -573,7 +573,7 @@ async fn deferred_driver_does_not_launch_on_repeated_drive_or_reopened_store() {
             .unwrap()
             .unwrap();
         assert!(matches!(
-            agent_runtime_transition_apply::drive_locked(&state, retained)
+            agent_runtime_transition_apply::drive_locked(&state, retained, None)
                 .await
                 .unwrap(),
             agent_runtime_transition_apply::TransitionDriveOutcome::Deferred
@@ -770,7 +770,7 @@ async fn a_woken_native_agent_whose_worktree_was_removed_needs_repair() {
     assert!(is_recovery_candidate(&state, &agent_id).await);
 
     assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(&state, woken.clone())
+        agent_runtime_transition_apply::drive_locked(&state, woken.clone(), None)
             .await
             .unwrap(),
         agent_runtime_transition_apply::TransitionDriveOutcome::RepairRequired
@@ -808,7 +808,7 @@ async fn a_woken_native_agent_retries_while_its_project_checkout_is_out_of_reach
     let checkout = worktree.parent().unwrap().parent().unwrap();
     fs::remove_dir_all(checkout).unwrap();
 
-    let refused = agent_runtime_transition_apply::drive_locked(&state, woken.clone())
+    let refused = agent_runtime_transition_apply::drive_locked(&state, woken.clone(), None)
         .await
         .unwrap_err();
     assert_eq!(

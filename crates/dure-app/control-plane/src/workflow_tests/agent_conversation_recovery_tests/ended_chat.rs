@@ -128,6 +128,7 @@ async fn an_ended_chat_with_nothing_waiting_stays_ended_until_input_arrives() {
         .await
         .expect("the message never reached the ended Chat");
     assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(last_start(&state, &binding.agent_id).await.0, "message");
     for task in loops {
         task.abort();
     }

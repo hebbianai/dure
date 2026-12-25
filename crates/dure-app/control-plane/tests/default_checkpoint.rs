@@ -5,7 +5,7 @@ use fixture_executable::{copy_fixture_executable, write_fixture_executable};
 mod recovery_output;
 use recovery_output::{
     is_recovering_output, output_past_slow_start, output_with_recovery, output_with_recovery_from,
-    until, waits_for_an_older_backend,
+    until, waits_for_a_silent_owner, waits_for_an_older_backend,
 };
 
 #[path = "default_checkpoint/build_upgrade.rs"]
@@ -557,7 +557,7 @@ fn shorten_takeover_wait(root: &Path) {
     // Leave time for a full service answer while the successor starts waiting.
     shorten_cli_wait(
         root,
-        "local-backend.mjs",
+        "local-backend-take-over.mjs",
         "const TAKE_OVER_TIMEOUT_MS = 15_000;",
         3000,
     );

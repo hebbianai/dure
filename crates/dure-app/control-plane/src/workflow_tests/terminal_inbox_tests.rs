@@ -181,10 +181,12 @@ async fn a_schedules_prompt_is_typed_only_while_the_terminal_agent_is_at_rest() 
 }
 
 /// A terminal agent that hibernated has no inbox to take a prompt, and no
-/// queue whose input wakes it. Its schedule's prompt asks for its wake, once
-/// for that sleep however often it is handed on, and waits: runtime recovery
-/// starts the agent. A backend that is being replaced wakes nothing, and an
-/// agent another operation holds is left to it until a later tick.
+/// queue whose input wakes it. Its schedule's prompt wakes it and starts it,
+/// once for that sleep however often it is handed on, and waits for it to
+/// run. The fixture's start breaks off after its launch, as one may: runtime
+/// recovery finishes it, and the schedule asks for no second one. A backend
+/// that is being replaced wakes nothing, and an agent another operation holds
+/// is left to it until a later tick.
 #[tokio::test]
 async fn a_schedules_prompt_wakes_an_agent_that_hibernated_in_its_terminal() {
     let (_root, mut state, launcher, asleep, _worktree) =
@@ -197,10 +199,6 @@ async fn a_schedules_prompt_wakes_an_agent_that_hibernated_in_its_terminal() {
             .store
             .agent_runtime_transition(&asleep.intent.operation_id);
         journal.await.unwrap().unwrap()
-    };
-    let recovery_starts_it = async || {
-        let candidates = state.store.agent_runtime_incomplete_recovery_candidates();
-        candidates.await.unwrap().contains(agent)
     };
 
     let mut replacement = state.descriptor.clone();
@@ -218,7 +216,7 @@ async fn a_schedules_prompt_wakes_an_agent_that_hibernated_in_its_terminal() {
         .unwrap();
     assert_eq!(journal().await, asleep, "another operation holds the agent");
     drop(held);
-    assert!(!recovery_starts_it().await, "nothing wakes it yet");
+    assert!(launcher.requests().is_empty(), "nothing wakes it yet");
 
     schedule_runtime::tick(&state, 120_002).await.unwrap();
     let woken = journal().await;
@@ -229,21 +227,16 @@ async fn a_schedules_prompt_wakes_an_agent_that_hibernated_in_its_terminal() {
         ),
         "{woken:?}"
     );
-    assert!(recovery_starts_it().await);
+    assert_eq!(launcher.requests().len(), 1, "the schedule starts it");
+    let recovers = state.store.agent_runtime_incomplete_recovery_candidates();
+    assert!(recovers.await.unwrap().contains(agent));
 
     schedule_runtime::tick(&state, 120_003).await.unwrap();
-    assert_eq!(
-        journal().await,
-        woken,
-        "handed on again, the prompt asks for nothing more"
-    );
+    assert_eq!(journal().await, woken, "one wake for the sleep");
     crate::agent_runtime_transition_apply::deferred::wake_for_scheduled_prompt(&state, agent)
         .await
         .expect("an agent already waking is asked for no wake its journal would refuse");
-    assert!(
-        launcher.requests().is_empty(),
-        "the schedule itself starts nothing"
-    );
+    assert_eq!(launcher.requests().len(), 1, "and one start of its own");
     assert_eq!(
         occurrence(&state).await.launch_state,
         dure_app::ScheduleLaunchStateV1::Pending,

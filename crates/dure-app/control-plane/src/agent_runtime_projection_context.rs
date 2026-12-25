@@ -6,6 +6,7 @@ use dure_app::{
 use serde::Serialize;
 
 use crate::ServiceState;
+use crate::agent_last_start::LastStartProjectionV1;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,6 +18,9 @@ pub(crate) struct AgentRuntimeProjectionContextV1 {
     project: AgentRuntimeProjectionProjectV1,
     #[serde(skip_serializing_if = "Option::is_none")]
     workspace_move: Option<AgentRuntimeWorkspaceMoveProjectionV1>,
+    /// What started the stable runtime, and when (#3249).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_start: Option<LastStartProjectionV1>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -64,15 +68,18 @@ struct AgentRuntimeProjectionProjectV1 {
     root_path: String,
 }
 
+/// [`read_agent`], for an Agent whose stable runtime is `authority`.
 pub(crate) async fn read(
     state: &ServiceState,
     agent_id: &AgentIdV1,
     provider_id: &ProviderIdV1,
+    authority: &AgentRuntimeBindingAuthorityV1,
 ) -> Result<AgentRuntimeProjectionContextV1, String> {
-    let context = read_agent(state, agent_id).await?;
+    let mut context = read_agent(state, agent_id).await?;
     if context.agent.provider_id != *provider_id {
         return Err("agent_runtime_projection_identity_mismatch".into());
     }
+    context.last_start = crate::agent_last_start::read(&state.store, agent_id, authority).await;
     Ok(context)
 }
 
@@ -118,6 +125,7 @@ pub(crate) async fn read_agent(
         schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
         identity,
         workspace_move,
+        last_start: None,
         agent: AgentRuntimeProjectionAgentV1 {
             agent_id: agent.agent_id,
             workspace_id: agent.workspace_id,

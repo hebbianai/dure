@@ -13,7 +13,7 @@ import { IconButton } from "@/components/ui/icon-button";
 import { TextShimmer } from "@/components/ui/text-shimmer";
 import { isShownImageFile } from "@/lib/agents/attachmentPrompt";
 import {
-	readLocalFileBytes,
+	type NamedMessageFile,
 	revealMessageFile,
 	saveMessageFile,
 	shareMessageFile,
@@ -121,16 +121,11 @@ function AttachmentPicture({
 }
 
 /** A file a message carries, to save, show where it sits and share. */
-export interface MessageFile {
-	fileName: string;
+export type MessageFile = NamedMessageFile & {
 	/** A short fact beside the name, such as its kind and size. */
 	detail?: string;
-	/** Its file on this computer, when it is one. */
-	path?: string;
-	/** All of its bytes, base64. */
-	read(): Promise<string>;
 	onOpen?: () => void;
-}
+};
 
 interface MessageFileItem {
 	key: string;
@@ -144,16 +139,13 @@ interface MessageFileItem {
 function messageFileItems(file: MessageFile): MessageFileItem[] {
 	const { path } = file;
 	const save = () => {
-		file
-			.read()
-			.then((dataB64) => saveMessageFile(file.fileName, dataB64))
-			.catch(() => showErrorToast(t("files.message.saveFailed")));
+		saveMessageFile(file).catch(() => showErrorToast(t("files.message.saveFailed")));
 	};
 	return [
 		{ key: "save", label: t("common.save"), run: save },
 		...(path ? [{ key: "reveal", label: revealLabel(), run: () => void revealMessageFile(path) }] : []),
 		...(isMacPlatform()
-			? [{ key: "share", label: t("common.share"), run: () => void shareMessageFile(file, file.read) }]
+			? [{ key: "share", label: t("common.share"), run: () => void shareMessageFile(file) }]
 			: []),
 	];
 }
@@ -332,7 +324,7 @@ export function ChatMessageFiles({
 				return local ? (
 					<MessageFileChip
 						key={file.path}
-						file={{ fileName: file.fileName, path: file.path, read: () => readLocalFileBytes(file.path), onOpen }}
+						file={{ fileName: file.fileName, path: file.path, onOpen }}
 					/>
 				) : (
 					<AttachmentChip key={file.path} fileName={file.fileName} onOpen={onOpen} />
