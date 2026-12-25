@@ -1,4 +1,5 @@
 use super::*;
+use crate::fixture_executable::write_fixture_executable;
 use crate::usage_check::claude::{Unreachable, UsageHttpAnswer, UsageHttpBody};
 use crate::usage_check::launch::LaunchCommand;
 
@@ -68,16 +69,12 @@ fn a_renewal_runs_with_the_accounts_login_and_no_other_sign_in() {
 /// exactly the environment given, ended at its deadline.
 #[tokio::test]
 async fn a_renewal_lists_plugins_in_the_accounts_directory_within_its_deadline() {
-    use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir().unwrap();
     let directory = root.path().join("claude-work");
     std::fs::create_dir(&directory).unwrap();
     let script = |name: &str, body: &str| {
         let path = root.path().join(name);
-        // Written and closed before it runs: Linux refuses to run a
-        // file still open for writing.
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_fixture_executable(&path, format!("#!/bin/sh\n{body}\n"));
         path
     };
     let claude = script(

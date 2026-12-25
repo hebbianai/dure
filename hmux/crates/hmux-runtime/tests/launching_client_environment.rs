@@ -1,5 +1,10 @@
 #![cfg(unix)]
 
+// The control plane's tests write their fixtures the same way.
+#[path = "../../../../crates/dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
+
+use fixture_executable::write_fixture_executable;
 use hmux_client::{
     LocalProcessGenerationStatus, LocalSession, LocalSessionCatalog, ManagedCreateOutcome,
     ManagedCreateRequest, ManagedSessionCreator, ManagedSessionStopper, ManagedStopOutcome,
@@ -8,7 +13,6 @@ use hmux_client::{
 };
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
@@ -73,8 +77,7 @@ fn fixture_runtime(root: &Path) -> PathBuf {
             .join(" "),
         quote(env!("CARGO_BIN_EXE_hmux-runtime")),
     );
-    fs::write(&runtime, command).unwrap();
-    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    write_fixture_executable(&runtime, command);
     runtime
 }
 
