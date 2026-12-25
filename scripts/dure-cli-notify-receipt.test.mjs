@@ -86,9 +86,12 @@ describe("the dure notify receipt in words (#2943)", () => {
     expect(describeNotifyReceipt(alone, { appHere: false })).toBe("Kept for the person from Builder, with no notification: "
       + "desktop not shown (no Dure app is connected to this host), "
       + "phone not alerted (no phone paired with this host gets messages).");
-    // This host alerted a phone of its own, and only an agent's message is handed on.
+    // This host alerted a phone of its own.
     expect(describeNotifyReceipt({ ...shown, phone: { status: "queued" } }, { appHere: false })).not.toContain(OTHER_PHONES);
-    expect(describeNotifyReceipt({ ...shown, kept: undefined, agent: null }, { appHere: false })).not.toContain(OTHER_PHONES);
+    // A command's message is handed on as an agent's is (#1297).
+    expect(describeNotifyReceipt({ ...shown, kept: undefined, agent: null }, { appHere: false })).toBe(
+      `Delivered from a command: desktop shown, phone not alerted (no phone paired with this host gets messages). ${OTHER_PHONES}`);
+    expect(describeNotifyReceipt({ ...shown, kept: undefined, agent: null }, { appHere: true })).not.toContain(OTHER_PHONES);
   });
 
   it("says it after a Work summary's parts too", () => {

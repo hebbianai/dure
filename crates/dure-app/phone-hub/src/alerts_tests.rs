@@ -5,7 +5,7 @@ fn approval() -> Occasion {
 }
 
 fn notice() -> Occasion {
-    Occasion::Notice("n.0123456789abcdef".to_string().try_into().unwrap())
+    Occasion::Notice(Some("n.0123456789abcdef".to_string().try_into().unwrap()))
 }
 
 /// The rules, row by row, as the desktop holds a push back today

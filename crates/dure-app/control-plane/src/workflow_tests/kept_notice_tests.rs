@@ -62,7 +62,7 @@ fn asking(agent: &str, text: &str) -> Value {
 
 /// Today's count of this computer's notices, as another process of this
 /// home would have written it.
-fn put_day_count(root: &Path, count: u32) {
+pub(super) fn put_day_count(root: &Path, count: u32) {
     let today = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
         .date_naive()
         .to_string();

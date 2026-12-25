@@ -963,9 +963,11 @@ describe("answering from home", () => {
 			summaryOne: t("notifications.push.summaryOne"),
 			summaryMany: t("notifications.push.summaryMany"),
 			stoppedAgents: t("notifications.push.stoppedAgents"),
+			serverCommandTitle: t("notifications.push.serverCommandTitle"),
 		});
-		// The extension puts the server's name in, so the line keeps its slot.
+		// The extension puts the server's name in, so each line keeps its slot.
 		expect(t("notifications.push.messageVia")).toContain("{server}");
+		expect(t("notifications.push.serverCommandTitle")).toContain("{server}");
 		expect(t("notifications.push.summaryMany")).toContain("{count}");
 	});
 

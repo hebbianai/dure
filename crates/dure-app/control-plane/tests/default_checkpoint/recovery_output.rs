@@ -2,6 +2,9 @@ use super::*;
 
 const SWITCHING: &str =
     "the local backend is switching to a verified generation; retry this operation";
+/// When the backend in place runs and doesn't answer (#3957).
+const OWNER_RUNS: &str = "the local backend is running but doesn't answer, as when this computer is \
+     overloaded; run the same command again in a minute, or see `dure backend status`";
 /// When what it waits for is the process of the backend being replaced (#1995).
 const PREVIOUS_RUNS: &str = "an older Dure backend is still running and doesn't answer, so the \
      current one can't take over; `dure backend previous` shows it";
@@ -40,7 +43,12 @@ fn refused_with(output: &Output, message: &str) -> bool {
 }
 
 pub(super) fn is_recovering_output(output: &Output) -> bool {
-    refused_with(output, SWITCHING)
+    refused_with(output, SWITCHING) || waits_for_a_silent_owner(output)
+}
+
+/// `recovering`, naming the backend in place that runs without answering.
+pub(super) fn waits_for_a_silent_owner(output: &Output) -> bool {
+    refused_with(output, OWNER_RUNS)
 }
 
 /// `recovering`, naming the older backend that still runs.

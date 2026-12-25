@@ -13,25 +13,29 @@
 //! of again when it is cut too, and a cut from more than an hour ago is not
 //! told: the agent's work has moved on, or the person's has.
 //!
-//! A cut turn whose provider Dure saw end with nothing in it but the
-//! message that began it gets that message again in place of the notice
-//! (#3633): its provider had taken the message, so it reads as sent, and a
-//! provider that froze before it ended never read it. The message waits in
-//! the conversation's queue again under its second ID, as a steer its
-//! provider refused does, so the new runtime's next turn begins with it.
+//! This input is input like any other to the store: when its own provider's
+//! process ended before reading it, the store gives it again once, as it
+//! does the message below.
+//!
+//! A cut turn whose provider's process ended with nothing in it but the
+//! message that began it is not told of (#3633): its provider had taken the
+//! message, so it reads as sent, and a provider that froze before it ended
+//! never read it. The store queued that message again under its second ID
+//! in the replacement's own transaction (`requeue_unread_on`), so the new
+//! runtime's next turn begins with it, and that is all the agent hears of
+//! the cut, also once its sender withdrew it from the queue.
 
 use dure_app::{
-    AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentClientMessageIdV1, AgentIdV1, AgentInteractionBindingV1,
-    AgentInteractionSessionIdV1, AgentStartTurnIntentV1, AgentTimelineItemBodyV1,
-    AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTimelinePageV1,
-    AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1, AgentTimelineReadV1,
-    AgentTimelineRowV1, AgentTimelineStore as _, AgentTurnEffectStateV1, AgentTurnFailureReasonV1,
+    AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentIdV1, AgentInteractionBindingV1,
+    AgentInteractionSessionIdV1, AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1,
+    AgentTimelineMessageRoleV1, AgentTimelinePageV1, AgentTimelineReadDirectionV1,
+    AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineRowV1, AgentTimelineStore as _,
+    AgentTurnFailureReasonV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use sha2::{Digest, Sha256};
 
 use super::Stalled;
-use crate::agent_conversation_api::{AgentConversationApiErrorV1, InputState};
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
 use crate::agent_runtime_transition_apply::newest_step;
 use crate::{ServiceState, now_ms};
@@ -46,21 +50,18 @@ const STEP_CHARS: usize = 200;
 /// What the input that tells a cut turn starts with, its turn's ID too.
 const INPUT_PREFIX: &str = "cut-turn-";
 
-/// A cut turn to tell: the input that tells it, its last step, the message
-/// that began it when its provider ended without doing anything with it,
-/// and when it started, or, when its start is past the rows read, the oldest
-/// it may have.
+/// A cut turn to tell: the input that tells it, its last step, and when it
+/// started, or, when its start is past the rows read, the oldest it may
+/// have.
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct Cut {
     pub(crate) input_id: String,
     step: Option<(&'static str, String)>,
-    unread: Option<AgentClientMessageIdV1>,
     since_ms: i64,
 }
 
 /// Tells the conversation of the turn its runtime's replacement cut off, if
-/// it still stands there. True once its notice is given, or the message that
-/// began it waits again in its place ([`give_again`]).
+/// it still stands there. True once its notice is given.
 pub(super) async fn tell(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
@@ -73,11 +74,6 @@ pub(super) async fn tell(
     let Some(cut) = cut_to_tell(&state.store, binding, now).await? else {
         return Ok(false);
     };
-    if let Some(message) = &cut.unread
-        && let Some(waits) = give_again(state, binding, message, now).await?
-    {
-        return Ok(waits);
-    }
     AgentInbox::Conversation(binding.clone())
         .deliver(
             state,
@@ -96,56 +92,6 @@ pub(super) async fn tell(
         .await
         .map_err(|_| Stalled::owed("agent_cut_turn_tell_failed"))?;
     Ok(true)
-}
-
-/// Gives the conversation `message` again: its provider's process ended in
-/// the turn it began, with nothing else in that turn. It waits in the queue
-/// under its second ID, as a steer its provider refused does. It waits
-/// there as Dure's delivery, without the mark of the person's own message:
-/// what they did since they wrote it, such as pausing a goal, stands, and
-/// other input may join the turn it begins. True while it waits there.
-/// False once its sender withdrew it from there: nothing more is told.
-/// `None` when it is not given again, so the cut is told instead:
-///
-/// - Its provider never acknowledged it. Its sender was not told that it was
-///   delivered, and an input whose acknowledgement was lost is never sent
-///   again by itself ([`dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE`]).
-/// - It waited under a second ID before, as a refused steer or as a message
-///   given again. A provider that ends on a message each time would
-///   otherwise be given it for ever.
-async fn give_again(
-    state: &ServiceState,
-    binding: &AgentInteractionBindingV1,
-    message: &AgentClientMessageIdV1,
-    now_ms: i64,
-) -> Result<Option<bool>, Stalled> {
-    if dure_app::refused_steer_original_id(message.as_str()).is_some() {
-        return Ok(None);
-    }
-    let Some(effect) = state
-        .store
-        .agent_input_effect(&binding.interaction_session_id, message)
-        .await
-        .map_err(|_| Stalled::owed("agent_conversation_store_failed"))?
-        .filter(|effect| effect.state == AgentTurnEffectStateV1::Accepted)
-    else {
-        return Ok(None);
-    };
-    let intent = AgentStartTurnIntentV1 {
-        runtime: binding.runtime.clone(),
-        requested_at_ms: now_ms,
-        ..effect.intent
-    };
-    match state
-        .agent_conversations
-        .queue_again(&intent, None, None)
-        .await
-    {
-        Ok(held) => Ok(Some(held.state == InputState::Queued)),
-        // No second ID can be made of its own.
-        Err(AgentConversationApiErrorV1::RequestInvalid) => Ok(None),
-        Err(_) => Err(Stalled::owed("agent_cut_turn_tell_failed")),
-    }
 }
 
 /// The turn of `binding`'s conversation that its runtime's recovery cut off
@@ -327,6 +273,20 @@ fn untold_cut(
     if message.starts_with(INPUT_PREFIX) {
         return None;
     }
+    // Its replacement gave the message that began it again, under its second
+    // ID (#3633): the agent hears that message, or nothing once its sender
+    // withdrew it, and not that the turn was cut.
+    let again = dure_app::refused_steer_queue_id(message);
+    if rows[end + 1..].iter().any(|row| {
+        matches!(row.item.body, AgentTimelineItemBodyV1::QueuedInput { .. })
+            && row
+                .item
+                .client_message_id
+                .as_ref()
+                .is_some_and(|id| id.as_str() == again)
+    }) {
+        return None;
+    }
     let digest: String = Sha256::digest(format!("{}\n{message}", session.as_str()).as_bytes())
         [..16]
         .iter()
@@ -353,46 +313,11 @@ fn untold_cut(
         .map_or(cut.created_at_ms - TOLD_WITHIN_MS, |started| {
             started.item.created_at_ms
         });
-    // The provider's host tells the exit of the provider's process after
-    // what it read of the provider's output: a turn that holds only its
-    // message then, by the rule the person's own Send again goes by, is one
-    // the provider did nothing with that Dure could read. A provider Dure
-    // lost or stopped has no exit status, and may have worked unread.
-    let ended = rows[..end]
-        .iter()
-        .rev()
-        .take_while(|row| !turn_boundary(&row.item.body))
-        .any(|row| {
-            matches!(
-                &row.item.body,
-                AgentTimelineItemBodyV1::Lifecycle {
-                    state: AgentTimelineLifecycleStateV1::SessionExited,
-                    detail,
-                } if process_exit(detail.as_deref())
-            )
-        });
-    let unread = (ended && dure_app::failed_turn_holds_only_its_message(rows, &[], &cut.item_id))
-        .then(|| cut.client_message_id.clone())
-        .flatten();
     Some(Cut {
         input_id: format!("{INPUT_PREFIX}{digest}"),
         step,
-        unread,
         since_ms,
     })
-}
-
-/// Whether `detail`, a `SessionExited` row's, is the exit status of the
-/// provider's process, a code or a signal, as its host read it. A row with a
-/// reason in its place says that Dure lost the provider, stopped it or could
-/// not start it, and a planned close has no detail.
-fn process_exit(detail: Option<&str>) -> bool {
-    detail
-        .and_then(|detail| serde_json::from_str::<serde_json::Value>(detail).ok())
-        .is_some_and(|detail| {
-            detail.get("reason").is_none()
-                && detail["code"].is_number() != detail["signal"].is_string()
-        })
 }
 
 /// A row that starts or ends a turn.
@@ -559,7 +484,6 @@ mod tests {
             cut.input_id,
             "the same cut is told under the same ID, so only once"
         );
-        assert_eq!(cut.unread, None, "the provider ran commands in it");
         assert_eq!(
             text(cut.step.as_ref()),
             "Your last turn was cut off before it finished: Dure restarted this conversation's \
@@ -731,113 +655,24 @@ mod tests {
         );
     }
 
-    /// The row in which a provider's host says the provider ended.
-    fn provider_ended() -> AgentTimelineItemBodyV1 {
-        lifecycle(
-            AgentTimelineLifecycleStateV1::SessionExited,
-            Some(r#"{"code":null,"signal":"SIGKILL"}"#),
-        )
-    }
-
     #[test]
-    fn a_message_its_provider_ended_without_doing_anything_with_is_unread() {
-        // The provider froze as the message came and was killed (#3633):
-        // what stands between the message and the cut is Dure's own.
-        let rows = cut_turn(
-            "message-1",
-            vec![
-                AgentTimelineItemBodyV1::ProviderEvidence {
-                    namespace: "provider.claude".into(),
-                    kind: "provider_user_message".into(),
-                    value: json!({ "clientMessageId": "message-1" }),
-                },
-                provider_ended(),
-            ],
-        );
+    fn a_cut_whose_message_was_given_again_is_not_told() {
+        let queued = |state| AgentTimelineItemBodyV1::QueuedInput { state };
+        let waiting = dure_app::AgentQueuedTurnStateV1::Queued;
+        let withdrawn = dure_app::AgentQueuedTurnStateV1::Canceled;
+        // The replacement queued the message again under its second ID
+        // (#3633), and its sender withdrew it there: nothing more is told.
+        let mut rows = cut_turn("message-1", Vec::new());
+        rows.push(row(9, Some("message-1-queued"), queued(waiting)));
+        rows.push(row(10, Some("message-1-queued"), queued(withdrawn)));
+        assert_eq!(untold_cut(&rows, &session(), NOW), None);
 
-        let cut = untold_cut(&rows, &session(), NOW).unwrap();
-
-        assert_eq!(
-            cut.unread,
-            Some(AgentClientMessageIdV1::new("message-1").unwrap())
-        );
-        assert_eq!(cut.step, None);
-    }
-
-    #[test]
-    fn a_message_is_not_unread_unless_its_providers_process_ended_with_nothing_done() {
-        // A provider Dure lost, or stopped after it refused to attach, may
-        // have worked where Dure could not read it.
-        let lost = cut_turn("message-1", Vec::new());
-        assert_eq!(untold_cut(&lost, &session(), NOW).unwrap().unread, None);
-        // So may one whose session Dure ended itself: it could not follow
-        // the provider's output, lost its relay, could not start it, or
-        // closed it as planned.
-        for detail in [
-            Some(r#"{"reason":"sdk_stream_failed:message_invalid"}"#),
-            Some(r#"{"reason":"relay_transport_error"}"#),
-            Some(r#"{"reason":"process_exit_invalid"}"#),
-            Some(r#"{"reason":"runtime_start_failed"}"#),
-            Some("not an exit status"),
-            None,
-        ] {
-            let rows = cut_turn(
-                "message-1",
-                vec![lifecycle(
-                    AgentTimelineLifecycleStateV1::SessionExited,
-                    detail,
-                )],
-            );
-            assert_eq!(
-                untold_cut(&rows, &session(), NOW).unwrap().unread,
-                None,
-                "{detail:?}"
-            );
-        }
-        // A process that ended by itself has a code in place of a signal.
-        let rows = cut_turn(
-            "message-1",
-            vec![lifecycle(
-                AgentTimelineLifecycleStateV1::SessionExited,
-                Some(r#"{"code":1,"signal":null}"#),
-            )],
-        );
-        assert!(untold_cut(&rows, &session(), NOW).unwrap().unread.is_some());
-
-        for more in [
-            // What the provider said, thought, ran, was writing, or planned.
-            AgentTimelineItemBodyV1::Message {
-                role: AgentTimelineMessageRoleV1::Assistant,
-                markdown: "On it.".into(),
-            },
-            AgentTimelineItemBodyV1::Reasoning {
-                text: "The tests first.".into(),
-            },
-            command("cargo test", AgentTimelineToolStateV1::Running),
-            AgentTimelineItemBodyV1::ToolInput {
-                json_text: r#"{"command":"#.into(),
-            },
-            AgentTimelineItemBodyV1::Plan {
-                value: json!({ "steps": [] }),
-            },
-            // A second message, steered into the turn.
-            person("also run clippy"),
-        ] {
-            let held = format!("{more:?}");
-            let rows = cut_turn("message-1", vec![more, provider_ended()]);
-            assert_eq!(
-                untold_cut(&rows, &session(), NOW).unwrap().unread,
-                None,
-                "{held}"
-            );
-        }
-
-        // Its start is past the rows read: what else it held is not known.
-        let rows = cut_turn("message-1", vec![provider_ended()]);
-        assert_eq!(
-            untold_cut(&rows[1..], &session(), NOW).unwrap().unread,
-            None
-        );
+        // Other input that was queued and withdrawn since leaves the cut to
+        // tell.
+        let mut rows = cut_turn("message-1", Vec::new());
+        rows.push(row(9, Some("message-2"), queued(waiting)));
+        rows.push(row(10, Some("message-2"), queued(withdrawn)));
+        assert!(untold_cut(&rows, &session(), NOW).is_some());
     }
 
     #[test]
