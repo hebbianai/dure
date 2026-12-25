@@ -577,13 +577,11 @@ async fn stopped_close_successor(corrected_target: bool) {
     hmux.stop(&replacement);
 }
 
-/// An answer to compare with its replay. What started the Agent is written on a
-/// task of its own, so either answer may come before that note.
-fn without_last_start(mut answer: Value) -> Value {
-    answer["projectionContext"]
-        .as_object_mut()
-        .unwrap()
-        .remove("lastStart");
+/// The answer that each replay from now on gives. What started the Agent is
+/// written on a task of its own, so the answer itself may come before that note.
+async fn answer_to_replay(state: &ServiceState, agent_id: &AgentIdV1, mut answer: Value) -> Value {
+    let (cause, at_ms) = last_start(state, agent_id).await;
+    answer["projectionContext"]["lastStart"] = json!({ "cause": cause, "atMs": at_ms });
     answer
 }
 

@@ -118,15 +118,18 @@ async fn runtime_restart_starts_an_agent_never_given_a_message_fresh_uses_real_h
     assert_same_launch(&before, &selection(&state, &agent_id).await);
 
     // The same request, retried, reads the restart back and starts nothing.
-    let replayed = call(
-        &state,
-        "hibernate",
-        "fresh-update",
-        restart(&agent_id, true),
-    )
-    .await
-    .unwrap();
-    assert_eq!(without_last_start(replayed), without_last_start(restarted));
+    let restarted = answer_to_replay(&state, &agent_id, restarted).await;
+    assert_eq!(
+        call(
+            &state,
+            "hibernate",
+            "fresh-update",
+            restart(&agent_id, true)
+        )
+        .await
+        .unwrap(),
+        restarted
+    );
     assert_eq!(hmux.requests().len(), 2);
     call(
         &state,

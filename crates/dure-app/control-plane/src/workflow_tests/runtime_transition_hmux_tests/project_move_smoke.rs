@@ -44,16 +44,7 @@ async fn project_move_case(reject_after_start: bool, live: bool) {
         destination_root.to_str().unwrap().into(),
     )
     .unwrap();
-    let isolated_home = PathBuf::from(std::env::var_os("HOME").unwrap());
-    assert!(std::env::var_os("DURE_HMUX_TEST_STATE_ROOT").is_some());
-    assert!(
-        isolated_home
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .starts_with("dure-control-plane-qa-home-")
-    );
-    let sessions = isolated_home.join(".codex/sessions");
+    let sessions = disposable_home().join(".codex/sessions");
     fs::create_dir_all(&sessions).unwrap();
     let history = sessions.join(format!("rollout-{CONVERSATION}.jsonl"));
     let original_history =
@@ -174,6 +165,10 @@ async fn project_move_case(reject_after_start: bool, live: bool) {
         assert_eq!(
             rejected.state,
             dure_app::AgentRuntimeTransitionStateV1::RepairRequired
+        );
+        assert_eq!(
+            rejected.target_failure.as_ref().unwrap().provider_code,
+            "agent_project_move_project_not_registered"
         );
         let AgentRuntimeBindingAuthorityV1::NativeCli { authority: target } =
             started.target_authority.unwrap()

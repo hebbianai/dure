@@ -33,7 +33,7 @@ async fn account_switch(provider: &str) {
     // Claude's launch settings are read in the process's own home, which the
     // account's folder must then link to.
     let home = if provider == "claude" {
-        PathBuf::from(std::env::var_os("HOME").unwrap())
+        disposable_home()
     } else {
         root.path().to_path_buf()
     };
