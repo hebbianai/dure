@@ -211,11 +211,11 @@ function groupSubcommand(group, args, runs, literalStart) {
   return args[0];
 }
 
-/** The one registered Agent a name selects for `dure <command>`. */
-async function resolve(reg, query, command) {
+/** The one registered Agent whose logs `query` selects. */
+async function resolveLogsAgent(reg, query) {
   if (!query) fail("An agent name is required.");
   const { callerScopedAgent } = await import("./lib/live-agent-choice.mjs");
-  const agent = await callerScopedAgent(reg, query, command, fail, { listedOnly: true });
+  const agent = await callerScopedAgent(reg, query, "logs", fail, { listedOnly: true });
   if (!agent)
     fail(
       `Agent '${query}' was not found in channel '${APP_CHANNEL}'. List agents with: ${CLI_COMMAND} ls. ` +
@@ -1448,8 +1448,8 @@ async function emitSessionQuery(action, opts) {
     return;
   }
   const { registry, backend } = await sessionQueryContext(opts, loadSessionClientProjection);
-  // Expanding a short Session ID can itself read the backend census.
-  const target = await sessionPairOptions("sessions", opts, () => ({ registry, backend }), fail);
+  const { sessionQueryTarget } = await import("./lib/agent-terminal.mjs");
+  const target = await sessionQueryTarget(opts, { registry, backend, fail });
   const query = {
     action,
     hmuxCommand: hmuxCommand(),
@@ -3948,10 +3948,8 @@ async function main() {
     const { runEnterCommand } = await import("./lib/send-command.mjs");
     return await runEnterCommand(cmd === "help" ? ["--help"] : rest, {
       parseOptions: parseOpts,
-      loadRegistry,
-      resolveAgent: (registry, query) => resolve(registry, query, "enter"),
-      send: sendText,
-      fail,
+      loadRegistry: () => loadRegistryOptional() ?? { agents: [] },
+      send: sendText, sendExactSession, targetBackend: listedAgentBackend, findSuccessor: findAgentSessionSuccessor, fail,
     });
   }
   if ((cmd === "help" && rest[0] === "logs") ||
@@ -4150,7 +4148,7 @@ async function main() {
   if (cmd === "whoami" || cmd === "name") return await runWhoamiCommand(opts, { loadRegistry, fail });
   if (cmd === "logs") {
     const reg = loadRegistry();
-    return await cmdLogs(reg, await resolve(reg, opts.rest[0], "logs"), opts.lines || 2000);
+    return await cmdLogs(reg, await resolveLogsAgent(reg, opts.rest[0]), opts.lines || 2000);
   }
   fail(`Unknown command: ${cmd}\n\n${HELP}`);
 }

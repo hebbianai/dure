@@ -3,7 +3,7 @@ import { CHAT_INPUT_TRACKING, MESSAGE_NOT_STORED, queryTrackedMessage, readMessa
 import { chatInputObserver, chatInputOutcome } from "./chat-input-tracking.mjs";
 import { parseArgs } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
-import { agentPlacement, backendProfileId, matchingAgents } from "./client-registry.mjs";
+import { agentPlacement, backendProfileId } from "./client-registry.mjs";
 import {
   backendObservesRunConversations,
   collectAgentSpawnQuery,
@@ -16,13 +16,18 @@ import { readDelegatedWorkflow } from "./workflow-completion.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { CommandExit } from "./process-exit.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
-import { ambiguousSelectionText, listRunRecords, listedAgentsAmbiguity, selectRunRecord } from "./run-agent-selection.mjs";
+import { locateAgent } from "./agent-current-session.mjs";
+import { listedTerminal } from "./agent-terminal.mjs";
+import { listedAgentBackend } from "./backend-query-context.mjs";
+import { agentRuntimeTerminalSession } from "./contracts/agent-runtime.mjs";
+import { chooseLiveAgent } from "./live-agent-choice.mjs";
+import { ambiguousSelectionText, inspectAgentRuntime, listRunRecords, selectRunRecord } from "./run-agent-selection.mjs";
 import { callerParent, registryParent } from "./run-parent.mjs";
 import { sessionCensus, wholeSessionPair } from "./session-pair.mjs";
 import { childrenObserver, unfinishedLaunch } from "./run-children.mjs";
 import { parseChildrenCursor } from "./children-cursor.mjs";
 import { CHILDREN_WAIT_MODES, childrenCondition } from "./children-wait.mjs";
-import { shortIds } from "./short-id.mjs";
+import { shortForm, shortIds, wholeSessionId } from "./short-id.mjs";
 
 const WAIT_HELP = `dure wait — Observe one completion condition without controlling its target
 
@@ -39,13 +44,14 @@ when the condition already holds, otherwise 124 with the observation.
 Response: waits for the next Host-reported completed-turn count after the initial
 snapshot. For a fast response or resuming a wait, use --after-turn and --terminal-epoch
 from an earlier 'dure inspect <session> --workspace ID --json' or wait result.
-Names resolve once; an explicit session ID plus --workspace needs no app registry.
+Names resolve once, to the agent that runs now. A session ID works alone, whole or
+shortened as dure ls prints it; with --workspace it needs no app registry.
 One a chat-runtime agent runs in waits for that agent, as its Agent ID does.
 An agent with no terminal Session in the app's list, or any agent without the app,
 is found by its Run record (Agent ID or name) on --backend or else the default
 backend: a chat-runtime agent completes when its conversation records
-its next finished turn, and a terminal Run is read through the Session it started
-in. This needs a backend with agent_spawn.conversation_observation.v1.
+its next finished turn, and a terminal agent is read through the Session it runs
+in now. This needs a backend with agent_spawn.conversation_observation.v1.
 Rehosting changes the target generation and cannot complete the old wait.
 Response end does not prove a particular prompt was accepted or a task succeeded.
 
@@ -150,12 +156,13 @@ const runsUnavailable = (error) => Object.assign(
   new Error(error.message ?? "The backend's Run records are unavailable."), { code: error.code });
 
 /** The Run record of the agent a selector names, or undefined when none does.
- * The beginning of an Agent or operation ID selects too (selectRunRecord). */
-async function agentRun(selector, { backend, listRuns, deadlineMs }) {
+ * The beginning of an Agent or operation ID selects too, and of several Runs
+ * of one name the one whose Agent runs now (selectRunRecord). */
+async function agentRun(selector, { backend, listRuns, deadlineMs, environment, requestBackend = performBackendProfileRequest }) {
   const listed = await listRuns({ backend, selector, deadlineMs });
   if (listed.error) throw runsUnavailable(listed.error);
   const selected = await selectRunRecord({ page: listed.page, selector, backend,
-    requestBackend: performBackendProfileRequest, retry: (agentId) => ["wait", agentId],
+    requestBackend, live: { environment }, retry: (agentId) => ["wait", agentId],
     listAfter: (cursor) => listRuns({ backend, cursor, deadlineMs }) });
   // Reading the page a beginning selects on can fail as the first read can.
   if (selected.error && !selected.error.candidates) throw runsUnavailable(selected.error);
@@ -164,14 +171,19 @@ async function agentRun(selector, { backend, listRuns, deadlineMs }) {
 }
 
 /** What a wait reads of the agent a Run record names: its chat conversation,
- * as just read, else the Session its Run started in. No `target` when no Run
+ * as just read, else the Session its terminal runs in now, or, where the
+ * backend can't say, the one its Run started in. No `target` when no Run
  * record names it or the agent has neither now (`run` says which). */
-async function runTarget(selector, { backend, listRuns, observeRun, deadlineMs }) {
-  const run = await agentRun(selector, { backend, listRuns, deadlineMs });
+async function runTarget(selector, scope) {
+  const { backend, observeRun, deadlineMs, requestBackend = performBackendProfileRequest } = scope;
+  const run = await agentRun(selector, scope);
   if (!run) return {};
   const conversation = await observeRun({ backend, operationId: run.operationId, deadlineMs });
   if (conversation) return { run, conversation, target: { agentId: run.agentId, operationId: run.operationId } };
-  return { run, target: boundedString(run.sessionId) ? { sessionId: run.sessionId, workspaceId: run.workspaceId } : undefined };
+  const { observation } = await inspectAgentRuntime({ backend, requestBackend, deadlineMs }, run.agentId).catch(() => ({}));
+  const current = agentRuntimeTerminalSession(observation);
+  const session = current ?? run;
+  return { run, target: boundedString(session.sessionId) ? { sessionId: session.sessionId, workspaceId: session.workspaceId } : undefined };
 }
 
 /** The chat conversation of the agent whose Chat runtime runs in an exact
@@ -193,11 +205,27 @@ async function sessionConversation(session, { backend, localBackend, findChatAge
   }
 }
 
+/** The Session an ID names, whole or by its beginning, where it names no
+ * agent: `{ sessionId, workspaceId }`, or null when no list shows it. */
+async function sessionById(sessionId, { registry, backend, querySession, hmuxCommand, deadlineMs }) {
+  if (wholeSessionId(sessionId)) {
+    const { session } = await querySession({ action: "show", sessionId, hmuxCommand, backend, deadlineMs });
+    return session?.workspaceId ? { sessionId, workspaceId: session.workspaceId } : null;
+  }
+  if (!shortForm(sessionId)) return null;
+  const pair = await wholeSessionPair({ sessionId, alone: true, registry,
+    list: (keep) => sessionCensus(keep, { backend, collect: querySession }) });
+  if (pair.error) invalid(pair.error.message);
+  return pair.workspaceId ? pair : null;
+}
+
 /** What a response wait reads: the agent's terminal Session, or the chat
  * conversation of an agent a Run started. An explicit Session or the app's
- * Agent list names a Session; otherwise the Run record from `readRuns()`
- * names the agent and the runtime it runs on now. */
-async function responseTarget(options, { registry, backend, readRuns, listRuns, observeRun, environment, querySession }) {
+ * Agent list names a Session, for a listed agent the one it runs in now;
+ * otherwise the Run record from `readRuns()` names the agent and the runtime
+ * it runs on now. A Session named by its ID alone is `exact`. */
+async function responseTarget(options, { registry, backend, readRuns, listRuns, observeRun, environment, querySession,
+  hmuxCommand, agentBackend, requestBackend }) {
   if (options.workspaceId) {
     // A Session and workspace as `dure ls` shows them, by their beginnings.
     const pair = await wholeSessionPair({ sessionId: options.query, workspaceId: options.workspaceId,
@@ -206,36 +234,44 @@ async function responseTarget(options, { registry, backend, readRuns, listRuns, 
     return pair;
   }
   const registryAvailable = registry?.state === "available";
-  const matches = registryAvailable
-    ? matchingAgents(registry, options.query, { callerSessionId: environment.HMUX_SESSION_ID }) : [];
-  if (matches.length > 1) {
-    // Each wait it suggests names the backend the list places its Agent on,
-    // as the binding check below requires, unless that is this wait's default.
-    const backendArgs = (agent) => {
-      const placed = agentPlacement(agent) ?? backendProfileId(backend);
-      return options.backendSpecified || placed !== backendProfileId(backend) ? ["--backend", placed] : [];
-    };
-    invalid(ambiguousSelectionText(await listedAgentsAmbiguity({ selector: options.query, registry, agents: matches,
-      retry: (agentId) => ["wait", agentId, ...backendArgs(matches.find((agent) => agent.id === agentId))] })));
-  }
-  const binding = matches[0]?.runtimeBinding;
-  if (binding && boundedString(binding.sessionId) && boundedString(binding.workspaceId)) {
-    if (agentPlacement(matches[0]) !== backendProfileId(backend)) {
+  // Each wait it suggests names the backend the list places its Agent on, as
+  // the binding check below requires, unless that is this wait's default.
+  const retry = (agentId) => {
+    const placed = agentPlacement(registry?.agents?.find((entry) => entry.id === agentId) ?? {}) ?? backendProfileId(backend);
+    return ["wait", agentId, ...(options.backendSpecified || placed !== backendProfileId(backend) ? ["--backend", placed] : [])];
+  };
+  const { agent, error } = registryAvailable ? await chooseLiveAgent({ selector: options.query, registry, retry,
+    callerSessionId: environment.HMUX_SESSION_ID, backendOf: agentBackend, requestBackend }) : {};
+  if (error) invalid(ambiguousSelectionText(error));
+  if (agent && boundedString(agent.runtimeBinding?.sessionId) && boundedString(agent.runtimeBinding.workspaceId)) {
+    if (agentPlacement(agent) !== backendProfileId(backend)) {
       invalid("Select the binding's exact backend with --backend, or use an explicit session ID and --workspace.");
     }
-    return { sessionId: binding.sessionId, workspaceId: binding.workspaceId };
+    return listedTerminal(agent, { resolveBackend: agentBackend, requestBackend, deadlineMs: options.deadlineMs });
   }
   const runs = await readRuns();
   const searched = backendObservesRunConversations(runs);
-  const { run, target } = searched
-    ? await runTarget(matches[0]?.id ?? options.query, { backend: runs, listRuns, observeRun, deadlineMs: options.deadlineMs }) : {};
+  const scope = { backend: runs, listRuns, observeRun, deadlineMs: options.deadlineMs, environment, requestBackend };
+  let { run, target } = searched ? await runTarget(agent?.id ?? options.query, scope) : {};
+  if (searched && !run) {
+    // project/name, and an agent no Run started, are the selection's to find.
+    const located = await locateAgent({ selector: agent?.id ?? options.query, backend: runs, environment, retry,
+      requestBackend: (profile, request, sent) => requestBackend(profile, request, { ...sent, deadlineMs: options.deadlineMs }),
+    }).catch(() => ({}));
+    if (located.error?.candidates) invalid(ambiguousSelectionText(located.error));
+    if (located.session) target = located.session;
+    else if (located.agent?.operationId) ({ run, target } = await runTarget(located.agent.agentId, scope));
+  }
   if (target) return target;
+  const session = run || agent ? null
+    : await sessionById(options.query, { registry, backend, querySession, hmuxCommand, deadlineMs: options.deadlineMs });
+  if (session) return { ...session, exact: true };
   if (!run && !registryAvailable) {
     invalid(searched
       ? `No Run record on backend ${runs.profile.id} matches ${options.query}, and the app's Agent list is unavailable. Select a Run name or an exact Agent ID, or an exact session ID with --workspace.`
       : "The name projection is unavailable or incomplete; use an exact session ID with --workspace.");
   }
-  if (!run && matches.length !== 1) invalid("Select one Agent name, project/name, or exact session ID with --workspace.");
+  if (!run && !agent) invalid("Select one Agent name, project/name, or exact session ID with --workspace.");
   throw Object.assign(new Error("This Agent has no chat conversation or terminal Session to observe now."), { code: "wait_runtime_unavailable" });
 }
 
@@ -284,6 +320,7 @@ export async function collectWait(options, {
   queryMessage, tracking,
   querySession = collectSessionQuery, queryRun = collectAgentSpawnQuery, queryTask = readDelegatedWorkflow,
   findChatAgent = sessionChatAgent, listRuns = listRunsWithin, observeRun = readRunConversation, readChildren, environment = process.env,
+  agentBackend = listedAgentBackend, requestBackend = performBackendProfileRequest,
   signal, now = () => performance.now(), pause = (ms) => sleep(ms, undefined, { signal }),
 } = {}) {
   const startedAt = now();
@@ -297,17 +334,19 @@ export async function collectWait(options, {
   // What this wait reads through: the backend holding Run records once it read them.
   const waitBackend = () => runs ?? backend;
   const watchesConversation = () => subject === "response" && target.agentId !== undefined;
+  // Whether the wait names a Session rather than an agent.
+  let exact = options.workspaceId !== undefined;
   // Why the backend could not say whether a Chat runtime runs in the Session.
   let chatUnknown;
-  // One read of the Session from its Host. The first read of a Session
-  // --workspace names also asks whether a Chat runtime runs in it, at the same
+  // One read of the Session from its Host. The first read of a Session named
+  // by its ID also asks whether a Chat runtime runs in it, at the same
   // time, so a terminal's baseline never waits for that answer. A terminal's
   // turn cursor already says what it is.
   const readSession = async (deadlineMs, first) => {
     const { sessionId, workspaceId } = target;
     const [report, chat] = await Promise.all([
       querySession({ action: "show", sessionId, workspaceId, hmuxCommand, backend: waitBackend(), deadlineMs }),
-      first && options.workspaceId !== undefined && options.terminalEpoch === undefined
+      first && exact && options.terminalEpoch === undefined
         ? sessionConversation({ sessionId, workspaceId }, { backend, localBackend, findChatAgent, listRuns, observeRun, deadlineMs }) : {},
     ]);
     chatUnknown ??= chat.error?.code;
@@ -358,7 +397,8 @@ export async function collectWait(options, {
     if (chatInput && options.until === "acknowledged") invalid("A Chat agent's conversation input is never acknowledged; wait for it to be observed, which is when a turn takes it up.");
     if (subject === "children") await readRuns();
     if (subject === "response") {
-      target = await responseTarget(options, { registry, backend, readRuns, listRuns, observeRun, environment, querySession });
+      ({ exact = exact, ...target } = await responseTarget(options, { registry, backend, readRuns, listRuns, observeRun,
+        environment, querySession, hmuxCommand, agentBackend, requestBackend }));
       if (options.afterTurn !== undefined) {
         if (target.agentId !== undefined) invalid("--after-turn and --terminal-epoch resume a terminal Session's wait; this agent runs on the chat runtime.");
         target = { ...target, afterTurn: options.afterTurn, terminalEpoch: options.terminalEpoch };

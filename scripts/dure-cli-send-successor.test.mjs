@@ -301,7 +301,6 @@ function collaborators({ agent, sendTracked, send,
     parseOptions: (args) => ({ rest: args.filter((arg) => !arg.startsWith("--")), enter: true,
       json: args.includes("--json"), idempotencyKey: args.includes("--idempotency-key") ? "key-1" : undefined }),
     loadRegistry: () => ({ agents: typeof agent === "string" ? [] : [agent] }),
-    resolveAgent: () => agent,
     send: send ?? vi.fn(),
     sendExactSession: vi.fn(async (sessionId, _text, opts) => ({ sessionId, workspaceId: opts.workspace, receipt: {} })),
     sendTracked,
@@ -413,9 +412,19 @@ describe("runSendCommand after the registered Session exited", () => {
   it("dure enter names the exited registration the same way", async () => {
     quiet();
     const send = vi.fn(async () => { throw exited("session-1"); });
-    const c = collaborators({ agent: registryAgent, send });
-    await runEnterCommand(["lead"], c);
+    const c = collaborators({ agent: registryAgent, send, findSuccessor: vi.fn(async () => null) });
+    await runEnterCommand(["agent-1"], c);
     expect(c.failures).toEqual(["fixture/lead matched Session session-1, which has exited. Nothing was sent.\nFind a live Agent with: dure ls --alive"]);
+  });
+
+  it("dure enter follows the Agent to its current Session, as dure send does", async () => {
+    const output = quiet();
+    const c = collaborators({ agent: registryAgent, send: vi.fn(async () => { throw exited("session-1"); }) });
+    await runEnterCommand(["agent-1"], c);
+    expect(c.failures).toEqual([]);
+    expect(c.sendExactSession.mock.calls.map(([session, text, opts]) => [session, text, opts.workspace, opts.enter]))
+      .toEqual([[SUCCESSOR, "", "workspace-2", true]]);
+    expect(output.stdout()).toContain("Sent Enter to fixture/lead");
   });
 });
 

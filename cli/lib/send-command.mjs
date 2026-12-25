@@ -12,7 +12,9 @@ import { isSessionUnavailable, sessionUnavailableFailure } from "./send-target-s
 import { callerSession } from "./contracts/caller-session.mjs";
 import { callerAgent } from "./caller-agent.mjs";
 import { successorNote } from "./agent-current-session.mjs";
+import { unlistedTerminal } from "./agent-terminal.mjs";
 import { chooseLiveAgent } from "./live-agent-choice.mjs";
+import { ambiguousSelectionText } from "./run-agent-selection.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { refusedForNow } from "./backend-admission.mjs";
 import { appBackendContext, backendProfileQueryContext } from "./backend-query-context.mjs";
@@ -269,7 +271,7 @@ Options:
   --idempotency-key KEY  Reuse an input key through the running app broker
   -h, --help             Show this help
 
-Sends one Enter to a registered Agent, for a prompt that spawn or delivery left
+Sends one Enter to an Agent by its name, its ID or its Session ID, for a prompt that spawn or delivery left
 unsubmitted. The Enter is guarded as dure send is: while the user has typed text they
 have not submitted, or the agent reports a question or approval prompt, or shows a dialog
 its program reports open, or what their last Enter opened may still be on screen, it
@@ -862,11 +864,12 @@ async function runSendToClient({ toClient, clientId, remaining }, { parseOptions
   process.stdout.write(formatToClient(toClient, receipt, { json: opts.json }));
 }
 
-/** `dure enter`: one Enter to a registered Agent's terminal, written through
+/** `dure enter`: one Enter to the terminal an Agent runs in now, written through
  * the same Host draft guard as `dure send` (a guarded write with no text), so
  * it never submits a person's draft unless --ignore-draft says so, and never
  * answers a prompt or dialog meant for them where the Host guards it. */
-export async function runEnterCommand(args, { parseOptions, loadRegistry, resolveAgent, send, fail }) {
+export async function runEnterCommand(args, { parseOptions, loadRegistry, send, sendExactSession, targetBackend, findSuccessor,
+  requestBackend, fail, environment = process.env }) {
   if (args.some(isHelpFlag)) {
     process.stdout.write(ENTER_HELP);
     return;
@@ -878,15 +881,31 @@ export async function runEnterCommand(args, { parseOptions, loadRegistry, resolv
     return fail(error.message);
   }
   const opts = parseOptions(guard.remaining);
+  const [name] = opts.rest;
+  if (!name) return fail("An agent name is required.");
   const registry = loadRegistry();
-  const agent = await resolveAgent(registry, opts.rest[0]);
+  const retry = (agentId) => ["enter", agentId];
+  const { agent, error: refused } = await chooseLiveAgent({ selector: name, registry, strict: true, retry,
+    callerSessionId: environment.HMUX_SESSION_ID, backendOf: targetBackend, requestBackend });
+  if (refused) return fail(refused.candidates ? ambiguousSelectionText(refused) : refused.message);
+  const enterSession = ({ sessionId, workspaceId }, notAgent) => sendExactSession(sessionId, "",
+    { ...opts, enter: true, workspace: workspaceId, draftGuard: guard.draftGuard, notAgent });
   let input;
   try {
-    input = await send(registry, agent, "", true, opts.windowLabel, opts.idempotencyKey, guard.draftGuard);
+    if (agent) {
+      input = await followingSuccessor(agent, {
+        first: () => send(registry, agent, "", true, opts.windowLabel, opts.idempotencyKey, guard.draftGuard),
+        successor: (found) => enterSession(found),
+      }, { registry, opts, findSuccessor });
+    } else {
+      const found = await unlistedTerminal(name, { registry, retry, resolveBackend: targetBackend, requestBackend });
+      if (found.failure) return fail(found.failure.message);
+      input = await enterSession(found.session, found.notAgent);
+    }
   } catch (error) {
     if (!(error instanceof SendFailure)) throw error;
-    return fail(sessionUnavailableFailure(error, registry, agent).message);
+    return fail(error.message);
   }
-  warnUnguarded("dure enter", agent, input, guard.draftGuard);
-  process.stdout.write(`\x1b[32m✓\x1b[0m Sent Enter to ${qualifiedAgentName(agent)}\n`);
+  warnUnguarded("dure enter", agent ?? { name }, input, guard.draftGuard);
+  process.stdout.write(`\x1b[32m✓\x1b[0m Sent Enter to ${agent ? qualifiedAgentName(agent) : name}\n`);
 }
