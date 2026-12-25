@@ -327,15 +327,21 @@ export interface TeamHeldSecret {
 /** The resolved recipient and the action for this recipient alone. */
 export interface SecretOffer {
 	agent: string;
-	give(label: string, value: string): Promise<TeamOutcome>;
+	clock?: { nowMs: number; received: number };
+	give(label: string, value: string, deadlineMs?: number): Promise<TeamOutcome>;
 }
 
-export type SecretSupport = TeamSecretActions["release"] | "sendFirst" | "until";
+export type SecretSupport = TeamSecretActions["release"] | "sendFirst" | "until" | "sendFirstUntil";
+
+export function supportsSecretUntil(support?: SecretSupport) {
+	return support === "until" || support === "sendFirstUntil";
+}
 
 export interface SentSecret {
 	phoneName?: string;
 	label: string;
 	command?: string;
+	history?: { uses: readonly { atMs: number; command: string }[]; earlier: number };
 	held: TeamHeldSecret | "none";
 }
 

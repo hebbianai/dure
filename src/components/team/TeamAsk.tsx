@@ -1,6 +1,6 @@
 import { Check } from "lucide-react";
 import { type ReactNode, useEffect, useId, useReducer, useState } from "react";
-import { useNowTick } from "@/components/spaces/useNowTick";
+import { SecretLifetime, untilTime } from "@/components/team/SecretLifetime";
 import { SecretForm } from "@/components/team/SecretForm";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamKeepDecided } from "@/components/team/TeamDecisions";
@@ -9,13 +9,11 @@ import { usePlaceNotice } from "@/components/team/useChannelsSelection";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { InsetPanel } from "@/components/ui/inset-panel";
-import { Segmented } from "@/components/ui/segmented";
 import { Label } from "@/components/ui/label";
 import { WholeWords } from "@/components/ui/whole-words";
 import { t, tAround } from "@/lib/i18n";
 import { answerFitsResponse } from "@/lib/interactions/interactionProjection";
 import {
-	answerTimes,
 	askNoteKey,
 	askOtherwise,
 	askTakesAnswer,
@@ -44,7 +42,7 @@ import {
 } from "@/lib/team/teamModel";
 import { settle } from "@/lib/team/teamNotices";
 import { whenShown } from "@/lib/team/direct/secretEnds";
-import { clockTime, formatMoment, momentLabel } from "@/lib/ui/moment";
+import { clockTime, momentLabel } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 
 type Select = Extract<TeamAskResponse, { kind: "select" }>;
@@ -297,10 +295,6 @@ function useHeldSecret(
 	return { held, sent, stale, nowMs, readAgain };
 }
 
-function untilTime(ms: number) {
-	return formatMoment("secretUntil", { dateStyle: "medium", timeStyle: "short" }, ms);
-}
-
 /** Keep an admitted form mounted across a refresh while there is still room. */
 function AnswerSecret({ check, conversation, seq, heard, decline, agent, children }: {
 	agent: string;
@@ -312,8 +306,6 @@ function AnswerSecret({ check, conversation, seq, heard, decline, agent, childre
 	children: (ready: boolean, deadline?: number) => ReactNode;
 }) {
 	const [room, setRoom] = useState<TeamOutcome<{ nowMs?: number; received: number }>>();
-	const [choice, choose] = useState<{ local: string; at: number }>();
-	const tick = useNowTick(choice !== undefined);
 	const [tries, retry] = useReducer((n: number) => n + 1, 0);
 	useEffect(() => {
 		if (!check) return;
@@ -322,30 +314,10 @@ function AnswerSecret({ check, conversation, seq, heard, decline, agent, childre
 		return () => { current = false; };
 	}, [check, conversation, seq, heard, tries]);
 	if (!check || room?.taken) {
-		if (!room?.taken || room.nowMs === undefined) return children(choice === undefined);
-		const preview = room.nowMs;
-		const backendTime = (at: number) => preview + Math.max(0, at - room.received);
-		const { min, max, deadline } = answerTimes(backendTime(tick), choice?.local, choice?.at);
-		return <>
-			<p className="m-0 text-muted-foreground">{t("team.secret.restart")}</p>
-			<Segmented
-				variant="pills" size="sm"
-				aria-label={t("team.secret.give")}
-				value={choice === undefined ? "once" : "until"}
-				options={[{ value: "once", label: t("team.secret.once") }, { value: "until", label: t("team.secret.until") }]}
-				onChange={(value) => {
-					const at = backendTime(Date.now());
-					choose(value === "until" ? choice ?? { local: answerTimes(at).initial, at } : undefined);
-				}}
-			/>
-			{choice !== undefined && <>
-				<Input type="datetime-local" aria-label={t("team.secret.until")} min={min} max={max}
-					value={choice.local} onChange={(event) => choose({ local: event.target.value, at: backendTime(Date.now()) })} />
-				<p className="m-0" role="status">{deadline === undefined ? t("team.secret.invalidTime")
-					: t("team.secret.untilFor", { agent, time: untilTime(deadline) })}</p>
-			</>}
-			{children(choice === undefined || deadline !== undefined, deadline)}
-		</>;
+		if (!room?.taken || room.nowMs === undefined) return children(true);
+		return <SecretLifetime clock={{ nowMs: room.nowMs, received: room.received }} agent={agent} scope="answer">
+			{children}
+		</SecretLifetime>;
 	}
 	return <>
 		{room ? <TeamInlineNotice notice={room.notice} /> : t("common.loading")}
