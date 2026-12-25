@@ -10,7 +10,10 @@ import { useWorkspaceVisible } from "@/components/workspace/useWorkspaceVisible"
 import type { StructuredAgentRuntimeProjectionGenerationV1 } from "@/lib/agents/agentRuntimeProjectionRecovery";
 import type { AgentChatDraftIdentity } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import type { AgentChatSessionController } from "@/lib/agents/chat/agentChatSessionController";
-import { acquireAgentChatSession } from "@/lib/agents/chat/agentChatSessionRuntime";
+import {
+	acquireAgentChatSession,
+	chatRuntimeWait,
+} from "@/lib/agents/chat/agentChatSessionRuntime";
 import {
 	type AgentChatLiveText,
 	hiddenChatSnapshotReader,
@@ -181,10 +184,7 @@ export function useAgentChatSession(
 				: Promise.reject(new Error("agent_chat_controller_unavailable")),
 		resumeProvider: () =>
 			controller
-				? controller.resumeProvider({
-						read: () => waitIn(useStore.getState().structuredAgentRuntimeTiers),
-						subscribe: useStore.subscribe,
-					})
+				? controller.resumeProvider(chatRuntimeWait(agentId, profile))
 				: Promise.reject(new Error("agent_chat_controller_unavailable")),
 		dismissActionError: () => controller?.dismissActionError(),
 	};

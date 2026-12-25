@@ -124,6 +124,9 @@ pub(crate) struct QuickMessage {
     /// macOS: what tells where the person is has been started.
     #[cfg(all(target_os = "macos", not(test)))]
     watched: AtomicBool,
+    /// Linux: the box was shown and has had no word of the focus since.
+    #[cfg(all(target_os = "linux", not(test)))]
+    comes_up: AtomicBool,
     /// One change to the box or its shortcut at a time, so a press and a new
     /// setting that come together never build two boxes.
     turn: Mutex<()>,
@@ -578,6 +581,44 @@ fn gtk_size<R: Runtime>(window: &WebviewWindow<R>, width: f64, height: f64) -> R
     Ok(())
 }
 
+/// Linux under X11: the person asks for the box now. A window comes with the
+/// time of the last key or press in the app's own windows, and the shortcut
+/// is not one of them: another program's window the person has worked in since
+/// is newer then, and most window managers leave such a box without the keys.
+/// What the person types for it would go to the other program.
+#[cfg(all(target_os = "linux", not(test)))]
+fn asked_for_now<R: Runtime>(app: &AppHandle<R>, quick: &WebviewWindow<R>) -> Result<(), String> {
+    use gtk::prelude::{Cast, WidgetExt};
+    let quick = quick.clone();
+    on_main(app, move || {
+        let Ok(gtk) = quick.gtk_window() else {
+            return;
+        };
+        gtk.realize();
+        let own = gtk.window().map(|own| own.downcast::<gdkx11::X11Window>());
+        if let Some(Ok(own)) = own {
+            own.set_user_time(gdkx11::functions::x11_get_server_time(&own));
+        }
+    })
+}
+
+/// Linux under X11: GNOME's window manager puts a window that would come under
+/// one that stays on top, such as a terminal that drops down, below it, and
+/// only then gives it the keys: the person would type into a box they do not
+/// see. With the keys, the box may come up. Main thread only.
+#[cfg(all(target_os = "linux", not(test)))]
+fn raise<R: Runtime>(window: &tauri::Window<R>) {
+    use gtk::prelude::WidgetExt;
+    match window.gtk_window() {
+        Ok(gtk) => {
+            if let Some(own) = gtk.window() {
+                own.raise();
+            }
+        }
+        Err(error) => eprintln!("[quick-message] the box may be under other windows: {error}"),
+    }
+}
+
 fn full_window_caller<R: Runtime>(window: &WebviewWindow<R>) -> Result<(), String> {
     crate::full_window::caller(window.as_ref())
         .map(drop)
@@ -618,6 +659,15 @@ fn window_event<R: Runtime>(window: &tauri::Window<R>, event: &WindowEvent) {
         return;
     };
     let quick = window.label() == QUICK_MESSAGE_LABEL;
+    // Linux: only the first word of the focus after a show. The box hears of
+    // it again as Alt+Tab ends, and Xfce's window manager answers a raise with
+    // the keys, which are then the chosen window's.
+    #[cfg(all(target_os = "linux", not(test)))]
+    if let (true, WindowEvent::Focused(focused)) = (quick, event) {
+        if state.comes_up.swap(false, Ordering::SeqCst) && *focused {
+            raise(window);
+        }
+    }
     match event {
         WindowEvent::CloseRequested { api, .. } if quick && state.built.load(Ordering::SeqCst) => {
             if !alone(app.webview_windows().keys().map(String::as_str)) {
@@ -997,6 +1047,12 @@ fn show<R: Runtime>(
     }
     #[cfg(all(target_os = "macos", not(test)))]
     float(&quick);
+    #[cfg(all(target_os = "linux", not(test)))]
+    if let Err(error) = asked_for_now(app, &quick) {
+        eprintln!("[quick-message] the box may show without the keys: {error}");
+    }
+    #[cfg(all(target_os = "linux", not(test)))]
+    state.comes_up.store(true, Ordering::SeqCst);
     quick.show().map_err(unavailable)?;
     // macOS: a panel takes the keys as it shows, and the app stays where it
     // is. Bringing the app to the front would take the person off another
