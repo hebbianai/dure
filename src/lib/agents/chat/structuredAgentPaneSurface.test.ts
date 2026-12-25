@@ -36,6 +36,7 @@ const presentation: StructuredAgentPanePresentationV1 = {
 		moveFailure: {
 			provider: "codex",
 			reason: "Work moves to another provider only between personal logins.",
+			failed: true,
 		},
 	},
 	runtimeRepair: {
@@ -152,7 +153,14 @@ describe("structured Agent pane presentation", () => {
 				...presentation,
 				recovery: {
 					...presentation.recovery,
-					moveFailure: { provider: "codex", reason: "" },
+					moveFailure: { provider: "codex", reason: "", failed: true },
+				},
+			},
+			{
+				...presentation,
+				recovery: {
+					...presentation.recovery,
+					moveFailure: { provider: "codex", reason: "Under way." },
 				},
 			},
 			{
