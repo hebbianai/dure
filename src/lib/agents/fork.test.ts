@@ -644,5 +644,6 @@ describe("managed agent fork", () => {
 			commandBridgeNonce: `bridge_${fork.id}`,
 		});
 		expect(fork.pendingCmd).toContain("fork");
+		expect(fork.forkedFromConversationId).toBe("conversation-source");
 	});
 });

@@ -258,6 +258,10 @@ export async function advanceRemoteManagedAgentRuntime(
 			workspaceId: binding.workspaceId,
 			providerId: agent.provider,
 			...(conversationId ? { conversationId } : {}),
+			// Only the first start forks: its receipt clears the pending command.
+			...(agent.pendingCmd !== undefined && agent.forkedFromConversationId
+				? { forkSourceConversationId: agent.forkedFromConversationId }
+				: {}),
 			permissionMode: bypassApprovals ? "bypass_approvals" : "default",
 			bridgeNonce: binding.commandBridgeNonce,
 			cwd: agent.worktreePath,

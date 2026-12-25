@@ -133,6 +133,10 @@ describe("push-gate-scope", () => {
     expect(classifyChangedPaths(["crates/dure-hub-protocol/src/push.rs"])).not.toContain(
       "script-tests",
     );
+    // Hmux's tests compile the fixture writer in, and the phone links hmux-client.
+    expect(
+      classifyChangedPaths(["crates/dure-app/control-plane/src/fixture_executable.rs"]),
+    ).toEqual(["app-core", "desktop", "frontend", "hmux-core", "mobile-rust"]);
     // `hmux mobile-gateway` and the runtime's state-report broker read with
     // these, so Hmux is a consumer too.
     for (const path of [
@@ -520,6 +524,7 @@ describe("push-gate-scope", () => {
       ["cli/lib/mcp-memory-worker.sha256", ["app-core"]],
       ["plugins/beads/dure-plugin.json", ["app-core", "desktop"]],
       ["crates/dure-app/backend-client/testdata/profile-ssh-options.json", ["app-core", "hmux-core"]],
+      ["crates/dure-app/control-plane/src/fixture_executable.rs", ["app-core", "hmux-core"]],
       ["cli/lib/managed-rehost-status.mjs", ["app-core", "hmux-core"]],
       // The CLI's own tests, documents and shared inputs belong to none of them.
       ["cli/lib/provider-launch-selection.test.mjs", []],

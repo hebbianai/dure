@@ -229,6 +229,7 @@ export async function forkAgent(
 			provider === src.provider ? (inheritedCredentialId ?? null) : undefined,
 		credentialId: inheritedCredentialId,
 		conversationId,
+		...(pendingCmd ? { forkedFromConversationId: sourceConversationId } : {}),
 		...sshAgentLaunchFeatures(project, provider, useStore.getState()),
 	};
 	const registered = await registerAgentDurably(agent, project);
