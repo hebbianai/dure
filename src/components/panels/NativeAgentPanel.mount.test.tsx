@@ -838,7 +838,13 @@ describe("NativeAgentPanel mount", () => {
 	});
 
 	it.each([
-		["a local Agent", mountedAgent(0)],
+		[
+			"a local Agent whose session was created",
+			{
+				...mountedAgent(0),
+				runtimeBinding: managedBindingFixture({ sessionId: "session-0", workspaceId: "workspace-0", stopFence: stopFenceFixture() }),
+			},
+		],
 		[
 			"an SSH Agent whose session was created",
 			(() => {

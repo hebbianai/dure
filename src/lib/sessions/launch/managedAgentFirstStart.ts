@@ -6,6 +6,7 @@ import {
 import { t } from "@/lib/i18n";
 import { beginManagedRuntimeEnsure } from "@/lib/sessions/launch/managedRuntimeEnsure";
 import { MANAGED_BOOTSTRAP_GEOMETRY } from "@/lib/sessions/managed/managedAgentRuntime";
+import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { recoverPanesInTurn } from "@/lib/sessions/managed/recoverPanesInTurn";
 import { openAgentPanel } from "@/lib/workspace/dock";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
@@ -13,28 +14,30 @@ import { openTerminal } from "@/lib/workspace/dock/terminalOpen";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
-/** True while the Agent's managed session has no committed create: an SSH
- * binding takes its Host generation from the first create receipt, and one
- * without it names a session its pane can never attach to. Add Agent
- * registered the Agent and its worktree, then the start failed (the CLI
- * missing on the Host, no credential there), or the record predates managed
- * sessions. Starting it is safe either way: a create that did reach the Host
- * is replayed by its idempotent key. (Cleanup asks more of a never-created
- * Agent, in remoteNeverCreatedManagedAgentCleanup, because it deletes.) A
- * local create replays its key on every attempt, so a local Agent never waits
- * here. */
+/** True while the Agent's managed session has no committed create: a binding
+ * takes its Host generation from the first create receipt, and one without it
+ * names a session its pane can never attach to. The Agent and its worktree
+ * were registered, then the start failed (the CLI missing, no credential on
+ * the Host) or never ran, or the record predates managed sessions. Starting it
+ * is safe either way: a create that did reach the Host is replayed by its
+ * idempotent key. (Cleanup asks more of a never-created Agent, in
+ * remoteNeverCreatedManagedAgentCleanup, because it deletes.) A local Agent
+ * that already has its conversation, and no first command left to run, comes
+ * back by the exact Resume, which needs no earlier session. */
 export function managedAgentAwaitsFirstStart(agent: Agent): boolean {
 	const binding = agent.runtimeBinding;
+	if (binding?.runtime !== "hmux_managed_v1" || binding.stopFence) return false;
 	return (
-		binding?.runtime === "hmux_managed_v1" &&
-		binding.source === "ssh" &&
-		!binding.stopFence
+		binding.source === "ssh" ||
+		agent.pendingCmd !== undefined ||
+		!managedConversationId(agent)
 	);
 }
 
 /** Starts the Agent's never-created session the way Add Agent's Try again
  * does: the same Agent, create key and worktree, through its binding's own
- * adapter. Only a person's action calls this, never a pane mount: a spawn
+ * adapter. Only a person's action calls this (Resume, Reconnect, Start fresh,
+ * Fork), never a pane mount: a spawn
  * opens its pane before its own create, which carries the first prompt.
  * Resolves true once the create receipt is committed to the Agent's binding,
  * and false at once when there was nothing to start. */

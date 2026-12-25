@@ -8,6 +8,11 @@ const mocks = vi.hoisted(() => ({
 	requireProjectProvider: vi.fn(),
 	preflightRemoteAccountLaunch: vi.fn(),
 	sshExecOnce: vi.fn(),
+	startManagedAgentFirstSession: vi.fn(),
+}));
+
+vi.mock("@/lib/sessions/launch/managedAgentFirstStart", () => ({
+	startManagedAgentFirstSession: mocks.startManagedAgentFirstSession,
 }));
 
 vi.mock("@/lib/ipc", () => ({
@@ -87,6 +92,7 @@ beforeEach(() => {
 			credentialPresent: true,
 		},
 	});
+	mocks.startManagedAgentFirstSession.mockReset().mockResolvedValue(true);
 	mocks.sshExecOnce.mockReset().mockResolvedValue({
 		code: 0,
 		stdout: "",
@@ -249,6 +255,42 @@ describe("managed agent fork", () => {
 				? fork.runtimeBinding.credentialId
 				: undefined,
 		).toBeUndefined();
+	});
+
+	it("starts the fork's session once it is registered, and returns the started Agent", async () => {
+		let atStart: Agent | undefined;
+		mocks.startManagedAgentFirstSession.mockImplementation(
+			async (agentId: string) => {
+				atStart = useStore
+					.getState()
+					.agents.find((agent) => agent.id === agentId);
+				useStore.setState((state) => ({
+					agents: state.agents.map((agent) =>
+						agent.id === agentId ? { ...agent, pendingCmd: undefined } : agent,
+					),
+				}));
+				return true;
+			},
+		);
+
+		const fork = await forkAgent(source.id, "codex");
+
+		expect(mocks.startManagedAgentFirstSession).toHaveBeenCalledExactlyOnceWith(
+			fork.id,
+		);
+		expect(atStart?.pendingCmd).toContain("fork conversation-source");
+		expect(fork.pendingCmd).toBeUndefined();
+	});
+
+	it("keeps a fork whose session could not start, with its first command, for its pane to start", async () => {
+		mocks.startManagedAgentFirstSession.mockRejectedValue(
+			new Error("codex is not installed"),
+		);
+
+		const fork = await forkAgent(source.id, "codex");
+
+		expect(useStore.getState().agents).toContainEqual(fork);
+		expect(fork.pendingCmd).toContain("fork conversation-source");
 	});
 
 	it("forks an Agent whose login goes by its folder's name, and the fork keeps that name", async () => {

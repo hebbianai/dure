@@ -81,9 +81,31 @@ describe("an Agent whose session was never created", () => {
 		["an SSH binding without a Host generation", true, neverStarted],
 		["an SSH binding with its Host generation", false, started],
 		[
-			"a local binding, which replays its own create",
-			false,
+			"a local binding without a Host generation or a conversation",
+			true,
 			agentWith(managedBindingFixture()),
+		],
+		[
+			"a local fork, whose first command is still to run",
+			true,
+			{
+				...agentWith(managedBindingFixture()),
+				conversationId: "conversation-fork",
+				pendingCmd: "codex fork conversation-source",
+			},
+		],
+		[
+			"a local binding whose conversation Resume brings back",
+			false,
+			{
+				...agentWith(managedBindingFixture()),
+				conversationId: "conversation-1",
+			},
+		],
+		[
+			"a local binding with its Host generation",
+			false,
+			agentWith(managedBindingFixture({ stopFence: stopFenceFixture() })),
 		],
 		[
 			"a standalone binding",
@@ -126,6 +148,18 @@ describe("an Agent whose session was never created", () => {
 		commit();
 		await expect(start).resolves.toBe(true);
 		expect(useStore.getState().agents).toEqual([neverStarted]);
+	});
+
+	it("starts a local Agent whose session was never created", async () => {
+		const local = agentWith(managedBindingFixture());
+		useStore.setState({ agents: [local] });
+		mocks.begin.mockReturnValue({ source: "local", receipt: Promise.resolve() });
+
+		await expect(startManagedAgentFirstSession(local.id)).resolves.toBe(true);
+		expect(mocks.begin).toHaveBeenCalledExactlyOnceWith(local, {
+			columns: 120,
+			rows: 30,
+		});
 	});
 
 	it("reports the start's failure", async () => {

@@ -13,7 +13,7 @@ export function chatProfileOf(agent: Agent): Agent["interactionProfile"] {
 
 /** Whether an ended Agent still has the facts required to resume or start it:
  * its registered project still exists (when it belongs to one), and it holds
- * either a Chat interaction profile, an SSH managed binding awaiting its first
+ * either a Chat interaction profile, a managed binding awaiting its first
  * start, or a local managed runtime binding with both a recorded provider
  * conversation and a checkout path. */
 export function canResumeEndedAgent(
