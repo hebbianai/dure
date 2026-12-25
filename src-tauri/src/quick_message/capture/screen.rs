@@ -89,13 +89,16 @@ struct Noted {
 
 /// The window a person would call the one in front: the one they were in as
 /// the box came, unless it is gone or another has come before it since, as
-/// when they go to one while the box's file picker is open. Then it is the
-/// first ordinary one that does not stay aside.
+/// when they go to one while the box's file picker is open. One that stays
+/// aside and comes by itself is none they went to. Else it is the first
+/// ordinary one that does not stay aside.
 fn in_front<'a>(listed: &'a [Listed], noted: &Noted) -> Option<&'a Listed> {
     let ordinary: Vec<&Listed> = listed.iter().filter(|window| ordinary(window)).collect();
     let still = ordinary
         .iter()
-        .take_while(|window| window.id == noted.id || noted.before.contains(&window.id))
+        .take_while(|window| {
+            window.id == noted.id || window.aside || noted.before.contains(&window.id)
+        })
         .find(|window| window.id == noted.id);
     still
         .or_else(|| ordinary.iter().find(|window| !window.aside))
@@ -183,7 +186,7 @@ pub(in crate::quick_message) fn note_front<R: Runtime>(window: &WebviewWindow<R>
     let Ok(own) = handle(window) else {
         return;
     };
-    let (id, listed) = system::front(own);
+    let (id, listed) = system::front(own).unwrap_or_default();
     if id != own {
         let before = listed.iter().map(|window| window.id);
         *lock(&NOTED) = Noted {
@@ -220,8 +223,9 @@ pub(super) fn target<R: Runtime>(
     if !system::takes_pictures() {
         return Ok(None);
     }
-    let windows = system::listed(handle(window)?);
-    Ok(Some(match in_front(&windows, &lock(&NOTED)) {
+    let windows = system::listed(handle(window)?)?;
+    let front = in_front(&windows, &lock(&NOTED));
+    Ok(Some(match front {
         Some(front) => CaptureTarget::Window {
             app: system::app(front.id),
         },
@@ -267,7 +271,7 @@ pub(super) fn take<R: Runtime>(window: &WebviewWindow<R>) -> Result<QuickPicture
     static TAKING: Mutex<()> = Mutex::new(());
     let _taking = lock(&TAKING);
     let own = handle(window)?;
-    let windows = system::listed(own);
+    let windows = system::listed(own)?;
     let front = in_front(&windows, &lock(&NOTED));
     let (of, area, scale) = match front {
         Some(front) => {
@@ -392,8 +396,18 @@ mod tests {
             helper: true,
             ..listed(8)
         };
-        let all = [tip, was_in.clone(), behind];
+        let all = [tip, was_in.clone(), behind.clone()];
         assert_eq!(in_front(&all, &noted(4, &[])), Some(&was_in));
+        // Nor is a pinned one that opened by itself, whether they were in an
+        // ordinary window or in a pinned one.
+        let pinned = |id| Listed {
+            aside: true,
+            ..listed(id)
+        };
+        let all = [pinned(9), was_in.clone(), behind.clone()];
+        assert_eq!(in_front(&all, &noted(4, &[])), Some(&was_in));
+        let all = [pinned(9), pinned(2), behind];
+        assert_eq!(in_front(&all, &noted(2, &[])), Some(&pinned(2)));
     }
 
     #[test]

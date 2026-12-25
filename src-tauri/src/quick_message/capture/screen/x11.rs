@@ -12,7 +12,7 @@ use x11rb::cookie::Cookie;
 use x11rb::errors::ConnectionError;
 use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
 use x11rb::protocol::xproto::{
-    Atom, AtomEnum, ClipOrdering, ConnectionExt as _, CreateWindowAux, GetGeometryReply,
+    Atom, AtomEnum, ClipOrdering, ConnectionExt as _, CreateWindowAux, EventMask, GetGeometryReply,
     GetPropertyReply, GetWindowAttributesReply, ImageFormat, ImageOrder, MapState, PropMode,
     Rectangle, TranslateCoordinatesReply, Window, WindowClass,
 };
@@ -151,22 +151,37 @@ impl Session {
     }
 
     /// The windows on the screen from the front to the back, without `own`.
-    /// None where no window manager lists them. Everything is asked before
-    /// any answer is waited for: the server may be another computer.
-    fn listed(&self, own: isize) -> Vec<Listed> {
-        let list = self.ask(self.root, self.atoms._NET_CLIENT_LIST_STACKING);
+    /// None where no window manager lists them, which is not the same as a
+    /// server that does not answer. Everything is asked before any answer is
+    /// waited for: the server may be another computer.
+    fn listed(&self, own: isize) -> Result<Vec<Listed>, String> {
+        let list = self
+            .x
+            .get_property(
+                false,
+                self.root,
+                self.atoms._NET_CLIENT_LIST_STACKING,
+                AtomEnum::ANY,
+                0,
+                4096,
+            )
+            .map_err(failed)?
+            .reply()
+            .map_err(failed)?;
+        let list: Vec<Window> = list.value32().map(Iterator::collect).unwrap_or_default();
         let desktop = self.ask(self.root, self.atoms._NET_CURRENT_DESKTOP);
-        let asked: Vec<Asked> = numbers(list)
+        let asked: Vec<Asked> = list
             .into_iter()
             .rev()
             .filter(|window| *window as isize != own)
-            .map_while(|window| self.ask_all(window).ok())
-            .collect();
+            .map(|window| self.ask_all(window))
+            .collect::<Result<_, _>>()
+            .map_err(failed)?;
         let desktop = numbers(desktop).first().copied();
-        asked
+        Ok(asked
             .into_iter()
             .filter_map(|asked| self.seen(asked, desktop))
-            .collect()
+            .collect())
     }
 
     fn ask_all(&self, id: Window) -> Result<Asked<'_>, ConnectionError> {
@@ -356,16 +371,16 @@ pub(super) fn takes_pictures() -> bool {
 
 /// The window that has the front, or 0, and the windows a person sees.
 #[cfg(not(test))]
-pub(super) fn front(own: isize) -> (isize, Vec<Listed>) {
-    Session::open().map_or((0, Vec::new()), |session| {
-        let front = session.ask(session.root, session.atoms._NET_ACTIVE_WINDOW);
-        let front = numbers(front).first().map_or(0, |id| *id as isize);
-        (front, session.listed(own))
-    })
+pub(super) fn front(own: isize) -> Result<(isize, Vec<Listed>), String> {
+    let session = Session::open()?;
+    let front = session.ask(session.root, session.atoms._NET_ACTIVE_WINDOW);
+    let front = numbers(front).first().map_or(0, |id| *id as isize);
+    Ok((front, session.listed(own)?))
 }
 
-pub(super) fn listed(own: isize) -> Vec<Listed> {
-    Session::open().map_or_else(|_| Vec::new(), |session| session.listed(own))
+/// The windows a person sees, from the front to the back, without `own`.
+pub(super) fn listed(own: isize) -> Result<Vec<Listed>, String> {
+    Session::open()?.listed(own)
 }
 
 /// The name of the app window `id` is of, or empty where none is known.
@@ -439,8 +454,8 @@ impl Own {
         let shown = area
             .clipped(self.session.whole())
             .ok_or_else(|| NOT_TAKEN.to_owned())?;
-        // The press may have changed the box's page: that drawn first, so
-        // that what changes next is the box going.
+        // The press may have changed the box's page: that drawn first, for a
+        // few looks at most, so that what changes next is the box going.
         let looks = || self.session.pixels(shown).map(|pixels| strip(&pixels));
         let mut before = looks()?;
         for _ in 0..STILL {
@@ -551,7 +566,9 @@ impl Own {
 
     /// A box shaped to nothing takes no pointer either, and where the keyboard
     /// follows the pointer the window under it would get the keys: a cover
-    /// with no pixels takes its place, which no window manager looks at.
+    /// with no pixels takes its place, which no window manager looks at. It
+    /// keeps the presses on it: the root window would get them otherwise, and
+    /// there some window managers do things.
     fn shape_to_nothing(&self, area: Area) -> Result<(), String> {
         let x = &self.session.x;
         let cover = x.generate_id().map_err(failed)?;
@@ -566,7 +583,9 @@ impl Own {
             0,
             WindowClass::INPUT_ONLY,
             x11rb::COPY_FROM_PARENT,
-            &CreateWindowAux::new().override_redirect(1),
+            &CreateWindowAux::new()
+                .override_redirect(1)
+                .event_mask(EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE),
         )
         .map_err(failed)?
         .check()
@@ -604,9 +623,9 @@ impl Own {
     }
 }
 
-/// The box's [`STRIP`] in a picture of its whole window. GTK's scale is a
-/// whole number on X11, and either form of the window is less than twice as
-/// wide as the box.
+/// The box's [`STRIP`] in a picture of its window, as far as that is on the
+/// screen. GTK's scale is a whole number on X11: so many boxes fit in the
+/// window's width, whose room around the box is far less than another.
 fn strip(window: &Pixels) -> Vec<u8> {
     let scale = (window.width / crate::quick_message::BOX_WIDTH as usize).max(1);
     let sides = STRIP_IN as usize * scale;

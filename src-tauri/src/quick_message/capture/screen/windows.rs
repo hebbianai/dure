@@ -51,14 +51,14 @@ fn window(id: isize) -> HWND {
 
 /// The window that has the front, or 0, and the windows a person sees.
 #[cfg(not(test))]
-pub(super) fn front(own: isize) -> (isize, Vec<Listed>) {
+pub(super) fn front(own: isize) -> Result<(isize, Vec<Listed>), String> {
     // SAFETY: asks for a handle, which may be none.
     let front = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
-    (front.0 as isize, listed(own))
+    Ok((front.0 as isize, listed(own)?))
 }
 
 /// The windows a person sees, from the front to the back, without `own`.
-pub(super) fn listed(own: isize) -> Vec<Listed> {
+pub(super) fn listed(own: isize) -> Result<Vec<Listed>, String> {
     unsafe extern "system" fn add(window: HWND, list: LPARAM) -> BOOL {
         // SAFETY: the list below, which outlives the call that hands it here.
         unsafe { &mut *(list.0 as *mut Vec<HWND>) }.push(window);
@@ -69,11 +69,11 @@ pub(super) fn listed(own: isize) -> Vec<Listed> {
     // windows it had come to.
     let _ = unsafe { EnumWindows(Some(add), LPARAM(&raw mut windows as isize)) };
     let screen = screen();
-    windows
+    Ok(windows
         .into_iter()
         .filter(|window| window.0 as isize != own)
         .filter_map(|window| seen(window, screen))
-        .collect()
+        .collect())
 }
 
 /// One of the system's own facts about a window, as `T` lies in memory.
