@@ -499,8 +499,18 @@ describe("createHubSessionAccountAnswerer", () => {
 			outcome: "refused",
 			detail: t("sessions.hubAccountSwitch.needsComputer"),
 		});
-		// Whatever went wrong, the phone says it as the desktop does: also that
-		// the agent has stopped.
+		// A session Dure is still bringing back is said whole, with no "Could
+		// not switch" before it, and asks for a new press (#2662).
+		const recovering = t("agents.accountSwitch.recovering", {
+			account: "Spare",
+		});
+		const answered = await refusing(
+			new AccountSwitchFailure("account_switch_session_recovering", recovering),
+		);
+		expect(answered).toMatchObject({ outcome: "refused", code: "failed" });
+		expect(answered.detail).toBe(recovering);
+		// Whatever else went wrong, the phone says it as the desktop does: also
+		// that the agent has stopped.
 		for (const sentence of [
 			t("agents.accountSwitch.unchanged", {
 				reason: t("agents.accountSharing.failed.inUse"),

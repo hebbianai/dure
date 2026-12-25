@@ -115,14 +115,40 @@ const WRITER_HELD = {
 const WRITER_KEPT = "This session was kept running as it was. Nothing was stopped or changed. " +
   `Once the other session has ended, make the change again ${AS_NEW_REQUEST}`;
 
+/** A session the backend is still bringing back keeps its state (#2662). */
+const RECOVERING = "Dure is still bringing this session back, so it was kept as it was. Nothing was stopped or " +
+  `changed. Once it runs again, make the change again ${AS_NEW_REQUEST}`;
+
 /** What a kept source that wasn't busy says: why its login failed or who
- * holds its conversation, when that is the cause, else that it could not be
- * stopped safely. */
+ * holds its conversation, when that is the cause, that it is still being
+ * brought back, else that it could not be stopped safely. */
 const sourceKeptMessage = (reasonCode) => {
   if (Object.hasOwn(LOGIN_FAILURES, reasonCode ?? "")) return `${LOGIN_FAILURES[reasonCode]} ${LOGIN_KEPT}`;
   if (Object.hasOwn(WRITER_HELD, reasonCode ?? "")) return `${WRITER_HELD[reasonCode]} ${WRITER_KEPT}`;
+  if (reasonCode === "managed_provider_recovery_pending") return RECOVERING;
   return SOURCE_KEPT;
 };
+
+/** When a change kept on its session's state goes again, by why it was kept
+ * (#2662). A login added again since the session started is cleared by the
+ * change itself, and any other kept source may go at once. A Codex Chat's
+ * switch checks its new login before it stops anything and names the same
+ * codes for it, so these say nothing of whose login it is. */
+const KEPT_UNTIL = {
+  managed_provider_credential_unavailable: "Once that is fixed",
+  codex_app_server_credential_unavailable: "Once that is fixed",
+  managed_provider_recovery_pending: "Once Dure has brought the session back",
+};
+
+/** The steps after a change refused for its kept source: `again`, the same
+ * change's command, once what kept the source is fixed. A Codex session on
+ * another account's folder has none: a Resume leaves a running provider as it
+ * is, and a stop on the same login keeps it (#2662). */
+export function keptSourceSteps(error, again) {
+  const reason = isSourceRetained(error) ? error.reasonCode ?? "" : "";
+  if (reason === "codex_app_server_credential_stale") return [];
+  return [`${Object.hasOwn(KEPT_UNTIL, reason) ? KEPT_UNTIL[reason] : "Try again"}: ${again}`];
+}
 
 /** Replace the transport's generic text on a busy refusal or a kept source;
  * other errors pass. `interactionProfile` is the refused source's mode, when
