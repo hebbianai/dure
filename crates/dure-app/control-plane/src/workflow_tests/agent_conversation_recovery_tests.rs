@@ -1036,6 +1036,8 @@ async fn queued_input_relaunches_a_headless_chat_whose_provider_ended() {
         current.provider_conversation_ref,
         binding.provider_conversation_ref
     );
+    // It ended at rest, so the message is what started it.
+    assert_eq!(last_start(&state, &binding.agent_id).await.0, "message");
     for task in loops {
         task.abort();
     }
@@ -1076,6 +1078,7 @@ async fn a_quiet_chat_on_an_older_host_moves_at_once() {
             .unwrap(),
         crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable { .. }
     ));
+    assert_eq!(last_start(&state, &binding.agent_id).await.0, "update");
     // The older Host still lists the Chat it ran: it is gone from there.
     assert!(crate::chat_host_move::scan(&state, &mut backoff).await);
     let again = crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &current)
@@ -1157,6 +1160,7 @@ async fn session_started(state: &ServiceState, binding: &AgentInteractionBinding
 }
 
 /// The newest session row of the Agent's conversation: its state and detail.
+/// None also when a relaunch replaces the runtime between the two reads.
 async fn newest_session_row(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
@@ -1169,8 +1173,7 @@ async fn newest_session_row(
         .unwrap();
     let page = crate::agent_conversation_outcome::read_tail(&state.store, &current, 128)
         .await
-        .unwrap()
-        .unwrap();
+        .unwrap()?;
     page.rows.iter().rev().find_map(|row| match &row.item.body {
         dure_app::AgentTimelineItemBodyV1::Lifecycle {
             state:
@@ -1600,6 +1603,10 @@ async fn a_turn_whose_provider_ended_is_cut_off_and_relaunched_without_a_message
         .expect("the turn its provider left was never relaunched");
     let current = stored().await;
     assert_eq!(current.runtime.runtime_generation, "runtime-relaunched-1");
+    assert_eq!(
+        last_start(&state, &binding.agent_id).await.0,
+        "unexpected_stop"
+    );
     let page = crate::timeline_bridge_test_support::newest_page(
         state.agent_conversations.service(),
         &current,
@@ -1719,13 +1726,8 @@ async fn host_records(
 }
 
 /// The provider's process is killed in the middle of a turn, as its host
-/// says, and its commands leave the registry. Nothing starts a provider that
-/// ended so again by itself: the person presses Resume.
-async fn provider_is_killed_and_resumed(
-    state: &ServiceState,
-    binding: &AgentInteractionBindingV1,
-    item: &str,
-) {
+/// says, and its commands leave the registry.
+async fn provider_is_killed(state: &ServiceState, binding: &AgentInteractionBindingV1, item: &str) {
     host_records(
         state,
         binding,
@@ -1737,6 +1739,16 @@ async fn provider_is_killed_and_resumed(
     )
     .await;
     provider_ends(state, binding, false).await;
+}
+
+/// Nothing starts a provider that was killed again by itself: the person
+/// presses Resume.
+async fn provider_is_killed_and_resumed(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    item: &str,
+) {
+    provider_is_killed(state, binding, item).await;
     dispatch(state, &recovery_request(state, binding))
         .await
         .unwrap();
@@ -1744,9 +1756,10 @@ async fn provider_is_killed_and_resumed(
 
 /// A provider that took the person's message and was killed before it did
 /// anything with it never read the message when it had frozen first, and
-/// the conversation showed it as sent (#3633). After the person's Resume the
-/// relaunched provider is given the message again in place of the notice
-/// that its turn was cut off: there is nothing of that turn to go on with.
+/// the conversation showed it as sent (#3633). The person's Resume replaces
+/// its runtime, and that replacement queues the message again: the
+/// relaunched provider is given it in place of the notice that its turn was
+/// cut off, as there is nothing of that turn to go on with.
 ///
 /// A provider that ends on that message too is told of the cut, as before:
 /// the message is not given a third time.
@@ -1802,6 +1815,165 @@ async fn a_message_its_provider_was_killed_before_reading_is_given_again_once() 
         ]
     );
     assert_eq!(second.1, 2);
+}
+
+/// Another agent's message came while the person's stood unread in its turn,
+/// and waited behind it. The message given again keeps its place: it runs
+/// first, and the other goes on waiting for its turn (#3633).
+#[tokio::test]
+async fn a_message_given_again_runs_before_input_that_was_queued_behind_it() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    let heard = || runtime.commands.inputs.lock().unwrap().clone();
+
+    provider_takes_a_message(&state, &binding, true).await;
+    queue_input(&state, &binding, "the build is green").await;
+    provider_is_killed(&state, &binding, "provider-killed").await;
+    // Input waits, so the conversation may come back by itself before the
+    // person's Resume, which is then refused as stale. Either one replaces
+    // the runtime.
+    let _ = dispatch(&state, &recovery_request(&state, &binding)).await;
+
+    let given = eventually(async || !heard().is_empty()).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let first = heard();
+    let behind = state
+        .agent_conversations
+        .input_state(
+            &binding.interaction_session_id,
+            &dure_app::AgentClientMessageIdV1::new("message-after-exit").unwrap(),
+        )
+        .await;
+    for task in loops {
+        task.abort();
+    }
+
+    given.expect("nothing reached the relaunched provider");
+    assert_eq!(first, ["what is left to do?"]);
+    assert_eq!(
+        behind.unwrap(),
+        crate::agent_conversation_api::InputState::Queued,
+        "the input queued behind the message waits for its own turn"
+    );
+}
+
+/// A Resume whose launch fails has replaced the runtime all the same, and
+/// that replacement queued the message again. It waits there through the
+/// failed launches, and the Resume that holds gives it to the provider:
+/// once, and without the notice that a turn was cut off (#3633).
+#[tokio::test]
+async fn a_resume_whose_launch_fails_does_not_use_up_the_message_given_again() {
+    use dure_app::AgentQueuedTurnStore;
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    let session = &binding.interaction_session_id;
+    let again = dure_app::AgentClientMessageIdV1::new("message-taken-queued").unwrap();
+    let heard = || runtime.commands.inputs.lock().unwrap().clone();
+    let launches = || runtime.relaunch_attempts.load(Ordering::SeqCst);
+
+    provider_takes_a_message(&state, &binding, true).await;
+    runtime.failed_launches.store(usize::MAX, Ordering::SeqCst);
+    provider_is_killed(&state, &binding, "provider-killed").await;
+    // The launch fails, whatever this Resume answers.
+    let _ = dispatch(&state, &recovery_request(&state, &binding)).await;
+    let replaced = eventually(async || launches() >= 1).await;
+    // The failed launch, and the retry the waiting message asks for, end.
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let parked = (
+        heard(),
+        state.agent_conversations.input_state(session, &again).await,
+        launches(),
+    );
+
+    runtime.failed_launches.store(0, Ordering::SeqCst);
+    let current = state
+        .store
+        .agent_interaction_for_agent(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let resumed = dispatch(&state, &recovery_request(&state, &current)).await;
+    let given = eventually(async || !heard().is_empty()).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let after = (
+        heard(),
+        state.agent_conversations.input_state(session, &again).await,
+        launches(),
+        state.store.has_queued_agent_turns(session).await,
+    );
+    for task in loops {
+        task.abort();
+    }
+
+    replaced.expect("the Resume never replaced the runtime");
+    assert!(parked.0.is_empty(), "no launch held: {:?}", parked.0);
+    assert_eq!(
+        parked.1.unwrap(),
+        crate::agent_conversation_api::InputState::Queued,
+        "the replacement queued the message again, whatever became of the launch"
+    );
+    given.expect("the message never reached a provider whose launch held");
+    assert_eq!(after.0, ["what is left to do?"]);
+    assert_eq!(
+        after.1.unwrap(),
+        crate::agent_conversation_api::InputState::Taken
+    );
+    assert!(
+        !after.3.unwrap(),
+        "no second copy of the message waits behind the turn it began"
+    );
+    assert_eq!(after.2, parked.2 + 1, "one launch gave the message");
+    resumed.expect("the Resume whose launch holds was refused");
+}
+
+/// The notice that a turn was cut off is input like any other. A provider
+/// killed before it read the notice never heard of the cut, so the next
+/// replacement queues the notice again, once (#3633).
+#[tokio::test]
+async fn a_cut_notice_its_provider_was_killed_before_reading_is_given_again_once() {
+    const NOTICE: &str = "Your last turn was cut off before it finished: Dure restarted this \
+        conversation's runtime, and commands that turn started have ended. Check what already \
+        happened before you repeat a step that changes something. Continue where you left off.";
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    let heard = || runtime.commands.inputs.lock().unwrap().clone();
+    let current = async || {
+        state
+            .store
+            .agent_interaction_for_agent(&binding.agent_id)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+
+    // A turn with an answer begun is cut: the relaunched provider is told.
+    provider_takes_a_message(&state, &binding, true).await;
+    host_records(
+        &state,
+        &binding,
+        "answer-before-the-cut",
+        dure_app::AgentTimelineItemBodyV1::Message {
+            role: dure_app::AgentTimelineMessageRoleV1::Assistant,
+            markdown: "Two things are left.".into(),
+        },
+    )
+    .await;
+    provider_is_killed_and_resumed(&state, &binding, "provider-killed").await;
+    let told = eventually(async || !heard().is_empty()).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+
+    // That provider is killed in the notice's turn, and the next one in the
+    // turn the notice began again.
+    provider_is_killed_and_resumed(&state, &current().await, "provider-killed-again").await;
+    let again = eventually(async || heard().len() > 1).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    provider_is_killed_and_resumed(&state, &current().await, "provider-killed-a-third-time").await;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let all = heard();
+    for task in loops {
+        task.abort();
+    }
+
+    told.expect("the relaunched provider was never told its turn was cut off");
+    again.expect("the notice its provider never read was not given again");
+    assert_eq!(all, [NOTICE, NOTICE]);
 }
 
 /// How a cut turn stood whose message is not given again.
@@ -2586,6 +2758,25 @@ async fn a_schedules_prompt_reaches_and_wakes_a_hibernated_chat() {
     .await;
 }
 
+/// A Chat's wake stays its queue's. What a schedule's prompt asks of an
+/// Agent asleep in a terminal asks nothing of a hibernated Chat.
+#[tokio::test]
+async fn a_scheduled_prompts_terminal_wake_leaves_a_hibernated_chat_asleep() {
+    use agent_runtime_transition_apply::deferred::wake_for_scheduled_prompt;
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    let hibernation = hibernate_and_stay_asleep(&state, &binding, &runtime).await;
+
+    wake_for_scheduled_prompt(&state, &binding.agent_id)
+        .await
+        .unwrap();
+
+    let journal = state.store.agent_runtime_transition(&hibernation);
+    assert!(journal.await.unwrap().unwrap().is_dormant());
+    for task in loops {
+        task.abort();
+    }
+}
+
 async fn a_message_reaches_and_wakes_a_hibernated_chat(message: crate::agent_inbox::InboxMessage) {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
     let hibernation = hibernate_and_stay_asleep(&state, &binding, &runtime).await;
@@ -2602,6 +2793,7 @@ async fn a_message_reaches_and_wakes_a_hibernated_chat(message: crate::agent_inb
     inbox.deliver(&state, message).await.unwrap();
 
     assert_woken_for(&state, &binding, &runtime, &hibernation, &input).await;
+    assert_eq!(last_start(&state, &binding.agent_id).await.0, "message");
     for task in loops {
         task.abort();
     }

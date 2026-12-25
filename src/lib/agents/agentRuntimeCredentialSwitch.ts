@@ -1,3 +1,4 @@
+import { loginAccount } from "@/lib/agents/agentLaunchCredential";
 import type { AgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
 import { providerAccountDirectoryName } from "@/lib/agents/providers";
 import { registeredLoginProfile } from "@/lib/agents/registeredLoginAccounts";
@@ -168,17 +169,15 @@ export function resolveAgentRuntimeCredentialPreparation({
 	const account =
 		action.targetCredentialId === null
 			? undefined
-			: accounts.find(
-					(candidate) =>
-						candidate.id === action.targetCredentialId &&
-						candidate.provider === provider,
-				);
+			: loginAccount(provider, action.targetCredentialId, accounts, false);
 	if (action.targetCredentialId !== null && !account) {
 		throw new Error("credential_reference_unavailable");
 	}
 	return createAgentRuntimeCredentialPreparation({
 		provider,
 		backendProfileId,
-		account,
+		// Registered under the reference asked for: under the account's own ID,
+		// a login that goes by its folder's name would read as an account move.
+		account: account && { ...account, id: action.targetCredentialId! },
 	});
 }

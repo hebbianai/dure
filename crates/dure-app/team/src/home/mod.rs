@@ -260,6 +260,11 @@ pub enum HomeChange {
     },
     /// Remembers something, so receiving it again does nothing.
     Seen(InboxRef),
+    /// A person's offer, stored with the new post in this home only.
+    SecretOffer {
+        message: ResourceId,
+        label: String,
+    },
     /// Keeps the name this backend knows one of its agents by now, so that
     /// the agent's conversation with its person still says whose it is
     /// once the agent is gone (#2651).

@@ -952,13 +952,15 @@ fn tool_inputs_and_reasoning_never_cross() {
 /// A backend whose newest page holds `rows` and names `latest_failure` (an
 /// item id) as the conversation's latest failure, with no turn running.
 fn backend_with_rows(rows: Vec<Value>, latest_failure: Option<&'static str>) -> Arc<Scripted> {
-    backend_with_page(rows, json!([]), latest_failure)
+    backend_with_page(rows, json!([]), None, latest_failure)
 }
 
-/// The same, with `live_text` a failure left behind.
+/// The same, with `live_text` a failure left behind, and `waiting` one more
+/// input in the conversation's queue.
 fn backend_with_page(
     rows: Vec<Value>,
     live_text: Value,
+    waiting: Option<&'static str>,
     latest_failure: Option<&'static str>,
 ) -> Arc<Scripted> {
     Scripted::new(move |operation, _| match operation {
@@ -967,6 +969,14 @@ fn backend_with_page(
             let mut read = page(false);
             read["page"]["rows"] = Value::Array(rows.clone());
             read["page"]["liveText"] = live_text.clone();
+            if let Some(waiting) = waiting {
+                read["page"]["queuedInputs"]["inputs"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({
+                        "clientMessageId": waiting, "sequence": 4, "preview": "Fix the build",
+                    }));
+            }
             read["page"]["latestFailure"] = latest_failure.map_or(Value::Null, |item_id| {
                 json!({
                     "itemId": item_id, "createdAtMs": 1, "reason": "provider_error",
@@ -1083,7 +1093,7 @@ fn a_failed_turn_crosses_with_its_reason_and_cause() {
         (rows[1..].to_vec(), json!([])),
     ] {
         let timeline = shown(read(
-            &chats(&backend_with_page(rows, live_text, Some("item-7"))),
+            &chats(&backend_with_page(rows, live_text, None, Some("item-7"))),
             "agent-1",
             None,
             None,
@@ -1097,6 +1107,25 @@ fn a_failed_turn_crosses_with_its_reason_and_cause() {
         );
     }
 
+    // Whatever failed, the failure is named without its message while a copy
+    // of that message waits in the queue: sent again, the agent would be given
+    // it twice. (A turn its runtime's replacement cut is not named at all
+    // then: `a_message_queued_again_crosses_once`.)
+    let waiting = backend_with_page(
+        rows.clone(),
+        json!([]),
+        Some("message-a-queued"),
+        Some("item-7"),
+    );
+    let timeline = shown(read(&chats(&waiting), "agent-1", None, None));
+    assert_eq!(
+        timeline.latest_failure,
+        Some(AgentChatLatestFailure {
+            sequence: 7,
+            user_input: None,
+        })
+    );
+
     // A latest failure whose row is not on the page is not named.
     let timeline = shown(read(
         &chats(&backend_with_rows(rows, Some("item-1"))),
@@ -1105,6 +1134,133 @@ fn a_failed_turn_crosses_with_its_reason_and_cause() {
         None,
     ));
     assert_eq!(timeline.latest_failure, None);
+}
+
+/// A message its provider never read waits again under its second ID
+/// (#3633), and crosses once: among the queued inputs while it waits, then in
+/// the turn that runs it. Of the turn that was cut, the session's end crosses.
+/// A copy that left the queue unsent would show nowhere, so the cut turn's
+/// message and its failure cross again, and the phone may send the message
+/// again.
+#[test]
+fn a_message_queued_again_crosses_once() {
+    let chat_binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
+    let life =
+        |state: &str, detail: Value| json!({"type": "lifecycle", "state": state, "detail": detail});
+    let copy = |sequence, state: &str| {
+        of_prompt(
+            sequence,
+            "message-a-queued",
+            json!({"type": "queued_input", "state": state}),
+        )
+    };
+    let cut = vec![
+        of_prompt(2, "message-a", life("turn_started", Value::Null)),
+        of_prompt(3, "message-a", said("user", "Fix the build")),
+        row(
+            4,
+            life(
+                "session_exited",
+                json!(r#"{"code":null,"signal":"SIGKILL"}"#),
+            ),
+        ),
+        of_prompt(
+            5,
+            "message-a",
+            life("turn_failed", json!("runtime_replaced")),
+        ),
+    ];
+    let with = |more: Vec<Value>| [cut.clone(), more].concat();
+    // A page of `rows`: the copy is in the queue while it `waits`, and the cut
+    // turn's failure is the conversation's latest while nothing ran since.
+    let crossed = |rows: Vec<Value>, waits: bool, latest: bool| {
+        let mut read = page(false);
+        read["page"]["rows"] = Value::Array(rows);
+        read["page"]["liveText"] = json!([]);
+        read["page"]["queuedInputs"]["inputs"] = if waits {
+            json!([{"clientMessageId": "message-a-queued", "sequence": 6, "preview": "Fix the build"}])
+        } else {
+            json!([])
+        };
+        if latest {
+            read["page"]["latestFailure"] = json!({
+                "itemId": "item-5", "createdAtMs": 1, "reason": "runtime_replaced",
+                "userInput": "Fix the build",
+            });
+        }
+        let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
+            panic!("a page")
+        };
+        project(&chat_binding, *page, &BTreeSet::new())
+    };
+    let ended = AgentChatItem::Status {
+        sequence: 4,
+        state: AgentChatStatus::SessionExited,
+        reason: None,
+        client_message_id: None,
+    };
+    let message = |sequence, id: &str| AgentChatItem::Message {
+        sequence,
+        role: AgentChatRole::User,
+        text: "Fix the build".to_string(),
+        truncated: false,
+        held: false,
+        client_message_id: Some(id.to_string()),
+        notice: None,
+    };
+
+    // It waits: the queue says so, with the copy's own row on the page or not.
+    for rows in [with(vec![copy(6, "queued")]), cut.clone()] {
+        let waiting = crossed(rows, true, true);
+        assert_eq!(waiting.items, std::slice::from_ref(&ended));
+        assert_eq!(waiting.latest_failure, None);
+        assert_eq!(waiting.queued.len(), 1);
+    }
+
+    // A turn took it.
+    let taken = crossed(
+        with(vec![
+            copy(6, "queued"),
+            copy(7, "dispatched"),
+            of_prompt(8, "message-a-queued", life("turn_started", Value::Null)),
+            of_prompt(9, "message-a-queued", said("user", "Fix the build")),
+            of_prompt(10, "message-a-queued", life("turn_completed", Value::Null)),
+        ]),
+        false,
+        false,
+    );
+    assert_eq!(taken.items, [ended.clone(), message(9, "message-a-queued")]);
+    assert!(taken.queued.is_empty());
+
+    // It left the queue unsent: as its last row says, and on a page of older
+    // rows that ends before that row, where only the queue could have said
+    // that the message shows elsewhere.
+    for rows in [
+        with(vec![copy(6, "queued"), copy(7, "canceled")]),
+        with(vec![copy(6, "queued")]),
+    ] {
+        let withdrawn = crossed(rows, false, true);
+        assert_eq!(
+            withdrawn.items,
+            [
+                message(3, "message-a"),
+                ended.clone(),
+                AgentChatItem::Status {
+                    sequence: 5,
+                    state: AgentChatStatus::TurnFailed,
+                    reason: Some("runtime_replaced".to_string()),
+                    client_message_id: Some("message-a".to_string()),
+                },
+            ]
+        );
+        assert_eq!(
+            withdrawn.latest_failure,
+            Some(AgentChatLatestFailure {
+                sequence: 5,
+                user_input: Some("Fix the build".to_string()),
+            })
+        );
+    }
 }
 
 /// A provider's words that could carry a credential or a path, such as

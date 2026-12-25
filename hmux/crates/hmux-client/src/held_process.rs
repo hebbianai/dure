@@ -49,8 +49,8 @@ pub(crate) struct SocketsAt {
     /// a connection that socket accepted, which keeps the name for as long
     /// as it is open.
     pub(crate) named: bool,
-    /// One of them could not be read as a Unix socket, or the open files kept
-    /// changing while they were read, so nothing says what all of them are.
+    /// Nothing says of one of them whether it is a Unix socket and which, or
+    /// the open files kept changing while they were read.
     pub(crate) unread: bool,
 }
 
@@ -144,14 +144,19 @@ impl HeldLocalProcess {
 }
 
 #[cfg(target_os = "linux")]
+mod socket_diagnostics;
+
+#[cfg(target_os = "linux")]
 mod platform {
+    use super::socket_diagnostics::SocketDiagnostics;
     use super::{LocalFileIdentity, LocalProcessOwner, SocketsAt};
     use crate::ProcessDescriptor;
     use std::collections::HashMap;
+    use std::fmt::Display;
     use std::fs;
     use std::io;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     const MAX_OPEN_FILES: usize = 65_536;
 
@@ -257,11 +262,11 @@ mod platform {
         name: Option<&'a str>,
     }
 
-    /// `/proc/<pid>/net/unix` names every Unix socket of the process's own
-    /// network namespace with its flags, its inode and the path it was bound
-    /// to.
-    fn socket_table(process_id: u32) -> io::Result<String> {
-        let table = fs::read(format!("/proc/{process_id}/net/unix"))?;
+    /// `/proc/<process>/net/unix` names every Unix socket of that process's
+    /// own network namespace with its flags, its inode and the path it was
+    /// bound to. `thread-self` is this thread.
+    fn socket_table(process: &dyn Display) -> io::Result<String> {
+        let table = fs::read(format!("/proc/{process}/net/unix"))?;
         Ok(String::from_utf8_lossy(&table).into_owned())
     }
 
@@ -313,16 +318,95 @@ mod platform {
             .map(str::to_owned))
     }
 
-    /// One reading, and whether no file was closed while it was made. The
-    /// process's open files say which sockets of the table are its own. The
-    /// table is read after they were listed, so it has the line of every
-    /// Unix socket among them that is still open.
-    pub(super) fn read_sockets(process_id: u32, path: &Path) -> io::Result<(SocketsAt, bool)> {
+    /// Who says what the Unix sockets of this network namespace are.
+    enum Reader {
+        /// The kernel, asked about each socket by itself.
+        Kernel(SocketDiagnostics),
+        /// The table of every Unix socket in the namespace, which shows each
+        /// name as it was bound: where the kernel has no diagnostics for
+        /// Unix sockets, or keeps this process from them.
+        Table,
+    }
+
+    impl Reader {
+        fn new() -> io::Result<Self> {
+            Ok(SocketDiagnostics::open()?.map_or(Self::Table, Self::Kernel))
+        }
+    }
+
+    /// Whether the process is in another network namespace than this thread.
+    /// One that is just ending has none, which is an error.
+    fn is_elsewhere(process_id: u32) -> io::Result<bool> {
+        let namespace = |process: &dyn Display| {
+            LocalFileIdentity::at(Path::new(&format!("/proc/{process}/ns/net")))
+        };
+        Ok(namespace(&process_id)? != namespace(&"thread-self")?)
+    }
+
+    /// What a reader says of one Unix socket and one path.
+    #[derive(Clone, Copy)]
+    struct SocketAt {
+        /// The path is its name.
+        named: bool,
+        listens: bool,
+    }
+
+    /// Each of the listed sockets as the kernel answers for it, None for one
+    /// that is no Unix socket of this namespace.
+    fn kernel_sockets(
+        mut kernel: SocketDiagnostics,
+        open: &[(PathBuf, String)],
+        path: &Path,
+    ) -> io::Result<Vec<Option<SocketAt>>> {
+        let inodes = open
+            .iter()
+            .map(|(_, inode)| {
+                let unasked = || io::Error::other("the kernel cannot be asked about this inode");
+                inode.parse::<u32>().map_err(|_| unasked())
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        let sockets = kernel.sockets(&inodes)?.into_iter().map(|socket| {
+            socket.map(|socket| SocketAt {
+                named: socket.is_named(path),
+                listens: socket.listens,
+            })
+        });
+        Ok(sockets.collect())
+    }
+
+    /// Each of the listed sockets as the table of `process`'s network
+    /// namespace shows it, None for one that has no line. The table is read
+    /// after they were listed, so it has the line of every Unix socket of
+    /// that namespace among them that is still open.
+    fn table_sockets_at(
+        process: &dyn Display,
+        open: &[(PathBuf, String)],
+        path: &Path,
+    ) -> io::Result<Vec<Option<SocketAt>>> {
         let path = path
             .to_str()
             // The table gives a socket one line, so it shows no such path.
             .filter(|path| !path.contains('\n'))
             .ok_or_else(|| io::Error::other("the socket table cannot show this path"))?;
+        let table = socket_table(process)?;
+        let sockets = table_sockets(&table);
+        let socket = |(_, inode): &(PathBuf, String)| match sockets.get(inode.as_str()) {
+            Some(Some(socket)) => Ok(Some(SocketAt {
+                named: socket.name == Some(path),
+                listens: socket.listens,
+            })),
+            Some(None) => Err(io::Error::other(
+                "the socket table has more than one line for a socket",
+            )),
+            None => Ok(None),
+        };
+        open.iter().map(socket).collect()
+    }
+
+    /// One reading, and whether no file was closed while it was made. The
+    /// process's open files say which sockets are its own, and the reader
+    /// says what each of them is.
+    pub(super) fn read_sockets(process_id: u32, path: &Path) -> io::Result<(SocketsAt, bool)> {
         let closed = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
         let mut found = SocketsAt::default();
         let mut whole = true;
@@ -339,25 +423,39 @@ mod platform {
                 Err(error) => return Err(error),
             }
         }
-        // Read also for a process without sockets: one that is just ending
-        // lists no files, and only its table says that it cannot be read.
-        let table = socket_table(process_id)?;
-        let sockets = table_sockets(&table);
-        for (file, inode) in open {
-            match sockets.get(inode.as_str()) {
-                Some(Some(socket)) if socket.name == Some(path) => {
+        // Asked for after the files were listed, also of a process without
+        // sockets: one that is just ending lists no files, and only this
+        // says that it cannot be read.
+        let elsewhere = is_elsewhere(process_id)?;
+        let here = match Reader::new()? {
+            Reader::Kernel(kernel) => kernel_sockets(kernel, &open, path)?,
+            Reader::Table => table_sockets_at(&"thread-self", &open, path)?,
+        };
+        // A process in another network namespace can hold sockets of that
+        // one too, which only the table of its own namespace shows.
+        let there = if elsewhere {
+            table_sockets_at(&process_id, &open, path)?
+        } else {
+            vec![None; open.len()]
+        };
+        for (((file, inode), here), there) in open.iter().zip(here).zip(there) {
+            let socket = match (here, there) {
+                (Some(_), Some(_)) => {
+                    return Err(io::Error::other(
+                        "the process's network namespace and this one both show a socket with this inode",
+                    ));
+                }
+                (here, there) => here.or(there),
+            };
+            match socket {
+                Some(socket) if socket.named => {
                     found.named = true;
                     found.listens |= socket.listens;
                 }
-                Some(Some(_)) => {}
-                Some(None) => {
-                    return Err(io::Error::other(
-                        "the socket table has more than one line for a socket",
-                    ));
-                }
-                // Without a line it is not a Unix socket of this namespace,
-                // unless it was closed since it was listed.
-                None => match open_socket(&file) {
+                Some(_) => {}
+                // It is no Unix socket of a namespace that was asked, unless
+                // it was closed since it was listed.
+                None => match open_socket(file) {
                     Ok(still) if still.as_deref() == Some(inode.as_str()) => found.unread = true,
                     Ok(_) => whole = false,
                     Err(error) if closed(&error) => whole = false,
@@ -370,7 +468,183 @@ mod platform {
 
     #[cfg(test)]
     mod tests {
-        use super::{TableSocket, table_sockets};
+        use super::{
+            Reader, TableSocket, is_elsewhere, open_socket, read_sockets, socket_table,
+            table_sockets,
+        };
+        use crate::held_process::SocketsAt;
+        use crate::held_process::tests::{holding, shows};
+        use std::os::fd::AsRawFd;
+        use std::path::Path;
+        use std::process::Command;
+        use std::time::{Duration, Instant};
+
+        /// Set for a run on a kernel that has no diagnostics for Unix
+        /// sockets: there the table must answer, and nowhere else.
+        const NO_DIAGNOSTICS: &str = "HMUX_TEST_KERNEL_WITHOUT_SOCKET_DIAGNOSTICS";
+
+        #[test]
+        fn the_kernel_answers_wherever_it_can_be_asked() {
+            let table = matches!(Reader::new().unwrap(), Reader::Table);
+            assert_eq!(
+                table,
+                std::env::var_os(NO_DIAGNOSTICS).is_some(),
+                "the table answers only on a kernel that {NO_DIAGNOSTICS} names"
+            );
+        }
+
+        #[test]
+        fn the_name_of_another_socket_changes_nothing_about_a_process() {
+            use std::os::linux::net::SocketAddrExt;
+            use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
+
+            if std::env::var_os(NO_DIAGNOSTICS).is_some() {
+                // The table shows a name as it was bound.
+                return;
+            }
+            let folder = tempfile::tempdir_in("/tmp").unwrap();
+            let path = folder.path().join("socket");
+            let listener = UnixListener::bind(&path).unwrap();
+            let asking = UnixStream::connect(&path).unwrap();
+            let internet =
+                socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None).unwrap();
+            let inode = |socket: &dyn AsRawFd| {
+                let file = format!("/proc/self/fd/{}", socket.as_raw_fd());
+                open_socket(Path::new(&file)).unwrap().unwrap()
+            };
+            // Three more sockets, each bound to a name that holds a line of
+            // the table: the listener as a socket without a name that does
+            // not listen, and the other two as listening at the path.
+            let line = |flags: &str, inode: String, name: &str| {
+                format!("0000000000000000: 00000002 00000000 {flags} 0001 01 {inode}{name}")
+            };
+            let at_path = format!(" {}", path.display());
+            let lines = [
+                line("00000000", inode(&listener), ""),
+                line("00010000", inode(&asking), &at_path),
+                line("00010000", inode(&internet), &at_path),
+            ];
+            let _bound: Vec<UnixListener> = lines
+                .iter()
+                .map(|line| {
+                    let name = SocketAddr::from_abstract_name(format!("x\n{line}")).unwrap();
+                    UnixListener::bind_addr(&name).unwrap()
+                })
+                .collect();
+            let table = socket_table(&std::process::id()).unwrap();
+            for line in &lines {
+                assert!(table.contains(&format!("\n{line}\n")), "no line {line:?}");
+            }
+
+            let mut listening = holding(listener.into());
+            let mut asking = holding(asking.into());
+            let mut internet = holding(internet.into());
+            shows(
+                &listening,
+                &path,
+                SocketsAt {
+                    listens: true,
+                    named: true,
+                    unread: false,
+                },
+            );
+            shows(&asking, &path, SocketsAt::default());
+            shows(
+                &internet,
+                &path,
+                SocketsAt {
+                    unread: true,
+                    ..SocketsAt::default()
+                },
+            );
+            for child in [&mut listening, &mut asking, &mut internet] {
+                child.kill().unwrap();
+                child.wait().unwrap();
+            }
+        }
+
+        /// A process in another network namespace, with one socket that was
+        /// made in this test's namespace and one that it made in its own.
+        /// What answers for this namespace says what the first is, and the
+        /// table of the process's namespace what the second is. Where a
+        /// process may not make a namespace, nothing is checked.
+        #[test]
+        fn a_process_in_another_network_namespace_is_asked_about_here_and_in_its_own_table() {
+            use std::os::unix::ffi::OsStrExt;
+            use std::os::unix::net::UnixListener;
+            use std::os::unix::process::CommandExt;
+
+            let folder = tempfile::tempdir_in("/tmp").unwrap();
+            let (here, there) = (folder.path().join("here"), folder.path().join("there"));
+            let listener = UnixListener::bind(&here).unwrap();
+            // SAFETY: sockaddr_un is plain integers, for which zero is a
+            // value.
+            let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+            address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+            for (to, from) in address
+                .sun_path
+                .iter_mut()
+                .zip(there.as_os_str().as_bytes())
+            {
+                *to = *from as libc::c_char;
+            }
+            let mut command = Command::new("/bin/sleep");
+            command
+                .arg("60")
+                .stdin(std::os::fd::OwnedFd::from(listener))
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            // SAFETY: only system calls, which a process may make between
+            // fork and exec. The socket it makes stays open in the program.
+            unsafe {
+                command.pre_exec(move || {
+                    if libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    // A socket that could not be made is one the test misses.
+                    let length = size_of::<libc::sockaddr_un>() as libc::socklen_t;
+                    let socket = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
+                    libc::bind(socket, (&raw const address).cast(), length);
+                    libc::listen(socket, 1);
+                    Ok(())
+                });
+            }
+            let Ok(mut child) = command.spawn() else {
+                eprintln!("not checked: this process may not make a network namespace");
+                return;
+            };
+            assert!(is_elsewhere(child.id()).unwrap());
+            let listens = SocketsAt {
+                listens: true,
+                named: true,
+                unread: false,
+            };
+            shows(&child, &here, listens);
+            shows(&child, &there, listens);
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+
+        #[test]
+        fn a_process_that_ended_is_an_error_and_never_one_without_sockets() {
+            let mut child = Command::new("/usr/bin/true").spawn().unwrap();
+            // Ended, and still there until it is waited for.
+            let ended = || {
+                let stat = std::fs::read_to_string(format!("/proc/{}/stat", child.id())).unwrap();
+                stat.rsplit(')')
+                    .next()
+                    .unwrap()
+                    .trim_start()
+                    .starts_with('Z')
+            };
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !ended() {
+                assert!(Instant::now() < deadline, "the process did not end");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(read_sockets(child.id(), Path::new("/run/socket")).is_err());
+            child.wait().unwrap();
+        }
 
         #[test]
         fn only_the_single_line_of_an_inode_says_what_the_socket_is() {
@@ -449,7 +723,8 @@ mod platform {
     #[repr(C)]
     struct SocketDescriptor {
         file: FileInfo,
-        before_options: [u8; 164],
+        before_family: [u8; 160],
+        family: i32,
         options: i16,
         before_kind: [u8; 66],
         kind: i32,
@@ -459,6 +734,7 @@ mod platform {
         rest: [u8; 406],
     }
     const _: [(); 792] = [(); size_of::<SocketDescriptor>()];
+    const _: [(); 184] = [(); offset_of!(SocketDescriptor, family)];
     const _: [(); 188] = [(); offset_of!(SocketDescriptor, options)];
     const _: [(); 256] = [(); offset_of!(SocketDescriptor, kind)];
     const _: [(); 280] = [(); offset_of!(SocketDescriptor, address)];
@@ -595,9 +871,11 @@ mod platform {
     }
 
     /// One reading, and whether no socket was closed while it was made. The
-    /// kernel says of each open socket what kind it is, whether it accepts
+    /// kernel says of each open socket its address family, whether it accepts
     /// connections and, of a Unix socket, the path it was bound to or its
-    /// listener was.
+    /// listener was. A socket of another family has no such path: a process
+    /// can have one it never opened, since macOS looks names up over a kernel
+    /// control socket that the programs started meanwhile inherit.
     pub(super) fn read_sockets(process_id: u32, path: &Path) -> io::Result<(SocketsAt, bool)> {
         let process = checked(process_id)?;
         let mut found = SocketsAt::default();
@@ -613,6 +891,9 @@ mod platform {
                 whole = false;
                 continue;
             };
+            if !matches!(socket.family, libc::AF_UNSPEC | libc::AF_UNIX) {
+                continue;
+            }
             if socket.kind != SOCKINFO_UN {
                 found.unread = true;
                 continue;
@@ -726,6 +1007,34 @@ mod tests {
     use std::os::unix::process::ExitStatusExt;
     use std::process::{Child, Command, Stdio};
 
+    /// A process that has the one socket open and no other.
+    pub(super) fn holding(socket: std::os::fd::OwnedFd) -> Child {
+        let mut command = Command::new("/bin/sleep");
+        command
+            .arg("60")
+            .stdin(Stdio::from(socket))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        command.spawn().unwrap()
+    }
+
+    /// A child still has this test's other sockets until its program
+    /// starts, so it is read until it shows only its own.
+    pub(super) fn shows(child: &Child, path: &Path, expected: SocketsAt) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let sockets = sockets_at(child.id(), path).ok();
+            if sockets == Some(expected) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{sockets:?} is not {expected:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
     fn sleeper(open: &Path) -> Child {
         Command::new("/bin/sleep")
             .arg("60")
@@ -813,10 +1122,7 @@ mod tests {
 
     #[test]
     fn a_socket_keeps_the_name_it_was_bound_or_accepted_under_and_no_other_has_it() {
-        use std::os::fd::OwnedFd;
         use std::os::unix::net::{UnixListener, UnixStream};
-        use std::thread;
-        use std::time::{Duration, Instant};
 
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("socket");
@@ -826,39 +1132,17 @@ mod tests {
         let elsewhere = UnixListener::bind(folder.path().join("elsewhere")).unwrap();
         let internet =
             socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None).unwrap();
-        // Each child has the one socket and no other.
-        let child = |socket: OwnedFd| {
-            let mut command = Command::new("/bin/sleep");
-            command
-                .arg("60")
-                .stdin(Stdio::from(socket))
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            command.spawn().unwrap()
-        };
-        let mut listening = child(listener.into());
-        let mut accepted = child(accepted.into());
-        let mut asking = child(asking.into());
-        let mut elsewhere = child(elsewhere.into());
-        let mut internet = child(internet.into());
+        let mut listening = holding(listener.into());
+        let mut accepted = holding(accepted.into());
+        let mut asking = holding(asking.into());
+        let mut elsewhere = holding(elsewhere.into());
+        let mut internet = holding(internet.into());
         let named = SocketsAt {
             listens: false,
             named: true,
             unread: false,
         };
-        // A child still has this test's other sockets until its program
-        // starts, so each is read until it shows only its own.
-        let has = |child: &Child, expected: SocketsAt| {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
-                let sockets = sockets_at(child.id(), &path).ok();
-                if sockets == Some(expected) {
-                    return;
-                }
-                assert!(Instant::now() < deadline, "{sockets:?} is not {expected:?}");
-                thread::sleep(Duration::from_millis(10));
-            }
-        };
+        let has = |child: &Child, expected: SocketsAt| shows(child, &path, expected);
 
         has(
             &listening,
@@ -871,10 +1155,13 @@ mod tests {
         // Neither the side that asked nor a socket bound elsewhere has it.
         has(&asking, SocketsAt::default());
         has(&elsewhere, SocketsAt::default());
+        // The Linux kernel says only that this is no Unix socket it knows
+        // here, which one of another network namespace is not either. macOS
+        // names the family.
         has(
             &internet,
             SocketsAt {
-                unread: true,
+                unread: cfg!(target_os = "linux"),
                 ..SocketsAt::default()
             },
         );
@@ -886,6 +1173,41 @@ mod tests {
             child.kill().unwrap();
             child.wait().unwrap();
         }
+    }
+
+    /// The socket macOS looks names up over, which a program started
+    /// meanwhile inherits.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_kernel_control_socket_leaves_a_listening_one_read() {
+        use std::os::fd::OwnedFd;
+
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("socket");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let control = socket2::Socket::new(
+            socket2::Domain::from(libc::PF_SYSTEM),
+            socket2::Type::DGRAM,
+            Some(socket2::Protocol::from(libc::SYSPROTO_CONTROL)),
+        )
+        .unwrap();
+        let mut child = Command::new("/bin/sleep")
+            .arg("60")
+            .stdin(Stdio::from(OwnedFd::from(listener)))
+            .stdout(Stdio::from(OwnedFd::from(control)))
+            .spawn()
+            .unwrap();
+        shows(
+            &child,
+            &path,
+            SocketsAt {
+                listens: true,
+                named: true,
+                unread: false,
+            },
+        );
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 
     #[test]

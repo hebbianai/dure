@@ -1204,6 +1204,12 @@ log_events! {
     /// the library's code for it.
     phone_frame_not_sent(what: Option<Reason>);
 
+    /// The push service refused a message that names a notice and no agent,
+    /// as one from before such messages does, so it went once more as the
+    /// service's own sentence. The phone then shows no words: the service
+    /// needs its update.
+    phone_notice_sent_plain();
+
     /// This process may hold fewer files open than the phones can need, so
     /// their connections may fail. No limit when the system did not tell it.
     open_files_low(limit: Option<Count>, needed: Count, errno: Option<SystemCode>);

@@ -8,6 +8,7 @@ import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { readTeamError } from "@/lib/team/client/contract";
 import type { PersonalCalls, PersonalWorkspaceFacts } from "@/lib/team/client/personalTeamClient";
 import type { SecretCalls } from "@/lib/team/client/secretActions";
+import { record } from "@/lib/team/client/wireReaders";
 import type { FileCalls } from "@/lib/team/client/workspaceFiles";
 import { settleWithin } from "@/lib/scheduling/settleWithin";
 import type { TeamOutcome } from "@/lib/team/teamModel";
@@ -24,13 +25,15 @@ interface WorkspaceBackend {
 
 const HERE: WorkspaceBackend = { profile: LOCAL_BACKEND_PROFILE };
 
-export const askWorkspace = (backend: WorkspaceBackend, operation: Operation, body: Record<string, unknown>) =>
-	invoke<unknown>("hub_personal", { backend, operation, body });
-
-const record = (value: unknown): Record<string, unknown> | undefined =>
-	typeof value === "object" && value !== null && !Array.isArray(value)
-		? (value as Record<string, unknown>)
-		: undefined;
+export async function askWorkspace(backend: WorkspaceBackend, operation: Operation, body: Record<string, unknown>) {
+	try {
+		return await invoke<unknown>("hub_personal", { backend, operation, body });
+	} catch (error) {
+		// The active workspace can change before this request finishes.
+		if (record(error)?.code === "team_unreachable") throw { code: "team_unreachable", profile: backend.profile };
+		throw error;
+	}
+}
 
 /** What the backend says of the person's personal workspace. */
 export interface PersonalSpaceStatus {
@@ -67,6 +70,9 @@ export const personalCalls = {
 /** The person's part in a value an agent's command asks for (#2843):
  * this computer's backend alone takes it, and holds it in memory. */
 export const secretCalls = {
+	preview: (preview) => askWorkspace(HERE, "secret", { schemaVersion: 1, preview }),
+	sendFirst: (target, label, value) => askWorkspace(HERE, "secret", { schemaVersion: 1, sendFirst: { target, label, value } }),
+	offer: (conversation, seq) => askWorkspace(HERE, "secret", { schemaVersion: 1, offer: { conversation, seq } }),
 	give: (conversation: string, seq: number, value: string) =>
 		askWorkspace(HERE, "secret", { schemaVersion: 1, give: { conversation, seq, value } }),
 	takeBack: (conversation: string, seq: number) =>

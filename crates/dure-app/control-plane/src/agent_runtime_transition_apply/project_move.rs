@@ -158,7 +158,8 @@ pub(crate) async fn apply(
             .map_err(store_error)?;
         (admitted, Some(prepared))
     };
-    let outcome = drive_prepared(state, transition, prepared).await?;
+    let cause = Some(dure_app::AgentStartCauseV1::Request);
+    let outcome = drive_prepared(state, transition, prepared, cause).await?;
     if let TransitionDriveOutcome::SourceRetained(RetainedReason {
         code: Some(reason), ..
     }) = &outcome
@@ -486,6 +487,16 @@ pub(super) async fn preflight(
     if background.is_some() && folder.is_none() {
         return Err(crate::provider_executable::VERSION_UNAVAILABLE.into());
     }
+    let mut accounts: Vec<_> = folder
+        .map(|folder| background::Account {
+            environment,
+            folder,
+        })
+        .into_iter()
+        .collect();
+    if background.is_some() {
+        add_left_accounts(state, intent, &mut accounts).await?;
+    }
     let home = credential.map(|profile| profile.directory().to_path_buf());
     let provider = intent.source.provider_id.clone();
     let conversation = intent
@@ -504,18 +515,63 @@ pub(super) async fn preflight(
     .await
     .map_err(|_| "agent_project_move_history_unavailable")?
     .map_err(str::to_owned)?;
-    Ok(background
-        .zip(folder)
-        .map(|(executable, folder)| background::Proof {
-            executable,
-            environment,
-            folder,
-            conversation,
-            agent_folder: std::path::Path::new(&movement.source_workspace.root_path)
-                .file_name()
-                .and_then(|name| name.to_str())
-                .map(str::to_owned),
-        }))
+    Ok(background.map(|executable| background::Proof {
+        executable,
+        accounts,
+        conversation,
+        agent_folder: std::path::Path::new(&movement.source_workspace.root_path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_owned),
+    }))
+}
+
+/// Adds the accounts Dure switched the conversation away from, where a
+/// background session of it can still run. Only their folders matter, not
+/// whether their logins still work. One whose folder is gone has nothing to
+/// read, and must not hold every later move back: there the process table
+/// alone shows a session.
+async fn add_left_accounts(
+    state: &ServiceState,
+    intent: &AgentRuntimeTransitionIntentV1,
+    accounts: &mut Vec<background::Account>,
+) -> Result<(), crate::BackendDispatchError> {
+    use crate::provider_credential_profile as profiles;
+
+    let provider = &intent.source.provider_id;
+    let Some(conversation) = intent.provider_conversation_ref.as_option() else {
+        return Ok(());
+    };
+    let left = state
+        .store
+        .accounts_conversation_left(provider, conversation)
+        .await
+        .map_err(store_error)?;
+    for profile in left {
+        let (environment, folder) = if profile.reference_id().is_none() {
+            let folder = profiles::provider_state_directory(provider, None);
+            let Some(folder) = folder.filter(|folder| folder.is_dir()) else {
+                continue;
+            };
+            let environment = profiles::native_provider_state_environment(provider, None);
+            (environment, folder)
+        } else {
+            let folder = state.credential_profiles.bound_folder(provider, &profile);
+            let Some(folder) = folder.await else {
+                continue;
+            };
+            let environment = profiles::account_folder_environment(provider, &folder);
+            (environment, folder)
+        };
+        let environment = environment.map_err(|error| error.code().to_owned())?;
+        if accounts.iter().all(|one| one.folder != folder) {
+            accounts.push(background::Account {
+                environment,
+                folder,
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Whether a move's target is still the project it was admitted for. This is

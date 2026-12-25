@@ -410,3 +410,133 @@ async fn a_switch_that_keeps_the_terminal_cancels_the_input_it_accepted() {
             .await
     ));
 }
+
+/// A switch the person asked for replaces the runtime too, and what becomes
+/// of the turn it cut is the switch's to say: the message that began that
+/// turn is not queued again, as it is after a provider that died on it
+/// (#3633).
+#[tokio::test]
+async fn a_switch_does_not_queue_the_message_of_the_turn_it_cut_again() {
+    use dure_app::{
+        AgentCompleteTurnEffectV1, AgentProviderEventCommitV1, AgentProviderEventIdentityV1,
+        AgentTimelineItemDraftV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1,
+        AgentTimelineMutationV1, AgentTurnEffectStateV1,
+    };
+
+    let temp_dir = TempDir::new().unwrap();
+    let store = agent_with_conversation(&temp_dir, &chat_selection()).await;
+    let source = chat_binding();
+    let message = input("in-the-turn", 135);
+    store
+        .record_agent_turn_intent(&message, None)
+        .await
+        .unwrap();
+    store
+        .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+            schema_version: 1,
+            interaction_session_id: source.interaction_session_id.clone(),
+            runtime: source.runtime.clone(),
+            client_message_id: message.client_message_id.clone(),
+            state: AgentTurnEffectStateV1::Accepted,
+            provider_receipt: None,
+            updated_at_ms: 136,
+        })
+        .await
+        .unwrap();
+    store
+        .apply_agent_provider_event(&AgentProviderEventCommitV1 {
+            schema_version: 1,
+            interaction_session_id: source.interaction_session_id.clone(),
+            event: AgentProviderEventIdentityV1 {
+                runtime: source.runtime.clone(),
+                sequence: 1,
+            },
+            source_fingerprint: "provider-exit".into(),
+            mutations: vec![AgentTimelineMutationV1::Append {
+                item: AgentTimelineItemDraftV1 {
+                    item_id: AgentTimelineItemIdV1::new("provider-exit").unwrap(),
+                    turn_id: None,
+                    client_message_id: None,
+                    provider_message_id: None,
+                    body: AgentTimelineItemBodyV1::Lifecycle {
+                        state: AgentTimelineLifecycleStateV1::SessionExited,
+                        detail: Some(r#"{"code":null,"signal":"SIGTERM"}"#.into()),
+                    },
+                    created_at_ms: 137,
+                },
+            }],
+            recorded_at_ms: 137,
+        })
+        .await
+        .unwrap();
+
+    let plan = AgentRuntimeTransitionIntentV1 {
+        source: chat_selection(),
+        source_authority: structured_authority(),
+        target_execution_profile: AgentExecutionProfileV1::CredentialReference {
+            reference_id: "home".into(),
+            credential_generation: Some("generation-home".into()),
+        },
+        requested_at_ms: 140,
+        ..intent("switch-login", "switch-login-key")
+    };
+    store.admit_agent_runtime_transition(&plan).await.unwrap();
+    step(
+        &store,
+        &plan,
+        AgentRuntimeTransitionAdvanceV1::SourceStopped,
+        150,
+    )
+    .await;
+    store
+        .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
+            schema_version: 1,
+            interaction_session_id: source.interaction_session_id.clone(),
+            expected_binding_revision: source.binding_revision,
+            source: source.runtime.clone(),
+            source_execution_profile: source.execution_profile.clone(),
+            target: AgentProviderRuntimeFenceV1 {
+                runtime_generation: "runtime-generation-3".into(),
+                provider_epoch: "provider-epoch-3".into(),
+            },
+            target_execution_profile: plan.target_execution_profile.clone(),
+            provider_conversation_ref: source.provider_conversation_ref.clone(),
+            replaced_at_ms: 160,
+            target_provider_id: None,
+        })
+        .await
+        .unwrap();
+
+    let AgentTimelineReadV1::Page { page } = store
+        .read_agent_timeline(&AgentTimelineReadRequestV1 {
+            schema_version: 1,
+            interaction_session_id: source.interaction_session_id.clone(),
+            direction: AgentTimelineReadDirectionV1::Tail,
+            cursor: None,
+            limit: 16,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("the conversation reset")
+    };
+    assert_eq!(
+        page.rows.last().unwrap().item.body,
+        AgentTimelineItemBodyV1::Lifecycle {
+            state: AgentTimelineLifecycleStateV1::TurnFailed,
+            detail: Some("runtime_replaced".into()),
+        },
+        "the switch cut the turn"
+    );
+    assert!(page.queued_inputs.inputs.is_empty());
+    assert_eq!(
+        store
+            .inspect_agent_input(
+                &source.interaction_session_id,
+                &AgentClientMessageIdV1::new("message-in-the-turn-queued").unwrap(),
+            )
+            .await
+            .unwrap(),
+        None
+    );
+}

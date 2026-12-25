@@ -53,4 +53,31 @@ describe("Resume while an account switch waits", () => {
 			credentialDirectory: `/accounts/${provider}-${account}`,
 		});
 	});
+
+	it("resumes on a login that goes by its folder's name", async () => {
+		const agent = agentFixture({
+			id: "agent-1",
+			provider: "codex",
+			conversationId: "conversation-1",
+			runtimeBinding: { ...managedBindingFixture(), credentialId: "codex-work" },
+		});
+		useStore.setState({
+			agents: [agent],
+			accounts: [
+				{
+					id: "acc-work",
+					provider: "codex",
+					name: "work",
+					dir: "/accounts/codex-work",
+				},
+			],
+		});
+		await expect(
+			resumeExactManagedAgentPane(agent.id, "agent:agent-1", "conversation-1"),
+		).rejects.toThrow("not started here");
+		expect(create.mock.calls[0][0]).toMatchObject({
+			credentialId: "codex-work",
+			credentialDirectory: "/accounts/codex-work",
+		});
+	});
 });

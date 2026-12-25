@@ -70,6 +70,7 @@ const mocks = vi.hoisted(() => ({
 	recoverExitedConversation: vi.fn(),
 	resumeExactConversation: vi.fn(),
 	openRemoteLogin: vi.fn(),
+	openCommandTerminalOn: vi.fn(),
 	sshHosts: [] as SshHostConfig[],
 	continuation: { state: "none" } as ConversationContinuation,
 	revealAgent: vi.fn(),
@@ -93,6 +94,9 @@ vi.mock("@/lib/workspace/dock/terminalOpen", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/workspace/dock/terminalOpen")>()),
 	openTerminal: mocks.startTerminal,
 	openTerminalPanel: mocks.startTerminal,
+}));
+vi.mock("@/lib/workspace/dock/openCommandTerminal", () => ({
+	openCommandTerminalOn: mocks.openCommandTerminalOn,
 }));
 vi.mock("@tauri-apps/api/event", () => ({ emit: vi.fn() }));
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
@@ -1031,6 +1035,53 @@ describe("NativeAgentPanel mount", () => {
 		expect(
 			(screen.getByTestId("credential-switch") as HTMLButtonElement).disabled,
 		).toBe(false);
+	});
+
+	it("signs in, and lists the conversations of, the account a login registered under its folder's name is (#3930)", async () => {
+		const account = {
+			id: "account-work",
+			provider: "codex" as const,
+			name: "Work",
+			dir: "/home/user/.dure/accounts/codex-work",
+		};
+		mocks.accounts = [account];
+		const agent = {
+			...mountedAgent(0),
+			provider: "codex" as const,
+			executionProfile: {
+				kind: "credential_reference" as const,
+				reference_id: "codex-work",
+				credential_generation: "generation-work",
+			},
+		};
+		render(
+			<NativeAgentPanel
+				agent={agent}
+				backendManaged
+				panelProps={panelProps(agent.id)}
+				launchSelection={launchSelection()}
+				switchCredential={vi.fn()}
+				switchToStructuredChat={vi.fn()}
+			/>,
+		);
+
+		const signIn = mocks.terminalAttachRecovery?.signIn;
+		expect(signIn?.accountName).toBe("Work");
+		act(() => signIn?.signIn?.());
+		expect(mocks.openCommandTerminalOn).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({
+				command: expect.stringContaining(account.dir),
+			}),
+		);
+
+		const onLoad = mocks.historyProps?.onLoad as (() => unknown) | undefined;
+		await act(async () => onLoad?.());
+		expect(mocks.listConversations).toHaveBeenCalledWith(
+			agent.worktreePath,
+			agent.provider,
+			{ referenceId: "codex-work", directory: account.dir },
+		);
 	});
 
 	it("loads terminal Recent Work from the committed credential profile", async () => {

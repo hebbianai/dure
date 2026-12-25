@@ -451,7 +451,7 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
 /// Whether a turn is running in the conversation while no provider takes it:
 /// the conversation's runtime left the registry, as a provider whose
 /// connection ended does.
-async fn turn_left_without_provider(
+pub(crate) async fn turn_left_without_provider(
     state: &ServiceState,
     binding: &dure_app::AgentInteractionBindingV1,
 ) -> Result<bool, Stalled> {

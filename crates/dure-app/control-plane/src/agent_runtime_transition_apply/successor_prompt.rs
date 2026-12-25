@@ -9,6 +9,10 @@
 //! ([`crate::agent_recovery`]). A move to another provider is told its
 //! handover instead ([`super::provider_handover`]).
 //!
+//! A Claude terminal conversation Dure brought back after its session had
+//! ended, which no change records, is told what its own records say it may
+//! have missed ([`tell_restored_session`], #2954).
+//!
 //! A Chat takes it as Dure's own input, as it takes a child's result: queued
 //! input its conversation starts a turn with once its new runtime is idle,
 //! which a person sees as Dure's notice of the move, naming no account. It
@@ -26,9 +30,12 @@
 //! it. The commit moved the Agent's inbox to that session, so the Message
 //! reaches it.
 
+use std::time::Duration;
+
 use dure_app::{
-    AgentInteractionBindingV1, AgentInteractionProfileV1, AgentQueuedTurnStore as _,
-    AgentRecoveryStore as _, AgentRuntimeBindingAuthorityV1, AgentRuntimeScheduledPromptV1,
+    AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentInteractionBindingV1,
+    AgentInteractionProfileV1, AgentQueuedTurnStore as _, AgentRecoveryStore as _,
+    AgentRuntimeBindingAuthorityV1, AgentRuntimeScheduledPromptV1, AgentRuntimeSelectionV1,
     AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionRecordV1, AgentTurnFailureReasonV1,
     OperationIdV1, RuntimeKindIdV1, WorkflowPromptDeliveryIntentV1,
     WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
@@ -40,7 +47,8 @@ use super::ServiceState;
 use super::native::target_attempt_operation_id;
 use super::provider_handover;
 use super::source_background_work::{
-    RestartGap, dropped_wakeup, scheduled_prompts_notice, wakeup_notice,
+    RestartGap, dropped_wakeup, restored_session_notice, restored_work, scheduled_prompts_notice,
+    wakeup_notice,
 };
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
 use crate::agent_recovery::ACCOUNT_MOVE_ENDED;
@@ -203,6 +211,7 @@ pub(super) async fn tell_committed_target(
                     &committed.intent.source.provider_id,
                 ),
                 operation_id,
+                None,
             )
             .await
                 && intent.pending_scheduled_prompts.is_some()
@@ -218,6 +227,91 @@ pub(super) async fn tell_committed_target(
             }
         }
     }
+}
+
+/// How long a restore's notice waits for the provider's start before the
+/// Host keeps it. A restore is published while the provider starts, and the
+/// clients that restore a session wait less for that request (`dure resume
+/// --all`, a pane's recovery) than the Host otherwise waits for a start. By
+/// the end of this wait the Host has written the notice, keeps it for the
+/// start, or refuses it, which leaves it in the inbox.
+const RESTORE_NOTICE_START_WAIT: Duration = Duration::from_secs(2);
+
+/// Tells a Claude terminal session Dure brought back after its last one had
+/// ended what its own records say it may have missed (#2954): from when on
+/// they hold no message, the cron jobs to check and the wakeup to set
+/// again. A conversation whose records name neither hears nothing and gets
+/// no turn. `restored` runs the new session, `authority` binds it, and it
+/// started at `started_unix_ms`. The notice goes as a restart's does and
+/// only asks for a check.
+///
+/// One time without a session is told once. Its notice is known by the
+/// conversation's last message, which stays the same until a session takes
+/// the notice: a second restore before that sends the same notice to the
+/// session that replaced the one holding it, and nothing while it waits in
+/// the Agent's inbox.
+pub(crate) async fn tell_restored_session(
+    state: &ServiceState,
+    restored: &AgentRuntimeSelectionV1,
+    authority: &AgentCheckpointBindingAuthorityV1,
+    started_unix_ms: u64,
+) {
+    let Some(conversation) = authority.binding.provider_conversation_id.as_deref() else {
+        return;
+    };
+    let Some(work) = restored_work(state, restored, conversation, started_unix_ms).await else {
+        return;
+    };
+    let Some(operation_id) =
+        restore_notice_id(&restored.agent_id, conversation, work.last_message_unix_ms)
+    else {
+        return;
+    };
+    // A store that cannot say counts as a notice that waits there: better
+    // told once than twice.
+    let waiting = state
+        .store
+        .orchestration_message_progress(&inbox_message_ids(&operation_id).interaction_id)
+        .await;
+    if !matches!(waiting, Ok(deliveries) if deliveries.is_empty()) {
+        return;
+    }
+    let now_unix_ms = crate::now_ms().ok().and_then(|now| u64::try_from(now).ok());
+    let notice = SuccessorNotice {
+        title: "Dure brought this conversation back in a new session",
+        text: restored_session_notice(
+            &work.prompts,
+            work.last_message_unix_ms,
+            started_unix_ms,
+            // Without the time, a wakeup is covered as one the records don't name.
+            now_unix_ms.and(work.wakeup.as_ref()),
+            now_unix_ms.unwrap_or_default(),
+        ),
+        chat_notice: None,
+    };
+    let session =
+        WorkflowSessionGenerationV1::from_checkpoint_authority(authority, &restored.provider_id);
+    // A notice that reached nobody is logged there; the restore stands.
+    let _ = send_successor_prompt(
+        state,
+        notice,
+        &authority.binding.runtime_kind_id,
+        &session,
+        &operation_id,
+        Some(RESTORE_NOTICE_START_WAIT),
+    )
+    .await;
+}
+
+/// The identity of the notice for one time `conversation` had no session,
+/// which its last message from before names.
+fn restore_notice_id(
+    agent: &AgentIdV1,
+    conversation: &str,
+    last_message_unix_ms: u64,
+) -> Option<OperationIdV1> {
+    let outage = format!("{}\n{conversation}\n{last_message_unix_ms}", agent.as_str());
+    OperationIdV1::new(format!("restore-notice-{}", short_digest(&outage))).ok()
 }
 
 /// Hands the work over to the provider `committed` moved the Agent to
@@ -344,13 +438,16 @@ async fn recovery_continues(state: &ServiceState, intent: &AgentRuntimeTransitio
 /// Sends `notice` to `session` as its first prompt, or leaves it in the
 /// session's inbox. The provider runs either way, so a notice that could not
 /// be sent never undoes the change. On failure return whether the Host
-/// may have written it.
+/// may have written it. `start_wait` is how long the notice waits for a
+/// provider that is still starting before the Host keeps it, when that is
+/// less than the Host allows.
 async fn send_successor_prompt(
     state: &ServiceState,
     notice: SuccessorNotice,
     runtime_kind_id: &RuntimeKindIdV1,
     session: &WorkflowSessionGenerationV1,
     operation_id: &OperationIdV1,
+    start_wait: Option<Duration>,
 ) -> Option<bool> {
     let delivery = WorkflowPromptDeliveryRequestV1 {
         runtime_kind_id: runtime_kind_id.clone(),
@@ -358,6 +455,7 @@ async fn send_successor_prompt(
         session: session.clone(),
         intent: WorkflowPromptDeliveryIntentV1::FreshAgent,
         handoff: notice.text.clone(),
+        start_wait,
     };
     let host = match state.workflow_prompt_deliverer.deliver(delivery).await {
         Ok(_) => return None,
@@ -397,14 +495,19 @@ fn inbox_message(notice: SuccessorNotice, operation_id: &OperationIdV1) -> Inbox
 
 /// One Message per target start, so a retried send finds it already opened.
 pub(crate) fn inbox_message_ids(operation_id: &OperationIdV1) -> InboxMessageIds {
-    let digest: String = Sha256::digest(operation_id.as_str().as_bytes())[..16]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let digest = short_digest(operation_id.as_str());
     InboxMessageIds {
         interaction_id: format!("message.transition-prompt.{digest}"),
         input_id: format!("transition-prompt-{digest}"),
     }
+}
+
+/// The first 16 bytes of `text`'s SHA-256, in hex.
+fn short_digest(text: &str) -> String {
+    Sha256::digest(text.as_bytes())[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 #[cfg(test)]

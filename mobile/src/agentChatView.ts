@@ -23,6 +23,7 @@
  */
 
 import "./agentChatView.css";
+import { QUEUED_WITHOUT_TURN_MS, queuedUntilRunning } from "@/lib/agents/chat/queuedUntilRunning";
 import {
   AGENT_CHAT_ACTIVE_POLL_MS,
   AGENT_CHAT_IDLE_POLL_MS,
@@ -34,6 +35,7 @@ import {
   type AgentChatWait,
   actionError,
   actionNotice,
+  agentChatProviderExited,
   agentChatResponding,
   applyTimelineAnswer,
   choose,
@@ -287,9 +289,27 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   send.setAttribute("aria-label", t("chat.composer.send"));
 
   let rowsDrawn = "";
+  let queuedWithoutTurn = false;
+  let queueTimer: ReturnType<typeof setTimeout> | undefined;
+  const resetQueueWait = () => {
+    if (queueTimer !== undefined) clearTimeout(queueTimer);
+    queueTimer = undefined;
+    queuedWithoutTurn = false;
+  };
+  const updateQueueWait = () => {
+    if (!visible || !timeline || timeline.turn || !timeline.queued.length) {
+      resetQueueWait();
+    } else if (queueTimer === undefined && !queuedWithoutTurn) {
+      queueTimer = setTimeout(() => {
+        queueTimer = undefined;
+        queuedWithoutTurn = true;
+        paint();
+      }, QUEUED_WITHOUT_TURN_MS);
+    }
+  };
   // The rows the person opened (a summary, a run of tools), by key.
   const openedRows = new Set<string>();
-  const paintRows = () => {
+  const paintRows = (queuedHint: string) => {
     older.hidden = timeline?.older == null;
     older.disabled = loadingOlder;
     const drawn = JSON.stringify([
@@ -298,6 +318,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       timeline?.turn,
       timeline?.latest_failure,
       timeline?.queued,
+      queuedHint,
       sending,
       retried,
     ]);
@@ -340,7 +361,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
           queuedNotice
             ? queuedNoticeRow(queuedNotice, queued.preview, options.copyText, openedRows, `queued:${index}`)
             : personRow(queued.preview, false, options.copyText),
-          t("agentChat.queued"),
+          t(queuedHint),
         ),
       );
     }
@@ -596,7 +617,17 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   };
 
   function paint(): void {
-    paintRows();
+    const waitsForSession = queuedUntilRunning({
+      runtimeRepair: false,
+      providerExit: !!timeline && agentChatProviderExited(timeline),
+      queuedWithoutTurn,
+    });
+    // Once the queue waits for the session, its send receipt still promises
+    // delivery at the end of the turn. Leave the updated hint on the row.
+    if (waitsForSession && timeline?.queued.length && notice?.key === "agentChat.sent.queued") {
+      notice = undefined;
+    }
+    paintRows(waitsForSession ? "agentChat.queuedUntilRunning" : "agentChat.queued");
     paintStatus();
     paintCards();
     paintComposer();
@@ -613,6 +644,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     } else {
       wait = undefined;
       timeline = step.timeline;
+      updateQueueWait();
       if (timeline.turn || timeline.latest_failure?.sequence !== retried) retried = undefined;
     }
     paint();
@@ -663,7 +695,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     const before = timeline?.older;
     if (before == null || loadingOlder) return;
     loadingOlder = true;
-    paintRows();
+    paint();
     try {
       const answer = await options.fetch(before);
       if (!disposed && timeline && answer.outcome === "timeline" && answer.timeline) {
@@ -760,6 +792,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
         void refresh();
       } else {
         frame.release();
+        resetQueueWait();
         if (timer !== undefined) clearTimeout(timer);
         timer = undefined;
       }
@@ -767,6 +800,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     },
     dispose() {
       disposed = true;
+      resetQueueWait();
       if (timer !== undefined) clearTimeout(timer);
       timer = undefined;
       holdWatch();

@@ -11,9 +11,12 @@ import {
 } from "@/lib/workspace/window/mountedPaneWindow";
 import type { MountedWorkspaceWindow } from "@/lib/workspace/window/mountedWindowIdentity";
 import {
+	LOADING_WINDOW_WAIT_MS,
 	resolveMountedWorkspaceWindow,
 	resolveReadyWorkspaceWindow,
+	revalidateMountedWorkspaceWindow,
 	waitForMountedWorkspaceWindow,
+	windowWaitLeft,
 } from "@/lib/workspace/window/mountedWorkspaceWindow";
 import { durableAppStorage, useStore } from "@/store";
 import {
@@ -29,20 +32,6 @@ import {
 	draftTransferDigest,
 	parseAgentChatDraftMoveRequest,
 } from "./agentChatDraftMoveRequest";
-
-/** How long a move waits for a window it has just opened: to load its page and
- * show its Space, then for every window to say which panes it shows, then for
- * the new one to answer once more. Open windows get five seconds and one
- * question of half a second; on a busy machine a new one needs longer, and the
- * move failed with its pane left where it was and an empty window beside it
- * (#3635). */
-const NEW_WINDOW_WAIT_MS = 30_000;
-
-/** What is left of that limit. A question gets half a second at the least, as
- * for an open window. */
-function leftUntil(deadline: number) {
-	return Math.max(500, deadline - Date.now());
-}
 
 /** Called inside the existing pane move queue. The destination stores an inert
  * copy before the synchronous layout commit; source bytes survive until its
@@ -67,24 +56,25 @@ export async function withAgentChatDraftMoves(
 		return agent ? [{ item, target: prepareAgentChatDraftTarget(agent) }] : [];
 	});
 	if (!targets.length) return commit([]);
-	const opened = options.newWindowLabel
-		? {
-				windowLabel: options.newWindowLabel,
-				deadline: Date.now() + NEW_WINDOW_WAIT_MS,
-			}
-		: undefined;
-	const destination = opened
+	// A window that is still loading its page answers only once it listens, and
+	// the move asks every window where the Space and the pane are shown: they
+	// get the time a loading window needs (#3635). A pane dragged in from
+	// another window keeps the half second: where it lands was read in that
+	// window before these questions.
+	const waitMs = options.destination ? 500 : LOADING_WINDOW_WAIT_MS;
+	const deadline = Date.now() + waitMs;
+	const destination = options.newWindowLabel
 		? await waitForMountedWorkspaceWindow(
 				targetDesktopId,
-				opened.windowLabel,
-				NEW_WINDOW_WAIT_MS,
+				options.newWindowLabel,
+				waitMs,
 			)
 		: options.destination
 			? await resolveMountedWorkspaceWindow(
 					targetDesktopId,
 					options.destination.windowLabel,
 				)
-			: await resolveReadyWorkspaceWindow(targetDesktopId);
+			: await resolveReadyWorkspaceWindow(targetDesktopId, waitMs);
 	if (
 		options.destination &&
 		(destination.dockviewId !== options.destination.dockviewId ||
@@ -107,20 +97,20 @@ export async function withAgentChatDraftMoves(
 			throw new Error(
 				"The draft must be moved by the window containing its source pane.",
 			);
+		// The other windows may have taken long to answer.
+		revalidateMountedWorkspaceWindow(destination);
 		return commit([]);
 	}
 	const prepared: AgentChatDraftTransfer[] = [];
 	let commitAttempted = false;
 	try {
 		for (const { item, target } of targets) {
-			// Every window answers this one. After a window was opened they get what
-			// is left of its limit: it is busy right after it loads, and another
-			// window may itself still be loading.
+			// Every window is asked this one: it gets what is left of the limit.
 			const source = await resolveMountedPaneWindow(
 				item.panelId,
 				undefined,
 				undefined,
-				opened && leftUntil(opened.deadline),
+				windowWaitLeft(deadline),
 			);
 			if (
 				source.windowLabel !== getCurrentWebviewWindow().label ||
@@ -129,20 +119,19 @@ export async function withAgentChatDraftMoves(
 				throw new Error(
 					"The draft must be moved by the window containing its source pane.",
 				);
-			// The new window is read again last: closed while the others were
+			// The destination is asked again last: closed while the others were
 			// asked, it would be sent a draft that nobody answers for minutes.
-			if (opened) {
-				const still = await waitForMountedWorkspaceWindow(
-					targetDesktopId,
-					opened.windowLabel,
-					leftUntil(opened.deadline),
-				);
-				if (
-					still.dockviewId !== destination.dockviewId ||
-					still.windowGeneration !== destination.windowGeneration
-				)
-					throw new Error("The draft destination changed before transfer.");
-			}
+			const still = await resolveMountedWorkspaceWindow(
+				targetDesktopId,
+				destination.windowLabel,
+				undefined,
+				windowWaitLeft(deadline),
+			);
+			if (
+				still.dockviewId !== destination.dockviewId ||
+				still.windowGeneration !== destination.windowGeneration
+			)
+				throw new Error("The draft destination changed before transfer.");
 			const expected = useStore.getState().chatDrafts[target.identity.agentId];
 			const request = parseAgentChatDraftMoveRequest({
 				step: "stage",

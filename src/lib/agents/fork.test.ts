@@ -251,6 +251,25 @@ describe("managed agent fork", () => {
 		).toBeUndefined();
 	});
 
+	it("forks an Agent whose login goes by its folder's name, and the fork keeps that name", async () => {
+		const login = "codex-crispy";
+		useStore.setState({
+			agents: [
+				{
+					...source,
+					runtimeBinding: managedBindingFixture({ credentialId: login }),
+					accountId: login,
+					credentialId: login,
+				},
+			],
+		});
+
+		const fork = await forkAgent(source.id, "codex");
+
+		expect(fork.credentialId).toBe(login);
+		expect(fork.runtimeBinding).toMatchObject({ credentialId: login });
+	});
+
 	it("inherits the committed credential instead of a stale account projection", async () => {
 		const committed: AccountProfile = {
 			id: "acc-committed",
@@ -430,6 +449,51 @@ describe("managed agent fork", () => {
 			expect(mocks.copyClaudeSessionCommand).not.toHaveBeenCalled();
 		},
 	);
+
+	it("never forks a Host backend's login as this computer's account of the same folder name", async () => {
+		useStore.setState({
+			projects: [
+				{
+					id: "project-1",
+					name: "repo",
+					path: "/srv/repo",
+					kind: "ssh",
+					sshHostId: "host-1",
+					isRepo: true,
+				},
+			],
+			sshHosts: [
+				{
+					id: "host-1",
+					name: "remote",
+					host: "example.test",
+					port: 22,
+					user: "tester",
+					auth: "auto",
+				},
+			],
+			agents: [
+				{
+					...source,
+					sessionKind: "ssh",
+					accountId: "codex-crispy",
+					credentialId: "codex-crispy",
+					runtimeBinding: {
+						...managedBindingFixture({ credentialId: "codex-crispy" }),
+						source: "ssh",
+						hostId: "host-1",
+						backendProfileId: "remote-box",
+					} as Agent["runtimeBinding"],
+				},
+			],
+		});
+
+		await expect(forkAgent(source.id, "codex")).rejects.toThrow(
+			"credential reference is unavailable: codex-crispy",
+		);
+		expect(mocks.preflightRemoteAccountLaunch).not.toHaveBeenCalled();
+		expect(mocks.provisionAgentWorktree).not.toHaveBeenCalled();
+	});
 
 	it("fails a remote overlay preflight before creating a remote worktree", async () => {
 		useStore.setState({

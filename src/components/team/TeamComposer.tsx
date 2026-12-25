@@ -76,6 +76,7 @@ export function TeamComposer({ conversation, threadRoot, granted, ...props }: Co
 interface ComposerProps {
 	placeholder: string;
 	to?: ReactNode;
+	extraControl?: ReactNode;
 	/** An explicit action asked for this box; ordinary navigation never does. */
 	focusRequested?: boolean;
 	onFocusRequestHandled?: () => void;
@@ -86,7 +87,7 @@ interface ComposerProps {
 
 /** The same box holds the first draft before it has a conversation to post to. */
 export function MessageComposer({
-	here, channel, controls, send, placeholder, to, focusRequested, onFocusRequestHandled, fileContext,
+	here, channel, controls, send, placeholder, to, extraControl, focusRequested, onFocusRequestHandled, fileContext,
 }: ComposerProps & {
 	here: DraftPlace;
 	channel?: ReturnType<typeof useComposerConversation>;
@@ -490,6 +491,7 @@ export function MessageComposer({
 							/>
 						</>
 					)}
+					{extraControl}
 					{(controls.mentionPeople || controls.mentionAgents) && (
 						<IconButton
 							title={t("team.composer.mention")}

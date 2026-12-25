@@ -229,6 +229,11 @@ pub struct AlertActions {
     /// The title for agents that stopped together, absent in earlier mirrors.
     #[serde(default)]
     pub(crate) stopped_agents: String,
+    /// The title of a message from a command on a server, with `{server}`
+    /// where the server's name goes. Empty in a mirror older than it: such a
+    /// message then keeps the relay's sentence.
+    #[serde(default)]
+    server_command_title: String,
 }
 
 impl AlertActions {
@@ -262,6 +267,12 @@ impl AlertActions {
     #[cfg(any(target_os = "ios", test))]
     pub(crate) fn via(&self) -> &str {
         &self.via
+    }
+
+    /// The line that titles a message from a command on a server.
+    #[cfg(any(target_os = "ios", test))]
+    pub(crate) fn server_command_title(&self) -> &str {
+        &self.server_command_title
     }
 
     #[cfg(any(target_os = "ios", test))]
@@ -1136,6 +1147,7 @@ pub(super) mod tests {
             summary_one: "1 new message in Work".into(),
             summary_many: "{count} new messages in Work".into(),
             stopped_agents: "{count} agents stopped".into(),
+            server_command_title: "Command on {server}".into(),
         });
         (context, actions)
     }
@@ -1196,6 +1208,20 @@ pub(super) mod tests {
         assert_eq!(
             alert_answer(&tap_only, &hubs, actions.as_ref(), "approve", "Bash: ls"),
             AlertAnswer::Unanswerable
+        );
+    }
+
+    /// A message from a command on a server names its computer and its
+    /// notice, and no agent: a tap on it opens the app, and no agent (#1297).
+    #[test]
+    fn a_tap_on_a_server_commands_message_opens_no_agent() {
+        let tap = format!(
+            r#"{{"aps":{{}},"dure":{{"kind":"message","hub":"{}","notice":"n.7f3a"}}}}"#,
+            hub()
+        );
+        assert_eq!(
+            PushActivation::from_payload(tap.as_bytes(), &paired_with(&hub())),
+            None
         );
     }
 
@@ -1605,5 +1631,14 @@ pub(super) mod tests {
         older.as_object_mut().unwrap().remove("via");
         std::fs::write(&path, serde_json::to_vec(&older).unwrap()).unwrap();
         assert_eq!(AlertActions::load(&path).unwrap().via(), "");
+        // And one written before the title of a server command's message,
+        // which then keeps the relay's sentence.
+        let mut older = serde_json::to_value(&actions).unwrap();
+        older.as_object_mut().unwrap().remove("serverCommandTitle");
+        std::fs::write(&path, serde_json::to_vec(&older).unwrap()).unwrap();
+        assert_eq!(
+            AlertActions::load(&path).unwrap().server_command_title(),
+            ""
+        );
     }
 }

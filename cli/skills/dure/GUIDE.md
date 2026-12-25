@@ -714,7 +714,15 @@ stays at the limit until recovery or someone sends it input after the reset.
 including headless Runs after an app restart. Follow `nextCursor` with `--cursor`
 until null, keeping the same backend. `launchState` records the original launch;
 it does not prove that a process is still running. For a Run that did not launch,
-`dure runs show` names the stage and the error (`launch` in `--json`).
+`dure runs show` names the stage and the error (`launch` in `--json`). For one
+that has a runtime, `Last started` says when it was started and by what: a
+request from the app, a phone or the CLI, account recovery, a message that
+waited for it, a schedule, or Dure itself, after an update or because the process
+had stopped (`runtime.projectionContext.lastStart` in `--json`). An agent that
+last started before its backend kept this has no such line, nor does one whose
+start can't be told for sure: a terminal restarted through its host
+(`dure hmux rehost`), a Chat started again with Resume, or a start that was tried
+again or waited for an answer about its folder. A deadline starts nothing.
 
 ```sh
 dure runs show worker --json
@@ -725,7 +733,10 @@ dure runs resume worker --confirm-restart --json
 
 After a reboot, `dure resume --all --json` restores every agent whose Host is
 proven gone and lists the rest with reasons; add `--dry-run` to preview. It never
-replaces a running or unresponsive Host.
+replaces a running or unresponsive Host. A restored Claude terminal agent whose
+own records name a cron job or a pending wakeup gets one first prompt: when its
+last record is from, the cron jobs to check and the wakeup to set again. Any
+other restored agent gets no prompt.
 
 A name selects an Agent in the app's list before earlier Runs of that name. Use
 `project/name`, or the exact Agent or operation ID, when names are ambiguous. `open` places the
@@ -813,9 +824,9 @@ If one does, the move is refused with `agent_project_move_background_session`: s
 the `claude stop <id>` command the refusal gives, from another shell on the agent's computer, then
 preview again. What is typed in the agent's own terminal while Claude Code shows its agents counts as
 unsent input, which also holds the move back. Dure never stops the session itself. The list and
-the record are those of the account the agent uses now, so after an account switch, stop a background
-session of the earlier account first. When
-Claude Code can't be checked, for example with its agent view turned off, the move is refused
+the record are read for the account the agent uses now and for those Dure switched the
+conversation away from, as `claude stop` finds a session only on its own account: the command
+names that account's folder, or none for Claude Code's default one. When Claude Code can't be checked, for example with its agent view turned off, the move is refused
 too, and Chat is the way. On Windows these versions can't move a Terminal conversation yet: switch the Agent to Chat
 with `dure runtime switch <agent-id> chat` or in the app, then move it.
 
@@ -1862,8 +1873,9 @@ minute, and 100 a UTC day, for all its senders together. Of those, 1 at once
 and 10 a day are kept for questions (`--option` or `--field`): a message that
 asks nothing leaves them, so a question still notifies when reports have used
 the rest. On a server, a question's phone part counts as any other message on
-the person's computer. Never turn a report into a question to get past a
-limit. Past either limit, your message is still kept. A burst over the pace
+the person's computer, which passes its servers' messages on only while fewer
+than 70 of its 100 for the day are used, its own included. Never turn a
+report into a question to get past a limit. Past either limit, your message is still kept. A burst over the pace
 limit stays quiet. After
 the daily limit, Dure sends a count of new messages in Work at most once
 every 10 minutes. The receipt's `summary` gives the count, time (`atMs` in
@@ -1894,11 +1906,14 @@ person reads it in the app first.
 The sender is self-declared. As with `dure send`, any process of the same OS
 user can claim a pane's Session, so a notification does not prove who sent it.
 On a server or SSH host, that host's Dure backend keeps an agent's message
-even when no app is connected. It is shown while the Dure app on the person's
-computer runs an agent through that backend, and an agent's message reaches
-their phone through that computer. The receipt there speaks only for phones
-paired with that host, and says so: with none, its phone part is `not_sent`
-with reason `no_phone`, which is not a failure to reach the person's phone.
+even when no app is connected. A message is shown while the Dure app on the
+person's computer runs an agent through that backend, and it reaches their
+iPhones through that computer, a command's message included. The receipt there
+speaks only for phones paired with that host, and says so: with none, its
+phone part is `not_sent` with reason `no_phone`, which is not a failure to
+reach the person's phone. A phone paired with that host as well gets a
+command's message from the host alone when the host answers their computer in
+time, as "A command sent you a message."
 
 ## Post in the person's channels
 

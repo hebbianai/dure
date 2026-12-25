@@ -582,3 +582,7 @@ ALTER TABLE organization ADD COLUMN decided INTEGER NOT NULL DEFAULT 0 CHECK (de
 -- no known release time. Nothing here is part of the shared message.
 ALTER TABLE message ADD COLUMN secret_used_at_ms INTEGER;
 CREATE INDEX used_secret_cards ON message (conversation, seq) WHERE secret_used_at_ms IS NOT NULL;
+
+-- step 16 -> 17
+-- Personal, local metadata only. The holder alone knows whether a value is waiting.
+ALTER TABLE message ADD COLUMN secret_offer TEXT;

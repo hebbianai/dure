@@ -1083,7 +1083,7 @@ async fn a_restart_stopping_background_work_retains_source_if_turn_starts_before
         false,
         Some(&admitted.intent.operation_id),
     );
-    let outcome = agent_runtime_transition_apply::drive_locked(&state, admitted)
+    let outcome = agent_runtime_transition_apply::drive_locked(&state, admitted, None)
         .await
         .unwrap();
     assert!(
@@ -1117,7 +1117,7 @@ async fn a_switch_admitted_over_other_scheduled_prompts_stops_nothing() {
     let mut admitted = active_switch(&state).await.unwrap();
     admitted.intent.pending_scheduled_prompts = Some(vec![scheduled_prompt()]);
     assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(&state, admitted)
+        agent_runtime_transition_apply::drive_locked(&state, admitted, None)
             .await
             .unwrap(),
         agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained(_)
@@ -1181,7 +1181,7 @@ async fn a_restart_is_told_what_carried_over_through_the_host_never_its_command_
             .await
             .unwrap();
         assert!(matches!(
-            agent_runtime_transition_apply::drive_locked(&state, stopped)
+            agent_runtime_transition_apply::drive_locked(&state, stopped, None)
                 .await
                 .unwrap(),
             agent_runtime_transition_apply::TransitionDriveOutcome::RepairRequired
@@ -1311,7 +1311,7 @@ async fn restart_over_schedules(state: &mut ServiceState) -> AgentRuntimeTransit
         .await
         .unwrap();
     assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(state, stopped)
+        agent_runtime_transition_apply::drive_locked(state, stopped, None)
             .await
             .unwrap(),
         agent_runtime_transition_apply::TransitionDriveOutcome::Committed(_)
@@ -1581,7 +1581,7 @@ async fn a_restart_hands_the_wakeup_it_drops_to_the_new_session() {
             .await
             .unwrap();
         assert!(matches!(
-            agent_runtime_transition_apply::drive_locked(&state, stopped)
+            agent_runtime_transition_apply::drive_locked(&state, stopped, None)
                 .await
                 .unwrap(),
             agent_runtime_transition_apply::TransitionDriveOutcome::Committed(_)
@@ -1733,4 +1733,5 @@ async fn only_the_switch_that_ended_a_schedule_reports_it() {
     }
 }
 
+mod restored_session;
 mod stopped_turn;

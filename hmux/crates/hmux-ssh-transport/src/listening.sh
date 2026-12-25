@@ -21,14 +21,22 @@ if [ -r /proc/net/tcp ] && command -v awk >/dev/null 2>&1; then
 	done
 	echo "@dure owners"
 	if [ -n "${inodes# }" ]; then
-		ls -l /proc/[0-9]*/fd 2>/dev/null | awk -v inodes="$inodes" '
+		# A listing of every open file of this user's processes only says
+		# which links to read: the name of a file can put any text into it.
+		# Each link it names is then read by itself, and that alone says
+		# which socket the process holds.
+		printf '%s\n' /proc/[0-9]*/fd/[0-9]* | xargs ls -ld 2>/dev/null | awk -v inodes="$inodes" '
 			BEGIN {
 				n = split(inodes, list)
 				for (i = 1; i <= n; i++) wanted["socket:[" list[i] "]"] = 1
 			}
-			$0 ~ "^/proc/[0-9]+/fd:$" { split($0, path, "/"); pid = path[3]; next }
-			($NF in wanted) { print substr($NF, 9, length($NF) - 9), pid }
-		' | while read -r inode pid; do
+			NF >= 3 && ($NF in wanted) && $(NF - 1) == "->" && $(NF - 2) ~ "^/proc/[0-9]+/fd/[0-9]+$" { print $(NF - 2), $NF }
+		' | while read -r link socket; do
+			[ "$(readlink "$link" 2>/dev/null)" = "$socket" ] || continue
+			pid=${link#/proc/}
+			pid=${pid%%/*}
+			inode=${socket#socket:\[}
+			inode=${inode%\]}
 			name=
 			read -r name 2>/dev/null <"/proc/$pid/comm"
 			# printf, not echo: a process names itself, and some shells'

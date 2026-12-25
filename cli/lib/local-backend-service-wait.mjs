@@ -28,6 +28,9 @@ export function wait(durationMs) {
   return new Promise((resolve) => setTimeout(resolve, durationMs));
 }
 
+/** The `startedProcess` of a service that ran before this CLI came. */
+export const ALREADY_RUNNING = Object.freeze({ exitStatus: () => null, running: () => true });
+
 /** `{ running, exitStatus }` for a spawned `child`: whether its process still
  * runs, and the status it exited with (null while it runs or if it never
  * started). */
@@ -46,7 +49,8 @@ export function startedProcess(child) {
 }
 
 /** What `observe` returns once it returns a service, or null when the one
- * `started` (from `startedProcess`) is still not ready at its deadline. */
+ * `started` (from `startedProcess`) is still not ready at its deadline.
+ * `observe` is given `remainingMs()`, what is left of the longest wait. */
 export async function untilServiceReady(
   started,
   observe,
@@ -55,10 +59,11 @@ export async function untilServiceReady(
   const startedAtMs = now();
   let runningAtMs = startedAtMs;
   const ownerHeld = () => started.exitStatus?.() === GENERATION_RUNNING_STATUS;
+  const remainingMs = () => Math.max(1, startedAtMs + SERVICE_READY_MS - now());
   for (;;) {
     await sleep(SERVICE_POLL_MS);
     if (started.running()) runningAtMs = now();
-    const service = await observe();
+    const service = await observe(remainingMs);
     if (service) return service;
     const nowMs = now();
     if (

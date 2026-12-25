@@ -108,14 +108,28 @@ pub(super) struct ManagedReplacementEdge<'a> {
     pub(super) provider_state_environment: hmux_client::ProviderStateEnvironment,
 }
 
+/// A completed replacement of a source Hmux found already ended.
 pub(super) fn record_managed_replacement_completion(
     discovery: &std::path::Path,
     edge: ManagedReplacementEdge<'_>,
 ) -> String {
+    record_managed_replacement(
+        discovery,
+        edge,
+        hmux_client::ManagedStopOutcome::AlreadyExited,
+    )
+}
+
+/// A completed replacement whose stop of the source ended as `source_stop`.
+pub(super) fn record_managed_replacement(
+    discovery: &std::path::Path,
+    edge: ManagedReplacementEdge<'_>,
+    source_stop: hmux_client::ManagedStopOutcome,
+) -> String {
     use hmux_client::recovery_journal::managed_replacement;
     use hmux_client::{
         ManagedCreateGenerationFence, ManagedCreateOutcome, ManagedCreateReceipt,
-        ManagedCreateRequest, ManagedStopOutcome, ManagedStopReceipt, ManagedStopRequest,
+        ManagedCreateRequest, ManagedStopReceipt, ManagedStopRequest,
         ProviderConversationIdentitySeed,
     };
 
@@ -169,12 +183,9 @@ pub(super) fn record_managed_replacement_completion(
     let identity = managed_replacement::identity(&create_request);
     let recovery_id = identity.recovery_id.clone();
     let payload = serde_json::to_string(&prepared).unwrap();
-    let source_stop = ManagedStopReceipt::from_request(
-        &stop_request,
-        ManagedStopOutcome::AlreadyExited,
-        "abandoned_ready_generation",
-    )
-    .unwrap();
+    let source_stop =
+        ManagedStopReceipt::from_request(&stop_request, source_stop, "abandoned_ready_generation")
+            .unwrap();
     let replacement = ManagedCreateReceipt::new(
         edge.target_create_key,
         &edge.target.session_id,

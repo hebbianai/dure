@@ -12,7 +12,7 @@ import {
 } from "@/lib/team/client/personalTeamClient";
 import { record } from "@/lib/team/client/wireReaders";
 import type { FileCalls } from "@/lib/team/client/workspaceFiles";
-import type { ConversationId, PrincipalId, TeamSecretActions } from "@/lib/team/teamModel";
+import type { ConversationId, PrincipalId, SecretSupport } from "@/lib/team/teamModel";
 
 /** What a backend lists once it keeps what its agents say to the person and
  * lists it: before that, none of it is asked for. */
@@ -53,7 +53,7 @@ export type WorkspaceStatus =
 			decisions?: true;
 			/** A value the person gives one command of an agent's can be
 			 * given there: this computer's backend only. */
-			secrets?: TeamSecretActions["release"];
+			secrets?: SecretSupport;
 	  }
 	| { says: "empty" }
 	| { says: "old" }
@@ -71,7 +71,8 @@ export async function backendWorkspace(profile: string): Promise<WorkspaceStatus
 	if (!KEEPS_WHAT_AGENTS_SAY.every((feature) => offered.includes(feature))) return { says: "old" };
 	const { organizationId, person } = personal ?? {};
 	const here = profile === LOCAL_BACKEND_PROFILE;
-	const release: TeamSecretActions["release"] = offered.includes(RELEASE_ONCE) ? "once" : "onSuccess";
+	const release: SecretSupport = !offered.includes(RELEASE_ONCE) ? "onSuccess"
+		: offered.includes("agent_secret.send_first.v1") ? "sendFirst" : "once";
 	if (typeof organizationId === "string" && typeof person === "string")
 		return {
 			says: "open",

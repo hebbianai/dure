@@ -330,6 +330,7 @@ pub(super) fn features() -> Vec<&'static str> {
         features.extend([
             super::personal_secret::CAPABILITY,
             super::personal_secret::RELEASE_ONCE,
+            super::personal_secret::SEND_FIRST,
         ]);
     }
     features
