@@ -4762,8 +4762,19 @@ describe("Resume from a provider conversation ID", () => {
     // A Chat keeps its conversation in the backend's own record.
     const chat = { ...fixture().runtime, receipt: { ...fixture().runtime.receipt, agentId: "agent-chat" } };
     chat.projectionContext = { ...chat.projectionContext, agent: { ...chat.projectionContext.agent, agentId: "agent-chat" } };
-    expect((await next({ "agent-chat": {} }, { states: { "agent-chat": chat } })).stops)
-      .toEqual([["stop", "agent-chat", "--keep", "--backend", "local"]]);
+    const stopChat = ["stop", "agent-chat", "--keep", "--backend", "local"];
+    expect((await next({ "agent-chat": {} }, { states: { "agent-chat": chat } })).stops).toEqual([stopChat]);
+    // A change that failed can be stopped; one under way refuses that.
+    const changing = (stage) => ({ schemaVersion: 1, state: "transitioning", agentId: "agent-chat", operationId: "change-1", stage,
+      journalRevision: 2, projectionContext: chat.projectionContext, targetInteractionProfile: "structured_protocol",
+      targetExecutionProfile: { kind: "provider_default" } });
+    expect((await next({ "agent-chat": {} }, { states: { "agent-chat": changing("repair_required") } })).stops).toEqual([stopChat]);
+    expect((await next({ "agent-chat": {} }, { states: { "agent-chat": changing("admitted") } })).stops).toBeUndefined();
+    // One Agent's failed read hides no other.
+    expect((await next({ "agent-chat": {}, "agent-broken": {} }, { states: { "agent-chat": chat, "agent-broken": {} } })).stops)
+      .toEqual([stopChat]);
+    // Repeated after it succeeded: the Chat may be the one that works on it now.
+    expect((await next({ "agent-chat": {} }, { states: { "agent-chat": chat }, previewState: "succeeded" })).stops).toBeUndefined();
   });
 
   it("starts the new Agent all the same when the look for the earlier one fails", async () => {

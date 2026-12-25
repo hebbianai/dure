@@ -135,8 +135,10 @@ export async function collectRunConversationResume({
     // A replayed plan registers too: the app keeps one record of a Run.
     const registration = await register({ report: { kind: "dure.agent_spawn.apply", receipt },
       profile: backend.profile, projectPath: preview.presentationProject?.root, descriptor });
-    // The new Agent runs, whatever this look finds.
-    const earlier = await earlierAgents?.(planned.plan.agentId).catch(() => undefined) ?? [];
+    // The new Agent runs, whatever this look finds. After a repeat of an Apply
+    // that had succeeded, whoever has the conversation may have come later.
+    const earlier = planned.state === "succeeded" ? []
+      : await earlierAgents?.(planned.plan.agentId).catch(() => undefined) ?? [];
     return { ...prepared, state: "completed", execution: "completed", sessionId: summary.sessionId, receipt,
       ...(earlier.length === 0 ? {} : { continuation: { ...prepared.continuation,
         stopEarlier: earlier.map((agentId) => ["stop", agentId, "--keep", "--backend", backendId]) } }),
