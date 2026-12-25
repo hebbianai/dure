@@ -475,6 +475,7 @@ mod tests {
             || step("back", no("stuck")),
         );
         assert_eq!(taken, no("stuck"));
+        assert_eq!(ran(), ["away", "take", "back"]);
         // A panic, at either step, passes by only once the box is back.
         let taken = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             out_of_the_way(
