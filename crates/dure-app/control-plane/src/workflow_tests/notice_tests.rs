@@ -395,13 +395,30 @@ impl dure_phone_hub::push::PushHttp for TakingPush {
     }
 }
 
+/// An app's screen that answers nothing: it only says the person's choices.
+struct QuietScreen;
+
+impl dure_phone_hub::screen_link::screen::Answers for QuietScreen {
+    fn serves(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn answer(&self, _: &str, _: std::os::unix::net::UnixStream) {}
+
+    fn remote_rows(&self, _: &str, _: Duration) -> Result<dure_phone_hub::host::ListedBox, String> {
+        Err("it reaches nothing".into())
+    }
+
+    fn terminal_widths(&self, _: dure_phone_hub::terminal_width::Snapshot) {}
+}
+
 /// A command's relayed notice reaches a registered phone through
 /// `phone_hub.notify` and the route every notice takes, with no test's word
 /// for it: its push names the notice and no agent, and the phone that asks
 /// its computer by that id reads the words under the server's name (#1297).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_commands_relayed_notice_reaches_a_registered_phone() {
-    use crate::phone_hub::test_support::{Phone, operation, relay, turn_on};
+    use crate::phone_hub::test_support::{Phone, attach_as, relay, turn_on};
     use dure_hub_protocol::hello::HubRequest;
     use dure_hub_protocol::notice::HubNoticeAnswer;
     use dure_hub_protocol::push::{
@@ -427,8 +444,13 @@ async fn a_commands_relayed_notice_reaches_a_registered_phone() {
     let hub = &state.phone_hub;
     hub.host(Arc::downgrade(&state)).await.unwrap();
     turn_on(hub, &relay()).await;
-    let rules = json!({ "schemaVersion": 1, "managedAgentDone": true, "agentMessages": true });
-    operation(hub, "phone_hub.alert_rules", rules).await;
+    // Messages from agents is on, as the app's screen says it.
+    let screen = attach_as(hub, "stable", Arc::new(QuietScreen))
+        .await
+        .expect("the app's screen");
+    screen.publish_alert_rules(dure_phone_hub::alerts::AlertRules {
+        agent_messages: true,
+    });
     let phone = Phone::pair(hub).await;
     let saved: PushSubscriptionResult = phone
         .ask(HubRequest::UpdatePushSubscriptionV1 {
@@ -442,8 +464,9 @@ async fn a_commands_relayed_notice_reaches_a_registered_phone() {
         .await;
     assert_eq!(saved, PushSubscriptionResult::Saved);
 
-    // Until the push service has taken the phone, no phone would take the
-    // relay, and asking costs nothing. Then it is sent.
+    // Until the hub has the screen's choice and the push service has taken
+    // the phone, no phone would take the relay, and asking costs nothing.
+    // Then it is sent.
     let soon = Duration::from_secs(20);
     let sent = tokio::time::timeout(soon, async {
         loop {
@@ -451,15 +474,13 @@ async fn a_commands_relayed_notice_reaches_a_registered_phone() {
             if answer["result"]["phone"]["status"] == "queued" {
                 return answer;
             }
-            assert_eq!(
-                answer["result"]["phone"]["reason"], "not_registered",
-                "{answer}"
-            );
+            let reason = answer["result"]["phone"]["reason"].as_str();
+            assert!(matches!(reason, Some("off" | "not_registered")), "{answer}");
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     })
     .await
-    .expect("the phone registered for alerts");
+    .expect("the relay reached the phone");
     let id = sent["result"]["notice"].as_str().expect("its id here");
     let pushed = tokio::time::timeout(soon, async {
         loop {
