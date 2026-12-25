@@ -100,9 +100,9 @@ describe("agentAccountName", () => {
 });
 
 describe("pendingAccountSwitch", () => {
-	const queued = (patch: object, runtimeBinding: Agent["runtimeBinding"] = managedBindingFixture()) =>
+	const queued = (patch: object, managed = true) =>
 		pendingAccountSwitch({
-			runtimeBinding,
+			runtimeBinding: managed ? managedBindingFixture() : undefined,
 			pendingCredentialSwitch: {
 				targetCredentialId: "acc-spare",
 				sourceCredentialId: "acc-work",
@@ -118,7 +118,7 @@ describe("pendingAccountSwitch", () => {
 
 	it("is none for a launch-settings change that keeps the account, or off a managed session", () => {
 		expect(queued({ targetCredentialId: "acc-work", targetLaunchSelection: {} })).toBeUndefined();
-		expect(queued({}, undefined)).toBeUndefined();
+		expect(queued({}, false)).toBeUndefined();
 		expect(pendingAccountSwitch({ runtimeBinding: managedBindingFixture() })).toBeUndefined();
 	});
 });
