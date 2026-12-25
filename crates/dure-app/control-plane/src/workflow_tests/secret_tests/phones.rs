@@ -264,3 +264,35 @@ async fn two_phones_and_removal_before_or_after_card_commit_finish_without_insta
             .unwrap();
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_phone_can_reinspect_a_card_seen_before_installation() {
+    let (_root, state, phone, conversation) = paired().await;
+    let other = allow(&state).await;
+    let gate = Arc::new(Barrier::new(2));
+    state.phone_hub.secrets.test().pause_install = Some(gate.clone());
+    let request = first(&conversation, "Pending");
+    let attempt = tokio::spawn(async move { call(&phone, request).await });
+    tokio::time::timeout(Duration::from_secs(8), gate.wait())
+        .await
+        .unwrap();
+    let page = timeline(&state, &json!(conversation)).await;
+    let seq = page.last().unwrap()["seq"].as_u64().unwrap();
+    let read = inspect(&conversation, Some(seq));
+    assert!(matches!(
+        call(&other, read.clone()).await,
+        Reply::Refused {
+            reason: Refusal::TargetUnavailable
+        }
+    ));
+    gate.wait().await;
+    assert!(matches!(attempt.await.unwrap(),Reply::Accepted{seq:given,..} if given==seq));
+    assert!(matches!(
+        call(&other, read).await,
+        Reply::Preview {
+            card: Preview::Held { .. },
+            ..
+        }
+    ));
+    state.phone_hub.shutdown().await;
+}

@@ -138,7 +138,9 @@ export function createSecretCards(port: SecretPort, computer: string, refresh: (
 			const card = cardFor(seq, false);
 			card.held = undefined;
 			card.problem = undefined;
-			card.settled = true;
+			// Another client may have answered first. Inspect the closed
+			// card on refresh to see whether its value can be taken back.
+			card.settled = take;
 			draw();
 		}
 		await refresh(seq);

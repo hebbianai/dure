@@ -365,7 +365,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 						const pictures = files.pictures(message);
 						const drawn = messageRow(
 							role,
-							gone ? t("talk.deleted") : secret ? t(open ? "talk.secret.asked" : "talk.secret.value") : message.body,
+							gone ? t("talk.deleted") : secret && asked ? t(open ? "talk.secret.asked" : "talk.secret.value") : message.body,
 							false,
 							options.copyText,
 							pictures.length > 0 ? images.render(row.conversation, pictures) : undefined,

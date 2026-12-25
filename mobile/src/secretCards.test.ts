@@ -170,6 +170,17 @@ describe("the phone's native entry", () => {
 		expect(invokeNative).toHaveBeenCalledTimes(1);
 	});
 
+	it("inspects a stale open card after another client gave the value", async () => {
+		invokeNative.mockResolvedValueOnce({ result: "refused", reason: "settled_card" })
+			.mockResolvedValue({ result: "held", label: "Example", source: { kind: "computer" } });
+		await open();
+		press();
+		await settle();
+		expect(invokeNative.mock.calls[1]?.[1]).toMatchObject({ input: { op: "inspect", seq: 7 } });
+		expect(host.textContent).toContain(t("team.secret.takeBack"));
+		expect(host.textContent).not.toContain(t("talk.secret.review"));
+	});
+
 	it("shows the paired source and takes back with just the card identity", async () => {
 		const held: SecretResult = { result: "held", label: "Example", source: { kind: "phone", name: "Study phone" } };
 		invokeNative.mockResolvedValueOnce(held).mockResolvedValueOnce({ result: "taken_back" })
@@ -213,6 +224,20 @@ describe("the phone's native entry", () => {
 		await settle();
 		expect(host.textContent).toContain("Pocket");
 		expect(host.textContent).toContain(t("team.secret.takeBack"));
+	});
+
+	it("keeps a completed send-first message readable after inspection", async () => {
+		await open();
+		invokeNative.mockResolvedValue({ result: "refused", reason: "settled_card" });
+		const message = {
+			id: "m-8", conversation: row.conversation, seq: 8, author: "me", body: "Publishing key", createdAtMs: 8,
+			clientId: `offer-${"a".repeat(32)}`,
+		};
+		query.mockResolvedValue({ result: { answer: { answer: "messages", with: { more: false, messages: [message] } } } });
+		view?.told();
+		await settle();
+		expect(host.textContent).toContain("Publishing key");
+		expect(host.textContent).not.toContain(t("team.secret.takeBack"));
 	});
 
 	it("shows a person-authored held card without claiming that only one command can use it", async () => {
