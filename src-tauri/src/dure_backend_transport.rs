@@ -123,7 +123,8 @@ fn local_liveness_failure(
     matches!(&selected.profile.transport, ProfileTransport::Local { .. })
         && matches!(
             error.code.as_str(),
-            "backend_transport_timeout"
+            BACKEND_NOT_CONNECTED
+                | "backend_transport_timeout"
                 | "backend_transport_unavailable"
                 | "backend_transport_eof"
         )
@@ -447,12 +448,8 @@ impl DureBackendTransportState {
                     selected = route_authority::select(root, &self.config, route)?;
                     prior_failure = Some(error);
                 }
-                // A first attempt may have reached the backend. If recovery
-                // stops before writing, the original outcome is still unknown.
-                Err(error)
-                    if alone_id.is_some() && error.code == "backend_transport_peer_untrusted" =>
-                {
-                    return Err(prior_failure.unwrap_or(error));
+                Err(error) if alone_id.is_some() => {
+                    return Err(error.isolated_failure(prior_failure));
                 }
                 Err(error) => return Err(error),
             }

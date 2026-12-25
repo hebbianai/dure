@@ -175,7 +175,14 @@ pub async fn exchange_alone(
             "the operation goes to this computer's backend alone",
         ));
     };
-    let mut reader = connect_local(path, deadline).await?;
+    let mut reader = connect_local(path, deadline)
+        .await
+        .map_err(|error| match error.code() {
+            "backend_transport_timeout" | "backend_transport_unavailable" => {
+                DureBackendTransportError::new(crate::BACKEND_NOT_CONNECTED, error.message())
+            }
+            _ => error,
+        })?;
     let exchanged = async {
         let stream = reader.get_mut();
         program
