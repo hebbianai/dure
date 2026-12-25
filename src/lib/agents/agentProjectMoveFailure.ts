@@ -5,6 +5,8 @@ import {
 	type AgentProjectMoveRefusal,
 	agentProjectMoveRefusal,
 	endsAgentProjectMovePlan,
+	moveBackgroundCommands,
+	moveBackgroundDetails,
 } from "../../../cli/lib/contracts/agent-project-move.mjs";
 
 /** A move the backend can't make, by the move contract's closed list, which
@@ -16,6 +18,7 @@ const CANNOT_MOVE: Record<AgentProjectMoveRefusal, string> = {
 	kind_unsupported: "agents.projectMove.kindUnsupported",
 	version_unsupported: "agents.projectMove.versionRequired",
 	version_unchecked: "agents.projectMove.versionUnchecked",
+	background_session: "agents.projectMove.backgroundSession",
 	source_changing: "agents.projectMove.sourceChanging",
 };
 /** Trying again needs a fresh look at the source or the project list. Only
@@ -37,6 +40,9 @@ export interface AgentProjectMoveFailure {
 	/** No other destination or retry changes it: a limit of the Agent as it
 	 * is, not something that went wrong (#3893). */
 	readonly limit?: true;
+	/** A state the person ends by running these in a terminal, in order; not
+	 * something that went wrong either (#3893). */
+	readonly commands?: readonly string[];
 }
 
 /** A move step's error, from the backend or across the window bridge, by
@@ -62,6 +68,9 @@ export function agentProjectMoveFailure(
 						reasonCode?: unknown;
 						reasonCheck?: unknown;
 						pendingCheck?: unknown;
+						backgroundSessionId?: unknown;
+						accountFolder?: unknown;
+						agentFolder?: unknown;
 					};
 				})
 			: {};
@@ -74,6 +83,18 @@ export function agentProjectMoveFailure(
 		code === "client_project_move_source_unavailable"
 			? "source_changing"
 			: agentProjectMoveRefusal(code);
+	if (cannot === "background_session") {
+		const { backgroundSessionId, agentFolder } = moveBackgroundDetails(
+			fields.details,
+		);
+		return {
+			message: backgroundSessionId
+				? t("agents.projectMove.backgroundSessionStop")
+				: t(CANNOT_MOVE[cannot], { folder: agentFolder ?? "…" }),
+			startOver,
+			commands: moveBackgroundCommands(fields.details),
+		};
+	}
 	if (cannot)
 		return {
 			message: t(CANNOT_MOVE[cannot]),

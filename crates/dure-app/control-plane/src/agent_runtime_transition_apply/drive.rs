@@ -75,32 +75,42 @@ pub(super) async fn drive_prepared(
                         .await
                         .map_err(|failure| DriveError::Login(Box::new(failure)))?,
                 };
-                let stopped =
-                    match native::hand_off_before_stop(state, &transition, &prepared).await {
-                        Ok(()) => stop_source(state, &transition).await,
-                        Err(kept) => Err(kept),
-                    };
+                let ready = match native::keep_from_background(state, &transition).await {
+                    Ok(()) => native::hand_off_before_stop(state, &transition, &prepared).await,
+                    Err(kept) => Err(kept),
+                };
+                let stopped = match ready {
+                    Ok(()) => stop_source(state, &transition).await,
+                    Err(kept) => Err(kept),
+                };
                 prepared_profile = Some(prepared);
-                match stopped {
-                    Ok(stopped) => stopped,
-                    Err(SourceStopFailure::SourceRetained(reason)) => {
-                        // The journal keeps why, and this answer says what it
-                        // keeps, so a replay answers the same (#2662).
-                        let kept = advance(
-                            state,
-                            &transition,
-                            AgentRuntimeTransitionAdvanceV1::source_retained(reason.as_deref()),
-                        )
-                        .await?;
-                        return Ok(TransitionDriveOutcome::SourceRetained(kept.retained_reason));
-                    }
+                let retain = match stopped {
+                    Ok(stopped) => Ok(stopped),
+                    Err(SourceStopFailure::SourceRetained(reason)) => Err(
+                        AgentRuntimeTransitionAdvanceV1::source_retained(reason.as_deref()),
+                    ),
+                    Err(SourceStopFailure::SourceRetainedFor { reason, login }) => Err(
+                        AgentRuntimeTransitionAdvanceV1::source_retained_for(&reason, login),
+                    ),
                     Err(SourceStopFailure::Failed(error)) => return Err(error.into()),
+                };
+                match retain {
+                    Ok(stopped) => stopped,
+                    Err(retain) => {
+                        // The journal keeps why, and for which login, and
+                        // this answer says what it keeps, so a replay answers
+                        // the same (#2662).
+                        let kept = advance(state, &transition, retain).await?;
+                        return Ok(TransitionDriveOutcome::SourceRetained(RetainedReason::of(
+                            &kept,
+                        )));
+                    }
                 }
             }
             AgentRuntimeTransitionStateV1::SourceRetained => {
-                return Ok(TransitionDriveOutcome::SourceRetained(
-                    transition.retained_reason.clone(),
-                ));
+                return Ok(TransitionDriveOutcome::SourceRetained(RetainedReason::of(
+                    &transition,
+                )));
             }
             AgentRuntimeTransitionStateV1::SourceStopped => {
                 if !transition.permits_target_effects() {

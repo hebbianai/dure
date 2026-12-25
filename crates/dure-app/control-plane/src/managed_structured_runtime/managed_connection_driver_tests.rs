@@ -68,20 +68,28 @@ fn binding() -> AgentInteractionBindingV1 {
 }
 
 #[test]
-fn a_ready_driver_needs_both_live_process_generations() {
+fn a_driver_runs_with_both_process_generations_and_has_ended_without_its_provider() {
     let mut session = descriptor();
-    let running = |session: &SessionDescriptor| {
-        ManagedConnectionDriverExistingOutcome::Existing(Box::new(session.clone())).is_running()
+    let source = |session: &SessionDescriptor| {
+        ManagedConnectionDriverExistingOutcome::Existing(Box::new(session.clone())).source_driver()
     };
     let live = hmux_client::exact_local_process_generation(std::process::id()).unwrap();
     session.host_process = live.clone();
     session.provider_process = live.clone();
-    assert!(running(&session));
+    assert_eq!(source(&session), SourceDriver::Running);
     session.provider_process.start_marker.push('0');
-    assert!(!running(&session));
+    assert_eq!(source(&session), SourceDriver::Ended);
     session.provider_process = live;
     session.host_process.start_marker.push('0');
-    assert!(!running(&session));
+    assert_eq!(source(&session), SourceDriver::Unknown);
+
+    use ManagedConnectionDriverExistingOutcome as Existing;
+    for gone in [Existing::NotFound, Existing::Terminal] {
+        assert_eq!(gone.source_driver(), SourceDriver::Ended);
+    }
+    for undecided in [Existing::ReplayPrepared, Existing::RetrySame] {
+        assert_eq!(undecided.source_driver(), SourceDriver::Unknown);
+    }
 }
 
 fn descriptor() -> SessionDescriptor {

@@ -10,7 +10,7 @@ fn write_runtime_inspection(state: &mut ServiceState, runtime: Value, pending: b
 /// The fake Host shows the `provider`'s source as `runtime` says and, once
 /// `target` names the operation that starts it, that operation's Terminal
 /// session, ready on the same conversation.
-fn write_restart_inspection(
+pub(super) fn write_restart_inspection(
     state: &mut ServiceState,
     provider: &str,
     runtime: Value,
@@ -898,8 +898,12 @@ async fn a_restart_stopping_background_work_retains_source_if_turn_starts_before
     assert!(
         matches!(
             outcome,
-            agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained(Some(ref code))
-                if code == "agent_working"
+            agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained(
+                crate::agent_runtime_stop_boundary::RetainedReason {
+                    code: Some(ref code),
+                    login: None,
+                }
+            ) if code == "agent_working"
         ),
         "unexpected outcome: {outcome:?}"
     );

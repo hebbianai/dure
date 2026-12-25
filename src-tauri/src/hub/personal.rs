@@ -98,12 +98,11 @@ async fn ask(
     if !body.is_object() {
         return Err(TeamError::not_allowed());
     }
-    let turning_off = operation == PersonalOperation::Switch && body["on"] == false;
     let hub = BackendHub::local(app).map_err(|_| TeamError::unreachable())?;
     let answer = hub
         .team(operation.name(), body.clone())
         .await
-        .map_err(|error| failed_for(operation, error.wire_code(), turning_off))?;
+        .map_err(|error| failed_for(operation, error.wire_code(), body))?;
     if operation == PersonalOperation::Switch {
         if let Err(error) = app.emit(EVENT, &answer["personal"]) {
             eprintln!("[hub] Could not tell the windows about the personal workspace: {error}");
@@ -131,12 +130,20 @@ fn place(backend: &Backend, operation: PersonalOperation, body: &Value) -> Optio
 /// card reads where it stands again, so a refusal of one says only that it
 /// was not done: whether a value was given already is for the backend's
 /// `held` answer to say (#2843).
-fn failed_for(operation: PersonalOperation, code: &str, turning_off: bool) -> TeamError {
+fn failed_for(operation: PersonalOperation, code: &str, body: &Value) -> TeamError {
     match code {
+        "backend_transport_peer_untrusted"
+            if operation == PersonalOperation::Secret && body.get("give").is_some() =>
+        {
+            TeamError::hosting("secret_not_sent")
+        }
         "team_refused" | "team_request_invalid" if operation == PersonalOperation::Secret => {
             TeamError::host_error()
         }
-        code => failed(code, turning_off),
+        code => failed(
+            code,
+            operation == PersonalOperation::Switch && body["on"] == false,
+        ),
     }
 }
 
@@ -202,7 +209,7 @@ mod tests {
         // backend is out of reach or out of date; a backend from before it
         // still asks for an update.
         let said = |operation, code| {
-            let error = failed_for(operation, code, false);
+            let error = failed_for(operation, code, &Value::Null);
             (error.code, error.because)
         };
         let not_done = TeamError::host_error();
@@ -224,6 +231,34 @@ mod tests {
         );
         let read: PersonalOperation = serde_json::from_value(serde_json::json!("watch")).unwrap();
         assert_eq!(read, PersonalOperation::Watch);
+    }
+
+    #[test]
+    fn a_give_stopped_before_writing_tells_the_person_nothing_was_sent() {
+        let refused = |body| {
+            failed_for(
+                PersonalOperation::Secret,
+                "backend_transport_peer_untrusted",
+                &body,
+            )
+        };
+        assert_eq!(
+            refused(json!({"give": {}})).because,
+            Some("secret_not_sent")
+        );
+        assert_ne!(
+            refused(json!({"takeBack": {}})).because,
+            Some("secret_not_sent")
+        );
+        assert_eq!(
+            failed_for(
+                PersonalOperation::Secret,
+                "backend_transport_eof",
+                &json!({"give": {}})
+            )
+            .because,
+            None
+        );
     }
 
     /// The person reads why in their words: off, storage and an older

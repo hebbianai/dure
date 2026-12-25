@@ -12,8 +12,9 @@ import { t } from "@/lib/i18n";
 
 /** How the composer presents an exited provider and its Resume. */
 export interface ProviderExitNotice {
-	/** That the session ended and the draft stays, with how it ended as the
-	 * detail. */
+	/** That the session ended, with how it ended as the detail; once the
+	 * backend refused to start it for a message, that the draft stays until
+	 * a Resume. */
 	readonly ended: ActionErrorPresentation;
 	/** What became of the last Resume, when it did not bring the session
 	 * back. Before a Resume answers a wait on the session's own login, that
@@ -61,6 +62,8 @@ const WAIT_CAUSE = {
 export function presentProviderExit(
 	exit: ChatProviderExit,
 	resume: AgentChatProviderResume | undefined,
+	/** The backend refused a message for this ended session. */
+	sendRefused = false,
 	nowMs: number = Date.now(),
 ): ProviderExitNotice {
 	// A Resume answers only the exit it was asked for.
@@ -81,7 +84,9 @@ export function presentProviderExit(
 				: presentBackendRefusal(answered.refusal);
 	return {
 		ended: {
-			message: t("agents.chat.providerExited"),
+			message: t(
+				sendRefused ? "agents.chat.providerExited" : "sessions.recovery.ended",
+			),
 			...(exit.reason && {
 				detail: sessionExitDetail(exit.reason, exit.heldUntilMs),
 			}),

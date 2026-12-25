@@ -63,6 +63,8 @@ mod left_login_tests;
 mod forgotten_account_tests;
 #[path = "refused_attach_tests.rs"]
 mod refused_attach_tests;
+#[path = "switch_target_login_tests.rs"]
+mod switch_target_login_tests;
 #[path = "unanswered_attach_tests.rs"]
 mod unanswered_attach_tests;
 

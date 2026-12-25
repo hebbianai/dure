@@ -1925,20 +1925,25 @@ mod tests {
     /// the tests.
     fn run_in_a_home_of_its_own(entry: &str, root: &Path) {
         let entry = format!("windows_hmux::tests::{entry}");
-        let result = Command::new(std::env::current_exe().unwrap())
+        // Into a file, not a pipe: the wait is then for the child alone, not
+        // for every process that inherited its output.
+        let said = root.join("said.txt");
+        let output = std::fs::File::create(&said).unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", entry.as_str(), "--ignored", "--nocapture"])
             .env("DURE_QA_WINDOWS_HMUX_ROOT", root)
             .env("HOME", root)
             .env("USERPROFILE", root)
             .env("DURE_HOME", root.join("application"))
             .env("HMUX_DISCOVERY_ROOT", root.join("discovery"))
-            .output()
+            .stdout(output.try_clone().unwrap())
+            .stderr(output)
+            .status()
             .unwrap();
         assert!(
-            result.status.success(),
-            "{}\n{}",
-            String::from_utf8_lossy(&result.stdout),
-            String::from_utf8_lossy(&result.stderr),
+            status.success(),
+            "{}",
+            std::fs::read_to_string(&said).unwrap_or_default()
         );
         assert!(root
             .join("application/backend/application-state.sqlite3")
@@ -1954,10 +1959,10 @@ mod tests {
     #[test]
     #[ignore = "child process entry point for the isolated replay test"]
     fn exact_absent_replay_process() {
-        let fixture = tempfile::tempdir().unwrap();
+        let root = PathBuf::from(std::env::var_os("DURE_QA_WINDOWS_HMUX_ROOT").unwrap());
         let state = Arc::new(WindowsHmuxState::with_paths(
-            fixture.path().join("unused-runtime.exe"),
-            fixture.path().join("discovery"),
+            root.join("unused-runtime.exe"),
+            root.join("discovery"),
         ));
         let create_operation = state.operations.lock().unwrap();
         let state_for_termination = Arc::clone(&state);

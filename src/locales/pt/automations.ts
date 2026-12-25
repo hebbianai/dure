@@ -5,7 +5,7 @@ export const automations: Record<string, string> = {
 	"automations.title": "Automações",
 	"automations.new": "Nova automação",
 	"automations.intro":
-		"Agendamentos iniciam um agente em horários definidos. Peça a um agente para criar um ou execute {command}.",
+		"Agendamentos iniciam um agente em horários definidos ou enviam instruções a um agente que você já tem. Peça a um agente para criar um ou execute {command}.",
 	"automations.runtime": "Ambiente: {name}",
 	"automations.empty": "Nenhuma automação ainda",
 	"automations.active": "Agendada",
@@ -56,6 +56,7 @@ export const automations: Record<string, string> = {
 	"automations.saveFirst": "Salve a configuração antes de executar.",
 	"automations.name": "Nome",
 	"automations.pause": "Pausar agendamento",
+	"automations.resume": "Retomar agendamento",
 	"automations.testRun": "Executar",
 	"automations.reportReceived": "Relatório recebido",
 	"automations.awaitingDecision": "Aguardando decisão",
@@ -218,4 +219,55 @@ export const automations: Record<string, string> = {
 	"automations.folderSkipped": "Ignorada: uma execução anterior aguardava sua resposta sobre a pasta dela",
 	"automations.skippedRuns": "{count} execuções",
 	"automations.pausedNotTrusted": "Em pausa: você não confiou na pasta dela",
+	"automations.sendsTo": "Envia para {name}",
+	"automations.pausedAgentGone": "Em pausa: {name} foi encerrado ou removido",
+	"automations.agentPrompt.agent": "Envia para",
+	"automations.agentPrompt.help":
+		"As instruções ocupam um turno próprio. Enquanto o agente trabalha, tem uma pergunta aberta ou está parado em um limite, elas aguardam, e as seguintes são unidas a elas. Se o agente for encerrado ou removido, o agendamento é pausado.",
+	"automations.agentPrompt.flowScope":
+		"Instruções para um agente que você já tem, enviadas a cada horário agendado. Selecione uma etapa para configurá-la.",
+	"automations.agentPrompt.runtimeHelp":
+		"O ambiente deve estar ativo no horário agendado. Pausar impede novos envios; instruções agendadas que ainda aguardam não são enviadas.",
+	"automations.agentPrompt.result": "Na conversa do agente",
+	"automations.agentPrompt.resultHelp":
+		"O agente responde na própria conversa, e nada é salvo aqui. Abra Execuções para ver se cada envio aconteceu.",
+	"automations.agentPrompt.sent": "Enviado",
+	"automations.agentPrompt.notSent": "Não enviado",
+	"automations.agentPrompt.merged":
+		"Unido a um envio anterior que ainda aguardava",
+	"automations.agentPrompt.withdrawn":
+		"Não enviado: foi retirado da fila do agente",
+	"automations.agentPrompt.outdated":
+		"Não enviado: enquanto aguardava, o agendamento foi pausado, excluído ou alterado",
+	"automations.agentPrompt.agentEnded":
+		"Não enviado: o agente foi encerrado ou removido, então o agendamento está em pausa",
+	"automations.agentPrompt.agentNotFound":
+		"Não enviado: o ambiente não tem esse agente, então o agendamento está em pausa",
+	"automations.agentPrompt.waiting": "Aguardando o agente",
+	"automations.agentPrompt.waits.working":
+		"Aguardando: o agente está trabalhando",
+	"automations.agentPrompt.waits.question":
+		"Aguardando: o agente tem uma pergunta aberta",
+	"automations.agentPrompt.waits.approval":
+		"Aguardando: o agente tem uma aprovação pendente",
+	"automations.agentPrompt.waits.signedOut":
+		"Aguardando: o agente está com a sessão encerrada",
+	"automations.agentPrompt.waits.stopped":
+		"Aguardando: o agente está parado em um erro ou limite",
+	"automations.agentPrompt.waits.asleep": "Aguardando: o agente está em repouso",
+	"automations.agentPrompt.waits.starting":
+		"Aguardando: o agente está iniciando",
+	"automations.agentPrompt.waits.sessionEnded":
+		"Aguardando: a sessão de terminal do agente terminou",
+	"automations.agentPrompt.answersThere":
+		"O agente responde na própria conversa.",
+	"automations.agentPrompt.waitsHelp":
+		"É enviado como um turno próprio quando o agente puder recebê-lo. Os envios seguintes deste agendamento são unidos a este.",
+	"automations.agentPrompt.prompt": "Instruções",
+	"automations.agentPrompt.resumeAgent":
+		"Retome {name} e depois retome este agendamento.",
+	"automations.agentPrompt.replace":
+		"Peça a um agente para remover este agendamento ou criar um para outro agente.",
+	"automations.agentPrompt.notChanged":
+		"Nada mudou: o agente deste agendamento foi encerrado ou removido.",
 };

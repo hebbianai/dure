@@ -15,6 +15,7 @@
 mod connection;
 mod error;
 pub mod host_links;
+pub mod peer;
 pub mod pinned_keys;
 mod profile;
 pub mod profile_removals;

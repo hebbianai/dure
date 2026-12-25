@@ -417,6 +417,7 @@ pub(crate) async fn conclude(
                 conversation,
                 seq,
                 answers_the_person: true,
+                secret: false,
             },
         )
         .await;

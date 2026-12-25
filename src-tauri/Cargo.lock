@@ -1460,6 +1460,7 @@ dependencies = [
  "png",
  "portable-pty",
  "qrcode",
+ "raw-window-handle",
  "regex",
  "reqwest",
  "rfd",
@@ -1491,6 +1492,7 @@ dependencies = [
  "webkit2gtk",
  "webview2-com",
  "windows",
+ "x11rb",
  "zbus",
  "zeroize",
 ]
@@ -1541,10 +1543,14 @@ dependencies = [
 name = "dure-backend-client"
 version = "0.1.0"
 dependencies = [
+ "core-foundation",
  "dure-app-protocol",
  "dure-private-files",
  "getrandom 0.4.3",
+ "hmux-client",
+ "hmux-local-platform",
  "libc",
+ "security-framework",
  "serde",
  "serde_json",
  "sha2 0.10.9",
