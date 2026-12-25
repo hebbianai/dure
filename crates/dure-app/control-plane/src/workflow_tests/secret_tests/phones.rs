@@ -374,7 +374,7 @@ async fn a_repeat_during_installation_waits_for_the_original_receipt() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn both_retry_and_take_back_check_permission_again_after_ready() {
+async fn retry_take_back_and_notices_check_permission_again_after_ready() {
     let (_root, state, phone, conversation) = paired().await;
     let request = first(&conversation, "Deploy");
     let accepted = call(&phone, request.clone()).await;
@@ -386,7 +386,18 @@ async fn both_retry_and_take_back_check_permission_again_after_ready() {
         conversation: conversation.clone(),
         seq,
     };
-    for (header, bytes) in [(request.clone(), MARKER.as_bytes()), (take, &[][..])] {
+    for (header, bytes) in [
+        (request.clone(), MARKER.as_bytes()),
+        (take, &[][..]),
+        (Header::Notice {}, &[]),
+        (
+            Header::Told {
+                conversation: conversation.clone(),
+                seq,
+            },
+            &[],
+        ),
+    ] {
         let permission = registry.clone();
         let id = phone.field("deviceId").to_owned();
         let reply = exchange(&phone, header, bytes, move || {
@@ -698,5 +709,178 @@ async fn both_clients_reopen_and_retry_offers_that_also_answered_in_words() {
     assert!(offers::send(&state, "first", request, None).await.unwrap() == desktop);
     assert!(call(&phone, send_first).await == mobile);
     assert_eq!(state.phone_hub.secrets.slot_count(), 2);
+    state.phone_hub.shutdown().await;
+}
+
+fn timed(mut header: Header, deadline_ms: i64) -> Header {
+    match &mut header {
+        Header::Give(give) => give.lifetime = Lifetime::Until { deadline_ms },
+        Header::Inspect { until, .. } => *until = true,
+        _ => unreachable!(),
+    }
+    header
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_deadlines_use_the_same_holder_as_desktop_and_bind_the_retry() {
+    let (_root, state, phone, conversation) = paired().await;
+    assert!(phone.catalog().await.personal.unwrap().secret_until_v1);
+    let seq = asked(&state).await["seq"].as_u64().unwrap();
+    let deadline = NOW_MS + 7200000;
+    let answer = submit(&conversation, "answer", Action::Answer { seq });
+    let preview = timed(inspect(&conversation, Some(seq)), 0);
+    assert!(matches!(
+        call(&phone, preview.clone()).await,
+        Reply::Preview {
+            until: true,
+            now_ms: NOW_MS,
+            card: Preview::Asked { .. },
+            ..
+        }
+    ));
+    for at in [NOW_MS, NOW_MS + 7 * 24 * 3600000 + 1] {
+        assert!(matches!(
+            call(&phone, timed(answer.clone(), at)).await,
+            Reply::Refused {
+                reason: Refusal::UnsupportedLifetime
+            }
+        ));
+    }
+    let give = timed(answer.clone(), deadline);
+    let receipt = call(&phone, give.clone()).await;
+    assert!(matches!(receipt,Reply::Accepted{seq:s,..} if s==seq));
+    assert!(call(&phone, give).await == receipt);
+    for changed in [timed(answer.clone(), deadline + 1), answer] {
+        assert!(matches!(
+            call(&phone, changed).await,
+            Reply::Refused {
+                reason: Refusal::SettledCard
+            }
+        ));
+    }
+    later(&state, 3600001);
+    assert!(
+        matches!(call(&phone,preview).await,Reply::Preview{card:Preview::Held{deadline_ms:Some(end),repeated:false,..},..} if end==deadline)
+    );
+    assert!(secret(&state, Some(300), lead_run()).await.unwrap()["value"] == MARKER);
+    let offer = first(&conversation, "npm token");
+    let sent = timed(offer.clone(), deadline);
+    let receipt = call(&phone, sent.clone()).await;
+    let Reply::Accepted { seq, .. } = receipt else {
+        panic!("offer refused")
+    };
+    assert!(call(&phone, sent).await == receipt);
+    assert!(matches!(
+        call(&phone, offer).await,
+        Reply::Refused {
+            reason: Refusal::SettledCard
+        }
+    ));
+    let old = inspect(&conversation, Some(seq));
+    assert!(matches!(
+        call(&phone, old.clone()).await,
+        Reply::Preview {
+            until: false,
+            card: Preview::Held {
+                deadline_ms: None,
+                repeated: false,
+                ..
+            },
+            ..
+        }
+    ));
+    let preview = timed(old, 0);
+    assert!(
+        matches!(call(&phone,preview.clone()).await,Reply::Preview{card:Preview::Held{deadline_ms:Some(end),repeated:true,..},..} if end==deadline)
+    );
+    for command in ["npm whoami", "npm publish"] {
+        assert!(timed_offers::release(&state, command).await);
+    }
+    later(&state, 7200000);
+    assert!(matches!(
+        call(&phone, preview).await,
+        Reply::Preview {
+            card: Preview::Expired {},
+            ..
+        }
+    ));
+    assert!(!timed_offers::release(&state, "npm publish").await);
+    state.phone_hub.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_deadline_can_pass_between_reservation_and_installation() {
+    let (_root, state, phone, conversation) = paired().await;
+    let gate = Arc::new(Barrier::new(2));
+    state.phone_hub.secrets.test().pause_install = Some(gate.clone());
+    let request = timed(first(&conversation, "npm token"), NOW_MS + 2000);
+    let attempt = tokio::spawn(async move { call(&phone, request).await });
+    tokio::time::timeout(Duration::from_secs(8), gate.wait())
+        .await
+        .unwrap();
+    later(&state, 2000);
+    gate.wait().await;
+    assert!(matches!(
+        attempt.await.unwrap(),
+        Reply::Refused {
+            reason: Refusal::SettledCard
+        }
+    ));
+    assert!(!timed_offers::release(&state, "npm publish").await);
+    state.phone_hub.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_can_still_read_an_end_shown_on_an_unattended_desktop() {
+    let (_root, state, phone, conversation) = paired().await;
+    let now = until::system_now();
+    state.phone_hub.secrets.test().now_ms = Some(now);
+    let deadline = now + 3600000;
+    let asked = asked(&state).await["seq"].as_u64().unwrap();
+    let answer = submit(&conversation, "reply", Action::Answer { seq: asked });
+    assert!(matches!(
+        call(&phone, timed(answer, deadline)).await,
+        Reply::Accepted { .. }
+    ));
+    let Reply::Accepted { seq: sent, .. } =
+        call(&phone, timed(first(&conversation, "Release"), deadline)).await
+    else {
+        panic!("offer refused")
+    };
+    let state = until::restart(state).await;
+    let desktop = until::notices(&state).await;
+    assert_eq!(desktop.as_array().unwrap().len(), 2);
+    turn_on(&state.phone_hub, &relay()).await;
+    let phone = allow(&state).await;
+    for seq in [asked, sent] {
+        let Reply::Notice { notice: Some(n) } = call(&phone, Header::Notice {}).await else {
+            panic!("notice missing")
+        };
+        assert_eq!((&n.conversation, n.seq), (&conversation, seq));
+        assert!(n.agent.is_some());
+        assert!(matches!(
+            call(&phone, timed(inspect(&conversation, Some(seq)), 0)).await,
+            Reply::Preview {
+                card: Preview::Stopped { .. },
+                ..
+            }
+        ));
+        assert!(matches!(
+            call(
+                &phone,
+                Header::Told {
+                    conversation: conversation.clone(),
+                    seq
+                }
+            )
+            .await,
+            Reply::Told {}
+        ));
+    }
+    assert_eq!(until::notices(&state).await, json!([]));
+    assert!(matches!(
+        call(&phone, Header::Notice {}).await,
+        Reply::Notice { notice: None }
+    ));
     state.phone_hub.shutdown().await;
 }
