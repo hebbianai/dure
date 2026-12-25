@@ -124,6 +124,8 @@ pub(super) async fn give(
         })
     };
     let holder = secrets(state);
+    #[cfg(test)]
+    holder.pause_give().await;
     let reserve = holder.clone();
     let slot = opened
         .offer_secret(
@@ -172,6 +174,11 @@ pub(super) async fn give(
         }
     };
     let seq = slot.seq;
+    // Removal before reservation could not see this slot. After
+    // reservation it ends even a pending slot under the holder lock.
+    if super::super::personal_ops::removed(state, &target.agent_id).await? {
+        return Ok(unknown(seq));
+    }
     let held = holder.accept(slot, value);
     state.phone_hub.personal_progress.invalidate();
     Ok(if held.is_some_and(|card| card["state"] == "held") {

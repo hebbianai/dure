@@ -14,7 +14,8 @@
 //! **Who may fetch a held value.** A process that reached this backend over
 //! this computer's socket, as its user, whose parents include the root
 //! process of the named agent's own Hmux session as Hmux started it,
-//! and that names the same name, command and folder the card showed. A
+//! and that matches the requested command, name and folder or the label
+//! the person offered to this agent before a request. A
 //! process outside that session is refused whatever agent it names, and so
 //! is one given the same process ID after the one that connected. The
 //! operation is served only on this computer's socket, never through the
@@ -329,6 +330,15 @@ impl Secrets {
     #[cfg(test)]
     pub(crate) fn test(&self) -> std::sync::MutexGuard<'_, TestComputer> {
         lock(&self.0.test)
+    }
+
+    #[cfg(test)]
+    async fn pause_give(&self) {
+        let pause = self.test().pause_give.take();
+        if let Some(pause) = pause {
+            pause.wait().await;
+            pause.wait().await;
+        }
     }
 
     fn room(kept: &[Given], agent: &AgentRef) -> bool {
@@ -961,13 +971,7 @@ async fn give_value(
         return Err(refused("settled"));
     }
     #[cfg(test)]
-    {
-        let pause = secrets.test().pause_give.take();
-        if let Some(pause) = pause {
-            pause.wait().await;
-            pause.wait().await;
-        }
-    }
+    secrets.pause_give().await;
     let given = Given {
         message: card.message,
         conversation: conversation.clone(),

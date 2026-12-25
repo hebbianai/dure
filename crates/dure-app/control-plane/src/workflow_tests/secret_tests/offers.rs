@@ -250,3 +250,35 @@ async fn the_current_root_of_the_same_agent_can_use_an_offer_after_a_session_cha
     let released = send(&state, "new", lead_run(), Some(700)).await.unwrap();
     assert!(released["value"] == MARKER);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removal_between_resolution_and_reservation_leaves_nothing_held() {
+    let (_root, state) = setup().await;
+    let chat = agent_to_remove(&state).await;
+    let target = direct(&state, GONE).await;
+    let pause = Arc::new(tokio::sync::Barrier::new(2));
+    state.phone_hub.secrets.test().pause_give = Some(pause.clone());
+    let remove = async {
+        pause.wait().await;
+        chat.stop(&state).await;
+        let body = crate::agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+            schema_version: 1,
+            agent_id: chat.binding.agent_id.clone(),
+        };
+        crate::agent_runtime_remove_apply::apply(&state, "remove-gone", body)
+            .await
+            .unwrap();
+        pause.wait().await;
+    };
+    let (result, ()) = tokio::join!(
+        send(&state, "offer", offer(&target, "npm token"), None),
+        remove
+    );
+    let receipt = result.unwrap();
+    let seq = &receipt["unconfirmed"]["seq"];
+    assert!(seq.is_u64() && receipt.get("accepted").is_none());
+    let card = send(&state, "read", inspect(&target, seq), None)
+        .await
+        .unwrap();
+    assert!(card["cards"] == json!([]));
+}
