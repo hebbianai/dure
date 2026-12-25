@@ -46,14 +46,25 @@ async fn host_records(
     sequence: i64,
     body: AgentTimelineItemBodyV1,
 ) {
+    host_records_of(store, generation, sequence, None, body).await;
+}
+
+/// The same, as a row of the turn (its ID, its message's) `turn` names.
+async fn host_records_of(
+    store: &SqliteDomainStore,
+    generation: u32,
+    sequence: i64,
+    turn: Option<(&str, &str)>,
+    body: AgentTimelineItemBodyV1,
+) {
     let mut event = provider_event(
         sequence,
         vec![AgentTimelineMutationV1::Append {
             item: AgentTimelineItemDraftV1 {
                 item_id: AgentTimelineItemIdV1::new(format!("host-{generation}-{sequence}"))
                     .unwrap(),
-                turn_id: None,
-                client_message_id: None,
+                turn_id: turn.map(|(turn, _)| AgentTurnIdV1::new(turn).unwrap()),
+                client_message_id: turn.map(|(_, message)| id(message)),
                 provider_message_id: None,
                 body,
                 created_at_ms: 120 + sequence,
@@ -107,8 +118,10 @@ async fn waiting(store: &SqliteDomainStore) -> Vec<String> {
 /// The frozen provider had taken the person's message and was killed. The
 /// replacement closes its turn and queues the message again in one write,
 /// ahead of the input queued behind it. Asked again, the replacement queues
-/// nothing more. The next runtime's first turn begins with the message, and
-/// when that provider ends on it too, it is not given a third time.
+/// nothing more, and neither does a second one that finds the message still
+/// waiting, as after a launch that failed. The next runtime's first turn
+/// begins with the message, and when that provider ends on it too, it is not
+/// given a third time.
 #[tokio::test]
 async fn a_message_its_provider_never_read_waits_again_ahead_of_input_queued_behind_it() {
     let root = TempDir::new().unwrap();
@@ -167,8 +180,18 @@ async fn a_message_its_provider_never_read_waits_again_ahead_of_input_queued_beh
         ["client-message-1-queued", "client-message-later"]
     );
 
+    // A second Resume, after a launch that failed: the message still waits.
+    store
+        .replace_agent_interaction_runtime(&replacement(2, 3, 2, 165))
+        .await
+        .unwrap();
+    assert_eq!(
+        waiting(&store).await,
+        ["client-message-1-queued", "client-message-later"]
+    );
+
     let again = store
-        .prepare_queued_agent_turn(&session(), &runtime(2), 170)
+        .prepare_queued_agent_turn(&session(), &runtime(3), 170)
         .await
         .unwrap()
         .expect("the new runtime starts the message");
@@ -177,14 +200,14 @@ async fn a_message_its_provider_never_read_waits_again_ahead_of_input_queued_beh
         id("client-message-1-queued")
     );
     assert_eq!(again.intent.input, message.input);
-    assert_eq!(again.intent.runtime, runtime(2));
+    assert_eq!(again.intent.runtime, runtime(3));
     assert_eq!(waiting(&store).await, ["client-message-later"]);
 
     // That provider is killed on the message too.
-    acknowledge(&store, 2, "client-message-1-queued").await;
-    host_records(&store, 2, 1, exited(KILLED)).await;
+    acknowledge(&store, 3, "client-message-1-queued").await;
+    host_records(&store, 3, 1, exited(KILLED)).await;
     store
-        .replace_agent_interaction_runtime(&replacement(2, 3, 2, 180))
+        .replace_agent_interaction_runtime(&replacement(3, 4, 3, 180))
         .await
         .unwrap();
     assert_eq!(waiting(&store).await, ["client-message-later"]);
@@ -224,6 +247,110 @@ async fn a_message_given_again_takes_the_place_it_had_in_the_queue() {
         waiting(&store).await,
         ["client-message-1-queued", "client-message-later"]
     );
+}
+
+/// The message is queued again in the write that replaces the runtime. A
+/// replacement that cannot queue it replaces nothing, and one that fails
+/// after queueing it leaves no copy: the cut and the copy are there
+/// together, or neither is.
+#[tokio::test]
+async fn the_cut_and_the_message_queued_again_are_one_write() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("unread-one-write.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    acknowledge(&store, 1, "client-message-1").await;
+    host_records(&store, 1, 1, exited(KILLED)).await;
+    let before = tail(&store).await;
+
+    for failing in [
+        "BEFORE INSERT ON agent_queued_turns",
+        "BEFORE UPDATE OF runtime_generation ON agent_interaction_sessions",
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE TRIGGER fail_replacement {failing} \
+             BEGIN SELECT RAISE(ABORT, 'injected replacement failure'); END"
+        )))
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        assert!(
+            store
+                .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+                .await
+                .is_err(),
+            "{failing}"
+        );
+        let failed = tail(&store).await;
+        assert_eq!(failed.binding.runtime, runtime(1), "{failing}");
+        assert_eq!(failed.final_cursor, before.final_cursor, "{failing}");
+        assert!(failed.active_turn.is_some(), "{failing}");
+        assert!(waiting(&store).await.is_empty(), "{failing}");
+        assert_eq!(
+            store
+                .inspect_agent_input(&session(), &id("client-message-1-queued"))
+                .await
+                .unwrap(),
+            None,
+            "{failing}"
+        );
+        sqlx::query("DROP TRIGGER fail_replacement")
+            .execute(&store.pool)
+            .await
+            .unwrap();
+    }
+
+    store
+        .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+        .await
+        .unwrap();
+    assert_eq!(waiting(&store).await, ["client-message-1-queued"]);
+}
+
+/// One turn runs at a time. A start its runtime wrote again is the same
+/// turn, and its message is given again. Where the turn of another message
+/// stood open beside it, the conversation is in no state to read a message
+/// from as unread, and none is given again.
+#[tokio::test]
+async fn a_message_is_given_again_only_where_its_turn_alone_stood_open() {
+    for (turn, message, given) in [
+        ("turn-1", "client-message-1", true),
+        ("turn-stray", "client-message-stray", false),
+    ] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("unread-open-turns.sqlite")).await;
+        store
+            .record_agent_turn_intent(&start_turn(), None)
+            .await
+            .unwrap();
+        acknowledge(&store, 1, "client-message-1").await;
+        host_records_of(
+            &store,
+            1,
+            1,
+            Some((turn, message)),
+            AgentTimelineItemBodyV1::Lifecycle {
+                state: AgentTimelineLifecycleStateV1::TurnStarted,
+                detail: None,
+            },
+        )
+        .await;
+        host_records(&store, 1, 2, exited(KILLED)).await;
+
+        store
+            .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+            .await
+            .unwrap();
+
+        let waiting = waiting(&store).await;
+        if given {
+            assert_eq!(waiting, ["client-message-1-queued"], "{message}");
+        } else {
+            assert!(waiting.is_empty(), "{message}: {waiting:?}");
+        }
+    }
 }
 
 /// How a cut turn stood whose message is not given again.

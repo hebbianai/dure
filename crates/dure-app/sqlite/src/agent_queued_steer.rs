@@ -254,7 +254,7 @@ pub(crate) async fn requeue_refused_on(
 
 /// How many rows of a cut turn are read for what it held. A turn that holds
 /// only its message has a few rows of Dure's own and one for each input
-/// queued behind it. A longer one is told of as cut instead.
+/// queued behind it. The message of a longer one is not given again.
 const CUT_TURN_ROWS: usize = 256;
 
 /// Finishes a turn its runtime's replacement cut, in the replacement's
@@ -266,8 +266,31 @@ const CUT_TURN_ROWS: usize = 256;
 /// since they wrote it, such as pausing a goal, stands, and other input may
 /// join the turn it begins.
 ///
-/// It is not given again, and the agent is told of the cut instead
-/// (`continuation/cut_turn.rs` in the control plane), when:
+/// What cannot be read of the turn is no proof that its message went unread,
+/// and no reason for the replacement to fail: such a message is left as it
+/// is, like one [`unread_on`] does not name. The control plane tells the
+/// agent of a cut that still ends its conversation
+/// (`continuation/cut_turn.rs`).
+pub(crate) async fn requeue_unread_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    cut: &CutTurn,
+    at_ms: i64,
+) -> Result<(), DomainStoreErrorV1> {
+    let Ok(Some((queued, place))) = unread_on(connection, binding, cut).await else {
+        return Ok(());
+    };
+    let queued = AgentStartTurnIntentV1 {
+        requested_at_ms: at_ms,
+        ..queued
+    };
+    queue_at_on(connection, binding, &queued, place, at_ms).await?;
+    Ok(())
+}
+
+/// The message `cut` left unread, as the input that waits again for it and
+/// its place in the queue: where the conversation admitted it, in its queue
+/// or as the turn it started. `None` for a message that is not given again:
 ///
 /// - Its turn held anything else, or no exit status of its provider's
 ///   process ([`dure_app::cut_turn_left_its_message_unread`]).
@@ -280,25 +303,24 @@ const CUT_TURN_ROWS: usize = 256;
 /// - A runtime transition replaces the runtime, as a Resume after the
 ///   person's Stop or a move to another account does: what the person or
 ///   the agent chose, which this never undoes.
-pub(crate) async fn requeue_unread_on(
+async fn unread_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
     cut: &CutTurn,
-    at_ms: i64,
-) -> Result<(), DomainStoreErrorV1> {
+) -> Result<Option<(AgentStartTurnIntentV1, i64)>, DomainStoreErrorV1> {
     let session = &binding.interaction_session_id;
     if dure_app::refused_steer_original_id(cut.message.as_str()).is_some() {
-        return Ok(());
+        return Ok(None);
     }
     let Some(effect) = turn_effect_on(connection, session, &cut.message)
         .await?
         .filter(|effect| effect.state == dure_app::AgentTurnEffectStateV1::Accepted)
     else {
-        return Ok(());
+        return Ok(None);
     };
     // No second ID can be made of its own.
     let Ok(queued) = requeued(&effect.intent) else {
-        return Ok(());
+        return Ok(None);
     };
     if active_transition_on(connection, &binding.agent_id)
         .await?
@@ -307,7 +329,7 @@ pub(crate) async fn requeue_unread_on(
             .await?
             .is_some()
     {
-        return Ok(());
+        return Ok(None);
     }
     let rows = sqlx::query(
         "SELECT timeline_epoch, sequence, item_id, turn_id, client_message_id, \
@@ -321,22 +343,15 @@ pub(crate) async fn requeue_unread_on(
     .bind(CUT_TURN_ROWS as i64 + 1)
     .fetch_all(&mut *connection)
     .await
-    .map_err(|error| map_sqlx("requeue_unread_message", error))?;
-    // A row this build cannot read is no proof that the turn held nothing.
-    let Ok(rows) = rows
-        .into_iter()
-        .map(timeline_row_from_row)
-        .collect::<Result<Vec<_>, _>>()
-    else {
-        return Ok(());
-    };
+    .map_err(|error| map_sqlx("read_unread_message", error))?
+    .into_iter()
+    .map(timeline_row_from_row)
+    .collect::<Result<Vec<_>, _>>()?;
     if rows.len() > CUT_TURN_ROWS
         || !dure_app::cut_turn_left_its_message_unread(&rows, &cut.failure)
     {
-        return Ok(());
+        return Ok(None);
     }
-    // Where the conversation admitted it: in its queue, or as the turn it
-    // started.
     let place: Option<i64> = sqlx::query_scalar(
         "SELECT queued_sequence FROM agent_queued_turns \
          WHERE interaction_session_id = ?1 AND client_message_id = ?2",
@@ -345,18 +360,9 @@ pub(crate) async fn requeue_unread_on(
     .bind(cut.message.as_str())
     .fetch_optional(&mut *connection)
     .await
-    .map_err(|error| map_sqlx("requeue_unread_message", error))?;
-    let queued = AgentStartTurnIntentV1 {
-        requested_at_ms: at_ms,
-        ..queued
-    };
-    queue_at_on(
-        connection,
-        binding,
-        &queued,
+    .map_err(|error| map_sqlx("read_unread_message", error))?;
+    Ok(Some((
+        queued,
         place.unwrap_or(effect.timeline_cursor.sequence),
-        at_ms,
-    )
-    .await?;
-    Ok(())
+    )))
 }

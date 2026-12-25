@@ -622,16 +622,19 @@ async fn replace_runtime_on(
     // A conversation that goes on is given back a message its provider never
     // read (#3633). One that resumes another conversation had its queue
     // canceled above: a prompt written for one is never sent into another.
-    if !opens_timeline {
-        for turn in &cut {
-            crate::agent_queued_steer::requeue_unread_on(
-                connection,
-                &current,
-                turn,
-                replacement.replaced_at_ms,
-            )
-            .await?;
-        }
+    // One turn runs at a time, whose start a runtime may write again: where
+    // the turns of several messages stood open, none is read as unread.
+    if !opens_timeline
+        && let Some(turn) = cut.first()
+        && cut.iter().all(|other| other.message == turn.message)
+    {
+        crate::agent_queued_steer::requeue_unread_on(
+            connection,
+            &current,
+            turn,
+            replacement.replaced_at_ms,
+        )
+        .await?;
     }
     sqlx::query(
         r#"

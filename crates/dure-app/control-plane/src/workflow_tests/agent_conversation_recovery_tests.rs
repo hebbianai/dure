@@ -1851,21 +1851,25 @@ async fn a_message_given_again_runs_before_input_that_was_queued_behind_it() {
 /// once, and without the notice that a turn was cut off (#3633).
 #[tokio::test]
 async fn a_resume_whose_launch_fails_does_not_use_up_the_message_given_again() {
+    use dure_app::AgentQueuedTurnStore;
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
     let session = &binding.interaction_session_id;
     let again = dure_app::AgentClientMessageIdV1::new("message-taken-queued").unwrap();
     let heard = || runtime.commands.inputs.lock().unwrap().clone();
+    let launches = || runtime.relaunch_attempts.load(Ordering::SeqCst);
 
     provider_takes_a_message(&state, &binding, true).await;
     runtime.failed_launches.store(usize::MAX, Ordering::SeqCst);
     provider_is_killed(&state, &binding, "provider-killed").await;
-    let _launch_failed = dispatch(&state, &recovery_request(&state, &binding)).await;
-    let replaced = eventually(async || runtime.relaunch_attempts.load(Ordering::SeqCst) >= 1).await;
-    // Let the failed launch, and the retry the waiting message asks for, end.
+    // The launch fails, whatever this Resume answers.
+    let _ = dispatch(&state, &recovery_request(&state, &binding)).await;
+    let replaced = eventually(async || launches() >= 1).await;
+    // The failed launch, and the retry the waiting message asks for, end.
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     let parked = (
         heard(),
         state.agent_conversations.input_state(session, &again).await,
+        launches(),
     );
 
     runtime.failed_launches.store(0, Ordering::SeqCst);
@@ -1875,14 +1879,14 @@ async fn a_resume_whose_launch_fails_does_not_use_up_the_message_given_again() {
         .await
         .unwrap()
         .unwrap();
-    // A launch the waiting message asked for meanwhile answers this Resume
-    // with a conflict, and gives the message all the same.
-    let _resumed = dispatch(&state, &recovery_request(&state, &current)).await;
+    let resumed = dispatch(&state, &recovery_request(&state, &current)).await;
     let given = eventually(async || !heard().is_empty()).await;
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    let resumed = (
+    let after = (
         heard(),
         state.agent_conversations.input_state(session, &again).await,
+        launches(),
+        state.store.has_queued_agent_turns(session).await,
     );
     for task in loops {
         task.abort();
@@ -1896,11 +1900,17 @@ async fn a_resume_whose_launch_fails_does_not_use_up_the_message_given_again() {
         "the replacement queued the message again, whatever became of the launch"
     );
     given.expect("the message never reached a provider whose launch held");
-    assert_eq!(resumed.0, ["what is left to do?"]);
+    assert_eq!(after.0, ["what is left to do?"]);
     assert_eq!(
-        resumed.1.unwrap(),
+        after.1.unwrap(),
         crate::agent_conversation_api::InputState::Taken
     );
+    assert!(
+        !after.3.unwrap(),
+        "no second copy of the message waits behind the turn it began"
+    );
+    assert_eq!(after.2, parked.2 + 1, "one launch gave the message");
+    resumed.expect("the Resume whose launch holds was refused");
 }
 
 /// The notice that a turn was cut off is input like any other. A provider
