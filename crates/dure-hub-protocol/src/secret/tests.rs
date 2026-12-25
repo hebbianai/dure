@@ -147,3 +147,32 @@ fn every_reply_is_padded_and_receipts_have_only_identity_or_a_reason() {
         assert!(read_reply(&mut wire.as_slice()).is_err());
     }
 }
+
+#[test]
+fn variants_without_fields_reject_every_extra_member() {
+    let mut body = serde_json::to_value(answer()).unwrap();
+    body["lifetime"]["deadlineMs"] = 1.into();
+    let mut request = SecretValue::empty();
+    request.len = 12;
+    request.prepare(&body, VALUE).unwrap();
+    request.bytes[VALUE..VALUE + 12].copy_from_slice(&marker(12));
+    assert!(matches!(
+        read_request(&mut &*request.bytes),
+        Err(ReadError::Invalid)
+    ));
+    for extra in [
+        serde_json::json!({"result":"ready", "seq":7}),
+        serde_json::json!({"result":"taken_back", "seq":7}),
+        serde_json::json!({"result":"preview", "agent":"Builder", "nowMs":1, "until":false,
+            "card":{"kind":"offer","label":"Example"}}),
+        serde_json::json!({"result":"preview", "agent":"Builder", "nowMs":1, "until":false,
+            "card":{"kind":"held","label":"Example","source":{"kind":"computer","name":"Example"}}}),
+    ] {
+        let mut frame = SecretValue::empty();
+        frame.prepare(&extra, FRAME).unwrap();
+        assert!(matches!(
+            read_reply(&mut &*frame.bytes),
+            Err(ReadError::Invalid)
+        ));
+    }
+}
