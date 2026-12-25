@@ -1268,6 +1268,8 @@ fn a_message_queued_again_crosses_once() {
 /// (#3633). The notice's words are the agent's: the turn that runs the copy
 /// crosses with the message alone, also on a page that starts below the cut
 /// turn's message, and so does the message a failed turn offers to send again.
+/// A provider that came back may say again that the cut turn ended, as
+/// stopped: nobody stopped it, so that row stays here too.
 #[test]
 fn a_message_given_again_in_the_notice_of_its_cut_crosses_alone() {
     let chat_binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
@@ -1289,11 +1291,12 @@ fn a_message_given_again_in_the_notice_of_its_cut_crosses_alone() {
             "message-a",
             life("turn_failed", json!("runtime_replaced")),
         ),
-        copy(5, "queued"),
-        copy(6, "dispatched"),
-        of_prompt(7, "message-a-queued", life("turn_started", Value::Null)),
-        of_prompt(8, "message-a-queued", said("user", &notice)),
-        of_prompt(9, "message-a-queued", life("turn_completed", Value::Null)),
+        of_prompt(5, "message-a", life("turn_canceled", Value::Null)),
+        copy(6, "queued"),
+        copy(7, "dispatched"),
+        of_prompt(8, "message-a-queued", life("turn_started", Value::Null)),
+        of_prompt(9, "message-a-queued", said("user", &notice)),
+        of_prompt(10, "message-a-queued", life("turn_completed", Value::Null)),
     ];
     let projected = |rows: Vec<Value>, failure: Value| {
         let mut read = page(false);
@@ -1308,7 +1311,7 @@ fn a_message_given_again_in_the_notice_of_its_cut_crosses_alone() {
     };
     let crossed = |rows: Vec<Value>| projected(rows, Value::Null).items;
     let message = |text: &str| AgentChatItem::Message {
-        sequence: 8,
+        sequence: 9,
         role: AgentChatRole::User,
         text: text.to_string(),
         truncated: false,
@@ -1322,19 +1325,19 @@ fn a_message_given_again_in_the_notice_of_its_cut_crosses_alone() {
 
     // The turn the notice began failed with nothing of the agent's in it.
     let mut failed = rows;
-    failed[7] = of_prompt(
-        9,
+    failed[8] = of_prompt(
+        10,
         "message-a-queued",
         life("turn_failed", json!("provider_error")),
     );
     let failure = json!({
-        "itemId": failed[7]["item"]["itemId"], "createdAtMs": 9,
+        "itemId": failed[8]["item"]["itemId"], "createdAtMs": 10,
         "reason": "provider_error", "userInput": notice,
     });
     assert_eq!(
         projected(failed, failure).latest_failure,
         Some(AgentChatLatestFailure {
-            sequence: 9,
+            sequence: 10,
             user_input: Some("Fix the build".to_string()),
         })
     );

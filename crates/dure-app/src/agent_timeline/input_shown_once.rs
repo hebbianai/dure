@@ -42,7 +42,9 @@ pub struct InputShownOnce {
 impl InputShownOnce {
     /// Whether `row` shows what a later row or the queue shows: a notice whose
     /// steer was refused, and the start and the message of a turn of
-    /// [`Self::queued_again`].
+    /// [`Self::queued_again`]. So does the row by which a provider that
+    /// came back says again that the turn ended, as stopped: nobody stopped
+    /// it, and its failure row already says what became of it.
     #[must_use]
     pub fn leaves_out(&self, row: &AgentTimelineRowV1) -> bool {
         let Some(id) = row.item.client_message_id.as_ref() else {
@@ -59,7 +61,9 @@ impl InputShownOnce {
                     )
             }
             AgentTimelineItemBodyV1::Lifecycle {
-                state: AgentTimelineLifecycleStateV1::TurnStarted,
+                state:
+                    AgentTimelineLifecycleStateV1::TurnStarted
+                    | AgentTimelineLifecycleStateV1::TurnCanceled,
                 ..
             }
             | AgentTimelineItemBodyV1::Message {
