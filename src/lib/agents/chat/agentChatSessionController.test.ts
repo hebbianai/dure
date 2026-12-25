@@ -20,6 +20,7 @@ import {
 	type AgentChatSubmission,
 	agentChatSubmissionKey,
 } from "./agentChatSubmission";
+import { agentChatSubmissionStore } from "./agentChatSubmissionStore";
 
 const storedSubmissions = vi.hoisted(
 	() => new Map<string, AgentChatSubmission>(),
@@ -4102,6 +4103,23 @@ describe("input whose backend decides where it goes (deliver_input)", () => {
 		await controller.editRetryableTurn(restore, "lifecycle-2");
 		expect(restore).toHaveBeenCalledExactlyOnceWith("hello", expect.anything());
 		expect(storedSubmissions.size).toBe(0);
+		controller.stop();
+	});
+
+	it("does not return refused input again whose record could not be retired", async () => {
+		const fixture = client(ended());
+		vi.mocked(fixture.transport.deliverInput).mockRejectedValueOnce(refused());
+		const controller = await started(fixture);
+		const removal = vi
+			.spyOn(agentChatSubmissionStore, "remove")
+			.mockRejectedValueOnce(new Error("The record could not be removed"));
+		const restore = vi.fn();
+		await expect(controller.send("hello", restore)).rejects.toThrow();
+		expect(removal).toHaveBeenCalledOnce();
+		expect(controller.getSnapshot().retryTurnAvailable).toBe(true);
+		await controller.editRetryableTurn(restore, "lifecycle-2");
+		expect(restore).toHaveBeenCalledOnce();
+		removal.mockRestore();
 		controller.stop();
 	});
 

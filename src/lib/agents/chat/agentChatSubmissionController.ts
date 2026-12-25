@@ -109,6 +109,9 @@ export class AgentChatSubmissionController {
 	/** The kept send last returned to the draft for a provider's exit with
 	 * nobody asking, and that exit (`editRetryableTurn`). */
 	private returnedUnasked?: string;
+	/** The refused send whose words a draft took back last, whether or not
+	 * its record could be retired. */
+	private returnedRefused?: string;
 	constructor(private readonly options: SubmissionControllerOptions) {}
 	private get agentId() {
 		return this.options.agentId;
@@ -169,8 +172,8 @@ export class AgentChatSubmissionController {
 	 * neither delivered nor retained goes back through `restore` with the
 	 * error, which is also thrown. So does input the backend refused, as for a
 	 * Chat its person stopped; where `restore` answers false, as for a
-	 * composer that is gone, it stays retained. An edited Work message goes out as an edit of the input it was,
-	 * `editOf`.
+	 * composer that is gone, it stays retained. An edited Work message goes
+	 * out as an edit of the input it was, `editOf`.
 	 */
 	async send(
 		input: string,
@@ -222,9 +225,10 @@ export class AgentChatSubmissionController {
 			// was sent: the composer takes its text back too, and only then does
 			// the record of it go.
 			if (!turn) restore?.(input, error);
-			else if (refused && restore && restore(input, error) !== false)
+			else if (refused && restore && restore(input, error) !== false) {
+				this.returnedRefused = agentChatSubmissionKey(turn);
 				await this.release(turn);
-			else if (this.pendingInputs.has(agentChatSubmissionKey(turn)))
+			} else if (this.pendingInputs.has(agentChatSubmissionKey(turn)))
 				this.update({ actionError: agentChatErrorMessage(error) });
 			throw error;
 		} finally {
@@ -562,8 +566,10 @@ export class AgentChatSubmissionController {
 		const turn = this.retryableTurn;
 		if (!turn) return;
 		if (forExit !== undefined) {
-			const unasked = JSON.stringify([forExit, agentChatSubmissionKey(turn)]);
-			if (this.returnedUnasked === unasked) return;
+			const key = agentChatSubmissionKey(turn);
+			const unasked = JSON.stringify([forExit, key]);
+			if (this.returnedUnasked === unasked || this.returnedRefused === key)
+				return;
 			this.returnedUnasked = unasked;
 		}
 		this.update({ sending: true });
@@ -653,9 +659,14 @@ export class AgentChatSubmissionController {
 			(input.kind !== "edit" || observation.state === "dispatched");
 		const kept = await inspect(clientMessageId);
 		if (!took(kept, clientMessageId)) {
-			// Input whose turn did not take it can wait in the queue under a
-			// second ID.
-			if (input.kind !== "start" || kept?.kind !== "turn") return false;
+			// Input a turn failed to take, such as a refused steer, can wait in
+			// the queue under a second ID.
+			if (
+				input.kind !== "start" ||
+				kept?.kind !== "turn" ||
+				kept.state !== "failed"
+			)
+				return false;
 			const queuedId = requeuedInputId(clientMessageId);
 			if (!took(await inspect(queuedId), queuedId)) return false;
 		}
