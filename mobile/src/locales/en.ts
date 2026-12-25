@@ -806,7 +806,7 @@ export const en: Record<string, string> = {
   "talk.secret.visible": "The agent reads this label.",
   "talk.secret.any": "The agent can use this value in any command it chooses.",
   "talk.secret.repeated": "The agent can use it any number of times until then.",
-  "talk.secret.from": "Given from {from}",
+  "talk.secret.from": "Sent from {from}",
   "talk.secret.computer": "this computer",
   "talk.secret.unprotected": "This phone can’t protect the field. Use Work on the computer.",
   "talk.secret.recording": "Stop screen recording or mirroring to enter a value.",

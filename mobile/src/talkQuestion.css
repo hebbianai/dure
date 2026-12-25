@@ -9,6 +9,12 @@
   margin-top: 10px;
 }
 
+.chat__row--user > .talk-question {
+  align-items: flex-end;
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+
 .talk-secret-status {
   padding: 8px 16px;
   overflow-wrap: anywhere;
