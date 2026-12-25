@@ -2390,6 +2390,14 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
         command.env(key, value);
     }
     apply_provider_state_environment(&mut command, &packet.provider_state_environment);
+    let declined_prompts = first_run_prompt::declined(
+        &packet.provider_id,
+        packet.conversation_identity.is_some() || packet.presentation_source.is_some(),
+        &packet.provider_state_environment,
+    );
+    for (key, value) in &declined_prompts {
+        command.env(key, value);
+    }
     command.env(HMUX_ENV, "1");
     command.env(HMUX_SESSION_ID_ENV, &packet.session_id);
     command.env(
@@ -2585,11 +2593,13 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
             ends_turn: dure_provider_hooks::program_status::ends_turn,
         },
     )?;
-    if first_run_prompt::unanswered(
-        &packet.provider_id,
-        &packet.first_run_prompts,
-        &packet.provider_state_environment,
-    ) {
+    if declined_prompts.is_empty()
+        && first_run_prompt::unanswered(
+            &packet.provider_id,
+            &packet.first_run_prompts,
+            &packet.provider_state_environment,
+        )
+    {
         session_host.expect_first_run_prompt(
             &fence,
             hmux_host::terminal_replay::FirstRunPromptEnd::ProgramStatus,

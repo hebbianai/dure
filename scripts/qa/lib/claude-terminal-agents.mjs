@@ -127,6 +127,14 @@ export async function claudeTerminalAgents({ name, logins, projects, features, a
     return { sessionId: binding.sessionId, workspaceId: runtimeWorkspaceId, revision: receipt.selectionRevision };
   }
 
+  /** Ends the Agent's Host as a reboot does, with nothing left to say so. The
+   * process is one this run started, named by its own Session. */
+  async function killHost(agentId) {
+    const { sessionId } = await selected(agentId);
+    const session = (await hmuxJson("session", "list")).find((candidate) => candidate.session_id === sessionId);
+    process.kill(session.host_process.process_id, "SIGKILL");
+  }
+
   /** What its Host sees there now: the agent's state, conversation and screen. */
   async function observe(agentId) {
     const { sessionId, workspaceId } = await selected(agentId);
@@ -140,7 +148,7 @@ export async function claudeTerminalAgents({ name, logins, projects, features, a
   const agents = [];
   let backendPid;
   return {
-    account, claude, dure, environment, folders, home, observe, requests, selected,
+    account, claude, dure, environment, folders, home, killHost, observe, requests, selected,
 
     /** A `dure` command that may be refused: its JSON either way. */
     async attempt(...args) {
@@ -169,8 +177,8 @@ export async function claudeTerminalAgents({ name, logins, projects, features, a
     },
 
     /** Waits until the Agent's Claude rests at its prompt, unless its screen
-     * shows `refused`, and checks the conversation stayed the same one. */
-    async ready(agentId, conversation, step, refused) {
+     * shows one of the `refused` dialogs, and checks the conversation stayed the same one. */
+    async ready(agentId, conversation, step, ...refused) {
       let seen;
       let unread;
       await until(async () => {
@@ -178,7 +186,8 @@ export async function claudeTerminalAgents({ name, logins, projects, features, a
         const read = await observe(agentId).catch((error) => { unread = error; });
         if (!read) return false;
         seen = read;
-        if (refused && seen.screen.includes(refused)) throw new Error(`${step}: Claude asks "${refused}"`);
+        const asked = refused.find((dialog) => seen.screen.includes(dialog));
+        if (asked) throw new Error(`${step}: Claude asks "${asked}"`);
         // Claude reports its session start before it draws a dialog over it, so
         // its own status says whether it rests at the prompt. Claude now and
         // then sends none after a slow start: then the prompt's last line does.

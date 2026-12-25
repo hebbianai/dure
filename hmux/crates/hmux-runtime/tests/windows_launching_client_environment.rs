@@ -15,11 +15,13 @@ use std::time::{Duration, Instant};
 
 const FIXTURE_ROOT: &str = "HMUX_CLIENT_ENVIRONMENT_FIXTURE_ROOT";
 const FIXTURE_MODE: &str = "HMUX_CLIENT_ENVIRONMENT_FIXTURE_MODE";
-const MARKERS: [&str; 8] = [
+const MARKERS: [&str; 9] = [
     "ClaudeCode",
     "Claude_Code_Entrypoint",
     "Claude_Code_Child_Session",
     "Claude_Code_Session_Id",
+    // Beside ClaudeCode it is that Claude session's own choice.
+    "Claude_Code_Experimental_Code_Mode",
     "Claude_Code_Messaging_Socket",
     "Claude_Code_Messaging_Token",
     "Codex_Session_Id",
