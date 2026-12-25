@@ -212,6 +212,8 @@ describe("the phone's native entry", () => {
 		await settle();
 		expect(invokeNative.mock.calls[2]?.[1]).toEqual({ id: source.id, input: { op: "take_back", conversation: "direct", seq: 9 } });
 		expect(host.textContent).not.toContain(t("team.secret.takeBack"));
+		expect(receipt.textContent).toContain("Study phone");
+		expect(receipt.textContent).toContain(t("team.secret.takenBack"));
 	});
 
 	async function sentRow(edited = false) {
@@ -243,6 +245,23 @@ describe("the phone's native entry", () => {
 		expect(card.textContent).toContain(t("team.secret.givenFrom", { phone: "Pocket" }));
 		expect(card.textContent).toContain(t(result === "taken_back" ? "team.secret.takenBack" : "team.secret.gone"));
 		expect(card.querySelector("button")).toBeNull();
+	});
+
+	it("keeps the agent instructions out of a cached conversation while offline", async () => {
+		let hubs: HubSessions[] = [];
+		await open("open", secretPort(talk, () => hubs));
+		await sentRow();
+		expect(host.textContent).not.toContain("Instructions for the agent");
+		expect(host.textContent).toContain(t("talk.secret.value"));
+		expect(invokeNative).not.toHaveBeenCalled();
+		hubs = [hub];
+		invokeNative.mockResolvedValue({ result: "refused", reason: "settled_card" });
+		view?.asked();
+		await settle();
+		expect(host.textContent).toContain(t("team.secret.gone"));
+		hubs = [];
+		view?.asked();
+		expect(host.textContent).not.toContain("Instructions for the agent");
 	});
 
 	it("keeps a completed send-first edit readable after inspection", async () => {

@@ -183,7 +183,6 @@ export function createSecretCards(port: SecretPort, computer: string, refresh: (
 				parts.push(button);
 			}
 			root.replaceChildren(...parts);
-			if (card.settled && root.parentElement === receipts) root.remove();
 		}
 		changed();
 	}
