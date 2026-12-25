@@ -68,8 +68,8 @@ fn binding() -> AgentInteractionBindingV1 {
 }
 
 /// Another start of the same process ID, in a marker that can still be read.
-/// The last number is a microsecond on macOS, where one digit more is out of
-/// range, and an unreadable marker proves nothing.
+/// The last number is a microsecond on macOS, where one digit more can be out
+/// of range, and an unreadable marker proves nothing.
 fn another_generation(process: &ProcessDescriptor) -> ProcessDescriptor {
     let (start, last) = process.start_marker.rsplit_once(':').unwrap();
     let last = if last == "1" { 2 } else { 1 };
@@ -94,6 +94,8 @@ fn a_driver_runs_with_both_process_generations_and_has_ended_without_its_provide
     session.host_process = another_generation(&live);
     session.provider_process = live;
     assert_eq!(source(&session), SourceDriver::Unknown);
+    // Neither marker of the descriptor can be read.
+    assert_eq!(source(&descriptor()), SourceDriver::Unknown);
 
     use ManagedConnectionDriverExistingOutcome as Existing;
     for gone in [Existing::NotFound, Existing::Terminal] {
