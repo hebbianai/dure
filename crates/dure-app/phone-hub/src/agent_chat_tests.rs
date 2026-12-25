@@ -1135,6 +1135,105 @@ fn a_failed_turn_crosses_with_its_reason_and_cause() {
     assert_eq!(timeline.latest_failure, None);
 }
 
+/// A message its provider never read waits again under its second ID
+/// (#3633), and crosses once: among the queued inputs while it waits, then in
+/// the turn that runs it. Of the turn that was cut, the session's end crosses.
+/// Taken back out of the queue before a turn takes it, the message would show
+/// nowhere, so the cut turn's message and its failure cross again, and the
+/// phone may send the message again.
+#[test]
+fn a_message_queued_again_crosses_once() {
+    let life =
+        |state: &str, detail: Value| json!({"type": "lifecycle", "state": state, "detail": detail});
+    let copy = |state: &str| json!({"type": "queued_input", "state": state});
+    let cut = vec![
+        of_prompt(2, "message-a", life("turn_started", Value::Null)),
+        of_prompt(3, "message-a", said("user", "Fix the build")),
+        row(
+            4,
+            life(
+                "session_exited",
+                json!(r#"{"code":null,"signal":"SIGKILL"}"#),
+            ),
+        ),
+        of_prompt(
+            5,
+            "message-a",
+            life("turn_failed", json!("runtime_replaced")),
+        ),
+        of_prompt(6, "message-a-queued", copy("queued")),
+    ];
+    let ended = AgentChatItem::Status {
+        sequence: 4,
+        state: AgentChatStatus::SessionExited,
+        reason: None,
+        client_message_id: None,
+    };
+    let message = |sequence, id: &str| AgentChatItem::Message {
+        sequence,
+        role: AgentChatRole::User,
+        text: "Fix the build".to_string(),
+        truncated: false,
+        held: false,
+        client_message_id: Some(id.to_string()),
+        notice: None,
+    };
+    let crossed = |rows: Vec<Value>, waiting, latest_failure| {
+        shown(read(
+            &chats(&backend_with_page(rows, json!([]), waiting, latest_failure)),
+            "agent-1",
+            None,
+            None,
+        ))
+    };
+
+    // It waits: by the queue's row, and by the queue alone on a page that
+    // lacks that row.
+    for rows in [cut.clone(), cut[..4].to_vec()] {
+        let waiting = crossed(rows, Some("message-a-queued"), Some("item-5"));
+        assert_eq!(waiting.items, [ended.clone()]);
+        assert_eq!(waiting.latest_failure, None);
+        assert_eq!(waiting.queued.len(), 1);
+    }
+
+    // A turn took it.
+    let mut taken = cut.clone();
+    taken.extend([
+        of_prompt(7, "message-a-queued", copy("dispatched")),
+        of_prompt(8, "message-a-queued", life("turn_started", Value::Null)),
+        of_prompt(9, "message-a-queued", said("user", "Fix the build")),
+        of_prompt(10, "message-a-queued", life("turn_completed", Value::Null)),
+    ]);
+    let taken = crossed(taken, None, None);
+    assert_eq!(taken.items, [ended.clone(), message(9, "message-a-queued")]);
+    assert!(taken.queued.is_empty());
+
+    // Its person took it back out of the queue.
+    let mut withdrawn = cut;
+    withdrawn.push(of_prompt(7, "message-a-queued", copy("canceled")));
+    let withdrawn = crossed(withdrawn, None, Some("item-5"));
+    assert_eq!(
+        withdrawn.items,
+        [
+            message(3, "message-a"),
+            ended,
+            AgentChatItem::Status {
+                sequence: 5,
+                state: AgentChatStatus::TurnFailed,
+                reason: Some("runtime_replaced".to_string()),
+                client_message_id: Some("message-a".to_string()),
+            },
+        ]
+    );
+    assert_eq!(
+        withdrawn.latest_failure,
+        Some(AgentChatLatestFailure {
+            sequence: 5,
+            user_input: Some("Fix the build".to_string()),
+        })
+    );
+}
+
 /// A provider's words that could carry a credential or a path, such as
 /// another account's profile directory, stay on the computer: the phone gets
 /// the closed reason and words Dure's own sentence for it. The provider's
