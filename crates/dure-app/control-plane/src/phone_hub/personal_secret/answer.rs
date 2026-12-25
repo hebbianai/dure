@@ -118,7 +118,7 @@ pub(super) async fn stage(
             folder: card.folder,
         },
         given_at_ms: 0,
-        until_ms: 0,
+        deadline: None,
         state: Holding::Pending(client_id.clone()),
     };
     let slot = match secrets.reserve(given) {

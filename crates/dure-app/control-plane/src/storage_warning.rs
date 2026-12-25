@@ -105,7 +105,7 @@ pub(crate) async fn tick(
 ) -> Result<(), BackendDispatchError> {
     let now = Reading {
         at: Instant::now(),
-        since_boot: since_boot(),
+        since_boot: crate::boot_clock::since_boot(),
         wall_ms: now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?,
     };
     if !warnings.loaded {
@@ -170,29 +170,6 @@ fn by_volume(
         }
     }
     grouped
-}
-
-/// Time since boot with sleep counted, on a clock no wall-clock step moves.
-fn since_boot() -> Duration {
-    #[cfg(target_os = "linux")]
-    const CLOCK: libc::clockid_t = libc::CLOCK_BOOTTIME;
-    // Darwin's raw monotonic clock keeps counting while the host sleeps.
-    #[cfg(target_os = "macos")]
-    const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC_RAW;
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
-    let mut now = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: writes only `now`.
-    if unsafe { libc::clock_gettime(CLOCK, &mut now) } != 0 {
-        return Duration::ZERO;
-    }
-    Duration::new(
-        u64::try_from(now.tv_sec).unwrap_or(0),
-        u32::try_from(now.tv_nsec).unwrap_or(0),
-    )
 }
 
 /// Whether the Run's child still runs, by the shared definition

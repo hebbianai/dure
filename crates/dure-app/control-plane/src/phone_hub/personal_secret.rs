@@ -25,7 +25,7 @@
 //! too, so the app sends no give to a server's backend (#2843 PR 2b).
 //!
 //! A value goes on the first authorized release, when the person takes it back,
-//! an hour after the give, or when this backend stops. One timer, running
+//! at its deadline, or when this backend stops. One timer, running
 //! while any value is held, ends each at its time; nothing fetches a value
 //! past its time meanwhile.
 
@@ -34,6 +34,7 @@ use std::collections::HashMap;
 mod answer;
 mod offer;
 pub(super) mod phone;
+mod waiting;
 use dure_hub_protocol::secret::{self as protocol, Refusal as SecretRefusal};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -147,7 +148,7 @@ struct Given {
     source: protocol::Source,
     purpose: Purpose,
     given_at_ms: i64,
-    until_ms: i64,
+    deadline: Option<waiting::Deadline>,
     state: Holding,
 }
 
@@ -162,6 +163,7 @@ enum Purpose {
 
 enum HeldValue {
     Desktop(Secret),
+    Timed(waiting::Pages),
     Phone(protocol::SecretValue),
 }
 
@@ -169,6 +171,7 @@ impl HeldValue {
     fn text(&self) -> &str {
         match self {
             Self::Desktop(value) => value.text(),
+            Self::Timed(value) => value.text(),
             Self::Phone(value) => value.text(),
         }
     }
@@ -209,13 +212,25 @@ impl Given {
         }
     }
 
+    fn until_ms(&self) -> i64 {
+        self.deadline
+            .map_or_else(|| self.given_at_ms.saturating_add(LASTS_MS), |d| d.at_ms)
+    }
+
+    fn left_ms(&self, now: i64, elapsed: Duration) -> i64 {
+        let wall = self.until_ms().saturating_sub(now);
+        self.deadline.map_or(wall, |d| wall.min(d.left_ms(elapsed)))
+    }
+
     fn status(&self) -> Option<Value> {
         let ended = match self.state {
             Holding::Pending(_) | Holding::Releasing => return None,
             Holding::Ready(_) => None,
             Holding::Ended(how, at_ms) => Some((how, at_ms)),
         };
-        Some(card_status(self.seq, self.given_at_ms, ended))
+        let mut card = card_status(self.seq, self.given_at_ms, ended);
+        card["untilMs"] = json!(self.until_ms());
+        Some(card)
     }
 }
 
@@ -238,6 +253,7 @@ fn card_status(seq: u64, given_at_ms: i64, ended: Option<(Ended, i64)>) -> Value
 #[derive(Default)]
 pub(crate) struct TestComputer {
     pub(crate) now_ms: Option<i64>,
+    pub(crate) elapsed: Option<Duration>,
     pub(crate) phone_limit: Option<Duration>,
     pub(crate) pause_lookup: Option<Arc<tokio::sync::Barrier>>,
     pub(crate) pause_install: Option<Arc<tokio::sync::Barrier>>,
@@ -291,13 +307,24 @@ impl Held {
         (crate::team::system_clock())()
     }
 
+    fn elapsed(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(elapsed) = lock(&self.test).elapsed {
+            return elapsed;
+        }
+        crate::boot_clock::since_boot()
+    }
+
     /// The cards remembered, with what is past its time ended.
     fn kept(&self) -> (std::sync::MutexGuard<'_, Vec<Given>>, i64) {
         let mut kept = lock(&self.kept);
         let now_ms = self.now_ms();
-        for given in kept.iter_mut().filter(|given| now_ms >= given.until_ms) {
-            let until_ms = given.until_ms;
-            given.end(Ended::TimeUp, until_ms);
+        let elapsed = self.elapsed();
+        for given in kept
+            .iter_mut()
+            .filter(|given| given.left_ms(now_ms, elapsed) <= 0)
+        {
+            given.end(Ended::TimeUp, given.until_ms());
         }
         (kept, now_ms)
     }
@@ -313,16 +340,17 @@ async fn time_up(held: Arc<Held>) {
     loop {
         let left_ms = {
             let (kept, now_ms) = held.kept();
+            let elapsed = held.elapsed();
             let soonest = kept
                 .iter()
                 .filter(|it| it.active())
-                .map(|it| it.until_ms)
+                .map(|it| it.left_ms(now_ms, elapsed))
                 .min();
-            let Some(until_ms) = soonest else {
+            let Some(left) = soonest else {
                 held.timer.store(false, Ordering::Relaxed);
                 return;
             };
-            until_ms.saturating_sub(now_ms)
+            left
         };
         let left = Duration::from_millis(u64::try_from(left_ms).unwrap_or(0));
         tokio::time::sleep(left.min(TIME_UP_STEP)).await;
@@ -407,7 +435,6 @@ impl Secrets {
             kept.remove(ended.ok_or(SecretRefusal::NoRoom)?);
         }
         given.given_at_ms = now_ms;
-        given.until_ms = now_ms.saturating_add(LASTS_MS);
         let slot = Slot {
             holder: Some(self.clone()),
             conversation: given.conversation.clone(),
@@ -428,7 +455,14 @@ impl Secrets {
             .iter_mut()
             .find(|it| it.is(&slot.conversation, slot.seq))?;
         if matches!(given.state, Holding::Pending(_)) {
-            given.state = Holding::Ready(value.into());
+            let value = value.into();
+            given.state = Holding::Ready(if given.deadline.is_some() {
+                waiting::Pages::new(value.text())
+                    .map(HeldValue::Timed)
+                    .unwrap_or(value)
+            } else {
+                value
+            });
         }
         slot.holder = None;
         given.status()
@@ -1130,6 +1164,34 @@ mod tests {
         assert_eq!(others, [None, None]);
     }
 
+    #[tokio::test]
+    async fn a_clock_set_back_cannot_extend_an_answer() {
+        let holder = Secrets::default();
+        holder.test().now_ms = Some(1000);
+        holder.test().elapsed = Some(Duration::from_secs(5));
+        let limit = 1000 + 7 * 24 * LASTS_MS;
+        assert!(waiting::Deadline::new(&holder.0, 1000).is_err());
+        assert!(waiting::Deadline::new(&holder.0, limit + 1).is_err());
+        assert!(waiting::Deadline::new(&holder.0, limit).is_ok());
+        let mut card = given(4);
+        let agent = card.agent.clone();
+        card.deadline = Some(waiting::Deadline::new(&holder.0, 31000).unwrap());
+        let slot = holder.reserve(card).unwrap();
+        let status = holder.accept(slot, Secret::new("example")).unwrap();
+        assert_eq!(status["untilMs"], 31000);
+        holder.test().now_ms = Some(50);
+        holder.test().elapsed = Some(Duration::from_secs(34));
+        assert!(matches!(
+            holder.0.kept().0[0].state,
+            Holding::Ready(HeldValue::Timed(_))
+        ));
+        holder.test().elapsed = Some(Duration::from_secs(35));
+        assert!(matches!(
+            holder.claim(&its_run(), &agent, false),
+            Ok(Claim::Ask)
+        ));
+    }
+
     fn given(seq: u64) -> Given {
         Given {
             message: ResourceId::new("msg-secret").unwrap(),
@@ -1144,7 +1206,7 @@ mod tests {
                 folder: "/work".into(),
             },
             given_at_ms: 0,
-            until_ms: 0,
+            deadline: None,
             state: Holding::Pending(ClientId::new("pending").unwrap()),
         }
     }
