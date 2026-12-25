@@ -16,6 +16,7 @@ import { revalidateMountedWorkspaceWindow } from "@/lib/workspace/window/mounted
 import { durableAppStorage, useStore } from "@/store";
 import {
 	type AgentChatDraftMoveReceipt,
+	pendingAgentChatDraftMoves,
 	sameDraftTransfer,
 } from "./agentChatDraftMove";
 
@@ -68,4 +69,26 @@ export function recoverAgentChatDraftMove(
 				.applyChatDraftMove({ action: "release", transfer, receipt });
 		return receipt;
 	});
+}
+
+/** Confirms the drafts that are still arriving in a Space, the way "Check
+ * move" does, so that their panes can move on: a move begun over an
+ * unconfirmed one is refused. Rejects when a draft stays unconfirmed. It runs
+ * before a pane move, never inside one: the window the draft came from can be
+ * waiting on this window's move queue. */
+export async function confirmArrivingAgentChatDrafts(
+	desktopId: string,
+): Promise<void> {
+	const arriving = pendingAgentChatDraftMoves(
+		useStore.getState().chatDraftMoves,
+		desktopId,
+	).filter((move) => move.role === "destination");
+	for (const { transfer } of arriving) {
+		const receipt = await recoverAgentChatDraftMove({
+			transfer,
+			intent: "finish",
+		});
+		if (receipt.status !== "committed")
+			throw new Error("A chat draft is still arriving from another window.");
+	}
 }
