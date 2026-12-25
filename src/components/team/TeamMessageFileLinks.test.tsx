@@ -97,7 +97,11 @@ it.each([{ receipts: undefined }, { receipts: [{ seq: 1, status: "newer-state" }
 
 it("shows the sent card's own status without another delivery line", async () => {
 	const sent = vi.fn(async () => ({ label: "Publish key", held: "none" }));
-	show(message({ author: "mina", clientId: "offer-" + "a".repeat(32) }), THEO_HERE, { secrets: { sent } } as unknown as TeamChannelsActions);
+	show(
+		message({ author: "mina", clientId: `offer-${"a".repeat(32)}` }),
+		THEO_HERE,
+		{ secrets: { sent } } as unknown as TeamChannelsActions,
+	);
 	expect(await screen.findByText("Publish key")).toBeTruthy();
 	expect(screen.queryByText(t("team.message.receipt.sent"))).toBeNull();
 });
