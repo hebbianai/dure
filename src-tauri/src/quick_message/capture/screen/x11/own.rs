@@ -208,12 +208,7 @@ impl Own {
             // Its page may have changed meanwhile: it is not what was there,
             // nor what was under it.
             if back || now != gone {
-                session
-                    .x
-                    .shape_mask(SO::SET, SK::BOUNDING, self.window, 0, 0, x11rb::NONE)
-                    .map_err(failed)?
-                    .check()
-                    .map_err(failed)?;
+                shapeless(session, self.window)?;
             }
         }
         seen
@@ -231,7 +226,7 @@ impl Own {
         let start = Instant::now();
         loop {
             let now = session.shown(strip)?.pixels()?;
-            if waited_for(&now) || !self.on_screen(session)? {
+            if waited_for(&now) || !on_screen(session, self.window)? {
                 return Ok((true, now));
             }
             if start.elapsed() >= LATE {
@@ -239,12 +234,6 @@ impl Own {
             }
             std::thread::sleep(LOOK);
         }
-    }
-
-    fn on_screen(&self, session: &Session) -> Result<bool, String> {
-        let asked = session.x.get_window_attributes(self.window);
-        let held = asked.map_err(failed)?.reply().map_err(failed)?;
-        Ok(held.map_state == MapState::VIEWABLE)
     }
 
     fn pixels(&self, area: Area) -> Result<Pixels, String> {
@@ -332,6 +321,42 @@ impl Own {
             .map_err(failed)?;
         self.shape(&self.session, NOTHING)
     }
+}
+
+/// As the box is about to come: takes off the [`WHOLE`] shape that a picture
+/// left on it where the compositor was too late ([`Own::put_back`]). A box that
+/// is on the screen keeps it, for the reason given there; one that comes is
+/// drawn anew. [`NOTHING`] is of a picture being taken now, which puts the box
+/// back itself.
+#[cfg(not(test))]
+pub(super) fn before_it_comes(session: &Session, own: Window) -> Result<(), String> {
+    let shape = session.x.shape_query_extents(own).map_err(failed)?;
+    let on_screen = on_screen(session, own)?;
+    let shape = shape.reply().map_err(failed)?;
+    let size = (
+        shape.bounding_shape_extents_width,
+        shape.bounding_shape_extents_height,
+    );
+    if shape.bounding_shaped && size == (WHOLE.width, WHOLE.height) && !on_screen {
+        shapeless(session, own)?;
+    }
+    Ok(())
+}
+
+/// `window` with no shape of its own any more: all of it is drawn, however
+/// large it grows.
+fn shapeless(session: &Session, window: Window) -> Result<(), String> {
+    session
+        .x
+        .shape_mask(SO::SET, SK::BOUNDING, window, 0, 0, x11rb::NONE)
+        .map_err(failed)?
+        .check()
+        .map_err(failed)
+}
+
+fn on_screen(session: &Session, window: Window) -> Result<bool, String> {
+    let asked = session.x.get_window_attributes(window).map_err(failed)?;
+    Ok(asked.reply().map_err(failed)?.map_state == MapState::VIEWABLE)
 }
 
 /// The box's [`STRIP`] on the screen, from its whole window's `area`. GTK's
