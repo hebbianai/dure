@@ -120,9 +120,8 @@ impl Recipient {
                         conversation,
                         seq: *seq,
                     },
-                    Some(&self.agent),
                     id,
-                    source,
+                    answer::From::Phone(&self.agent, source),
                 )
                 .await
                 .map_err(|error| {

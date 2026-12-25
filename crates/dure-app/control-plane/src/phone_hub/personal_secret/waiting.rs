@@ -1,6 +1,8 @@
 //! The lifetime and private pages of an answer kept until a chosen time.
 use super::{Duration, Held, LASTS_MS, SecretRefusal, wipe_bytes};
 
+pub(super) const MAX_MS: i64 = 7 * 24 * LASTS_MS;
+
 #[derive(Clone, Copy)]
 pub(super) struct Deadline {
     pub(super) at_ms: i64,
@@ -11,7 +13,7 @@ impl Deadline {
     pub(super) fn new(clock: &Held, at_ms: i64) -> Result<Self, SecretRefusal> {
         let elapsed = clock.elapsed();
         let span = at_ms.saturating_sub(clock.now_ms());
-        if elapsed.is_zero() || !(1..=7 * 24 * LASTS_MS).contains(&span) {
+        if elapsed.is_zero() || !(1..=MAX_MS).contains(&span) {
             return Err(SecretRefusal::UnsupportedLifetime);
         }
         Ok(Self {

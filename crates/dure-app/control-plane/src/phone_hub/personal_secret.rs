@@ -63,6 +63,7 @@ use crate::{BackendDispatchError, ServiceState};
 pub(crate) const OPERATION: &str = "team.personal_secret";
 /// What a backend that serves [`OPERATION`] advertises.
 pub(crate) const CAPABILITY: &str = "team.personal_secret.v1";
+pub(crate) const UNTIL: &str = "agent_secret.until.v1";
 pub(crate) const SEND_FIRST: &str = "agent_secret.send_first.v1";
 pub(crate) const RELEASE_ONCE: &str = "agent_secret.release_once.v1";
 
@@ -217,7 +218,10 @@ impl Given {
             Holding::Ended(how, at_ms) => Some((how, at_ms)),
         };
         let mut card = card_status(self.seq, self.given_at_ms, ended);
-        card["untilMs"] = json!(self.until_ms());
+        if self.deadline.is_some() {
+            card["untilMs"] = json!(self.until_ms());
+            card["timed"] = json!(true);
+        }
         Some(card)
     }
 }
@@ -758,6 +762,8 @@ struct Request {
     preview: Option<offer::Preview>,
     send_first: Option<offer::SendFirst>,
     offer: Option<CardRef>,
+    notices: Option<bool>,
+    told: Option<CardRef>,
 }
 
 #[derive(Deserialize)]
@@ -784,6 +790,7 @@ struct Give {
     conversation: ResourceId,
     seq: u64,
     value: Secret,
+    deadline_ms: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -796,6 +803,8 @@ struct CardRef {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct HeldIn {
+    #[serde(default)]
+    until: bool,
     conversation: ResourceId,
     seq: Option<u64>,
 }
@@ -811,7 +820,10 @@ pub(crate) async fn dispatch(
 ) -> Result<Value, BackendDispatchError> {
     let request = Request::deserialize(body).map_err(|_| invalid("request"))?;
     let send_first = required.iter().any(|it| it == SEND_FIRST);
+    let timed = required.iter().any(|it| it == UNTIL);
     let actions = [
+        request.notices.is_some(),
+        request.told.is_some(),
         request.run.is_some(),
         request.used.is_some(),
         request.give.is_some(),
@@ -824,7 +836,45 @@ pub(crate) async fn dispatch(
     if request.schema_version != 1 || actions.into_iter().filter(|it| *it).count() != 1 {
         return Err(invalid("request"));
     }
+    if !timed
+        && request
+            .give
+            .as_ref()
+            .is_some_and(|give| give.deadline_ms.is_some())
+    {
+        return Err(invalid("request"));
+    }
     match request {
+        Request {
+            notices: Some(true),
+            ..
+        } if timed => {
+            let (opened, _) = opened(state, None).await?;
+            let since = secrets(state).0.now_ms().saturating_sub(waiting::MAX_MS);
+            let notices = opened
+                .secret_notices(since, MOST_KEPT)
+                .await
+                .map_err(personal_error)?;
+            let notices = notices
+                .into_iter()
+                .map(|n| {
+                    json!({
+                        "conversation":n.conversation, "seq":n.seq, "agent":n.agent
+                    })
+                })
+                .collect::<Vec<_>>();
+            Ok(json!({"schemaVersion":1, "notices":notices}))
+        }
+        Request {
+            told: Some(card), ..
+        } if timed => {
+            let (opened, _) = opened(state, None).await?;
+            opened
+                .told_secret_end(card.conversation, card.seq)
+                .await
+                .map_err(personal_error)?;
+            Ok(json!({"schemaVersion":1}))
+        }
         Request {
             preview: Some(check),
             ..
@@ -875,7 +925,13 @@ pub(crate) async fn dispatch(
         Request {
             held: Some(held), ..
         } => {
-            if held.seq.is_some() && !required.iter().any(|capability| capability == RELEASE_ONCE) {
+            if held.seq.is_some()
+                && !timed
+                && !required.iter().any(|capability| capability == RELEASE_ONCE)
+            {
+                return Err(invalid("request"));
+            }
+            if held.until && (!timed || held.seq.is_none()) {
                 return Err(invalid("request"));
             }
             let cards = card_states(state, held).await?;
@@ -889,7 +945,11 @@ pub(crate) async fn dispatch(
 /// snapshots, the durable time supersedes the earlier held state.
 async fn card_states(
     state: &ServiceState,
-    HeldIn { conversation, seq }: HeldIn,
+    HeldIn {
+        conversation,
+        seq,
+        until: timed,
+    }: HeldIn,
 ) -> Result<Vec<Value>, BackendDispatchError> {
     let (opened, home) = opened(state, None).await?;
     if let Some(seq) = seq {
@@ -900,6 +960,22 @@ async fn card_states(
             .ok_or_else(|| refused("not_a_card"))?;
     }
     let mut cards = secrets(state).cards_in(&conversation, seq);
+    if timed
+        && let Some(seq) = seq
+        && let Some((wait, given)) = opened
+            .secret_wait(conversation.clone(), seq)
+            .await
+            .map_err(personal_error)?
+    {
+        if let Some(end) = wait.end.zip(wait.ended_at_ms) {
+            cards = vec![card_status(seq, given, Some(end))];
+        }
+        for card in &mut cards {
+            card["untilMs"] = json!(wait.deadline_ms);
+            card["timed"] = json!(true);
+        }
+        return Ok(cards);
+    }
     let used = opened
         .used_secrets(conversation, seq, MOST_KEPT)
         .await

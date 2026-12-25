@@ -28,6 +28,7 @@ pub(super) async fn give_value(
         conversation,
         seq,
         value,
+        deadline_ms,
     } = give;
     let client_id = given_client_id(&conversation, seq, request_id)?;
     Ok(
@@ -39,9 +40,8 @@ pub(super) async fn give_value(
                 conversation: conversation.clone(),
                 seq,
             },
-            None,
             client_id,
-            protocol::Source::Computer {},
+            From::Desktop(deadline_ms),
         )
         .await?
         {
@@ -53,6 +53,7 @@ pub(super) async fn give_value(
                     HeldIn {
                         conversation,
                         seq: Some(seq),
+                        until: deadline_ms.is_some(),
                     },
                 )
                 .await?;
@@ -68,15 +69,23 @@ pub(super) async fn give_value(
     )
 }
 
+pub(super) enum From<'a> {
+    Desktop(Option<i64>),
+    Phone(&'a AgentRef, protocol::Source),
+}
+
 pub(super) async fn stage(
     state: &ServiceState,
     opened: &Opened,
     home: &HomeId,
     CardRef { conversation, seq }: CardRef,
-    expected: Option<&AgentRef>,
     client_id: ClientId,
-    source: protocol::Source,
+    from: From<'_>,
 ) -> Result<Answer, BackendDispatchError> {
+    let (expected, source, deadline_ms) = match from {
+        From::Desktop(at) => (None, protocol::Source::Computer {}, at),
+        From::Phone(agent, source) => (Some(agent), source, None),
+    };
     let read_card = async || {
         opened
             .secret_card(home, conversation.clone(), seq)
@@ -88,6 +97,15 @@ pub(super) async fn stage(
     let card = read_card().await?;
     let secrets = secrets(state);
     if card.given_by.as_ref() == Some(&client_id) {
+        if expected.is_none() {
+            let wait = opened
+                .secret_wait(conversation, seq)
+                .await
+                .map_err(personal_error)?;
+            if wait.map(|(w, _)| w.deadline_ms) != deadline_ms {
+                return Err(refused("given_already"));
+            }
+        }
         return Ok(Answer::Known);
     }
     if !card.open && secrets.holds(&conversation, seq) {
@@ -105,8 +123,16 @@ pub(super) async fn stage(
     }
     #[cfg(test)]
     secrets.pause_give().await;
+    let deadline = match deadline_ms
+        .map(|at| waiting::Deadline::new(&secrets.0, at))
+        .transpose()
+    {
+        Ok(deadline) => deadline,
+        Err(reason) => return Ok(Answer::Refused(reason)),
+    };
+    let wait = deadline_ms.map(|at| (card.message.clone(), at));
     let given = Given {
-        message: card.message,
+        message: card.message.clone(),
         conversation: conversation.clone(),
         seq,
         agent: card.agent.clone(),
@@ -118,8 +144,8 @@ pub(super) async fn stage(
             folder: card.folder,
         },
         given_at_ms: 0,
-        deadline: None,
-        record_end: None,
+        deadline,
+        record_end: deadline.map(|_| waiting::record(opened, card.message.clone())),
         state: Holding::Pending(client_id.clone()),
     };
     let slot = match secrets.reserve(given) {
@@ -141,7 +167,7 @@ pub(super) async fn stage(
         Err(reason) => return Ok(Answer::Refused(reason)),
     };
     let said = opened
-        .say_given(home, conversation, seq, card.agent, client_id, None)
+        .say_given(home, conversation, seq, card.agent, client_id, wait)
         .await
         .map_err(personal_error)?;
     Ok(match said {
