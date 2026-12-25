@@ -1,9 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useStore } from "@/store";
-import {
-	reopenPopoutWindows,
-	startPopoutWindowReopening,
-} from "./popoutWindowReopening";
+import { reopenPopoutWindows } from "./popoutWindowReopening";
 
 const native = vi.hoisted(() => ({ list: vi.fn(), open: vi.fn() }));
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
@@ -64,19 +61,27 @@ beforeEach(() => {
 	});
 });
 afterEach(() => {
+	vi.doUnmock("@/store");
 	vi.restoreAllMocks();
 	useStore.setState({ spaces: [], layouts: {} });
 });
 
-it("opens the window of a popout Space that holds panes and has none", async () => {
+it("opens the window of a popout Space that holds panes", async () => {
+	// A session, diff or source control window shows no Space.
+	windowsAre("main", "win-session-chat", "win-diff-chat", "win-source-control");
 	await reopenPopoutWindows();
 	expect(native.open.mock.calls).toEqual([["held", "chat-a"]]);
 	// Its panes stay where they are: the window shows them.
 	expect(useStore.getState().layouts.held).toEqual(layout("agent:chat"));
 });
 
-it("leaves alone a popout Space whose window is there", async () => {
-	windowsAre("main", "win-popout-held", "win-popout-empty");
+it.each([
+	["its own window", "win-popout-held"],
+	["another popout window", "win-popout-elsewhere"],
+	["a full window", "win-1798222615771-1"],
+])("changes nothing while %s is open", async (_window, label) => {
+	// That window may show one of these Spaces, or be moving panes into one.
+	windowsAre("main", label);
 	await reopenPopoutWindows();
 	expect(native.open).not.toHaveBeenCalled();
 	expect(spaceIds()).toEqual(["home", "held", "empty"]);
@@ -94,9 +99,7 @@ it("keeps an empty popout Space that this window shows", async () => {
 	expect(spaceIds()).toEqual(["home", "held", "empty"]);
 });
 
-it("removes a popout Space left without panes while no other window shows Spaces", async () => {
-	// A session, diff or source control window shows no Space.
-	windowsAre("main", "win-session-chat", "win-diff-chat", "win-source-control");
+it("removes a popout Space left without panes", async () => {
 	await reopenPopoutWindows();
 	expect(spaceIds()).toEqual(["home", "held"]);
 	expect(useStore.getState().layouts).not.toHaveProperty("empty");
@@ -116,16 +119,10 @@ it("keeps a popout Space whose layout is missing or cannot be read", async () =>
 	expect(native.open.mock.calls).toEqual([["held", "chat-a"]]);
 });
 
-it.each([
-	["a full window", "win-1798222615771-1"],
-	["a popout window", "win-popout-elsewhere"],
-])("keeps an empty popout Space while %s is open", async (_window, label) => {
-	// A move made in that window may be opening it right now.
-	windowsAre("main", label);
+it("asks for no windows when there is no popout Space", async () => {
+	useStore.setState({ spaces: [{ id: "home", name: "Home" }] });
 	await reopenPopoutWindows();
-	expect(spaceIds()).toEqual(["home", "held", "empty"]);
-	// The Space with panes still gets its window.
-	expect(native.open.mock.calls).toEqual([["held", "chat-a"]]);
+	expect(native.list).not.toHaveBeenCalled();
 });
 
 it("changes nothing when the windows cannot be listed", async () => {
@@ -141,19 +138,12 @@ it("goes on to the next Space when one window cannot be opened", async () => {
 	const logged = vi.spyOn(console, "error").mockImplementation(() => {});
 	useStore.setState((state) => ({
 		spaces: [
-			// No window can carry this name.
-			{ id: "not a label", name: "odd", kind: "popout", originSpaceId: "home" },
 			...state.spaces,
 			{ id: "second", name: "chat-b", kind: "popout", originSpaceId: "home" },
 		],
-		layouts: {
-			...state.layouts,
-			"not a label": layout("agent:odd"),
-			second: layout("agent:b"),
-		},
+		layouts: { ...state.layouts, second: layout("agent:b") },
 	}));
-	// The opener says so itself when it could not open a window.
-	native.open.mockResolvedValueOnce(false);
+	native.open.mockRejectedValueOnce(new Error("no window"));
 	await reopenPopoutWindows();
 	expect(native.open.mock.calls).toEqual([
 		["held", "chat-a"],
@@ -162,25 +152,53 @@ it("goes on to the next Space when one window cannot be opened", async () => {
 	expect(logged).toHaveBeenCalledOnce();
 });
 
-it("starts once the saved state has loaded, and once only", async () => {
-	let loaded = false;
-	let finish = () => {};
-	vi.spyOn(useStore.persist, "hasHydrated").mockImplementation(() => loaded);
+/** The start as a newly loaded page has it: it runs once for each load. */
+async function startOfALoad() {
+	const store = await vi.importActual<typeof import("@/store")>("@/store");
+	vi.resetModules();
+	vi.doMock("@/store", () => store);
+	const { startPopoutWindowReopening } = await import("./popoutWindowReopening");
+	return startPopoutWindowReopening;
+}
+/** The saved state's loading, in the test's hands. */
+function savedState(loaded: boolean) {
+	const saved = { loaded, finish: () => {} };
+	vi.spyOn(useStore.persist, "hasHydrated").mockImplementation(
+		() => saved.loaded,
+	);
 	vi.spyOn(useStore.persist, "onFinishHydration").mockImplementation(
 		(listener) => {
-			finish = () => listener(useStore.getState());
+			saved.finish = () => {
+				saved.loaded = true;
+				listener(useStore.getState());
+			};
 			return () => {};
 		},
 	);
-	startPopoutWindowReopening();
-	await Promise.resolve();
-	expect(native.list).not.toHaveBeenCalled();
-	loaded = true;
-	finish();
+	return saved;
+}
+const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+it("starts at once when the saved state has loaded, and once only", async () => {
+	const start = await startOfALoad();
+	const saved = savedState(true);
+	start();
 	await vi.waitFor(() => expect(native.open).toHaveBeenCalledOnce());
-	// A later load, as when another window writes, opens nothing again.
-	finish();
-	await new Promise((resolve) => setTimeout(resolve, 0));
+	// Neither a later load, as when another window writes, nor the app's own
+	// retry after an error starts it again.
+	saved.finish();
+	start();
+	await settled();
 	expect(native.list).toHaveBeenCalledOnce();
 	expect(native.open).toHaveBeenCalledOnce();
+});
+
+it("waits for the saved state to load", async () => {
+	const start = await startOfALoad();
+	const saved = savedState(false);
+	start();
+	await settled();
+	expect(native.list).not.toHaveBeenCalled();
+	saved.finish();
+	await vi.waitFor(() => expect(native.open).toHaveBeenCalledOnce());
 });

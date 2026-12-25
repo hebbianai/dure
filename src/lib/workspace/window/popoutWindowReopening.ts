@@ -4,10 +4,7 @@ import {
 	isLayoutWithoutPanes,
 	panelsFromLayout,
 } from "@/lib/workspace/layout/layoutLifecycle";
-import {
-	MAIN_WINDOW_LABEL,
-	popoutWindowLabel,
-} from "@/lib/workspace/window/windowLabel";
+import { MAIN_WINDOW_LABEL } from "@/lib/workspace/window/windowLabel";
 import { openPopoutWindow } from "@/lib/workspace/window/windows";
 import { useStore } from "@/store";
 
@@ -30,12 +27,14 @@ export function startPopoutWindowReopening(): () => void {
 	return stop;
 }
 
-/** Opens the window of each popout Space that holds panes and that no window
- *  shows: neither its own, nor this one, which a person can turn to such a
- *  Space from the Space list. A popout Space whose saved layout holds no pane
- *  is removed while no other window shows Spaces: in one that does, a move may
- *  be opening it now. */
+/** While the main window is the only one that shows Spaces, as it is when the
+ *  app starts, opens the window of each popout Space that holds panes and
+ *  removes each popout Space whose saved layout holds no pane. With another
+ *  such window open nothing changes: it may show one of these Spaces, or be
+ *  moving panes into one. A popout Space this window shows itself, which a
+ *  person can turn it to from the Space list, is left alone. */
 export async function reopenPopoutWindows(): Promise<void> {
+	if (!useStore.getState().spaces.some(({ kind }) => kind === "popout")) return;
 	let labels: string[];
 	try {
 		labels = (await getAllWebviewWindows()).map((window) => window.label);
@@ -43,19 +42,21 @@ export async function reopenPopoutWindows(): Promise<void> {
 		console.error("[popout windows] not reopened", error);
 		return;
 	}
-	const alone = !labels.some(
-		(label) =>
-			label !== MAIN_WINDOW_LABEL && isDesktopWorkspaceWindowLabel(label),
-	);
+	if (
+		labels.some(
+			(label) =>
+				label !== MAIN_WINDOW_LABEL && isDesktopWorkspaceWindowLabel(label),
+		)
+	)
+		return;
 	for (const { id, kind, name } of useStore.getState().spaces) {
 		if (kind !== "popout") continue;
 		try {
 			const state = useStore.getState();
-			if (labels.includes(popoutWindowLabel(id)) || state.activeSpaceId === id)
-				continue;
+			if (state.activeSpaceId === id) continue;
 			const layout = state.layouts[id];
 			if (panelsFromLayout(layout).length > 0) await openPopoutWindow(id, name);
-			else if (alone && isLayoutWithoutPanes(layout)) state.removeSpace(id);
+			else if (isLayoutWithoutPanes(layout)) state.removeSpace(id);
 		} catch (error) {
 			console.error(`[popout window:${id}] not reopened`, error);
 		}

@@ -265,7 +265,6 @@ export default function App() {
   useEffect(() => startWindowSync(), []);
   useEffect(() => startRemotePortForwardLifecycle(), []);
   useEffect(() => (isMainWindow() ? startSavedPortForwardReopening() : undefined), []);
-  useEffect(() => (isMainWindow() ? startPopoutWindowReopening() : undefined), []);
   useEffect(() => (isMainWindow() ? startLearnedSshRouteRecording() : undefined), []);
   useEffect(() => {
     let stop: (() => void) | undefined;
@@ -307,6 +306,8 @@ export default function App() {
       }
     });
   }, []);
+  // Below the restore above: a popout Space this window shows gets no window of its own.
+  useEffect(() => (isMainWindow() ? startPopoutWindowReopening() : undefined), []);
   // 각 workspace 창이 화면에 보이는 desktop을 짧은 lease로 게시한다. 자동
   // rehost는 live 창 하나라도 fresh lease가 없으면 fail-closed로 멈춘다.
   useEffect(() => installDesktopVisibilityLeasePublisher(), []);
