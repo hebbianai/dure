@@ -166,7 +166,8 @@ export function useChatComposerSend({
 		savedAttachmentsRef.current?.clear();
 		return () => savedAttachmentsRef.current?.clear();
 	}, [authority]);
-	// The conversation shows its provider exited and no Resume relaunched it:
+	// The conversation shows its provider exited and no Resume relaunched it,
+	// or its queued prompt waits on a Resume or its own login (#3475):
 	// nothing is running to receive input, so the composer says so, keeps
 	// what is written and offers Resume.
 	const runtime = binding?.runtime;
@@ -175,8 +176,9 @@ export function useChatComposerSend({
 			currentProviderExit({
 				page: rows && runtime && { rows, binding: { runtime } },
 				providerResume: session.providerResume,
+				runtimeWait: session.runtimeWait,
 			}),
-		[rows, runtime, session.providerResume],
+		[rows, runtime, session.providerResume, session.runtimeWait],
 	);
 	const [returnedExitedSendFor, setReturnedExitedSendFor] = useState<
 		string | null

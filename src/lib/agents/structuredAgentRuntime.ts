@@ -8,7 +8,10 @@
 // Pure: no store, i18n or React.
 
 import type { AgentTierInputs, HmuxStateInput } from "@/lib/agents/agentStateModel";
-import type { DureAgentActivityV1 } from "@/lib/ipc/dureAgentActivity";
+import type {
+	DureAgentActivityV1,
+	DureAgentActivityWaitV1,
+} from "@/lib/ipc/dureAgentActivity";
 import type { Agent, AgentActivity } from "@/types";
 
 /** What one backend's tier holds, by Agent id. */
@@ -88,6 +91,31 @@ export function structuredAgentTierInputs(
 		return { hmux: structuredAgentHmuxState(activity), hmuxObserved: true };
 	}
 	return { hmuxObserved: heuristic === undefined ? false : undefined };
+}
+
+/** What a chat Agent's prompt waits on, with the attention that is that
+ * wait, so one wait is one episode (#3475). */
+export type StructuredAgentWait = DureAgentActivityWaitV1 & {
+	readonly attentionId: string;
+};
+
+/** What a chat Agent's prompt waits on, as its backend's reading says
+ * (#3475): undefined while it waits on nobody, for a backend that doesn't
+ * say, for a reading of another conversation, and for an Agent on a
+ * terminal. Each reading replaces the one before whole, so a reading
+ * without a wait ends it. */
+export function structuredAgentWait(
+	agent: Pick<Agent, "id" | "interactionProfile">,
+	tiers: StructuredAgentRuntimeTiers,
+): StructuredAgentWait | undefined {
+	const profile = agent.interactionProfile;
+	if (profile?.kind !== "structured_protocol") return undefined;
+	const activity = tiers[profile.backendProfileId]?.[agent.id];
+	return activity?.wait &&
+		activity.attentionId !== undefined &&
+		activity.interactionSessionId === profile.interactionSessionId
+		? { ...activity.wait, attentionId: activity.attentionId }
+		: undefined;
 }
 
 /** The backend profiles that host the given chat Agents: one tier

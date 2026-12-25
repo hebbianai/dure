@@ -320,6 +320,9 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
 /// conversation's queue has no capability of its own for them; it asks for
 /// the read's, which only a backend with typed queued notices declares.
 const NEWER_FORMS: &[(&str, &str)] = &[
+    // The activity feed's records say what a prompt waiting on a person
+    // waits on (#3475); the app's parser reads that `wait`.
+    ("agent_conversation.activity.v1", "agent_conversation.activity.wait.v1"),
     ("agent_conversation.read.v7", "agent_conversation.read.v10"),
     ("agent_conversation.read.v7", "agent_conversation.read.v9"),
     ("agent_conversation.read.v7", "agent_conversation.read.v8"),

@@ -10,6 +10,7 @@ import type {
 	AgentTimelinePageV1,
 	AgentTimelineSettledPageV1,
 } from "@/lib/agents/chat/agentConversationContract";
+import type { StructuredAgentWait } from "@/lib/agents/structuredAgentRuntime";
 import type { ProviderConversationActivity } from "@/lib/ipc/conversations";
 
 /** Puts retained input back into a draft. False leaves it retained. */
@@ -186,7 +187,8 @@ interface AgentChatSessionActions {
 	): Promise<void>;
 	answerPending(requestId: string, answer: unknown): Promise<void>;
 	interrupt(): Promise<void>;
-	/** Restarts the exited provider on the same conversation. */
+	/** Restarts the exited provider on the same conversation, or the
+	 * runtime its queued prompt waits on (`runtimeWait`). */
 	resumeProvider(): Promise<void>;
 	dismissActionError(): void;
 }
@@ -196,4 +198,7 @@ export type AgentChatSessionView = AgentChatSettledSnapshot &
 	AgentChatSessionActions & {
 		readonly draftIdentity: AgentChatDraftIdentity;
 		readonly liveText: AgentChatLiveText;
+		/** What the conversation's queued prompt waits on, as its backend's
+		 * activity tier reads it (#3475); absent while it waits on nobody. */
+		readonly runtimeWait?: StructuredAgentWait;
 	};
