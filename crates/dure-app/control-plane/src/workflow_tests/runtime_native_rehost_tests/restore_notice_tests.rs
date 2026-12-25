@@ -144,14 +144,18 @@ async fn claude_agent(scheduled: bool, deliveries: Vec<DeliveryOutcome>) -> Clau
 }
 
 /// Records in Hmux that a replacement, as a pane's Resume asks for, started
-/// the new session over the Agent's, with its stop of the old session ended
-/// as `source_stop`, and shows the new session running.
-fn record_replacement(agent: &ClaudeAgent, source_stop: hmux_client::ManagedStopOutcome) {
+/// the new session over `replaced`, with its stop of that session ended as
+/// `source_stop`, and shows the new session running.
+fn record_replacement(
+    agent: &ClaudeAgent,
+    replaced: &WorkflowSessionGenerationV1,
+    source_stop: hmux_client::ManagedStopOutcome,
+) {
     record_managed_replacement(
         &agent.state.hmux_identity.discovery_root,
         ManagedReplacementEdge {
             source_create_key: "restore-notice-source",
-            source: &source(),
+            source: replaced,
             target_create_key: "restore-notice-resume",
             target: &target(),
             conversation_id: CONVERSATION,
@@ -255,12 +259,17 @@ async fn unpublished_restore(deliveries: Vec<DeliveryOutcome>) -> (ClaudeAgent, 
     (agent, ProviderIdV1::new("claude").unwrap())
 }
 
-/// The session the conversation ran in before.
+/// The session the conversation ran in before, as the Agent is bound to it.
 fn source() -> WorkflowSessionGenerationV1 {
+    source_on("coordinator-instance")
+}
+
+/// That session as the runner `instance` ran it.
+fn source_on(instance: &str) -> WorkflowSessionGenerationV1 {
     serde_json::from_value(json!({
         "sessionId": "coordinator-session", "workspaceId": "coordinator-workspace",
         "providerId": "claude", "runnerPrincipal": "coordinator-runner",
-        "runnerInstance": "coordinator-instance", "channelEpoch": "1",
+        "runnerInstance": instance, "channelEpoch": "1",
         "hostInstanceId": "coordinator-host", "terminalEpoch": "coordinator-terminal",
     }))
     .unwrap()
@@ -355,6 +364,10 @@ enum Before {
     /// No stop is on record, and Hmux's replacement of it ended as said:
     /// it had already ended, or it still ran and was stopped for the new one.
     Replaced(hmux_client::ManagedStopOutcome),
+    /// No stop is on record, and the replacement Hmux recorded found ended
+    /// what another runner had run under the session's name, not the
+    /// session the Agent is bound to.
+    ReplacedOfAnotherRunner,
     /// No stop is on record and Hmux holds no record of a replacement.
     Unrecorded,
 }
@@ -368,7 +381,12 @@ async fn publish_resume(
     let agent = claude_agent(true, deliveries).await;
     match before {
         Before::Stopped => end_session(&agent.state, &agent.agent_id).await,
-        Before::Replaced(source_stop) => record_replacement(&agent, source_stop),
+        Before::Replaced(source_stop) => record_replacement(&agent, &source(), source_stop),
+        Before::ReplacedOfAnotherRunner => record_replacement(
+            &agent,
+            &source_on("another-instance"),
+            hmux_client::ManagedStopOutcome::AlreadyExited,
+        ),
         Before::Unrecorded => {}
     }
     let ClaudeAgent {
@@ -484,6 +502,16 @@ async fn a_running_session_a_pane_replaces_is_not_told_as_restored() {
     )
     .await;
     assert!(told.is_empty());
+}
+
+#[tokio::test]
+async fn a_resume_tells_nobody_for_an_ended_session_that_was_not_the_agents() {
+    // No outcome is queued: a prompt would fail the publication's test.
+    assert!(
+        publish_resume(Before::ReplacedOfAnotherRunner, Vec::new())
+            .await
+            .is_empty()
+    );
 }
 
 #[tokio::test]
