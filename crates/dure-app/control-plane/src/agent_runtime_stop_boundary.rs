@@ -1,12 +1,119 @@
 use crate::BackendDispatchError;
-use dure_app::{AgentRuntimeRetainedLoginV1, AgentRuntimeTransitionRecordV1};
+use crate::backend_log::{self, event};
+use dure_app::{
+    AgentIdV1, AgentRuntimeRetainedLoginV1, AgentRuntimeTransitionRecordV1, OperationIdV1,
+};
+use hmux_client::ManagedStopRefusalReason;
 
 pub(crate) const SOURCE_RETAINED_CODE: &str = "agent_runtime_source_retained";
 
+/// What kept a source when no reason a client words says it. It is for a
+/// report and the log: a refusal names it beside its code, not as its
+/// `reasonCode`, which a client takes for a cause waiting doesn't clear
+/// (#4040).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum KeptCause {
+    /// The Agent is bound to another session, or is gone.
+    AgentMovedOn,
+    /// Another session took the source's place.
+    AnotherSession,
+    /// The source is not what the change was planned for.
+    NotAsPlanned,
+    /// The Host reports no state the stop could check.
+    StateNotReported,
+    /// The provider holds other scheduled prompts than were agreed to.
+    PromptsDiffer,
+    /// The folder the Agent works in is gone.
+    FolderMissing,
+    /// No exact stop could be made from what is recorded of the source.
+    RequestNotFormed,
+    /// The Host says its runtime is not as the stop's reading had it, or could
+    /// not compare them just then.
+    HostReportsChange,
+    /// The session's Host was still starting.
+    HostStillStarting,
+    /// The Host doesn't have what the stop needs.
+    HostLacksCapability,
+    /// The Host refused the stop for anything else.
+    HostDeclined,
+    /// Hmux refused the stop and didn't say why.
+    HmuxDeclined,
+}
+
+impl KeptCause {
+    const ALL: [Self; 12] = [
+        Self::AgentMovedOn,
+        Self::AnotherSession,
+        Self::NotAsPlanned,
+        Self::StateNotReported,
+        Self::PromptsDiffer,
+        Self::FolderMissing,
+        Self::RequestNotFormed,
+        Self::HostReportsChange,
+        Self::HostStillStarting,
+        Self::HostLacksCapability,
+        Self::HostDeclined,
+        Self::HmuxDeclined,
+    ];
+
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::AgentMovedOn => "agent_moved_on",
+            Self::AnotherSession => "another_session_in_place",
+            Self::NotAsPlanned => "session_not_as_planned",
+            Self::StateNotReported => "session_state_not_reported",
+            Self::PromptsDiffer => "scheduled_prompts_differ",
+            Self::FolderMissing => "workspace_missing",
+            Self::RequestNotFormed => "stop_request_not_formed",
+            Self::HostReportsChange => "host_reports_change",
+            Self::HostStillStarting => "host_still_starting",
+            Self::HostLacksCapability => "host_lacks_capability",
+            Self::HostDeclined => "host_declined",
+            Self::HmuxDeclined => "hmux_declined",
+        }
+    }
+
+    /// The cause a kept source's journal or answer names, when it is one.
+    pub(crate) fn of(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|cause| cause.code() == code)
+    }
+}
+
+impl From<Option<ManagedStopRefusalReason>> for KeptCause {
+    fn from(reason: Option<ManagedStopRefusalReason>) -> Self {
+        match reason {
+            Some(ManagedStopRefusalReason::RuntimeChanged) => Self::HostReportsChange,
+            Some(ManagedStopRefusalReason::StillStarting) => Self::HostStillStarting,
+            Some(ManagedStopRefusalReason::HostLacksCapability) => Self::HostLacksCapability,
+            Some(ManagedStopRefusalReason::HostRefused) => Self::HostDeclined,
+            Some(ManagedStopRefusalReason::GenerationChanged) => Self::AnotherSession,
+            Some(ManagedStopRefusalReason::Other) | None => Self::HmuxDeclined,
+        }
+    }
+}
+
+impl From<KeptCause> for SourceStopFailure {
+    fn from(cause: KeptCause) -> Self {
+        Self::SourceRetained(cause.code().into())
+    }
+}
+
+/// Writes down what kept a source, when that is a [`KeptCause`]: the person
+/// is told only that it was kept. They are told any other reason.
+pub(crate) fn log_kept(agent: &AgentIdV1, change: &OperationIdV1, reason: &str) {
+    if let Some(cause) = KeptCause::of(reason) {
+        backend_log::record(event::source_kept(
+            event::AgentId::of(agent),
+            event::ChangeId::of(change),
+            event::Reason::of(cause.code()),
+        ));
+    }
+}
+
 pub(crate) enum SourceStopFailure {
-    /// The stop left the source running as it was, with why when the stop
-    /// said: a reason code a client can explain.
-    SourceRetained(Option<String>),
+    /// The stop left the source running as it was, with why: a reason code a
+    /// client can explain, or a [`KeptCause`].
+    SourceRetained(String),
     /// The same, for a reason found on another login than the Agent's own:
     /// the one an account switch goes to (#2662).
     SourceRetainedFor {
@@ -60,6 +167,7 @@ pub(crate) fn kept_source(reason: RetainedReason) -> BackendDispatchError {
         return retained;
     };
     let details = match reason.login {
+        _ if KeptCause::of(&code).is_some() => serde_json::json!({ "keptCause": code }),
         Some(login) => serde_json::json!({ "reasonCode": code, "reasonLogin": login.as_str() }),
         None => serde_json::json!({ "reasonCode": code }),
     };
@@ -135,6 +243,22 @@ mod tests {
             login: Some(AgentRuntimeRetainedLoginV1::Target),
         });
         assert_eq!(bare.details, None);
+    }
+
+    /// As a `reasonCode` the desktop would take it for a cause that waiting
+    /// doesn't clear (#4040).
+    #[test]
+    fn a_kept_cause_is_never_the_refusals_reason_code() {
+        for cause in KeptCause::ALL {
+            let named = source_retained(Some(cause.code().into()));
+            assert_eq!(
+                named.details,
+                Some(serde_json::json!({ "keptCause": cause.code() }))
+            );
+            assert_eq!(retained_reason(&named), None);
+            assert!(event::Reason::of(cause.code()).is_some(), "{cause:?}");
+        }
+        assert_eq!(KeptCause::of("agent_working"), None);
     }
 
     #[test]

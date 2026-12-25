@@ -42,6 +42,7 @@ use dure_app::{
 
 use crate::agent_conversation_api::AgentConversationApiErrorV1;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
+use crate::agent_runtime_stop_boundary::KeptCause;
 use crate::agent_runtime_transition_apply::source_background_work::{
     dropped_wakeup, last_turn_finished_at, only_scheduled_turns_since, wakeup_notice,
 };
@@ -929,6 +930,7 @@ async fn advance_locked(
                 let code = transition
                     .as_ref()
                     .and_then(|transition| transition.retained_reason.clone())
+                    .filter(|reason| KeptCause::of(reason).is_none())
                     .unwrap_or_else(|| {
                         crate::agent_runtime_stop_boundary::SOURCE_RETAINED_CODE.to_owned()
                     });

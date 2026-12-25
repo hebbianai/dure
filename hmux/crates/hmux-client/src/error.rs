@@ -1,4 +1,5 @@
 use hmux_host::local_discovery::{DiscoveryError, StaleDiscoveryReason};
+use hmux_runtime_contract::ManagedStopRefusalReason;
 use hmux_session_protocol::{FenceMismatch, FrameCodecError, OperationReceiptReason};
 use serde::Serialize;
 use std::fmt;
@@ -100,7 +101,7 @@ pub enum ClientError {
     /// accepting any destructive effect. This remains distinct from transport
     /// failures so a runtime broker can terminalize its journaled intent.
     ManagedStopRefused {
-        reason: Option<OperationReceiptReason>,
+        reason: Option<ManagedStopRefusalReason>,
         message: String,
     },
     /// A structured attach received HelloAck, then the transport ended before
@@ -500,9 +501,19 @@ impl ClientError {
         )
     }
 
+    /// Why a definitive refusal stopped nothing, when Hmux said.
+    #[must_use]
+    pub fn managed_stop_refusal_reason(&self) -> Option<ManagedStopRefusalReason> {
+        match self {
+            Self::ManagedStopRefused { reason, .. } => *reason,
+            Self::MissingCapability { .. } => Some(ManagedStopRefusalReason::HostLacksCapability),
+            _ => None,
+        }
+    }
+
     #[cfg(feature = "local-runtime")]
     pub(crate) fn managed_stop_refused(
-        reason: Option<OperationReceiptReason>,
+        reason: Option<ManagedStopRefusalReason>,
         message: impl Into<String>,
     ) -> Self {
         Self::ManagedStopRefused {

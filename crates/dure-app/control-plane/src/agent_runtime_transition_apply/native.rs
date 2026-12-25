@@ -24,7 +24,7 @@ use super::{
     clock_at_least, inspect_native_source, is_fresh_restart, quiescent_stop_identity,
     runtime_workspace, stop_identity, store_error, validate_source_observation,
 };
-use crate::agent_runtime_stop_boundary::SourceStopFailure;
+use crate::agent_runtime_stop_boundary::{KeptCause, SourceStopFailure};
 use crate::hmux_session_inspection::{AgentBusyReason, HmuxSessionInspectionFailure};
 use crate::managed_stop::stop_within;
 use crate::provider_credential_profile::PreparedProviderCredentialLaunchV1;
@@ -34,6 +34,11 @@ use crate::structured_provider_runtime::{
 };
 
 const STOP_RECONCILE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long, of that, a stop is tried again at an idle reading that stays the
+/// same, and how often. A Host holds the session's input only for moments,
+/// such as while it takes in output.
+const HELD_INPUT_TIMEOUT: Duration = Duration::from_secs(2);
+const HELD_INPUT_PAUSE: Duration = Duration::from_millis(100);
 
 pub(super) mod handoff;
 mod stop;
@@ -80,7 +85,7 @@ pub(super) async fn stop_source(
         transition.intent.source.provider_id.as_str(),
         authority.binding.provider_conversation_id.clone(),
     )
-    .map_err(|_| SourceStopFailure::SourceRetained(None))?;
+    .map_err(|_| KeptCause::RequestNotFormed)?;
     let operation_id = &transition.intent.operation_id;
     let mut observed = observe_source(state, &transition.intent.source, authority).await?;
     // At the limit, the exact stop a discarding change takes: fenced to the
@@ -127,6 +132,7 @@ pub(super) async fn stop_source(
     // The exact inspection has its own query timeout. This budget governs only
     // stop reconciliation after the first authoritative quiescence fence.
     let deadline = Instant::now() + STOP_RECONCILE_TIMEOUT;
+    let mut held_until = None;
     loop {
         let inspection = match observed {
             SourceObservation::Inspected(inspection) => inspection,
@@ -146,14 +152,14 @@ pub(super) async fn stop_source(
             && transition.intent.source_stop_policy
                 == dure_app::AgentRuntimeSourceStopPolicyV1::Preserve
         {
-            return Err(SourceStopFailure::SourceRetained(None));
+            return Err(KeptCause::NotAsPlanned.into());
         }
         let quiescence = source_stop_fence(state, transition, &inspection).await?;
         if !transition.intent.source_stop_policy.accepts_observation(
             quiescence.runtime_revision(),
             quiescence.observed_through_output_seq(),
         ) {
-            return Err(SourceStopFailure::SourceRetained(None));
+            return Err(KeptCause::NotAsPlanned.into());
         }
         let stop_id = quiescent_stop_identity(
             operation_id,
@@ -171,7 +177,7 @@ pub(super) async fn stop_source(
         .await
         {
             Ok(_) => break,
-            Err(ExactStopFailure::Refused) if Instant::now() < deadline => {
+            Err(ExactStopFailure::Refused(cause)) if Instant::now() < deadline => {
                 let refreshed =
                     match observe_source(state, &transition.intent.source, authority).await? {
                         SourceObservation::Inspected(refreshed) => refreshed,
@@ -186,7 +192,19 @@ pub(super) async fn stop_source(
                 }
                 let refreshed_quiescence = source_stop_fence(state, transition, &refreshed).await?;
                 if refreshed_quiescence == quiescence {
-                    return Err(SourceStopFailure::SourceRetained(None));
+                    // Nothing here changed, though the Host said so: it
+                    // answers that too while something else holds the
+                    // session's input, as its own output reader does for
+                    // moments (#4040). It may also know what this reading
+                    // doesn't show, such as a key pressed at an error, so the
+                    // tries end early. Each is fenced as the first was, and a
+                    // session that did change is kept.
+                    let held_until =
+                        *held_until.get_or_insert_with(|| Instant::now() + HELD_INPUT_TIMEOUT);
+                    if cause != KeptCause::HostReportsChange || Instant::now() >= held_until {
+                        return Err(cause.into());
+                    }
+                    tokio::time::sleep(HELD_INPUT_PAUSE).await;
                 }
                 observed = SourceObservation::Inspected(refreshed);
             }
@@ -259,9 +277,9 @@ async fn bound_source<'a>(
         .agent_checkpoint_binding_authority(&transition.intent.source.agent_id)
         .await
         .map_err(store_error)?
-        .ok_or(SourceStopFailure::SourceRetained(None))?;
+        .ok_or(KeptCause::AgentMovedOn)?;
     if current_authority != *authority {
-        return Err(SourceStopFailure::SourceRetained(None));
+        return Err(KeptCause::AgentMovedOn.into());
     }
     Ok(authority)
 }
@@ -292,7 +310,7 @@ fn admit_stop(
         &transition.intent.provider_conversation_ref,
         inspection,
     )
-    .map_err(|_| SourceStopFailure::SourceRetained(None))?;
+    .map_err(|_| KeptCause::NotAsPlanned)?;
     // A restart that accepted ending background work at admission still checks
     // at stop time that no foreground turn, open attention, or unsent text
     // appeared in between (including across recovery).
@@ -302,15 +320,10 @@ fn admit_stop(
         && !inspection.is_stop_boundary()
         && !inspection.is_settled_with_background_work()
     {
-        return Err(match inspection.busy_reason_stopping_background_work() {
-            AgentBusyReason::StateUnavailable => SourceStopFailure::SourceRetained(None),
-            reason => SourceStopFailure::SourceRetained(Some(reason.code().to_owned())),
-        });
+        return Err(kept_busy(inspection.busy_reason_stopping_background_work()));
     }
     match inspection.fresh_start_refusal() {
-        Some(reason) if fresh => Err(SourceStopFailure::SourceRetained(Some(
-            reason.code().to_owned(),
-        ))),
+        Some(reason) if fresh => Err(SourceStopFailure::SourceRetained(reason.code().to_owned())),
         _ => Ok(()),
     }
 }
@@ -416,7 +429,7 @@ async fn ensure_exited_source_not_replaced(
     .map_err(|_| SourceStopFailure::Failed("agent_runtime_stop_outcome_unknown".into()))?;
     match lookup {
         ManagedRehostResolutionLookup::NotFound => Ok(()),
-        ManagedRehostResolutionLookup::Resolved(_) => Err(SourceStopFailure::SourceRetained(None)),
+        ManagedRehostResolutionLookup::Resolved(_) => Err(KeptCause::AnotherSession.into()),
         ManagedRehostResolutionLookup::RetryRequired { .. } => {
             state.managed_rehost_recovery_wake.notify_one();
             Err(SourceStopFailure::Failed(
@@ -439,7 +452,7 @@ async fn source_stop_fence(
     let Some(admitted) = &intent.pending_scheduled_prompts else {
         return inspection
             .managed_stop_quiescence_fence()
-            .map_err(|_| kept_busy(inspection));
+            .map_err(|_| kept_busy(inspection.busy_reason()));
     };
     match super::only_scheduled_prompts(
         state,
@@ -450,7 +463,7 @@ async fn source_stop_fence(
     .await
     {
         Some((fence, prompts)) if prompts == *admitted => Ok(fence),
-        _ => Err(SourceStopFailure::SourceRetained(None)),
+        _ => Err(KeptCause::PromptsDiffer.into()),
     }
 }
 
@@ -458,11 +471,11 @@ async fn source_stop_fence(
 /// what keeps it busy, such as a turn that started after admission, the
 /// refusal names that, the reason admission gives, so a command that waits
 /// for idle waits on (hebbianai/dure#2881). Without such a report it names
-/// nothing, as before.
-fn kept_busy(inspection: &HmuxSessionInspection) -> SourceStopFailure {
-    match inspection.busy_reason() {
-        AgentBusyReason::StateUnavailable => SourceStopFailure::SourceRetained(None),
-        reason => SourceStopFailure::SourceRetained(Some(reason.code().to_owned())),
+/// only a [`KeptCause`].
+fn kept_busy(reason: AgentBusyReason) -> SourceStopFailure {
+    match reason {
+        AgentBusyReason::StateUnavailable => KeptCause::StateNotReported.into(),
+        reason => SourceStopFailure::SourceRetained(reason.code().to_owned()),
     }
 }
 
@@ -477,9 +490,9 @@ pub(crate) async fn stop_current(
         .agent_checkpoint_binding_authority(&source.agent_id)
         .await
         .map_err(store_error)?
-        .ok_or(SourceStopFailure::SourceRetained(None))?;
+        .ok_or(KeptCause::AgentMovedOn)?;
     if current_authority != *authority {
-        return Err(SourceStopFailure::SourceRetained(None));
+        return Err(KeptCause::AgentMovedOn.into());
     }
     if stop::retired(state, authority).await? {
         // A prior retirement proves only this generation's exit. The removal
@@ -508,7 +521,7 @@ pub(crate) async fn stop_current(
         .await
         {
             Ok(outcome) => return Ok((outcome == ManagedStopOutcome::Stopped).then_some(turn)),
-            Err(ExactStopFailure::Refused) => {}
+            Err(ExactStopFailure::Refused(_)) => {}
             Err(error) => return Err(error.into()),
         }
     }
@@ -533,9 +546,9 @@ pub(crate) async fn stop_current(
 fn source_context_failure(error: String) -> SourceStopFailure {
     match error.as_str() {
         "agent_runtime_agent_unavailable" | "agent_runtime_selection_stale" => {
-            SourceStopFailure::SourceRetained(None)
+            KeptCause::AgentMovedOn.into()
         }
-        _ if super::is_workspace_unavailable(&error) => SourceStopFailure::SourceRetained(None),
+        _ if super::is_workspace_unavailable(&error) => KeptCause::FolderMissing.into(),
         _ => SourceStopFailure::Failed(error),
     }
 }
@@ -544,7 +557,7 @@ fn source_inspection_failure(error: HmuxSessionInspectionFailure) -> SourceStopF
     if error == HmuxSessionInspectionFailure::RuntimeIdentityChanged
         || error.proves_identity_mismatch()
     {
-        SourceStopFailure::SourceRetained(None)
+        KeptCause::AnotherSession.into()
     } else {
         SourceStopFailure::Failed(error.code().into())
     }
@@ -566,7 +579,9 @@ async fn stop_managed_request(
         Err(error) if error.code() == MANAGED_STOP_OUTCOME_UNKNOWN_CODE => Err(
             ExactStopFailure::Failed("agent_runtime_stop_outcome_unknown".into()),
         ),
-        Err(error) if error.is_definitive_managed_stop_refusal() => Err(ExactStopFailure::Refused),
+        Err(error) if error.is_definitive_managed_stop_refusal() => Err(ExactStopFailure::Refused(
+            error.managed_stop_refusal_reason().into(),
+        )),
         Err(error) => Err(ExactStopFailure::Failed(stop_failed_detail(&error))),
     }
 }
@@ -690,7 +705,7 @@ pub(super) async fn cleanup_rejected_workspace_target(
 
 enum ExactStopFailure {
     RequestInvalid,
-    Refused,
+    Refused(KeptCause),
     /// Nothing answers for the source, and this keeps the stop from going on
     /// without it: its provider may still run, for example.
     Unreachable(String),
@@ -700,9 +715,8 @@ enum ExactStopFailure {
 impl From<ExactStopFailure> for SourceStopFailure {
     fn from(error: ExactStopFailure) -> Self {
         match error {
-            ExactStopFailure::RequestInvalid | ExactStopFailure::Refused => {
-                Self::SourceRetained(None)
-            }
+            ExactStopFailure::RequestInvalid => KeptCause::RequestNotFormed.into(),
+            ExactStopFailure::Refused(cause) => cause.into(),
             ExactStopFailure::Unreachable(reason) => Self::Failed(format!(
                 "{}: the source's Host does not answer, and {reason}",
                 HmuxSessionInspectionFailure::DescriptorUnavailable.code()
@@ -882,7 +896,7 @@ pub(crate) async fn keep_from_background(
     };
     match refused {
         Some(refused) if super::project_move::background::keeps_source(&refused.code) => {
-            Err(SourceStopFailure::SourceRetained(Some(refused.code)))
+            Err(SourceStopFailure::SourceRetained(refused.code))
         }
         // Anything else is met again, and answered, where the target starts.
         _ => Ok(()),
@@ -938,9 +952,9 @@ pub(crate) async fn hand_off_before_stop(
             "a runtime switch keeps its source: another session may still hold its conversation"
         ),
     }
-    Err(SourceStopFailure::SourceRetained(Some(
+    Err(SourceStopFailure::SourceRetained(
         handoff::OtherWriter::REASON.to_owned(),
-    )))
+    ))
 }
 
 pub(crate) const NATIVE_REPLACEMENT_STOP_REFUSED_CODE: &str =
@@ -994,7 +1008,7 @@ async fn stop_replacement_target_with_id(
     .await
     {
         Ok(_) => Ok(()),
-        Err(ExactStopFailure::Refused | ExactStopFailure::RequestInvalid) => {
+        Err(ExactStopFailure::Refused(_) | ExactStopFailure::RequestInvalid) => {
             Err(ReplacementStopFailure::Refused)
         }
         Err(ExactStopFailure::Unreachable(reason)) => {
