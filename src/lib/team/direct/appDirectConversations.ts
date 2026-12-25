@@ -17,7 +17,7 @@ import {
 	rememberedServers,
 	rememberServer,
 } from "@/lib/team/direct/directMemory";
-import { readSecretEnds } from "@/lib/team/direct/secretEnds";
+import { secretWorkspaceOpened } from "@/lib/team/direct/secretEnds";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 import { directSources } from "@/lib/team/direct/directServers";
 import { useStore } from "@/store";
@@ -29,7 +29,7 @@ export function directConversations(): DirectConversations {
 	made ??= createDirectConversations({
 		status: async (profile) => {
 			const status = await backendWorkspace(profile);
-			if (status.says === "open" && status.secrets === "until" && isMainWindow()) void readSecretEnds();
+			if (status.says === "open" && status.secrets === "until" && isMainWindow()) secretWorkspaceOpened();
 			return status;
 		},
 		calls: backendCalls,

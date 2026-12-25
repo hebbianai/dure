@@ -370,6 +370,7 @@ struct Release {
     message: ResourceId,
     value: HeldValue,
     offered_command: Option<String>,
+    deadline: Option<waiting::Deadline>,
     at_ms: i64,
 }
 
@@ -563,6 +564,7 @@ impl Secrets {
             },
             message: it.message.clone(),
             offered_command,
+            deadline: it.deadline,
             value,
             at_ms,
         }))
@@ -1063,6 +1065,11 @@ async fn run_command(
                 .await;
             state.phone_hub.personal_progress.invalidate();
             result.map_err(personal_error)?;
+            // A release is consumed at authorization, even if the store
+            // takes so long that delivery must be withheld.
+            if let Some(deadline) = release.deadline {
+                deadline.check(&secrets(state).0).map_err(refused)?;
+            }
             let card =
                 json!({ "conversation": release.slot.conversation, "seq": release.slot.seq });
             return Ok(json!({ "schemaVersion": 1, "value": release.value.text(), "card": card }));
@@ -1269,6 +1276,28 @@ mod tests {
             holder.claim(&its_run(), &agent, false),
             Ok(Claim::Ask)
         ));
+    }
+
+    #[tokio::test]
+    async fn a_release_is_checked_again_after_the_commit() {
+        let holder = Secrets::default();
+        holder.test().now_ms = Some(1000);
+        holder.test().elapsed = Some(Duration::from_secs(5));
+        let mut card = given(4);
+        let agent = card.agent.clone();
+        card.deadline = Some(waiting::Deadline::new(&holder.0, 31000).unwrap());
+        let slot = holder.reserve(card).unwrap();
+        holder.accept(slot, Secret::new("example")).unwrap();
+        let Ok(Claim::Release(release)) = holder.claim(&its_run(), &agent, false) else {
+            panic!("expected release");
+        };
+        let deadline = release.deadline.unwrap();
+        assert!(deadline.check(&holder.0).is_ok());
+        holder.test().now_ms = Some(31000);
+        assert!(deadline.check(&holder.0).is_err());
+        holder.test().now_ms = Some(50);
+        holder.test().elapsed = Some(Duration::from_secs(35));
+        assert!(deadline.check(&holder.0).is_err());
     }
 
     fn given(seq: u64) -> Given {

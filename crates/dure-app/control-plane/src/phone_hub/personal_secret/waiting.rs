@@ -22,6 +22,13 @@ impl Deadline {
         })
     }
 
+    pub(super) fn check(self, clock: &Held) -> Result<(), &'static str> {
+        if self.at_ms <= clock.now_ms() || self.left_ms(clock.elapsed()) == 0 {
+            return Err("settled");
+        }
+        Ok(())
+    }
+
     pub(super) fn left_ms(self, elapsed: Duration) -> i64 {
         if elapsed.is_zero() {
             return 0;

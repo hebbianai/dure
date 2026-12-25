@@ -1,19 +1,23 @@
 // @vitest-environment jsdom
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { secretCalls } from "@/lib/ipc/personalWorkspace";
-import { readSecretEnds, secretEnd, whenShown } from "@/lib/team/direct/secretEnds";
+import { secretWorkspaceOpened, useSecretEnd, whenShown } from "@/lib/team/direct/secretEnds";
 
 vi.mock("@/lib/ipc/personalWorkspace", () => ({ secretCalls: { notices: vi.fn(), told: vi.fn() } }));
 
-it("keeps one notice through reconnects, acknowledging it only when visible", async () => {
+it("leaves the queue on the cards until the corner is free and acknowledges only after display", async () => {
 	const first = { conversation: "a", seq: 1, agent: "Writer" };
 	const second = { ...first, seq: 2, agent: "Editor" };
 	vi.mocked(secretCalls.notices).mockResolvedValueOnce({ notices: [first, second] })
 		.mockResolvedValueOnce({ notices: [second] }).mockResolvedValue({ notices: [] });
 	vi.mocked(secretCalls.told).mockResolvedValue({ schemaVersion: 1 });
-	await readSecretEnds();
-	await readSecretEnds();
-	const notice = secretEnd.get();
+	secretWorkspaceOpened();
+	const { result, rerender, unmount } = renderHook((open) => useSecretEnd(open), { initialProps: false });
+	expect(secretCalls.notices).not.toHaveBeenCalled();
+	rerender(true);
+	await waitFor(() => expect(result.current?.agent).toBe(first.agent));
+	const notice = result.current;
 	expect(notice?.agent).toBe(first.agent);
 	expect(secretCalls.notices).toHaveBeenCalledOnce();
 	let scroll!: (entry: { isIntersecting: boolean }[]) => void;
@@ -29,16 +33,21 @@ it("keeps one notice through reconnects, acknowledging it only when visible", as
 		scroll([{ isIntersecting: true }]);
 		expect(secretCalls.told).not.toHaveBeenCalled();
 		visibility.mockReturnValue("visible");
-		document.dispatchEvent(new Event("visibilitychange"));
+		scroll([{ isIntersecting: true }]);
 		expect(secretCalls.told).toHaveBeenCalledWith("a", 1);
 		notice?.shown();
 		expect(secretCalls.told).toHaveBeenCalledOnce();
-		notice?.dismiss();
-		await vi.waitFor(() => expect(secretEnd.get()?.agent).toBe(second.agent));
-		secretEnd.get()?.shown();
-		secretEnd.get()?.dismiss();
-		await vi.waitFor(() => expect(secretEnd.get()).toBeUndefined());
+		await act(async () => notice?.dismiss());
+		await waitFor(() => expect(result.current?.agent).toBe(second.agent));
+		rerender(false);
+		expect(result.current).toBeUndefined();
+		// While blocked the person opened the second card elsewhere.
+		rerender(true);
+		await waitFor(() => expect(secretCalls.notices).toHaveBeenCalledTimes(3));
+		expect(result.current).toBeUndefined();
+		expect(secretCalls.told).toHaveBeenCalledOnce();
 	} finally {
+		unmount();
 		visibility.mockRestore();
 		vi.unstubAllGlobals();
 	}

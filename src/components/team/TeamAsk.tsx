@@ -1,5 +1,6 @@
 import { Check } from "lucide-react";
 import { type ReactNode, useEffect, useId, useReducer, useState } from "react";
+import { useNowTick } from "@/components/spaces/useNowTick";
 import { SecretForm } from "@/components/team/SecretForm";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamKeepDecided } from "@/components/team/TeamDecisions";
@@ -306,18 +307,21 @@ function AnswerSecret({ check, conversation, seq, heard, decline, agent, childre
 	decline: Answering;
 	children: (ready: boolean, deadline?: number) => ReactNode;
 }) {
-	const [room, setRoom] = useState<TeamOutcome<{ nowMs?: number }>>();
-	const [choice, choose] = useState<string>();
+	const [room, setRoom] = useState<TeamOutcome<{ nowMs?: number; received: number }>>();
+	const [choice, choose] = useState<{ local: string; at: number }>();
+	const tick = useNowTick(choice !== undefined);
 	const [tries, retry] = useReducer((n: number) => n + 1, 0);
 	useEffect(() => {
 		if (!check) return;
 		let current = true;
-		void settle(() => check(conversation, seq)).then((result) => { if (current) setRoom(result); });
+		void settle(() => check(conversation, seq)).then((result) => { if (current) setRoom(result.taken ? { ...result, received: Date.now() } : result); });
 		return () => { current = false; };
 	}, [check, conversation, seq, heard, tries]);
 	if (!check || room?.taken) {
 		if (!room?.taken || room.nowMs === undefined) return children(choice === undefined);
-		const { min, max, initial, deadline } = answerTimes(room.nowMs, choice);
+		const preview = room.nowMs;
+		const backendTime = (at: number) => preview + Math.max(0, at - room.received);
+		const { min, max, deadline } = answerTimes(backendTime(tick), choice?.local, choice?.at);
 		return <>
 			<p className="m-0 text-muted-foreground">{t("team.secret.restart")}</p>
 			<Segmented
@@ -325,11 +329,14 @@ function AnswerSecret({ check, conversation, seq, heard, decline, agent, childre
 				aria-label={t("team.secret.give")}
 				value={choice === undefined ? "once" : "until"}
 				options={[{ value: "once", label: t("team.secret.once") }, { value: "until", label: t("team.secret.until") }]}
-				onChange={(value) => choose(value === "until" ? choice ?? initial : undefined)}
+				onChange={(value) => {
+					const at = backendTime(Date.now());
+					choose(value === "until" ? choice ?? { local: answerTimes(at).initial, at } : undefined);
+				}}
 			/>
 			{choice !== undefined && <>
 				<Input type="datetime-local" aria-label={t("team.secret.until")} min={min} max={max}
-					value={choice} onChange={(event) => choose(event.target.value)} />
+					value={choice.local} onChange={(event) => choose({ local: event.target.value, at: backendTime(Date.now()) })} />
 				<p className="m-0" role="status">{deadline === undefined ? t("team.secret.invalidTime")
 					: t("team.secret.untilFor", { agent, time: untilTime(deadline) })}</p>
 			</>}

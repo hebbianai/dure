@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useState } from "react";
 import { AgentUpdateDialog } from "@/components/agents/AgentUpdateDialog";
 import {
   AgentUpdateAutomatic,
@@ -40,7 +40,7 @@ import {
   type ToastItem,
   toastsForColumn,
 } from "@/lib/toast";
-import { secretEnd, whenShown } from "@/lib/team/direct/secretEnds";
+import { type SecretEnd, useSecretEnd, whenShown } from "@/lib/team/direct/secretEnds";
 import { useModalOpen } from "@/lib/ui/modalPresence";
 import { useUpdateNoticeSnapshot } from "@/lib/updates/useUpdateNoticeSnapshot";
 import { cn } from "@/lib/utils";
@@ -149,9 +149,7 @@ export function BriefToasts({
   );
 }
 
-export function SecretEndNotice() {
-  const notice = useSyncExternalStore(secretEnd.subscribe, secretEnd.get);
-  if (!notice) return null;
+export function SecretEndNotice({ notice }: { notice: SecretEnd }) {
   return (
     <div ref={whenShown(notice.shown)} className="fixed right-5 bottom-5 z-[100] w-[min(24rem,calc(100vw-2.5rem))]">
       <Alert surface="toast" tone="neutral" role="status"
@@ -192,7 +190,7 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
   const agentWaits = keyAsk || folderQuestions.length > 0;
   // Then a phone that may not answer for the person yet.
   const phonesToAllow = usePhonesToAllow(mainWindow);
-  const interruption = useSyncExternalStore(secretEnd.subscribe, secretEnd.get);
+  const interruption = useSecretEnd(mainWindow && !modalOpen && !agentWaits && !phonesToAllow.phones.length);
   const personAsked = agentWaits || phonesToAllow.phones.length > 0 || !!interruption;
   const visibleNotice = modalOpen || personAsked ? undefined : updateNotice;
   // The first-run guide has the corner before the telemetry question does.
@@ -211,7 +209,7 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
   return (
     <>
       <RestartPreparationNotice />
-      {mainWindow && !modalOpen && !agentWaits && !phonesToAllow.phones.length && <SecretEndNotice />}
+      {interruption && <SecretEndNotice notice={interruption} />}
       <SshRefusalStepsDialog />
       {visibleNotice ? (
         <div

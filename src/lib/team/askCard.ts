@@ -206,11 +206,18 @@ export function localMinute(ms: number): string {
 	return new Date(ms - new Date(ms).getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
-export function answerTimes(nowMs: number, choice?: string) {
+export function answerTimes(nowMs: number, choice?: string, pickedAt = nowMs) {
 	const hour = 3_600_000;
 	const last = nowMs + 7 * 24 * hour;
 	const initial = localMinute(nowMs + hour);
-	const deadline = Date.parse(choice ?? "");
+	let deadline = Date.parse(choice ?? "");
+	// The clock can show the same minute twice. Use its second occurrence
+	// only if the first was already past when the person picked it.
+	if (deadline <= pickedAt) {
+		const offset = (ms: number) => new Date(ms).getTimezoneOffset();
+		const repeated = deadline + (offset(deadline + 24 * hour) - offset(deadline)) * 60_000;
+		if (repeated > deadline && localMinute(repeated) === choice) deadline = repeated;
+	}
 	return {
 		initial, min: localMinute(nowMs + 60_000), max: localMinute(last),
 		// Reject a skipped hour: Date otherwise silently moves it ahead.
