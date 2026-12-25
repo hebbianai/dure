@@ -577,6 +577,16 @@ async fn stopped_close_successor(corrected_target: bool) {
     hmux.stop(&replacement);
 }
 
+/// An answer to compare with its replay. What started the Agent is written on a
+/// task of its own, so either answer may come before that note.
+fn without_last_start(mut answer: Value) -> Value {
+    answer["projectionContext"]
+        .as_object_mut()
+        .unwrap()
+        .remove("lastStart");
+    answer
+}
+
 async fn inspect(state: &ServiceState, agent_id: &AgentIdV1) -> Value {
     serde_json::to_value(
         agent_runtime_transition_apply::inspect(

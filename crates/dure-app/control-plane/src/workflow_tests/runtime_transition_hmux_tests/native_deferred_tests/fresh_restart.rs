@@ -118,15 +118,6 @@ async fn runtime_restart_starts_an_agent_never_given_a_message_fresh_uses_real_h
     assert_same_launch(&before, &selection(&state, &agent_id).await);
 
     // The same request, retried, reads the restart back and starts nothing.
-    // What started the agent is written on a task of its own, so either answer
-    // may come before it.
-    let without_last_start = |mut answer: Value| {
-        answer["projectionContext"]
-            .as_object_mut()
-            .unwrap()
-            .remove("lastStart");
-        answer
-    };
     let replayed = call(
         &state,
         "hibernate",

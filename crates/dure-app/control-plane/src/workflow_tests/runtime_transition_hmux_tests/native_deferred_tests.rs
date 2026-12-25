@@ -213,10 +213,12 @@ async fn automatic_idle_coordinator(passive_output: bool) {
     );
     assert_eq!(hmux.requests().len(), 2);
     assert_eq!(
-        call(&state, "wake", "wake-automatic-once", wake)
-            .await
-            .unwrap(),
-        awake
+        without_last_start(
+            call(&state, "wake", "wake-automatic-once", wake)
+                .await
+                .unwrap()
+        ),
+        without_last_start(awake)
     );
     assert_eq!(hmux.requests().len(), 2);
 }
@@ -427,14 +429,17 @@ async fn deferred_uses_real_hmux(observed_idle: bool) {
         hmux.requests()[1].provider_conversation_ref.as_deref(),
         Some(CONVERSATION)
     );
+    let awake = without_last_start(awake);
     assert_eq!(
-        call(&state, "wake", "wake-once", wake.clone())
-            .await
-            .unwrap(),
+        without_last_start(
+            call(&state, "wake", "wake-once", wake.clone())
+                .await
+                .unwrap()
+        ),
         awake
     );
     assert_eq!(
-        call(&state, "hibernate", "sleep-once", body).await.unwrap(),
+        without_last_start(call(&state, "hibernate", "sleep-once", body).await.unwrap()),
         awake
     );
     assert_eq!(hmux.requests().len(), 2);

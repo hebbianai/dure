@@ -168,10 +168,12 @@ async fn runtime_idle_refusal_fresh_fence_uses_real_hmux() {
     })).await.unwrap();
     assert_eq!(awake["receipt"]["providerConversationRef"], CONVERSATION);
     assert_eq!(
-        call(&state, "hibernate", &attempt(&fresh), fresh)
-            .await
-            .unwrap(),
-        awake
+        without_last_start(
+            call(&state, "hibernate", &attempt(&fresh), fresh)
+                .await
+                .unwrap()
+        ),
+        without_last_start(awake)
     );
     assert_eq!(
         call(&state, "hibernate", &prior_attempt, prior)
@@ -350,10 +352,12 @@ async fn legacy_credential_target(credential: CredentialState) {
     })).await.unwrap();
     assert_eq!(awake["receipt"]["providerConversationRef"], CONVERSATION);
     assert_eq!(
-        call(&state, "hibernate", "legacy-account-idle", body)
-            .await
-            .unwrap(),
-        awake
+        without_last_start(
+            call(&state, "hibernate", "legacy-account-idle", body)
+                .await
+                .unwrap()
+        ),
+        without_last_start(awake)
     );
     assert_eq!(hmux.requests().len(), 2);
 }
