@@ -263,6 +263,20 @@ impl PushAlertContext {
         Some((self.hub.as_deref()?, self.session.as_ref()?, self.kind?))
     }
 
+    /// Only a group message names the Work list. Older phones still have
+    /// the representative session. No notice text or count crosses the relay.
+    #[must_use]
+    pub fn opens_work(&self) -> bool {
+        self.kind == Some(PushKind::Message)
+            && self
+                .notice
+                .as_ref()
+                .and_then(|id| id.as_str().strip_prefix(crate::notice::WORK_NOTICE_PREFIX))
+                .is_some_and(|suffix| {
+                    suffix.len() == 32 && suffix.bytes().all(|c| c.is_ascii_hexdigit())
+                })
+    }
+
     /// The message this alert is about: the conversation its computer keeps
     /// it in, and its number there. A kept message's notice is named by that
     /// place (`<conversation>:<seq>`). None for a notice that is in no

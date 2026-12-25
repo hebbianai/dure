@@ -26,6 +26,7 @@ export interface PushActivation {
 	 */
 	readonly hub: string;
 	readonly sessionId: string;
+	readonly openWork?: boolean;
 	/**
 	 * Allow once or Deny, pressed on the alert while approvals need Face ID:
 	 * the app opened so its approval sheet can ask.
@@ -72,13 +73,25 @@ export interface AlertActions {
 	readonly via: string;
 	readonly summaryOne: string;
 	readonly summaryMany: string;
+	readonly stoppedAgents: string;
 }
 
-/** The alert actions under these settings, in the app's language. */
-export function alertActions(settings: {
+interface AlertSettings {
 	readonly approvalBiometric: boolean;
 	readonly alertDetails: boolean;
-}): AlertActions {
+}
+
+/** Refresh the native mirror when settings or language change. Older shells
+ * without this command keep their existing alert behavior. */
+export async function syncAlertActions(settings: AlertSettings, write: (actions: AlertActions) => Promise<void>): Promise<void> {
+	try {
+		await write(alertActions(settings));
+	} catch {
+		return;
+	}
+}
+
+function alertActions(settings: AlertSettings): AlertActions {
 	return {
 		ownerCheck: settings.approvalBiometric,
 		details: settings.alertDetails,
@@ -95,6 +108,7 @@ export function alertActions(settings: {
 		via: t("notifications.push.messageVia"),
 		summaryOne: t("notifications.push.summaryOne"),
 		summaryMany: t("notifications.push.summaryMany"),
+		stoppedAgents: t("notifications.push.stoppedAgents"),
 	};
 }
 

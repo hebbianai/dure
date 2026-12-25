@@ -461,12 +461,32 @@ impl LimitNotice {
         }
     }
 
-    pub(crate) fn words(self, now: i64) -> (String, Option<Self>) {
+    pub(crate) fn group_count(&self) -> Option<u16> {
+        (self.count > 1).then_some(self.count)
+    }
+
+    /// Omit only names the notice cannot carry. Keep the count, reset and
+    /// held-message facts for both the desktop and its relay.
+    pub(crate) fn words(mut self, now: i64) -> (String, Self) {
+        if check_notice_text(&self.account).is_err()
+            || self.account.chars().any(dure_team::conversation::is_format)
+        {
+            self.account = "This account".into();
+        }
+        let mut text = self.sentence(now);
+        if check_notice_text(&text).is_err() {
+            self.scope = None;
+            text = self.sentence(now);
+        }
+        (text, self)
+    }
+
+    fn sentence(&self, now: i64) -> String {
         let one = self.count == 1;
-        let agents = if one {
-            "It".to_owned()
+        let lead = if one {
+            "It stopped".to_owned()
         } else {
-            format!("{} agents", self.count)
+            dure_hub_protocol::notice::stopped_agents(self.count)
         };
         let kind = match self.window {
             "weekly" => "weekly",
@@ -477,10 +497,7 @@ impl LimitNotice {
             .scope
             .as_ref()
             .map_or_else(String::new, |s| format!(" for {}", s.name));
-        let mut text = format!(
-            "{agents} stopped. {} is at its {kind} limit{scope}.",
-            self.account
-        );
+        let mut text = format!("{lead}. {} is at its {kind} limit{scope}.", self.account);
         if let Some(at) = self.resets_at_ms {
             let remaining = at.saturating_sub(now).max(1);
             let (unit, length) = if remaining >= MARGIN {
@@ -506,11 +523,7 @@ impl LimitNotice {
                 None => String::new(),
             };
         }
-        if check_notice_text(&text).is_ok() && !self.account.is_empty() {
-            (text, Some(self))
-        } else {
-            (format!("{agents} stopped at the {kind} limit."), None)
-        }
+        text
     }
 }
 
@@ -578,6 +591,22 @@ mod tests {
             provider: dure_app::ProviderIdV1::new("provider").unwrap(),
             login: AgentExecutionProfileV1::ProviderDefault,
         };
+        // An account with an invisible joiner cannot be relayed verbatim.
+        // The bounded fallback still carries the group and its reset.
+        let (safe, facts) = LimitNotice::new(&reading, "Studio 👩‍💻", 2, Some(0)).words(0);
+        assert_eq!(
+            safe,
+            "2 agents stopped. This account is at its weekly limit for Fable. It resets in 1 minute. They wait until you give them work."
+        );
+        assert_eq!(facts.group_count(), Some(2));
+        let (_, formatted) = LimitNotice::new(&reading, "Studio \u{0600}", 2, Some(0)).words(0);
+        assert_eq!(formatted.account, "This account");
+        let mut long = facts;
+        long.scope.as_mut().unwrap().name = "x".repeat(280);
+        let (safe, facts) = long.words(0);
+        assert!(check_notice_text(&safe).is_ok());
+        assert!(facts.scope.is_none());
+        assert_eq!(facts.group_count(), Some(2));
         let mut single = LimitNotice::new(&reading, "Work", 1, Some(0));
         single.resets_at_ms = Some(4 * MARGIN);
         assert_eq!(
