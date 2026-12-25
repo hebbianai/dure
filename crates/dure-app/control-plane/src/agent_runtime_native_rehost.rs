@@ -180,8 +180,9 @@ impl VerifiedRehostLineage {
     /// ended too, since Hmux records one outcome for both: a Host that did
     /// not answer in time and was ended by force, or one whose answer was
     /// lost. What the lineage replaced before `bound` started does not
-    /// count: the publication of `bound` told that. A session the backend
-    /// never published does: it was never told.
+    /// count: that was for the publication of `bound` to tell, and a
+    /// change's on its way does not (#3988). A session the backend never
+    /// published does: nothing could tell it.
     fn restores_ended_session(&self, bound: &AgentCheckpointBindingAuthorityV1) -> bool {
         let since_bound = self
             .prefix_receipts

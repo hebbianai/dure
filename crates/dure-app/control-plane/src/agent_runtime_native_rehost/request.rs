@@ -148,9 +148,10 @@ pub(crate) async fn publish_successor_of(
 /// receipts (`managed_rehost_exact_fence_v1` and `managed_replace_current_v1`);
 /// it must never execute a native operation or retire another repair target.
 ///
-/// The session it publishes is told nothing here. The change that asks for
+/// The session it publishes is told nothing here: the change that asks for
 /// this goes on with that session, and must not find it busy with a notice
-/// of Dure's own; the session that change starts is told by the change.
+/// of Dure's own. Where the change then leaves that session as it is, a
+/// restored one stays untold of what it may have missed (#3988).
 pub(crate) async fn publish_completed_successor_locked(
     state: &ServiceState,
     selection: &AgentRuntimeSelectionV1,
@@ -161,9 +162,10 @@ pub(crate) async fn publish_completed_successor_locked(
         .is_some())
 }
 
-/// [`publish_completed_successor_locked`] for a sweep, which leaves the
-/// session it publishes running: one that brought back a conversation whose
-/// session before had ended is told what it may have missed (#2954).
+/// [`publish_completed_successor_locked`] for a sweep, which has no change
+/// of its own to make to the session it publishes: one that brought back a
+/// conversation whose session before had ended is told what it may have
+/// missed (#2954).
 pub(crate) async fn publish_swept_successor_locked(
     state: &ServiceState,
     selection: &AgentRuntimeSelectionV1,
