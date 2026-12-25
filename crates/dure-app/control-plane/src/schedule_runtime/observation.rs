@@ -26,7 +26,7 @@ pub(super) async fn occurrences(
                 });
                 return value;
             }
-            let observed = match occurrence.agent_id {
+            let watched = match occurrence.agent_id {
                 // A prompt that waits for its agent: how that agent stands
                 // now says why.
                 Some(_) => occurrence.launch_state == ScheduleLaunchStateV1::Pending,
@@ -35,7 +35,7 @@ pub(super) async fn occurrences(
                         && !occurrence.run.as_ref().is_some_and(|run| run.completed)
                 }
             };
-            if !observed {
+            if !watched {
                 return value;
             }
             let observed = tokio::time::timeout_at(deadline, runtime(state, &occurrence))

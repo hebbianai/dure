@@ -44,6 +44,9 @@ async fn a_prompt_waits_for_a_turn_of_its_own_and_later_ones_are_merged_into_it(
         chat.provider.heard().is_empty(),
         "not into the running turn"
     );
+    // The next tick of its minute claims the occurrence again, and leaves
+    // it waiting.
+    schedule_runtime::tick(&chat.state, 150_000).await.unwrap();
     let queued = chat.queue().await;
     assert_eq!(queued.len(), 1);
     let waiting = occurrences(&chat).await;

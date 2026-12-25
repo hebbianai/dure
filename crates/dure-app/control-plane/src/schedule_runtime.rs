@@ -319,7 +319,11 @@ pub(crate) async fn tick(
             let _ = skip(state, &occurrence, &target, observed_at_ms).await;
             continue;
         }
-        let run = (occurrence.schedule_id.clone(), target.clone());
+        let run = Waiting {
+            key: occurrence.idempotency_key.clone(),
+            schedule: occurrence.schedule_id.clone(),
+            target: target.clone(),
+        };
         if execute_occurrence(state, occurrence, target, observed_at_ms).await == Execution::Waits {
             waiting.push(run);
         }
@@ -350,6 +354,14 @@ pub(crate) async fn tick(
         else {
             continue;
         };
+        // This minute's own occurrence is claimed again while it is pending:
+        // one that waits was asked for above, and is not merged into itself.
+        if waiting
+            .iter()
+            .any(|earlier| earlier.key == occurrence.idempotency_key)
+        {
+            continue;
+        }
         if asked_already(&waiting, &occurrence, &target) {
             let _ = skip(state, &occurrence, &target, observed_at_ms).await;
         } else {
@@ -381,14 +393,21 @@ fn asks_the_same(one: &ScheduleTargetV1, other: &ScheduleTargetV1) -> bool {
     }
 }
 
+/// An occurrence this tick left pending, and what it waits for.
+struct Waiting {
+    key: String,
+    schedule: ScheduleIdV1,
+    target: ScheduleTargetV1,
+}
+
 fn asked_already(
-    waiting: &[(ScheduleIdV1, ScheduleTargetV1)],
+    waiting: &[Waiting],
     run: &ScheduleOccurrenceRecordV2,
     target: &ScheduleTargetV1,
 ) -> bool {
-    waiting
-        .iter()
-        .any(|(schedule, asked)| *schedule == run.schedule_id && asks_the_same(asked, target))
+    waiting.iter().any(|earlier| {
+        earlier.schedule == run.schedule_id && asks_the_same(&earlier.target, target)
+    })
 }
 
 /// Records an occurrence as skipped, so that none is left for later: a start
