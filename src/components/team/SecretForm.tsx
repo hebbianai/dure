@@ -1,7 +1,7 @@
-import { useCallback, useId, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { FormField } from "@/components/common/FormField";
 import { t } from "@/lib/i18n";
 import { pastesLines, secretValueProblem } from "@/lib/team/askCard";
 
@@ -21,7 +21,6 @@ export function SecretForm({ label, off, ready = true, give, cancel, cancelText 
 	cancel: () => void;
 	cancelText: string;
 }) {
-	const id = useId();
 	// The value is in the box alone, never in this card's state: what is
 	// kept is whether there is one and why it can't be given. The box is
 	// emptied when it goes, as on Give.
@@ -45,37 +44,34 @@ export function SecretForm({ label, off, ready = true, give, cancel, cancelText 
 				event.stopPropagation();
 				const value = box.current?.value ?? "";
 				if (off || !ready || value === "" || secretValueProblem(value) !== undefined) return;
-				// Out of the box at once: the backend holds it now.
+				// Clear the box before handing the value to the submitter.
 				if (box.current) box.current.value = "";
 				setTyped({ filled: false });
 				give(value);
 			}}
 		>
-			<Label htmlFor={id} className="text-[length:inherit] leading-[inherit] font-normal text-muted-foreground">
-				{label}
-			</Label>
-			<Input
-				id={id}
-				type="password"
-				autoComplete="off"
-				autoCapitalize="off"
-				autoCorrect="off"
-				spellCheck={false}
-				ref={holdBox}
-				className="h-auto min-h-7 text-[length:inherit] leading-[inherit]"
-				disabled={off}
-				onPaste={(event) => {
-					// A box of one line joins pasted lines into one value.
-					if (!pastesLines(event.clipboardData.getData("text"))) return;
-					event.preventDefault();
-					event.currentTarget.value = "";
-					setTyped({ filled: false, problem: "lines" });
-				}}
-				onChange={(event) => {
-					const value = event.target.value;
-					setTyped({ filled: value !== "", problem: value === "" ? undefined : secretValueProblem(value) });
-				}}
-			/>
+			<FormField label={label}>
+				<Input
+					type="password"
+					autoComplete="off"
+					autoCapitalize="off"
+					autoCorrect="off"
+					spellCheck={false}
+					ref={holdBox}
+					disabled={off}
+					onPaste={(event) => {
+						// A box of one line joins pasted lines into one value.
+						if (!pastesLines(event.clipboardData.getData("text"))) return;
+						event.preventDefault();
+						event.currentTarget.value = "";
+						setTyped({ filled: false, problem: "lines" });
+					}}
+					onChange={(event) => {
+						const value = event.target.value;
+						setTyped({ filled: value !== "", problem: value === "" ? undefined : secretValueProblem(value) });
+					}}
+				/>
+			</FormField>
 			{problem !== undefined && (
 				<p className="m-0 text-muted-foreground">{t(VALUE_PROBLEM[problem])}</p>
 			)}

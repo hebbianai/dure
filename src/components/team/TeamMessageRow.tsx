@@ -225,6 +225,7 @@ export function TeamMessageRow({
 		setNotice(undefined);
 		setMode("confirmTakeDown");
 	};
+	const sentSecret = message.author === viewer && actions.secrets?.sent && /^offer-[0-9a-f]{32}$/.test(message.clientId);
 	const content = (
 		<TeamMessageContent
 			body={message.body}
@@ -311,7 +312,7 @@ export function TeamMessageRow({
 						}
 					/>
 				) : (
-					message.author === viewer && actions.secrets?.sent && /^offer-[0-9a-f]{32}$/.test(message.clientId) ? (
+					sentSecret ? (
 						<SecretCard key={message.clientId} conversation={conversation} message={message} closed={closed}>{content}</SecretCard>
 					) : content
 				)}
@@ -331,7 +332,7 @@ export function TeamMessageRow({
 				)}
 				{thread && <ThreadLine thread={thread} onOpen={(opener) => onOpenThread(seq, opener)} />}
 				<NotDeliveredLines message={message} />
-				{!deleted && message.author === viewer && organization?.personal && place?.kind === "dm" && message.receipt !== "none" && (
+				{!deleted && !sentSecret && message.author === viewer && organization?.personal && place?.kind === "dm" && message.receipt !== "none" && (
 					<p className="mt-1 text-[11px] text-muted-foreground" role="status">
 						{t(`team.message.receipt.${message.receipt ?? "sent"}`)}
 					</p>

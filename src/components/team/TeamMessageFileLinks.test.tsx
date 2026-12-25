@@ -95,12 +95,19 @@ it.each([{ receipts: undefined }, { receipts: [{ seq: 1, status: "newer-state" }
 	expect(screen.getByText(t("team.message.receipt.sent"))).toBeTruthy();
 });
 
+it("shows the sent card's own status without another delivery line", async () => {
+	const sent = vi.fn(async () => ({ label: "Publish key", held: "none" }));
+	show(message({ author: "mina", clientId: "offer-" + "a".repeat(32) }), THEO_HERE, { secrets: { sent } } as unknown as TeamChannelsActions);
+	expect(await screen.findByText("Publish key")).toBeTruthy();
+	expect(screen.queryByText(t("team.message.receipt.sent"))).toBeNull();
+});
+
 /** One message of the conversation between Mina and Theo, as Work shows it
  * for `agent`: null where the app runs no agent for the conversation. */
-function show(value: TeamMessage, agent: Agent | null = THEO_HERE) {
+function show(value: TeamMessage, agent: Agent | null = THEO_HERE, actions = {} as TeamChannelsActions) {
 	render(
 		<ChatFileLinks agent={agent ?? undefined}>
-			<TeamChannelsProvider source={{ snapshot: snapshot(), actions: {} as TeamChannelsActions }}>
+			<TeamChannelsProvider source={{ snapshot: snapshot(), actions }}>
 				<TeamMessageRow
 					conversation={C}
 					message={value}

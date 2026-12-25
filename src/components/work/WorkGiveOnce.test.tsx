@@ -90,6 +90,19 @@ describe("giving a value before the agent asks", () => {
 		expect(refresh).toHaveBeenCalledOnce();
 	});
 
+	it("points to the original message when the backend can identify it", async () => {
+		const give = vi.fn().mockResolvedValue({ taken: false, notice: {
+			reason: "secret.unknown", card: { conversation: "local", seq: 3 },
+		} });
+		show(async () => ({ taken: true, agent: "Mint", give }));
+		await screen.findByLabelText(t("team.secret.value"));
+		type("team.secret.visibleLabel", "Publishing");
+		type("team.secret.value", crypto.randomUUID());
+		press("team.secret.give");
+		expect(await screen.findByText(t("team.secret.checkMessage"))).toBeTruthy();
+		expect(screen.getByRole("button", { name: t("work.side.files.goToMessage") })).toBeTruthy();
+	});
+
 	it("clears on cancel and rechecks the target on the next opening", async () => {
 		const prepare = vi.fn().mockResolvedValueOnce({ taken: true, agent: "Mint", give: vi.fn() })
 			.mockResolvedValueOnce({ taken: false, notice: { reason: "secret.target_unavailable" } });

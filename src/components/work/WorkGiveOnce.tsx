@@ -70,7 +70,7 @@ function GiveOnceDialog({ check, close, refresh }: {
 				<DialogHeader>
 					<DialogTitle>{t("team.secret.sendFirst")}</DialogTitle>
 					<DialogDescription className="break-words">
-						{preview?.taken ? t("team.secret.onceFor", { agent: preview.agent }) : preview ? (
+						{card ? t("team.secret.checkMessage") : preview?.taken ? t("team.secret.onceFor", { agent: preview.agent }) : preview ? (
 							<TeamNoticeText notice={preview.notice} />
 						) : t("common.loading")}
 					</DialogDescription>

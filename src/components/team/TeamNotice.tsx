@@ -1,7 +1,8 @@
+import { useOptionalTeamChannels } from "@/components/team/TeamChannelsContext";
 import { CircleCheck, TriangleAlert } from "lucide-react";
 import { t, tAround } from "@/lib/i18n";
 import type { TeamNotice } from "@/lib/team/teamModel";
-import { NOTICE_LINKS, noticeKey, noticeSaysDone } from "@/lib/team/teamNotices";
+import { NOTICE_LINKS, noticeDestination, noticeKey, noticeSaysDone } from "@/lib/team/teamNotices";
 import { momentLabel } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 
@@ -14,6 +15,7 @@ export function TeamNoticeText({
 	/** Opens a Settings page the notice names, where it can. */
 	onOpenPage?: (page: "mobile") => void;
 }) {
+	const destination = noticeDestination(useOptionalTeamChannels()?.snapshot.organizations);
 	const linked = onOpenPage && NOTICE_LINKS.get(notice.reason);
 	if (linked) {
 		// The page's name stays where the sentence puts it, in every language.
@@ -34,7 +36,7 @@ export function TeamNoticeText({
 	}
 	return (
 		<>
-			{t(noticeKey(notice.reason), { count: notice.count ?? 0 })}
+			{t(noticeKey(notice.reason, destination), { count: notice.count ?? 0 })}
 			{notice.untilMs !== undefined && (
 				<span className="ml-1.5 text-[0.9em] tabular-nums">
 					{t("team.notDelivered.until", { time: momentLabel(notice.untilMs, Date.now()) })}

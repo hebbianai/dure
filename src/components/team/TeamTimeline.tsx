@@ -14,7 +14,7 @@ import { t } from "@/lib/i18n";
 import { askedMessagePlace } from "@/lib/team/askedMessage";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
 import type { ConversationKey } from "@/lib/team/teamModel";
-import { noticeKey } from "@/lib/team/teamNotices";
+import { noticeDestination, noticeKey } from "@/lib/team/teamNotices";
 import { dayLabel } from "@/lib/team/teamTime";
 import type { TimelineRow } from "@/lib/team/timelineRows";
 import { showToast } from "@/lib/toast";
@@ -87,6 +87,7 @@ export function TeamTimeline({
 	// "Today" becomes "Yesterday" at midnight without a new row.
 	const dayStart = useLocalDayTick();
 	const { snapshot, actions } = useTeamChannels();
+	const destination = noticeDestination(snapshot.organizations);
 	// The message the person asked to see (`goToMessage`). The timeline that
 	// can bring it takes the request and sees it through: a thread once the
 	// message is among its rows, a conversation once it holds messages. A
@@ -140,13 +141,13 @@ export function TeamTimeline({
 		void actions.showEarlier(conversation).then((outcome) => {
 			if (!current) return;
 			if (outcome.taken && outcome.came) setPagesRead((pages) => pages + 1);
-			else end(t(outcome.taken ? "team.message.notHere" : noticeKey(outcome.notice.reason)));
+			else end(t(outcome.taken ? "team.message.notHere" : noticeKey(outcome.notice.reason, destination)));
 		});
 		return () => {
 			current = false;
 		};
 		// `pagesRead`: the page that came is followed by the one before it.
-	}, [wanted, place, pagesRead, actions, conversation]);
+	}, [wanted, place, pagesRead, actions, conversation, destination]);
 	// Earlier messages are read as the person scrolls up to the first row
 	// held: a page for each row they reach as the first, so a page that
 	// leaves them there is followed by the one before it, and one that
@@ -161,11 +162,11 @@ export function TeamTimeline({
 		void actions.showEarlier(conversation).then((outcome) => {
 			clearTimeout(slow);
 			setReadingEarlier(false);
-			if (!outcome.taken) showToast(t(noticeKey(outcome.notice.reason)));
+			if (!outcome.taken) showToast(t(noticeKey(outcome.notice.reason, destination)));
 		});
 		// Away from the start before then: nothing is said of it.
 		return () => clearTimeout(slow);
-	}, [startShown, earlier, actions, conversation]);
+	}, [startShown, earlier, actions, conversation, destination]);
 	// Its own effect: taking the request above ends that one, and would end
 	// this timer with it.
 	useEffect(() => {

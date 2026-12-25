@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	agentDisplayState,
 	noticeKey,
+	noticeDestination,
 	noticeSaysDone,
 	settle,
 	draftWarnings,
@@ -56,6 +57,13 @@ describe("notice tables", () => {
 			expect(notDeliveredKey(name)).toBe("team.notDelivered.other");
 			expect(noticeKey(name)).toBe("team.notice.notDone");
 		}
+	});
+
+	it("names this computer only for its own personal backend", () => {
+		const own = { personal: true, id: "home", granted: [] };
+		expect(noticeKey("unavailable", noticeDestination([own]))).toBe("team.notice.localUnavailable");
+		expect(noticeKey("unavailable", noticeDestination([{ ...own, server: "Work" }]))).toBe("team.notice.unavailable");
+		expect(noticeKey("unavailable", noticeDestination([{ ...own, personal: false }]))).toBe("team.notice.unavailable");
 	});
 
 	it("names the server, not this computer, for what a server could not do", () => {

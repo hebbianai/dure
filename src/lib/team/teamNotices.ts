@@ -164,7 +164,14 @@ export const NOTICE_LINKS: ReadonlyMap<
 	],
 ]);
 
-export function noticeKey(reason: string): string {
+/** Work scopes each personal conversation to its own backend. */
+export function noticeDestination(organizations?: TeamChannelsSnapshot["organizations"]) {
+	const only = organizations?.length === 1 ? organizations[0] : undefined;
+	return only?.personal && only.server === undefined ? "local" : "host";
+}
+
+export function noticeKey(reason: string, destination: ReturnType<typeof noticeDestination> = "host"): string {
+	if (reason === UNAVAILABLE && destination === "local") return "team.notice.localUnavailable";
 	return NOTICE.get(reason) ?? "team.notice.notDone";
 }
 
