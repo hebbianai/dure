@@ -2,6 +2,7 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { untilTime } from "@/components/team/SecretLifetime";
 import { SecretCard, TeamAsk } from "@/components/team/TeamAsk";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { TeamDecidedCount, TeamDecisionsProvider } from "@/components/team/TeamDecisions";
@@ -422,8 +423,8 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 			snapshot: {
 				viewer,
 				organizations: [{ id: "o", name: "Me", personal: true, granted: [], ...(server ? { server } : {}) }],
-				conversations: new Map([["o", [{ key, conversation: { id: "dm-1", kind: "dm" } }]]]),
-				directory: new Map(),
+				conversations: new Map([["o", [{ key, conversation: { id: "dm-1", kind: "dm", parties: [viewer, "partner"] } }]]]),
+				directory: new Map([["partner", { name: "Mint" }]]),
 				messages: new Map([[key, [card, ...messages]]]),
 			},
 			actions: { answer, ...(secrets ? { secrets } : {}) },
@@ -496,6 +497,30 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		expect(await screen.findByText(t("team.secret.takenBack"))).toBeTruthy();
 		expect(screen.queryByText(t("team.secret.fromComputer"))).toBeNull();
 		expect(secrets?.takeBack).toHaveBeenCalledWith(key, 3);
+	});
+
+	it("keeps Take it back between uses and keeps the recorded commands afterwards", async () => {
+		let taken = false;
+		const until = Date.now() + 60_000;
+		const history = { uses: Array.from({ length: 32 }, (_, i) => ({ command: `deploy ${34 - i}`, atMs: 100_000 - i })), earlier: 2 };
+		showsSecret(message(3, viewer), [], () => [], undefined, "once", {
+			sent: async () => ({ label: "publish", held: { ...held(taken ? "taken_back" : "held", until), timed: true }, history }),
+		});
+		await screen.findByText(t("team.secret.waitingUntil", { time: untilTime(until) }));
+		expect(screen.getAllByRole("listitem")).toHaveLength(32);
+		expect(screen.getByText(t("team.secret.earlierUses", { count: 2 }))).toBeTruthy();
+		taken = true;
+		fireEvent.click(button(t("team.secret.takeBack")));
+		await screen.findByText(t("team.secret.takenBack"));
+		expect(screen.getByText("deploy 34")).toBeTruthy();
+		expect(screen.queryByText(t("team.secret.takeBack"))).toBeNull();
+	});
+
+	it("names the other party on a stopped offer", async () => {
+		showsSecret(message(3, viewer), [], () => [], undefined, "once", {
+			sent: async () => ({ label: "publish", held: { ...held("stopped"), timed: true }, history: { uses: [], earlier: 0 } }),
+		});
+		await screen.findByText(t("team.secret.stopped", { label: "publish", agent: "Mint" }));
 	});
 
 	it("shows the command only on the released card", async () => {

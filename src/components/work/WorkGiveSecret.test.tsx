@@ -2,8 +2,9 @@
 
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { untilTime } from "@/components/team/SecretLifetime";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { WorkGiveOnce } from "@/components/work/WorkGiveOnce";
+import { WorkGiveSecret } from "@/components/work/WorkGiveSecret";
 import { t } from "@/lib/i18n";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import type { TeamOutcome } from "@/lib/team/teamModel";
@@ -14,13 +15,13 @@ const press = (key: string) => fireEvent.click(screen.getByRole("button", { name
 const field = (key: string) => screen.getByLabelText(t(key)) as HTMLInputElement;
 const type = (key: string, value: string) => fireEvent.change(field(key), { target: { value } });
 
-function show(prepare: Parameters<typeof WorkGiveOnce>[0]["prepare"]) {
+function show(prepare: Parameters<typeof WorkGiveSecret>[0]["prepare"]) {
 	const post = vi.fn();
 	const refresh = vi.fn();
 	render(
 		<TooltipProvider>
 			<form onSubmit={post}>
-				<WorkGiveOnce prepare={prepare} refresh={refresh} />
+				<WorkGiveSecret prepare={prepare} refresh={refresh} />
 			</form>
 		</TooltipProvider>,
 	);
@@ -67,6 +68,30 @@ describe("giving a value before the agent asks", () => {
 		finish({ taken: true });
 		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 		expect(refresh).toHaveBeenCalledOnce();
+	});
+
+	it("defaults to Once and puts the repeated use and exact deadline before the give", async () => {
+		const nowMs = new Date(2026, 0, 1, 9, 30).getTime();
+		const give = vi.fn().mockResolvedValue({ taken: true });
+		show(async () => ({ taken: true, agent: "Mint", clock: { nowMs, received: Date.now() }, give }));
+		const once = t("team.secret.onceFor", { agent: "Mint" });
+		await screen.findByText(once);
+		expect(screen.getByRole("radio", { name: t("team.secret.once") }).getAttribute("aria-checked")).toBe("true");
+		type("team.secret.visibleLabel", "Publishing");
+		type("team.secret.value", crypto.randomUUID());
+		fireEvent.click(screen.getByRole("radio", { name: t("team.secret.until") }));
+		expect(screen.queryByText(once)).toBeNull();
+		const picker = screen.getByDisplayValue("2026-01-01T10:30");
+		fireEvent.change(picker, { target: { value: "2026-01-09T11:10" } });
+		expect(screen.getByText(t("team.secret.invalidTime"))).toBeTruthy();
+		const submit = document.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+		expect(submit.disabled).toBe(true);
+		fireEvent.change(picker, { target: { value: "2026-01-02T11:10" } });
+		const at = new Date(2026, 0, 2, 11, 10).getTime();
+		expect(screen.getByText(t("team.secret.untilAny", { agent: "Mint", time: untilTime(at) }))).toBeTruthy();
+		expect(submit.textContent).toContain(t("team.secret.giveUntilThen"));
+		fireEvent.click(submit);
+		await waitFor(() => expect(give.mock.calls[0]?.[2]).toBe(at));
 	});
 
 	it("clears equal entries and a lost reply refreshes without a second send", async () => {

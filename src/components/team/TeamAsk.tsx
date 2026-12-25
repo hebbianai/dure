@@ -1,5 +1,6 @@
 import { Check } from "lucide-react";
 import { type ReactNode, useEffect, useId, useReducer, useState } from "react";
+import { useNowTick } from "@/components/spaces/useNowTick";
 import { SecretLifetime, untilTime } from "@/components/team/SecretLifetime";
 import { SecretForm } from "@/components/team/SecretForm";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
@@ -28,6 +29,7 @@ import {
 import {
 	type ConversationKey,
 	conversationOf,
+	dmPartner,
 	type TeamAnswerGiven,
 	type TeamAnswerValue,
 	type TeamAsk as TeamAskState,
@@ -249,6 +251,11 @@ function useHeldSecret(
 	offered: boolean,
 ) {
 	const [sent, setSent] = useState<SentSecret>();
+	// Uses add no message to the conversation. Refresh a waiting offer
+	// on the shared clock so the open card follows its history too.
+	const waiting = !!sent?.history && sent.held !== "none" && sent.held.state === "held";
+	const tick = useNowTick(waiting);
+	const refresh = waiting ? tick : undefined;
 	const [stale, setStale] = useState(false);
 	const [held, setHeld] = useState<TeamHeldSecret | "none">();
 	const [nowMs, setNowMs] = useState(() => Date.now());
@@ -277,7 +284,7 @@ function useHeldSecret(
 		return () => {
 			current = false;
 		};
-	}, [secrets, conversation, seq, heard, reads, offered]);
+	}, [secrets, conversation, seq, heard, reads, offered, refresh]);
 	const untilMs = held !== undefined && held !== "none" && held.state === "held" ? held.untilMs : undefined;
 	useEffect(() => {
 		if (untilMs === undefined) return;
@@ -361,7 +368,9 @@ export function SecretCard({
 	const [notice, setNotice] = useState<TeamNotice>();
 	const heard = snapshot.messages.get(conversation);
 	const { held, sent, stale, nowMs, readAgain } = useHeldSecret(secrets, conversation, message.seq, heard, !question);
-	const agent = snapshot.directory.get(message.author)?.name || message.author;
+	const direct = sent?.history && snapshot.conversations.get(organization)?.find((entry) => entry.key === conversation);
+	const agent = question ? snapshot.directory.get(message.author)?.name || message.author
+		: (direct && dmPartner(snapshot, direct.conversation)?.name) || t("team.agent.yours");
 	const here = secrets !== undefined && message.author !== snapshot.viewer;
 	if (!question && !sent) return children;
 	const view = question ? secretCardView(question.ask, question.settled, held, here, nowMs, secrets?.release)
@@ -376,6 +385,7 @@ export function SecretCard({
 			readAgain();
 		});
 	};
+	const label = response?.label ?? sent?.label;
 	const note = view.view in SECRET_NOTE ? SECRET_NOTE[view.view as keyof typeof SECRET_NOTE] : undefined;
 	return (
 		<div className="flex max-w-md flex-col gap-1.5">
@@ -408,7 +418,10 @@ export function SecretCard({
 			)}
 			{view.view === "held" && (
 				<div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-					<p className="m-0 text-muted-foreground">{stale ? t("team.secret.statusUnknown") : t(sent ? "team.secret.waitingOnce" : "team.secret.held", { time: held && held !== "none" && held.timed ? untilTime(view.untilMs) : clockTime(view.untilMs) })}</p>
+					<p className="m-0 text-muted-foreground">{stale ? t("team.secret.statusUnknown") : t(
+						sent?.history ? "team.secret.waitingUntil" : sent ? "team.secret.waitingOnce" : "team.secret.held",
+						{ time: held && held !== "none" && held.timed ? untilTime(view.untilMs) : clockTime(view.untilMs) },
+					)}</p>
 					<Button
 						type="button"
 						size="xs"
@@ -422,15 +435,28 @@ export function SecretCard({
 					</Button>
 				</div>
 			)}
-			{view.view === "stopped" && response && (
+			{view.view === "stopped" && label !== undefined && (
 				<p className="m-0 text-muted-foreground" ref={whenShown(() => secrets?.told?.(conversation, message.seq))}>
-					{t("team.secret.stopped", { agent, label: response.label })}
+					{t("team.secret.stopped", { agent, label })}
 				</p>
 			)}
 			{note && (
 				<p className="m-0 text-muted-foreground">
 					{view.view === "released" && view.atMs !== undefined ? <ReleasedAt atMs={view.atMs} nowMs={nowMs} /> : t(note)}
 				</p>
+			)}
+			{sent?.history && sent.history.uses.length > 0 && (
+				<ol className="m-0 flex max-h-56 flex-col gap-2 overflow-y-auto p-0">
+					{sent.history.uses.map(({ atMs, command }, index) => (
+						<li key={index}>
+							<time className="tabular-nums" dateTime={new Date(atMs).toISOString()}>{untilTime(atMs)}</time>
+							<WithCode words="team.secret.askedBy" slot="command" code={command} />
+						</li>
+					))}
+				</ol>
+			)}
+			{sent?.history && sent.history.earlier > 0 && (
+				<p className="m-0 text-muted-foreground">{t("team.secret.earlierUses", { count: sent.history.earlier })}</p>
 			)}
 			{/* Why it can't be given here comes first, then what can be done. */}
 			{view.view === "elsewhere" && <GiveItOn computer={computer} />}

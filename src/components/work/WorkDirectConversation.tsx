@@ -43,7 +43,7 @@ import { useTellChatView } from "@/components/team/useTellChatView";
 import { IconButton } from "@/components/ui/icon-button";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
 import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
-import { WorkGiveOnce } from "@/components/work/WorkGiveOnce";
+import { WorkGiveSecret } from "@/components/work/WorkGiveSecret";
 import { partyAgentId } from "@/lib/work/conversationList";
 import { WorkAgentAsks } from "@/components/work/WorkAgentAsks";
 import { useWorkAgentStepsRow } from "@/components/work/WorkAgentSteps";
@@ -747,7 +747,7 @@ function DirectTimeline({
 							conversation={key}
 							granted={granted}
 							extraControl={offer && recipient && (
-								<WorkGiveOnce
+								<WorkGiveSecret
 									key={recipient}
 									prepare={() => offer(key, recipient)}
 									refresh={() => void actions.refreshMessages?.(key)}
