@@ -109,6 +109,7 @@ export const team: Record<string, string> = {
 	"team.secret.untilAny": "{agent} 可以在 {time} 前在任何命令中使用，次数不限。",
 	"team.secret.giveUntil": "提供至 {time}",
 	"team.secret.giveUntilThen": "提供至指定时间",
+	"team.secret.earlierUses.one": "未显示此前的 1 次使用记录。",
 	"team.secret.earlierUses": "未显示此前的 {count} 次使用记录。",
 	"team.secret.waitingUntil": "可在 {time} 前重复使用。",
 	"team.secret.untilFor": "{agent} 可以在 {time} 前为此命令使用一次。",

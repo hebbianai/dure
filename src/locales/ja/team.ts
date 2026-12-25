@@ -109,6 +109,7 @@ export const team: Record<string, string> = {
 	"team.secret.untilAny": "{agent} は {time} まで、どのコマンドでも何度でも使用できます。",
 	"team.secret.giveUntil": "{time} まで渡す",
 	"team.secret.giveUntilThen": "指定時刻まで渡す",
+	"team.secret.earlierUses.one": "それ以前の使用履歴 1 件は表示されません。",
 	"team.secret.earlierUses": "それ以前の使用履歴 {count} 件は表示されません。",
 	"team.secret.waitingUntil": "{time} まで何度でも使用できます。",
 	"team.secret.untilFor": "{agent} は {time} までこのコマンドで 1 回だけ使用できます。",

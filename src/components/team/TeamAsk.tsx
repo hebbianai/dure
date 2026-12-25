@@ -456,7 +456,8 @@ export function SecretCard({
 				</ol>
 			)}
 			{sent?.history && sent.history.earlier > 0 && (
-				<p className="m-0 text-muted-foreground">{t("team.secret.earlierUses", { count: sent.history.earlier })}</p>
+				<p className="m-0 text-muted-foreground">{sent.history.earlier === 1
+					? t("team.secret.earlierUses.one") : t("team.secret.earlierUses", { count: sent.history.earlier })}</p>
 			)}
 			{/* Why it can't be given here comes first, then what can be done. */}
 			{view.view === "elsewhere" && <GiveItOn computer={computer} />}

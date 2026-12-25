@@ -559,7 +559,8 @@ impl Secrets {
         if matching.next().is_some() {
             return Err("settled");
         }
-        let offered_command = if matches!(it.purpose, Purpose::Offered) {
+        let offered = matches!(it.purpose, Purpose::Offered);
+        if offered {
             if !send_first {
                 return Err("unsupported");
             }
@@ -570,16 +571,13 @@ impl Secrets {
             {
                 return Err("invalid_input");
             }
-            Some(run.command.clone())
-        } else {
-            None
-        };
+        }
         if matches!(it.state, Holding::Pending(_)) {
             return Ok(Claim::Waiting(
                 json!({ "conversation": it.conversation, "seq": it.seq, "same": true }),
             ));
         }
-        if offered_command.is_some() && it.deadline.is_some() {
+        if offered && it.deadline.is_some() {
             return Ok(Claim::TimedOffer {
                 message: it.message.clone(),
                 at_ms,
@@ -595,7 +593,7 @@ impl Secrets {
                 seq: it.seq,
             },
             message: it.message.clone(),
-            offered_command,
+            offered_command: offered.then(|| run.command.clone()),
             deadline: it.deadline,
             value,
             at_ms,
@@ -615,9 +613,9 @@ impl Secrets {
         let Holding::Ready(value) = &item.state else {
             return Err(refused("settled"));
         };
-        Ok(
-            json!({"schemaVersion":1,"value":value.text(),"card":{"conversation":item.conversation,"seq":item.seq}}),
-        )
+        Ok(json!({"schemaVersion":1,"value":value.text(),"card":{
+            "conversation":item.conversation,"seq":item.seq,"untilMs":item.until_ms()
+        }}))
     }
 
     pub(super) fn take_back(
@@ -948,7 +946,9 @@ pub(crate) async fn dispatch(
         Request {
             offer: Some(card), ..
         } if timed_offer || (send_first && !card.until) => offer::read(state, card).await,
-        Request { run: Some(run), .. } => run_command(state, peer, run, send_first).await,
+        Request { run: Some(run), .. } => {
+            run_command(state, peer, run, send_first, timed_offer).await
+        }
         Request {
             used: Some(used), ..
         } => {
@@ -1110,6 +1110,7 @@ async fn run_command(
     peer: Option<&Peer>,
     run: Run,
     send_first: bool,
+    timed_offer: bool,
 ) -> Result<Value, BackendDispatchError> {
     let started = Instant::now();
     let (agent, root) = the_agent(state, peer, &run.agent).await?;
@@ -1120,6 +1121,11 @@ async fn run_command(
         .claim(&run, &agent_ref, send_first)
         .map_err(refused)?
     {
+        // Older CLIs print the reason code verbatim and assume any
+        // release is the last. Refuse before recording a use.
+        Claim::TimedOffer { .. } if !timed_offer => {
+            return Err(refused("dure_cli_too_old_update_dure"));
+        }
         Claim::TimedOffer { message, at_ms } => {
             opened
                 .use_secret(message.clone(), at_ms, Some(run.command))

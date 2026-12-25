@@ -139,6 +139,24 @@ describe("dure secret run (#2843)", () => {
     expect(requests[0].body.run.label).toBe("deploy key");
   });
 
+  it("distinguishes repeated use from Once on the same backend", async () => {
+    const capabilities = ["team.personal_secret.v1", "agent_secret.release_once.v1", "agent_secret.send_first.v1", "agent_secret.send_first_until.v1"];
+    const untilMs = Date.UTC(2027, 0, 1);
+    for (const timed of [true, false]) {
+      const card = timed ? { ...CARD, untilMs } : CARD;
+      const { call, requests, output } = secretRun({ capabilities, answer: () => ({ result: { value: VALUE.toString(), card } }) });
+      expect(await call(["run", "KEY=deploy key", "./deploy.sh"])).toBe(0);
+      expect(requests).toHaveLength(1);
+      expect(requests[0].requiredCapabilities).toEqual(capabilities);
+      expect(output.stderr.includes("new approval")).toBe(!timed);
+      expect(output.stderr.includes(`until ${new Date(untilMs).toISOString()}, and it can end sooner`)).toBe(timed);
+    }
+    const older = secretRun({ answer: refusal("team_refused", "dure_cli_too_old_update_dure") });
+    expect(await older.call(["run", "KEY=deploy key", "./deploy.sh"])).toBe(1);
+    expect(older.output.stderr).toContain("Update Dure");
+    expect(older.runs).toHaveLength(0);
+  });
+
   it.each([0, 3, 127])("uses one release without a success receipt on exit %i", async (exit) => {
     const capabilities = ["team.personal_secret.v1", "agent_secret.release_once.v1"];
     let bytes;

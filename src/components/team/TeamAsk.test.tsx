@@ -518,9 +518,10 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 
 	it("names the other party on a stopped offer", async () => {
 		showsSecret(message(3, viewer), [], () => [], undefined, "once", {
-			sent: async () => ({ label: "publish", held: { ...held("stopped"), timed: true }, history: { uses: [], earlier: 0 } }),
+			sent: async () => ({ label: "publish", held: { ...held("stopped"), timed: true }, history: { uses: [{ atMs: 900, command: "deploy" }], earlier: 1 } }),
 		});
 		await screen.findByText(t("team.secret.stopped", { label: "publish", agent: "Mint" }));
+		expect(screen.getByText(t("team.secret.earlierUses.one"))).toBeTruthy();
 	});
 
 	it("shows the command only on the released card", async () => {

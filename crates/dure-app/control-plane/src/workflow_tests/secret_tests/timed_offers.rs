@@ -44,15 +44,31 @@ async fn timed(state: &ServiceState) -> (Value, Value) {
 
 async fn release(state: &ServiceState, command: &str) -> bool {
     let request = run(LEAD, "NPM_TOKEN", command, "/work/site");
-    send(state, "use", request, Some(300))
-        .await
-        .is_ok_and(|answer| answer["value"] == MARKER)
+    personal_secret::dispatch(
+        state,
+        Some(&made_up(300)),
+        &request,
+        "use",
+        &[
+            personal_secret::SEND_FIRST.to_owned(),
+            personal_secret::RELEASE_ONCE.to_owned(),
+            personal_secret::SEND_FIRST_UNTIL.to_owned(),
+        ],
+    )
+    .await
+    .is_ok_and(|answer| {
+        assert!(answer["card"]["untilMs"].is_i64());
+        answer["value"] == MARKER
+    })
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn concurrent_uses_share_one_history_and_keep_the_latest_32() {
     let (_root, state) = setup().await;
     let (read, _) = timed(&state).await;
+    let old = send(&state, "old-cli", lead_run(), Some(300)).await;
+    assert!(old.is_err());
+    assert_eq!(reason(old).1, "dure_cli_too_old_update_dure");
     assert!(!release(&state, MARKER).await);
     assert_eq!(desktop(&state, &read).await["offer"]["uses"], json!([]));
     let (a, b) = tokio::join!(release(&state, "first"), release(&state, "second"));

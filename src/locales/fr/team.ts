@@ -109,6 +109,7 @@ export const team: Record<string, string> = {
 	"team.secret.untilAny": "{agent} peut l’utiliser dans toute commande autant de fois qu’il le souhaite jusqu’au {time}.",
 	"team.secret.giveUntil": "Donner jusqu’au {time}",
 	"team.secret.giveUntilThen": "Donner jusque-là",
+	"team.secret.earlierUses.one": "1 utilisation précédente n’est pas affichée.",
 	"team.secret.earlierUses": "{count} utilisations précédentes ne sont pas affichées.",
 	"team.secret.waitingUntil": "Réutilisable jusqu’au {time}.",
 	"team.secret.untilFor": "{agent} peut l’utiliser une fois pour cette commande jusqu’au {time}.",
