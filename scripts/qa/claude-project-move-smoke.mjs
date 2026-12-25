@@ -95,8 +95,11 @@ try {
     const named = commandLine(made.pid).includes(conversation);
     const error = await refused("a copy runs", "agent_project_move_background_session");
     // The command as the refusal gives it, in another shell.
-    const [, claude, rest] = /run (\S+ claude) (stop [\w-]+|agents --json --all)/.exec(error.message) ?? assert.fail(error.message);
+    const [, claude, rest] = /(?:run|with) (\S+ claude) (stop [\w-]+|agents --json --all)/.exec(error.message) ?? assert.fail(error.message);
     assert.equal(rest, named ? `stop ${made.id}` : "agents --json --all", error.message);
+    // Its folder tells it apart in that list.
+    const folder = path.basename(made.cwd);
+    if (!named) assert.ok(folder === "old" && error.message.includes(`stop the one in "${folder}" with ${claude} stop <ID>,`), error.message);
     if (!kinds.has(named) && !named) {
       // Its record gone, as if a later Claude Code kept it elsewhere.
       fs.renameSync(roster, `${roster}.kept`);

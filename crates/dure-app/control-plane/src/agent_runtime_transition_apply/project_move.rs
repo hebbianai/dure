@@ -509,6 +509,10 @@ pub(super) async fn preflight(
             environment,
             folder,
             conversation,
+            agent_folder: std::path::Path::new(&movement.source_workspace.root_path)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_owned),
         }))
 }
 

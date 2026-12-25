@@ -121,6 +121,9 @@ pub(crate) struct Proof {
     /// The folder Claude keeps this account's sessions in.
     pub(super) folder: PathBuf,
     pub(super) conversation: String,
+    /// The name of the folder the Agent works in, by which a person knows its
+    /// sessions in Claude's list.
+    pub(super) agent_folder: Option<String>,
 }
 
 impl Proof {
@@ -165,8 +168,9 @@ impl Proof {
         recorded.proves(&background)
     }
 
-    /// With what a person's `claude stop` needs: the ID, and the folder of an
-    /// account that isn't Claude's default, where alone it finds the session.
+    /// With what a person's `claude stop` needs: the ID, or the folder to find
+    /// it by, and the folder of an account that isn't Claude's default, where
+    /// alone Claude finds the session.
     fn words(&self, refusal: Refusal) -> BackendDispatchError {
         let Refusal::Runs { stop_id } = refusal else {
             return VERSION_UNAVAILABLE.into();
@@ -176,6 +180,7 @@ impl Proof {
         let details: serde_json::Map<_, _> = [
             ("backgroundSessionId", stop_id),
             ("accountFolder", folder.map(ToString::to_string)),
+            ("agentFolder", self.agent_folder.clone()),
         ]
         .into_iter()
         .filter_map(|(name, value)| Some((name.to_owned(), value?.into())))

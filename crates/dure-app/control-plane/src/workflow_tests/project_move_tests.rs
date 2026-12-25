@@ -841,8 +841,17 @@ async fn a_claude_terminal_moves_only_when_no_background_session_runs_its_conver
                 let refused = answer.unwrap_err();
                 // `claude stop` finds the session only in the account's folder.
                 let folder = root.path().join("accounts/claude-move");
+                let agent = state
+                    .store
+                    .agent(&AgentIdV1::new("coordinator-1").unwrap())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let source = state.store.workspace(&agent.workspace_id).await.unwrap();
+                let works_in = source.unwrap().root_path;
                 let details = details.map(|mut details: serde_json::Value| {
                     details["accountFolder"] = json!(folder);
+                    details["agentFolder"] = json!(works_in.rsplit('/').next());
                     details
                 });
                 assert_eq!(

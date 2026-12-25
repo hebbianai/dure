@@ -812,7 +812,7 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.versionUnchecked":
 		"Dure n'a pas pu vérifier le Claude Code de cet agent ; rien n'a donc été déplacé. Réessayez dans un instant. Si cela échoue encore, passez l'agent en Chat, puis déplacez-le.",
 	"agents.projectMove.backgroundSession":
-		"Claude Code exécute encore cette conversation, ou une copie, en arrière-plan ; rien n'a donc été déplacé. Exécutez ceci dans un autre terminal, sur l'ordinateur de l'agent, pour trouver celle du dossier de l'agent. Relancez-le avec «\u00a0stop\u00a0» et son ID à la place de «\u00a0agents --json --all\u00a0», puis réessayez.",
+		"Claude Code exécute encore cette conversation, ou une copie, en arrière-plan ; rien n'a donc été déplacé. Dans un autre terminal, sur l'ordinateur de l'agent, listez ses sessions en arrière-plan, arrêtez celle de «\u00a0{folder}\u00a0», puis réessayez.",
 	"agents.projectMove.backgroundSessionStop":
 		"Claude Code exécute encore cette conversation, ou une copie, en arrière-plan ; rien n'a donc été déplacé. Exécutez ceci dans un autre terminal, sur l'ordinateur de l'agent, puis réessayez.",
 	"agents.projectMove.alreadyThere":

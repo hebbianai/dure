@@ -268,9 +268,9 @@ describe("agentProjectMoveFailure", () => {
 			const limit = code === "agent_project_move_provider_version_unsupported" && {
 				limit: true,
 			};
-			const message = t(key);
+			const message = t(key, { folder: "…" });
 			const command = code === "agent_project_move_background_session" && {
-				command: "claude agents --json --all",
+				commands: ["claude agents --json --all", "claude stop <ID>"],
 			};
 			expect(agentProjectMoveFailure({ code }, "prepare")).toEqual({
 				message,
@@ -301,6 +301,7 @@ describe("agentProjectMoveFailure", () => {
 			details: {
 				backgroundSessionId,
 				accountFolder: "/home/ada/accounts/claude-ada",
+				agentFolder: "my-project",
 				name: "private words",
 			},
 		});
@@ -308,16 +309,19 @@ describe("agentProjectMoveFailure", () => {
 		expect(crossed.details).toEqual({
 			backgroundSessionId: "1a2b3c4d",
 			accountFolder: "/home/ada/accounts/claude-ada",
+			agentFolder: "my-project",
 		});
 		const claude = "CLAUDE_CONFIG_DIR=/home/ada/accounts/claude-ada claude";
 		for (const cause of [refused("1a2b3c4d"), crossed])
 			expect(agentProjectMoveFailure(cause, "prepare")).toMatchObject({
 				message: t("agents.projectMove.backgroundSessionStop"),
-				command: `${claude} stop 1a2b3c4d`,
+				commands: [`${claude} stop 1a2b3c4d`],
 			});
 		expect(agentProjectMoveFailure(refused("a; b"), "prepare")).toMatchObject({
-			message: t("agents.projectMove.backgroundSession"),
-			command: `${claude} agents --json --all`,
+			message: t("agents.projectMove.backgroundSession", {
+				folder: "my-project",
+			}),
+			commands: [`${claude} agents --json --all`, `${claude} stop <ID>`],
 		});
 	});
 

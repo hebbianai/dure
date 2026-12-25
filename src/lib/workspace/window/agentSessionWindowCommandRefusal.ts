@@ -9,7 +9,8 @@ import { boundedNonEmptyString, isRecord } from "@/lib/payloadGuards";
  * check of an account's folder that a refused login failed beside it
  * (`reasonCheck`, #2662), or the one a change the backend already admitted
  * waits on (`pendingCheck`), or the background session a move is refused for
- * (`backgroundSessionId`, in the account's `accountFolder`, #3893).
+ * (`backgroundSessionId`, in the account's `accountFolder`, for an agent
+ * that works in `agentFolder`, #3893).
  * `submitted: false` says the refused step started nothing; `outcome` says
  * what the read after an error found of a change the backend admitted: still
  * driven, or not learnt in time. */
@@ -19,6 +20,7 @@ interface RefusalDetails {
 	pendingCheck?: string;
 	backgroundSessionId?: string;
 	accountFolder?: string;
+	agentFolder?: string;
 }
 
 const OUTCOMES: readonly unknown[] = [

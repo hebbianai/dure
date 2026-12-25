@@ -27,7 +27,8 @@ export type AgentProjectMoveRefusal = "already_there" | "project_not_registered"
   | "kind_unsupported" | "version_unsupported" | "version_unchecked" | "background_session" | "source_changing";
 export function agentProjectMoveRefusal(code: unknown): AgentProjectMoveRefusal | undefined;
 export function agentProjectMoveRefusalCodes(): string[];
-export interface MoveBackgroundDetails { backgroundSessionId?: string; accountFolder?: string }
-export function moveBackgroundDetails(details?: { backgroundSessionId?: unknown; accountFolder?: unknown }): MoveBackgroundDetails;
-export function moveBackgroundClaude(details?: { backgroundSessionId?: unknown; accountFolder?: unknown }): string;
+export interface MoveBackgroundDetails { backgroundSessionId?: string; accountFolder?: string; agentFolder?: string }
+type SentMoveBackgroundDetails = { [name in keyof MoveBackgroundDetails]?: unknown };
+export function moveBackgroundDetails(details?: SentMoveBackgroundDetails): MoveBackgroundDetails;
+export function moveBackgroundCommands(details?: SentMoveBackgroundDetails): string[];
 export function agentProjectMoveChange(plan: AgentProjectMovePlan): AgentRuntimeChange;

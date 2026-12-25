@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readAgentRuntimeChangeOutcome, underWayMessage } from "./agent-runtime-command.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { agentProjectMoveChange, agentProjectMoveRefusal, endsAgentProjectMovePlan, isAgentProjectMovePlan,
-  isAgentProjectMoveReceipt, moveBackgroundClaude, moveBackgroundDetails } from "./contracts/agent-project-move.mjs";
+  isAgentProjectMoveReceipt, moveBackgroundCommands, moveBackgroundDetails } from "./contracts/agent-project-move.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { runtimeRepairCommand } from "./managed-rehost-preview.mjs";
 import { namedMessage, runCommandLine, sentence, withAgentId } from "./run-reference.mjs";
@@ -35,17 +35,17 @@ const CANNOT_MOVE = {
     "moved. Try again in a moment. If it still can't, switch the agent to Chat, then move it.",
   // Not in the agent's own terminal: what is typed there while Claude shows
   // its agents stays unsent input, which holds the move back.
-  background_session: ({ claude, backgroundSessionId: id }) => "Claude Code still runs this conversation, or a copy of " +
-    "it, in the background, so nothing was stopped or moved. In another terminal on the agent's computer, run " +
-    `${id ? `${claude} stop ${id}` : `${claude} agents --json --all to find the one in the agent's folder and ${claude} stop with its ID`}, then ` +
-    "preview the move again.",
+  background_session: ({ commands: [first, stop], agentFolder }) => "Claude Code still runs this conversation, or a copy of " +
+    "it, in the background, so nothing was stopped or moved. In another terminal on the agent's computer, " +
+    `${stop ? `list its background sessions with ${first}, stop the one in ${agentFolder ? `"${agentFolder}"` : "the agent's folder"} with ${stop}`
+      : `run ${first}`}, then preview the move again.`,
   source_changing: ({ agentId }) => "The agent's session is changing, stopping, waiting to be resumed, or " +
     "being removed, so nothing was stopped or moved. See where it stands with dure runs show " +
     `${agentId}, then preview the move again.`,
 };
 const cannotMoveReason = (failure, move) =>
   CANNOT_MOVE[agentProjectMoveRefusal(failure.remoteCode ?? failure.code)]?.({ ...move,
-    ...moveBackgroundDetails(failure), claude: moveBackgroundClaude(failure) });
+    ...moveBackgroundDetails(failure), commands: moveBackgroundCommands(failure) });
 
 /** A new preview of the same move, the next step after an answer that ends
  * its plan or names why it can't be made. */

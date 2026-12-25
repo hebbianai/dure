@@ -5,7 +5,7 @@ import {
 	type AgentProjectMoveRefusal,
 	agentProjectMoveRefusal,
 	endsAgentProjectMovePlan,
-	moveBackgroundClaude,
+	moveBackgroundCommands,
 	moveBackgroundDetails,
 } from "../../../cli/lib/contracts/agent-project-move.mjs";
 
@@ -40,8 +40,9 @@ export interface AgentProjectMoveFailure {
 	/** No other destination or retry changes it: a limit of the Agent as it
 	 * is, not something that went wrong (#3893). */
 	readonly limit?: true;
-	/** What the message asks the person to run in a terminal (#3893). */
-	readonly command?: string;
+	/** A state the person ends by running these in a terminal, in order; not
+	 * something that went wrong either (#3893). */
+	readonly commands?: readonly string[];
 }
 
 /** A move step's error, from the backend or across the window bridge, by
@@ -69,6 +70,7 @@ export function agentProjectMoveFailure(
 						pendingCheck?: unknown;
 						backgroundSessionId?: unknown;
 						accountFolder?: unknown;
+						agentFolder?: unknown;
 					};
 				})
 			: {};
@@ -82,20 +84,15 @@ export function agentProjectMoveFailure(
 			? "source_changing"
 			: agentProjectMoveRefusal(code);
 	if (cannot === "background_session") {
-		const claude = moveBackgroundClaude(fields.details);
-		const { backgroundSessionId: session } = moveBackgroundDetails(
+		const { backgroundSessionId, agentFolder } = moveBackgroundDetails(
 			fields.details,
 		);
 		return {
-			message: t(
-				session
-					? "agents.projectMove.backgroundSessionStop"
-					: CANNOT_MOVE[cannot],
-			),
+			message: backgroundSessionId
+				? t("agents.projectMove.backgroundSessionStop")
+				: t(CANNOT_MOVE[cannot], { folder: agentFolder ?? "…" }),
 			startOver,
-			command: session
-				? `${claude} stop ${session}`
-				: `${claude} agents --json --all`,
+			commands: moveBackgroundCommands(fields.details),
 		};
 	}
 	if (cannot)

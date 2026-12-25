@@ -812,7 +812,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.projectMove.versionUnchecked":
 		"Dure couldn't check this agent's Claude Code, so nothing was moved. Try again in a moment. If it still can't, switch the agent to Chat, then move it.",
 	"agents.projectMove.backgroundSession":
-		"Claude Code still runs this conversation, or a copy of it, in the background, so nothing was moved. Run this in another terminal on the agent's computer to find the one in the agent's folder. Run it again with “stop” and its ID in place of “agents --json --all”, then try again.",
+		"Claude Code still runs this conversation, or a copy of it, in the background, so nothing was moved. In another terminal on the agent's computer, list its background sessions, stop the one in “{folder}”, then try again.",
 	"agents.projectMove.backgroundSessionStop":
 		"Claude Code still runs this conversation, or a copy of it, in the background, so nothing was moved. Run this in another terminal on the agent's computer, then try again.",
 	"agents.projectMove.alreadyThere":

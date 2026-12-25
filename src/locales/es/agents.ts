@@ -813,7 +813,7 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.versionUnchecked":
 		"Dure no pudo comprobar el Claude Code de este agente, así que no se movió nada. Inténtalo de nuevo en un momento. Si sigue sin poder, cambia el agente a Chat y luego muévelo.",
 	"agents.projectMove.backgroundSession":
-		"Claude Code sigue ejecutando esta conversación, o una copia, en segundo plano, así que no se movió nada. Ejecuta esto en otra terminal del ordenador del agente para encontrar la de la carpeta del agente. Ejecútalo de nuevo con «stop» y su ID en lugar de «agents --json --all» y vuelve a intentarlo.",
+		"Claude Code sigue ejecutando esta conversación, o una copia, en segundo plano, así que no se movió nada. En otra terminal del ordenador del agente, muestra sus sesiones en segundo plano, detén la de «{folder}» y vuelve a intentarlo.",
 	"agents.projectMove.backgroundSessionStop":
 		"Claude Code sigue ejecutando esta conversación, o una copia, en segundo plano, así que no se movió nada. Ejecuta esto en otra terminal del ordenador del agente y vuelve a intentarlo.",
 	"agents.projectMove.alreadyThere":

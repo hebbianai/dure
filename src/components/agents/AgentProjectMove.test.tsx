@@ -194,21 +194,31 @@ describe("a preview refused for the Claude Code version (#3893)", () => {
 		await waitFor(() => expect(f.preview).toHaveBeenCalledTimes(2));
 	});
 
-	it("puts the command that stops the background session on its own line to copy", async () => {
+	it.each([
+		["1a2b3c4d", "agents.projectMove.backgroundSessionStop", ["stop 1a2b3c4d"]],
+		[
+			undefined,
+			"agents.projectMove.backgroundSession",
+			["agents --json --all", "stop <ID>"],
+		],
+	])("states a background session (%s) as something to end, with its commands to copy", async (backgroundSessionId, words, commands) => {
 		await refusedPreview("agent_project_move_background_session", {
-			backgroundSessionId: "1a2b3c4d",
+			backgroundSessionId,
 			accountFolder: "/home/ada/accounts/claude-ada",
+			agentFolder: "my-project",
 		});
-		expect((await screen.findByRole("alert")).textContent).toBe(
-			t("agents.projectMove.backgroundSessionStop"),
+		expect((await screen.findByRole("status")).textContent).toBe(
+			t(words, { folder: "my-project" }),
 		);
-		const command =
-			"CLAUDE_CONFIG_DIR=/home/ada/accounts/claude-ada claude stop 1a2b3c4d";
-		expect(
-			screen.getByRole("button", {
-				name: t("onboarding.checklist.copyCommand", { command }),
-			}).textContent,
-		).toBe(command);
+		expect(screen.queryByRole("alert")).toBeNull();
+		for (const rest of commands) {
+			const command = `CLAUDE_CONFIG_DIR=/home/ada/accounts/claude-ada claude ${rest}`;
+			expect(
+				screen.getByRole("button", {
+					name: t("onboarding.checklist.copyCommand", { command }),
+				}).textContent,
+			).toBe(command);
+		}
 		expect(confirm().disabled).toBe(false);
 	});
 });

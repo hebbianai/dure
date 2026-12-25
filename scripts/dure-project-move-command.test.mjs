@@ -235,8 +235,8 @@ describe("conversation project move command", () => {
     agent_project_move_provider_version_unavailable: "Dure couldn't check this agent's Claude Code, so nothing " +
       "was stopped or moved. Try again in a moment. If it still can't, switch the agent to Chat, then move it.",
     agent_project_move_background_session: "Claude Code still runs this conversation, or a copy of it, in the " +
-      "background, so nothing was stopped or moved. In another terminal on the agent's computer, run claude agents --json --all to " +
-      "find the one in the agent's folder and claude stop with its ID, then preview the move again.",
+      "background, so nothing was stopped or moved. In another terminal on the agent's computer, list its background " +
+      "sessions with claude agents --json --all, stop the one in the agent's folder with claude stop <ID>, then preview the move again.",
     agent_project_move_source_unavailable: "The agent's session is changing, stopping, waiting to be resumed, or " +
       "being removed, so nothing was stopped or moved. See where it stands with dure runs show agent-1, then " +
       "preview the move again.",
@@ -245,14 +245,19 @@ describe("conversation project move command", () => {
     expect(Object.keys(CANNOT_MOVE).sort()).toEqual(agentProjectMoveRefusalCodes().sort());
   });
   it("names the background session to stop, only by what can stand in a command (#3893)", async () => {
-    const refusal = async (backgroundSessionId, accountFolder) => {
+    const refusal = async (backgroundSessionId, accountFolder, agentFolder) => {
       const f = fixture();
       f.requestBackend.mockRejectedValue(new BackendTransportError("backend_transport_remote_error", { details: {
-        code: "agent_project_move_background_session", backgroundSessionId, accountFolder } }));
+        code: "agent_project_move_background_session", backgroundSessionId, accountFolder, agentFolder } }));
       return (await collectAgentProjectMove(f)).error.message;
     };
     expect(await refusal("1a2b3c4d")).toContain("run claude stop 1a2b3c4d, then preview the move again.");
-    for (const id of ["", "-x", "a; b", "a\nb", 7]) expect(await refusal(id)).toContain("run claude agents --json --all");
+    for (const id of ["", "-x", "a; b", "a\nb", 7]) expect(await refusal(id)).toContain("with claude agents --json --all, stop");
+    // Its folder tells it apart in that list.
+    expect(await refusal(undefined, "/home/ada/a", "my project")).toContain("with CLAUDE_CONFIG_DIR=/home/ada/a claude agents " +
+      '--json --all, stop the one in "my project" with CLAUDE_CONFIG_DIR=/home/ada/a claude stop <ID>, then');
+    for (const folder of ["", "/a", "a\nb", 7])
+      expect(await refusal(undefined, undefined, folder)).toContain("stop the one in the agent's folder with");
     // Only the agent's own account folder has the session.
     expect(await refusal("1a2b3c4d", "/home/ada/.dure/accounts/claude-ada"))
       .toContain("run CLAUDE_CONFIG_DIR=/home/ada/.dure/accounts/claude-ada claude stop 1a2b3c4d, then");
