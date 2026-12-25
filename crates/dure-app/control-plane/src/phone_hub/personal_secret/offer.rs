@@ -1,4 +1,4 @@
-//! A person can give one command a value before the agent asks for it.
+//! A person can give an agent a value before the agent asks for it.
 //! Only the holder knows whether a value still exists.
 use super::*;
 use crate::team::Offered;
@@ -23,6 +23,16 @@ pub(super) struct SendFirst {
     target: Target,
     label: String,
     value: Secret,
+    pub(super) deadline_ms: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Read {
+    conversation: ResourceId,
+    seq: u64,
+    #[serde(default)]
+    pub(super) until: bool,
 }
 
 pub(super) fn declined(reason: SecretRefusal) -> Value {
@@ -121,6 +131,7 @@ pub(super) async fn give(
         target,
         label,
         value,
+        deadline_ms,
     } = give;
     if !valid(&label, value.text()) {
         return Ok(declined(SecretRefusal::InvalidInput));
@@ -150,6 +161,7 @@ pub(super) async fn give(
             id: submission_id("offer", request_id)?,
             label: label.clone(),
             source: protocol::Source::Computer {},
+            deadline_ms,
         },
     )
     .await?;
@@ -163,6 +175,7 @@ pub(super) async fn give(
                     seq,
                     target.agent_id.as_str(),
                     Some(&label),
+                    deadline_ms,
                     value.text(),
                 ) {
                     Repeat::Pending | Repeat::Gone => unknown(seq),
@@ -193,6 +206,7 @@ pub(super) struct Post {
     pub(super) id: ClientId,
     pub(super) label: String,
     pub(super) source: protocol::Source,
+    pub(super) deadline_ms: Option<i64>,
 }
 
 pub(super) async fn stage(
@@ -205,23 +219,28 @@ pub(super) async fn stage(
         id,
         label,
         source,
+        deadline_ms,
     }: Post,
 ) -> Result<Offered<Slot>, BackendDispatchError> {
     #[cfg(test)]
-    holder.pause_give().await;
+    holder.pause(|test| test.pause_give.take()).await;
     let reserve = holder.clone();
+    let record = waiting::recorder(opened);
     opened
         .offer_secret(
             home,
             agent,
             conversation,
             id.clone(),
-            label,
+            (label, deadline_ms),
             move |message, agent, label| {
                 let phone_name = match &source {
                     protocol::Source::Computer {} => None,
                     protocol::Source::Phone { name } => Some(name.clone()),
                 };
+                let deadline = deadline_ms
+                    .map(|at| waiting::Deadline::new(&reserve.0, at))
+                    .transpose()?;
                 let slot = reserve.reserve(Given {
                     message: message.id.clone(),
                     conversation: message.conversation.clone(),
@@ -231,8 +250,8 @@ pub(super) async fn stage(
                     source,
                     purpose: Purpose::Offered,
                     given_at_ms: 0,
-                    deadline: None,
-                    record_end: None,
+                    deadline,
+                    record_end: deadline.map(|_| record(message.id.clone())),
                     state: Holding::Pending(id),
                 })?;
                 Ok((slot, phone_name))
@@ -242,10 +261,7 @@ pub(super) async fn stage(
         .map_err(personal_error)
 }
 
-pub(super) async fn read(
-    state: &ServiceState,
-    card: CardRef,
-) -> Result<Value, BackendDispatchError> {
+pub(super) async fn read(state: &ServiceState, card: Read) -> Result<Value, BackendDispatchError> {
     let (opened, _) = opened(state, None).await?;
     let status = secrets(state)
         .0
@@ -264,16 +280,25 @@ pub(super) async fn read(
         .await
         .map_err(personal_error)?
         .ok_or_else(|| refused("not_a_card"))?;
-    let status = match record.used_at_ms {
-        Some(at) => Some(card_status(
-            card.seq,
-            message.created_at_ms,
-            Some((Ended::Used, at)),
-        )),
-        None => status,
+    let mut offer = json!({"label": record.label, "source": record.source});
+    let status = if let Some(wait) = record.wait {
+        if !card.until {
+            return Ok(json!({"schemaVersion":1,"cards":[]}));
+        }
+        offer["uses"] = json!(record.uses);
+        offer["earlier"] = json!(record.earlier);
+        timed_status(card.seq, message.created_at_ms, wait, status)
+    } else {
+        offer["command"] = json!(record.command);
+        match record.used_at_ms {
+            Some(at) => Some(card_status(
+                card.seq,
+                message.created_at_ms,
+                Some((Ended::Used, at)),
+            )),
+            None => status,
+        }
     };
-    let mut offer =
-        json!({"label": record.label, "source": record.source, "command": record.command});
     if let Some(name) = record.phone_name {
         offer["phoneName"] = json!(name);
     }

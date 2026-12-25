@@ -41,6 +41,14 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
     BodyCapability {
         operations: &["team.personal_secret"],
         applies: |body| {
+            body.pointer("/sendFirst/deadlineMs").is_some()
+                || body.pointer("/offer/until").is_some()
+        },
+        capability: "agent_secret.send_first_until.v1",
+    },
+    BodyCapability {
+        operations: &["team.personal_secret"],
+        applies: |body| {
             body.pointer("/give/deadlineMs").is_some()
                 || body.pointer("/held/until").is_some()
                 || body.get("notices").is_some()
@@ -408,6 +416,15 @@ mod tests {
     #[test]
     fn only_the_single_card_read_requires_release_once() {
         let operation = "team.personal_secret";
+        for body in [
+            serde_json::json!({"sendFirst":{"deadlineMs":7}}),
+            serde_json::json!({"offer":{"seq":1,"until":true}}),
+        ] {
+            assert_eq!(
+                super::operation_body_capability(operation, &body),
+                Some("agent_secret.send_first_until.v1")
+            );
+        }
         for key in ["preview", "sendFirst", "offer"] {
             assert_eq!(
                 super::operation_body_capability(operation, &serde_json::json!({(key):{}})),
@@ -599,6 +616,7 @@ mod tests {
             "agent_secret.release_once.v1",
             "agent_secret.send_first.v1",
             "agent_secret.until.v1",
+            "agent_secret.send_first_until.v1",
             super::CLOUD,
             super::CLOUD_ENVIRONMENTS,
             super::REMOTE_CLOUD,
