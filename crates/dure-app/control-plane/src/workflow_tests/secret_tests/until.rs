@@ -152,11 +152,14 @@ async fn a_week_old_notice_is_retired_even_if_the_clock_then_moves_back() {
     state.phone_hub.shutdown().await;
 }
 
-async fn workspace_db(state: &ServiceState) -> sqlx::SqlitePool {
+/// The store owns an exclusive connection while the workspace is open.
+async fn closed_workspace_db(state: &ServiceState) -> sqlx::SqlitePool {
     let (opened, _) = crate::phone_hub::personal_ops::opened(state, None)
         .await
         .unwrap();
     let file = opened.received.parent().unwrap().join("team.sqlite3");
+    drop(opened);
+    state.phone_hub.shutdown().await;
     let options = sqlx::sqlite::SqliteConnectOptions::new().filename(file);
     sqlx::SqlitePool::connect_with(options).await.unwrap()
 }
@@ -174,7 +177,7 @@ async fn a_bad_deadline_does_not_block_work_or_a_neighbouring_card() {
     for card in [&bad, &good] {
         request(&state, &answer(card, now + 3600000)).await.unwrap();
     }
-    let db = workspace_db(&state).await;
+    let db = closed_workspace_db(&state).await;
     let changed = sqlx::query(
         "UPDATE message SET secret_wait = '{}' WHERE conversation = ?1 AND secret_wait IS NOT NULL",
     )
@@ -202,17 +205,19 @@ async fn a_take_back_whose_write_failed_is_recovered_without_a_restart_notice() 
     request(&state, &answer(&card, now + 3600000))
         .await
         .unwrap();
-    let db = workspace_db(&state).await;
+    let db = closed_workspace_db(&state).await;
     sqlx::query("CREATE TRIGGER refuse_end BEFORE UPDATE OF secret_wait ON message BEGIN SELECT raise(ABORT, 'busy'); END")
         .execute(&db).await.unwrap();
+    db.close().await;
+    state.phone_hub.host(std::sync::Weak::new()).await.unwrap();
     let back = json!({"schemaVersion":1,"takeBack":{"conversation":card["conversation"],"seq":card["seq"]}});
     assert!(request(&state, &back).await.is_err());
+    let db = closed_workspace_db(&state).await;
     sqlx::query("DROP TRIGGER refuse_end")
         .execute(&db)
         .await
         .unwrap();
     db.close().await;
-    state.phone_hub.shutdown().await;
     state.phone_hub.host(std::sync::Weak::new()).await.unwrap();
     assert_eq!(notices(&state).await, json!([]));
     let state = restart(state).await;
