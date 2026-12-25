@@ -287,7 +287,7 @@ const BACKEND_ERROR_KIND: &str = "dure.backend.error";
 const SERVICE_DESCRIPTOR_SCHEMA_VERSION: u16 = 5;
 const CURRENT_SESSION_TARGET_REFERENCE: &str = "orchestration.current-session";
 const HMUX_RUNTIME_KIND_ID: &str = "runtime.hmux";
-const MAX_REQUEST_BYTES: u64 = 256 * 1024;
+const MAX_REQUEST_BYTES: u64 = dure_backend_client::MAX_REQUEST_BYTES as u64;
 const MAX_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_HMUX_OUTPUT_BYTES: usize = 256 * 1024;
 const MAX_HMUX_SESSION_OUTPUT_BYTES: usize = 1024 * 1024;
@@ -5108,6 +5108,63 @@ fn backend_request_response(
     response
 }
 
+/// Only the first request may carry a value. Read it into the guarded
+/// allocation without leaving a copy in the persistent reader. Keep any
+/// following requests on the socket for that reader.
+async fn first_line(stream: &mut UnixStream, line: &mut Vec<u8>) -> io::Result<usize> {
+    let mut peek = dure_backend_client::WipedBytes(vec![0; 8192]);
+    let limit = MAX_REQUEST_BYTES as usize + 1;
+    while line.len() < limit {
+        let size = peek.0.len().min(limit - line.len());
+        let n = stream
+            .async_io(tokio::io::Interest::READABLE, || {
+                // SAFETY: the stream holds the descriptor open, and size fits
+                // the writable slice for the duration of the nonblocking peek.
+                let got = unsafe {
+                    libc::recv(
+                        stream.as_raw_fd(),
+                        peek.0.as_mut_ptr().cast(),
+                        size,
+                        libc::MSG_PEEK | libc::MSG_DONTWAIT,
+                    )
+                };
+                usize::try_from(got).map_err(|_| io::Error::last_os_error())
+            })
+            .await?;
+        if n == 0 {
+            break;
+        }
+        let used = peek.0[..n]
+            .iter()
+            .position(|b| *b == b'\n')
+            .map_or(n, |i| i + 1);
+        let start = line.len();
+        line.resize(start + used, 0);
+        stream.read_exact(&mut line[start..]).await?;
+        if line.ends_with(b"\n") {
+            break;
+        }
+    }
+    Ok(line.len())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn the_first_line_leaves_the_following_request_on_the_stream() {
+    let (mut writer, mut reader) = UnixStream::pair().unwrap();
+    let line = "x".repeat(8192);
+    writer
+        .write_all(format!("{line}\nnext\n").as_bytes())
+        .await
+        .unwrap();
+    writer.shutdown().await.unwrap();
+    let mut first = Vec::with_capacity(MAX_REQUEST_BYTES as usize + 1);
+    assert_eq!(first_line(&mut reader, &mut first).await.unwrap(), 8193);
+    let mut next = String::new();
+    BufReader::new(reader).read_line(&mut next).await.unwrap();
+    assert_eq!(next, "next\n");
+}
+
 async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::Result<()> {
     if peer_uid(&stream)? != unsafe { libc::geteuid() } {
         return Ok(());
@@ -5130,9 +5187,11 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         } else {
             REQUEST_IO_TIMEOUT
         };
-        let read = {
+        let read = if persistent {
             let mut bounded = (&mut reader).take(MAX_REQUEST_BYTES + 1);
             timeout(read_timeout, bounded.read_until(b'\n', source)).await
+        } else {
+            timeout(read_timeout, first_line(reader.get_mut(), source)).await
         };
         match read {
             Err(_) | Ok(Ok(0)) => return Ok(()),

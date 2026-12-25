@@ -111,7 +111,9 @@ const SECRET_VALUE_BYTES = { fewest: 4, most: 4096 } as const;
 export function secretValueProblem(value: string): "lines" | "short" | "long" | "control" | undefined {
 	if (/[\r\n\u2028\u2029]/.test(value)) return "lines";
 	if (/\p{Cc}/u.test(value)) return "control";
-	const bytes = encoder.encode(value).length;
+	const encoded = encoder.encode(value);
+	const bytes = encoded.length;
+	encoded.fill(0);
 	if (bytes < SECRET_VALUE_BYTES.fewest) return "short";
 	if (bytes > SECRET_VALUE_BYTES.most) return "long";
 	return undefined;
