@@ -1,4 +1,5 @@
 import { unlistedTerminal } from "./agent-terminal.mjs";
+import { requestWithin } from "./backend-query-context.mjs";
 import { qualifiedAgentName } from "./client-registry.mjs";
 import { extractDraftGuard } from "./draft-guard-options.mjs";
 import { chooseLiveAgent } from "./live-agent-choice.mjs";
@@ -63,9 +64,11 @@ export async function runEnterCommand(args, { parseOptions, loadRegistry, send, 
   const [name] = opts.rest;
   if (!name) return fail("An agent name is required.");
   const registry = loadRegistry();
+  // The app's list can answer alone, so a busy backend doesn't hold the key up.
+  const lookup = requestWithin({ deadlineMs: 5_000 }, requestBackend);
   const retry = (agentId) => ["enter", agentId];
   const { agent, error: refused } = await chooseLiveAgent({ selector: name, registry, retry,
-    callerSessionId: environment.HMUX_SESSION_ID, backendOf: targetBackend, requestBackend });
+    callerSessionId: environment.HMUX_SESSION_ID, backendOf: targetBackend, requestBackend: lookup });
   if (refused) return fail(ambiguousSelectionText(refused));
   const enterSession = ({ sessionId, workspaceId }, notAgent) => sendExactSession(sessionId, "",
     { ...opts, windowLabel: undefined, enter: true, workspace: workspaceId, draftGuard: guard.draftGuard, notAgent });
@@ -77,7 +80,7 @@ export async function runEnterCommand(args, { parseOptions, loadRegistry, send, 
         successor: (found) => enterSession(found),
       }, { registry, opts, findSuccessor });
     } else {
-      const found = await unlistedTerminal(name, { registry, retry, resolveBackend: targetBackend, requestBackend });
+      const found = await unlistedTerminal(name, { registry, retry, resolveBackend: targetBackend, requestBackend: lookup });
       if (found.failure) return fail(found.failure.message);
       input = await enterSession(found.session, found.notAgent);
     }
