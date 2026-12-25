@@ -33,6 +33,7 @@ static NSString *characterProblem(NSString *text) {
 @property(nonatomic, strong) UIDatePicker *date;
 @property(nonatomic, strong) UILabel *repeated;
 @property(nonatomic, strong) UILabel *problem;
+@property(nonatomic, copy) NSString *pasteProblem;
 @property(nonatomic, strong) UIButton *give;
 @property(nonatomic, strong) UIView *cover;
 @end
@@ -208,20 +209,25 @@ static NSString *characterProblem(NSString *text) {
 }
 
 - (void)edited {
-    self.give.enabled = self.value.hasText && (!self.label || self.label.hasText);
+    NSString *text = self.value.text;
+    NSString *problem = nil;
+    if (text.length) {
+        problem = self.pasteProblem ?: characterProblem(text);
+        NSUInteger bytes = [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+        if (!problem && bytes < 4) problem = @"valueShort";
+        if (!problem && bytes > 4096) problem = @"valueLong";
+    } else {
+        self.pasteProblem = nil;
+    }
+    self.give.enabled = text.length && !problem && (!self.label || self.label.hasText);
     self.give.alpha = self.give.enabled ? 1 : 0.5;
-    self.problem.hidden = YES;
+    self.problem.hidden = !problem;
+    self.problem.text = problem ? self.sheet[@"words"][problem] : @"";
 }
 
 - (void)clear {
     self.value.text = @"";
     [self edited];
-}
-
-- (void)showProblem:(NSString *)key {
-    [self clear];
-    self.problem.text = self.sheet[@"words"][key];
-    self.problem.hidden = NO;
 }
 
 - (void)captureChanged:(NSNotification *)note {
@@ -233,7 +239,8 @@ static NSString *characterProblem(NSString *text) {
         [self.value resignFirstResponder];
         self.problem.text = self.sheet[@"words"][@"recording"];
     }
-    self.problem.hidden = !captured;
+    if (captured) self.problem.hidden = NO;
+    else [self edited];
     self.value.hidden = captured;
     self.give.hidden = captured;
 }
@@ -269,9 +276,14 @@ static NSString *characterProblem(NSString *text) {
 }
 
 - (BOOL)textField:(UITextField *)field shouldChangeCharactersInRange:(NSRange)range replacementString:(NSString *)text {
-    NSString *problem = field == self.value ? characterProblem(text) : nil;
-    if (problem) {
-        [self showProblem:problem];
+    if (field != self.value) return YES;
+    NSString *problem = characterProblem(text);
+    if (problem || self.pasteProblem) {
+        // A one-line field can silently join pasted lines. Block that whole
+        // entry, even if UIKit normalizes it, and replace it on the next edit.
+        self.pasteProblem = problem;
+        field.text = text;
+        [self edited];
         return NO;
     }
     return YES;
@@ -282,17 +294,13 @@ static NSString *characterProblem(NSString *text) {
     if (self.cover || self.value.hidden || !self.request || !self.give.enabled) return;
     uint8_t bytes[4096];
     CFStringRef text = CFBridgingRetain(self.value.text ?: @"");
-    NSString *problem = characterProblem((__bridge NSString *)text);
     CFIndex count = CFStringGetLength(text), length = 0;
     CFIndex converted = CFStringGetBytes(text, CFRangeMake(0, count), kCFStringEncodingUTF8,
         0, false, bytes, sizeof(bytes), &length);
     CFRelease(text);
     [self clear];
-    if (!problem && converted != count) problem = @"valueLong";
-    if (!problem && length < 4) problem = @"valueShort";
-    if (problem) {
+    if (converted != count || length < 4) {
         memset_s(bytes, sizeof(bytes), 0, sizeof(bytes));
-        [self showProblem:problem];
         return;
     }
     int64_t until = self.life.selectedSegmentIndex == 1 ? llround(self.date.date.timeIntervalSince1970 * 1000) : 0;

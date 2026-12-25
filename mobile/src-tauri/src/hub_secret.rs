@@ -72,7 +72,6 @@ pub struct Words {
     permission: String,
     full: String,
     settled: String,
-    invalid: String,
     command: String,
     folder: String,
 }

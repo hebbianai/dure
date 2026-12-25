@@ -11,6 +11,6 @@ export function sheetWords(t: (key: string) => string) {
 		valueShort: t("team.secret.valueShort"), valueLong: t("team.secret.valueLong"),
 		valueLines: t("team.secret.valueLines"), valueControl: t("team.secret.valueControl"),
 		permission: t("talk.secret.permission"), full: t("talk.secret.full"), settled: t("talk.secret.settled"),
-		invalid: t("talk.secret.invalid"), command: t("team.secret.as"), folder: t("team.secret.in"),
+		command: t("team.secret.as"), folder: t("team.secret.in"),
 	};
 }

@@ -129,7 +129,7 @@ class SecretSheet(
       val choices = if (preview.getBoolean("until")) lifetime() else null
       value = field(word("placeholder"), true)
       val problem = line("").apply { visibility = View.GONE }
-      val give = button(word("giveOnce")) { submit(problem) }.apply {
+      val give = button(word("giveOnce")) { submit() }.apply {
         setTextColor(Color.BLACK)
         setBackgroundColor(Color.rgb(230, 230, 230))
         filterTouchesWhenObscured = true
@@ -140,9 +140,12 @@ class SecretSheet(
         override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
         override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
         override fun afterTextChanged(s: Editable?) {
-          give.isEnabled = !value?.text.isNullOrEmpty() && label?.text?.isBlank() != true
+          val text = value?.text ?: return
+          val issue = valueProblem(text)
+          give.isEnabled = text.isNotEmpty() && issue == null && label?.text?.isBlank() != true
           give.alpha = if (give.isEnabled) 1f else 0.5f
-          problem.visibility = View.GONE
+          problem.text = issue?.let { word(it) }
+          problem.visibility = if (issue == null) View.GONE else View.VISIBLE
         }
       }
       value?.addTextChangedListener(edited)
@@ -202,29 +205,42 @@ class SecretSheet(
     }
   }
 
-  private fun submit(problem: TextView) {
+  // Count UTF-8 bytes directly in the editable field without copying it.
+  private fun valueProblem(text: CharSequence): String? {
+    if (text.isEmpty()) return null
+    var bytes = 0
+    var control = false
+    var i = 0
+    while (i < text.length) {
+      val c = Character.codePointAt(text, i)
+      if (c == 10 || c == 13 || c == 0x2028 || c == 0x2029) return "valueLines"
+      if (Character.isISOControl(c)) control = true
+      bytes += when {
+        c <= 0x7f -> 1
+        c <= 0x7ff -> 2
+        c <= 0xffff -> 3
+        else -> 4
+      }
+      i += Character.charCount(c)
+    }
+    return when {
+      control -> "valueControl"
+      bytes < 4 -> "valueShort"
+      bytes > 4096 -> "valueLong"
+      else -> null
+    }
+  }
+
+  private fun submit() {
     val text = value?.text ?: return
-    if (done || text.isEmpty() || label?.text?.isBlank() == true) return
+    if (done || text.isEmpty() || valueProblem(text) != null || label?.text?.isBlank() == true) return
     // Do not let an encoder grow its output and leave previous copies
     // behind. A too-long or malformed input is refused, never truncated.
     val encoded = ByteBuffer.allocate(4096)
     try {
       val result = Charsets.UTF_8.newEncoder().encode(CharBuffer.wrap(text), encoded, true)
       encoded.flip()
-      val issue = when {
-        text.any { it == '\r' || it == '\n' || it == '\u2028' || it == '\u2029' } -> "valueLines"
-        text.any { it.isISOControl() } -> "valueControl"
-        result.isOverflow -> "valueLong"
-        result.isError -> "invalid"
-        encoded.remaining() < 4 -> "valueShort"
-        else -> null
-      }
-      if (issue != null) {
-        text.clear()
-        problem.text = word(issue)
-        problem.visibility = View.VISIBLE
-        return
-      }
+      if (!result.isUnderflow || encoded.remaining() < 4) return
       val bytes = ByteArray(encoded.remaining())
       try {
         encoded.get(bytes)

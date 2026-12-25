@@ -97,20 +97,19 @@ static void checkStorage(void) {
     }
     [controller lifetime];
     if (refused) require(!controller.value && !controller.give);
-    else require(controller.value.secureTextEntry && !controller.value.hidden && !controller.give.enabled);
+    else require(controller.value.secureTextEntry && !controller.value.hidden &&
+        !controller.give.enabled && controller.problem.hidden);
     if ([state isEqual:@"storage"]) {
         [self checkEntry:controller];
     } else {
         if ([state isEqual:@"check"]) {
-            controller.request = 4;
-            controller.value.text = [NSUUID.UUID.UUIDString substringToIndex:2];
+            // A single placeholder dot takes three bytes. No test marker
+            // or credential is ever used for a design capture.
+            controller.value.text = @"•";
             [controller.value sendActionsForControlEvents:UIControlEventEditingChanged];
-            [controller submit];
-            require(!controller.value.hasText && !controller.give.enabled && !controller.problem.hidden);
+            require(controller.value.hasText && !controller.give.enabled && !controller.problem.hidden);
             require([controller.problem.text isEqual:words[@"valueShort"]]);
-            controller.request = 0;
         }
-        // Never capture input. The dots are a placeholder.
         if ([state isEqual:@"dots"]) controller.value.attributedPlaceholder =
             [[NSAttributedString alloc] initWithString:@"••••••••" attributes:@{NSForegroundColorAttributeName:UIColor.labelColor}];
         [controller.view layoutIfNeeded];
@@ -124,6 +123,7 @@ static void checkStorage(void) {
         }];
         NSString *name = [NSString stringWithFormat:@"%@-%@-%@.png", state, width, lang];
         require([png writeToFile:[dir stringByAppendingPathComponent:name] atomically:YES]);
+        [controller clear];
     }
     [controller willMoveToParentViewController:nil];
     [controller.view removeFromSuperview];
@@ -138,6 +138,13 @@ static void checkStorage(void) {
         @"valueShort":[sample substringToIndex:3],
     };
     controller.request = 4;
+    for (NSUInteger length = 0; length <= 4; ++length) {
+        controller.value.text = [sample substringToIndex:length];
+        [controller.value sendActionsForControlEvents:UIControlEventEditingChanged];
+        require(controller.give.enabled == (length == 4));
+        require(controller.problem.hidden == (length == 0 || length == 4));
+    }
+    [controller clear];
     for (NSString *reason in cases) {
         // The delegate sees a paste before a one-line field normalizes it.
         BOOL allow = [controller.value.delegate textField:controller.value
@@ -149,11 +156,13 @@ static void checkStorage(void) {
             controller.value.text = cases[reason];
             require([controller.value.text isEqual:cases[reason]]);
             [controller.value sendActionsForControlEvents:UIControlEventEditingChanged];
-            require(controller.give.enabled);
-            [controller submit];
         }
-        require(controller.request == 4 && !controller.value.hasText && !controller.give.enabled);
+        require(controller.request == 4 && controller.value.hasText && !controller.give.enabled);
         require(!controller.problem.hidden && [controller.problem.text isEqual:controller.sheet[@"words"][reason]]);
+        [controller submit];
+        require(controller.request == 4);
+        [controller clear];
+        require(!controller.give.enabled && controller.problem.hidden);
     }
     for (int event = 1; event <= 3; ++event) {
         report(-2 - event);
