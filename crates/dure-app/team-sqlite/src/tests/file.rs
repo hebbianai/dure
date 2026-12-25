@@ -895,3 +895,75 @@ async fn a_card_records_use_once_before_a_crash_and_forgets_it_on_delete() {
     );
     assert!(reopened.use_secret(id, NOW + 2).await.is_err());
 }
+
+#[tokio::test]
+async fn only_the_local_record_keeps_an_offer_and_its_single_release() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, conversation) = harbor_saying(&directory, &["card", "ordinary"]).await;
+    let key = conversation.clone();
+    let id = look(&store, move |facts| facts.message(&key, 1).unwrap().id)
+        .await
+        .unwrap();
+    assert!(store.secret_offer(id.clone()).await.unwrap().is_none());
+    assert!(
+        store
+            .release_offer(id.clone(), NOW, "publish".into())
+            .await
+            .is_err()
+    );
+    store.with(|org| {
+        org.connection.execute("UPDATE message SET secret_offer=json_object('source','computer','label','deploy') WHERE seq=1", []).unwrap();
+    }).await;
+    run(&store, mina(), edit(&conversation, 1))
+        .await
+        .unwrap()
+        .unwrap();
+    let key = conversation.clone();
+    let before = look(&store, move |facts| facts.message(&key, 1).unwrap())
+        .await
+        .unwrap();
+    store
+        .release_offer(id.clone(), NOW, "publish".into())
+        .await
+        .unwrap();
+    let copy = crashed(&directory);
+    store.close().await.unwrap();
+    let reopened = open(&copy, HARBOR).await.unwrap();
+    assert!(
+        reopened
+            .release_offer(id.clone(), NOW + 1, "again".into())
+            .await
+            .is_err()
+    );
+    let record = reopened.secret_offer(id.clone()).await.unwrap().unwrap();
+    assert_eq!(
+        record,
+        serde_json::json!({"source":"computer","label":"deploy","command":"publish","usedAtMs":NOW})
+    );
+    let key = conversation.clone();
+    let after = look(&reopened, move |facts| facts.message(&key, 1).unwrap())
+        .await
+        .unwrap();
+    let wire = serde_json::to_string(&after).unwrap();
+    assert_eq!(wire, serde_json::to_string(&before).unwrap());
+    assert!(
+        !["secret", "deploy", "publish"]
+            .iter()
+            .any(|word| wire.contains(word))
+    );
+    run(&reopened, mina(), delete(&conversation, 1))
+        .await
+        .unwrap()
+        .unwrap();
+    reopened
+        .with(|org| {
+            let count: i64 = org
+                .connection
+                .query_row("SELECT count(secret_offer) FROM message", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, 0);
+        })
+        .await;
+}

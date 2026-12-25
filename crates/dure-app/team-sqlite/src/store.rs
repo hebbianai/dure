@@ -341,6 +341,35 @@ impl TeamStore {
         .await
     }
 
+    /// The personal card's local record, deliberately outside Message.
+    pub async fn secret_offer(
+        &self,
+        message: ResourceId,
+    ) -> Result<Option<serde_json::Value>, StoreError> {
+        self.on_connection(move |connection| {
+            sql::SECRET_OFFER.one(connection, [message.as_str()], |row| {
+                row::decoded(row, "secret_offer")
+            })
+        })
+        .await
+    }
+
+    /// Spend an offer, recording what requested it in the same synced write.
+    pub async fn release_offer(
+        &self,
+        message: ResourceId,
+        at_ms: i64,
+        command: String,
+    ) -> Result<(), StoreError> {
+        self.on_connection(move |connection| {
+            sql::RELEASE_OFFER.write_one(
+                connection,
+                rusqlite::params![message.as_str(), at_ms, command],
+            )
+        })
+        .await
+    }
+
     /// The most recent local releases in this conversation, newest first.
     pub async fn used_secrets(
         &self,
