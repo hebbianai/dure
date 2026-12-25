@@ -98,9 +98,24 @@ pub(crate) struct HmuxSessionInspection {
     semantic_idle_age: SemanticIdleAge,
     #[serde(rename = "providerConversationIdentity")]
     pub(crate) provider_conversation_identity: Option<ProviderConversationIdentity>,
+    #[serde(default)]
+    provider_process: Option<ProviderProcess>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct ProviderProcess {
+    process_id: u32,
 }
 
 impl HmuxSessionInspection {
+    /// The process this session's Host runs the provider in, while it runs.
+    pub(crate) fn live_provider_process(&self) -> Option<u32> {
+        self.provider_process
+            .as_ref()
+            .filter(|_| !self.is_exited_exact())
+            .map(|process| process.process_id)
+    }
+
     /// Every public managed Host publishes its semantic idle age: the managed
     /// class implies `semantic_idle_observation_v1` (`IMPLIED_CAPABILITIES_V1`).
     pub(crate) fn semantic_idle_age(&self) -> Result<Duration, &'static str> {

@@ -9,8 +9,9 @@ use super::{configure, main_opened, MAIN_WINDOW_LABEL};
 
 pub(crate) type MockApp = tauri::App<MockRuntime>;
 
-/// The origin of the app's own pages: Windows serves them over http.
-const LOCAL_ORIGIN: &str = if cfg!(windows) {
+/// The origin of the app's own pages: Windows serves them over http. The app
+/// refuses a request from any other.
+pub(crate) const LOCAL_ORIGIN: &str = if cfg!(windows) {
     "http://tauri.localhost"
 } else {
     "tauri://localhost"

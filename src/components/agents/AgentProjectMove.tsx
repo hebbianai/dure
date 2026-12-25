@@ -1,5 +1,6 @@
 import { FolderInput } from "lucide-react";
 import { useRef, useState } from "react";
+import { CopyableCommand } from "@/components/common/CopyableCommand";
 import { DialogActionFooter } from "@/components/common/DialogActionFooter";
 import { Button } from "@/components/ui/button";
 import {
@@ -48,6 +49,7 @@ export function AgentProjectMove({
 		message: string;
 		underWay?: true;
 		limit?: true;
+		commands?: readonly string[];
 	}>();
 	const [attempted, setAttempted] = useState(false);
 	const [repairAvailable, setRepairAvailable] = useState(false);
@@ -115,6 +117,7 @@ export function AgentProjectMove({
 	const reason = attempted ? undefined : refused;
 	// A move already attempted keeps its own next steps.
 	const limited = !attempted && error?.limit === true;
+	const toRun = attempted ? undefined : error?.commands;
 	return (
 		<>
 			{/* A refused entry stays focusable, so the keyboard reaches its
@@ -247,16 +250,20 @@ export function AgentProjectMove({
 					)}
 					{/* A move the backend still drives waits, as a waiting account
 					    switch does, and one Dure couldn't learn of may have gone
-					    ahead: neither is an error (#2662), nor is a limit (#3893). */}
-					{error && (error.underWay || attempted || limited) ? (
+					    ahead: neither is an error (#2662), nor is a limit or a
+					    session the person can end (#3893). */}
+					{error && (error.underWay || attempted || limited || toRun) ? (
 						<p role="status" className="text-xs text-status-warn">
-							{error.underWay || limited
+							{error.underWay || limited || toRun
 								? error.message
 								: t("agents.projectMove.unconfirmed", { project: target })}
 						</p>
 					) : (
 						error && <ErrorText>{error.message}</ErrorText>
 					)}
+					{toRun?.map((command) => (
+						<CopyableCommand key={command} command={command} wrap />
+					))}
 					<DialogActionFooter
 						busy={busy}
 						disabled={

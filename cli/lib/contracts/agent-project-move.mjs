@@ -1,3 +1,5 @@
+import { quoteArgument } from "../dure-command-line.mjs";
+import { moveBackgroundDetails } from "./move-background-details.mjs";
 import { isDureDomainIdV1 } from "./protocol-identity.mjs";
 
 /** The backend owns admission. Desktop and CLI carry the same reviewed plan,
@@ -91,7 +93,20 @@ const MOVE_REFUSALS = new Map([
   ["conversation_project_move_unsupported", "kind_unsupported"],
   ["agent_project_move_provider_version_unsupported", "version_unsupported"],
   ["agent_project_move_provider_version_unavailable", "version_unchecked"],
+  ["agent_project_move_background_session", "background_session"],
   ["agent_project_move_source_unavailable", "source_changing"],
 ]);
 export const agentProjectMoveRefusal = (code) => MOVE_REFUSALS.get(code);
 export const agentProjectMoveRefusalCodes = () => [...MOVE_REFUSALS.keys()];
+
+export { moveBackgroundDetails };
+
+/** The commands that end that session, as a shell reaches the account's
+ * sessions with them: the one that stops it, or while its ID isn't known, the
+ * list to find it in and the stop with a place for the ID. */
+export const moveBackgroundCommands = (details) => {
+  const { accountFolder, backgroundSessionId } = moveBackgroundDetails(details);
+  const claude = accountFolder ? `CLAUDE_CONFIG_DIR=${quoteArgument(accountFolder)} claude` : "claude";
+  return backgroundSessionId ? [`${claude} stop ${backgroundSessionId}`]
+    : [`${claude} agents --json --all`, `${claude} stop <ID>`];
+};

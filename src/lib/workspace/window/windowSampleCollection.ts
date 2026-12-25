@@ -19,8 +19,15 @@ export interface WindowSampleCollectorBackend<
 	emitRequest(windowLabel: string, request: Request): Promise<void>;
 }
 
+/** A wait longer than this asks the windows that are still silent again, this
+ * often. */
+const ASK_AGAIN_MS = 1_000;
+
 /** Collect one on-demand sample from each live WebView without retaining a
- * second registry. Missing responders remain visible as absent map entries. */
+ * second registry. Missing responders remain visible as absent map entries.
+ * A long wait asks the silent windows again, because a window whose page was
+ * still loading heard none of the earlier requests, and no longer expects a
+ * window that was closed meanwhile. */
 export async function collectWindowSamples<
 	Sample extends { windowLabel: string },
 	Request extends WindowSampleRequest,
@@ -65,20 +72,49 @@ export async function collectWindowSamples<
 		samples.set(response.sample.windowLabel, response.sample);
 		if (pending.size === 0) finish?.();
 	});
+	const emit = (windowLabel: string) =>
+		backend.emitRequest(windowLabel, request(requestId, currentWindowLabel));
+	const gone = new Set<string>();
+	let collecting = true;
 	const timeout = globalThis.setTimeout(() => finish?.(), timeoutMs);
+	const again =
+		timeoutMs > ASK_AGAIN_MS
+			? globalThis.setInterval(() => {
+					void backend.listWindowLabels().then(
+						(listed) => {
+							if (!collecting) return;
+							const open = new Set(listed);
+							for (const label of [...pending]) {
+								if (open.has(label)) void emit(label).catch(() => undefined);
+								else {
+									pending.delete(label);
+									gone.add(label);
+								}
+							}
+							if (pending.size === 0) finish?.();
+						},
+						() => undefined,
+					);
+				}, ASK_AGAIN_MS)
+			: undefined;
 	try {
 		for (const windowLabel of [...pending]) {
-			void backend
-				.emitRequest(windowLabel, request(requestId, currentWindowLabel))
-				.catch(() => {
-					pending.delete(windowLabel);
-					if (pending.size === 0) finish?.();
-				});
+			void emit(windowLabel).catch(() => {
+				pending.delete(windowLabel);
+				if (pending.size === 0) finish?.();
+			});
 		}
 		await completed;
 	} finally {
+		collecting = false;
 		globalThis.clearTimeout(timeout);
+		globalThis.clearInterval(again);
 		unlisten();
 	}
-	return { expectedWindowLabels, samples };
+	return {
+		expectedWindowLabels: expectedWindowLabels.filter(
+			(label) => !gone.has(label),
+		),
+		samples,
+	};
 }

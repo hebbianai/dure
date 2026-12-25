@@ -53,6 +53,9 @@ impl Facts {
         self.is(0o040_000)
     }
 
+    /// Asked where a Host's conversations are read, which the Windows build
+    /// does not do.
+    #[cfg_attr(windows, allow(dead_code))]
     pub(crate) fn is_file(&self) -> bool {
         self.is(0o100_000)
     }
@@ -144,7 +147,9 @@ impl Files {
         })
     }
 
-    /// [`Self::names`] as paths, without those that are not UTF-8.
+    /// [`Self::names`] as paths, without those that are not UTF-8. For a
+    /// Host's conversations, which the Windows build does not read.
+    #[cfg_attr(windows, allow(dead_code))]
     pub(crate) fn readdir(&self, folder: &Path) -> Result<Vec<(PathBuf, Facts)>> {
         let named = |(name, facts)| Some((folder.join(String::from_utf8(name).ok()?), facts));
         Ok(self.names(folder)?.into_iter().filter_map(named).collect())
@@ -152,6 +157,8 @@ impl Files {
 
     /// Up to `most` bytes of a file, from the byte at `start`. They are asked
     /// for all at once, so that a distant server answers in one round trip.
+    /// For a Host's conversations, which the Windows build does not read.
+    #[cfg_attr(windows, allow(dead_code))]
     pub(crate) fn read(&self, path: &Path, start: u64, most: usize) -> Result<Vec<u8>> {
         const FOR_READING: [u8; 4] = 1_u32.to_be_bytes();
         const NO_FACTS: [u8; 4] = [0; 4];
