@@ -195,6 +195,9 @@ pub fn server_config(certificate: &HubCertificate) -> Result<Arc<ServerConfig>, 
             .with_safe_default_protocol_versions()?
             .with_no_client_auth()
             .with_single_cert(chain, key)?;
+    // Even a resumed connection must finish TLS before a phone may write.
+    // In particular a give must never be accepted as replayable early data.
+    assert_eq!(config.max_early_data_size, 0);
     Ok(Arc::new(config))
 }
 
