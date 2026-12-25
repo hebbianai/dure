@@ -336,6 +336,13 @@ function TimelineRow({
 			) : null;
 		}
 		case "lifecycle": {
+			// Nothing here needs the person: the message shows where it waits
+			// or runs, below this row.
+			if (projected.queuedAgain) {
+				return (
+					<CenteredNotice>{t("agents.chat.messageQueuedAgain")}</CenteredNotice>
+				);
+			}
 			const lifecycle = presentLifecycleRow(body.state, body.detail);
 			if (lifecycle.kind === "hidden") return null;
 			// A shared reason token reads as words; anything else stays verbatim

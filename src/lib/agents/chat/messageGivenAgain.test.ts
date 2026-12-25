@@ -63,19 +63,20 @@ const given = [
 	life(13, "turn_completed", "m1-queued"),
 ];
 
-/** What the transcript draws of a page, a word for each row outside a turn.
- * A queue's state rows draw nothing. */
+type Drawn = string | { turn: string; holds: string[] };
+
+/** What the transcript draws of a page, a word for each row outside a turn. */
 function drawn(
 	rows: readonly AgentTimelineRowV1[],
 	queued: readonly { clientMessageId: string }[] = [],
-) {
+): Drawn[] {
 	const words = (body: Body) =>
 		body.type === "message"
 			? body.markdown
 			: body.type === "lifecycle"
 				? body.state
 				: body.type;
-	return projectAgentChatTranscript(rows, queued).flatMap((block) => {
+	return projectAgentChatTranscript(rows, queued).flatMap((block): Drawn[] => {
 		if (block.kind === "turn")
 			return [
 				{
@@ -83,9 +84,11 @@ function drawn(
 					holds: block.rows.map(({ timeline }) => words(timeline.item.body)),
 				},
 			];
-		const { body } = block.row.timeline.item;
-		if (body.type === "queued_input") return [];
-		return [block.row.queuedAgain ? "queued again" : words(body)];
+		return [
+			block.row.queuedAgain
+				? "queued again"
+				: words(block.row.timeline.item.body),
+		];
 	});
 }
 
