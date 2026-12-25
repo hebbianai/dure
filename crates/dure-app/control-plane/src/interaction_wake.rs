@@ -808,6 +808,11 @@ async fn retry_queued_wake(
     state: &ServiceState,
     queued: &QueuedOrchestrationWakeV1,
 ) -> Result<(), BackendDispatchError> {
+    // At rest the change its Agent keeps goes first (#3902). A prompt held
+    // for the session that change ends follows the Agent to its new one.
+    if !crate::agent_runtime_at_rest::before_prompt(state, &queued.session).await {
+        return Ok(());
+    }
     let context = super::exact_orchestration_context(state, &queued.session).await?;
     // A rebound Dispatch addresses a successor endpoint; its own deliveries
     // carry their own wakes.

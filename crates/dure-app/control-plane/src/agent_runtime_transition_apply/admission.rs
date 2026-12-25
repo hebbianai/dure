@@ -20,6 +20,11 @@ pub(super) enum TargetActivation {
         scheduled_work_holds: bool,
         stop_background_work: bool,
     },
+    /// A change that waited for its Agent's rest applies itself (#3902).
+    /// Nobody asked just then, so it takes only a stable runtime whose
+    /// provider runs: never a stopped or sleeping Agent, never one whose
+    /// terminal exited, and never a change under way.
+    AtRest,
 }
 
 impl TargetActivation {
@@ -27,7 +32,7 @@ impl TargetActivation {
     /// source must leave a conversation to wake, unless a restart that
     /// wakes after its stop starts a native Agent never given a message.
     fn defers_target(self) -> bool {
-        !matches!(self, Self::Immediate | Self::Recovery)
+        !matches!(self, Self::Immediate | Self::Recovery | Self::AtRest)
     }
 
     fn wakes_after_stop(self) -> bool {
@@ -39,7 +44,9 @@ impl TargetActivation {
     /// stop and was not asked to wait for them. Never an idle hibernation.
     fn may_end_scheduled_prompts(self) -> bool {
         match self {
-            Self::Immediate | Self::Recovery => true,
+            // Prompts scheduled for later hold no change that waits for rest
+            // either: an Agent that loops would never get it.
+            Self::Immediate | Self::Recovery | Self::AtRest => true,
             Self::Deferred | Self::OnNextStart => false,
             Self::WakeAfterStop {
                 scheduled_work_holds,
@@ -154,8 +161,16 @@ pub(super) async fn load_or_admit_with_activation(
     idempotency_key: String,
     fingerprint: &str,
     activation: TargetActivation,
+    at_rest: &at_rest::AtRest,
 ) -> Result<AdmissionOutcome, crate::BackendDispatchError> {
     let mut observed = crate::agent_runtime_projection::read_locked(state, &body.agent_id).await?;
+    if activation == TargetActivation::AtRest
+        && !matches!(&observed,
+            crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable { authority, .. }
+                if matches!(**authority, AgentRuntimeBindingAuthorityV1::NativeCli { .. }))
+    {
+        return Err("agent_runtime_transition_conflict".into());
+    }
     if let Some(revision) = body.expected_journal_revision {
         return Ok(keep_current_login(state, body, observed, activation, revision).await?);
     }
@@ -295,6 +310,7 @@ pub(super) async fn load_or_admit_with_activation(
                     &transition,
                     operation_id,
                     idempotency_key,
+                    at_rest.mark(),
                 )
                 .await;
             }
@@ -303,6 +319,9 @@ pub(super) async fn load_or_admit_with_activation(
     };
     let mut converged_stable_successor = false;
     let mut restarts_fresh = false;
+    // The busy answer of a request that asked to wait for its Agent's rest
+    // (#3902), held until its target passed every check.
+    let mut kept_busy = None;
     let (
         source,
         source_authority,
@@ -430,7 +449,9 @@ pub(super) async fn load_or_admit_with_activation(
         let (source_authority, provider_conversation_ref, in_place) = match source_authority {
             AgentRuntimeBindingAuthorityV1::NativeCli { authority } if !source_already_stopped => {
                 let inspected = inspect_native_source(state, &source, &authority).await;
-                if replacing.is_some() && !running_terminal(&inspected) {
+                if (replacing.is_some() || activation == TargetActivation::AtRest)
+                    && !running_terminal(&inspected)
+                {
                     return Err("agent_runtime_transition_conflict".into());
                 }
                 let needs_publication = match &inspected {
@@ -484,9 +505,15 @@ pub(super) async fn load_or_admit_with_activation(
                 // work it left or unsent input, which its stop ends. A wakeup
                 // it had set may be lost; the new session is told
                 // (`successor_prompt`). The founder's rule (#2662).
+                // A change asked to wait for rest ends no work: one that
+                // stays on its account waits here too (#3902). The stop
+                // decides this again from the journal, by `moves_account`.
+                let stays_on_account = target_provider.is_none()
+                    && source.execution_profile.reference_id()
+                        == target_execution_profile.reference_id();
                 let at_limit = super::native::limit_change_goes_over(
                     &body.source_stop_policy,
-                    !activation.defers_target(),
+                    !activation.defers_target() && !(at_rest.never_ends_work() && stays_on_account),
                     &inspection,
                 );
                 let goes_at_limit = at_limit.is_some();
@@ -514,6 +541,7 @@ pub(super) async fn load_or_admit_with_activation(
                 // A turn that settled on a provider error (a usage limit, or one
                 // its reporter did not name) is a stop boundary too: nothing runs
                 // and the conversation resumes.
+                let mut busy = None;
                 if body.source_stop_policy.requires_idle()
                     && !goes_at_limit
                     && !inspection.is_exited_exact()
@@ -530,16 +558,51 @@ pub(super) async fn load_or_admit_with_activation(
                     } else {
                         None
                     };
-                    let Some((_, prompts)) = scheduled else {
-                        return Err(source_busy_refusal(
-                            state,
+                    match scheduled {
+                        Some((_, prompts)) => pending_scheduled_prompts = Some(prompts),
+                        None => {
+                            busy = Some(
+                                source_busy_refusal(
+                                    state,
+                                    &source,
+                                    &inspection,
+                                    provider_conversation_ref.as_option(),
+                                )
+                                .await,
+                            );
+                        }
+                    }
+                } else if at_rest.never_ends_work()
+                    && !goes_at_limit
+                    && inspection.is_settled_on_error()
+                {
+                    // A change asked to wait for rest ends no work (#3902). A
+                    // turn that settled on an error, its account's limit
+                    // included, tells the Host nothing of what it left, so the
+                    // session is a stop boundary whatever runs beside it. The
+                    // records say whether a shell or a subagent still does.
+                    busy = recorded_running_work(
+                        state,
+                        &source,
+                        &inspection,
+                        provider_conversation_ref.as_option(),
+                    )
+                    .await;
+                }
+                if let Some(refusal) = busy {
+                    if replacing.is_some()
+                        || !at_rest::waits_for(
+                            at_rest,
+                            &refusal,
                             &source,
-                            &inspection,
-                            provider_conversation_ref.as_option(),
+                            body.target_interaction_profile,
+                            target_provider.is_some(),
+                            &effective_permission,
                         )
-                        .await);
-                    };
-                    pending_scheduled_prompts = Some(prompts);
+                    {
+                        return Err(refusal);
+                    }
+                    kept_busy = Some(refusal);
                 }
                 // The Host reports what a turn left only after one that ended
                 // normally. Where it can't say, neither an idle hibernation
@@ -691,43 +754,69 @@ pub(super) async fn load_or_admit_with_activation(
         Some(provider) => (provider, AgentProviderConversationPlanV1::fresh()),
         None => (&source.provider_id, provider_conversation_ref.clone()),
     };
-    preflight_transition_target(
-        state,
-        &source,
-        target_provider_id,
-        &target_execution_profile,
-        AccountLookup::Registered,
-        &effective_launch,
-        kind,
-        source_already_stopped,
-        &target_conversation,
-    )
-    .await?;
-    account_conversations::admit(
-        state,
-        &source,
-        &target_execution_profile,
-        &target_conversation,
-        source_already_stopped,
-        body.share_conversations,
-    )
-    .await?;
-    // As a move's apply does (#2902): the launch also prepares the account
-    // folder, and a refusal there after admission left the change admitted,
-    // for recovery to finish by itself once the login worked (#2662). The
-    // refusal names the check a start names (#2733). A change in place starts
-    // nothing.
-    let prepared = if in_place {
-        None
-    } else {
-        Some(Box::new(
-            state
-                .credential_profiles
-                .prepare_for_launch_with_detail(target_provider_id, &target_execution_profile)
-                .await
-                .map_err(crate::BackendDispatchError::from)?,
-        ))
+    let target_checks = async {
+        preflight_transition_target(
+            state,
+            &source,
+            target_provider_id,
+            &target_execution_profile,
+            AccountLookup::Registered,
+            &effective_launch,
+            kind,
+            source_already_stopped,
+            &target_conversation,
+        )
+        .await?;
+        account_conversations::admit(
+            state,
+            &source,
+            &target_execution_profile,
+            &target_conversation,
+            source_already_stopped,
+            body.share_conversations,
+        )
+        .await?;
+        // As a move's apply does (#2902): the launch also prepares the
+        // account folder, and a refusal there after admission left the change
+        // admitted, for recovery to finish by itself once the login worked
+        // (#2662). The refusal names the check a start names (#2733). A
+        // change in place starts nothing.
+        Ok::<_, crate::BackendDispatchError>(if in_place {
+            None
+        } else {
+            Some(Box::new(
+                state
+                    .credential_profiles
+                    .prepare_for_launch_with_detail(target_provider_id, &target_execution_profile)
+                    .await?,
+            ))
+        })
     };
+    let prepared = match target_checks.await {
+        Ok(prepared) => prepared,
+        // Its source rests and its target can't be used: the change ends
+        // with why instead of trying again at every rest (#3902). A check
+        // that could not be made says nothing of the target.
+        Err(refused)
+            if activation == TargetActivation::AtRest && at_rest::refuses_target(&refused) =>
+        {
+            return Ok(AdmissionOutcome::TargetRefused(Box::new(refused)));
+        }
+        Err(refused) => return Err(refused),
+    };
+    // The person must not read "when it rests" for a change that could never
+    // apply, so the busy answer waited for the checks above (#3902).
+    if let Some(refusal) = kept_busy {
+        return Ok(AdmissionOutcome::Kept(Box::new(at_rest::KeptSource {
+            choice: dure_app::AgentRuntimeAtRestChoiceV1::between(
+                &source,
+                &target_execution_profile,
+                &effective_launch,
+            ),
+            source,
+            refusal,
+        })));
+    }
 
     crate::agent_runtime_checkout::ensure(state, &source, &source_authority).await?;
     let requested_at_ms = clock_at_least(
@@ -758,14 +847,24 @@ pub(super) async fn load_or_admit_with_activation(
         stopped_turn
     });
     if in_place {
-        return commit_in_place(state, &intent).await;
+        return commit_in_place(state, &intent, at_rest.mark()).await;
     }
     if let Some(current) = replacing {
-        return replacement::supersede(state, &current, intent, prepared).await;
+        return replacement::supersede(state, &current, intent, prepared, at_rest.mark()).await;
     }
     let admitted = match activation {
-        TargetActivation::Immediate | TargetActivation::Recovery => {
-            state.store.admit_agent_runtime_transition(&intent).await
+        TargetActivation::Immediate | TargetActivation::Recovery | TargetActivation::AtRest => {
+            match at_rest.mark() {
+                Some(end) => {
+                    dure_app::AgentRuntimeAtRestStore::admit_agent_runtime_transition_ending_at_rest(
+                        &*state.store,
+                        &intent,
+                        end,
+                    )
+                    .await
+                }
+                None => state.store.admit_agent_runtime_transition(&intent).await,
+            }
         }
         TargetActivation::Deferred | TargetActivation::OnNextStart => {
             state
@@ -804,12 +903,25 @@ async fn takes_turn_settings(
 async fn commit_in_place(
     state: &ServiceState,
     intent: &AgentRuntimeTransitionIntentV1,
+    ends_at_rest: Option<&dure_app::AgentRuntimeAtRestEndV1>,
 ) -> Result<AdmissionOutcome, crate::BackendDispatchError> {
-    let committed = state
-        .store
-        .commit_agent_runtime_transition_in_place(intent)
-        .await
-        .map_err(store_error)?;
+    let committed = match ends_at_rest {
+        Some(end) => {
+            dure_app::AgentRuntimeAtRestStore::commit_agent_runtime_transition_in_place_ending_at_rest(
+                &*state.store,
+                intent,
+                end,
+            )
+            .await
+        }
+        None => {
+            state
+                .store
+                .commit_agent_runtime_transition_in_place(intent)
+                .await
+        }
+    }
+    .map_err(store_error)?;
     let target = committed
         .intent
         .target_selection_at(committed.updated_at_ms)
