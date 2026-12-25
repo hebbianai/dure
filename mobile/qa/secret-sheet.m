@@ -20,6 +20,7 @@ void dure_secret_finished(uint64_t request, const char *label, int64_t until, co
     if (request == 3) {
         require(!bytes && !n);
     } else {
+        require(request == 1 || request == 2);
         NSData *expected = [marker dataUsingEncoding:NSUTF8StringEncoding];
         require(n == expected.length && memcmp(expected.bytes, bytes, n) == 0);
         // Request 2 loses its receipt. The UI must already be empty.
@@ -138,10 +139,19 @@ static void checkStorage(void) {
     };
     controller.request = 4;
     for (NSString *reason in cases) {
-        controller.value.text = cases[reason];
-        [controller.value sendActionsForControlEvents:UIControlEventEditingChanged];
-        require(controller.give.enabled);
-        [controller submit];
+        // The delegate sees a paste before a one-line field normalizes it.
+        BOOL allow = [controller.value.delegate textField:controller.value
+            shouldChangeCharactersInRange:NSMakeRange(0, 0) replacementString:cases[reason]];
+        if ([reason isEqual:@"valueLines"] || [reason isEqual:@"valueControl"]) {
+            require(!allow);
+        } else {
+            require(allow);
+            controller.value.text = cases[reason];
+            require([controller.value.text isEqual:cases[reason]]);
+            [controller.value sendActionsForControlEvents:UIControlEventEditingChanged];
+            require(controller.give.enabled);
+            [controller submit];
+        }
         require(controller.request == 4 && !controller.value.hasText && !controller.give.enabled);
         require(!controller.problem.hidden && [controller.problem.text isEqual:controller.sheet[@"words"][reason]]);
     }
