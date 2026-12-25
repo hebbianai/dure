@@ -17,6 +17,7 @@ import {
 	registerDockview,
 	unregisterDockview,
 } from "@/lib/workspace/dock/dockRegistry";
+import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
 import { durableAppStorage, type useStore } from "@/store";
 import { managedAgentFixture } from "@/test/agentFixtures";
 import { subscribeAgentSessionWindowCommands } from "./agentSessionWindowCommand";
@@ -36,6 +37,14 @@ const context = vi.hoisted(() => ({
 	commands: [] as Array<{ step: string; transfer: { id: string } }>,
 	/** The windows that wait for an answer, the newest last. */
 	callers: [] as string[],
+	/** What a test adds to the time: the new window takes `mountTakes` to show
+	 * its Space. */
+	clock: 0,
+	mountTakes: 0,
+	/** The person closes the new window after it showed its Space. */
+	closedBeforeDraft: false,
+	/** How long each cross-window wait of a move was given. */
+	patience: [] as Array<{ wait: string; windowLabel?: string; ms?: number }>,
 	closed: vi.fn(),
 	drop: "",
 	afterStage: null as null | (() => void),
@@ -43,6 +52,7 @@ const context = vi.hoisted(() => ({
 	/** Reads of the store that still miss what the source saved. */
 	staleReads: 0,
 	open: vi.fn(),
+	closeWindow: vi.fn(),
 }));
 vi.mock("@/store", async (original) => {
 	const actual = await original<typeof import("@/store")>();
@@ -67,6 +77,7 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
 }));
 vi.mock("./windows", () => ({
 	openPopoutWindow: context.open,
+	closePopoutWindow: context.closeWindow,
 	initialDesktopId: () => null,
 	initialPopoutDesktopId: () => "source",
 }));
@@ -79,9 +90,34 @@ vi.mock("./mountedWorkspaceWindow", async (original) => ({
 	resolveReadyWorkspaceWindow: async (desktopId: string) => mountOf(desktopId),
 	resolveMountedWorkspaceWindow: async (desktopId: string) =>
 		mountOf(desktopId),
-	waitForMountedWorkspaceWindow: async (desktopId: string) =>
-		mountOf(desktopId),
+	waitForMountedWorkspaceWindow: async (
+		desktopId: string,
+		windowLabel: string,
+		waitMs?: number,
+	) => {
+		context.patience.push({ wait: "mount", windowLabel, ms: waitMs });
+		context.clock += context.mountTakes;
+		const reads = context.patience.filter((entry) => entry.wait === "mount");
+		if (context.closedBeforeDraft && reads.length > 1)
+			throw new PaneCommandError(
+				"pane_not_found",
+				"The destination workspace has no unique mounted window.",
+			);
+		return mountOf(desktopId);
+	},
 }));
+vi.mock("./mountedPaneWindow", async (original) => {
+	const actual = await original<typeof import("./mountedPaneWindow")>();
+	return {
+		...actual,
+		resolveMountedPaneWindow: (
+			...args: Parameters<typeof actual.resolveMountedPaneWindow>
+		) => {
+			context.patience.push({ wait: "owner", ms: args[3] });
+			return actual.resolveMountedPaneWindow(...args);
+		},
+	};
+});
 /** The window that shows a Space: the opened window shows its own, "main"
  * every other one. */
 function mountOf(desktopId: string) {
@@ -197,6 +233,10 @@ beforeEach(() => {
 	context.label = "main";
 	context.commands = [];
 	context.callers = [];
+	context.patience = [];
+	context.clock = 0;
+	context.mountTakes = 0;
+	context.closedBeforeDraft = false;
 	context.listeners.clear();
 	context.drop = "";
 	context.afterStage = null;
@@ -204,6 +244,7 @@ beforeEach(() => {
 	context.staleReads = 0;
 	movingPanels.clear();
 	context.closed.mockReset().mockResolvedValue(undefined);
+	context.closeWindow.mockReset().mockResolvedValue(undefined);
 	context.source.setState({
 		spaces: [{ id: "source", name: "Source" }],
 		activeSpaceId: "source",
@@ -290,6 +331,65 @@ it("popout transfers exact text/images through the actual command parser/runtime
 	expect(
 		context.destination.getState().chatDrafts[identity.agentId][key].text,
 	).toBe("새 창의 편집");
+	// The window this move opened gets half a minute in all: to load, and
+	// then for every window to say which panes it shows.
+	const rest = expect.any(Number);
+	expect(context.patience).toEqual([
+		{ wait: "mount", windowLabel: context.destinationLabel, ms: 30_000 },
+		{ wait: "owner", ms: rest },
+		// Read again last, before the draft is sent to it.
+		{ wait: "mount", windowLabel: context.destinationLabel, ms: rest },
+	]);
+	for (const { ms } of context.patience.slice(1)) {
+		expect(ms).toBeGreaterThan(20_000);
+		expect(ms).toBeLessThanOrEqual(30_000);
+	}
+});
+
+it("the time a new window took to show its Space comes off what the windows get to answer", async () => {
+	source();
+	const real = Date.now.bind(Date);
+	const now = vi
+		.spyOn(Date, "now")
+		.mockImplementation(() => real() + context.clock);
+	try {
+		context.mountTakes = 29_900;
+		expect(await popOutPanels("source", [panelId])).toBe(context.destinationId);
+	} finally {
+		now.mockRestore();
+	}
+	// Half a second, as for any open window: not thirty more.
+	expect(context.patience).toEqual([
+		{ wait: "mount", windowLabel: context.destinationLabel, ms: 30_000 },
+		{ wait: "owner", ms: 500 },
+		{ wait: "mount", windowLabel: context.destinationLabel, ms: 500 },
+	]);
+});
+
+it("a new window closed before the draft is sent ends the move with nothing left behind", async () => {
+	const api = source();
+	const before = context.source.getState().chatDrafts[identity.agentId];
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	try {
+		context.closedBeforeDraft = true;
+		expect(await popOutPanels("source", [panelId])).toBeNull();
+		expect(String(log.mock.calls[0]?.[0])).toContain("[pane popout:source]");
+	} finally {
+		log.mockRestore();
+	}
+	// Nothing was sent to the window that is gone, and nothing waits for it.
+	expect(context.commands).toEqual([]);
+	expect(context.source.getState().chatDraftMoves).toEqual({});
+	expect(context.source.getState().chatDrafts[identity.agentId]).toEqual(
+		before,
+	);
+	expect(api.getPanel(panelId)).toBeDefined();
+	expect(
+		context.source
+			.getState()
+			.spaces.some((space) => space.id === context.destinationId),
+	).toBe(false);
+	expect(context.closeWindow.mock.calls).toEqual([[context.destinationId]]);
 });
 
 it.each(["pane:opaque", "launcher:slot", "agent:old-owner"])(
@@ -614,6 +714,8 @@ it.each([panelId, "pane:opaque"])(
 			"stage",
 			"commit",
 		]);
+		// A window that is already open keeps the short limits.
+		expect(context.patience).toEqual([{ wait: "owner", ms: undefined }]);
 	},
 );
 
@@ -869,6 +971,11 @@ it.each(["stage", "all"])(
 					.getState()
 					.spaces.some((space) => space.id === context.destinationId),
 			).toBe(drop === "all");
+			// A move that leaves no Space closes the window it opened; one that
+			// still has a draft to recover keeps both.
+			expect(context.closeWindow.mock.calls).toEqual(
+				drop === "all" ? [] : [[context.destinationId]],
+			);
 		} finally {
 			await vi.advanceTimersByTimeAsync(240_001);
 			await pending;
