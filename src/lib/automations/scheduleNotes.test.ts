@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AutomationSchedule, ScheduleOccurrence } from "@/lib/automations/scheduleContract";
-import { readScheduleNotes, turnedOffBy } from "@/lib/automations/scheduleNotes";
+import { readScheduleNotes, turnedOffBy, turnsOff } from "@/lib/automations/scheduleNotes";
 import type { FolderQuestion } from "@/lib/ipc/dureFolderQuestions";
 import type { ScheduleSnapshot } from "@/lib/ipc/dureSchedule";
 
@@ -32,7 +32,9 @@ describe("what a schedule's row says beside whether it is on", () => {
 
 	it("was paused by the end of the agent it sends its prompt to (#3508)", () => {
 		const merged = run(130, "schedule_prompt_merged");
+		expect(turnsOff(merged)).toBeUndefined();
 		for (const gone of ["schedule_agent_ended", "schedule_agent_not_found"]) {
+			expect(turnsOff(run(100, gone))).toBe("agent_gone");
 			expect(turnedOffBy(schedule("a", false), [merged, run(100, gone)])).toBe("agent_gone");
 			expect(turnedOffBy(schedule("a", false, 200), [run(100, gone)])).toBeUndefined();
 		}

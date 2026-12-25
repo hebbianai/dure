@@ -55,6 +55,7 @@ export const automations: Record<string, string> = {
 	"automations.saveFirst": "実行前に設定を保存してください。",
 	"automations.name": "名前",
 	"automations.pause": "スケジュールを一時停止",
+	"automations.resume": "スケジュールを再開",
 	"automations.testRun": "実行",
 	"automations.reportReceived": "レポート受信済み",
 	"automations.awaitingDecision": "判断待ち",
@@ -245,4 +246,9 @@ export const automations: Record<string, string> = {
 	"automations.agentPrompt.answersThere": "エージェントは自身の会話で応答します。",
 	"automations.agentPrompt.waitsHelp":
 		"エージェントが受け取れるようになると、独立したターンとして送られます。このスケジュールのその後の指示はこれにまとめられます。",
+	"automations.agentPrompt.prompt": "指示",
+	"automations.agentPrompt.resumeAgent": "{name} を再開してから、このスケジュールを再開してください。",
+	"automations.agentPrompt.replace":
+		"このスケジュールの削除、または別のエージェント向けのスケジュールの作成をエージェントに依頼してください。",
+	"automations.agentPrompt.staysPaused": "スケジュールは一時停止のままです: エージェントが終了または削除されました。",
 };

@@ -1,5 +1,5 @@
 import { ArrowRight, Bot, Clock3, FileText } from "lucide-react";
-import { useScheduleAgentName } from "@/components/automations/useScheduleAgentName";
+import { useScheduleAgent } from "@/components/automations/useScheduleAgent";
 import { FormField } from "@/components/common/FormField";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -52,7 +52,7 @@ function SentPromptFields({
 				</dt>
 				<dd className="text-muted-foreground">{agentName}</dd>
 			</dl>
-			<FormField label={t("automations.prompt")}>
+			<FormField label={t("automations.agentPrompt.prompt")}>
 				<Textarea
 					className="min-h-32 text-xs"
 					value={draft.agentPrompt.prompt}
@@ -89,7 +89,10 @@ export function AutomationFlow({
 	disabled: boolean;
 	projects: ScheduleProject[];
 }) {
-	const agentName = useScheduleAgentName(draft.agentPrompt?.agentId, profileId);
+	const { name: agentName } = useScheduleAgent(
+		draft.agentPrompt?.agentId,
+		profileId,
+	);
 	const words = WORDS[draft.agentPrompt ? "sends" : "starts"];
 	const steps = [
 		{ id: "trigger", icon: Clock3, detail: draft.expression },

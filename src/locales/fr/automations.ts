@@ -56,6 +56,7 @@ export const automations: Record<string, string> = {
 	"automations.saveFirst": "Enregistrez la configuration avant de l’exécuter.",
 	"automations.name": "Nom",
 	"automations.pause": "Mettre en pause",
+	"automations.resume": "Reprendre",
 	"automations.testRun": "Exécuter",
 	"automations.reportReceived": "Rapport reçu",
 	"automations.awaitingDecision": "En attente de décision",
@@ -262,4 +263,11 @@ export const automations: Record<string, string> = {
 		"L’agent répond dans sa propre conversation.",
 	"automations.agentPrompt.waitsHelp":
 		"Envoyé comme un tour à part dès que l’agent peut le recevoir. Les envois suivants de cette planification y sont fusionnés.",
+	"automations.agentPrompt.prompt": "Instructions",
+	"automations.agentPrompt.resumeAgent":
+		"Reprenez {name}, puis reprenez cette planification.",
+	"automations.agentPrompt.replace":
+		"Demandez à un agent de supprimer cette planification ou d’en créer une pour un autre agent.",
+	"automations.agentPrompt.staysPaused":
+		"La planification reste en pause : son agent a été arrêté ou supprimé.",
 };

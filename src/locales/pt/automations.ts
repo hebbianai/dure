@@ -56,6 +56,7 @@ export const automations: Record<string, string> = {
 	"automations.saveFirst": "Salve a configuração antes de executar.",
 	"automations.name": "Nome",
 	"automations.pause": "Pausar agendamento",
+	"automations.resume": "Retomar agendamento",
 	"automations.testRun": "Executar",
 	"automations.reportReceived": "Relatório recebido",
 	"automations.awaitingDecision": "Aguardando decisão",
@@ -262,4 +263,11 @@ export const automations: Record<string, string> = {
 		"O agente responde na própria conversa.",
 	"automations.agentPrompt.waitsHelp":
 		"É enviado como um turno próprio quando o agente puder recebê-lo. Os envios seguintes deste agendamento são unidos a este.",
+	"automations.agentPrompt.prompt": "Instruções",
+	"automations.agentPrompt.resumeAgent":
+		"Retome {name} e depois retome este agendamento.",
+	"automations.agentPrompt.replace":
+		"Peça a um agente para remover este agendamento ou criar um para outro agente.",
+	"automations.agentPrompt.staysPaused":
+		"O agendamento continua em pausa: o agente foi encerrado ou removido.",
 };

@@ -56,6 +56,7 @@ export const automationsEnglishTranslations: Record<string, string> = {
 	"automations.saveFirst": "Save the configuration before running.",
 	"automations.name": "Name",
 	"automations.pause": "Pause schedule",
+	"automations.resume": "Resume schedule",
 	"automations.testRun": "Run",
 	"automations.reportReceived": "Report received",
 	"automations.awaitingDecision": "Awaiting decision",
@@ -256,4 +257,11 @@ export const automationsEnglishTranslations: Record<string, string> = {
 		"The agent answers in its own conversation.",
 	"automations.agentPrompt.waitsHelp":
 		"It is sent as a turn of its own once the agent can take it. Later prompts of this schedule are merged into it.",
+	"automations.agentPrompt.prompt": "Prompt",
+	"automations.agentPrompt.resumeAgent":
+		"Resume {name}, then resume this schedule.",
+	"automations.agentPrompt.replace":
+		"Ask an agent to remove this schedule, or to make one for another agent.",
+	"automations.agentPrompt.staysPaused":
+		"The schedule stays paused: its agent was ended or removed.",
 };

@@ -1,4 +1,4 @@
-import { useScheduleAgentName } from "@/components/automations/useScheduleAgentName";
+import { useScheduleAgent } from "@/components/automations/useScheduleAgent";
 import { FilePath } from "@/components/common/FilePath";
 import type { AutomationSchedule } from "@/lib/automations/scheduleContract";
 import type { ScheduleNote } from "@/lib/automations/scheduleNotes";
@@ -18,7 +18,10 @@ export function ScheduleStatus({
 	profileId: string;
 	note?: ScheduleNote;
 }) {
-	const agent = useScheduleAgentName(schedule.agentPrompt?.agentId, profileId);
+	const { name: agent } = useScheduleAgent(
+		schedule.agentPrompt?.agentId,
+		profileId,
+	);
 	if (note?.kind === "waits")
 		return (
 			<>

@@ -55,6 +55,7 @@ export const automations: Record<string, string> = {
 	"automations.saveFirst": "请先保存配置再运行。",
 	"automations.name": "名称",
 	"automations.pause": "暂停计划",
+	"automations.resume": "恢复计划",
 	"automations.testRun": "运行",
 	"automations.reportReceived": "已收到报告",
 	"automations.awaitingDecision": "等待决策",
@@ -230,4 +231,8 @@ export const automations: Record<string, string> = {
 	"automations.agentPrompt.waits.sessionEnded": "等待中：智能体的终端会话已结束",
 	"automations.agentPrompt.answersThere": "智能体在自己的对话中回复。",
 	"automations.agentPrompt.waitsHelp": "智能体可以接收时，会作为单独的一轮发送。此定时任务之后的指令会并入这一条。",
+	"automations.agentPrompt.prompt": "任务指令",
+	"automations.agentPrompt.resumeAgent": "先恢复 {name}，再恢复此定时任务。",
+	"automations.agentPrompt.replace": "请让智能体删除此定时任务，或为另一个智能体创建一个。",
+	"automations.agentPrompt.staysPaused": "定时任务保持暂停：其智能体已结束或被移除。",
 };

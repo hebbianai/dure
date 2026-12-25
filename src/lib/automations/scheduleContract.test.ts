@@ -8,10 +8,12 @@ import {
 	parseSchedule,
 	saysWhyNotStarted,
 	scheduleDraft,
+	scheduleErrorMessage,
 	withoutReport,
 	withScheduleInteractionPreference,
 } from "@/lib/automations/scheduleContract";
 import { t } from "@/lib/i18n";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 
 const schedule = {
 	schemaVersion: 1,
@@ -420,5 +422,21 @@ describe("a schedule that sends its prompt to an agent that exists (#3508)", () 
 		expect(withoutReport(notSent("schedule_prompt_merged"))).toBeUndefined();
 		expect(withoutReport(parseOccurrence(occurrence))).toBe(t("automations.noReport"));
 		expect(() => parsed({ agentId: "" })).toThrow();
+	});
+
+	it("says in words why it can't be turned on again while its agent is gone", () => {
+		const refused = (code: string) =>
+			new DureBackendRequestError(code, code, { kind: "contract" });
+		for (const code of ["schedule_agent_ended", "schedule_agent_not_found"])
+			expect(scheduleErrorMessage(refused(code))).toBe(
+				t("automations.agentPrompt.staysPaused"),
+			);
+		expect(scheduleErrorMessage(refused("schedule_revision_conflict"))).toBe(
+			t("automations.conflict"),
+		);
+		// Any other refusal keeps what the backend said.
+		expect(scheduleErrorMessage(refused("schedule_request_invalid"))).toBe(
+			"schedule_request_invalid",
+		);
 	});
 });

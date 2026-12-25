@@ -1,4 +1,4 @@
-import { Pause, Play, X } from "lucide-react";
+import { Clock3, Pause, Play, X } from "lucide-react";
 import { Alert } from "@/components/ui/alert";
 import { useEffect, useState } from "react";
 import {
@@ -7,6 +7,7 @@ import {
 } from "@/components/automations/AutomationFlow";
 import { AutomationRuns } from "@/components/automations/AutomationRuns";
 import { ScheduleStatus } from "@/components/automations/ScheduleStatus";
+import { useScheduleAgent } from "@/components/automations/useScheduleAgent";
 import {
 	readScheduleInteractionPreference,
 	useAutomationAction,
@@ -40,6 +41,13 @@ import type {
 	SchedulePutIntent,
 } from "@/lib/ipc/dureSchedule";
 
+/** What the person does about a schedule its agent's end turned off, by how
+ * that agent stands in this window. */
+const AGENT_GONE_STEP = {
+	resumable: "automations.agentPrompt.resumeAgent",
+	gone: "automations.agentPrompt.replace",
+} as const;
+
 export function AutomationEditor({
 	client,
 	authority,
@@ -69,6 +77,20 @@ export function AutomationEditor({
 	const [testRunKey, setTestRunKey] = useState<string>();
 	const [confirmClose, setConfirmClose] = useState(false);
 	const action = useAutomationAction();
+	const agent = useScheduleAgent(
+		saved.agentPrompt?.agentId,
+		authority.profileId,
+	);
+	// The note is of the schedule as the list read it.
+	const current = saved.revision === schedule.revision ? note : undefined;
+	// A schedule its agent's end turned off sends nothing until that agent
+	// runs again, so nothing here offers to run or resume it before that.
+	const gone =
+		current?.kind === "agent_gone" && agent.state !== "runs"
+			? agent.state
+			: undefined;
+	const goneReason =
+		gone && t("automations.pausedAgentGone", { name: agent.name ?? "" });
 	const dirty = JSON.stringify(draft) !== JSON.stringify(scheduleDraft(saved));
 	const locked = action.busy || action.retryable;
 	const valid = isScheduleDraftValid(draft);
@@ -172,7 +194,7 @@ export function AutomationEditor({
 						<ScheduleStatus
 							schedule={saved}
 							profileId={authority.profileId}
-							note={saved.revision === schedule.revision ? note : undefined}
+							note={current}
 						/>
 					</span>
 				</div>
@@ -221,6 +243,9 @@ export function AutomationEditor({
 							authority={authority}
 							scheduleId={saved.scheduleId}
 							initialSelection={testRunKey}
+							agentGoneStep={
+								gone && t(AGENT_GONE_STEP[gone], { name: agent.name ?? "" })
+							}
 						/>
 					)}
 				</div>
@@ -262,26 +287,25 @@ export function AutomationEditor({
 						/>
 					) : (
 						<div className="flex flex-wrap items-center gap-2">
-							{saved.enabled && (
-								<Button
-									size="sm"
-									variant="outline"
-									disabled={locked || dirty}
-									onClick={() =>
-										persist({ ...scheduleDraft(saved), enabled: false })
-									}
-								>
-									<Pause />
-									{t("automations.pause")}
-								</Button>
-							)}
+							<Button
+								size="sm"
+								variant="outline"
+								disabled={locked || dirty || gone !== undefined}
+								title={goneReason}
+								onClick={() =>
+									persist({ ...scheduleDraft(saved), enabled: !saved.enabled })
+								}
+							>
+								{saved.enabled ? <Pause /> : <Clock3 />}
+								{t(saved.enabled ? "automations.pause" : "automations.resume")}
+							</Button>
 							<div className="ml-auto flex items-center gap-2">
 								{pro && (
 									<Button
 										size="sm"
 										variant="outline"
-										disabled={dirty || locked}
-										title={t("automations.saveFirst")}
+										disabled={dirty || locked || gone !== undefined}
+										title={goneReason ?? t("automations.saveFirst")}
 										onClick={run}
 									>
 										<Play />

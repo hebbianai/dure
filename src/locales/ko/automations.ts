@@ -55,6 +55,7 @@ export const automations: Record<string, string> = {
 	"automations.saveFirst": "실행 전에 설정을 저장하세요.",
 	"automations.name": "이름",
 	"automations.pause": "예약 일시정지",
+	"automations.resume": "예약 재개",
 	"automations.testRun": "실행",
 	"automations.reportReceived": "보고서 수신",
 	"automations.awaitingDecision": "결정 대기",
@@ -244,4 +245,10 @@ export const automations: Record<string, string> = {
 	"automations.agentPrompt.answersThere": "에이전트는 자신의 대화에서 답합니다.",
 	"automations.agentPrompt.waitsHelp":
 		"에이전트가 받을 수 있게 되면 별도의 턴으로 전달됩니다. 이 예약의 이후 작업 지시는 여기에 합쳐집니다.",
+	"automations.agentPrompt.prompt": "작업 지시",
+	"automations.agentPrompt.resumeAgent": "{name} 에이전트를 재개한 다음 이 예약을 재개하세요.",
+	"automations.agentPrompt.replace":
+		"에이전트에게 이 예약을 삭제하거나 다른 에이전트용 예약을 만들어 달라고 요청하세요.",
+	"automations.agentPrompt.staysPaused":
+		"예약이 일시정지 상태로 유지됩니다. 에이전트가 종료되었거나 삭제되었습니다.",
 };

@@ -312,12 +312,20 @@ export function foldSkippedRuns(runs: readonly ScheduleOccurrence[]): ScheduleOc
 	return lines;
 }
 
+/** What a refused change says in words. */
+const REFUSALS: ReadonlyMap<string, string> = new Map([
+	["schedule_revision_conflict", "automations.conflict"],
+	// Turning it on again while its agent can't take a prompt.
+	[AGENT_ENDED, "automations.agentPrompt.staysPaused"],
+	[AGENT_NOT_FOUND, "automations.agentPrompt.staysPaused"],
+]);
+
 export function scheduleErrorMessage(error: unknown): string {
-	if (
-		error instanceof DureBackendRequestError &&
-		error.code === "schedule_revision_conflict"
-	)
-		return t("automations.conflict");
+	const refusal =
+		error instanceof DureBackendRequestError
+			? REFUSALS.get(error.code)
+			: undefined;
+	if (refusal) return t(refusal);
 	return error instanceof Error
 		? error.message
 		: t("automations.requestFailed");

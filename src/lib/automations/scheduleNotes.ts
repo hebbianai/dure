@@ -27,6 +27,13 @@ const TURNS_OFF: ReadonlyMap<string | undefined, TurnedOff> = new Map([
 	[AGENT_NOT_FOUND, "agent_gone"],
 ]);
 
+/** What the run's end turned its schedule off for, where it did. */
+export function turnsOff({
+	errorCode,
+}: Pick<ScheduleOccurrence, "errorCode">): TurnedOff | undefined {
+	return TURNS_OFF.get(errorCode);
+}
+
 /** What turned the schedule off, where one of its runs did. A later change to
  * it, such as pausing it by hand after resuming it, is newer than that run's
  * end. */
@@ -36,9 +43,9 @@ export function turnedOffBy(
 ): TurnedOff | undefined {
 	if (schedule.enabled) return undefined;
 	const last = runs.find(
-		(run) => TURNS_OFF.has(run.errorCode) && run.updatedAtMs >= schedule.updatedAtMs,
+		(run) => turnsOff(run) && run.updatedAtMs >= schedule.updatedAtMs,
 	);
-	return TURNS_OFF.get(last?.errorCode);
+	return last && turnsOff(last);
 }
 
 async function waiting({ authority }: ScheduleSnapshot): Promise<ScheduleNotes> {

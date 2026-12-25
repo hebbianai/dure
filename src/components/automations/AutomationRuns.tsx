@@ -12,6 +12,7 @@ import {
 	scheduleErrorMessage,
 	withoutReport,
 } from "@/lib/automations/scheduleContract";
+import { turnsOff } from "@/lib/automations/scheduleNotes";
 import { t } from "@/lib/i18n";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import type { ScheduleClient } from "@/lib/ipc/dureSchedule";
@@ -22,11 +23,15 @@ export function AutomationRuns({
 	authority,
 	scheduleId,
 	initialSelection,
+	agentGoneStep,
 }: {
 	client: ScheduleClient;
 	authority: DureBackendRouteAuthorityV1;
 	scheduleId: string;
 	initialSelection?: string;
+	/** What the person does next, while the schedule is off because its
+	 * agent was ended or removed: said under the run that turned it off. */
+	agentGoneStep?: string;
 }) {
 	const [runs, setRuns] = useState<ScheduleOccurrence[]>([]);
 	const [selected, setSelected] = useState(initialSelection);
@@ -53,6 +58,10 @@ export function AutomationRuns({
 	const missing =
 		report?.resultMarkdown === null
 			? withoutReport(report.occurrence)
+			: undefined;
+	const step =
+		report && turnsOff(report.occurrence) === "agent_gone"
+			? agentGoneStep
 			: undefined;
 	return (
 		<section
@@ -131,9 +140,9 @@ export function AutomationRuns({
 						{report.resultMarkdown !== null && (
 							<SafeMarkdown markdown={report.resultMarkdown} />
 						)}
-						{missing && (
+						{(missing ?? step) && (
 							<p className="text-xs leading-6 text-muted-foreground">
-								{missing}
+								{missing ?? step}
 							</p>
 						)}
 						{(report.occurrence.run || report.occurrence.runtime?.session) && (
