@@ -74,7 +74,8 @@ static void checkStorage(void) {
     NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents"];
     NSDictionary *asked = @{@"label":@"Example only", @"name":@"EXAMPLE", @"command":@"example check --folder ./project/preview --report summary", @"folder":@"/project/examples/preview"};
     UIViewController *parent = self.window.rootViewController;
-    report(-2);
+    static NSInteger rendered;
+    report(-(++rendered * 10));
     BOOL shortOffer = [state isEqual:@"once"] || [state isEqual:@"until"];
     BOOL offer = shortOffer || [state isEqual:@"invalid"] || [state isEqual:@"until-long"];
     BOOL invalid = [state hasPrefix:@"invalid"];
@@ -90,6 +91,7 @@ static void checkStorage(void) {
     controller.view.frame = CGRectMake(0, 0, width.doubleValue, width.intValue == 390 ? 844 : 568);
     [parent.view addSubview:controller.view];
     [controller didMoveToParentViewController:parent];
+    report(-(rendered * 10 + 1));
     [controller captureChanged:nil];
     UILabel *recipient = (UILabel *)controller.stack.arrangedSubviews[1];
     require([recipient.text isEqual:refused ? @"Work computer" : [agent stringByAppendingString:@" · Work computer"]]);
@@ -101,7 +103,8 @@ static void checkStorage(void) {
         require(controller.date.minimumDate.timeIntervalSince1970 == 1800000000);
         require(controller.date.maximumDate.timeIntervalSince1970 == 1800000000 + 7 * 86400);
     }
-    [controller lifetime];
+    if (!refused) [controller lifetime];
+    report(-(rendered * 10 + 2));
     if (refused) require(!controller.value && !controller.give);
     else require(controller.value.secureTextEntry && !controller.value.hidden &&
         !controller.give.enabled && controller.problem.hidden);
@@ -141,6 +144,7 @@ static void checkStorage(void) {
             require(controller.give.enabled == !invalid);
             [controller.view layoutIfNeeded];
         }
+        report(-(rendered * 10 + 3));
         UIView *last = controller.stack.arrangedSubviews.lastObject;
         CGRect button = [last convertRect:last.bounds toView:controller.view];
         UIScrollView *scroll = (UIScrollView *)controller.stack.superview;
@@ -163,6 +167,7 @@ static void checkStorage(void) {
             }];
             require([bottom writeToFile:[dir stringByAppendingPathComponent:[@"lower-" stringByAppendingString:name]] atomically:YES]);
         }
+        report(-(rendered * 10 + 4));
         [controller clear];
         if (offer) {
             [controller setCaptured:YES];
