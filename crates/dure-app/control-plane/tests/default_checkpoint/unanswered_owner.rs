@@ -58,8 +58,7 @@ fn an_owner_that_does_not_answer_keeps_its_place_against_another_installation() 
         String::from_utf8_lossy(&refused.stdout),
         String::from_utf8_lossy(&refused.stderr)
     );
-    let receipt: Value = serde_json::from_slice(&refused.stdout).unwrap();
-    assert_eq!(receipt["error"]["code"], "recovering");
+    assert!(waits_for_a_silent_owner(&refused), "{refused:?}");
     assert_eq!(
         fs::read(root.join("backend/control-plane.json")).unwrap(),
         recorded
