@@ -454,7 +454,7 @@ describe("remote managed create commit", () => {
 		);
 	});
 
-	it("starts a fork from its source conversation once, and never again after its receipt", async () => {
+	it("starts a fork from its source conversation, and a later start from the fork's own", async () => {
 		const fork = remoteAgent({
 			conversationId: undefined,
 			pendingCmd: "codex -C . fork source-conversation",
