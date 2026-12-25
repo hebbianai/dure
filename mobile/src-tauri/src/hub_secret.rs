@@ -98,6 +98,8 @@ pub enum Outcome {
         source: Source,
         #[serde(rename = "deadlineMs", skip_serializing_if = "Option::is_none")]
         deadline_ms: Option<i64>,
+        #[serde(rename = "nowMs", skip_serializing_if = "Option::is_none")]
+        now_ms: Option<i64>,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         repeated: bool,
     },
@@ -279,8 +281,10 @@ fn perform(
                             deadline_ms,
                             repeated,
                         },
+                    now_ms,
                     ..
                 } => Outcome::Held {
+                    now_ms: deadline_ms.map(|_| now_ms),
                     label,
                     source,
                     deadline_ms,

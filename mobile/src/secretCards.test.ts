@@ -193,6 +193,25 @@ describe("the phone's native entry", () => {
 		expect(host.textContent).not.toContain(t("talk.secret.review"));
 	});
 
+	it.each([true, false])("keeps the full local time together on a sent card, repeated %s", async (repeated) => {
+		const deadlineMs = 1800000000000;
+		invokeNative.mockResolvedValue({ result: "held", label: "Example", source: { kind: "computer" }, deadlineMs, repeated });
+		await open();
+		await sentRow();
+		const time = host.querySelector(".talk-question time")!;
+		expect(time.getAttribute("datetime")).toBe(new Date(deadlineMs).toISOString());
+		expect(time.parentElement?.textContent).toBe(t(repeated ? "team.secret.waitingUntil" : "team.secret.waitingOnce", { time: time.textContent! }));
+	});
+
+	it("rechecks an answer at the computer's deadline and retires take-back", async () => {
+		invokeNative.mockResolvedValueOnce({ result: "held", label: "Example", source: { kind: "computer" }, deadlineMs: 1800000000000, nowMs: 1799999999970 })
+			.mockResolvedValue({ result: "expired" });
+		await open("answered");
+		expect(host.textContent).toContain(t("team.secret.held", { time: host.querySelector(".talk-question time")!.textContent! }));
+		await vi.waitFor(() => expect(host.textContent).toContain(t("team.secret.expired")));
+		expect(host.textContent).not.toContain(t("team.secret.takeBack"));
+	});
+
 	it("shows the paired source and takes back with just the card identity", async () => {
 		const held: SecretResult = { result: "held", label: "Example", source: { kind: "phone", name: "Study phone" } };
 		invokeNative.mockResolvedValueOnce(held).mockResolvedValueOnce({ result: "taken_back" })

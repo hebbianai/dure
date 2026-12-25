@@ -1,5 +1,6 @@
 /** Only card identity, status and localized copy cross this boundary. The
  * native sheet itself gets the authoritative preview and submits the value. */
+import { formatMomentIn } from "@/lib/ui/clockMoment";
 import { secretSourceText } from "@/lib/team/askCard";
 import { type RecentListRow, type RecentSource, recentAgent, recentList } from "@/lib/team/recentConversations";
 import type { HubSessions, UnifiedRow } from "./allSessions";
@@ -8,6 +9,7 @@ import { element } from "./dom";
 import { OWN_BOX } from "./hostListing";
 import { currentLanguage, t } from "./i18n";
 import { invoke } from "./invokeCommand";
+import { acknowledgeEnd, foreground } from "./secretEnds";
 import { sheetWords } from "./secretWords";
 import { isServer } from "./personalPlaces";
 import type { RowMenuItem } from "./sessionRowMenu";
@@ -24,7 +26,7 @@ const reasons = {
 };
 
 export type SecretResult =
-	| { result: "held"; deadlineMs?: number; repeated?: boolean; label: string; source: { kind: "computer" } | { kind: "phone"; name: string } }
+	| { result: "held"; deadlineMs?: number; nowMs?: number; repeated?: boolean; label: string; source: { kind: "computer" } | { kind: "phone"; name: string } }
 	| { result: "stopped"; agent: string; label: string }
 	| { result: "expired" }
 	| { result: "accepted"; seq: number }
@@ -34,6 +36,7 @@ export type SecretResult =
 export interface SecretPort {
 	available(): boolean;
 	leave?(): void;
+	told?(seq: number): void;
 	inspect(seq: number): Promise<SecretResult>;
 	give(seq?: number): Promise<SecretResult>;
 	takeBack(seq: number): Promise<SecretResult>;
@@ -53,6 +56,9 @@ export function secretPort(talk: RecentListRow, hubs: () => readonly HubSessions
 		available() ? invoke("hub_secret", { id, input }) : Promise.resolve({ result: "refused", reason: "unsupported" });
 	return {
 		available,
+		told: (seq) => {
+			if (served()?.secretUntilV1) void acknowledgeEnd(id, { conversation, seq });
+		},
 		leave: () => { void invoke("hub_secret_leave").catch(() => {}); },
 		inspect: (seq) => send({ op: "inspect", conversation, agentId, seq, ...lifetime() }),
 		give: (seq) => send({ op: "give", conversation, agentId, seq, ...lifetime(), words: sheetWords(t, currentLanguage()) }),
@@ -80,9 +86,23 @@ interface Card {
 	root: HTMLElement;
 	open: boolean;
 	sent: boolean;
-	settled?: "takenBack" | "gone";
-	details?: { label: string; source: string };
+	settled?: "takenBack" | "gone" | "expired" | "stopped";
+	stopped?: string;
+	stopWatching?: () => void;
+	expiry?: number;
+	details?: { label: string; source: string; deadlineMs?: number; repeated?: boolean };
 	problem?: string;
+}
+
+function deadlineLine(at: number, sent: boolean, repeated?: boolean) {
+	const words = sent ? repeated ? "team.secret.waitingUntil" : "team.secret.waitingOnce" : "team.secret.held";
+	const [before, after] = t(words).split("{time}");
+	const line = element("p", "talk-question__note", before);
+	const time = element("time", undefined, formatMomentIn(currentLanguage(), "secretUntil", { dateStyle: "medium", timeStyle: "short" }, at));
+	time.dateTime = new Date(at).toISOString();
+	time.style.whiteSpace = "nowrap";
+	line.append(time, after ?? "");
+	return line;
 }
 
 /** Status belongs only to this open screen. No question or composer draft. */
@@ -146,7 +166,10 @@ export function createSecretCards(port: SecretPort, computer: string, refresh: (
 			card.problem = undefined;
 			// Another client may have answered first. Inspect the closed
 			// card on refresh to see whether its value can be taken back.
-			if (take) card.settled = answer.result === "taken_back" ? "takenBack" : "gone";
+			if (take) {
+				window.clearTimeout(card.expiry);
+				card.settled = answer.result === "taken_back" ? "takenBack" : "gone";
+			}
 			draw();
 		}
 		await refresh(seq);
@@ -176,8 +199,9 @@ export function createSecretCards(port: SecretPort, computer: string, refresh: (
 			} else if (card.sent) {
 				parts.push(element("p", "talk-question__value", t("talk.secret.value")));
 			}
-			if (settled) parts.push(element("p", "talk-question__note",
-				t(settled === "takenBack" ? "team.secret.takenBack" : "team.secret.gone")));
+			if (held && details?.deadlineMs) parts.push(deadlineLine(details.deadlineMs, card.sent, details.repeated));
+			if (settled) parts.push(element("p", "talk-question__note", card.stopped ??
+				t(settled === "expired" ? "team.secret.expired" : settled === "takenBack" ? "team.secret.takenBack" : "team.secret.gone")));
 			if (open || held) {
 				const button = element("button", "agent-chat__option talk-question__option",
 					t(held ? "team.secret.takeBack" : "talk.secret.review"));
@@ -194,6 +218,12 @@ export function createSecretCards(port: SecretPort, computer: string, refresh: (
 	function leave() {
 		if (previewing) port.leave?.();
 		previewing = false;
+		++revision;
+		for (const card of cards.values()) {
+			window.clearTimeout(card.expiry);
+			card.stopWatching?.();
+			card.stopWatching = undefined;
+		}
 	}
 
 	return {
@@ -213,15 +243,28 @@ export function createSecretCards(port: SecretPort, computer: string, refresh: (
 			// A limited number of phone connections can be held at once.
 			for (const [seq, card] of cards) {
 				if (disposed || revision !== current || !port.available()) return;
-				if ((only !== undefined && only !== seq) || card.open || card.settled || !card.root.isConnected) continue;
+				if ((only !== undefined && only !== seq) || card.open || !card.root.isConnected) continue;
+				if (card.settled) {
+					if (card.settled === "stopped" && !card.stopWatching) card.stopWatching = foreground(card.root, () => port.told?.(seq));
+					continue;
+				}
 				const answer = await port.inspect(seq).catch(() => undefined);
 				if (disposed || revision !== current || cards.get(seq) !== card) return;
+				window.clearTimeout(card.expiry);
+				card.stopWatching?.();
 				if (answer?.result === "held") {
-					const { source, label } = answer;
-					card.details = { label, source: secretSourceText(source.kind === "phone" ? source.name : undefined, t) };
+					const { source, label, repeated, deadlineMs, nowMs } = answer;
+					if (deadlineMs && nowMs) card.expiry = window.setTimeout(() => void refresh(seq), Math.max(1, deadlineMs - nowMs));
+					card.details = { label, deadlineMs, repeated, source: secretSourceText(source.kind === "phone" ? source.name : undefined, t) };
 				} else if (!card.sent) {
 					card.details = undefined;
 				}
+				if (answer?.result === "stopped") {
+					card.settled = "stopped";
+					card.stopped = t("team.secret.stopped", { agent: answer.agent, label: answer.label });
+					card.stopWatching = foreground(card.root, () => port.told?.(seq));
+				}
+				if (answer?.result === "expired") card.settled = "expired";
 				if (answer?.result === "refused" && answer.reason === "settled_card") card.settled = "gone";
 				card.problem = answer?.result === "held" || card.settled ? undefined
 					: answer?.result === "refused" ? refusal(answer.reason) : t("talk.unreachable", { computer });
