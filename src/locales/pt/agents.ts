@@ -500,6 +500,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.toolState.completed": "concluída",
 	"agents.chat.toolState.failed": "falhou",
 	"agents.chat.toolState.running": "em execução",
+	"agents.chat.messageQueuedAgain": "O provedor da sessão terminou antes de ler a mensagem abaixo, então o Dure a colocou na fila de novo.",
 	"agents.account.add": "Adicionar conta…",
 	"agents.account.cancelScheduledSwitch": "Cancelar troca agendada",
 	"agents.account.copyLocalToHost": "Copiar conta local para este host",

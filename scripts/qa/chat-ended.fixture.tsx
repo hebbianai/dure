@@ -2,8 +2,10 @@
 // `pnpm ui:capture`. `?scene=` picks what shows: `ended` (the default) before
 // Send; `starting` once the backend took the message and starts the Chat;
 // `refused` once the backend refused it, as for a Chat its person stopped;
-// `waits` a queued message that waits on a Resume. `-narrow` draws it in a
-// narrow pane. The session is a fixture: nothing runs behind it.
+// `waits` a queued message that waits on a Resume; `unread` a message whose
+// provider ended before reading it, waiting again (#3633), and `given` the
+// same Chat once it ran that message. `-narrow` draws it in a narrow pane.
+// The session is a fixture: nothing runs behind it.
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
@@ -34,12 +36,13 @@ const REFUSED = "agent_conversation_runtime_unavailable";
 const row = (
 	sequence: number,
 	body: AgentTimelineRowV1["item"]["body"],
+	clientMessageId: string | null = null,
 ): AgentTimelineRowV1 => ({
 	cursor: { epoch: "qa-timeline", sequence },
 	item: {
 		itemId: `qa-${sequence}`,
 		turnId: null,
-		clientMessageId: null,
+		clientMessageId,
 		providerMessageId: null,
 		createdAtMs: sequence,
 		body,
@@ -64,14 +67,62 @@ const exit = row(4, {
 	state: "session_exited",
 	detail: '{"reason":"ended_while_backend_was_down"}',
 });
+// The provider was stopped before it read the message: its turn fails as the
+// runtime is replaced, and the message waits again under its second ID.
+const UNREAD = "Run the tests on Windows too.";
+const unread = [
+	row(4, { type: "lifecycle", state: "turn_started", detail: null }, "qa-message"),
+	row(5, { type: "message", role: "user", markdown: UNREAD }, "qa-message"),
+	row(6, {
+		type: "lifecycle",
+		state: "session_exited",
+		detail: '{"code":null,"signal":"SIGKILL"}',
+	}),
+	row(
+		7,
+		{ type: "lifecycle", state: "turn_failed", detail: "runtime_replaced" },
+		"qa-message",
+	),
+	row(8, { type: "queued_input", state: "queued" }, "qa-message-queued"),
+];
+const given = [
+	...unread,
+	row(9, { type: "lifecycle", state: "session_ready", detail: null }),
+	row(10, { type: "queued_input", state: "dispatched" }, "qa-message-queued"),
+	row(
+		11,
+		{ type: "lifecycle", state: "turn_started", detail: null },
+		"qa-message-queued",
+	),
+	row(12, { type: "message", role: "user", markdown: UNREAD }, "qa-message-queued"),
+	row(13, {
+		type: "message",
+		role: "assistant",
+		markdown: "They pass on Windows too: 212 tests.",
+	}),
+	row(
+		14,
+		{ type: "lifecycle", state: "turn_completed", detail: null },
+		"qa-message-queued",
+	),
+];
+const givenAgain = scene === "unread" || scene === "given";
+const waits = scene === "waits" || scene === "unread";
 const base = qaChatSessionView({
 	identity,
-	rows: scene === "waits" ? talk : [...talk, exit],
+	rows:
+		scene === "waits"
+			? talk
+			: scene === "unread"
+				? [...talk, ...unread]
+				: scene === "given"
+					? [...talk, ...given]
+					: [...talk, exit],
 });
 
 function EndedChat() {
 	const [queued, setQueued] = useState(
-		scene === "waits" ? ["Run the tests again."] : [],
+		scene === "waits" ? ["Run the tests again."] : scene === "unread" ? [UNREAD] : [],
 	);
 	const [refused, setRefused] = useState(false);
 	const typography = useChatContentTypography();
@@ -94,7 +145,7 @@ function EndedChat() {
 						preview,
 					})),
 					...(scene === "starting" && { startingForInput: true }),
-					...(scene === "waits" && {
+					...(waits && {
 						runtimeWait: { kind: "resume", attentionId: "wait:resume:queued-0" },
 					}),
 					send: async (input, restore) => {
@@ -113,9 +164,11 @@ function EndedChat() {
 	);
 }
 
-useStore
-	.getState()
-	.updateChatDraft(identity, () => ({ text: DRAFT, attachments: [] }));
+if (!givenAgain) {
+	useStore
+		.getState()
+		.updateChatDraft(identity, () => ({ text: DRAFT, attachments: [] }));
+}
 createRoot(document.getElementById("root")!).render(
 	<TooltipProvider>
 		<EndedChat />
