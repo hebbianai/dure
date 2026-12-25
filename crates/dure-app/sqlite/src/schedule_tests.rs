@@ -1,7 +1,7 @@
 use dure_app::{
     DomainStoreErrorV1, ProjectIdV1, ProviderIdV1, ProviderPermissionModeV1,
     SCHEDULE_SCHEMA_VERSION_V1, ScheduleDeleteRequestV1, ScheduleIdV1, ScheduleLaunchStateV1,
-    SchedulePutRequestV1, ScheduleRunTemplateV1,
+    SchedulePutRequestV1, ScheduleRunTemplateV1, ScheduleTargetV1,
 };
 use sqlx::Connection;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
@@ -9,6 +9,20 @@ use tempfile::TempDir;
 
 use super::SqliteDomainStore;
 use super::schema::downgrade_workflow_launch_fixture_to_v31;
+
+fn template() -> ScheduleRunTemplateV1 {
+    ScheduleRunTemplateV1 {
+        project_id: ProjectIdV1::new("dure").unwrap(),
+        provider_id: ProviderIdV1::new("codex").unwrap(),
+        prompt: "triage ready work".into(),
+        model: None,
+        effort: None,
+        permission_mode: Some(ProviderPermissionModeV1::Default),
+        execution_profile: dure_app::AgentExecutionProfileV1::ProviderDefault,
+        worktree: dure_app::ScheduleWorkspacePolicyV1::default(),
+        interaction_preference: None,
+    }
+}
 
 fn put_request() -> SchedulePutRequestV1 {
     SchedulePutRequestV1 {
@@ -20,18 +34,81 @@ fn put_request() -> SchedulePutRequestV1 {
         enabled: true,
         expression: "0 9 * * 1-5".into(),
         timezone: "Asia/Seoul".into(),
-        run_template: ScheduleRunTemplateV1 {
-            project_id: ProjectIdV1::new("dure").unwrap(),
-            provider_id: ProviderIdV1::new("codex").unwrap(),
-            prompt: "triage ready work".into(),
-            model: None,
-            effort: None,
-            permission_mode: Some(ProviderPermissionModeV1::Default),
-            execution_profile: dure_app::AgentExecutionProfileV1::ProviderDefault,
-            worktree: dure_app::ScheduleWorkspacePolicyV1::default(),
-            interaction_preference: None,
-        },
+        target: ScheduleTargetV1::RunTemplate(template()),
     }
+}
+
+/// The target as its column holds it.
+async fn stored_target(store: &SqliteDomainStore, schedule: &ScheduleIdV1) -> String {
+    sqlx::query_scalar("SELECT run_template_json FROM schedules WHERE schedule_id = ?1")
+        .bind(schedule.as_str())
+        .fetch_one(&store.pool)
+        .await
+        .unwrap()
+}
+
+/// A schedule that sends to an existing agent is stored under its target's
+/// name beside the others, whose rows hold what they always held. It has no
+/// occurrences until it can send.
+#[tokio::test]
+async fn a_schedule_for_an_existing_agent_is_stored_beside_those_that_start_one() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("state.sqlite");
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    let starts = store.put_schedule(&put_request(), 60_000).await.unwrap();
+    let mut request = put_request();
+    request.schedule_id = ScheduleIdV1::new("check-in").unwrap();
+    request.idempotency_key = "schedule-put-2".into();
+    request.target = ScheduleTargetV1::AgentPrompt(dure_app::ScheduleAgentPromptV1 {
+        agent_id: dure_app::AgentIdV1::new("agent-1").unwrap(),
+        prompt: "How is it going?".into(),
+    });
+    let sends = store.put_schedule(&request, 60_000).await.unwrap();
+    assert_eq!(sends.target, request.target);
+    assert_eq!(
+        store.put_schedule(&request, 60_001).await.unwrap(),
+        sends,
+        "the same request again answers what it stored"
+    );
+
+    assert_eq!(
+        stored_target(&store, &starts.schedule_id).await,
+        serde_json::to_string(&template()).unwrap()
+    );
+    assert_eq!(
+        stored_target(&store, &sends.schedule_id).await,
+        r#"{"agentPrompt":{"agentId":"agent-1","prompt":"How is it going?"}}"#
+    );
+
+    store.close().await;
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    let (schedules, complete) = store.schedules(10).await.unwrap();
+    assert!(complete);
+    assert_eq!(schedules, [sends.clone(), starts]);
+    assert_eq!(
+        store.schedule(&sends.schedule_id).await.unwrap(),
+        Some(sends.clone())
+    );
+
+    let due = store
+        .claim_schedule_occurrence(&sends.schedule_id, 1, 120_000, "due-check-in-1", 120_123)
+        .await
+        .unwrap();
+    assert!(due.is_none());
+    // No run of it can be asked for either, until one sends its prompt.
+    assert!(matches!(
+        store
+            .run_schedule_once(&sends.schedule_id, 1, "manual-check-in-1", 120_124)
+            .await,
+        Err(DomainStoreErrorV1::NotFound { .. })
+    ));
+    assert!(
+        store
+            .schedule_occurrences(None, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -74,10 +151,11 @@ async fn manual_run_preserves_cron_admission_and_its_original_template_after_res
     let path = temp.path().join("state.sqlite");
     let store = SqliteDomainStore::open(&path).await.unwrap();
     let mut request = put_request();
-    request.run_template.model =
-        Some(dure_app::AgentSpawnModelSelectionV1::parse("gpt-6-astra").unwrap());
-    request.run_template.effort =
-        Some(dure_app::AgentSpawnEffortSelectionV1::parse("xhigh").unwrap());
+    request.target = ScheduleTargetV1::RunTemplate(ScheduleRunTemplateV1 {
+        model: Some(dure_app::AgentSpawnModelSelectionV1::parse("gpt-6-astra").unwrap()),
+        effort: Some(dure_app::AgentSpawnEffortSelectionV1::parse("xhigh").unwrap()),
+        ..template()
+    });
     let schedule = store.put_schedule(&request, 60_000).await.unwrap();
     let manual = store
         .run_schedule_once(&schedule.schedule_id, 1, "manual-review-1", 120_123)
@@ -107,9 +185,10 @@ async fn manual_run_preserves_cron_admission_and_its_original_template_after_res
 
     request.expected_revision = 1;
     request.idempotency_key = "edit-review-template".into();
-    request.run_template.prompt = "Edited for the next run".into();
-    request.run_template.model = None;
-    request.run_template.effort = None;
+    request.target = ScheduleTargetV1::RunTemplate(ScheduleRunTemplateV1 {
+        prompt: "Edited for the next run".into(),
+        ..template()
+    });
     store.put_schedule(&request, 120_124).await.unwrap();
     store.close().await;
     let store = SqliteDomainStore::open(&path).await.unwrap();
@@ -125,7 +204,7 @@ async fn manual_run_preserves_cron_admission_and_its_original_template_after_res
     assert!(
         pending
             .iter()
-            .all(|(_, template)| template == &schedule.run_template)
+            .all(|(_, template)| Some(template) == schedule.target.run_template())
     );
     assert!(
         store
@@ -544,7 +623,7 @@ async fn schema_twenty_backfills_admission_before_compacting_terminal_rows() {
         .execute(&mut legacy)
         .await
         .unwrap();
-    let template = serde_json::to_string(&put_request().run_template).unwrap();
+    let template = serde_json::to_string(&template()).unwrap();
     let first_minute = 1_700_000_040_000;
     for index in 1..=258_i64 {
         let scheduled_for_ms = first_minute + index * 60_000;

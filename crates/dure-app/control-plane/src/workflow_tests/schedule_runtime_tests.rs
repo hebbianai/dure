@@ -3,6 +3,7 @@ use dure_app::AgentSpawnJournalStore;
 mod claude;
 pub(super) mod conversation;
 mod lifecycle;
+mod target;
 
 #[tokio::test]
 async fn schedule_permission_defaults_are_inherited_only_without_an_override() {
@@ -593,7 +594,7 @@ pub(super) async fn prepare_schedule(root: &TempDir, state: &ServiceState) {
                 enabled: true,
                 expression: "* * * * *".into(),
                 timezone: "UTC".into(),
-                run_template: ScheduleRunTemplateV1 {
+                target: dure_app::ScheduleTargetV1::RunTemplate(ScheduleRunTemplateV1 {
                     project_id: ProjectIdV1::new("project-1").unwrap(),
                     provider_id: ProviderIdV1::new("codex").unwrap(),
                     prompt: "Run the scheduled task".into(),
@@ -605,7 +606,7 @@ pub(super) async fn prepare_schedule(root: &TempDir, state: &ServiceState) {
                     execution_profile: AgentExecutionProfileV1::ProviderDefault,
                     worktree: dure_app::ScheduleWorkspacePolicyV1::default(),
                     interaction_preference: None,
-                },
+                }),
             },
             60_000,
         )
@@ -696,7 +697,8 @@ async fn prepare_plain_schedule(root: &TempDir, state: &ServiceState) {
         "expression": "* * * * *", "timezone": "UTC",
         "runTemplate": { "projectId": "project-1", "providerId": "codex", "prompt": "Run the scheduled task", "model": "gpt-6-astra", "effort": "xhigh", "worktree": { "kind": "project_root" } }
     });
-    let created = schedule_runtime::invoke(state, "schedule.put", &body)
+    let form = schedule_runtime::ScheduleForm::default();
+    let created = schedule_runtime::invoke(state, form, "schedule.put", &body)
         .await
         .unwrap();
     assert_eq!(
@@ -704,7 +706,7 @@ async fn prepare_plain_schedule(root: &TempDir, state: &ServiceState) {
         "project_root"
     );
     assert_eq!(
-        schedule_runtime::invoke(state, "schedule.put", &body)
+        schedule_runtime::invoke(state, form, "schedule.put", &body)
             .await
             .unwrap(),
         created

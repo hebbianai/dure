@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
 	createRoot: vi.fn(() => ({ render: vi.fn() })),
@@ -34,6 +34,9 @@ vi.mock("./qa/hmuxWindowFocusRoots", () => ({
 vi.mock("./qa/qaProbeRegistry", () => ({
 	dispatchQaUrlProbes: vi.fn(),
 }));
+vi.mock("./qa/noticeShowcase", () => ({
+	installNoticeShowcase: vi.fn(),
+}));
 vi.mock("@/lib/cli/cliServer", () => ({
 	startCliServer: mocks.startCliServer,
 }));
@@ -53,6 +56,11 @@ describe("WebView entry services", () => {
 		vi.clearAllMocks();
 		document.body.innerHTML = '<div id="root"></div>';
 	});
+
+	// The entry starts its lazy imports and does not wait for them. One still
+	// loading when this file ends fails the whole run with an error no test
+	// owns (#3900), so each test waits until they have all loaded.
+	afterEach(() => vi.dynamicImportSettled());
 
 	it.each([
 		["the normal app", "/"],

@@ -41,6 +41,12 @@ vi.mock("@/lib/ipc/dureAccountRecovery", async (importOriginal) => {
 	};
 });
 
+const signIn = vi.hoisted(() => ({ run: vi.fn() }));
+vi.mock("@/lib/agents/backendSignIn", async (original) => ({
+	...(await original<typeof import("@/lib/agents/backendSignIn")>()),
+	runBackendSignIn: signIn.run,
+}));
+
 const agent = managedAgentFixture({ runtimeBinding: hmuxManagedBinding("session-1", "workspace-1") });
 const binding = hmuxManagedBinding("session-1", "workspace-1");
 
@@ -372,16 +378,50 @@ describe("NativeAgentToolbar on a remote backend (#1432)", () => {
 			observeLogins: true,
 		});
 		expect(home.textContent).toContain(t("agents.status.signedOut"));
-		// This computer's account and the actions that put one on the host
-		// are not offered: the backend's logins stay on its host.
+		// This computer's account and the action that copies one to the host
+		// are not offered: the backend's logins stay on its host, where an
+		// account is added or signed in again (#2298).
 		expect(screen.queryByText("Work")).toBeNull();
-		expect(screen.queryByText(t("agents.account.add"))).toBeNull();
+		expect(screen.getByText(t("agents.account.add"))).toBeTruthy();
 		expect(screen.queryByText(t("agents.account.copyLocalToHost"))).toBeNull();
 
 		fireEvent.click(home);
 		await vi.waitFor(() =>
 			expect(runtime.account.switch).toHaveBeenCalledWith("codex-home"),
 		);
+	});
+
+	it("signs a signed-out login in again on that backend, until its dialog closes (#2298)", async () => {
+		const cancel = vi.fn();
+		signIn.run.mockReturnValue({ answer: vi.fn(), cancel });
+		const { container } = render(
+			<NativeAgentToolbar
+				agent={remoteAgent}
+				binding={remoteBinding}
+				runtime={completeRuntime("pane")}
+			/>,
+		);
+		const trigger = container.querySelector(
+			'[data-agent-toolbar-control="account"] button',
+		) as HTMLButtonElement;
+		await vi.waitFor(() => expect(trigger.textContent).toBe("work"));
+		fireEvent.pointerDown(trigger, { button: 0 });
+		fireEvent.click(
+			await screen.findByRole("menuitem", {
+				name: t("agents.chat.recovery.signInTo", { account: "home" }),
+			}),
+		);
+		await screen.findByRole("dialog");
+		expect(signIn.run.mock.calls[0][0]).toEqual({
+			profileId: "build-box",
+			provider: "codex",
+			directory: "codex-home",
+			again: true,
+		});
+		expect(cancel).not.toHaveBeenCalled();
+		fireEvent.click(screen.getByRole("button", { name: t("common.cancel") }));
+		await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+		expect(screen.queryByRole("dialog")).toBeNull();
 	});
 });
 

@@ -1,8 +1,11 @@
 // Pure metadata model for the Work conversation list row hover card.
-// All facts come from data the frontend store already holds — hovering a row
-// never starts a backend request or opens a chat session.
+// All facts come from what it is given, which the frontend store already
+// holds: hovering a row opens no chat session. The one thing its hook may
+// ask a backend for is the names of a remote backend's logins, once for the
+// window (`useLoginLabel`, #3901).
 
 import { agentTargetBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { agentAccountLabel } from "@/lib/agents/agentLaunchCredential";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
 import { humanizeModelId } from "@/lib/agents/providerModels";
 import { t } from "@/lib/i18n";
@@ -26,6 +29,10 @@ export interface WorkRowHoverInfo {
 		readonly label: string;
 		readonly model?: string;
 	};
+	/** The account the agent runs on, by its label; "Default" for its
+	 * provider's own login. The row itself names it only while the person
+	 * must act on it (#3901). */
+	readonly account?: string;
 }
 
 interface HoverLaunchPresentation {
@@ -85,6 +92,7 @@ export function resolveWorkRowHoverInfo({
 	sshHosts,
 	launchPresentations,
 	observedPlace,
+	accountLabel,
 }: {
 	readonly row: HoverWorkRow;
 	readonly title: string;
@@ -94,6 +102,9 @@ export function resolveWorkRowHoverInfo({
 		Record<string, HoverLaunchPresentation | undefined>
 	>;
 	readonly observedPlace?: "cloud";
+	/** Names a login by its label where the agent runs (`loginLabel`).
+	 * Without it the card names no account. */
+	readonly accountLabel?: (referenceId: string) => string;
 }): WorkRowHoverInfo {
 	const agent = row.agent?.app;
 	if (!agent) {
@@ -150,6 +161,8 @@ export function resolveWorkRowHoverInfo({
 			: undefined;
 	const model = rawModel ? humanizeModelId(rawModel) : undefined;
 
+	const account = accountLabel && agentAccountLabel(agent, accountLabel);
+
 	return {
 		title,
 		...(repository ? { repository } : {}),
@@ -160,5 +173,6 @@ export function resolveWorkRowHoverInfo({
 			label: PROVIDERS[agent.provider].label,
 			...(model ? { model } : {}),
 		},
+		...(account ? { account } : {}),
 	};
 }

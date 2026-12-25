@@ -152,6 +152,7 @@ async fn claude_schedule_run_uses_real_hmux() {
         .unwrap();
         let observed = schedule_runtime::invoke(
             &state,
+            schedule_runtime::ScheduleForm::default(),
             "schedule.occurrences",
             &json!({"schemaVersion": 1, "maxItems": 10, "includeRuntime": true}),
         )
@@ -173,6 +174,7 @@ async fn claude_schedule_run_uses_real_hmux() {
     }
     let legacy = schedule_runtime::invoke(
         &state,
+        schedule_runtime::ScheduleForm::default(),
         "schedule.occurrences",
         &json!({"schemaVersion": 1, "maxItems": 10}),
     )
@@ -180,7 +182,7 @@ async fn claude_schedule_run_uses_real_hmux() {
     .unwrap();
     assert!(legacy["occurrences"][0].get("runtime").is_none());
     hmux.stop(&session);
-    let observed = schedule_runtime::invoke(&state, "schedule.inspect", &json!({"schemaVersion": 1, "idempotencyKey": occurrences[0].idempotency_key, "includeRuntime": true})).await.unwrap();
+    let observed = schedule_runtime::invoke(&state, schedule_runtime::ScheduleForm::default(), "schedule.inspect", &json!({"schemaVersion": 1, "idempotencyKey": occurrences[0].idempotency_key, "includeRuntime": true})).await.unwrap();
     assert_ne!(observed["occurrence"]["run"]["completed"], true);
     assert!(observed["resultMarkdown"].is_null());
 }

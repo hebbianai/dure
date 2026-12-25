@@ -59,6 +59,10 @@ interface DureAgentRunRequestV1 {
 	providerId: Provider;
 	executionProfile?: AgentExecutionProfileV1;
 	agentName: string;
+	/** `agentName` is one to show: the backend records it as it does a name a
+	 * Run was given (`dure run --name`), and every client titles the Agent
+	 * with it. Absent for a name made up only to start the Run. */
+	agentNameSupplied?: true;
 	worktree: DureAgentRunWorktreeV1;
 	providerConversationRef?: string | null;
 	permissionOverride?: DureAgentRunPermissionOverrideV1;
@@ -1140,6 +1144,7 @@ export function createDureAgentRunTransport(options?: {
 							providerId: request.providerId,
 							executionProfile: expected.executionProfile,
 							agentName: request.agentName,
+							...(request.agentNameSupplied ? { agentNameSupplied: true } : {}),
 							worktree: expected.worktree,
 							providerConversationRef: request.providerConversationRef ?? null,
 							...(request.permissionOverride === undefined

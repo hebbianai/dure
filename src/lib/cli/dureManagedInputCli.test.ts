@@ -13,6 +13,13 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { formatDureSendHeader } from "@/lib/agents/dureSendHeader";
+import {
+	allowProcessTestTime,
+	PROCESS_TEST_CHILD_TIMEOUT_MS,
+} from "@/test/processTests";
+
+// Every case starts the real CLI, which starts a stand-in Hmux.
+allowProcessTestTime();
 
 const cliPath = fileURLToPath(
 	new URL("../../../cli/dure.mjs", import.meta.url),
@@ -137,7 +144,7 @@ function spawnOptions(
 			HOME: root,
 			...extraEnv,
 		},
-		timeout: 10_000,
+		timeout: PROCESS_TEST_CHILD_TIMEOUT_MS,
 	};
 }
 

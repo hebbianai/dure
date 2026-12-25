@@ -14,6 +14,10 @@ import {
 import { useStore } from "@/store";
 import { managedAgentFixture } from "@/test/agentFixtures";
 import {
+	allowProcessTestTime,
+	PROCESS_TEST_CHILD_TIMEOUT_MS,
+} from "@/test/processTests";
+import {
 	type CliAgentInputRouting,
 	handleCliAgentInput,
 } from "./cliAgentInput";
@@ -25,6 +29,9 @@ vi.mock("@/lib/agents/chat/agentChatSessionRuntime", () => ({
 vi.mock("@/lib/cli/cliRequestBroker", () => ({
 	claimCliRequest: mocks.claim,
 }));
+// Every case starts the real CLI.
+allowProcessTestTime();
+
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
 	for (const stop of cleanup.splice(0).reverse()) await stop();
@@ -267,7 +274,7 @@ it.each([
 						DURE_HMUX_BIN: join(root, "no-hmux"),
 					},
 					stdio: ["pipe", "pipe", "pipe"],
-					timeout: 4_000,
+					timeout: PROCESS_TEST_CHILD_TIMEOUT_MS,
 				},
 			);
 			let stdout = "",

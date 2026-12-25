@@ -14,15 +14,15 @@ use schedule_runtime::observation;
 
 const IDLE_AFTER: Duration = Duration::from_secs(30 * 60);
 
-struct ChatAgent {
+pub(super) struct ChatAgent {
     _root: TempDir,
-    state: ServiceState,
-    agent: AgentIdV1,
+    pub(super) state: ServiceState,
+    pub(super) agent: AgentIdV1,
     binding: AgentInteractionBindingV1,
     stops: Arc<AtomicUsize>,
 }
 
-async fn chat_agent() -> ChatAgent {
+pub(super) async fn chat_agent() -> ChatAgent {
     chat_agent_with(Some("conversation-retained")).await
 }
 

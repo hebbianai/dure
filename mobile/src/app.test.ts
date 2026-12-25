@@ -1,6 +1,6 @@
 /** Mobile app wiring from a Tauri attach receipt to complete TerminalSurface records. */
 
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { decodeTerminalStateRecord } from "@/lib/terminal/protocol/terminalStateProtocol";
 import { viewportFrameRecord } from "@/test/terminalRecordFixtures";
 import packageMetadata from "../package.json";
@@ -1179,6 +1179,14 @@ afterEach(() => {
   disposeApp = undefined;
   document.dispatchEvent(new Event("selectionchange"));
 });
+
+// The first `import("./app")` loads the whole app. On a cold checkout that
+// takes seconds, and it used to come out of the time limit of whichever test
+// started the app first (#3641). Loading is collection work, as a static
+// import is, so it happens here, where no test's or hook's limit runs. Every
+// later `import("./app")`, also after `vi.resetModules()`, only evaluates
+// the loaded modules again.
+await import("./app");
 
 async function launch(): Promise<HTMLElement> {
   disposeApp?.();
@@ -2384,7 +2392,6 @@ describe("세션 화면의 키 트레이", () => {
 });
 
 describe("terminal unavailability", () => {
-  beforeAll(async () => { await import("./app"); });
   beforeEach(() => {
     invocations.length = 0;
     refuseWritableAttach = false;
@@ -2856,8 +2863,6 @@ describe("terminal unavailability", () => {
 });
 
 describe("commit message input", () => {
-  // App module loading is setup, not part of the input interaction's deadline.
-  beforeAll(async () => { await import("./app"); });
   async function openCommit() {
     invocations.length = 0;
     hubRows = [hubRow()];
@@ -7915,7 +7920,6 @@ describe("watchingBecause", () => {
 });
 
 describe("입장 모션 (#851)", () => {
-  beforeAll(async () => { await import("./app"); });
   beforeEach(() => {
     hubRows = [hubRow()];
     censusReports = [];
