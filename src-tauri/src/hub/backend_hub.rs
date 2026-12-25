@@ -220,6 +220,7 @@ impl PhoneHubRequests for ProfileBackend {
         body: Value,
     ) -> Result<Value, BackendHubError> {
         let (app, profile_id) = (self.app.clone(), self.profile_id.clone());
+        let mut guarded = dure_backend_client::Wiped::request(operation, body);
         let wanted = self.permission.clone();
         let wanted = wanted.map(|permission| move || permission.holds());
         tauri::async_runtime::spawn(async move {
@@ -228,7 +229,7 @@ impl PhoneHubRequests for ProfileBackend {
                 .request_result_while(
                     &profile_id,
                     operation,
-                    body,
+                    guarded.take(),
                     None,
                     wanted.as_ref().map(|wanted| wanted as &Wanted),
                 )

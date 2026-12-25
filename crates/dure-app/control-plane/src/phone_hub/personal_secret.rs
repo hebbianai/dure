@@ -40,6 +40,7 @@ use hmux_client::ProcessDescriptor;
 use tokio::net::UnixStream;
 
 use dure_app::{AgentIdV1, AgentTimelineStore as _, DomainStore as _};
+use dure_backend_client::wipe_bytes;
 use dure_team::ask::{AskResponse, AskState, Question};
 use dure_team::id::{AgentRef, ClientId, ResourceId};
 use serde::de::{Deserializer, Visitor};
@@ -1026,39 +1027,6 @@ fn submission_id(prefix: &str, key: &str) -> Result<ClientId, BackendDispatchErr
         .map(|byte| format!("{byte:02x}"))
         .collect();
     ClientId::new(format!("{prefix}-{hex}")).map_err(|_| invalid("card"))
-}
-
-/// A request's body that may hold a value: zeroed when it goes, also when
-/// the request is cancelled.
-pub(crate) struct Wiped(pub(crate) Value);
-
-impl Drop for Wiped {
-    fn drop(&mut self) {
-        wipe_json(&mut self.0);
-    }
-}
-
-/// Zeroes bytes that may have held a value, in a way the compiler keeps.
-pub(crate) fn wipe_bytes(bytes: &mut [u8]) {
-    for byte in bytes {
-        // SAFETY: `byte` is a valid, aligned reference this owns alone.
-        unsafe { std::ptr::write_volatile(byte, 0) };
-    }
-    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
-}
-
-/// Zeroes every string of a request or an answer that may have held a
-/// value. Zero bytes are still UTF-8, so each stays a string.
-pub(crate) fn wipe_json(value: &mut Value) {
-    match value {
-        Value::String(text) => {
-            // SAFETY: only zero bytes are written, which are valid UTF-8.
-            wipe_bytes(unsafe { text.as_bytes_mut() });
-        }
-        Value::Array(items) => items.iter_mut().for_each(wipe_json),
-        Value::Object(fields) => fields.values_mut().for_each(wipe_json),
-        _ => {}
-    }
 }
 
 /// What a phone is sent of a secret's card: that it is one, and where it

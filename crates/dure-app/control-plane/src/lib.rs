@@ -5115,10 +5115,16 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
     // Which process connected, and when it started: an agent's secret goes
     // only to its own session (#2843).
     let peer = phone_hub::personal_secret::peer_of(&stream);
+    use dure_backend_client::{Wiped, WipedBytes};
     let mut reader = BufReader::new(stream);
     let mut persistent = false;
     loop {
-        let mut source = Vec::new();
+        let mut received = WipedBytes(Vec::with_capacity(if persistent {
+            0
+        } else {
+            MAX_REQUEST_BYTES as usize + 1
+        }));
+        let source = &mut received.0;
         let read_timeout = if persistent {
             PERSISTENT_IDLE_TIMEOUT
         } else {
@@ -5126,7 +5132,7 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         };
         let read = {
             let mut bounded = (&mut reader).take(MAX_REQUEST_BYTES + 1);
-            timeout(read_timeout, bounded.read_until(b'\n', &mut source)).await
+            timeout(read_timeout, bounded.read_until(b'\n', source)).await
         };
         match read {
             Err(_) | Ok(Ok(0)) => return Ok(()),
@@ -5136,7 +5142,7 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         if source.len() as u64 > MAX_REQUEST_BYTES || !source.ends_with(b"\n") {
             return Ok(());
         }
-        let mut request: BackendRequest = match serde_json::from_slice(&source) {
+        let mut request: BackendRequest = match serde_json::from_slice(source) {
             Ok(request) => request,
             Err(_) => return Ok(()),
         };
@@ -5144,10 +5150,11 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         // when it goes, however the request ends (#2843). It is served once
         // this build advertises it, one request a connection.
         let secret = request.operation == phone_hub::personal_secret::OPERATION;
-        let secret_body = secret.then(|| {
-            phone_hub::personal_secret::wipe_bytes(&mut source);
-            phone_hub::personal_secret::Wiped(std::mem::take(&mut request.body))
-        });
+        if persistent && !secret {
+            received.0.clear();
+        }
+        drop(received);
+        let secret_body = secret.then(|| Wiped::new(std::mem::take(&mut request.body)));
         let serve_secret = secret
             && phone_hub::personal_secret::served()
             && !persistent
@@ -5253,16 +5260,22 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         let should_shutdown =
             request_operation == "backend.shutdown" && response["kind"] == BACKEND_RESPONSE_KIND;
         let mut answered = response;
-        let mut response = serde_json::to_vec(&answered)?;
-        if secret {
-            phone_hub::personal_secret::wipe_json(&mut answered);
-        }
+        let mut guarded;
+        let mut ordinary;
+        let response = if secret {
+            let answer = Wiped::new(std::mem::take(&mut answered));
+            guarded = WipedBytes::encode(&answer.0, dure_backend_client::MAX_RESPONSE_BYTES)?;
+            &mut guarded.0
+        } else {
+            ordinary = serde_json::to_vec(&answered)?;
+            &mut ordinary
+        };
         if request_persistent {
             response.push(b'\n');
         }
         let stream = reader.get_mut();
         let written = timeout(REQUEST_IO_TIMEOUT, async {
-            stream.write_all(&response).await?;
+            stream.write_all(response).await?;
             if request_persistent {
                 stream.flush().await
             } else {
@@ -5270,9 +5283,6 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
             }
         })
         .await;
-        if secret {
-            phone_hub::personal_secret::wipe_bytes(&mut response);
-        }
         written
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "backend response timed out"))??;
         if should_shutdown {
