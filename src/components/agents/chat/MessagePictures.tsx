@@ -67,8 +67,6 @@ export interface ViewedText {
 	preview: TextPreview;
 	/** Total byte size when known, used to cap full-document HTML viewer loads. */
 	byteSize?: number;
-	/** Its file on this computer, when it is one. */
-	path?: string;
 	read(): Promise<ShownText>;
 	/** All of its bytes, base64, to save or share. */
 	bytes(): Promise<string>;
@@ -360,9 +358,7 @@ function FileViewer({
 	};
 	const save = () => {
 		if (file.kind === "text") {
-			file
-				.bytes()
-				.then((dataB64) => saveMessageFile(file.label, dataB64))
+			saveMessageFile({ fileName: file.label, read: file.bytes })
 				.catch(() => showErrorToast(t("files.message.saveFailed")));
 			return;
 		}
@@ -378,7 +374,7 @@ function FileViewer({
 		);
 	};
 	const share = () => {
-		if (file.kind === "text") void shareMessageFile({ path: file.path, fileName: file.label }, file.bytes);
+		if (file.kind === "text") void shareMessageFile({ fileName: file.label, read: file.bytes });
 		else void imageOf(file).then((bytes) => sharePicture(file, bytes));
 	};
 	const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -439,7 +435,7 @@ function FileViewer({
 					<IconButton title={t("common.save")} disabled={!image && !text} onClick={save}>
 						<Download />
 					</IconButton>
-					{(file.kind !== "text" || file.path || mac) && (
+					{(file.kind !== "text" || mac) && (
 						<DropdownMenu>
 							<DropdownMenuTrigger asChild>
 								<IconButton title={t("agents.chat.image.more")} disabled={!image && !text}>
@@ -450,14 +446,14 @@ function FileViewer({
 								{file.kind !== "text" && (
 									<DropdownMenuItem onSelect={copy}>{t("agents.chat.image.copy")}</DropdownMenuItem>
 								)}
-								{file.path && (
+								{file.kind !== "text" && file.path && (
 									<DropdownMenuItem onSelect={() => void revealMessageFile(file.path as string)}>
 										{revealLabel()}
 									</DropdownMenuItem>
 								)}
 								{mac && (
 									<>
-										{(file.kind !== "text" || file.path) && <DropdownMenuSeparator />}
+										{file.kind !== "text" && <DropdownMenuSeparator />}
 										<DropdownMenuItem onSelect={share}>{t("common.share")}</DropdownMenuItem>
 									</>
 								)}

@@ -639,7 +639,24 @@ pub(crate) fn save_file_as(path: String, data_b64: String) -> Result<(), String>
     }])?
     .pop()
     .ok_or_else(|| "dropped_files_empty: at least one file is required".to_string())?;
-    crate::files::write_local_bytes(&path, &file.data, mark_as_downloaded).map(|_| ())
+    crate::files::write_local_from(&path, file.data.as_slice(), mark_as_downloaded).map(|_| ())
+}
+
+/// [`save_file_as`] for a file on this computer: `source` is copied as it is,
+/// so its kind, encoding and size do not matter. Saved onto itself, it stays
+/// as it is.
+#[tauri::command(async)]
+pub(crate) fn copy_file_as(source: String, path: String) -> Result<(), String> {
+    let unreadable = |error: std::io::Error| format!("{source}: {error}");
+    let from = fs::canonicalize(&source).map_err(unreadable)?;
+    if !from.is_file() {
+        return Err(format!("{source}: not a file"));
+    }
+    if fs::canonicalize(&path).is_ok_and(|there| there == from) {
+        return Ok(());
+    }
+    let from = fs::File::open(&from).map_err(unreadable)?;
+    crate::files::write_local_from(&path, from, mark_as_downloaded).map(|_| ())
 }
 
 #[tauri::command(async)]
@@ -1150,6 +1167,42 @@ mod tests {
             let mode = fs::metadata(&picked).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o444);
         }
+    }
+
+    #[test]
+    fn copy_file_as_keeps_every_byte_and_leaves_a_file_saved_onto_itself() {
+        let root = tempfile::tempdir().unwrap();
+        let at = |name: &str| root.path().join(name).to_string_lossy().into_owned();
+        // Not UTF-8, under a name the text reader takes for text.
+        let bytes = b"PK\x03\x04\xff\xfe\x80\x00report";
+        let source = at("report.xlsx");
+        fs::write(&source, bytes).unwrap();
+        fs::write(at("old.xlsx"), b"a longer file that was there before").unwrap();
+
+        for target in ["new.xlsx", "old.xlsx"] {
+            copy_file_as(source.clone(), at(target)).unwrap();
+            assert_eq!(fs::read(at(target)).unwrap(), bytes);
+            #[cfg(any(target_os = "macos", windows))]
+            assert!(downloaded_mark(Path::new(&at(target))).is_some());
+        }
+
+        fs::create_dir(at("sub")).unwrap();
+        for itself in [source.clone(), at("sub/../report.xlsx")] {
+            copy_file_as(source.clone(), itself).unwrap();
+        }
+        assert_eq!(fs::read(&source).unwrap(), bytes);
+        #[cfg(any(target_os = "macos", windows))]
+        assert_eq!(downloaded_mark(Path::new(&source)), None);
+
+        assert!(copy_file_as(at("missing.xlsx"), at("new.xlsx")).is_err());
+        assert!(copy_file_as(at("sub"), at("new.xlsx")).is_err());
+        assert_eq!(fs::read(at("new.xlsx")).unwrap(), bytes);
+        let mut names: Vec<_> = fs::read_dir(root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["new.xlsx", "old.xlsx", "report.xlsx", "sub"]);
     }
 
     #[test]
