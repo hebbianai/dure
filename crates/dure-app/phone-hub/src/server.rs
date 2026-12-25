@@ -134,6 +134,8 @@ pub(super) struct ServedHub<'a> {
     /// backend. None: it keeps nothing, and a phone's question reads as
     /// unknown.
     pub personal: Option<&'a Arc<dyn super::personal::PersonalBackend>>,
+    /// The holder at this TLS endpoint, if installed.
+    pub secrets: Option<&'a dyn super::secret::LocalSecrets>,
     /// The way to the messages servers keep: the open app. None: no server's
     /// are served.
     pub server_messages: Option<&'a Arc<super::screen_link::server_messages::ServerLink>>,
@@ -245,6 +247,7 @@ pub struct HubServices {
     pub(crate) agent_chats: Option<Arc<dyn super::agent_chat::AgentChatSink>>,
     /// The side that keeps what this box's agents say to the person.
     pub(crate) personal: Option<Arc<dyn super::personal::PersonalBackend>>,
+    pub(crate) secrets: Option<Arc<dyn super::secret::LocalSecrets>>,
     pub(crate) server_messages: Option<Arc<super::screen_link::server_messages::ServerLink>>,
     pub(crate) terminal_widths: Option<Arc<TerminalWidths>>,
     /// The home a phone browses and launches agents in.
@@ -304,6 +307,7 @@ impl HubServices {
             conversations: None,
             agent_chats: None,
             personal: None,
+            secrets: None,
             server_messages: None,
             agent_spawn: None,
             terminal_widths: None,
@@ -355,6 +359,7 @@ impl HubServices {
             conversations: self.conversations.as_deref(),
             agent_chats: self.agent_chats.as_deref(),
             personal: self.personal.as_ref(),
+            secrets: self.secrets.as_deref(),
             server_messages: self.server_messages.as_ref(),
             agent_spawn: self.agent_spawn.as_deref(),
             terminal_widths: self.terminal_widths.as_ref(),
@@ -585,6 +590,13 @@ impl HubServices {
     #[must_use]
     pub fn serving_personal(mut self, personal: Arc<dyn super::personal::PersonalBackend>) -> Self {
         self.personal = Some(personal);
+        self
+    }
+
+    /// Serve secret cards only from the backend which terminates this session.
+    #[must_use]
+    pub fn serving_local_secrets(mut self, holder: Arc<dyn super::secret::LocalSecrets>) -> Self {
+        self.secrets = Some(holder);
         self
     }
 

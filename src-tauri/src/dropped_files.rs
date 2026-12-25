@@ -623,8 +623,9 @@ fn save_under_a_free_name(folder: &Path, file: DecodedDroppedFile) -> Result<Str
 
 /// Saves a file a conversation carries at the path the person picked in the
 /// save dialog (#3114), whole or not at all. The dialog has already asked
-/// before replacing a file there, so one there is replaced. The Windows shell
-/// does not register this command.
+/// before replacing a file there, so one there is replaced. It is marked as
+/// downloaded, as a file opened from a conversation is. The Windows shell does
+/// not register this command.
 #[cfg_attr(windows, allow(dead_code))]
 #[tauri::command(async)]
 pub(crate) fn save_file_as(path: String, data_b64: String) -> Result<(), String> {
@@ -638,7 +639,7 @@ pub(crate) fn save_file_as(path: String, data_b64: String) -> Result<(), String>
     }])?
     .pop()
     .ok_or_else(|| "dropped_files_empty: at least one file is required".to_string())?;
-    crate::files::write_local_bytes(&path, &file.data).map(|_| ())
+    crate::files::write_local_bytes(&path, &file.data, mark_as_downloaded).map(|_| ())
 }
 
 #[tauri::command(async)]
@@ -1094,6 +1095,61 @@ mod tests {
         assert!(decode_payloads_with_limits(oversized, 5, 4)
             .unwrap_err()
             .starts_with("dropped_files_total_limit:"));
+    }
+
+    /// The mark a downloaded file carries on this system, if `path` has one.
+    #[cfg(any(target_os = "macos", windows))]
+    fn downloaded_mark(path: &Path) -> Option<String> {
+        #[cfg(target_os = "macos")]
+        {
+            let read = std::process::Command::new("/usr/bin/xattr")
+                .args(["-p", "com.apple.quarantine"])
+                .arg(path)
+                .output()
+                .unwrap();
+            read.status
+                .success()
+                .then(|| String::from_utf8(read.stdout).unwrap())
+        }
+        #[cfg(windows)]
+        {
+            let mut stream = path.as_os_str().to_owned();
+            stream.push(":Zone.Identifier");
+            fs::read_to_string(stream).ok()
+        }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn save_file_as_marks_the_file_as_downloaded_also_when_it_replaces_one() {
+        let root = tempfile::tempdir().unwrap();
+        let expected = if cfg!(windows) { "ZoneId=3" } else { ";Dure;" };
+        let picked = root.path().join("tool.command");
+        let save = |bytes: &[u8]| {
+            let file = payload("tool.command", bytes);
+            save_file_as(picked.to_string_lossy().into_owned(), file.data_b64).unwrap();
+            assert_eq!(fs::read(&picked).unwrap(), bytes);
+            let mark = downloaded_mark(&picked).expect("a saved file has the mark");
+            assert!(mark.contains(expected), "{mark}");
+        };
+
+        save(b"new");
+        fs::remove_file(&picked).unwrap();
+        fs::write(&picked, b"the person's own").unwrap();
+        assert_eq!(downloaded_mark(&picked), None);
+        save(b"replaced");
+
+        // A replaced file's permissions stay, also ones that allow no change.
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::remove_file(&picked).unwrap();
+            fs::write(&picked, b"read only").unwrap();
+            fs::set_permissions(&picked, fs::Permissions::from_mode(0o444)).unwrap();
+            save(b"replaced a read-only file");
+            let mode = fs::metadata(&picked).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o444);
+        }
     }
 
     #[test]

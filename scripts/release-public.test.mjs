@@ -339,6 +339,19 @@ test("retries transient download timeouts and still compares complete files", ()
   expect(value.state().release.draft).toBe(false);
 });
 
+test("a download that stops sending is ended and made again, by gh and by curl", () => {
+  const value = fixture();
+  success(stage(value));
+  value.change({ stalledDownloads: { "release-assets-v0.2.29": 1, "Dure.app.tar.gz": 1 } });
+  value.env.DURE_RELEASE_DOWNLOAD_LIMIT_MS = "4000";
+  const result = value.run(script, "publish", "v0.2.29");
+  success(result);
+  expect(result.stderr).toContain("release-assets-v0.2.29 artifact: transport failure on attempt 1 of 3");
+  expect(result.stderr).toContain("anonymous Dure.app.tar.gz: transport failure on attempt 1 of 3");
+  expect(Object.values(value.state().stalledDownloads)).toEqual([0, 0]);
+  expect(value.state().release.draft).toBe(false);
+});
+
 test("a download that keeps timing out stays nongreen, and an absent artifact is not retried", () => {
   const value = fixture();
   success(stage(value));
