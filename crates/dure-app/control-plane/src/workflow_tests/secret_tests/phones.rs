@@ -884,3 +884,52 @@ async fn a_phone_can_still_read_an_end_shown_on_an_unattended_desktop() {
     ));
     state.phone_hub.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_oversized_name_leaves_the_following_notice_readable() {
+    let (_root, state, phone, conversation) = paired().await;
+    let now = until::system_now();
+    state.phone_hub.secrets.test().now_ms = Some(now);
+    let mut cards = Vec::new();
+    for name in ["First", "Second"] {
+        let request = submit(
+            &conversation,
+            name,
+            Action::SendFirst { label: name.into() },
+        );
+        let Reply::Accepted { seq, .. } = call(&phone, timed(request, now + 3600000)).await else {
+            panic!("offer refused")
+        };
+        cards.push(seq);
+    }
+    let db = until::closed_workspace_db(&state).await;
+    sqlx::query("INSERT OR REPLACE INTO home_agent_name (agent, name) VALUES (?1, ?2)")
+        .bind(LEAD)
+        .bind("A".repeat(257))
+        .execute(&db)
+        .await
+        .unwrap();
+    db.close().await;
+    let state = until::restart(state).await;
+    turn_on(&state.phone_hub, &relay()).await;
+    let phone = allow(&state).await;
+    for seq in cards {
+        let Reply::Notice { notice: Some(n) } = call(&phone, Header::Notice {}).await else {
+            panic!("missing notice")
+        };
+        assert_eq!(n.seq, seq);
+        assert!(n.agent.is_none());
+        assert!(matches!(
+            call(
+                &phone,
+                Header::Told {
+                    conversation: conversation.clone(),
+                    seq
+                }
+            )
+            .await,
+            Reply::Told {}
+        ));
+    }
+    state.phone_hub.shutdown().await;
+}

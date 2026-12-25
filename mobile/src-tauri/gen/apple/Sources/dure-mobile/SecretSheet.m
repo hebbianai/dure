@@ -1,8 +1,14 @@
 // One transient native sheet. Only its non-secret description comes from JSON.
 #import <UIKit/UIKit.h>
+#import <time.h>
 
 extern void dure_secret_finished(uint64_t, const char *, int64_t, const uint8_t *, size_t);
 extern void dure_secret_background(void);
+
+// Include sleep when advancing the computer's preview clock.
+static NSTimeInterval elapsedSeconds(void) {
+    return clock_gettime_nsec_np(CLOCK_MONOTONIC) / 1e9;
+}
 
 static NSString *characterProblem(NSString *text) {
     BOOL control = NO;
@@ -160,7 +166,7 @@ static NSString *characterProblem(NSString *text) {
     }
     if ([preview[@"until"] boolValue]) {
         [self line:words[@"restart"]];
-        self.opened = NSProcessInfo.processInfo.systemUptime;
+        self.opened = elapsedSeconds();
         self.life = [[UISegmentedControl alloc] initWithItems:@[words[@"once"], words[@"until"]]];
         self.life.selectedSegmentIndex = 0;
         [self.life addTarget:self action:@selector(lifetime) forControlEvents:UIControlEventValueChanged];
@@ -192,7 +198,7 @@ static NSString *characterProblem(NSString *text) {
 }
 
 - (NSTimeInterval)remaining {
-    return [self.date.date timeIntervalSinceDate:self.date.minimumDate] - (NSProcessInfo.processInfo.systemUptime - self.opened);
+    return [self.date.date timeIntervalSinceDate:self.date.minimumDate] - (elapsedSeconds() - self.opened);
 }
 
 - (NSString *)timedTitle {
