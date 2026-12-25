@@ -1,13 +1,15 @@
 // The terminal Session a word means now (#4028), for commands that reach an
 // Agent there: send-keys and enter write to it, inspect shows it.
 import { currentAgentSessionSuccessor, locateAgent } from "./agent-current-session.mjs";
-import { listedAgentBackend } from "./backend-query-context.mjs";
+import { listedAgentBackend, requestWithin } from "./backend-query-context.mjs";
 import { CAPABILITY_MISSING } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { agentDisplayName, agentPlacement, backendProfileId, placedOnHostOnly } from "./client-registry.mjs";
 import { chooseLiveAgent } from "./live-agent-choice.mjs";
+import { CommandExit } from "./process-exit.mjs";
 import { ambiguousSelectionText, runtimeStateLabel } from "./run-agent-selection.mjs";
 import { sessionCensus, sessionPairOptions, wholeSessionPair } from "./session-pair.mjs";
+import { DEFAULT_SESSION_QUERY_DEADLINE_MS, errorReport } from "./session-query.mjs";
 import { wholeSessionId } from "./short-id.mjs";
 
 const failed = (code, message) => ({ failure: { code, message } });
@@ -17,8 +19,9 @@ const failed = (code, message) => ({ failure: { code, message } });
  * by it, wherever an account move or a restart put it, or `{ failure }`, a
  * code and message. Anything else may be a Session ID, whole or its beginning:
  * `{ session }`, with `notAgent` where the backend couldn't say. A whole
- * generated Session ID asks no backend. `list` reads the Sessions. */
-export async function unlistedTerminal(name, { registry, retry, resolveBackend, list = sessionCensus,
+ * generated Session ID asks no backend. `list` reads the Sessions. `listed` is
+ * the app's list where it wasn't asked yet. */
+export async function unlistedTerminal(name, { registry, listed, retry, resolveBackend, list = sessionCensus,
   requestBackend = performBackendProfileRequest }) {
   const asSession = async (notAgent) => {
     const { error, ...session } = await wholeSessionPair({ sessionId: name, alone: true, registry, list });
@@ -27,7 +30,7 @@ export async function unlistedTerminal(name, { registry, retry, resolveBackend, 
   if (wholeSessionId(name)) return { session: { sessionId: name } };
   const backend = await resolveBackend(name);
   if (!backend?.profile || backend.error) return asSession();
-  const { agent, observation, session, error } = await locateAgent({ selector: name, backend, requestBackend, retry })
+  const { agent, observation, session, error } = await locateAgent({ selector: name, backend, requestBackend, registry: listed, retry })
     .catch((caught) => ({ error: caught }));
   if (error?.candidates) return failed("target_not_unique", ambiguousSelectionText(error));
   if (error?.code === "run_not_found" || CAPABILITY_MISSING.has(error?.code)) return asSession();
@@ -50,10 +53,18 @@ export async function listedTerminal(agent, { resolveBackend = listedAgentBacken
  * inspect <word>` without --workspace, the one an Agent of that name or ID
  * runs in now. A word that names no Agent stays a Session's. `fail` refuses. */
 export async function sessionQueryTarget(opts, context) {
-  return sessionPairOptions("sessions", await inspectedSession(opts, context), () => context, context.fail);
+  const { deadlineMs = DEFAULT_SESSION_QUERY_DEADLINE_MS } = context;
+  const refuse = (message, code) => {
+    if (!opts.json) return context.fail(message, 2);
+    process.stdout.write(`${JSON.stringify(errorReport("show", code, Date.now(), 0, { deadlineMs }, { message }))}\n`);
+    throw new CommandExit(2);
+  };
+  const target = await inspectedSession(opts, { ...context, refuse,
+    requestBackend: requestWithin({ deadlineMs }, context.requestBackend) });
+  return sessionPairOptions("sessions", target, () => context, context.fail);
 }
 
-async function inspectedSession(opts, { registry, backend, fail, resolveBackend = listedAgentBackend, requestBackend }) {
+async function inspectedSession(opts, { registry, backend, refuse, resolveBackend = listedAgentBackend, requestBackend }) {
   const [action, word] = opts.rest;
   if (action !== "show" || opts.workspace !== undefined || wholeSessionId(word)) return opts;
   const on = opts.backendSpecified ? ["--backend", backend.profile?.id ?? opts.backend] : [];
@@ -61,15 +72,15 @@ async function inspectedSession(opts, { registry, backend, fail, resolveBackend 
   const asked = backend ? async () => backend : resolveBackend;
   const { agent, error } = backend ? {} : await chooseLiveAgent({ selector: word, registry, retry,
     callerSessionId: process.env.HMUX_SESSION_ID, backendOf: resolveBackend, requestBackend });
-  if (error) return fail(ambiguousSelectionText(error));
+  if (error) return refuse(ambiguousSelectionText(error), "target_not_unique");
   if (agent && agentPlacement(agent) !== undefined && agentPlacement(agent) !== backendProfileId()) {
-    return fail(placedOnHostOnly(agent) ? `${agentDisplayName(agent)} runs on a server. Select its backend with --backend.`
-      : `${agentDisplayName(agent)} runs on another backend: dure inspect ${agent.id} --backend ${agentPlacement(agent)}`);
+    return refuse(placedOnHostOnly(agent) ? `${agentDisplayName(agent)} runs on a server. Select its backend with --backend.`
+      : `${agentDisplayName(agent)} runs on another backend: dure inspect ${agent.id} --backend ${agentPlacement(agent)}`, "unsupported_target");
   }
   const listed = agent && await listedTerminal(agent, { resolveBackend, requestBackend });
   const found = listed ? { session: listed } : await unlistedTerminal(agent?.id ?? word, { registry, retry,
-    resolveBackend: asked, requestBackend, list: (keep) => sessionCensus(keep, { backend }) });
-  if (found.failure) return fail(found.failure.message);
+    listed: backend ? registry : undefined, resolveBackend: asked, requestBackend, list: (keep) => sessionCensus(keep, { backend }) });
+  if (found.failure) return refuse(found.failure.message, found.failure.code);
   const { sessionId, workspaceId } = found.session;
   return { ...opts, rest: [action, sessionId], workspace: workspaceId };
 }

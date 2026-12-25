@@ -2,7 +2,8 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { runEnterCommand, runSendCommand } from "../cli/lib/send-command.mjs";
+import { runEnterCommand } from "../cli/lib/enter-command.mjs";
+import { runSendCommand } from "../cli/lib/send-command.mjs";
 import { hmuxSessionUnavailable, sessionExitedError, sessionUnavailableFailure } from "../cli/lib/send-target-session.mjs";
 import { shortId } from "../cli/lib/short-id.mjs";
 import { succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
@@ -413,17 +414,20 @@ describe("runSendCommand after the registered Session exited", () => {
     quiet();
     const send = vi.fn(async () => { throw exited("session-1"); });
     const c = collaborators({ agent: registryAgent, send, findSuccessor: vi.fn(async () => null) });
-    await runEnterCommand(["agent-1"], c);
+    await runEnterCommand(["lead"], c);
     expect(c.failures).toEqual(["fixture/lead matched Session session-1, which has exited. Nothing was sent.\nFind a live Agent with: dure ls --alive"]);
   });
 
   it("dure enter follows the Agent to its current Session, as dure send does", async () => {
     const output = quiet();
     const c = collaborators({ agent: registryAgent, send: vi.fn(async () => { throw exited("session-1"); }) });
-    await runEnterCommand(["agent-1"], c);
+    const { parseOptions } = c;
+    c.parseOptions = (args) => ({ ...parseOptions(args), windowLabel: "main" });
+    await runEnterCommand(["lead"], c);
     expect(c.failures).toEqual([]);
-    expect(c.sendExactSession.mock.calls.map(([session, text, opts]) => [session, text, opts.workspace, opts.enter]))
-      .toEqual([[SUCCESSOR, "", "workspace-2", true]]);
+    // An exact Session takes no window label.
+    expect(c.sendExactSession.mock.calls.map(([session, text, opts]) => [session, text, opts.workspace, opts.enter, opts.windowLabel]))
+      .toEqual([[SUCCESSOR, "", "workspace-2", true, undefined]]);
     expect(output.stdout()).toContain("Sent Enter to fixture/lead");
   });
 });

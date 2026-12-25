@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { unlistedReader } from "../cli/lib/read-command.mjs";
 import { chooseLiveAgent } from "../cli/lib/live-agent-choice.mjs";
 import { sessionQueryTarget } from "../cli/lib/agent-terminal.mjs";
-import { runEnterCommand } from "../cli/lib/send-command.mjs";
+import { runEnterCommand } from "../cli/lib/enter-command.mjs";
 import { runSendKeysCommand } from "../cli/lib/send-keys-command.mjs";
 import { collectWait, parseWaitArguments } from "../cli/lib/wait-command.mjs";
 import { AGENT_SPAWN_CONVERSATION_OBSERVATION_CAPABILITY } from "../cli/lib/agent-spawn-query.mjs";
@@ -364,6 +364,14 @@ describe("dure enter", () => {
     expect((await enter(MOVED.sessionId)).wrote).toEqual([[MOVED.sessionId, "", undefined, true]]);
   });
 
+  it("goes to the one Agent of the name the app lists while its backend can't be asked", async () => {
+    const unread = named();
+    unread.backend = { error: new Error("no profile") };
+    const { failures, send } = await enter("worker", unread, [listedAs(LIVE, MOVED)]);
+    expect(failures).toEqual([]);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it("goes to the running one of several the app lists", async () => {
     const agents = [listedAs(ENDED[0], endedSession(ENDED[0])), listedAs(LIVE, MOVED)];
     const { send, wrote } = await enter("worker", named(), agents);
@@ -391,7 +399,24 @@ describe("dure inspect", () => {
   });
 
   it("follows a listed Agent whose entry still names the Session it was moved from", async () => {
-    expect(await target("worker", named(), { agents: [listedAs(LIVE, endedSession(LIVE))] })).toMatchObject(shown);
+    const agents = [listedAs(LIVE, endedSession(LIVE))];
+    expect(await target("worker", named(), { agents })).toMatchObject(shown);
+    // Also one no Run started, on a backend named for the read.
+    const f = named({ runs: [] });
+    expect(await target("worker", f, { agents, backend: f.backend })).toMatchObject(shown);
+  });
+
+  it("asks within the read's own deadline, and refuses in JSON when asked for JSON", async () => {
+    const f = named({ gone: [] });
+    const asked = [];
+    let printed = "";
+    vi.spyOn(process.stdout, "write").mockImplementation((text) => { printed += text; return true; });
+    await expect(sessionQueryTarget({ rest: ["show", "worker"], json: true }, { registry: { state: "available", agents: [] }, backend: null,
+      deadlineMs: 700, resolveBackend: async () => f.backend, fail: () => { throw new Error("printed as text"); },
+      requestBackend: (profile, request, options) => { asked.push(options.deadlineMs); return f.requestBackend(profile, request); },
+    })).rejects.toMatchObject({ exitCode: 2 });
+    expect(JSON.parse(printed)).toMatchObject({ kind: "dure.sessions.error", error: { code: "target_not_unique", message: expect.stringContaining(LIVE) } });
+    expect(new Set(asked)).toEqual(new Set([700]));
   });
 
   it("says which backend shows an Agent listed on a server", async () => {
@@ -407,10 +432,10 @@ describe("dure inspect", () => {
 });
 
 describe("dure wait", () => {
-  const wait = async (word, f = named(), agents = undefined) => {
+  const wait = async (word, f = named(), agents = undefined, { args = [], ...adapters } = {}) => {
     f.backend.profile.expected.capabilities.push(AGENT_SPAWN_CONVERSATION_OBSERVATION_CAPABILITY);
     const asked = [];
-    const report = await collectWait(parseWaitArguments([word, "--timeout", "0"]), {
+    const report = await collectWait(parseWaitArguments([word, "--timeout", "0", ...args]), {
       registry: agents ? { state: "available", agents } : undefined, runBackend: async () => f.backend, agentBackend: async () => f.backend,
       requestBackend: f.requestBackend, environment: {}, observeRun: async () => null, findChatAgent: async () => ({ agentId: null }),
       listRuns: async ({ selector, cursor }) => ({ page: (await f.requestBackend(null, { operation: "agent_spawn.list",
@@ -419,7 +444,7 @@ describe("dure wait", () => {
         asked.push(query);
         return query.action === "list" ? { kind: "dure.sessions.list", inventoryComplete: true, truncation: {}, sessions: [MOVED] }
           : { error: { code: "fixture_stops_here" } };
-      } });
+      }, ...adapters });
     return { report, asked };
   };
 
@@ -433,6 +458,26 @@ describe("dure wait", () => {
 
   it("follows a listed Agent whose entry still names the Session it was moved from", async () => {
     expect((await wait("worker", named(), [listedAs(LIVE, endedSession(LIVE))])).report.target).toMatchObject(MOVED);
+  });
+
+  it("looks a name up within its own deadline and until it is interrupted", async () => {
+    const f = named();
+    const asked = [];
+    const { signal } = new AbortController();
+    await wait("worker", f, [listedAs(LIVE, MOVED)], { args: ["--deadline-ms", "300"], signal,
+      requestBackend: (profile, request, options) => { asked.push(options); return f.requestBackend(profile, request); } });
+    expect(asked.length).toBeGreaterThan(2);
+    for (const options of asked) expect(options).toMatchObject({ deadlineMs: 300, signal });
+  });
+
+  it("--children reads those of the running Agent of a name, listed or not", async () => {
+    const parents = async (agents) => {
+      const { report } = await wait("worker", named(), agents, { args: ["--children", "any"],
+        readChildren: async () => ({ error: { code: "fixture_stops_here" } }) });
+      return report.target.parent;
+    };
+    expect(await parents()).toMatchObject(MOVED);
+    expect(await parents([listedAs(ENDED[0], endedSession(ENDED[0])), listedAs(LIVE, MOVED)])).toMatchObject(MOVED);
   });
 
   it("refuses a name several running Agents share", async () => {

@@ -29,7 +29,7 @@ import { hasLaunchSelection, invalidLaunchSelection } from "./lib/run-launch-sel
 import { CHILD_RESULT_NOTIFY_MODES, runNotifyPolicy } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
 import { appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
-import { appBackendContext, backendProfileQueryContext, listedAgentBackend, recordedLocalBackend } from "./lib/backend-query-context.mjs";
+import { appBackendContext, backendProfileQueryContext, listedAgentBackend, recordedLocalBackend, requestWithin } from "./lib/backend-query-context.mjs";
 import { readAgentRegistryFile } from "./lib/agent-registry-file.mjs";
 import { loadSessionClientProjection } from "./lib/client-registry.mjs";
 import { hmuxSessionUnavailable } from "./lib/send-target-session.mjs";
@@ -229,9 +229,9 @@ async function resolveLogsAgent(reg, query) {
 async function resolveReadTarget(reg, query, opts) {
   if (!query) fail("An Agent name or Hmux session identity is required.");
   // The app's list can answer alone, so a busy backend doesn't hold it up.
-  const [{ callerScopedAgent }, { readRequest }] =
-    await Promise.all([import("./lib/live-agent-choice.mjs"), import("./lib/read-command.mjs")]);
-  return await callerScopedAgent(reg, query, "read", fail, { requestBackend: readRequest(opts, { deadlineMs: 5_000 }) }) ?? query;
+  const { callerScopedAgent } = await import("./lib/live-agent-choice.mjs");
+  return await callerScopedAgent(reg, query, "read", fail,
+    { requestBackend: requestWithin({ deadlineMs: Number(opts.deadlineMs ?? 5_000) }) }) ?? query;
 }
 
 function run(argv, { capture = false, timeoutMs } = {}) {
@@ -1449,7 +1449,7 @@ async function emitSessionQuery(action, opts) {
   }
   const { registry, backend } = await sessionQueryContext(opts, loadSessionClientProjection);
   const { sessionQueryTarget } = await import("./lib/agent-terminal.mjs");
-  const target = await sessionQueryTarget(opts, { registry, backend, fail });
+  const target = await sessionQueryTarget(opts, { registry, backend, deadlineMs, fail });
   const query = {
     action,
     hmuxCommand: hmuxCommand(),
@@ -3945,7 +3945,7 @@ async function main() {
     });
   }
   if (cmd === "enter" || (cmd === "help" && rest[0] === "enter")) {
-    const { runEnterCommand } = await import("./lib/send-command.mjs");
+    const { runEnterCommand } = await import("./lib/enter-command.mjs");
     return await runEnterCommand(cmd === "help" ? ["--help"] : rest, {
       parseOptions: parseOpts,
       loadRegistry: () => loadRegistryOptional() ?? { agents: [] },
