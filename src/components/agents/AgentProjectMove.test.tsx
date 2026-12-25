@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+	act,
 	cleanup,
 	fireEvent,
 	render,
@@ -90,6 +91,107 @@ async function preview() {
 	);
 	await screen.findByText("/new");
 }
+describe("a move that can't work whatever its destination (#3893)", () => {
+	const VERSION = "agent_project_move_provider_version_unsupported";
+	const entry = () =>
+		screen.getByRole("button", {
+			name: t("agents.projectMove.title"),
+		}) as HTMLButtonElement;
+	const refused = () => entry().getAttribute("aria-disabled") === "true";
+
+	it("asks as the pointer reaches the entry, then says why and opens nothing", async () => {
+		const readRefusal = vi.fn().mockResolvedValue(VERSION);
+		render(<AgentProjectMove port={port} readRefusal={readRefusal} />);
+		expect(readRefusal).not.toHaveBeenCalled();
+		fireEvent.pointerEnter(entry());
+		await waitFor(() => expect(refused()).toBe(true));
+		fireEvent.pointerMove(entry());
+		expect((await screen.findByRole("tooltip")).textContent).toBe(
+			t("agents.projectMove.versionRequired"),
+		);
+		fireEvent.click(entry());
+		expect(f.prepare).not.toHaveBeenCalled();
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it("keeps the keyboard's focus, and offers the move again once the backend gives no reason", async () => {
+		const readRefusal = vi
+			.fn()
+			.mockResolvedValueOnce(VERSION)
+			.mockResolvedValue(null);
+		render(<AgentProjectMove port={port} readRefusal={readRefusal} />);
+		act(() => entry().focus());
+		await waitFor(() => expect(refused()).toBe(true));
+		expect(document.activeElement).toBe(entry());
+		act(() => entry().blur());
+		act(() => entry().focus());
+		await waitFor(() => expect(refused()).toBe(false));
+	});
+
+	it("keeps the caller's own reason and doesn't ask while it is disabled", () => {
+		const readRefusal = vi.fn();
+		render(
+			<AgentProjectMove
+				port={port}
+				disabled
+				disabledTitle="source pane missing"
+				readRefusal={readRefusal}
+			/>,
+		);
+		fireEvent.pointerEnter(entry());
+		expect(readRefusal).not.toHaveBeenCalled();
+		expect(entry().title).toBe("source pane missing");
+	});
+});
+describe("a preview refused for the Claude Code version (#3893)", () => {
+	const confirm = () =>
+		screen.getByRole("button", {
+			name: t("agents.projectMove.preview"),
+		}) as HTMLButtonElement;
+	async function refusedPreview(code: string) {
+		f.preview.mockRejectedValue(Object.assign(new Error(code), { code }));
+		f.prepare.mockResolvedValue({
+			projects: [
+				{ id: "new", displayName: "New" },
+				{ id: "other", displayName: "Other" },
+			],
+			complete: true,
+			preview: f.preview,
+		});
+		render(<AgentProjectMove port={port} />);
+		fireEvent.click(
+			screen.getByRole("button", { name: t("agents.projectMove.title") }),
+		);
+		await screen.findByRole("option", { name: "New" });
+		fireEvent.change(screen.getByRole("combobox"), {
+			target: { value: "new" },
+		});
+		fireEvent.click(confirm());
+	}
+
+	it("states an unsupported version as a limit, with no preview to try, whatever the destination", async () => {
+		await refusedPreview("agent_project_move_provider_version_unsupported");
+		const words = t("agents.projectMove.versionRequired");
+		expect((await screen.findByRole("status")).textContent).toBe(words);
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect(confirm().disabled).toBe(true);
+		fireEvent.change(screen.getByRole("combobox"), {
+			target: { value: "other" },
+		});
+		expect(screen.getByRole("status").textContent).toBe(words);
+		expect(confirm().disabled).toBe(true);
+	});
+
+	it("says a version it couldn't check as an error, and lets the preview be tried again", async () => {
+		await refusedPreview("agent_project_move_provider_version_unavailable");
+		expect((await screen.findByRole("alert")).textContent).toBe(
+			t("agents.projectMove.versionUnchecked"),
+		);
+		expect(confirm().disabled).toBe(false);
+		fireEvent.click(confirm());
+		await waitFor(() => expect(f.preview).toHaveBeenCalledTimes(2));
+	});
+});
 describe("project move confirmation", () => {
 	it("requires a separate confirmation after displaying the exact folders", async () => {
 		await preview();

@@ -777,7 +777,9 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.status": "Vérifier l’état",
 	"agents.projectMove.repair": "Reprendre dans le dossier initial",
 	"agents.projectMove.versionRequired":
-		"Impossible de vérifier une version sûre du fournisseur. Le déplacement de Claude en mode Terminal nécessite actuellement Claude Code 2.1.223–2.1.284 ; les versions ultérieures peuvent rejoindre une session en arrière-plan dans son dossier initial.",
+		"Le Claude Code de cet agent ne peut pas encore déplacer une conversation Terminal. Passez-la en Chat, puis déplacez-la.",
+	"agents.projectMove.versionUnchecked":
+		"Dure n'a pas pu vérifier la version de Claude Code de cet agent ; rien n'a donc été déplacé. Réessayez dans un instant.",
 	"agents.projectMove.alreadyThere":
 		"Cette conversation est déjà dans ce projet, donc rien n’a été déplacé.",
 	"agents.projectMove.projectNotRegistered":

@@ -778,7 +778,9 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.status": "状態を確認",
 	"agents.projectMove.repair": "元のフォルダーで再開",
 	"agents.projectMove.versionRequired":
-		"安全に移動できるバージョンを確認できませんでした。現在、Claude の Terminal モードの移動には Claude Code 2.1.223–2.1.284 が必要です。新しいバージョンでは元のフォルダーのバックグラウンドセッションに接続する場合があります。",
+		"このエージェントの Claude Code では、まだ Terminal の会話を移動できません。Chat に切り替えてから移動してください。",
+	"agents.projectMove.versionUnchecked":
+		"このエージェントの Claude Code のバージョンを確認できなかったため、何も移動していません。しばらくしてからもう一度お試しください。",
 	"agents.projectMove.alreadyThere":
 		"この会話はすでにそのプロジェクトにあるため、何も移動されていません。",
 	"agents.projectMove.projectNotRegistered":
