@@ -172,8 +172,12 @@ export async function claudeTerminalAgents({ name, logins, projects, features, a
      * shows `refused`, and checks the conversation stayed the same one. */
     async ready(agentId, conversation, step, refused) {
       let seen;
+      let unread;
       await until(async () => {
-        seen = await observe(agentId);
+        // A loaded computer's Host can miss one read's deadline.
+        const read = await observe(agentId).catch((error) => { unread = error; });
+        if (!read) return false;
+        seen = read;
         if (refused && seen.screen.includes(refused)) throw new Error(`${step}: Claude asks "${refused}"`);
         // Claude reports its session start before it draws a dialog over it, so
         // its own status says whether it rests at the prompt. Claude now and
@@ -183,7 +187,7 @@ export async function claudeTerminalAgents({ name, logins, projects, features, a
           (state.program_status ? ["idle", "done"].includes(state.program_status.state)
             : seen.screen.slice(-200).includes("? for shortcuts"));
       }, `${step}: Claude did not reach its prompt`, { timeoutMs: 60_000, intervalMs: 500 })
-        .catch((error) => { throw new Error(`${error.message}\n${JSON.stringify(seen?.state)}\n${seen?.screen.slice(-1500)}`); });
+        .catch((error) => { throw new Error(`${error.message}\n${JSON.stringify(seen?.state)}\n${seen?.screen.slice(-1500)}\n${unread?.message ?? ""}`); });
       if (seen.conversation !== conversation) throw new Error(`${step}: the conversation changed`);
     },
 
@@ -199,7 +203,11 @@ export async function claudeTerminalAgents({ name, logins, projects, features, a
     /** Sends keys to the Agent's Terminal. */
     async press(agentId, ...keys) {
       const { sessionId, workspaceId } = await selected(agentId);
-      await dure("send-keys", sessionId, ...keys, "--workspace", workspaceId);
+      // A loaded computer's Host can miss its probe. The key is sent again
+      // only when the CLI says that it wrote nothing.
+      await until(() => dure("send-keys", sessionId, ...keys, "--workspace", workspaceId).catch((error) => {
+        if (!error.message.includes('"deliveryState":"not_written"')) throw error;
+      }), "the Terminal took no key", { timeoutMs: 60_000, intervalMs: 1_000 });
     },
 
     /** A conversation the first login began in Claude itself, which no Agent holds. */

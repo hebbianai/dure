@@ -118,7 +118,12 @@ try {
     kinds.set(named, made.id);
     await previewed("the copy stopped");
     passed("refuses while a copy runs, and no longer once it stopped", { named });
-    await qa.dure("runs", "resume", agentId, "--confirm-restart");
+    // Dure can keep a Session it could not stop safely, and then says to ask
+    // again. That restart isn't what this smoke checks, so it says so and asks.
+    await until(() => qa.dure("runs", "resume", agentId, "--confirm-restart").catch((error) => {
+      if (!error.message.includes('"remoteCode":"agent_runtime_source_retained"')) throw error;
+      passed("asks for a refused restart again");
+    }), "the Agent never restarted", { timeoutMs: 60_000, intervalMs: 2_000 });
     await ready(agentId, conversation, "after the copy stopped");
     Object.assign(source, await selected(agentId));
   }
@@ -133,14 +138,19 @@ try {
 
   // A crash leaves Claude's record of a copy behind, with no process.
   await press(agentId, "Left");
-  const crashed = await until(async () => (await listed()).find(({ pid, state }) => pid && state !== "stopped"),
-    "the left arrow made no copy", { timeoutMs: 30_000 });
+  // Claude lists the Agent's own Terminal for a moment longer.
+  const crashed = await until(async () => (await listed()).find(({ pid, kind, state }) =>
+    pid && kind === "background" && state !== "stopped"),
+  "the left arrow made no copy", { timeoutMs: 30_000 });
   await refused("a copy runs again", "agent_project_move_background_session");
-  // Of this disposable account only: its service and the copy's two processes.
+  // Of this disposable account only: its service, as Claude itself names it for
+  // this account, and the copy's two processes, which that service started.
+  const status = (await qa.claudeOn(LOGIN, "daemon", "status")).stdout;
+  const service = Number(/^pid:\s+(\d+)$/m.exec(status)?.[1]);
   const before = processes();
-  const { parent: host } = before.find(({ pid }) => pid === crashed.pid);
-  const { parent: service } = before.find(({ pid }) => pid === host);
-  assert.ok(service > 1 && before.find(({ pid }) => pid === service).args.includes("daemon"), "the copy's host has no service");
+  const host = before.find(({ pid }) => pid === crashed.pid)?.parent;
+  assert.ok(service > 1 && before.find(({ pid }) => pid === host)?.parent === service,
+    "this account's service didn't start the copy, so nothing was stopped");
   // A computer can run other people's Claude services: nothing is stopped
   // unless all three began after this run did.
   const own = [service, host, crashed.pid];
