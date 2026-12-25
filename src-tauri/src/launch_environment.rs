@@ -9,9 +9,9 @@
 use dure_app::provider_credential_state_roots_v1;
 use hmux_client::MANAGED_REHOST_SOURCE_DISCOVERY_ROOT_ENV;
 use hmux_runtime_contract::{
-    launching_client_session_env_keys, HMUX_CHANNEL_EPOCH_ENV, HMUX_ENV,
-    HMUX_HOST_INSTANCE_ID_ENV, HMUX_RUNNER_INSTANCE_ENV, HMUX_RUNNER_PRINCIPAL_ENV,
-    HMUX_SESSION_ID_ENV, HMUX_SESSION_NAME_ENV, HMUX_TERMINAL_EPOCH_ENV, HMUX_WORKSPACE_ID_ENV,
+    launching_client_session_env_keys, HMUX_CHANNEL_EPOCH_ENV, HMUX_ENV, HMUX_HOST_INSTANCE_ID_ENV,
+    HMUX_RUNNER_INSTANCE_ENV, HMUX_RUNNER_PRINCIPAL_ENV, HMUX_SESSION_ID_ENV,
+    HMUX_SESSION_NAME_ENV, HMUX_TERMINAL_EPOCH_ENV, HMUX_WORKSPACE_ID_ENV,
 };
 
 /// What a Host gives each terminal it spawns. The app is never a terminal, so
