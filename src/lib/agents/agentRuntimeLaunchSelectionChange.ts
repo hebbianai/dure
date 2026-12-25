@@ -2,6 +2,7 @@ import {
 	type DureAgentRuntimeLaunchSelectionV1,
 	DureAgentRuntimeSourceActiveError,
 } from "@/lib/ipc/dureAgentRuntime";
+import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { evaluateDeferredCredentialSwitchIntent } from "@/lib/sessions/credentials/deferredCredentialSwitch";
 import {
 	cancelDeferredCredentialSwitch,
@@ -11,6 +12,7 @@ import { managedConversationId } from "@/lib/sessions/managed/managedConversatio
 import { withManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
 import type { PaneActionExecution } from "@/lib/workspace/pane/paneAction";
 import { useStore } from "@/store";
+import { resolveBackendAgentTarget } from "./agentBackendProfile";
 import { agentCredentialReferenceId } from "./agentLaunchCredential";
 import {
 	type AgentRuntimeLaunchExpectation,
@@ -21,21 +23,31 @@ import {
 	type AgentRuntimeTransitionObserver,
 	transitionAgentRuntime,
 } from "./agentRuntimeTransitionAction";
+import { deferredQueueTakes } from "./agentRuntimeTransitionTarget";
 
 /** Settings share the existing durable account-change queue and stop boundary.
- * Active work and retained input enqueue; neither permits discarding the source. */
+ * Active work and retained input enqueue; neither permits discarding the source.
+ * Every surface that changes a running agent's model or effort asks here: the
+ * pane's pills, and the Work view's About, which names the agent's backend. */
 export function requestAgentLaunchSelectionChange(
 	{
 		agentId,
+		backendProfileId,
 		panelId,
 		update,
 		expected,
+		expectedRouteAuthority,
 		isCurrent = () => true,
 	}: {
 		agentId: string;
+		/** The backend that owns the agent, for a surface that knows it: two
+		 * computers' agents can share an ID. */
+		backendProfileId?: string;
 		panelId: string;
 		update: AgentRuntimeLaunchSelectionUpdateV1;
 		expected?: AgentRuntimeLaunchExpectation;
+		/** The route the surface read the agent's selection over. */
+		expectedRouteAuthority?: DureBackendRouteAuthorityV1;
 		isCurrent?(): boolean;
 	},
 	observer?: AgentRuntimeTransitionObserver,
@@ -43,14 +55,25 @@ export function requestAgentLaunchSelectionChange(
 	return withManagedCredentialSwitchTransition(agentId, async () => {
 		let sourceRevision: number | undefined;
 		let target: DureAgentRuntimeLaunchSelectionV1 | undefined;
-		const initial = useStore
-			.getState()
-			.agents.find((agent) => agent.id === agentId);
+		const targetAgent = () => {
+			const state = useStore.getState();
+			if (backendProfileId === undefined) {
+				return state.agents.find((agent) => agent.id === agentId);
+			}
+			const resolved = resolveBackendAgentTarget(
+				state.agents,
+				state.projects,
+				agentId,
+				backendProfileId,
+			);
+			return resolved.kind === "match" ? resolved.agent : undefined;
+		};
+		const initial = targetAgent();
 		const previous = initial?.pendingCredentialSwitch;
 		const conversationId = initial ? managedConversationId(initial) : undefined;
 		const assertCurrent = () => {
 			const state = useStore.getState();
-			const current = state.agents.find((agent) => agent.id === agentId);
+			const current = targetAgent();
 			if (
 				!isCurrent() ||
 				!current ||
@@ -71,6 +94,8 @@ export function requestAgentLaunchSelectionChange(
 			const result = await transitionAgentRuntime(
 				{
 					agentId,
+					...(backendProfileId !== undefined && { backendProfileId }),
+					...(expectedRouteAuthority && { expectedRouteAuthority }),
 					targetInteractionProfile: "preserve",
 					expectedSourceRevision: previous?.sourceSelectionRevision,
 					...expected,
@@ -113,13 +138,15 @@ export function requestAgentLaunchSelectionChange(
 				!(error instanceof DureAgentRuntimeSourceActiveError) ||
 				error.expectedSourceRevision === undefined ||
 				!target ||
-				!conversationId
+				!conversationId ||
+				!initial ||
+				!deferredQueueTakes(initial)
 			)
 				throw error;
 			assertCurrent();
 			const scheduled = await scheduleBusyAgentCredentialSwitch(
 				agentId,
-				initial ? (agentCredentialReferenceId(initial) ?? null) : null,
+				agentCredentialReferenceId(initial) ?? null,
 				panelId,
 				error.expectedSourceRevision,
 				{ selection: target, conversationId, beforeQueue: assertCurrent },

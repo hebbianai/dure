@@ -1,19 +1,23 @@
 // Pure About-tab model and backend runtime actions for the Work right side (#2651).
-// Model/Effort edits go straight through the backend runtime selection change
-// (`transitionAgentRuntime` + `agentProviderCatalogSource`) so About never
-// depends on an open pane in Spaces.
+// Model/Effort edits go through the launch selection change every surface
+// shares (`requestAgentLaunchSelectionChange`), naming the agent's backend, so
+// About never depends on an open pane in Spaces and keeps a working agent's
+// change as the pane does (#3902).
 import {
 	AmbiguousAgentRuntimeTargetError,
 	agentTargetBackendProfileId,
 	resolveBackendAgentTarget,
 } from "@/lib/agents/agentBackendProfile";
+import { isSwitchUnderWay } from "@/lib/agents/accountSwitchFailure";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
+import { agentSourcePanelId } from "@/lib/agents/agentCredentialPort";
 import { agentRuntimeLaunchFailure } from "@/lib/agents/agentRuntimeLaunchSelection";
+import { requestAgentLaunchSelectionChange } from "@/lib/agents/agentRuntimeLaunchSelectionChange";
 import {
 	type AgentRuntimeProjectionProjectV1,
 	agentRuntimeTransitionBackendProfileId,
 } from "@/lib/agents/agentRuntimeProfileSwitch";
-import { transitionAgentRuntime } from "@/lib/agents/agentRuntimeTransitionAction";
+import { resolveTargetAgent } from "@/lib/agents/agentRuntimeTransitionTarget";
 import {
 	catalogEffortOptions,
 	catalogModelMenu,
@@ -29,6 +33,8 @@ import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import type { WorkClaimV1 } from "@/lib/ipc/dureWorkClaims";
 import type { GitHubIssueSummary } from "@/lib/ipc/github";
+import { cancelDeferredCredentialSwitch } from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
+import { getManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
 import type { Agent, Provider } from "@/types";
 
 interface AboutLaunchOption {
@@ -45,6 +51,40 @@ export interface AboutLaunchField {
 	readonly busy: boolean;
 	readonly status?: string;
 	readonly footerNote?: string;
+	/** `display` and `checkedValue` are a choice kept for when the agent
+	 * rests, not what it runs on now: `display` reads "→ Sonnet", as the
+	 * account row does for a switch that waits. */
+	readonly kept?: true;
+}
+
+type AboutLaunchSelection = Pick<
+	DureAgentRuntimeLaunchSelectionV1,
+	"model" | "effort"
+>;
+
+/** The change kept for a working agent until it rests (#3902). */
+export interface AboutKeptChange {
+	readonly requestId: string;
+	/** The model and effort it starts with then, when it changes either. */
+	readonly selection?: AboutLaunchSelection;
+	/** Why it could not be applied, as its queue recorded it. */
+	readonly failure?: string;
+}
+
+/** `agent`'s kept change. A switch its backend already admitted is under way
+ * rather than kept: the account row says what that one waits on. */
+export function aboutKeptChange(
+	agent: Pick<Agent, "pendingCredentialSwitch">,
+): AboutKeptChange | undefined {
+	const intent = agent.pendingCredentialSwitch;
+	if (!intent || isSwitchUnderWay(intent.lastError)) return undefined;
+	return {
+		requestId: intent.requestId,
+		...(intent.targetLaunchSelection
+			? { selection: intent.targetLaunchSelection }
+			: {}),
+		...(intent.lastError ? { failure: intent.lastError } : {}),
+	};
 }
 
 export interface AboutLaunchFacts {
@@ -78,10 +118,12 @@ function humanizeEffort(effort: string): string {
 
 /** Resolves the Model and Effort rows for the About tab from the backend's
  * committed launch selection and on-demand provider catalog, with no dependency
- * on an open pane. Any unknown fact is omitted. */
+ * on an open pane. Any unknown fact is omitted. A row whose kept choice
+ * (`kept`) differs from what the agent runs on shows that choice. */
 export function resolveAboutLaunchFacts({
 	provider,
 	selection,
+	kept,
 	catalog,
 	catalogLoading = false,
 	catalogError = false,
@@ -89,7 +131,8 @@ export function resolveAboutLaunchFacts({
 	busy = false,
 }: {
 	provider: Provider;
-	selection?: Pick<DureAgentRuntimeLaunchSelectionV1, "model" | "effort">;
+	selection?: AboutLaunchSelection;
+	kept?: AboutLaunchSelection;
 	catalog?: ObservedProviderCatalogV1;
 	catalogLoading?: boolean;
 	catalogError?: boolean;
@@ -102,7 +145,17 @@ export function resolveAboutLaunchFacts({
 		models,
 		catalog?.chatRuntimeVersion,
 	);
-	const selectedModelValue = selection?.model ?? null;
+	const shown = kept ?? selection;
+	const isKept = (field: keyof AboutLaunchSelection) =>
+		kept !== undefined && kept[field] !== (selection?.[field] ?? null);
+	const shownAs = (field: keyof AboutLaunchSelection, name: string) =>
+		isKept(field)
+			? {
+					display: t("agents.account.switchTarget", { name }),
+					kept: true as const,
+				}
+			: { display: name };
+	const selectedModelValue = shown?.model ?? null;
 	const effortOptions = catalogEffortOptions(
 		provider,
 		models,
@@ -120,11 +173,13 @@ export function resolveAboutLaunchFacts({
 	const hasModel = editable || selectedModelValue !== null;
 	const model: AboutLaunchField | undefined = hasModel
 		? {
-				display:
+				...shownAs(
+					"model",
 					selectedModelOption?.label ??
-					(selectedModelValue !== null
-						? humanizeModelId(selectedModelValue)
-						: t("agents.quickDispatch.autoModel")),
+						(selectedModelValue !== null
+							? humanizeModelId(selectedModelValue)
+							: t("agents.quickDispatch.autoModel")),
+				),
 				editable,
 				checkedValue: selectedModelValue,
 				options: [
@@ -137,7 +192,7 @@ export function resolveAboutLaunchFacts({
 			}
 		: undefined;
 
-	const selectedEffortValue = selection?.effort ?? null;
+	const selectedEffortValue = shown?.effort ?? null;
 	const selectedEffortOption = effortOptions.find(
 		(option) => option.value === selectedEffortValue,
 	);
@@ -149,11 +204,13 @@ export function resolveAboutLaunchFacts({
 		selectedEffortValue !== null || (editable && !catalogRulesOutEffort);
 	const effort: AboutLaunchField | undefined = hasEffort
 		? {
-				display:
+				...shownAs(
+					"effort",
 					selectedEffortOption?.label ??
-					(selectedEffortValue !== null
-						? humanizeEffort(selectedEffortValue)
-						: t("agents.quickDispatch.autoEffort")),
+						(selectedEffortValue !== null
+							? humanizeEffort(selectedEffortValue)
+							: t("agents.quickDispatch.autoEffort")),
+				),
 				editable: editable && !catalogRulesOutEffort,
 				checkedValue: selectedEffortValue,
 				options: [
@@ -324,33 +381,34 @@ export async function inspectAgentLaunchSelection(
 	return undefined;
 }
 
-/** Updates an agent's model or effort through the shared backend runtime
- * selection change (`transitionAgentRuntime`), targeting both backend profile
- * and agent ID so two hosts sharing an ID never write to the wrong agent. */
+/** Updates an agent's model or effort through the launch selection change the
+ * pane's pills use, targeting both backend profile and agent ID so two hosts
+ * sharing an ID never write to the wrong agent. A working agent's change is
+ * kept for when it rests (the store's agent then carries it), built on the
+ * change already kept; one that could not be applied gives way to this
+ * choice. */
 export async function updateAgentLaunchSelection(
 	agentId: string,
 	field: "model" | "effort",
 	value: string | null,
-	options?: {
-		readonly backendProfileId?: string;
+	options: {
+		readonly backendProfileId: string;
 		readonly expectedRouteAuthority?: DureBackendRouteAuthorityV1;
 	},
-	transition: typeof transitionAgentRuntime = transitionAgentRuntime,
+	request: typeof requestAgentLaunchSelectionChange = requestAgentLaunchSelectionChange,
 ): Promise<{ readonly error?: string; readonly errorTitle?: string }> {
 	try {
-		await transition({
+		const agent = resolveTargetAgent(agentId, options.backendProfileId);
+		const kept = aboutKeptChange(agent);
+		if (kept?.failure) cancelDeferredCredentialSwitch(agentId, kept.requestId);
+		await request({
 			agentId,
-			...(options?.backendProfileId !== undefined
-				? { backendProfileId: options.backendProfileId }
-				: {}),
-			...(options?.expectedRouteAuthority
+			backendProfileId: options.backendProfileId,
+			panelId: agentSourcePanelId(agent),
+			...(options.expectedRouteAuthority
 				? { expectedRouteAuthority: options.expectedRouteAuthority }
 				: {}),
-			targetInteractionProfile: "preserve",
-			targetLaunchSelectionUpdate: (source) => ({
-				...source,
-				[field]: value,
-			}),
+			update: (source) => ({ ...source, [field]: value }),
 		});
 		return {};
 	} catch (error) {
@@ -363,6 +421,16 @@ export async function updateAgentLaunchSelection(
 		const failure = agentRuntimeLaunchFailure(error);
 		return { error: failure.message, errorTitle: failure.detail };
 	}
+}
+
+/** Drops an agent's kept change, whole: its model, effort and account. One
+ * that is being applied right now stays. */
+export function cancelAboutKeptChange(
+	agentId: string,
+	kept: Pick<AboutKeptChange, "requestId">,
+): void {
+	if (getManagedCredentialSwitchTransition(agentId)) return;
+	cancelDeferredCredentialSwitch(agentId, kept.requestId);
 }
 
 /** Stops an agent's session while keeping the agent, its conversation, and its

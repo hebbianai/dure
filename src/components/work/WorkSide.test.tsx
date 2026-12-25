@@ -31,7 +31,12 @@ import { useStore } from "@/store";
 import { managedBindingFixture, stopFenceFixture } from "@/test/agentFixtures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { openSelect } from "@/test/select";
-import type { Agent, AgentRuntimeBindingV1, Project } from "@/types";
+import type {
+	Agent,
+	AgentRuntimeBindingV1,
+	DeferredCredentialSwitchIntentV1,
+	Project,
+} from "@/types";
 
 type ManagedSshBinding = Extract<
 	AgentRuntimeBindingV1,
@@ -1130,6 +1135,187 @@ describe("WorkSide right panel", () => {
 		await waitFor(() => {
 			expect(mocks.resumeAgent).toHaveBeenCalledTimes(1);
 		});
+	});
+
+	it("keeps a working agent's Model change in About: the row shows the kept choice, one line says when it applies, and Cancel drops it (#3902)", async () => {
+		const working: Agent = {
+			...agentA,
+			runtimeBinding: managedBindingFixture({
+				backendProfileId: "local",
+				sessionId: agentA.sessionId,
+			}),
+		};
+		const kept: DeferredCredentialSwitchIntentV1 = {
+			schemaVersion: 1,
+			requestId: "kept-1",
+			sourceSessionId: agentA.sessionId,
+			sourceWorkspaceId: "workspace-1",
+			sourceConversationId: "conversation-a",
+			sourceCredentialId: null,
+			sourceCreateIdempotencyKey: "create-1",
+			sourceCredentialGeneration: null,
+			sourceTerminalEpoch: "terminal-1",
+			sourceSelectionRevision: 1,
+			baselineRuntimeRevision: "2",
+			baselineTurnCompletedCount: "0",
+			panelId: `agent:${agentA.id}`,
+			requestedAtMs: 1,
+			targetCredentialId: null,
+			targetCredentialDirectory: null,
+			targetLaunchSelection: {
+				model: null,
+				effort: "high",
+				permissionMode: "default",
+			},
+		};
+		const keep = (pendingCredentialSwitch?: DeferredCredentialSwitchIntentV1) =>
+			useStore.setState((state) => ({
+				agents: state.agents.map((agent) =>
+					agent.id === agentA.id ? { ...agent, pendingCredentialSwitch } : agent,
+				),
+			}));
+		useStore.setState({
+			agents: [working, agentB],
+			agentRuntimeLaunchPresentation: {
+				[agentA.id]: {
+					ownerKey: "owner-1",
+					routeAuthority: testDureBackendRouteAuthority("local", "gen-1"),
+					selectionRevision: 1,
+					launchSelection: {
+						model: "claude-opus-4-6",
+						effort: "high",
+						permissionMode: "default",
+					},
+				},
+			},
+		});
+		// The shared change answers a working agent by keeping the choice on the
+		// store's agent; nothing is refused.
+		mocks.updateLaunch.mockImplementation(async () => {
+			keep(kept);
+			return {};
+		});
+		useAgentAttention.setState({ displayStates: { [agentA.id]: "working" } });
+		useWorkSideStore.getState().openTab(directRow(working).key, "about");
+		renderConversation(directRow(working));
+		const aside = screen.getByRole("complementary", {
+			name: t("work.side.label"),
+		});
+		const modelLabel = t("agents.chat.modelLabel");
+		const model = () => within(aside).getByRole("combobox", { name: modelLabel });
+		expect(model().textContent).toContain("Opus 4.6");
+		expect(within(aside).queryByText(t("agents.runtime.settingsPending"))).toBeNull();
+
+		openSelect(model());
+		fireEvent.click(
+			await screen.findByRole("option", {
+				name: t("agents.quickDispatch.autoModel"),
+			}),
+		);
+		await waitFor(() => {
+			expect(mocks.updateLaunch).toHaveBeenCalledWith(agentA.id, "model", null, {
+				backendProfileId: "local",
+			});
+		});
+
+		// The kept choice shows on the Model row, as the account row shows a
+		// switch that waits; Effort did not change.
+		const keptModel = t("agents.account.switchTarget", {
+			name: t("agents.quickDispatch.autoModel"),
+		});
+		await waitFor(() => {
+			expect(model().textContent).toContain(keptModel);
+		});
+		expect(model().getAttribute("title")).toBe(
+			t("agents.runtime.settingsPending"),
+		);
+		const effortLabel = t("agents.chat.effortLabel");
+		expect(
+			within(aside)
+				.getByRole("combobox", { name: effortLabel })
+				.getAttribute("title"),
+		).toBe(`${effortLabel}: High`);
+		expect(
+			within(aside).getByText(t("agents.runtime.settingsPending")),
+		).toBeTruthy();
+		// No red line: nothing was refused.
+		expect(within(aside).queryByRole("alert")).toBeNull();
+		// The row stays open to a newer choice.
+		expect((model() as HTMLButtonElement).disabled).toBe(false);
+
+		// One that could not be applied says so, and can still be cancelled.
+		keep({ ...kept, lastError: "source_terminal_epoch_changed" });
+		expect(
+			(await within(aside).findByRole("alert")).textContent,
+		).toBe(t("agents.runtime.pendingSettingsFailed"));
+		keep(kept);
+
+		const line = aside.querySelector(
+			'[data-slot="work-side-about-kept"]',
+		) as HTMLElement;
+		fireEvent.click(
+			within(line).getByRole("button", {
+				name: t("agents.runtime.cancelPendingSettings"),
+			}),
+		);
+		await waitFor(() => {
+			expect(
+				within(aside).queryByText(t("agents.runtime.settingsPending")),
+			).toBeNull();
+		});
+		expect(
+			useStore.getState().agents.find((agent) => agent.id === agentA.id)
+				?.pendingCredentialSwitch,
+		).toBeUndefined();
+		expect(model().textContent).toContain("Opus 4.6");
+		expect(model().getAttribute("title")).toBe(`${modelLabel}: Opus 4.6`);
+	});
+
+	it("still says the session is active in About when a change could be neither applied nor kept", async () => {
+		mocks.updateLaunch.mockResolvedValue({
+			error: t("agents.runtime.sourceActive"),
+		});
+		const working: Agent = {
+			...agentA,
+			runtimeBinding: managedBindingFixture({
+				backendProfileId: "local",
+				sessionId: agentA.sessionId,
+			}),
+		};
+		useStore.setState({
+			agents: [working, agentB],
+			agentRuntimeLaunchPresentation: {
+				[agentA.id]: {
+					ownerKey: "owner-1",
+					routeAuthority: testDureBackendRouteAuthority("local", "gen-1"),
+					selectionRevision: 1,
+					launchSelection: {
+						model: "claude-opus-4-6",
+						effort: "high",
+						permissionMode: "default",
+					},
+				},
+			},
+		});
+		useWorkSideStore.getState().openTab(directRow(working).key, "about");
+		renderConversation(directRow(working));
+		const aside = screen.getByRole("complementary", {
+			name: t("work.side.label"),
+		});
+		openSelect(
+			within(aside).getByRole("combobox", { name: t("agents.chat.modelLabel") }),
+		);
+		fireEvent.click(
+			await screen.findByRole("option", {
+				name: t("agents.quickDispatch.autoModel"),
+			}),
+		);
+		expect((await within(aside).findByRole("alert")).textContent).toBe(
+			t("agents.runtime.sourceActive"),
+		);
+		expect(
+			within(aside).queryByText(t("agents.runtime.settingsPending")),
+		).toBeNull();
 	});
 
 	it("targets only the remote backend when local and remote hosts share an agent ID, and declines ambiguous stops", async () => {

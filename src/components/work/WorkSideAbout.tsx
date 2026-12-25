@@ -1,3 +1,4 @@
+import { Clock3 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { WorkAccount } from "@/components/work/WorkAccount";
 import { AgentRenameDialog } from "@/components/agents/AgentRenameDialog";
@@ -264,6 +265,12 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 					<Fact label={t("work.side.about.account")}>
 						<WorkAccount agent={agent} />
 					</Fact>
+					{launch.kept && (
+						<KeptChange
+							failure={launch.kept.failure}
+							onCancel={launch.onCancelKept}
+						/>
+					)}
 					<div aria-hidden="true" className="my-2.5 h-px bg-glass-hairline" />
 					<Fact label={t("work.side.about.runsOn")}>{runsOn}</Fact>
 					{agent.branch && (
@@ -419,7 +426,12 @@ function LaunchFactValue({
 		<SelectField
 			variant="value"
 			aria-label={label}
-			title={`${label}: ${field.display}`}
+			title={
+				field.kept
+					? t("agents.runtime.settingsPending")
+					: `${label}: ${field.display}`
+			}
+			className={field.kept ? "text-status-warn" : undefined}
 			value={field.checkedValue ?? ""}
 			display={field.display}
 			disabled={field.busy}
@@ -457,6 +469,50 @@ function LaunchFactValue({
 				<ModelRuntimeFooter note={field.footerNote} />
 			)}
 		</SelectField>
+	);
+}
+
+/** The change kept for a working agent, under the rows it changes: when it
+ * applies, or that it could not be, and the one Cancel for all of it. The
+ * words are the pane's for the same change. */
+function KeptChange({
+	failure,
+	onCancel,
+}: {
+	failure?: string;
+	onCancel: () => void;
+}) {
+	return (
+		<div
+			data-slot="work-side-about-kept"
+			className="flex min-h-8 flex-wrap items-center justify-end gap-x-2 py-1 text-right"
+		>
+			{failure ? (
+				<ErrorText title={failure}>
+					{t("agents.runtime.pendingSettingsFailed")}
+				</ErrorText>
+			) : (
+				<p
+					role="status"
+					className="m-0 flex items-center gap-1 text-xs text-muted-foreground"
+				>
+					<Clock3
+						aria-hidden="true"
+						className="size-3 shrink-0 text-status-warn"
+					/>
+					{t("agents.runtime.settingsPending")}
+				</p>
+			)}
+			<Button
+				type="button"
+				variant="ghost"
+				size="xs"
+				aria-label={t("agents.runtime.cancelPendingSettings")}
+				onClick={onCancel}
+			>
+				{t("common.cancel")}
+			</Button>
+		</div>
 	);
 }
 

@@ -25,7 +25,10 @@ import {
 import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
 import {
 	type AboutComputerChoice,
+	type AboutKeptChange,
 	type AboutLaunchFacts,
+	aboutKeptChange,
+	cancelAboutKeptChange,
 	type InspectedAgentLaunchSelection,
 	inspectAgentLaunchSelection,
 	resolveAboutActionTarget,
@@ -131,9 +134,10 @@ export type AboutLaunchSelectResult =
 			readonly choices: readonly AboutComputerChoice[];
 	  };
 
-/** Model and Effort rows for About, driven directly by the owning backend's
- * runtime selection change (`transitionAgentRuntime`) and provider catalog —
- * works whether or not the agent has an open pane in Spaces. */
+/** Model and Effort rows for About, driven by the launch selection change the
+ * pane's pills share and the owning backend's provider catalog — works whether
+ * or not the agent has an open pane in Spaces. A working agent's change is
+ * kept until it rests: `kept` is that change, and `onCancelKept` drops it. */
 export function useWorkSideAboutLaunch(
 	agent: Agent,
 	selectedBackendProfileId?: string,
@@ -141,6 +145,8 @@ export function useWorkSideAboutLaunch(
 	readonly facts: AboutLaunchFacts;
 	readonly computerChoices?: readonly AboutComputerChoice[];
 	readonly duplicateTarget: boolean;
+	readonly kept?: AboutKeptChange;
+	readonly onCancelKept: () => void;
 	readonly error?: string;
 	readonly errorTitle?: string;
 	readonly onOpenCatalog: () => void;
@@ -257,11 +263,26 @@ export function useWorkSideAboutLaunch(
 	const catalog = useProviderCatalog(catalogSource);
 
 	const selection = storedSelection ?? inspected?.launchSelection;
+	// The store's entry, whatever copy of the agent this surface was given.
+	const pendingChange = useMemo(
+		() =>
+			agents.find(
+				(each) =>
+					each.id === resolvedAgent.id &&
+					each.sessionId === resolvedAgent.sessionId,
+			)?.pendingCredentialSwitch,
+		[agents, resolvedAgent.id, resolvedAgent.sessionId],
+	);
+	const kept = useMemo(
+		() => aboutKeptChange({ pendingCredentialSwitch: pendingChange }),
+		[pendingChange],
+	);
 	const facts = useMemo(
 		() =>
 			resolveAboutLaunchFacts({
 				provider: agent.provider,
 				selection,
+				kept: kept?.selection,
 				catalog: catalog.catalog,
 				catalogLoading: catalog.loading,
 				catalogError: catalog.error,
@@ -271,6 +292,7 @@ export function useWorkSideAboutLaunch(
 		[
 			agent.provider,
 			selection,
+			kept?.selection,
 			catalog.catalog,
 			catalog.loading,
 			catalog.error,
@@ -350,6 +372,10 @@ export function useWorkSideAboutLaunch(
 		void checkForAppUpdatesInSettings();
 	}, []);
 
+	const onCancelKept = useCallback(() => {
+		if (kept) cancelAboutKeptChange(agent.id, kept);
+	}, [agent.id, kept]);
+
 	return {
 		facts,
 		computerChoices:
@@ -358,6 +384,8 @@ export function useWorkSideAboutLaunch(
 				: undefined,
 		duplicateTarget:
 			profileId !== undefined && launchTarget.kind === "duplicate_target",
+		...(kept ? { kept } : {}),
+		onCancelKept,
 		error: failure.error,
 		errorTitle: failure.errorTitle,
 		onOpenCatalog,
