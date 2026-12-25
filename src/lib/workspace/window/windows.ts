@@ -505,6 +505,15 @@ export async function openPopoutWindow(desktopId: string, title?: string) {
   });
 }
 
+/** Closes the window of a popout Space, if one is open. */
+export async function closePopoutWindow(desktopId: string) {
+  const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+  const opened = await lookupSecondaryWindow(() =>
+    WebviewWindow.getByLabel(popoutWindowLabel(desktopId)),
+  );
+  await opened?.close();
+}
+
 /** 소스 제어 별도 창 — 사이드바 패널의 미러(단일 창, 이미 있으면 포커스).
  *  DiffWindow와 같은 bare-root 문법(?panel=source-control). */
 export async function openSourceControlWindow() {

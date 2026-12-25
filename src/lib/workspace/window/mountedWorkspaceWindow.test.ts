@@ -1,6 +1,7 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
 	resolveMountedWorkspaceWindow,
+	waitForMountedWorkspaceWindow,
 	type WorkspaceWindowCollector,
 	type WorkspaceWindowObservation,
 } from "./mountedWorkspaceWindow";
@@ -108,4 +109,61 @@ it("rejects a reported mount belonging to a different workspace", async () => {
 			5,
 		),
 	).rejects.toMatchObject({ code: "pane_not_found" });
+});
+it("waits for a window that is still loading for as long as the caller allows", async () => {
+	vi.useFakeTimers();
+	try {
+		// The window is listed from the start, and answers once its page runs.
+		let loaded = false;
+		const transport = collector(
+			[sample("main", false), sample("win-100-2")],
+			(value) => (loaded ? value : null),
+		);
+		const brief = expect(
+			waitForMountedWorkspaceWindow(
+				"destination",
+				"win-100-2",
+				undefined,
+				transport,
+			),
+		).rejects.toMatchObject({ code: "pane_not_found" });
+		await vi.advanceTimersByTimeAsync(5_600);
+		await brief;
+		const patient = waitForMountedWorkspaceWindow(
+			"destination",
+			"win-100-2",
+			30_000,
+			transport,
+		);
+		setTimeout(() => {
+			loaded = true;
+		}, 12_000);
+		await vi.advanceTimersByTimeAsync(13_000);
+		await expect(patient).resolves.toEqual(sample("win-100-2").mount);
+	} finally {
+		vi.useRealTimers();
+	}
+});
+it("stops waiting for a window that was closed while it loaded", async () => {
+	vi.useFakeTimers();
+	try {
+		const windows = [sample("main", false), sample("win-100-2")];
+		const transport = collector(windows, () => null);
+		const waiting = expect(
+			waitForMountedWorkspaceWindow(
+				"destination",
+				"win-100-2",
+				30_000,
+				transport,
+			),
+		).rejects.toMatchObject({ code: "pane_not_found" });
+		await vi.advanceTimersByTimeAsync(2_000);
+		windows.pop();
+		// One more look, not the 28 seconds that were left.
+		await vi.advanceTimersByTimeAsync(700);
+		await waiting;
+		expect(vi.getTimerCount()).toBe(0);
+	} finally {
+		vi.useRealTimers();
+	}
 });

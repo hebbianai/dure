@@ -36,6 +36,8 @@ const context = vi.hoisted(() => ({
 	commands: [] as Array<{ step: string; transfer: { id: string } }>,
 	/** The windows that wait for an answer, the newest last. */
 	callers: [] as string[],
+	/** How long each cross-window wait of a move was given. */
+	patience: [] as Array<{ wait: string; windowLabel?: string; ms?: number }>,
 	closed: vi.fn(),
 	drop: "",
 	afterStage: null as null | (() => void),
@@ -43,6 +45,7 @@ const context = vi.hoisted(() => ({
 	/** Reads of the store that still miss what the source saved. */
 	staleReads: 0,
 	open: vi.fn(),
+	closeWindow: vi.fn(),
 }));
 vi.mock("@/store", async (original) => {
 	const actual = await original<typeof import("@/store")>();
@@ -67,6 +70,7 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
 }));
 vi.mock("./windows", () => ({
 	openPopoutWindow: context.open,
+	closePopoutWindow: context.closeWindow,
 	initialDesktopId: () => null,
 	initialPopoutDesktopId: () => "source",
 }));
@@ -79,9 +83,27 @@ vi.mock("./mountedWorkspaceWindow", async (original) => ({
 	resolveReadyWorkspaceWindow: async (desktopId: string) => mountOf(desktopId),
 	resolveMountedWorkspaceWindow: async (desktopId: string) =>
 		mountOf(desktopId),
-	waitForMountedWorkspaceWindow: async (desktopId: string) =>
-		mountOf(desktopId),
+	waitForMountedWorkspaceWindow: async (
+		desktopId: string,
+		windowLabel: string,
+		waitMs?: number,
+	) => {
+		context.patience.push({ wait: "mount", windowLabel, ms: waitMs });
+		return mountOf(desktopId);
+	},
 }));
+vi.mock("./mountedPaneWindow", async (original) => {
+	const actual = await original<typeof import("./mountedPaneWindow")>();
+	return {
+		...actual,
+		resolveMountedPaneWindow: (
+			...args: Parameters<typeof actual.resolveMountedPaneWindow>
+		) => {
+			context.patience.push({ wait: "owner", ms: args[3] });
+			return actual.resolveMountedPaneWindow(...args);
+		},
+	};
+});
 /** The window that shows a Space: the opened window shows its own, "main"
  * every other one. */
 function mountOf(desktopId: string) {
@@ -197,6 +219,7 @@ beforeEach(() => {
 	context.label = "main";
 	context.commands = [];
 	context.callers = [];
+	context.patience = [];
 	context.listeners.clear();
 	context.drop = "";
 	context.afterStage = null;
@@ -204,6 +227,7 @@ beforeEach(() => {
 	context.staleReads = 0;
 	movingPanels.clear();
 	context.closed.mockReset().mockResolvedValue(undefined);
+	context.closeWindow.mockReset().mockResolvedValue(undefined);
 	context.source.setState({
 		spaces: [{ id: "source", name: "Source" }],
 		activeSpaceId: "source",
@@ -290,6 +314,11 @@ it("popout transfers exact text/images through the actual command parser/runtime
 	expect(
 		context.destination.getState().chatDrafts[identity.agentId][key].text,
 	).toBe("새 창의 편집");
+	// The window this move opened gets half a minute to load and to answer.
+	expect(context.patience).toEqual([
+		{ wait: "mount", windowLabel: context.destinationLabel, ms: 30_000 },
+		{ wait: "owner", ms: 30_000 },
+	]);
 });
 
 it.each(["pane:opaque", "launcher:slot", "agent:old-owner"])(
@@ -614,6 +643,8 @@ it.each([panelId, "pane:opaque"])(
 			"stage",
 			"commit",
 		]);
+		// A window that is already open keeps the short limits.
+		expect(context.patience).toEqual([{ wait: "owner", ms: undefined }]);
 	},
 );
 
@@ -869,6 +900,11 @@ it.each(["stage", "all"])(
 					.getState()
 					.spaces.some((space) => space.id === context.destinationId),
 			).toBe(drop === "all");
+			// A move that leaves no Space closes the window it opened; one that
+			// still has a draft to recover keeps both.
+			expect(context.closeWindow.mock.calls).toEqual(
+				drop === "all" ? [] : [[context.destinationId]],
+			);
 		} finally {
 			await vi.advanceTimersByTimeAsync(240_001);
 			await pending;

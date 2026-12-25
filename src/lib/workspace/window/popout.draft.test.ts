@@ -17,8 +17,8 @@ import { popOutPanels } from "./popout";
 vi.mock("@/lib/agents/chat/agentChatDraftMoveCoordinator", () => ({
 	withAgentChatDraftMoves: (_items: unknown, _destination: unknown, commit: () => unknown) => commit(),
 }));
-const native = vi.hoisted(() => ({ open: vi.fn() }));
-vi.mock("./windows", () => ({ openPopoutWindow: native.open }));
+const native = vi.hoisted(() => ({ open: vi.fn(), close: vi.fn() }));
+vi.mock("./windows", () => ({ openPopoutWindow: native.open, closePopoutWindow: native.close }));
 const sourceId = "draft-source";
 const panelId = "agent:popout-chat";
 const profile = {
@@ -55,6 +55,7 @@ function draft() {
 }
 beforeEach(() => {
 	native.open.mockReset();
+	native.close.mockReset().mockResolvedValue(undefined);
 	useStore.setState({
 		spaces: [{ id: sourceId, name: "Source" }],
 		activeSpaceId: sourceId,
@@ -123,6 +124,7 @@ it("keeps the source editable and compensates only its empty staged Space after 
 	expect(useStore.getState().spaces.map((space) => space.id)).toEqual([
 		sourceId,
 	]);
+	expect(native.close).toHaveBeenCalledOnce();
 	useStore
 		.getState()
 		.updateChatDraft(identity, (current) => ({

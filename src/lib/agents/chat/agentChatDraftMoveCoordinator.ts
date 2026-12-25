@@ -30,6 +30,13 @@ import {
 	parseAgentChatDraftMoveRequest,
 } from "./agentChatDraftMoveRequest";
 
+/** How long a move waits for a window it has just opened: to load its page and
+ * show its Space, and to answer afterwards. An open window gets five seconds
+ * and half a second; on a busy machine a new one needs longer for both, and
+ * the move failed with its pane left where it was and an empty window beside
+ * it (#3635). */
+const NEW_WINDOW_WAIT_MS = 30_000;
+
 /** Called inside the existing pane move queue. The destination stores an inert
  * copy before the synchronous layout commit; source bytes survive until its
  * exact committed receipt. There is no automatic mutation retry. */
@@ -57,6 +64,7 @@ export async function withAgentChatDraftMoves(
 		? await waitForMountedWorkspaceWindow(
 				targetDesktopId,
 				options.newWindowLabel,
+				NEW_WINDOW_WAIT_MS,
 			)
 		: options.destination
 			? await resolveMountedWorkspaceWindow(
@@ -92,7 +100,13 @@ export async function withAgentChatDraftMoves(
 	let commitAttempted = false;
 	try {
 		for (const { item, target } of targets) {
-			const source = await resolveMountedPaneWindow(item.panelId);
+			// Every window answers this one, and a window still loading answers late.
+			const source = await resolveMountedPaneWindow(
+				item.panelId,
+				undefined,
+				undefined,
+				options.newWindowLabel ? NEW_WINDOW_WAIT_MS : undefined,
+			);
 			if (
 				source.windowLabel !== getCurrentWebviewWindow().label ||
 				source.desktopId !== item.fromDesktopId
