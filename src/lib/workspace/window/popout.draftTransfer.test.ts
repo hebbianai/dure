@@ -6,6 +6,7 @@ import {
 	agentChatDraftKey,
 	createAgentChatDraftStoreSlice,
 } from "@/lib/agents/chat/agentChatDraftStoreSlice";
+import type { AgentChatDraftTransfer } from "@/lib/agents/chat/agentChatDraftMove";
 import { recoverAgentChatDraftMove } from "@/lib/agents/chat/agentChatDraftMoveRecovery";
 import { recoverCurrentDurableStoreProjection } from "@/lib/persistence/currentDurableProjectionRecovery";
 import { DURABLE_APP_STORE_NAME } from "@/lib/persistence/durableAppStoreName";
@@ -738,7 +739,7 @@ it("return moves nothing while the arriving draft cannot be confirmed", async ()
 		} finally {
 			looks.mockRestore();
 		}
-		expect(String(log.mock.calls[0]?.[0])).toBe(`[draft arriving:${popout}]`);
+		expect(String(log.mock.calls[0]?.[0])).toBe(`[pane return:${popout}]`);
 		// No second transfer began, and both copies of the draft are kept.
 		expect(context.commands.map((command) => command.step)).toEqual([
 			"stage",
@@ -794,9 +795,8 @@ it("return is not held back by a draft whose pane never left the other window", 
 			subscribeAgentSessionWindowCommands(executeAgentSessionWindowCommand),
 		);
 		// Another chat's draft was staged here, and its pane stayed where it was.
-		const moved = context.commands[0].transfer as unknown as Parameters<
-			State["applyChatDraftMove"]
-		>[0]["transfer"];
+		const moved = context.commands[0]
+			.transfer as unknown as AgentChatDraftTransfer;
 		const transfer = {
 			...moved,
 			id: crypto.randomUUID(),

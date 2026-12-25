@@ -73,10 +73,12 @@ export function recoverAgentChatDraftMove(
 
 /** Asks for every draft still arriving in a Space to be confirmed, the way
  * "Check move" does, so that its pane can move on: a move begun over an
- * unconfirmed draft is refused. A draft whose pane has not left the other
- * window stays as it is, and one that cannot be confirmed is logged: either
- * holds back its own pane only. It runs before a pane move, never inside one:
- * the window the draft came from can be waiting on this window's move queue. */
+ * unconfirmed draft is refused. Any answer will do; a draft whose pane has not
+ * left the other window answers "staged" and holds nothing back. Rejects when
+ * a draft cannot be asked about or confirmed: its pane may be one this window
+ * has not shown yet, so the caller moves nothing. It runs before a pane move,
+ * never inside one: the window the draft came from can be waiting on this
+ * window's move queue. */
 export async function confirmArrivingAgentChatDrafts(
 	desktopId: string,
 ): Promise<void> {
@@ -85,7 +87,5 @@ export async function confirmArrivingAgentChatDrafts(
 		desktopId,
 	).filter((move) => move.role === "destination");
 	for (const { transfer } of arriving)
-		await recoverAgentChatDraftMove({ transfer, intent: "finish" }).catch(
-			(error) => console.error(`[draft arriving:${desktopId}]`, error),
-		);
+		await recoverAgentChatDraftMove({ transfer, intent: "finish" });
 }
