@@ -59,6 +59,7 @@ static void checkStorage(void) {
     self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
     self.window.rootViewController = [UIViewController new];
     self.window.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    [UIView setAnimationsEnabled:NO];
     [self.window makeKeyAndVisible];
     report(-1);
     // A headless simulator need not become the frontmost window.
@@ -90,8 +91,13 @@ static void checkStorage(void) {
         [self checkEntry:controller];
     } else {
         // Only a dots placeholder is ever in a capture. Test input comes later.
-        if ([state isEqual:@"dots"]) controller.value.placeholder = @"••••••••";
+        if ([state isEqual:@"dots"]) controller.value.attributedPlaceholder =
+            [[NSAttributedString alloc] initWithString:@"••••••••" attributes:@{NSForegroundColorAttributeName:UIColor.labelColor}];
         [controller.view layoutIfNeeded];
+        if (!refused) require([controller.give.currentTitle isEqual:words[[state isEqual:@"until"] ? @"give" : @"giveOnce"]]);
+        UIView *last = controller.stack.arrangedSubviews.lastObject;
+        CGRect button = [last convertRect:last.bounds toView:controller.view];
+        require(CGRectGetMaxY(button) <= CGRectGetHeight(controller.view.bounds));
         UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithBounds:controller.view.bounds];
         NSData *png = [renderer PNGDataWithActions:^(UIGraphicsImageRendererContext *context) {
             [controller.view drawViewHierarchyInRect:controller.view.bounds afterScreenUpdates:YES];

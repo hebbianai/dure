@@ -31,7 +31,7 @@ extern void dure_secret_finished(uint64_t, const char *, int64_t, const uint8_t 
     UILabel *line = [UILabel new];
     line.text = text;
     line.numberOfLines = 0;
-    line.lineBreakMode = NSLineBreakByCharWrapping;
+    line.lineBreakMode = NSLineBreakByWordWrapping;
     line.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
     line.adjustsFontForContentSizeCategory = YES;
     line.textColor = UIColor.secondaryLabelColor;
@@ -51,7 +51,8 @@ extern void dure_secret_finished(uint64_t, const char *, int64_t, const uint8_t 
     field.smartInsertDeleteType = UITextSmartInsertDeleteTypeNo;
     field.autocapitalizationType = UITextAutocapitalizationTypeNone;
     field.delegate = self;
-    field.placeholder = hint;
+    field.attributedPlaceholder = [[NSAttributedString alloc] initWithString:hint
+        attributes:@{NSForegroundColorAttributeName:UIColor.secondaryLabelColor}];
     field.accessibilityLabel = hint;
     field.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
     field.adjustsFontForContentSizeCategory = YES;
@@ -118,6 +119,7 @@ extern void dure_secret_finished(uint64_t, const char *, int64_t, const uint8_t 
     }
     if (card[@"command"]) {
         UILabel *command = [self line:card[@"command"]];
+        command.lineBreakMode = NSLineBreakByCharWrapping;
         command.font = [[UIFontMetrics defaultMetrics] scaledFontForFont:
             [UIFont monospacedSystemFontOfSize:14 weight:UIFontWeightRegular]];
         command.textColor = UIColor.labelColor;
@@ -158,7 +160,15 @@ extern void dure_secret_finished(uint64_t, const char *, int64_t, const uint8_t 
     self.date.hidden = !timed;
     self.repeated.hidden = !timed;
     NSString *action = timed && self.label ? @"give" : @"giveOnce";
-    [self.give setTitle:self.sheet[@"words"][action] forState:UIControlStateNormal];
+    [UIView performWithoutAnimation:^{
+        [self.give setTitle:self.sheet[@"words"][action] forState:UIControlStateNormal];
+        [self.give layoutIfNeeded];
+    }];
+}
+
+- (void)viewWillLayoutSubviews {
+    [super viewWillLayoutSubviews];
+    self.stack.spacing = self.view.bounds.size.width <= 340 ? 6 : 12;
 }
 
 - (void)viewDidAppear:(BOOL)animated {
