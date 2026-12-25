@@ -140,7 +140,8 @@ dure remove project/worker --yes --json     # stop it and remove it for good
 `dure stop --keep` ends the Agent's session and keeps the Agent: its name,
 manager, children, unread Messages and goal. It is listed under Ended until
 someone removes it, and `dure runs resume AGENT --confirm-restart` starts it
-again on the same conversation. Its children go on, and their results wait in
+again on the same conversation. Nothing else starts it: not account recovery, a
+message, a deadline or a schedule. Its children go on, and their results wait in
 its inbox. Its worktree stays registered to it, so reclaiming the worktree needs
 `dure remove` first; `dure storage` says which Agent holds it.
 
