@@ -242,7 +242,7 @@ export const NOTIFICATION_ACTIVATION_AVAILABLE_EVENT =
 	"notification:activation-available";
 
 /** What the system says about Dure's notifications, as the app's own
- * adapter reads it on every desktop (`desktop_notification.rs`). */
+ * adapter reads it (`desktop_notification.rs`). */
 export const notificationStatus = () =>
 	invoke<NativeNotificationStatus>("notification_status");
 

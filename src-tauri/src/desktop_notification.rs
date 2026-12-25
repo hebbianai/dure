@@ -71,8 +71,9 @@ impl NativeNotificationSettings {
     };
 
     /// A desktop with no notification permission to ask for: its notification
-    /// server shows what any program sends it, so Dure may notify.
-    #[cfg(not(target_os = "macos"))]
+    /// server shows what any program sends it, so Dure may notify. macOS has
+    /// one, and compiles this only so its test runs there too.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     const NOTHING_TO_ASK: Self = Self::with_authorization(NotificationAuthorization::Authorized);
 
     const fn with_authorization(authorization: NotificationAuthorization) -> Self {
@@ -686,7 +687,6 @@ mod tests {
     }
 
     /// What the page reads off macOS, where it asks nothing else (#3549).
-    #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_desktop_with_no_permission_to_ask_says_dure_may_notify() {
         let current = status(
