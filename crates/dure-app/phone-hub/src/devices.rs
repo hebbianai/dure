@@ -421,12 +421,18 @@ impl DeviceRegistry {
         &self,
         whom: impl Fn(&DeviceToken) -> bool,
     ) -> Result<Vec<DeviceToken>, IdentityError> {
-        self.remove_saved(&whom).or_else(|_| {
-            let removed = self.snapshot()?.remove(whom);
-            let mut unsaved = self.unsaved();
-            unsaved.extend(removed.iter().map(|device| token_digest(&device.token)));
-            Ok(removed)
-        })
+        // Keep the writer until the removal is recorded on disk or in memory.
+        let writer = self.writer();
+        let mut list = self.snapshot()?;
+        let removed = list.remove(whom);
+        if removed.is_empty() && self.is_saved() {
+            return Ok(removed);
+        }
+        if writer.is_err() || self.save(&list).is_err() {
+            self.unsaved()
+                .extend(removed.iter().map(|device| token_digest(&device.token)));
+        }
+        Ok(removed)
     }
 
     /// Whether every removal made here is on the disk too. The next host would
@@ -435,19 +441,6 @@ impl DeviceRegistry {
     #[must_use]
     pub fn is_saved(&self) -> bool {
         self.unsaved().is_empty()
-    }
-
-    fn remove_saved(
-        &self,
-        whom: impl Fn(&DeviceToken) -> bool,
-    ) -> Result<Vec<DeviceToken>, IdentityError> {
-        let _guard = self.writer()?;
-        let mut list = self.snapshot()?;
-        let removed = list.remove(whom);
-        if !removed.is_empty() || !self.unsaved().is_empty() {
-            self.save(&list)?;
-        }
-        Ok(removed)
     }
 
     /// Recheck pairing under the same writer lock as revocation. An older
@@ -968,6 +961,32 @@ mod tests {
         let reopened = DeviceRegistry::new(root.path()).snapshot().unwrap();
         assert_eq!(reopened.devices, [kept]);
         assert!(reopened.removed(&gone.token));
+    }
+
+    #[test]
+    fn a_removal_that_cannot_be_saved_counts_at_once() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeviceRegistry::new(root.path());
+        let phone = registry.register("phone".into()).unwrap();
+        let original = root.path().join("original");
+
+        // Make the destination unavailable after the list is read.
+        let removed = registry.remove(|device| {
+            std::fs::rename(&registry.path, &original).unwrap();
+            std::fs::create_dir(&registry.path).unwrap();
+            device.device_id == phone.device_id
+        });
+        assert!(removed.is_ok_and(|devices| devices == std::slice::from_ref(&phone)));
+        assert!(!registry.is_saved());
+
+        std::fs::rename(&registry.path, root.path().join("unavailable")).unwrap();
+        std::fs::rename(original, &registry.path).unwrap();
+        assert!(registry.snapshot().unwrap().removed(&phone.token));
+        assert!(registry.load().unwrap().is_empty());
+
+        assert!(registry.revoke(&phone.device_id).unwrap().is_none());
+        assert!(registry.is_saved());
+        assert!(DeviceRegistry::new(root.path()).load().unwrap().is_empty());
     }
 
     /// Every later write keeps what the list remembers, and the removed token
