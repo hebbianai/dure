@@ -367,11 +367,11 @@ fn span_words(secs: u64) -> String {
 /// provider held scheduled prompts. Claude Code (2.1.337 to 2.1.353) brings
 /// cron jobs back as it resumes, with the same ids, and drops a pending
 /// wakeup. So this says how long the restart took (`gap`, when the journal
-/// names it) and which carried over, and has the agent check before it creates one
-/// again, which would run it twice. A `wakeup` the records name is handed
-/// over with the call that sets it again as of `now_unix_ms`; where they
-/// name none, which they can miss, any is covered. Fixed text around times,
-/// ids, schedules and that call.
+/// names it) and which carried over, and has the agent check before it
+/// creates one again, which would run it twice. A `wakeup` the records name
+/// is handed over with the call that sets it again as of `now_unix_ms`;
+/// where they name none, which they can miss, any is covered. Fixed text
+/// around times, ids, schedules and that call.
 pub(super) fn scheduled_prompts_notice(
     prompts: &[AgentRuntimeScheduledPromptV1],
     gap: Option<RestartGap>,

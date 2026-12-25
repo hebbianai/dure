@@ -91,9 +91,9 @@ fn successor_notice(
 
 /// The notice a `target` of this kind is told. Cron jobs carry over only to
 /// a terminal, which hears with them how long the restart took (`gap`): a
-/// Chat's receipt alone names them. The wakeup the move
-/// dropped goes with the cron jobs where they are told, else with the turn
-/// it continues, so any target that continues a turn hears of it.
+/// Chat's receipt alone names them. The wakeup the move dropped goes with
+/// the cron jobs where they are told, else with the turn it continues, so
+/// any target that continues a turn hears of it.
 fn notice_of(
     target: AgentInteractionProfileV1,
     stopped_turn: Option<AgentTurnFailureReasonV1>,
