@@ -9,7 +9,7 @@ import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilit
 import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 import { useStore } from "@/store";
 import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
-import type { Project } from "@/types";
+import type { Agent, Project } from "@/types";
 import { HubSessionBridge } from "@/components/hub/HubSessionBridge";
 import * as git from "@/components/hub/useHubGitStatus";
 import * as diff from "@/components/hub/useHubFileDiff";
@@ -285,6 +285,43 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		})));
 		expect(account()).toEqual({ label: "Work", pending: { label: "Spare" } });
 		expect(JSON.stringify(lastSent(send))).not.toContain("/profiles/");
+	});
+
+	/** #3901: a remote backend's folders are its own. Its login is no account
+	 * of this computer's for having its folder's name. */
+	it("names a remote backend's login by its ID, not by this computer's account whose folder has that name", () => {
+		const remote = {
+			id: "project-remote", name: "srv", path: "/srv/app", kind: "ssh", sshHostId: "host-1", isRepo: true,
+		} as Project;
+		const onFolder = { ...agent, runtimeBinding: managedBindingFixture({ sessionId: "hmux-1", credentialId: "claude-work" }) };
+		useStore.setState({
+			projects: [project, remote],
+			accounts: [
+				{ id: "acct-personal", provider: "claude", name: "Personal", dir: "/profiles/claude-work" },
+			],
+			agents: [onFolder],
+		});
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const presentation = () => lastSent(send).placements["hmux-1"].presentation;
+		act(() =>
+			useAgentAttention.getState().setRecoveryFacts({
+				waits: {}, signedOutSwitches: {}, unknown: {},
+				held: { [agent.id]: "pinned" }, kept: { [agent.id]: true },
+			}),
+		);
+		// On this computer the folder's name is that account.
+		expect(presentation()).toMatchObject({ account: { label: "Personal" }, heldAccount: "Personal" });
+		act(() => useStore.setState({
+			agents: [{
+				...onFolder,
+				projectId: remote.id,
+				runtimeBinding: {
+					...onFolder.runtimeBinding, source: "ssh", hostId: "host-1", backendProfileId: "remote-box",
+				} as Agent["runtimeBinding"],
+			}],
+		}));
+		expect(presentation()).toMatchObject({ account: { label: "claude-work" }, heldAccount: "claude-work" });
 	});
 
 	/** #626: the phone's home answers the approval the row waits on, so the

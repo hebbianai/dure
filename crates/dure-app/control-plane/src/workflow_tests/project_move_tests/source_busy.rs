@@ -487,6 +487,21 @@ fn record_wakeup(root: &std::path::Path, due_in_ms: i64) {
     append_records(root, &lines);
 }
 
+/// Claude's own record of a wakeup due 100 ms inside the three minutes a live
+/// session has to fire one before `asked_at_ms`: pending as of then, and
+/// taken as fired as of a second later.
+fn record_wakeup_pending_only_as_of(root: &std::path::Path, asked_at_ms: i64) {
+    use dure_provider_profile::background_work::read_claude_pending_wakeup;
+    record_wakeup(root, asked_at_ms - 179_900 - now_ms().unwrap());
+    // The reader's own answer, should that room ever change.
+    let records = root.join(format!(
+        ".claude/projects/original-project/{CONVERSATION}.jsonl"
+    ));
+    let asked = u64::try_from(asked_at_ms).unwrap();
+    assert!(read_claude_pending_wakeup(&records, asked).is_some());
+    assert!(read_claude_pending_wakeup(&records, asked + 1_000).is_none());
+}
+
 /// The automatic update's restart waits for an agent's scheduled tasks
 /// (#2694). The Host reports them only after a turn that ended normally, so
 /// the restart also waits at a turn that settled on an error, whether or not
@@ -957,16 +972,7 @@ async fn a_restart_is_told_what_carried_over_through_the_host_never_its_command_
         let admitted = active_switch(&state).await.unwrap();
         assert_eq!(admitted.intent.pending_scheduled_prompts, Some(Vec::new()));
         if provider == "claude" {
-            // A wakeup a live session would not have fired yet when the
-            // restart was asked for, and would have by the Resume.
-            let now = i64::try_from(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_millis(),
-            )
-            .unwrap();
-            record_wakeup(root.path(), admitted.intent.requested_at_ms - 179_900 - now);
+            record_wakeup_pending_only_as_of(root.path(), admitted.intent.requested_at_ms);
         }
         let stopped = state
             .store

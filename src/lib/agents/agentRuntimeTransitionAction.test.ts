@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
 	repair: vi.fn(),
 	project: vi.fn(),
 	prepare: vi.fn(),
+	resolve: vi.fn(),
 }));
 
 vi.mock("@/lib/ipc/dureAgentRuntime", async (original) => {
@@ -37,8 +38,10 @@ vi.mock("@/lib/agents/agentRuntimeStoreProjector", () => ({
 }));
 vi.mock("@/lib/agents/agentRuntimeCredentialSwitch", async (original) => ({
 	...(await original<object>()),
-	resolveAgentRuntimeCredentialPreparation: () =>
-		Object.assign(mocks.prepare, { targetCredentialId: "work" }),
+	resolveAgentRuntimeCredentialPreparation: () => {
+		mocks.resolve();
+		return Object.assign(mocks.prepare, { targetCredentialId: "work" });
+	},
 }));
 
 import { AmbiguousAgentRuntimeTargetError } from "@/lib/agents/agentBackendProfile";
@@ -220,6 +223,26 @@ describe("the login an agent still runs on, chosen while a switch waits (#3836)"
 				targetExecutionProfile: home,
 			}),
 		);
+	});
+
+	it("looks no account up for it: a login this computer lists under another ID is kept too (#3901)", async () => {
+		// A login registered under its folder's name is no account's ID
+		// here, and the lookup a switch makes refuses it.
+		mocks.resolve.mockImplementation(() => {
+			throw new Error("credential_reference_unavailable");
+		});
+		await keep();
+		expect(mocks.resolve).not.toHaveBeenCalled();
+		expect(mocks.transition).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				expectedOperationId: admitted.operationId,
+				targetExecutionProfile: home,
+			}),
+		);
+		// A switch still looks its target up.
+		await expect(
+			switchAgentRuntimeCredential("agent-1", "home"),
+		).rejects.toThrow("credential_reference_unavailable");
 	});
 
 	it("never turns into a switch once that switch is gone or the login is another", async () => {

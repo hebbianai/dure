@@ -90,6 +90,13 @@ pub struct TeamStore {
     directory: PathBuf,
 }
 
+/// The local times recorded on a password card. Never sent to team members.
+pub struct UsedSecret {
+    pub seq: u64,
+    pub given_at_ms: i64,
+    pub used_at_ms: i64,
+}
+
 enum Work {
     Serve(Box<dyn FnOnce(&mut Organization) + Send>),
     Close(oneshot::Sender<Result<(), StoreError>>),
@@ -302,18 +309,10 @@ impl TeamStore {
                 "a delivery read is limited to one message page",
             ));
         }
-        let (answered, answer) = oneshot::channel();
-        let read = move |organization: &mut Organization| {
-            if !answered.is_closed() {
-                let _ = answered.send(crate::agent::message_deliveries(
-                    &organization.connection,
-                    &conversation,
-                    &seqs,
-                ));
-            }
-        };
-        self.send(Work::Serve(Box::new(read))).await?;
-        self.receive(answer).await
+        self.on_connection(move |connection| {
+            crate::agent::message_deliveries(connection, &conversation, &seqs)
+        })
+        .await
     }
 
     /// The newest message of one author in an authorized conversation.
@@ -323,17 +322,61 @@ impl TeamStore {
         conversation: ResourceId,
         author: dure_team::id::PrincipalId,
     ) -> Result<Option<dure_team::conversation::Message>, StoreError> {
+        self.on_connection(move |connection| {
+            sql::LAST_MESSAGE_BY.one(
+                connection,
+                [conversation.as_str(), author.as_str()],
+                row::message,
+            )
+        })
+        .await
+    }
+
+    /// Spend one local approval. The statement commits with the store's
+    /// FULL sync before the caller receives success. No value reaches SQLite.
+    pub async fn use_secret(&self, message: ResourceId, at_ms: i64) -> Result<(), StoreError> {
+        self.on_connection(move |connection| {
+            sql::USE_SECRET.write_one(connection, rusqlite::params![message.as_str(), at_ms])
+        })
+        .await
+    }
+
+    /// The most recent local releases in this conversation, newest first.
+    pub async fn used_secrets(
+        &self,
+        conversation: ResourceId,
+        seq: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<UsedSecret>, StoreError> {
+        let (first, last) = seq.map_or((0, i64::MAX), |seq| (row::bound(seq), row::bound(seq)));
+        self.on_connection(move |connection| {
+            sql::USED_SECRETS.many(
+                connection,
+                rusqlite::params![conversation.as_str(), row::bound(limit), first, last],
+                |r| {
+                    Ok(UsedSecret {
+                        seq: row::number(r, "seq")?,
+                        given_at_ms: r.get(1)?,
+                        used_at_ms: r.get(2)?,
+                    })
+                },
+            )
+        })
+        .await
+    }
+
+    /// Run a local store operation on the organization's own thread.
+    async fn on_connection<T: Send + 'static>(
+        &self,
+        act: impl FnOnce(&Connection) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, StoreError> {
         let (answered, answer) = oneshot::channel();
-        let read = move |organization: &mut Organization| {
+        let work = move |organization: &mut Organization| {
             if !answered.is_closed() {
-                let _ = answered.send(sql::LAST_MESSAGE_BY.one(
-                    &organization.connection,
-                    [conversation.as_str(), author.as_str()],
-                    row::message,
-                ));
+                let _ = answered.send(act(&organization.connection));
             }
         };
-        self.send(Work::Serve(Box::new(read))).await?;
+        self.send(Work::Serve(Box::new(work))).await?;
         self.receive(answer).await
     }
 

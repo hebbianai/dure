@@ -186,7 +186,8 @@ async fn only_a_move_to_an_account_that_can_go_on_continues_a_turn() {
 /// prompt, so its commit sends none; a move whose attempt stopped before it
 /// committed gets nothing more from recovery, so its commit tells the
 /// session. When recovery's move could not start and a person replaces it
-/// with a move to another account, the person's move tells its new session.
+/// with a move to another account, the person's move tells its new session,
+/// with the wakeup the first move dropped.
 #[tokio::test]
 async fn recovery_continues_its_own_move_and_a_person_who_replaces_it_tells_the_session() {
     for (case, attempt_stops, tells) in [
@@ -250,6 +251,7 @@ async fn recovery_continues_its_own_move_and_a_person_who_replaces_it_tells_the_
     let _ = agent_runtime_transition_apply::apply(&state, &attempt, switch.clone()).await;
     let admitted = active_switch(&state).await.unwrap();
     assert!(admitted.intent.continues_turn_stopped_by.is_some());
+    record_wakeup_pending_only_as_of(root.path(), admitted.intent.requested_at_ms);
     let stopped = state
         .store
         .advance_agent_runtime_transition(&dure_app::AgentRuntimeTransitionAdvanceRequestV1 {
@@ -269,6 +271,8 @@ async fn recovery_continues_its_own_move_and_a_person_who_replaces_it_tells_the_
     ));
     assert!(deliverer.requests().is_empty());
 
+    // The person replaces it more than a second after it was asked for.
+    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
     let (replaced, _) = dure_app::agent_runtime_transition_identity("person-replaces").unwrap();
     write_restart_inspection(
         &mut state,
@@ -299,6 +303,20 @@ async fn recovery_continues_its_own_move_and_a_person_who_replaces_it_tells_the_
         told[0]
             .handoff
             .starts_with("Your previous turn stopped at a usage limit."),
+        "{}",
+        told[0].handoff
+    );
+    // The wakeup the first move dropped is read as of that move's request,
+    // not the replacement's, so the session still hears of it (#2954).
+    let replacement = state
+        .store
+        .agent_runtime_transition(&replaced)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(replacement.intent.requested_at_ms >= admitted.intent.requested_at_ms + 1_000);
+    assert!(
+        told[0].handoff.contains("has passed, so it is due now"),
         "{}",
         told[0].handoff
     );

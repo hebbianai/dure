@@ -4,7 +4,9 @@
 //! The desktop chat reads the same rule from what it shows: the turn's rows
 //! (`onlyItsMessage` in `src/lib/agents/chat/agentChatProjection.ts`, held
 //! with this one to `testdata/failed-turn-resend-v1.json`) and an answer the
-//! failure cut off (`src/lib/agents/chat/failedTurnResend.ts`).
+//! failure cut off (`src/lib/agents/chat/failedTurnResend.ts`). The backend
+//! gives a message again by this rule too, after a turn its provider ended
+//! in (`continuation/cut_turn.rs` in the control plane).
 
 use super::{
     AGENT_PROVIDER_ERROR_CODE_V1, AgentConversationSummaryV1, AgentTimelineItemBodyV1,
