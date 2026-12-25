@@ -30,8 +30,10 @@ vi.mock("@tauri-apps/plugin-biometric", () => ({
 }));
 
 import { recentKey } from "@/lib/team/recentConversations";
+import replyTaps from "../testdata/alert-reply-taps.json";
 import { startApp } from "./app";
 import { t } from "./i18n";
+import { keptDraft } from "./personalKept";
 import type { PushActivation } from "./pushActivation";
 
 const HUB = { id: "hub-1", box_label: "Laptop", endpoint: "a:0", relay_offered: true };
@@ -221,6 +223,23 @@ describe("a conversation with an agent, from home to the answer", () => {
 		await vi.waitFor(() => expect(root.querySelector(".talk .chat__bubble")?.textContent).toBe("A or B?"));
 		expect(field()?.value).toBe("");
 		await vi.waitFor(() => expect(kept.read).toBe(1));
+	});
+
+	// push.rs checks these taps against the native failure notification.
+	it.each(["invalid", "unconfirmed"] as const)("handles an %s notification reply in the draft and WebView storage", async (result) => {
+		const kept = computer();
+		dispose = startApp(root);
+		await vi.waitFor(() => expect(kept.tap).toBeDefined());
+		const marker = crypto.randomUUID();
+		const talk = JSON.parse(JSON.stringify(replyTaps[result]).replace("{words}", marker));
+		kept.tap?.(tapped(talk));
+		await vi.waitFor(() => expect(kept.read).toBe(1));
+		const restores = result === "unconfirmed";
+		expect(field()?.value === (restores ? marker : "")).toBe(true);
+		const draft = keptDraft(localStorage, HUB.id, "cnv-1");
+		expect(draft?.text === marker).toBe(restores);
+		expect(JSON.stringify(localStorage).includes(marker)).toBe(restores);
+		expect(JSON.stringify(sessionStorage).includes(marker)).toBe(false);
 	});
 
 	it("puts an answer that didn't leave the alert into the field, before what is there, and sends it under its name", async () => {

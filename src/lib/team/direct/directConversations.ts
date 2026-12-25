@@ -28,7 +28,7 @@ import { createWorkspaceFiles, type FileCalls, type WorkspaceFiles } from "@/lib
 import { serverWorkspaceClient } from "@/lib/team/direct/serverWorkspaceClient";
 import { createProjectDecisions, type ProjectDecisions } from "@/lib/team/projectDecisions";
 import { newestIsReaders } from "@/lib/team/recentConversations";
-import type { TeamRecentConversation } from "@/lib/team/teamModel";
+import type { TeamRecentConversation, TeamSecretActions } from "@/lib/team/teamModel";
 
 /** The most conversations one page asks for. */
 const PAGE = 50;
@@ -91,7 +91,7 @@ interface DirectWorkspace extends PersonalWorkspaceFacts {
 	 * backend keeps none. */
 	decisions?: ProjectDecisions;
 	/** A value for one command of an agent's can be given there. */
-	secrets?: true;
+	secrets?: TeamSecretActions["release"];
 }
 
 export interface DirectConversationsOptions {

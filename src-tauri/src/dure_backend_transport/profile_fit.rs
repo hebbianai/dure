@@ -127,7 +127,9 @@ mod tests {
         let older: Vec<String> = this_release()
             .into_iter()
             .filter(|capability| {
-                capability != "client_link.v1" && capability != "agent_manager.servers.v1"
+                capability != "client_link.v1"
+                    && capability != "agent_manager.servers.v1"
+                    && capability != "agent_secret.release_once.v1"
             })
             .collect();
         assert_eq!(

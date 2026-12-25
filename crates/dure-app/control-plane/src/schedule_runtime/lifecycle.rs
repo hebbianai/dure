@@ -6,10 +6,10 @@
 use std::path::PathBuf;
 
 use dure_app::{
-    AgentExecutionProfileV1, AgentIdV1, AgentInteractionProfileV1, AgentRuntimeCloseStateV1,
-    AgentRuntimeTransitionStore, AgentSpawnJournalReceiptV1, AgentSpawnJournalStore,
-    AgentSpawnWorktreePolicyV1, DomainStore, GitCheckoutRegistrationV1, GitCheckoutRemovalPolicyV1,
-    GitCheckoutRemovalRequestV1, ProviderIdV1,
+    AgentExecutionProfileV1, AgentIdV1, AgentInteractionProfileV1, AgentRuntimeTransitionStore,
+    AgentSpawnJournalReceiptV1, AgentSpawnJournalStore, AgentSpawnWorktreePolicyV1, DomainStore,
+    GitCheckoutRegistrationV1, GitCheckoutRemovalPolicyV1, GitCheckoutRemovalRequestV1,
+    ProviderIdV1,
 };
 use dure_git_checkout::{
     GitCheckoutInstanceError, GitCheckoutRemovalOperation, capture_git_checkout_registration,
@@ -142,10 +142,8 @@ async fn runtime_is_stopped(state: &ServiceState, agent_id: &AgentIdV1) -> bool 
     state.is_mutation_authority()
         && match read_locked(state, agent_id).await {
             Ok(AgentRuntimeObservedV1::Transitioning { transition, .. }) => transition.is_dormant(),
-            Ok(AgentRuntimeObservedV1::Closed { close, .. }) => {
-                close.state == AgentRuntimeCloseStateV1::Stopped
-            }
-            _ => false,
+            Ok(observed) => observed.is_stopped(),
+            Err(_) => false,
         }
 }
 

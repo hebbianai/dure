@@ -1842,7 +1842,13 @@ async fn alert_within(
     };
     let phone = state.phone_hub.notice_to_phones(PhoneNotice {
         id: &event.id,
-        text: &event.text,
+        // The extension offers Reply only beside words it reads by this
+        // place. Keep the place for a tap, even on a delayed summary.
+        text: event
+            .kept
+            .as_ref()
+            .is_none_or(|at| !at.secret)
+            .then_some(event.text.as_str()),
         summary_count: event.summary_count,
         limit_count: relayed.map_or_else(
             || event.limit.as_ref().and_then(|limit| limit.group_count()),
@@ -1905,7 +1911,7 @@ fn day_unavailable() -> BackendDispatchError {
 /// What the phone part of one notice needs.
 pub(crate) struct PhoneNotice<'a> {
     pub(crate) id: &'a str,
-    pub(crate) text: &'a str,
+    pub(crate) text: Option<&'a str>,
     pub(crate) summary_count: Option<u32>,
     pub(crate) limit_count: Option<u16>,
     pub(crate) server: Option<&'a str>,
@@ -1958,11 +1964,11 @@ impl PhoneHubService {
         // service's own sentence, with nothing for them to read. An agent's
         // notice is kept, and a command's relayed from a server, whose words
         // are shown only together with its name: each only for the phones it
-        // is pushed to.
-        let answer = match (&subject, notice.server) {
-            (Some(subject), server) => {
+        // is pushed to. One that comes with no words keeps none.
+        let answer = match (&subject, notice.server, notice.text) {
+            (Some(subject), server, Some(text)) => {
                 let mut answer = HubNoticeAnswer::found(
-                    notice.text.to_string(),
+                    text.to_string(),
                     server.map(str::to_string),
                     subject.as_str().to_string(),
                 );
@@ -1971,13 +1977,15 @@ impl PhoneHubService {
                 Some(answer)
             }
             // Its server took no secret out of a command's words.
-            (None, Some(server)) => Some(HubNoticeAnswer::from_server_command(
-                beginning(&redact(notice.text).text, MAX_NOTICE_CODE_POINTS),
+            (None, Some(server), Some(text)) => Some(HubNoticeAnswer::from_server_command(
+                beginning(&redact(text).text, MAX_NOTICE_CODE_POINTS),
                 server.to_string(),
             )),
-            (None, None) => None,
+            (_, _, None) | (None, None, _) => None,
         };
-        let kept = answer.is_some();
+        // An agent's push names its notice with or without kept words: the
+        // id is also the place a tap opens.
+        let named = subject.is_some() || answer.is_some();
         if let Some(answer) = answer {
             self.notices
                 .store
@@ -1989,7 +1997,7 @@ impl PhoneHubService {
                 key,
                 provider: notice.sender.and_then(|sender| sender.provider.clone()),
             }),
-            occasion: Occasion::Notice(kept.then_some(notice_id)),
+            occasion: Occasion::Notice(named.then_some(notice_id)),
         };
         let told_by_host = notice.told_by_host.to_vec();
         tokio::spawn(async move {

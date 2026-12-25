@@ -120,7 +120,24 @@ describe("dure secret run (#2843)", () => {
     expect(output.stderr).not.toContain("tok-3141-marker");
   });
 
-  it("keeps the value for another try when the command fails", async () => {
+  it.each([0, 3, 127])("uses one release without a success receipt on exit %i", async (exit) => {
+    const capabilities = ["team.personal_secret.v1", "agent_secret.release_once.v1"];
+    let bytes;
+    const { call, requests, output } = secretRun({
+      capabilities,
+      answer: () => ({ result: { value: "tok-3141-marker", card: CARD } }),
+      run: ({ value }) => { bytes = value; return exit; },
+    });
+    expect(await call(["run", "KEY=deploy key", "./deploy.sh"])).toBe(exit);
+    expect(bytes.every((byte) => byte === 0)).toBe(true);
+    expect(requests).toHaveLength(1);
+    expect(requests[0].requiredCapabilities).toEqual(capabilities);
+    expect(output.stderr).toContain("released once");
+    expect(output.stderr).toContain("new approval");
+    expect(output.stderr.includes("tok-3141-marker")).toBe(false);
+  });
+
+  it("keeps the value for another try on an older backend when the command fails", async () => {
     const { call, requests } = secretRun({
       answer: () => ({ result: { value: "tok-3141-marker", card: CARD } }),
       run: () => 3,

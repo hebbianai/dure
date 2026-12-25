@@ -121,15 +121,21 @@ impl AgentRuntimeObservedV1 {
         }
     }
 
-    /// Whether the Agent is removed for good. A removal is recorded before
-    /// its stop, and until that is done it can be refused, and the Agent runs
-    /// on.
-    pub(super) fn is_removed(&self) -> bool {
+    /// Whether the Agent's runtime was stopped and nothing has replaced it:
+    /// the Agent was ended, keeping its conversation, or removed. A close
+    /// that is only admitted, or that kept its source, stopped nothing: it
+    /// can still be refused, and the Agent runs on.
+    pub(super) fn is_stopped(&self) -> bool {
         matches!(
             self,
-            Self::Closed { close, owner }
-                if close.state == AgentRuntimeCloseStateV1::Stopped && !owner.admits_successor()
+            Self::Closed { close, .. } if close.state == AgentRuntimeCloseStateV1::Stopped
         )
+    }
+
+    /// Whether the Agent is removed for good: stopped by its removal, which
+    /// admits no successor.
+    pub(super) fn is_removed(&self) -> bool {
+        self.is_stopped() && matches!(self, Self::Closed { owner, .. } if !owner.admits_successor())
     }
 }
 

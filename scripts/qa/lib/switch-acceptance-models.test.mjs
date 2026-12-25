@@ -43,6 +43,14 @@ describe("the stand-in models of the switch acceptance run", () => {
     const loaded = [{ from: "tool", text: "loaded", call: { name: "ToolSearch", input: {} } }];
     expect(claudeCall(read, [{ name: "ToolSearch" }], marks, loaded)).toEqual({ name: inboxTool, input: { includeInteractions: true } });
     expect(claudeCall(read, [{ name: "Bash" }], marks, [])).toBeNull();
+    // Any other tool is asked for by its own name, and loaded the same way.
+    const tool = { tool: { name: "CronCreate", input: { cron: "* * * * *" } } };
+    expect(claudeCall(tool, [{ name: "CronCreate" }], marks, [])).toEqual({ name: "CronCreate", input: { cron: "* * * * *" } });
+    expect(claudeCall(tool, [{ name: "ToolSearch" }], marks, [])).toMatchObject({
+      name: "ToolSearch", input: { query: "select:CronCreate", max_results: 1 },
+    });
+    expect(claudeCall(tool, [{ name: "ToolSearch" }], marks, loaded)).toEqual({ name: "CronCreate", input: { cron: "* * * * *" } });
+    expect(claudeCall(tool, [{ name: "Bash" }], marks, [])).toBeNull();
   });
 
   test("calls Codex's MCP tools in the namespace it offers them in", () => {

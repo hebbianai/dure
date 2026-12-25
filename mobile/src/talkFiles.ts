@@ -12,7 +12,7 @@
  * the phone's own viewer, which saves and shares it.
  */
 
-import { isShownImageFile } from "@/lib/agents/chat/imagePresentation";
+import { isShownImageFile } from "@/lib/agents/attachmentPrompt";
 import { decodeTextHead, firstLines, type ShownText, TEXT_PREVIEW_BYTES, type TextPreview } from "@/lib/files/textPreview";
 import { bytesToBase64 } from "@/lib/platform/base64";
 import { fileKindLabel, inlineImage, showsInline, textPreviewOf } from "@/lib/team/attachmentKind";

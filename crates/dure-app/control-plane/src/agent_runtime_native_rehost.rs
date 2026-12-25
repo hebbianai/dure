@@ -586,6 +586,26 @@ async fn verify_hmux(
     verify_resolved_hmux(state, &resolution).await
 }
 
+async fn inspect_generation(
+    state: &ServiceState,
+    target: &ManagedRehostGeneration,
+) -> Result<HmuxSessionInspection, BackendDispatchError> {
+    super::query_hmux_for_runtime_transition(
+        &state.hmux_identity,
+        target.session_id(),
+        target.workspace_id(),
+        &HmuxStopFence {
+            runner_principal: target.runner_principal().into(),
+            runner_instance: target.runner_instance().into(),
+            channel_epoch: target.channel_epoch().into(),
+            host_instance_id: target.host_instance_id().into(),
+            terminal_epoch: target.terminal_epoch().into(),
+        },
+    )
+    .await
+    .map_err(|error| Stage::TargetObservation.unavailable(error.code()))
+}
+
 async fn verify_resolved_hmux(
     state: &ServiceState,
     resolution: &ManagedRehostResolution,
@@ -637,20 +657,7 @@ async fn verify_resolved_hmux(
         return Err(conflict());
     }
 
-    let target_inspection = super::query_hmux_for_runtime_transition(
-        &state.hmux_identity,
-        target.session_id(),
-        target.workspace_id(),
-        &HmuxStopFence {
-            runner_principal: target.runner_principal().into(),
-            runner_instance: target.runner_instance().into(),
-            channel_epoch: target.channel_epoch().into(),
-            host_instance_id: target.host_instance_id().into(),
-            terminal_epoch: target.terminal_epoch().into(),
-        },
-    )
-    .await
-    .map_err(|error| Stage::TargetObservation.unavailable(error.code()))?;
+    let target_inspection = inspect_generation(state, target).await?;
     if target_inspection.provider_id != resolution.provider_id() {
         return Err(conflict());
     }

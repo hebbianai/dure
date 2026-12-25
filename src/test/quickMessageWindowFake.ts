@@ -39,12 +39,14 @@ export const quickWindow = {
 	 * system allows it once asked. */
 	picture: {
 		of: null as QuickPictureOf | null,
+		target: vi.fn(async (): Promise<QuickPictureOf | null> => null),
 		take: vi.fn(async (): Promise<QuickPicture | QuickPictureRefusal> => "failed"),
 		ask: vi.fn(async () => false),
 		openSettings: vi.fn(),
 	},
 	reset() {
 		quickWindow.picture.of = null;
+		quickWindow.picture.target.mockReset().mockImplementation(async () => quickWindow.picture.of);
 		quickWindow.picture.take.mockReset().mockResolvedValue("failed");
 		quickWindow.picture.ask.mockReset().mockResolvedValue(false);
 		quickWindow.picture.openSettings.mockReset();
@@ -98,7 +100,7 @@ export const fakeQuickMessageIpc = {
 	quickMessageResize: (height: number) => quickWindow.resize(height),
 	quickMessageTakeFocus: () => quickWindow.takeFocus(),
 	quickMessagePicture: {
-		target: async () => quickWindow.picture.of,
+		target: () => quickWindow.picture.target(),
 		take: () => quickWindow.picture.take(),
 		ask: () => quickWindow.picture.ask(),
 		openSettings: () => quickWindow.picture.openSettings(),

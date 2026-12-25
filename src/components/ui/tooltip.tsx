@@ -55,6 +55,14 @@ function TooltipProvider({
   );
 }
 
+/**
+ * How far a tooltip keeps from its window's left and right edge, in px. The
+ * quick message box says the room around itself: its window is see-through
+ * there, and on Linux (WebKitGTK) what a see-through part draws again while a
+ * bubble moves in is drawn over what was there, which leaves a grey smear.
+ */
+const TooltipRoom = createContext(0);
+
 const TooltipInteraction = createContext<{
   begin: (trigger: HTMLElement) => void;
   leave: () => void;
@@ -208,10 +216,12 @@ function TooltipContent({
   container?: React.ComponentProps<typeof TooltipPrimitive.Portal>["container"];
 }) {
   const hasDescription = description !== undefined && description !== null;
+  const room = useContext(TooltipRoom);
   const content = (
     <TooltipPrimitive.Content
       data-slot="tooltip-content"
       sideOffset={sideOffset}
+      collisionPadding={{ left: room, right: room }}
       className={cn(
         // Unconditional entrance animation: tooltip content only mounts while
         // open, and its data-state is delayed-open/instant-open — never
@@ -310,4 +320,4 @@ function Titled({
   );
 }
 
-export { Titled, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger };
+export { Titled, Tooltip, TooltipContent, TooltipProvider, TooltipRoom, TooltipTrigger };

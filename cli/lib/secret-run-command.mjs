@@ -4,8 +4,8 @@
 //
 // The first run asks and ends: nothing waits for the person. Once the person
 // gave it, the same command in the same folder runs with it, and what it
-// prints comes back without it. "Once" ends when the command succeeds, when
-// the person takes it back, or an hour after the give.
+// prints comes back without it. The backend advertises when it spends
+// the approval at release instead of waiting for a success receipt.
 
 import { constants } from "node:os";
 import { requestPastAdmission } from "./backend-admission.mjs";
@@ -18,6 +18,7 @@ import { secretFilter } from "./secret-filter.mjs";
 
 const OPERATION = "team.personal_secret";
 const CAPABILITY = "team.personal_secret.v1";
+const RELEASE_ONCE = "agent_secret.release_once.v1";
 /** The exit of a run that asked, or waits for the person: run it again. */
 export const ASKED_EXIT = 75;
 const BACKEND_DEADLINE_MS = 10_000;
@@ -32,9 +33,10 @@ environment variable NAME. Only the command gets it.
   Dure's Work screen on this computer, and the run ends at once. Run the
   same command in the same folder again when their answer comes.
 
-  The value is used once: it goes when the command succeeds, when the
-  person takes it back, an hour after they gave it, or when Dure's backend
-  stops. A command that fails may run again with it within that hour.
+  Dure releases the value once. If the command fails or the reply is lost,
+  run it again to ask for a new approval. Older backends allow retries until
+  success. Unused values go after one hour, when the person takes them back,
+  when the agent is removed or when the backend stops.
 
   What the command prints comes back with the value as [NAME]. Only the
   value as it is: encoded, or printed in pieces, it passes.
@@ -63,6 +65,7 @@ const NOT_ASKED = {
 
 /** What the backend refusing the run means, by its reason. */
 const REFUSED = {
+  settled: "Another run has claimed this approval. Run again to ask for a new one.",
   not_the_agent: "Only the agent's own shell or a process still in its tree can run this command. A detached process that left the tree cannot use it.",
   started_before: "Dure couldn't confirm this agent's session. Restart the agent (Resume in Dure, or restart its terminal), then try again.",
   not_an_agent: "This process runs as no agent of this host's Dure backend.",
@@ -128,8 +131,10 @@ export async function runSecretCommand(args, {
     stderr("This host's Dure backend can't hold a secret: update Dure on this host. Nothing was asked.\n");
     return 1;
   }
+  const once = backend.profile.expected.capabilities.includes(RELEASE_ONCE);
+  const requiredCapabilities = once ? [CAPABILITY, RELEASE_ONCE] : [CAPABILITY];
   const request = (body) => requestPastAdmission(() => requestOnce(backend.profile, {
-    operation: OPERATION, body: { schemaVersion: 1, ...body }, requiredCapabilities: [CAPABILITY],
+    operation: OPERATION, body: { schemaVersion: 1, ...body }, requiredCapabilities,
   }, { ...backend.transportOptions, deadlineMs: BACKEND_DEADLINE_MS }), { pause });
   const { name, label } = asked;
   const line = commandLine(command);
@@ -143,9 +148,15 @@ export async function runSecretCommand(args, {
   if (typeof answer?.value === "string") {
     const value = Buffer.from(answer.value);
     answer.value = "";
-    const exit = await run(command, { cwd, environment, name, value, stdout, stderr });
-    value.fill(0);
-    if (exit === 0) {
+    let exit;
+    try {
+      exit = await run(command, { cwd, environment, name, value, stdout, stderr });
+    } finally {
+      value.fill(0);
+    }
+    if (once) {
+      stderr(`dure secret run: ${name} was released once. Run again to ask for a new approval.\n`);
+    } else if (exit === 0) {
       try {
         await request({ used: { agent, ...answer.card } });
         stderr(`dure secret run: ${name} was used once and is gone.\n`);

@@ -8,6 +8,7 @@ import { TeamDecidedCount, TeamDecisionsProvider } from "@/components/team/TeamD
 import { t } from "@/lib/i18n";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import { createProjectDecisions, type ProjectDecisions, type TeamDecision } from "@/lib/team/projectDecisions";
+import { momentLabel } from "@/lib/ui/moment";
 import { useStore } from "@/store";
 import {
 	type TeamAsk as Ask,
@@ -406,9 +407,11 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		messages: TeamMessage[] = [],
 		holds?: () => TeamHeldSecret[],
 		server?: string,
+		release: TeamSecretActions["release"] = "once",
 	) {
 		const answer = vi.fn<TeamChannelsActions["answer"]>(async () => ({ taken: true }));
 		const secrets = holds && {
+			release,
 			give: vi.fn<TeamSecretActions["give"]>(async () => ({ taken: true })),
 			takeBack: vi.fn<TeamSecretActions["takeBack"]>(async () => ({ taken: true })),
 			held: vi.fn<TeamSecretActions["held"]>(async () => holds()),
@@ -430,6 +433,29 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		);
 		return { answer, secrets };
 	}
+
+	it("clears a refused give and explains that nothing was sent before another try", async () => {
+		const { secrets } = showsSecret(asked(), [], () => []);
+		secrets?.give.mockResolvedValueOnce({
+			taken: false,
+			notice: { reason: "hosting.secret_not_sent" },
+		});
+		const box = screen.getByLabelText("npm token") as HTMLInputElement;
+		const give = () => fireEvent.click(button(t("team.secret.give")));
+		const enter = () =>
+			fireEvent.change(box, { target: { value: crypto.randomUUID() } });
+		enter();
+		give();
+		const text = t("team.notice.secretNotSent");
+		expect(await screen.findByText(text)).toBeTruthy();
+		expect(box.value).toBe("");
+		expect(button(t("team.secret.give"))).toHaveProperty("disabled", true);
+		enter();
+		give();
+		await waitFor(() => expect(screen.queryByText(text)).toBeNull());
+		expect(box.value).toBe("");
+		expect(secrets?.give).toHaveBeenCalledTimes(2);
+	});
 
 	it("shows the command and its folder exactly, and gives the value once from a masked box, never as an answer", async () => {
 		const { answer, secrets } = showsSecret(asked(), [], () => []);
@@ -516,6 +542,22 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		expect(unsent.value).toBe("");
 	});
 
+	it("keeps the earlier wording for a backend that reports command success", async () => {
+		showsSecret(asked({ state: "answered", settledBy: 4 }), [gave], () => [{ ...held("used"), endedAtMs: Date.now() }], undefined, "onSuccess");
+		expect(await screen.findByText(t("team.secret.used"))).toBeTruthy();
+		expect(screen.getByText(t("team.secret.used")).querySelector("time")).toBeNull();
+	});
+
+	it("shows the recorded approval time alongside the release status", async () => {
+		const endedAtMs = Date.now() - 2 * 86_400_000;
+		showsSecret(asked({ state: "answered", settledBy: 4 }), [gave], () => [{ ...held("used"), endedAtMs }]);
+		const words = t("team.secret.releasedAt", { time: momentLabel(endedAtMs, Date.now()) });
+		const note = await screen.findByText((_, node) => node?.tagName === "P" && node.textContent === words);
+		const time = note.querySelector("time");
+		expect(time?.dateTime).toBe(new Date(endedAtMs).toISOString());
+		expect(time?.textContent).toBe(momentLabel(endedAtMs, Date.now()));
+	});
+
 	it("says where a value given stands, and takes it back while it is held", async () => {
 		let holds = [held("held")];
 		const { secrets } = showsSecret(asked({ state: "answered", settledBy: 4 }), [gave], () => holds);
@@ -526,7 +568,8 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		expect(screen.queryByRole("button", { name: t("team.secret.takeBack") })).toBeNull();
 		cleanup();
 		showsSecret(asked({ state: "answered", settledBy: 4 }), [gave], () => [held("used")]);
-		expect(await screen.findByText(t("team.secret.used"))).toBeTruthy();
+		expect(await screen.findByText(t("team.secret.released"))).toBeTruthy();
+		expect(screen.getByText(t("team.secret.released")).querySelector("time")).toBeNull();
 		cleanup();
 		// Held past its hour: gone, though the backend has not said so yet.
 		showsSecret(asked({ state: "answered", settledBy: 4 }), [gave], () => [held("held", Date.now() - 1)]);

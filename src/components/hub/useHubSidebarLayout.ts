@@ -43,6 +43,7 @@ import { pendingApproval } from "@/lib/agents/approvalRequest";
 import { pendingQuestion } from "@/lib/agents/questionRequest";
 import { hostWaitOf } from "@/lib/agents/inputReason";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
+import { agentUsesBackendLogins } from "@/lib/agents/agentAccountChoices";
 import { agentAccountName } from "@/lib/agents/agentLaunchCredential";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentResultRead } from "@/lib/agents/agentReadMarks";
@@ -180,6 +181,15 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 	}, [agents]);
 	const lastSent = useRef<string>("");
 
+	const serverLoginsOf = useMemo(
+		() => (agent: Agent) =>
+			agentUsesBackendLogins(
+				agent,
+				projectIndexFor(projects).byId.get(agent.projectId),
+			),
+		[projects],
+	);
+
 	/** What the agent's backend recovery does and keeps for it, as the
 	 * desktop's rows read it: the backend's own wait, not the row's words. */
 	const recoveryOf = useMemo(
@@ -188,10 +198,17 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 			limitResetsAtMs: recoveryLimits[agent.id],
 			switchingAccount: switchingAccount[agent.id],
 			heldReason: recoveryHeld[agent.id],
-			heldAccount: agentAccountName(agent, accounts),
+			heldAccount: agentAccountName(agent, accounts, serverLoginsOf(agent)),
 			recoveryPinned: recoveryKept[agent.id],
 		}),
-		[recoveryWaits, recoveryLimits, switchingAccount, recoveryHeld, recoveryKept, accounts],
+		[recoveryWaits, recoveryLimits, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
+	);
+
+	/** The session's account line. */
+	const accountOf = useMemo(
+		() => (agent: Agent) =>
+			sessionAccountSummary(agent, accounts, serverLoginsOf(agent)),
+		[accounts, serverLoginsOf],
 	);
 
 	/** How far the person has read the agent's turns, once its backend's
@@ -269,12 +286,12 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 					...recoveryOf(agent),
 					...readOf(agent),
 					hostWait: hostWaitOf(runtimeStates[agent.sessionId]),
-				}, sessionAccountSummary(agent, accounts), agentRelation(relations, shells, agent.id)),
+				}, accountOf(agent), agentRelation(relations, shells, agent.id)),
 			};
 		});
 		// `titleRevision` is not read; it is what makes a newly published live
 		// title re-run this and reach the phone.
-	}, [agents, accounts, projects, spaces, branchOf, sessionTitle, conversationIndex, titleRevision, sshHosts, displayStates, activity, sessionActivity, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder, pinOf]);
+	}, [agents, accountOf, projects, spaces, branchOf, sessionTitle, conversationIndex, titleRevision, sshHosts, displayStates, activity, sessionActivity, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder, pinOf]);
 
 	// 브랜치는 space 자체의 값이 아니라 그 space 가 붙어 있는 에이전트의 값이라,
 	// 표를 만들기 직전에 얹는다.
@@ -297,11 +314,11 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 					...(agent && recoveryOf(agent)),
 					...(agent && readOf(agent)),
 					hostWait: agent && hostWaitOf(runtimeStates[agent.sessionId]),
-				}, agent && sessionAccountSummary(agent, accounts),
+				}, agent && accountOf(agent),
 				agent && agentRelation(relations, shells, agent.id)),
 			};
 		}),
-		[spaces, agents, accounts, branchOf, pinnedPanes, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder, pinOf],
+		[spaces, agents, accountOf, branchOf, pinnedPanes, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder, pinOf],
 	);
 
 	useEffect(() => {

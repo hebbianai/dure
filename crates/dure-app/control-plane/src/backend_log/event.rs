@@ -786,6 +786,7 @@ log_codes! {
     MoveEnd {
         Refused => "refused",
         ConversationWentOn => "conversation_went_on",
+        AgentStopped => "agent_stopped",
     }
 
     /// Why a completed managed rehost was not published to an Agent.
@@ -800,6 +801,7 @@ log_codes! {
     MoveCheckStep {
         Edges => "edges",
         Conversation => "conversation",
+        AgentStop => "agent_stop",
     }
 
     /// When a browser wasn't closed for sure.

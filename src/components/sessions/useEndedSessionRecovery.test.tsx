@@ -7,6 +7,11 @@ import type { Agent, AgentRuntimeBindingV1 } from "@/types";
 const mocks = vi.hoisted(() => ({
 	startManagedAgentFirstSession: vi.fn(),
 	recoverManagedConversationPane: vi.fn(),
+	resumeAgentChat: vi.fn(),
+}));
+
+vi.mock("@/lib/agents/chat/agentChatSessionRuntime", () => ({
+	resumeAgentChat: mocks.resumeAgentChat,
 }));
 
 vi.mock("@/lib/sessions/launch/managedAgentFirstStart", async (importOriginal) => {
@@ -51,6 +56,7 @@ describe("useEndedSessionRecovery", () => {
 	beforeEach(() => {
 		mocks.startManagedAgentFirstSession.mockReset().mockResolvedValue(true);
 		mocks.recoverManagedConversationPane.mockReset().mockResolvedValue(undefined);
+		mocks.resumeAgentChat.mockReset().mockResolvedValue(undefined);
 	});
 
 	it("starts a never-created SSH Agent via Resume and exposes startSession for Reconnect", async () => {
@@ -111,5 +117,27 @@ describe("useEndedSessionRecovery", () => {
 		expect(mocks.recoverManagedConversationPane).toHaveBeenCalledExactlyOnceWith(started.id, "pane-7", "conv-1");
 		await resumeEndedAgent(started);
 		expect(mocks.recoverManagedConversationPane).toHaveBeenLastCalledWith(started.id, `agent:${started.id}`, "conv-1");
+	});
+
+	it("runs a Chat's own Resume, which has no terminal session to bring back (#3631)", async () => {
+		const interactionProfile = {
+			schemaVersion: 1,
+			kind: "structured_protocol",
+			backendProfileId: "local",
+			interactionSessionId: "interaction-1",
+		} as const;
+		const chat = agentFixture({
+			id: "agent-chat",
+			conversationId: "conv-1",
+			interactionProfile,
+		});
+		const refused = new Error("The session changed underneath this action. Try again.");
+		mocks.resumeAgentChat.mockRejectedValueOnce(refused);
+		// What the Chat's Resume was refused is what its callers are given.
+		await expect(resumeEndedAgent(chat)).rejects.toBe(refused);
+		await resumeEndedAgent(chat);
+		expect(mocks.resumeAgentChat).toHaveBeenLastCalledWith("agent-chat", interactionProfile);
+		expect(mocks.recoverManagedConversationPane).not.toHaveBeenCalled();
+		expect(mocks.startManagedAgentFirstSession).not.toHaveBeenCalled();
 	});
 });

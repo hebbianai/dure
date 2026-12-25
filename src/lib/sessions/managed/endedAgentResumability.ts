@@ -2,6 +2,15 @@ import { managedAgentAwaitsFirstStart } from "@/lib/sessions/launch/managedAgent
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import type { Agent, Project } from "@/types";
 
+/** The Chat an Agent runs as, when it runs as one: its conversation has no
+ * terminal session. What Resume is offered for and what Resume runs read it
+ * here (#3631). */
+export function chatProfileOf(agent: Agent): Agent["interactionProfile"] {
+	return agent.runtimeBinding === undefined
+		? agent.interactionProfile
+		: undefined;
+}
+
 /** Whether an ended Agent still has the facts required to resume or start it:
  * its registered project still exists (when it belongs to one), and it holds
  * either a Chat interaction profile, an SSH managed binding awaiting its first
@@ -17,10 +26,7 @@ export function canResumeEndedAgent(
 	) {
 		return false;
 	}
-	if (
-		agent.interactionProfile !== undefined &&
-		agent.runtimeBinding === undefined
-	) {
+	if (chatProfileOf(agent)) {
 		return true;
 	}
 	if (managedAgentAwaitsFirstStart(agent)) {
