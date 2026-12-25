@@ -469,7 +469,7 @@ async fn durable_provider_failure_quiesces_recovery_after_one_attempt() {
             .agent_conversation_runtimes
             .reattach_failure(&binding)
             .map(|failure| failure.waits_for),
-        Some(crate::runtime_login_failures::WaitsFor::Person { retried: true })
+        Some(crate::runtime_login_failures::WaitsFor::Resume)
     );
 
     recovery.abort();

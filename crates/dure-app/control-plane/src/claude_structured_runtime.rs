@@ -34,7 +34,7 @@ use tokio::time::{Duration, Instant};
 use crate::agent_conversation::{AgentConversationErrorV1, AgentConversationService};
 use crate::claude_conversation_host::{
     ClaudeConversationAttachmentV1, ClaudeConversationHost, ClaudeConversationHostErrorV1,
-    ClaudeConversationProcessBindingV1,
+    ClaudeConversationProcessBindingV1, NO_ROOM_REASON, PROGRAM_CHANGED_REASON,
 };
 use crate::claude_sdk_host_client::{ClaudeDch1HostIdentity, ClaudeDch1QueryIdentity};
 use crate::hmux_session_inspection::AgentActivityEvidence;
@@ -1597,7 +1597,7 @@ where
                     self.complete_failed_runtime_cleanup(&context.cwd, &mut prepared)
                         .await?;
                 }
-                if recorded_failure == RecordedFailure::Park {
+                if recorded_failure == RecordedFailure::Report {
                     return Err(recorded_failure_error(&failure).into());
                 }
                 if self
@@ -1605,6 +1605,9 @@ where
                     .held(&authoritative_binding.interaction_session_id)
                 {
                     return Err(ClaudeStructuredRuntimeErrorV1::StartsFailed.into());
+                }
+                if recorded_failure == RecordedFailure::Park {
+                    return Err(parked_failure_error(&failure).into());
                 }
                 drop(active);
                 return self
@@ -2284,7 +2287,7 @@ where
                 .map_err(|_| ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable)?;
             match selection {
                 Some(selection) => match self
-                    .attach_existing_found(&selection, &binding, lookup, RecordedFailure::Park)
+                    .attach_existing_found(&selection, &binding, lookup, RecordedFailure::Report)
                     .await
                 {
                     Ok(attached) => ClaudeStructuredLaunchReceiptV1 {
@@ -3054,6 +3057,26 @@ fn map_conversation_error(error: AgentConversationErrorV1) -> ClaudeStructuredRu
         AgentConversationErrorV1::Store(_)
         | AgentConversationErrorV1::Provider(_)
         | AgentConversationErrorV1::Clock => ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable,
+    }
+}
+
+/// [`recorded_failure_error`], with a cause someone must fix first under its
+/// own name, as the start that failed named it.
+fn parked_failure_error(
+    failure: &ClaudeStructuredRecordedFailureV1,
+) -> ClaudeStructuredRuntimeErrorV1 {
+    match failure {
+        ClaudeStructuredRecordedFailureV1::HostAttach { reason, .. }
+            if reason == NO_ROOM_REASON =>
+        {
+            ClaudeStructuredRuntimeErrorV1::RuntimeNoRoom
+        }
+        ClaudeStructuredRecordedFailureV1::HostAttach { reason, .. }
+            if reason == PROGRAM_CHANGED_REASON =>
+        {
+            ClaudeStructuredRuntimeErrorV1::RuntimeChanged
+        }
+        _ => recorded_failure_error(failure),
     }
 }
 

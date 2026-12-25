@@ -231,6 +231,11 @@ pub enum ClaudeConversationAttachEffectV1 {
     Unknown,
 }
 
+/// The attach failures whose cause someone must fix first. A launch journal
+/// records them by these reasons.
+pub(crate) const NO_ROOM_REASON: &str = "bind_remote_runtime_provision_no_room";
+pub(crate) const PROGRAM_CHANGED_REASON: &str = "bind_remote_runtime_executable_digest_mismatch";
+
 impl ClaudeConversationHostErrorV1 {
     fn new(reason: impl Into<String>) -> Self {
         Self {
@@ -292,12 +297,12 @@ impl ClaudeConversationHostErrorV1 {
 
     /// The host has no room for Claude's chat runtime; `detail` has the numbers.
     pub fn is_without_room(&self) -> bool {
-        self.reason == "bind_remote_runtime_provision_no_room"
+        self.reason == NO_ROOM_REASON
     }
 
     /// Claude's installed program is not the one Dure installed; `detail` says what to do.
     pub fn is_program_changed(&self) -> bool {
-        self.reason == "bind_remote_runtime_executable_digest_mismatch"
+        self.reason == PROGRAM_CHANGED_REASON
     }
 
     pub fn is_source_busy(&self) -> bool {

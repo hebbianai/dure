@@ -203,17 +203,16 @@ pub(crate) fn comes_back_by_itself(code: &str) -> bool {
 pub(crate) enum WaitsFor {
     /// Sign the runtime's own login in again, or switch to it again.
     Login,
-    /// Resume it: recovery stopped trying it, and a Resume tries it again.
-    /// On `StopFailed` or `SourceBusy` once its retry policy stopped, and
-    /// after its one retry of a failed relaunch.
+    /// Resume it, which tries it again: a failed relaunch, a `StopFailed`, a
+    /// `SourceBusy` or an `ExplicitRecoveryRequired` that a Resume starts by
+    /// itself, as Claude's recorded host attach that failed (#3870).
+    /// Recovery stopped trying it, or tries it on a timer that may not clear
+    /// it. The start hold, which ends by itself, is none of these.
     Resume,
-    /// A person, with no step known to start it again: an
-    /// `ExplicitRecoveryRequired` or a `RequestInvalid`, whose recovery or
-    /// request a Resume repeats, as for Claude's recorded host attach that
-    /// failed (#3870). `retried` while recovery still tries it now and then
-    /// on a timer, which is so for a first `ExplicitRecoveryRequired`. The
-    /// start hold, which ends by itself, is none of these.
-    Person { retried: bool },
+    /// A person, with no step known to start it again: a Resume only repeats
+    /// the refusal, as while its folder is gone, its host has no room or its
+    /// provider's program is missing. Recovery may still try it on a timer.
+    Person,
 }
 
 impl WaitsFor {
@@ -222,7 +221,7 @@ impl WaitsFor {
         match self {
             Self::Login => "login",
             Self::Resume => "resume",
-            Self::Person { .. } => "person",
+            Self::Person => "person",
         }
     }
 }
@@ -559,14 +558,14 @@ mod tests {
             "resume:managed_provider_stop_failed:message-1"
         );
         let explicit = ReattachFailure {
-            reason_code: "managed_provider_recovery_required".into(),
+            reason_code: "managed_provider_request_invalid".into(),
             check: None,
-            waits_for: WaitsFor::Person { retried: true },
+            waits_for: WaitsFor::Person,
         }
         .waiting(&first);
         assert_eq!(
             explicit.attention_id,
-            "person:managed_provider_recovery_required:message-1"
+            "person:managed_provider_request_invalid:message-1"
         );
     }
 

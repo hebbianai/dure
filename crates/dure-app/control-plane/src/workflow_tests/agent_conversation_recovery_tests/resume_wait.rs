@@ -155,12 +155,9 @@ async fn input_queued_for_a_runtime_only_a_resume_restarts_waits_on_a_person_unt
             .await
             .unwrap_err();
         let code = "counting_structured_runtime_recovery_required";
-        // A Resume repeats an explicit recovery, which recovery still tries
-        // on a timer at first, and an invalid request; the others it stopped
-        // trying, and a Resume tries them again.
+        // A Resume repeats an invalid request; the others it tries again.
         let (waits_for, kind_name) = match kind {
-            Kind::ExplicitRecoveryRequired => (WaitsFor::Person { retried: true }, "person"),
-            Kind::RequestInvalid => (WaitsFor::Person { retried: false }, "person"),
+            Kind::RequestInvalid => (WaitsFor::Person, "person"),
             _ => (WaitsFor::Resume, "resume"),
         };
         let waiting = read(&state, &binding).await;
@@ -275,6 +272,62 @@ async fn input_queued_for_a_runtime_only_a_resume_restarts_waits_on_a_person_unt
     }
 }
 
+/// One row per explicit recovery's code: it waits for a Resume only where a
+/// Resume by itself starts the runtime again (#3870). Any other only repeats
+/// its refusal, until someone fixed the cause.
+#[tokio::test]
+async fn an_explicit_recovery_waits_for_a_resume_only_where_one_starts_it_again() {
+    use crate::claude_structured_runtime::ClaudeStructuredRuntimeErrorV1 as Claude;
+    let (_root, state, binding, _) =
+        selected_codex_recovery_fixture(AgentExecutionProfileV1::ProviderDefault).await;
+    queue(&state, &binding, "message-1").await;
+    let codex = |code| {
+        structured_provider_runtime::StructuredProviderRuntimeErrorV1::new(
+            Kind::ExplicitRecoveryRequired,
+            code,
+        )
+    };
+    let claude = structured_provider_runtime::claude_error;
+    for (refused, waits_for) in [
+        (claude(Claude::RuntimeLaunchRequired), WaitsFor::Resume),
+        (claude(Claude::HostAttachFailed), WaitsFor::Resume),
+        (claude(Claude::HostAttachRecoveryRequired), WaitsFor::Resume),
+        (claude(Claude::RelayReadinessFailed), WaitsFor::Resume),
+        (
+            claude(Claude::RelayReadinessRecoveryRequired),
+            WaitsFor::Resume,
+        ),
+        (
+            claude(Claude::ManagedCreateRecoveryRequired),
+            WaitsFor::Resume,
+        ),
+        (claude(Claude::RuntimeNoRoom), WaitsFor::Person),
+        (claude(Claude::RuntimeChanged), WaitsFor::Person),
+        (
+            codex("managed_provider_recovery_required"),
+            WaitsFor::Person,
+        ),
+        (
+            codex("managed_provider_managed_create_rejected"),
+            WaitsFor::Person,
+        ),
+    ] {
+        assert_eq!(refused.kind, Kind::ExplicitRecoveryRequired);
+        assert!(crate::agent_runtime_recovery::keep_refusal(&state, &binding, &refused).await);
+        let kept = state
+            .agent_conversation_runtimes
+            .reattach_failure(&binding)
+            .unwrap();
+        assert_eq!(
+            (kept.reason_code.as_str(), kept.waits_for),
+            (refused.code.as_str(), waits_for)
+        );
+        state
+            .agent_conversation_runtimes
+            .forget_reattach_failure(&binding.interaction_session_id);
+    }
+}
+
 /// The start hold of a conversation whose starts kept failing ends by
 /// itself (#3099), so input queued for it doesn't wait on a person.
 #[tokio::test]
@@ -321,7 +374,7 @@ async fn a_timed_retry_that_works_ends_the_wait_at_once() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
     runtime.recovery_required.store(true, Ordering::SeqCst);
     provider_ends_then_input_is_queued(&state, &binding, "continue the work").await;
-    let parked = "person:relaunching_runtime_host_attach_failed:message-after-exit";
+    let parked = "resume:relaunching_runtime_host_attach_failed:message-after-exit";
     eventually(async || reading(&state, &binding).await.2.as_deref() == Some(parked))
         .await
         .expect("the refused attach left the input reading as work");
@@ -337,7 +390,7 @@ async fn a_timed_retry_that_works_ends_the_wait_at_once() {
             .agent_conversation_runtimes
             .reattach_failure(&refused)
             .map(|failure| failure.waits_for),
-        Some(WaitsFor::Person { retried: true })
+        Some(WaitsFor::Resume)
     );
     assert_eq!(
         waited(&state, &binding).await,

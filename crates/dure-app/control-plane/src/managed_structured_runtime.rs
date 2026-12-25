@@ -1934,6 +1934,9 @@ fn starts_failed() -> Error {
 
 pub(crate) const RECOVERY_REQUIRED: &str = "managed_provider_recovery_required";
 
+/// Hmux refused the runtime's creation, whose exact request is repeated.
+pub(crate) const CREATE_REJECTED: &str = "managed_provider_managed_create_rejected";
+
 fn recovery_required() -> Error {
     error(ErrorKind::ExplicitRecoveryRequired, RECOVERY_REQUIRED)
 }
