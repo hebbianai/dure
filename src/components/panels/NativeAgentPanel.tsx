@@ -445,6 +445,11 @@ export function NativeAgentPanel({
       setResuming(true);
       try {
         if (recoveryConversationId) {
+          // A fork whose provider takes the new conversation's ID has that ID
+          // before its session: there is nothing to resume until it starts.
+          if (managedAgentAwaitsFirstStart(agent)) {
+            return await startManagedAgentFirstSession(agent.id);
+          }
           return await recoverManagedConversationPane(
             agent.id,
             props.api.id,

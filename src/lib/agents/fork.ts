@@ -240,8 +240,14 @@ export async function forkAgent(
 	}));
 	// A pane only attaches, so the fork's session is created here, for every
 	// surface that forks. When the start fails the fork stays, with its worktree
-	// and first command: its pane offers the start again and says why it failed.
-	await startManagedAgentFirstSession(registered.id).catch(() => false);
+	// and first command, and its pane offers the start again.
+	// Not over SSH with a conversation: that create carries no fork command yet,
+	// so it would open an empty conversation in the fork's place (#4018).
+	if (project.kind === "local" || pendingCmd === undefined) {
+		await startManagedAgentFirstSession(registered.id).catch((cause) => {
+			console.warn("[fork] the fork's session did not start", cause);
+		});
+	}
 	return (
 		useStore.getState().agents.find((agent) => agent.id === registered.id) ??
 		registered
