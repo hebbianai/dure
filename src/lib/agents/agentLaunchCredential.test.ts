@@ -2,13 +2,17 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { addAgent } from "@/lib/agents/agentRegistration";
 import {
 	AgentLaunchCredentialUnavailableError,
+	agentAccountLabel,
 	agentAccountName,
 	agentCredentialReferenceId,
 	initialAgentLaunchAccountId,
+	pendingAccountSwitch,
 	resolveAgentLaunchCredential,
 } from "@/lib/agents/agentLaunchCredential";
+import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
-import type { AccountProfile, Project } from "@/types";
+import { managedBindingFixture } from "@/test/agentFixtures";
+import type { AccountProfile, Agent, Project } from "@/types";
 
 const project: Project = {
 	id: "project-local",
@@ -94,6 +98,45 @@ describe("agentAccountName", () => {
 		expect(
 			agentAccountName({ executionProfile: { kind: "provider_default" } }, accounts),
 		).toBeUndefined();
+	});
+});
+
+describe("agentAccountLabel (#3901)", () => {
+	const label = (id: string) => (id === "acc-work" ? "Work" : id);
+
+	it("names the login an agent runs on by its label, and its provider's own as Default", () => {
+		expect(agentAccountLabel({ credentialId: "acc-work" }, label)).toBe("Work");
+		expect(
+			agentAccountLabel({ executionProfile: { kind: "provider_default" } }, label),
+		).toBe(t("common.default"));
+	});
+
+	it("names none for an agent that recorded neither: unknown is not the default", () => {
+		expect(agentAccountLabel({}, label)).toBeUndefined();
+	});
+});
+
+describe("pendingAccountSwitch", () => {
+	const queued = (patch: object, managed = true) =>
+		pendingAccountSwitch({
+			runtimeBinding: managed ? managedBindingFixture() : undefined,
+			pendingCredentialSwitch: {
+				targetCredentialId: "acc-spare",
+				sourceCredentialId: "acc-work",
+				...patch,
+			} as Agent["pendingCredentialSwitch"],
+		});
+
+	it("is the queued switch of a managed agent, also one that brings launch settings", () => {
+		expect(queued({})?.targetCredentialId).toBe("acc-spare");
+		expect(queued({ targetLaunchSelection: {} })?.targetCredentialId).toBe("acc-spare");
+		expect(queued({ targetCredentialId: null })?.targetCredentialId).toBeNull();
+	});
+
+	it("is none for a launch-settings change that keeps the account, or off a managed session", () => {
+		expect(queued({ targetCredentialId: "acc-work", targetLaunchSelection: {} })).toBeUndefined();
+		expect(queued({}, false)).toBeUndefined();
+		expect(pendingAccountSwitch({ runtimeBinding: managedBindingFixture() })).toBeUndefined();
 	});
 });
 
