@@ -492,6 +492,7 @@ mod tests {
             |server: &str, notice: &str, key: Option<&str>, text: &str| HubRelayedNotice {
                 server: server.into(),
                 notice: notice.into(),
+                limit_count: None,
                 key: key.map(str::to_string),
                 text: text.into(),
                 on_host: None,
@@ -533,6 +534,39 @@ mod tests {
             }))
             .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn the_local_hubs_features_decide_the_shape_before_the_only_relay() {
+        use crate::hub::backend_hub::{
+            script::{status, ScriptedBackend},
+            BackendHub,
+        };
+        let notice: HubRelayedNotice = serde_json::from_value(serde_json::json!({
+            "server": "Build box", "notice": "n.7", "key": "agent-there",
+            "limitCount": 2, "text": "2 agents stopped. Studio is at its usage limit."
+        }))
+        .unwrap();
+        for current in [false, true] {
+            let mut reply = status(
+                serde_json::json!({ "running":true, "registered":true, "endpoint":"relay:1","server_id":"server-1","detail":null }),
+            );
+            if current {
+                reply["features"] =
+                    serde_json::json!(["host.v1", "phone_hub.notify.limit_count.v1"]);
+            }
+            let script = ScriptedBackend::default().then("phone_hub.status", Ok(reply));
+            let body = notice
+                .negotiated_body(&[], || Some(BackendHub::new(&script, "stable".into())))
+                .await
+                .unwrap();
+            assert_eq!(body["text"], notice.text);
+            assert_eq!(
+                body["origin"].get("limitCount"),
+                current.then_some(&serde_json::json!(2))
+            );
+            assert_eq!(script.operations(), ["phone_hub.status"]);
+        }
     }
 
     /// The person's name for a server is shown by what the hub takes of it,
@@ -1538,6 +1572,8 @@ pub struct HubRelayedNotice {
     server: String,
     /// The server's id of the notice.
     notice: String,
+    #[serde(default)]
+    limit_count: Option<u16>,
     /// The key the phone lists the sender under, when it is an agent there.
     #[serde(default)]
     key: Option<String>,
@@ -1581,6 +1617,31 @@ pub fn hub_shown_server_name(name: String) -> Option<String> {
 }
 
 impl HubRelayedNotice {
+    /// An older local hub takes the full message without the optional count.
+    /// Never repeat a relay to find out which fields it accepts.
+    async fn negotiated_body<R: super::backend_hub::PhoneHubRequests>(
+        &self,
+        told_by_host: &[String],
+        hub: impl FnOnce() -> Option<super::backend_hub::BackendHub<R>>,
+    ) -> Option<serde_json::Value> {
+        let mut body = self.body(told_by_host)?;
+        if let (Some(count), Some(_)) = (self.limit_count, self.key.as_ref()) {
+            let status = match hub() {
+                Some(hub) => hub.status().await.ok(),
+                None => None,
+            };
+            if status.is_some_and(|s| {
+                s.hub
+                    .features
+                    .iter()
+                    .any(|name| name == dure_hub_protocol::notice::LIMIT_COUNT_FEATURE)
+            }) {
+                body["origin"]["limitCount"] = serde_json::json!(count);
+            }
+        }
+        Some(body)
+    }
+
     /// The request's body, when something is left of the server's name, the
     /// ids are short push ids and the text is within the size the backend
     /// reads. The backend checks the text's characters. `told_by_host` are the
@@ -1635,7 +1696,10 @@ pub async fn hub_relay_notice(
         },
     )
     .await;
-    let Some(body) = notice.body(&told) else {
+    let Some(body) = notice
+        .negotiated_body(&told, || super::backend_hub::BackendHub::local(&app).ok())
+        .await
+    else {
         return Err("The relayed notice is invalid".into());
     };
     app.state::<crate::dure_backend_transport::DureBackendTransportState>()

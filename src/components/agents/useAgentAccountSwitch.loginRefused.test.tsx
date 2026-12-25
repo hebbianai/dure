@@ -16,6 +16,7 @@ import {
 	DureAgentRuntimeChangeRefusal,
 	DureAgentRuntimeSourceActiveError,
 } from "@/lib/ipc/dureAgentRuntime";
+import { DureAgentRuntimeChangeInProgress } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
@@ -164,6 +165,39 @@ describe("a switch whose new account's login the backend refused (#2662)", () =>
 		});
 	});
 
+	it("offers the accounts on the pane's own switcher when a login's folder is missing kept it (#2662)", async () => {
+		switchRuntime.mockRejectedValueOnce(
+			new DureAgentRuntimeSourceActiveError(
+				new DureBackendRequestError(
+					"agent_runtime_source_retained",
+					"kept",
+					{ kind: "operation", disposition: "terminal" },
+					{ reasonCode: "managed_provider_credential_unavailable" },
+				),
+				7,
+			),
+		);
+		render(<Control />);
+		openMenu();
+		fireEvent.click(await screen.findByRole("menuitem", { name: /Work/ }));
+		const shown = t("agents.accountSwitch.unchanged", {
+			reason: t("agents.accountSwitch.loginMissing"),
+		});
+		await waitFor(() =>
+			expect(screen.getByRole("button").getAttribute("aria-label")).toBe(
+				`${t("agents.account.switchFailed")}: ${shown}`,
+			),
+		);
+		openMenu();
+		expect(await screen.findByText(shown)).toBeTruthy();
+		fireEvent.click(
+			screen.getByRole("menuitem", {
+				name: t("agents.chat.recovery.manageAccounts"),
+			}),
+		);
+		expect(await screen.findByRole("dialog")).toBeTruthy();
+	});
+
 	it("offers no stay after Stop and switch comes back under way (#3836)", async () => {
 		useStore.setState({ agents: [chat] });
 		const code = "provider_credential_profile_unavailable";
@@ -270,6 +304,74 @@ describe("a switch whose new account's login the backend refused (#2662)", () =>
 				account: "Home",
 			}),
 		);
+	});
+
+	it("says a switch Dure couldn't learn of in time in its own words, never as failed (#2662)", async () => {
+		const code = "backend_request_deadline_exceeded";
+		switchRuntime.mockRejectedValue(
+			new DureAgentRuntimeChangeInProgress(
+				new DureBackendRequestError(code, code, {
+					kind: "operation",
+					disposition: "retry_same",
+				}),
+				"unconfirmed",
+			),
+		);
+		render(<Control />);
+		openMenu();
+		fireEvent.click(await screen.findByRole("menuitem", { name: /Work/ }));
+		const sentence = t("agents.accountSwitch.unconfirmed", { account: "Work" });
+		await waitFor(() =>
+			expect(screen.getByRole("button").getAttribute("aria-label")).toBe(
+				sentence,
+			),
+		);
+		const trigger = screen.getByRole("button");
+		expect(trigger.textContent).not.toContain(t("agents.account.switchFailed"));
+		expect(trigger.getAttribute("data-credential-state")).toBe("unconfirmed");
+		expect(trigger.textContent).not.toContain(code);
+	});
+
+	it("offers no other pick for a switch past its first stage (#2662)", async () => {
+		const code = "agent_runtime_stop_failed";
+		switchRuntime.mockRejectedValue(
+			new DureAgentRuntimeChangeInProgress(
+				new DureBackendRequestError(code, code, {
+					kind: "operation",
+					disposition: "retry_same",
+				}),
+				"under_way",
+				"source_stopped",
+			),
+		);
+		render(<Control />);
+		openMenu();
+		fireEvent.click(await screen.findByRole("menuitem", { name: /Work/ }));
+		const sentence = t("agents.accountSwitch.underWay", {
+			account: "Work",
+			pending: t("agents.changeUnderWay.keepsTrying"),
+		});
+		await waitFor(() =>
+			expect(screen.getByRole("button").getAttribute("aria-label")).toBe(
+				sentence,
+			),
+		);
+		openMenu();
+		const menu = await screen.findByRole("menu");
+		expect(menu.textContent).toContain(sentence);
+		for (const offer of [
+			"agents.accountSwitch.underWayOrChoose",
+			"agents.accountSwitch.underWayStayNeedsUpdate",
+		])
+			expect(menu.textContent).not.toContain(
+				t(offer, { sentence, account: "Home" }),
+			);
+		for (const name of [/Work/, /Home/])
+			expect(
+				screen
+					.getAllByRole("menuitem", { name })
+					.every((item) => item.getAttribute("aria-disabled") === "true"),
+			).toBe(true);
 	});
 
 	it("lets the account the agent still runs on end that switch, on a backend that keeps it (#3836)", async () => {

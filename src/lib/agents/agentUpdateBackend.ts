@@ -10,9 +10,12 @@ import type { AgentUpdateAsk } from "@/lib/agents/agentUpdateAsk";
 import type {
 	AgentUpdateDependencies,
 	AgentUpdateMessageOutcome,
+	AgentUpdateRow,
 } from "@/lib/agents/agentUpdateRun";
 import { agentRuntimeTransitionRoute } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { agentRuntimeRepair } from "@/lib/agents/agentRuntimeRepair";
+import { structuredAgentTierInputs } from "@/lib/agents/structuredAgentRuntime";
+import { sayRestartAnswered } from "@/lib/agents/agentRestartToast";
 import { agentUpdateRefusal } from "@/lib/agents/agentUpdateRefusal";
 import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
 import { resumeAgentRuntimeRepair } from "@/lib/agents/agentRuntimeTransitionAction";
@@ -100,6 +103,7 @@ async function update({
 	sessionId,
 	scheduledWorkHolds = false,
 	stopBackgroundWork = false,
+	restart,
 }: AgentUpdateCandidate): Promise<AgentUpdateRowState> {
 	// Moved to a new session since it was counted, as by Resume in its pane:
 	// that one started on the installed build.
@@ -119,7 +123,11 @@ async function update({
 	}
 	if (source.state !== "stable") return afterRestart(source, null, "");
 	if (source.interactionProfile !== "native_cli") {
-		return { kind: "refused", message: t("agents.update.cannotRestart") };
+		// A Chat moves to a newer Dure by itself; only the person restarts one.
+		if (!restart)
+			return { kind: "refused", message: t("agents.update.cannotRestart") };
+		if (source.providerConversationRef === null)
+			return { kind: "refused", message: t("agents.restart.noConversation") };
 	}
 	try {
 		const result = await client.hibernate({
@@ -181,12 +189,24 @@ async function startAgain(agentId: string): Promise<AgentUpdateRowState> {
 function host(agentId: string) {
 	const state = useStore.getState();
 	const agent = state.agents.find((one) => one.id === agentId);
+	if (agent?.interactionProfile) {
+		// A Chat has no Host: its backend's reading stands in for one.
+		const chat = structuredAgentTierInputs(
+			agent,
+			state.structuredAgentRuntimeTiers,
+			undefined,
+		)?.hmux;
+		return {
+			revision: chat && JSON.stringify(chat),
+			resting: restingState(chat, agent),
+		};
+	}
 	const runtime =
 		agent === undefined
 			? undefined
 			: state.sessionAgentRuntimeState[agent.sessionId];
 	return {
-		session: agent?.interactionProfile ? undefined : agent?.sessionId,
+		session: agent?.sessionId,
 		revision: runtime?.revision,
 		// Its hooks' start report can be lost, as under load; the program then
 		// still says itself, in its status line, that it rests at its prompt.
@@ -229,6 +249,15 @@ async function message(
 	}
 }
 
+function restartAnswered(
+	row: AgentUpdateRow,
+	answer: AgentUpdateRowState,
+): void {
+	// Deleted while it waited: there is nothing left to say it of.
+	if (!useStore.getState().agents.some((one) => one.id === row.agentId)) return;
+	sayRestartAnswered(row, answer);
+}
+
 /** Agents shown in the active pane of a Space this window has mounted. */
 function focused(): ReadonlySet<string> {
 	const mounted = mountedDockviewEntries();
@@ -246,7 +275,10 @@ function focused(): ReadonlySet<string> {
 
 function watchHosts(wake: () => void): () => void {
 	return useStore.subscribe((next, previous) => {
-		if (next.sessionAgentRuntimeState !== previous.sessionAgentRuntimeState) {
+		if (
+			next.sessionAgentRuntimeState !== previous.sessionAgentRuntimeState ||
+			next.structuredAgentRuntimeTiers !== previous.structuredAgentRuntimeTiers
+		) {
 			wake();
 		}
 	});
@@ -268,6 +300,7 @@ export const agentUpdateBackend: AgentUpdateDependencies = {
 	asks,
 	setAsk,
 	message,
+	restartAnswered,
 	focused,
 	watchHosts,
 	tick,

@@ -15,7 +15,7 @@ import type { Agent } from "@/types";
 /** The pane a switch names as its source: the one pane that presents the
  * agent when there is exactly one, otherwise the agent's canonical pane id,
  * which the transition treats as an unmounted presentation. */
-function agentSourcePanelId(agent: Agent): string {
+export function agentSourcePanelId(agent: Agent): string {
 	const panes = agentPaneLocations(
 		useStore.getState().layouts,
 		mountedDockviewEntries(),

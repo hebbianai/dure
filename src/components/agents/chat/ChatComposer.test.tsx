@@ -1149,9 +1149,25 @@ describe("ChatComposer after its provider exited", () => {
 		).toBeNull();
 		expect(document.body.textContent).not.toContain(login.code);
 
-		// A person's wait shows nothing new, and the next reading has no wait.
+		// A person's fix heads the strip, with the Resume that starts it after.
+		rerender(
+			<ChatComposer
+				session={{
+					...value,
+					runtimeWait: { kind: "person", attentionId: "wait:person:message-1" },
+				}}
+				disabled={false}
+			/>,
+		);
+		expect(screen.getByText(t("agents.chat.waitsForFix"))).toBeTruthy();
+		expect(
+			screen.getByRole("button", { name: t("agents.chat.resumeSession") }),
+		).toBeTruthy();
+
+		// A kind this app doesn't know shows nothing new, and the next reading
+		// has no wait.
 		for (const runtimeWait of [
-			{ kind: "person", attentionId: "wait:person:message-1" },
+			{ kind: "future_kind", attentionId: "wait:future:message-1" },
 			undefined,
 		]) {
 			rerender(

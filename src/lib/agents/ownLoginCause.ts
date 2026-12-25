@@ -65,19 +65,25 @@ const PENDING: ReadonlyMap<string, string> = new Map([
 	["credential_directory_untrusted", "agents.accountPending.folderUntrusted"],
 ]);
 
-/** What a change the backend already admitted waits on, when it refused the
- * login the change starts on, `code`, as one that can't be used and names a
- * check this app words as `pendingCheck`: the sentence on its fix. Undefined
- * otherwise, which reads as before (#2662). */
-export function pendingLoginWords(
-	code: unknown,
-	pendingCheck: unknown,
-): string | undefined {
-	const words =
-		ownLoginFailure(code) === "managed_provider_credential_unavailable"
-			? PENDING.get(preparationCheck(pendingCheck) ?? "")
+/** The words after "…is under way." (#2662): the fix of a login check the
+ * backend names, else for a change still driven, the old session's stop,
+ * which alone promises an end, or Dure's own next try. */
+export function underWayWords(cause: {
+	readonly code?: unknown;
+	readonly outcome?: unknown;
+	readonly details?: { readonly pendingCheck?: unknown };
+}): string | undefined {
+	const login =
+		ownLoginFailure(cause.code) === "managed_provider_credential_unavailable"
+			? PENDING.get(preparationCheck(cause.details?.pendingCheck) ?? "")
 			: undefined;
-	return words && t(words);
+	if (login) return t(login);
+	if (cause.outcome !== "under_way") return undefined;
+	return t(
+		cause.code === "agent_runtime_stop_outcome_unknown"
+			? "agents.changeUnderWay.waitsForStop"
+			: "agents.changeUnderWay.keepsTrying",
+	);
 }
 
 /** The words for `failure`, the failed check `check` of the account's folder

@@ -312,6 +312,31 @@ async fn only_the_phone_that_failed_is_tried_again() {
     assert_eq!(hub.raise(&owner, finished("1")).await, Raised::AlreadySent);
 }
 
+#[tokio::test]
+async fn an_unsupported_failure_is_counted_once_and_stays_settled() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    hub.service
+        .answer("aa", Ok(Answer::saying(422, "unsupported_kind")));
+    let owner = hub.owner();
+    let failed = alert("hmux:s:7:attention:f-1", Occasion::Failure);
+    let _ = backend_log::take_recorded();
+    assert!(matches!(
+        hub.raise(&owner, failed.clone()).await,
+        Raised::Failed(_)
+    ));
+    assert_eq!(hub.service.take(), [sent("aa", &failed)]);
+    hub.later(Duration::from_secs(120));
+    assert_eq!(hub.raise(&owner, failed).await, Raised::AlreadySent);
+    assert!(hub.service.take().is_empty());
+    let recorded = backend_log::take_recorded();
+    let dropped = recorded.iter().filter(|event| {
+        event.name() == "phone_alert_not_sent"
+            && event.field("why") == Some(&serde_json::json!("unsupported_kind"))
+    });
+    assert_eq!(dropped.count(), 1);
+}
+
 /// 403 and 422 are final for that phone; 429 is tried again when the
 /// service says, not sooner.
 #[tokio::test]

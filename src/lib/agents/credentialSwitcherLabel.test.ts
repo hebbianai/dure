@@ -123,6 +123,42 @@ describe("credentialSwitcherLabel", () => {
 		});
 	});
 
+	it("offers another pick only while a switch under way is at its first stage, and says a switch Dure couldn't learn of in time without calling it failed (#2662)", () => {
+		const sentence = t("agents.accountSwitch.underWay", {
+			account: "Work",
+			pending: t("agents.changeUnderWay.keepsTrying"),
+		});
+		expect(
+			credentialSwitcherLabel({
+				...resting,
+				failure: `account_switch_finishing: ${sentence}`,
+				staysOn: { account: "Personal" },
+			}),
+		).toMatchObject({
+			state: "pending",
+			description: sentence,
+			header: sentence,
+			status: undefined,
+			scheduled: true,
+		});
+		const unsure = t("agents.accountSwitch.unconfirmed", { account: "Work" });
+		for (const label of [
+			credentialSwitcherLabel({
+				...resting,
+				failure: `account_switch_unconfirmed: ${unsure}`,
+			}),
+			credentialSwitcherLabel({
+				...resting,
+				pending: waitingFor(work.id, `account_switch_unconfirmed: ${unsure}`),
+			}),
+		])
+			expect(label).toMatchObject({
+				state: "unconfirmed",
+				description: unsure,
+				status: undefined,
+			});
+	});
+
 	it("offers the account the agent still runs on as the way to end a switch under way (#3836)", () => {
 		const sentence = t("agents.accountSwitch.underWay", {
 			account: "Work",

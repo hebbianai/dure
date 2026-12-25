@@ -478,8 +478,11 @@ describe("durable Run commands", () => {
       "Hmux could not confirm that the old session stopped, so the restart waits for it. " +
       "Dure keeps trying on its own and finishes the restart once that session has stopped."],
     ["the runtime shows it under way", "hmux_descriptor_unavailable",
-      "The restart is admitted but not finished, and Dure keeps trying on its own. If it stays that way, the old " +
-      "session's provider may still run: dure ls shows its PID, and the restart goes on once that process has ended."],
+      "The restart is under way, and Dure keeps trying on its own."],
+    // Only a stop that failed can leave the old provider running.
+    ["the old session's stop failed", "managed_provider_stop_failed",
+      "The restart is under way, and Dure keeps trying on its own. If it stays that way, the old session's provider " +
+      "may still run: dure ls shows its PID, and the restart goes on once that process has ended."],
   ])("says a restart waits, and needs no retry, when %s (#3702)", async (_, code, message) => {
     const { f, report, text, restarts } = await failedRestart(code, (f) => restartAt("admitted", f));
     expect(report).toMatchObject({ ok: false, recovery: { state: "waiting", backendExecution: "admitted",
@@ -2193,6 +2196,17 @@ describe("Run account switching", () => {
     expect(text).not.toContain("under way");
   });
 
+  it("says a switch the backend still drives for no login of its own is under way, as the app does (#2662)", async () => {
+    const code = "agent_runtime_transition_store_failed";
+    const { report, text } = await switchRefused(code, switchAt("admitted"));
+    expect(report.accountSwitch).toMatchObject({ state: "waiting", execution: "admitted", error: { remoteCode: code } });
+    expect(report.accountSwitch.error.message).toBe("The switch is under way, and Dure keeps trying on its own.");
+    expect(text).toContain("Running the switch again is not needed.");
+    expect(text).not.toContain("The switch may have happened.");
+    // As a restart the backend keeps trying, not as a failure.
+    expect(runsCommandExitCode(report)).toBe(MANAGED_REHOST_RUNNING_EXIT_CODE);
+  });
+
   it("names the session cron job that keeps an idle session busy and how to clear it", async () => {
     const f = accountFixture("claude");
     const request = f.requestBackend.getMockImplementation();
@@ -2732,15 +2746,20 @@ describe("Run account switching", () => {
     expect(operations(f)).not.toContain(CONVERSATION_RESOLVE_CAPABILITY);
   });
 
+  // What follows: the same switch once the login is fixed, at once for a
+  // login added again, which the switch itself reads anew, and nothing for a
+  // Codex session on another account's folder, which neither a Resume nor a
+  // stop on its login moves (#2662).
   it.each([
     ["managed_provider_credential_unavailable", "The session's account can't be used on this backend: its folder is " +
-      "missing from the accounts in this backend's Dure home, or the account isn't registered here."],
+      "missing from the accounts in this backend's Dure home, or the account isn't registered here.", "Once that is fixed"],
     ["managed_provider_credential_stale", "The session's account was registered again since the session started, " +
-      "so the session no longer runs on the login it names."],
-    ["codex_app_server_credential_unavailable", "The session's provider says nobody is signed in to its account."],
+      "so the session no longer runs on the login it names.", "Try again"],
+    ["codex_app_server_credential_unavailable", "The session's provider says nobody is signed in to its account.",
+      "Once that is fixed"],
     ["codex_app_server_credential_stale", "The session's provider runs on another account folder than the one " +
-      "the session names."],
-  ])("says in words that the session's own login failed when %s kept it (#2662)", async (reasonCode, why) => {
+      "the session names.", undefined],
+  ])("says in words that the session's own login failed when %s kept it (#2662)", async (reasonCode, why, next) => {
     const f = accountFixture("codex", "local", "structured_protocol");
     const transitions = keptThenAdmitted(f, [reasonCode]);
     const clock = fakeClock();
@@ -2752,7 +2771,32 @@ describe("Run account switching", () => {
       message: `${why} The session was kept as it was, still running on that login. Nothing was stopped or ` +
         "changed. Once that account can be used again, make the change again as a new request: repeating this " +
         "one only repeats this answer." } } });
-    expect(formatRunsCommand(report)).toContain(`agent_runtime_source_retained (${reasonCode}): ${why}`);
+    const text = formatRunsCommand(report);
+    expect(text).toContain(`agent_runtime_source_retained (${reasonCode}): ${why}`);
+    const again = `dure runs switch-account ${f.entry.name} --account work --confirm-restart`;
+    if (next) expect(text).toContain(`${next}: ${again}`);
+    else expect(text).not.toContain(again);
+    expect(text).not.toContain("resume");
+    if (next !== "Try again") expect(text).not.toContain("Try again");
+  });
+
+  it("names a session Dure is still bringing back, and switches once it runs (#2662)", async () => {
+    const f = accountFixture("codex", "local", "structured_protocol");
+    const transitions = keptThenAdmitted(f, ["managed_provider_recovery_pending"]);
+    const clock = fakeClock();
+    const report = await collectRunsCommand({ ...f, now: clock.now, pause: clock.sleep, errorOutput: vi.fn(),
+      environment: {}, opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
+    // A recovery isn't a busy reason, so --when-idle doesn't wait it out.
+    expect(transitions).toHaveLength(1);
+    expect(report).toMatchObject({ ok: false, accountSwitch: { state: "refused", error: {
+      remoteCode: "agent_runtime_source_retained", reasonCode: "managed_provider_recovery_pending",
+      message: "Dure is still bringing this session back, so it was kept as it was. Nothing was stopped or " +
+        "changed. Once it runs again, make the change again as a new request: repeating this one only repeats " +
+        "this answer." } } });
+    const text = formatRunsCommand(report);
+    expect(text).toContain("Once Dure has brought the session back: dure runs switch-account " +
+      `${f.entry.name} --account work --confirm-restart`);
+    expect(text).not.toContain("Try again");
   });
 
   it("--when-idle prints each reason it waits on as a JSON line under --json", async () => {

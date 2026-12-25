@@ -35,6 +35,17 @@ export function createAgentProjectMoveClient(options: {
 	return {
 		projects: (authority: DureBackendRouteAuthorityV1) =>
 			readDureProjects(request, authority, invalid),
+		/** Why every move of the Agent would be refused now, by the move
+		 * contract's code; null while one may work (#3893). */
+		async refusal(agentId: string): Promise<string | null> {
+			const { result } = await request(
+				"agent_runtime.project_move.availability.v1",
+				{ schemaVersion: 1, agentId },
+				{ kind: "complete_selected_snapshot" },
+			);
+			const { refusal } = result;
+			return typeof refusal === "string" ? refusal : null;
+		},
 		async preview(
 			agentId: string,
 			projectId: string,

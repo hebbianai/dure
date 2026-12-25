@@ -216,7 +216,10 @@ pub(crate) const TEAM_HOST: &str = "team_host.v1";
 fn features(switch: TeamSwitch, notices_on: bool) -> Vec<&'static str> {
     let mut features = FEATURES.to_vec();
     if notices_on {
-        features.push(notices::FEATURE);
+        features.extend([
+            notices::FEATURE,
+            dure_hub_protocol::notice::LIMIT_COUNT_FEATURE,
+        ]);
     }
     if switch.offered.is_some() {
         features.push(TEAM_LINK_CHOICE);
