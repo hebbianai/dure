@@ -7,19 +7,36 @@ use dure_app::{AgentTimelineItemBodyV1, ScheduleLaunchStateV1, ScheduleOccurrenc
 
 const PROMPT: &str = "How is it going?";
 
-/// Saves a schedule that is due every minute for the chat's agent, as a
-/// client that knows such schedules does.
-async fn check_in(chat: &Chat) {
+/// A client that names the capability, as one that reads such a schedule does.
+fn knows() -> ScheduleForm {
+    ScheduleForm::of(&["schedule.agent_target_v1".to_owned()])
+}
+
+/// Saves the schedule over its `revision`: due every minute for the chat's
+/// agent.
+async fn save(chat: &Chat, revision: u64, enabled: bool) {
     let body = json!({
-        "schemaVersion": 1, "scheduleId": "check-in", "expectedRevision": 0,
-        "idempotencyKey": "check-in-create", "name": "Check-in", "enabled": true,
-        "expression": "* * * * *", "timezone": "UTC",
+        "schemaVersion": 1, "scheduleId": "check-in", "expectedRevision": revision,
+        "idempotencyKey": format!("check-in-save-{revision}"), "name": "Check-in",
+        "enabled": enabled, "expression": "* * * * *", "timezone": "UTC",
         "agentPrompt": { "agentId": chat.conversation.binding.agent_id, "prompt": PROMPT },
     });
-    let knows = ScheduleForm::of(&["schedule.agent_target_v1".to_owned()]);
-    schedule_runtime::invoke(&chat.state, knows, "schedule.put", &body)
+    schedule_runtime::invoke(&chat.state, knows(), "schedule.put", &body)
         .await
         .unwrap();
+}
+
+async fn check_in(chat: &Chat) {
+    save(chat, 0, true).await;
+}
+
+/// Leaves nothing running the chat's conversation, as while the agent's
+/// runtime has yet to start: its input waits in the queue that starts it.
+fn retire_runtime(chat: &Chat) {
+    let binding = &chat.conversation.binding;
+    let runtimes = &chat.state.agent_conversation_runtimes;
+    let retired = runtimes.retire(&binding.interaction_session_id, &binding.runtime);
+    assert!(retired.unwrap());
 }
 
 /// Every occurrence, the oldest first.
@@ -139,13 +156,8 @@ async fn a_prompt_waits_while_the_agents_last_turn_stopped_at_a_usage_limit() {
 async fn a_prompt_withdrawn_from_the_queue_is_not_sent_again() {
     let chat = Chat::idle().await;
     check_in(&chat).await;
+    retire_runtime(&chat);
     let binding = &chat.conversation.binding;
-    let runtimes = &chat.state.agent_conversation_runtimes;
-    assert!(
-        runtimes
-            .retire(&binding.interaction_session_id, &binding.runtime)
-            .unwrap()
-    );
 
     schedule_runtime::tick(&chat.state, 120_000).await.unwrap();
     let queued = chat.queue().await;
@@ -173,4 +185,95 @@ async fn a_prompt_withdrawn_from_the_queue_is_not_sent_again() {
     schedule_runtime::tick(&chat.state, 180_000).await.unwrap();
     assert_eq!(chat.queue().await.len(), 1);
     assert!(chat.provider.heard().is_empty());
+}
+
+/// A prompt waits only while its schedule asks for it: one whose schedule
+/// was turned off meanwhile is not sent once the agent is at rest, and its
+/// occurrence says so.
+#[tokio::test]
+async fn a_prompt_that_waits_is_not_sent_once_its_schedule_is_off() {
+    let mut chat = Chat::working().await;
+    check_in(&chat).await;
+    schedule_runtime::tick(&chat.state, 120_000).await.unwrap();
+    save(&chat, 1, false).await;
+    let finished = chat
+        .conversation
+        .lifecycle("finished", AgentTimelineLifecycleStateV1::TurnCompleted);
+    chat.conversation.commit(&chat.state, vec![finished]).await;
+
+    schedule_runtime::tick(&chat.state, 120_001).await.unwrap();
+    assert!(chat.provider.heard().is_empty(), "nothing asks for it");
+    let dropped = occurrences(&chat).await;
+    assert_eq!(dropped.len(), 1, "{dropped:?}");
+    assert_eq!(
+        dropped[0].error_code.as_deref(),
+        Some("schedule_prompt_outdated")
+    );
+}
+
+/// A prompt that waits in the queue for the agent's runtime to start is
+/// taken back when its schedule is deleted, so that no later turn starts
+/// with it.
+#[tokio::test]
+async fn a_queued_prompt_is_taken_back_once_its_schedule_is_deleted() {
+    let chat = Chat::idle().await;
+    check_in(&chat).await;
+    retire_runtime(&chat);
+    schedule_runtime::tick(&chat.state, 120_000).await.unwrap();
+    assert_eq!(chat.queue().await.len(), 1);
+    let delete = json!({ "schemaVersion": 1, "scheduleId": "check-in", "expectedRevision": 1,
+        "idempotencyKey": "check-in-delete" });
+    schedule_runtime::invoke(&chat.state, knows(), "schedule.delete", &delete)
+        .await
+        .unwrap();
+
+    schedule_runtime::tick(&chat.state, 120_001).await.unwrap();
+    assert!(chat.queue().await.is_empty());
+    let dropped = occurrences(&chat).await;
+    assert_eq!(dropped.len(), 1, "{dropped:?}");
+    assert_eq!(
+        dropped[0].error_code.as_deref(),
+        Some("schedule_prompt_outdated")
+    );
+}
+
+/// A turn the agent's provider refused is the conversation's to show, and
+/// is not started again: its occurrence says the prompt was refused, not
+/// that it was sent.
+#[tokio::test]
+async fn a_prompt_whose_turn_the_provider_refused_says_so() {
+    let chat = Chat::idle().await;
+    check_in(&chat).await;
+    *chat.provider.refusal.lock().unwrap() = Some("provider_unavailable");
+
+    schedule_runtime::tick(&chat.state, 120_000).await.unwrap();
+    schedule_runtime::tick(&chat.state, 120_001).await.unwrap();
+    assert!(chat.provider.heard().is_empty());
+    assert!(chat.queue().await.is_empty());
+    let refused = occurrences(&chat).await;
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(
+        refused[0].error_code.as_deref(),
+        Some("schedule_prompt_refused")
+    );
+}
+
+/// A prompt asked for by hand is sent though its schedule is off: only the
+/// occurrences the schedule itself is due for stop with it.
+#[tokio::test]
+async fn a_prompt_asked_for_by_hand_is_sent_though_its_schedule_is_off() {
+    let chat = Chat::idle().await;
+    check_in(&chat).await;
+    save(&chat, 1, false).await;
+    let now = json!({ "schemaVersion": 1, "scheduleId": "check-in", "expectedRevision": 2,
+        "idempotencyKey": "check-in-now" });
+    schedule_runtime::invoke(&chat.state, knows(), "schedule.run_once", &now)
+        .await
+        .unwrap();
+
+    schedule_runtime::tick(&chat.state, 120_000).await.unwrap();
+    assert_eq!(chat.provider.heard(), [PROMPT]);
+    let sent = occurrences(&chat).await;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].launch_state, ScheduleLaunchStateV1::Started);
 }

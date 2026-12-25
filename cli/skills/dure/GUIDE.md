@@ -895,13 +895,15 @@ dure schedule create --agent <agent> --cron "0 * * * *" -- "report where the wor
 `--agent` takes an agent's ID or name as other commands do, and the schedule
 keeps the whole ID. The prompt takes a turn of its own and is never sent on top
 of a running one. While the agent works, has a question or an approval open, or
-is stopped at a usage limit or its sign-in, the occurrence waits, and a later
-occurrence of the same schedule is merged into the one that waits. A hibernated chat-runtime agent
-wakes for it; a hibernated terminal agent is not woken yet, and its prompt waits
-until it runs again (`dure runs resume --confirm-restart`). Once the agent was
-ended (`dure stop --keep`) or removed, the schedule turns itself off and its last
-occurrence says why: a schedule never starts an ended agent.
-`dure schedule runs` shows where each prompt stands.
+its last turn stopped at a usage limit or its sign-in, the occurrence waits, and a
+later occurrence of the same schedule is merged into the one that waits. A prompt
+that still waits when its schedule is turned off, changed or deleted is not sent.
+A hibernated chat-runtime agent wakes for it; a hibernated terminal agent is not
+woken yet, and its prompt waits until it runs again
+(`dure runs resume --confirm-restart`). Once the agent was ended
+(`dure stop --keep`) or removed, the schedule turns itself off: a schedule never
+starts an ended agent. `dure schedule runs` shows where each prompt stands, and
+why one was not sent.
 Such a schedule takes none of the options that describe a new agent
 (`--project`, `--path`, `--provider`, `--model`, `--effort`, `--no-worktree`),
 and `set` changes its `--cron`, `--timezone`, `--name` and `--prompt`. It needs

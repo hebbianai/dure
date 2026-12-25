@@ -30,7 +30,7 @@ use dure_app::{
     WorkflowSessionGenerationV1,
 };
 
-use crate::agent_conversation_api::InputState;
+use crate::agent_conversation_api::{AgentConversationApiErrorV1, InputState};
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
 use crate::child_result_delivery::ChildParent;
 use crate::hmux_session_inspection::HmuxSessionInspection;
@@ -128,9 +128,25 @@ pub(crate) enum Handed {
     Waits,
     /// A turn took it, a Session's inbox holds it, or it was typed.
     Taken,
-    /// It was withdrawn from the queue before a turn took it: by the person,
-    /// or by the agent's move into its terminal, which keeps no queue.
+    /// The person withdrew it from the queue before a turn took it.
     Withdrawn,
+    /// The conversation started a turn with it, and the provider refused
+    /// that turn: the conversation shows the Message and the failure.
+    Refused,
+}
+
+impl Handed {
+    /// Where input stands that a conversation keeps; `None` for input it
+    /// keeps nothing of.
+    fn kept(state: InputState) -> Option<Self> {
+        match state {
+            InputState::Undelivered => None,
+            InputState::Queued => Some(Self::Waits),
+            InputState::Taken => Some(Self::Taken),
+            InputState::Canceled => Some(Self::Withdrawn),
+            InputState::SteerRefused => Some(Self::Refused),
+        }
+    }
 }
 
 /// The IDs one Message takes in each kind of inbox.
@@ -246,9 +262,7 @@ impl AgentInbox {
     /// [`Self::deliver`], then where the Message stands. Only a
     /// conversation's queue keeps one waiting: a Session's inbox and a
     /// terminal have it once it is delivered. The Message's IDs are its
-    /// idempotency keys, so handing it again asks where it stands now. A
-    /// turn its provider refused took it all the same: the conversation
-    /// shows the Message and that failure.
+    /// idempotency keys, so handing it again asks where it stands now.
     pub(crate) async fn hand(
         self,
         state: &ServiceState,
@@ -267,17 +281,47 @@ impl AgentInbox {
             return Ok(Handed::Taken);
         };
         let stands = state.agent_conversations.input_state(&conversation, &input);
-        match stands
+        let stands = stands
             .await
-            .map_err(|error| BackendDispatchError::from(error.code()))?
-        {
-            InputState::Queued => Ok(Handed::Waits),
-            InputState::Canceled => Ok(Handed::Withdrawn),
-            InputState::Taken | InputState::SteerRefused => Ok(Handed::Taken),
-            // The queue didn't keep it: its sender hands it on again.
-            InputState::Undelivered => Err(RECIPIENT_UNAVAILABLE.into()),
-        }
+            .map_err(|error| BackendDispatchError::from(error.code()))?;
+        // The conversation kept nothing of it: its sender hands it on again.
+        Handed::kept(stands).ok_or_else(|| RECIPIENT_UNAVAILABLE.into())
     }
+}
+
+/// Takes back a Message its sender has given up, where it still waits in the
+/// queue of the agent's conversation, so that no later turn starts with it.
+/// Answers `None` once nothing of it is left to start, or how it stands
+/// where a turn took it meanwhile. A Message a Session's inbox holds, or
+/// that was typed, is past taking back.
+pub(crate) async fn withdraw(
+    state: &ServiceState,
+    agent_id: &dure_app::AgentIdV1,
+    ids: &InboxMessageIds,
+) -> Result<Option<Handed>, BackendDispatchError> {
+    let conversations = &state.agent_conversations;
+    let binding = conversations.service().binding_for_agent(agent_id).await;
+    let binding = binding.map_err(|_| BackendDispatchError::from(RECIPIENT_UNAVAILABLE))?;
+    let Some(binding) = binding else {
+        return Ok(None);
+    };
+    let input = AgentClientMessageIdV1::new(ids.input_id.clone())
+        .map_err(|_| BackendDispatchError::from("agent_inbox_input_invalid"))?;
+    let session = binding.interaction_session_id;
+    let refused = |error: AgentConversationApiErrorV1| BackendDispatchError::from(error.code());
+    let kept = conversations.input_state(&session, &input).await;
+    let kept = kept.map_err(refused)?;
+    if kept != InputState::Queued {
+        return Ok(Handed::kept(kept).filter(|handed| *handed != Handed::Withdrawn));
+    }
+    let withdrawal = dure_app::AgentCancelQueuedTurnV1 {
+        schema_version: 1,
+        interaction_session_id: session,
+        client_message_id: input,
+        notice_revision: None,
+    };
+    let withdrawn = conversations.cancel_queued(&withdrawal).await;
+    withdrawn.map(|()| None).map_err(refused)
 }
 
 /// A terminal Session's inbox, or `None` once the Session exited.

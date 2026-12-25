@@ -29,6 +29,17 @@ async fn answered(
         .unwrap()
 }
 
+/// Ends the agent, as `dure stop --keep` does.
+async fn end(state: &ServiceState, agent: &AgentIdV1) {
+    let end = crate::agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+        schema_version: 1,
+        agent_id: agent.clone(),
+    };
+    crate::agent_runtime_close_apply::apply(state, "end-the-agent", end)
+        .await
+        .unwrap();
+}
+
 async fn refused(
     state: &ServiceState,
     form: ScheduleForm,
@@ -134,13 +145,7 @@ async fn a_schedule_is_saved_only_for_an_agent_it_could_send_to() {
     let running = check_in("check-in", &chat.agent, true);
     answered(state, knows(), "schedule.put", &running).await;
 
-    let end = crate::agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
-        schema_version: 1,
-        agent_id: chat.agent.clone(),
-    };
-    crate::agent_runtime_close_apply::apply(state, "end-the-agent", end)
-        .await
-        .unwrap();
+    end(state, &chat.agent).await;
     let again = check_in("after-the-end", &chat.agent, true);
     assert_eq!(
         refused(state, knows(), "schedule.put", &again).await,
@@ -259,13 +264,7 @@ async fn a_schedule_whose_agent_was_ended_turns_itself_off_and_says_why() {
     let state = &chat.state;
     let body = check_in("check-in", &chat.agent, true);
     answered(state, knows(), "schedule.put", &body).await;
-    let end = crate::agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
-        schema_version: 1,
-        agent_id: chat.agent.clone(),
-    };
-    crate::agent_runtime_close_apply::apply(state, "end-the-agent", end)
-        .await
-        .unwrap();
+    end(state, &chat.agent).await;
 
     schedule_runtime::tick(state, 120_000).await.unwrap();
     let ended = state.store.schedule_occurrences(None, 10).await.unwrap();
@@ -281,4 +280,33 @@ async fn a_schedule_whose_agent_was_ended_turns_itself_off_and_says_why() {
     schedule_runtime::tick(state, 180_000).await.unwrap();
     let after = state.store.schedule_occurrences(None, 10).await.unwrap();
     assert_eq!(after, ended);
+}
+
+/// A prompt that waited in the queue of an agent that was then ended is
+/// taken back, so that no later turn starts with one its occurrence says
+/// was not sent.
+#[tokio::test]
+async fn a_prompt_that_waited_for_an_agent_that_ended_is_taken_back() {
+    let chat = conversation::chat_agent().await;
+    let state = &chat.state;
+    let body = check_in("check-in", &chat.agent, true);
+    answered(state, knows(), "schedule.put", &body).await;
+    let queued = async || {
+        let conversations = state.agent_conversations.service();
+        let Ok(Some(binding)) = conversations.binding_for_agent(&chat.agent).await else {
+            return 0;
+        };
+        let page = crate::agent_conversation_outcome::read_tail(&state.store, &binding, 1).await;
+        let waiting = |page: dure_app::AgentTimelinePageV1| page.queued_inputs.inputs.len();
+        page.ok().flatten().map_or(0, waiting)
+    };
+    schedule_runtime::tick(state, 120_000).await.unwrap();
+    assert_eq!(queued().await, 1);
+    end(state, &chat.agent).await;
+
+    schedule_runtime::tick(state, 120_001).await.unwrap();
+    assert_eq!(queued().await, 0);
+    let ended = state.store.schedule_occurrences(None, 10).await.unwrap();
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert_eq!(ended[0].error_code.as_deref(), Some("schedule_agent_ended"));
 }

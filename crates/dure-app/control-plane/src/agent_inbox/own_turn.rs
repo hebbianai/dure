@@ -73,8 +73,8 @@ pub(super) async fn start(
         return Err(RECIPIENT_BUSY.into());
     }
     let started = conversations.start_turn_intent(intent, None).await;
-    // A turn its provider refused is the conversation's all the same: it
-    // shows the input and the failure, and is not started again.
+    // What the conversation keeps decides, whatever the start answered: a
+    // turn its provider refused is kept too, and is not started again.
     if kept().await.map_err(refused)? != InputState::Undelivered {
         return Ok(());
     }
@@ -87,6 +87,7 @@ pub(super) async fn start(
         // A turn started, or input was queued, since the look above.
         Err(AgentConversationApiErrorV1::Conflict) => Err(RECIPIENT_BUSY.into()),
         Err(error) => Err(refused(error)),
+        // A start that answered and left nothing: its sender asks again.
         Ok(_) => Err(RECIPIENT_UNAVAILABLE.into()),
     }
 }
