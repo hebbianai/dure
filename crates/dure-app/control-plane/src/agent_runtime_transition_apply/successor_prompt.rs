@@ -157,19 +157,19 @@ pub(super) async fn tell_committed_target(
     // goes into the transition's journal; only the notice carries it: with
     // a terminal's scheduled prompts, or with the turn it continues. A move
     // at the account's limit goes at once, so its wakeup is dropped (#2662).
-    let tells_schedules = intent.target_interaction_profile == AgentInteractionProfileV1::NativeCli
-        && intent.pending_scheduled_prompts.is_some();
-    let told_wakeup =
-        tells_schedules || (intent.continues_turn_stopped_by.is_some() && !recovery_continues);
-    let gap = if tells_schedules {
+    let told_wakeup = (intent.target_interaction_profile == AgentInteractionProfileV1::NativeCli
+        && intent.pending_scheduled_prompts.is_some())
+        || (intent.continues_turn_stopped_by.is_some() && !recovery_continues);
+    // A Resume goes on with a change asked for earlier, whose stop ended the
+    // session: whatever the notice tells of time counts from that request.
+    let gap = if told_wakeup {
         RestartGap::of(state, committed).await
     } else {
         None
     };
     let wakeup = match intent.provider_conversation_ref.as_option() {
         Some(conversation) if told_wakeup => {
-            // A Resume goes on with a restart asked for earlier, whose stop
-            // ended the session: a wakeup due since then never fired.
+            // A wakeup due since that first request never fired.
             let asked = gap.map_or(intent.requested_at_ms, |gap| gap.from_unix_ms);
             let as_of = u64::try_from(asked).unwrap_or_default();
             dropped_wakeup(state, &intent.source, conversation, as_of).await
@@ -460,15 +460,15 @@ mod tests {
         );
         // A move at the account's limit holds no cron jobs it was told of:
         // only the wakeup it dropped is named, once, and nothing when there
-        // was none (#2662).
-        let told = notice_of(terminal, stopped, None, None, Some(&pending), 0).unwrap();
+        // was none (#2662). How long the move took is not said there.
+        let told = notice_of(terminal, stopped, None, gap, Some(&pending), 0).unwrap();
         assert_eq!(
             told.text,
             stopped_turn_notice(AgentTurnFailureReasonV1::UsageLimit) + &wakeup_notice(&pending, 0)
         );
         assert!(told.text.contains("check the deploy"));
         assert_eq!(told.text.matches("did not carry over").count(), 1);
-        let told = notice_of(terminal, stopped, None, None, None, 0).unwrap();
+        let told = notice_of(terminal, stopped, None, gap, None, 0).unwrap();
         assert_eq!(
             told.text,
             stopped_turn_notice(AgentTurnFailureReasonV1::UsageLimit)
