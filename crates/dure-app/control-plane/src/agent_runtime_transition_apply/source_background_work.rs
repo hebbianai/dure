@@ -273,10 +273,12 @@ const MAX_WAKEUP_CALL_BYTES: usize = 8 * 1024;
 /// longer chain names no gap.
 const MAX_RESTART_ATTEMPTS: usize = 16;
 
-/// How long a committed restart kept its conversation from running: from
-/// when it was asked for, after which the old session started nothing, to
-/// its commit, when the new session was the Agent's. A scheduled prompt due
-/// in between had no session to fire in (#2954).
+/// The time a committed restart took: from when it was asked for to its
+/// commit, when the new session was the Agent's. The old session stops right
+/// after the request as a rule, so a scheduled prompt due in between had no
+/// session to fire in; where its stop came later it ran until then, which
+/// the journal does not time. So the conversation is told the two times and
+/// that such a prompt may not have fired, never that nothing ran (#2954).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct RestartGap {
     pub(super) from_unix_ms: i64,
@@ -288,7 +290,7 @@ impl RestartGap {
     /// stopped its source then, and the Resume that went on names it as its
     /// predecessor: the gap counts from the first such attempt's request,
     /// which can be hours before the last. None when the journal can't name
-    /// that attempt.
+    /// that attempt, or names more than [`MAX_RESTART_ATTEMPTS`].
     pub(super) async fn of(
         state: &ServiceState,
         committed: &AgentRuntimeTransitionRecordV1,
@@ -316,22 +318,27 @@ impl RestartGap {
     /// The one sentence that names both times, in UTC, and the time between
     /// them; nothing for times no calendar holds.
     fn sentence(self) -> Option<String> {
-        let at = |unix_ms| {
-            chrono::DateTime::from_timestamp_millis(unix_ms)
-                .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
-        };
         let secs = u64::try_from(self.to_unix_ms.checked_sub(self.from_unix_ms)?).ok()? / 1000;
         Some(format!(
-            " It was not running for {}, from {} to {}.",
+            " The restart was asked for at {} and this session started at {}, {} later: a cron \
+            job due in between may not have fired.",
+            utc(self.from_unix_ms)?,
+            utc(self.to_unix_ms)?,
             span_words(secs),
-            at(self.from_unix_ms)?,
-            at(self.to_unix_ms)?,
         ))
     }
 }
 
-/// A length of time by its two largest units, such as "11 seconds" or
-/// "1 hour 38 minutes"; what is smaller than those is left out.
+/// A time as a notice gives it: UTC, to the second. None for a time no
+/// calendar holds.
+fn utc(unix_ms: i64) -> Option<String> {
+    chrono::DateTime::from_timestamp_millis(unix_ms)
+        .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+}
+
+/// A length of time by its two largest units that are not zero, such as
+/// "11 seconds", "1 hour 38 minutes" or "2 days 7 seconds"; what is smaller
+/// than those is left out.
 fn span_words(secs: u64) -> String {
     let mut left = secs;
     let words = [
@@ -359,8 +366,8 @@ fn span_words(secs: u64) -> String {
 /// The one prompt a restarted Terminal conversation starts with when its
 /// provider held scheduled prompts. Claude Code (2.1.337 to 2.1.353) brings
 /// cron jobs back as it resumes, with the same ids, and drops a pending
-/// wakeup. So this says how long nothing ran (`gap`, when the journal names
-/// it) and which carried over, and has the agent check before it creates one
+/// wakeup. So this says how long the restart took (`gap`, when the journal
+/// names it) and which carried over, and has the agent check before it creates one
 /// again, which would run it twice. A `wakeup` the records name is handed
 /// over with the call that sets it again as of `now_unix_ms`; where they
 /// name none, which they can miss, any is covered. Fixed text around times,
@@ -418,8 +425,7 @@ pub(crate) fn wakeup_notice(wakeup: &PendingWakeup, now_unix_ms: u64) -> String 
     let delay_secs = left_secs.max(MIN_WAKEUP_DELAY_SECS);
     let at = i64::try_from(wakeup.due_unix_ms)
         .ok()
-        .and_then(chrono::DateTime::from_timestamp_millis)
-        .map(|due| due.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        .and_then(utc)
         .unwrap_or_default();
     let when = if left_secs == 0 {
         format!(
@@ -628,8 +634,8 @@ mod tests {
         from_unix_ms: 1_793_599_989_000,
         to_unix_ms: 1_793_600_000_000,
     });
-    const NOT_RUNNING: &str =
-        " It was not running for 11 seconds, from 2026-11-02T06:13:09Z to 2026-11-02T06:13:20Z.";
+    const RESTART_TOOK: &str = " The restart was asked for at 2026-11-02T06:13:09Z and this session \
+        started at 2026-11-02T06:13:20Z, 11 seconds later: a cron job due in between may not have fired.";
 
     fn iso(ms: u64) -> String {
         // Fixture timestamps sit inside one known day.
@@ -875,7 +881,7 @@ mod tests {
         let any_wakeup =
             " A pending ScheduleWakeup does not carry over: set it again if you still need it.";
         let opening = format!(
-            "Dure restarted this conversation in a new session, as requested.{NOT_RUNNING} "
+            "Dure restarted this conversation in a new session, as requested.{RESTART_TOOK} "
         );
         let jobs = [
             AgentRuntimeScheduledPromptV1::new("e5a8992b", Some("41 * * * *".into()), true)
@@ -898,9 +904,10 @@ mod tests {
     }
 
     /// A cron job due while the conversation had no session did not fire,
-    /// which the conversation cannot see: it is told both times (#2954).
+    /// which the conversation cannot see: it is told when the restart was
+    /// asked for and when its new session started (#2954).
     #[test]
-    fn the_restarted_conversation_is_told_how_long_it_was_not_running() {
+    fn the_restarted_conversation_is_told_how_long_its_restart_took() {
         let asked = GAP.unwrap().from_unix_ms;
         let told = |millis: i64| {
             let gap = RestartGap {
@@ -910,27 +917,29 @@ mod tests {
             scheduled_prompts_notice(&[], Some(gap), None, STARTED)
         };
         let opening = "Dure restarted this conversation in a new session, as requested.";
-        let from = "from 2026-11-02T06:13:09Z to";
+        let sentence = |started: &str, took: &str| {
+            format!(
+                " The restart was asked for at 2026-11-02T06:13:09Z and this session started at \
+                {started}, {took} later: a cron job due in between may not have fired."
+            )
+        };
         for (millis, sentence) in [
-            (11_000, NOT_RUNNING.to_owned()),
+            (11_000, RESTART_TOOK.to_owned()),
             // The time a job was due is read from the two times, so what is
             // smaller than the two largest units is left out of the length.
             (
                 5_889_999,
-                format!(" It was not running for 1 hour 38 minutes, {from} 2026-11-02T07:51:18Z."),
+                sentence("2026-11-02T07:51:18Z", "1 hour 38 minutes"),
             ),
             (
                 61_000,
-                format!(" It was not running for 1 minute 1 second, {from} 2026-11-02T06:14:10Z."),
+                sentence("2026-11-02T06:14:10Z", "1 minute 1 second"),
             ),
             (
                 2 * 86_400_000 + 7_000,
-                format!(" It was not running for 2 days 7 seconds, {from} 2026-11-04T06:13:16Z."),
+                sentence("2026-11-04T06:13:16Z", "2 days 7 seconds"),
             ),
-            (
-                999,
-                format!(" It was not running for under a second, {from} 2026-11-02T06:13:09Z."),
-            ),
+            (999, sentence("2026-11-02T06:13:09Z", "under a second")),
         ] {
             let notice = told(millis);
             assert!(
@@ -939,8 +948,8 @@ mod tests {
             );
             assert!(dure_app::agent_provider_launch_prompt_is_valid(&notice));
         }
-        // Times that are no span, or a restart whose first attempt the
-        // journal can't name, say nothing rather than a wrong length.
+        // Times that are no span, and a notice given no gap, say nothing
+        // rather than a wrong length.
         for notice in [
             told(-1),
             told(i64::MAX - asked),
@@ -981,8 +990,9 @@ mod tests {
         );
         assert_eq!(
             notice,
-            "Dure restarted this conversation in a new session, as requested. It was not running \
-            for 11 seconds, from 2026-11-02T06:13:09Z to 2026-11-02T06:13:20Z. These cron jobs \
+            "Dure restarted this conversation in a new session, as requested. The restart was \
+            asked for at 2026-11-02T06:13:09Z and this session started at 2026-11-02T06:13:20Z, \
+            11 seconds later: a cron job due in between may not have fired. These cron jobs \
             you had scheduled carried over: e5a8992b (41 * * * *, recurring). Do not create one \
             again unless CronList shows that it is missing. The wakeup you had set with \
             ScheduleWakeup did not carry over. It is due in 28 minutes, at 2026-11-02T06:41:20Z: \

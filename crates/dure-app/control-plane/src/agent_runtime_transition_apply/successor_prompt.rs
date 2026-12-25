@@ -67,9 +67,9 @@ struct SuccessorNotice {
 
 /// The notice of everything `intent` recorded for its target, in this
 /// order, under the title of the first; none when it recorded nothing. The
-/// stopped turn is left out when `recovery_continues` it. `gap` is how long
-/// the restart kept the conversation from running, and `wakeup` what the
-/// source's records say of the wakeup it had set, as of `now_unix_ms`.
+/// stopped turn is left out when `recovery_continues` it. `gap` is the time
+/// the restart took, and `wakeup` what the source's records say of the
+/// wakeup it had set, as of `now_unix_ms`.
 fn successor_notice(
     intent: &AgentRuntimeTransitionIntentV1,
     recovery_continues: bool,
@@ -90,8 +90,8 @@ fn successor_notice(
 }
 
 /// The notice a `target` of this kind is told. Cron jobs carry over only to
-/// a terminal, which hears with them how long the restart kept it from
-/// running (`gap`): a Chat's receipt alone names them. The wakeup the move
+/// a terminal, which hears with them how long the restart took (`gap`): a
+/// Chat's receipt alone names them. The wakeup the move
 /// dropped goes with the cron jobs where they are told, else with the turn
 /// it continues, so any target that continues a turn hears of it.
 fn notice_of(
@@ -161,17 +161,20 @@ pub(super) async fn tell_committed_target(
         && intent.pending_scheduled_prompts.is_some();
     let told_wakeup =
         tells_schedules || (intent.continues_turn_stopped_by.is_some() && !recovery_continues);
-    let wakeup = match intent.provider_conversation_ref.as_option() {
-        Some(conversation) if told_wakeup => {
-            let as_of = u64::try_from(intent.requested_at_ms).unwrap_or_default();
-            dropped_wakeup(state, &intent.source, conversation, as_of).await
-        }
-        _ => None,
-    };
     let gap = if tells_schedules {
         RestartGap::of(state, committed).await
     } else {
         None
+    };
+    let wakeup = match intent.provider_conversation_ref.as_option() {
+        Some(conversation) if told_wakeup => {
+            // A Resume goes on with a restart asked for earlier, whose stop
+            // ended the session: a wakeup due since then never fired.
+            let asked = gap.map_or(intent.requested_at_ms, |gap| gap.from_unix_ms);
+            let as_of = u64::try_from(asked).unwrap_or_default();
+            dropped_wakeup(state, &intent.source, conversation, as_of).await
+        }
+        _ => None,
     };
     let now_unix_ms = crate::now_ms().ok().and_then(|now| u64::try_from(now).ok());
     // Without the time, a wakeup is covered as one the records don't name.
@@ -445,12 +448,12 @@ mod tests {
         );
         let told = notice_of(terminal, None, cron, gap, None, 0).unwrap();
         assert_eq!(told.title, "Your cron jobs carried over to this session");
-        // With how long the restart kept the terminal from running (#2954).
+        // With when the restart was asked for and when this session started (#2954).
         assert_eq!(told.text, scheduled_prompts_notice(&prompts, gap, None, 0));
         assert!(
             told.text.contains(
-                " It was not running for 11 seconds, from 1970-01-01T00:00:00Z to \
-                1970-01-01T00:00:11Z."
+                " The restart was asked for at 1970-01-01T00:00:00Z and this session started at \
+                1970-01-01T00:00:11Z, 11 seconds later: a cron job due in between may not have fired."
             ),
             "{}",
             told.text

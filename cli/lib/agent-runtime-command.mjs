@@ -121,7 +121,7 @@ started, cannot hibernate; retire it with dure remove AGENT --yes instead.
 Hibernate --wake-after-stop starts the same conversation again once its stop is
 recorded, on the Host the backend starts now, such as after an update. A
 terminal session whose only pending work is scheduled prompts (cron jobs) is
-taken too; its new session is told which carried over and how long it was not running.
+taken too; its new session is told which carried over and how long the restart took.
 Wake --conversation-id checks the saved conversation before launch; it never selects another.
 Use get to obtain the selection revision for hibernate, or the operation ID and
 journal revision for wake. These commands do not enable automatic cleanup.
