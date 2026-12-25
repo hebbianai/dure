@@ -2,6 +2,7 @@
 //! no inbox (#1925), and a schedule's prompt for a terminal agent (#3508).
 
 use super::child_result_delivery_tests::{report_child, spawn_linked_child};
+use super::runtime_transition_deferred_tests::hibernated_native;
 use super::*;
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
 use crate::child_result_delivery::ChildParent;
@@ -32,6 +33,28 @@ fn report(
         "conversation_id": "conversation-typed",
     });
     fs::write(&shown, session.to_string()).unwrap();
+}
+
+/// Saves a schedule that is on and due every minute, with a prompt for
+/// `agent`.
+pub(super) async fn check_in(state: &ServiceState, agent: &AgentIdV1) {
+    let body = json!({
+        "schemaVersion": 1, "scheduleId": "check-in", "expectedRevision": 0,
+        "idempotencyKey": "check-in-create", "name": "Check-in", "enabled": true,
+        "expression": "* * * * *", "timezone": "UTC",
+        "agentPrompt": { "agentId": agent, "prompt": "How is it going?" },
+    });
+    let knows = schedule_runtime::ScheduleForm::of(&["schedule.agent_target_v1".to_owned()]);
+    schedule_runtime::invoke(state, knows, "schedule.put", &body)
+        .await
+        .unwrap();
+}
+
+/// The one occurrence the schedule has had.
+async fn occurrence(state: &ServiceState) -> dure_app::ScheduleOccurrenceRecordV2 {
+    let all = state.store.schedule_occurrences(None, 10).await.unwrap();
+    assert_eq!(all.len(), 1, "{all:?}");
+    all.into_iter().next().unwrap()
 }
 
 /// An agent whose terminal has no inbox, as an Antigravity Session whose
@@ -125,21 +148,7 @@ async fn a_schedules_prompt_is_typed_only_while_the_terminal_agent_is_at_rest() 
     let authority = state.store.agent_checkpoint_binding_authority(agent).await;
     let authority = authority.unwrap().unwrap();
     report(&state, &authority, "working", ("none", None));
-    let body = json!({
-        "schemaVersion": 1, "scheduleId": "check-in", "expectedRevision": 0,
-        "idempotencyKey": "check-in-create", "name": "Check-in", "enabled": true,
-        "expression": "* * * * *", "timezone": "UTC",
-        "agentPrompt": { "agentId": agent, "prompt": "How is it going?" },
-    });
-    let knows = schedule_runtime::ScheduleForm::of(&["schedule.agent_target_v1".to_owned()]);
-    schedule_runtime::invoke(&state, knows, "schedule.put", &body)
-        .await
-        .unwrap();
-    let occurrence = async || {
-        let all = state.store.schedule_occurrences(None, 10).await.unwrap();
-        assert_eq!(all.len(), 1, "{all:?}");
-        all.into_iter().next().unwrap()
-    };
+    check_in(&state, agent).await;
 
     schedule_runtime::tick(&state, 120_000).await.unwrap();
     report(
@@ -150,7 +159,7 @@ async fn a_schedules_prompt_is_typed_only_while_the_terminal_agent_is_at_rest() 
     );
     schedule_runtime::tick(&state, 120_001).await.unwrap();
     assert!(prompt_deliverer.requests().is_empty());
-    let waiting = occurrence().await;
+    let waiting = occurrence(&state).await;
     assert_eq!(
         waiting.launch_state,
         dure_app::ScheduleLaunchStateV1::Pending
@@ -165,8 +174,101 @@ async fn a_schedules_prompt_is_typed_only_while_the_terminal_agent_is_at_rest() 
         requests[0].handoff,
         "Scheduled: Check-in\n\nHow is it going?"
     );
-    let sent = occurrence().await;
+    let sent = occurrence(&state).await;
     assert_eq!(sent.launch_state, dure_app::ScheduleLaunchStateV1::Started);
     assert_eq!(sent.agent_id.as_ref(), Some(agent));
     assert!(sent.operation_id.unwrap().starts_with("schedule-prompt-"));
+}
+
+/// A terminal agent that hibernated has no inbox to take a prompt, and no
+/// queue whose input wakes it. Its schedule's prompt asks for its wake, once
+/// for that sleep however often it is handed on, and waits: runtime recovery
+/// starts the agent. A backend that is being replaced wakes nothing, and an
+/// agent another operation holds is left to it until a later tick.
+#[tokio::test]
+async fn a_schedules_prompt_wakes_an_agent_that_hibernated_in_its_terminal() {
+    let (_root, mut state, launcher, asleep, _worktree) =
+        hibernated_native("check-in-asleep", "codex").await;
+    make_fixture_mutation_authority(&mut state);
+    let agent = &asleep.intent.source.agent_id;
+    check_in(&state, agent).await;
+    let journal = async || {
+        let journal = state
+            .store
+            .agent_runtime_transition(&asleep.intent.operation_id);
+        journal.await.unwrap().unwrap()
+    };
+    let recovery_starts_it = async || {
+        let candidates = state.store.agent_runtime_incomplete_recovery_candidates();
+        candidates.await.unwrap().contains(agent)
+    };
+
+    let mut replacement = state.descriptor.clone();
+    replacement.generation = random_generation().unwrap();
+    write_descriptor(&state.canonical_descriptor_path, &replacement).unwrap();
+    schedule_runtime::tick(&state, 120_000).await.unwrap();
+    assert_eq!(journal().await, asleep, "this backend is being replaced");
+    write_descriptor(&state.canonical_descriptor_path, &state.descriptor).unwrap();
+
+    let held = state.agent_operations.acquire(agent).await;
+    let tick = schedule_runtime::tick(&state, 120_001);
+    let tick = tokio::time::timeout(std::time::Duration::from_secs(30), tick);
+    tick.await
+        .expect("a tick waits for no operation on the agent")
+        .unwrap();
+    assert_eq!(journal().await, asleep, "another operation holds the agent");
+    drop(held);
+    assert!(!recovery_starts_it().await, "nothing wakes it yet");
+
+    schedule_runtime::tick(&state, 120_002).await.unwrap();
+    let woken = journal().await;
+    assert!(
+        matches!(
+            woken.deferred_target,
+            Some(dure_app::AgentRuntimeDeferredTargetV1::Requested { .. })
+        ),
+        "{woken:?}"
+    );
+    assert!(recovery_starts_it().await);
+
+    schedule_runtime::tick(&state, 120_003).await.unwrap();
+    assert_eq!(
+        journal().await,
+        woken,
+        "handed on again, the prompt asks for nothing more"
+    );
+    crate::agent_runtime_transition_apply::deferred::wake_for_scheduled_prompt(&state, agent)
+        .await
+        .expect("an agent already waking is asked for no wake its journal would refuse");
+    assert!(
+        launcher.requests().is_empty(),
+        "the schedule itself starts nothing"
+    );
+    assert_eq!(
+        occurrence(&state).await.launch_state,
+        dure_app::ScheduleLaunchStateV1::Pending,
+        "the prompt waits for the agent to run"
+    );
+}
+
+/// A provider that takes no typed prompt before its first turn would be
+/// started for nothing: its agent sleeps on, and the prompt waits for the
+/// person who wakes it.
+#[tokio::test]
+async fn a_schedules_prompt_leaves_asleep_an_agent_it_could_not_prompt_at_once() {
+    let (_root, mut state, _launcher, asleep, _worktree) =
+        hibernated_native("check-in-antigravity", "antigravity").await;
+    make_fixture_mutation_authority(&mut state);
+    check_in(&state, &asleep.intent.source.agent_id).await;
+
+    schedule_runtime::tick(&state, 120_000).await.unwrap();
+    schedule_runtime::tick(&state, 120_001).await.unwrap();
+    let journal = state
+        .store
+        .agent_runtime_transition(&asleep.intent.operation_id);
+    assert_eq!(journal.await.unwrap().unwrap(), asleep);
+    assert_eq!(
+        occurrence(&state).await.launch_state,
+        dure_app::ScheduleLaunchStateV1::Pending
+    );
 }

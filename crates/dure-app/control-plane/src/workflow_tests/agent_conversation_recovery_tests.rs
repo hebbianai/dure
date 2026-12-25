@@ -2586,6 +2586,25 @@ async fn a_schedules_prompt_reaches_and_wakes_a_hibernated_chat() {
     .await;
 }
 
+/// A Chat's wake stays its queue's. What a schedule's prompt asks of an
+/// Agent asleep in a terminal asks nothing of a hibernated Chat.
+#[tokio::test]
+async fn a_scheduled_prompts_terminal_wake_leaves_a_hibernated_chat_asleep() {
+    use agent_runtime_transition_apply::deferred::wake_for_scheduled_prompt;
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    let hibernation = hibernate_and_stay_asleep(&state, &binding, &runtime).await;
+
+    wake_for_scheduled_prompt(&state, &binding.agent_id)
+        .await
+        .unwrap();
+
+    let journal = state.store.agent_runtime_transition(&hibernation);
+    assert!(journal.await.unwrap().unwrap().is_dormant());
+    for task in loops {
+        task.abort();
+    }
+}
+
 async fn a_message_reaches_and_wakes_a_hibernated_chat(message: crate::agent_inbox::InboxMessage) {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
     let hibernation = hibernate_and_stay_asleep(&state, &binding, &runtime).await;
