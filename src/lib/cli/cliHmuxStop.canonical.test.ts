@@ -87,6 +87,28 @@ beforeEach(() => {
 });
 
 describe("CLI canonical Agent cleanup", () => {
+	it("only removes the exact Agent on the selected backend in a batch", async () => {
+		const deps = runtime();
+		for (const params of [
+			{ agentId: agent.name },
+			{ agentId: agent.id, backendProfileId: "remote" },
+		]) {
+			expect(await handleCliHmuxStop(params, "missing", deps)).toMatchObject({
+				ok: false,
+				error: { code: "pane_not_found" },
+			});
+		}
+		expect(backend.apply).not.toHaveBeenCalled();
+		expect(
+			await handleCliHmuxStop(
+				{ agentId: agent.id, backendProfileId: "local" },
+				"exact",
+				deps,
+			),
+		).toMatchObject({ ok: true, agent: { id: agent.id } });
+		expect(backend.apply).toHaveBeenCalledOnce();
+	});
+
 	it.each([false, true])(
 		"revalidates the selected canonical pane before applying (retargeted=%s)",
 		async (retargeted) => {
