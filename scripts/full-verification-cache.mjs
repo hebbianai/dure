@@ -185,10 +185,11 @@ export function moveContents(from, to) {
   }
 }
 
-/** The bytes of the files under `folder`. */
+/** Whether `folder` holds any file but the Cargo target's `CACHEDIR.TAG`. */
 const holdsBuild = (folder) =>
   fs.readdirSync(folder, { withFileTypes: true }).some((entry) => (entry.isDirectory() ? holdsBuild(path.join(folder, entry.name)) : entry.name !== "CACHEDIR.TAG"));
 
+/** The bytes of the files under `folder`. */
 export function folderSize(folder) {
   let total = 0;
   for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
