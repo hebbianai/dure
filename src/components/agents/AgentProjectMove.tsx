@@ -119,7 +119,7 @@ export function AgentProjectMove({
 			<Button
 				variant="ghost"
 				size="icon-xs"
-				className="aria-disabled:opacity-50 aria-disabled:hover:bg-transparent"
+				className="aria-disabled:opacity-50 aria-disabled:hover:bg-transparent dark:aria-disabled:hover:bg-transparent"
 				title={
 					(disabled ? disabledTitle : reason) ?? t("agents.projectMove.title")
 				}
