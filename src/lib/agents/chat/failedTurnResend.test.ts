@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { currentProviderExit } from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import { canResendFailedTurn } from "@/lib/agents/chat/failedTurnResend";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
@@ -44,6 +45,25 @@ describe("canResendFailedTurn", () => {
 	it("needs the message the store kept", () => {
 		expect(canResendFailedTurn(failed({}, null))).toBe(false);
 		expect(canResendFailedTurn(failed({}, "  "))).toBe(false);
+	});
+
+	it("allows it once the provider exited, for the backend to start it again", () => {
+		const ended = failed();
+		ended.page!.rows = [
+			{
+				cursor: { epoch: "timeline-1", sequence: 9 },
+				item: {
+					itemId: "exit-1",
+					turnId: null,
+					clientMessageId: null,
+					providerMessageId: null,
+					createdAtMs: 9,
+					body: { type: "lifecycle", state: "session_exited", detail: null },
+				},
+			},
+		];
+		expect(currentProviderExit(ended)?.itemId).toBe("exit-1");
+		expect(canResendFailedTurn(ended)).toBe(true);
 	});
 
 	it("waits for whatever else the conversation is doing", () => {

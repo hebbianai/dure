@@ -3,6 +3,8 @@ import type {
 	AgentChatProviderResume,
 	AgentChatRefusal,
 	AgentChatSessionSnapshot,
+	AgentChatSettledSnapshot,
+	RestoreUnsentInput,
 } from "@/lib/agents/chat/agentChatSessionView";
 import {
 	type AgentInteractionBindingV1,
@@ -121,6 +123,28 @@ export function currentProviderExit(snapshot: {
 		: exit;
 }
 
+/** The Resume that `exit` shows. The backend starting the conversation again
+ * for input it queued reads as a Resume that runs, whichever began it, while
+ * input is queued and neither a wait nor a hold keeps the
+ * backend from starting it. */
+export function exitResume(
+	session: Pick<AgentChatSettledSnapshot, "providerResume"> &
+		Partial<
+			Pick<AgentChatSettledSnapshot, "queuedMessages" | "startingForInput">
+		> & { readonly runtimeWait?: StructuredAgentWait },
+	exit: ChatProviderExit,
+	nowMs: number = Date.now(),
+): AgentChatProviderResume | undefined {
+	const starting =
+		session.startingForInput &&
+		!session.runtimeWait &&
+		!(exit.heldUntilMs !== undefined && nowMs < exit.heldUntilMs) &&
+		session.queuedMessages?.some(({ notice }) => !notice);
+	return starting
+		? { exitItemId: exit.itemId, state: "resuming" }
+		: session.providerResume;
+}
+
 /** The session controller's state and reads, as the operations it delegates
  * to need them. The controller builds it once. */
 export interface AgentChatSessionPort {
@@ -141,7 +165,7 @@ export interface AgentChatSessionPort {
 	/** The composer's send (`AgentChatSubmissionController.send`). */
 	send(
 		input: string,
-		restore: (input: string, error: unknown) => void,
+		restore: RestoreUnsentInput,
 	): Promise<void>;
 }
 
