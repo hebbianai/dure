@@ -30,6 +30,20 @@ async fn account_switch(provider: &str) {
             false,
         ))
     };
+    // Claude's launch settings are read in the process's own home, which the
+    // account's folder must then link to.
+    let home = if provider == "claude" {
+        PathBuf::from(std::env::var_os("HOME").unwrap())
+    } else {
+        root.path().to_path_buf()
+    };
+    state.credential_profiles = Arc::new(
+        provider_credential_profile::ProviderCredentialProfileRegistry::with_platform_home(
+            root.path().to_path_buf(),
+            Some(home.clone()),
+            Arc::clone(&state.store),
+        ),
+    );
     let accounts = root.path().join("accounts");
     fs::create_dir(&accounts).unwrap();
     fs::set_permissions(&accounts, fs::Permissions::from_mode(0o700)).unwrap();
@@ -63,9 +77,11 @@ async fn account_switch(provider: &str) {
             .into(),
     )
     .unwrap();
-    trust_in_claude(root.path(), repository.path());
-    trust_in_codex(root.path(), repository.path());
-    let history_home = root.path().to_path_buf();
+    if provider == "claude" {
+        trust_in_claude(&home, repository.path());
+    } else {
+        trust_in_codex(&home, repository.path());
+    }
     let hmux = RealHmux::install(root, &mut state);
     if provider == "claude" {
         // The fixture only sleeps, and the Host types a brief after Claude's start.
@@ -179,7 +195,7 @@ async fn account_switch(provider: &str) {
     // The run launched on the account defaults, then changed model and
     // effort in session. The provider saved that only to the source
     // account's settings and recorded it on the conversation's turns.
-    let (model, effort) = record_in_session_settings(&history_home, provider);
+    let (model, effort) = record_in_session_settings(&home, provider);
     let (ok, switched) = run_cli(&state, &hmux.root, &confirmed, None, None).await;
     assert!(ok, "{switched}");
     assert_eq!(switched["accountSwitch"]["state"], "completed");
@@ -262,7 +278,7 @@ fn record_background_shell(provider: &str) {
     let provider_id = ProviderIdV1::new(provider).unwrap();
     let canonical =
         crate::provider_credential_profile::provider_state_directory(&provider_id, None).unwrap();
-    let directory = canonical.join("projects/account-switch-background");
+    let directory = canonical.join("projects/account-switch-fixture");
     fs::create_dir_all(&directory).unwrap();
     for ancestor in directory
         .ancestors()
