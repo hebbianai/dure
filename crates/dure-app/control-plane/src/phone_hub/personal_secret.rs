@@ -31,8 +31,9 @@
 
 #[cfg(test)]
 use std::collections::HashMap;
+mod answer;
 mod offer;
-mod phone;
+pub(super) mod phone;
 use dure_hub_protocol::secret::{self as protocol, Refusal as SecretRefusal};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -143,6 +144,7 @@ struct Given {
     seq: u64,
     agent: AgentRef,
     label: String,
+    source: protocol::Source,
     purpose: Purpose,
     given_at_ms: i64,
     until_ms: i64,
@@ -158,9 +160,29 @@ enum Purpose {
     Offered,
 }
 
+enum HeldValue {
+    Desktop(Secret),
+    Phone(protocol::SecretValue),
+}
+
+impl HeldValue {
+    fn text(&self) -> &str {
+        match self {
+            Self::Desktop(value) => value.text(),
+            Self::Phone(value) => value.text(),
+        }
+    }
+}
+
+impl From<Secret> for HeldValue {
+    fn from(value: Secret) -> Self {
+        Self::Desktop(value)
+    }
+}
+
 enum Holding {
     Pending,
-    Ready(Secret),
+    Ready(HeldValue),
     Releasing,
     Ended(Ended, i64),
 }
@@ -209,6 +231,7 @@ fn card_status(seq: u64, given_at_ms: i64, ended: Option<(Ended, i64)>) -> Value
 #[derive(Default)]
 pub(crate) struct TestComputer {
     pub(crate) now_ms: Option<i64>,
+    pub(crate) pause_install: Option<Arc<tokio::sync::Barrier>>,
     pub(crate) pause_give: Option<Arc<tokio::sync::Barrier>>,
     pub(crate) roots: HashMap<String, ProcessDescriptor>,
     pub(crate) parents: Option<HashMap<u32, u32>>,
@@ -316,7 +339,7 @@ impl Drop for Slot {
 struct Release {
     slot: Slot,
     message: ResourceId,
-    value: Secret,
+    value: HeldValue,
     offered_command: Option<String>,
     at_ms: i64,
 }
@@ -385,7 +408,7 @@ impl Secrets {
         Ok(slot)
     }
 
-    fn accept(&self, mut slot: Slot, value: Secret) -> Option<Value> {
+    fn accept(&self, mut slot: Slot, value: impl Into<HeldValue>) -> Option<Value> {
         let (mut kept, _) = self.0.kept();
         if !self.0.timer.swap(true, Ordering::Relaxed) {
             #[cfg(test)]
@@ -396,10 +419,30 @@ impl Secrets {
             .iter_mut()
             .find(|it| it.is(&slot.conversation, slot.seq))?;
         if matches!(given.state, Holding::Pending) {
-            given.state = Holding::Ready(value);
+            given.state = Holding::Ready(value.into());
         }
         slot.holder = None;
         given.status()
+    }
+
+    fn matches(
+        &self,
+        conversation: &ResourceId,
+        seq: u64,
+        agent: &str,
+        label: Option<&str>,
+        value: &str,
+    ) -> Option<bool> {
+        let (kept, _) = self.0.kept();
+        let it = kept.iter().find(|it| it.is(conversation, seq))?;
+        let Holding::Ready(held) = &it.state else {
+            return None;
+        };
+        let purpose = match &it.purpose {
+            Purpose::Asked { .. } => label.is_none(),
+            Purpose::Offered => label == Some(it.label.as_str()),
+        };
+        Some(purpose && it.agent.as_str() == agent && held.text() == value)
     }
 
     pub(crate) fn holds(&self, conversation: &ResourceId, seq: u64) -> bool {
@@ -755,7 +798,7 @@ pub(crate) async fn dispatch(
         }
         Request {
             give: Some(give), ..
-        } => give_value(state, give, request_id).await,
+        } => answer::give_value(state, give, request_id).await,
         Request {
             take_back: Some(card),
             ..
@@ -917,96 +960,6 @@ async fn run_command(
 }
 
 /// The person's give: held for its card, and said on it.
-async fn give_value(
-    state: &ServiceState,
-    give: Give,
-    request_id: &str,
-) -> Result<Value, BackendDispatchError> {
-    let text = give.value.text();
-    if text.contains(['\n', '\r']) {
-        return Err(invalid("value_lines"));
-    }
-    if !protocol::value_ok(text.as_bytes()) {
-        return Err(invalid("value"));
-    }
-    let (opened, home) = opened(state, None).await?;
-    let card = opened
-        .secret_card(&home, give.conversation.clone(), give.seq)
-        .await
-        .map_err(personal_error)?
-        .ok_or_else(|| refused("not_a_card"))?;
-    let secrets = secrets(state);
-    let Give {
-        conversation,
-        seq,
-        value,
-    } = give;
-    let client_id = given_client_id(&conversation, seq, request_id)?;
-    if card.given_by.as_ref() == Some(&client_id) {
-        // A retry acknowledges only the original submission.
-        drop(value);
-        let held = card_states(
-            state,
-            HeldIn {
-                conversation,
-                seq: Some(seq),
-            },
-        )
-        .await?;
-        return Ok(json!({ "schemaVersion": 1, "given": held.first() }));
-    }
-    // Given before, from this window or another: the first value counts. A
-    // second is refused whatever it is, so that no answer says whether it
-    // was the value held; a window reads `held` for where the card stands.
-    if secrets.holds(&conversation, seq) {
-        return Err(refused("given_already"));
-    }
-    if !card.open {
-        return Err(refused("settled"));
-    }
-    // Its agent was removed while nothing withdrew the card yet.
-    if !here(state, &card.agent).await? {
-        if let Ok(agent) = AgentIdV1::new(card.agent.as_str()) {
-            withdraw_removed(state, &agent).await?;
-        }
-        return Err(refused("settled"));
-    }
-    #[cfg(test)]
-    secrets.pause_give().await;
-    let given = Given {
-        message: card.message,
-        conversation: conversation.clone(),
-        seq,
-        agent: card.agent.clone(),
-        label: card.label,
-        purpose: Purpose::Asked {
-            name: card.name,
-            command: card.command,
-            folder: card.folder,
-        },
-        given_at_ms: 0,
-        until_ms: 0,
-        state: Holding::Pending,
-    };
-    let slot = match secrets.reserve(given) {
-        Ok(slot) => slot,
-        Err(SecretRefusal::SettledCard) => return Err(refused("given_already")),
-        Err(reason) => return Ok(offer::declined(reason)),
-    };
-    let said = opened
-        .say_given(&home, conversation, seq, card.agent, client_id)
-        .await
-        .map_err(personal_error)?;
-    Ok(match said {
-        Decided::Done(_) => {
-            let held = secrets.accept(slot, value);
-            json!({ "schemaVersion": 1, "given": held })
-        }
-        Decided::Refused(refusal) => json!({ "schemaVersion": 1, "refused": refusal }),
-        Decided::RefusedAtHome(refusal) => json!({ "schemaVersion": 1, "refusedAtHome": refusal }),
-    })
-}
-
 /// Takes back each value held for `agent`, which this backend removed: no
 /// command of it fetches one any more.
 pub(super) fn take_back_all(state: &ServiceState, agent: &AgentRef) {
@@ -1153,6 +1106,7 @@ mod tests {
             seq,
             agent: AgentRef::new("bot").unwrap(),
             label: "Key".into(),
+            source: protocol::Source::Computer {},
             purpose: Purpose::Asked {
                 name: "KEY".into(),
                 command: "./deploy.sh".into(),

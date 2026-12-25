@@ -1,11 +1,10 @@
 //! The personal workspace hosted by the paired connection is the only
 //! destination. Nothing here looks up a screen, a box or a server route.
 use super::*;
-use crate::team::Opened;
+use crate::team::{Offered, Opened};
+use dure_phone_hub::secret::SecretPhone;
 use dure_team::id::HomeId;
-use protocol::{Preview, Reply, Source};
-
-type Refusal = SecretRefusal;
+use protocol::{Action, Lifetime, Preview, Refusal, Reply, SecretValue, Source, Submission};
 
 struct Recipient {
     opened: Opened,
@@ -62,7 +61,7 @@ impl Recipient {
         let card = if let Some(it) = held {
             Preview::Held {
                 label: it.label.clone(),
-                source: Source::Computer {},
+                source: it.source.clone(),
             }
         } else {
             let preview = if seq.is_some() {
@@ -90,4 +89,182 @@ impl Recipient {
             now_ms,
         })
     }
+}
+
+impl Recipient {
+    async fn stage(
+        &self,
+        state: &ServiceState,
+        action: &Action,
+        id: ClientId,
+        source: Source,
+    ) -> Result<Offered<Slot>, Refusal> {
+        let conversation = self.conversation.clone();
+        match action {
+            Action::Answer { seq } => {
+                let outcome = answer::stage(
+                    state,
+                    &self.opened,
+                    &self.home,
+                    CardRef {
+                        conversation,
+                        seq: *seq,
+                    },
+                    Some(&self.agent),
+                    id,
+                    source,
+                )
+                .await
+                .map_err(|_| Refusal::SettledCard)?;
+                match outcome {
+                    answer::Answer::Known => Ok(Offered::Known(*seq)),
+                    answer::Answer::New(slot) => Ok(Offered::New(slot)),
+                    answer::Answer::Refused(reason) => Err(reason),
+                    answer::Answer::Declined(_) => Err(Refusal::SettledCard),
+                }
+            }
+            Action::SendFirst { label } => {
+                let post = offer::Post {
+                    agent: Some(self.agent.clone()),
+                    conversation,
+                    id,
+                    label: label.clone(),
+                    source,
+                };
+                offer::stage(secrets(state), &self.opened, self.home.clone(), post)
+                    .await
+                    .map_err(|_| Refusal::TargetUnavailable)
+            }
+        }
+    }
+
+    async fn give(
+        self,
+        state: &ServiceState,
+        phone: &SecretPhone<'_>,
+        action: Action,
+        raw_id: String,
+        value: SecretValue,
+    ) -> Result<Reply, Refusal> {
+        let label = match &action {
+            Action::SendFirst { label } if !offer::valid(label, value.text()) => {
+                return Err(Refusal::InvalidInput);
+            }
+            Action::SendFirst { label } => Some(label.as_str()),
+            Action::Answer { .. } => None,
+        };
+        let (device, name) =
+            phone.authorized(|origin| (origin.device_id.to_owned(), origin.name.to_owned()))?;
+        if !protocol::agent_ok(&name) {
+            return Err(Refusal::InvalidInput);
+        }
+        let id = submission_id(
+            "offer",
+            &format!("phone:{}:{device}:{raw_id}", device.len()),
+        )
+        .map_err(|_| Refusal::InvalidInput)?;
+        let held = secrets(state);
+        let stage = self
+            .stage(state, &action, id, Source::Phone { name })
+            .await?;
+        #[cfg(test)]
+        {
+            let pause = held.test().pause_install.clone();
+            if let Some(pause) = pause {
+                pause.wait().await;
+                pause.wait().await;
+            }
+        }
+        if !here(state, &self.agent).await.unwrap_or(false) {
+            return Err(Refusal::TargetUnavailable);
+        }
+        Ok(phone.at_write(|_| {
+            let seq = match stage {
+                Offered::New(slot) => {
+                    let seq = slot.seq;
+                    if !held
+                        .accept(slot, HeldValue::Phone(value))
+                        .is_some_and(|card| card["state"] == "held")
+                    {
+                        return refused_reply(Refusal::SettledCard);
+                    }
+                    seq
+                }
+                Offered::Known(seq)
+                    if held.matches(
+                        &self.conversation,
+                        seq,
+                        self.agent.as_str(),
+                        label,
+                        value.text(),
+                    ) == Some(true) =>
+                {
+                    seq
+                }
+                Offered::Known(_) => return refused_reply(Refusal::SettledCard),
+                Offered::Refused(reason) => return refused_reply(reason),
+            };
+            Reply::Accepted {
+                submission_id: raw_id,
+                conversation: self.conversation.as_str().to_owned(),
+                seq,
+            }
+        }))
+    }
+}
+
+fn refused_reply(reason: Refusal) -> Reply {
+    Reply::Refused { reason }
+}
+
+pub(in crate::phone_hub) async fn serve(
+    state: &ServiceState,
+    workspace: &Arc<crate::team::PersonalWorkspace>,
+    phone: &SecretPhone<'_>,
+    request: protocol::Request,
+) -> Result<Reply, Refusal> {
+    let holder = secrets(state);
+    let reply = match request {
+        protocol::Request::Inspect {
+            conversation,
+            agent_id,
+            seq,
+        } => {
+            let recipient = Recipient::resolve(state, workspace, conversation, agent_id).await?;
+            let preview = recipient.inspect(holder, seq).await?;
+            phone.at_write(|_| preview)
+        }
+        protocol::Request::Give(
+            Submission {
+                submission_id,
+                conversation,
+                agent_id,
+                action,
+                lifetime,
+            },
+            value,
+        ) => {
+            if !matches!(lifetime, Lifetime::Once {}) {
+                return Err(Refusal::UnsupportedLifetime);
+            }
+            Recipient::resolve(state, workspace, conversation, agent_id)
+                .await?
+                .give(state, phone, action, submission_id, value)
+                .await?
+        }
+        protocol::Request::TakeBack { conversation, seq } => {
+            let conversation = ResourceId::new(conversation).map_err(|_| Refusal::InvalidInput)?;
+            phone.at_write(|_| {
+                if holder.take_back(&conversation, seq) {
+                    Reply::TakenBack {}
+                } else {
+                    refused_reply(Refusal::SettledCard)
+                }
+            })
+        }
+    };
+    if matches!(reply, Reply::Accepted { .. } | Reply::TakenBack {}) {
+        state.phone_hub.personal_progress.invalidate();
+    }
+    Ok(reply)
 }

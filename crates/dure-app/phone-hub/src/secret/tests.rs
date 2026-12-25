@@ -27,12 +27,13 @@ fn refused(reason: Refusal) -> Reply {
 
 impl LocalSecrets for Holder {
     fn request(&self, phone: &SecretPhone<'_>, request: Request) -> Reply {
-        let mut state = self.state.lock().unwrap();
         if let Some((ready, wait)) = self.before_write.lock().unwrap().take() {
             ready.send(()).unwrap();
             wait.recv_timeout(Duration::from_secs(5)).unwrap();
         }
-        phone.at_write(|origin| match request {
+        phone.at_write(|origin| {
+            let mut state = self.state.lock().unwrap();
+            match request {
             Request::Inspect { conversation, agent_id, seq } if conversation == "direct" && agent_id == "local" => {
                 let card = match seq {
                     None => Preview::Offer {},
@@ -73,6 +74,7 @@ impl LocalSecrets for Holder {
                 accepted
             }
             _ => refused(Refusal::TargetUnavailable),
+            }
         })
     }
 }

@@ -104,6 +104,14 @@ pub(super) async fn preview(
     Ok(json!({"schemaVersion":1,"ready":true,"agent":name}))
 }
 
+pub(super) fn valid(label: &str, value: &str) -> bool {
+    protocol::value_ok(value.as_bytes())
+        && label.trim() == label
+        && protocol::label_ok(label)
+        && value != label
+        && !dure_team::redact::holds_known_key(label)
+}
+
 pub(super) async fn give(
     state: &ServiceState,
     give: SendFirst,
@@ -114,12 +122,7 @@ pub(super) async fn give(
         label,
         value,
     } = give;
-    if !protocol::value_ok(value.text().as_bytes())
-        || label.trim() != label
-        || !protocol::label_ok(&label)
-        || value.text() == label
-        || dure_team::redact::holds_known_key(&label)
-    {
+    if !valid(&label, value.text()) {
         return Ok(declined(SecretRefusal::InvalidInput));
     }
     let (opened, home) = opened(state, None).await?;
@@ -137,51 +140,34 @@ pub(super) async fn give(
         })
     };
     let holder = secrets(state);
-    #[cfg(test)]
-    holder.pause_give().await;
-    let reserve = holder.clone();
-    let slot = opened
-        .offer_secret(
-            home,
+    let slot = stage(
+        holder,
+        &opened,
+        home,
+        Post {
             agent,
-            conversation.clone(),
-            submission_id("offer", request_id)?,
-            label.clone(),
-            move |message, agent, label| {
-                reserve.reserve(Given {
-                    message: message.id.clone(),
-                    conversation: message.conversation.clone(),
-                    seq: message.seq,
-                    agent,
-                    label: label.to_owned(),
-                    purpose: Purpose::Offered,
-                    given_at_ms: 0,
-                    until_ms: 0,
-                    state: Holding::Pending,
-                })
-            },
-        )
-        .await
-        .map_err(personal_error)?;
+            conversation: conversation.clone(),
+            id: submission_id("offer", request_id)?,
+            label: label.clone(),
+            source: protocol::Source::Computer {},
+        },
+    )
+    .await?;
     let slot = match slot {
         Offered::New(slot) => slot,
         Offered::Refused(reason) => return Ok(declined(reason)),
         Offered::Known(seq) => {
-            let (kept, _) = holder.0.kept();
-            let Some(it) = kept.iter().find(|it| it.is(&conversation, seq)) else {
-                return Ok(unknown(seq));
-            };
-            let Holding::Ready(held) = &it.state else {
-                return Ok(unknown(seq));
-            };
             return Ok(
-                if it.agent.as_str() == target.agent_id.as_str()
-                    && it.label == label
-                    && held.text() == value.text()
-                {
-                    accepted(seq)
-                } else {
-                    declined(SecretRefusal::SettledCard)
+                match holder.matches(
+                    &conversation,
+                    seq,
+                    target.agent_id.as_str(),
+                    Some(&label),
+                    value.text(),
+                ) {
+                    None => unknown(seq),
+                    Some(true) => accepted(seq),
+                    Some(false) => declined(SecretRefusal::SettledCard),
                 },
             );
         }
@@ -199,6 +185,55 @@ pub(super) async fn give(
     } else {
         unknown(seq)
     })
+}
+
+pub(super) struct Post {
+    pub(super) agent: Option<AgentRef>,
+    pub(super) conversation: ResourceId,
+    pub(super) id: ClientId,
+    pub(super) label: String,
+    pub(super) source: protocol::Source,
+}
+
+pub(super) async fn stage(
+    holder: &Secrets,
+    opened: &crate::team::Opened,
+    home: dure_team::id::HomeId,
+    Post {
+        agent,
+        conversation,
+        id,
+        label,
+        source,
+    }: Post,
+) -> Result<Offered<Slot>, BackendDispatchError> {
+    #[cfg(test)]
+    holder.pause_give().await;
+    let reserve = holder.clone();
+    opened
+        .offer_secret(
+            home,
+            agent,
+            conversation,
+            id,
+            label,
+            move |message, agent, label| {
+                reserve.reserve(Given {
+                    message: message.id.clone(),
+                    conversation: message.conversation.clone(),
+                    seq: message.seq,
+                    agent,
+                    label: label.to_owned(),
+                    source,
+                    purpose: Purpose::Offered,
+                    given_at_ms: 0,
+                    until_ms: 0,
+                    state: Holding::Pending,
+                })
+            },
+        )
+        .await
+        .map_err(personal_error)
 }
 
 pub(super) async fn read(

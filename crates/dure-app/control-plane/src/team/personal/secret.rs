@@ -119,7 +119,7 @@ impl Opened {
                 // This lookup includes deleted messages. Only a new submission
                 // can reserve a slot, even if the backend has since restarted.
                 if let Some(prior) = facts.message_by_client(&caller.principal, &client_id) {
-                    return if prior.conversation == conversation {
+                    return if prior.conversation == conversation && prior.answers.is_none() {
                         unchanged(Offered::Known(prior.seq))
                     } else {
                         refuse(SecretRefusal::SettledCard)
@@ -252,7 +252,7 @@ impl Opened {
             body: String::new(),
             mentions: Vec::new(),
             attachments: Vec::new(),
-            client_id,
+            client_id: client_id.clone(),
             ask: None,
             answers: Some(Box::new(given)),
             signed: None,
@@ -271,7 +271,12 @@ impl Opened {
                         .message(&conversation, seq)
                         .and_then(|message| message.ask)
                         .is_some_and(|ask| ask.state == AskState::Open);
-                    if !open {
+                    if !open
+                        || host
+                            .facts
+                            .message_by_client(&caller.principal, &client_id)
+                            .is_some()
+                    {
                         return Served {
                             answer: Err(Refusal::InvalidAnswer("settled".into())),
                             changes: Vec::new(),
