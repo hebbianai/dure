@@ -21,6 +21,7 @@ import {
 	useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
+import { KeptClear } from "@/components/agents/chat/ChatComposerShell";
 import { ChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
 import { useAgentManagedSummary } from "@/components/agents/useAgentRelations";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
@@ -737,7 +738,7 @@ function DirectTimeline({
 			    as one its workspace has yet to list. What was read stays while
 			    its backend is away, and says so over the box. */}
 			{messages !== undefined && (
-				<>
+				<KeptClear className="flex flex-col">
 					<WorkConversationAway profile={profile} onAgain={readAgain} />
 					{reviewAction}
 					{/* Its start ended with the person's answer: no message reaches it. */}
@@ -759,7 +760,7 @@ function DirectTimeline({
 							fileContext={fileContext}
 						/>
 					)}
-				</>
+				</KeptClear>
 			)}
 		</FileDropArea>
 	);

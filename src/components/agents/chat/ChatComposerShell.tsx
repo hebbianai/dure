@@ -28,9 +28,10 @@ type ChatComposerInputProps = Omit<
 	onKeyDown?(event: KeyboardEvent<HTMLTextAreaElement>): void;
 };
 
-/** An element no notice of the app covers while its Space is on screen: one
+/** What no notice of the app covers while its Space is on screen: the
+ * composer, and the bars with controls that sit right above it. A Space
  * behind another keeps its size, but nobody sees it. */
-function KeptClear({ className, children }: { className?: string; children: ReactNode }) {
+export function KeptClear({ className, children }: { className?: string; children: ReactNode }) {
 	const onScreen = useWorkspaceRuntimeActive();
 	const ref = useCallback(
 		(element: HTMLElement | null) => (element && onScreen ? claimComposerPlace(element) : undefined),
