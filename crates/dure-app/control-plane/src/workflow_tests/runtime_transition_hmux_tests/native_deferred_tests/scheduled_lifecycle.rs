@@ -324,23 +324,33 @@ async fn a_message_for_a_hibernated_schedule_run_uses_real_hmux() {
             text: "Can you take one more look?".into(),
         }),
     };
+    // The provider reports that it is up while the sender still waits.
+    let comes_up = async {
+        let operation = Some(&asleep.intent.operation_id);
+        loop {
+            let runs = state.store.agent_runtime_selection(&agent).await;
+            if runs.unwrap().unwrap().selected_by_operation_id.as_ref() == operation {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let awake = native_account_recovery_tests::current_generation(&state, &agent).await;
+        state_reporter::report_conversation(
+            &hmux,
+            &awake,
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::None,
+            true,
+            Some(CONVERSATION),
+        );
+    };
     let asked = std::time::Instant::now();
-    Box::pin(wake(&state, "sender", body.clone()))
-        .await
-        .unwrap();
+    let (woken, ()) = tokio::join!(Box::pin(wake(&state, "sender", body.clone())), comes_up);
+    woken.unwrap();
     println!("woken for a message in {:?}", asked.elapsed());
     assert_woke_in_its_checkout(&hmux, &checkout);
     assert_eq!(last_start(&state, &agent).await.0, "message");
 
-    let awake = native_account_recovery_tests::current_generation(&state, &agent).await;
-    state_reporter::report_conversation(
-        &hmux,
-        &awake,
-        AgentRuntimeActivity::Waiting,
-        AgentRuntimeAttention::None,
-        true,
-        Some(CONVERSATION),
-    );
     let typed = || {
         let typed = fs::read(hmux.root.join(TYPED)).unwrap_or_default();
         let typed = String::from_utf8_lossy(&typed).into_owned();
@@ -354,6 +364,10 @@ async fn a_message_for_a_hibernated_schedule_run_uses_real_hmux() {
     given
         .await
         .expect("the message is typed into the woken agent's terminal");
+    println!(
+        "its message was in the terminal after {:?}",
+        asked.elapsed()
+    );
 
     Box::pin(wake(&state, "sender", body)).await.unwrap();
     tokio::time::sleep(Duration::from_secs(1)).await;

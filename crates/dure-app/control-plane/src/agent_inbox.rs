@@ -24,6 +24,8 @@
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Mutex, PoisonError};
 
+use futures_util::future::BoxFuture;
+
 use dure_app::{
     AgentClientMessageIdV1, AgentIdV1, AgentInteractionBindingV1, AgentRuntimeBindingAuthorityV1,
     AgentSpawnParentV1, AgentStartCauseV1, AgentStartTurnIntentV1, AgentTurnIdV1, ProviderIdV1,
@@ -300,7 +302,7 @@ impl AgentInbox {
     ) -> Result<(), BackendDispatchError> {
         match self {
             Self::Terminal(session) => type_message(state, session, message, true).await,
-            inbox => Box::pin(inbox.deliver(state, message)).await,
+            inbox => inbox.deliver(state, message).await,
         }
     }
 
@@ -338,33 +340,37 @@ impl AgentInbox {
 /// One its inbox has had before starts nothing: a sender may ask again after a
 /// restart of this backend. A start that failed leaves the reason in its
 /// journal and the Message with its sender.
-async fn wake_and_deliver(
+///
+/// Boxed: starting an agent delivers Messages of its own through this inbox.
+fn wake_and_deliver(
     state: &ServiceState,
     resting: Resting,
     message: InboxMessage,
-) -> Result<(), BackendDispatchError> {
-    let given = state
-        .store
-        .orchestration_message_progress(&message.ids.interaction_id)
-        .await
-        .map_err(|_| BackendDispatchError::from(RECIPIENT_UNAVAILABLE))?;
-    if !given.is_empty() {
-        return Ok(());
-    }
-    let agent_id = resting.agent_id;
-    let cause = AgentStartCauseV1::Message;
-    let Ok(true) = deferred::wake_for_kept_message(state, &agent_id, cause).await else {
-        return Err(RECIPIENT_UNAVAILABLE.into());
-    };
-    let recipient = ChildParent::Agent {
-        agent_id,
-        session: None,
-    };
-    AgentInbox::of(state, &recipient)
-        .await?
-        .ok_or(RECIPIENT_UNAVAILABLE)?
-        .deliver_at_start(state, message)
-        .await
+) -> BoxFuture<'_, Result<(), BackendDispatchError>> {
+    Box::pin(async move {
+        let given = state
+            .store
+            .orchestration_message_progress(&message.ids.interaction_id)
+            .await
+            .map_err(|_| BackendDispatchError::from(RECIPIENT_UNAVAILABLE))?;
+        if !given.is_empty() {
+            return Ok(());
+        }
+        let agent_id = resting.agent_id;
+        let cause = AgentStartCauseV1::Message;
+        let Ok(true) = deferred::wake_for_kept_message(state, &agent_id, cause).await else {
+            return Err(RECIPIENT_UNAVAILABLE.into());
+        };
+        let recipient = ChildParent::Agent {
+            agent_id,
+            session: None,
+        };
+        AgentInbox::of(state, &recipient)
+            .await?
+            .ok_or(RECIPIENT_UNAVAILABLE)?
+            .deliver_at_start(state, message)
+            .await
+    })
 }
 
 /// Takes back a Message its sender has given up, where it still waits in the

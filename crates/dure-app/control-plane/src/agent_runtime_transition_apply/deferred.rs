@@ -525,8 +525,9 @@ async fn wake_with_message_locked(
         let inbox = AgentInbox::of(state, &recipient)
             .await?
             .ok_or("agent_runtime_transition_conflict")?;
-        // The terminal the first Message just started takes no typed one until
-        // its provider is up, and nothing else keeps this one.
+        // A terminal that just started takes no typed Message until its
+        // provider is up, and nothing else keeps this one: the Host keeps
+        // only the first one, and not for every provider.
         let typed = matches!(inbox, AgentInbox::Terminal(_));
         let message = InboxMessage {
             ids: ids(),
@@ -536,21 +537,21 @@ async fn wake_with_message_locked(
             hearing: Hearing::OwnTurn,
             chat_notice: None,
         };
-        let given = if started {
+        let given = if started && tries == 0 {
             inbox.deliver_at_start(state, message).await
         } else {
             inbox.deliver(state, message).await
         };
         tries += 1;
-        if given.is_ok() || started || !typed || tries == TYPED_TRIES {
+        if given.is_ok() || !typed || tries == TYPED_TRIES {
             return given;
         }
         tokio::time::sleep(TYPED_RETRY).await;
     }
 }
 
-/// How often, and how far apart, a Message is typed into a terminal that
-/// another one just started, before its sender is told that it wasn't.
+/// How often, and how far apart, a Message is typed into a terminal that just
+/// started, before its sender is told that it wasn't.
 const TYPED_TRIES: u32 = 40;
 const TYPED_RETRY: std::time::Duration = std::time::Duration::from_millis(500);
 
@@ -631,7 +632,10 @@ async fn rested_with_an_inbox(
     else {
         return false;
     };
-    let session = authority.session_generation(transition.intent.source.provider_id.clone());
+    let session = dure_app::WorkflowSessionGenerationV1::from_checkpoint_authority(
+        authority,
+        &transition.intent.source.provider_id,
+    );
     let bound = state.store.inspect_orchestration_dispatch_session(&session);
     bound.await.map_or(true, |bound| bound.target.is_some())
 }

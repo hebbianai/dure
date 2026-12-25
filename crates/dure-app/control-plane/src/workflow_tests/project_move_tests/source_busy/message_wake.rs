@@ -9,6 +9,11 @@ use agent_runtime_transition_apply::deferred::{WakeBodyV1, WakeMessageV1, wake};
 /// An Agent with an inbox on its Session, hibernated there, whose next start
 /// the fake Host shows ready.
 async fn rested(provider: &'static str) -> Rested {
+    rested_with(provider, true).await
+}
+
+/// [`rested`], whose Session had an inbox or not.
+async fn rested_with(provider: &'static str, inbox: bool) -> Rested {
     let (root, destination, mut state, launcher) =
         setup_provider(vec![LaunchOutcome::Succeed], provider).await;
     make_fixture_mutation_authority(&mut state);
@@ -17,7 +22,9 @@ async fn rested(provider: &'static str) -> Rested {
     write_restart_inspection(&mut state, provider, json!({}), false, None);
     let mut run = existing_session_run_body();
     run["session"]["providerId"] = json!(provider);
-    invoke_orchestration(&state, "rested-inbox", "run.create", run).await;
+    if inbox {
+        invoke_orchestration(&state, "rested-inbox", "run.create", run).await;
+    }
     let agent = AgentIdV1::new("coordinator-1").unwrap();
     let source = state.store.agent_runtime_selection(&agent).await;
     let source = source.unwrap().unwrap();
@@ -222,6 +229,23 @@ async fn a_followed_message_wakes_a_resting_agent_for_its_sender() {
     }
     assert_eq!(rested.launcher.requests().len(), 1);
     assert!(rested.inbox().await.is_empty(), "the sender opens its own");
+}
+
+/// One without an inbox has nowhere to open a followed Message, so its sender
+/// is told before anything starts. What the backend keeps sees that too.
+#[tokio::test]
+async fn a_followed_message_starts_no_agent_without_an_inbox() {
+    let rested = rested_with("codex", false).await;
+    let mut body = rested.body("");
+    body.message = Some(WakeMessageV1::Follows);
+    let refused = wake(&rested.state, "sender", body).await.unwrap_err();
+    assert_eq!(refused.code, "agent_runtime_wake_without_inbox");
+    let looked = AgentInbox::waking(&rested.state, &rested.recipient()).await;
+    let Ok(Some(AgentInbox::Resting(resting))) = looked else {
+        panic!("it rests");
+    };
+    assert!(!resting.has_inbox);
+    rested.assert_sleeps_on().await;
 }
 
 /// The backend bounds a Message itself, before it starts anything for it.

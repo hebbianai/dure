@@ -207,7 +207,10 @@ async fn stands(
             }));
         }
     };
-    let session = authority.session_generation(selection.provider_id.clone());
+    let session = dure_app::WorkflowSessionGenerationV1::from_checkpoint_authority(
+        &authority,
+        &selection.provider_id,
+    );
     let result = crate::query_hmux_for_runtime_transition(
         &state.hmux_identity,
         &session.session_id,
