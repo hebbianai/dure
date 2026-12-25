@@ -1436,11 +1436,15 @@ impl PhoneHubService {
             &lock,
             team::system_clock(),
         ));
+        let secrets = self.secrets.clone();
         let personal = Arc::new(team::PersonalWorkspace::open(
             self.personal.clone(),
             &lock,
             team::system_clock(),
             self.switch.personal(&lock),
+            move |conversation, seq| {
+                secrets.take_back(conversation, seq);
+            },
         ));
         tokio::spawn(personal_route::follow(
             Weak::clone(&backend),

@@ -341,9 +341,17 @@ impl DureBackendTransportState {
         let route = DureBackendRouteV1::Selected {
             profile_id: Some(profile_id.to_string()),
         };
-        self.request_while(&app_root()?, &route, operation, body, input_origin, wanted)
-            .await
-            .map(|response| response.result)
+        let mut guarded = Wiped::request(operation, body);
+        self.request_while(
+            &app_root()?,
+            &route,
+            operation,
+            guarded.take(),
+            input_origin,
+            wanted,
+        )
+        .await
+        .map(|response| response.result)
     }
 
     /// One conversation subscription on a profile's selected backend for a
@@ -390,10 +398,12 @@ impl DureBackendTransportState {
         input_origin: Option<AgentInputOriginV1>,
         wanted: Option<&Wanted>,
     ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
+        let guarded = Wiped::request(operation, body);
+        let body = &guarded.0;
         let operation = SupportedOperation {
             input_origin,
             wanted,
-            ..SupportedOperation::parse(operation, &body)?
+            ..SupportedOperation::parse(operation, body)?
         };
         if !body.is_object() {
             return Err(DureBackendTransportError::new(
@@ -420,7 +430,7 @@ impl DureBackendTransportState {
             }
             selected = route_authority::select(root, &self.config, route)?;
             let answer = if let Some(id) = &alone_id {
-                self.request_alone(root, route, &selected, operation, &body, id)
+                self.request_alone(root, route, &selected, operation, body, id)
                     .await
             } else {
                 self.request_selected(
@@ -428,7 +438,7 @@ impl DureBackendTransportState {
                     route,
                     &selected,
                     operation,
-                    &body,
+                    body,
                     follows_selected_generation,
                 )
                 .await

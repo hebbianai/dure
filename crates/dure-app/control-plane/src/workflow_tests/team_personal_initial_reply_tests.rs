@@ -15,6 +15,7 @@ async fn taking_the_first_note_wakes_reply_discovery_after_launch() {
         &lock,
         crate::team::system_clock(),
         false,
+        |_, _| {},
     );
     let opened = workspace.opened().await.unwrap();
     let home = HomeId::new("initial-note-home").unwrap();

@@ -65,6 +65,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["ended", "starting", "refused", "refused-narrow", "waits"],
     about: "A Chat that ended with a message written: before Send, starting for the message, refused by the backend, and with a queued message that waits on a Resume",
   },
+  "chat-queued-again": {
+    page: "scripts/qa/chat-ended.fixture.html",
+    viewport: { width: 900, height: 620 },
+    scenes: ["unread", "given"],
+    about: "A Chat whose provider ended before it read a message: the message waiting again, and the Chat once it ran it",
+  },
   "chat-next-turn-settings": {
     page: "scripts/qa/chat-next-turn-settings.fixture.html",
     viewport: { width: 900, height: 560 },

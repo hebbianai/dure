@@ -63,6 +63,7 @@ mod successor_prompt;
 pub(crate) use provider_handover::newest_step;
 #[cfg(test)]
 pub(crate) use successor_prompt::inbox_message_ids;
+pub(crate) use successor_prompt::tell_restored_session;
 mod workspace;
 use admission::validate_replay;
 use source_background_work::{

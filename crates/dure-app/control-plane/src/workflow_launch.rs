@@ -1610,10 +1610,17 @@ fn deliver_agent_prompt(
             .unwrap_or_default()
         {
             AgentProviderPromptTargetV1::ProviderEvent => {
-                let delivered = surface.send_or_hold_fresh_agent_prompt_confirmed(
-                    request.handoff.clone(),
-                    PROMPT_DELIVERY_TIMEOUT,
-                );
+                let delivered = match request.start_wait {
+                    Some(start_wait) => surface.send_or_hold_fresh_agent_prompt_within(
+                        request.handoff.clone(),
+                        start_wait,
+                        PROMPT_DELIVERY_TIMEOUT,
+                    ),
+                    None => surface.send_or_hold_fresh_agent_prompt_confirmed(
+                        request.handoff.clone(),
+                        PROMPT_DELIVERY_TIMEOUT,
+                    ),
+                };
                 let _ = surface.detach();
                 return match delivered {
                     Ok(FreshAgentPromptDelivery::Written(receipt)) => Ok(prompt_evidence(&receipt)),
@@ -2177,6 +2184,7 @@ mod prompt_delivery_integration_tests {
                     session,
                     intent: WorkflowPromptDeliveryIntentV1::FreshAgent,
                     handoff: "dure workflow prompt".into(),
+                    start_wait: None,
                 })
                 .await
         });

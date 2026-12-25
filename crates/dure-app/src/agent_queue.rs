@@ -151,7 +151,7 @@ pub fn refused_steer_original_id(client_message_id: &str) -> Option<&str> {
 }
 
 /// What a second ID ends in. The store's queries and the desktop chat
-/// (`agentChatProjection.ts`) write it out.
+/// (`showInputOnce.ts`) write it out.
 const REFUSED_STEER_QUEUE_SUFFIX: &str = "-queued";
 
 /// The common prefix of all resends of one edited Work message.

@@ -27,7 +27,9 @@ pub mod ssh_route;
 pub mod test_support;
 #[cfg(test)]
 mod tests;
+mod transient;
 mod wire;
+pub use transient::{Wiped, WipedBytes, wipe_bytes};
 
 pub use connection::*;
 pub use error::*;

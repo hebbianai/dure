@@ -1775,8 +1775,23 @@ impl TerminalSurfaceAttachment {
         prompt: String,
         timeout: Duration,
     ) -> Result<FreshAgentPromptDelivery, TerminalAgentPromptError> {
+        self.send_or_hold_fresh_agent_prompt_within(prompt, MAX_FRESH_ADMISSION_WAIT, timeout)
+    }
+
+    /// [`Self::send_or_hold_fresh_agent_prompt_confirmed`] for a sender that
+    /// gives the start at most `start_wait` before the Host keeps the prompt,
+    /// and waits for the Host's answer within `timeout` all the same. A
+    /// sender with little time for a start still reads a refusal that way,
+    /// however long the Host takes to give it.
+    pub fn send_or_hold_fresh_agent_prompt_within(
+        &mut self,
+        prompt: String,
+        start_wait: Duration,
+        timeout: Duration,
+    ) -> Result<FreshAgentPromptDelivery, TerminalAgentPromptError> {
         let target = agent_prompt_input_intent::Target::FreshAgent(FreshAgentPromptTarget {});
-        let admission_wait_ms = admission_wait_within(timeout, MAX_FRESH_ADMISSION_WAIT)?;
+        let admission_wait_ms =
+            admission_wait_within(timeout, start_wait.min(MAX_FRESH_ADMISSION_WAIT))?;
         let (terminal_epoch, input, selection) =
             self.send_agent_prompt_intent(prompt, target, admission_wait_ms, true, timeout)?;
         if let Some(input_receipt::Outcome::Refused(refused)) = input.outcome.as_ref() {

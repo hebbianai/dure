@@ -73,9 +73,9 @@ function secretRun({ answer, capabilities = ["team.personal_secret.v1"], run, pl
     platform,
     cwd: run === null ? process.cwd() : "/work/site",
     loadBackend: async () => ({ profile: { id: "local", expected: { capabilities } }, transportOptions: {} }),
-    requestBackend: async (_profile, request) => {
+    requestBackend: async (_profile, request, options) => {
       requests.push(request);
-      return answer(request);
+      return answer(request, options);
     },
     ...(run === null ? {} : {
       run: async (command, options) => {
@@ -118,6 +118,25 @@ describe("dure secret run (#2843)", () => {
     expect(runs).toEqual([{ command: ["npm", "publish"], name: "NPM_TOKEN", value: "tok-3141-marker", cwd: "/work/site" }]);
     expect(requests[1].body).toEqual({ schemaVersion: 1, used: { agent: { agentId: "agent-1" }, ...CARD } });
     expect(output.stderr).not.toContain("tok-3141-marker");
+  });
+
+  it("requests receive cleanup only for the operation that can return a value", async () => {
+    const clear = [];
+    const { call } = secretRun({ answer: (request, options) => {
+      clear.push(options.clearResponse);
+      return { result: request.body.run ? { value: VALUE.toString(), card: CARD } : { used: true } };
+    } });
+    expect(await call(["run", "KEY=publish", "./publish"])).toBe(0);
+    expect(clear).toEqual([true, false]);
+  });
+
+  it("uses a value sent first only with the negotiated capability and exact label", async () => {
+    const capabilities = ["team.personal_secret.v1", "agent_secret.release_once.v1", "agent_secret.send_first.v1"];
+    const { call, requests } = secretRun({ capabilities, answer: () => ({ result: { value: VALUE.toString(), card: CARD } }) });
+    expect(await call(["run", "KEY=deploy key", "./deploy.sh"])).toBe(0);
+    expect(requests).toHaveLength(1);
+    expect(requests[0].requiredCapabilities).toEqual(capabilities);
+    expect(requests[0].body.run.label).toBe("deploy key");
   });
 
   it.each([0, 3, 127])("uses one release without a success receipt on exit %i", async (exit) => {

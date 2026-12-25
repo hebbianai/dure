@@ -289,7 +289,7 @@ const BACKEND_ERROR_KIND: &str = "dure.backend.error";
 const SERVICE_DESCRIPTOR_SCHEMA_VERSION: u16 = 5;
 const CURRENT_SESSION_TARGET_REFERENCE: &str = "orchestration.current-session";
 const HMUX_RUNTIME_KIND_ID: &str = "runtime.hmux";
-const MAX_REQUEST_BYTES: u64 = 256 * 1024;
+const MAX_REQUEST_BYTES: u64 = dure_backend_client::MAX_REQUEST_BYTES as u64;
 const MAX_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_HMUX_OUTPUT_BYTES: usize = 256 * 1024;
 const MAX_HMUX_SESSION_OUTPUT_BYTES: usize = 1024 * 1024;
@@ -503,7 +503,11 @@ impl std::fmt::Debug for BackendRequest {
             .field("schema_version", &self.schema_version)
             .field("api_version", &self.api_version)
             .field("kind", &self.kind)
-            .field("request_id", &self.request_id)
+            .field(
+                "request_id",
+                &(self.operation != phone_hub::personal_secret::OPERATION)
+                    .then_some(&self.request_id),
+            )
             .field("operation", &self.operation)
             .field("expected", &self.expected)
             .field("connection", &self.connection)
@@ -3205,6 +3209,7 @@ async fn deliver_delegate_once_prompt(
         session: session.clone(),
         intent: WorkflowPromptDeliveryIntentV1::FreshAgent,
         handoff,
+        start_wait: None,
     };
     let claimed_at_ms = now_ms()
         .map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?
@@ -5104,6 +5109,67 @@ fn backend_request_response(
     response
 }
 
+/// Only the first request may carry a value. Read it into the guarded
+/// allocation without leaving a copy in the persistent reader. Keep any
+/// following requests on the socket for that reader.
+async fn first_line(stream: &mut UnixStream, line: &mut Vec<u8>) -> io::Result<usize> {
+    let mut peek = dure_backend_client::WipedBytes(vec![0; 8192]);
+    let limit = MAX_REQUEST_BYTES as usize + 1;
+    while line.len() < limit {
+        let size = peek.0.len().min(limit - line.len());
+        let n = stream
+            .async_io(tokio::io::Interest::READABLE, || {
+                // SAFETY: the stream holds the descriptor open, and size fits
+                // the writable slice for the duration of the nonblocking peek.
+                let got = unsafe {
+                    libc::recv(
+                        stream.as_raw_fd(),
+                        peek.0.as_mut_ptr().cast(),
+                        size,
+                        libc::MSG_PEEK | libc::MSG_DONTWAIT,
+                    )
+                };
+                usize::try_from(got).map_err(|_| io::Error::last_os_error())
+            })
+            .await?;
+        if n == 0 {
+            break;
+        }
+        let used = peek.0[..n]
+            .iter()
+            .position(|b| *b == b'\n')
+            .map_or(n, |i| i + 1);
+        let start = line.len();
+        line.resize(start + used, 0);
+        stream.read_exact(&mut line[start..]).await?;
+        if line.ends_with(b"\n") {
+            break;
+        }
+    }
+    Ok(line.len())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn the_first_line_leaves_the_following_request_on_the_stream() {
+    let (mut writer, mut reader) = UnixStream::pair().unwrap();
+    // The first line alone can exceed the socket's send buffer on macOS.
+    let send = async {
+        let line = "x".repeat(8192);
+        writer
+            .write_all(format!("{line}\nnext\n").as_bytes())
+            .await
+            .unwrap();
+        writer.shutdown().await.unwrap();
+    };
+    let mut first = Vec::with_capacity(MAX_REQUEST_BYTES as usize + 1);
+    let ((), received) = tokio::join!(send, first_line(&mut reader, &mut first));
+    assert_eq!(received.unwrap(), 8193);
+    let mut next = String::new();
+    BufReader::new(reader).read_line(&mut next).await.unwrap();
+    assert_eq!(next, "next\n");
+}
+
 async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::Result<()> {
     if peer_uid(&stream)? != unsafe { libc::geteuid() } {
         return Ok(());
@@ -5111,18 +5177,26 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
     // Which process connected, and when it started: an agent's secret goes
     // only to its own session (#2843).
     let peer = phone_hub::personal_secret::peer_of(&stream);
+    use dure_backend_client::{Wiped, WipedBytes};
     let mut reader = BufReader::new(stream);
     let mut persistent = false;
     loop {
-        let mut source = Vec::new();
+        let mut received = WipedBytes(Vec::with_capacity(if persistent {
+            0
+        } else {
+            MAX_REQUEST_BYTES as usize + 1
+        }));
+        let source = &mut received.0;
         let read_timeout = if persistent {
             PERSISTENT_IDLE_TIMEOUT
         } else {
             REQUEST_IO_TIMEOUT
         };
-        let read = {
+        let read = if persistent {
             let mut bounded = (&mut reader).take(MAX_REQUEST_BYTES + 1);
-            timeout(read_timeout, bounded.read_until(b'\n', &mut source)).await
+            timeout(read_timeout, bounded.read_until(b'\n', source)).await
+        } else {
+            timeout(read_timeout, first_line(reader.get_mut(), source)).await
         };
         match read {
             Err(_) | Ok(Ok(0)) => return Ok(()),
@@ -5132,7 +5206,7 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         if source.len() as u64 > MAX_REQUEST_BYTES || !source.ends_with(b"\n") {
             return Ok(());
         }
-        let mut request: BackendRequest = match serde_json::from_slice(&source) {
+        let mut request: BackendRequest = match serde_json::from_slice(source) {
             Ok(request) => request,
             Err(_) => return Ok(()),
         };
@@ -5140,10 +5214,11 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         // when it goes, however the request ends (#2843). It is served once
         // this build advertises it, one request a connection.
         let secret = request.operation == phone_hub::personal_secret::OPERATION;
-        let secret_body = secret.then(|| {
-            phone_hub::personal_secret::wipe_bytes(&mut source);
-            phone_hub::personal_secret::Wiped(std::mem::take(&mut request.body))
-        });
+        if persistent && !secret {
+            received.0.clear();
+        }
+        drop(received);
+        let secret_body = secret.then(|| Wiped::new(std::mem::take(&mut request.body)));
         let serve_secret = secret
             && phone_hub::personal_secret::served()
             && !persistent
@@ -5249,16 +5324,22 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         let should_shutdown =
             request_operation == "backend.shutdown" && response["kind"] == BACKEND_RESPONSE_KIND;
         let mut answered = response;
-        let mut response = serde_json::to_vec(&answered)?;
-        if secret {
-            phone_hub::personal_secret::wipe_json(&mut answered);
-        }
+        let mut guarded;
+        let mut ordinary;
+        let response = if secret {
+            let answer = Wiped::new(std::mem::take(&mut answered));
+            guarded = WipedBytes::encode(&answer.0, dure_backend_client::MAX_RESPONSE_BYTES)?;
+            &mut guarded.0
+        } else {
+            ordinary = serde_json::to_vec(&answered)?;
+            &mut ordinary
+        };
         if request_persistent {
             response.push(b'\n');
         }
         let stream = reader.get_mut();
         let written = timeout(REQUEST_IO_TIMEOUT, async {
-            stream.write_all(&response).await?;
+            stream.write_all(response).await?;
             if request_persistent {
                 stream.flush().await
             } else {
@@ -5266,9 +5347,6 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
             }
         })
         .await;
-        if secret {
-            phone_hub::personal_secret::wipe_bytes(&mut response);
-        }
         written
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "backend response timed out"))??;
         if should_shutdown {

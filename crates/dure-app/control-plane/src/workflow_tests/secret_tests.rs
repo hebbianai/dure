@@ -362,7 +362,10 @@ async fn a_refused_record_write_delivers_nothing_and_drops_the_claim() {
         .unwrap()
         .unwrap();
     // A prior commit makes the conditional write fail.
-    opened.use_secret(request.message, NOW_MS).await.unwrap();
+    opened
+        .use_secret(request.message, NOW_MS, None)
+        .await
+        .unwrap();
     later(&state, 1);
     let failed = secret(&state, Some(300), lead_run()).await;
     assert!(failed.is_err());
@@ -1206,3 +1209,5 @@ async fn secret_alert_reply_is_refused_without_writing_its_words() {
         matches!(reply, PersonalOutcome::Result(result) if result["reply"]["reply"] == "posted")
     );
 }
+
+mod offers;

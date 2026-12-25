@@ -140,7 +140,7 @@ export function TeamTimeline({
 		void actions.showEarlier(conversation).then((outcome) => {
 			if (!current) return;
 			if (outcome.taken && outcome.came) setPagesRead((pages) => pages + 1);
-			else end(t(outcome.taken ? "team.message.notHere" : noticeKey(outcome.notice.reason)));
+			else end(t(outcome.taken ? "team.message.notHere" : noticeKey(outcome.notice.reason, outcome.notice.profile)));
 		});
 		return () => {
 			current = false;
@@ -161,7 +161,7 @@ export function TeamTimeline({
 		void actions.showEarlier(conversation).then((outcome) => {
 			clearTimeout(slow);
 			setReadingEarlier(false);
-			if (!outcome.taken) showToast(t(noticeKey(outcome.notice.reason)));
+			if (!outcome.taken) showToast(t(noticeKey(outcome.notice.reason, outcome.notice.profile)));
 		});
 		// Away from the start before then: nothing is said of it.
 		return () => clearTimeout(slow);

@@ -40,6 +40,15 @@ fn enabled_in_build(capability: &str) -> bool {
 const BODY_CAPABILITIES: &[BodyCapability] = &[
     BodyCapability {
         operations: &["team.personal_secret"],
+        applies: |body| {
+            ["preview", "sendFirst", "offer"]
+                .iter()
+                .any(|key| body.get(*key).is_some())
+        },
+        capability: "agent_secret.send_first.v1",
+    },
+    BodyCapability {
+        operations: &["team.personal_secret"],
         applies: |body| body.pointer("/held/seq").is_some(),
         capability: "agent_secret.release_once.v1",
     },
@@ -398,6 +407,12 @@ mod tests {
     #[test]
     fn only_the_single_card_read_requires_release_once() {
         let operation = "team.personal_secret";
+        for key in ["preview", "sendFirst", "offer"] {
+            assert_eq!(
+                super::operation_body_capability(operation, &serde_json::json!({(key):{}})),
+                Some("agent_secret.send_first.v1")
+            );
+        }
         let mut body = serde_json::json!({"held": {"conversation": "dm"}});
         assert_eq!(
             super::operation_body_capability(operation, &body),
@@ -570,6 +585,7 @@ mod tests {
         for capability in [
             super::ONLY_HERE,
             "agent_secret.release_once.v1",
+            "agent_secret.send_first.v1",
             super::CLOUD,
             super::CLOUD_ENVIRONMENTS,
             super::REMOTE_CLOUD,

@@ -1476,3 +1476,24 @@ async fn bounded_line_rejects_eof_without_a_frame() {
     let error = read_bounded_line(&mut reader).await.unwrap_err();
     assert_eq!(error.code, "backend_transport_eof");
 }
+
+#[test]
+fn a_single_request_has_the_same_envelope_without_persistence_and_never_grows_past_the_bound() {
+    let selected = ssh_selected(ProfileEndpoint::Tcp {
+        host: "127.0.0.1".into(),
+        port: 4681,
+    });
+    let operation = SERVED_ALONE[0];
+    let body = json!({"schemaVersion":1,"preview":{"agentId":"worker","conversation":"dm"}});
+    let request = serialize_request_alone(&selected, "one", operation, &body, &[]).unwrap();
+    assert!(request.0.ends_with(b"\n"));
+    let mut regular: Value = serde_json::from_slice(
+        &serialize_request(&selected, "one", operation, &body, &[], None).unwrap(),
+    )
+    .unwrap();
+    regular.as_object_mut().unwrap().remove("connection");
+    assert!(serde_json::from_slice::<Value>(&request.0).unwrap() == regular);
+    assert!(regular["body"] == body);
+    let large = json!({"value":"x".repeat(MAX_REQUEST_BYTES)});
+    assert!(serialize_request_alone(&selected, "two", operation, &large, &[]).is_err());
+}

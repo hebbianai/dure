@@ -288,8 +288,9 @@ function TimelineRow({
 				/>
 			);
 		case "queued_input":
-			// One whose text is known waits after the conversation
-			// (`splitWaitingInputs`); a Chat session's queue is the composer's.
+			// The projection makes no block of one. One whose text is known
+			// waits after the conversation (`splitWaitingInputs`); a Chat
+			// session's queue is the composer's.
 			return null;
 		case "pending_answer":
 			return <AnsweredRequestRow body={body} />;
@@ -336,6 +337,13 @@ function TimelineRow({
 			) : null;
 		}
 		case "lifecycle": {
+			// Nothing here needs the person: the message shows where it waits
+			// or runs, below this row.
+			if (projected.queuedAgain) {
+				return (
+					<CenteredNotice>{t("agents.chat.messageQueuedAgain")}</CenteredNotice>
+				);
+			}
 			const lifecycle = presentLifecycleRow(body.state, body.detail);
 			if (lifecycle.kind === "hidden") return null;
 			// A shared reason token reads as words; anything else stays verbatim
@@ -632,12 +640,14 @@ export const TranscriptContents = memo(function TranscriptContents({
 		);
 	}
 	items.push(...history);
-	// Hooks that don't run are no conversation yet.
-	const untouched = transcript.every(
-		(block) =>
-			block.kind === "row" &&
-			block.row.timeline.item.body.type === "provider_evidence",
-	);
+	// Hooks that don't run are no conversation yet; a message that waits is.
+	const untouched =
+		!page.queuedInputs?.inputs.length &&
+		transcript.every(
+			(block) =>
+				block.kind === "row" &&
+				block.row.timeline.item.body.type === "provider_evidence",
+		);
 	if (untouched && page.liveText.length === 0) {
 		items.push({
 			key: "empty",

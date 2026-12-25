@@ -1,9 +1,10 @@
 #![cfg(unix)]
 
 use hmux_client::{
-    ExactDiscoveryWorker, ExactSessionProbeResult, LocalSessionCatalog, SessionHealth,
-    SessionSelector, inspect_local_sessions_exact_isolated,
-    inspect_local_sessions_exact_isolated_default,
+    ExactDiscoveryWorker, ExactSessionProbeResult, LocalSessionCatalog, ManagedCreateRequest,
+    ManagedSessionCreator, ManagedSessionStopper, ManagedStopRequest, PermissionMode,
+    ProviderConversationIdentitySeed, SessionHealth, SessionSelector,
+    inspect_local_sessions_exact_isolated, inspect_local_sessions_exact_isolated_default,
 };
 use hmux_host::local_discovery::{
     ClaimLinkage, DiscoveryKey, DiscoveryRoot, HostLifetimeIdentity, LocalEndpoint,
@@ -15,6 +16,7 @@ use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Arc, Barrier, mpsc};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
@@ -309,6 +311,122 @@ fn streaming_helper_preserves_fast_siblings_when_one_target_stalls() {
         assert!(
             matches!(result, ExactSessionProbeResult::NotFound(_)),
             "fast missing sibling should not be discarded by the stalled target, got {result:?}"
+        );
+    }
+}
+
+/// A live managed Host whose launch named its provider conversation.
+struct ManagedConversation {
+    state: TempDir,
+    runtime: PathBuf,
+}
+
+impl ManagedConversation {
+    const SESSION: &'static str = "probed-conversation";
+    const WORKSPACE: &'static str = "workspace-1";
+    const CONVERSATION: &'static str = "conversation-1";
+
+    fn start() -> Self {
+        let runtime = hmux_executable()
+            .with_file_name(format!("hmux-runtime{}", std::env::consts::EXE_SUFFIX));
+        assert!(runtime.is_file(), "missing {}", runtime.display());
+        let fixture = Self {
+            state: TempDir::new().unwrap(),
+            runtime,
+        };
+        ManagedSessionCreator::new(&fixture.runtime)
+            .with_discovery_root(fixture.discovery_root())
+            .create(
+                ManagedCreateRequest::new(
+                    "probe-create",
+                    Self::SESSION,
+                    Self::WORKSPACE,
+                    "claude",
+                    PermissionMode::Default,
+                    fixture.state.path().canonicalize().unwrap(),
+                    vec!["/bin/sh".into(), "-c".into(), "sleep 60".into()],
+                    24,
+                    80,
+                )
+                .unwrap()
+                .with_conversation_identity(
+                    ProviderConversationIdentitySeed::new("claude", Self::CONVERSATION).unwrap(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        fixture
+    }
+
+    fn discovery_root(&self) -> PathBuf {
+        self.state.path().join("discovery")
+    }
+
+    /// What `hmux session probe-batch` prints for these sessions.
+    fn probe_batch(&self, sessions: &[&str], arguments: &[&str]) -> serde_json::Value {
+        let targets = sessions
+            .iter()
+            .map(|session| serde_json::json!({ "sessionId": session, "workspaceId": Self::WORKSPACE }))
+            .collect::<Vec<_>>();
+        let output = Command::new(hmux_executable())
+            .arg("--discovery-root")
+            .arg(self.discovery_root())
+            .args([
+                "--json",
+                "session",
+                "probe-batch",
+                "--probe-budget-ms",
+                "5000",
+            ])
+            .arg("--targets-json")
+            .arg(serde_json::Value::Array(targets).to_string())
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "probe-batch failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+}
+
+impl Drop for ManagedConversation {
+    fn drop(&mut self) {
+        let _ = ManagedSessionStopper::new(&self.runtime, self.state.path())
+            .with_discovery_root(self.discovery_root())
+            .stop(ManagedStopRequest::new("probe-stop", Self::SESSION, Self::WORKSPACE).unwrap());
+    }
+}
+
+/// One target goes to the helper as a single lookup and several as a
+/// streaming batch, so both have to carry the conversation.
+#[test]
+fn probe_batch_names_the_provider_conversation_its_host_reports_when_asked() {
+    let fixture = ManagedConversation::start();
+    for sessions in [
+        &[ManagedConversation::SESSION][..],
+        &[ManagedConversation::SESSION, "missing-session"][..],
+    ] {
+        let asked = fixture.probe_batch(sessions, &["--include-provider-conversation-identity"]);
+        let probed = &asked["results"][0];
+        assert_eq!(probed["status"], "healthy", "{asked}");
+        let identity = &probed["providerConversationIdentity"];
+        assert_eq!(
+            identity["conversation_id"],
+            ManagedConversation::CONVERSATION,
+            "{asked}"
+        );
+        assert_eq!(identity["terminal_epoch"], probed["terminalEpoch"]);
+
+        let unasked = fixture.probe_batch(sessions, &["--include-runtime-state"]);
+        assert_eq!(unasked["results"][0]["status"], "healthy", "{unasked}");
+        assert!(
+            unasked["results"][0]
+                .get("providerConversationIdentity")
+                .is_none(),
+            "{unasked}"
         );
     }
 }

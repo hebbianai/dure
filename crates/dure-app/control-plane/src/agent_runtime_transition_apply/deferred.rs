@@ -424,23 +424,84 @@ pub(crate) async fn wake_for_queued_input(
     {
         return Ok((transition, None));
     }
-    // One wake for each sleep: a retry after a lost answer replays it.
-    let (wake_operation_id, _) = runtime_operation_identity(
-        b"dure-agent-runtime-queued-input-wake/v1\0",
-        &[
-            transition.intent.operation_id.as_str().as_bytes(),
-            &transition.journal_revision.to_be_bytes(),
-        ],
-    )?;
-    let (AgentRuntimeTransitionEffectAuthorizationV1::Authorized(woken)
-    | AgentRuntimeTransitionEffectAuthorizationV1::Replayed(woken)) = authorize_wake_locked(
+    let woken = wake_once(
         state,
         &transition,
-        transition.journal_revision,
-        wake_operation_id,
+        b"dure-agent-runtime-queued-input-wake/v1\0",
     )
     .await?;
     Ok((woken, Some(AgentStartCauseV1::Message)))
+}
+
+/// Wakes a terminal Agent that hibernated, where it stopped, for the prompt
+/// its schedule keeps for it (#3508). A terminal has no queue whose input
+/// wakes it, as a Chat's does ([`wake_for_queued_input`]), so the schedule
+/// wakes it as `wake` does when a person opens the Agent, and is what started
+/// it. Runtime recovery finishes a start that breaks off here. The schedule
+/// hands its prompt on once the Agent runs. Only a runtime that hibernated
+/// while it ran is woken: an Agent that was ended stays its person's to start
+/// (#3249), and nothing is asked of one that runs, is changing runtime or
+/// needs repair. One whose provider takes no typed prompt before its first
+/// turn sleeps on, since it would be started for nothing. An Agent another
+/// operation holds is left to it: the schedule asks again at its next tick.
+pub(crate) async fn wake_for_scheduled_prompt(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+) -> Result<(), crate::BackendDispatchError> {
+    let Some(_guard) = state.agent_operations.try_acquire(agent_id) else {
+        return Ok(());
+    };
+    if !state.is_mutation_authority() {
+        return Err("recovering: backend authority is switching generations".into());
+    }
+    let crate::agent_runtime_projection::AgentRuntimeObservedV1::Transitioning {
+        transition,
+        source_close: None,
+    } = crate::agent_runtime_projection::read_locked(state, agent_id).await?
+    else {
+        return Ok(());
+    };
+    let in_a_terminal = matches!(
+        transition.intent.source_authority,
+        AgentRuntimeBindingAuthorityV1::NativeCli { .. }
+    );
+    let prompted_at_start = crate::interaction_wake::reaches_a_fresh_process(
+        transition.intent.target_provider_id().as_str(),
+    );
+    if !transition.is_dormant() || !in_a_terminal || !prompted_at_start {
+        return Ok(());
+    }
+    let woken = wake_once(
+        state,
+        &transition,
+        b"dure-agent-runtime-scheduled-prompt-wake/v1\0",
+    )
+    .await?;
+    state.agent_runtime_recovery_wake.notify_one();
+    let start = || drive_locked(state, woken, Some(AgentStartCauseV1::Schedule));
+    drive_outcome(crate::boxed_operation(start).await?)?;
+    Ok(())
+}
+
+/// Records in `asleep`'s journal the wake `cause` asks for, and answers the
+/// journal as that wake leaves it. The wake is named after the sleep, which
+/// is the journal at this revision, so a cause asks for it once.
+async fn wake_once(
+    state: &ServiceState,
+    asleep: &AgentRuntimeTransitionRecordV1,
+    cause: &[u8],
+) -> Result<AgentRuntimeTransitionRecordV1, crate::BackendDispatchError> {
+    let (wake_operation_id, _) = runtime_operation_identity(
+        cause,
+        &[
+            asleep.intent.operation_id.as_str().as_bytes(),
+            &asleep.journal_revision.to_be_bytes(),
+        ],
+    )?;
+    let (AgentRuntimeTransitionEffectAuthorizationV1::Authorized(woken)
+    | AgentRuntimeTransitionEffectAuthorizationV1::Replayed(woken)) =
+        authorize_wake_locked(state, asleep, asleep.journal_revision, wake_operation_id).await?;
+    Ok(woken)
 }
 
 /// Records in `current`'s journal, at `expected_journal_revision`, that
