@@ -112,7 +112,7 @@ import { appendFileSync } from 'node:fs';
 const args = process.argv.slice(2);
 appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
 const say = (value) => console.log(JSON.stringify(value));
-if (args.includes('capabilities')) say({ schemaVersion: 1, capabilities: ['semantic_key_input_v1', 'bounded_session_catalog_v1'] });
+if (args.includes('capabilities')) say({ schemaVersion: 1, capabilities: ['semantic_key_input_v1', 'bounded_session_catalog_query_v1'] });
 else if (args.includes('list')) say({ schemaVersion: 1, complete: true, prioritizedItems: 0,
   sessions: [${JSON.stringify(row)}], truncation: { items: false, omittedCount: 0 } });
 else if (args.includes('show')) {
@@ -127,7 +127,7 @@ else if (args.includes('show')) {
     vi.spyOn(process.stderr, "write").mockReturnValue(true);
     await runSendKeysCommand([target, "Escape", "--json"], { loadRegistry: () => registry, hmuxCommand: () => hmux, channel: "stable",
       resolveBackend: async () => f.backend, requestBackend: f.requestBackend });
-    const inputs = readFileSync(calls, "utf8").trim().split("\n").map((line) => JSON.parse(line))
+    const inputs = readFileSync(calls, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line))
       .filter((args) => args.includes("command-input"));
     return { report: JSON.parse(printed), inputs };
   }
@@ -135,7 +135,7 @@ else if (args.includes('show')) {
   it.each([["name", "worker"], ["Agent ID", LIVE], ["short Agent ID", "78cc9aa4"], ["short Session ID", "a2ef7206"],
     ["Session ID", MOVED.sessionId]])("reaches the moved Agent by its %s, without --workspace", async (_case, target) => {
     const { report, inputs } = await sendKeys(target);
-    expect(report).toMatchObject({ ok: true, target: MOVED });
+    expect(report, JSON.stringify(report)).toMatchObject({ ok: true, target: MOVED });
     expect(inputs).toHaveLength(1);
     expect(inputs[0]).toEqual(expect.arrayContaining(["--target", MOVED.sessionId, "--workspace", MOVED.workspaceId, "--key", "Escape"]));
   });
