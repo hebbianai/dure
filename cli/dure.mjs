@@ -216,11 +216,11 @@ function groupSubcommand(group, args, runs, literalStart) {
  * projects share means the calling Agent's own; one several running Agents
  * still share selects none, and the refusal lists each with its runtime state
  * and the `dure <command>` that selects only it. */
-async function callerScopedAgent(reg, query, command) {
+async function callerScopedAgent(reg, query, command, options) {
   if (matchingAgents(reg, query).length === 0) return undefined;
   const { ambiguousSelectionText, chooseLiveAgent } = await import("./lib/run-agent-selection.mjs");
   const { agent, error } = await chooseLiveAgent({ selector: query, registry: reg,
-    callerSessionId: process.env.HMUX_SESSION_ID, retry: (agentId) => [command, agentId] });
+    callerSessionId: process.env.HMUX_SESSION_ID, retry: (agentId) => [command, agentId], ...options });
   if (error) fail(ambiguousSelectionText(error));
   return agent;
 }
@@ -228,9 +228,7 @@ async function callerScopedAgent(reg, query, command) {
 /** The one registered Agent a name selects for `dure <command>`. */
 async function resolve(reg, query, command) {
   if (!query) fail("An agent name is required.");
-  // One that doesn't run keeps its logs, whatever else has its name.
-  const agent = await callerScopedAgent(reg, query, command) ??
-    matchingAgents(reg, query, { callerSessionId: process.env.HMUX_SESSION_ID })[0];
+  const agent = await callerScopedAgent(reg, query, command, { listedOnly: true });
   if (!agent)
     fail(
       `Agent '${query}' was not found in channel '${APP_CHANNEL}'. List agents with: ${CLI_COMMAND} ls. ` +
@@ -241,9 +239,11 @@ async function resolve(reg, query, command) {
 
 /** The registered Agent a name selects, or the query itself as an exact
  * Session ID. */
-async function resolveReadTarget(reg, query) {
+async function resolveReadTarget(reg, query, opts) {
   if (!query) fail("An Agent name or Hmux session identity is required.");
-  return await callerScopedAgent(reg, query, "read") ?? query;
+  // The app's list can answer alone, so a busy backend doesn't hold it up.
+  const { readRequest } = await import("./lib/read-command.mjs");
+  return await callerScopedAgent(reg, query, "read", { requestBackend: readRequest(opts, { deadlineMs: 5_000 }) }) ?? query;
 }
 
 function run(argv, { capture = false, timeoutMs } = {}) {
@@ -1138,6 +1138,15 @@ async function findAgentSessionSuccessor(agent) {
   });
 }
 
+/** The Session `query` names without its workspace, whole or by the beginning
+ * `dure ls` shows; without a `workspaceId` when it is not in the list. */
+async function sessionAlone(query, registry, { backend, signal }) {
+  const { error, ...session } = await wholeSessionPair({ sessionId: query, alone: true, registry,
+    list: (keep) => sessionCensus(keep, { backend, signal }) });
+  if (error) throw new Error(error.message);
+  return session;
+}
+
 async function cmdRead(query, opts) {
   if (opts.json && opts.follow) fail("--json cannot be combined with --follow. Request a one-shot JSON snapshot instead.");
   const backendRequested =
@@ -1149,6 +1158,10 @@ async function cmdRead(query, opts) {
     const backend = await backendProfileQueryContext(opts);
     readLabel = query;
     readScreen = unlistedReader({ query, opts, backend, loadRegistry: loadClientProjection,
+      findSession: async (signal) => {
+        const session = await sessionAlone(query, loadClientProjection(), { backend, signal });
+        return session.workspaceId ? session : null;
+      },
       readSession: ({ sessionId, workspaceId }) => backendScreenReader(backend, sessionId, { ...opts, workspace: workspaceId }) });
   } else if (backendRequested) {
     const sessionId = query;
@@ -1162,7 +1175,7 @@ async function cmdRead(query, opts) {
     readScreen = backendScreenReader(await backendProfileQueryContext(opts), sessionId, opts);
   } else {
     const reg = loadRegistryOptional() ?? { agents: [] };
-    const target = await resolveReadTarget(reg, query);
+    const target = await resolveReadTarget(reg, query, opts);
     readLabel = target;
     if (target.interactionProfile?.kind === "structured_protocol") {
       if (opts.workspace && opts.workspace !== target.runtimeBinding?.workspaceId) {
@@ -1190,18 +1203,13 @@ async function cmdRead(query, opts) {
       // always stays on the fast screen path.
       if (typeof target === "string" && !opts.workspace) {
         const { unlistedReader } = await import("./lib/read-command.mjs");
-        // A Session as `dure ls` shows it, by its beginning, or its whole ID.
-        const exactSession = async (signal) => {
-          const pair = await wholeSessionPair({ sessionId: query, alone: true, registry: reg, list: sessionCensus });
-          if (pair.error) throw new Error(pair.error.message);
-          readLabel = pair.sessionId;
-          return capture(reg, pair.sessionId, opts.lines, signal, { ...opts, workspace: pair.workspaceId });
-        };
         readScreen = unlistedReader({ query, opts, backend: await backendProfileQueryContext(opts),
-          loadRegistry: loadClientProjection, mayBeSession: true,
-          readSession: (session) => session
-            ? (signal) => capture(reg, session.sessionId, opts.lines, signal, { ...opts, workspace: session.workspaceId })
-            : exactSession });
+          loadRegistry: loadClientProjection,
+          findSession: (signal) => sessionAlone(query, reg, { signal }),
+          readSession: ({ sessionId, workspaceId }) => {
+            readLabel = sessionId;
+            return (signal) => capture(reg, sessionId, opts.lines, signal, { ...opts, workspace: workspaceId });
+          } });
       }
     }
   }

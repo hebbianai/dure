@@ -19,7 +19,7 @@ export async function locateAgent({ selector, retry, backend, requestBackend, re
   const here = { state: registry?.state, clientPresentation: registry?.clientPresentation,
     agents: (registry?.agents ?? []).filter((listed) => agentMayRunOn(listed, backend)) };
   const choice = await chooseLiveAgent({ selector, registry: here, callerSessionId: environment.HMUX_SESSION_ID, retry,
-    backendOf: () => backend, requestBackend });
+    reaches: () => true, backendOf: () => backend, requestBackend });
   if (choice.error) return { error: choice.error };
   const { run, agent = run, error, ...resolved } = await resolveRunAgent({ selector: choice.agent?.id ?? selector, retry,
     registry: choice.agent ? here : { ...here, agents: [] }, workspaceId, ...scope, live: { environment } });

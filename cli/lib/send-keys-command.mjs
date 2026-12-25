@@ -204,7 +204,7 @@ async function unlistedSession(name, keys, { registry, requestBackend = performB
     return error ? { failure: failure("target_not_unique", error.message) } : { session, notAgent };
   };
   const generated = idBeginning(name);
-  if (generated && !shortForm(name) && !["agent-", "spawn-"].includes(generated.kind)) return { session: { sessionId: name } };
+  if (generated && !shortForm(name) && !/^(agent|spawn)-/u.test(generated.kind)) return { session: { sessionId: name } };
   const backend = await resolveBackend(name);
   if (!backend?.profile || backend.error) return asSession();
   const { agent, observation, session, error } = await locateAgent({ selector: name, backend, requestBackend,

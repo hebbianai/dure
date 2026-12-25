@@ -286,8 +286,9 @@ function listedWord(agent, selector) {
 
 /** The listed `agents` of one backend and the other Agents its Run records
  * have by `word`, placed, with `listed` on the first. Without a word that can
- * be a handle, or where the records can't be read (`unread`), only the listed. */
-async function liveCandidates(agents, word, scope) {
+ * be a handle, or where the records can't be read (`unread`), only the listed.
+ * One that stands `alone` has nothing to be weighed with, and isn't inspected. */
+async function liveCandidates(agents, word, scope, alone) {
   let runs = [];
   let unread = false;
   if (word && isDureDomainIdV1(word)) {
@@ -298,6 +299,7 @@ async function liveCandidates(agents, word, scope) {
   const entries = [...agents.map((agent) => ({ ...runs.find((entry) => entry.agentId === agent.id), ...agent,
     agentId: agent.id, givenName: agentDisplayName(agent), projectId: undefined, listed: agent })),
   ...runs.filter((entry) => !agents.some((agent) => agent.id === entry.agentId))];
+  if (alone && entries.length === 1) return { unread, placed: [{ entry: entries[0] }] };
   const placed = (await placeRuns(entries, runtimeReader(scope))).map((run) => {
     // The app itself runs a listed Agent its backend has no runtime for.
     const { sessionId, workspaceId } = run.entry.listed?.runtimeBinding ?? {};
@@ -311,41 +313,49 @@ async function liveCandidates(agents, word, scope) {
 /** The Agent of the app's list a `selector` means for a command that needs a
  * running one, weighed with the other Agents of that name its backend has:
  * `{ agent }`; `{}` when the list has none, or only ones that don't run while
- * this computer's backend runs another; or `{ error }`. Several that run are
+ * a backend where the command `reaches` unlisted Agents runs another (for
+ * project/name, one of the same project); or `{ error }`. Several that run are
  * refused, naming only those, except that a listed one wins over an unlisted
- * one of another project. What can't be read may run: it stands against no
- * listed Agent shown running, or with `strict`, for what can't be taken back,
- * nothing is chosen. When none runs, the list decides. */
-export async function chooseLiveAgent({ selector, registry, callerSessionId, retry, strict = false,
+ * one of another project. A listed one that can't be read may run, so it
+ * counts as one that does; an unlisted one stands against no listed one, or
+ * with `strict`, for what can't be taken back, nothing is chosen. When none
+ * runs, the list decides, as it always does with `listedOnly`, for a command
+ * that takes no other Agent. */
+export async function chooseLiveAgent({ selector, registry, callerSessionId, retry, strict = false, listedOnly = false,
+  reaches = (backend) => backend.profile.transport?.kind !== "ssh",
   backendOf = listedAgentBackend, requestBackend = performBackendProfileRequest }) {
   const agents = matchingAgents(registry, selector, { callerSessionId });
   if (agents.length === 0) return {};
-  if (agents.length === 1 && [agents[0].id, agents[0].sessionId].includes(selector)) return { agent: agents[0] };
-  const word = listedWord(agents[0], selector);
+  const word = listedOnly || [agents[0].id, agents[0].sessionId].includes(selector) ? null : listedWord(agents[0], selector);
+  const alone = agents.length === 1;
+  if (alone && !word) return { agent: agents[0] };
   const groups = new Map();
+  const unplaced = [];
   let unread = false;
   for (const agent of agents) {
     const backend = await Promise.resolve(backendOf(agent)).catch(() => null);
-    if (!backend?.profile || backend.error || !agentMayRunOn(agent, backend)) unread = true;
-    else groups.set(backend.profile.id, { backend, here: [...groups.get(backend.profile.id)?.here ?? [], agent] });
+    if (!backend?.profile || backend.error || !agentMayRunOn(agent, backend)) {
+      unread = true;
+      unplaced.push({ entry: { ...agent, agentId: agent.id, givenName: agentDisplayName(agent), projectId: undefined, listed: agent },
+        state: runtimeStateLabel() });
+    } else groups.set(backend.profile.id, { backend, here: [...groups.get(backend.profile.id)?.here ?? [], agent] });
   }
   const pools = await Promise.all([...groups.values()].map(async ({ backend, here }) =>
-    ({ backend, ...await liveCandidates(here, word, { backend, requestBackend }) })));
+    ({ backend, ...await liveCandidates(here, word, { backend, requestBackend }, alone) })));
   unread ||= pools.some((pool) => pool.unread);
-  if (strict && unread && word && agents.length === 1) return { error: uncheckedName(agents[0], word, retry) };
-  const placed = pools.flatMap(({ backend, placed: runs }) => runs.map((run) => ({ ...run, backend })));
+  if (strict && unread && alone) return { error: uncheckedName(agents[0], word, retry) };
+  const placed = [...pools.flatMap(({ backend, placed: runs }) => runs.map((run) => ({ ...run, backend }))), ...unplaced];
   if (placed.some(({ entry }) => !entry.listed && [entry.agentId, entry.operationId].includes(selector))) return {};
   const mayRun = placed.filter((run) => !run.observation || (run.own ? !run.silent : runsNow(run)));
   const listed = mayRun.filter(({ entry }) => entry.listed);
   const others = mayRun.filter(({ entry }) => !entry.listed);
-  if (listed.length === 0) {
-    const local = others.some(({ backend, observation }) => observation && backend.profile.transport?.kind !== "ssh");
-    if (local) return {};
-  }
   const chosen = listed.length ? listed : placed.filter(({ entry }) => entry.listed);
+  const sameProject = (run) => chosen.some(({ projectId }) => projectId && projectId === run.projectId);
+  if (listed.length === 0 && others.some((run) => run.observation && reaches(run.backend) &&
+    (word === selector || sameProject(run)))) return {};
   const elsewhere = (run) => run.projectId && chosen.every(({ projectId }) => projectId && projectId !== run.projectId);
   const clashes = (run) => severalMeanings([...chosen, run].map(({ entry }) => entry), word ?? "", calledNow);
-  const beside = (run) => (run.observation ? chosen.some(({ projectId }) => projectId && projectId === run.projectId) : strict);
+  const beside = (run) => (run.observation ? sameProject(run) : strict);
   const rivals = listed.length === 0 ? [] : others.filter((run) =>
     (clashes(run) ? !(word !== selector && elsewhere(run)) : beside(run)));
   if (rivals.length > 0) {

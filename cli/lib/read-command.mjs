@@ -1,8 +1,10 @@
 import { collectBackendAgentTranscript, formatBackendAgentTranscript } from "./agent-transcript-command.mjs";
 import { locateAgent } from "./agent-current-session.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { agentRuntimeChatBinding } from "./contracts/agent-runtime.mjs";
 import { ambiguousSelectionText } from "./run-agent-selection.mjs";
 import { SessionCaptureError } from "./local-session-read.mjs";
+import { idBeginning } from "./short-id.mjs";
 import { collectSessionRead, formatSessionRead, sessionReadExitCode } from "./session-read.mjs";
 
 export const READ_HELP = `dure read — observe a terminal screen or Chat conversation
@@ -65,27 +67,44 @@ export function conversationReader({ query, agent, opts, backend, loadRegistry }
   };
 }
 
+/** `requestBackend` within a read's own deadline, else `deadlineMs` when
+ * given, and until `signal`. */
+export const readRequest = (opts, { signal, deadlineMs, requestBackend = performBackendProfileRequest } = {}) => {
+  const limit = opts.deadlineMs === undefined ? deadlineMs : Number(opts.deadlineMs);
+  return (profile, request, options) => requestBackend(profile, request,
+    { ...options, ...(limit === undefined ? {} : { deadlineMs: limit }), ...(signal ? { signal } : {}) });
+};
+
 /** Read and follow what `query` names where the app's list has no running
  * Agent of that name: the Agent its backend finds by it (locateAgent), a
  * terminal through `readSession(session)` in the Session it runs in now, a
- * Chat agent through its conversation. Anything else is an exact Session,
- * which `readSession()` reads, when `mayBeSession`. It is resolved once, so a
- * later Run with the same name cannot take over a follow, within the read's
- * own deadline and until it is interrupted. */
-export function unlistedReader({ query, opts, backend, loadRegistry, readSession, mayBeSession = false,
-  requestBackend = performBackendProfileRequest }) {
+ * Chat agent through its conversation. What names no Agent may name a Session,
+ * and so may an ID whose Agent the backend can't tell or shows in no Session
+ * for now: `findSession(signal)` gives that Session, or null. It is resolved
+ * once, so nothing named the same later takes over a follow. */
+export function unlistedReader({ query, opts, backend, loadRegistry, readSession, findSession, requestBackend }) {
   const choose = async (signal) => {
-    const deadline = opts.deadlineMs === undefined ? {} : { deadlineMs: Number(opts.deadlineMs) };
-    if (mayBeSession && (backend.error || !backend.profile?.expected?.capabilities?.includes("agent_spawn.list"))) return readSession();
-    if (backend.error) throw backend.error;
-    const { agent, session, error } = await locateAgent({ selector: query, backend, registry: loadRegistry(),
-      requestBackend: (profile, request, options) => requestBackend(profile, request, { ...options, ...deadline, signal }),
-      retry: (agentId) => ["read", agentId, ...(opts.backendSpecified ? ["--backend", backend.profile.id] : [])] });
-    if (mayBeSession && error?.code === "run_not_found") return readSession();
+    const asSession = async () => {
+      const session = await findSession(signal);
+      return session && readSession(session);
+    };
+    const lists = !backend.error && backend.profile?.expected?.capabilities?.includes("agent_spawn.list");
+    const { agent, observation, session, error } = lists
+      ? await locateAgent({ selector: query, backend, registry: loadRegistry(),
+        requestBackend: readRequest(opts, { signal, requestBackend }),
+        retry: (agentId) => ["read", agentId, ...(opts.backendSpecified ? ["--backend", backend.profile.id] : [])],
+      }).catch((failed) => ({ error: failed }))
+      : { error: backend.error ?? { code: "run_not_found", message: `No Agent or Session named ${query} was found.` } };
+    if (session) return readSession(session);
+    signal?.throwIfAborted?.();
+    const mayBeSession = error ? !error.candidates && (!lists || error.code === "run_not_found" || idBeginning(query))
+      : !agentRuntimeChatBinding(observation) && idBeginning(query);
+    const found = mayBeSession ? await asSession() : null;
+    if (found) return found;
     if (error) {
       throw Object.assign(new Error(error.candidates ? ambiguousSelectionText(error) : error.message ?? error.code), { code: error.code });
     }
-    return session ? readSession(session) : conversationReader({ agent: { id: agent.agentId }, opts, backend });
+    return conversationReader({ agent: { id: agent.agentId }, opts, backend });
   };
   let read;
   return async (signal) => {

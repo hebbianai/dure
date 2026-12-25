@@ -37,9 +37,9 @@ afterEach(() => {
 
 describe("dure read of an Agent the app's list does not have", () => {
   const read = async (query, f, options = {}) => {
-    const readSession = vi.fn((session) => async () => ({ text: session ? `screen of ${session.sessionId}` : "exact", notice: "" }));
+    const readSession = vi.fn((session) => async () => ({ text: `screen of ${session.sessionId}`, notice: "" }));
     const reader = unlistedReader({ query, opts: { lines: 20 }, backend: f.backend, requestBackend: f.requestBackend,
-      loadRegistry: () => ({ state: "absent", agents: [] }), readSession, mayBeSession: true, ...options });
+      loadRegistry: () => ({ state: "absent", agents: [] }), readSession, findSession: async () => null, ...options });
     return { first: await reader(), reader, readSession };
   };
 
@@ -52,14 +52,34 @@ describe("dure read of an Agent the app's list does not have", () => {
       expect(readSession).toHaveBeenCalledTimes(1);
     });
 
-  it("reads what names no Agent as an exact Session, and refuses it where only an Agent can be named", async () => {
-    expect((await read("session-other", machine())).first.text).toBe("exact");
-    await expect(read("session-other", machine(), { mayBeSession: false })).rejects.toMatchObject({ code: "run_not_found" });
+  it("reads what names no Agent as a Session, found once for a whole follow, and says so when it is none", async () => {
+    const findSession = vi.fn(async () => ({ sessionId: "session-other" }));
+    const { first, reader } = await read("session-other", machine(), { findSession });
+    expect(first.text).toBe("screen of session-other");
+    await reader();
+    expect(findSession).toHaveBeenCalledTimes(1);
+    await expect(read("session-other", machine())).rejects.toMatchObject({ code: "run_not_found" });
+  });
+
+  it("reads the Session an ID begins while the backend can't say whose it is, and no Session for a name", async () => {
+    const findSession = vi.fn(async () => MOVED);
+    const busy = () => machine({ answers: { "agent_spawn.list": refusal("backend_busy") } });
+    expect((await read("a2ef7206", busy(), { findSession })).first.text).toBe(`screen of ${MOVED.sessionId}`);
+    findSession.mockClear();
+    await expect(read("worker", busy(), { findSession })).rejects.toThrow();
+    expect(findSession).not.toHaveBeenCalled();
+  });
+
+  it("reads the Session an ID begins while its Agent changes and is bound to none", async () => {
+    const f = machine({ answers: { "agent_runtime.projection.inspect": ({ body: { agentId } }) =>
+      ({ ...runtimeOf(agentId, { ...terminal(MOVED), state: "restarting" }), stage: "admitted" }) } });
+    const { first } = await read("78cc9aa4", f, { findSession: async () => MOVED });
+    expect(first.text).toBe(`screen of ${MOVED.sessionId}`);
   });
 
   it("reads the running one of several the app's list has on the backend asked for", async () => {
     const agents = [listedAs(ENDED[0], endedSession(ENDED[0])), listedAs(LIVE, MOVED)];
-    const { first } = await read("worker", machine(), { mayBeSession: false, loadRegistry: () => ({ state: "available", agents }) });
+    const { first } = await read("worker", machine(), { loadRegistry: () => ({ state: "available", agents }) });
     expect(first.text).toBe(`screen of ${MOVED.sessionId}`);
   });
 
@@ -67,7 +87,7 @@ describe("dure read of an Agent the app's list does not have", () => {
     const f = machine();
     const asked = [];
     const { signal } = new AbortController();
-    const reader = unlistedReader({ query: "worker", opts: { deadlineMs: "1000" }, backend: f.backend,
+    const reader = unlistedReader({ query: "worker", opts: { deadlineMs: "1000" }, backend: f.backend, findSession: async () => null,
       loadRegistry: () => undefined, readSession: () => async () => ({ text: "", notice: "" }),
       requestBackend: (profile, request, options) => { asked.push(options); return f.requestBackend(profile, request); } });
     await reader(signal);
@@ -143,6 +163,46 @@ describe("an Agent of the app's list, for a command that needs a running one", (
     const f = machine({ agents: { [LIVE]: terminal(MOVED), ...Object.fromEntries(ENDED.map((id) => [id, terminal(endedSession(ENDED[0]))])) } });
     expect((await choose([listedAs(LIVE, MOVED)], f)).agent.id).toBe(LIVE);
     expect(f.requests.find(({ operation }) => operation === "sessions.list").body.prioritized).toHaveLength(2);
+  });
+
+  it("is refused beside a listed one whose backend can't be asked, rather than dropping that one", async () => {
+    const f = machine({ runs: [ofId(LIVE)] });
+    const agents = [listedAs(LIVE, MOVED), listedAs(ENDED[0], endedSession(ENDED[0]))];
+    const backendOf = async (agent) => (agent.id === LIVE ? f.backend : { error: new Error("no profile") });
+    for (const strict of [true, false]) {
+      expect((await choose(agents, f, { backendOf, strict })).error.candidates).toHaveLength(2);
+    }
+  });
+
+  it("is refused among several listed that don't run for a command that takes only listed ones", async () => {
+    const ended = ENDED.map((id) => listedAs(id, endedSession(id)));
+    expect((await choose(ended, machine(), { listedOnly: true })).error.candidates).toHaveLength(2);
+    const f = machine();
+    expect((await choose([ended[0]], f, { listedOnly: true })).agent).toBe(ended[0]);
+    expect(f.requests).toEqual([]);
+  });
+
+  it("is none on a server too, for a command that reaches unlisted Agents there", async () => {
+    const f = machine();
+    f.backend.profile.transport = { kind: "ssh" };
+    f.backend.profile.id = "server";
+    const agent = listedAs(ENDED[0], endedSession(ENDED[0]));
+    agent.runtimeBinding = { ...agent.runtimeBinding, source: "ssh", hostId: "server" };
+    expect(await choose([agent], f, { reaches: () => true })).toEqual({});
+  });
+
+  it("stays the listed one for project/name when the one that runs is in another project", async () => {
+    const listed = [listedAs(ENDED[0], endedSession(ENDED[0]))];
+    const f = (projectId) => machine({ runs: [ofId(LIVE)],
+      agents: { [LIVE]: { ...terminal(MOVED), projectId }, [ENDED[0]]: terminal(endedSession(ENDED[0])) } });
+    expect((await choose(listed, f("web"), { selector: "fixture/worker" })).agent).toBe(listed[0]);
+    expect(await choose(listed, f("qa"), { selector: "fixture/worker" })).toEqual({});
+  });
+
+  it("asks nothing of the runtime of the only one of its name", async () => {
+    const f = machine({ runs: [ofId(LIVE)] });
+    expect((await choose([listedAs(LIVE, MOVED)], f)).agent.id).toBe(LIVE);
+    expect(f.operations()).toEqual(["agent_spawn.list"]);
   });
 
   it("is the listed one where its backend can't say", async () => {
