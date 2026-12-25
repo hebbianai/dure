@@ -21,6 +21,9 @@ const PROFILE_CATALOG_WRITER_1_MIB = "2982c9d4f1b78e8c5eac5bd540148b1415fa14b1";
 const CLI_INSTALL_MODES = "b3b6c5216551f22d0db75b83999a5c77bacbe483";
 // #3263: older backends cannot read a Runs page containing a Cloud agent.
 const CLOUD_AGENT_WRITER = "0423eb880e9795323eeb5c1b6d328b854c123f60";
+// #3634: a message's lines call a file that is no picture a file; a reader
+// from before #3910 knows only the earlier word and takes none of the lines.
+const ATTACHED_FILE_LINE_WRITER = "723ae430d91fdbb34e0ea04ef8579d2954a7a4d8";
 
 const COMPATIBILITY_NOTES = Object.freeze([
   {
@@ -38,6 +41,10 @@ const COMPATIBILITY_NOTES = Object.freeze([
   {
     appliesTo: (source) => source.contains(CLOUD_AGENT_WRITER),
     text: "After you create a Cloud agent, don't go back to 0.3.4 or older.",
+  },
+  {
+    appliesTo: (source) => source.contains(ATTACHED_FILE_LINE_WRITER),
+    text: "A phone or a computer whose Dure is from before this release shows a message's files as lines of text, without thumbnails, when one of them is not a picture, until it is updated.",
   },
 ]);
 
