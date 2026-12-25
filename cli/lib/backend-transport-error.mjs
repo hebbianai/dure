@@ -4,7 +4,7 @@
 
 import { normalizeBackgroundWork } from "./background-work-summary.mjs";
 import { accountFolderSentence } from "./contracts/account-preparation-check.mjs";
-import { moveBackgroundDetails } from "./contracts/agent-project-move.mjs";
+import { moveBackgroundDetails } from "./contracts/move-background-details.mjs";
 import { sharingRefusalSentence } from "./contracts/conversation-sharing-refusal.mjs";
 
 const MAX_TOKEN_LENGTH = 128;

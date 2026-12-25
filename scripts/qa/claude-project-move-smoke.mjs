@@ -21,6 +21,13 @@ import { until } from "./lib/until.mjs";
 const SLOW = "QA_SLOW_PROMPT";
 const COPIES = 12;
 const LOGIN = "ada";
+/** Every process that runs; one that ended and that nothing collected yet
+ * doesn't. */
+const processes = () => execFileSync("ps", ["-axww", "-o", "pid=,ppid=,stat=,args="], { encoding: "utf8" }).split("\n")
+  .map((line) => /^\s*(\d+)\s+(\d+)\s+([^Z\s]\S*)\s+(.*)$/.exec(line)).filter(Boolean)
+  .map(([, pid, parent, , args]) => ({ pid: Number(pid), parent: Number(parent), args }));
+// Before the disposable account exists, so none of these is ever its own.
+const others = new Set(processes().map(({ pid }) => pid));
 const qa = await claudeTerminalAgents({
   name: "project-move", logins: [LOGIN], projects: ["old", "new"],
   answer({ last, reply }) {
@@ -130,15 +137,16 @@ try {
     "the left arrow made no copy", { timeoutMs: 30_000 });
   await refused("a copy runs again", "agent_project_move_background_session");
   // Of this disposable account only: its service and the copy's two processes.
-  const processes = () => execFileSync("ps", ["-axww", "-o", "pid=,ppid=,stat=,args="], { encoding: "utf8" }).split("\n")
-    // One that ended and that nothing collected yet runs no more.
-    .map((line) => /^\s*(\d+)\s+(\d+)\s+([^Z\s]\S*)\s+(.*)$/.exec(line)).filter(Boolean)
-    .map(([, pid, parent, , args]) => ({ pid: Number(pid), parent: Number(parent), args }));
   const before = processes();
   const { parent: host } = before.find(({ pid }) => pid === crashed.pid);
   const { parent: service } = before.find(({ pid }) => pid === host);
   assert.ok(service > 1 && before.find(({ pid }) => pid === service).args.includes("daemon"), "the copy's host has no service");
-  for (const pid of [service, host, crashed.pid]) process.kill(pid, "SIGKILL");
+  // A computer can run other people's Claude services: nothing is stopped
+  // unless all three began after this run did.
+  const own = [service, host, crashed.pid];
+  const foreign = own.filter((pid) => others.has(pid));
+  assert.deepEqual(foreign, [], `not this run's own, so nothing was stopped: ${foreign}`);
+  for (const pid of own) process.kill(pid, "SIGKILL");
   assert.ok(recordNames(conversation), "the record lost the crashed copy at once");
   // Claude's agents screen changes as its service goes, which outdates a plan.
   const moved = await until(async () => {
