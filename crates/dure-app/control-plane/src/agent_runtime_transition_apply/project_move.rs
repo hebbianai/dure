@@ -159,7 +159,9 @@ pub(crate) async fn apply(
         (admitted, Some(prepared))
     };
     let outcome = drive_prepared(state, transition, prepared).await?;
-    if let TransitionDriveOutcome::SourceRetained(Some(reason)) = &outcome
+    if let TransitionDriveOutcome::SourceRetained(RetainedReason {
+        code: Some(reason), ..
+    }) = &outcome
         && background::keeps_source(reason)
     {
         // It changed since the preview, and a new one says how to go on.
