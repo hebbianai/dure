@@ -136,7 +136,14 @@ pub fn write_local_from(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "file".into());
-    let tmp = dir.join(format!(".{name}.agent-ide.tmp"));
+    // Its own name for each write: two at once to one path each put a whole
+    // file there.
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let write = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!(
+        ".{name}.{}-{write}.agent-ide.tmp",
+        std::process::id()
+    ));
 
     let write_result = (|| -> Result<u64, String> {
         let mut f = std::fs::File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
@@ -609,6 +616,39 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "# hi");
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_write_during_another_to_the_same_path_leaves_both_whole() {
+        /// Writes another file to `path` between its two halves.
+        struct Halves<'a> {
+            path: &'a str,
+            read: usize,
+        }
+        impl std::io::Read for Halves<'_> {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                self.read += 1;
+                let half: &[u8] = match self.read {
+                    1 => b"first ",
+                    2 => {
+                        write_local(self.path, "in between").unwrap();
+                        assert_eq!(std::fs::read_to_string(self.path)?, "in between");
+                        b"second"
+                    }
+                    _ => b"",
+                };
+                buffer[..half.len()].copy_from_slice(half);
+                Ok(half.len())
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("report.xlsx");
+        let path = path.to_str().unwrap();
+
+        write_local_from(path, Halves { path, read: 0 }, |_| ()).unwrap();
+
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "first second");
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
     }
 
     #[test]
