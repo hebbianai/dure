@@ -40,6 +40,7 @@ use dure_hub_protocol::hello::{HubRequest, SourceControlAction};
 use dure_hub_protocol::personal::{PersonalAnswers, PersonalCommand, encode_command};
 use dure_hub_protocol::prompt_image::test_pictures::png;
 use dure_hub_protocol::prompt_image::{PromptImageHeader, PromptImageType, write_image};
+use dure_hub_protocol::secret;
 use dure_hub_protocol::session_account::HubSessionAccountResult;
 use dure_hub_protocol::session_file::SessionFileResult;
 use dure_hub_protocol::ssh_key_ask::{
@@ -120,6 +121,7 @@ kinds! {
     PersonalQueryV1 => Read,
     PersonalCommandV1 => Write,
     PersonalWatchV1 => Read,
+    SecretV1 => Answer,
     AgentApprovalAnswerV1 => Answer,
     AgentQuestionAnswerV1 => Answer,
     SshKeyAnswerV1 => Answer,
@@ -150,6 +152,22 @@ impl Sides {
 
     fn written(&self) -> Vec<String> {
         std::mem::take(&mut self.0.lock().unwrap())
+    }
+}
+
+impl crate::secret::LocalSecrets for Sides {
+    fn request(
+        &self,
+        phone: &crate::secret::SecretPhone<'_>,
+        request: secret::Request,
+    ) -> secret::Reply {
+        let secret::Request::TakeBack { conversation, .. } = request else {
+            unreachable!("only the take-back example reaches the holder")
+        };
+        phone.at_write(|_| {
+            self.0.lock().unwrap().push(conversation);
+            secret::Reply::TakenBack {}
+        })
     }
 }
 
@@ -402,8 +420,20 @@ fn examples(home: &std::path::Path) -> Vec<(HubRequest, Vec<u8>)> {
     let older = crate::session_file::older_paste("picture.png", &picture);
     let home = home.to_string_lossy().into_owned();
     let with = |request: HubRequest, body: &[u8]| (request, body.to_vec());
+    let mut take_back = Vec::new();
+    secret::Outgoing::new(
+        &secret::Header::TakeBack {
+            conversation: id("direct"),
+            seq: 1,
+        },
+        &[],
+    )
+    .unwrap()
+    .send(&mut take_back)
+    .unwrap();
     let launch = (id("kind"), id("action"));
     vec![
+        with(HubRequest::SecretV1, &take_back),
         with(
             HubRequest::StageSessionFileV1 {
                 session_id: id("standalone_abc"),
@@ -690,14 +720,19 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
             .holding_mutes(sides.clone())
             .serving_agent_chats(sides.clone())
             .serving_personal(sides.clone())
+            .serving_local_secrets(sides.clone())
             .serving_agent_spawn(sides.clone())
             .saving_pastes_with(sides.clone(), Arc::default())
     });
     let made = home.path().join("made");
     let ask_as = |token: &str, (request, body): (HubRequest, Vec<u8>)| {
+        let waits_for_ready = matches!(request, HubRequest::SecretV1);
         let mut phone = hub.ask_as(token, request);
         // One that ended may be gone before it has sent all.
-        let _ = phone.write_all(&body).and_then(|()| phone.flush());
+        if !waits_for_ready || matches!(secret::read_reply(&mut phone), Ok(secret::Reply::Ready {}))
+        {
+            let _ = phone.write_all(&body).and_then(|()| phone.flush());
+        }
         let _ = phone.read_to_end(&mut Vec::new());
         let folder = std::fs::remove_dir(&made).is_ok();
         let mut written = sides.written();

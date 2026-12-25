@@ -86,9 +86,10 @@ pub enum PushKind {
     /// The provider asks a question, or shows a trust or sign-in prompt, in
     /// its terminal. A prompt written now would answer it, so none is sent.
     Input,
-    /// An agent's notice (`dure notify`). Only the hub's own notices send
-    /// one, within their budget; its text stays on the computer, which the
-    /// phone asks by the notice's id.
+    /// A notice (`dure notify`): an agent's, or a command's. Only the hub's
+    /// own notices send one, within their budget. The words of an agent's,
+    /// and of a command's relayed from a server, stay on the computer, which
+    /// the phone asks by the notice's id.
     Message,
 }
 
@@ -218,9 +219,10 @@ pub struct PushAlertContext {
     /// The process a reply from a finished turn's alert reaches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply: Option<PushReply>,
-    /// The id an agent's message (`dure notify`) is kept under on the
-    /// computer, which the phone asks for its words (`HubRequest::NoticeV1`).
-    /// Only ever an id: the words never ride in the push.
+    /// The id a message's words (`dure notify`) are kept under on the
+    /// computer, which the phone asks for them (`HubRequest::NoticeV1`): an
+    /// agent's, or a command's relayed from a server. Only ever an id: the
+    /// words never ride in the push.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<PushId>,
 }

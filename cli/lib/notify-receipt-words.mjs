@@ -74,9 +74,9 @@ const PHONE = {
   },
 };
 
-/** On a host with no Dure app of its own, the app that took an agent's
- *  message runs on the person's computer, which hands it to the phones
- *  paired with it by its own settings (`relayToPhones` in
+/** On a host with no Dure app of its own, the app that took a message, an
+ *  agent's or a command's, runs on the person's computer, which hands it to
+ *  the phones paired with it by its own settings (`relayToPhones` in
  *  src/lib/agents/agentNoticeFeed.ts). This host's phone part says nothing
  *  of those. */
 const OTHER_PHONES = "Whether a phone paired with the person's computer alerts is decided on that computer, not on this host.";
@@ -120,10 +120,10 @@ function anAppTookIt({ status, reason }) {
   return status !== "not_sent" || Object.hasOwn(APP_SAYS, reason);
 }
 
-/** Whether `OTHER_PHONES` is to be said: of an agent's message that an app on
- *  another computer took, and that this host alerted no phone of. */
+/** Whether `OTHER_PHONES` is to be said: of a message that an app on another
+ *  computer took, and that this host alerted no phone of. */
 function otherPhonesMayAlert(receipt, appHere) {
-  return !appHere && Boolean(receipt.agent) && receipt.phone.status !== "queued" && anAppTookIt(receipt.desktop);
+  return !appHere && receipt.phone.status !== "queued" && anAppTookIt(receipt.desktop);
 }
 
 /** One line for whoever reads the terminal. `appHere`: whether a Dure app

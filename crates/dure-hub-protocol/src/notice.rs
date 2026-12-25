@@ -171,12 +171,16 @@ pub enum NoticeStatus {
     Found {
         text: String,
         /// The server a relayed notice came from, by the name the person's
-        /// app gives it. The phone shows it only as "via …".
+        /// app gives it: "via …" beside an agent's notice, and what the
+        /// words of a command's notice, which names no sender, are shown
+        /// under.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         server: Option<String>,
         /// The key the phones list the notice's sender under: the agent its
         /// alert named. A phone shows the words only under that agent, so an
-        /// alert cannot put one agent's words under another's name.
+        /// alert cannot put one agent's words under another's name. None for
+        /// a command's notice relayed from a server, which nobody sent: its
+        /// words are shown only together with that server's name.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<String>,
     },
@@ -214,6 +218,22 @@ impl HubNoticeAnswer {
         }
     }
 
+    /// A command's notice relayed from `server`. It names no sender, so it
+    /// is never built without the server it is shown with.
+    #[must_use]
+    pub fn from_server_command(text: String, server: String) -> Self {
+        Self {
+            hub_notice_version: HUB_NOTICE_VERSION,
+            summary_count: None,
+            limit_count: None,
+            status: NoticeStatus::Found {
+                text,
+                server: Some(server),
+                key: None,
+            },
+        }
+    }
+
     #[must_use]
     pub fn gone() -> Self {
         Self {
@@ -233,8 +253,8 @@ pub fn encode(answer: &HubNoticeAnswer) -> Result<Vec<u8>, FrameError> {
     frame::encode(answer, MAX_NOTICE_ANSWER_BYTES)
 }
 
-/// Phone side: read the answer. Another version, or a text the rules refuse,
-/// is no answer.
+/// Phone side: read the answer. Another version, a text the rules refuse, or
+/// words that name neither their sender nor a server, is no answer.
 ///
 /// # Errors
 /// When the frame is broken, the version differs or the document breaks the
@@ -259,12 +279,80 @@ pub fn read<R: Read>(reader: &mut R) -> Result<HubNoticeAnswer, FrameError> {
     {
         return Err(FrameError::Malformed("The notice breaks its rules"));
     }
+    // Words are shown under an agent, or as a command's on a named server.
+    // An answer that names neither has nothing to be shown under, and a
+    // count of either kind, a group's or a summary's, is of agents.
+    if let NoticeStatus::Found {
+        server, key: None, ..
+    } = &answer.status
+        && (server.is_none() || answer.limit_count.is_some() || answer.summary_count.is_some())
+    {
+        return Err(FrameError::Malformed("The notice names nobody"));
+    }
     Ok(answer)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A command's relayed notice names its server and no sender, and reads
+    /// back as it was sent.
+    #[test]
+    fn a_server_commands_notice_names_its_server_and_no_sender() {
+        let answer = HubNoticeAnswer::from_server_command("Tests pass.".into(), "build box".into());
+        assert_eq!(
+            serde_json::to_value(&answer).unwrap(),
+            serde_json::json!({
+                "hub_notice_version": HUB_NOTICE_VERSION,
+                "status": "found",
+                "text": "Tests pass.",
+                "server": "build box",
+            })
+        );
+        let frame = encode(&answer).unwrap();
+        assert_eq!(read(&mut frame.as_slice()).unwrap(), answer);
+    }
+
+    /// A phone shows words under an agent, or as a command's on a named
+    /// server. Words that name neither are no answer, and neither is a count
+    /// of agents, a group's or a summary's, that names no agent.
+    #[test]
+    fn words_that_name_neither_a_sender_nor_a_server_are_refused() {
+        let unnamed = HubNoticeAnswer {
+            hub_notice_version: HUB_NOTICE_VERSION,
+            summary_count: None,
+            limit_count: None,
+            status: NoticeStatus::Found {
+                text: "Tests pass.".into(),
+                server: None,
+                key: None,
+            },
+        };
+        let mut group = HubNoticeAnswer::from_server_command(
+            "2 agents stopped. Studio is at its usage limit.".into(),
+            "build box".into(),
+        );
+        group.limit_count = Some(2);
+        let mut summary = HubNoticeAnswer::from_server_command(
+            "2 new messages in Work".into(),
+            "build box".into(),
+        );
+        summary.summary_count = Some(2);
+        for refused in [unnamed, group, summary] {
+            let frame = encode(&refused).unwrap();
+            assert!(read(&mut frame.as_slice()).is_err());
+        }
+        // The same counts beside a sender's key are an agent's, and read.
+        let mut agents = HubNoticeAnswer::found(
+            "2 new messages in Work".into(),
+            Some("build box".into()),
+            "managed_1".into(),
+        );
+        agents.summary_count = Some(2);
+        let frame = encode(&agents).unwrap();
+        assert_eq!(read(&mut frame.as_slice()).unwrap(), agents);
+    }
 
     #[test]
     fn a_notice_is_named_by_a_short_push_id_a_kept_ones_place_included() {

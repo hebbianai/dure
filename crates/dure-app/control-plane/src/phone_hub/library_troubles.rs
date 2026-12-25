@@ -5,8 +5,8 @@ use dure_phone_hub::trouble::{self, HubTrouble, ListStep, TerminalStep};
 
 use crate::backend_log::event::{
     Count, Event, FileStep, OwnFile, PhoneTerminalStep, Reason, SystemCode, TeamStep,
-    open_files_low, own_file_failed, phone_frame_not_sent, phone_terminal_failed,
-    team_store_failed, team_store_recovered,
+    open_files_low, own_file_failed, phone_frame_not_sent, phone_notice_sent_plain,
+    phone_terminal_failed, team_store_failed, team_store_recovered,
 };
 use crate::backend_log::record_once_open;
 
@@ -44,6 +44,7 @@ fn event_of(trouble: HubTrouble, errno: Option<i32>) -> Event {
             team_store_failed(TeamStep::Admit, Reason::of("no_session_value"), errno)
         }
         HubTrouble::TeamStoreRecovered => team_store_recovered(),
+        HubTrouble::NoticeSentPlain => phone_notice_sent_plain(),
     }
 }
 
@@ -79,5 +80,8 @@ mod tests {
 
         let large = event_of(HubTrouble::FrameNotSent("session_list"), None);
         assert_eq!(large.field("what"), Some(&"session_list".into()));
+
+        let plain = event_of(HubTrouble::NoticeSentPlain, None);
+        assert_eq!(plain.name(), "phone_notice_sent_plain");
     }
 }
