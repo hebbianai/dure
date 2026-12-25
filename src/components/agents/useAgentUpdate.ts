@@ -41,14 +41,19 @@ import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilit
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
-/** The run as Update agents shows it: without the agents the person only
- * restarts. */
+/** The run as Update agents shows it: an agent the person only restarts is
+ * there as its finished update, or not at all. */
 export function useAgentUpdateRun(): AgentUpdateRunState {
 	const run = useSyncExternalStore(subscribeAgentUpdateRun, getAgentUpdateRun);
 	return useMemo(
 		() =>
 			run.rows.some((row) => row.restart)
-				? { ...run, rows: run.rows.filter((row) => !row.restart) }
+				? {
+						...run,
+						rows: run.rows.flatMap((row) =>
+							row.restart ? (row.finished ?? []) : row,
+						),
+					}
 				: run,
 		[run],
 	);

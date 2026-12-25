@@ -1,7 +1,7 @@
 import { RotateCw, Undo2 } from "lucide-react";
 import type { ComponentType, ReactNode } from "react";
 import { useAgentRestart } from "@/components/agents/useAgentUpdate";
-import { sayAgentRestart } from "@/lib/agents/agentRestartToast";
+import { sayRestartAsked } from "@/lib/agents/agentRestartToast";
 import type { AgentUpdateCandidate } from "@/lib/agents/agentUpdate";
 import { agentUpdateBackend } from "@/lib/agents/agentUpdateBackend";
 import { addAgentUpdate, getAgentUpdateRun } from "@/lib/agents/agentUpdateRun";
@@ -13,7 +13,7 @@ function restartAgent(candidate: AgentUpdateCandidate): void {
 	const handed = addAgentUpdate(candidate, agentUpdateBackend);
 	const { rows, stoppedAt } = getAgentUpdateRun();
 	const stopped = rows.find((row) => row.agentId === stoppedAt);
-	sayAgentRestart(candidate, handed, stopped?.name);
+	sayRestartAsked(candidate, handed, stopped?.name);
 }
 
 /** An agent menu's Restart, and "Don't restart" while it still waits. Mount

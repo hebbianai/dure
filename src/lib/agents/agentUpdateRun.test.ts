@@ -1433,13 +1433,17 @@ describe("a restart the person asks of one agent", () => {
 		addAgentUpdate(restart("a"), backend.deps);
 		await settled();
 		expect(states()).toEqual({ a: "waiting" });
-		expect(backend.deps.restartAnswered).not.toHaveBeenCalled();
+		expect(backend.deps.restartAnswered).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ agentId: "a" }),
+			WORKING,
+		);
 
 		backend.hosts.a = { revision: "2", resting: READY };
 		backend.hostReport();
 		await settled();
 		expect(states()).toEqual({});
-		expect(backend.deps.restartAnswered).toHaveBeenCalledExactlyOnceWith(
+		expect(backend.deps.restartAnswered).toHaveBeenCalledTimes(2);
+		expect(backend.deps.restartAnswered).toHaveBeenLastCalledWith(
 			expect.objectContaining({ agentId: "a" }),
 			{ kind: "updated" },
 		);
@@ -1507,7 +1511,7 @@ describe("a restart the person asks of one agent", () => {
 		expect(states()).toEqual({ c: "updated" });
 	});
 
-	it("says once what holds it that the Host's report left out", async () => {
+	it("says once what the backend first holds it back for", async () => {
 		const unsent: AgentUpdateRowState = {
 			kind: "waiting",
 			reason: "controller_input_pending",
@@ -1524,14 +1528,36 @@ describe("a restart the person asks of one agent", () => {
 			expect.objectContaining({ agentId: "a" }),
 			unsent,
 		);
+	});
 
-		// What the Host reported was said when the person asked.
-		const reported = fakeBackend({ b: [WORKING] });
-		reported.hosts.b = { revision: "1", resting: WORKING };
-		resetAgentUpdateRunForTest();
-		addAgentUpdate(restart("b"), reported.deps);
+	it("puts the agent's finished update back once it is taken back or answered", async () => {
+		const away: AgentUpdateRowState = { kind: "refused", message: "Away" };
+		const backend = fakeBackend({
+			a: [away, WORKING, away, { kind: "updated" }],
+		});
+		startAgentUpdate([candidate("a")], backend.deps);
 		await settled();
-		expect(reported.deps.restartAnswered).not.toHaveBeenCalled();
+		const finished = { ...candidate("a"), state: away };
+		expect(getAgentUpdateRun().rows).toEqual([finished]);
+
+		addAgentUpdate(restart("a"), backend.deps);
+		await settled();
+		expect(getAgentUpdateRun().rows).toEqual([
+			{ ...restart("a"), state: WORKING, finished },
+		]);
+		cancelAgentRestart("a");
+		expect(getAgentUpdateRun().rows).toEqual([finished]);
+
+		addAgentUpdate(restart("a"), backend.deps);
+		await settled();
+		expect(getAgentUpdateRun().rows).toEqual([finished]);
+
+		// Restarted, it runs the installed Dure too.
+		addAgentUpdate(restart("a"), backend.deps);
+		await settled();
+		expect(getAgentUpdateRun().rows).toEqual([
+			{ ...finished, state: { kind: "updated" } },
+		]);
 	});
 
 	it("becomes the update when the person restarts the agent over its background work", async () => {

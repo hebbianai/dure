@@ -15,7 +15,7 @@ import type {
 import { agentRuntimeTransitionRoute } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { agentRuntimeRepair } from "@/lib/agents/agentRuntimeRepair";
 import { structuredAgentTierInputs } from "@/lib/agents/structuredAgentRuntime";
-import { sayAgentRestart } from "@/lib/agents/agentRestartToast";
+import { sayRestartAnswered } from "@/lib/agents/agentRestartToast";
 import { agentUpdateRefusal } from "@/lib/agents/agentUpdateRefusal";
 import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
 import { resumeAgentRuntimeRepair } from "@/lib/agents/agentRuntimeTransitionAction";
@@ -255,7 +255,7 @@ function restartAnswered(
 ): void {
 	// Deleted while it waited: there is nothing left to say it of.
 	if (!useStore.getState().agents.some((one) => one.id === row.agentId)) return;
-	sayAgentRestart(row, answer);
+	sayRestartAnswered(row, answer);
 }
 
 /** Agents shown in the active pane of a Space this window has mounted. */

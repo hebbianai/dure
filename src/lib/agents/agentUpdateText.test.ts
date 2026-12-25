@@ -3,6 +3,7 @@ import type { AgentUpdateWaitReason } from "@/lib/agents/agentUpdate";
 import type { AgentUpdateRow } from "@/lib/agents/agentUpdateRun";
 import {
 	agentRestartText,
+	agentPaneRowText,
 	agentUpdatePaneText,
 	agentUpdateProgressText,
 	agentUpdateRowText,
@@ -380,6 +381,7 @@ describe("agentRestartText", () => {
 			check: "credential_overlay_unwritable",
 		});
 		expect(checked).toContain(stopped);
+		expect(checked).toContain(t("agents.parkedCheck.resume.unwritable"));
 		expect(checked).not.toContain(open);
 		expect(
 			agentRestartText(docs, { kind: "start_failed", cause: "cannot_restart" }),
@@ -396,6 +398,24 @@ describe("agentRestartText", () => {
 		expect(
 			agentRestartText(docs, { kind: "ready", scheduled: false }, "Build"),
 		).toBe(t("agents.restart.stoppedLine", { agent: "Docs", name: "Build" }));
+		// Sent already, it no longer waits behind that agent.
+		expect(agentRestartText(docs, { kind: "updating" }, "Build")).toBe(
+			t("agents.restart.restarting"),
+		);
+	});
+
+	it("words an agent's pane row as the restart or the update it is", () => {
+		const limit = {
+			kind: "waiting",
+			reason: "agent_provider_limit",
+			message: "",
+		} as const;
+		expect(agentPaneRowText({ ...docs, restart: true }, limit)).toBe(
+			t("agents.restart.usageLimit"),
+		);
+		expect(agentPaneRowText(docs, limit)).toBe(
+			t("agents.update.state.usageLimit"),
+		);
 		expect(agentRestartText(docs, { kind: "updating" })).toBe(
 			t("agents.restart.restarting"),
 		);

@@ -5,6 +5,7 @@ import {
 	type AgentUpdateStopCause,
 	type AgentUpdateWaitReason,
 	agentUpdateCounts,
+	isPending,
 	oneRelease,
 } from "@/lib/agents/agentUpdate";
 import type { AgentUpdateRunState } from "@/lib/agents/agentUpdateRun";
@@ -34,16 +35,18 @@ const sentence = (message: string) =>
 	/[.!?。！？]$/u.test(message) ? message : `${message}.`;
 
 /** The failed check of a stopped agent's account, with its fix, in the words
- * its pane uses; undefined when the app doesn't word it. */
+ * its pane uses; undefined when the app doesn't word it. After the fix the
+ * person tries again, or with `next` resumes the agent. */
 function checkCause(
 	check: string | undefined,
 	account: string | null | undefined,
+	next?: "resume",
 ): string | undefined {
 	const named =
 		account === undefined
 			? undefined
 			: credentialAccountName(account, useStore.getState().accounts);
-	return (check && parkedCheckWords(check, { account: named })) || undefined;
+	return (check && parkedCheckWords(check, { account: named, next })) || undefined;
 }
 
 /** Why a stopped agent isn't running. */
@@ -111,7 +114,7 @@ export function agentRestartText(
 	state: AgentUpdateRowState,
 	stoppedAt?: string,
 ): string {
-	if (stoppedAt !== undefined)
+	if (stoppedAt !== undefined && isPending(state))
 		return t("agents.restart.stoppedLine", { agent: name, name: stoppedAt });
 	switch (state.kind) {
 		case "ready":
@@ -129,7 +132,7 @@ export function agentRestartText(
 				return t("agents.restart.cannot", { name });
 			const stopped = t("agents.restart.startFailed", { name });
 			// A failed check ends with its own way on.
-			const checked = checkCause(state.check, state.account);
+			const checked = checkCause(state.check, state.account, "resume");
 			if (checked) return `${stopped} ${checked}`;
 			const open = t("agents.restart.openToResume");
 			return state.cause === "sign_in"
@@ -163,6 +166,21 @@ export function agentUpdatePaneText(
 			state.reason === "asked_to_finish")
 		? `${sentence(text)} ${t("agents.update.refreshNow")}`
 		: text;
+}
+
+/** The same for `candidate`, whose row may be a restart the person asked. */
+export function agentPaneRowText(
+	candidate: AgentUpdateCandidate,
+	state: AgentUpdateRowState,
+	stoppedAt?: string,
+): string {
+	return candidate.restart
+		? agentRestartText(candidate, state, stoppedAt)
+		: agentUpdatePaneText(
+				state,
+				{ from: candidate.fromVersion, to: candidate.toVersion },
+				stoppedAt,
+			);
 }
 
 /** How far a run is: "3 of 5 updated. 1 waits until it rests. 1 waits for

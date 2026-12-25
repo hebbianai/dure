@@ -1,10 +1,10 @@
 import { afterEach, expect, it } from "vitest";
-import { sayAgentRestart } from "@/lib/agents/agentRestartToast";
+import { sayRestartAnswered, sayRestartAsked } from "@/lib/agents/agentRestartToast";
 import { agentRestartText } from "@/lib/agents/agentUpdateText";
 import { dismissToast, subscribeToast, type ToastItem } from "@/lib/toast";
 
 let toasts: readonly ToastItem[] = [];
-const stop = subscribeToast((next) => {
+subscribeToast((next) => {
 	toasts = next;
 });
 afterEach(() => {
@@ -21,27 +21,45 @@ const candidate = (agentId: string) => ({
 	restart: true as const,
 });
 
+const texts = () => toasts.map(({ text }) => text);
+const READY = { kind: "ready", scheduled: false } as const;
+const waits = (reason: "agent_working" | "controller_input_pending") =>
+	({ kind: "waiting", reason, message: "" }) as const;
+
 it("keeps one toast per agent, which each next word replaces", () => {
 	const docs = candidate("docs");
-	const unsent = {
-		kind: "waiting",
-		reason: "controller_input_pending",
-		message: "",
-	} as const;
-	sayAgentRestart(docs, { kind: "ready", scheduled: false });
-	sayAgentRestart(candidate("build"), { kind: "updated" });
-	sayAgentRestart(docs, unsent);
-	expect(toasts.map(({ text }) => text)).toEqual([
-		agentRestartText(candidate("build"), { kind: "updated" }),
-		agentRestartText(docs, unsent),
+	const build = candidate("build");
+	const failed = { kind: "refused", message: "" } as const;
+	sayRestartAsked(docs, READY);
+	sayRestartAnswered(build, failed);
+	sayRestartAnswered(docs, waits("controller_input_pending"));
+	expect(texts()).toEqual([
+		agentRestartText(build, failed),
+		agentRestartText(docs, waits("controller_input_pending")),
 	]);
 
-	const failed = { kind: "start_failed", cause: null } as const;
-	sayAgentRestart(docs, failed);
-	expect(toasts[toasts.length - 1]).toMatchObject({
-		severity: "error",
-		text: agentRestartText(docs, failed),
-	});
-	expect(toasts).toHaveLength(2);
-	stop();
+	// An error stays until dismissed, so a retry replaces it too.
+	sayRestartAnswered(docs, failed);
+	expect(toasts[toasts.length - 1]?.severity).toBe("error");
+	sayRestartAsked(docs, READY);
+	sayRestartAnswered(docs, { kind: "updated" });
+	expect(texts()).toEqual([
+		agentRestartText(build, failed),
+		agentRestartText(docs, { kind: "updated" }),
+	]);
+});
+
+it("doesn't repeat what the person heard, and says what a stopped update hid", () => {
+	const docs = candidate("docs");
+	sayRestartAsked(docs, waits("agent_working"));
+	const [first] = toasts;
+	sayRestartAnswered(docs, waits("agent_working"));
+	expect(toasts).toEqual([first]);
+
+	sayRestartAsked(docs, waits("agent_working"), "Build");
+	expect(texts()).toEqual([
+		agentRestartText(docs, waits("agent_working"), "Build"),
+	]);
+	sayRestartAnswered(docs, waits("agent_working"));
+	expect(texts()).toEqual([agentRestartText(docs, waits("agent_working"))]);
 });

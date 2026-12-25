@@ -7,26 +7,36 @@ import type {
 import { agentRestartText } from "@/lib/agents/agentUpdateText";
 import { dismissToast, showErrorToast, showToast } from "@/lib/toast";
 
-/** Agent id → its toast, which the next word on its restart replaces. */
-const shown = new Map<string, number>();
+/** What was last said of each agent's restart, and the toast that says it. */
+const said = new Map<string, { id: number; text: string }>();
 
-/** Says `state` of the restart in place of what was said of it before.
- * `stoppedAt` names the agent the update stopped at, which it waits behind. */
-export function sayAgentRestart(
+function say(agentId: string, text: string, state: AgentUpdateRowState): void {
+	const before = said.get(agentId);
+	if (before) dismissToast(before.id);
+	const failed = state.kind === "refused" || state.kind === "start_failed";
+	const id = failed ? showErrorToast(text) : showToast(text);
+	if (state.kind === "updated") said.delete(agentId);
+	else said.set(agentId, { id, text });
+}
+
+/** The person asked for the restart: says what it waits for, in place of what
+ * was said of an earlier one. `stoppedAt` names the agent the update stopped
+ * at, which it waits behind. */
+export function sayRestartAsked(
 	candidate: AgentUpdateCandidate,
 	state: AgentUpdateRowState,
 	stoppedAt?: string,
 ): void {
-	const { agentId } = candidate;
-	const before = shown.get(agentId);
-	if (before !== undefined) dismissToast(before);
-	const text = agentRestartText(candidate, state, stoppedAt);
-	if (state.kind === "refused" || state.kind === "start_failed") {
-		shown.delete(agentId);
-		showErrorToast(text);
-		return;
-	}
-	const id = showToast(text);
-	if (state.kind === "updated") shown.delete(agentId);
-	else shown.set(agentId, id);
+	say(candidate.agentId, agentRestartText(candidate, state, stoppedAt), state);
+}
+
+/** The backend answered it: says so in place of what was said before, unless
+ * that said the same. */
+export function sayRestartAnswered(
+	candidate: AgentUpdateCandidate,
+	state: AgentUpdateRowState,
+): void {
+	const text = agentRestartText(candidate, state);
+	if (said.get(candidate.agentId)?.text !== text)
+		say(candidate.agentId, text, state);
 }

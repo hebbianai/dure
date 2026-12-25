@@ -39,6 +39,9 @@ import { agentUpdateRefusal } from "@/lib/agents/agentUpdateRefusal";
 
 export interface AgentUpdateRow extends AgentUpdateCandidate {
 	state: AgentUpdateRowState;
+	/** The agent's finished update, which Update agents still lists while the
+	 * person only restarts the agent. */
+	finished?: AgentUpdateRow;
 }
 
 export interface AgentUpdateRunState {
@@ -93,7 +96,7 @@ export interface AgentUpdateDependencies {
 		text: string,
 	): Promise<AgentUpdateMessageOutcome>;
 	/** Tells the person how the restart they asked of one agent ended, or what
-	 * it turned out to wait for when it was first asked. */
+	 * it waits for when the backend first holds it back. */
 	restartAnswered(row: AgentUpdateRow, answer: AgentUpdateRowState): void;
 	/** Agents in a pane that has the focus. */
 	focused(): ReadonlySet<string>;
@@ -312,12 +315,20 @@ async function tellRestarted(deps: AgentUpdateDependencies): Promise<void> {
 	}
 }
 
-function dropRow(agentId: string): void {
+/** Takes a person's restart out of the run and puts back the finished update
+ * it stood in for. A restart that `ended` well updated the agent too. */
+function dropRestart(agentId: string, ended?: AgentUpdateRowState): void {
 	heldBack.delete(agentId);
 	lastLook.delete(agentId);
 	setState({
 		...state,
-		rows: state.rows.filter((row) => row.agentId !== agentId),
+		rows: state.rows.flatMap((row) => {
+			if (row.agentId !== agentId) return [row];
+			if (!row.finished) return [];
+			return ended?.kind === "updated"
+				? [{ ...row.finished, state: ended }]
+				: [row.finished];
+		}),
 	});
 }
 
@@ -331,7 +342,7 @@ function settleRow(
 ): void {
 	const restart = state.rows.find((row) => row.agentId === agentId && row.restart);
 	if (restart && !isPending(outcome) && outcome.kind !== "checking") {
-		dropRow(agentId);
+		dropRestart(agentId, outcome);
 		deps.restartAnswered(restart, outcome);
 		return;
 	}
@@ -498,13 +509,10 @@ async function drive(): Promise<void> {
 			}
 			const outcome = withAsk(deps, next, rawOutcome);
 			if (outcome.kind === "waiting") {
-				// The Host's report, which the person heard already, leaves out
-				// what only the backend knows, such as unsent text.
-				const heard =
-					heldBack.has(agentId) ||
-					(next.state.kind === "waiting" &&
-						next.state.reason === outcome.reason);
-				if (next.restart && !heard) deps.restartAnswered(next, outcome);
+				// The Host's report, which the person heard, leaves out what only
+				// the backend knows, such as unsent text.
+				if (next.restart && !heldBack.has(agentId))
+					deps.restartAnswered(next, outcome);
 				heldBack.set(agentId, {
 					at: deps.now(),
 					revision: deps.host(agentId).revision,
@@ -568,7 +576,10 @@ function take(
 		setState({
 			...state,
 			rows: [
-				...state.rows.map((row) => fresh.get(row.agentId) ?? row),
+				...state.rows.map((row) => {
+					const taken = fresh.get(row.agentId);
+					return taken?.restart ? { ...taken, finished: row } : (taken ?? row);
+				}),
 				...[...fresh.values()].filter((row) => !listed.has(row.agentId)),
 			],
 		});
@@ -708,7 +719,7 @@ export function addAgentUpdate(
 export function cancelAgentRestart(agentId: string): void {
 	const row = state.rows.find((one) => one.agentId === agentId);
 	if (!row?.restart || !isPending(row.state)) return;
-	dropRow(agentId);
+	dropRestart(agentId);
 	void drive();
 }
 
