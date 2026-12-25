@@ -300,9 +300,11 @@ cron jobs still pending (id, schedule and `recurring`). Wait for that work,
 then run the same retry command; never force-stop a source to change accounts.
 Cron jobs and wakeups alone do not hold a Terminal session's switch, so do not
 delete them first. Claude Code usually brings cron jobs back when it resumes,
-but drops a pending ScheduleWakeup. The resumed conversation is told the jobs'
-ids and schedules, to check CronList and create only what is missing, and is
-given the ScheduleWakeup call that sets its wakeup again, with the time left.
+but drops a pending ScheduleWakeup. The resumed conversation is told when its
+restart was asked for and when its new session started (UTC), since a job due
+in between may not have fired, and the jobs' ids and schedules, to check
+CronList and create only what is missing, and is given the ScheduleWakeup
+call that sets its wakeup again, with the time left.
 Where a refusal lists only cron jobs (a Chat session, or an older session Host),
 delete them inside the session (CronDelete with the id) and create them again after.
 In a Terminal session, exiting Claude Code stops background tasks, and "Move to

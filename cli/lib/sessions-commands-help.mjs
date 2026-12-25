@@ -40,7 +40,8 @@ export const SESSIONS_COMMANDS = Object.freeze({
   notes: [
     {
       about: ["list", "show"],
-      text: `List and inspect read canonical backend Sessions without requiring a running app.`,
+      text: `List and inspect read canonical backend Sessions without requiring a running app.
+--deadline-ms takes an integer from 1 to 10000 per backend (default 2500).`,
     },
     {
       about: ["show"],
@@ -221,9 +222,14 @@ on stderr.`,
                             not hide the others. A backend that two profiles reach
                             with the same host keys is listed once; the other
                             profile is named, with --json as sameBackendAs.
-                            --deadline-ms applies to each backend.
                             Exits 2 only when no backend answered. To page one backend,
                             use --backend ID with --cursor. Not with --backend or --cursor.`,
+    },
+    {
+      about: ["list"],
+      text: `When live agents share a name on a backend, the last lines give their IDs,
+how many failed to start their last turn and a command to remove those IDs.
+--json lists these groups in duplicateAgentNames. An incomplete count says at least.`,
     },
     { about: ["list"], text: "dure list is the same command as dure ls." },
   ],

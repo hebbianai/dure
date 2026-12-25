@@ -928,7 +928,7 @@ fn scheduled_prompt() -> dure_app::AgentRuntimeScheduledPromptV1 {
 #[tokio::test]
 async fn a_restart_is_told_what_carried_over_through_the_host_never_its_command_line() {
     for provider in ["claude", "codex"] {
-        let (_root, _destination, mut state, launcher) = setup_provider(
+        let (root, _destination, mut state, launcher) = setup_provider(
             vec![
                 LaunchOutcome::Reject("fixture_target_rejected"),
                 LaunchOutcome::Succeed,
@@ -956,6 +956,18 @@ async fn a_restart_is_told_what_carried_over_through_the_host_never_its_command_
             agent_runtime_transition_apply::apply(&state, "scheduled-told", switch.clone()).await;
         let admitted = active_switch(&state).await.unwrap();
         assert_eq!(admitted.intent.pending_scheduled_prompts, Some(Vec::new()));
+        if provider == "claude" {
+            // A wakeup a live session would not have fired yet when the
+            // restart was asked for, and would have by the Resume.
+            let now = i64::try_from(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis(),
+            )
+            .unwrap();
+            record_wakeup(root.path(), admitted.intent.requested_at_ms - 179_900 - now);
+        }
         let stopped = state
             .store
             .advance_agent_runtime_transition(&dure_app::AgentRuntimeTransitionAdvanceRequestV1 {
@@ -979,7 +991,9 @@ async fn a_restart_is_told_what_carried_over_through_the_host_never_its_command_
         assert_eq!(launches[0].initial_prompt, None, "{provider}");
         assert!(deliverer.requests().is_empty(), "{provider}");
 
-        // `dure runs resume` replaces the failed change with its source.
+        // `dure runs resume` replaces the failed change with its source,
+        // here more than a second after that change stopped it.
+        tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
         let (resumed, _) = dure_app::agent_runtime_transition_identity("scheduled-resume").unwrap();
         write_restart_inspection(
             &mut state,
@@ -1020,6 +1034,41 @@ async fn a_restart_is_told_what_carried_over_through_the_host_never_its_command_
             told[0]
                 .handoff
                 .contains("Any cron job you had scheduled carried over."),
+            "{}",
+            told[0].handoff
+        );
+        // The resumed session hears how long its restart took: since the
+        // change that stopped its source was asked for, not since the
+        // Resume (#2954). The wakeup that change dropped is read as of then
+        // too, so it is handed over as due.
+        let resumed = state
+            .store
+            .agent_runtime_transition(&resumed)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            resumed.predecessor_operation_id.as_ref(),
+            Some(&admitted.intent.operation_id)
+        );
+        assert!(resumed.intent.requested_at_ms >= admitted.intent.requested_at_ms + 1_000);
+        let at = |unix_ms| {
+            chrono::DateTime::from_timestamp_millis(unix_ms)
+                .unwrap()
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        };
+        assert!(
+            told[0].handoff.contains(&format!(
+                "The restart was asked for at {} and this session started at {}, ",
+                at(admitted.intent.requested_at_ms),
+                at(resumed.updated_at_ms)
+            )),
+            "{}",
+            told[0].handoff
+        );
+        assert_eq!(
+            told[0].handoff.contains("has passed, so it is due now"),
+            provider == "claude",
             "{}",
             told[0].handoff
         );
@@ -1354,6 +1403,31 @@ async fn a_restart_hands_the_wakeup_it_drops_to_the_new_session() {
             "{handoff}"
         );
         assert!(!handoff.contains("does not carry over"), "{handoff}");
+        // It also hears when the restart was asked for and when its session
+        // started, by the journal's own two times (#2954).
+        let committed = state
+            .store
+            .agent_runtime_transition(&admitted.intent.operation_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let at = |unix_ms| {
+            chrono::DateTime::from_timestamp_millis(unix_ms)
+                .unwrap()
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        };
+        assert!(
+            handoff.contains(&format!(
+                "as requested. The restart was asked for at {} and this session started at {}, ",
+                at(committed.intent.requested_at_ms),
+                at(committed.updated_at_ms)
+            )),
+            "{handoff}"
+        );
+        assert!(
+            handoff.contains(" later: a cron job due in between may not have fired. These cron"),
+            "{handoff}"
+        );
     }
 }
 

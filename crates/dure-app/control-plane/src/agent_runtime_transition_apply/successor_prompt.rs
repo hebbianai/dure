@@ -39,7 +39,9 @@ use sha2::{Digest, Sha256};
 use super::ServiceState;
 use super::native::target_attempt_operation_id;
 use super::provider_handover;
-use super::source_background_work::{dropped_wakeup, scheduled_prompts_notice, wakeup_notice};
+use super::source_background_work::{
+    RestartGap, dropped_wakeup, scheduled_prompts_notice, wakeup_notice,
+};
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
 use crate::agent_recovery::ACCOUNT_MOVE_ENDED;
 use crate::backend_log::{
@@ -65,11 +67,13 @@ struct SuccessorNotice {
 
 /// The notice of everything `intent` recorded for its target, in this
 /// order, under the title of the first; none when it recorded nothing. The
-/// stopped turn is left out when `recovery_continues` it. `wakeup` is what
-/// the source's records say of the wakeup it had set, as of `now_unix_ms`.
+/// stopped turn is left out when `recovery_continues` it. `gap` is the time
+/// the restart took, and `wakeup` what the source's records say of the
+/// wakeup it had set, as of `now_unix_ms`.
 fn successor_notice(
     intent: &AgentRuntimeTransitionIntentV1,
     recovery_continues: bool,
+    gap: Option<RestartGap>,
     wakeup: Option<&PendingWakeup>,
     now_unix_ms: u64,
 ) -> Option<SuccessorNotice> {
@@ -79,19 +83,22 @@ fn successor_notice(
             .continues_turn_stopped_by
             .filter(|_| !recovery_continues),
         intent.pending_scheduled_prompts.as_deref(),
+        gap,
         wakeup,
         now_unix_ms,
     )
 }
 
 /// The notice a `target` of this kind is told. Cron jobs carry over only to
-/// a terminal: a Chat's receipt alone names them. The wakeup the move
-/// dropped goes with the cron jobs where they are told, else with the turn
-/// it continues, so any target that continues a turn hears of it.
+/// a terminal, which hears with them how long the restart took (`gap`): a
+/// Chat's receipt alone names them. The wakeup the move dropped goes with
+/// the cron jobs where they are told, else with the turn it continues, so
+/// any target that continues a turn hears of it.
 fn notice_of(
     target: AgentInteractionProfileV1,
     stopped_turn: Option<AgentTurnFailureReasonV1>,
     scheduled_prompts: Option<&[AgentRuntimeScheduledPromptV1]>,
+    gap: Option<RestartGap>,
     wakeup: Option<&PendingWakeup>,
     now_unix_ms: u64,
 ) -> Option<SuccessorNotice> {
@@ -110,7 +117,7 @@ fn notice_of(
         scheduled_prompts.map(|prompts| {
             (
                 "Your cron jobs carried over to this session",
-                scheduled_prompts_notice(prompts, wakeup, now_unix_ms),
+                scheduled_prompts_notice(prompts, gap, wakeup, now_unix_ms),
             )
         }),
     ];
@@ -150,12 +157,21 @@ pub(super) async fn tell_committed_target(
     // goes into the transition's journal; only the notice carries it: with
     // a terminal's scheduled prompts, or with the turn it continues. A move
     // at the account's limit goes at once, so its wakeup is dropped (#2662).
-    let told_wakeup = (intent.target_interaction_profile == AgentInteractionProfileV1::NativeCli
-        && intent.pending_scheduled_prompts.is_some())
-        || (intent.continues_turn_stopped_by.is_some() && !recovery_continues);
+    let tells_schedules = intent.target_interaction_profile == AgentInteractionProfileV1::NativeCli
+        && intent.pending_scheduled_prompts.is_some();
+    let told_wakeup =
+        tells_schedules || (intent.continues_turn_stopped_by.is_some() && !recovery_continues);
+    let gap = if tells_schedules {
+        RestartGap::of(state, committed).await
+    } else {
+        None
+    };
     let wakeup = match intent.provider_conversation_ref.as_option() {
         Some(conversation) if told_wakeup => {
-            let as_of = u64::try_from(intent.requested_at_ms).unwrap_or_default();
+            // A Resume goes on with a restart asked for earlier, whose stop
+            // ended the session: a wakeup due since then never fired.
+            let asked = gap.map_or(intent.requested_at_ms, |gap| gap.from_unix_ms);
+            let as_of = u64::try_from(asked).unwrap_or_default();
             dropped_wakeup(state, &intent.source, conversation, as_of).await
         }
         _ => None,
@@ -167,6 +183,7 @@ pub(super) async fn tell_committed_target(
         successor_notice(
             intent,
             recovery_continues,
+            gap,
             wakeup.as_ref(),
             now_unix_ms.unwrap_or_default(),
         ),
@@ -405,10 +422,15 @@ mod tests {
             reason: None,
             due_unix_ms: 60_000,
         };
-        assert!(notice_of(chat, None, Some(&prompts), None, 0).is_none());
+        let cron = Some(&prompts[..]);
+        let gap = Some(RestartGap {
+            from_unix_ms: 0,
+            to_unix_ms: 11_000,
+        });
+        assert!(notice_of(chat, None, cron, gap, None, 0).is_none());
         // Nor is a Chat handed a wakeup to set again.
-        assert!(notice_of(chat, None, Some(&prompts), Some(&pending), 0).is_none());
-        let told = notice_of(chat, stopped, Some(&prompts), None, 0).unwrap();
+        assert!(notice_of(chat, None, cron, gap, Some(&pending), 0).is_none());
+        let told = notice_of(chat, stopped, cron, gap, None, 0).unwrap();
         assert_eq!(
             told.title,
             "Continue the turn your previous account stopped"
@@ -419,30 +441,40 @@ mod tests {
         );
         // A Chat that continues a turn hears of the wakeup the move dropped,
         // as a terminal does (#2662).
-        let told = notice_of(chat, stopped, Some(&prompts), Some(&pending), 0).unwrap();
+        let told = notice_of(chat, stopped, cron, gap, Some(&pending), 0).unwrap();
         assert_eq!(
             told.text,
             stopped_turn_notice(AgentTurnFailureReasonV1::UsageLimit) + &wakeup_notice(&pending, 0)
         );
-        let told = notice_of(terminal, None, Some(&prompts), None, 0).unwrap();
+        let told = notice_of(terminal, None, cron, gap, None, 0).unwrap();
         assert_eq!(told.title, "Your cron jobs carried over to this session");
+        // With when the restart was asked for and when this session started (#2954).
+        assert_eq!(told.text, scheduled_prompts_notice(&prompts, gap, None, 0));
+        assert!(
+            told.text.contains(
+                " The restart was asked for at 1970-01-01T00:00:00Z and this session started at \
+                1970-01-01T00:00:11Z, 11 seconds later: a cron job due in between may not have fired."
+            ),
+            "{}",
+            told.text
+        );
         // A move at the account's limit holds no cron jobs it was told of:
         // only the wakeup it dropped is named, once, and nothing when there
         // was none (#2662).
-        let told = notice_of(terminal, stopped, None, Some(&pending), 0).unwrap();
+        let told = notice_of(terminal, stopped, None, None, Some(&pending), 0).unwrap();
         assert_eq!(
             told.text,
             stopped_turn_notice(AgentTurnFailureReasonV1::UsageLimit) + &wakeup_notice(&pending, 0)
         );
         assert!(told.text.contains("check the deploy"));
         assert_eq!(told.text.matches("did not carry over").count(), 1);
-        let told = notice_of(terminal, stopped, None, None, 0).unwrap();
+        let told = notice_of(terminal, stopped, None, None, None, 0).unwrap();
         assert_eq!(
             told.text,
             stopped_turn_notice(AgentTurnFailureReasonV1::UsageLimit)
         );
         assert!(!told.text.contains("ScheduleWakeup"));
-        let told = notice_of(terminal, stopped, Some(&prompts), Some(&pending), 0).unwrap();
+        let told = notice_of(terminal, stopped, cron, gap, Some(&pending), 0).unwrap();
         assert_eq!(
             told.title,
             "Continue the turn your previous account stopped"
@@ -452,7 +484,7 @@ mod tests {
             format!(
                 "{}\n\n{}",
                 stopped_turn_notice(AgentTurnFailureReasonV1::UsageLimit),
-                scheduled_prompts_notice(&prompts, Some(&pending), 0)
+                scheduled_prompts_notice(&prompts, gap, Some(&pending), 0)
             )
         );
     }
