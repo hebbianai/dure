@@ -2222,7 +2222,6 @@ pub fn run() {
     let builder = builder
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(tauri_plugin_notification::init())
         .manage(telemetry_runtime)
         .manage(AppState::default())
         .manage(backend_transport)
