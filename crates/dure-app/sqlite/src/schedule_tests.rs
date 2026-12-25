@@ -84,31 +84,56 @@ async fn a_schedule_for_an_existing_agent_is_stored_beside_those_that_start_one(
     let store = SqliteDomainStore::open(&path).await.unwrap();
     let (schedules, complete) = store.schedules(10).await.unwrap();
     assert!(complete);
-    assert_eq!(schedules, [sends.clone(), starts]);
+    assert_eq!(schedules, [sends.clone(), starts.clone()]);
     assert_eq!(
         store.schedule(&sends.schedule_id).await.unwrap(),
         Some(sends.clone())
     );
 
-    let due = store
+    // Each occurrence keeps the target it was admitted with and names the
+    // agent its prompt goes to.
+    let agent = Some(dure_app::AgentIdV1::new("agent-1").unwrap());
+    let (due, target) = store
         .claim_schedule_occurrence(&sends.schedule_id, 1, 120_000, "due-check-in-1", 120_123)
         .await
+        .unwrap()
         .unwrap();
-    assert!(due.is_none());
-    // No run of it can be asked for either, until one sends its prompt.
-    assert!(matches!(
-        store
-            .run_schedule_once(&sends.schedule_id, 1, "manual-check-in-1", 120_124)
-            .await,
-        Err(DomainStoreErrorV1::NotFound { .. })
-    ));
-    assert!(
-        store
-            .schedule_occurrences(None, 10)
-            .await
-            .unwrap()
-            .is_empty()
+    assert_eq!(target, sends.target);
+    assert_eq!(due.agent_id, agent);
+    let asked_for = store
+        .run_schedule_once(&sends.schedule_id, 1, "manual-check-in-1", 120_124)
+        .await
+        .unwrap();
+    assert_eq!(asked_for.agent_id, agent);
+    let stored: String = sqlx::query_scalar(
+        "SELECT run_template_json FROM schedule_occurrences WHERE idempotency_key = ?1",
+    )
+    .bind("due-check-in-1")
+    .fetch_one(&store.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        stored,
+        r#"{"agentPrompt":{"agentId":"agent-1","prompt":"How is it going?"}}"#
     );
+
+    // A prompt its agent took ends the occurrence under the prompt's ID.
+    let sent = store
+        .finish_schedule_launch("due-check-in-1", Some("schedule-prompt-1"), None, 120_125)
+        .await
+        .unwrap();
+    assert_eq!(sent.launch_state, ScheduleLaunchStateV1::Started);
+    assert_eq!(sent.operation_id.as_deref(), Some("schedule-prompt-1"));
+    assert_eq!(sent.agent_id, agent);
+    let waiting = store.pending_schedule_occurrences(10).await.unwrap();
+    assert_eq!(waiting, [(asked_for, sends.target.clone())]);
+
+    // One of a schedule that starts an agent names none.
+    let started = store
+        .run_schedule_once(&starts.schedule_id, 1, "manual-review-1", 120_126)
+        .await
+        .unwrap();
+    assert_eq!(started.agent_id, None);
 }
 
 #[tokio::test]
@@ -201,11 +226,7 @@ async fn manual_run_preserves_cron_admission_and_its_original_template_after_res
     );
     let pending = store.pending_schedule_occurrences(10).await.unwrap();
     assert_eq!(pending.len(), 2);
-    assert!(
-        pending
-            .iter()
-            .all(|(_, template)| Some(template) == schedule.target.run_template())
-    );
+    assert!(pending.iter().all(|(_, target)| *target == schedule.target));
     assert!(
         store
             .run_schedule_once(&schedule.schedule_id, 2, "manual-review-1", 180_001)

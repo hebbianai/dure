@@ -305,7 +305,7 @@ fn schedule_from_row(row: SqliteRow) -> Result<ScheduleRecordV1, DomainStoreErro
 /// template is stored bare, as it was while a schedule had no other target,
 /// so those rows read the same to a backend from before. Any other target is
 /// stored under its name.
-fn stored_target(target: &ScheduleTargetV1) -> Result<String, DomainStoreErrorV1> {
+pub(crate) fn stored_target(target: &ScheduleTargetV1) -> Result<String, DomainStoreErrorV1> {
     match target.run_template() {
         Some(template) => serde_json::to_string(template),
         None => serde_json::to_string(target),

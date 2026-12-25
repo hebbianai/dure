@@ -26,9 +26,16 @@ pub(super) async fn occurrences(
                 });
                 return value;
             }
-            if occurrence.launch_state != ScheduleLaunchStateV1::Started
-                || occurrence.run.as_ref().is_some_and(|run| run.completed)
-            {
+            let observed = match occurrence.agent_id {
+                // A prompt that waits for its agent: how that agent stands
+                // now says why.
+                Some(_) => occurrence.launch_state == ScheduleLaunchStateV1::Pending,
+                None => {
+                    occurrence.launch_state == ScheduleLaunchStateV1::Started
+                        && !occurrence.run.as_ref().is_some_and(|run| run.completed)
+                }
+            };
+            if !observed {
                 return value;
             }
             let observed = tokio::time::timeout_at(deadline, runtime(state, &occurrence))
@@ -68,6 +75,9 @@ async fn runtime(
     state: &ServiceState,
     occurrence: &ScheduleOccurrenceRecordV2,
 ) -> Result<Value, &'static str> {
+    if let Some(agent) = &occurrence.agent_id {
+        return agent_runtime(state, agent).await;
+    }
     let operation = OperationIdV1::new(
         occurrence
             .operation_id
@@ -84,8 +94,8 @@ async fn runtime(
     agent_runtime(state, &spawn.plan.agent_id).await
 }
 
-/// The runtime state of one schedule-started agent, whichever interface it
-/// runs on.
+/// The runtime state of one agent a schedule started or sends its prompt to,
+/// whichever interface it runs on.
 pub(crate) async fn agent_runtime(
     state: &ServiceState,
     agent: &dure_app::AgentIdV1,

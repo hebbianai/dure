@@ -19,6 +19,13 @@ pub(crate) const AGENT_TARGET_CAPABILITY: &str = "schedule.agent_target_v1";
 /// What a client that can't read a schedule's target is told about it.
 const TARGET_UNREADABLE: &str = "schedule_agent_target_unsupported";
 
+/// This backend has no such agent, or never ran it: it has nowhere to take a
+/// prompt.
+pub(super) const AGENT_NOT_FOUND: &str = "schedule_agent_not_found";
+
+/// The agent was ended or removed. A schedule never starts it again (#3249).
+pub(super) const AGENT_ENDED: &str = "schedule_agent_ended";
+
 /// The schedules a request's client reads and saves. One that names
 /// [`AGENT_TARGET_CAPABILITY`] knows every target. Any other accepts only a
 /// schedule with a template: it lists the schedules it can read, and is
@@ -39,6 +46,23 @@ impl ScheduleForm {
 
     pub(super) fn reads(self, target: &ScheduleTargetV1) -> bool {
         self.agent_targets || target.run_template().is_some()
+    }
+
+    /// Whether this client reads the occurrence: one of a schedule it reads.
+    pub(super) fn reads_occurrence(self, occurrence: &ScheduleOccurrenceRecordV2) -> bool {
+        self.agent_targets || occurrence.agent_id.is_none()
+    }
+
+    /// Refuses an occurrence this client can't read.
+    pub(super) fn occurrence(
+        self,
+        occurrence: &ScheduleOccurrenceRecordV2,
+    ) -> Result<(), BackendDispatchError> {
+        if self.reads_occurrence(occurrence) {
+            Ok(())
+        } else {
+            Err(TARGET_UNREADABLE.into())
+        }
     }
 
     /// The schedule, for a client that reads its target.
@@ -175,19 +199,20 @@ async fn run_template(
     })
 }
 
-/// Refuses a schedule for an agent it could never send to: one this backend
-/// doesn't have, or one that was ended or removed, which a schedule never
-/// starts again (#3249).
-async fn takes_prompts(
+/// Refuses an agent a schedule could never send to ([`AGENT_NOT_FOUND`],
+/// [`AGENT_ENDED`]): when the schedule is saved, and each time it is due.
+pub(super) async fn takes_prompts(
     state: &ServiceState,
     agent_id: &AgentIdV1,
 ) -> Result<(), BackendDispatchError> {
     let known = state.store.agent(agent_id).await;
     if known.map_err(schedule_store_error)?.is_none() {
-        return Err("schedule_agent_not_found".into());
+        return Err(AGENT_NOT_FOUND.into());
     }
     match read_unwaited(state, agent_id).await? {
-        (AgentRuntimeObservedV1::Closed { .. }, _) => Err("schedule_agent_ended".into()),
+        (AgentRuntimeObservedV1::Closed { .. }, _) => Err(AGENT_ENDED.into()),
+        // Not one that is still being started.
+        (AgentRuntimeObservedV1::Unmanaged, false) => Err(AGENT_NOT_FOUND.into()),
         _ => Ok(()),
     }
 }

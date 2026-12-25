@@ -885,6 +885,29 @@ dure schedule create --project operations --backend local --no-worktree \
   --cron "0 9 * * *" --timezone UTC -- "review operational status"
 ```
 
+A schedule can send its prompt to an agent that exists instead of starting a
+new one each time:
+
+```sh
+dure schedule create --agent <agent> --cron "0 * * * *" -- "report where the work stands"
+```
+
+`--agent` takes an agent's ID or name as other commands do, and the schedule
+keeps the whole ID. The prompt takes a turn of its own and is never sent on top
+of a running one. While the agent works, has a question or an approval open, or
+is stopped at a usage limit, the occurrence waits, and a later occurrence of the
+same schedule is merged into the one that waits. A hibernated chat-runtime agent
+wakes for it; a hibernated terminal agent is not woken yet, and its prompt waits
+until it runs again (`dure runs resume --confirm-restart`). Once the agent was
+ended (`dure stop --keep`) or removed, the schedule turns itself off and its last
+occurrence says why: a schedule never starts an ended agent.
+`dure schedule runs` shows where each prompt stands.
+Such a schedule takes none of the options that describe a new agent
+(`--project`, `--path`, `--provider`, `--model`, `--effort`, `--no-worktree`),
+and `set` changes its `--cron`, `--timezone`, `--name` and `--prompt`. It needs
+`schedule.agent_target_v1` on the selected backend; an older backend is refused
+before anything is saved.
+
 An agent started by a schedule hibernates after 30 minutes of confirmed idle,
 keeping its conversation for `dure runtime wake`. A `dure send` that reaches a
 hibernated chat-runtime agent through its backend, as where no app runs, wakes it

@@ -9,6 +9,8 @@
 //! conversation. What Dure writes itself reaches a running turn at the
 //! provider's next step, as messages from people and other agents do. What
 //! no running turn takes waits for the next turn. A message never answers an open request or interrupts a turn.
+//! A schedule's prompt takes a turn of its own ([`Hearing::NextTurn`]): it
+//! never joins a running one.
 //!
 //! Each Message carries IDs its sender derives from what it reports, which
 //! are also its idempotency keys: a restarted control plane that sends the
@@ -22,11 +24,12 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::{Mutex, PoisonError};
 
 use dure_app::{
-    AgentClientMessageIdV1, AgentInteractionBindingV1, AgentRuntimeBindingAuthorityV1,
-    AgentSpawnParentV1, AgentStartTurnIntentV1, AgentTurnIdV1, ProviderIdV1,
-    WorkflowSessionGenerationV1,
+    AccountRecoveryCauseV1, AgentClientMessageIdV1, AgentInteractionBindingV1,
+    AgentRuntimeBindingAuthorityV1, AgentSpawnParentV1, AgentStartTurnIntentV1, AgentTurnIdV1,
+    ProviderIdV1, WorkflowSessionGenerationV1,
 };
 
+use crate::agent_conversation_api::InputState;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
 use crate::child_result_delivery::ChildParent;
 use crate::hmux_session_inspection::HmuxSessionInspection;
@@ -46,6 +49,11 @@ const RECIPIENT_UNAVAILABLE: &str = "agent_inbox_unavailable";
 /// that too, so it says nothing of the Session: the sender tries again soon,
 /// and less often the longer it lasts, as it does after a reboot.
 const RECIPIENT_SILENT: &str = "agent_inbox_silent";
+
+/// The terminal agent can't start a turn of its own now: it works, waits on
+/// its person or is stopped at a usage limit. What must not reach a running
+/// turn ([`Hearing::NextTurn`]) is kept by its sender until then.
+const RECIPIENT_BUSY: &str = "agent_inbox_busy";
 
 /// Why a recipient that may receive again can't now.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -101,6 +109,23 @@ pub(crate) enum Hearing {
     /// running turn at its next step, and only what no running turn takes
     /// waits for a turn of its own (#3132). It lifts a pause of theirs.
     PersonsTurn,
+    /// In a turn of its own, never on top of a running one: what a schedule
+    /// sends to its agent (#3508). A conversation keeps it in its queue,
+    /// which starts it once the running turn is over and wakes a hibernated
+    /// agent for it. A terminal agent is given it only while it neither
+    /// works, waits on its person nor is stopped at a usage limit.
+    NextTurn,
+}
+
+/// Where a Message handed to an inbox stands ([`AgentInbox::hand`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Handed {
+    /// It waits in a conversation's queue for a turn of its own.
+    Waits,
+    /// A turn took it, a Session's inbox holds it, or it was typed.
+    Taken,
+    /// The person withdrew it from the queue before a turn took it.
+    Withdrawn,
 }
 
 /// The IDs one Message takes in each kind of inbox.
@@ -185,8 +210,14 @@ impl AgentInbox {
         message: InboxMessage,
     ) -> Result<(), BackendDispatchError> {
         match self {
-            Self::Session(session) => open_message(state, session, message).await,
-            Self::Terminal(session) => type_message(state, session, message).await,
+            Self::Session(session) => {
+                admits(state, &session, message.hearing).await?;
+                open_message(state, session, message).await
+            }
+            Self::Terminal(session) => {
+                admits(state, &session, message.hearing).await?;
+                type_message(state, session, message).await
+            }
             Self::Conversation(binding) => {
                 give_input(
                     state,
@@ -200,6 +231,71 @@ impl AgentInbox {
             }
         }
     }
+}
+
+impl AgentInbox {
+    /// [`Self::deliver`], then where the Message stands. Only a
+    /// conversation's queue keeps one waiting: a Session's inbox and a
+    /// terminal have it once it is delivered. The Message's IDs are its
+    /// idempotency keys, so handing it again asks where it stands now.
+    pub(crate) async fn hand(
+        self,
+        state: &ServiceState,
+        message: InboxMessage,
+    ) -> Result<Handed, BackendDispatchError> {
+        let queued_in = match &self {
+            Self::Conversation(binding) => Some((
+                binding.interaction_session_id.clone(),
+                AgentClientMessageIdV1::new(message.ids.input_id.clone())
+                    .map_err(|_| BackendDispatchError::from("agent_inbox_input_invalid"))?,
+            )),
+            Self::Session(_) | Self::Terminal(_) => None,
+        };
+        self.deliver(state, message).await?;
+        let Some((conversation, input)) = queued_in else {
+            return Ok(Handed::Taken);
+        };
+        let stands = state.agent_conversations.input_state(&conversation, &input);
+        match stands
+            .await
+            .map_err(|error| BackendDispatchError::from(error.code()))?
+        {
+            InputState::Queued => Ok(Handed::Waits),
+            InputState::Canceled => Ok(Handed::Withdrawn),
+            InputState::Taken | InputState::SteerRefused => Ok(Handed::Taken),
+            // The queue didn't keep it: its sender hands it on again.
+            InputState::Undelivered => Err(RECIPIENT_UNAVAILABLE.into()),
+        }
+    }
+}
+
+/// Refuses what takes a turn of its own ([`Hearing::NextTurn`]) while the
+/// terminal agent can't start one: it works, waits on its person, or is
+/// stopped at a usage limit. An agent at rest takes it, and so does one whose
+/// Host can't say how it stands, as it takes any other Message.
+async fn admits(
+    state: &ServiceState,
+    session: &WorkflowSessionGenerationV1,
+    hearing: Hearing,
+) -> Result<(), BackendDispatchError> {
+    if hearing != Hearing::NextTurn {
+        return Ok(());
+    }
+    let session = AgentSpawnParentV1 {
+        session_id: session.session_id.clone(),
+        workspace_id: session.workspace_id.clone(),
+    };
+    let observed = inspect(state, &session).await?;
+    let at_limit = observed
+        .settled_turn_failure()
+        .and_then(|failure| failure.account_recovery_cause())
+        == Some(AccountRecoveryCauseV1::Limit);
+    if !observed.is_agent_at_rest()
+        && (observed.is_agent_working() || observed.awaits_person() || at_limit)
+    {
+        return Err(RECIPIENT_BUSY.into());
+    }
+    Ok(())
 }
 
 /// A terminal Session's inbox, or `None` once the Session exited.
@@ -222,11 +318,11 @@ async fn terminal_inbox(state: &ServiceState, session: WorkflowSessionGeneration
     }
 }
 
-/// The Session's current generation, or `None` once it has exited.
-async fn current_session(
+/// What the Session's Host says of it now.
+async fn inspect(
     state: &ServiceState,
     session: &AgentSpawnParentV1,
-) -> Result<Option<WorkflowSessionGenerationV1>, BackendDispatchError> {
+) -> Result<HmuxSessionInspection, BackendDispatchError> {
     let value = query_hmux_sessions(
         &state.hmux_identity,
         &[
@@ -245,6 +341,15 @@ async fn current_session(
     {
         return Err("hmux_descriptor_mismatch".into());
     }
+    Ok(inspection)
+}
+
+/// The Session's current generation, or `None` once it has exited.
+async fn current_session(
+    state: &ServiceState,
+    session: &AgentSpawnParentV1,
+) -> Result<Option<WorkflowSessionGenerationV1>, BackendDispatchError> {
+    let inspection = inspect(state, session).await?;
     if inspection.lifecycle == "exited" {
         return Ok(None);
     }
@@ -442,6 +547,7 @@ async fn give_input(
     let conversations = &state.agent_conversations;
     let given = match hearing {
         Hearing::NextStep | Hearing::OwnTurn => conversations.deliver_input(&intent, notice).await,
+        Hearing::NextTurn => conversations.queue_input(&intent, notice, None).await,
         // The person's words reach the running turn as their typing does;
         // only what no turn takes waits for one of its own (#3132).
         Hearing::PersonsTurn => {
