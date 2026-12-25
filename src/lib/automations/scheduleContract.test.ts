@@ -6,10 +6,14 @@ import {
 	occurrenceStatus,
 	parseOccurrence,
 	parseSchedule,
+	saysWhyNotStarted,
 	scheduleDraft,
+	scheduleErrorMessage,
+	withoutReport,
 	withScheduleInteractionPreference,
 } from "@/lib/automations/scheduleContract";
 import { t } from "@/lib/i18n";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 
 const schedule = {
 	schemaVersion: 1,
@@ -47,6 +51,13 @@ const occurrence = {
 	createdAtMs: 1,
 	updatedAtMs: 2,
 };
+
+/** The draft of a schedule that starts an agent, to read its template. */
+function startDraft(value: unknown) {
+	const draft = scheduleDraft(parseSchedule(value));
+	if (!draft.runTemplate) throw new Error("the schedule starts no agent");
+	return draft;
+}
 
 describe("schedule contracts", () => {
 	it("folds the runs skipped behind one question into a line (#3460)", () => {
@@ -141,15 +152,12 @@ describe("schedule contracts", () => {
 		const runTemplate = { ...schedule.runTemplate };
 		Reflect.deleteProperty(runTemplate, "permissionMode");
 		expect(
-			scheduleDraft(parseSchedule({ ...schedule, runTemplate })).runTemplate
-				.permissionMode,
+			startDraft({ ...schedule, runTemplate }).runTemplate.permissionMode,
 		).toBeUndefined();
-		expect(
-			scheduleDraft(parseSchedule(schedule)).runTemplate.permissionMode,
-		).toBe("default");
+		expect(startDraft(schedule).runTemplate.permissionMode).toBe("default");
 	});
 	it("accepts provider defaults and rejects invalid model or effort selections", () => {
-		const draft = scheduleDraft(parseSchedule(schedule));
+		const draft = startDraft(schedule);
 		expect(isScheduleDraftValid(draft)).toBe(true);
 		draft.runTemplate.model = undefined;
 		draft.runTemplate.effort = undefined;
@@ -211,7 +219,7 @@ it("preserves explicit project-root schedules and rejects Git options on that po
 			worktree: { kind: "project_root" },
 		},
 	};
-	expect(scheduleDraft(parseSchedule(plain)).runTemplate.worktree).toEqual({
+	expect(startDraft(plain).runTemplate.worktree).toEqual({
 		kind: "project_root",
 	});
 	expect(newScheduleDraft().runTemplate.worktree).toBeUndefined();
@@ -289,7 +297,7 @@ it("names a chat-runtime run's conversation state and a sleeping or stopped run"
 });
 
 it("records Terminal from Default agent pane on save and clears it under Chat", () => {
-	const draft = scheduleDraft(parseSchedule(schedule));
+	const draft = startDraft(schedule);
 	const terminal = withScheduleInteractionPreference(draft, "native_cli");
 	expect(terminal.runTemplate.interactionPreference).toBe("native_cli");
 	expect(parseSchedule({ ...schedule, runTemplate: terminal.runTemplate }))
@@ -306,4 +314,172 @@ it("records Terminal from Default agent pane on save and clears it under Chat", 
 			},
 		}),
 	).toThrow();
+});
+
+describe("a schedule that sends its prompt to an agent that exists (#3508)", () => {
+	const agentPrompt = { agentId: "agent-1", prompt: "How is it going?" };
+	const sends = { ...schedule, runTemplate: undefined, agentPrompt };
+	const prompt = { ...occurrence, agentId: "agent-1" };
+	const parsed = (patch: object) => parseOccurrence({ ...prompt, ...patch });
+	const waits = { launchState: "pending", operationId: undefined };
+	const notSent = (errorCode: string) =>
+		parsed({ launchState: "failed", operationId: undefined, errorCode });
+
+	it("is read with its agent and prompt, never with a template beside them", () => {
+		expect(parseSchedule(sends).agentPrompt).toEqual(agentPrompt);
+		expect(() => parseSchedule({ ...schedule, agentPrompt })).toThrow();
+		expect(() => parseSchedule({ ...sends, agentPrompt: undefined })).toThrow();
+		for (const part of ["agentId", "prompt"])
+			expect(() =>
+				parseSchedule({ ...sends, agentPrompt: { ...agentPrompt, [part]: "" } }),
+			).toThrow();
+	});
+
+	it("keeps its agent through an edit, needs a prompt and records no pane choice", () => {
+		const draft = scheduleDraft(parseSchedule(sends));
+		expect(draft).toEqual({
+			name: "Daily review",
+			enabled: true,
+			expression: "0 9 * * 1-5",
+			timezone: "UTC",
+			agentPrompt,
+		});
+		expect(isScheduleDraftValid(draft)).toBe(true);
+		if (!draft.agentPrompt) throw new Error("the schedule sends no prompt");
+		expect(
+			isScheduleDraftValid({ ...draft, agentPrompt: { ...agentPrompt, prompt: " " } }),
+		).toBe(false);
+		// The Default agent pane choice is for the agents a schedule starts.
+		expect(withScheduleInteractionPreference(draft, "native_cli")).toBe(draft);
+	});
+
+	it("says where each prompt stands, with words for every way it waits or is not sent", () => {
+		const said = (patch: object) => occurrenceStatus(parsed(patch));
+		const text = (key: string) => {
+			expect(t(key)).not.toBe(key);
+			return t(key);
+		};
+		expect(said({})).toBe(text("automations.agentPrompt.sent"));
+		expect(said(waits)).toBe(text("automations.agentPrompt.waiting"));
+		const chat = (conversation: object) => ({
+			...waits,
+			runtime: {
+				state: "unavailable",
+				observedAtMs: 3,
+				errorCode: "schedule_runtime_not_native",
+				conversation,
+			},
+		});
+		for (const [conversation, reason] of [
+			[{ activity: "working", attention: "none" }, "working"],
+			[{ activity: "waiting", attention: "input_required" }, "question"],
+			[{ activity: "waiting", attention: "approval_required" }, "approval"],
+			[{ activity: "waiting", attention: "error" }, "stopped"],
+			[
+				{
+					activity: "waiting",
+					attention: "error",
+					reasonCode: "claude_conversation_credential_unavailable",
+				},
+				"signedOut",
+			],
+		] as const)
+			expect(said(chat(conversation))).toBe(
+				text(`automations.agentPrompt.waits.${reason}`),
+			);
+		// An agent in a terminal, as its session stands.
+		const terminal = (patch: object) => ({
+			...waits,
+			runtime: {
+				state: "observed",
+				observedAtMs: 3,
+				session: {
+					sessionId: "s1",
+					workspaceId: "w1",
+					providerId: "claude",
+					runnerPrincipal: "p1",
+					runnerInstance: "r1",
+					channelEpoch: "1",
+					hostInstanceId: "h1",
+					terminalEpoch: "t1",
+				},
+				lifecycle: "running",
+				activity: "waiting",
+				attention: "none",
+				...patch,
+			},
+		});
+		for (const [patch, reason] of [
+			[{ activity: "working" }, "working"],
+			[{ attention: "input_required" }, "question"],
+			[{ attention: "approval_required" }, "approval"],
+			[{ attention: "error" }, "stopped"],
+			[{ lifecycle: "starting" }, "starting"],
+			[{ lifecycle: "exited" }, "sessionEnded"],
+		] as const)
+			expect(said(terminal(patch))).toBe(
+				text(`automations.agentPrompt.waits.${reason}`),
+			);
+		const asleep = { state: "unavailable", observedAtMs: 3, errorCode: "schedule_runtime_sleeping" };
+		expect(said({ ...waits, runtime: asleep })).toBe(
+			text("automations.agentPrompt.waits.asleep"),
+		);
+		// An agent at rest whose prompt the next tick hands over.
+		expect(said(chat({ activity: "waiting", attention: "none" }))).toBe(
+			t("automations.agentPrompt.waiting"),
+		);
+		for (const [errorCode, reason] of [
+			["schedule_prompt_merged", "merged"],
+			["schedule_prompt_withdrawn", "withdrawn"],
+			["schedule_prompt_outdated", "outdated"],
+			["schedule_agent_ended", "agentEnded"],
+			["schedule_agent_not_found", "agentNotFound"],
+		]) {
+			expect(occurrenceStatus(notSent(errorCode))).toBe(
+				text(`automations.agentPrompt.${reason}`),
+			);
+			expect(saysWhyNotStarted(notSent(errorCode))).toBe(true);
+		}
+		// A reason this app has no words for stays visible as its code.
+		expect(occurrenceStatus(notSent("schedule_prompt_new"))).toBe(
+			text("automations.agentPrompt.notSent"),
+		);
+		expect(saysWhyNotStarted(notSent("schedule_prompt_new"))).toBe(false);
+		// A run's reasons are not a prompt's, nor a prompt's a run's.
+		expect(saysWhyNotStarted(notSent("agent_spawn_folder_not_trusted"))).toBe(false);
+		expect(
+			saysWhyNotStarted(
+				parseOccurrence({
+					...occurrence,
+					launchState: "failed",
+					operationId: undefined,
+					errorCode: "schedule_prompt_merged",
+				}),
+			),
+		).toBe(false);
+	});
+
+	it("says in place of a report where the answer is, or what the prompt waits for", () => {
+		expect(withoutReport(parsed({}))).toBe(t("automations.agentPrompt.answersThere"));
+		expect(withoutReport(parsed(waits))).toBe(t("automations.agentPrompt.waitsHelp"));
+		expect(withoutReport(notSent("schedule_prompt_merged"))).toBeUndefined();
+		expect(withoutReport(parseOccurrence(occurrence))).toBe(t("automations.noReport"));
+		expect(() => parsed({ agentId: "" })).toThrow();
+	});
+
+	it("says in words why it can't be turned on again while its agent is gone", () => {
+		const refused = (code: string) =>
+			new DureBackendRequestError(code, code, { kind: "contract" });
+		for (const code of ["schedule_agent_ended", "schedule_agent_not_found"])
+			expect(scheduleErrorMessage(refused(code))).toBe(
+				t("automations.agentPrompt.notChanged"),
+			);
+		expect(scheduleErrorMessage(refused("schedule_revision_conflict"))).toBe(
+			t("automations.conflict"),
+		);
+		// Any other refusal keeps what the backend said.
+		expect(scheduleErrorMessage(refused("schedule_request_invalid"))).toBe(
+			"schedule_request_invalid",
+		);
+	});
 });
