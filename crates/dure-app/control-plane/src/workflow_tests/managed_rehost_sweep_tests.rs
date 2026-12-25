@@ -324,6 +324,151 @@ async fn a_rehost_of_a_session_an_unpublished_rehost_created_runs_for_the_agent_
     }
 }
 
+/// `dure stop <agent> --keep`, as the store records it once its session ended,
+/// here without the stop settling the Agent's restarts first: an older backend
+/// recorded it so, and so does a stop whose session ran until then.
+async fn stop_and_keep(state: &ServiceState, agent: &str) -> AgentIdV1 {
+    let agent_id = AgentIdV1::new(agent).unwrap();
+    let source = AgentRuntimeSelectionV1 {
+        schema_version: 1,
+        agent_id: agent_id.clone(),
+        provider_id: ProviderIdV1::new("claude").unwrap(),
+        interaction_profile: AgentInteractionProfileV1::NativeCli,
+        execution_profile: AgentExecutionProfileV1::ProviderDefault,
+        permission_mode: ProviderPermissionModeV1::Default,
+        model: None,
+        effort: None,
+        revision: 1,
+        selected_by_operation_id: None,
+        updated_at_ms: 10,
+    };
+    state
+        .store
+        .initialize_agent_runtime_selection(&source)
+        .await
+        .unwrap();
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let intent = AgentRuntimeCloseIntentV1 {
+        schema_version: 1,
+        operation_id: OperationIdV1::new(format!("stop-{agent}")).unwrap(),
+        idempotency_key: format!("stop-{agent}"),
+        source,
+        source_authority: AgentRuntimeBindingAuthorityV1::NativeCli { authority },
+        stopped_transition: None,
+        requested_at_ms: now_ms().unwrap(),
+    };
+    let close = state
+        .store
+        .admit_agent_runtime_close(&intent)
+        .await
+        .unwrap();
+    state
+        .store
+        .advance_agent_runtime_close(&AgentRuntimeCloseAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: close.intent.operation_id,
+            expected_journal_revision: 1,
+            advance: AgentRuntimeCloseAdvanceV1::Stopped,
+            advanced_at_ms: close.updated_at_ms,
+        })
+        .await
+        .unwrap();
+    agent_id
+}
+
+async fn assert_ended(state: &ServiceState, agent_id: &AgentIdV1) {
+    assert!(
+        state
+            .store
+            .effective_agent_runtime_close(agent_id)
+            .await
+            .unwrap()
+            .is_some(),
+        "the Agent must stay ended"
+    );
+}
+
+/// Only an explicit start brings an ended Agent back (#3249): a restart that
+/// was left unfinished before its stop is not one.
+#[tokio::test]
+async fn a_rehost_left_unfinished_before_its_agent_was_stopped_never_starts_it() {
+    // Also when the Agent is still bound to the session its source was
+    // rehosted from.
+    for unpublished in [false, true] {
+        let (_root, state, launcher, _prompt_deliverer) = fixture(Vec::new()).await;
+        bind(&state, "agent-older", OLDER, 10).await;
+        let journal = state.hmux_identity.discovery_root.clone();
+        let source = if unpublished {
+            complete(&journal, OLDER, MIDDLE.0);
+            MIDDLE
+        } else {
+            OLDER
+        };
+        strand(&journal, source);
+        let agent_id = stop_and_keep(&state, "agent-older").await;
+        let resumer = Arc::new(WriterGone::default());
+        let publisher: &ServiceState = &state;
+
+        let report = sweep(
+            journal.clone(),
+            Arc::clone(&resumer) as Arc<dyn PendingRehostResumer>,
+            state.store.as_ref(),
+            publisher,
+            &mut CompletedRehosts::default(),
+            Duration::ZERO,
+        )
+        .await
+        .unwrap();
+
+        assert!(
+            resumer.resumed.lock().unwrap().is_empty(),
+            "unpublished={unpublished}"
+        );
+        assert_eq!((report.resumed, report.published, report.ended), (0, 0, 1));
+        // Its source reads as ended again, so the person can start the Agent.
+        assert!(
+            pending_managed_rehost_operations(&journal)
+                .unwrap()
+                .is_empty()
+        );
+        assert_ended(&state, &agent_id).await;
+        assert!(launcher.requests().is_empty());
+    }
+}
+
+/// `dure hmux rehost start` can start an ended Agent. One whose client died is
+/// finished as any other: the person asked for it after the stop.
+#[tokio::test]
+async fn a_rehost_admitted_after_its_agent_was_stopped_still_runs() {
+    let (_root, state, _launcher, _prompt_deliverer) = fixture(Vec::new()).await;
+    bind(&state, "agent-older", OLDER, 10).await;
+    let journal = state.hmux_identity.discovery_root.clone();
+    stop_and_keep(&state, "agent-older").await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    strand(&journal, OLDER);
+    let resumer = Arc::new(WriterGone::default());
+    let publisher: &ServiceState = &state;
+
+    let report = sweep(
+        journal.clone(),
+        Arc::clone(&resumer) as Arc<dyn PendingRehostResumer>,
+        state.store.as_ref(),
+        publisher,
+        &mut CompletedRehosts::default(),
+        Duration::ZERO,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(*resumer.resumed.lock().unwrap(), [OLDER.0]);
+    assert_eq!((report.resumed, report.ended), (1, 0));
+}
+
 #[tokio::test]
 async fn a_conversation_went_on_only_in_a_newer_binding_of_another_session() {
     let (_root, state, _launcher, _prompt_deliverer) = fixture(Vec::new()).await;
