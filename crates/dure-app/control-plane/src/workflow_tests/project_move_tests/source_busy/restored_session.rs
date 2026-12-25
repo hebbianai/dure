@@ -74,9 +74,10 @@ async fn a_restored_session_is_told_once_what_its_records_say_it_may_have_missed
     assert!(
         handoff.contains(
             " later: a cron job due in between may not have fired. These cron jobs you had \
-            scheduled carried over: job-1 (*/5 * * * *, recurring). Do not create one again \
-            unless CronList shows that it is missing. The wakeup you had set with \
-            ScheduleWakeup did not carry over. It is due in 10 minutes, at "
+            scheduled carried over: job-1 (*/5 * * * *, recurring). If one came due in that \
+            time, check whether its work still needs doing. Do not create one again unless \
+            CronList shows that it is missing. The wakeup you had set with ScheduleWakeup did \
+            not carry over. It is due in 10 minutes, at "
         ),
         "{handoff}"
     );

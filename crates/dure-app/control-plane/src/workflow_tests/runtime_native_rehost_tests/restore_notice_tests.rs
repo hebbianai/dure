@@ -502,8 +502,9 @@ async fn a_session_restored_after_it_ended_is_told_once_what_it_may_have_missed(
         "Dure brought this conversation back in a new session after the one before had ended. \
         The last record here is from {} and this session started at {}, 1 hour 29 seconds later: \
         a cron job due in between may not have fired. These cron jobs you had scheduled carried \
-        over: job-1 (*/5 * * * *, recurring). Do not create one again unless CronList shows that \
-        it is missing. The wakeup you had set with ScheduleWakeup did not carry over. Its time, \
+        over: job-1 (*/5 * * * *, recurring). If one came due in that time, check whether its \
+        work still needs doing. Do not create one again unless CronList shows that it is \
+        missing. The wakeup you had set with ScheduleWakeup did not carry over. Its time, \
         {}, has passed, so it is due now: if you still need it, set it again with the shortest \
         delay with ScheduleWakeup {{\"delaySeconds\":60,",
         at(3_629_000),
