@@ -60,11 +60,10 @@ fn failed_upgrade_reports_its_saved_operation_and_retries_the_same_launch() {
 
     // Restore this fixture's exact selected build. Retry uses the saved launch,
     // without the original source, new runtime hints or another confirmation.
-    fs::write(
+    write_fixture_executable(
         &launcher,
         format!("#!/bin/sh\nexec {quoted_runtime} \"$@\"\n"),
-    )
-    .unwrap();
+    );
     let replay = Command::new(hmux_executable())
         .arg("--discovery-root")
         .arg(&discovery)
