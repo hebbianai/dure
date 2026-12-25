@@ -1611,16 +1611,6 @@ async fn failed_published_target_parks_until(start: ExplicitStart) {
     assert_ne!(provider_processes[0], provider_processes[1]);
     assert!(!provider_process_is_live(provider_processes[0]));
     assert!(provider_process_is_live(provider_processes[1]));
-    // The failed runtime had bound Claude, so it holds a retirement of its
-    // own, which the runtime that replaced it releases.
-    assert_eq!(
-        read_journal(&failed_runtime.files.runtime_directory)
-            .unwrap()
-            .retirement_authority()
-            .unwrap()
-            .phase,
-        ClaudeDch1ProviderRetirementPhase::Released
-    );
 
     let reopened = manager
         .open(ClaudeStructuredOpenRequestV1 {

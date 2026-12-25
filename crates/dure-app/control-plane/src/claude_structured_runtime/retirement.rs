@@ -66,21 +66,16 @@ where
         &self,
         failed: &mut PreparedClaudeRuntime,
     ) -> Result<(), ClaudeStructuredRuntimeErrorV1> {
-        match failed.journal.retirement_authority() {
+        let Some(target_authority) = failed.journal.retirement_authority() else {
             // A pre-bind failure never acquired the target Query. Its source
             // authority remains Retired and is retargeted by the next repair.
-            None if !failed.journal.had_attached() => return Ok(()),
-            // It had bound Claude, but its launch stopped before it released
-            // the source authority, which the host retargets no more.
-            None => {}
-            Some(authority)
-                if authority.source != failed.journal.query_identity()
-                    || authority.allowed_target.is_some()
-                    || authority.phase != ClaudeDch1ProviderRetirementPhase::Retired =>
-            {
-                return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
-            }
-            Some(_) => {}
+            return Ok(());
+        };
+        if target_authority.source != failed.journal.query_identity()
+            || target_authority.allowed_target.is_some()
+            || target_authority.phase != ClaudeDch1ProviderRetirementPhase::Retired
+        {
+            return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
         }
         self.release_and_consume_predecessor(failed).await
     }
@@ -106,11 +101,16 @@ where
     ) -> Result<Option<ClaudeDch1QueryIdentity>, ClaudeStructuredRuntimeErrorV1> {
         let failed_identity = failed.journal.query_identity();
         if !failed.journal.is_legacy_v4() {
-            return Ok(if failed.journal.retirement_authority().is_some() {
-                Some(failed_identity)
-            } else {
-                failed.journal.provider_predecessor().cloned()
-            });
+            if failed.journal.retirement_authority().is_some() {
+                return Ok(Some(failed_identity));
+            }
+            if failed.journal.had_attached() {
+                // It had bound Claude, but its launch stopped before it
+                // released the source authority. The host retargets that one
+                // no more.
+                self.release_and_consume_predecessor(failed).await?;
+            }
+            return Ok(failed.journal.provider_predecessor().cloned());
         }
 
         if failed.journal.provider_predecessor().is_some() {
