@@ -81,3 +81,29 @@ impl Drop for Pages {
         }
     }
 }
+
+type Write = tokio::task::JoinHandle<Result<(), crate::team::PersonalError>>;
+pub(super) type OnEnd = Box<dyn FnOnce(super::Ended, i64) -> Write + Send>;
+pub(in crate::phone_hub) struct Receipt(pub(super) Option<Write>);
+
+impl Receipt {
+    pub(super) async fn saved(self) -> Result<bool, super::BackendDispatchError> {
+        if let Some(write) = self.0 {
+            write
+                .await
+                .map_err(|_| super::refused("settled"))?
+                .map_err(super::personal_error)?;
+        }
+        Ok(true)
+    }
+}
+
+/// Queue the write from any thread. A take-back waits for its receipt only
+/// after both the holder and the device registry have let go.
+pub(super) fn record(opened: &crate::team::Opened, message: super::ResourceId) -> OnEnd {
+    let workspace = opened.clone();
+    let runtime = tokio::runtime::Handle::current();
+    Box::new(move |end, at| {
+        runtime.spawn(async move { workspace.end_wait(message, end, at).await })
+    })
+}

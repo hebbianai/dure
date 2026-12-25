@@ -232,6 +232,7 @@ pub(super) async fn stage(
                     purpose: Purpose::Offered,
                     given_at_ms: 0,
                     deadline: None,
+                    record_end: None,
                     state: Holding::Pending(id),
                 })?;
                 Ok((slot, phone_name))

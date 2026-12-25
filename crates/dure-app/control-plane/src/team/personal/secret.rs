@@ -39,7 +39,77 @@ pub(crate) enum Offered<T> {
     Refused(SecretRefusal),
 }
 
+impl super::PersonalWorkspace {
+    async fn finish_waits(
+        &self,
+        store: &super::TeamStore,
+    ) -> Result<(), dure_team_sqlite::StoreError> {
+        use crate::backend_log::{self, event};
+        use dure_team_sqlite::SecretEnd;
+        for (message, deadline) in store.waiting_secrets().await? {
+            if (self.waiting)(&message) {
+                continue;
+            }
+            let now = (self.clock)();
+            if deadline <= now {
+                store.end_wait(message, SecretEnd::TimeUp, deadline).await?;
+            } else if store.end_wait(message, SecretEnd::Stopped, now).await? {
+                let left =
+                    std::time::Duration::from_millis(deadline.saturating_sub(now).unsigned_abs());
+                backend_log::record(event::secret_wait_interrupted(left));
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Opened {
+    pub(crate) async fn end_wait(
+        &self,
+        message: ResourceId,
+        how: dure_team_sqlite::SecretEnd,
+        at_ms: i64,
+    ) -> Result<(), PersonalError> {
+        self.store
+            .end_wait(message, how, at_ms)
+            .await
+            .map(drop)
+            .map_err(PersonalError::Store)
+    }
+
+    pub(crate) async fn secret_wait(
+        &self,
+        conversation: ResourceId,
+        seq: u64,
+    ) -> Result<Option<(dure_team_sqlite::SecretWait, i64)>, PersonalError> {
+        self.store
+            .secret_wait(conversation, seq)
+            .await
+            .map_err(PersonalError::Store)
+    }
+
+    pub(crate) async fn secret_notices(
+        &self,
+        since: i64,
+        limit: usize,
+    ) -> Result<Vec<dure_team_sqlite::SecretNotice>, PersonalError> {
+        self.store
+            .secret_notices(since, limit)
+            .await
+            .map_err(PersonalError::Store)
+    }
+
+    pub(crate) async fn told_secret_end(
+        &self,
+        conversation: ResourceId,
+        seq: u64,
+    ) -> Result<(), PersonalError> {
+        self.store
+            .told_secret_end(conversation, seq)
+            .await
+            .map_err(PersonalError::Store)
+    }
+
     pub(crate) async fn use_secret(
         &self,
         message: ResourceId,
@@ -249,6 +319,7 @@ impl Opened {
         seq: u64,
         agent: AgentRef,
         client_id: ClientId,
+        wait: Option<(ResourceId, i64)>,
     ) -> Result<Decided<u64>, PersonalError> {
         let given = Answers {
             seq,
@@ -293,7 +364,12 @@ impl Opened {
                     }
                     serve_held_command(host, ids, caller, &post)
                 },
-                Vec::new(),
+                wait.map(|(message, deadline_ms)| HomeChange::SecretDeadline {
+                    message,
+                    deadline_ms,
+                })
+                .into_iter()
+                .collect(),
             )
             .await?;
         Ok(match ran {

@@ -1442,8 +1442,12 @@ impl PhoneHubService {
             &lock,
             team::system_clock(),
             self.switch.personal(&lock),
+            {
+                let holder = self.secrets.clone();
+                move |id| holder.waiting(id)
+            },
             move |conversation, seq| {
-                secrets.take_back(conversation, seq);
+                drop(secrets.take_back(conversation, seq));
             },
         ));
         tokio::spawn(personal_route::follow(

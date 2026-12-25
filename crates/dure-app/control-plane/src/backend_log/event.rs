@@ -1160,6 +1160,9 @@ log_events! {
     /// What Dure adds to the providers' settings stays as it was.
     integrations_kept(requirement: Option<Reason>);
 
+    /// A waiting answer ended on a backend stop, with this much time left.
+    secret_wait_interrupted(remaining: Duration);
+
     /// Temporary SSH folders that earlier runs left were removed.
     ssh_folders_removed(count: Count);
 

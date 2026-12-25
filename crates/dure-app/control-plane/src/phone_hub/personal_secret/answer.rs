@@ -119,6 +119,7 @@ pub(super) async fn stage(
         },
         given_at_ms: 0,
         deadline: None,
+        record_end: None,
         state: Holding::Pending(client_id.clone()),
     };
     let slot = match secrets.reserve(given) {
@@ -140,7 +141,7 @@ pub(super) async fn stage(
         Err(reason) => return Ok(Answer::Refused(reason)),
     };
     let said = opened
-        .say_given(home, conversation, seq, card.agent, client_id)
+        .say_given(home, conversation, seq, card.agent, client_id, None)
         .await
         .map_err(personal_error)?;
     Ok(match said {

@@ -68,6 +68,7 @@ type OnDelete = dyn Fn(&ResourceId, u64) + Send + Sync;
 /// The person's personal workspace, while this backend hosts.
 pub(crate) struct PersonalWorkspace {
     on_delete: Arc<OnDelete>,
+    waiting: Arc<dyn Fn(&ResourceId) -> bool + Send + Sync>,
     home: TeamHome,
     clock: Clock,
     /// What wakes its watchers: it rises each time the workspace logs
@@ -172,6 +173,7 @@ impl PersonalWorkspace {
         _lock: &HostLock,
         clock: Clock,
         on: bool,
+        waiting: impl Fn(&ResourceId) -> bool + Send + Sync + 'static,
         on_delete: impl Fn(&ResourceId, u64) + Send + Sync + 'static,
     ) -> Self {
         home.sweep_tombstones();
@@ -179,6 +181,7 @@ impl PersonalWorkspace {
             home,
             clock,
             on_delete: Arc::new(on_delete),
+            waiting: Arc::new(waiting),
             wake: Arc::default(),
             route: Arc::default(),
             on: std::sync::atomic::AtomicBool::new(on),
@@ -269,7 +272,14 @@ impl PersonalWorkspace {
                 })?;
         match TeamStore::open(&directory, organization.clone(), self.ports()).await {
             Ok(store) => {
-                let read = person(&store).await;
+                let read = async {
+                    let me = person(&store).await?;
+                    self.finish_waits(&store)
+                        .await
+                        .map_err(PersonalError::Store)?;
+                    Ok(me)
+                }
+                .await;
                 match read {
                     Ok(person) => Ok(Opened {
                         organization,

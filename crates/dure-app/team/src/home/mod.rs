@@ -260,6 +260,11 @@ pub enum HomeChange {
     },
     /// Remembers something, so receiving it again does nothing.
     Seen(InboxRef),
+    /// A local deadline on the original card, kept together with its answer.
+    SecretDeadline {
+        message: ResourceId,
+        deadline_ms: i64,
+    },
     /// A person's offer, stored with the new post in this home only.
     SecretOffer {
         message: ResourceId,

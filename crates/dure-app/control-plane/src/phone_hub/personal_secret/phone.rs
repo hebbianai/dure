@@ -296,15 +296,18 @@ pub(in crate::phone_hub) fn serve(
         }
         protocol::Request::TakeBack { conversation, seq } => {
             let conversation = ResourceId::new(conversation).map_err(|_| Refusal::InvalidInput)?;
-            phone.at_write(|_| {
-                if holder.take_back(&conversation, seq) {
+            match phone.at_write(|_| holder.take_back(&conversation, seq))? {
+                None => Reply::Refused {
+                    reason: Refusal::SettledCard,
+                },
+                Some(receipt) => {
+                    phones
+                        .wait(remaining(), receipt.saved())
+                        .and_then(Result::ok)
+                        .ok_or(Failure::Unconfirmed)?;
                     Reply::TakenBack {}
-                } else {
-                    Reply::Refused {
-                        reason: Refusal::SettledCard,
-                    }
                 }
-            })?
+            }
         }
     };
     if matches!(reply, Reply::Accepted { .. } | Reply::TakenBack {}) {

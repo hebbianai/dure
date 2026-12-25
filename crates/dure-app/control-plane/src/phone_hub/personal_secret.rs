@@ -120,23 +120,7 @@ impl<'de> Deserialize<'de> for Secret {
     }
 }
 
-/// What became of a given card's value.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Ended {
-    Used,
-    TakenBack,
-    TimeUp,
-}
-
-impl Ended {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Used => "used",
-            Self::TakenBack => "taken_back",
-            Self::TimeUp => "time_up",
-        }
-    }
-}
+use dure_team_sqlite::SecretEnd as Ended;
 
 /// A card the person gave, with its value while it lasts.
 struct Given {
@@ -149,6 +133,7 @@ struct Given {
     purpose: Purpose,
     given_at_ms: i64,
     deadline: Option<waiting::Deadline>,
+    record_end: Option<waiting::OnEnd>,
     state: Holding,
 }
 
@@ -206,10 +191,13 @@ impl Given {
         matches!(self.state, Holding::Pending(_) | Holding::Ready(_))
     }
 
-    fn end(&mut self, how: Ended, at_ms: i64) {
+    fn end(&mut self, how: Ended, at_ms: i64) -> waiting::Receipt {
+        let mut write = None;
         if self.active() {
             self.state = Holding::Ended(how, at_ms);
+            write = self.record_end.take().map(|record| record(how, at_ms));
         }
+        waiting::Receipt(write)
     }
 
     fn until_ms(&self) -> i64 {
@@ -501,6 +489,14 @@ impl Secrets {
         self.0.kept().0.len()
     }
 
+    pub(super) fn waiting(&self, message: &ResourceId) -> bool {
+        self.0
+            .kept()
+            .0
+            .iter()
+            .any(|it| it.message == *message && !matches!(it.state, Holding::Ended(..)))
+    }
+
     pub(crate) fn holds(&self, conversation: &ResourceId, seq: u64) -> bool {
         self.0.kept().0.iter().any(|it| it.is(conversation, seq))
     }
@@ -563,16 +559,15 @@ impl Secrets {
         }))
     }
 
-    pub(super) fn take_back(&self, conversation: &ResourceId, seq: u64) -> bool {
+    pub(super) fn take_back(
+        &self,
+        conversation: &ResourceId,
+        seq: u64,
+    ) -> Option<waiting::Receipt> {
         let (mut kept, now_ms) = self.0.kept();
-        let Some(it) = kept
-            .iter_mut()
+        kept.iter_mut()
             .find(|it| it.is(conversation, seq) && it.active())
-        else {
-            return false;
-        };
-        it.end(Ended::TakenBack, now_ms);
-        true
+            .map(|it| it.end(Ended::TakenBack, now_ms))
     }
 
     /// Ends every value held for `agent`.
@@ -868,10 +863,13 @@ pub(crate) async fn dispatch(
             take_back: Some(card),
             ..
         } => {
-            let taken = secrets(state).take_back(&card.conversation, card.seq);
-            if taken {
-                state.phone_hub.personal_progress.invalidate();
-            }
+            let taken =
+                if let Some(receipt) = secrets(state).take_back(&card.conversation, card.seq) {
+                    state.phone_hub.personal_progress.invalidate();
+                    receipt.saved().await?
+                } else {
+                    false
+                };
             Ok(json!({ "schemaVersion": 1, "takenBack": taken }))
         }
         Request {
@@ -1207,6 +1205,7 @@ mod tests {
             },
             given_at_ms: 0,
             deadline: None,
+            record_end: None,
             state: Holding::Pending(ClientId::new("pending").unwrap()),
         }
     }
@@ -1229,7 +1228,7 @@ mod tests {
             Some(SecretRefusal::NoRoom)
         );
         let reusable = given(100);
-        assert!(holder.take_back(&reusable.conversation, 1));
+        assert!(holder.take_back(&reusable.conversation, 1).is_some());
         assert!(holder.reserve(reusable).is_ok());
     }
 
@@ -1287,7 +1286,7 @@ mod tests {
             secrets.claim(&its_run(), &agent, false),
             Err("settled")
         ));
-        assert!(!secrets.take_back(&release.slot.conversation, 4));
+        assert!(secrets.take_back(&release.slot.conversation, 4).is_none());
         assert_eq!(
             secrets.reserve(given(4)).err(),
             Some(SecretRefusal::SettledCard),
@@ -1356,7 +1355,7 @@ mod tests {
         assert!(timer_runs(&secrets));
         assert_eq!(timers_started(&secrets), 1, "one timer for both");
 
-        assert!(secrets.take_back(&conversation, 4));
+        assert!(secrets.take_back(&conversation, 4).is_some());
         tokio::time::sleep(TIME_UP_STEP + Duration::from_secs(1)).await;
         assert!(timer_runs(&secrets), "a value is still held");
 
