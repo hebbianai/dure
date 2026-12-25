@@ -9,7 +9,10 @@ import {
 import type { RecoveryAccount } from "@/lib/agents/accountRecoveryContract";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { providerAccountDirectoryName } from "@/lib/agents/providers";
-import { accountChoices } from "@/lib/agents/registeredLoginAccounts";
+import {
+	accountChoices,
+	loginDirectoryAmong,
+} from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
 import {
 	createAccountRecoveryClient,
@@ -191,6 +194,16 @@ export function useAccountRecoverySettings(
 		});
 	}
 
+	/** Reads the accounts again and keeps what was changed but not saved. */
+	async function reloadAccounts() {
+		if (!client) return;
+		try {
+			setSnapshot(await client.get(provider, undefined, { observeLogins: true }));
+		} catch (reason) {
+			setError(String(reason));
+		}
+	}
+
 	async function save() {
 		if (!client || !snapshot) return;
 		setSaving(true);
@@ -268,7 +281,20 @@ export function useAccountRecoverySettings(
 			setSaving(false);
 		}
 	}
+	const profile = profiles.find((candidate) => candidate.id === backendId);
 	return {
+		/** The viewed server when it is not this computer: its accounts are
+		 * signed in there. */
+		remote:
+			profile && !local && snapshot
+				? {
+						profileId: profile.id,
+						name: profileLabel(profile),
+						loginDirectory: (id: string) =>
+							loginDirectoryAmong(provider, id, snapshot.profiles),
+					}
+				: undefined,
+		reloadAccounts,
 		profiles,
 		profileLabel,
 		backendId,

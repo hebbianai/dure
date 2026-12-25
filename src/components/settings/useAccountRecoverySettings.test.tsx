@@ -415,3 +415,29 @@ it("renders in Basic mode, displays observed usage and running agents, and honor
 		(screen.getByRole("checkbox", { name: /Backup/ }) as HTMLInputElement).checked,
 	).toBe(true);
 });
+
+it("adds an account and signs one in again on the viewed server, never on this computer (#2298)", async () => {
+	const profiles = [{
+		schemaVersion: 1 as const,
+		providerId: "codex",
+		referenceId: "codex-one",
+		credentialGeneration: "generation-one",
+	}];
+	const logins = new Map([["generation-one", { signedIn: false, usage: null }]]);
+	mocks.get.mockImplementation(async (backend, provider) => ({
+		...snapshot(backend, provider), profiles, logins,
+	}));
+	const again = { name: "Sign in again to “one”…" };
+	const view = render(<AccountRecoverySettings />);
+	await screen.findByRole("checkbox", { name: "one" });
+	expect(screen.queryByRole("button", again)).toBeNull();
+	expect(screen.queryByRole("button", { name: "Add account…" })).toBeNull();
+	view.unmount();
+
+	render(<AccountRecoverySettings initialBackendId="team" />);
+	expect(await screen.findByRole("button", again)).toBeTruthy();
+	fireEvent.click(screen.getByRole("button", { name: "Add account…" }));
+	expect((await screen.findByRole("dialog")).textContent).toContain(
+		"Add a new Codex account on team",
+	);
+});

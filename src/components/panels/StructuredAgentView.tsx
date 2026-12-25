@@ -14,6 +14,7 @@ import type { ChatPaneComposerLaunch } from "@/components/agents/chat/useChatLau
 import { useChatAttachmentTarget } from "@/components/agents/chat/useChatAttachmentTarget";
 import { useAccountServersOffer } from "@/components/agents/useAccountServersOffer";
 import { useAgentAccountChoices } from "@/components/agents/useAgentAccountChoices";
+import { useBackendSignIn } from "@/components/agents/useBackendSignIn";
 import {
 	AgentToolbarSurfaceProvider,
 	useAgentToolbarControls,
@@ -166,6 +167,13 @@ function StructuredAgentViewContent({
 		project?.kind === "ssh"
 			? sshHosts.find((host) => host.id === project.sshHostId)
 			: undefined;
+	const hostName = remoteHost?.name ?? backend?.profileId;
+	const signIn = useBackendSignIn({
+		provider: agent.provider,
+		backend,
+		server: hostName,
+		accounts: accountChoices.choices,
+	});
 	const accountFailure =
 		presentation.accountFailure ??
 		(localFailure?.scope === "account" ? localFailure.message : undefined);
@@ -274,13 +282,13 @@ function StructuredAgentViewContent({
 							accountsLoading={!!backend?.loading}
 							accountsFailure={backend?.failed ? backend : undefined}
 							accountsChecking={!!backend?.observing}
-							addLogin={backend?.addLoginCommand}
+							signIn={signIn.actions}
 							servers={servers.offer}
 							followsGlobal={false}
 							failure={accountFailure}
 							waitingAccountId={presentation.waitingAccountId}
 							waitingKeepsCurrent={presentation.waitingKeepsCurrent}
-							hostName={remoteHost?.name ?? backend?.profileId}
+							hostName={hostName}
 							accountBusy={presentation.accountBusy}
 							allowCurrentAccountReselect={
 								session.phase !== "ready" || resumeChoosesAccountAgain(session)
@@ -396,6 +404,7 @@ function StructuredAgentViewContent({
 			{accountsOpen && (
 				<AccountsDialog onClose={() => setAccountsOpen(false)} />
 			)}
+			{signIn.dialog}
 		</div>
 	);
 }

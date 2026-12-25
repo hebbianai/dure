@@ -4,6 +4,7 @@ import { AccountsDialog } from "@/components/agents/AccountsDialog";
 import type { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
 import { useAccountServersOffer } from "@/components/agents/useAccountServersOffer";
 import { useAgentAccountChoices } from "@/components/agents/useAgentAccountChoices";
+import { useBackendSignIn } from "@/components/agents/useBackendSignIn";
 import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
 import { useNativeAgentToolbarState } from "@/components/panels/useAgentPanelState";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
@@ -374,6 +375,13 @@ export function useAgentAccountSwitch({
 		void port.cancelPending().catch(reportAccountFailure);
 	};
 	const { backend } = accountChoices;
+	const hostName = port.remote?.hostName ?? backend?.profileId;
+	const signIn = useBackendSignIn({
+		provider: agent.provider,
+		backend,
+		server: hostName,
+		accounts: accountChoices.choices,
+	});
 	const hostAccount =
 		remoteRecoveryAccount ?? accountChoices.localAccount(effectiveAccountId);
 	const hostActions =
@@ -410,14 +418,14 @@ export function useAgentAccountSwitch({
 					accountsLoading: !!backend?.loading,
 					...(backend?.failed ? { accountsFailure: backend } : {}),
 					accountsChecking: !!backend?.observing,
-					addLogin: backend?.addLoginCommand,
+					signIn: signIn.actions,
 					...(servers.offer ? { servers: servers.offer } : {}),
 					followsGlobal: false,
 					pending: pendingCredentialSwitch,
 					failure: accountFailure,
 					waitingAccountId: waitingAccount?.accountId,
 					waitingKeepsCurrent: waitingAccount?.keepsCurrent,
-					hostName: port.remote?.hostName ?? backend?.profileId,
+					hostName,
 					accountBusy: port.remote?.busy ?? false,
 					disabled:
 						transitioning ||
@@ -467,6 +475,8 @@ export function useAgentAccountSwitch({
 					setAccountRecovery(undefined);
 				}}
 			/>
-		) : null,
+		) : (
+			signIn.dialog
+		),
 	};
 }
