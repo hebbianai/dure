@@ -234,6 +234,51 @@ impl Session {
         })
     }
 
+    /// The box's window drawn whole again, where it was `shaped` to nothing.
+    fn put_back(&self, window: Window, shaped: bool) -> Result<(), String> {
+        let seen = self
+            .x
+            .delete_property(window, self.atoms._NET_WM_WINDOW_OPACITY)
+            .map_err(failed)
+            .and_then(|asked| asked.check().map_err(failed));
+        if shaped {
+            // Whole again first, and only then with no shape of its own:
+            // Mutter does not draw a window again that loses such a shape.
+            self.shape(
+                window,
+                &Rectangle {
+                    x: 0,
+                    y: 0,
+                    width: i16::MAX as u16,
+                    height: i16::MAX as u16,
+                },
+            )?;
+            std::thread::sleep(LOOK * 4);
+            self.x
+                .shape_mask(SO::SET, SK::BOUNDING, window, 0, 0, x11rb::NONE)
+                .map_err(failed)?
+                .check()
+                .map_err(failed)?;
+        }
+        seen
+    }
+
+    fn shape(&self, window: Window, whole: &Rectangle) -> Result<(), String> {
+        self.x
+            .shape_rectangles(
+                SO::SET,
+                SK::BOUNDING,
+                ClipOrdering::UNSORTED,
+                window,
+                0,
+                0,
+                std::slice::from_ref(whole),
+            )
+            .map_err(failed)?
+            .check()
+            .map_err(failed)
+    }
+
     /// What the screen shows in `area`, which lies on it.
     fn pixels(&self, area: Area) -> Result<Pixels, String> {
         let setup = self.x.setup();
@@ -306,10 +351,13 @@ fn helper(kinds: &[Atom], atoms: &Atoms) -> bool {
 /// A window's frame as the person sees it. `inside`: the app's own part.
 /// `drawn`: what the window manager draws around that; `shadow`: how much of
 /// the app's own part is the see-through room it leaves for its shadow. Both
-/// are left, right, top and bottom, or nothing.
+/// are left, right, top and bottom, or nothing. Any program may say anything
+/// of its own window: no side counts for more than X11 has places.
 fn framed(inside: Area, drawn: &[u32], shadow: &[u32]) -> Area {
     let sides = |sides: &[u32]| match *sides {
-        [left, right, top, bottom, ..] => [left, right, top, bottom].map(|side| side as i32),
+        [left, right, top, bottom, ..] => {
+            [left, right, top, bottom].map(|side| side.min(i16::MAX as u32) as i32)
+        }
         _ => [0; 4],
     };
     let (drawn, shadow) = (sides(drawn), sides(shadow));
@@ -417,6 +465,11 @@ const STRIP_IN: i32 = 52;
 const LOOK: Duration = Duration::from_millis(16);
 /// So many looks in a row that show the same: nothing is changing any more.
 const STILL: usize = 4;
+/// The same of the box's page, which the press itself may change: a line above
+/// the field goes. The page draws that a few frames after the press came here.
+const PAGE_STILL: usize = 7;
+/// Looks at a page that never stands still.
+const PAGE_LOOKS: usize = 20;
 /// Without a compositor, what was under the box is drawn again by its own
 /// app: what the screen shows sooner than this may be an empty place.
 const DRAWN_AGAIN: Duration = Duration::from_millis(200);
@@ -424,6 +477,31 @@ const DRAWN_AGAIN: Duration = Duration::from_millis(200);
 const OTHER_WAY: Duration = Duration::from_millis(250);
 /// Something that moves under the box never stands still: enough waited.
 const ENOUGH: Duration = Duration::from_millis(500);
+
+/// What the looks at the box's place say, once it was told to go.
+#[derive(Debug, PartialEq)]
+enum Next {
+    Look,
+    OtherWay,
+    /// It is out of what the screen shows, or it is not and will not be.
+    Over(Result<(), ()>),
+}
+
+/// `gone`: the box's strip shows something else than the box. `same`: so many
+/// looks in a row showed the same. `waited`: since it was told to go, of which
+/// `least` is the time an empty place may last. `other_way`: it goes that way
+/// already.
+fn next(gone: bool, same: usize, waited: Duration, least: Duration, other_way: bool) -> Next {
+    if gone && same >= STILL && waited >= least {
+        Next::Over(Ok(()))
+    } else if waited >= ENOUGH {
+        Next::Over(if gone { Ok(()) } else { Err(()) })
+    } else if waited >= OTHER_WAY && !gone && !other_way {
+        Next::OtherWay
+    } else {
+        Next::Look
+    }
+}
 
 /// The box's window, which a picture leaves out. X11 leaves no window out of
 /// a picture alone, so the person sees the box go for that instant. It stays
@@ -451,19 +529,23 @@ impl Own {
     /// Out of what the screen shows, once this answers.
     pub(super) fn away(&self) -> Result<(), String> {
         let area = self.area()?;
-        let shown = area
-            .clipped(self.session.whole())
-            .ok_or_else(|| NOT_TAKEN.to_owned())?;
-        // The press may have changed the box's page: that drawn first, for a
-        // few looks at most, so that what changes next is the box going.
-        let looks = || self.session.pixels(shown).map(|pixels| strip(&pixels));
-        let mut before = looks()?;
-        for _ in 0..STILL {
-            std::thread::sleep(LOOK);
-            let now = looks()?;
-            if now == before {
+        let (Some(shown), Some(strip)) = (
+            area.clipped(self.session.whole()),
+            strip(area).clipped(self.session.whole()),
+        ) else {
+            return Err(NOT_TAKEN.to_owned());
+        };
+        // What the press changed in the box's page is drawn first, so that
+        // what changes next is the box going.
+        let mut before = self.session.pixels(strip)?;
+        let mut same = 1;
+        for _ in 1..PAGE_LOOKS {
+            if same >= PAGE_STILL {
                 break;
             }
+            std::thread::sleep(LOOK);
+            let now = self.session.pixels(strip)?;
+            same = if now == before { same + 1 } else { 1 };
             before = now;
         }
         let start = Instant::now();
@@ -479,50 +561,30 @@ impl Own {
         loop {
             std::thread::sleep(LOOK);
             let now = self.session.pixels(shown)?;
-            let waited = start.elapsed();
-            let gone = strip(&now) != before;
+            let gone = now.part(shown, strip) != before;
             same = if now == last { same + 1 } else { 1 };
-            if gone && same >= STILL && waited >= least {
-                return Ok(());
-            }
-            if waited >= ENOUGH {
-                return if gone {
-                    Ok(())
-                } else {
-                    Err(NOT_TAKEN.to_owned())
-                };
-            }
-            if waited >= OTHER_WAY && !gone && !other_way {
-                self.see_through()?;
-                other_way = true;
+            match next(gone, same, start.elapsed(), least, other_way) {
+                Next::Over(gone) => return gone.map_err(|()| NOT_TAKEN.to_owned()),
+                Next::OtherWay => {
+                    self.see_through()?;
+                    other_way = true;
+                }
+                Next::Look => {}
             }
             last = now;
         }
     }
 
+    /// The box as it was. Where that fails, once more over a new connection: a
+    /// box left shaped to nothing would be on the screen and never seen again.
+    /// The cover goes with this connection, if not before.
     pub(super) fn back(&self) -> Result<(), String> {
-        let seen = self
-            .session
-            .x
-            .delete_property(self.window, self.session.atoms._NET_WM_WINDOW_OPACITY)
-            .map_err(failed)
-            .and_then(|asked| asked.check().map_err(failed));
+        let shaped = self.cover.get().is_some();
+        self.session.put_back(self.window, shaped).or_else(|_| {
+            let again = Session::open()?;
+            again.put_back(self.window, shaped)
+        })?;
         if let Some(cover) = self.cover.take() {
-            // Whole again first, and only then with no shape of its own:
-            // Mutter does not draw a window again that loses such a shape.
-            self.shape(&Rectangle {
-                x: 0,
-                y: 0,
-                width: i16::MAX as u16,
-                height: i16::MAX as u16,
-            })?;
-            std::thread::sleep(LOOK * 4);
-            self.session
-                .x
-                .shape_mask(SO::SET, SK::BOUNDING, self.window, 0, 0, x11rb::NONE)
-                .map_err(failed)?
-                .check()
-                .map_err(failed)?;
             self.session
                 .x
                 .destroy_window(cover)
@@ -530,7 +592,7 @@ impl Own {
                 .check()
                 .map_err(failed)?;
         }
-        seen
+        Ok(())
     }
 
     fn area(&self) -> Result<Area, String> {
@@ -597,49 +659,29 @@ impl Own {
             .map_err(failed)?;
         // It lies outside the window: some window managers read a shape with
         // nothing in it as no shape.
-        self.shape(&Rectangle {
-            x: -10,
-            y: -10,
-            width: 1,
-            height: 1,
-        })
-    }
-
-    fn shape(&self, whole: &Rectangle) -> Result<(), String> {
-        self.session
-            .x
-            .shape_rectangles(
-                SO::SET,
-                SK::BOUNDING,
-                ClipOrdering::UNSORTED,
-                self.window,
-                0,
-                0,
-                std::slice::from_ref(whole),
-            )
-            .map_err(failed)?
-            .check()
-            .map_err(failed)
+        self.session.shape(
+            self.window,
+            &Rectangle {
+                x: -10,
+                y: -10,
+                width: 1,
+                height: 1,
+            },
+        )
     }
 }
 
-/// The box's [`STRIP`] in a picture of its window, as far as that is on the
-/// screen. GTK's scale is a whole number on X11: so many boxes fit in the
-/// window's width, whose room around the box is far less than another.
-fn strip(window: &Pixels) -> Vec<u8> {
-    let scale = (window.width / crate::quick_message::BOX_WIDTH as usize).max(1);
-    let sides = STRIP_IN as usize * scale;
-    let across = sides..window.width.saturating_sub(sides).max(sides);
-    (STRIP.0 as usize * scale..STRIP.1 as usize * scale)
-        .filter_map(|y| {
-            let row = y * window.width;
-            window
-                .rgb
-                .get((row + across.start) * 3..(row + across.end) * 3)
-        })
-        .flatten()
-        .copied()
-        .collect()
+/// The box's [`STRIP`] on the screen, from its whole window's `area`. GTK's
+/// scale is a whole number on X11: so many boxes fit in the window's width,
+/// whose room around the box is far less than another.
+fn strip(area: Area) -> Area {
+    let scale = (area.width / crate::quick_message::BOX_WIDTH as i32).max(1);
+    Area {
+        x: area.x + STRIP_IN * scale,
+        y: area.y + STRIP.0 * scale,
+        width: area.width - 2 * STRIP_IN * scale,
+        height: (STRIP.1 - STRIP.0) * scale,
+    }
 }
 
 /// What the screen shows in `area`, which lies on it.
@@ -776,36 +818,81 @@ mod tests {
     }
 
     #[test]
-    fn the_strip_is_the_same_part_of_the_box_at_every_scale() {
-        // The strip's own pixels are 1, all others 0.
-        let window = |scale: usize, width: usize| {
-            let (width, height) = (width * scale, 164 * scale);
-            let rows = STRIP.0 as usize * scale..STRIP.1 as usize * scale;
-            let sides = STRIP_IN as usize * scale;
-            let mut rgb = Vec::new();
-            for y in 0..height {
-                for x in 0..width {
-                    let inside = rows.contains(&y) && x >= sides && x < width - sides;
-                    rgb.extend([u8::from(inside); 3]);
+    fn what_a_program_says_of_its_window_never_makes_a_part_off_the_screen() {
+        let screen = Area {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let inside = Area {
+            x: 100,
+            y: 80,
+            width: 900,
+            height: 700,
+        };
+        let most = u32::MAX;
+        for sides in [
+            [1_048_476, 2_147_483_848, 0, 0],
+            [0, 0, 1_048_476, 2_147_483_848],
+            [most; 4],
+            [i32::MAX as u32; 4],
+        ] {
+            for area in [
+                framed(inside, &[], &sides),
+                framed(inside, &sides, &[]),
+                framed(inside, &sides, &sides),
+            ] {
+                if let Some(part) = area.clipped(screen) {
+                    assert_eq!(part.clipped(screen), Some(part), "{sides:?}");
+                    assert!(part.width <= 1920 && part.height <= 1080, "{sides:?}");
                 }
             }
-            Pixels { width, height, rgb }
-        };
-        // The window with its room for the shadow, and the box alone.
-        for width in [672, 616] {
+        }
+    }
+
+    #[test]
+    fn a_picture_waits_until_the_box_is_gone_and_nothing_changes() {
+        let ms = Duration::from_millis;
+        let none = Duration::ZERO;
+        assert_eq!(next(false, 9, ms(48), none, false), Next::Look);
+        assert_eq!(next(true, STILL - 1, ms(48), none, false), Next::Look);
+        assert_eq!(next(true, STILL, ms(48), none, false), Next::Over(Ok(())));
+        // With no compositor the place may be empty still.
+        assert_eq!(next(true, 9, ms(190), DRAWN_AGAIN, false), Next::Look);
+        assert_eq!(
+            next(true, 9, ms(200), DRAWN_AGAIN, false),
+            Next::Over(Ok(()))
+        );
+        // Still there: the other way as well, once.
+        assert_eq!(next(false, 9, OTHER_WAY, none, false), Next::OtherWay);
+        assert_eq!(next(false, 9, ms(300), none, true), Next::Look);
+        assert_eq!(next(true, 1, ms(300), none, false), Next::Look);
+        // Enough waited: something moves in the place, or the box never went.
+        assert_eq!(next(true, 1, ENOUGH, none, true), Next::Over(Ok(())));
+        assert_eq!(next(false, 9, ENOUGH, none, true), Next::Over(Err(())));
+    }
+
+    #[test]
+    fn the_strip_is_the_same_part_of_the_box_at_every_scale() {
+        // The window with its room for the shadow, and the box alone; the
+        // last one drawn past the screen's left side, which changes nothing.
+        for (x, width) in [(300, 672), (300, 616), (-200, 672)] {
             for scale in [1, 2, 3] {
-                let strip = strip(&window(scale, width));
-                let across = (width - 2 * STRIP_IN as usize) * scale;
-                assert_eq!(strip.len(), across * 16 * scale * 3);
-                assert!(strip.iter().all(|part| *part == 1));
+                let window = Area {
+                    x,
+                    y: 90,
+                    width: width * scale,
+                    height: 164 * scale,
+                };
+                let expected = Area {
+                    x: x + 52 * scale,
+                    y: 90 + 20 * scale,
+                    width: (width - 104) * scale,
+                    height: 16 * scale,
+                };
+                assert_eq!(strip(window), expected);
             }
         }
-        // One cut at the screen's edge has less of it.
-        let cut = Pixels {
-            width: 672,
-            height: 10,
-            rgb: vec![0; 672 * 10 * 3],
-        };
-        assert!(strip(&cut).is_empty());
     }
 }

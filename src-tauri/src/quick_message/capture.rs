@@ -189,8 +189,9 @@ fn fit(width: i64, height: i64, points: f64) -> Option<i64> {
 
 /// What a press of the box's picture button would take now, for the button
 /// to say: `None` where this system takes no picture, and the box then shows
-/// no button. It asks the system for nothing. Only the box itself may ask.
-#[tauri::command]
+/// no button. It asks the system for nothing. Only the box itself may ask. Not
+/// on the main thread: the X server that lists the windows may be far away.
+#[tauri::command(async)]
 pub(crate) fn quick_message_capture_target<R: Runtime>(
     window: WebviewWindow<R>,
 ) -> Result<Option<CaptureTarget>, String> {

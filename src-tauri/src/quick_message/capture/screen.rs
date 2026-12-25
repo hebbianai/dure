@@ -139,6 +139,21 @@ impl Pixels {
         Self { width, height, rgb }
     }
 
+    /// The `part` of what these pixels show of `whole`, which holds it.
+    #[cfg(any(target_os = "linux", test))]
+    fn part(&self, whole: Area, part: Area) -> Self {
+        let (left, top) = ((part.x - whole.x) as usize, (part.y - whole.y) as usize);
+        let (width, height) = (part.width as usize, part.height as usize);
+        let rgb = (top..top + height)
+            .flat_map(|y| {
+                let first = (y * self.width + left) * 3;
+                &self.rgb[first..first + width * 3]
+            })
+            .copied()
+            .collect();
+        Self { width, height, rgb }
+    }
+
     /// Half as wide and as high, each pixel the mean of the four it stands
     /// for. An odd last row or column is left out.
     fn halved(&self) -> Self {
@@ -458,6 +473,29 @@ mod tests {
                 width: 2,
                 height: 1,
                 rgb: vec![255, 0, 100, 255, 0, 10],
+            }
+        );
+    }
+
+    #[test]
+    fn a_part_is_cut_out_where_it_lies() {
+        // Four by three, each pixel its own number.
+        let whole = Pixels {
+            width: 4,
+            height: 3,
+            rgb: (0..12).flat_map(|pixel| [pixel; 3]).collect(),
+        };
+        let at = area(-10, 20, 4, 3);
+        assert_eq!(whole.part(at, at), whole);
+        assert_eq!(
+            whole.part(at, area(-9, 21, 2, 2)),
+            Pixels {
+                width: 2,
+                height: 2,
+                rgb: [5, 6, 9, 10]
+                    .into_iter()
+                    .flat_map(|pixel| [pixel; 3])
+                    .collect(),
             }
         );
     }
