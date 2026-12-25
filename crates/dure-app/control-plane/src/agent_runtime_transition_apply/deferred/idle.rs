@@ -582,7 +582,7 @@ async fn capture(
         Some(Err(_)) => false,
     };
     let inspection = if needs_publication
-        && crate::agent_runtime_native_rehost::request::publish_completed_successor_locked(
+        && crate::agent_runtime_native_rehost::request::publish_swept_successor_locked(
             state, &selection, native,
         )
         .await

@@ -3202,6 +3202,7 @@ async fn deliver_delegate_once_prompt(
         session: session.clone(),
         intent: WorkflowPromptDeliveryIntentV1::FreshAgent,
         handoff,
+        start_wait: None,
     };
     let claimed_at_ms = now_ms()
         .map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?
