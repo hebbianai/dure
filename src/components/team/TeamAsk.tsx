@@ -20,6 +20,7 @@ import {
 	heldView,
 	keptFor,
 	secretCardView,
+	secretSourceText,
 	settledAnswer,
 	withinFieldBytes,
 } from "@/lib/team/askCard";
@@ -227,10 +228,7 @@ function WithCode({ words, slot, code, vars }: { words: string; slot: string; co
 }
 
 function SecretSource({ phone, label }: { phone?: string; label?: string }) {
-	// The holder uses "Phone" when the device has no visible name.
-	const source = !phone ? t("team.secret.fromComputer")
-		: phone === "Phone" ? t("team.secret.fromUnnamedPhone")
-		: t("team.secret.givenFrom", { phone });
+	const source = secretSourceText(phone, t);
 	return label === undefined
 		? <p className="m-0 text-muted-foreground break-all">{source}</p>
 		: <WithCode words="team.secret.labeledSource" slot="label" code={label} vars={{ source }} />;

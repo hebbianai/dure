@@ -1,5 +1,6 @@
 /** Only card identity, status and localized copy cross this boundary. The
  * native sheet itself gets the authoritative preview and submits the value. */
+import { secretSourceText } from "@/lib/team/askCard";
 import { type RecentListRow, type RecentSource, recentAgent, recentList } from "@/lib/team/recentConversations";
 import type { HubSessions, UnifiedRow } from "./allSessions";
 import iconKey from "./assets/icon-key.svg";
@@ -214,9 +215,7 @@ export function createSecretCards(port: SecretPort, computer: string, refresh: (
 				if (disposed || revision !== current || cards.get(seq) !== card) return;
 				if (answer?.result === "held") {
 					const { source, label } = answer;
-					const from = source.kind === "phone" ? source.name : t("talk.secret.computer");
-					card.details = { label, source: source.kind === "phone" && source.name === "Phone"
-						? t("team.secret.fromUnnamedPhone") : t("talk.secret.from", { from }) };
+					card.details = { label, source: secretSourceText(source.kind === "phone" ? source.name : undefined, t) };
 				} else if (!card.sent) {
 					card.details = undefined;
 				}

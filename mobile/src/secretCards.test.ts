@@ -240,7 +240,7 @@ describe("the phone's native entry", () => {
 		await settle();
 		const card = host.querySelector(".chat__row--user .talk-question")!;
 		expect(card.textContent).toContain("Example");
-		expect(card.textContent).toContain(t("talk.secret.from", { from: "Pocket" }));
+		expect(card.textContent).toContain(t("team.secret.givenFrom", { phone: "Pocket" }));
 		expect(card.textContent).toContain(t(result === "taken_back" ? "team.secret.takenBack" : "team.secret.gone"));
 		expect(card.querySelector("button")).toBeNull();
 	});

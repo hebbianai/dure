@@ -8,12 +8,20 @@ import {
 	keptFor,
 	pastesLines,
 	secretCardView,
+	secretSourceText,
 	secretValueProblem,
 	secretLabelProblem,
 	settledAnswer,
 	withinFieldBytes,
 } from "@/lib/team/askCard";
 import type { TeamAnswerValue, TeamAsk, TeamHeldSecret } from "@/lib/team/teamModel";
+
+it("shares source wording for computer, named and unnamed phone cards", () => {
+	const words = (key: string, vars?: Record<string, string>) => vars?.phone ?? key;
+	expect(secretSourceText(undefined, words)).toBe("team.secret.fromComputer");
+	expect(secretSourceText("Phone", words)).toBe("team.secret.fromUnnamedPhone");
+	expect(secretSourceText("Study phone", words)).toBe("Study phone");
+});
 
 const choices: TeamAsk["response"] = {
 	kind: "select",

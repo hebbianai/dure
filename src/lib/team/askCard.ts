@@ -142,6 +142,13 @@ export type SecretCardView =
 	| { view: "released"; atMs?: number }
 	| { view: "used" | "takenBack" | "timeUp" | "declined" | "given" | "gone" | "closed" };
 
+/** Both clients get "Phone" from the holder for a device without a visible name. */
+export function secretSourceText(phone: string | undefined, t: (key: string, vars?: Record<string, string>) => string): string {
+	if (!phone) return t("team.secret.fromComputer");
+	if (phone === "Phone") return t("team.secret.fromUnnamedPhone");
+	return t("team.secret.givenFrom", { phone });
+}
+
 /** The view of a secret's card, from the question, how it was settled, and
  * what this computer's backend holds of it. `held` is undefined where no
  * backend is asked or it has not answered yet, and an empty list where it
