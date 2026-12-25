@@ -15,13 +15,17 @@
 //! subcommand, so clap exits 2 and no payload is ever printed.
 #![cfg(unix)]
 
+// The control plane's tests write their fixtures the same way.
+#[path = "../../../../crates/dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
+
 use base64::Engine as _;
+use fixture_executable::write_fixture_executable;
 use russh::keys::{Algorithm, PrivateKey};
 use sha2::{Digest as _, Sha256};
 use std::collections::BTreeMap;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -189,7 +193,7 @@ impl Fixture {
     /// only when the known_hosts file it is given holds the remote's key.
     fn write_ssh_stub(&self) {
         let stub = self.path("ssh-stub.sh");
-        std::fs::write(
+        write_fixture_executable(
             &stub,
             r#"#!/bin/sh
 destination=""
@@ -249,9 +253,7 @@ if [ "$FAKE_OLDER" = yes ]; then
 fi
 exec "$HMUX_UNDER_TEST" pair "$mode"
 "#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
     }
 
     fn command(&self) -> Command {

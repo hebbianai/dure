@@ -1,5 +1,9 @@
 #![cfg(unix)]
 
+// The control plane's tests write their fixtures the same way.
+#[path = "../../../../crates/dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
+
 use hmux_client::recovery_journal::managed_create_ledger::{
     self, ManagedCreateAdmissionError, ManagedCreateLedgerState, ManagedCreateReconcileLedgerState,
     ManagedCreateSuccessorIdentity, ManagedCreateSuccessorLedgerState, ManagedStartingGeneration,

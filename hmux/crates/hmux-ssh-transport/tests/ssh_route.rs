@@ -6,6 +6,11 @@
 //! The client config lives in the lab, never in the user's `~/.ssh`.
 #![cfg(unix)]
 
+// The control plane's tests write their fixtures the same way.
+#[path = "../../../../crates/dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
+
+use fixture_executable::write_fixture_executable;
 use hmux_ssh_transport::{
     HostKeyPolicy, OpenSsh, OtherHostKey, RejectedKey, SavedAlias, SavedHost, SshAuthentication,
     SshEndpoint, SshExecConfig, SshRoute, StillWanted, Untrusted, execute_bounded_over_ssh,
@@ -13,7 +18,6 @@ use hmux_ssh_transport::{
 };
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -451,28 +455,8 @@ fn a_rejected_key_comes_with_the_command_that_enrols_another() {
 /// resolver or a configuration no test can rely on.
 fn scripted_ssh(directory: &Path, script: &str) -> OpenSsh {
     let program = directory.join("scripted-ssh");
-    // Another process writes it, so that no other test's child holds it open.
-    let written = Command::new("sh")
-        .args([
-            "-c",
-            "printf '#!/bin/sh\\n%s\\n' \"$1\" > \"$2\" && chmod 700 \"$2\"",
-        ])
-        .args(["sh", script])
-        .arg(&program)
-        .status();
-    assert!(written.unwrap().success());
+    write_fixture_executable(&program, format!("#!/bin/sh\n{script}\n"));
     OpenSsh::new(program, directory.join("config"))
-}
-
-/// Asks until the script can start: a file just written can be briefly busy on
-/// Linux while another test's child still holds it from fork to exec.
-fn once_started<T, E: ToString>(mut ask: impl FnMut() -> Result<T, E>) -> Result<T, String> {
-    loop {
-        match ask().map_err(|error| error.to_string()) {
-            Err(error) if error.contains("Text file busy") => {}
-            answer => return answer,
-        }
-    }
 }
 
 /// A call that waited for the stalled `ssh -G`, on the runtime's thread or
@@ -485,12 +469,10 @@ fn resolving_an_alias_stops_at_the_callers_deadline() {
     let lab = Lab::start();
     // It never answers `-G`, like a `Match exec` that hangs.
     let stalled = scripted_ssh(lab.directory.path(), &format!("sleep {}", STALL.as_secs()));
-    let mut started = Instant::now();
-    let error = once_started(|| {
-        started = Instant::now();
-        lab.run_with("one-jump", stalled.clone(), Duration::from_secs(1))
-    })
-    .unwrap_err();
+    let started = Instant::now();
+    let error = lab
+        .run_with("one-jump", stalled, Duration::from_secs(1))
+        .unwrap_err();
     assert!(
         started.elapsed() < STALL / 2,
         "took {:?}: {error}",
@@ -551,7 +533,9 @@ fn a_name_completed_from_a_search_list_is_the_same_host() {
             },
             sends_password: true,
         };
-        once_started(|| openssh.locate(saved, alias, COMMAND_TIMEOUT))
+        openssh
+            .locate(saved, alias, COMMAND_TIMEOUT)
+            .map_err(|error| error.to_string())
     };
     let (destination, known_host) = locate("box", None).unwrap();
     assert_eq!(destination.endpoint, registered("box"));
@@ -643,19 +627,13 @@ fn a_connection_nobody_wants_signs_in_to_no_jump_host() {
             asked.display()
         ),
     );
-    let reason = loop {
-        let began = Instant::now();
-        let wanted = move || began.elapsed() < Duration::from_millis(250);
-        match lab.run_while("one-jump", slow.clone(), wanted) {
-            "hmux_ssh_not_wanted" if began.elapsed() >= Duration::from_millis(250) => {
-                break "given up";
-            }
-            // The script was busy for a moment (`once_started`).
-            _ if began.elapsed() < Duration::from_millis(250) => {}
-            other => break other,
-        }
-    };
-    assert_eq!(reason, "given up");
+    let began = Instant::now();
+    let wanted = move || began.elapsed() < Duration::from_millis(250);
+    assert_eq!(
+        lab.run_while("one-jump", slow, wanted),
+        "hmux_ssh_not_wanted"
+    );
+    assert!(began.elapsed() >= Duration::from_millis(250));
     // The look-up goes on by itself for a while. The way there would come right after.
     thread::sleep(Duration::from_millis(1_500));
     let asked = std::fs::read_to_string(asked).unwrap();

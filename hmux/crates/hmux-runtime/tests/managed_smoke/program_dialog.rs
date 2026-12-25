@@ -73,22 +73,18 @@ fn hooked_runtime(
     directory: &std::path::Path,
     hooks: &[(&str, &std::path::Path)],
 ) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-
     let wrapper = directory.join("hooked-runtime");
     let exports = hooks
         .iter()
         .map(|(name, marker)| format!("export {name}='{}'\n", marker.display()))
         .collect::<String>();
-    fs::write(
+    write_fixture_executable(
         &wrapper,
         format!(
             "#!/bin/sh\n{exports}exec '{}' \"$@\"\n",
             env!("CARGO_BIN_EXE_hmux-runtime")
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     wrapper
 }
 
