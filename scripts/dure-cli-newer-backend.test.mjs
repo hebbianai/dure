@@ -76,7 +76,7 @@ async function fixture({
   // before that question.
   waitsForPrevious = null,
   knowsWait = true,
-  // Whether a process holds the generation's lock.
+  // Whether a process holds the generation's lock, until `endOwner()`.
   generationRuns = false,
 } = {}) {
   const root = realpathSync(mkdtempSync("/tmp/dure-bc-"));
@@ -104,10 +104,12 @@ async function fixture({
   const log = join(root, "commands.jsonl");
   writeFileSync(log, "");
   const serveExit = join(root, "serve-exited");
+  const generationHeld = join(root, "generation-held");
+  if (generationRuns) writeFileSync(generationHeld, "");
   writeFileSync(
     controlPlane,
     `#!${process.execPath}
-import { appendFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + '\\n');
 const receipts = ${JSON.stringify({
       identity: {
@@ -133,7 +135,7 @@ if (process.argv[2] === 'serve' && serveMs) {
     process.exit(0);
   }, serveMs);
 } else if (process.argv[2] === 'await-generation-stopped') {
-  process.exit(${generationRuns ? GENERATION_RUNNING_STATUS : 0});
+  process.exit(existsSync(${JSON.stringify(generationHeld)}) ? ${GENERATION_RUNNING_STATUS} : 0);
 } else {
   console.log(JSON.stringify(receipts[process.argv[2]]));
   process.exit(receipts[process.argv[2]] ? 0 : 9);
@@ -246,6 +248,7 @@ if (process.argv[2] === 'serve' && serveMs) {
     log,
     closeBackend: () => new Promise((resolve) => server.close(resolve)),
     reopenBackend: listen,
+    endOwner: () => rmSync(generationHeld),
     serveLaunches: () => readFileSync(log, "utf8").split("\n").filter(Boolean)
       .map((line) => JSON.parse(line)).filter((args) => args[0] === "serve"),
     serveExited: () => existsSync(serveExit),
@@ -1048,6 +1051,35 @@ describe("an owner that runs and refuses connections", () => {
     expect(state.requests.map((request) => request.operation)).toEqual(["backend.ping", "backend.ping"]);
     expect(state.serveLaunches()).toEqual([]);
   }, 20_000);
+
+  it("is joined although it refuses again between two requests", async () => {
+    let refusesAgain = true;
+    const state = await refusing({
+      onRequest: () => {
+        if (!refusesAgain) return;
+        refusesAgain = false;
+        void state.closeBackend().then(() => setTimeout(state.reopenBackend, 300));
+      },
+    });
+    const selection = state.select();
+    await waitUntil(() => probes(state));
+    await state.reopenBackend();
+    expect((await selection).profile.expected.generation).toBe(state.descriptor.generation);
+    expect(state.serveLaunches()).toEqual([]);
+  }, 20_000);
+
+  it("is not said to run when it ended during the wait", async () => {
+    const state = await refusing();
+    const selection = state.select().catch((error) => error);
+    await waitUntil(() => probes(state));
+    state.endOwner();
+    const refusal = await selection;
+    expect(refusal.code).toBe("recovering");
+    expect(refusal.message).not.toContain("is running");
+    // The next command starts it.
+    await expect(state.select()).rejects.toMatchObject({ code: "recovering" });
+    expect(state.serveLaunches()).toHaveLength(1);
+  }, 40_000);
 
   it("is said to run without answering, not to be switching, when it stays silent", async () => {
     const state = await refusing();

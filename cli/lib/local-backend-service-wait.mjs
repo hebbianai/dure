@@ -50,7 +50,7 @@ export function startedProcess(child) {
 
 /** What `observe` returns once it returns a service, or null when the one
  * `started` (from `startedProcess`) is still not ready at its deadline.
- * `observe` is given the milliseconds left of the longest wait. */
+ * `observe` is given `remainingMs()`, what is left of the longest wait. */
 export async function untilServiceReady(
   started,
   observe,
@@ -59,10 +59,11 @@ export async function untilServiceReady(
   const startedAtMs = now();
   let runningAtMs = startedAtMs;
   const ownerHeld = () => started.exitStatus?.() === GENERATION_RUNNING_STATUS;
+  const remainingMs = () => Math.max(1, startedAtMs + SERVICE_READY_MS - now());
   for (;;) {
     await sleep(SERVICE_POLL_MS);
     if (started.running()) runningAtMs = now();
-    const service = await observe(Math.max(1, startedAtMs + SERVICE_READY_MS - now()));
+    const service = await observe(remainingMs);
     if (service) return service;
     const nowMs = now();
     if (
