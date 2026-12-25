@@ -1036,6 +1036,10 @@ async fn queued_input_relaunches_a_headless_chat_whose_provider_ended() {
         current.provider_conversation_ref,
         binding.provider_conversation_ref
     );
+    assert_eq!(
+        last_start(&state, &binding.agent_id).await.0,
+        "unexpected_stop"
+    );
     for task in loops {
         task.abort();
     }
@@ -1076,6 +1080,7 @@ async fn a_quiet_chat_on_an_older_host_moves_at_once() {
             .unwrap(),
         crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable { .. }
     ));
+    assert_eq!(last_start(&state, &binding.agent_id).await.0, "update");
     // The older Host still lists the Chat it ran: it is gone from there.
     assert!(crate::chat_host_move::scan(&state, &mut backoff).await);
     let again = crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &current)
@@ -2602,6 +2607,7 @@ async fn a_message_reaches_and_wakes_a_hibernated_chat(message: crate::agent_inb
     inbox.deliver(&state, message).await.unwrap();
 
     assert_woken_for(&state, &binding, &runtime, &hibernation, &input).await;
+    assert_eq!(last_start(&state, &binding.agent_id).await.0, "message");
     for task in loops {
         task.abort();
     }

@@ -7,7 +7,8 @@ use dure_app::{
     AgentDispatchStopRecordV1, AgentDispatchStopStateV1, AgentDispatchStopStore, AgentIdV1,
     AgentInteractionBindingV1, AgentInteractionProfileV1, AgentProviderRuntimeFenceV1,
     AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseStateV1, AgentRuntimeDeferredTargetV1,
-    AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore, AgentTimelineStore, OperationIdV1,
+    AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore, AgentStartCauseV1,
+    AgentTimelineStore, OperationIdV1,
 };
 use futures_util::FutureExt;
 use tokio::sync::watch;
@@ -862,7 +863,7 @@ async fn drive_observed(
             }
         }
         AgentRuntimeObservedV1::Transitioning { transition, .. } => {
-            let transition =
+            let (transition, cause) =
                 super::agent_runtime_transition_apply::deferred::wake_for_queued_input(
                     state,
                     *transition,
@@ -879,7 +880,9 @@ async fn drive_observed(
             {
                 return Ok(RecoveryStep::Continue);
             }
-            match super::agent_runtime_transition_apply::drive_locked(state, transition).await {
+            match super::agent_runtime_transition_apply::drive_locked(state, transition, cause)
+                .await
+            {
                 Ok(TransitionDriveOutcome::Committed(_)) => Ok(RecoveryStep::Continue),
                 Ok(TransitionDriveOutcome::SourceRetained(_)) => Ok(RecoveryStep::Continue),
                 // Observe a newly parked target with its published failure
@@ -953,6 +956,12 @@ async fn drive_observed(
                             } if current_binding == &attached
                         ) =>
                     {
+                        crate::agent_last_start::note_relaunch(
+                            &state.store,
+                            &binding,
+                            &attached,
+                            AgentStartCauseV1::UnexpectedStop,
+                        );
                         Ok(RecoveryStep::Complete)
                     }
                     _ => Err(()),

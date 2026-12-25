@@ -212,7 +212,7 @@ async fn switch_source(case: &str, agent_runtime_state: Value) -> SwitchedSource
 
     let outcome = {
         let _guard = state.agent_operations.acquire(&agent_id).await;
-        agent_runtime_transition_apply::drive_locked(&state, admitted).await
+        agent_runtime_transition_apply::drive_locked(&state, admitted, None).await
     };
     let recorded = state
         .store

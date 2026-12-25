@@ -2125,6 +2125,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_mutes::CREATE_MUTES,
     crate::held_agent_starts::CREATE_HELD_STARTS,
     crate::agent_start_names::CREATE_START_NAMES,
+    crate::agent_last_starts::CREATE_LAST_STARTS,
     CREATE_SESSION_BINDINGS,
     crate::session_checkout::CREATE_BINDINGS,
     crate::agent_runtime_checkout::roots::CREATE_ROOTS,
@@ -3956,6 +3957,19 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     94,
                     &[],
                     "migrate_v93_to_v94",
+                )
+                .await?;
+            }
+            94 => {
+                // What started each Agent last (#3249).
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    94,
+                    95,
+                    &[crate::agent_last_starts::CREATE_LAST_STARTS],
+                    "migrate_v94_to_v95",
                 )
                 .await?;
             }

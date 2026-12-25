@@ -155,7 +155,15 @@ pub(crate) async fn apply(
             .map_err(store_error)?;
         (admitted, Some(prepared))
     };
-    let receipt = drive_outcome(drive_prepared(state, transition, prepared).await?)?;
+    let receipt = drive_outcome(
+        drive_prepared(
+            state,
+            transition,
+            prepared,
+            Some(dure_app::AgentStartCauseV1::Request),
+        )
+        .await?,
+    )?;
     // Read the committed relation while the Agent operation lock is still held.
     // A planned destination alone is never proof of the provider's placement.
     let agent = state

@@ -411,3 +411,7 @@ VALUES ('agent_lifecycles.agent_id', 'ephemeral', 1800000, 1699999980000);
 -- step 92 -> 93
 INSERT INTO agent_start_names (agent_id, name, named_by)
 VALUES ('agent_start_names.agent_id', 'agent_start_names.name', 'person');
+
+-- step 94 -> 95
+INSERT INTO agent_last_starts (agent_id, runtime_ref, cause, started_at_ms)
+VALUES ('agent_last_starts.agent_id', 'agent_last_starts.runtime_ref', 'schedule', 1699999980000);

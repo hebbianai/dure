@@ -1,10 +1,14 @@
 use super::*;
+use dure_app::{AgentLastStartV1, AgentStartCauseV1};
 
+/// Drives what a journal holds. `cause` is what starts the Agent (#3249): None
+/// for a caller that finishes a change without knowing who asked for it.
 pub(crate) async fn drive_locked(
     state: &ServiceState,
     transition: AgentRuntimeTransitionRecordV1,
+    cause: Option<AgentStartCauseV1>,
 ) -> Result<TransitionDriveOutcome, String> {
-    drive_prepared(state, transition, None)
+    drive_prepared(state, transition, None, cause)
         .await
         .map_err(|error| match error {
             DriveError::Failed(error) => error,
@@ -58,11 +62,13 @@ impl From<DriveError> for crate::BackendDispatchError {
 /// `drive_locked` for a transition whose caller prepared its target login
 /// before admitting it, so that a login its launch refuses was refused with
 /// nothing journaled (#2662). Without one, the login is prepared before the
-/// stop.
+/// stop. `cause` is what starts the Agent, kept once its target is the
+/// Agent's runtime (#3249).
 pub(super) async fn drive_prepared(
     state: &ServiceState,
     mut transition: AgentRuntimeTransitionRecordV1,
     mut prepared_profile: Option<PreparedProviderCredentialLaunchV1>,
+    cause: Option<AgentStartCauseV1>,
 ) -> Result<TransitionDriveOutcome, DriveError> {
     let agent_id = transition.intent.source.agent_id.clone();
 
@@ -169,6 +175,18 @@ pub(super) async fn drive_prepared(
                 .await
                 {
                     Ok(committed) => {
+                        if let (Some(cause), Some(target)) = (cause, &committed.target_authority) {
+                            crate::agent_last_start::note(
+                                &state.store,
+                                AgentLastStartV1 {
+                                    agent_id: agent_id.clone(),
+                                    runtime_ref: target.runtime_ref(),
+                                    cause,
+                                    // When the journal saw the target start.
+                                    started_at_ms: transition.updated_at_ms,
+                                },
+                            );
+                        }
                         super::successor_prompt::tell_committed_target(state, &committed).await;
                         committed
                     }

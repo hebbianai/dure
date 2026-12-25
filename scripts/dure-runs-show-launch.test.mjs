@@ -179,6 +179,28 @@ describe("dure runs show says how far a launch got", () => {
     expect(formatRunsCommand(report)).not.toContain("Launch:");
   });
 
+  it("says when the Agent was last started and by what (#3249)", async () => {
+    const launched = succeededNativeReceipt();
+    const line = async (lastStart) => {
+      const runtime = launchedRuntime(launched);
+      Object.assign(runtime.projectionContext, { lastStart });
+      const text = formatRunsCommand(await shown(launched, { runtime }).collect(), 3 * 60 * 60 * 1000);
+      return text.split("\n").filter((each) => each.startsWith("Last started: "));
+    };
+    const at = "1970-01-01T01:00:00.000Z";
+    const atMs = 60 * 60 * 1000;
+    expect(await line({ cause: "request", atMs })).toEqual([`Last started: 2h ago (${at}), by a request from the app, a phone or the CLI`]);
+    expect(await line({ cause: "account_recovery", atMs })).toEqual([`Last started: 2h ago (${at}), by account recovery`]);
+    expect(await line({ cause: "message", atMs })).toEqual([`Last started: 2h ago (${at}), by a message that waited for it`]);
+    expect(await line({ cause: "schedule", atMs })).toEqual([`Last started: 2h ago (${at}), by a schedule`]);
+    expect(await line({ cause: "update", atMs })).toEqual([`Last started: 2h ago (${at}), by Dure, to move it to an updated version`]);
+    expect(await line({ cause: "unexpected_stop", atMs })).toEqual([`Last started: 2h ago (${at}), by Dure, because its process had stopped`]);
+    // A newer backend's cause, a backend that records none, and a time no calendar holds.
+    expect(await line({ cause: "tide", atMs })).toEqual([]);
+    expect(await line(undefined)).toEqual([]);
+    expect(await line({ cause: "schedule", atMs: Number.MAX_SAFE_INTEGER })).toEqual([]);
+  });
+
   it("still says the listed launch state when the receipt can't be read", async () => {
     const failing = shown(loginRefused(), { status: () => {
       throw new BackendTransportError("backend_transport_timeout");
