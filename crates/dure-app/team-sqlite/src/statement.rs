@@ -306,7 +306,7 @@ statements! {
          AND json_extract(ask, '$.state') = 'answered'";
     USED_SECRETS =
         "SELECT seq, json_extract(ask, '$.settledAtMs'), secret_used_at_ms FROM message
-         WHERE conversation = ?1 AND secret_used_at_ms IS NOT NULL
+         WHERE conversation = ?1 AND seq BETWEEN ?3 AND ?4 AND secret_used_at_ms IS NOT NULL
          ORDER BY seq DESC LIMIT ?2";
     SET_ASK = "UPDATE message SET ask = ?3 WHERE conversation = ?1 AND seq = ?2";
     /// The questions that wait, oldest first.

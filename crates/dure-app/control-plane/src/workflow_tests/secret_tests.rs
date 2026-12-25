@@ -25,6 +25,7 @@ const NOW_MS: i64 = 1_800_000_000_000;
 fn computer(state: &ServiceState) {
     *state.phone_hub.secrets.test() = personal_secret::TestComputer {
         now_ms: Some(NOW_MS),
+        pause_give: None,
         roots: HashMap::from([
             (LEAD.to_string(), made_up(100).0),
             (OTHER.to_string(), made_up(500).0),
@@ -52,13 +53,32 @@ fn made_up(process: u32) -> Peer {
     })
 }
 
+async fn dispatch_secret(
+    state: &ServiceState,
+    peer: Option<&Peer>,
+    body: &Value,
+) -> Result<Value, BackendDispatchError> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let id = NEXT
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        .to_string();
+    personal_secret::dispatch(
+        state,
+        peer,
+        body,
+        &id,
+        &[personal_secret::RELEASE_ONCE.to_owned()],
+    )
+    .await
+}
+
 async fn secret(
     state: &ServiceState,
     process: Option<u32>,
     body: Value,
 ) -> Result<Value, BackendDispatchError> {
     let peer = process.map(made_up);
-    personal_secret::dispatch(state, peer.as_ref(), &body).await
+    dispatch_secret(state, peer.as_ref(), &body).await
 }
 
 fn run(agent: &str, name: &str, command: &str, folder: &str) -> Value {
@@ -208,6 +228,66 @@ async fn the_value_goes_to_the_cards_command_in_the_agents_own_session_once() {
         .iter()
         .find(|it| it["seq"] == card["seq"]);
     assert_eq!(first.unwrap()["state"], "used");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_submission_can_be_acknowledged_again_and_a_late_second_answer_is_refused() {
+    let (_root, state) = setup().await;
+    let card = asked(&state).await;
+    let pause = Arc::new(tokio::sync::Barrier::new(2));
+    state.phone_hub.secrets.test().pause_give = Some(pause.clone());
+    let late = tokio::spawn({
+        let state = Arc::clone(&state);
+        let body = give(&card, "second-submission");
+        async move { secret(&state, None, body).await }
+    });
+    pause.wait().await;
+    let body = give(&card, MARKER);
+    let submit = || personal_secret::dispatch(&state, None, &body, "same-request", &[]);
+    let first = submit().await.unwrap();
+    assert_eq!(first["given"]["state"], "held");
+    assert_eq!(submit().await.unwrap()["given"], first["given"]);
+    assert!(secret(&state, Some(300), lead_run()).await.unwrap()["value"] == MARKER);
+    pause.wait().await;
+    let reply = late.await.unwrap().unwrap();
+    assert!(reply.get("refused").is_some() && reply.get("given").is_none());
+    assert_eq!(submit().await.unwrap()["given"]["state"], "used");
+    assert!(!state.phone_hub.secrets.holds(
+        &serde_json::from_value(card["conversation"].clone()).unwrap(),
+        card["seq"].as_u64().unwrap()
+    ));
+    assert!(secret(&state, Some(300), lead_run()).await.unwrap()["asked"].is_object());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_single_card_read_requires_the_capability_and_its_own_conversation() {
+    let (_root, state) = setup().await;
+    let card = asked(&state).await;
+    let read = json!({"schemaVersion": 1, "held": card});
+    let old = personal_secret::dispatch(&state, None, &read, "old", &[]).await;
+    assert_eq!(reason(old).0, "team_request_invalid");
+    secret(&state, None, give(&card, MARKER)).await.unwrap();
+    assert_eq!(
+        secret(&state, None, read.clone()).await.unwrap()["cards"][0]["state"],
+        "held"
+    );
+    let served = secret(&state, Some(300), lead_run()).await.unwrap();
+    assert!(served["value"] == MARKER);
+    let next = asked(&state).await;
+    secret(&state, None, give(&next, MARKER)).await.unwrap();
+    let released = secret(&state, None, read).await.unwrap();
+    assert_eq!(released["cards"].as_array().unwrap().len(), 1);
+    assert_eq!(released["cards"][0]["endedAtMs"], NOW_MS);
+    assert_eq!(held_in(&state, &card).await.as_array().unwrap().len(), 2);
+    let other = secret(&state, Some(600), run(OTHER, "KEY", "deploy", "/work"))
+        .await
+        .unwrap();
+    let outside = json!({"schemaVersion": 1, "held": {"conversation": other["asked"]["conversation"], "seq": next["seq"]}});
+    let refused = secret(&state, None, outside).await;
+    assert_eq!(
+        reason(refused),
+        ("team_refused".into(), "not_a_card".into())
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -472,7 +552,7 @@ async fn the_caller_is_the_process_that_connected_and_its_session_root_a_parent(
     let refused = ("team_refused".to_string(), "not_the_agent".to_string());
     let ask = |peer: Peer| {
         let state = Arc::clone(&state);
-        async move { personal_secret::dispatch(&state, Some(&peer), &lead_run()).await }
+        async move { dispatch_secret(&state, Some(&peer), &lead_run()).await }
     };
 
     state.phone_hub.secrets.test().roots.insert(
@@ -530,9 +610,9 @@ async fn a_command_under_the_host_started_for_the_agents_session_is_the_agents()
         .unwrap();
     let command = Peer(exact_local_process_generation(child.id()).unwrap());
 
-    let asked = personal_secret::dispatch(&state, Some(&command), &lead_run()).await;
+    let asked = dispatch_secret(&state, Some(&command), &lead_run()).await;
     let other = run(OTHER, "NPM_TOKEN", "npm publish", "/work/site");
-    let others = personal_secret::dispatch(&state, Some(&command), &other).await;
+    let others = dispatch_secret(&state, Some(&command), &other).await;
     child.kill().unwrap();
     child.wait().unwrap();
     let asked = asked.unwrap();
@@ -579,12 +659,12 @@ async fn a_chat_tool_needs_its_own_live_generation_and_started_host() {
     runtime.session.terminal_epoch.push_str("-next");
     host_chat_runtime(&mut state, runtime.clone());
     assert_eq!(
-        reason(personal_secret::dispatch(&state, Some(&tool), &request).await),
+        reason(dispatch_secret(&state, Some(&tool), &request).await),
         unavailable
     );
     runtime.session = relay;
     host_chat_runtime(&mut state, runtime.clone());
-    let card = personal_secret::dispatch(&state, Some(&tool), &request)
+    let card = dispatch_secret(&state, Some(&tool), &request)
         .await
         .unwrap()["asked"]
         .clone();
@@ -592,7 +672,7 @@ async fn a_chat_tool_needs_its_own_live_generation_and_started_host() {
     let after = launcher();
     state.credential_aware_workflow_launcher = Arc::new(after.clone());
     assert_eq!(
-        reason(personal_secret::dispatch(&state, Some(&tool), &request).await),
+        reason(dispatch_secret(&state, Some(&tool), &request).await),
         unavailable
     );
     assert_eq!(
@@ -602,14 +682,14 @@ async fn a_chat_tool_needs_its_own_live_generation_and_started_host() {
         1
     );
     secret(&state, None, give(&card, MARKER)).await.unwrap();
-    let fetched = personal_secret::dispatch(&state, Some(&tool), &request)
+    let fetched = dispatch_secret(&state, Some(&tool), &request)
         .await
         .unwrap();
     assert!(fetched["value"] == MARKER);
     runtime.binding.runtime.provider_epoch.push_str("-next");
     host_chat_runtime(&mut state, runtime);
     assert_eq!(
-        reason(personal_secret::dispatch(&state, Some(&tool), &request).await),
+        reason(dispatch_secret(&state, Some(&tool), &request).await),
         unavailable
     );
 }
@@ -662,10 +742,10 @@ async fn a_value_given_after_an_update_reaches_the_agent_without_a_terminal_rest
         .unwrap();
     let command = Peer(exact_local_process_generation(child.id()).unwrap());
 
-    let asked = personal_secret::dispatch(&state, Some(&command), &lead_run()).await;
+    let asked = dispatch_secret(&state, Some(&command), &lead_run()).await;
     let card = asked.unwrap()["asked"].clone();
-    let given = personal_secret::dispatch(&state, None, &give(&card, MARKER)).await;
-    let served = personal_secret::dispatch(&state, Some(&command), &lead_run()).await;
+    let given = dispatch_secret(&state, None, &give(&card, MARKER)).await;
+    let served = dispatch_secret(&state, Some(&command), &lead_run()).await;
     child.kill().unwrap();
     child.wait().unwrap();
     assert_eq!(given.unwrap()["given"]["state"], "held");
@@ -690,6 +770,11 @@ async fn this_build_serves_secrets_and_to_an_agents_own_command_alone() {
             .iter()
             .any(|capability| capability == personal_secret::CAPABILITY),
         "{answer}"
+    );
+    assert!(
+        listed
+            .iter()
+            .any(|cap| cap == personal_secret::RELEASE_ONCE)
     );
     assert_eq!(answer["error"]["code"], "team_refused", "{answer}");
     assert_eq!(

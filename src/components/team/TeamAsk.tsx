@@ -249,7 +249,7 @@ function useHeldSecret(
 	useEffect(() => {
 		if (!secrets) return;
 		let current = true;
-		void secrets.held(conversation).then((cards) => {
+		void secrets.held(conversation, seq).then((cards) => {
 			if (!current || cards === undefined) return;
 			setHeld(cards.find((card) => card.seq === seq) ?? "none");
 			setNowMs(Date.now());

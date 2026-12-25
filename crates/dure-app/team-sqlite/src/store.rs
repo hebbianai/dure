@@ -345,12 +345,14 @@ impl TeamStore {
     pub async fn used_secrets(
         &self,
         conversation: ResourceId,
+        seq: Option<u64>,
         limit: usize,
     ) -> Result<Vec<UsedSecret>, StoreError> {
+        let (first, last) = seq.map_or((0, i64::MAX), |seq| (row::bound(seq), row::bound(seq)));
         self.on_connection(move |connection| {
             sql::USED_SECRETS.many(
                 connection,
-                rusqlite::params![conversation.as_str(), row::bound(limit)],
+                rusqlite::params![conversation.as_str(), row::bound(limit), first, last],
                 |r| {
                     Ok(UsedSecret {
                         seq: row::number(r, "seq")?,

@@ -5222,6 +5222,8 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
                                         &dispatch_state,
                                         peer.as_ref(),
                                         &body.0,
+                                        &request.request_id,
+                                        &request.expected.required_capabilities,
                                     )
                                     .await;
                                 }

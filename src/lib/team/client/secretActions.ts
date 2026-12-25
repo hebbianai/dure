@@ -12,7 +12,7 @@ import { conversationOf, type TeamOutcome, type TeamSecretActions } from "@/lib/
 export interface SecretCalls {
 	give(conversation: string, seq: number, value: string): Promise<unknown>;
 	takeBack(conversation: string, seq: number): Promise<unknown>;
-	held(conversation: string): Promise<unknown>;
+	held(conversation: string, seq?: number): Promise<unknown>;
 }
 
 /** What a give or a take-back came to: taken when `done` reads it so. A
@@ -43,9 +43,10 @@ export function createSecretActions(calls: SecretCalls, release: TeamSecretActio
 				() => calls.takeBack(conversationOf(key).conversation, seq),
 				(doc) => doc.takenBack === true,
 			),
-		held: async (key) => {
+		held: async (key, seq) => {
 			try {
-				return readHeldSecrets(await calls.held(conversationOf(key).conversation));
+				const { conversation } = conversationOf(key);
+				return readHeldSecrets(await calls.held(conversation, release === "once" ? seq : undefined));
 			} catch {
 				return undefined;
 			}

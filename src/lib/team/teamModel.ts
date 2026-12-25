@@ -333,7 +333,7 @@ export interface TeamSecretActions {
 	takeBack(conversation: ConversationKey, seq: number): Promise<TeamOutcome>;
 	/** What the backend holds of the conversation's cards; undefined when it
 	 * could not say. */
-	held(conversation: ConversationKey): Promise<readonly TeamHeldSecret[] | undefined>;
+	held(conversation: ConversationKey, seq: number): Promise<readonly TeamHeldSecret[] | undefined>;
 }
 
 /** What an agent's message asks the person, and where that stands. The host

@@ -845,22 +845,36 @@ async fn an_organization_from_before_was_never_frozen() {
 #[tokio::test]
 async fn a_card_records_use_once_before_a_crash_and_forgets_it_on_delete() {
     let directory = tempfile::tempdir().unwrap();
-    let (store, conversation) = harbor_saying(&directory, &["card"]).await;
+    let (store, conversation) = harbor_saying(&directory, &["card", "later"]).await;
     let key = conversation.clone();
     let id = look(&store, move |facts| facts.message(&key, 1).unwrap().id)
         .await
         .unwrap();
     assert!(store.use_secret(id.clone(), NOW).await.is_err());
-    store.with(|org| org.connection.execute(
-        r#"UPDATE message SET ask = '{"response":{"kind":"secret","label":"deploy","name":"KEY","command":"publish","folder":"/work"},"state":"answered","settledAtMs":1,"settledBy":2}' WHERE seq = 1"#, []
-    ).unwrap()).await;
+    store.with(|org| {
+        let ask = r#"{"response":{"kind":"secret","label":"deploy","name":"KEY","command":"publish","folder":"/work"},"state":"answered","settledAtMs":1,"settledBy":2}"#;
+        org.connection.execute("UPDATE message SET ask = ?1", [ask]).unwrap();
+    }).await;
     store.use_secret(id.clone(), NOW).await.unwrap();
+    let key = conversation.clone();
+    let later = look(&store, move |facts| facts.message(&key, 2).unwrap().id)
+        .await
+        .unwrap();
+    store.use_secret(later, NOW + 1).await.unwrap();
+    assert_eq!(
+        store
+            .used_secrets(conversation.clone(), None, 1)
+            .await
+            .unwrap()[0]
+            .seq,
+        2
+    );
     let copy = crashed(&directory);
     store.close().await.unwrap();
     let reopened = open(&copy, HARBOR).await.unwrap();
     assert!(reopened.use_secret(id.clone(), NOW + 1).await.is_err());
     let used = reopened
-        .used_secrets(conversation.clone(), 1)
+        .used_secrets(conversation.clone(), Some(1), 1)
         .await
         .unwrap();
     assert_eq!(used.len(), 1);
@@ -874,7 +888,7 @@ async fn a_card_records_use_once_before_a_crash_and_forgets_it_on_delete() {
         .unwrap();
     assert!(
         reopened
-            .used_secrets(conversation, 1)
+            .used_secrets(conversation, Some(1), 1)
             .await
             .unwrap()
             .is_empty()

@@ -7,7 +7,9 @@ use std::collections::BTreeSet;
 
 use dure_team::ask::{Answers, AskAnswer, AskResponse, AskState};
 use dure_team::conversation::{Message, dm_parties};
-use dure_team::host::{Command, HostFacts, MAX_OPEN_ASKS, Reply, serve_held_command};
+use dure_team::host::{
+    Command, HostFacts, MAX_OPEN_ASKS, Refusal, Reply, Served, serve_held_command,
+};
 use dure_team::id::{AgentRef, ClientId, HomeId, ResourceId};
 
 use super::direct::unexpected;
@@ -18,6 +20,7 @@ use super::{Decided, Opened, PersonalError, Who};
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Card {
     pub(crate) message: ResourceId,
+    pub(crate) given_by: Option<ClientId>,
     pub(crate) conversation: ResourceId,
     pub(crate) agent: AgentRef,
     pub(crate) name: String,
@@ -42,10 +45,11 @@ impl Opened {
     pub(crate) async fn used_secrets(
         &self,
         conversation: ResourceId,
+        seq: Option<u64>,
         limit: usize,
     ) -> Result<Vec<dure_team_sqlite::UsedSecret>, PersonalError> {
         self.store
-            .used_secrets(conversation, limit)
+            .used_secrets(conversation, seq, limit)
             .await
             .map_err(PersonalError::Store)
     }
@@ -107,7 +111,7 @@ impl Opened {
             value: Some(AskAnswer::Secret { given: true }),
         };
         let post = Command::Post {
-            conversation,
+            conversation: conversation.clone(),
             thread: None,
             body: String::new(),
             mentions: Vec::new(),
@@ -124,7 +128,22 @@ impl Opened {
             .serve_as(
                 home,
                 &who,
-                move |host, caller, ids| serve_held_command(host, ids, caller, &post),
+                move |host, caller, ids| {
+                    // Check the card in the same transaction as the answer.
+                    let open = host
+                        .facts
+                        .message(&conversation, seq)
+                        .and_then(|message| message.ask)
+                        .is_some_and(|ask| ask.state == AskState::Open);
+                    if !open {
+                        return Served {
+                            answer: Err(Refusal::InvalidAnswer("settled".into())),
+                            changes: Vec::new(),
+                            effects: Vec::new(),
+                        };
+                    }
+                    serve_held_command(host, ids, caller, &post)
+                },
                 Vec::new(),
             )
             .await?;
@@ -160,6 +179,16 @@ fn card_of(
     let (at, agent) = facts.agent_home(&message.author)?;
     (&at == home).then_some(Card {
         message: message.id,
+        given_by: ask
+            .settled_by
+            .and_then(|seq| facts.message(conversation, seq))
+            .filter(|answer| {
+                answer.answers.as_ref().is_some_and(|reply| {
+                    reply.seq == message.seq
+                        && reply.value == Some(AskAnswer::Secret { given: true })
+                })
+            })
+            .map(|answer| answer.client_id),
         conversation: conversation.clone(),
         agent,
         name,
