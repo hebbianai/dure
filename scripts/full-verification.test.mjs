@@ -336,8 +336,10 @@ describe("the nightly full verification of main", () => {
         return { ...step, with: rest };
       }
       if (step.run !== "corepack pnpm verify:release") return step;
+      // Its id tells the room check whether the part ran.
       return {
         name: "Run the part",
+        id: "run-part",
         env: { ...step.env, PART: "${{ matrix.part }}" },
         run: 'node scripts/full-verification.mjs "$PART"',
       };
@@ -362,13 +364,15 @@ describe("the nightly full verification of main", () => {
           return [{ name: "Fetch the pinned Node", shell: "bash", run: "bash scripts/fetch-pinned-node.sh" }, step];
         }
         if (step.name !== "Run the part") return [step];
-        return [{ ...step, env: { PART: "${{ matrix.part }}" } }];
+        // A Linux part saves no build cache, so needs no id for it.
+        const { id, ...rest } = step;
+        return [{ ...rest, env: { PART: "${{ matrix.part }}" } }];
       });
     expect(linux.steps).toEqual(expected);
     expect(linux.env).toEqual(macos.env);
   });
 
-  it("restores the build cache before anything is built and saves it once the part has passed", () => {
+  it("restores the build cache before anything is built and saves it once the part has run", () => {
     const names = nightly.jobs.macos.steps.map(({ name }) => name);
     const lease = names.indexOf("Lease isolated verification target");
     expect(names.slice(lease + 1, lease + 1 + CACHE_STEPS.before.length)).toEqual(CACHE_STEPS.before);
@@ -394,14 +398,15 @@ describe("the nightly full verification of main", () => {
     });
     expect(step("Save the build cache")).toEqual({
       name: "Save the build cache",
-      if: "steps.cache-room.outputs.save == 'true'",
+      if: "${{ !cancelled() && steps.cache-room.outputs.save == 'true' }}",
       "continue-on-error": true,
       "timeout-minutes": 10,
       uses: expect.stringMatching(/^actions\/cache\/save@[0-9a-f]{40}$/),
       with: { path: folder, key: "${{ steps.cache-plan.outputs.key }}" },
     });
-    // The Linux job waits for the go-ahead, which runs only once a copy is
-    // taken in or there was none to restore, and for every part's plan.
+    // The Linux job waits for the go-ahead, which runs only once the week's
+    // newest copy is taken in or there was none to restore, and for every
+    // part's plan.
     expect(step("Take in the restored build cache")).toMatchObject({ id: "cache-adopt", if: "steps.cache-restore.outcome == 'success'" });
     expect(step("Let the older copies of the build cache go")).toEqual({
       name: "Let the older copies of the build cache go",
@@ -413,8 +418,13 @@ describe("the nightly full verification of main", () => {
       STEP: "Let the older copies of the build cache go",
       PLAN_STEP: "Plan the build cache",
     });
-    // Only once the part has passed.
-    expect(step("Check the room for the build cache")).not.toHaveProperty("if");
+    // Once the part has run, passed or failed; not once it was cancelled or
+    // never started.
+    expect(step("Run the part").id).toBe("run-part");
+    expect(step("Check the room for the build cache").if).toBe("${{ !cancelled() && steps.run-part.outcome != 'skipped' }}");
+    // An `if` without a status function gets success() added, so each step
+    // after the part names one, or it would not run after the part failed.
+    for (const name of names.slice(names.indexOf("Run the part") + 1)) expect(step(name).if, name).toMatch(/\b(always|cancelled|failure)\(\)/);
     expect(step("Check the room for the build cache")["timeout-minutes"]).toBe(15);
     expect(step("Report the build cache").if).toBe("always()");
     // A cache step never fails a night.

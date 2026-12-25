@@ -4,14 +4,19 @@
 //
 // A Mac part restores the newest copy for its part, toolchain, workflow file
 // and week into a folder of its own, takes it into the leased Cargo target, and
-// cargo rebuilds what changed since. A part that passed keeps only the builds of
-// the dependencies from crates.io and git, since this repository's own crates
-// change every night and take most of the room, and saves them if they fit.
+// cargo rebuilds what changed since. At its end the part keeps only the builds
+// of the dependencies from crates.io and git, since this repository's own
+// crates change every night and take most of the room, and saves them if they
+// fit. A part that failed saves them too, since it goes on after a failed
+// command and so builds them, and after a restore its older copy is gone by
+// then. A copy from a part that stopped partway lacks some; cargo builds those
+// each night until the dependencies change or Sunday's clean run.
 // The cache never:
 //
 // - restores on the Sunday night run, which builds clean and starts the week's
 //   copies, so that a pass that only holds with the cache lasts a week at most;
-// - saves from a run started by hand or from a part that did not pass;
+// - saves from a run started by hand, from a part that was cancelled, ran out
+//   of time or never started, or a copy that keeps no build;
 // - saves a copy that does not fit under the repository's cache limit beside
 //   every other cache, since GitHub would evict the least recently used ones.
 //   A part later in line leaves room for app-core's copy, since app-core's gate
@@ -181,6 +186,9 @@ export function moveContents(from, to) {
 }
 
 /** The bytes of the files under `folder`. */
+const holdsBuild = (folder) =>
+  fs.readdirSync(folder, { withFileTypes: true }).some((entry) => (entry.isDirectory() ? holdsBuild(path.join(folder, entry.name)) : entry.name !== "CACHEDIR.TAG"));
+
 export function folderSize(folder) {
   let total = 0;
   for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
@@ -312,7 +320,7 @@ export function reportLine({ state, jobStatus, saved }) {
       ? saved
         ? `Saved tonight's copy, ${mib(saved.size)}; there was ${state.room}`
         : "The save of tonight's copy did not finish"
-      : (state.room ?? (jobStatus === "success" ? "No copy saved: the cache step failed" : "No copy saved: the part did not pass"));
+      : (state.room ?? (jobStatus === "success" ? "No copy saved: the cache step failed" : "No copy saved: the part did not run to its end"));
   return `**Build cache:** ${used}. ${kept}.`;
 }
 
@@ -420,6 +428,8 @@ export async function run(
       prune(target, dependencyNames(trackedLockfiles(cwd).map(({ text }) => text)));
       remove(staging);
       moveContents(target, staging);
+      // A part that stopped before cargo ran leaves only the target's tag.
+      if (!holdsBuild(staging)) throw new Error("the part built none of its dependencies");
       const choice = {
         part,
         key: state.key,
