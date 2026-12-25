@@ -327,20 +327,18 @@ async fn messages_steered_into_a_turn_its_provider_never_read_wait_again_in_orde
         assert_eq!(second.intent.turn_id, first.intent.turn_id);
         assert_eq!(waiting(&store).await, ["client-message-later"]);
 
-        // A third message joins them, and that provider is killed too.
-        let third = AgentStartTurnIntentV1 {
-            runtime: runtime(2),
-            turn_id: first.intent.turn_id.clone(),
-            client_message_id: id("client-message-third"),
-            input: "and the docs".into(),
-            requested_at_ms: 172,
-            ..start_turn()
-        };
-        store.record_agent_steer_intent(&third, None).await.unwrap();
+        // The input behind them joins the turn too, and that provider is
+        // killed as well.
+        let third = store
+            .prepare_queued_agent_steer(&session(), &runtime(2), 172)
+            .await
+            .unwrap()
+            .expect("the input behind them joins the turn");
+        assert_eq!(third.intent.client_message_id, id("client-message-later"));
         for message in [
             "client-message-1-queued",
             "client-message-steered-queued",
-            "client-message-third",
+            "client-message-later",
         ] {
             acknowledge(&store, 2, message).await;
         }
@@ -349,11 +347,11 @@ async fn messages_steered_into_a_turn_its_provider_never_read_wait_again_in_orde
             .replace_agent_interaction_runtime(&replacement(2, 3, 2, 180))
             .await
             .unwrap();
-        assert_eq!(waiting(&store).await, ["client-message-later"]);
+        assert!(waiting(&store).await.is_empty());
         for copy in [
             "client-message-1-queued-queued",
             "client-message-steered-queued-queued",
-            "client-message-third-queued",
+            "client-message-later-queued",
         ] {
             assert_eq!(
                 store
