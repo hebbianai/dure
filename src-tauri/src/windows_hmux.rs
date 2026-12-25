@@ -20,7 +20,7 @@ use std::sync::{
 };
 use std::time::Duration;
 use tauri::ipc::{CommandArg, CommandItem, InvokeBody, InvokeError, Response};
-use tauri::{Runtime, State};
+use tauri::{Manager, Runtime, State, WebviewWindow};
 
 use crate::hmux::wire::retirement::{
     preserved_receipt, project_receipt, PaneAttachmentStatus, PaneDepartureReceipt,
@@ -269,7 +269,16 @@ struct SurfacePullState {
     surface: Option<TerminalSurfaceAttachment>,
 }
 
+/// The page of a window as it asks for an attachment.
+struct AskingPage {
+    window_label: String,
+    webview_instance_id: String,
+    /// How many pages of the window had ended by then.
+    pages_ended: u64,
+}
+
 struct WindowsSurface {
+    window_label: String,
     webview_instance_id: String,
     surface_id: String,
     session: SessionDescriptor,
@@ -379,6 +388,8 @@ pub(crate) struct WindowsHmuxState {
     discovery_override: Option<PathBuf>,
     operations: Mutex<()>,
     surfaces: Mutex<HashMap<String, Arc<WindowsSurface>>>,
+    /// How many pages of each window have ended (`end_page`).
+    pages_ended: Mutex<HashMap<String, u64>>,
     pending_standalone: Mutex<HashMap<String, CreatedStandaloneSession>>,
 }
 
@@ -389,6 +400,7 @@ impl Default for WindowsHmuxState {
             discovery_override: None,
             operations: Mutex::new(()),
             surfaces: Mutex::new(HashMap::new()),
+            pages_ended: Mutex::new(HashMap::new()),
             pending_standalone: Mutex::new(HashMap::new()),
         }
     }
@@ -654,10 +666,62 @@ impl WindowsHmuxState {
         }
     }
 
+    /// How many pages of the window `window_label` have ended.
+    fn pages_ended(&self, window_label: &str) -> u64 {
+        let pages = self
+            .pages_ended
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        pages.get(window_label).copied().unwrap_or(0)
+    }
+
+    /// The page of the window `window_label` as it asks for an attachment.
+    fn asking_page(&self, window_label: &str, webview_instance_id: String) -> AskingPage {
+        AskingPage {
+            window_label: window_label.to_owned(),
+            webview_instance_id,
+            pages_ended: self.pages_ended(window_label),
+        }
+    }
+
+    /// Ends what the page of the window `window_label` attached, and says how
+    /// many terminals that was. A page whose web process ended detaches
+    /// nothing itself, and the page loaded in its place attaches the same
+    /// panes again. An attach that had started for the ended page is not
+    /// registered after this; one the app had taken but not yet started still
+    /// can be, and then stays until the window's page ends again. The Host
+    /// hears of each one on its own thread: a detach waits for its answer.
+    pub(crate) fn end_page(&self, window_label: &str) -> usize {
+        *self
+            .pages_ended
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry(window_label.to_owned())
+            .or_default() += 1;
+        let mut ended = Vec::new();
+        self.surfaces
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .retain(|_, surface| {
+                let stays = surface.window_label != window_label;
+                if !stays {
+                    ended.push(Arc::clone(surface));
+                }
+                stays
+            });
+        let count = ended.len();
+        for surface in ended {
+            std::thread::spawn(move || {
+                let _ = surface.stop_confirmed();
+            });
+        }
+        count
+    }
+
     fn attach_structured_terminal(
         &self,
+        page: AskingPage,
         observer_id: String,
-        webview_instance_id: String,
         surface_id: String,
         session_id: String,
         workspace_id: Option<String>,
@@ -666,7 +730,7 @@ impl WindowsHmuxState {
         validate_identifier("observer id", &observer_id).map_err(|error| {
             StructuredTerminalAttachFailure::adapter("hmux_structured_attach_invalid", error)
         })?;
-        validate_identifier("webview instance id", &webview_instance_id).map_err(|error| {
+        validate_identifier("webview instance id", &page.webview_instance_id).map_err(|error| {
             StructuredTerminalAttachFailure::adapter("hmux_structured_attach_invalid", error)
         })?;
         validate_identifier("surface id", &surface_id).map_err(|error| {
@@ -748,7 +812,7 @@ impl WindowsHmuxState {
             .map_err(StructuredTerminalAttachFailure::from)?;
         let frame = surface.current_frame().clone();
         let selected_capabilities = surface.selected_capabilities().to_vec();
-        let delivery = access.delivery(&webview_instance_id);
+        let delivery = access.delivery(&page.webview_instance_id);
         // Windows binds no provider credentials to a conversation yet, so it
         // observes nothing before the identity record is encoded.
         let initial_records = encode_initial_records(&surface, &delivery, |_| {}).map_err(|error| {
@@ -759,7 +823,8 @@ impl WindowsHmuxState {
         })?;
         let initial_delivery_record_count = initial_records.len();
         let attached = Arc::new(WindowsSurface {
-            webview_instance_id,
+            window_label: page.window_label,
+            webview_instance_id: page.webview_instance_id,
             surface_id,
             session: descriptor.clone(),
             delivery,
@@ -786,12 +851,13 @@ impl WindowsHmuxState {
             || surfaces
                 .values()
                 .any(|surface| surface.surface_id == attached.surface_id)
+            || self.pages_ended(&attached.window_label) != page.pages_ended
         {
             drop(surfaces);
             let _ = attached.stop_confirmed();
             return Err(StructuredTerminalAttachFailure::adapter(
                 "hmux_structured_attach_conflict",
-                "observer or surface was attached concurrently",
+                "observer or surface was attached concurrently, or the page that asked has ended",
             ));
         }
         surfaces.insert(observer_id, attached);
@@ -1541,7 +1607,7 @@ pub(crate) async fn hmux_managed_shell_create(
 
 #[tauri::command]
 pub(crate) async fn hmux_structured_terminal_attach(
-    state: State<'_, Arc<WindowsHmuxState>>,
+    window: WebviewWindow,
     observer_id: String,
     webview_instance_id: String,
     surface_id: String,
@@ -1549,11 +1615,12 @@ pub(crate) async fn hmux_structured_terminal_attach(
     workspace_id: Option<String>,
     access: RequestedTerminalSurfaceAccess,
 ) -> Result<StructuredTerminalAttachReceipt, StructuredTerminalAttachFailure> {
-    let state = Arc::clone(state.inner());
+    let state = Arc::clone(window.state::<Arc<WindowsHmuxState>>().inner());
+    let page = state.asking_page(window.label(), webview_instance_id);
     tauri::async_runtime::spawn_blocking(move || {
         state.attach_structured_terminal(
+            page,
             observer_id,
-            webview_instance_id,
             surface_id,
             session_id,
             workspace_id,
@@ -1787,6 +1854,20 @@ mod tests {
     };
 
     #[test]
+    fn a_page_that_ends_counts_for_its_own_window() {
+        let state = WindowsHmuxState::default();
+        let asked = state.asking_page("main", "page-1".to_string());
+
+        assert_eq!(state.end_page("another-window"), 0);
+        assert_eq!(state.pages_ended("main"), asked.pages_ended);
+
+        assert_eq!(state.end_page("main"), 0);
+        assert_eq!(state.pages_ended("main"), asked.pages_ended + 1);
+        let next_page = state.asking_page("main", "page-2".to_string());
+        assert_eq!(next_page.pages_ended, asked.pages_ended + 1);
+    }
+
+    #[test]
     fn managed_create_projects_default_provider_state_authority() {
         for (provider_id, state_roots) in [
             ("codex", &["CODEX_HOME", "CODEX_SQLITE_HOME"][..]),
@@ -1933,8 +2014,8 @@ mod tests {
         cleanup.observer_ids.push(observer_one.clone());
         let attached = state
             .attach_structured_terminal(
+                state.asking_page("main", "windows-adapter-webview-1".to_string()),
                 observer_one.clone(),
-                "windows-adapter-webview-1".to_string(),
                 "windows-adapter-pane".to_string(),
                 session_id.clone(),
                 Some(workspace_id.clone()),
@@ -2044,8 +2125,8 @@ mod tests {
         cleanup.observer_ids.push(observer_two.clone());
         let reattached = state
             .attach_structured_terminal(
+                state.asking_page("main", "windows-adapter-webview-2".to_string()),
                 observer_two.clone(),
-                "windows-adapter-webview-2".to_string(),
                 "windows-adapter-pane".to_string(),
                 session_id.clone(),
                 Some(workspace_id.clone()),
