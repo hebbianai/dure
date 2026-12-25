@@ -29,9 +29,8 @@ const CANNOT_MOVE = {
     "moved. If it's new, move it once it has answered.",
   kind_unsupported: () => "This kind of conversation can't move to another project yet, so nothing was stopped " +
     "or moved. Start a new agent there instead.",
-  version_unsupported: () => "Dure could not verify a safe provider version, so nothing was stopped or moved. " +
-    "Claude Terminal project moves currently require Claude Code 2.1.223–2.1.284; newer versions may attach a " +
-    "background session in its original folder.",
+  version_unsupported: () => "The Claude Code where this agent runs can't move a Terminal conversation yet, so " +
+    "nothing was stopped or moved. Switch it to Chat in the app, then move it.",
   source_changing: ({ agentId }) => "The agent's session is changing, stopping, waiting to be resumed, or " +
     "being removed, so nothing was stopped or moved. See where it stands with dure runs show " +
     `${agentId}, then preview the move again.`,

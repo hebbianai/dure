@@ -1,5 +1,5 @@
 import { FolderInput } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { DialogActionFooter } from "@/components/common/DialogActionFooter";
 import { Button } from "@/components/ui/button";
 import {
@@ -24,12 +24,17 @@ export function AgentProjectMove({
 	port,
 	disabled,
 	disabledTitle,
+	readRefusal,
 	onBusyChange,
 }: {
 	port: AgentProjectMovePort;
 	disabled?: boolean;
 	/** Shown instead of the title while `disabled`, when the caller says why. */
 	disabledTitle?: string;
+	/** Reads why no move of this Agent can work now, by the move contract's
+	 * code. Asked as the pointer or focus reaches the entry, which it then
+	 * disables with that reason (#3893). */
+	readRefusal?(): Promise<string | null>;
 	onBusyChange?(busy: boolean): void;
 }) {
 	const [open, setOpen] = useState(false);
@@ -45,6 +50,15 @@ export function AgentProjectMove({
 	}>();
 	const [attempted, setAttempted] = useState(false);
 	const [repairAvailable, setRepairAvailable] = useState(false);
+	const [refused, setRefused] = useState<string>();
+	const asked = useRef(0);
+	const askRefusal = async () => {
+		if (!readRefusal || disabled || busy || open || attempted) return;
+		const ask = ++asked.current;
+		const code = await readRefusal();
+		if (ask === asked.current)
+			setRefused(code ? agentProjectMoveFailure({ code }).message : undefined);
+	};
 	const finish = () => {
 		setOpen(false);
 		setPrepared(undefined);
@@ -97,30 +111,36 @@ export function AgentProjectMove({
 			onBusyChange?.(false);
 		}
 	};
+	const reason = disabled ? disabledTitle : attempted ? undefined : refused;
 	return (
 		<>
-			<Button
-				variant="ghost"
-				size="icon-xs"
-				title={
-					disabled && disabledTitle
-						? disabledTitle
-						: t("agents.projectMove.title")
-				}
-				aria-label={t("agents.projectMove.title")}
-				disabled={disabled || busy}
-				onClick={() => {
-					setOpen(true);
-					if (!attempted) {
-						setPlan(undefined);
-						setPrepared(undefined);
-						setProjectId("");
-						void run(prepare);
-					}
-				}}
+			{/* A disabled button gets no pointer events, so the reason and the
+			    next ask belong to the element around it. */}
+			<span
+				className="inline-flex"
+				title={reason}
+				onPointerEnter={() => void askRefusal()}
+				onFocus={() => void askRefusal()}
 			>
-				<FolderInput className="size-3.5" />
-			</Button>
+				<Button
+					variant="ghost"
+					size="icon-xs"
+					title={reason ?? t("agents.projectMove.title")}
+					aria-label={t("agents.projectMove.title")}
+					disabled={disabled || busy || reason !== undefined}
+					onClick={() => {
+						setOpen(true);
+						if (!attempted) {
+							setPlan(undefined);
+							setPrepared(undefined);
+							setProjectId("");
+							void run(prepare);
+						}
+					}}
+				>
+					<FolderInput className="size-3.5" />
+				</Button>
+			</span>
 			<Dialog
 				open={open}
 				onOpenChange={(value) => {

@@ -90,6 +90,57 @@ async function preview() {
 	);
 	await screen.findByText("/new");
 }
+describe("a move that can't work whatever its destination (#3893)", () => {
+	const VERSION = "agent_project_move_provider_version_unsupported";
+	const entry = () =>
+		screen.getByRole("button", {
+			name: t("agents.projectMove.title"),
+		}) as HTMLButtonElement;
+	const reach = () =>
+		fireEvent.pointerEnter(entry().parentElement as HTMLElement);
+
+	it("asks as the pointer reaches the entry, then disables it with the reason", async () => {
+		const readRefusal = vi.fn().mockResolvedValue(VERSION);
+		render(<AgentProjectMove port={port} readRefusal={readRefusal} />);
+		expect(readRefusal).not.toHaveBeenCalled();
+		reach();
+		await waitFor(() => expect(entry().disabled).toBe(true));
+		// The disabled button gets no pointer events: what is around it says why.
+		expect(entry().parentElement?.title).toBe(
+			t("agents.projectMove.versionRequired"),
+		);
+		fireEvent.click(entry());
+		expect(f.prepare).not.toHaveBeenCalled();
+	});
+
+	it("offers the move again once the backend gives no reason", async () => {
+		const readRefusal = vi
+			.fn()
+			.mockResolvedValueOnce(VERSION)
+			.mockResolvedValue(null);
+		render(<AgentProjectMove port={port} readRefusal={readRefusal} />);
+		reach();
+		await waitFor(() => expect(entry().disabled).toBe(true));
+		reach();
+		await waitFor(() => expect(entry().disabled).toBe(false));
+		expect(entry().parentElement?.title).toBe("");
+	});
+
+	it("keeps the caller's own reason and doesn't ask while it is disabled", () => {
+		const readRefusal = vi.fn();
+		render(
+			<AgentProjectMove
+				port={port}
+				disabled
+				disabledTitle="source pane missing"
+				readRefusal={readRefusal}
+			/>,
+		);
+		reach();
+		expect(readRefusal).not.toHaveBeenCalled();
+		expect(entry().title).toBe("source pane missing");
+	});
+});
 describe("project move confirmation", () => {
 	it("requires a separate confirmation after displaying the exact folders", async () => {
 		await preview();

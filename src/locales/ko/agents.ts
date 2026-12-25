@@ -773,7 +773,7 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.status": "상태 확인",
 	"agents.projectMove.repair": "기존 폴더에서 재개",
 	"agents.projectMove.versionRequired":
-		"안전하게 이동할 수 있는 버전을 확인하지 못했습니다. 현재 Claude Terminal 모드 이동은 Claude Code 2.1.223–2.1.284에서 지원됩니다. 이후 버전은 원래 폴더의 백그라운드 세션에 연결될 수 있습니다.",
+		"이 에이전트가 실행되는 곳의 Claude Code로는 아직 Terminal 대화를 옮길 수 없습니다. Chat으로 전환한 뒤 옮기세요.",
 	"agents.projectMove.alreadyThere":
 		"이 대화는 이미 그 프로젝트에 있어서 아무것도 이동되지 않았습니다.",
 	"agents.projectMove.projectNotRegistered":

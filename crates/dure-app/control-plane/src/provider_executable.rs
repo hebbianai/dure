@@ -168,35 +168,73 @@ pub(crate) fn apply_provider_environment(
     command.envs(environment.values());
 }
 
-/// A bounded metadata probe through the shared process owner. This never starts
-/// a conversation and never receives an account's credential environment.
-pub(super) async fn require_version_range(
-    executable: &str,
-    minimum: [u64; 3],
-    maximum_exclusive: [u64; 3],
-) -> Result<(), String> {
-    use hebbian_bounded_process::{CommandSpec, OutputLimitAction, run_async};
-    let executable = resolve_provider_executable(executable).map_err(|error| error.code)?;
-    let mut command = CommandSpec::new(executable);
-    command
-        .arg("--version")
-        .clear_env()
-        .on_output_limit(OutputLimitAction::TerminateProcessTree);
-    if let Some(path) = std::env::var_os("PATH") {
-        command.env("PATH", path);
+/// How long one version probe answers readers that only describe the host.
+const RECENT_VERSION: std::time::Duration = std::time::Duration::from_secs(60);
+const VERSION_UNSUPPORTED: &str = "agent_project_move_provider_version_unsupported";
+const VERSION_UNAVAILABLE: &str = "agent_project_move_provider_version_unavailable";
+
+/// The versions of a provider's program a project move works with.
+pub(super) struct ProviderVersionRange {
+    pub(super) executable: String,
+    pub(super) minimum: [u64; 3],
+    pub(super) maximum_exclusive: [u64; 3],
+}
+
+impl ProviderVersionRange {
+    /// The refusal [`Self::require`] gives a version outside the range, or none
+    /// when it is inside or couldn't be read. One probe answers everyone who
+    /// asks at once or within a minute. What stops or starts a session asks
+    /// [`Self::require`].
+    pub(super) async fn recent_refusal(&self) -> Option<&'static str> {
+        type Recent = (String, std::time::Instant, Option<&'static str>);
+        static RECENT: tokio::sync::Mutex<Option<Recent>> = tokio::sync::Mutex::const_new(None);
+        let mut recent = RECENT.lock().await;
+        if let Some((probed, at, refusal)) = recent.as_ref()
+            && *probed == self.executable
+            && at.elapsed() < RECENT_VERSION
+        {
+            return *refusal;
+        }
+        let refusal = self
+            .require()
+            .await
+            .err()
+            .and_then(|code| (code == VERSION_UNSUPPORTED).then_some(VERSION_UNSUPPORTED));
+        *recent = Some((self.executable.clone(), std::time::Instant::now(), refusal));
+        refusal
     }
-    let output = run_async(
-        &command,
-        std::time::Duration::from_secs(3),
-        4096,
-        tokio::time::sleep,
-    )
-    .await
-    .map_err(|_| "agent_project_move_provider_version_unavailable")?;
-    if !output.status.success() || !version_in_range(&output.stdout, minimum, maximum_exclusive) {
-        return Err("agent_project_move_provider_version_unsupported".into());
+
+    /// A bounded metadata probe through the shared process owner. This never
+    /// starts a conversation and never receives an account's credential
+    /// environment.
+    pub(super) async fn require(&self) -> Result<(), String> {
+        use hebbian_bounded_process::{CommandSpec, OutputLimitAction, run_async};
+        let executable =
+            resolve_provider_executable(&self.executable).map_err(|error| error.code)?;
+        let mut command = CommandSpec::new(executable);
+        command
+            .arg("--version")
+            .clear_env()
+            .on_output_limit(OutputLimitAction::TerminateProcessTree);
+        if let Some(path) = std::env::var_os("PATH") {
+            command.env("PATH", path);
+        }
+        let output = run_async(
+            &command,
+            std::time::Duration::from_secs(3),
+            4096,
+            tokio::time::sleep,
+        )
+        .await
+        .map_err(|_| VERSION_UNAVAILABLE)?;
+        if !output.status.success() {
+            return Err(VERSION_UNAVAILABLE.into());
+        }
+        if !version_in_range(&output.stdout, self.minimum, self.maximum_exclusive) {
+            return Err(VERSION_UNSUPPORTED.into());
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 fn version_in_range(output: &[u8], minimum: [u64; 3], maximum_exclusive: [u64; 3]) -> bool {

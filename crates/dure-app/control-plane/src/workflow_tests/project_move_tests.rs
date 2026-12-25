@@ -240,6 +240,15 @@ fn write_session_inspections(state: &ServiceState, source: &Value, target: &Valu
 async fn preview(state: &ServiceState, key: &str) -> Result<Value, BackendDispatchError> {
     project_move::preview(state, serde_json::from_value(json!({"schemaVersion": 1, "agentId": "coordinator-1", "projectId": "destination", "idempotencyKey": key})).unwrap()).await
 }
+async fn availability(state: &ServiceState) -> Value {
+    project_move::availability(
+        state,
+        serde_json::from_value(json!({"schemaVersion": 1, "agentId": "coordinator-1"})).unwrap(),
+    )
+    .await
+    .unwrap()["refusal"]
+        .clone()
+}
 async fn apply(state: &ServiceState, plan: Value) -> Result<Value, BackendDispatchError> {
     project_move::apply(
         state,
@@ -788,6 +797,61 @@ async fn claude_project_move_refuses_background_auto_attach_versions_before_stop
             .unwrap()
             .is_none()
     );
+}
+
+/// A client asks before it offers a move, and hears the preview's own refusal
+/// (#3893). A version that can't be read is no reason to withhold the move.
+#[tokio::test]
+async fn a_claude_terminal_says_before_a_preview_that_its_version_cannot_move() {
+    for (script, refusal) in [
+        ("printf '2.1.223 (Claude Code)\\n'", Value::Null),
+        (
+            "printf '2.1.285 (Claude Code)\\n'",
+            json!("agent_project_move_provider_version_unsupported"),
+        ),
+        (
+            "printf '2.1.222 (Claude Code)\\n'",
+            json!("agent_project_move_provider_version_unsupported"),
+        ),
+        ("sleep 10", Value::Null),
+        ("exit 1", Value::Null),
+    ] {
+        let (root, _destination, state, launcher) = setup_provider(Vec::new(), "claude").await;
+        write_fixture_executable(
+            root.path().join("codex-fixture"),
+            format!("#!/bin/sh\n{script}\n"),
+        );
+        assert_eq!(availability(&state).await, refusal, "{script}");
+        assert!(launcher.requests().is_empty());
+    }
+    let (root, _destination, state, _) = setup_provider(Vec::new(), "codex").await;
+    write_fixture_executable(root.path().join("codex-fixture"), "#!/bin/sh\nexit 1\n");
+    assert_eq!(
+        availability(&state).await,
+        Value::Null,
+        "codex has no range"
+    );
+}
+
+#[tokio::test]
+async fn concurrent_asks_whether_an_agent_can_move_share_one_version_probe() {
+    let (root, _destination, state, _) = setup_provider(Vec::new(), "claude").await;
+    let probes = root.path().join("probes");
+    write_fixture_executable(
+        root.path().join("codex-fixture"),
+        format!(
+            "#!/bin/sh\nprintf x >> '{}'\nprintf '2.1.285 (Claude Code)\\n'\n",
+            probes.display()
+        ),
+    );
+    let refusal = json!("agent_project_move_provider_version_unsupported");
+    let answers = tokio::join!(
+        availability(&state),
+        availability(&state),
+        availability(&state)
+    );
+    assert_eq!(answers, (refusal.clone(), refusal.clone(), refusal));
+    assert_eq!(fs::read_to_string(probes).unwrap(), "x");
 }
 
 #[tokio::test]

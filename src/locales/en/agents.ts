@@ -773,7 +773,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.projectMove.status": "Check status",
 	"agents.projectMove.repair": "Resume in original folder",
 	"agents.projectMove.versionRequired":
-		"Dure could not verify a safe provider version. Claude Terminal project moves currently require Claude Code 2.1.223–2.1.284; newer versions may attach a background session in its original folder.",
+		"The Claude Code where this agent runs can't move a Terminal conversation yet. Switch it to Chat, then move it.",
 	"agents.projectMove.alreadyThere":
 		"This conversation is already in that project, so nothing was moved.",
 	"agents.projectMove.projectNotRegistered":
