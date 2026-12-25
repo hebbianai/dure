@@ -53,12 +53,19 @@ fn records(started: u64, scheduled: bool) -> String {
     lines.iter().map(|line| format!("{line}\n")).collect()
 }
 
-/// A Claude Agent on an account that holds its conversation's records, and
-/// when its next session starts.
-async fn claude_agent(
-    scheduled: bool,
-    deliveries: Vec<DeliveryOutcome>,
-) -> (TempDir, ServiceState, FakePromptDeliverer, AgentIdV1, u64) {
+/// A Claude Agent on an account that holds its conversation's records.
+struct ClaudeAgent {
+    root: TempDir,
+    state: ServiceState,
+    deliverer: FakePromptDeliverer,
+    agent_id: AgentIdV1,
+    /// The account its sessions run on.
+    account: AgentExecutionProfileV1,
+    /// When its next session starts.
+    started: u64,
+}
+
+async fn claude_agent(scheduled: bool, deliveries: Vec<DeliveryOutcome>) -> ClaudeAgent {
     let agent_id = AgentIdV1::new("restore-notice-agent").unwrap();
     let (root, mut state, _launcher, deliverer, _) = fixture_with_source_launch_authority(
         Vec::new(),
@@ -100,7 +107,7 @@ async fn claude_agent(
         records(started, scheduled),
     )
     .unwrap();
-    state
+    let registered = state
         .credential_profiles
         .register(
             provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
@@ -112,6 +119,10 @@ async fn claude_agent(
         )
         .await
         .unwrap();
+    let account = AgentExecutionProfileV1::CredentialReference {
+        reference_id: "restored-account".into(),
+        credential_generation: Some(registered.credential_generation.clone()),
+    };
     state
         .store
         .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
@@ -129,7 +140,63 @@ async fn claude_agent(
         })
         .await
         .unwrap();
-    (root, state, deliverer, agent_id, started)
+    ClaudeAgent {
+        root,
+        state,
+        deliverer,
+        agent_id,
+        account,
+        started,
+    }
+}
+
+/// Records in Hmux that a replacement started the new session over the
+/// Agent's, on the account `environment` names, with its stop of the old
+/// session ended as `source_stop`, and shows the new session running.
+fn record_replacement(
+    agent: &ClaudeAgent,
+    source_stop: hmux_client::ManagedStopOutcome,
+    environment: hmux_client::ProviderStateEnvironment,
+) {
+    record_managed_replacement(
+        &agent.state.hmux_identity.discovery_root,
+        ManagedReplacementEdge {
+            source_create_key: "restore-notice-source",
+            source: &source(),
+            target_create_key: "restore-notice-resume",
+            target: &target(),
+            conversation_id: CONVERSATION,
+            provider_cwd: agent.root.path(),
+            permission_mode: HmuxPermissionMode::Default,
+            provider_state_environment: environment,
+        },
+        source_stop,
+    );
+    write_ready_hmux_session_with_created_ms(
+        &agent.state,
+        &target(),
+        CONVERSATION,
+        Some(agent.started),
+    );
+}
+
+/// Records such a replacement of a session Hmux found ended, as a supervisor
+/// that publishes it reads it: on the Agent's own account.
+async fn record_restore_to_publish(agent: &ClaudeAgent) -> ProviderIdV1 {
+    let claude = ProviderIdV1::new("claude").unwrap();
+    let environment = agent
+        .state
+        .credential_profiles
+        .prepare_for_launch(&claude, &agent.account)
+        .await
+        .unwrap()
+        .environment();
+    record_replacement(
+        agent,
+        hmux_client::ManagedStopOutcome::AlreadyExited,
+        environment,
+    );
+    claude
 }
 
 /// The session the conversation ran in before.
@@ -161,7 +228,14 @@ async fn publish_restore(
     scheduled: bool,
     deliveries: Vec<DeliveryOutcome>,
 ) -> (Vec<WorkflowPromptDeliveryRequestV1>, u64) {
-    let (_root, state, deliverer, agent_id, started) = claude_agent(scheduled, deliveries).await;
+    let ClaudeAgent {
+        root: _root,
+        state,
+        deliverer,
+        agent_id,
+        started,
+        ..
+    } = claude_agent(scheduled, deliveries).await;
     let request = hmux_client::ManagedRehostRequest::new(
         "restore-notice-operation",
         "coordinator-session",
@@ -296,27 +370,26 @@ async fn publish_resume(
     before: Before,
     deliveries: Vec<DeliveryOutcome>,
 ) -> Vec<WorkflowPromptDeliveryRequestV1> {
-    let (root, state, deliverer, agent_id, started) = claude_agent(true, deliveries).await;
+    let agent = claude_agent(true, deliveries).await;
     match before {
-        Before::Stopped => end_session(&state, &agent_id).await,
-        Before::Replaced(source_stop) => {
-            record_managed_replacement(
-                &state.hmux_identity.discovery_root,
-                ManagedReplacementEdge {
-                    source_create_key: "restore-notice-source",
-                    source: &source(),
-                    target_create_key: "restore-notice-resume",
-                    target: &target(),
-                    conversation_id: CONVERSATION,
-                    provider_cwd: root.path(),
-                    permission_mode: HmuxPermissionMode::Default,
-                    provider_state_environment: hmux_client::ProviderStateEnvironment::default(),
-                },
-                source_stop,
-            );
-        }
+        Before::Stopped => end_session(&agent.state, &agent.agent_id).await,
+        // The Resume's own request names the account; Hmux's record of it
+        // is not asked.
+        Before::Replaced(source_stop) => record_replacement(
+            &agent,
+            source_stop,
+            hmux_client::ProviderStateEnvironment::default(),
+        ),
         Before::Unrecorded => {}
     }
+    let ClaudeAgent {
+        root: _root,
+        state,
+        deliverer,
+        agent_id,
+        started,
+        ..
+    } = agent;
     write_ready_hmux_session_with_created_ms(&state, &target(), CONVERSATION, Some(started));
     let body = json!({
         "schemaVersion": 1, "agentId": agent_id, "operationId": "restore-notice-resume",
@@ -432,6 +505,57 @@ async fn a_resume_with_no_record_of_what_it_replaced_tells_nobody() {
             .await
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn a_restored_session_a_supervisor_publishes_is_told_what_it_may_have_missed() {
+    // Nobody published the session a pane's Resume started: the supervisor
+    // that finds the Agent bound to the ended one does.
+    let agent = claude_agent(true, vec![DeliveryOutcome::Succeed]).await;
+    let claude = record_restore_to_publish(&agent).await;
+    let published = agent_runtime_native_rehost::request::publish_successor_of(
+        &agent.state,
+        &agent.agent_id,
+        &claude,
+        "coordinator-session",
+        "coordinator-workspace",
+    )
+    .await
+    .unwrap();
+    assert!(published);
+    assert_told_once(&agent.deliverer.requests());
+}
+
+#[tokio::test]
+async fn a_restored_session_a_stop_publishes_to_end_it_is_told_nothing() {
+    // No outcome is queued: a prompt would fail the publication's test.
+    let agent = claude_agent(true, Vec::new()).await;
+    let claude = record_restore_to_publish(&agent).await;
+    {
+        let _agent_guard = agent.state.agent_operations.acquire(&agent.agent_id).await;
+        let source = agent_runtime_native_rehost::request::native_source(
+            &agent.state,
+            &agent.agent_id,
+            &claude,
+        )
+        .await
+        .unwrap();
+        agent_runtime_native_rehost::request::publish_running_successor_locked(
+            &agent.state,
+            source,
+        )
+        .await
+        .unwrap();
+    }
+    let bound = agent
+        .state
+        .store
+        .agent_checkpoint_binding_authority(&agent.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(bound.binding.session_id, TARGET_SESSION);
+    assert!(agent.deliverer.requests().is_empty());
 }
 
 /// The new session was sent the restore notice, and nothing else.
