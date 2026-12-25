@@ -61,7 +61,7 @@ describe("dure runs show says how far a launch got", () => {
     expect(report).toMatchObject({ ok: true, runtime: { state: "unmanaged" } });
     // Schedules and workflows start Runs too, so dure run's own advice stays out.
     expect(report.launch).toEqual({ state: "retry_required", stage: "structured_launch",
-      error: { code: "codex_app_server_credential_unavailable", detail: null } });
+      error: { code: "codex_app_server_credential_unavailable", detail: null, message: null } });
     const text = formatRunsCommand(report);
     expect(text.split("\n")).toEqual([
       NO_RUNTIME,
@@ -74,6 +74,27 @@ describe("dure runs show says how far a launch got", () => {
     expect(f.entry).toMatchObject({ operationId: "spawn-0123456789abcdef0123456789abcdef",
       agentId: "agent-0123456789abcdef0123456789abcdef" });
     expect(commands(text)).toEqual([]);
+  });
+
+  it("says that a launch waiting for the person's answer about its folder goes on by itself (#3896)", async () => {
+    const detail = "waiting for the person to answer in Dure whether to trust /work/cedar";
+    const waiting = stoppedAtLaunch(succeededNativeReceipt(),
+      { error_code: "agent_spawn_waiting_for_folder_trust", error_detail: detail });
+    const report = await shown(waiting).collect();
+    const { message } = report.launch.error;
+    expect(message).toMatch(/^The agent has not started: Dure is asking the person, in its window or on their paired phone, /u);
+    expect(message).toMatch(/only they can answer\. Once they trust it, the agent starts by itself\.$/u);
+    // A schedule or a workflow may have started it, and this is runs show already.
+    expect(message).not.toMatch(/command|runs show/u);
+    expect(formatRunsCommand(report)).toContain("Launch: retry_required at runtime_launch\n" +
+      `Error: agent_spawn_waiting_for_folder_trust\nDetail: ${detail}\n${message}\n`);
+  });
+
+  it("says that the person chose not to trust the folder of a launch that ended", async () => {
+    const declined = stoppedAtLaunch(succeededNativeReceipt(), {});
+    Object.assign(declined, { state: "failed", recovery: { kind: "none" }, terminalCode: "agent_spawn_folder_not_trusted" });
+    expect(formatRunsCommand(await shown(declined).collect())).toContain(
+      "Error: agent_spawn_folder_not_trusted\nThe agent did not start, because the person chose not to trust ");
   });
 
   it("does not say that nothing runs when the backend could not record the provider's session", async () => {
