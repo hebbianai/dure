@@ -135,7 +135,10 @@ impl Draft<'_> {
         let person = self.is_person(&actor.principal);
         let Some(answers) = posting.answers else {
             let only = match self.host.asker(found) {
-                Some(_) if person && posting.thread.is_none() => self.host.open_asks(&found.id),
+                // A password offered by the holder is not the person's reply.
+                Some(_) if person && !self.held && posting.thread.is_none() => {
+                    self.host.open_asks(&found.id)
+                }
                 _ => Vec::new(),
             };
             return Ok(match <[_; 1]>::try_from(only) {
