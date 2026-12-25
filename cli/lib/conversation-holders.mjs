@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { collectAgentRuntimeCommand } from "./agent-runtime-command.mjs";
 import { runBoundedCommand } from "./bounded-command.mjs";
+import { agentRuntimeRepairTarget, agentRuntimeWakeTarget } from "./contracts/agent-runtime.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { validSpawnParent } from "./contracts/spawn-parent.mjs";
 import { exactKeys } from "./contracts/wire-validation.mjs";
@@ -46,10 +47,11 @@ async function recordedAgents({ providerId, conversationId, folder, backend, req
 /** Each session of the provider on this computer, with its `health` and
  * whether it runs, or last ran, `this` conversation, `another` one or an
  * `unknown` one. Null when Hmux here cannot say, or the backend is elsewhere. */
-async function localSessions({ providerId, conversationId, backend, native: { command, run = runBoundedCommand } }) {
+async function localSessions({ providerId, conversationId, backend, native: { command, run = runBoundedCommand },
+  timeoutMs = NATIVE_QUERY_TIMEOUT_MS }) {
   if (!command || backend.profile.transport?.kind !== "local") return null;
   const response = await run([command, "--json", "session", "conversation", conversationId, "--provider", providerId],
-    { timeoutMs: NATIVE_QUERY_TIMEOUT_MS, maxCaptureBytes: 8 * 1024 * 1024 });
+    { timeoutMs, maxCaptureBytes: 8 * 1024 * 1024 });
   if (response?.kind !== "success") return null;
   try {
     const answer = JSON.parse(response.stdout);
@@ -142,6 +144,31 @@ export async function agentRunningConversation({ except, ...scope }) {
   const found = await conversationHolders(scope);
   const [only, ...more] = (found?.running ?? []).filter(({ agentIds }) => !agentIds.includes(except));
   return only && more.length === 0 && only.agentIds.length === 1 ? only.agentIds[0] : undefined;
+}
+
+/** Each step of the look below: its caller holds a receipt for it. */
+const EARLIER_HOLDERS_TIMEOUT_MS = 5_000;
+
+/** The IDs of the Agents besides `except` that still have the conversation
+ * and were not ended: what a new Agent that just started on it took over from
+ * (#3249). A terminal Agent is one only by its session's own word, from Hmux
+ * on this computer: the backend's record may be older than the conversation
+ * the Agent works in now, and whoever is named here is offered its end. */
+export async function earlierHolders({ except, requestBackend, ...rest }) {
+  const scope = { ...rest, timeoutMs: EARLIER_HOLDERS_TIMEOUT_MS, requestBackend: (profile, request, options) =>
+    requestBackend(profile, request, { ...options, deadlineMs: EARLIER_HOLDERS_TIMEOUT_MS }) };
+  const [recorded, sessions] = await Promise.all([recordedAgents(scope), localSessions(scope)]);
+  const others = (recorded?.agents ?? []).filter(({ agentId, ended }) => agentId !== except && !ended);
+  const still = await Promise.all(others.map(async ({ agentId, session }) => {
+    if (session) {
+      const said = sessions?.get(sessionKey(session));
+      return said?.conversation === "this" && !runs(said);
+    }
+    // A Chat, or an Agent at rest or whose change failed; none in the middle of one.
+    const now = await observeAgent(agentId, scope).catch(() => undefined);
+    return now?.state === "stable" || Boolean(agentRuntimeWakeTarget(now) ?? agentRuntimeRepairTarget(now));
+  }));
+  return others.filter((_, index) => still[index]).map(({ agentId }) => agentId);
 }
 
 /** How a session stands by its health in Hmux here; any other answer is unknown. */

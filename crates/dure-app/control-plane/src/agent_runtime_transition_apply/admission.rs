@@ -77,7 +77,10 @@ async fn require_running_chat(
         .structured_runtimes
         .resolve(&binding.provider_id)
         .ok_or("agent_runtime_transition_conflict")?;
-    if !matches!(runtime.source_driver_running(binding).await, Ok(true)) {
+    if !matches!(
+        runtime.source_driver(binding).await,
+        Ok(SourceDriver::Running)
+    ) {
         return Err("agent_runtime_transition_conflict".into());
     }
     Ok(())
@@ -135,7 +138,10 @@ async fn keep_current_login(
             schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
             operation_id: intent.operation_id.clone(),
             expected_journal_revision: revision,
-            advance: AgentRuntimeTransitionAdvanceV1::SourceRetained { reason: None },
+            advance: AgentRuntimeTransitionAdvanceV1::SourceRetained {
+                reason: None,
+                login: None,
+            },
             advanced_at_ms: clock_at_least(transition.updated_at_ms)?,
         })),
     })

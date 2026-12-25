@@ -18,10 +18,13 @@ const CATALOG_NOTE =
 const CLI_MODES_NOTE =
   "The CLI is installed without group or other write access; run `dure install --global` to repair an existing install.";
 const CLOUD_NOTE = "After you create a Cloud agent, don't go back to 0.3.4 or older.";
+const FILE_LINES_NOTE =
+  "On a computer with an older Dure, and in the phone app 0.2.1 (build 19) or older, a message with a file that is not a picture shows its files as text, without thumbnails.";
 // The commits that first ship each change.
 const CATALOG_WRITER = "2982c9d4f1b78e8c5eac5bd540148b1415fa14b1";
 const CLI_MODES = "b3b6c5216551f22d0db75b83999a5c77bacbe483";
 const CLOUD_WRITER = "0423eb880e9795323eeb5c1b6d328b854c123f60";
+const FILE_LINE_WRITER = "723ae430d91fdbb34e0ea04ef8579d2954a7a4d8";
 
 /** A source as the notes read it: the commits it has, and how many
  * capabilities it advertises. */
@@ -55,6 +58,15 @@ describe("release compatibility notes", () => {
     expect(releaseCompatibilityNotes(writer, [said(CLOUD_NOTE)])).toEqual([]);
   });
 
+  it("says once what an older phone or computer shows of a message with a file that is no picture (#3634)", () => {
+    // The readers that take both words (#3910) break nothing; the writer does.
+    const reader = "612991390858895b32e1366ca7afd458f906e421";
+    const writer = source({ has: [reader, FILE_LINE_WRITER] });
+    expect(releaseCompatibilityNotes(source({ has: [reader] }), [])).toEqual([]);
+    expect(releaseCompatibilityNotes(writer, [said()])).toEqual([FILE_LINES_NOTE]);
+    expect(releaseCompatibilityNotes(writer, [said(FILE_LINES_NOTE)])).toEqual([]);
+  });
+
   it("says the capability note once the source advertises more than readers before 0.2.94 accept", () => {
     const limit = OLDER_READER_LIMITS.capabilities;
     const at = (capabilities) => source({ has: [CATALOG_WRITER], capabilities });
@@ -65,8 +77,17 @@ describe("release compatibility notes", () => {
   });
 
   it("says every note that applies when no release has said any", () => {
-    const current = source({ has: [CATALOG_WRITER, CLI_MODES, CLOUD_WRITER], capabilities: OLDER_READER_LIMITS.capabilities + 1 });
-    expect(releaseCompatibilityNotes(current, [])).toEqual([CATALOG_NOTE, CAPABILITIES_NOTE, CLI_MODES_NOTE, CLOUD_NOTE]);
+    const current = source({
+      has: [CATALOG_WRITER, CLI_MODES, CLOUD_WRITER, FILE_LINE_WRITER],
+      capabilities: OLDER_READER_LIMITS.capabilities + 1,
+    });
+    expect(releaseCompatibilityNotes(current, [])).toEqual([
+      CATALOG_NOTE,
+      CAPABILITIES_NOTE,
+      CLI_MODES_NOTE,
+      CLOUD_NOTE,
+      FILE_LINES_NOTE,
+    ]);
   });
 });
 

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readAgentRuntimeChangeOutcome, underWayMessage } from "./agent-runtime-command.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { agentProjectMoveChange, agentProjectMoveRefusal, endsAgentProjectMovePlan, isAgentProjectMovePlan,
-  isAgentProjectMoveReceipt } from "./contracts/agent-project-move.mjs";
+  isAgentProjectMoveReceipt, moveBackgroundCommands, moveBackgroundDetails } from "./contracts/agent-project-move.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { runtimeRepairCommand } from "./managed-rehost-preview.mjs";
 import { namedMessage, runCommandLine, sentence, withAgentId } from "./run-reference.mjs";
@@ -31,14 +31,21 @@ const CANNOT_MOVE = {
     "or moved. Start a new agent there instead.",
   version_unsupported: () => "This agent's Claude Code can't move a Terminal conversation yet, so nothing was " +
     "stopped or moved. Switch it to Chat, then move it.",
-  version_unchecked: () => "Dure couldn't check this agent's Claude Code version, so nothing was stopped or " +
-    "moved. Try again in a moment.",
+  version_unchecked: () => "Dure couldn't check this agent's Claude Code, so nothing was stopped or " +
+    "moved. Try again in a moment. If it still can't, switch the agent to Chat, then move it.",
+  // Not in the agent's own terminal: what is typed there while Claude shows
+  // its agents stays unsent input, which holds the move back.
+  background_session: ({ commands: [first, stop], agentFolder }) => "Claude Code still runs this conversation, or a copy of " +
+    "it, in the background, so nothing was stopped or moved. In another terminal on the agent's computer, " +
+    `${stop ? `list its background sessions with ${first}, stop the one in ${agentFolder ? `"${agentFolder}"` : "the agent's folder"} with ${stop}`
+      : `run ${first}`}, then preview the move again.`,
   source_changing: ({ agentId }) => "The agent's session is changing, stopping, waiting to be resumed, or " +
     "being removed, so nothing was stopped or moved. See where it stands with dure runs show " +
     `${agentId}, then preview the move again.`,
 };
 const cannotMoveReason = (failure, move) =>
-  CANNOT_MOVE[agentProjectMoveRefusal(failure.remoteCode ?? failure.code)]?.(move);
+  CANNOT_MOVE[agentProjectMoveRefusal(failure.remoteCode ?? failure.code)]?.({ ...move,
+    ...moveBackgroundDetails(failure), commands: moveBackgroundCommands(failure) });
 
 /** A new preview of the same move, the next step after an answer that ends
  * its plan or names why it can't be made. */
@@ -46,9 +53,10 @@ const previewAgain = ({ agentId, projectId }, backend) =>
   ["runs", "move", agentId, "--project", projectId, "--backend", backend.profile.id, "--json"];
 
 /** What follows a cause the move can't be made for: a new preview, after the
- * switch to Chat when only its Terminal conversation can't move (#3893). */
+ * switch to Chat when only its Terminal conversation can't move, or may not
+ * for as long as Claude Code can't be checked (#3893). */
 const afterCannotMove = (failure, move, backend) => ({
-  ...(agentProjectMoveRefusal(failure.remoteCode ?? failure.code) === "version_unsupported" ? {
+  ...(["version_unsupported", "version_unchecked"].includes(agentProjectMoveRefusal(failure.remoteCode ?? failure.code)) ? {
     switchToChat: ["runtime", "switch", move.agentId, "chat", "--backend", backend.profile.id, "--json"] } : {}),
   preview: previewAgain(move, backend) });
 

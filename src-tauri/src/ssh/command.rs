@@ -283,6 +283,9 @@ fn run(
 
 /// What a server starts for a conversation.
 pub(crate) enum Runs<'a> {
+    /// A command line. Only `remote_github` starts one, which the Windows
+    /// build leaves out.
+    #[cfg_attr(windows, allow(dead_code))]
     Command(&'a str),
     Subsystem(&'a str),
 }
@@ -352,13 +355,13 @@ pub(super) fn run_with(
 }
 
 /// [`config_for`] with the client `local` instead of the person's own.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn config_from(opts: &SshOptions, local: &Local) -> Result<SshExecConfig, String> {
     config(opts, &trusted_pins(opts, local)?, local)
 }
 
 /// One command with that client.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn exec_from(
     opts: &SshOptions,
     local: &Local,
@@ -481,6 +484,7 @@ mv -f "$part" {path}"#,
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::path::Path;
 
     /// A frontend names a budget; it never sends one. The review read gets

@@ -15,6 +15,7 @@ use super::{
     structured_provider_runtime_error,
 };
 use crate::agent_runtime_stop_boundary::{SourceStopFailure, source_retained};
+use crate::managed_rehost_recovery::settle_restart_before_stop;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -111,6 +112,9 @@ pub(super) async fn drive_locked(
                 Ok(turn) => turn,
                 Err(SourceStopFailure::SourceRetained(reason)) => {
                     return retain_source(state, close, reason).await;
+                }
+                Err(SourceStopFailure::SourceRetainedFor { reason, .. }) => {
+                    return retain_source(state, close, Some(reason)).await;
                 }
                 Err(SourceStopFailure::Failed(error)) => {
                     return Err(BackendDispatchError::from(error)
@@ -291,6 +295,8 @@ pub(super) async fn prepare_close_intent(
         return Ok(existing.intent);
     }
 
+    // May move the Agent to a restarted session, so all below is read after.
+    settle_restart_before_stop(state, &body.agent_id).await?;
     if let Some(existing) = state
         .store
         .effective_agent_runtime_close(&body.agent_id)

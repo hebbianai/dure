@@ -1,4 +1,7 @@
-import { currentProviderExit } from "@/lib/agents/chat/agentChatRuntimeRecovery";
+import {
+	currentProviderExit,
+	exitResume,
+} from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type {
 	AgentChatSessionView,
 	AgentChatSettledSnapshot,
@@ -24,10 +27,13 @@ export function chatCardMessage(
 		AgentChatSettledSnapshot,
 		"phase" | "page" | "reconnecting" | "providerResume"
 	> &
+		Partial<
+			Pick<AgentChatSettledSnapshot, "queuedMessages" | "startingForInput">
+		> &
 		Pick<AgentChatSessionView, "runtimeWait">,
 ): ChatCardMessage | undefined {
 	const exit = currentProviderExit(session);
-	const ended = exit && presentProviderExit(exit, session.providerResume);
+	const ended = exit && presentProviderExit(exit, exitResume(session, exit));
 	// Resume reads the conversation again as it goes; that is not another event
 	// until it fails.
 	if (ended?.pending && session.phase !== "error") {

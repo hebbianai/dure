@@ -393,6 +393,7 @@ export const team: Record<string, string> = {
 	"team.personal.conversation.emptyHintMention": "エージェントは {command} でここに投稿します。@ でエージェントの名前を挙げたメッセージは、そのエージェントに届きます。それ以外はここに残り、エージェントが読めます。",
 	"team.personal.addAgents": "エージェントを追加",
 	"team.personal.add": "追加",
+	"team.notice.secretNotSent": "このコンピュータの Dure バックエンドを確認できなかったため、値を送信しませんでした。",
 	"team.notice.personalOff": "個人ワークスペースはオフです。設定 → ワークスペース でオンにできます。",
 	"team.notice.personalSwitchOff": "個人ワークスペースはオフになりましたが、このコンピュータに保存できませんでした。再起動後にオンに戻ることがあります。",
 	"team.notice.agentUnknown": "そのエージェントはもうこのコンピュータにいません。",

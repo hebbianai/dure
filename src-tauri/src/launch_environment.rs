@@ -181,6 +181,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     const PROBE_OUTPUT: &str = "DURE_TEST_LAUNCH_ENVIRONMENT_PROBE_OUTPUT";
 
     /// Runs as the stand-in app process: clean, then record what a process it

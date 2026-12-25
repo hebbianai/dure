@@ -36,6 +36,9 @@ export interface QuickChatComposer {
 	/** A send the provider's exit left unconfirmed is due back in the draft,
 	 * or on its way there. */
 	exitedSendReturning: boolean;
+	/** The backend refused a message for the ended Chat: only a Resume, in
+	 * Dure, starts it. */
+	exitedSendRefused: boolean;
 	/** What the agent waits for the person to answer, in the words of its
 	 * card (`pendingRequestLine`). */
 	waitsFor?: string;
@@ -80,14 +83,15 @@ function notReady(composer: QuickChatComposer): QuickChatSays {
 
 /** What the composer says to the box now. A rule that closes Send for now
  * keeps the draft and says so in the composer's words, and Send comes back
- * by itself. Where only Dure can act (the provider exited, the conversation
- * did not load, a send is kept unconfirmed) Send is off with that line and
- * the way to Dure. An approval or a question the agent waits on leaves Send
- * on: the session steers or queues what is sent meanwhile. */
+ * by itself. Where only Dure can act (the conversation did not load, a send
+ * is kept unconfirmed) Send is off with that line and the way to Dure. A Chat
+ * that ended leaves Send on: what is sent starts it, and where the backend
+ * refused that, the line leads to its Resume. An approval or a question the
+ * agent waits on leaves Send on: the session steers or queues what is sent
+ * meanwhile. */
 export function quickChatSays(composer: QuickChatComposer): QuickChatSays {
 	const { send } = composer;
 	const reason = send.kind === "closed" ? send.reason : undefined;
-	const exited = () => dureActs(t("agents.chat.providerExited"));
 	switch (reason) {
 		case "disabled":
 			return composer.lostThreadIn === undefined
@@ -110,17 +114,15 @@ export function quickChatSays(composer: QuickChatComposer): QuickChatSays {
 			return notReady(composer);
 		case "sending":
 			// The session is busy returning the send an exit left unconfirmed.
-			if (composer.exitedSendReturning) return exited();
+			if (composer.exitedSendReturning) return HELD;
 			return { held: t("agents.nativeChat.reason.sending"), sending: true };
 		case "unconfirmed":
-			if (composer.exitedSendReturning) return exited();
+			if (composer.exitedSendReturning) return HELD;
 			return dureActs(
 				composer.actionError === undefined
 					? t("ipc.agentConversation.deliveryUnconfirmed")
 					: presentActionError(composer.actionError).message,
 			);
-		case "providerExited":
-			return exited();
 	}
 	// Send is open, or closed only for an empty draft, which the box sees
 	// itself. One of Dure's own commands runs on the agent's pane alone: the
@@ -133,9 +135,13 @@ export function quickChatSays(composer: QuickChatComposer): QuickChatSays {
 			inDurePane: true,
 		};
 	}
-	// What the agent waits on comes first. Then what the composer heads a
-	// message of Work's with while it is edited: the box shows its words, and
-	// Dure the rest of it (its files, and the way to drop it).
-	const inDure = composer.waitsFor || (composer.editsWorkMessage ? t("agents.chat.editingWorkMessage") : undefined);
+	// A refused message comes first, then what the agent waits on. Then what
+	// the composer heads a message of Work's with while it is edited: the box
+	// shows its words, and Dure the rest of it (its files, and the way to drop
+	// it).
+	const inDure =
+		(composer.exitedSendRefused ? t("agents.chat.providerExited") : undefined) ||
+		composer.waitsFor ||
+		(composer.editsWorkMessage ? t("agents.chat.editingWorkMessage") : undefined);
 	return { sending: false, ...(inDure ? { inDure } : {}) };
 }

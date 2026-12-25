@@ -746,7 +746,8 @@ describe("a schedule that sends its prompt to an agent that exists", () => {
         requestBackend: answering(requests, () => ({ occurrences: [] })) });
 
       expect(requests.map((request) => request.requiredCapabilities)).toEqual([
-        ["schedule.list", ...asked], ["schedule.show", ...asked], ["schedule.delete", ...asked], ["schedule.occurrences"]]);
+        ["schedule.list", ...asked], ["schedule.show", ...asked], ["schedule.delete", ...asked],
+        ["schedule.occurrences", ...asked]]);
       expect(formatScheduleCommand(listed).split("\n").slice(1)).toEqual([
         "check-in\t2\tenabled\t0 * * * *\tUTC\t-\t-\tagent agent-work-3\tCheck-in",
         "daily-review\t2\tenabled\t0 * * * *\tUTC\toperations\tclaude\tisolated worktree\tCheck-in",
@@ -764,6 +765,57 @@ describe("a schedule that sends its prompt to an agent that exists", () => {
       requestBackend: answering([], () => ({ schedule: JSON.parse(JSON.stringify(schedule)) })) });
 
     expect(report.error?.code).toBe("backend_schedule_payload_invalid");
+  });
+
+  it("says where each prompt stands, as its occurrence and its agent's state tell", async () => {
+    const at = 1_700_000_000_000;
+    const prompt = (idempotencyKey, more) => ({ schemaVersion: 2, scheduleId: "check-in", scheduleRevision: 2,
+      trigger: { kind: "manual" }, idempotencyKey, launchState: "pending", agentId: worker.agentId,
+      createdAtMs: at, updatedAtMs: at, ...more });
+    const chat = (activity, attention) => ({ runtime: { state: "unavailable", errorCode: "schedule_runtime_not_native",
+      conversation: { activity, attention }, observedAtMs: at } });
+    const notSent = (errorCode) => ({ launchState: "failed", errorCode });
+    const occurrences = [
+      prompt("works", chat("working", "none")),
+      prompt("asks", chat("waiting", "input_required")),
+      prompt("limited", chat("waiting", "error")),
+      prompt("sleeps", { runtime: { state: "unavailable", errorCode: "schedule_runtime_sleeping", observedAtMs: at } }),
+      prompt("exited", { runtime: { state: "observed", lifecycle: "exited", activity: "waiting", attention: "none", observedAtMs: at,
+        session: { sessionId: "session-1", workspaceId: "workspace-1", providerId: "codex", runnerPrincipal: "runner-1",
+          runnerInstance: "instance-1", channelEpoch: "1", hostInstanceId: "host-1", terminalEpoch: "epoch-1" } } }),
+      prompt("silent", { runtime: { state: "unavailable", errorCode: "hmux_host_unreachable", observedAtMs: at } }),
+      prompt("unseen"),
+      prompt("sent", { launchState: "started", operationId: "schedule-prompt-1" }),
+      prompt("merged", notSent("schedule_prompt_merged")),
+      prompt("withdrawn", notSent("schedule_prompt_withdrawn")),
+      prompt("outdated", notSent("schedule_prompt_outdated")),
+      prompt("ended", notSent("schedule_agent_ended")),
+      prompt("gone", notSent("schedule_agent_not_found")),
+      prompt("other", notSent("schedule_store_unavailable")),
+    ];
+    const requests = [];
+    const report = await collectScheduleCommand({ action: "occurrences", scheduleId: "check-in",
+      backend: backendWith(AGENT_TARGETS, "schedule.runtime_observation_v1"),
+      requestBackend: answering(requests, () => ({ occurrences })) });
+
+    expect(requests[0].requiredCapabilities).toEqual(
+      ["schedule.occurrences", "schedule.runtime_observation_v1", AGENT_TARGETS]);
+    expect(formatScheduleCommand(report).split("\n").slice(1).map((line) => line.split("\t")[3])).toEqual([
+      "Waiting for a turn of agent agent-work-3: it is working",
+      "Waiting for a turn of agent agent-work-3: it has a question open",
+      "Waiting for a turn of agent agent-work-3: it is stopped at an error or a limit",
+      "Waiting for a turn of agent agent-work-3: it is asleep",
+      "Waiting for a turn of agent agent-work-3: its terminal session has ended",
+      "Waiting for a turn of agent agent-work-3: its runtime is changing or does not answer",
+      "Waiting for a turn of agent agent-work-3",
+      "Sent to agent agent-work-3",
+      "Merged into an earlier prompt of this schedule that still waited for agent agent-work-3",
+      "Not sent: it was withdrawn from the queue of agent agent-work-3 before a turn took it",
+      "Not sent: while it waited for agent agent-work-3, its schedule was turned off or deleted, or came to send something else",
+      "Not sent: agent agent-work-3 was ended or removed, so its schedule is off",
+      "Not sent: the backend has no agent agent-work-3 to send to, so its schedule is off",
+      "Not sent to agent agent-work-3: schedule_store_unavailable",
+    ]);
   });
 
   it("keeps the agent when the schedule changes, and refuses a model it never had", async () => {

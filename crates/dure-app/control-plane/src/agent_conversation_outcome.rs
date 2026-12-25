@@ -13,7 +13,8 @@ use dure_app::{
     AgentRuntimeCloseStateV1, AgentRuntimeTransitionStateV1, AgentTimelineCursorV1,
     AgentTimelineItemBodyV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1,
     AgentTimelineMessageRoleV1, AgentTimelinePageV1, AgentTimelineReadDirectionV1,
-    AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineStore, DomainStoreErrorV1,
+    AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineRowV1, AgentTimelineStore,
+    DomainStoreErrorV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use serde_json::{Value, json};
@@ -186,7 +187,15 @@ pub(crate) struct ConversationOutcome {
     /// again ([`provider_exit`]). Nothing runs the conversation until a
     /// relaunch starts it, whatever its other facts say.
     pub(crate) provider_exit: Option<AgentTimelineItemIdV1>,
+    /// That exit only says a backend start left the Chat ended ([`LEFT_ENDED`]).
+    pub(crate) left_ended: bool,
 }
+
+/// Why a Chat's session ended that a backend start found ended with nothing
+/// waiting for it, and left so (#3248). The Chat rests as it did before: input
+/// given to its conversation starts it, and nothing about it is news to who
+/// waits for it.
+pub(crate) const LEFT_ENDED: &str = "ended_while_backend_was_down";
 
 impl ConversationOutcome {
     /// The reading of `page`, with the login its runtime could not be
@@ -215,6 +224,7 @@ impl ConversationOutcome {
             .find(|pending| pending.request.kind == AgentPendingRequestKindV1::Permission)
             .or_else(|| page.pending_requests.first())
             .map(|pending| pending.request.request_id.clone());
+        let exit = provider_exit(page);
         Self {
             activity,
             attention_id,
@@ -223,15 +233,22 @@ impl ConversationOutcome {
                 .latest_failure
                 .as_ref()
                 .map(|failure| failure.item_id.clone()),
-            provider_exit: provider_exit(page),
+            left_ended: exit.is_some_and(says_left_ended),
+            provider_exit: exit.map(|row| row.item.item_id.clone()),
         }
+    }
+
+    /// The exit that is news: none for a Chat a backend start left ended at
+    /// rest, which reads as it did before its process ended.
+    pub(crate) fn exit_to_report(&self) -> Option<&AgentTimelineItemIdV1> {
+        self.provider_exit.as_ref().filter(|_| !self.left_ended)
     }
 
     /// What a client polling the conversation is told, such as `dure wait`.
     /// `turnCompletedSequence` is the newest finished turn's position
     /// ([`latest_turn_completed`]), so a watcher that saw a smaller one in
     /// the same conversation and timeline knows a turn finished since. It is
-    /// null when no turn has finished. An ended provider reads as waiting on
+    /// null when no turn has finished. A provider's reported exit reads as waiting on
     /// an error: the observation has no word of its own for an exit, and the
     /// clients that read it accept only these.
     pub(crate) fn observation(
@@ -239,7 +256,7 @@ impl ConversationOutcome {
         binding: &AgentInteractionBindingV1,
         latest_turn_completed: Option<i64>,
     ) -> Value {
-        let mut value = match self.provider_exit {
+        let mut value = match self.exit_to_report() {
             Some(_) => activity_observation(false, ConversationAttention::Error),
             None => self.activity.observation(),
         };
@@ -399,7 +416,7 @@ fn completed_turn(page: &AgentTimelinePageV1) -> Option<CompletedTurn> {
 /// relaunched provider records its start as soon as it is up, which ends the
 /// episode, so an exit that lasts stays at the end of the tail. The desktop
 /// reads the same fact (`observedProviderExit`).
-fn provider_exit(page: &AgentTimelinePageV1) -> Option<AgentTimelineItemIdV1> {
+fn provider_exit(page: &AgentTimelinePageV1) -> Option<&AgentTimelineRowV1> {
     let newest = page.rows.iter().rev().find(|row| {
         matches!(
             row.item.body,
@@ -417,7 +434,18 @@ fn provider_exit(page: &AgentTimelinePageV1) -> Option<AgentTimelineItemIdV1> {
             ..
         }
     )
-    .then(|| newest.item.item_id.clone())
+    .then_some(newest)
+}
+
+fn says_left_ended(exit: &AgentTimelineRowV1) -> bool {
+    let AgentTimelineItemBodyV1::Lifecycle {
+        detail: Some(detail),
+        ..
+    } = &exit.item.body
+    else {
+        return false;
+    };
+    serde_json::from_str::<Value>(detail).is_ok_and(|detail| detail["reason"] == LEFT_ENDED)
 }
 
 fn starts_or_ends_turn(body: &AgentTimelineItemBodyV1) -> bool {
@@ -791,6 +819,13 @@ mod tests {
             ConversationOutcome::from_page(&page(rows)).provider_exit,
             None
         );
+
+        // The exit a backend start wrote for a Chat it left ended is no news.
+        let mut left = turn(Some("Done"));
+        left.push(exited(&json!({ "reason": LEFT_ENDED }).to_string()));
+        let outcome = ConversationOutcome::from_page(&page(left));
+        assert!(outcome.provider_exit.is_some());
+        assert_eq!(outcome.exit_to_report(), None);
 
         // An exit inside a turn ends the session too.
         let inside = page(vec![
