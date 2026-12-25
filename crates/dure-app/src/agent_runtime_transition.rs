@@ -983,6 +983,10 @@ pub struct AgentRuntimeTransitionRecordV1 {
     /// Stores before version 94 have none (#2662).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retained_reason: Option<String>,
+    /// The login `retained_reason` is about, when it isn't the Agent's own.
+    /// Stores before version 95 have none (#2662).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retained_login: Option<AgentRuntimeRetainedLoginV1>,
     /// The repair that started the target again in this same journal. Backends
     /// up to v135 wrote it (`agent_runtime.repair`); their journals still read,
     /// and a target such a repair started keeps the identity it launched with.
@@ -1042,6 +1046,7 @@ impl AgentRuntimeTransitionRecordV1 {
             predecessor_operation_id: None,
             superseded_by_operation_id: None,
             retained_reason: None,
+            retained_login: None,
             journal_revision: 1,
             post_start_rejections: 0,
             created_at_ms: requested_at_ms,
@@ -1077,6 +1082,7 @@ impl AgentRuntimeTransitionRecordV1 {
             predecessor_operation_id: None,
             superseded_by_operation_id: None,
             retained_reason: None,
+            retained_login: None,
             journal_revision: COMPLETED_JOURNAL_REVISION,
             post_start_rejections: 0,
             created_at_ms: requested_at_ms,
@@ -1147,6 +1153,7 @@ impl AgentRuntimeTransitionRecordV1 {
             predecessor_operation_id: Some(predecessor_operation_id),
             superseded_by_operation_id: None,
             retained_reason: None,
+            retained_login: None,
             journal_revision: 1,
             post_start_rejections: 0,
             created_at_ms: requested_at_ms,
@@ -1295,6 +1302,9 @@ impl AgentRuntimeTransitionRecordV1 {
                 ));
             }
         }
+        if self.retained_login.is_some() && self.retained_reason.is_none() {
+            return Err(invalid("retainedLogin", "names the login of a reason"));
+        }
         match (&self.state, &self.target_authority, &self.target_failure) {
             (
                 AgentRuntimeTransitionStateV1::Admitted
@@ -1398,6 +1408,10 @@ pub enum AgentRuntimeTransitionAdvanceV1 {
         /// [`AgentRuntimeTransitionRecordV1::retained_reason`].
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+        /// The login `reason` is about; see
+        /// [`AgentRuntimeTransitionRecordV1::retained_login`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        login: Option<AgentRuntimeRetainedLoginV1>,
     },
     SourceStopped,
     RepairRequired {
@@ -1425,6 +1439,40 @@ impl AgentRuntimeTransitionAdvanceV1 {
             reason: reason
                 .filter(|reason| is_reason_code(reason))
                 .map(str::to_owned),
+            login: None,
+        }
+    }
+
+    /// The stop kept the source for `reason`, found on the login the switch
+    /// goes to rather than the Agent's own. Without a code it says neither.
+    pub fn source_retained_for(reason: &str, login: AgentRuntimeRetainedLoginV1) -> Self {
+        match Self::source_retained(Some(reason)) {
+            Self::SourceRetained {
+                reason: Some(reason),
+                ..
+            } => Self::SourceRetained {
+                reason: Some(reason),
+                login: Some(login),
+            },
+            bare => bare,
+        }
+    }
+}
+
+/// Which login a kept source's reason is about, when it isn't the Agent's
+/// own: the clients name that login, not the one the Agent runs on (#2662).
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentRuntimeRetainedLoginV1 {
+    /// The login an account switch goes to, which its check before the stop
+    /// refused, so nothing was stopped.
+    Target,
+}
+
+impl AgentRuntimeRetainedLoginV1 {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Target => "target",
         }
     }
 }
@@ -1465,11 +1513,12 @@ impl AgentRuntimeTransitionAdvanceRequestV1 {
             ));
         }
         positive("expectedJournalRevision", self.expected_journal_revision)?;
-        if let AgentRuntimeTransitionAdvanceV1::SourceRetained {
-            reason: Some(reason),
-        } = &self.advance
-        {
-            validate_reason_code(reason)?;
+        if let AgentRuntimeTransitionAdvanceV1::SourceRetained { reason, login } = &self.advance {
+            if let Some(reason) = reason {
+                validate_reason_code(reason)?;
+            } else if login.is_some() {
+                return Err(invalid("login", "names the login of a reason"));
+            }
         }
         if let AgentRuntimeTransitionAdvanceV1::TargetStarted {
             authority,
@@ -1841,7 +1890,10 @@ mod tests {
         let retained = advance(
             &admitted,
             1,
-            AgentRuntimeTransitionAdvanceV1::SourceRetained { reason: None },
+            AgentRuntimeTransitionAdvanceV1::SourceRetained {
+                reason: None,
+                login: None,
+            },
         )
         .unwrap();
         assert_eq!(
@@ -2374,7 +2426,10 @@ mod tests {
             schema_version: 1,
             operation_id: admitted.intent.operation_id.clone(),
             expected_journal_revision: 1,
-            advance: AgentRuntimeTransitionAdvanceV1::SourceRetained { reason: None },
+            advance: AgentRuntimeTransitionAdvanceV1::SourceRetained {
+                reason: None,
+                login: None,
+            },
             advanced_at_ms: 120,
         };
         let retained = advance_agent_runtime_transition_v1(&admitted, &retain).unwrap();
@@ -2437,6 +2492,76 @@ mod tests {
         let mut admitted_with_reason = admitted.clone();
         admitted_with_reason.retained_reason = Some("agent_working".to_owned());
         assert!(admitted_with_reason.validate().is_err());
+    }
+
+    /// A kept source names the login its reason is about when that isn't the
+    /// Agent's own, keeps it for a replay, and names it only beside a reason
+    /// (#2662). A record from before version 95 reads without one.
+    #[test]
+    fn a_kept_source_keeps_the_login_its_reason_is_about() {
+        let admitted = AgentRuntimeTransitionRecordV1::admitted(intent()).unwrap();
+        let retain = |advance| AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: admitted.intent.operation_id.clone(),
+            expected_journal_revision: 1,
+            advance,
+            advanced_at_ms: 120,
+        };
+        let target = AgentRuntimeRetainedLoginV1::Target;
+        let kept = retain(AgentRuntimeTransitionAdvanceV1::source_retained_for(
+            "codex_app_server_credential_unavailable",
+            target,
+        ));
+        kept.validate().unwrap();
+        let retained = advance_agent_runtime_transition_v1(&admitted, &kept).unwrap();
+        assert_eq!(
+            (retained.retained_reason.as_deref(), retained.retained_login),
+            (
+                Some("codex_app_server_credential_unavailable"),
+                Some(target)
+            )
+        );
+        retained.validate().unwrap();
+        let stored = serde_json::to_value(&retained).unwrap();
+        assert_eq!(stored["retainedLogin"], "target");
+        let mut older = stored.clone();
+        older.as_object_mut().unwrap().remove("retainedLogin");
+        let older: AgentRuntimeTransitionRecordV1 = serde_json::from_value(older).unwrap();
+        assert_eq!(older.retained_login, None);
+        older.validate().unwrap();
+        // The Agent's own reason names no login, and its JSON is as before.
+        let own = advance_agent_runtime_transition_v1(
+            &admitted,
+            &retain(AgentRuntimeTransitionAdvanceV1::source_retained(Some(
+                "codex_app_server_credential_unavailable",
+            ))),
+        )
+        .unwrap();
+        assert_eq!(own.retained_login, None);
+        assert!(
+            serde_json::to_value(&own)
+                .unwrap()
+                .get("retainedLogin")
+                .is_none()
+        );
+        // A reason that isn't a code is left out, and its login with it.
+        let bare = AgentRuntimeTransitionAdvanceV1::source_retained_for("/home/me/.codex", target);
+        assert_eq!(
+            bare,
+            AgentRuntimeTransitionAdvanceV1::SourceRetained {
+                reason: None,
+                login: None,
+            }
+        );
+        // A login without a reason is refused, in the journal and asked for.
+        let mut login_alone = retained.clone();
+        login_alone.retained_reason = None;
+        assert!(login_alone.validate().is_err());
+        let asked = retain(AgentRuntimeTransitionAdvanceV1::SourceRetained {
+            reason: None,
+            login: Some(target),
+        });
+        assert!(asked.validate().is_err());
     }
 
     #[test]
