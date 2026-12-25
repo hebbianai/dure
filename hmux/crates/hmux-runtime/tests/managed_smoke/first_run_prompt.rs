@@ -411,6 +411,7 @@ fn a_new_conversation_in_place_of_an_earlier_session_starts_with_the_feature_off
         },
     );
     wait_for_screen_text(fixture.created.session(), &["CODE_MODE=[0]"]);
+    fixture.stop("code-mode-successor");
 }
 
 /// A record the runtime cannot read may hold the person's yes, so the feature
