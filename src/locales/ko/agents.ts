@@ -528,6 +528,10 @@ export const agents: Record<string, string> = {
 	"agents.accountSharing.failed.missing": "이 에이전트를 실행하는 컴퓨터에서 대화 파일을 찾지 못했습니다.",
 	"agents.accountSharing.failed.other": "대화를 공유하지 못했습니다 ({code}).",
 	"agents.accountSwitch.unfinished": "계정 전환을 끝내지 못했습니다.",
+	"agents.accountSwitch.loginMissing":
+		"이 전환에 필요한 계정을 에이전트가 실행되는 곳에서 쓸 수 없습니다. 계정 폴더가 없거나, 그곳에 계정이 추가되어 있지 않습니다. 폴더를 되돌려 놓거나 계정을 다시 추가하세요.",
+	"agents.accountSwitch.recovering":
+		"Dure가 아직 이 세션을 되살리는 중이라 계정이 바뀌지 않았습니다. 세션이 실행되면 ‘{account}’ 계정을 다시 선택하세요.",
 	"agents.accountSwitch.stateUnknown": "에이전트가 시작된 뒤 아직 아무 상태도 알리지 않아, 지금 쉬고 있는지 Dure가 알 수 없습니다. 메시지를 하나 보내고, 답이 온 뒤에 전환하세요.",
 	"agents.accountSwitch.accountFolder":
 		"새 계정 폴더에서 Dure가 공유 항목을 연결하는 자리에 자체 {entries} 항목이 있습니다. 이 항목을 폴더 밖으로 옮긴 뒤 다시 전환하세요.",

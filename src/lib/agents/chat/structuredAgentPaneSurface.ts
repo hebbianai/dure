@@ -59,10 +59,13 @@ interface StructuredAgentPaneRecoveryV1 {
 		readonly provider: Provider;
 		readonly moving: boolean;
 	} | null;
-	/** Why the person's press didn't move the agent, in words, and where to. */
+	/** Why the person's press didn't move the agent, in words, and where to.
+	 * Not `failed` while the move may still go ahead: under way, or not learnt
+	 * in time (#2662). */
 	readonly moveFailure: {
 		readonly provider: Provider;
 		readonly reason: string;
+		readonly failed: boolean;
 	} | null;
 }
 
@@ -293,11 +296,16 @@ function parseMoveFailure(
 	if (value === null) return null;
 	const failure = record(value);
 	return failure &&
-		hasOnlyKeys(failure, ["provider", "reason"]) &&
+		hasOnlyKeys(failure, ["provider", "reason", "failed"]) &&
 		provider(failure.provider) &&
 		boundedText(failure.reason) &&
-		failure.reason.length > 0
-		? { provider: failure.provider, reason: failure.reason }
+		failure.reason.length > 0 &&
+		typeof failure.failed === "boolean"
+		? {
+				provider: failure.provider,
+				reason: failure.reason,
+				failed: failure.failed,
+			}
 		: undefined;
 }
 

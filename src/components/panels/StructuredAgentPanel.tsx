@@ -631,6 +631,7 @@ export function StructuredAgentPanel({
 											providerMoveFailure.error,
 										) || t("agents.account.switchFailed")
 									).slice(0, 4_096),
+									failed: providerMoveFailure.failed,
 								}
 							: null,
 					}

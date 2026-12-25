@@ -528,6 +528,10 @@ export const agents: Record<string, string> = {
 	"agents.accountSharing.failed.missing": "No se encontraron los archivos de la conversación en el ordenador que ejecuta este agente.",
 	"agents.accountSharing.failed.other": "No se pudieron compartir las conversaciones ({code}).",
 	"agents.accountSwitch.unfinished": "No se pudo completar el cambio de cuenta.",
+	"agents.accountSwitch.loginMissing":
+		"Una cuenta que necesita este cambio no se puede usar donde se ejecuta el agente: falta su carpeta o la cuenta no está añadida allí. Vuelve a poner la carpeta o añade la cuenta de nuevo.",
+	"agents.accountSwitch.recovering":
+		"Dure todavía está recuperando esta sesión, así que la cuenta no cambió. Vuelve a elegir la cuenta «{account}» cuando se esté ejecutando.",
 	"agents.accountSwitch.stateUnknown": "Dure aún no puede saber si el agente está inactivo, porque no ha informado de nada desde que se inició. Envíale un mensaje y cambia de cuenta cuando haya respondido.",
 	"agents.accountSwitch.accountFolder":
 		"La carpeta de la cuenta nueva ya tiene {entries} donde Dure enlaza lo compartido. Saca esos elementos de la carpeta y vuelve a cambiar de cuenta.",

@@ -26,7 +26,7 @@ import { ownLoginFailure, preparationCheck } from "./contracts/agent-login-failu
 import { accountFolderSentence } from "./contracts/account-preparation-check.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { callerIsSource } from "./run-agent-selection.mjs";
-import { WAIT_AGAIN, isSourceBusyRefusal, isSourceRetained, ownLoginComesBack, refusalLabel,
+import { WAIT_AGAIN, isSourceBusyRefusal, isSourceRetained, keptSourceSteps, ownLoginComesBack, refusalLabel,
   ownLoginPending, parkedCheckWords, retryWhileSourceBusy, targetCheckWords,
   withSourceBusyGuidance } from "./runtime-source-busy.mjs";
 
@@ -523,7 +523,7 @@ const NEXT_STEPS = {
   refused: (report, reference, account) => report.waited?.backendUnanswered
     ? [`Once Dure's backend answers: ${switchCommandLine(reference, account, ...sharingFlag(report), "--when-idle")}`]
     : triesAgainAtOnce(report.error)
-      ? [`Try again: ${switchCommandLine(reference, account, ...sharingFlag(report))}`]
+      ? keptSourceSteps(report.error, switchCommandLine(reference, account, ...sharingFlag(report)))
       : [`Retry once the session is idle: ${switchCommandLine(reference, account, ...sharingFlag(report))}`,
         `Or wait and switch as soon as it is idle: ${switchCommandLine(reference, account, ...sharingFlag(report),
           "--when-idle")}`],
