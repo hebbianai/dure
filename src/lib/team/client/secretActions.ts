@@ -30,8 +30,9 @@ async function outcome(asked: () => Promise<unknown>, done: (doc: Document) => b
 	return done(read.doc) ? { taken: true } : { taken: false, notice: { reason: "not_held" } };
 }
 
-export function createSecretActions(calls: SecretCalls): TeamSecretActions {
+export function createSecretActions(calls: SecretCalls, release: TeamSecretActions["release"]): TeamSecretActions {
 	return {
+		release,
 		give: (key, seq, value) =>
 			outcome(
 				() => calls.give(conversationOf(key).conversation, seq, value),

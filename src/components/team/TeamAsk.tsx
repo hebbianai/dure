@@ -184,6 +184,7 @@ const VALUE_PROBLEM = {
 /** How a value given ended, or where it stands, in words. */
 const SECRET_NOTE = {
 	used: "team.secret.used",
+	released: "team.secret.released",
 	takenBack: "team.secret.takenBack",
 	timeUp: "team.secret.timeUp",
 	declined: "team.secret.declined",
@@ -191,8 +192,8 @@ const SECRET_NOTE = {
 	gone: "team.secret.gone",
 } as const;
 
-function UsedAt({ atMs, nowMs }: { atMs: number; nowMs: number }) {
-	const [before, after] = tAround("team.secret.usedAt", "time");
+function ReleasedAt({ atMs, nowMs }: { atMs: number; nowMs: number }) {
+	const [before, after] = tAround("team.secret.releasedAt", "time");
 	return (
 		<>
 			{before}
@@ -234,13 +235,13 @@ function WithCode({ words, slot, code }: { words: string; slot: string; code: st
 
 /** What this computer's backend holds of the card at `seq`: read as the
  * card shows, after each change made from it, each time the conversation
- * hears a message, and once the value's hour is up. `none`: it holds
+ * refreshes, and once the value's hour is up. `none`: it holds
  * nothing of this card. */
 function useHeldSecret(
 	secrets: TeamSecretActions | undefined,
 	conversation: ConversationKey,
 	seq: number,
-	heard: number,
+	heard: readonly TeamMessage[] | undefined,
 ): { held: TeamHeldSecret | "none" | undefined; nowMs: number; readAgain: () => void } {
 	const [held, setHeld] = useState<TeamHeldSecret | "none">();
 	const [nowMs, setNowMs] = useState(() => Date.now());
@@ -319,10 +320,10 @@ function Secret({
 	const [joined, setJoined] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [notice, setNotice] = useState<TeamNotice>();
-	const heard = snapshot.messages.get(conversation)?.length ?? 0;
+	const heard = snapshot.messages.get(conversation);
 	const { held, nowMs, readAgain } = useHeldSecret(secrets, conversation, message.seq, heard);
 	const here = secrets !== undefined && message.author !== snapshot.viewer;
-	const view = secretCardView(ask, settled, held, here, nowMs);
+	const view = secretCardView(ask, settled, held, here, nowMs, secrets?.release);
 	const { problem } = typed;
 	const off = busy || closed || decline.off;
 	const change = (request: (secrets: TeamSecretActions) => Promise<TeamOutcome>) => {
@@ -425,7 +426,7 @@ function Secret({
 			)}
 			{note && (
 				<p className="m-0 text-muted-foreground">
-					{view.view === "used" && view.atMs !== undefined ? <UsedAt atMs={view.atMs} nowMs={nowMs} /> : t(note)}
+					{view.view === "released" && view.atMs !== undefined ? <ReleasedAt atMs={view.atMs} nowMs={nowMs} /> : t(note)}
 				</p>
 			)}
 			{/* Why it can't be given here comes first, then what can be done. */}

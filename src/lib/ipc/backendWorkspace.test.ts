@@ -65,11 +65,33 @@ describe("a server's workspace", () => {
 		expect(await backendWorkspace("local")).not.toHaveProperty("decisions");
 	});
 
+	it("only offers one release on a local backend that holds values and promises it", async () => {
+		const features = [...KEEPS, "agent_secret.release_once.v1"];
+		says({ ...OPEN, features });
+		expect(await backendWorkspace("local")).not.toHaveProperty("secrets");
+		says({ ...OPEN, features: [...features, "team.personal_secret.v1"] });
+		expect(await backendWorkspace("local")).toMatchObject({ secrets: "once" });
+		expect(await backendWorkspace("ssh-build")).not.toHaveProperty("secrets");
+		says({ ...OPEN, features: [...KEEPS, "team.personal_secret.v1"] });
+		expect(await backendWorkspace("local")).toMatchObject({ secrets: "onSuccess" });
+	});
+
 	it("needs an update while the server does not offer both", async () => {
 		for (const features of [[], ["kept_notices.v1"], ["conversations.recent.v1"], undefined]) {
 			says({ ...OPEN, features });
 			expect(await backendWorkspace("ssh-build")).toEqual({ says: "old" });
 		}
+	});
+
+	it("only offers one release on a local backend that holds values and promises it", async () => {
+		const features = [...KEEPS, "agent_secret.release_once.v1"];
+		says({ ...OPEN, features });
+		expect(await backendWorkspace("local")).not.toHaveProperty("secrets");
+		says({ ...OPEN, features: [...features, "team.personal_secret.v1"] });
+		expect(await backendWorkspace("local")).toMatchObject({ secrets: "once" });
+		expect(await backendWorkspace("ssh-build")).not.toHaveProperty("secrets");
+		says({ ...OPEN, features: [...KEEPS, "team.personal_secret.v1"] });
+		expect(await backendWorkspace("local")).toMatchObject({ secrets: "onSuccess" });
 	});
 
 	it("needs an update when the server does not know the request", async () => {

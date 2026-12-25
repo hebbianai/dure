@@ -312,7 +312,7 @@ export type TeamAnswerGiven =
 	| { kind: "secret"; given: false };
 
 /** Where a value the person gave stands, as this computer's backend holds
- * it (#2843): in its memory alone, so after it restarts there is none.
+ * it (#2843). Only the release time survives a restart.
  * `unknown`: a state this build has no word for. */
 export interface TeamHeldSecret {
 	seq: number;
@@ -325,6 +325,7 @@ export interface TeamHeldSecret {
 /** The person's part in a value an agent's command asks for (#2843), on
  * this computer's backend, which holds it. */
 export interface TeamSecretActions {
+	release: "once" | "onSuccess";
 	/** Gives the value once: the backend holds it, and it says on the card
 	 * that it was given, never the value. */
 	give(conversation: ConversationKey, seq: number, value: string): Promise<TeamOutcome>;

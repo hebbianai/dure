@@ -163,7 +163,7 @@ async fn a_file_this_build_does_not_know_is_left_as_it_is() {
             newer,
             Err(StoreError::TooNew {
                 found: 99,
-                known: 15
+                known: 16
             })
         ),
         "{newer:?}"
@@ -840,4 +840,44 @@ async fn an_organization_from_before_was_never_frozen() {
         Ok(Reply::Conversation { .. })
     ));
     assert!(frozen_by_its_host(&store).await);
+}
+
+#[tokio::test]
+async fn a_card_records_use_once_before_a_crash_and_forgets_it_on_delete() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, conversation) = harbor_saying(&directory, &["card"]).await;
+    let key = conversation.clone();
+    let id = look(&store, move |facts| facts.message(&key, 1).unwrap().id)
+        .await
+        .unwrap();
+    assert!(store.use_secret(id.clone(), NOW).await.is_err());
+    store.with(|org| org.connection.execute(
+        r#"UPDATE message SET ask = '{"response":{"kind":"secret","label":"deploy","name":"KEY","command":"publish","folder":"/work"},"state":"answered","settledAtMs":1,"settledBy":2}' WHERE seq = 1"#, []
+    ).unwrap()).await;
+    store.use_secret(id.clone(), NOW).await.unwrap();
+    let copy = crashed(&directory);
+    store.close().await.unwrap();
+    let reopened = open(&copy, HARBOR).await.unwrap();
+    assert!(reopened.use_secret(id.clone(), NOW + 1).await.is_err());
+    let used = reopened
+        .used_secrets(conversation.clone(), 1)
+        .await
+        .unwrap();
+    assert_eq!(used.len(), 1);
+    assert_eq!(
+        (used[0].seq, used[0].given_at_ms, used[0].used_at_ms),
+        (1, 1, NOW)
+    );
+    run(&reopened, mina(), delete(&conversation, 1))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        reopened
+            .used_secrets(conversation, 1)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(reopened.use_secret(id, NOW + 2).await.is_err());
 }

@@ -1779,10 +1779,11 @@ when their answer comes. The command then gets the value in `NAME`, and what it
 prints comes back with `[NAME]` in its place. The command runs as written,
 without a shell: use a variable the program reads itself, such as `NPM_TOKEN` or
 `PGPASSWORD`, or a script that reads `NAME`. Never put the value, or `"$NAME"`,
-in its arguments: your own shell expands `"$NAME"` first. It is used once: it
-goes when the command succeeds or one hour after the person gave it, whichever
-comes first. Run it in your terminal pane or local Chat tool shell on macOS
-or Linux. Keep the command in the agent's process tree.
+in its arguments: your own shell expands `"$NAME"` first. Dure releases it once.
+If the command fails or the reply is lost, run it again to ask for a new
+approval. Older backends allow retries until success. Unused values expire
+after one hour. Run it in your terminal pane or the shell a Chat agent runs
+its commands in (macOS and Linux). Keep the command in the agent's process tree.
 
 ```sh
 dure secret run NPM_TOKEN="npm token" -- npm publish

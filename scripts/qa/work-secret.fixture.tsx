@@ -162,6 +162,7 @@ const HELD: TeamHeldSecret[] =
 			? [{ seq: 2, givenAtMs: NOW - 4 * MINUTE, untilMs: NOW - 4 * MINUTE + HOUR, state: "used", endedAtMs: NOW - 3 * MINUTE }]
 			: [];
 const secrets: TeamSecretActions = {
+	release: "once",
 	give: async () => ({ taken: true }),
 	takeBack: async () => ({ taken: true }),
 	held: async () => HELD,

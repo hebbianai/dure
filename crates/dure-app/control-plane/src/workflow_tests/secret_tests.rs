@@ -135,7 +135,7 @@ async fn the_value_goes_to_the_cards_command_in_the_agents_own_session_once() {
     for again in [MARKER, "another-value"] {
         let resent = secret(&state, None, give(&card, again)).await;
         let refused = ("team_refused".to_owned(), "given_already".to_owned());
-        assert_eq!(reason(resent), refused, "{again}");
+        assert_eq!(reason(resent), refused);
     }
     let asked = json!({ "schemaVersion": 1, "held": { "conversation": card["conversation"] } });
     let held = secret(&state, None, asked).await.unwrap();
@@ -179,14 +179,12 @@ async fn the_value_goes_to_the_cards_command_in_the_agents_own_session_once() {
     assert_eq!(reason(secret(&state, Some(600), lead_run()).await), refused);
     assert_eq!(reason(secret(&state, None, lead_run()).await), refused);
 
-    // The lead's own shell and the command it started are served.
-    for process in [100, 300] {
-        let served = secret(&state, Some(process), lead_run()).await.unwrap();
-        assert_eq!(served["value"], MARKER, "{process}");
-        assert_eq!(served["card"]["seq"], card["seq"]);
-    }
+    let served = secret(&state, Some(100), lead_run()).await.unwrap();
+    assert!(served["value"] == MARKER);
+    assert_eq!(served["card"]["seq"], card["seq"]);
+    assert_eq!(held_in(&state, &card).await[0]["state"], "used");
 
-    // Used once: gone, and the card says so. Only the lead says it.
+    // An older client's receipt only confirms this agent's release.
     let mut used = json!({ "schemaVersion": 1, "used": {
         "agent": { "agentId": LEAD }, "conversation": card["conversation"], "seq": card["seq"],
     }});
@@ -213,6 +211,92 @@ async fn the_value_goes_to_the_cards_command_in_the_agents_own_session_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn simultaneous_runs_have_one_winner_even_without_a_receipt() {
+    let (_root, state) = setup().await;
+    let card = asked(&state).await;
+    secret(&state, None, give(&card, MARKER)).await.unwrap();
+    later(&state, 42);
+    let (one, two) = tokio::join!(
+        secret(&state, Some(300), lead_run()),
+        secret(&state, Some(100), lead_run()),
+    );
+    let mut winners = 0;
+    for reply in [one, two] {
+        match reply {
+            Ok(answer) if answer.get("value").is_some() => {
+                assert!(answer["value"] == MARKER);
+                assert_eq!(answer["card"]["seq"], card["seq"]);
+                winners += 1;
+            }
+            Ok(answer) => assert!(answer["asked"].is_object()),
+            Err(error) => assert_eq!(reason(Err(error)).1, "settled"),
+        }
+    }
+    assert_eq!(winners, 1);
+    let record = held_in(&state, &card).await;
+    assert_eq!(record.as_array().unwrap().len(), 1);
+    assert_eq!(record[0]["endedAtMs"], NOW_MS + 42);
+    assert!(!record.to_string().contains(MARKER));
+    assert!(
+        !timeline(&state, &card["conversation"])
+            .await
+            .iter()
+            .any(|it| it.to_string().contains(MARKER))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_reply_still_spends_the_approval_and_a_fresh_holder_reads_the_time() {
+    let (_root, state) = setup().await;
+    let card = asked(&state).await;
+    secret(&state, None, give(&card, MARKER)).await.unwrap();
+    later(&state, 3_600_000 - 1);
+    let served = secret(&state, Some(300), lead_run()).await.unwrap();
+    assert!(served["value"] == MARKER);
+    assert_eq!(served["card"]["seq"], card["seq"]);
+    drop(served);
+    let next = secret(&state, Some(300), lead_run()).await.unwrap();
+    assert!(next["asked"].is_object() && next.get("value").is_none());
+    let mut state = Arc::try_unwrap(state).ok().unwrap();
+    state.phone_hub.secrets = Default::default();
+    let cards = held_in(&state, &card).await;
+    assert_eq!(cards[0]["state"], "used");
+    assert_eq!(cards[0]["endedAtMs"], NOW_MS + 3_600_000 - 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_record_write_delivers_nothing_and_drops_the_claim() {
+    let (_root, state) = setup().await;
+    let card = asked(&state).await;
+    secret(&state, None, give(&card, MARKER)).await.unwrap();
+    let (opened, home) = crate::phone_hub::personal_ops::opened(&state, None)
+        .await
+        .unwrap();
+    let request = opened
+        .secret_card(
+            &home,
+            serde_json::from_value(card["conversation"].clone()).unwrap(),
+            card["seq"].as_u64().unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    // A prior commit makes the conditional write fail.
+    opened.use_secret(request.message, NOW_MS).await.unwrap();
+    later(&state, 1);
+    let failed = secret(&state, Some(300), lead_run()).await;
+    assert!(failed.is_err());
+    assert!(
+        !backend_error_body(failed.unwrap_err())
+            .to_string()
+            .contains(MARKER)
+    );
+    let next = secret(&state, Some(300), lead_run()).await.unwrap();
+    assert!(next["asked"].is_object() && next.get("value").is_none());
+    assert_eq!(held_in(&state, &card).await[0]["endedAtMs"], NOW_MS);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_value_goes_when_taken_back_and_when_its_hour_is_up() {
     let (_root, state) = setup().await;
     let card = asked(&state).await;
@@ -233,8 +317,7 @@ async fn a_value_goes_when_taken_back_and_when_its_hour_is_up() {
     let card = after["asked"].clone();
     secret(&state, None, give(&card, MARKER)).await.unwrap();
     later(&state, 3_600_000 - 1);
-    let still = secret(&state, Some(300), lead_run()).await.unwrap();
-    assert_eq!(still["value"], MARKER);
+    assert_eq!(held_in(&state, &card).await[1]["state"], "held");
     later(&state, 3_600_000);
     let gone = secret(&state, Some(300), lead_run()).await.unwrap();
     assert!(gone.get("value").is_none(), "{gone}");
@@ -261,7 +344,7 @@ async fn the_person_gives_one_line_to_an_open_card_of_their_agents() {
         ("tab\there", "value"),
     ] {
         let given = secret(&state, None, give(&card, value)).await;
-        assert_eq!(reason(given), invalid(why), "{value:?}");
+        assert_eq!(reason(given), invalid(why));
     }
     let not_a_card = json!({ "conversation": card["conversation"], "seq": 999_999 });
     let refused = reason(secret(&state, None, give(&not_a_card, MARKER)).await);
@@ -586,7 +669,7 @@ async fn a_value_given_after_an_update_reaches_the_agent_without_a_terminal_rest
     child.kill().unwrap();
     child.wait().unwrap();
     assert_eq!(given.unwrap()["given"]["state"], "held");
-    assert_eq!(served.unwrap()["value"], MARKER);
+    assert!(served.unwrap()["value"] == MARKER);
 }
 
 /// Dure's Work screen draws the card (#2843 PR 2b), so this build

@@ -8,6 +8,7 @@ import type {
 	TeamAskField,
 	TeamHeldSecret,
 	TeamMessage,
+	TeamSecretActions,
 } from "@/lib/team/teamModel";
 
 /** The most bytes one field's answer may be (`dure_team::ask`). */
@@ -120,7 +121,7 @@ export function pastesLines(pasted: string): boolean {
  *   the value;
  * - `elsewhere`: that it can't be given here;
  * - `held`: given, until `untilMs`, and the button that takes it back;
- * - `used`, `takenBack`, `timeUp`, `declined`: how it ended;
+ * - `released`, `used`, `takenBack`, `timeUp`, `declined`: how it ended;
  * - `given`: given, where this client can't read what became of it;
  * - `gone`: given, and the backend that held it no longer knows it, as
  *   after it restarted;
@@ -129,8 +130,8 @@ export type SecretCardView =
 	| { view: "give" }
 	| { view: "elsewhere" }
 	| { view: "held"; untilMs: number }
-	| { view: "used"; atMs?: number }
-	| { view: "takenBack" | "timeUp" | "declined" | "given" | "gone" | "closed" };
+	| { view: "released"; atMs?: number }
+	| { view: "used" | "takenBack" | "timeUp" | "declined" | "given" | "gone" | "closed" };
 
 /** The view of a secret's card, from the question, how it was settled, and
  * what this computer's backend holds of it. `held` is undefined where no
@@ -143,10 +144,12 @@ export function secretCardView(
 	held: TeamHeldSecret | "none" | undefined,
 	here: boolean,
 	nowMs: number,
+	release?: TeamSecretActions["release"],
 ): SecretCardView {
 	if (held !== undefined && held !== "none") {
 		if (held.state === "held") return held.untilMs > nowMs ? { view: "held", untilMs: held.untilMs } : { view: "timeUp" };
-		if (held.state === "used") return { view: "used", atMs: held.endedAtMs };
+		if (held.state === "used")
+			return release === "once" ? { view: "released", atMs: held.endedAtMs } : { view: "used" };
 		if (held.state === "taken_back") return { view: "takenBack" };
 		if (held.state === "time_up") return { view: "timeUp" };
 		return { view: "given" };

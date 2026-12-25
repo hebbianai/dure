@@ -17,6 +17,7 @@ use super::{Decided, Opened, PersonalError, Who};
 /// whose card it is.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Card {
+    pub(crate) message: ResourceId,
     pub(crate) conversation: ResourceId,
     pub(crate) agent: AgentRef,
     pub(crate) name: String,
@@ -27,6 +28,28 @@ pub(crate) struct Card {
 }
 
 impl Opened {
+    pub(crate) async fn use_secret(
+        &self,
+        message: ResourceId,
+        at_ms: i64,
+    ) -> Result<(), PersonalError> {
+        self.store
+            .use_secret(message, at_ms)
+            .await
+            .map_err(PersonalError::Store)
+    }
+
+    pub(crate) async fn used_secrets(
+        &self,
+        conversation: ResourceId,
+        limit: usize,
+    ) -> Result<Vec<dure_team_sqlite::UsedSecret>, PersonalError> {
+        self.store
+            .used_secrets(conversation, limit)
+            .await
+            .map_err(PersonalError::Store)
+    }
+
     /// The secret's card at `seq` of `conversation`, asked there by an agent
     /// of `home`. None for any other message.
     pub(crate) async fn secret_card(
@@ -136,6 +159,7 @@ fn card_of(
     };
     let (at, agent) = facts.agent_home(&message.author)?;
     (&at == home).then_some(Card {
+        message: message.id,
         conversation: conversation.clone(),
         agent,
         name,

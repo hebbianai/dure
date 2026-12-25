@@ -294,9 +294,20 @@ statements! {
          WHERE conversation = ?1 AND seq = ?2";
     DELETE_MESSAGE =
         "UPDATE message SET body = '', mentions = '[]', reactions = '[]', deleted_at_ms = ?3,
-                            sent_at_ms = NULL, ask = NULL, answers = NULL,
+                            sent_at_ms = NULL, ask = NULL, answers = NULL, secret_used_at_ms = NULL,
                             signed = ?4
          WHERE conversation = ?1 AND seq = ?2";
+    /// Only the approval on this exact card, and only once. A removed
+    /// message or a failed update cannot authorize delivery.
+    USE_SECRET =
+        "UPDATE message SET secret_used_at_ms = ?2
+         WHERE id = ?1 AND secret_used_at_ms IS NULL AND deleted_at_ms IS NULL
+         AND json_extract(ask, '$.response.kind') = 'secret'
+         AND json_extract(ask, '$.state') = 'answered'";
+    USED_SECRETS =
+        "SELECT seq, json_extract(ask, '$.settledAtMs'), secret_used_at_ms FROM message
+         WHERE conversation = ?1 AND secret_used_at_ms IS NOT NULL
+         ORDER BY seq DESC LIMIT ?2";
     SET_ASK = "UPDATE message SET ask = ?3 WHERE conversation = ?1 AND seq = ?2";
     /// The questions that wait, oldest first.
     OPEN_ASKS = "SELECT seq FROM open_ask WHERE conversation = ?1 ORDER BY seq LIMIT ?2";

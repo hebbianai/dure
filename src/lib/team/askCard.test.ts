@@ -167,8 +167,8 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		// Past its hour it is gone, though the backend has not said so yet.
 		expect(secretCardView(answered, given, held("held"), true, 3_601_000)).toEqual({ view: "timeUp" });
 		expect(secretCardView(answered, given, held("used"), true, 2_000)).toEqual({ view: "used" });
-		expect(secretCardView(answered, given, { ...held("used"), endedAtMs: 1_500 }, true, 2_000)).toEqual({
-			view: "used",
+		expect(secretCardView(answered, given, { ...held("used"), endedAtMs: 1_500 }, true, 2_000, "once")).toEqual({
+			view: "released",
 			atMs: 1_500,
 		});
 		expect(secretCardView(answered, given, held("taken_back"), true, 2_000)).toEqual({ view: "takenBack" });

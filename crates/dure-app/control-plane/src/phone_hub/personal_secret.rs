@@ -9,7 +9,7 @@
 //! - `give`, from the person: the value is held here, in memory only, and
 //!   this backend says on the card that it was given. `takeBack` drops it,
 //!   and `held` says what became of each card given.
-//! - `used`, from the agent: the command succeeded, and "once" is over.
+//! - `used`, from the agent: a receipt from an older CLI. It changes nothing.
 //!
 //! **Who may fetch a held value.** A process that reached this backend over
 //! this computer's socket, as its user, whose parents include the root
@@ -23,7 +23,7 @@
 //! as it may `team.personal_command`; the SSH gateway relays bytes to it
 //! too, so the app sends no give to a server's backend (#2843 PR 2b).
 //!
-//! A value goes when the command succeeded, when the person takes it back,
+//! A value goes on the first authorized release, when the person takes it back,
 //! an hour after the give, or when this backend stops. One timer, running
 //! while any value is held, ends each at its time; nothing fetches a value
 //! past its time meanwhile.
@@ -57,6 +57,7 @@ use crate::{BackendDispatchError, ServiceState};
 pub(crate) const OPERATION: &str = "team.personal_secret";
 /// What a backend that serves [`OPERATION`] advertises.
 pub(crate) const CAPABILITY: &str = "team.personal_secret.v1";
+pub(crate) const RELEASE_ONCE: &str = "agent_secret.release_once.v1";
 
 /// How long a given value lasts: an hour from the give (#2843).
 const LASTS_MS: i64 = 60 * 60 * 1000;
@@ -132,6 +133,7 @@ impl Ended {
 
 /// A card the person gave, with its value while it lasts.
 struct Given {
+    message: ResourceId,
     conversation: ResourceId,
     seq: u64,
     agent: AgentRef,
@@ -152,28 +154,26 @@ impl Given {
     }
 
     fn end(&mut self, how: Ended, at_ms: i64) {
-        if self.ended.is_none() {
-            self.value = None;
+        if self.value.take().is_some() {
             self.ended = Some((how, at_ms));
         }
     }
 
     fn json(&self) -> Value {
-        let (state, ended_at_ms) = match self.ended {
-            None => ("held", None),
-            Some((how, at_ms)) => (how.name(), Some(at_ms)),
-        };
-        let mut card = json!({
-            "seq": self.seq,
-            "givenAtMs": self.given_at_ms,
-            "untilMs": self.until_ms,
-            "state": state,
-        });
-        if let Some(at_ms) = ended_at_ms {
-            card["endedAtMs"] = json!(at_ms);
-        }
-        card
+        card_status(self.seq, self.given_at_ms, self.ended)
     }
+}
+
+fn card_status(seq: u64, given_at_ms: i64, ended: Option<(Ended, i64)>) -> Value {
+    let mut card = json!({
+        "seq": seq, "givenAtMs": given_at_ms,
+        "untilMs": given_at_ms.saturating_add(LASTS_MS),
+        "state": ended.map_or("held", |(how, _)| how.name()),
+    });
+    if let Some((_, at_ms)) = ended {
+        card["endedAtMs"] = json!(at_ms);
+    }
+    card
 }
 
 /// What a test puts in place of this computer: its clock, each agent's
@@ -272,8 +272,8 @@ impl Held {
 
     /// The cards remembered, with what is past its time ended.
     fn kept(&self) -> (std::sync::MutexGuard<'_, Vec<Given>>, i64) {
-        let now_ms = self.now_ms();
         let mut kept = lock(&self.kept);
+        let now_ms = self.now_ms();
         for given in kept.iter_mut().filter(|given| now_ms >= given.until_ms) {
             let until_ms = given.until_ms;
             given.end(Ended::TimeUp, until_ms);
@@ -294,7 +294,7 @@ async fn time_up(held: Arc<Held>) {
             let (kept, now_ms) = held.kept();
             let soonest = kept
                 .iter()
-                .filter(|it| it.ended.is_none())
+                .filter(|it| it.value.is_some())
                 .map(|it| it.until_ms)
                 .min();
             let Some(until_ms) = soonest else {
@@ -306,6 +306,29 @@ async fn time_up(held: Arc<Held>) {
         let left = Duration::from_millis(u64::try_from(left_ms).unwrap_or(0));
         tokio::time::sleep(left.min(TIME_UP_STEP)).await;
     }
+}
+
+/// The only owner of a claimed value. Leave its slot reserved until the
+/// write finishes, including on cancellation. Never put the value back.
+struct Release<'a> {
+    holder: &'a Secrets,
+    conversation: ResourceId,
+    seq: u64,
+    message: ResourceId,
+    value: Secret,
+    at_ms: i64,
+}
+
+impl Drop for Release<'_> {
+    fn drop(&mut self) {
+        self.holder.forget(&self.conversation, self.seq);
+    }
+}
+
+enum Claim<'a> {
+    Ask,
+    Waiting(Value),
+    Release(Release<'a>),
 }
 
 impl Secrets {
@@ -357,69 +380,60 @@ impl Secrets {
             .map(Given::json)
     }
 
-    /// The value held for exactly this agent, name, command and folder, and
-    /// its card.
-    fn value_for(&self, run: &Run, agent: &AgentRef) -> Option<(Value, Value)> {
-        let (kept, _) = self.0.kept();
-        kept.iter().find_map(|it| {
-            let same = it.said
-                && &it.agent == agent
-                && it.name == run.name
-                && it.command == run.command
-                && it.folder == run.folder;
-            let value = it.value.as_ref().filter(|_| same)?;
-            let card = json!({ "conversation": it.conversation, "seq": it.seq });
-            Some((json!(value.text()), card))
-        })
-    }
-
-    /// The card of a value held for exactly this run whose card does not
-    /// say yet that it was given.
-    fn being_given(&self, run: &Run, agent: &AgentRef) -> Option<Value> {
-        let (kept, _) = self.0.kept();
-        let given = kept.iter().find(|it| {
-            !it.said
-                && it.value.is_some()
+    /// Take ownership under the holder lock. A second run during the
+    /// commit cannot take the value or start another request for it.
+    fn claim(&self, run: &Run, agent: &AgentRef) -> Result<Claim<'_>, &'static str> {
+        let (mut kept, at_ms) = self.0.kept();
+        let Some(it) = kept.iter_mut().find(|it| {
+            it.ended.is_none()
                 && &it.agent == agent
                 && it.name == run.name
                 && it.command == run.command
                 && it.folder == run.folder
-        })?;
-        Some(json!({ "conversation": given.conversation, "seq": given.seq }))
+        }) else {
+            return Ok(Claim::Ask);
+        };
+        if !it.said {
+            return Ok(Claim::Waiting(
+                json!({ "conversation": it.conversation, "seq": it.seq, "same": true }),
+            ));
+        }
+        Ok(Claim::Release(Release {
+            holder: self,
+            conversation: it.conversation.clone(),
+            seq: it.seq,
+            message: it.message.clone(),
+            value: it.value.take().ok_or("settled")?,
+            at_ms,
+        }))
     }
 
-    fn end(
-        &self,
-        conversation: &ResourceId,
-        seq: u64,
-        agent: Option<&AgentRef>,
-        how: Ended,
-    ) -> bool {
+    fn take_back(&self, conversation: &ResourceId, seq: u64) -> bool {
         let (mut kept, now_ms) = self.0.kept();
-        let given = kept
+        let Some(it) = kept
             .iter_mut()
-            .find(|it| it.is(conversation, seq) && agent.is_none_or(|agent| &it.agent == agent));
-        match given {
-            Some(given) if given.ended.is_none() => {
-                given.end(how, now_ms);
-                true
-            }
-            _ => false,
-        }
+            .find(|it| it.is(conversation, seq) && it.value.is_some())
+        else {
+            return false;
+        };
+        it.end(Ended::TakenBack, now_ms);
+        true
     }
 
     /// Ends every value held for `agent`.
-    fn end_all_of(&self, agent: &AgentRef, how: Ended) {
+    fn take_back_all(&self, agent: &AgentRef) {
         let (mut kept, now_ms) = self.0.kept();
         for given in kept.iter_mut().filter(|it| &it.agent == agent) {
-            given.end(how, now_ms);
+            given.end(Ended::TakenBack, now_ms);
         }
     }
 
     fn cards_in(&self, conversation: &ResourceId) -> Vec<Value> {
         let (kept, _) = self.0.kept();
         kept.iter()
-            .filter(|it| &it.conversation == conversation)
+            .filter(|it| {
+                &it.conversation == conversation && (it.value.is_some() || it.ended.is_some())
+            })
             .map(Given::json)
             .collect()
     }
@@ -649,7 +663,18 @@ pub(crate) async fn dispatch(
         } => {
             let agent = the_agent(state, peer, &used.agent).await?;
             let agent = agent_ref(&agent)?;
-            let ended = secrets(state).end(&used.conversation, used.seq, Some(&agent), Ended::Used);
+            let (opened, home) = opened(state, None).await?;
+            let card = opened
+                .secret_card(&home, used.conversation.clone(), used.seq)
+                .await
+                .map_err(personal_error)?;
+            let ended = card.is_some_and(|card| card.agent == agent)
+                && opened
+                    .used_secrets(used.conversation, MOST_KEPT)
+                    .await
+                    .map_err(personal_error)?
+                    .iter()
+                    .any(|it| it.seq == used.seq);
             Ok(json!({ "schemaVersion": 1, "used": ended }))
         }
         Request {
@@ -668,7 +693,7 @@ pub(crate) async fn dispatch(
             held: None,
             ..
         } => {
-            let taken = secrets(state).end(&card.conversation, card.seq, None, Ended::TakenBack);
+            let taken = secrets(state).take_back(&card.conversation, card.seq);
             Ok(json!({ "schemaVersion": 1, "takenBack": taken }))
         }
         Request {
@@ -679,11 +704,31 @@ pub(crate) async fn dispatch(
             take_back: None,
             ..
         } => {
-            let cards = secrets(state).cards_in(&held.conversation);
+            let cards = card_states(state, held.conversation).await?;
             Ok(json!({ "schemaVersion": 1, "cards": cards }))
         }
         _ => Err(invalid("request")),
     }
+}
+
+/// Read the holder first. If a release committed between the two
+/// snapshots, the durable time supersedes the earlier held state.
+async fn card_states(
+    state: &ServiceState,
+    conversation: ResourceId,
+) -> Result<Vec<Value>, BackendDispatchError> {
+    let (opened, _) = opened(state, None).await?;
+    let mut cards = secrets(state).cards_in(&conversation);
+    let used = opened
+        .used_secrets(conversation, MOST_KEPT)
+        .await
+        .map_err(personal_error)?;
+    cards.retain(|card| !used.iter().any(|it| card["seq"] == it.seq));
+    cards.extend(
+        used.into_iter()
+            .map(|it| card_status(it.seq, it.given_at_ms, Some((Ended::Used, it.used_at_ms)))),
+    );
+    Ok(cards)
 }
 
 fn secrets(state: &ServiceState) -> &Secrets {
@@ -740,15 +785,20 @@ async fn run_command(
     let agent = the_agent(state, peer, &run.agent).await?;
     let resolve_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let agent_ref = agent_ref(&agent)?;
-    if let Some((value, card)) = secrets(state).value_for(&run, &agent_ref) {
-        return Ok(json!({ "schemaVersion": 1, "value": value, "card": card }));
-    }
-    // Given a moment ago: the card says so in a moment.
-    if let Some(mut card) = secrets(state).being_given(&run, &agent_ref) {
-        card["same"] = json!(true);
-        return Ok(json!({ "schemaVersion": 1, "waiting": card }));
-    }
     let (opened, home) = opened(state, None).await?;
+    match secrets(state).claim(&run, &agent_ref).map_err(refused)? {
+        Claim::Release(release) => {
+            let result = opened
+                .use_secret(release.message.clone(), release.at_ms)
+                .await;
+            state.phone_hub.personal_progress.invalidate();
+            result.map_err(personal_error)?;
+            let card = json!({ "conversation": release.conversation, "seq": release.seq });
+            return Ok(json!({ "schemaVersion": 1, "value": release.value.text(), "card": card }));
+        }
+        Claim::Waiting(card) => return Ok(json!({ "schemaVersion": 1, "waiting": card })),
+        Claim::Ask => {}
+    }
     let open = opened
         .open_secret_cards(&home, agent_ref)
         .await
@@ -820,6 +870,7 @@ async fn give_value(state: &ServiceState, give: Give) -> Result<Value, BackendDi
         return Err(refused("settled"));
     }
     let given = Given {
+        message: card.message,
         conversation: conversation.clone(),
         seq,
         agent: card.agent.clone(),
@@ -862,7 +913,7 @@ async fn give_value(state: &ServiceState, give: Give) -> Result<Value, BackendDi
 /// Takes back each value held for `agent`, which this backend removed: no
 /// command of it fetches one any more.
 pub(super) fn take_back_all(state: &ServiceState, agent: &AgentRef) {
-    secrets(state).end_all_of(agent, Ended::TakenBack);
+    secrets(state).take_back_all(agent);
 }
 
 /// The client id of the person's answer to one card: the same each time,
@@ -1023,6 +1074,7 @@ mod tests {
 
     fn given(seq: u64) -> Given {
         Given {
+            message: ResourceId::new("msg-secret").unwrap(),
             conversation: ResourceId::new("cnv-secret").unwrap(),
             seq,
             agent: AgentRef::new("bot").unwrap(),
@@ -1069,13 +1121,17 @@ mod tests {
         let secrets = Secrets::default();
         let agent = AgentRef::new("bot").unwrap();
         secrets.hold(given(4)).unwrap();
-        assert!(secrets.value_for(&its_run(), &agent).is_none());
-        assert_eq!(secrets.being_given(&its_run(), &agent).unwrap()["seq"], 4);
+        assert!(
+            matches!(secrets.claim(&its_run(), &agent), Ok(Claim::Waiting(card)) if card["seq"] == 4)
+        );
         secrets.said(&ResourceId::new("cnv-secret").unwrap(), 4);
-        assert!(secrets.being_given(&its_run(), &agent).is_none());
-        let (value, card) = secrets.value_for(&its_run(), &agent).unwrap();
-        assert_eq!(value, "tok-3141-marker");
-        assert_eq!(card["seq"], 4);
+        let Claim::Release(release) = secrets.claim(&its_run(), &agent).unwrap() else {
+            panic!("not released")
+        };
+        assert!(release.value.text() == "tok-3141-marker");
+        assert_eq!(release.seq, 4);
+        assert!(matches!(secrets.claim(&its_run(), &agent), Err("settled")));
+        assert!(!secrets.take_back(&release.conversation, 4));
         assert_eq!(
             secrets.hold(given(4)),
             Err("given_already"),
@@ -1106,7 +1162,7 @@ mod tests {
             assert!(kept[0].value.is_some(), "the timer has not looked yet");
         }
         let agent = AgentRef::new("bot").unwrap();
-        assert!(secrets.value_for(&its_run(), &agent).is_none());
+        assert!(matches!(secrets.claim(&its_run(), &agent), Ok(Claim::Ask)));
 
         let secrets = Secrets::default();
         secrets.test().now_ms = Some(1_000);
@@ -1137,10 +1193,14 @@ mod tests {
         assert!(timer_runs(&secrets));
         assert_eq!(timers_started(&secrets), 1, "one timer for both");
 
-        assert!(secrets.end(&conversation, 4, None, Ended::TakenBack));
+        assert!(secrets.take_back(&conversation, 4));
         tokio::time::sleep(TIME_UP_STEP + Duration::from_secs(1)).await;
         assert!(timer_runs(&secrets), "a value is still held");
-        assert!(secrets.end(&conversation, 5, None, Ended::Used));
+        secrets.said(&conversation, 5);
+        assert!(matches!(
+            secrets.claim(&its_run(), &AgentRef::new("bot").unwrap()),
+            Ok(Claim::Release(_))
+        ));
         tokio::time::sleep(TIME_UP_STEP + Duration::from_secs(1)).await;
         assert!(!timer_runs(&secrets), "the last value went");
 
