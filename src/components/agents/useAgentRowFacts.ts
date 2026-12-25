@@ -14,6 +14,7 @@ import {
 	useAgentRelations,
 } from "@/components/agents/useAgentRelations";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { agentUsesBackendLogins } from "@/lib/agents/agentAccountChoices";
 import { agentAccountName } from "@/lib/agents/agentLaunchCredential";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
 import type {
@@ -104,13 +105,23 @@ function useAgentProjectName(
 	);
 }
 
-/** The name of the account `agent` runs on; undefined for the provider's
- * own login. */
+/** The name of the account `agent` runs on, among this computer's accounts
+ * where its logins are this computer's; undefined for the provider's own
+ * login. */
 export function useAgentAccountName(
-	agent: Parameters<typeof agentAccountName>[0] | undefined,
+	agent: Agent | undefined,
 ): string | undefined {
 	return useStore((state) =>
-		agent ? agentAccountName(agent, state.accounts) : undefined,
+		agent
+			? agentAccountName(
+					agent,
+					state.accounts,
+					agentUsesBackendLogins(
+						agent,
+						projectIndexFor(state.projects).byId.get(agent.projectId),
+					),
+				)
+			: undefined,
 	);
 }
 

@@ -5,6 +5,7 @@ import {
 	agentAccountLabel,
 	agentAccountName,
 	agentCredentialReferenceId,
+	credentialAccountName,
 	initialAgentLaunchAccountId,
 	pendingAccountSwitch,
 	resolveAgentLaunchCredential,
@@ -78,10 +79,18 @@ describe("agent runtime credential authority", () => {
 });
 
 describe("agentAccountName", () => {
-	const accounts = [{ id: "acc-work", name: "Work" }];
-	const on = (reference_id: string) =>
+	const accounts: AccountProfile[] = [
+		{
+			id: "acc-work",
+			provider: "claude",
+			name: "Work",
+			dir: "/home/me/.dure/accounts/claude-work",
+		},
+	];
+	const on = (reference_id: string, serverLogins = false) =>
 		agentAccountName(
 			{
+				provider: "claude",
 				executionProfile: {
 					kind: "credential_reference",
 					reference_id,
@@ -89,15 +98,45 @@ describe("agentAccountName", () => {
 				},
 			},
 			accounts,
+			serverLogins,
 		);
 
-	it("names a listed account, and one this app does not list by its ID", () => {
+	it("names a listed account, and none for the provider's own login", () => {
 		expect(on("acc-work")).toBe("Work");
-		// Never the provider's own login, which is another account.
-		expect(on("claude-team")).toBe("claude-team");
 		expect(
-			agentAccountName({ executionProfile: { kind: "provider_default" } }, accounts),
+			agentAccountName(
+				{ provider: "claude", executionProfile: { kind: "provider_default" } },
+				accounts,
+				false,
+			),
 		).toBeUndefined();
+	});
+
+	it("names a login that goes by its folder's name as the account that uses the folder (#3901)", () => {
+		expect(on("claude-work")).toBe("Work");
+	});
+
+	it("names a login no account lists by its registration, and by its ID where that names no folder (#3901)", () => {
+		// Never the provider's own login, which is another account, and as
+		// the Work row and the account control name it.
+		expect(on("claude-team")).toBe("team");
+		expect(on("acc-gone")).toBe("acc-gone");
+		// Another provider's folder is no registration of this one's.
+		expect(on("codex-team")).toBe("codex-team");
+	});
+
+	it("keeps an ID on a remote backend, whose folders are its own (#3901)", () => {
+		// That backend's "claude-work" is no account of this computer's for
+		// having its folder's name, and nothing here registered its logins.
+		expect(on("claude-work", true)).toBe("claude-work");
+		expect(on("claude-team", true)).toBe("claude-team");
+		// The account with that very ID is named there, as before.
+		expect(on("acc-work", true)).toBe("Work");
+	});
+
+	it("goes by its ID where only a reference is known: nothing says whose folder it names", () => {
+		expect(credentialAccountName("claude-work", accounts)).toBe("claude-work");
+		expect(credentialAccountName("acc-work", accounts)).toBe("Work");
 	});
 });
 

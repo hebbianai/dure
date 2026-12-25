@@ -405,6 +405,8 @@ impl DureBackendTransportState {
             .await
             .map_err(coordinator_error)?;
         let mut selected = route_authority::select(root, &self.config, route)?;
+        // A single-use submission retains its identity across local recovery.
+        let alone_id = served_alone(operation.name).then(request_id).transpose()?;
         let mut recovered = false;
         let follows_selected_generation =
             operation.durable_observation && matches!(route, DureBackendRouteV1::Selected { .. });
@@ -416,8 +418,11 @@ impl DureBackendTransportState {
                     .map_err(coordinator_error)?;
             }
             selected = route_authority::select(root, &self.config, route)?;
-            match self
-                .request_selected(
+            let answer = if let Some(id) = &alone_id {
+                self.request_alone(root, route, &selected, operation, &body, id)
+                    .await
+            } else {
+                self.request_selected(
                     root,
                     route,
                     &selected,
@@ -426,7 +431,8 @@ impl DureBackendTransportState {
                     follows_selected_generation,
                 )
                 .await
-            {
+            };
+            match answer {
                 Ok(result) => return Ok(result),
                 Err(error) if !recovered && local_liveness_failure(&selected, &error) => {
                     let Some(ticket) = self.recovery.begin_recovery(&selected.profile) else {
@@ -453,11 +459,6 @@ impl DureBackendTransportState {
         body: &Value,
         follows_selected_generation: bool,
     ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
-        if served_alone(operation.name) {
-            return self
-                .request_alone(root, route, selected, operation, body)
-                .await;
-        }
         let input_origin = declared_input_origin(selected, operation.input_origin);
         let mut required_capabilities = operation.required(selected, body)?;
         if input_origin.is_some() {

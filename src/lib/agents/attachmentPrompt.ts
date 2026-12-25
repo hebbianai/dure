@@ -1,5 +1,6 @@
 export {
 	buildPromptWithAttachments,
+	isShownImageFile,
 	openWorkMessage,
 	splitPromptAttachments,
 	writeWorkMessage,

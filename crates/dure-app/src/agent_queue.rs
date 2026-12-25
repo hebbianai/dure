@@ -135,11 +135,24 @@ impl AgentDeliverInputV1 {
 }
 
 /// The ID an input waits in the queue under after its provider refused it as
-/// a steer: the conversation keeps that steer under the input's own ID.
+/// a steer: the conversation keeps that steer under the input's own ID. A
+/// message whose provider ended before it did anything with it waits again
+/// under the same ID, its cut turn kept under its own (#3633).
 #[must_use]
 pub fn refused_steer_queue_id(client_message_id: &str) -> String {
-    format!("{client_message_id}-queued")
+    format!("{client_message_id}{REFUSED_STEER_QUEUE_SUFFIX}")
 }
+
+/// The ID of the input that waits, or waited, under the second ID
+/// `client_message_id`; `None` for an ID that is not a second one.
+#[must_use]
+pub fn refused_steer_original_id(client_message_id: &str) -> Option<&str> {
+    client_message_id.strip_suffix(REFUSED_STEER_QUEUE_SUFFIX)
+}
+
+/// What a second ID ends in. The store's queries and the desktop chat
+/// (`agentChatProjection.ts`) write it out.
+const REFUSED_STEER_QUEUE_SUFFIX: &str = "-queued";
 
 /// The common prefix of all resends of one edited Work message.
 #[must_use]
