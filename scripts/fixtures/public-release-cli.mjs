@@ -43,7 +43,9 @@ const fail=(status,message='fixture API refusal')=>{save();console.log(JSON.stri
 fs.appendFileSync(process.env.RELEASE_TEST_CALLS,JSON.stringify(argv)+'\n');
 if(process.env.RELEASE_TAG_KEY)fs.appendFileSync(process.env.RELEASE_TEST_LEAKS,JSON.stringify(['gh',...argv.slice(0,2)])+'\n');
 const arg=name=>argv[argv.indexOf(name)+1];
-const timeout=key=>{if(!(state.flakyDownloads?.[key]>0))return;state.flakyDownloads[key]--;fs.writeFileSync(path.join(arg('--dir'),'partial-download'),'');save();console.error('read tcp 10.0.0.2:50000->140.82.112.6:443: read: operation timed out');process.exit(1);};
+// Takes the request, writes a part and then sends nothing more.
+const stall=key=>{if(!(state.stalledDownloads?.[key]>0))return;state.stalledDownloads[key]--;fs.writeFileSync(path.join(arg('--dir'),'partial-download'),'');save();Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,20000);console.error('the stalled download was never ended');process.exit(9);};
+const timeout=key=>{stall(key);if(!(state.flakyDownloads?.[key]>0))return;state.flakyDownloads[key]--;fs.writeFileSync(path.join(arg('--dir'),'partial-download'),'');save();console.error('read tcp 10.0.0.2:50000->140.82.112.6:443: read: operation timed out');process.exit(1);};
 const sha=bytes=>crypto.createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex');
 const previous=(bytes,channel='beta')=>({type:'file',path:channel+'/latest.json',encoding:'base64',sha:sha(bytes),content:bytes.toString('base64')});
 // Public CI: one completed run per commit unless state.ciRuns lists several.
@@ -185,6 +187,11 @@ const argv=process.argv.slice(2),state=JSON.parse(fs.readFileSync(process.env.RE
 fs.appendFileSync(process.env.RELEASE_TEST_CURL,JSON.stringify(argv)+'\n');
 if(argv[0]!=='--disable'||argv.some(arg=>/authorization/i.test(arg)))process.exit(2);
 const output=argv.includes('--output')?argv[argv.indexOf('--output')+1]:null,key=output?path.basename(argv.at(-1)):'feed';
+if(state.stalledDownloads?.[key]>0){
+  state.stalledDownloads[key]--;fs.writeFileSync(process.env.RELEASE_TEST_STATE,JSON.stringify(state));
+  if(output)fs.writeFileSync(output,'partial');
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,20000);console.error('the stalled download was never ended');process.exit(9);
+}
 if(state.flakyDownloads?.[key]>0){
   state.flakyDownloads[key]--;fs.writeFileSync(process.env.RELEASE_TEST_STATE,JSON.stringify(state));
   if(output)fs.writeFileSync(output,'partial');

@@ -93,6 +93,7 @@ export const ko: Record<string, string> = {
   "notifications.push.inputBody": "에이전트가 답을 기다립니다.",
   "notifications.push.messageBody": "에이전트가 메시지를 보냈습니다.",
   "notifications.push.commandMessageBody": "명령이 메시지를 보냈습니다.",
+  "notifications.push.serverCommandTitle": "{server}의 명령",
   "notifications.push.messageVia": "{server}에서",
   "notifications.push.summaryOne": "작업에 새 메시지 1개",
   "notifications.push.stoppedAgents": "에이전트 {count}개가 멈췄습니다",

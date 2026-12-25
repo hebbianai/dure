@@ -119,8 +119,9 @@ jobs:
           PART: ${{ matrix.part }}
         run: node scripts/full-verification-cache.mjs adopt "$PART"
       # The `cache-room` job waits for this step by its name, and deletes the
-      # part's older copies only if it ran: once a copy is taken in, or there
-      # was none to restore.
+      # part's older copies only if it ran: once the week's newest copy is
+      # taken in, or there was none to restore. A copy for tonight's exact
+      # dependencies stays.
       - name: Let the older copies of the build cache go
         if: steps.cache-adopt.outputs.done == 'true'
         continue-on-error: true
@@ -141,13 +142,18 @@ jobs:
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `prefix=${proof}\n`);
           NODE
       - name: Run the part
+        id: run-part
         env:
           HMUX_GHOSTTY_VT_PROOF_PREFIX: ${{ steps.ghostty.outputs.prefix }}
           PART: ${{ matrix.part }}
         run: node scripts/full-verification.mjs "$PART"
       # It moves the leased target into the copy's folder, before the lease ends.
+      # It and the save run after a part that failed too, since a part goes on
+      # after a failed command and so builds its dependencies; not after a
+      # part that was cancelled, ran out of time or never started.
       - name: Check the room for the build cache
         id: cache-room
+        if: ${{ !cancelled() && steps.run-part.outcome != 'skipped' }}
         continue-on-error: true
         timeout-minutes: 15
         env:
@@ -158,7 +164,7 @@ jobs:
         if: always()
         run: sh scripts/manage-ci-cargo-target.sh release
       - name: Save the build cache
-        if: steps.cache-room.outputs.save == 'true'
+        if: ${{ !cancelled() && steps.cache-room.outputs.save == 'true' }}
         continue-on-error: true
         timeout-minutes: 10
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -176,9 +182,9 @@ jobs:
 
   # A Mac job holds no token that can change the repository's Actions (#3630),
   # so this job, which runs none of the repository's code, deletes a Mac part's
-  # older copies of the build cache once the part has taken in a copy, or found
-  # none to restore: once its step "Let the older copies of the build cache go"
-  # has run. Not before every part has planned, since a part's plan reads what
+  # older copies of the build cache once the part has taken in the week's
+  # newest copy, or found none to restore: once its step "Let the older copies
+  # of the build cache go" has run. Not before every part has planned, since a part's plan reads what
   # the parts ahead of it took. The part saves tonight's copy at its end, about
   # an hour later.
   cache-room:

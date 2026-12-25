@@ -3,7 +3,7 @@ import {
 	installAgentNoticeFeed,
 	noticeProfiles,
 	noticeSenderAgentId,
-	noticeServerName,
+	noticeServer,
 	profilesOfBackend,
 	showBackendNotice,
 } from "@/lib/agents/agentNoticeFeed";
@@ -28,6 +28,8 @@ type StoreState = ReturnType<typeof useStore.getState>;
 
 const SUBSCRIBER = `s.${"b".repeat(32)}`;
 const SERVER = "ssh-build";
+/** The Host the server's backend runs on, as the app's catalog names it. */
+const HOST = { boxId: `host-of-${SERVER}`, profileId: SERVER };
 
 function notice(sender: DureAgentNoticeV1["sender"]): DureAgentNoticeV1 {
 	return {
@@ -100,7 +102,9 @@ function dependencies(serverName: string | null = null) {
 		relay: vi.fn(
 			async (_notice: RelayedAgentNotice): Promise<number | null> => null,
 		),
-		serverName: vi.fn(async () => serverName),
+		server: vi.fn(async () =>
+			serverName === null ? null : { name: serverName, onHost: HOST },
+		),
 		profiles: vi.fn(async (profileId: string) => new Set([profileId])),
 		wait: vi.fn(async (_ms: number) => {}),
 	};
@@ -223,7 +227,7 @@ describe("noticeProfiles", () => {
 	});
 });
 
-describe("noticeServerName", () => {
+describe("noticeServer", () => {
 	const remote = { host: "10.0.0.5", port: 22, user: "dev" };
 	const route =
 		(source: "local" | "ssh") =>
@@ -244,20 +248,21 @@ describe("noticeServerName", () => {
 			] as unknown as StoreState["sshHosts"],
 		});
 
-	it("is the person's name for the server, as the hub's one cleaning leaves it", async () => {
+	it("is the person's name for the server, as the hub's one cleaning leaves it, and its Host", async () => {
 		withHostName("build\u202Ebox\tQA\nsecond line");
 		const clean = vi.fn(async (name: string) =>
 			name === "build\u202Ebox\tQA\nsecond line" ? "buildboxQA" : null,
 		);
 		// The whole name goes to the cleaning, so the desktop's title and the
 		// phone's "via …" read the same.
-		await expect(noticeServerName(SERVER, route("ssh"), clean)).resolves.toBe(
-			"buildboxQA",
-		);
+		await expect(noticeServer(SERVER, route("ssh"), clean)).resolves.toEqual({
+			name: "buildboxQA",
+			onHost: { boxId: "host-1", profileId: SERVER },
+		});
 		expect(clean).toHaveBeenCalledWith("build\u202Ebox\tQA\nsecond line");
 		const nothing = vi.fn(async () => null);
 		await expect(
-			noticeServerName(SERVER, route("ssh"), nothing),
+			noticeServer(SERVER, route("ssh"), nothing),
 		).resolves.toBeNull();
 	});
 
@@ -265,10 +270,10 @@ describe("noticeServerName", () => {
 		withHostName("build box");
 		const clean = vi.fn(async (name: string) => name);
 		await expect(
-			noticeServerName(SERVER, route("local"), clean),
+			noticeServer(SERVER, route("local"), clean),
 		).resolves.toBeNull();
 		useStore.setState({ sshHosts: [] });
-		await expect(noticeServerName(SERVER, route("ssh"), clean)).rejects.toThrow(
+		await expect(noticeServer(SERVER, route("ssh"), clean)).rejects.toThrow(
 			"client_backend_host_unmapped",
 		);
 		expect(clean).not.toHaveBeenCalled();
@@ -296,7 +301,7 @@ describe("showBackendNotice", () => {
 			status: "shown",
 		});
 		// This computer's backend raised its phones' part itself.
-		expect(local.serverName).not.toHaveBeenCalled();
+		expect(local.server).not.toHaveBeenCalled();
 		expect(local.relay).not.toHaveBeenCalled();
 
 		const muted = {
@@ -502,7 +507,7 @@ describe("showBackendNotice", () => {
 			subscriber: SUBSCRIBER,
 			status: "shown",
 		});
-		expect(remote.serverName).toHaveBeenCalledWith(SERVER);
+		expect(remote.server).toHaveBeenCalledWith(SERVER);
 		expect(remote.relay.mock.calls).toEqual([
 			[
 				{
@@ -548,14 +553,6 @@ describe("showBackendNotice", () => {
 			await showBackendNotice(SERVER, notice(sender), sent);
 			return sent;
 		};
-		// A command's: its push would name no server, so it is not relayed.
-		// Its desktop title names the server.
-		const command = await relayedFor(null);
-		expect(command.relay).not.toHaveBeenCalled();
-		expect(command.notify).toHaveBeenCalledWith(null, "message", "Tests pass", {
-			eventId: "notify:n.7",
-			server: "build box",
-		});
 		// An agent of another server, or one this app does not list.
 		for (const agentId of ["agent-elsewhere", "agent-unknown"]) {
 			const sent = await relayedFor({
@@ -583,6 +580,71 @@ describe("showBackendNotice", () => {
 			expect(sent.relay).not.toHaveBeenCalled();
 			expect(sent.answer).toHaveBeenCalled();
 		}
+	});
+
+	it("hands on a command's notice under its server alone, and only while messages are on", async () => {
+		// Nobody sent it: it names no agent, and goes with the server's Host,
+		// whose own phone hub may have told a phone already.
+		const command = dependencies("build box");
+		await showBackendNotice(SERVER, notice(null), command);
+		expect(command.relay.mock.calls).toEqual([
+			[{ server: "build box", notice: "n.7", text: "Tests pass", onHost: HOST }],
+		]);
+		// Its desktop title names the server.
+		expect(command.notify).toHaveBeenCalledWith(null, "message", "Tests pass", {
+			eventId: "notify:n.7",
+			server: "build box",
+		});
+		// A kept notice, a limit's or a summary's is an agent's, whatever its
+		// sender reads as.
+		for (const more of [
+			{ kept: { organization: "org-1", conversation: `cnv-${"a".repeat(32)}` } },
+			{ limit: { count: 2, window: "usage", account: "Studio" } as const },
+			{ summaryCount: 2 },
+		]) {
+			const sent = dependencies("build box");
+			await showBackendNotice(SERVER, { ...notice(null), ...more }, sent);
+			expect(sent.relay).not.toHaveBeenCalled();
+		}
+		// This computer's own command is its backend's to send.
+		const own = dependencies(null);
+		await showBackendNotice("local", notice(null), own);
+		expect(own.relay).not.toHaveBeenCalled();
+		// Off, or turned off while a rate-limited relay waits: not handed on.
+		const waiting = dependencies("build box");
+		waiting.relay.mockResolvedValue(20_000);
+		waiting.wait.mockImplementation(async () => {
+			useStore.setState({
+				notifyPrefs: { ...initial.notifyPrefs, agentMessage: false },
+			});
+		});
+		await showBackendNotice(SERVER, notice(null), waiting);
+		expect(waiting.relay).toHaveBeenCalledTimes(1);
+		const off = dependencies("build box");
+		await showBackendNotice(SERVER, notice(null), off);
+		expect(off.relay).not.toHaveBeenCalled();
+	});
+
+	it("hands on a command's notice from each feed of a server saved as two Hosts", async () => {
+		// This window follows both feeds of the one backend, and each tells the
+		// same notice under its own Host's name. Either may be the only one
+		// that is open, so each hands it on: this computer's backend takes a
+		// command's notice once, by its id.
+		const OTHER = "ssh-build-alt";
+		const relays: RelayedAgentNotice[] = [];
+		for (const [profileId, name] of [
+			[OTHER, "build box (alt)"],
+			[SERVER, "build box"],
+		] as const) {
+			const feed = dependencies(name);
+			feed.profiles.mockImplementation(async () => new Set([SERVER, OTHER]));
+			await showBackendNotice(profileId, notice(null), feed);
+			relays.push(...feed.relay.mock.calls.map(([relayed]) => relayed));
+		}
+		expect(relays).toEqual([
+			{ server: "build box (alt)", notice: "n.7", text: "Tests pass", onHost: HOST },
+			{ server: "build box", notice: "n.7", text: "Tests pass", onHost: HOST },
+		]);
 	});
 
 	it("tries a rate-limited relay again after the wait the backend asks, a few times at most", async () => {
@@ -700,7 +762,7 @@ describe("showBackendNotice", () => {
 		await showBackendNotice(SERVER, notice(from), refused);
 		const unmapped = {
 			...dependencies(),
-			serverName: vi.fn(async (): Promise<string | null> => {
+			server: vi.fn(async (): Promise<null> => {
 				throw new Error("client_backend_host_unmapped");
 			}),
 		};
