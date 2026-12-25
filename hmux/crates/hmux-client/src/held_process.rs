@@ -49,8 +49,8 @@ pub(crate) struct SocketsAt {
     /// a connection that socket accepted, which keeps the name for as long
     /// as it is open.
     pub(crate) named: bool,
-    /// One of them could not be read as a Unix socket, or the open files kept
-    /// changing while they were read, so nothing says what all of them are.
+    /// Nothing says of one of them whether it is a Unix socket and which, or
+    /// the open files kept changing while they were read.
     pub(crate) unread: bool,
 }
 
@@ -723,7 +723,8 @@ mod platform {
     #[repr(C)]
     struct SocketDescriptor {
         file: FileInfo,
-        before_options: [u8; 164],
+        before_family: [u8; 160],
+        family: i32,
         options: i16,
         before_kind: [u8; 66],
         kind: i32,
@@ -733,6 +734,7 @@ mod platform {
         rest: [u8; 406],
     }
     const _: [(); 792] = [(); size_of::<SocketDescriptor>()];
+    const _: [(); 184] = [(); offset_of!(SocketDescriptor, family)];
     const _: [(); 188] = [(); offset_of!(SocketDescriptor, options)];
     const _: [(); 256] = [(); offset_of!(SocketDescriptor, kind)];
     const _: [(); 280] = [(); offset_of!(SocketDescriptor, address)];
@@ -869,9 +871,11 @@ mod platform {
     }
 
     /// One reading, and whether no socket was closed while it was made. The
-    /// kernel says of each open socket what kind it is, whether it accepts
+    /// kernel says of each open socket its address family, whether it accepts
     /// connections and, of a Unix socket, the path it was bound to or its
-    /// listener was.
+    /// listener was. A socket of another family has no such path: a process
+    /// can have one it never opened, since macOS looks names up over a kernel
+    /// control socket that the programs started meanwhile inherit.
     pub(super) fn read_sockets(process_id: u32, path: &Path) -> io::Result<(SocketsAt, bool)> {
         let process = checked(process_id)?;
         let mut found = SocketsAt::default();
@@ -887,6 +891,9 @@ mod platform {
                 whole = false;
                 continue;
             };
+            if !matches!(socket.family, libc::AF_UNSPEC | libc::AF_UNIX) {
+                continue;
+            }
             if socket.kind != SOCKINFO_UN {
                 found.unread = true;
                 continue;
@@ -1148,10 +1155,13 @@ mod tests {
         // Neither the side that asked nor a socket bound elsewhere has it.
         has(&asking, SocketsAt::default());
         has(&elsewhere, SocketsAt::default());
+        // The Linux kernel says only that this is no Unix socket it knows
+        // here, which one of another network namespace is not either. macOS
+        // names the family.
         has(
             &internet,
             SocketsAt {
-                unread: true,
+                unread: cfg!(target_os = "linux"),
                 ..SocketsAt::default()
             },
         );
@@ -1163,6 +1173,41 @@ mod tests {
             child.kill().unwrap();
             child.wait().unwrap();
         }
+    }
+
+    /// The socket macOS looks names up over, which a program started
+    /// meanwhile inherits.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_kernel_control_socket_leaves_a_listening_one_read() {
+        use std::os::fd::OwnedFd;
+
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("socket");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let control = socket2::Socket::new(
+            socket2::Domain::from(libc::PF_SYSTEM),
+            socket2::Type::DGRAM,
+            Some(socket2::Protocol::from(libc::SYSPROTO_CONTROL)),
+        )
+        .unwrap();
+        let mut child = Command::new("/bin/sleep")
+            .arg("60")
+            .stdin(Stdio::from(OwnedFd::from(listener)))
+            .stdout(Stdio::from(OwnedFd::from(control)))
+            .spawn()
+            .unwrap();
+        shows(
+            &child,
+            &path,
+            SocketsAt {
+                listens: true,
+                named: true,
+                unread: false,
+            },
+        );
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 
     #[test]
