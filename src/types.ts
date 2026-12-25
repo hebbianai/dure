@@ -312,6 +312,10 @@ export interface Agent {
   started?: boolean;
   /** 첫 스폰에 한 번만 쓸 명령 오버라이드 (포크 등) — 스폰 후 제거됨 */
   pendingCmd?: string;
+  /** The conversation this Agent was forked from. An SSH fork's first start
+   * names it, because that create builds the provider command on the Host's
+   * side and never reads `pendingCmd`. */
+  forkedFromConversationId?: string;
   /** 새 프로세스를 만들 때마다 재적용되는 명시적 terminal env override. */
   terminalEnv?: TerminalEnvironment;
   /** 이 pane에서 쓸 계정. undefined면 전역 활성 계정을 따르고,

@@ -454,6 +454,40 @@ describe("remote managed create commit", () => {
 		);
 	});
 
+	it("starts a fork from its source conversation once, and never again after its receipt", async () => {
+		const fork = remoteAgent({
+			conversationId: undefined,
+			pendingCmd: "codex -C . fork source-conversation",
+			forkedFromConversationId: "source-conversation",
+			skipPermissions: false,
+		});
+		useStore.setState({ agents: [fork] });
+
+		await ensureRemoteManagedAgentRuntime(fork, { columns: 100, rows: 40 });
+
+		expect(mocks.create.mock.calls[0]?.[0]).toMatchObject({
+			forkSourceConversationId: "source-conversation",
+		});
+		expect(mocks.create.mock.calls[0]?.[0]).not.toHaveProperty("conversationId");
+		expect(useStore.getState().agents[0].pendingCmd).toBeUndefined();
+
+		// A later start of the same Agent has its own conversation to go on with.
+		mocks.create.mockClear();
+		const later = {
+			...fork,
+			pendingCmd: undefined,
+			conversationId: "conversation-of-the-fork",
+		};
+		useStore.setState({ agents: [later] });
+		await ensureRemoteManagedAgentRuntime(later, { columns: 100, rows: 40 });
+		expect(mocks.create.mock.calls[0]?.[0]).toMatchObject({
+			conversationId: "conversation-of-the-fork",
+		});
+		expect(mocks.create.mock.calls[0]?.[0]).not.toHaveProperty(
+			"forkSourceConversationId",
+		);
+	});
+
 	it("passes the first prompt through the remote managed launch receipt", async () => {
 		const agent = useStore.getState().agents[0];
 		mocks.create.mockResolvedValueOnce({
