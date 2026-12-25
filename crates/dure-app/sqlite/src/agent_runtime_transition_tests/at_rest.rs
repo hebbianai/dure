@@ -162,6 +162,45 @@ async fn a_row_that_cannot_be_read_hides_no_other() {
     assert_eq!(held(&store).await, Some(change("first")));
 }
 
+/// A store from the step before gains the table, and none of its Agents a
+/// change.
+#[tokio::test]
+async fn schema_ninety_six_gains_the_changes_kept_for_rest() {
+    let root = TempDir::new().unwrap();
+    let store = initialized_store(&database_path(&root)).await;
+    store
+        .initialize_agent_runtime_selection(&native_selection())
+        .await
+        .unwrap();
+    for statement in [
+        "DROP TABLE agent_runtime_at_rest_changes",
+        "UPDATE store_metadata SET schema_version = 96, min_reader_version = 96, \
+         min_writer_version = 96",
+    ] {
+        sqlx::query(statement).execute(&store.pool).await.unwrap();
+    }
+    store.close().await;
+
+    let migrated = SqliteDomainStore::open(database_path(&root)).await.unwrap();
+    assert_eq!(
+        migrated.schema_info.schema_version,
+        dure_app::CURRENT_STORE_SCHEMA_VERSION
+    );
+    assert_eq!(held(&migrated).await, None);
+    assert!(
+        migrated
+            .agent_runtime_at_rest_changes()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    migrated
+        .put_agent_runtime_at_rest_change(&put("first", None))
+        .await
+        .unwrap();
+    assert_eq!(held(&migrated).await, Some(change("first")));
+}
+
 #[tokio::test]
 async fn a_newer_request_replaces_the_change_only_when_it_was_built_on_it() {
     let root = TempDir::new().unwrap();
