@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { unlistedReader } from "../cli/lib/read-command.mjs";
-import { chooseLiveAgent } from "../cli/lib/run-agent-selection.mjs";
+import { chooseLiveAgent } from "../cli/lib/live-agent-choice.mjs";
 import { runSendKeysCommand } from "../cli/lib/send-keys-command.mjs";
 import { refusal, runOf, runtimeOf, sendBackend } from "./fixtures/send-backend.mjs";
 import { hmuxSession } from "./lib/dure-session-test-fixture.mjs";
@@ -39,7 +39,7 @@ describe("dure read of an Agent the app's list does not have", () => {
   const read = async (query, f, options = {}) => {
     const readSession = vi.fn((session) => async () => ({ text: `screen of ${session.sessionId}`, notice: "" }));
     const reader = unlistedReader({ query, opts: { lines: 20 }, backend: f.backend, requestBackend: f.requestBackend,
-      loadRegistry: () => ({ state: "absent", agents: [] }), readSession, findSession: async () => null, ...options });
+      loadRegistry: () => ({ state: "absent", agents: [] }), readSession, findSession: async () => ({ sessionId: query }), ...options });
     return { first: await reader(), reader, readSession };
   };
 
@@ -54,11 +54,11 @@ describe("dure read of an Agent the app's list does not have", () => {
 
   it("reads what names no Agent as a Session, found once for a whole follow, and says so when it is none", async () => {
     const findSession = vi.fn(async () => ({ sessionId: "session-other" }));
-    const { first, reader } = await read("session-other", machine(), { findSession });
+    const { first, reader } = await read("session-other", machine(), { findSession, local: true });
     expect(first.text).toBe("screen of session-other");
     await reader();
     expect(findSession).toHaveBeenCalledTimes(1);
-    await expect(read("session-other", machine())).rejects.toMatchObject({ code: "run_not_found" });
+    await expect(read("session-other", machine(), { findSession })).rejects.toMatchObject({ code: "run_not_found" });
   });
 
   it("reads the Session an ID begins while the backend can't say whose it is, and no Session for a name", async () => {
@@ -83,11 +83,28 @@ describe("dure read of an Agent the app's list does not have", () => {
     expect(first.text).toBe(`screen of ${MOVED.sessionId}`);
   });
 
+  it.each([["whole", LIVE], ["short", "78cc9aa4"]])(
+    "reads the conversation of a Chat agent that rests, by its %s Agent ID, and no Session of that ID", async (_case, query) => {
+      const f = machine({ agents: { [LIVE]: { state: "closed" } } });
+      const findSession = vi.fn(async () => ({ sessionId: query }));
+      // The fixture's backend has no conversations: its refusal is the answer.
+      const { error } = await read(query, f, { findSession, local: true }).then(() => ({}), (failed) => ({ error: failed }));
+      expect(error).toBeInstanceOf(Error);
+      expect(f.requests.at(-1).operation).toMatch(/conversation|timeline|chat/u);
+    });
+
+  it("says that the backend is busy for a whole Agent ID, and reads a whole Session ID", async () => {
+    const busy = () => machine({ answers: { "agent_spawn.list": refusal("backend_busy") } });
+    const same = (sessionId) => ({ local: true, findSession: async () => ({ sessionId }) });
+    await expect(read(LIVE, busy(), same(LIVE))).rejects.toThrow(/busy|refused|rejected/u);
+    expect((await read(MOVED.sessionId, busy(), same(MOVED.sessionId))).first.text).toBe(`screen of ${MOVED.sessionId}`);
+  });
+
   it("keeps to the read's deadline and interruption while it looks", async () => {
     const f = machine();
     const asked = [];
     const { signal } = new AbortController();
-    const reader = unlistedReader({ query: "worker", opts: { deadlineMs: "1000" }, backend: f.backend, findSession: async () => null,
+    const reader = unlistedReader({ query: "worker", opts: { deadlineMs: "1000" }, backend: f.backend,
       loadRegistry: () => undefined, readSession: () => async () => ({ text: "", notice: "" }),
       requestBackend: (profile, request, options) => { asked.push(options); return f.requestBackend(profile, request); } });
     await reader(signal);
@@ -157,6 +174,17 @@ describe("an Agent of the app's list, for a command that needs a running one", (
     const listed = [listedAs(LIVE, MOVED)];
     expect((await choose(listed, f)).agent).toBe(listed[0]);
     expect((await choose(listed, f, { strict: true })).error.candidates).toHaveLength(2);
+  });
+
+  it("chooses with strict no listed one that can't be read, while another of the name is known", async () => {
+    const listed = ENDED.map((id) => listedAs(id, endedSession(id)));
+    const f = (runs) => machine({ runs, answers: { "agent_runtime.projection.inspect": ({ body: { agentId } }) =>
+      agentId === ENDED[1] ? refusal("backend_busy") : runtimeOf(agentId, terminal(agentId === LIVE ? MOVED : endedSession(agentId))) } });
+    expect((await choose(listed, f(ENDED.map((id) => ofId(id))), { strict: true })).error.code).toBe("agent_list_incomplete");
+    for (const strict of [true, false]) {
+      expect((await choose(listed, f([LIVE, ...ENDED].map((id) => ofId(id))), { strict })).error.candidates.map(({ agentId }) => agentId))
+        .toEqual(expect.arrayContaining([LIVE, ENDED[1]]));
+    }
   });
 
   it("asks for each Session once, however many Agents are bound to it", async () => {

@@ -1,7 +1,8 @@
 import { collectAgentRuntimeCommand } from "./agent-runtime-command.mjs";
 import { agentDisplayName, agentMayRunOn } from "./client-registry.mjs";
 import { agentRuntimeTerminalSession } from "./contracts/agent-runtime.mjs";
-import { chooseLiveAgent, inspectAgentRuntime, resolveRunAgent } from "./run-agent-selection.mjs";
+import { chooseLiveAgent } from "./live-agent-choice.mjs";
+import { inspectAgentRuntime, resolveRunAgent } from "./run-agent-selection.mjs";
 import { shortIds } from "./short-id.mjs";
 
 const AGENT_ID = /^agent-[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u;

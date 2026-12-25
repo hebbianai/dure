@@ -12,7 +12,7 @@ import { isSessionUnavailable, sessionUnavailableFailure } from "./send-target-s
 import { callerSession } from "./contracts/caller-session.mjs";
 import { callerAgent } from "./caller-agent.mjs";
 import { successorNote } from "./agent-current-session.mjs";
-import { chooseLiveAgent } from "./run-agent-selection.mjs";
+import { chooseLiveAgent } from "./live-agent-choice.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { refusedForNow } from "./backend-admission.mjs";
 import { appBackendContext, backendProfileQueryContext } from "./backend-query-context.mjs";

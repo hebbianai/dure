@@ -5,12 +5,13 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { locateAgent } from "./agent-current-session.mjs";
 import { CAPABILITY_MISSING } from "./backend-request-failure.mjs";
 import { resolveLocalManagedInputBinding } from "./exact-session-input.mjs";
-import { ambiguousSelectionText, chooseLiveAgent, runtimeStateLabel } from "./run-agent-selection.mjs";
+import { chooseLiveAgent } from "./live-agent-choice.mjs";
+import { ambiguousSelectionText, runtimeStateLabel } from "./run-agent-selection.mjs";
 import { controllableHmuxBinding, managedInputFenceJson } from "./managed-input-binding.mjs";
 import { supportsHmuxCapability } from "./runtime-diagnostics.mjs";
 import { extractKeysDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.mjs";
 import { sessionCensus, wholeSessionPair } from "./session-pair.mjs";
-import { idBeginning, shortForm } from "./short-id.mjs";
+import { wholeSessionId } from "./short-id.mjs";
 
 /** `hmux command-input` guards each submitting key of a batch, with the keys
  * before it, as one write with --draft-guard-wait-ms. */
@@ -70,8 +71,8 @@ for it and never answer it), so use it only when the user asked you to answer it
 never for a question whether to trust a folder: only the user answers that. A session whose Host predates guarded keys gets them as typed, with a warning on stderr;
 restart it to guard them.
 
-Requires a local managed terminal and a current Hmux CLI. Headless Runs do not
-need a pane or client registration: use their exact Session ID and --workspace.
+Requires a local managed terminal and a current Hmux CLI. An Agent needs no pane or
+client registration: its name, its ID or its Session ID, as dure ls prints them, finds it.
 --workspace selects an exact Session directly, independent of registry names.
 SSH, structured chat input, and standalone terminals are not supported.
 The Host encodes keys using the terminal's current keyboard mode.
@@ -203,8 +204,7 @@ async function unlistedSession(name, keys, { registry, requestBackend = performB
     const { error, ...session } = await wholeSessionPair({ sessionId: name, alone: true, registry, list: sessionCensus });
     return error ? { failure: failure("target_not_unique", error.message) } : { session, notAgent };
   };
-  const generated = idBeginning(name);
-  if (generated && !shortForm(name) && !/^(agent|spawn)-/u.test(generated.kind)) return { session: { sessionId: name } };
+  if (wholeSessionId(name)) return { session: { sessionId: name } };
   const backend = await resolveBackend(name);
   if (!backend?.profile || backend.error) return asSession();
   const { agent, observation, session, error } = await locateAgent({ selector: name, backend, requestBackend,

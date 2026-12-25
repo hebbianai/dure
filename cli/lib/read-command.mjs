@@ -4,7 +4,8 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { agentRuntimeChatBinding } from "./contracts/agent-runtime.mjs";
 import { ambiguousSelectionText } from "./run-agent-selection.mjs";
 import { SessionCaptureError } from "./local-session-read.mjs";
-import { idBeginning } from "./short-id.mjs";
+import { sessionCensus, wholeSessionPair } from "./session-pair.mjs";
+import { idBeginning, wholeSessionId } from "./short-id.mjs";
 import { collectSessionRead, formatSessionRead, sessionReadExitCode } from "./session-read.mjs";
 
 export const READ_HELP = `dure read — observe a terminal screen or Chat conversation
@@ -51,14 +52,14 @@ export function backendScreenReader(backend, sessionId, opts) {
 
 /** Read and follow one conversation. A name is resolved just once, so
  * a later Run with the same name cannot take over a follow. */
-export function conversationReader({ query, agent, opts, backend, loadRegistry }) {
+export function conversationReader({ query, agent, opts, backend, loadRegistry, requestBackend }) {
   const profile = agent?.interactionProfile;
   let identity = agent
     ? { agentId: agent.id, expectedInteractionSessionId: profile?.interactionSessionId }
     : { selector: query, registry: loadRegistry(), workspaceId: opts.workspace, short: !opts.json };
   return async (signal) => {
     const transcript = await collectBackendAgentTranscript({
-      ...identity, backend, signal,
+      ...identity, backend, requestBackend, signal,
       deadlineMs: opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs),
       entryLimit: opts.all ? null : opts.lines || 20,
     });
@@ -77,17 +78,22 @@ export const readRequest = (opts, { signal, deadlineMs, requestBackend = perform
 
 /** Read and follow what `query` names where the app's list has no running
  * Agent of that name: the Agent its backend finds by it (locateAgent), a
- * terminal through `readSession(session)` in the Session it runs in now, a
- * Chat agent through its conversation. What names no Agent may name a Session,
- * and so may an ID whose Agent the backend can't tell or shows in no Session
- * for now: `findSession(signal)` gives that Session, or null. It is resolved
- * once, so nothing named the same later takes over a follow. */
-export function unlistedReader({ query, opts, backend, loadRegistry, readSession, findSession, requestBackend }) {
+ * terminal through `readSession(session)` in the Session it runs in now, any
+ * other through its conversation. What names no Agent may name a Session, and
+ * so may an ID while the backend can't say whose it is, or whose Agent has no
+ * conversation: `findSession(signal)` makes it whole (wholeSessionPair). One
+ * outside the list is read only where `local` Hmux can look it up. It is
+ * resolved once, so nothing named the same later takes over a follow. */
+export function unlistedReader({ query, opts, backend, loadRegistry, readSession, local = false, requestBackend,
+  findSession = (signal) => wholeSessionPair({ sessionId: query, alone: true, registry: loadRegistry(),
+    list: (keep) => sessionCensus(keep, { backend: local ? undefined : backend, signal }) }) }) {
+  const isId = idBeginning(query) !== null;
+  const asSession = async (signal, unlisted = false) => {
+    const { error, ...session } = await findSession(signal);
+    if (error) throw new Error(error.message);
+    return session.workspaceId || (local && unlisted) ? readSession(session) : null;
+  };
   const choose = async (signal) => {
-    const asSession = async () => {
-      const session = await findSession(signal);
-      return session && readSession(session);
-    };
     const lists = !backend.error && backend.profile?.expected?.capabilities?.includes("agent_spawn.list");
     const { agent, observation, session, error } = lists
       ? await locateAgent({ selector: query, backend, registry: loadRegistry(),
@@ -97,14 +103,24 @@ export function unlistedReader({ query, opts, backend, loadRegistry, readSession
       : { error: backend.error ?? { code: "run_not_found", message: `No Agent or Session named ${query} was found.` } };
     if (session) return readSession(session);
     signal?.throwIfAborted?.();
-    const mayBeSession = error ? !error.candidates && (!lists || error.code === "run_not_found" || idBeginning(query))
-      : !agentRuntimeChatBinding(observation) && idBeginning(query);
-    const found = mayBeSession ? await asSession() : null;
-    if (found) return found;
     if (error) {
+      const unnamed = !lists || error.code === "run_not_found";
+      const found = !error.candidates && (unnamed || isId) ? await asSession(signal, unnamed || wholeSessionId(query)) : null;
+      if (found) return found;
       throw Object.assign(new Error(error.candidates ? ambiguousSelectionText(error) : error.message ?? error.code), { code: error.code });
     }
-    return conversationReader({ agent: { id: agent.agentId }, opts, backend });
+    const conversation = conversationReader({ agent: { id: agent.agentId }, opts, backend, requestBackend });
+    if (!isId || agentRuntimeChatBinding(observation)) return conversation;
+    try {
+      const first = await conversation(signal);
+      let read = false;
+      return async (later) => (read ? conversation(later) : (read = true, first));
+    } catch (failed) {
+      signal?.throwIfAborted?.();
+      const found = await asSession(signal);
+      if (!found) throw failed;
+      return found;
+    }
   };
   let read;
   return async (signal) => {
