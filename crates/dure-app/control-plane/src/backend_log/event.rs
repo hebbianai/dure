@@ -481,6 +481,13 @@ log_codes! {
         ConversationProjects => "conversation_projects",
     }
 
+    /// A copy of its own that a provider left in an account's folder, where
+    /// Dure links the shared one (#3866).
+    ProviderCopy {
+        /// Codex's system skills.
+        CodexSystemSkills => "codex_system_skills",
+    }
+
     /// The step of writing an account's settings files that the disk or the
     /// folder refused.
     SettingsStep {
@@ -1133,6 +1140,11 @@ log_events! {
 
     /// What an account shares with the others could not be brought up to date.
     account_sharing_left(what: SharedByAccounts);
+
+    /// A provider's own copy in an account's folder was set aside, under a
+    /// new name beside it, to make the folder's link to the shared one. The
+    /// account could not start before (#3866).
+    account_copy_set_aside(what: ProviderCopy);
 
     /// A folder could not take on the provider trust the person gave its
     /// repository, or gave it on another account.
