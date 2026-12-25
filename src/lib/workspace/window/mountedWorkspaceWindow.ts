@@ -21,7 +21,6 @@ import {
 import { presentingWindowLabel } from "./windowLabel";
 import {
 	collectWindowSamples,
-	sampleWindowsUntil,
 	type WindowSampleRequest,
 } from "./windowSampleCollection";
 
@@ -189,27 +188,35 @@ export async function resolveMountedWorkspaceWindow(
  * samples are reads; an unanswered/new native window never authorizes a move.
  * `waitMs` is how long the caller lets an open window take; the wait ends at
  * once when the window is gone. */
-export function waitForMountedWorkspaceWindow(
+export async function waitForMountedWorkspaceWindow(
 	desktopId: string,
 	windowLabel: string,
 	waitMs = 5_000,
 	transport: WorkspaceWindowCollector = collector,
 ): Promise<MountedWorkspaceWindow> {
-	return sampleWindowsUntil(
-		(timeoutMs) =>
-			resolveMountedWorkspaceWindow(
+	const deadline = Date.now() + waitMs;
+	for (;;) {
+		try {
+			return await resolveMountedWorkspaceWindow(
 				desktopId,
 				windowLabel,
 				transport,
-				timeoutMs,
-			),
-		waitMs,
-		// A window closed while it loaded will not report.
-		async (error) =>
-			error instanceof PaneCommandError &&
-			error.code === "pane_not_found" &&
-			(await transport.listWindowLabels()).includes(windowLabel),
-	);
+				Math.min(500, Math.max(1, deadline - Date.now())),
+			);
+		} catch (error) {
+			if (
+				!(error instanceof PaneCommandError) ||
+				error.code !== "pane_not_found" ||
+				Date.now() >= deadline ||
+				// A window closed while it loaded will not report.
+				!(await transport.listWindowLabels()).includes(windowLabel)
+			)
+				throw error;
+		}
+		await new Promise<void>((resolve) =>
+			setTimeout(resolve, Math.min(100, Math.max(0, deadline - Date.now()))),
+		);
+	}
 }
 
 export function revalidateMountedWorkspaceWindow(

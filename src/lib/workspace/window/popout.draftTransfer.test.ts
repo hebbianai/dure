@@ -36,6 +36,10 @@ const context = vi.hoisted(() => ({
 	commands: [] as Array<{ step: string; transfer: { id: string } }>,
 	/** The windows that wait for an answer, the newest last. */
 	callers: [] as string[],
+	/** What a test adds to the time: the new window takes `mountTakes` to show
+	 * its Space. */
+	clock: 0,
+	mountTakes: 0,
 	/** How long each cross-window wait of a move was given. */
 	patience: [] as Array<{ wait: string; windowLabel?: string; ms?: number }>,
 	closed: vi.fn(),
@@ -89,6 +93,7 @@ vi.mock("./mountedWorkspaceWindow", async (original) => ({
 		waitMs?: number,
 	) => {
 		context.patience.push({ wait: "mount", windowLabel, ms: waitMs });
+		context.clock += context.mountTakes;
 		return mountOf(desktopId);
 	},
 }));
@@ -101,12 +106,6 @@ vi.mock("./mountedPaneWindow", async (original) => {
 		) => {
 			context.patience.push({ wait: "owner", ms: args[3] });
 			return actual.resolveMountedPaneWindow(...args);
-		},
-		waitForMountedPaneWindow: (
-			...args: Parameters<typeof actual.waitForMountedPaneWindow>
-		) => {
-			context.patience.push({ wait: "owner", ms: args[1] });
-			return actual.waitForMountedPaneWindow(...args);
 		},
 	};
 });
@@ -226,6 +225,8 @@ beforeEach(() => {
 	context.commands = [];
 	context.callers = [];
 	context.patience = [];
+	context.clock = 0;
+	context.mountTakes = 0;
 	context.listeners.clear();
 	context.drop = "";
 	context.afterStage = null;
@@ -328,6 +329,25 @@ it("popout transfers exact text/images through the actual command parser/runtime
 	]);
 	expect(context.patience[1].ms).toBeGreaterThan(20_000);
 	expect(context.patience[1].ms).toBeLessThanOrEqual(30_000);
+});
+
+it("the time a new window took to show its Space comes off what the windows get to answer", async () => {
+	source();
+	const real = Date.now.bind(Date);
+	const now = vi
+		.spyOn(Date, "now")
+		.mockImplementation(() => real() + context.clock);
+	try {
+		context.mountTakes = 29_900;
+		expect(await popOutPanels("source", [panelId])).toBe(context.destinationId);
+	} finally {
+		now.mockRestore();
+	}
+	// Half a second, as for any open window: not thirty more.
+	expect(context.patience).toEqual([
+		{ wait: "mount", windowLabel: context.destinationLabel, ms: 30_000 },
+		{ wait: "owner", ms: 500 },
+	]);
 });
 
 it.each(["pane:opaque", "launcher:slot", "agent:old-owner"])(

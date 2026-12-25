@@ -8,7 +8,6 @@ import { requestAgentSessionDraftMove } from "@/lib/workspace/window/agentSessio
 import {
 	resolveMountedPaneWindow,
 	revalidateMountedPaneWindow,
-	waitForMountedPaneWindow,
 } from "@/lib/workspace/window/mountedPaneWindow";
 import type { MountedWorkspaceWindow } from "@/lib/workspace/window/mountedWindowIdentity";
 import {
@@ -61,7 +60,9 @@ export async function withAgentChatDraftMoves(
 		return agent ? [{ item, target: prepareAgentChatDraftTarget(agent) }] : [];
 	});
 	if (!targets.length) return commit([]);
-	const newWindowDeadline = Date.now() + NEW_WINDOW_WAIT_MS;
+	const newWindowDeadline = options.newWindowLabel
+		? Date.now() + NEW_WINDOW_WAIT_MS
+		: undefined;
 	const destination = options.newWindowLabel
 		? await waitForMountedWorkspaceWindow(
 				targetDesktopId,
@@ -102,14 +103,17 @@ export async function withAgentChatDraftMoves(
 	let commitAttempted = false;
 	try {
 		for (const { item, target } of targets) {
-			// Every window answers this one. The new window is asked until it does:
-			// its page hears a question only once it listens.
-			const source = options.newWindowLabel
-				? await waitForMountedPaneWindow(
-						item.panelId,
-						Math.max(500, newWindowDeadline - Date.now()),
-					)
-				: await resolveMountedPaneWindow(item.panelId);
+			// Every window answers this one. After a window was opened they get what
+			// is left of its limit: it is busy right after it loads, and another
+			// window may itself still be loading.
+			const source = await resolveMountedPaneWindow(
+				item.panelId,
+				undefined,
+				undefined,
+				newWindowDeadline === undefined
+					? undefined
+					: Math.max(500, newWindowDeadline - Date.now()),
+			);
 			if (
 				source.windowLabel !== getCurrentWebviewWindow().label ||
 				source.desktopId !== item.fromDesktopId

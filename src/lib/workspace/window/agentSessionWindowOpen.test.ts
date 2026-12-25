@@ -238,6 +238,18 @@ describe("popout window close after a failed move", () => {
 		expect(close).toHaveBeenCalledOnce();
 	});
 
+	it("keeps looking after a lookup fails", async () => {
+		vi.useFakeTimers();
+		const close = vi.fn(async () => {});
+		mocks.getByLabel
+			.mockRejectedValueOnce(new Error("lookup failed"))
+			.mockResolvedValue({ close });
+		const closing = closePopoutWindow("busy-space");
+		await vi.advanceTimersByTimeAsync(600);
+		await closing;
+		expect(close).toHaveBeenCalledOnce();
+	});
+
 	it("stops looking for a window that never appears", async () => {
 		vi.useFakeTimers();
 		const closing = closePopoutWindow("no-space");
