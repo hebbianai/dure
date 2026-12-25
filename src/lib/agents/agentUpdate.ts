@@ -8,6 +8,7 @@ import {
 	accountOf,
 	agentRuntimeFailureCheck,
 } from "@/lib/agents/agentRuntimeRepair";
+import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import type { HmuxStateInput } from "@/lib/agents/agentStateModel";
 import {
 	hmuxManagedGeneration,
@@ -238,7 +239,7 @@ export function olderAgent(
 	return {
 		agentId: agent.id,
 		sessionId: owner.ask.sessionId,
-		name: agent.name.trim() || agent.id,
+		name: agentDisplayName(agent).trim() || agent.id,
 		profileId: owner.profileId,
 		...(owner.hostId === undefined ? {} : { hostId: owner.hostId }),
 		fromVersion: read.build.release,
@@ -261,7 +262,7 @@ export function agentRestart(
 	return {
 		agentId: agent.id,
 		sessionId: agent.sessionId,
-		name: agent.name.trim() || agent.id,
+		name: agentDisplayName(agent).trim() || agent.id,
 		profileId,
 		fromVersion: release,
 		toVersion: release,

@@ -684,6 +684,19 @@ describe("agentRestart", () => {
 		}
 	});
 
+	it("names a renamed agent as the person does", () => {
+		const renamed = agent("a", "builder-1", { displayName: "Builder" });
+		expect(agentRestart(renamed, project, releases)?.name).toBe("Builder");
+		expect(
+			olderAgents(
+				[renamed],
+				[project],
+				reads({ a: running("0.2.142") }),
+				releases,
+			).map(({ name }) => name),
+		).toEqual(["Builder"]);
+	});
+
 	it("offers none where no restart reaches the backend, or a queued change restarts the agent", () => {
 		expect(agentRestart(chat, project, {})).toBeUndefined();
 		expect(agentRestart(chat, undefined, releases)).toBeUndefined();
