@@ -325,6 +325,9 @@ pub fn run() {
             crate::windows_hmux::WindowsHmuxState::default(),
         ))
         .manage(crate::durable_writes::DurableWrites::default())
+        // A page that starts loading ends the terminals the window's last
+        // page had attached.
+        .on_page_load(crate::windows_hmux::page_started)
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())

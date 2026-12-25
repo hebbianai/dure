@@ -685,11 +685,12 @@ impl WindowsHmuxState {
     }
 
     /// Ends what the page of the window `window_label` attached, and says how
-    /// many terminals that was. A page whose web process ended detaches nothing
-    /// itself, and the page loaded in its place attaches the same panes again.
-    /// An attachment the ended page had asked for is not registered after
-    /// this. The Host hears of each one off the calling thread: a detach waits
-    /// for its answer.
+    /// many terminals that was. A page that ended or was replaced detaches
+    /// nothing itself, and the page loaded in its place attaches the same
+    /// panes again. An attach that had started for the earlier page is not
+    /// registered after this; one the app had taken but not yet started still
+    /// can be, and then stays until the window's next page. The Host hears of
+    /// each one on its own thread: a detach waits for its answer.
     pub(crate) fn end_page(&self, window_label: &str) -> usize {
         *self
             .pages_ended
@@ -709,11 +710,9 @@ impl WindowsHmuxState {
                 stays
             });
         let count = ended.len();
-        if count > 0 {
+        for surface in ended {
             std::thread::spawn(move || {
-                for surface in ended {
-                    let _ = surface.stop_confirmed();
-                }
+                let _ = surface.stop_confirmed();
             });
         }
         count
@@ -1604,6 +1603,21 @@ pub(crate) async fn hmux_managed_shell_create(
     tauri::async_runtime::spawn_blocking(move || state.create_managed_shell(payload.0))
         .await
         .map_err(|error| format!("create managed Windows Hmux shell task failed: {error}"))?
+}
+
+/// A page that starts loading in a window takes the place of that window's
+/// last page, which detached nothing: what it attached ends here. Every page
+/// start comes by, also a window's first.
+pub(crate) fn page_started(
+    webview: &tauri::Webview,
+    payload: &tauri::webview::PageLoadPayload<'_>,
+) {
+    if !matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+        return;
+    }
+    if let Some(state) = webview.try_state::<Arc<WindowsHmuxState>>() {
+        state.end_page(webview.label());
+    }
 }
 
 #[tauri::command]
