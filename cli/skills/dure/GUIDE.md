@@ -1589,6 +1589,9 @@ leaves one candidate, nothing is sent and the agents that run now are listed fir
 in now. A Chat agent has no terminal to write to: it takes the text (also when
 you name the Session its chat runtime runs in) through its conversation, and
 the receipt says sent, steered or queued only once its backend confirms it.
+A message queued for an agent that couldn't restart, or that waits for its
+account to be signed in again, says so under the receipt (`diagnostic` with
+`--json`), with the command that resumes it: it stays queued, so do not resend it.
 With `--track` that input keeps a tracking file: the receipt names the input
 (`inputId`) and `receiptPath`, and `dure wait --message <receiptPath>` waits
 until a turn takes it up, or fails with `wait_message_dropped` when the
