@@ -1,3 +1,4 @@
+import { loginAccount } from "@/lib/agents/agentLaunchCredential";
 import {
 	compareCanonicalDecimalStrings,
 	isCanonicalDecimalString,
@@ -237,10 +238,11 @@ function targetFenceError(
 			? undefined
 			: "target_credential_changed";
 	}
-	const account = accounts.find(
-		(candidate) =>
-			candidate.id === intent.targetCredentialId &&
-			candidate.provider === agent.provider,
+	const account = loginAccount(
+		agent.provider,
+		intent.targetCredentialId,
+		accounts,
+		false,
 	);
 	return account?.dir === intent.targetCredentialDirectory
 		? undefined

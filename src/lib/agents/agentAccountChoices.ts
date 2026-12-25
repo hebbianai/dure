@@ -45,12 +45,19 @@ export function agentLoginBackendProfileId(
 /** Whether an agent's logins are a remote backend's own
  * (`agentLoginBackendProfileId`). Its folders are not this computer's, so
  * this computer's accounts name one of them only by its very ID, never by a
- * folder of that name. */
+ * folder of that name. An agent whose session names a Host's backend stays
+ * one while no route to that backend is known. */
 export function agentUsesBackendLogins(
 	agent: Agent,
 	project: AgentRuntimeProjectionProjectV1 | undefined,
 ): boolean {
-	return agentLoginBackendProfileId(agent, project) !== undefined;
+	const binding = agent.runtimeBinding;
+	return (
+		agentLoginBackendProfileId(agent, project) !== undefined ||
+		(binding?.runtime === "hmux_managed_v1" &&
+			binding.source === "ssh" &&
+			binding.backendProfileId !== undefined)
+	);
 }
 
 /** This computer's account an agent's login is (`loginAccount`); undefined

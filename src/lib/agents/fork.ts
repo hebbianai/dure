@@ -1,4 +1,5 @@
 import { nanoid } from "nanoid";
+import { agentLoginAccount } from "@/lib/agents/agentAccountChoices";
 import { conversationHistoryCredentialProfile } from "@/lib/agents/agentConversationHistory";
 import {
 	agentCredentialReferenceId,
@@ -57,10 +58,7 @@ export async function forkAgent(
 		throw new ProviderCredentialUnsupportedError(provider);
 	}
 	const inheritedAccount = inheritedCredentialId
-		? st.accounts.find(
-				(account) =>
-					account.id === inheritedCredentialId && account.provider === provider,
-			)
+		? agentLoginAccount(src, project, st.accounts)
 		: undefined;
 	if (inheritedCredentialId && !inheritedAccount) {
 		throw new Error(

@@ -209,13 +209,16 @@ describe("managed Agent checkpoint binding", () => {
 		).rejects.toBe(error);
 	});
 
-	it("commits the accepted successor through its routed backend profile", async () => {
+	it.each([
+		["its own ID", "account-a"],
+		["its folder's name", "codex-a"],
+	])("commits the accepted successor of a login that goes by %s through its routed backend profile", async (_, referenceId) => {
 		const stages: string[] = [];
 		mocks.registerCredential.mockImplementationOnce(async () => {
 			stages.push("register");
 			return {
 				kind: "credential_reference",
-				reference_id: "account-a",
+				reference_id: referenceId,
 				credential_generation: "generation-a-1",
 			};
 		});
@@ -239,7 +242,7 @@ describe("managed Agent checkpoint binding", () => {
 			workspaceId: "workspace-runtime",
 			backendProfileId: "remote-a",
 			stopFence: stopFenceFixture({ channelEpoch: "9" }),
-			credentialId: "account-a",
+			credentialId: referenceId,
 		});
 
 		useStore.setState({
@@ -276,7 +279,7 @@ describe("managed Agent checkpoint binding", () => {
 		expect(mocks.registerCredential).toHaveBeenCalledWith(
 			{
 				providerId: "codex",
-				referenceId: "account-a",
+				referenceId,
 				profileDirectoryName: "codex-a",
 			},
 			{

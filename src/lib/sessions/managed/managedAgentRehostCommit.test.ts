@@ -304,6 +304,35 @@ describe("managed rehost backend commit", () => {
 		expect(request).not.toHaveProperty("permissionMode");
 	});
 
+	it("commits a login that goes by its folder's name under that name, with its folder", async () => {
+		mocks.reconcile.mockResolvedValue(
+			backendReceipt({
+				kind: "credential_reference",
+				reference_id: "codex-b",
+				credential_generation: null,
+			}),
+		);
+
+		await commitManagedAgentNativeRehost(payload("codex-b"), routeAuthority, {
+			accounts: [
+				{
+					id: "account-b",
+					provider: "codex",
+					name: "B",
+					dir: "/profiles/codex-b",
+				},
+			],
+		});
+
+		expect(mocks.register).toHaveBeenCalledWith(
+			expect.objectContaining({
+				referenceId: "codex-b",
+				profileDirectoryName: "codex-b",
+			}),
+			expect.anything(),
+		);
+	});
+
 	it("accepts the provider conversation discovered by a committed fresh replacement", async () => {
 		const requestPayload = {
 			...payload(null),
