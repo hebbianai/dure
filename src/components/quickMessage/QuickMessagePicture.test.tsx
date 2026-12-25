@@ -186,18 +186,20 @@ describe("the quick message box's picture (#3098)", () => {
 	it("keeps the newer name where an older question is answered after it", async () => {
 		quickWindow.picture.of = timetable;
 		await show();
-		const answers: ((of: QuickPictureOf) => void)[] = [];
-		quickWindow.picture.target.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+		const asked: ((of: QuickPictureOf) => void)[] = [];
+		quickWindow.picture.target.mockImplementation(() => new Promise((resolve) => asked.push(resolve)));
+		const ofApp = (app: string) => t("app.quickMessage.picture.ofApp", { app });
+		const answer = (which: number, app: string) => act(async () => asked[which]({ kind: "window", app }));
 		fireEvent.pointerEnter(button());
 		fireEvent.focus(button());
-		const ofApp = (app: string) => t("app.quickMessage.picture.ofApp", { app });
-		await act(async () => answers.at(-1)?.({ kind: "window", app: "Notes" }));
+		expect(asked).toHaveLength(2);
+		await answer(1, "Notes");
 		expect(button(ofApp("Notes"))).toBeTruthy();
-		await act(async () => answers.at(-2)?.({ kind: "window", app: "Sketches" }));
+		await answer(0, "Sketches");
 		expect(button(ofApp("Notes"))).toBeTruthy();
 		// The next question is answered as ever.
 		fireEvent.pointerEnter(button(ofApp("Notes")));
-		await act(async () => answers.at(-1)?.({ kind: "window", app: "Sketches" }));
+		await answer(2, "Sketches");
 		expect(button(ofApp("Sketches"))).toBeTruthy();
 	});
 
