@@ -256,6 +256,10 @@ export const automations: Record<string, string> = {
 	"automations.agentPrompt.waits.stopped":
 		"En attente : l’agent est arrêté sur une erreur ou une limite",
 	"automations.agentPrompt.waits.asleep": "En attente : l’agent est en veille",
+	"automations.agentPrompt.waits.loginAtLimit":
+		"En attente : le compte de l’agent a atteint sa limite d’utilisation",
+	"automations.agentPrompt.waits.couldNotStart":
+		"En attente : impossible de démarrer l’agent",
 	"automations.agentPrompt.waits.starting": "En attente : l’agent démarre",
 	"automations.agentPrompt.waits.sessionEnded":
 		"En attente : la session de terminal de l’agent est terminée",

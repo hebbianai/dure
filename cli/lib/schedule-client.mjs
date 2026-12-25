@@ -7,7 +7,7 @@ import { boundedText, exactKeys, record } from "./contracts/wire-validation.mjs"
 import { validProjectPath } from "./project-contract.mjs";
 import { shortIds } from "./short-id.mjs";
 import { CODEX_LOGIN_UNAVAILABLE } from "./spawn-credential-refusal.mjs";
-import { isScheduleChatRuntime, isScheduleRuntime, scheduleRuntimeStatus, SCHEDULE_RUNTIME_CAPABILITY } from "./contracts/schedule-runtime.mjs";
+import { isScheduleChatRuntime, isScheduleRuntime, schedulePromptWait, scheduleRuntimeStatus, SCHEDULE_RUNTIME_CAPABILITY } from "./contracts/schedule-runtime.mjs";
 
 // A schedule that records the interface its runs start on (`native_cli`).
 const SCHEDULE_INTERACTION_PREFERENCE_CAPABILITY = "schedule.interaction_preference_v1";
@@ -562,7 +562,8 @@ const PROVIDER_LOGIN_UNAVAILABLE = new Set([
   "claude_conversation_credential_unavailable",
 ]);
 
-/** Why a prompt for an agent that exists waits, as that agent stands now. */
+/** Why a prompt for an agent that exists waits, as that agent stands now.
+ * One that names a command is given the agent's ID. */
 const PROMPT_WAITS = {
   providerWorking: "it is working",
   inputRequired: "it has a question open",
@@ -571,6 +572,8 @@ const PROMPT_WAITS = {
   providerError: "it is stopped at an error or a limit",
   turnFailed: "it is stopped at an error or a limit",
   asleep: "it is asleep",
+  loginAtLimit: "its login is at its usage limit",
+  couldNotStart: (agentId) => `it couldn't be started; dure runtime get ${agentId} says why`,
   providerStarting: "it is starting",
   exitedWithoutReport: "its terminal session has ended",
   runtimeUnavailable: "its runtime is changing or does not answer",
@@ -592,7 +595,8 @@ function promptStatus(occurrence) {
   if (occurrence.launchState === "failed") {
     return PROMPT_NOT_SENT[occurrence.errorCode]?.(agent) ?? `Not sent to ${agent}: ${occurrence.errorCode}`;
   }
-  const why = PROMPT_WAITS[scheduleRuntimeStatus(occurrence.runtime)];
+  const waits = PROMPT_WAITS[schedulePromptWait(occurrence.runtime)];
+  const why = typeof waits === "function" ? waits(occurrence.agentId) : waits;
   return `Waiting for a turn of ${agent}${why ? `: ${why}` : ""}`;
 }
 

@@ -226,7 +226,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let bin = home.path().join(".local/bin");
         std::fs::create_dir_all(&bin).unwrap();
-        write_executable(&bin.join("hmux"), stand_in);
+        crate::fixture_executable::write_fixture_executable(bin.join("hmux"), stand_in);
         let mut shell = std::process::Command::new("/bin/sh")
             .arg("-c")
             .arg(invocation)
@@ -245,20 +245,6 @@ mod tests {
         assert!(shell.wait().unwrap().success(), "{invocation}");
         let read = |name: &str| std::fs::read_to_string(home.path().join(name)).unwrap_or_default();
         (read("argv").trim().to_string(), read("stdin"))
-    }
-
-    /// Writes `script` to `path` as an owner-only executable. Another process
-    /// writes it: a write handle open here could leak into a sibling test's
-    /// child and make running it fail with ETXTBSY on Linux.
-    #[cfg(unix)]
-    fn write_executable(path: &std::path::Path, script: &str) {
-        let written = std::process::Command::new("/bin/sh")
-            .args(["-c", r#"printf '%s' "$1" > "$2" && chmod 700 "$2""#, "sh"])
-            .arg(script)
-            .arg(path)
-            .status()
-            .unwrap();
-        assert!(written.success());
     }
 
     /// A stand-in Hmux: `capabilities` lists `capabilities`, and the gateway

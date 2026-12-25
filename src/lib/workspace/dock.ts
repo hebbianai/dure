@@ -30,6 +30,7 @@ import {
   movingPanels,
 } from "@/lib/workspace/dock/dockRegistry";
 import { requestDesktopPrewarm } from "@/lib/workspace/desktop/desktopPrewarm";
+import { tellPaneMoveFailed } from "@/lib/workspace/pane/paneMoveFailureNotice";
 import { enqueuePaneMove } from "@/lib/workspace/pane/paneMoveQueue";
 import {
   paneSplitTargetForPanel,
@@ -438,6 +439,11 @@ export function movePanelsToDesktop(
     .catch((error) => {
       console.error(`[pane move:${targetDesktopId}]`, error);
       return moveFailure("move_execution_failed", targetDesktopId);
+    })
+    .then((receipt) => {
+      // A move the person made that failed says so, at a pane that stayed.
+      if (receipt.error) tellPaneMoveFailed(items);
+      return receipt;
     });
 }
 

@@ -36,7 +36,16 @@ describe("canResumeEndedAgent", () => {
 	});
 
 	it("rejects managed agents whose conversation, checkout, or project is missing", () => {
-		expect(canResumeEndedAgent(managedAgentFixture(), projects)).toBe(false);
+		expect(
+			canResumeEndedAgent(
+				managedAgentFixture({
+					runtimeBinding: managedBindingFixture({
+						stopFence: stopFenceFixture(),
+					}),
+				}),
+				projects,
+			),
+		).toBe(false);
 		expect(
 			canResumeEndedAgent(
 				managedAgentFixture({ conversationId: "conv-1", worktreePath: "   " }),
@@ -48,6 +57,14 @@ describe("canResumeEndedAgent", () => {
 				managedAgentFixture({ conversationId: "conv-1", projectId: "gone" }),
 				projects,
 			),
+		).toBe(false);
+	});
+
+	it("allows a local managed agent whose session was never created, while its project exists", () => {
+		const neverCreated = managedAgentFixture();
+		expect(canResumeEndedAgent(neverCreated, projects)).toBe(true);
+		expect(
+			canResumeEndedAgent({ ...neverCreated, projectId: "gone" }, projects),
 		).toBe(false);
 	});
 

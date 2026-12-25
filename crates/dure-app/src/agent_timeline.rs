@@ -406,6 +406,12 @@ pub use failed_turn_resend::{
     cut_turn_left_its_message_unread, failed_turn_holds_only_its_message,
 };
 
+mod input_shown_once;
+pub use input_shown_once::{InputShownOnce, input_shown_once};
+
+mod cut_notice_message;
+pub use cut_notice_message::{cut_notice_with_message, without_cut_notice};
+
 mod conversation_summary;
 pub use conversation_summary::{
     AGENT_CONVERSATION_SUMMARY_EVIDENCE_KIND_V1, AgentCompactionTriggerV1,

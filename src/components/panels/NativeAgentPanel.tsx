@@ -70,6 +70,7 @@ import type {
 } from "@/lib/terminal/terminalAttachRecovery";
 import { evaluateAgentProviderMutation } from "@/lib/agents/agentProviderMutationPolicy";
 import { conversationHistoryCredentialProfile } from "@/lib/agents/agentConversationHistory";
+import { agentLoginAccount } from "@/lib/agents/agentAccountChoices";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { openConversationInSessions } from "@/lib/sessions/sessionsPaneTarget";
@@ -205,6 +206,7 @@ export function NativeAgentPanel({
     useState(false);
   const [structuredAttachRecoveryVisible, setStructuredAttachRecoveryVisible] =
     useState(false);
+  const currentAccount = agentLoginAccount(agent, project, accounts);
   // This pane owns its launch pills; its large window renders the same ones
   // from what the pane publishes and runs their commands here.
   const launchControls = useAgentLaunchSelectionOwner({
@@ -213,9 +215,7 @@ export function NativeAgentPanel({
     launch: backendManaged ? launchSelection : undefined,
     catalogSource: agentProviderCatalogSource(agent, project, accounts),
     busy: runtimeTransitioning || !!agent.pendingCredentialSwitch,
-    account: accounts.find(
-      (entry) => entry.provider === agent.provider && entry.id === agentCredentialReferenceId(agent),
-    ),
+    account: currentAccount,
   });
   useAgentSessionLaunchSelectionPublication(paneId, launchControls);
   const recoveryRequest = useManagedRecoveryRequest(paneId, binding);
@@ -369,13 +369,7 @@ export function NativeAgentPanel({
   };
 
   // --- 계정 스위처 ---
-  const accountPool = supportsAccounts(agent.provider)
-    ? accounts.filter((a) => a.provider === agent.provider)
-    : [];
   const effectiveAccountId = agentCredentialReferenceId(agent) ?? null;
-  const currentAccount = effectiveAccountId
-    ? accountPool.find((a) => a.id === effectiveAccountId)
-    : undefined;
   // A provider that exited at its sign-in screen recovers the way a chat turn
   // with a sign-in failure does: sign the pane's account in again, or choose
   // another account for this pane.
@@ -451,6 +445,11 @@ export function NativeAgentPanel({
       setResuming(true);
       try {
         if (recoveryConversationId) {
+          // A fork whose provider takes the new conversation's ID has that ID
+          // before its session: there is nothing to resume until it starts.
+          if (managedAgentAwaitsFirstStart(agent)) {
+            return await startManagedAgentFirstSession(agent.id);
+          }
           return await recoverManagedConversationPane(
             agent.id,
             props.api.id,

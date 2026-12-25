@@ -10,8 +10,7 @@ use dure_team::ask::{Answers, AskAnswer, AskResponse, AskState};
 use dure_team::conversation::{Message, dm_parties};
 use dure_team::home::HomeChange;
 use dure_team::host::{
-    Change, Command, HostFacts, MAX_OPEN_ASKS, Refusal, Reply, Served, serve_command,
-    serve_held_command,
+    Change, Command, HostFacts, MAX_OPEN_ASKS, Refusal, Reply, Served, serve_held_command,
 };
 use dure_team::id::{AgentRef, ClientId, HomeId, ResourceId};
 
@@ -40,7 +39,106 @@ pub(crate) enum Offered<T> {
     Refused(SecretRefusal),
 }
 
+pub(crate) enum SecretState {
+    Held,
+    Ended(dure_team_sqlite::SecretEnd, i64),
+    Unknown,
+}
+
+impl super::PersonalWorkspace {
+    /// Recovery is per card. A failed read or write leaves that record
+    /// pending for the next opening without blocking the workspace.
+    pub(super) async fn finish_waits(&self, opened: &Opened) {
+        use crate::backend_log::{self, event};
+        use dure_team_sqlite::SecretEnd;
+        let store = &opened.store;
+        let mut remaining = Vec::new();
+        let mut failed = 0;
+        let Ok(waits) = store.waiting_secrets().await else {
+            backend_log::record(event::secret_wait_recovery_failed(event::Count(1)));
+            return;
+        };
+        for wait in waits {
+            let Some((message, deadline)) = wait else {
+                failed += 1;
+                continue;
+            };
+            let now = (self.clock)();
+            let (how, at) = match (self.waiting)(&message, opened) {
+                SecretState::Held => continue,
+                SecretState::Ended(reason, at) => (reason, at),
+                SecretState::Unknown if deadline <= now => (SecretEnd::TimeUp, deadline),
+                SecretState::Unknown => (SecretEnd::Stopped, now),
+            };
+            match store.end_wait(message, how, at).await {
+                Err(_) => failed += 1,
+                Ok(true) if how == SecretEnd::Stopped => {
+                    remaining.push(std::time::Duration::from_millis(
+                        deadline.saturating_sub(now).unsigned_abs(),
+                    ));
+                }
+                Ok(_) => {}
+            }
+        }
+        if failed > 0 {
+            backend_log::record(event::secret_wait_recovery_failed(event::Count::of(failed)));
+        }
+        if !remaining.is_empty() {
+            backend_log::record(event::secret_wait_interrupted(
+                event::Count::of(remaining.len()),
+                event::WaitTimes(remaining),
+            ));
+        }
+    }
+}
+
 impl Opened {
+    pub(crate) async fn end_wait(
+        &self,
+        message: ResourceId,
+        how: dure_team_sqlite::SecretEnd,
+        at_ms: i64,
+    ) -> Result<(), PersonalError> {
+        self.store
+            .end_wait(message, how, at_ms)
+            .await
+            .map(drop)
+            .map_err(PersonalError::Store)
+    }
+
+    pub(crate) async fn secret_wait(
+        &self,
+        conversation: ResourceId,
+        seq: u64,
+    ) -> Result<Option<(dure_team_sqlite::SecretWait, i64)>, PersonalError> {
+        self.store
+            .secret_wait(conversation, seq)
+            .await
+            .map_err(PersonalError::Store)
+    }
+
+    pub(crate) async fn secret_notices(
+        &self,
+        since: i64,
+        limit: usize,
+    ) -> Result<Vec<dure_team_sqlite::SecretNotice>, PersonalError> {
+        self.store
+            .secret_notices(since, limit)
+            .await
+            .map_err(PersonalError::Store)
+    }
+
+    pub(crate) async fn told_secret_end(
+        &self,
+        conversation: ResourceId,
+        seq: u64,
+    ) -> Result<(), PersonalError> {
+        self.store
+            .told_secret_end(conversation, seq)
+            .await
+            .map_err(PersonalError::Store)
+    }
+
     pub(crate) async fn use_secret(
         &self,
         message: ResourceId,
@@ -98,7 +196,9 @@ impl Opened {
         conversation: ResourceId,
         client_id: ClientId,
         label: String,
-        reserve: impl FnOnce(&Message, AgentRef, &str) -> Result<T, SecretRefusal> + Send + 'static,
+        reserve: impl FnOnce(&Message, AgentRef, &str) -> Result<(T, Option<String>), SecretRefusal>
+        + Send
+        + 'static,
     ) -> Result<Offered<T>, PersonalError> {
         let caller = super::local_caller(&self.person, &home, None, (self.clock)());
         let served = self
@@ -119,7 +219,13 @@ impl Opened {
                 // This lookup includes deleted messages. Only a new submission
                 // can reserve a slot, even if the backend has since restarted.
                 if let Some(prior) = facts.message_by_client(&caller.principal, &client_id) {
-                    return if prior.conversation == conversation {
+                    // An earlier offer could also be a reply in words.
+                    return if prior.conversation == conversation
+                        && prior
+                            .answers
+                            .as_ref()
+                            .is_none_or(|answer| answer.value.is_none())
+                    {
                         unchanged(Offered::Known(prior.seq))
                     } else {
                         refuse(SecretRefusal::SettledCard)
@@ -161,7 +267,7 @@ impl Opened {
                     changes,
                     effects,
                     answer,
-                } = serve_command(host, ids, &caller, &post);
+                } = serve_held_command(host, ids, &caller, &post);
                 let Some(message) = changes.iter().find_map(|change| match change {
                     Change::AppendMessage(message) => Some(message),
                     _ => None,
@@ -171,13 +277,14 @@ impl Opened {
                 if answer.is_err() || !message.not_delivered.is_empty() {
                     return refuse(SecretRefusal::TargetUnavailable);
                 }
-                let slot = match reserve(message, agent, &label) {
+                let (slot, phone_name) = match reserve(message, agent, &label) {
                     Ok(slot) => slot,
                     Err(reason) => return refuse(reason),
                 };
                 let keep = HomeChange::SecretOffer {
                     message: message.id.clone(),
                     label,
+                    phone_name,
                 };
                 (
                     Served {
@@ -241,6 +348,7 @@ impl Opened {
         seq: u64,
         agent: AgentRef,
         client_id: ClientId,
+        wait: Option<(ResourceId, i64)>,
     ) -> Result<Decided<u64>, PersonalError> {
         let given = Answers {
             seq,
@@ -252,7 +360,7 @@ impl Opened {
             body: String::new(),
             mentions: Vec::new(),
             attachments: Vec::new(),
-            client_id,
+            client_id: client_id.clone(),
             ask: None,
             answers: Some(Box::new(given)),
             signed: None,
@@ -271,7 +379,12 @@ impl Opened {
                         .message(&conversation, seq)
                         .and_then(|message| message.ask)
                         .is_some_and(|ask| ask.state == AskState::Open);
-                    if !open {
+                    if !open
+                        || host
+                            .facts
+                            .message_by_client(&caller.principal, &client_id)
+                            .is_some()
+                    {
                         return Served {
                             answer: Err(Refusal::InvalidAnswer("settled".into())),
                             changes: Vec::new(),
@@ -280,7 +393,12 @@ impl Opened {
                     }
                     serve_held_command(host, ids, caller, &post)
                 },
-                Vec::new(),
+                wait.map(|(message, deadline_ms)| HomeChange::SecretDeadline {
+                    message,
+                    deadline_ms,
+                })
+                .into_iter()
+                .collect(),
             )
             .await?;
         Ok(match ran {

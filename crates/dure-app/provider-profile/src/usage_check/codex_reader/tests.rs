@@ -1,4 +1,5 @@
 use super::*;
+use crate::fixture_executable::write_fixture_executable;
 use crate::usage_check::collector::apply_check as apply_probe_result;
 
 type CodexUsageSnapshot = crate::usage_check::AccountUsageSnapshot<CodexUsageReading>;
@@ -14,7 +15,6 @@ async fn probe_with_app_server(
     Vec<serde_json::Value>,
 ) {
     use std::collections::BTreeMap;
-    use std::os::unix::fs::PermissionsExt;
 
     let directory = tempfile::tempdir().unwrap();
     let codex_home = directory.path().join("codex-home");
@@ -32,16 +32,7 @@ read_request || exit 67
 {answers}
 "#
     );
-    // Write through a short-lived child process so no sibling test thread's
-    // fork can inherit a writable descriptor and fail execve with ETXTBSY.
-    let status = std::process::Command::new("/bin/sh")
-        .args(["-c", r#"umask 077 && printf '%s' "$1" > "$2""#, "sh"])
-        .arg(&script)
-        .arg(&executable)
-        .status()
-        .unwrap();
-    assert!(status.success(), "write codex probe fixture: {status}");
-    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    write_fixture_executable(&executable, script);
 
     let command = LaunchCommand {
         executable: executable.clone(),
@@ -486,8 +477,6 @@ async fn a_real_codex_read_leaves_an_unstarted_account_able_to_start() {
 /// A stand-in `codex` whose App Server first installs system skills into its
 /// CODEX_HOME, as Codex 0.180.0 does when it starts, then answers a read.
 fn system_skills_codex(directory: &Path) -> LaunchCommand {
-    use std::os::unix::fs::PermissionsExt;
-
     let executable = directory.join("codex");
     let script = r#"#!/bin/sh
 : > "$0.started"
@@ -498,15 +487,7 @@ IFS= read -r request || exit 66
 IFS= read -r request || exit 67
 printf '%s\n' '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":21,"resetsAt":10},"secondary":{"usedPercent":34,"resetsAt":20}},"rateLimitResetCredits":{"availableCount":3,"credits":null}}}'
 "#;
-    // Written by a child process, as `probe_with_app_server` explains.
-    let status = std::process::Command::new("/bin/sh")
-        .args(["-c", r#"umask 077 && printf '%s' "$1" > "$2""#, "sh"])
-        .arg(script)
-        .arg(&executable)
-        .status()
-        .unwrap();
-    assert!(status.success(), "write codex probe fixture: {status}");
-    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    write_fixture_executable(&executable, script);
     LaunchCommand {
         executable,
         environment: std::collections::BTreeMap::new(),

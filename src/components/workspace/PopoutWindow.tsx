@@ -4,7 +4,6 @@
 // Workspace를 그대로 쓰므로 pane drag&drop(재분리 포함)은 동작한다.
 // 창 닫기 = pane 원위치 복귀 — App.tsx의 구 popout(?desktop) 핸들러와 같은 계약.
 import { useEffect } from "react";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Undo2 } from "lucide-react";
 import { useStore } from "@/store";
 import { PanelStatus } from "@/components/common/PanelStatus";
@@ -16,7 +15,10 @@ import {
   windowChromeDragHandler,
 } from "@/components/workspace/SecondaryWindowShell";
 import { installPaneShortcuts } from "@/lib/workspace/pane/paneShortcuts";
-import { returnPopoutPanels } from "@/lib/workspace/window/popout";
+import {
+  returnPopoutPanels,
+  returnPopoutWindow,
+} from "@/lib/workspace/window/popout";
 import {
   useClosePaneShortcut,
   useTerminalFontShortcut,
@@ -86,7 +88,7 @@ export function PopoutWindowRoot({ desktopId }: { desktopId: string }) {
         <button
           type="button"
           className="flex h-6 items-center gap-1 rounded px-2 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
-          onClick={() => void getCurrentWindow().close()}
+          onClick={() => void returnPopoutWindow(desktopId)}
         >
           <Undo2 className="size-3.5" />
           {t("workspace.popout.returnAction")}

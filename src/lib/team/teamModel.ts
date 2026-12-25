@@ -312,13 +312,15 @@ export type TeamAnswerGiven =
 	| { kind: "secret"; given: false };
 
 /** Where a value the person gave stands, as this computer's backend holds
- * it (#2843). Only the release time survives a restart.
+ * it (#2843). Timed answers keep their end across a restart.
  * `unknown`: a state this build has no word for. */
 export interface TeamHeldSecret {
+	phoneName?: string;
 	seq: number;
 	givenAtMs: number;
 	untilMs: number;
-	state: "held" | "used" | "taken_back" | "time_up" | "unknown";
+	timed?: true;
+	state: "held" | "stopped" | "used" | "taken_back" | "time_up" | "unknown";
 	endedAtMs?: number;
 }
 
@@ -328,9 +330,10 @@ export interface SecretOffer {
 	give(label: string, value: string): Promise<TeamOutcome>;
 }
 
-export type SecretSupport = TeamSecretActions["release"] | "sendFirst";
+export type SecretSupport = TeamSecretActions["release"] | "sendFirst" | "until";
 
 export interface SentSecret {
+	phoneName?: string;
 	label: string;
 	command?: string;
 	held: TeamHeldSecret | "none";
@@ -342,11 +345,12 @@ export interface TeamSecretActions {
 	release: "once" | "onSuccess";
 	/** Check the exact direct conversation before showing either input. */
 	offer?(conversation: ConversationKey, agentId: string): Promise<TeamOutcome<SecretOffer>>;
-	check?(conversation: ConversationKey, seq: number): Promise<TeamOutcome>;
+	check?(conversation: ConversationKey, seq: number): Promise<TeamOutcome<{ nowMs?: number }>>;
+	told?(conversation: ConversationKey, seq: number): void;
 	sent?(conversation: ConversationKey, seq: number): Promise<SentSecret | undefined>;
 	/** Gives the value once: the backend holds it, and it says on the card
 	 * that it was given, never the value. */
-	give(conversation: ConversationKey, seq: number, value: string): Promise<TeamOutcome>;
+	give(conversation: ConversationKey, seq: number, value: string, deadlineMs?: number): Promise<TeamOutcome>;
 	/** Drops a value the command has not used. */
 	takeBack(conversation: ConversationKey, seq: number): Promise<TeamOutcome>;
 	/** What the backend holds of the conversation's cards; undefined when it
@@ -383,6 +387,11 @@ export interface TeamAnswers {
 	/** What was chosen or filled in for a question; absent for an answer in
 	 * words alone. */
 	value?: TeamAnswerValue;
+}
+
+/** Only a hint to inspect the private card. The holder decides whether it exists. */
+export function isSentSecret(message: TeamMessage): boolean {
+	return !message.answers?.value && !message.ask && /^offer-[0-9a-f]{32}$/.test(message.clientId);
 }
 
 export interface TeamMessage {

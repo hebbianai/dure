@@ -25,13 +25,16 @@
 //! too, so the app sends no give to a server's backend (#2843 PR 2b).
 //!
 //! A value goes on the first authorized release, when the person takes it back,
-//! an hour after the give, or when this backend stops. One timer, running
+//! at its deadline, or when this backend stops. One timer, running
 //! while any value is held, ends each at its time; nothing fetches a value
 //! past its time meanwhile.
 
 #[cfg(test)]
 use std::collections::HashMap;
+mod answer;
 mod offer;
+pub(super) mod phone;
+mod waiting;
 use dure_hub_protocol::secret::{self as protocol, Refusal as SecretRefusal};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -60,6 +63,7 @@ use crate::{BackendDispatchError, ServiceState};
 pub(crate) const OPERATION: &str = "team.personal_secret";
 /// What a backend that serves [`OPERATION`] advertises.
 pub(crate) const CAPABILITY: &str = "team.personal_secret.v1";
+pub(crate) const UNTIL: &str = "agent_secret.until.v1";
 pub(crate) const SEND_FIRST: &str = "agent_secret.send_first.v1";
 pub(crate) const RELEASE_ONCE: &str = "agent_secret.release_once.v1";
 
@@ -117,23 +121,7 @@ impl<'de> Deserialize<'de> for Secret {
     }
 }
 
-/// What became of a given card's value.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Ended {
-    Used,
-    TakenBack,
-    TimeUp,
-}
-
-impl Ended {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Used => "used",
-            Self::TakenBack => "taken_back",
-            Self::TimeUp => "time_up",
-        }
-    }
-}
+use dure_team_sqlite::SecretEnd as Ended;
 
 /// A card the person gave, with its value while it lasts.
 struct Given {
@@ -142,9 +130,11 @@ struct Given {
     seq: u64,
     agent: AgentRef,
     label: String,
+    source: protocol::Source,
     purpose: Purpose,
     given_at_ms: i64,
-    until_ms: i64,
+    deadline: Option<waiting::Deadline>,
+    record_end: Option<waiting::OnEnd>,
     state: Holding,
 }
 
@@ -157,9 +147,38 @@ enum Purpose {
     Offered,
 }
 
-enum Holding {
+enum HeldValue {
+    Desktop(Secret),
+    Timed(waiting::Pages),
+    Phone(protocol::SecretValue),
+}
+
+impl HeldValue {
+    fn text(&self) -> &str {
+        match self {
+            Self::Desktop(value) => value.text(),
+            Self::Timed(value) => value.text(),
+            Self::Phone(value) => value.text(),
+        }
+    }
+}
+
+impl From<Secret> for HeldValue {
+    fn from(value: Secret) -> Self {
+        Self::Desktop(value)
+    }
+}
+
+enum Repeat {
     Pending,
-    Ready(Secret),
+    Gone,
+    Same,
+    Different,
+}
+
+enum Holding {
+    Pending(ClientId),
+    Ready(HeldValue),
     Releasing,
     Ended(Ended, i64),
 }
@@ -170,22 +189,40 @@ impl Given {
     }
 
     fn active(&self) -> bool {
-        matches!(self.state, Holding::Pending | Holding::Ready(_))
+        matches!(self.state, Holding::Pending(_) | Holding::Ready(_))
     }
 
-    fn end(&mut self, how: Ended, at_ms: i64) {
+    fn end(&mut self, how: Ended, at_ms: i64) -> waiting::Receipt {
+        let mut write = None;
         if self.active() {
             self.state = Holding::Ended(how, at_ms);
+            write = self.record_end.take().map(|record| record(how, at_ms));
         }
+        waiting::Receipt(write)
+    }
+
+    fn until_ms(&self) -> i64 {
+        self.deadline
+            .map_or_else(|| self.given_at_ms.saturating_add(LASTS_MS), |d| d.at_ms)
+    }
+
+    fn left_ms(&self, now: i64, elapsed: Duration) -> i64 {
+        let wall = self.until_ms().saturating_sub(now);
+        self.deadline.map_or(wall, |d| wall.min(d.left_ms(elapsed)))
     }
 
     fn status(&self) -> Option<Value> {
         let ended = match self.state {
-            Holding::Pending | Holding::Releasing => return None,
+            Holding::Pending(_) | Holding::Releasing => return None,
             Holding::Ready(_) => None,
             Holding::Ended(how, at_ms) => Some((how, at_ms)),
         };
-        Some(card_status(self.seq, self.given_at_ms, ended))
+        let mut card = card_status(self.seq, self.given_at_ms, ended);
+        if self.deadline.is_some() {
+            card["untilMs"] = json!(self.until_ms());
+            card["timed"] = json!(true);
+        }
+        Some(card)
     }
 }
 
@@ -208,6 +245,10 @@ fn card_status(seq: u64, given_at_ms: i64, ended: Option<(Ended, i64)>) -> Value
 #[derive(Default)]
 pub(crate) struct TestComputer {
     pub(crate) now_ms: Option<i64>,
+    pub(crate) elapsed: Option<Duration>,
+    pub(crate) phone_limit: Option<Duration>,
+    pub(crate) pause_lookup: Option<Arc<tokio::sync::Barrier>>,
+    pub(crate) pause_install: Option<Arc<tokio::sync::Barrier>>,
     pub(crate) pause_give: Option<Arc<tokio::sync::Barrier>>,
     pub(crate) roots: HashMap<String, ProcessDescriptor>,
     pub(crate) parents: Option<HashMap<u32, u32>>,
@@ -243,6 +284,7 @@ struct Held {
     kept: Mutex<Vec<Given>>,
     /// Whether [`time_up`] runs: set and cleared only under `kept`'s lock.
     timer: AtomicBool,
+    earlier: tokio::sync::Notify,
     #[cfg(test)]
     test: Mutex<TestComputer>,
     #[cfg(test)]
@@ -258,13 +300,24 @@ impl Held {
         (crate::team::system_clock())()
     }
 
+    fn elapsed(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(elapsed) = lock(&self.test).elapsed {
+            return elapsed;
+        }
+        crate::boot_clock::since_boot()
+    }
+
     /// The cards remembered, with what is past its time ended.
     fn kept(&self) -> (std::sync::MutexGuard<'_, Vec<Given>>, i64) {
         let mut kept = lock(&self.kept);
         let now_ms = self.now_ms();
-        for given in kept.iter_mut().filter(|given| now_ms >= given.until_ms) {
-            let until_ms = given.until_ms;
-            given.end(Ended::TimeUp, until_ms);
+        let elapsed = self.elapsed();
+        for given in kept
+            .iter_mut()
+            .filter(|given| given.left_ms(now_ms, elapsed) <= 0)
+        {
+            given.end(Ended::TimeUp, given.until_ms());
         }
         (kept, now_ms)
     }
@@ -280,19 +333,23 @@ async fn time_up(held: Arc<Held>) {
     loop {
         let left_ms = {
             let (kept, now_ms) = held.kept();
+            let elapsed = held.elapsed();
             let soonest = kept
                 .iter()
                 .filter(|it| it.active())
-                .map(|it| it.until_ms)
+                .map(|it| it.left_ms(now_ms, elapsed))
                 .min();
-            let Some(until_ms) = soonest else {
+            let Some(left) = soonest else {
                 held.timer.store(false, Ordering::Relaxed);
                 return;
             };
-            until_ms.saturating_sub(now_ms)
+            left
         };
         let left = Duration::from_millis(u64::try_from(left_ms).unwrap_or(0));
-        tokio::time::sleep(left.min(TIME_UP_STEP)).await;
+        tokio::select! {
+            _ = tokio::time::sleep(left.min(TIME_UP_STEP)) => {},
+            _ = held.earlier.notified() => {},
+        }
     }
 }
 
@@ -315,8 +372,9 @@ impl Drop for Slot {
 struct Release {
     slot: Slot,
     message: ResourceId,
-    value: Secret,
+    value: HeldValue,
     offered_command: Option<String>,
+    deadline: Option<waiting::Deadline>,
     at_ms: i64,
 }
 
@@ -374,7 +432,6 @@ impl Secrets {
             kept.remove(ended.ok_or(SecretRefusal::NoRoom)?);
         }
         given.given_at_ms = now_ms;
-        given.until_ms = now_ms.saturating_add(LASTS_MS);
         let slot = Slot {
             holder: Some(self.clone()),
             conversation: given.conversation.clone(),
@@ -384,21 +441,85 @@ impl Secrets {
         Ok(slot)
     }
 
-    fn accept(&self, mut slot: Slot, value: Secret) -> Option<Value> {
+    fn accept(&self, mut slot: Slot, value: impl Into<HeldValue>) -> Option<Value> {
         let (mut kept, _) = self.0.kept();
         if !self.0.timer.swap(true, Ordering::Relaxed) {
             #[cfg(test)]
             self.0.timers_started.fetch_add(1, Ordering::Relaxed);
             tokio::spawn(time_up(Arc::clone(&self.0)));
+        } else {
+            // The new answer can expire before the current sleep ends.
+            self.0.earlier.notify_one();
         }
         let given = kept
             .iter_mut()
             .find(|it| it.is(&slot.conversation, slot.seq))?;
-        if matches!(given.state, Holding::Pending) {
-            given.state = Holding::Ready(value);
+        if matches!(given.state, Holding::Pending(_)) {
+            let value = value.into();
+            given.state = Holding::Ready(if given.deadline.is_some() {
+                waiting::Pages::new(value.text())
+                    .map(HeldValue::Timed)
+                    .unwrap_or(value)
+            } else {
+                value
+            });
         }
         slot.holder = None;
         given.status()
+    }
+
+    fn repeat(
+        &self,
+        conversation: &ResourceId,
+        seq: u64,
+        agent: &str,
+        label: Option<&str>,
+        value: &str,
+    ) -> Repeat {
+        let (kept, _) = self.0.kept();
+        let Some(it) = kept.iter().find(|it| it.is(conversation, seq)) else {
+            return Repeat::Gone;
+        };
+        let held = match &it.state {
+            Holding::Pending(_) => return Repeat::Pending,
+            Holding::Ready(held) => held,
+            Holding::Releasing | Holding::Ended(..) => return Repeat::Gone,
+        };
+        let purpose = match &it.purpose {
+            Purpose::Asked { .. } => label.is_none(),
+            Purpose::Offered => label == Some(it.label.as_str()),
+        };
+        if purpose && it.agent.as_str() == agent && held.text() == value {
+            Repeat::Same
+        } else {
+            Repeat::Different
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn slot_count(&self) -> usize {
+        self.0.kept().0.len()
+    }
+
+    /// A workspace can reopen without a backend restart. Direct a live
+    /// wait's eventual end to the newly opened store.
+    pub(super) fn waiting(
+        &self,
+        message: &ResourceId,
+        opened: &crate::team::Opened,
+    ) -> crate::team::SecretState {
+        use crate::team::SecretState;
+        let (mut kept, _) = self.0.kept();
+        let Some(card) = kept.iter_mut().find(|it| &it.message == message) else {
+            return SecretState::Unknown;
+        };
+        if let Holding::Ended(how, at) = card.state {
+            return SecretState::Ended(how, at);
+        }
+        if card.active() {
+            card.record_end = Some(waiting::record(opened, message.clone()));
+        }
+        SecretState::Held
     }
 
     pub(crate) fn holds(&self, conversation: &ResourceId, seq: u64) -> bool {
@@ -442,7 +563,7 @@ impl Secrets {
         } else {
             None
         };
-        if matches!(it.state, Holding::Pending) {
+        if matches!(it.state, Holding::Pending(_)) {
             return Ok(Claim::Waiting(
                 json!({ "conversation": it.conversation, "seq": it.seq, "same": true }),
             ));
@@ -458,21 +579,21 @@ impl Secrets {
             },
             message: it.message.clone(),
             offered_command,
+            deadline: it.deadline,
             value,
             at_ms,
         }))
     }
 
-    pub(super) fn take_back(&self, conversation: &ResourceId, seq: u64) -> bool {
+    pub(super) fn take_back(
+        &self,
+        conversation: &ResourceId,
+        seq: u64,
+    ) -> Option<waiting::Receipt> {
         let (mut kept, now_ms) = self.0.kept();
-        let Some(it) = kept
-            .iter_mut()
+        kept.iter_mut()
             .find(|it| it.is(conversation, seq) && it.active())
-        else {
-            return false;
-        };
-        it.end(Ended::TakenBack, now_ms);
-        true
+            .map(|it| it.end(Ended::TakenBack, now_ms))
     }
 
     /// Ends every value held for `agent`.
@@ -491,7 +612,16 @@ impl Secrets {
                     && &it.conversation == conversation
                     && seq.is_none_or(|seq| it.seq == seq)
             })
-            .filter_map(Given::status)
+            .filter_map(|it| {
+                let mut card = it.status()?;
+                if seq.is_some()
+                    && matches!(it.state, Holding::Ready(_))
+                    && let protocol::Source::Phone { name } = &it.source
+                {
+                    card["phoneName"] = json!(name);
+                }
+                Some(card)
+            })
             .collect()
     }
 
@@ -654,6 +784,8 @@ struct Request {
     preview: Option<offer::Preview>,
     send_first: Option<offer::SendFirst>,
     offer: Option<CardRef>,
+    notices: Option<bool>,
+    told: Option<CardRef>,
 }
 
 #[derive(Deserialize)]
@@ -680,6 +812,7 @@ struct Give {
     conversation: ResourceId,
     seq: u64,
     value: Secret,
+    deadline_ms: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -692,6 +825,8 @@ struct CardRef {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct HeldIn {
+    #[serde(default)]
+    until: bool,
     conversation: ResourceId,
     seq: Option<u64>,
 }
@@ -707,7 +842,10 @@ pub(crate) async fn dispatch(
 ) -> Result<Value, BackendDispatchError> {
     let request = Request::deserialize(body).map_err(|_| invalid("request"))?;
     let send_first = required.iter().any(|it| it == SEND_FIRST);
+    let timed = required.iter().any(|it| it == UNTIL);
     let actions = [
+        request.notices.is_some(),
+        request.told.is_some(),
         request.run.is_some(),
         request.used.is_some(),
         request.give.is_some(),
@@ -720,7 +858,45 @@ pub(crate) async fn dispatch(
     if request.schema_version != 1 || actions.into_iter().filter(|it| *it).count() != 1 {
         return Err(invalid("request"));
     }
+    if !timed
+        && request
+            .give
+            .as_ref()
+            .is_some_and(|give| give.deadline_ms.is_some())
+    {
+        return Err(invalid("request"));
+    }
     match request {
+        Request {
+            notices: Some(true),
+            ..
+        } if timed => {
+            let (opened, _) = opened(state, None).await?;
+            let since = secrets(state).0.now_ms().saturating_sub(waiting::MAX_MS);
+            let notices = opened
+                .secret_notices(since, MOST_KEPT)
+                .await
+                .map_err(personal_error)?;
+            let notices = notices
+                .into_iter()
+                .map(|n| {
+                    json!({
+                        "conversation":n.conversation, "seq":n.seq, "agent":n.agent
+                    })
+                })
+                .collect::<Vec<_>>();
+            Ok(json!({"schemaVersion":1, "notices":notices}))
+        }
+        Request {
+            told: Some(card), ..
+        } if timed => {
+            let (opened, _) = opened(state, None).await?;
+            opened
+                .told_secret_end(card.conversation, card.seq)
+                .await
+                .map_err(personal_error)?;
+            Ok(json!({"schemaVersion":1}))
+        }
         Request {
             preview: Some(check),
             ..
@@ -754,21 +930,30 @@ pub(crate) async fn dispatch(
         }
         Request {
             give: Some(give), ..
-        } => give_value(state, give, request_id).await,
+        } => answer::give_value(state, give, request_id).await,
         Request {
             take_back: Some(card),
             ..
         } => {
-            let taken = secrets(state).take_back(&card.conversation, card.seq);
-            if taken {
-                state.phone_hub.personal_progress.invalidate();
-            }
+            let taken =
+                if let Some(receipt) = secrets(state).take_back(&card.conversation, card.seq) {
+                    state.phone_hub.personal_progress.invalidate();
+                    receipt.saved().await?
+                } else {
+                    false
+                };
             Ok(json!({ "schemaVersion": 1, "takenBack": taken }))
         }
         Request {
             held: Some(held), ..
         } => {
-            if held.seq.is_some() && !required.iter().any(|capability| capability == RELEASE_ONCE) {
+            if held.seq.is_some()
+                && !timed
+                && !required.iter().any(|capability| capability == RELEASE_ONCE)
+            {
+                return Err(invalid("request"));
+            }
+            if held.until && (!timed || held.seq.is_none()) {
                 return Err(invalid("request"));
             }
             let cards = card_states(state, held).await?;
@@ -782,7 +967,11 @@ pub(crate) async fn dispatch(
 /// snapshots, the durable time supersedes the earlier held state.
 async fn card_states(
     state: &ServiceState,
-    HeldIn { conversation, seq }: HeldIn,
+    HeldIn {
+        conversation,
+        seq,
+        until: timed,
+    }: HeldIn,
 ) -> Result<Vec<Value>, BackendDispatchError> {
     let (opened, home) = opened(state, None).await?;
     if let Some(seq) = seq {
@@ -793,6 +982,22 @@ async fn card_states(
             .ok_or_else(|| refused("not_a_card"))?;
     }
     let mut cards = secrets(state).cards_in(&conversation, seq);
+    if timed
+        && let Some(seq) = seq
+        && let Some((wait, given)) = opened
+            .secret_wait(conversation.clone(), seq)
+            .await
+            .map_err(personal_error)?
+    {
+        if let Some(end) = wait.end.zip(wait.ended_at_ms) {
+            cards = vec![card_status(seq, given, Some(end))];
+        }
+        for card in &mut cards {
+            card["untilMs"] = json!(wait.deadline_ms);
+            card["timed"] = json!(true);
+        }
+        return Ok(cards);
+    }
     let used = opened
         .used_secrets(conversation, seq, MOST_KEPT)
         .await
@@ -875,6 +1080,11 @@ async fn run_command(
                 .await;
             state.phone_hub.personal_progress.invalidate();
             result.map_err(personal_error)?;
+            // A release is consumed at authorization, even if the store
+            // takes so long that delivery must be withheld.
+            if let Some(deadline) = release.deadline {
+                deadline.check(&secrets(state).0).map_err(refused)?;
+            }
             let card =
                 json!({ "conversation": release.slot.conversation, "seq": release.slot.seq });
             return Ok(json!({ "schemaVersion": 1, "value": release.value.text(), "card": card }));
@@ -916,96 +1126,6 @@ async fn run_command(
 }
 
 /// The person's give: held for its card, and said on it.
-async fn give_value(
-    state: &ServiceState,
-    give: Give,
-    request_id: &str,
-) -> Result<Value, BackendDispatchError> {
-    let text = give.value.text();
-    if text.contains(['\n', '\r']) {
-        return Err(invalid("value_lines"));
-    }
-    if !protocol::value_ok(text.as_bytes()) {
-        return Err(invalid("value"));
-    }
-    let (opened, home) = opened(state, None).await?;
-    let card = opened
-        .secret_card(&home, give.conversation.clone(), give.seq)
-        .await
-        .map_err(personal_error)?
-        .ok_or_else(|| refused("not_a_card"))?;
-    let secrets = secrets(state);
-    let Give {
-        conversation,
-        seq,
-        value,
-    } = give;
-    let client_id = given_client_id(&conversation, seq, request_id)?;
-    if card.given_by.as_ref() == Some(&client_id) {
-        // A retry acknowledges only the original submission.
-        drop(value);
-        let held = card_states(
-            state,
-            HeldIn {
-                conversation,
-                seq: Some(seq),
-            },
-        )
-        .await?;
-        return Ok(json!({ "schemaVersion": 1, "given": held.first() }));
-    }
-    // Given before, from this window or another: the first value counts. A
-    // second is refused whatever it is, so that no answer says whether it
-    // was the value held; a window reads `held` for where the card stands.
-    if secrets.holds(&conversation, seq) {
-        return Err(refused("given_already"));
-    }
-    if !card.open {
-        return Err(refused("settled"));
-    }
-    // Its agent was removed while nothing withdrew the card yet.
-    if !here(state, &card.agent).await? {
-        if let Ok(agent) = AgentIdV1::new(card.agent.as_str()) {
-            withdraw_removed(state, &agent).await?;
-        }
-        return Err(refused("settled"));
-    }
-    #[cfg(test)]
-    secrets.pause_give().await;
-    let given = Given {
-        message: card.message,
-        conversation: conversation.clone(),
-        seq,
-        agent: card.agent.clone(),
-        label: card.label,
-        purpose: Purpose::Asked {
-            name: card.name,
-            command: card.command,
-            folder: card.folder,
-        },
-        given_at_ms: 0,
-        until_ms: 0,
-        state: Holding::Pending,
-    };
-    let slot = match secrets.reserve(given) {
-        Ok(slot) => slot,
-        Err(SecretRefusal::SettledCard) => return Err(refused("given_already")),
-        Err(reason) => return Ok(offer::declined(reason)),
-    };
-    let said = opened
-        .say_given(&home, conversation, seq, card.agent, client_id)
-        .await
-        .map_err(personal_error)?;
-    Ok(match said {
-        Decided::Done(_) => {
-            let held = secrets.accept(slot, value);
-            json!({ "schemaVersion": 1, "given": held })
-        }
-        Decided::Refused(refusal) => json!({ "schemaVersion": 1, "refused": refusal }),
-        Decided::RefusedAtHome(refusal) => json!({ "schemaVersion": 1, "refusedAtHome": refusal }),
-    })
-}
-
 /// Takes back each value held for `agent`, which this backend removed: no
 /// command of it fetches one any more.
 pub(super) fn take_back_all(state: &ServiceState, agent: &AgentRef) {
@@ -1145,6 +1265,56 @@ mod tests {
         assert_eq!(others, [None, None]);
     }
 
+    #[tokio::test]
+    async fn a_clock_set_back_cannot_extend_an_answer() {
+        let holder = Secrets::default();
+        holder.test().now_ms = Some(1000);
+        holder.test().elapsed = Some(Duration::from_secs(5));
+        let limit = 1000 + 7 * 24 * LASTS_MS;
+        assert!(waiting::Deadline::new(&holder.0, 1000).is_err());
+        assert!(waiting::Deadline::new(&holder.0, limit + 1).is_err());
+        assert!(waiting::Deadline::new(&holder.0, limit).is_ok());
+        let mut card = given(4);
+        let agent = card.agent.clone();
+        card.deadline = Some(waiting::Deadline::new(&holder.0, 31000).unwrap());
+        let slot = holder.reserve(card).unwrap();
+        let status = holder.accept(slot, Secret::new("example")).unwrap();
+        assert_eq!(status["untilMs"], 31000);
+        holder.test().now_ms = Some(50);
+        holder.test().elapsed = Some(Duration::from_secs(34));
+        assert!(matches!(
+            holder.0.kept().0[0].state,
+            Holding::Ready(HeldValue::Timed(_))
+        ));
+        holder.test().elapsed = Some(Duration::from_secs(35));
+        assert!(matches!(
+            holder.claim(&its_run(), &agent, false),
+            Ok(Claim::Ask)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_release_is_checked_again_after_the_commit() {
+        let holder = Secrets::default();
+        holder.test().now_ms = Some(1000);
+        holder.test().elapsed = Some(Duration::from_secs(5));
+        let mut card = given(4);
+        let agent = card.agent.clone();
+        card.deadline = Some(waiting::Deadline::new(&holder.0, 31000).unwrap());
+        let slot = holder.reserve(card).unwrap();
+        holder.accept(slot, Secret::new("example")).unwrap();
+        let Ok(Claim::Release(release)) = holder.claim(&its_run(), &agent, false) else {
+            panic!("expected release");
+        };
+        let deadline = release.deadline.unwrap();
+        assert!(deadline.check(&holder.0).is_ok());
+        holder.test().now_ms = Some(31000);
+        assert!(deadline.check(&holder.0).is_err());
+        holder.test().now_ms = Some(50);
+        holder.test().elapsed = Some(Duration::from_secs(35));
+        assert!(deadline.check(&holder.0).is_err());
+    }
+
     fn given(seq: u64) -> Given {
         Given {
             message: ResourceId::new("msg-secret").unwrap(),
@@ -1152,14 +1322,16 @@ mod tests {
             seq,
             agent: AgentRef::new("bot").unwrap(),
             label: "Key".into(),
+            source: protocol::Source::Computer {},
             purpose: Purpose::Asked {
                 name: "KEY".into(),
                 command: "./deploy.sh".into(),
                 folder: "/work".into(),
             },
             given_at_ms: 0,
-            until_ms: 0,
-            state: Holding::Pending,
+            deadline: None,
+            record_end: None,
+            state: Holding::Pending(ClientId::new("pending").unwrap()),
         }
     }
 
@@ -1181,7 +1353,7 @@ mod tests {
             Some(SecretRefusal::NoRoom)
         );
         let reusable = given(100);
-        assert!(holder.take_back(&reusable.conversation, 1));
+        assert!(holder.take_back(&reusable.conversation, 1).is_some());
         assert!(holder.reserve(reusable).is_ok());
     }
 
@@ -1239,7 +1411,7 @@ mod tests {
             secrets.claim(&its_run(), &agent, false),
             Err("settled")
         ));
-        assert!(!secrets.take_back(&release.slot.conversation, 4));
+        assert!(secrets.take_back(&release.slot.conversation, 4).is_none());
         assert_eq!(
             secrets.reserve(given(4)).err(),
             Some(SecretRefusal::SettledCard),
@@ -1292,6 +1464,28 @@ mod tests {
         assert!(!timer_runs(&secrets), "nothing is held");
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn an_earlier_answer_wakes_the_existing_timer() {
+        let secrets = Secrets::default();
+        secrets.test().now_ms = Some(1_000);
+        hold(&secrets, 4);
+        tokio::task::yield_now().await;
+        let mut short = given(5);
+        short.deadline = Some(waiting::Deadline::new(&secrets.0, 3_000).unwrap());
+        let slot = secrets.reserve(short).unwrap();
+        secrets.accept(slot, Secret::new("example")).unwrap();
+        tokio::task::yield_now().await;
+        secrets.test().now_ms = Some(3_000);
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let kept = lock(&secrets.0.kept);
+        assert!(matches!(kept[0].state, Holding::Ready(_)));
+        assert!(matches!(
+            kept[1].state,
+            Holding::Ended(Ended::TimeUp, 3_000)
+        ));
+        assert_eq!(timers_started(&secrets), 1);
+    }
+
     /// No timer runs while nothing is held; one runs for all held values,
     /// and ends when the last is used or taken back.
     #[tokio::test(start_paused = true)]
@@ -1308,7 +1502,7 @@ mod tests {
         assert!(timer_runs(&secrets));
         assert_eq!(timers_started(&secrets), 1, "one timer for both");
 
-        assert!(secrets.take_back(&conversation, 4));
+        assert!(secrets.take_back(&conversation, 4).is_some());
         tokio::time::sleep(TIME_UP_STEP + Duration::from_secs(1)).await;
         assert!(timer_runs(&secrets), "a value is still held");
 

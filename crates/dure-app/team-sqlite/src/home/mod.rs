@@ -137,9 +137,15 @@ pub(crate) fn write(connection: &Connection, change: &HomeChange) -> Result<(), 
             let (kind, id) = key(item);
             sql::SEE.write(connection, [kind, id]).map(drop)
         }
-        HomeChange::SecretOffer { message, label } => {
-            sql::OFFER.write_one(connection, [message.as_str(), label.as_str()])
-        }
+        HomeChange::SecretDeadline {
+            message,
+            deadline_ms,
+        } => sql::DEADLINE.write_one(connection, params![message.as_str(), deadline_ms]),
+        HomeChange::SecretOffer {
+            message,
+            label,
+            phone_name,
+        } => sql::OFFER.write_one(connection, params![message.as_str(), label, phone_name]),
         HomeChange::Named { agent, name } => sql::NAME
             .write(connection, [agent.as_str(), name.as_str()])
             .map(drop),

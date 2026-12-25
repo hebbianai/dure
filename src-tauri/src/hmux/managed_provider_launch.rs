@@ -78,6 +78,24 @@ pub(crate) fn exact_plan(
     plan(provider_id, permission_mode, conversation)
 }
 
+/// A new conversation with the history of `source`. `conversation_id` is its
+/// own ID, for a provider that takes one.
+pub(crate) fn fork_plan(
+    provider_id: &str,
+    permission_mode: PermissionMode,
+    source: &str,
+    conversation_id: Option<&str>,
+) -> Option<AgentProviderLaunchPlanV1> {
+    plan(
+        provider_id,
+        permission_mode,
+        NativeProviderConversationReference::Fork {
+            source,
+            conversation: conversation_id,
+        },
+    )
+}
+
 pub(crate) fn plan_with_launch_prompt(
     provider_id: &str,
     permission_mode: PermissionMode,

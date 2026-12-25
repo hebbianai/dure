@@ -9,13 +9,29 @@ use dure_hub_protocol::secret::{self, ReadError, Refusal, Reply, Request};
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
+/// Only a definite refusal is a reply. An interrupted commit ends the
+/// connection so the sender checks the card before acting again.
+pub enum Failure {
+    Refused(Refusal),
+    Unconfirmed,
+}
+
+impl From<Refusal> for Failure {
+    fn from(reason: Refusal) -> Self {
+        Self::Refused(reason)
+    }
+}
+
+pub type Outcome = Result<Reply, Failure>;
+
 /// The holder resolves this workspace's direct conversation and the agent's
 /// proven local session on inspection and again at commit. It orders give,
-/// release and take-back under one lock. Both writes call
-/// [`SecretPhone::at_write`] inside that lock, including on an ID retry.
-/// A reply to a repeated submission can only acknowledge its original card.
+/// release and take-back under one lock. Check the phone before reserving
+/// a card, then release the registry before touching the store. Install,
+/// retry and take-back run inside [`SecretPhone::at_write`], taking the
+/// holder lock second. Neither lock spans a store or network wait.
 pub trait LocalSecrets: Send + Sync {
-    fn request(&self, phone: &SecretPhone<'_>, request: Request) -> Reply;
+    fn request(&self, phone: &SecretPhone<'_>, request: Request) -> Outcome;
 }
 
 /// Borrowed only for this request. The phone supplies no part of this proof.
@@ -23,6 +39,7 @@ pub struct SecretPhone<'a> {
     registry: &'a DeviceRegistry,
     device: &'a DeviceToken,
     connection: &'a ConnectionRegistration,
+    until: Instant,
 }
 
 /// The source to bind to a card and its retry record.
@@ -31,32 +48,58 @@ pub struct Origin<'a> {
     pub name: &'a str,
 }
 
+impl Origin<'_> {
+    /// Use the same short line as pairing, including for older device records.
+    pub fn card_name(&self) -> String {
+        let visible: String = self
+            .name
+            .chars()
+            .filter(|c| !dure_hub_protocol::notice::is_unseen_character(*c))
+            .collect();
+        crate::pairing_codes::phone_label(&visible)
+            .filter(|name| secret::agent_ok(name))
+            .unwrap_or_else(|| "Phone".into())
+    }
+}
+
 impl SecretPhone<'_> {
+    pub fn remaining(&self) -> Duration {
+        self.until.saturating_duration_since(Instant::now())
+    }
+
+    /// Read the current device for this request only. Never retain the
+    /// registry lock while preparing a card.
+    pub fn authorized<T>(&self, read: impl FnOnce(Origin<'_>) -> T) -> Result<T, Refusal> {
+        self.at_write(read).map_err(|failure| match failure {
+            Failure::Unconfirmed => Refusal::TargetUnavailable,
+            Failure::Refused(reason) => reason,
+        })
+    }
+
     /// Serialize with removal and answer permission changes. The callback
     /// must only commit the already resolved operation, with no network I/O.
-    pub fn at_write(&self, commit: impl FnOnce(Origin<'_>) -> Reply) -> Reply {
-        let refused = Reply::Refused {
-            reason: Refusal::PermissionRequired,
-        };
-        let Ok(_lock) = self.registry.writer() else {
-            return refused;
-        };
-        let Ok(devices) = self.registry.load() else {
-            return refused;
-        };
-        let Some(device) = identity::authenticate(&self.device.token, &devices) else {
-            return refused;
-        };
+    pub fn at_write<T>(&self, read: impl FnOnce(Origin<'_>) -> T) -> Result<T, Failure> {
+        let refused = Refusal::PermissionRequired;
+        let _lock = self
+            .registry
+            .writer_until(self.until)
+            .map_err(|_| refused)?
+            .ok_or(Failure::Unconfirmed)?;
+        let devices = self.registry.load().map_err(|_| refused)?;
+        let device = identity::authenticate(&self.device.token, &devices).ok_or(refused)?;
+        if self.remaining().is_zero() {
+            return Err(Failure::Unconfirmed);
+        }
         if device.device_id != self.device.device_id
             || device.answers_allowed_at_ms.is_none()
             || !self.connection.permission().holds()
         {
-            return refused;
+            return Err(refused.into());
         }
-        commit(Origin {
+        Ok(read(Origin {
             device_id: &device.device_id,
             name: &device.label,
-        })
+        }))
     }
 }
 
@@ -67,11 +110,6 @@ pub(super) fn serve(
     connection: &ConnectionRegistration,
     holder: Option<&dyn LocalSecrets>,
 ) {
-    let phone = SecretPhone {
-        registry,
-        device,
-        connection,
-    };
     let Some(holder) = holder else {
         let _ = secret::write_reply(
             stream,
@@ -101,20 +139,31 @@ pub(super) fn serve(
         return;
     };
     connection.allow(crate::roundtrip::ROUND_TRIP_DEADLINE);
-    let response = match request {
-        Err(reason) => Reply::Refused { reason },
+    let phone = SecretPhone {
+        registry,
+        device,
+        connection,
+        until: Instant::now() + budget,
+    };
+    let result = match request {
+        Err(reason) => Err(reason.into()),
         Ok(request) => {
-            // Check before handing even an inspection to the holder. At
-            // commit the holder must check again, after resolving the target.
-            let permission = phone.at_write(|_| Reply::Ready {});
-            if matches!(permission, Reply::Ready {}) {
-                holder.request(&phone, request)
+            // Check before resolving even an inspection. A take-back is
+            // itself a write, with no separate preparation step.
+            let permission = if matches!(request, Request::TakeBack { .. }) {
+                phone.at_write(|_| ())
             } else {
-                permission
-            }
+                phone.authorized(|_| ()).map_err(Failure::from)
+            };
+            permission.and_then(|()| holder.request(&phone, request))
         }
     };
-    let _ = secret::write_reply(stream, &response);
+    let reply = match result {
+        Ok(reply) => reply,
+        Err(Failure::Refused(reason)) => Reply::Refused { reason },
+        Err(Failure::Unconfirmed) => return,
+    };
+    let _ = secret::write_reply(stream, &reply);
 }
 
 fn receive(stream: &mut impl Read, until: Instant) -> Option<Result<Request, Refusal>> {

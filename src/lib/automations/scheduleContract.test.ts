@@ -284,6 +284,8 @@ it("names a chat-runtime run's conversation state and a sleeping or stopped run"
 	for (const [errorCode, key] of [
 		["schedule_runtime_sleeping", "automations.asleep"],
 		["schedule_runtime_stopped", "automations.stopped"],
+		// Named for a prompt that waits; a run reads it as before.
+		["schedule_runtime_repair_required", "automations.runtimeUnavailable"],
 	]) {
 		expect(
 			occurrenceStatus(
@@ -424,6 +426,18 @@ describe("a schedule that sends its prompt to an agent that exists (#3508)", () 
 		expect(said({ ...waits, runtime: asleep })).toBe(
 			text("automations.agentPrompt.waits.asleep"),
 		);
+		// Only a prompt has these: its agent sleeps on at a usage limit, or its
+		// start failed, on its own login or on something else.
+		const parked = { ...asleep, errorCode: "schedule_runtime_repair_required" };
+		for (const [runtime, reason] of [
+			[{ ...asleep, limitResetsAtMs: 9 }, "loginAtLimit"],
+			[{ ...asleep, limitResetsAtMs: "soon" }, "asleep"],
+			[parked, "couldNotStart"],
+			[{ ...parked, signedOut: true }, "signedOut"],
+		] as const)
+			expect(said({ ...waits, runtime })).toBe(
+				text(`automations.agentPrompt.waits.${reason}`),
+			);
 		// An agent at rest whose prompt the next tick hands over.
 		expect(said(chat({ activity: "waiting", attention: "none" }))).toBe(
 			t("automations.agentPrompt.waiting"),

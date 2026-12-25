@@ -11,6 +11,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
 import { useAccountServersOffer } from "@/components/agents/useAccountServersOffer";
 import { useAccountServersLeft } from "@/lib/agents/accountServersLeft";
+import { accountOfLoginId } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
 import type { AccountServer } from "@/lib/ipc/dureAccountServers";
 
@@ -67,7 +68,7 @@ function Menu({ current = "work", enabled = true, open = true }) {
 			agentId="a"
 			provider="codex"
 			accounts={accounts}
-			currentAccount={accounts.find(({ id }) => id === current)}
+			currentAccount={accountOfLoginId(accounts, current)}
 			followsGlobal={false}
 			accountBusy={false}
 			disabled={false}
@@ -118,6 +119,16 @@ it("says folded which servers stay, and a switch nobody touched it for copies no
 	await waitFor(() => expect(switched).toHaveBeenCalledWith("personal"));
 	expect(copy).not.toHaveBeenCalled();
 	expect(useAccountServersLeft.getState().byAgent.a).toBeUndefined();
+});
+
+it("offers the servers of an account whose login goes by its folder's name under that account (#3930)", async () => {
+	render(<Menu current="codex-work" />);
+	await click(await stays());
+	await click(item(/config\.toml/));
+	expect(openPath).toHaveBeenCalledWith("/accounts/codex-work/config.toml");
+	expect(list).toHaveBeenCalledWith(
+		expect.objectContaining({ from: "codex-work" }),
+	);
 });
 
 it("ticks nothing by itself, and says what a server runs and where it holds values", async () => {

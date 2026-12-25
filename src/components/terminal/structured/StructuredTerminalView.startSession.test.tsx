@@ -4,10 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "@/lib/i18n";
 import { TERMINAL_CONNECTION_FAILURE_MESSAGE_ID } from "@/lib/terminal/state/terminalFailurePresentation";
 import type { TerminalAttachRecovery } from "@/lib/terminal/terminalAttachRecovery";
-import { remoteHmuxManagedBinding } from "@/lib/terminal/terminalBinding";
+import {
+	hmuxManagedBinding,
+	remoteHmuxManagedBinding,
+} from "@/lib/terminal/terminalBinding";
 import { stopFenceFixture } from "@/test/agentFixtures";
 import { StructuredTerminalView } from "./StructuredTerminalView";
 import {
+	attachReceipt,
 	deliverViewportFrame,
 	installAttachMock,
 	mocks,
@@ -145,6 +149,60 @@ function pressReconnect(view: ReturnType<typeof renderTerminalView>) {
 		view.getByRole("button", { name: t("terminal.recovery.reconnect") }),
 	);
 }
+
+describe("Start fresh of a local pane whose session was never created", () => {
+	it("shows the started session alone, without the earlier failure", async () => {
+		let records: (record: ArrayBuffer) => void = () => {};
+		mocks.attach
+			.mockRejectedValueOnce({
+				code: "session_not_found",
+				message: "session was not found",
+				retryDirective: "never",
+			})
+			.mockImplementation(async (request) => {
+				records = request.onRecord;
+				return attachReceipt();
+			});
+		const recovery = paneRecovery();
+		const local = (stopFence?: ReturnType<typeof stopFenceFixture>) =>
+			hmuxManagedBinding(
+				"agent-session",
+				"agent-workspace",
+				undefined,
+				undefined,
+				stopFence,
+			);
+		const view = renderTerminalView({
+			sessionId: "agent-session",
+			binding: local(),
+			attachRecovery: recovery,
+		});
+		fireEvent.click(
+			await view.findByRole("button", {
+				name: t("agents.conversation.startFresh"),
+			}),
+		);
+		await waitFor(() => expect(recovery.resume).toHaveBeenCalledOnce());
+		expect(view.queryByText(t("common.restarting"))).not.toBeNull();
+
+		// The start keeps the session's ID and gives it its first generation.
+		view.rerender(
+			<StructuredTerminalView
+				sessionId="agent-session"
+				surfaceId="pane-a"
+				binding={local(stopFenceFixture())}
+				attachRecovery={recovery}
+			/>,
+		);
+		await waitFor(() => expect(mocks.attach).toHaveBeenCalledTimes(2));
+		await deliverViewportFrame(records, { texts: ["claude ready"] });
+
+		await waitFor(() =>
+			expect(visibleTerminalText(view.container)).toContain("claude ready"),
+		);
+		expect(view.queryByText(t("common.restarting"))).toBeNull();
+	});
+});
 
 describe("Reconnect of a pane whose session was never created", () => {
 	beforeEach(() => {

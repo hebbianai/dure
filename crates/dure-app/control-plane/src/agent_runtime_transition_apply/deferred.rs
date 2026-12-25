@@ -442,8 +442,10 @@ pub(crate) async fn wake_for_queued_input(
 /// while it ran is woken: an Agent that was ended stays its person's to start
 /// (#3249), and nothing is asked of one that runs, is changing runtime or
 /// needs repair. One whose provider takes no typed prompt before its first
-/// turn sleeps on, since it would be started for nothing. An Agent another
-/// operation holds is left to it: the schedule asks again at its next tick.
+/// turn sleeps on, since it would be started for nothing, and so does one
+/// whose login is at its usage limit, until that limit resets or account
+/// recovery may move it ([`scheduled_wake`]). An Agent another operation
+/// holds is left to it: the schedule asks again at its next tick.
 pub(crate) async fn wake_for_scheduled_prompt(
     state: &ServiceState,
     agent_id: &AgentIdV1,
@@ -461,16 +463,9 @@ pub(crate) async fn wake_for_scheduled_prompt(
     else {
         return Ok(());
     };
-    let in_a_terminal = matches!(
-        transition.intent.source_authority,
-        AgentRuntimeBindingAuthorityV1::NativeCli { .. }
-    );
-    let prompted_at_start = crate::interaction_wake::reaches_a_fresh_process(
-        transition.intent.target_provider_id().as_str(),
-    );
-    if !transition.is_dormant() || !in_a_terminal || !prompted_at_start {
+    let ScheduledWake::Wakes = scheduled_wake(state, &transition).await else {
         return Ok(());
-    }
+    };
     let woken = wake_once(
         state,
         &transition,
@@ -481,6 +476,59 @@ pub(crate) async fn wake_for_scheduled_prompt(
     let start = || drive_locked(state, woken, Some(AgentStartCauseV1::Schedule));
     drive_outcome(crate::boxed_operation(start).await?)?;
     Ok(())
+}
+
+/// What a schedule's prompt does with an Agent whose runtime is changing.
+pub(crate) enum ScheduledWake {
+    /// It wakes the Agent now.
+    Wakes,
+    /// It wakes the Agent once the usage limit of its login has reset, at
+    /// this time.
+    WaitsUntil(i64),
+    /// It leaves the Agent to whoever wakes or repairs it.
+    Never,
+}
+
+/// What a schedule's prompt does with the Agent in `transition`. It wakes
+/// one that hibernated while it ran in a terminal, on a provider that takes
+/// a typed prompt before its first turn. One whose login this host's latest
+/// usage reading found used up sleeps on until that window resets (#4000):
+/// started now, its turn would only stop at the limit. Each tick of the
+/// schedule reads the limit again. Where account recovery would move the
+/// Agent to another login at that limit, it is woken all the same: only
+/// recovery ranks the logins, and it takes the Agent from the limit its turn
+/// stops at. A clock, a reading or a policy that cannot be read holds
+/// nothing.
+pub(crate) async fn scheduled_wake(
+    state: &ServiceState,
+    transition: &AgentRuntimeTransitionRecordV1,
+) -> ScheduledWake {
+    let intent = &transition.intent;
+    let provider_id = intent.target_provider_id();
+    let in_a_terminal = matches!(
+        intent.source_authority,
+        AgentRuntimeBindingAuthorityV1::NativeCli { .. }
+    );
+    let prompted_at_start = crate::interaction_wake::reaches_a_fresh_process(provider_id.as_str());
+    if !transition.is_dormant() || !in_a_terminal || !prompted_at_start {
+        return ScheduledWake::Never;
+    }
+    let Ok(now) = now_ms() else {
+        return ScheduledWake::Wakes;
+    };
+    let launch = intent.effective_launch_selection();
+    let model = launch.model.as_ref().map(|model| model.as_str());
+    let login = &intent.target_execution_profile;
+    let logins = &state.credential_profiles;
+    let reset = logins.observe_launch_limit_reset(provider_id, login, model, now);
+    let Some(resets_at_ms) = reset.await else {
+        return ScheduledWake::Wakes;
+    };
+    let agent_id = &intent.source.agent_id;
+    match crate::agent_recovery::moves_at_a_limit(state, agent_id, provider_id, now).await {
+        Some(false) => ScheduledWake::WaitsUntil(resets_at_ms),
+        _ => ScheduledWake::Wakes,
+    }
 }
 
 /// Records in `asleep`'s journal the wake `cause` asks for, and answers the

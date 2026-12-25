@@ -349,9 +349,18 @@ async fn continue_after_reset_only(state: &ServiceState, key: &str) {
 /// What the app's Codex usage check last recorded for account A: its
 /// five-hour window full until `resets_at_ms`, its weekly window not.
 pub(super) fn record_full_window(state: &ServiceState, resets_at_ms: i64) {
+    record_full_window_for(state, Some("account-a"), resets_at_ms);
+}
+
+/// The same reading for any login: the person's own without a credential.
+pub(in crate::workflow_tests) fn record_full_window_for(
+    state: &ServiceState,
+    credential_id: Option<&str>,
+    resets_at_ms: i64,
+) {
     let now_s = now_ms().unwrap() / 1000;
     let snapshots = serde_json::json!({"schemaVersion": 1, "snapshots": [{
-        "credentialId": "account-a", "capturedAt": now_s - 5, "attemptedAt": now_s - 5,
+        "credentialId": credential_id, "capturedAt": now_s - 5, "attemptedAt": now_s - 5,
         "error": null, "rateLimits": [{"limitId": "codex",
             "usedPercent": 100.0, "resetsAt": resets_at_ms / 1000,
             "usedPercentWeekly": 40.0, "weeklyResetsAt": now_s + 3 * 24 * 60 * 60}]}]});
@@ -892,6 +901,103 @@ async fn native_sign_in_gate_switches_account_and_continues_uses_real_hmux() {
     agent_runtime_close_apply::apply(
         &state,
         "close-native-sign-in-fixture",
+        agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+            schema_version: 1,
+            agent_id,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// Claude names no limit while its own limit dialog is open, nor when only
+/// a subagent's turn failed; here the provider waits at a dialog and its
+/// Host types nothing. This host's reading of the account says it is used
+/// up all the same, so a person's switch goes at once past the dialog, as at
+/// a typed limit: the real stop ends the session unfenced, the chosen
+/// account resumes the conversation, and the new session goes on with the
+/// turn (#2662).
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
+async fn native_account_switch_at_a_used_up_account_goes_past_its_dialog_uses_real_hmux() {
+    let NativeRecovery {
+        hmux,
+        state,
+        agent_id,
+        source,
+        accounts,
+        prompts,
+    } = native_recovery("used-up-dialog").await;
+    let body = agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+        schema_version: 1,
+        agent_id: agent_id.clone(),
+        target_interaction_profile: AgentInteractionProfileV1::NativeCli,
+        expected_source_revision: Some(1),
+        expected_operation_id: None,
+        expected_journal_revision: None,
+        source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        only_if_ended: false,
+        share_conversations: false,
+        target_execution_profile: Some(accounts[1].execution_profile()),
+        target_launch_selection: None,
+        target_provider_id: None,
+    };
+    state_reporter::report(
+        &hmux,
+        &source,
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::InputRequired,
+        false,
+    );
+    // Without a reading that says the account is used up, the dialog is a
+    // person's to answer.
+    let error = agent_runtime_transition_apply::apply(&state, "dialog-switch", body.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "agent_runtime_source_busy", "{error:?}");
+    assert_eq!(hmux.requests().len(), 1);
+
+    record_full_window(&state, now_ms().unwrap() + 3 * 60 * 60 * 1000);
+    let original = hmux.session(&source);
+    let receipt = agent_runtime_transition_apply::apply(&state, "used-up-switch", body)
+        .await
+        .unwrap();
+    let projection = serde_json::to_value(&receipt).unwrap();
+    assert_eq!(projection["selectionRevision"], 2, "{projection}");
+    assert_eq!(projection["providerConversationRef"], CONVERSATION);
+    assert_eq!(
+        projection["continuesTurnStoppedBy"], "usage_limit",
+        "{projection}"
+    );
+    let selection = state
+        .store
+        .agent_runtime_selection(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(selection.execution_profile, accounts[1].execution_profile());
+    let requests = hmux.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[1].provider_conversation_ref.as_deref(),
+        Some(CONVERSATION),
+        "the chosen account resumes the same conversation"
+    );
+    RealHmux::assert_exited(&original).await;
+    let told = prompts.requests();
+    assert_eq!(told.len(), 1);
+    assert_ne!(told[0].session, source);
+    assert!(
+        told[0].handoff.ends_with(&format!(
+            "as requested; continue where you left off. {}",
+            agent_recovery::ACCOUNT_MOVE_ENDED
+        )),
+        "{}",
+        told[0].handoff
+    );
+    agent_runtime_close_apply::apply(
+        &state,
+        "close-used-up-dialog-fixture",
         agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
             schema_version: 1,
             agent_id,

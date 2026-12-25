@@ -5,6 +5,7 @@
 // selector stays its own useStore subscription so rerender semantics match
 // the previous inline wiring exactly.
 import { useConversationTitle } from "@/components/agents/chat/useConversationTitle";
+import { agentLoginAccount } from "@/lib/agents/agentAccountChoices";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { conversationActivityAt, conversationPrompt } from "@/lib/agents/chat/conversationPresentationState";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
@@ -21,7 +22,13 @@ export function useSpaceMenuAccountsState(agentId: string | undefined) {
   const assigned = useStore((s) => {
     if (!agentId) return undefined;
     const agent = s.agents.find((candidate) => candidate.id === agentId);
-    return agent ? (agentCredentialReferenceId(agent) ?? null) : null;
+    if (!agent) return null;
+    const project = s.projects.find(({ id }) => id === agent.projectId);
+    return (
+      agentLoginAccount(agent, project, s.accounts)?.id ??
+      agentCredentialReferenceId(agent) ??
+      null
+    );
   });
   return { accounts, activeAccounts, assigned };
 }

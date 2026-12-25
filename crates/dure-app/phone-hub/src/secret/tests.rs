@@ -26,13 +26,14 @@ fn refused(reason: Refusal) -> Reply {
 }
 
 impl LocalSecrets for Holder {
-    fn request(&self, phone: &SecretPhone<'_>, request: Request) -> Reply {
-        let mut state = self.state.lock().unwrap();
+    fn request(&self, phone: &SecretPhone<'_>, request: Request) -> super::Outcome {
         if let Some((ready, wait)) = self.before_write.lock().unwrap().take() {
             ready.send(()).unwrap();
             wait.recv_timeout(Duration::from_secs(5)).unwrap();
         }
-        phone.at_write(|origin| match request {
+        phone.at_write(|origin| {
+            let mut state = self.state.lock().unwrap();
+            match request {
             Request::Inspect { conversation, agent_id, seq } if conversation == "direct" && agent_id == "local" => {
                 let card = match seq {
                     None => Preview::Offer {},
@@ -73,6 +74,7 @@ impl LocalSecrets for Holder {
                 accepted
             }
             _ => refused(Refusal::TargetUnavailable),
+            }
         })
     }
 }
@@ -222,7 +224,7 @@ fn backend_time_and_capacity_decide_send_first() {
 }
 
 #[test]
-fn both_writes_recheck_pairing_and_consent_inside_the_holder_lock() {
+fn both_writes_recheck_pairing_and_consent_before_the_holder_lock() {
     for revoke in [false, true] {
         for taking in [false, true] {
             let (hub, holder) = start();
@@ -273,4 +275,95 @@ fn a_short_or_late_body_ends_without_a_request_or_an_answer() {
         )
         .is_none()
     );
+}
+
+/// The real registry writer, held after the greeting. Short deadlines for
+/// the two expiry cases keep the test independent of the socket sweeper.
+enum Contention {
+    Brief,
+    Before,
+    After,
+    Removal,
+}
+
+impl LocalSecrets for Contention {
+    fn request(&self, phone: &SecretPhone<'_>, request: Request) -> Outcome {
+        let Request::Give(_, value) = request else {
+            panic!("expected a give")
+        };
+        let phone = SecretPhone {
+            until: if matches!(self, Self::Before | Self::After) {
+                Instant::now() + Duration::from_millis(60)
+            } else {
+                phone.until
+            },
+            ..*phone
+        };
+        if !matches!(self, Self::Before) {
+            phone.authorized(|_| ())?
+        }
+        let busy = phone.registry.writer().unwrap();
+        let install = || {
+            phone.at_write(move |_| {
+                drop(value);
+                Reply::Accepted {
+                    submission_id: "one".into(),
+                    conversation: "direct".into(),
+                    seq: 9,
+                }
+            })
+        };
+        match self {
+            Self::Before => {
+                phone.authorized(|_| ())?;
+                panic!("a busy registry admitted the preparation")
+            }
+            Self::After => install(),
+            Self::Brief | Self::Removal => std::thread::scope(|scope| {
+                let removing = matches!(self, Self::Removal).then(|| {
+                    scope.spawn(|| {
+                        assert!(
+                            phone
+                                .registry
+                                .revoke(&phone.device.device_id)
+                                .unwrap()
+                                .is_some()
+                        );
+                    })
+                });
+                scope.spawn(move || {
+                    std::thread::sleep(Duration::from_millis(200));
+                    drop(busy);
+                });
+                let outcome = install();
+                if let Some(removing) = removing {
+                    removing.join().unwrap();
+                }
+                outcome
+            }),
+        }
+    }
+}
+
+#[test]
+fn a_brief_registry_write_finishes_before_a_give_and_removal_still_takes_priority() {
+    let run = |mode: Contention| {
+        let hub = TestHub::start(|s| s.serving_local_secrets(Arc::new(mode)));
+        send(ready(&hub), Header::Give(give()))
+    };
+    assert!(matches!(run(Contention::Brief), Reply::Accepted { .. }));
+    assert!(run(Contention::Removal) == refused(Refusal::PermissionRequired));
+}
+
+#[test]
+fn a_registry_deadline_before_preparation_refuses_but_during_installation_leaves_no_receipt() {
+    let hub = TestHub::start(|s| s.serving_local_secrets(Arc::new(Contention::Before)));
+    assert!(send(ready(&hub), Header::Give(give())) == refused(Refusal::TargetUnavailable));
+    let hub = TestHub::start(|s| s.serving_local_secrets(Arc::new(Contention::After)));
+    let mut stream = ready(&hub);
+    Outgoing::new(&Header::Give(give()), &[b'x'; 29])
+        .unwrap()
+        .send(&mut stream)
+        .unwrap();
+    assert!(secret::read_reply(&mut stream).is_err());
 }

@@ -1,4 +1,5 @@
 import { nanoid } from "nanoid";
+import { agentLoginAccount } from "@/lib/agents/agentAccountChoices";
 import { conversationHistoryCredentialProfile } from "@/lib/agents/agentConversationHistory";
 import {
 	agentCredentialReferenceId,
@@ -24,6 +25,7 @@ import {
 	sshExecOnce,
 	sshListConversations,
 } from "@/lib/ipc";
+import { startManagedAgentFirstSession } from "@/lib/sessions/launch/managedAgentFirstStart";
 import { ensureProviderLaunchDefaultsProjection } from "@/lib/settings/providerLaunchDefaults";
 import { sshAgentLaunchFeatures } from "@/lib/settings/providerLaunchFeatures";
 import { useStore } from "@/store";
@@ -57,10 +59,7 @@ export async function forkAgent(
 		throw new ProviderCredentialUnsupportedError(provider);
 	}
 	const inheritedAccount = inheritedCredentialId
-		? st.accounts.find(
-				(account) =>
-					account.id === inheritedCredentialId && account.provider === provider,
-			)
+		? agentLoginAccount(src, project, st.accounts)
 		: undefined;
 	if (inheritedCredentialId && !inheritedAccount) {
 		throw new Error(
@@ -230,6 +229,7 @@ export async function forkAgent(
 			provider === src.provider ? (inheritedCredentialId ?? null) : undefined,
 		credentialId: inheritedCredentialId,
 		conversationId,
+		...(pendingCmd ? { forkedFromConversationId: sourceConversationId } : {}),
 		...sshAgentLaunchFeatures(project, provider, useStore.getState()),
 	};
 	const registered = await registerAgentDurably(agent, project);
@@ -239,5 +239,14 @@ export async function forkAgent(
 			[registered.id]: state.agentActivity[registered.id] ?? "connecting",
 		},
 	}));
-	return registered;
+	// A pane only attaches, so the fork's session is created here, for every
+	// surface that forks. When the start fails the fork stays, with its worktree
+	// and first command, and its pane offers the start again.
+	await startManagedAgentFirstSession(registered.id).catch((cause) => {
+		console.warn("[fork] the fork's session did not start", cause);
+	});
+	return (
+		useStore.getState().agents.find((agent) => agent.id === registered.id) ??
+		registered
+	);
 }

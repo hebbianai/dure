@@ -504,19 +504,23 @@ pub(super) async fn load_or_admit_with_activation(
                 // turn, and its turn continues on the new account even beside
                 // work it left or unsent input, which its stop ends. A wakeup
                 // it had set may be lost; the new session is told
-                // (`successor_prompt`). The founder's rule (#2662).
+                // (`successor_prompt`). The founder's rule (#2662). Where
+                // nothing typed the limit, the login's reading can say so.
                 // A change asked to wait for rest ends no work: one that
-                // stays on its account waits here too (#3902). The stop
-                // decides this again from the journal, by `moves_account`.
+                // stays on its account waits here too, whatever says the
+                // limit (#3902). The stop decides this again from the
+                // journal, by `moves_account`.
                 let stays_on_account = target_provider.is_none()
                     && source.execution_profile.reference_id()
                         == target_execution_profile.reference_id();
+                let goes_over_now =
+                    !activation.defers_target() && !(at_rest.never_ends_work() && stays_on_account);
                 let at_limit = super::native::limit_change_goes_over(
                     &body.source_stop_policy,
-                    !activation.defers_target() && !(at_rest.never_ends_work() && stays_on_account),
+                    goes_over_now,
                     &inspection,
                 );
-                let goes_at_limit = at_limit.is_some();
+                let mut goes_at_limit = at_limit.is_some();
                 stopped_turn = inspection.settled_turn_failure().or(at_limit);
                 // A restart that explicitly accepts stopping background work
                 // still requires the foreground turn to be over with no open
@@ -558,19 +562,28 @@ pub(super) async fn load_or_admit_with_activation(
                     } else {
                         None
                     };
-                    match scheduled {
-                        Some((_, prompts)) => pending_scheduled_prompts = Some(prompts),
-                        None => {
-                            busy = Some(
-                                source_busy_refusal(
-                                    state,
-                                    &source,
-                                    &inspection,
-                                    provider_conversation_ref.as_option(),
-                                )
-                                .await,
-                            );
-                        }
+                    if let Some((_, prompts)) = scheduled {
+                        pending_scheduled_prompts = Some(prompts);
+                    } else if let Some(limit) = super::native::limit_read_goes_over(
+                        state,
+                        &body.source_stop_policy,
+                        goes_over_now,
+                        &source,
+                    )
+                    .await
+                    {
+                        goes_at_limit = true;
+                        stopped_turn = Some(limit);
+                    } else {
+                        busy = Some(
+                            source_busy_refusal(
+                                state,
+                                &source,
+                                &inspection,
+                                provider_conversation_ref.as_option(),
+                            )
+                            .await,
+                        );
                     }
                 } else if at_rest.never_ends_work()
                     && !goes_at_limit

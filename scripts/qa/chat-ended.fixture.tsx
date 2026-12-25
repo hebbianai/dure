@@ -3,8 +3,10 @@
 // Send; `starting` once the backend took the message and starts the Chat;
 // `refused` once the backend refused it, as for a Chat its person stopped;
 // `waits` a queued message that waits on a Resume; `unread` a message whose
-// provider ended before reading it, waiting again (#3633), and `given` the
-// same Chat once it ran that message. `-narrow` draws it in a narrow pane.
+// provider ended before reading it, waiting again (#3633), `given` the same
+// Chat once it ran that message, and `told` a Chat whose provider Dure only
+// lost, once it ran Dure's notice of the cut, which holds the message.
+// `-narrow` draws it in a narrow pane.
 // The session is a fixture: nothing runs behind it.
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -106,7 +108,24 @@ const given = [
 		"qa-message-queued",
 	),
 ];
-const givenAgain = scene === "unread" || scene === "given";
+// Dure only lost the provider, in a turn that held nothing but the message:
+// no exit row, and the copy that runs is Dure's notice of the cut, which
+// holds the message. Those words are the agent's.
+const told = [
+	...unread.filter((_, at) => at !== 2),
+	...given.slice(unread.length, unread.length + 3),
+	row(
+		12,
+		{
+			type: "message",
+			role: "user",
+			markdown: `Your last turn was cut off before it finished: Dure restarted this conversation's runtime. Nothing shows that you began on the message that started it, so here it is again:\n\n${UNREAD}\n\nIf you had begun on it, check what already happened before you repeat a step that changes something.`,
+		},
+		"qa-message-queued",
+	),
+	...given.slice(-2),
+];
+const givenAgain = scene === "unread" || scene === "given" || scene === "told";
 const waits = scene === "waits" || scene === "unread";
 const base = qaChatSessionView({
 	identity,
@@ -117,7 +136,9 @@ const base = qaChatSessionView({
 				? [...talk, ...unread]
 				: scene === "given"
 					? [...talk, ...given]
-					: [...talk, exit],
+					: scene === "told"
+						? [...talk, ...told]
+						: [...talk, exit],
 });
 
 function EndedChat() {

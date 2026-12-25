@@ -27,12 +27,18 @@ export interface InputShownOnce {
  * where they wait and then run, also once they left the queue and only its
  * state row remains. So the first notice leaves the page, and so do the start
  * and the message of the turn that was cut: of that turn only its failure row
- * shows, below the row of the session's exit. What else the turn held stays.
+ * shows, below the row of the session's exit. A provider that came back may
+ * say again that the turn ended, as stopped: that row leaves too, for nobody
+ * stopped it. What else the turn held stays.
  *
  * Dure queues that message as the turn fails, so only a copy queued after
  * the failure counts: an older backend's earlier retry under the same ID is
- * given by no reader. And a message its person took back out of the queue
- * shows nowhere else. Either way the cut turn stays as it was. */
+ * given by no reader. And a copy that left the queue unsent, taken back by
+ * its person or dropped, shows nowhere else. Either way the cut turn stays as
+ * it was.
+ *
+ * The phone hub leaves the same rows out (`dure_app::input_shown_once`), held
+ * with this rule to `crates/dure-app/testdata/input-shown-once-v1.json`. */
 export function showInputOnce(
 	rows: readonly AgentTimelineRowV1[],
 	queued: readonly { clientMessageId: string }[],
@@ -79,7 +85,8 @@ export function showInputOnce(
 			);
 		return !(
 			given.has(clientMessageId) &&
-			((body.type === "lifecycle" && body.state === "turn_started") ||
+			((body.type === "lifecycle" &&
+				(body.state === "turn_started" || body.state === "turn_canceled")) ||
 				(body.type === "message" && body.role === "user"))
 		);
 	};

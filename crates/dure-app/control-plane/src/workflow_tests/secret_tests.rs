@@ -25,7 +25,6 @@ const NOW_MS: i64 = 1_800_000_000_000;
 fn computer(state: &ServiceState) {
     *state.phone_hub.secrets.test() = personal_secret::TestComputer {
         now_ms: Some(NOW_MS),
-        pause_give: None,
         roots: HashMap::from([
             (LEAD.to_string(), made_up(100).0),
             (OTHER.to_string(), made_up(500).0),
@@ -38,6 +37,7 @@ fn computer(state: &ServiceState) {
             (600, 500),
             (500, 1),
         ])),
+        ..Default::default()
     };
 }
 
@@ -1211,3 +1211,5 @@ async fn secret_alert_reply_is_refused_without_writing_its_words() {
 }
 
 mod offers;
+mod phones;
+mod until;

@@ -295,29 +295,82 @@ describe("a name that Runs in several projects share", () => {
     expect(refused).toContain("  worker\tweb\tunmanaged\n    dure send agent-web\n");
   });
 
-  it("lists the Agent that runs now first when more Runs share the name than it reads", async () => {
-    // A lane restarted under one name: agent-lane runs now; eight older Runs
-    // closed, and the oldest, whose launch failed, is past what the CLI reads.
-    const older = Array.from({ length: 8 }, (_, i) => `agent-lane-old-${i}`);
+  it("selects the Agent that runs now however many earlier Runs share its name, reading 8 at a time", async () => {
+    const older = Array.from({ length: 20 }, (_, i) => `agent-lane-old-${i}`);
     const f = headless({
       agents: { "agent-lane": terminal("lane"), ...Object.fromEntries(older.map((id) => [id, { state: "closed" }])) },
-      runs: [runOf({ agentId: "agent-lane", name: "lane", createdAtMs: 20, updatedAtMs: 20 }),
-        ...older.map((agentId, i) => runOf({ agentId, name: "lane", createdAtMs: i, updatedAtMs: i,
-          ...(i === 0 ? { launchState: "failed" } : {}) }))],
-      projects: { qa: "checks" },
+      runs: ["agent-lane", ...older].map((agentId) => runOf({ agentId, name: "lane" })),
     });
-    const { refusal: refused, sendExactSession } = await unlisted("lane", [], f);
-    expect(refused.split("\n")).toEqual([
-      "9 Runs match lane. Retry with one of them:",
-      "  lane\tchecks\tstable", "    dure send agent-lane",
-      "  lane\tqa\tnot_inspected", "    dure send agent-lane-old-0",
-      ...older.slice(1).flatMap((id) => ["  lane\tchecks\tclosed:stopped", `    dure send ${id}`]),
-      "Nothing was sent.",
-    ]);
-    const inspected = f.requests.filter((request) => request.operation === "agent_runtime.projection.inspect")
-      .map((request) => request.body.agentId);
-    expect(inspected.sort()).toEqual(["agent-lane", ...older.slice(1)].sort());
+    let reading = 0;
+    let most = 0;
+    const { requestBackend } = f;
+    f.requestBackend = async (profile, request) => {
+      const inspects = request.operation === "agent_runtime.projection.inspect";
+      if (inspects) most = Math.max(most, reading += 1);
+      await new Promise((resolve) => setImmediate(resolve));
+      if (inspects) reading -= 1;
+      return requestBackend(profile, request);
+    };
+    const { agent, sendExactSession } = await unlisted("lane", [], f);
+    expect(agent.id).toBe("agent-lane");
+    expect(sendExactSession).toHaveBeenCalledTimes(1);
+    expect(most).toBe(8);
+  });
+
+  // agent-term was moved to another account, so its Session is not the one its
+  // Run started; the others' programs ended while their views stay `stable`.
+  const moved = (options = {}) => headless({ agents: { "agent-term": { ...terminal("term"), sessionId: "runtime-native-moved" },
+    "agent-old": terminal("old"), "agent-older": terminal("older") },
+  runs: ["agent-old", "agent-older"].map((agentId) => runOf({ agentId, name: "worker" })),
+  gone: ["session-old", "session-older"], ...options });
+
+  it.each(["worker", "qa-app/worker"])("selects the Agent whose Session is alive over ended ones the backend still binds, by %s", async (target) => {
+    const f = moved({ projects: { qa: "qa-app" } });
+    const { agent, sendExactSession } = await unlisted(target, [], f);
+    expect(agent.id).toBe("agent-term");
+    expect(sendExactSession).toHaveBeenCalledWith("runtime-native-moved", "hello", expect.anything());
+    expect(f.operations().filter((operation) => operation === "sessions.list")).toHaveLength(1);
+  });
+
+  it.each([["its Host takes no connection", (rows) => rows.map((row) => ({ ...row, ...(row.session_id === "runtime-native-moved" ? {} : { health: "stale_transport" }) }))],
+    ["it is no longer listed", (rows) => rows.filter((row) => row.session_id === "runtime-native-moved")]])(
+    "selects the Agent shown running over one of whose Session %s", async (_case, answer) => {
+      const f = moved({ gone: [], answers: { "sessions.list": ({ body: { prioritized } }) => ({ schemaVersion: 1, complete: true,
+        sessions: answer(prioritized.map(({ sessionId, workspaceId }) => sessionRow(sessionId, workspaceId))) }) } });
+      expect((await unlisted("worker", [], f)).agent.id).toBe("agent-term");
+    });
+
+  it("names only the Agents that run when several do", async () => {
+    const { refusal: refused, sendExactSession } = await unlisted("worker", [], moved({ gone: ["session-older"] }));
+    expect(refused.split("\n")).toEqual(["2 Runs match worker. Retry with one of them:",
+      "  worker\tqa\tstable", "    dure send agent-old", "  worker\tqa\tstable", "    dure send agent-term", "Nothing was sent."]);
     expect(sendExactSession).not.toHaveBeenCalled();
+  });
+
+  it("says how each stands when none runs", async () => {
+    const { refusal: refused } = await unlisted("worker", [],
+      moved({ gone: ["session-old", "session-older", "runtime-native-moved"] }));
+    expect(refused).toContain("3 Runs match worker.");
+    expect(refused.match(/\texited\n/g)).toHaveLength(3);
+  });
+
+  it.each([
+    ["the Sessions can't be listed", refusal("hmux_session_query_failed")],
+    ["a Host did not answer in time", ({ body: { prioritized } }) => ({ schemaVersion: 1, complete: true,
+      sessions: prioritized.map(({ sessionId, workspaceId }) => ({ ...sessionRow(sessionId, workspaceId), health: "unprobed" })) })],
+  ])("counts every one as running while %s", async (_case, answer) => {
+    const { refusal: refused, sendExactSession } = await unlisted("worker", [], moved({ answers: { "sessions.list": answer } }));
+    expect(refused).toContain("3 Runs match worker.");
+    expect(sendExactSession).not.toHaveBeenCalled();
+  });
+
+  it("leaves out a change that did not start its provider, and keeps a dormant Agent", async () => {
+    const parked = (state) => moved({ answers: { "agent_runtime.projection.inspect": ({ body: { agentId } }) =>
+      agentId !== "agent-old" ? runtimeOf(agentId, agentId === "agent-term" ? terminal("term") : { state: "closed" })
+        : state === "dormant" ? runtimeOf(agentId, { ...terminal("old"), state })
+          : { ...runtimeOf(agentId, { ...terminal("old"), state: "dormant" }), stage: "repair_required", deferredTarget: undefined } } });
+    expect((await unlisted("worker", [], parked("repair_required"))).agent.id).toBe("agent-term");
+    expect((await unlisted("worker", [], parked("dormant"))).refusal).toContain("2 Runs match worker.");
   });
 
   it("selects none of them while one of their runtimes cannot be read", async () => {
@@ -418,30 +471,23 @@ describe("project/name, by the name the backend's project records give the proje
     expect(inspected.sort()).toEqual(["agent-old", "agent-term", "agent-web", "agent-web"]);
   });
 
-  it("selects none when more Runs share the name than it reads, and lists those that may be in the project", async () => {
-    // agent-term started in qa and moved to web, beside agent-web; 7 closed
-    // Runs started in qa before them, and the oldest is past what the CLI reads.
-    const closed = Array.from({ length: 7 }, (_, i) => `agent-closed-${i}`);
+  it("reads which project each of more than 8 Runs of the name is in now", async () => {
+    // agent-term started in qa and moved to web, beside agent-web; 9 closed Runs started in qa.
+    const closed = Array.from({ length: 9 }, (_, i) => `agent-closed-${i}`);
     const f = twoProjects({ agents: { "agent-term": terminal("term", "web"),
       ...Object.fromEntries(closed.map((id) => [id, { state: "closed" }])) },
-    runs: closed.map((agentId) => runOf({ agentId, name: "worker", projectId: "qa", createdAtMs: 0, updatedAtMs: 0 })) });
-    const unread = "  worker\tqa\tnot_inspected\n    dure send agent-closed-6\n";
+    runs: closed.map((agentId) => runOf({ agentId, name: "worker", projectId: "qa" })) });
     const site = await unlisted("site/worker", [], f);
-    expect(site.refusal).toMatch(/^9 Runs are named worker, too many to read which are in project site now\. /);
-    expect(site.refusal).toMatch(/^ {2}worker\t\w+\tstable\n {4}dure send agent-term\n {2}worker\t\w+\tstable\n {4}dure send agent-web\n/m);
-    expect(site.refusal).toContain(unread);
-    expect(site.refusal).not.toContain("dure send agent-closed-0");
+    expect(site.refusal).toMatch(/^2 Runs match site\/worker\. /);
+    expect(site.refusal).toContain("dure send agent-term");
+    expect(site.refusal).toContain("dure send agent-web");
+    expect(site.refusal).not.toContain("agent-closed");
     const checks = await unlisted("checks/worker", [], f);
-    expect(checks.refusal).toMatch(/^9 Runs are named worker, too many to read which are in project checks now\. /);
-    expect(checks.refusal).toContain("  worker\tqa\tclosed:stopped\n    dure send agent-closed-0\n");
-    expect(checks.refusal).toContain(unread);
+    expect(checks.refusal).toMatch(/^9 Runs match checks\/worker\. /);
     expect(checks.refusal).not.toContain("dure send agent-term");
     expect(checks.refusal).not.toContain("dure send agent-web");
     expect(site.sendExactSession).not.toHaveBeenCalled();
     expect(checks.sendExactSession).not.toHaveBeenCalled();
-    const inspected = f.requests.filter((request) => request.operation === "agent_runtime.projection.inspect")
-      .map((request) => request.body.agentId);
-    expect(new Set(inspected)).toEqual(new Set(["agent-term", "agent-web", ...closed.slice(0, 6)]));
   });
 
   it("selects none, listing them, when more Runs share the name than one page holds", async () => {

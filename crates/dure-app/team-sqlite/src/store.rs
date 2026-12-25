@@ -103,8 +103,44 @@ pub struct UsedSecret {
 pub struct SecretOffer {
     pub label: String,
     pub source: String,
+    pub phone_name: Option<String>,
     pub command: Option<String>,
     pub used_at_ms: Option<i64>,
+}
+
+/// What became of a given card's value.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretEnd {
+    Used,
+    TakenBack,
+    TimeUp,
+    Stopped,
+}
+
+impl SecretEnd {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Used => "used",
+            Self::TakenBack => "taken_back",
+            Self::TimeUp => "time_up",
+            Self::Stopped => "stopped",
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretWait {
+    pub deadline_ms: i64,
+    pub end: Option<SecretEnd>,
+    pub ended_at_ms: Option<i64>,
+}
+
+pub struct SecretNotice {
+    pub conversation: ResourceId,
+    pub seq: u64,
+    pub agent: String,
 }
 
 enum Work {
@@ -347,6 +383,86 @@ impl TeamStore {
     pub async fn use_secret(&self, message: ResourceId, at_ms: i64) -> Result<(), StoreError> {
         self.on_connection(move |connection| {
             sql::USE_SECRET.write_one(connection, rusqlite::params![message.as_str(), at_ms])
+        })
+        .await
+    }
+
+    pub async fn secret_wait(
+        &self,
+        conversation: ResourceId,
+        seq: u64,
+    ) -> Result<Option<(SecretWait, i64)>, StoreError> {
+        self.on_connection(move |db| {
+            sql::SECRET_WAIT.one(
+                db,
+                rusqlite::params![conversation.as_str(), row::bound(seq)],
+                |r| Ok((row::decoded(r, "secret_wait")?, r.get(1)?)),
+            )
+        })
+        .await
+    }
+
+    /// Each unreadable record has its own place so recovery can continue.
+    pub async fn waiting_secrets(&self) -> Result<Vec<Option<(ResourceId, i64)>>, StoreError> {
+        self.on_connection(|db| {
+            sql::WAITING_SECRETS.many(db, [], |r| Ok(row::id(r).ok().zip(r.get(1).ok())))
+        })
+        .await
+    }
+
+    /// A stopped wait and its pending notice are the same durable change.
+    pub async fn end_wait(
+        &self,
+        message: ResourceId,
+        how: SecretEnd,
+        at_ms: i64,
+    ) -> Result<bool, StoreError> {
+        self.on_connection(move |db| {
+            sql::END_WAIT
+                .write(
+                    db,
+                    rusqlite::params![
+                        message.as_str(),
+                        how.name(),
+                        at_ms,
+                        how != SecretEnd::Stopped
+                    ],
+                )
+                .map(|changed| changed == 1)
+        })
+        .await
+    }
+
+    pub async fn secret_notices(
+        &self,
+        since: i64,
+        limit: usize,
+    ) -> Result<Vec<SecretNotice>, StoreError> {
+        self.on_connection(move |db| {
+            sql::AGE_ENDS.write(db, [since])?;
+            sql::UNTOLD.many(db, [row::bound(limit)], |r| {
+                Ok(SecretNotice {
+                    conversation: row::token(r, "conversation")?,
+                    seq: row::number(r, "seq")?,
+                    agent: r.get(2)?,
+                })
+            })
+        })
+        .await
+    }
+
+    pub async fn told_secret_end(
+        &self,
+        conversation: ResourceId,
+        seq: u64,
+    ) -> Result<(), StoreError> {
+        self.on_connection(move |db| {
+            sql::SEEN_END
+                .write(
+                    db,
+                    rusqlite::params![conversation.as_str(), row::bound(seq)],
+                )
+                .map(drop)
         })
         .await
     }

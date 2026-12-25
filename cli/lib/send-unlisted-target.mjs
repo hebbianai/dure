@@ -1,3 +1,4 @@
+import { locateAgent } from "./agent-current-session.mjs";
 import { runtimeWakeArgs, wakeAgentRuntime } from "./agent-runtime-command.mjs";
 import { readPastBackendSwitch } from "./backend-admission.mjs";
 import { CAPABILITY_MISSING, backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
@@ -15,8 +16,7 @@ import { isDureBackendProfileIdV1, isDureDomainIdV1 } from "./contracts/protocol
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { ManagedRuntimeRecoveryIncompleteError } from "./managed-runtime-recovery.mjs";
 import {
-  agentProjectName, ambiguousSelectionText, inspectAgentRuntime, liveAgentsInCallerProject,
-  resolveRunAgent, runtimeStateLabel,
+  agentProjectName, ambiguousSelectionText, inspectAgentRuntime, runtimeStateLabel,
 } from "./run-agent-selection.mjs";
 import { refusalLabel } from "./runtime-source-busy.mjs";
 import { hasNoSendBackend, requireSendBackend } from "./send-backend-refusal.mjs";
@@ -27,9 +27,9 @@ import { sessionChatAgent } from "./session-chat-runtime.mjs";
 // `dure send` to a target the app's Agent list does not name: any target on a
 // backend that runs without the app, or an Agent the app does not list. The
 // backend's own records say what the target is, by the rules the app's list
-// follows (resolveRunAgent):
+// follows (locateAgent):
 // - a Run name, project/name, Agent ID or Run operation ID names that Agent.
-//   A name several Runs share selects the one Agent of them that exists now,
+//   A name several Runs share selects the one Agent of them that runs now,
 //   or the one in the sender's own project, or none. The receipt names the
 //   Agent as project/name, by the project's name in the backend's records.
 // - a Chat agent takes the text through its conversation (chat-input.mjs),
@@ -61,16 +61,9 @@ export const ambiguousSendTarget = (ambiguity) =>
  * no such Agent, or `{}` when it cannot look one up. A project/name names
  * no Session, so there nothing is sent. */
 async function namedAgent(target, scope, environment, retry) {
-  let resolved;
-  try {
-    resolved = await resolveRunAgent({
-      selector: target, retry, ...scope,
-      narrow: liveAgentsInCallerProject({ ...scope, environment }),
-    });
-  } catch (error) {
-    resolved = { error };
-  }
-  const { run, agent, error } = resolved;
+  const { agent, observation, error, unread } = await locateAgent({ selector: target, retry, ...scope, environment })
+    .catch((failure) => ({ error: failure }));
+  if (unread) throw unreadable(target, error);
   if (error?.code === "run_not_found" || CAPABILITY_MISSING.has(error?.code)) {
     if (isDureDomainIdV1(target)) return error.code === "run_not_found" ? { notFound: error } : {};
     throw new SendFailure("dure_send_target_not_found", isBackendRequestError(error)
@@ -79,11 +72,8 @@ async function namedAgent(target, scope, environment, retry) {
   }
   if (error?.code === "run_selector_ambiguous") throw ambiguousSendTarget(error);
   if (error) throw unreadable(target, error);
-  const selected = run ?? agent;
-  const { observation, error: unread } = agent ? resolved : await inspectAgentRuntime(scope, run.agentId);
-  if (unread) throw unreadable(target, unread);
-  const project = await agentProjectName(scope, selected, observation);
-  return { agentId: selected.agentId, name: selected.name ?? selected.agentId, ...(project ? { project } : {}),
+  const project = await agentProjectName(scope, agent, observation);
+  return { agentId: agent.agentId, name: agent.name ?? agent.agentId, ...(project ? { project } : {}),
     observation };
 }
 

@@ -1442,8 +1442,12 @@ impl PhoneHubService {
             &lock,
             team::system_clock(),
             self.switch.personal(&lock),
+            {
+                let holder = self.secrets.clone();
+                move |id, opened| holder.waiting(id, opened)
+            },
             move |conversation, seq| {
-                secrets.take_back(conversation, seq);
+                drop(secrets.take_back(conversation, seq));
             },
         ));
         tokio::spawn(personal_route::follow(
@@ -1735,6 +1739,11 @@ impl PhoneHubService {
         };
         // Dark until this backend keeps what its agents say to the person.
         let services = if personal_phones::kept() {
+            let services = if personal_secret::served() {
+                services.serving_local_secrets(personal.clone())
+            } else {
+                services
+            };
             services
                 .serving_personal(personal)
                 .serving_server_messages(&screen.link)

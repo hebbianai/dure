@@ -25,7 +25,14 @@ export function settledAnswer(
 	seq: number,
 	messages: readonly Pick<TeamMessage, "seq" | "answers" | "deletedAtMs">[] | undefined,
 ): TeamAnswerValue | "words" | undefined {
-	if (ask.state !== "answered" || ask.settledBy === undefined) return undefined;
+	if (ask.state !== "answered") return undefined;
+	if (ask.settledBy === undefined) {
+		// The phone gets only the question's state. An explicit reply still names it.
+		if (ask.response?.kind !== "secretElsewhere") return undefined;
+		return messages?.find(({ answers, deletedAtMs }) =>
+			deletedAtMs === undefined && answers?.seq === seq && answers.value?.kind === "secret",
+		)?.answers?.value;
+	}
 	const settling = messages?.find((message) => message.seq === ask.settledBy);
 	if (!settling || settling.deletedAtMs !== undefined) return undefined;
 	return (settling.answers?.seq === seq && settling.answers.value) || "words";
@@ -140,7 +147,18 @@ export type SecretCardView =
 	| { view: "elsewhere" }
 	| { view: "held"; untilMs: number }
 	| { view: "released"; atMs?: number }
-	| { view: "used" | "takenBack" | "timeUp" | "declined" | "given" | "gone" | "closed" };
+	| { view: "used" | "takenBack" | "timeUp" | "expired" | "stopped" | "declined" | "given" | "gone" | "closed" };
+
+/** Both clients get "Phone" from the holder for a device without a visible name. */
+export function secretSourceText(phone: string | undefined, t: (key: string, vars?: Record<string, string>) => string): string {
+	if (!phone) return t("team.secret.fromComputer");
+	if (phone === "Phone") return t("team.secret.fromUnnamedPhone");
+	return t("team.secret.givenFrom", { phone });
+}
+
+export function secretGiven(settled: TeamAnswerValue | "words" | undefined): boolean | undefined {
+	return settled !== "words" && settled?.kind === "secret" ? settled.given : undefined;
+}
 
 /** The view of a secret's card, from the question, how it was settled, and
  * what this computer's backend holds of it. `held` is undefined where no
@@ -157,8 +175,9 @@ export function secretCardView(
 ): SecretCardView {
 	const status = heldView(held, nowMs, release);
 	if (status) return status;
-	if (settled !== undefined && settled !== "words" && settled.kind === "secret") {
-		if (!settled.given) return { view: "declined" };
+	const given = secretGiven(settled);
+	if (given !== undefined) {
+		if (!given) return { view: "declined" };
 		return held === "none" ? { view: "gone" } : { view: "given" };
 	}
 	if (ask.state === "open") return here ? { view: "give" } : { view: "elsewhere" };
@@ -169,12 +188,39 @@ export function heldView(
 	held: TeamHeldSecret | "none" | undefined, nowMs: number, release: TeamSecretActions["release"] | undefined,
 ): SecretCardView | undefined {
 	if (held !== undefined && held !== "none") {
+		if (held.state === "stopped") return { view: "stopped" };
+		if (held.state === "held" && held.timed) return { view: "held", untilMs: held.untilMs };
 		if (held.state === "held") return held.untilMs > nowMs ? { view: "held", untilMs: held.untilMs } : { view: "timeUp" };
 		if (held.state === "used")
 			return release === "once" ? { view: "released", atMs: held.endedAtMs } : { view: "used" };
 		if (held.state === "taken_back") return { view: "takenBack" };
-		if (held.state === "time_up") return { view: "timeUp" };
+		if (held.state === "time_up") return { view: held.timed ? "expired" : "timeUp" };
 		return { view: "given" };
 	}
 	return undefined;
+}
+
+/** The local minute a datetime-local input shows, with the offset at that
+ * minute (the week can straddle a change of clocks). */
+export function localMinute(ms: number): string {
+	return new Date(ms - new Date(ms).getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
+export function answerTimes(nowMs: number, choice?: string, pickedAt = nowMs) {
+	const hour = 3_600_000;
+	const last = nowMs + 7 * 24 * hour;
+	const initial = localMinute(nowMs + hour);
+	let deadline = Date.parse(choice ?? "");
+	// The clock can show the same minute twice. Use its second occurrence
+	// only if the first was already past when the person picked it.
+	if (deadline <= pickedAt) {
+		const offset = (ms: number) => new Date(ms).getTimezoneOffset();
+		const repeated = deadline + (offset(deadline + 24 * hour) - offset(deadline)) * 60_000;
+		if (repeated > deadline && localMinute(repeated) === choice) deadline = repeated;
+	}
+	return {
+		initial, min: localMinute(nowMs + 60_000), max: localMinute(last),
+		// Reject a skipped hour: Date otherwise silently moves it ahead.
+		deadline: deadline > nowMs && deadline <= last && localMinute(deadline) === choice ? deadline : undefined,
+	};
 }

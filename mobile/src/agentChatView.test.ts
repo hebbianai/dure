@@ -1406,6 +1406,90 @@ function watchable() {
   return { watch, notify, stops };
 }
 
+describe("what a queued message waits for", () => {
+  const queued = [{ preview: "Run the suite" }];
+  const note = () => document.querySelector(".chat__row--queued > .chat__meta")?.textContent;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("waits for the session immediately when the latest event is its exit", async () => {
+    const stopped = timeline({ items: [{ kind: "status", state: "session_exited", sequence: 3 }], queued });
+    open({ fetch: async () => answer(stopped) });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(note()).toBe(t("agentChat.queuedUntilRunning"));
+  });
+
+  it("waits for the session after five seconds without a turn, across repeated reads", async () => {
+    const stopped = timeline({ queued });
+    open({ fetch: async () => answer(stopped), activePollMs: 4_000 });
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(note()).toBe(t("agentChat.queued"));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(note()).toBe(t("agentChat.queuedUntilRunning"));
+  });
+
+  it("retires the queued send receipt when the row starts waiting for the session", async () => {
+    const { watch, notify } = watchable();
+    let page = timeline({ turn: { turn_id: "first" } });
+    const { container } = open({
+      watch,
+      fetch: async () => answer(page),
+      act: async () => {
+        page = { ...page, queued };
+        return { state: "done", delivery: "queued" };
+      },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    send(container, queued[0].preview);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(note()).toBe(t("agentChat.queued"));
+    expect(container.textContent).toContain(t("agentChat.sent.queued"));
+    page = { ...page, turn: null };
+    notify[0]("changed");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(note()).toBe(t("agentChat.queuedUntilRunning"));
+    expect(container.textContent).not.toContain(t("agentChat.sent.queued"));
+  });
+
+  it("starts the wait over when the queue empties", async () => {
+    const { watch, notify } = watchable();
+    const page = timeline({ queued });
+    open({ watch, fetch: async () => answer({ ...page }) });
+    await vi.advanceTimersByTimeAsync(4_000);
+    page.queued = [];
+    notify[0]("changed");
+    await vi.advanceTimersByTimeAsync(0);
+    page.queued = queued;
+    notify[0]("changed");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(note()).toBe(t("agentChat.queued"));
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(note()).toBe(t("agentChat.queuedUntilRunning"));
+  });
+
+  it("keeps the running note across a short turn gap, even with an older exit in history", async () => {
+    const { watch, notify } = watchable();
+    const page = timeline({ items: [{ kind: "status", state: "session_exited", sequence: 2 }], queued });
+    let turn: AgentChatTimeline["turn"] = { turn_id: "first" };
+    open({ watch, fetch: async () => answer({ ...page, turn }) });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(note()).toBe(t("agentChat.queued"));
+    turn = null;
+    notify[0]("changed");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(note()).toBe(t("agentChat.queued"));
+    turn = { turn_id: "next" };
+    notify[0]("changed");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(note()).toBe(t("agentChat.queued"));
+  });
+});
+
 describe("a chat the computer tells of changes", () => {
   it("reads the page again on each change, folding a burst into one more read", async () => {
     let release: (() => void) | undefined;

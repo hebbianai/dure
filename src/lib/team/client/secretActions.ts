@@ -4,7 +4,7 @@
 import { readHeldSecrets } from "@/lib/team/client/askContract";
 import { readTeamError } from "@/lib/team/client/contract";
 import { readHostDocument } from "@/lib/team/client/hostDocument";
-import { count, type Document, record, text } from "@/lib/team/client/wireReaders";
+import { count, type Document, moment, record, text } from "@/lib/team/client/wireReaders";
 import { conversationOf, type TeamOutcome, type TeamSecretActions, type SecretSupport } from "@/lib/team/teamModel";
 
 /** The requests of `team.personal_secret` the person makes, each by the
@@ -18,15 +18,18 @@ export interface SecretCalls {
 	preview(check: Target | { conversation: string; seq: number }): Promise<unknown>;
 	sendFirst(target: Target, label: string, value: string): Promise<unknown>;
 	offer(conversation: string, seq: number): Promise<unknown>;
-	give(conversation: string, seq: number, value: string): Promise<unknown>;
+	give(conversation: string, seq: number, value: string, deadlineMs?: number): Promise<unknown>;
 	takeBack(conversation: string, seq: number): Promise<unknown>;
-	held(conversation: string, seq?: number): Promise<unknown>;
+	notices(): Promise<unknown>;
+	told(conversation: string, seq: number): Promise<unknown>;
+	held(conversation: string, seq?: number, until?: boolean): Promise<unknown>;
 }
 
 /** What a give or a take-back came to: taken when `done` reads it so. A
  * take-back of a value no longer held is not taken; the card then reads
  * where the value stands. */
-async function outcome(asked: () => Promise<unknown>, done: (doc: Document) => boolean | TeamOutcome): Promise<TeamOutcome> {
+type Preview = TeamOutcome<{ nowMs?: number }>;
+async function outcome(asked: () => Promise<unknown>, done: (doc: Document) => boolean | Preview): Promise<Preview> {
 	let answered: unknown;
 	try {
 		answered = await asked();
@@ -40,11 +43,11 @@ async function outcome(asked: () => Promise<unknown>, done: (doc: Document) => b
 	return result ? { taken: true } : { taken: false, notice: { reason: "not_held" } };
 }
 
-function sendFirstActions(calls: SecretCalls): Pick<TeamSecretActions, "offer" | "check" | "sent"> {
+function sendFirstActions(calls: SecretCalls, until: boolean): Pick<TeamSecretActions, "offer" | "check" | "sent"> {
 	return {
 		check: (key, seq) => outcome(
 			() => calls.preview({ conversation: conversationOf(key).conversation, seq }),
-			(doc) => doc.ready === true,
+			(doc) => doc.ready === true && until && moment(doc.nowMs) ? { taken: true, nowMs: doc.nowMs } : doc.ready === true,
 		),
 		offer: async (key, agentId) => {
 			const target = { conversation: conversationOf(key).conversation, agentId };
@@ -75,9 +78,12 @@ function sendFirstActions(calls: SecretCalls): Pick<TeamSecretActions, "offer" |
 				const answer = await calls.offer(conversationOf(key).conversation, seq);
 				const offer = record(record(answer)?.offer);
 				const cards = readHeldSecrets(answer);
-				if (offer?.source !== "computer" || !text(offer.label) || !cards) return undefined;
+				if (!offer || !text(offer.label) || !cards) return undefined;
+				const phoneName = offer.source === "phone" && text(offer.phoneName) && offer.phoneName.trim() ? offer.phoneName : undefined;
+				if (!phoneName && offer.source !== "computer") return undefined;
 				return {
 					label: offer.label,
+					...(phoneName ? { phoneName } : {}),
 					held: cards.find((card) => card.seq === seq) ?? "none",
 					...(text(offer.command) ? { command: offer.command } : {}),
 				};
@@ -89,13 +95,15 @@ function sendFirstActions(calls: SecretCalls): Pick<TeamSecretActions, "offer" |
 }
 
 export function createSecretActions(calls: SecretCalls, support: SecretSupport): TeamSecretActions {
-	const release = support === "sendFirst" ? "once" : support;
+	const until = support === "until";
+	const release = support === "onSuccess" ? support : "once";
 	return {
 		release,
-		...(support === "sendFirst" ? sendFirstActions(calls) : {}),
-		give: (key, seq, value) =>
+		...(support === "sendFirst" || until ? sendFirstActions(calls, until) : {}),
+		...(until ? { told: (key, seq) => { void calls.told(conversationOf(key).conversation, seq).catch(() => {}); } } : {}),
+		give: (key, seq, value, deadlineMs) =>
 			outcome(
-				() => calls.give(conversationOf(key).conversation, seq, value),
+				() => calls.give(conversationOf(key).conversation, seq, value, deadlineMs),
 				(doc) => doc.given !== undefined,
 			),
 		takeBack: (key, seq) =>
@@ -106,7 +114,7 @@ export function createSecretActions(calls: SecretCalls, support: SecretSupport):
 		held: async (key, seq) => {
 			try {
 				const { conversation } = conversationOf(key);
-				return readHeldSecrets(await calls.held(conversation, release === "once" ? seq : undefined));
+				return readHeldSecrets(await calls.held(conversation, release === "once" ? seq : undefined, until));
 			} catch {
 				return undefined;
 			}

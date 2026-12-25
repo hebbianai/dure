@@ -1,15 +1,16 @@
+import { pendingAgentChatDraftMoves } from "@/lib/agents/chat/agentChatDraftMove";
 import { withAgentChatDraftMoves } from "@/lib/agents/chat/agentChatDraftMoveCoordinator";
 import { confirmArrivingAgentChatDrafts } from "@/lib/agents/chat/agentChatDraftMoveRecovery";
 import { popoutWindowLabel } from "./windowLabel";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import { planDesktopPaneMove } from "@/lib/workspace/desktop/desktopPaneMove";
+import { tellPaneMoveFailed } from "@/lib/workspace/pane/paneMoveFailureNotice";
 import { enqueuePaneMove } from "@/lib/workspace/pane/paneMoveQueue";
 import { agentForChatPane, prepareAgentChatDraftTarget, revalidateAgentChatDraftTarget } from "@/lib/agents/chat/agentChatDraftInput";
 import {
   extractPanelIdsFromLayout,
+  isLayoutWithoutPanes,
   removePanelIdsFromLayout,
-  panelsFromLayout,
-  isSerializedDockviewLayout,
 } from "@/lib/workspace/layout/layoutLifecycle";
 import { composeReturnLayout } from "@/lib/workspace/window/popoutReturnLayout";
 import { publishLayoutPush } from "@/lib/workspace/layout/layoutPushChannel";
@@ -44,6 +45,7 @@ export async function popOutPanels(
   const layout = from.toJSON();
   const target = extractPanelIdsFromLayout(layout, ids);
   if (!target) return null;
+  const items = [...ids].map((panelId) => ({ panelId, fromDesktopId }));
 
   const name =
     panelIds.length === 1 ? popoutDesktopName(from.getPanel(panelIds[0])?.title) : undefined;
@@ -62,7 +64,7 @@ export async function popOutPanels(
     const space = state.spaces.find((candidate) => candidate.id === newDesktopId);
     const stagedLayout = state.layouts[newDesktopId];
     return space?.kind === "popout" && space.originSpaceId === fromDesktopId &&
-      isSerializedDockviewLayout(stagedLayout) && panelsFromLayout(stagedLayout).length === 0;
+      isLayoutWithoutPanes(stagedLayout);
   };
   const compensateEmptyDestination = () => {
     const pendingDraft = Object.values(useStore.getState().chatDraftMoves).some((move) =>
@@ -75,17 +77,23 @@ export async function popOutPanels(
     }
     return null;
   };
+  /** A move that failed ends here: a pane that stayed says so, and the Space
+   * and window opened for the move are removed if they are still empty. */
+  const moveFailed = () => {
+    tellPaneMoveFailed(items);
+    return compensateEmptyDestination();
+  };
   try {
-    if (!(await openPopoutWindow(newDesktopId, name))) return compensateEmptyDestination();
+    if (!(await openPopoutWindow(newDesktopId, name))) return moveFailed();
     const { commitDesktopPaneMove } = await import("@/lib/workspace/dock");
     return await enqueuePaneMove(async () => {
       if (getDockview(fromDesktopId) !== from ||
           !useStore.getState().spaces.some((space) => space.id === fromDesktopId) ||
           selected.some((panel) => !panel || from.getPanel(panel.id) !== panel) ||
-          !stagedDestinationIsEmpty()) return compensateEmptyDestination();
+          !stagedDestinationIsEmpty()) return moveFailed();
       for (const { owner, target } of draftTargets) revalidateAgentChatDraftTarget(target, owner);
       await withAgentChatDraftMoves(
-        [...ids].map((panelId) => ({ panelId, fromDesktopId })), newDesktopId, () => {
+        items, newDesktopId, () => {
           if (getDockview(fromDesktopId) !== from || selected.some((panel) => !panel || from.getPanel(panel.id) !== panel) || !stagedDestinationIsEmpty())
             throw new Error("The popout layout changed while transferring drafts.");
       const currentLayout = from.toJSON();
@@ -95,7 +103,7 @@ export async function popOutPanels(
         ...useStore.getState().layouts,
         [fromDesktopId]: currentLayout,
         [newDesktopId]: currentTarget,
-      }, [...ids].map((panelId) => ({ panelId, fromDesktopId })), newDesktopId);
+      }, items, newDesktopId);
       if (plan.error || plan.movedPanelIds.length !== ids.size) throw new Error("The selected popout panes changed.");
       return commitDesktopPaneMove({
         ...plan,
@@ -108,16 +116,33 @@ export async function popOutPanels(
     });
   } catch (error) {
     console.error(`[pane popout:${fromDesktopId}]`, error);
-    return compensateEmptyDestination();
+    return moveFailed();
   }
 }
 
-/** popout 데스크탑의 pane 전부를 원래 데스크탑으로 되돌린다 — tear-out의
- *  역방향(사용자 요청: "다시 돌려놓기"). 원본이 사라졌으면 첫 일반 데스크탑.
- *  전부 이동하면 popout 데스크탑을 제거하고, 이 창이 그 데스크탑을 띄운
- *  popout 창이면 창도 닫는다. 이동은 persisted-layout 경유라 대상 데스크탑이
- *  다른 창(메인)에 있어도 창 간 동기화로 반영된다. */
-export async function returnPopoutPanels(popoutDesktopId: string): Promise<boolean> {
+/** The returns under way, by popout Space. */
+const returning = new Map<string, Promise<boolean>>();
+
+/** Returns every pane of a popout Space to the Space it came from, the reverse
+ *  of tear-out; when that Space is gone, to the first regular Space. When all
+ *  of them moved, the popout Space is removed, and this window closes if it is
+ *  the window of that Space. The move goes through the saved layout, so it
+ *  reaches a Space that another window shows.
+ *
+ *  Panes whose move back failed stay in their Space, and the first of them
+ *  says so. A caller that asks while a return of that Space is under way joins
+ *  it: the "Return" button, the pane menu and a closing window share one. */
+export function returnPopoutPanels(popoutDesktopId: string): Promise<boolean> {
+  let underWay = returning.get(popoutDesktopId);
+  if (!underWay) {
+    underWay = returnPanels(popoutDesktopId).finally(() =>
+      returning.delete(popoutDesktopId));
+    returning.set(popoutDesktopId, underWay);
+  }
+  return underWay;
+}
+
+async function returnPanels(popoutDesktopId: string): Promise<boolean> {
   // A draft still arriving in this Space is confirmed first. Begun over it, the
   // move back is refused, and a window that closes then leaves its pane in a
   // Space no window shows (#3635).
@@ -175,4 +200,18 @@ export async function returnPopoutPanels(popoutDesktopId: string): Promise<boole
     await getCurrentWindow().close().catch(() => {});
   }
   return true;
+}
+
+/** "Return" in a popout window: its panes go back and the window closes with
+ *  them. A window that still shows a pane, or a draft move to settle, stays
+ *  open; one with neither closes. */
+export async function returnPopoutWindow(popoutDesktopId: string): Promise<void> {
+  // Panes that went back took the window of their Space with them.
+  if (await returnPopoutPanels(popoutDesktopId)) return;
+  if (
+    getDockview(popoutDesktopId)?.panels.length ||
+    pendingAgentChatDraftMoves(useStore.getState().chatDraftMoves, popoutDesktopId).length
+  ) return;
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  await getCurrentWindow().close();
 }

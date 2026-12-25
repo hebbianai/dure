@@ -470,11 +470,7 @@ async fn what_is_under_way_with_a_server_ends_with_the_last_phone() {
     let other = Phone::pair(&service).await;
     paced(&service).await;
     let (_held, ended) = under_way(&service).await;
-    let registry = {
-        let hosting = service.hosting.lock().await;
-        let identity = hosted(hosting.as_ref().expect("hosting")).ok().unwrap();
-        Arc::clone(&identity.registry)
-    };
+    let registry = super::test_support::phone_registry(&service).await;
     let device = other.field("deviceId");
     assert!(registry.revoke(device).unwrap().is_some());
     assert!(!is(&ended));

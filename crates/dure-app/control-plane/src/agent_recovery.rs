@@ -325,6 +325,29 @@ async fn policy_allows(
         .is_some_and(|policy| record.permitted_by(policy)))
 }
 
+/// Whether recovery would move the Agent to another account at a usage limit
+/// it stops at from `at_ms` on: its provider's policy switches accounts, and
+/// nothing keeps the Agent on its own (`AgentRecoveryHoldV1::kept`). Which
+/// account, and whether one has room, only an attempt finds out. `None` when
+/// the store cannot answer.
+pub(crate) async fn moves_at_a_limit(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    provider_id: &ProviderIdV1,
+    at_ms: i64,
+) -> Option<bool> {
+    let policy = state
+        .store
+        .provider_recovery_policy(provider_id)
+        .await
+        .ok()?;
+    if !policy.is_some_and(|policy| policy.enabled && policy.active_at(at_ms)) {
+        return Some(false);
+    }
+    let kept = state.store.agent_recovery_kept(agent_id).await.ok()?;
+    Some(kept.is_none())
+}
+
 pub(crate) fn switch_body(
     agent_id: &AgentIdV1,
     interaction: dure_app::AgentInteractionProfileV1,

@@ -2,7 +2,11 @@
 //! Host attention and the retained Dispatch report remain separate facts.
 use super::*;
 use crate::agent_runtime_projection::AgentRuntimeObservedV1;
-use dure_app::{AgentRuntimeBindingAuthorityV1, AgentSpawnJournalStore, ScheduleLaunchStateV1};
+use crate::agent_runtime_transition_apply::deferred::{ScheduledWake, scheduled_wake};
+use dure_app::{
+    AgentRuntimeBindingAuthorityV1, AgentRuntimeTransitionStateV1, AgentSpawnJournalStore,
+    ScheduleLaunchStateV1,
+};
 use futures_util::{StreamExt, stream};
 
 pub(super) async fn occurrences(
@@ -73,7 +77,7 @@ async fn runtime(
     occurrence: &ScheduleOccurrenceRecordV2,
 ) -> Result<Value, &'static str> {
     if let Some(agent) = &occurrence.agent_id {
-        return agent_runtime(state, agent).await;
+        return prompted_agent_runtime(state, agent).await;
     }
     let operation = OperationIdV1::new(
         occurrence
@@ -91,17 +95,76 @@ async fn runtime(
     agent_runtime(state, &spawn.plan.agent_id).await
 }
 
-/// The runtime state of one agent a schedule started or sends its prompt to,
-/// whichever interface it runs on.
+/// A runtime that hibernated: its agent sleeps until something wakes it.
+const SLEEPING: &str = "schedule_runtime_sleeping";
+
+/// The runtime state of one agent a schedule started, whichever interface it
+/// runs on.
 pub(crate) async fn agent_runtime(
     state: &ServiceState,
     agent: &dure_app::AgentIdV1,
 ) -> Result<Value, &'static str> {
     let _guard = state.agent_operations.acquire(agent).await;
-    let (selection, authority) = match crate::agent_runtime_projection::read_locked(state, agent)
-        .await
-        .map_err(|_| "schedule_runtime_unavailable")?
+    stands(state, read(state, agent).await?).await
+}
+
+/// The runtime state of the agent a schedule's prompt waits for. Asleep in a
+/// terminal with its login at a usage limit, it says when that limit resets,
+/// beside the code a client that predates it reads as asleep: the schedule
+/// wakes it only then (#4000).
+async fn prompted_agent_runtime(
+    state: &ServiceState,
+    agent: &dure_app::AgentIdV1,
+) -> Result<Value, &'static str> {
+    let _guard = state.agent_operations.acquire(agent).await;
+    let observed = read(state, agent).await?;
+    if let AgentRuntimeObservedV1::Transitioning { transition, .. } = &observed
+        && let ScheduledWake::WaitsUntil(resets_at_ms) = scheduled_wake(state, transition).await
     {
+        return Ok(json!({
+            "state": "unavailable",
+            "errorCode": SLEEPING,
+            "limitResetsAtMs": resets_at_ms,
+        }));
+    }
+    stands(state, observed).await
+}
+
+/// What a runtime whose start failed says of itself while it waits for its
+/// repair: that it failed, and whether on the agent's own login, as a provider
+/// stopped at its sign-in says. A client that predates the code reads it as
+/// any runtime that is changing.
+pub(crate) fn waits_for_repair(transition: &dure_app::AgentRuntimeTransitionRecordV1) -> Value {
+    let mut value = json!({
+        "state": "unavailable",
+        "errorCode": "schedule_runtime_repair_required",
+    });
+    let on_its_login = transition
+        .target_failure
+        .as_ref()
+        .is_some_and(|failure| failure.kind.is_login_failure());
+    if on_its_login {
+        value["signedOut"] = json!(true);
+    }
+    value
+}
+
+/// The agent's runtime as its journal has it, read under the agent's lock.
+async fn read(
+    state: &ServiceState,
+    agent: &dure_app::AgentIdV1,
+) -> Result<AgentRuntimeObservedV1, &'static str> {
+    crate::agent_runtime_projection::read_locked(state, agent)
+        .await
+        .map_err(|_| "schedule_runtime_unavailable")
+}
+
+/// How a runtime read under its agent's lock stands now.
+async fn stands(
+    state: &ServiceState,
+    observed: AgentRuntimeObservedV1,
+) -> Result<Value, &'static str> {
+    let (selection, authority) = match observed {
         AgentRuntimeObservedV1::Stable {
             selection,
             authority,
@@ -110,7 +173,15 @@ pub(crate) async fn agent_runtime(
         // read as an unknown runtime. Older clients still see them as
         // unavailable.
         AgentRuntimeObservedV1::Transitioning { transition, .. } if transition.is_dormant() => {
-            return Err("schedule_runtime_sleeping");
+            return Err(SLEEPING);
+        }
+        // So is a start that failed and waits for its repair (#4001). The
+        // journal keeps that failure, so it is read here each time and
+        // nothing remembers it for the schedule.
+        AgentRuntimeObservedV1::Transitioning { transition, .. }
+            if transition.state == AgentRuntimeTransitionStateV1::RepairRequired =>
+        {
+            return Ok(waits_for_repair(&transition));
         }
         stopped if stopped.is_stopped() => return Err("schedule_runtime_stopped"),
         _ => return Err("schedule_runtime_not_stable"),

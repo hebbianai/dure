@@ -35,6 +35,10 @@
  * `&remove` with any: the computer lets this phone remove the agent (#3587).
  * - `markdown`: an answer with a heading, a list, a command, a table and a
  *   link (#3014).
+ * - `unread`: the agent's provider ended before it read the message, so the
+ *   computer queued it again (#3633): it shows once, among the queued ones.
+ *   `&withdrawn`: its person took it back out of the queue, so the turn that
+ *   was cut shows again, with its failure.
  */
 import "../src/styles.css";
 import { createAgentChatView, renderAgentChatScreen } from "../src/agentChatView";
@@ -272,6 +276,18 @@ if (shown === "notices") {
 } else if (shown === "markdown") {
   items.length = 0;
   items.push(...turn("prompt-1", markdownQuestion(), undefined, markdownAnswer()));
+} else if (shown === "unread") {
+  const message = said("user", "Run the login suite now.", "prompt-2");
+  const ended: AgentChatItem = { kind: "status", sequence: ++sequence, state: "session_exited" };
+  const failed: AgentChatItem = {
+    kind: "status",
+    sequence: ++sequence,
+    state: "turn_failed",
+    reason: "runtime_replaced",
+    client_message_id: "prompt-2",
+  };
+  // While the message waits again, the computer sends the session's end alone.
+  items.push(...(query.has("withdrawn") ? [message, ended, failed] : [ended]));
 } else if (shown === "none" || shown === "queued" || shown === "files" || shown === "hooks" || shown === "reconnect") {
   items.push(...turn("prompt-2", "Run the login suite now.", undefined, "All 42 login tests pass."));
 } else {
@@ -301,7 +317,9 @@ const timeline: AgentChatTimeline = {
   live_text: null,
   pending: shown === "files" ? [fileRequest(query.get("list"))] : shown === "reconnect" ? [RECONNECT] : [],
   queued:
-    shown === "queued"
+    shown === "unread" && !query.has("withdrawn")
+      ? [{ preview: "Run the login suite now." }]
+      : shown === "queued"
       ? [
           { preview: "Then run the whole suite and write the changelog." },
           { preview: [...remoteText()].slice(0, 512).join(""), notice: REMOTE_NOTICE },

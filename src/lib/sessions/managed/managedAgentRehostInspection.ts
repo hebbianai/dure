@@ -1,6 +1,7 @@
 import { resolvePaneById, resolvePaneReference } from "@/lib/workspace/dock";
 import { findAgentPanel } from "@/lib/workspace/dock/dockPanelParameters";
 import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
+import { loginAccount } from "@/lib/agents/agentLaunchCredential";
 import { effectiveAgentPermissionMode } from "@/lib/agents/agentPermissionMode";
 import { inspectHmuxSessionExact } from "@/lib/hmux/identity/exactHmuxSessionInspection";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
@@ -367,10 +368,11 @@ async function inspectManagedAgentCredentialReplacement(
 		);
 	}
 	const targetAccount = targetCredentialId
-		? state.accounts.find(
-				(account) =>
-					account.id === targetCredentialId &&
-					account.provider === target.agent.provider,
+		? loginAccount(
+				target.agent.provider,
+				targetCredentialId,
+				state.accounts,
+				false,
 			)
 		: undefined;
 	if (targetCredentialId && !targetAccount) {
@@ -460,10 +462,11 @@ export async function inspectInterruptedManagedAgentCredentialSwitch(
 		);
 	}
 	const targetAccount = intent.targetCredentialId
-		? state.accounts.find(
-				(account) =>
-					account.id === intent.targetCredentialId &&
-					account.provider === target.agent.provider,
+		? loginAccount(
+				target.agent.provider,
+				intent.targetCredentialId,
+				state.accounts,
+				false,
 			)
 		: undefined;
 	if (

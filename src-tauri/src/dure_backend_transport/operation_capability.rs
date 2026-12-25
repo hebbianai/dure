@@ -41,6 +41,16 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
     BodyCapability {
         operations: &["team.personal_secret"],
         applies: |body| {
+            body.pointer("/give/deadlineMs").is_some()
+                || body.pointer("/held/until").is_some()
+                || body.get("notices").is_some()
+                || body.get("told").is_some()
+        },
+        capability: "agent_secret.until.v1",
+    },
+    BodyCapability {
+        operations: &["team.personal_secret"],
+        applies: |body| {
             ["preview", "sendFirst", "offer"]
                 .iter()
                 .any(|key| body.get(*key).is_some())
@@ -413,6 +423,17 @@ mod tests {
                 Some("agent_secret.send_first.v1")
             );
         }
+        for body in [
+            serde_json::json!({"give":{"deadlineMs":7}}),
+            serde_json::json!({"held":{"seq":1,"until":true}}),
+            serde_json::json!({"notices":true}),
+            serde_json::json!({"told":{"seq":1}}),
+        ] {
+            assert_eq!(
+                super::operation_body_capability(operation, &body),
+                Some("agent_secret.until.v1")
+            );
+        }
         let mut body = serde_json::json!({"held": {"conversation": "dm"}});
         assert_eq!(
             super::operation_body_capability(operation, &body),
@@ -586,6 +607,7 @@ mod tests {
             super::ONLY_HERE,
             "agent_secret.release_once.v1",
             "agent_secret.send_first.v1",
+            "agent_secret.until.v1",
             super::CLOUD,
             super::CLOUD_ENVIRONMENTS,
             super::REMOTE_CLOUD,

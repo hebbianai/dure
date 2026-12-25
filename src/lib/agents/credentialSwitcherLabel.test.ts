@@ -51,6 +51,16 @@ describe("credentialSwitcherLabel", () => {
 		});
 	});
 
+	it("names a waiting switch to a login that goes by its folder's name as its account (#3930)", () => {
+		expect(
+			credentialSwitcherLabel({
+				...resting,
+				accounts: [{ ...work, dir: "/accounts/claude-work" }, personal],
+				pending: waitingFor("claude-work"),
+			}).account,
+		).toBe("→ Work");
+	});
+
 	it("names a target that is not a listed account", () => {
 		const targets: [string | null, string][] = [
 			[null, t("common.default")],

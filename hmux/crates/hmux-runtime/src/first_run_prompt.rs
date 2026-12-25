@@ -2,6 +2,13 @@
 //! the provider runs: from the provider's own config, which the environment
 //! it starts with selects (see `dure_provider_hooks::first_run_prompt`). The
 //! Host then raises that wait while the provider is silent behind it.
+//!
+//! A start that goes on with an agent does not ask: Dure moves, restores and
+//! restarts agents with nobody there to answer, and what the agent was doing
+//! would wait for the person. It starts with the feature off instead
+//! ([`declined`]), read as the provider starts, so an answer given since the
+//! launch was composed counts. A Chat's Claude never sees that: its relay
+//! gives it an environment of its own, and it asks nothing.
 
 use hmux_runtime_contract::ProviderStateEnvironment;
 use std::ffi::OsString;
@@ -25,6 +32,25 @@ pub(crate) fn unanswered(
             owner(),
         ) == Some(true)
     })
+}
+
+/// The environment that keeps the unanswered one-time questions of
+/// `provider_id` from being asked, for a start that `goes_on` with an agent:
+/// with its conversation, or in place of its earlier session. Empty for a new
+/// agent, whose questions are the person's to answer.
+pub(crate) fn declined(
+    provider_id: &str,
+    goes_on: bool,
+    provider_state: &ProviderStateEnvironment,
+) -> Vec<(&'static str, &'static str)> {
+    if !goes_on {
+        return Vec::new();
+    }
+    dure_provider_hooks::first_run_prompt::first_run_prompts_off(
+        provider_id,
+        &|name| provider_environment(provider_state, name),
+        owner(),
+    )
 }
 
 /// What the provider reads for `name`: the launch's own value, nothing where
@@ -82,6 +108,10 @@ mod tests {
         assert!(unanswered("claude", &prompts, &launch(&unanswered_folder)));
         assert!(!unanswered("claude", &[], &launch(&unanswered_folder)));
         assert!(!unanswered("codex", &prompts, &launch(&unanswered_folder)));
+
+        assert!(!declined("claude", true, &launch(&unanswered_folder)).is_empty());
+        assert!(declined("claude", false, &launch(&unanswered_folder)).is_empty());
+        assert!(declined("claude", true, &launch(&answered)).is_empty());
 
         let removed = ProviderStateEnvironment::from_mutations(
             BTreeMap::new(),

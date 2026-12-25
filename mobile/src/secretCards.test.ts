@@ -170,6 +170,17 @@ describe("the phone's native entry", () => {
 		expect(invokeNative).toHaveBeenCalledTimes(1);
 	});
 
+	it("inspects a stale open card after another client gave the value", async () => {
+		invokeNative.mockResolvedValueOnce({ result: "refused", reason: "settled_card" })
+			.mockResolvedValue({ result: "held", label: "Example", source: { kind: "computer" } });
+		await open();
+		press();
+		await settle();
+		expect(invokeNative.mock.calls[1]?.[1]).toMatchObject({ input: { op: "inspect", seq: 7 } });
+		expect(host.textContent).toContain(t("team.secret.takeBack"));
+		expect(host.textContent).not.toContain(t("talk.secret.review"));
+	});
+
 	it("shows the paired source and takes back with just the card identity", async () => {
 		const held: SecretResult = { result: "held", label: "Example", source: { kind: "phone", name: "Study phone" } };
 		invokeNative.mockResolvedValueOnce(held).mockResolvedValueOnce({ result: "taken_back" })
@@ -180,6 +191,8 @@ describe("the phone's native entry", () => {
 		await settle();
 		expect(invokeNative.mock.calls[1]).toEqual(["hub_secret", { id: source.id, input: { op: "take_back", conversation: "direct", seq: 7 } }]);
 		expect(host.textContent).not.toContain("Study phone");
+		expect(host.textContent).toContain(t("team.secret.takenBack"));
+		expect(host.textContent).not.toContain(t("team.secret.gone"));
 	});
 
 	it("uses the accepted sequence to find a send-first card before its row arrives", async () => {
@@ -199,6 +212,107 @@ describe("the phone's native entry", () => {
 		await settle();
 		expect(invokeNative.mock.calls[2]?.[1]).toEqual({ id: source.id, input: { op: "take_back", conversation: "direct", seq: 9 } });
 		expect(host.textContent).not.toContain(t("team.secret.takeBack"));
+		expect(receipt.textContent).toContain("Study phone");
+		expect(receipt.textContent).toContain(t("team.secret.takenBack"));
+	});
+
+	async function sentRow(edited = false, answers?: { seq: number }) {
+		const message = {
+			id: "m-8", conversation: row.conversation, seq: 8, author: "me", createdAtMs: 8,
+			clientId: `offer-${"a".repeat(32)}`, body: edited ? "Publishing key" : "Instructions for the agent",
+			...(edited ? { editedAtMs: 9 } : {}), answers,
+		};
+		query.mockResolvedValue({ result: { answer: { answer: "messages", with: { more: false, messages: [message] } } } });
+		view?.told();
+		await settle();
+	}
+
+	it("inspects a sent card that also answered a question in words", async () => {
+		await open();
+		invokeNative.mockResolvedValue({ result: "held", label: "Example", source: { kind: "computer" } });
+		await sentRow(false, { seq: 7 });
+		expect(host.textContent).not.toContain("Instructions for the agent");
+		expect(host.textContent).toContain(t("team.secret.takeBack"));
+	});
+
+	it.each(["taken_back", "settled_card"] as const)("keeps the sent label and source on %s", async (result) => {
+		await open();
+		invokeNative.mockResolvedValue({ result: "held", label: "Example", source: { kind: "phone", name: "Pocket" } });
+		await sentRow();
+		expect(host.textContent).not.toContain("Instructions for the agent");
+		expect(host.textContent).toContain("Pocket");
+		expect(host.textContent).toContain(t("team.secret.takeBack"));
+		invokeNative.mockResolvedValue({ result: "refused", reason: "settled_card" });
+		if (result === "taken_back") {
+			invokeNative.mockResolvedValueOnce({ result });
+			host.querySelector<HTMLButtonElement>(".chat__row--user .talk-question button")!.click();
+		} else view?.told();
+		await settle();
+		const card = host.querySelector(".chat__row--user .talk-question")!;
+		expect(card.textContent).toContain("Example");
+		expect(card.textContent).toContain(t("team.secret.givenFrom", { phone: "Pocket" }));
+		expect(card.textContent).toContain(t(result === "taken_back" ? "team.secret.takenBack" : "team.secret.gone"));
+		expect(card.querySelector("button")).toBeNull();
+	});
+
+	it("keeps the agent instructions out of a cached conversation while offline", async () => {
+		let hubs: HubSessions[] = [];
+		await open("open", secretPort(talk, () => hubs));
+		await sentRow();
+		expect(host.textContent).not.toContain("Instructions for the agent");
+		expect(host.textContent).toContain(t("talk.secret.value"));
+		expect(invokeNative).not.toHaveBeenCalled();
+		hubs = [hub];
+		invokeNative.mockResolvedValue({ result: "refused", reason: "settled_card" });
+		view?.asked();
+		await settle();
+		expect(host.textContent).toContain(t("team.secret.gone"));
+		hubs = [];
+		view?.asked();
+		expect(host.textContent).not.toContain("Instructions for the agent");
+	});
+
+	it("keeps a completed send-first edit readable after inspection", async () => {
+		await open();
+		invokeNative.mockResolvedValue({ result: "refused", reason: "settled_card" });
+		await sentRow(true);
+		expect(host.textContent).toContain("Publishing key");
+		expect(host.textContent).not.toContain(t("team.secret.takeBack"));
+		expect(host.textContent).toContain(t("team.secret.gone"));
+	});
+
+	it("reopens a settled sent card without assuming a source or release", async () => {
+		await open();
+		invokeNative.mockResolvedValue({ result: "refused", reason: "settled_card" });
+		await sentRow();
+		expect(host.textContent).not.toContain("Instructions for the agent");
+		expect(host.textContent).toContain(t("talk.secret.value"));
+		expect(host.textContent).toContain(t("team.secret.gone"));
+		expect(host.textContent).not.toContain(t("team.secret.takenBack"));
+	});
+
+	it("keeps a visible decline free of a release notice", async () => {
+		await open();
+		invokeNative.mockResolvedValue({ result: "refused", reason: "settled_card" });
+		const messages = [
+			{ id: "m-7", conversation: row.conversation, seq: 7, author: "worker", body: "Example", createdAtMs: 7,
+				ask: { response: { kind: "secret" }, state: "answered" } },
+			{ id: "m-8", conversation: row.conversation, seq: 8, author: "me", body: "Not given", createdAtMs: 8,
+				answers: { seq: 7, value: { kind: "secret", given: false } } },
+		];
+		query.mockResolvedValue({ result: { answer: { answer: "messages", with: { more: false, messages } } } });
+		view?.told();
+		await settle();
+		expect(host.textContent).toContain("Not given");
+		expect(host.textContent).not.toContain(t("team.secret.gone"));
+		expect(host.querySelector(".talk-question button")).toBeNull();
+	});
+
+	it("explains a settled answer without claiming the command used it", async () => {
+		invokeNative.mockResolvedValue({ result: "refused", reason: "settled_card" });
+		await open("answered");
+		expect(host.textContent).toContain(t("team.secret.gone"));
+		expect(host.querySelector(".talk-question button")).toBeNull();
 	});
 
 	it("shows a person-authored held card without claiming that only one command can use it", async () => {

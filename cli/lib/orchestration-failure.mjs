@@ -18,6 +18,16 @@ export function sessionStartPending(error, method) {
     (method === "run.create" && sessionBindingMissing(error) && error.details.disposition === "stale_generation");
 }
 
+/** Whether `run.create` may have been refused because the Session's inbox
+ * already exists. A backend that publishes a resumed Session also moves the
+ * inbox of the Session it replaces, so a caller that read the Session as
+ * unassigned just before can meet that inbox when it enrolls (#4034). The
+ * backend names no reason for this conflict; reading the context again tells. */
+export function sessionInboxMayExist(error) {
+  return backendRefusalCode(error) === "orchestration_generation_conflict" &&
+    error.details.reasonCode === undefined;
+}
+
 // Only derive guidance from known codes. Backend messages may contain private
 // paths or provider output and must not be copied into CLI/MCP responses.
 // A goal continues a structured conversation, and the orchestration inbox

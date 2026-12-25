@@ -378,13 +378,15 @@ pub(crate) async fn recorded_limit_reset(
         .agent_runtime_selection(&owner.binding.agent_id)
         .await
         .ok()??;
-    let now = now_ms().ok()?;
     state
         .credential_profiles
-        .observe_profile_login(&selection.provider_id, &selection.execution_profile, now)
-        .await?
-        .launch_limit(selection.model.as_ref().map(|m| m.as_str()), now)
-        .map(|window| window.resets_at_ms)
+        .observe_launch_limit_reset(
+            &selection.provider_id,
+            &selection.execution_profile,
+            selection.model.as_ref().map(|model| model.as_str()),
+            now_ms().ok()?,
+        )
+        .await
 }
 
 /// A partial list cannot say which agents have nothing waiting.

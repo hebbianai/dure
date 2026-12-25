@@ -96,8 +96,8 @@ describe("dure send-keys", () => {
     expect(result.status).toBe(1);
     expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: { code: "target_not_unique", deliveryState: "not_written",
       message: "2 Agents match fixture/worker. Retry with one of them:\n" +
-        "  worker\tfixture\tunavailable\n    dure send-keys agent-1\n" +
-        "  worker\tfixture\tunavailable\n    dure send-keys agent-twin\nNo Agent was selected." } });
+        "  worker\tfixture\tunavailable\n    dure send-keys agent-1 Enter\n" +
+        "  worker\tfixture\tunavailable\n    dure send-keys agent-twin Enter\nNo Agent was selected." } });
     expect(f.calls()).toEqual([]);
   });
 
