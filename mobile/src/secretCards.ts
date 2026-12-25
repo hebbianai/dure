@@ -87,7 +87,7 @@ interface Card {
 	open: boolean;
 	sent: boolean;
 	settled?: "takenBack" | "gone" | "expired" | "stopped";
-	stopped?: string;
+	stopped?: HTMLElement;
 	stopWatching?: () => void;
 	expiry?: number;
 	details?: { label: string; source: string; deadlineMs?: number; repeated?: boolean };
@@ -200,7 +200,7 @@ export function createSecretCards(port: SecretPort, computer: string, refresh: (
 				parts.push(element("p", "talk-question__value", t("talk.secret.value")));
 			}
 			if (held && details?.deadlineMs) parts.push(deadlineLine(details.deadlineMs, card.sent, details.repeated));
-			if (settled) parts.push(element("p", "talk-question__note", card.stopped ??
+			if (settled) parts.push(card.stopped ?? element("p", "talk-question__note",
 				t(settled === "expired" ? "team.secret.expired" : settled === "takenBack" ? "team.secret.takenBack" : "team.secret.gone")));
 			if (open || held) {
 				const button = element("button", "agent-chat__option talk-question__option",
@@ -245,7 +245,7 @@ export function createSecretCards(port: SecretPort, computer: string, refresh: (
 				if (disposed || revision !== current || !port.available()) return;
 				if ((only !== undefined && only !== seq) || card.open || !card.root.isConnected) continue;
 				if (card.settled) {
-					if (card.settled === "stopped" && !card.stopWatching) card.stopWatching = foreground(card.root, () => port.told?.(seq));
+					if (card.stopped && !card.stopWatching) card.stopWatching = foreground(card.stopped, () => port.told?.(seq));
 					continue;
 				}
 				const answer = await port.inspect(seq).catch(() => undefined);
@@ -261,8 +261,8 @@ export function createSecretCards(port: SecretPort, computer: string, refresh: (
 				}
 				if (answer?.result === "stopped") {
 					card.settled = "stopped";
-					card.stopped = t("team.secret.stopped", { agent: answer.agent, label: answer.label });
-					card.stopWatching = foreground(card.root, () => port.told?.(seq));
+					card.stopped = element("p", "talk-question__note", t("team.secret.stopped", { agent: answer.agent, label: answer.label }));
+					card.stopWatching = foreground(card.stopped, () => port.told?.(seq));
 				}
 				if (answer?.result === "expired") card.settled = "expired";
 				if (answer?.result === "refused" && answer.reason === "settled_card") card.settled = "gone";

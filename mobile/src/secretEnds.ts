@@ -5,7 +5,7 @@ import { t } from "./i18n";
 import { computerNotice } from "./phoneUpdateView";
 import { invoke } from "./invokeCommand";
 
-export interface End {
+interface End {
 	readonly conversation: string;
 	readonly seq: number;
 	readonly agent?: string;
@@ -19,12 +19,14 @@ export async function acknowledgeEnd(id: string, { conversation, seq }: End) {
 /** A conversation can be mounted behind the list, or the app in the background. */
 export function foreground(node: HTMLElement, tell: () => void, visible = () => true) {
 	let shown = false;
+	let watching = true;
 	const stop = () => {
+		watching = false;
 		observer.disconnect();
 		document.removeEventListener("visibilitychange", check);
 	};
 	function check() {
-		if (shown && node.isConnected && document.visibilityState === "visible" && visible()) {
+		if (watching && shown && node.isConnected && document.visibilityState === "visible" && visible()) {
 			stop();
 			tell();
 		}
@@ -67,12 +69,15 @@ export function createSecretEnds(visible: () => boolean) {
 		if (!item || !strip?.isConnected || !visible()) return;
 		strip.after(item.line);
 		stop?.();
-		if (!item.told) stop = foreground(item.line, () => { item.told ??= acknowledgeEnd(item.id, item.end); }, visible);
+		if (!item.told) stop = foreground(item.line.querySelector<HTMLElement>(".secret-end")!, () => {
+			item.told ??= acknowledgeEnd(item.id, item.end);
+		}, visible);
 	}
 	async function close() {
 		const item = current;
 		if (!item) return;
-		const told = await (item.told ??= acknowledgeEnd(item.id, item.end));
+		item.told ??= acknowledgeEnd(item.id, item.end);
+		const told = await item.told;
 		if (current !== item) return;
 		clear();
 		if (told) checked.delete(item.id);

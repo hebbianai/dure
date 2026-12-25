@@ -213,10 +213,11 @@ describe("the phone's native entry", () => {
 	});
 
 	it("acknowledges a stopped card only once it is in the viewport", async () => {
+		let target!: HTMLElement;
 		let seen!: (entries: { isIntersecting: boolean }[]) => void;
 		vi.stubGlobal("IntersectionObserver", class {
 			constructor(callback: typeof seen) { seen = callback; }
-			observe() {}
+			observe(node: HTMLElement) { target = node; }
 			disconnect() {}
 		});
 		const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
@@ -225,6 +226,8 @@ describe("the phone's native entry", () => {
 			invokeNative.mockResolvedValue({ result: "stopped", ...stopped });
 			await open("answered", secretPort(talk, () => [{ ...hub, secretUntilV1: true }]));
 			expect(host.textContent).toContain(t("team.secret.stopped", stopped));
+			expect(target.textContent).toBe(t("team.secret.stopped", stopped));
+			expect(target.className).toBe("talk-question__note");
 			seen([{ isIntersecting: false }]);
 			expect(invokeNative).toHaveBeenCalledOnce();
 			seen([{ isIntersecting: true }]);

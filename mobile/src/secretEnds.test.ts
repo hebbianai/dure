@@ -9,6 +9,7 @@ const hub: HubSessions = { hubId: "study", hubLabel: "Study computer", reachable
 const ipc = vi.mocked(invoke);
 const end = { conversation: "direct", seq: 7, agent: "Writer" };
 let visible = true;
+let target: HTMLElement;
 let observe: (entries: { isIntersecting: boolean }[]) => void;
 let notices: ReturnType<typeof createSecretEnds>;
 const strip = document.createElement("div");
@@ -20,7 +21,7 @@ beforeEach(() => {
 	vi.stubGlobal("cancelAnimationFrame", clearTimeout);
 	vi.stubGlobal("IntersectionObserver", class {
 		constructor(callback: typeof observe) { observe = callback; }
-		observe() {}
+		observe(node: HTMLElement) { target = node; }
 		disconnect() {}
 	});
 	vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
@@ -54,6 +55,7 @@ it("does not spend a notice behind a conversation and reads the next only on clo
 	notices.mount(strip);
 	expect(strip.nextSibling?.textContent).toContain(t("team.secret.stopNotice", { agent: end.agent }));
 	expect(strip.nextSibling?.textContent).toContain(hub.hubLabel);
+	expect(target.textContent).toBe(t("team.secret.stopNotice", { agent: end.agent }));
 	observe([{ isIntersecting: false }]);
 	expect(ipc).toHaveBeenCalledOnce();
 	observe([{ isIntersecting: true }]);
