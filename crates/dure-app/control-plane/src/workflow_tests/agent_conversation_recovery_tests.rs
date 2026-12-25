@@ -1719,13 +1719,8 @@ async fn host_records(
 }
 
 /// The provider's process is killed in the middle of a turn, as its host
-/// says, and its commands leave the registry. Nothing starts a provider that
-/// ended so again by itself: the person presses Resume.
-async fn provider_is_killed_and_resumed(
-    state: &ServiceState,
-    binding: &AgentInteractionBindingV1,
-    item: &str,
-) {
+/// says, and its commands leave the registry.
+async fn provider_is_killed(state: &ServiceState, binding: &AgentInteractionBindingV1, item: &str) {
     host_records(
         state,
         binding,
@@ -1737,6 +1732,16 @@ async fn provider_is_killed_and_resumed(
     )
     .await;
     provider_ends(state, binding, false).await;
+}
+
+/// Nothing starts a provider that was killed again by itself: the person
+/// presses Resume.
+async fn provider_is_killed_and_resumed(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    item: &str,
+) {
+    provider_is_killed(state, binding, item).await;
     dispatch(state, &recovery_request(state, binding))
         .await
         .unwrap();
@@ -1744,9 +1749,10 @@ async fn provider_is_killed_and_resumed(
 
 /// A provider that took the person's message and was killed before it did
 /// anything with it never read the message when it had frozen first, and
-/// the conversation showed it as sent (#3633). After the person's Resume the
-/// relaunched provider is given the message again in place of the notice
-/// that its turn was cut off: there is nothing of that turn to go on with.
+/// the conversation showed it as sent (#3633). The person's Resume replaces
+/// its runtime, and that replacement queues the message again: the
+/// relaunched provider is given it in place of the notice that its turn was
+/// cut off, as there is nothing of that turn to go on with.
 ///
 /// A provider that ends on that message too is told of the cut, as before:
 /// the message is not given a third time.
@@ -1802,6 +1808,151 @@ async fn a_message_its_provider_was_killed_before_reading_is_given_again_once() 
         ]
     );
     assert_eq!(second.1, 2);
+}
+
+/// Another agent's message came while the person's stood unread in its turn,
+/// and waited behind it. The message given again keeps its place: it runs
+/// first, and the other goes on waiting for its turn (#3633).
+#[tokio::test]
+async fn a_message_given_again_runs_before_input_that_was_queued_behind_it() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    let heard = || runtime.commands.inputs.lock().unwrap().clone();
+
+    provider_takes_a_message(&state, &binding, true).await;
+    queue_input(&state, &binding, "the build is green").await;
+    provider_is_killed_and_resumed(&state, &binding, "provider-killed").await;
+
+    let given = eventually(async || !heard().is_empty()).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let first = heard();
+    let behind = state
+        .agent_conversations
+        .input_state(
+            &binding.interaction_session_id,
+            &dure_app::AgentClientMessageIdV1::new("message-after-exit").unwrap(),
+        )
+        .await;
+    for task in loops {
+        task.abort();
+    }
+
+    given.expect("nothing reached the relaunched provider");
+    assert_eq!(first, ["what is left to do?"]);
+    assert_eq!(
+        behind.unwrap(),
+        crate::agent_conversation_api::InputState::Queued,
+        "the input queued behind the message waits for its own turn"
+    );
+}
+
+/// A Resume whose launch fails has replaced the runtime all the same, and
+/// that replacement queued the message again. It waits there through the
+/// failed launches, and the Resume that holds gives it to the provider:
+/// once, and without the notice that a turn was cut off (#3633).
+#[tokio::test]
+async fn a_resume_whose_launch_fails_does_not_use_up_the_message_given_again() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    let session = &binding.interaction_session_id;
+    let again = dure_app::AgentClientMessageIdV1::new("message-taken-queued").unwrap();
+    let heard = || runtime.commands.inputs.lock().unwrap().clone();
+
+    provider_takes_a_message(&state, &binding, true).await;
+    runtime.failed_launches.store(usize::MAX, Ordering::SeqCst);
+    provider_is_killed(&state, &binding, "provider-killed").await;
+    let _launch_failed = dispatch(&state, &recovery_request(&state, &binding)).await;
+    let replaced = eventually(async || runtime.relaunch_attempts.load(Ordering::SeqCst) >= 1).await;
+    // Let the failed launch, and the retry the waiting message asks for, end.
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let parked = (
+        heard(),
+        state.agent_conversations.input_state(session, &again).await,
+    );
+
+    runtime.failed_launches.store(0, Ordering::SeqCst);
+    let current = state
+        .store
+        .agent_interaction_for_agent(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    // A launch the waiting message asked for meanwhile answers this Resume
+    // with a conflict, and gives the message all the same.
+    let _resumed = dispatch(&state, &recovery_request(&state, &current)).await;
+    let given = eventually(async || !heard().is_empty()).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let resumed = (
+        heard(),
+        state.agent_conversations.input_state(session, &again).await,
+    );
+    for task in loops {
+        task.abort();
+    }
+
+    replaced.expect("the Resume never replaced the runtime");
+    assert!(parked.0.is_empty(), "no launch held: {:?}", parked.0);
+    assert_eq!(
+        parked.1.unwrap(),
+        crate::agent_conversation_api::InputState::Queued,
+        "the replacement queued the message again, whatever became of the launch"
+    );
+    given.expect("the message never reached a provider whose launch held");
+    assert_eq!(resumed.0, ["what is left to do?"]);
+    assert_eq!(
+        resumed.1.unwrap(),
+        crate::agent_conversation_api::InputState::Taken
+    );
+}
+
+/// The notice that a turn was cut off is input like any other. A provider
+/// killed before it read the notice never heard of the cut, so the next
+/// replacement queues the notice again, once (#3633).
+#[tokio::test]
+async fn a_cut_notice_its_provider_was_killed_before_reading_is_given_again_once() {
+    const NOTICE: &str = "Your last turn was cut off before it finished: Dure restarted this \
+        conversation's runtime, and commands that turn started have ended. Check what already \
+        happened before you repeat a step that changes something. Continue where you left off.";
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    let heard = || runtime.commands.inputs.lock().unwrap().clone();
+    let current = async || {
+        state
+            .store
+            .agent_interaction_for_agent(&binding.agent_id)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+
+    // A turn with an answer begun is cut: the relaunched provider is told.
+    provider_takes_a_message(&state, &binding, true).await;
+    host_records(
+        &state,
+        &binding,
+        "answer-before-the-cut",
+        dure_app::AgentTimelineItemBodyV1::Message {
+            role: dure_app::AgentTimelineMessageRoleV1::Assistant,
+            markdown: "Two things are left.".into(),
+        },
+    )
+    .await;
+    provider_is_killed_and_resumed(&state, &binding, "provider-killed").await;
+    let told = eventually(async || !heard().is_empty()).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+
+    // That provider is killed in the notice's turn, and the next one in the
+    // turn the notice began again.
+    provider_is_killed_and_resumed(&state, &current().await, "provider-killed-again").await;
+    let again = eventually(async || heard().len() > 1).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    provider_is_killed_and_resumed(&state, &current().await, "provider-killed-a-third-time").await;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let all = heard();
+    for task in loops {
+        task.abort();
+    }
+
+    told.expect("the relaunched provider was never told its turn was cut off");
+    again.expect("the notice its provider never read was not given again");
+    assert_eq!(all, [NOTICE, NOTICE]);
 }
 
 /// How a cut turn stood whose message is not given again.
