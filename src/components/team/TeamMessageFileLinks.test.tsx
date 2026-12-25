@@ -95,12 +95,13 @@ it.each([{ receipts: undefined }, { receipts: [{ seq: 1, status: "newer-state" }
 	expect(screen.getByText(t("team.message.receipt.sent"))).toBeTruthy();
 });
 
-it("names the phone on its sent card", async () => {
-	const sent = vi.fn(async () => ({ label: "Publish key", phoneName: "Pocket", held: "none" }));
+it.each(["Pocket", "Phone"])("shows the source of a sent card from %s", async (phoneName) => {
+	const sent = vi.fn(async () => ({ label: "Publish key", phoneName, held: "none" }));
 	show(message({ author: "mina", clientId: `offer-${"a".repeat(32)}` }), THEO_HERE,
 		{ secrets: { sent } } as unknown as TeamChannelsActions);
 	const line = (await screen.findByText("Publish key")).parentElement;
-	expect(line?.textContent).toBe(t("team.secret.fromPhone", { label: "Publish key", phone: "Pocket" }));
+	const source = phoneName === "Pocket" ? t("team.secret.givenFrom", { phone: "Pocket" }) : t("team.secret.fromUnnamedPhone");
+	expect(line?.textContent).toBe(`Publish key · ${source}`);
 });
 
 it("shows the sent card's own status without another delivery line", async () => {

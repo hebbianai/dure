@@ -226,6 +226,16 @@ function WithCode({ words, slot, code, vars }: { words: string; slot: string; co
 	);
 }
 
+function SecretSource({ phone, label }: { phone?: string; label?: string }) {
+	// The holder uses "Phone" when the device has no visible name.
+	const source = !phone ? t("team.secret.fromComputer")
+		: phone === "Phone" ? t("team.secret.fromUnnamedPhone")
+		: t("team.secret.givenFrom", { phone });
+	return label === undefined
+		? <p className="m-0 text-muted-foreground break-all">{source}</p>
+		: <WithCode words="team.secret.labeledSource" slot="label" code={label} vars={{ source }} />;
+}
+
 /** What this computer's backend holds of the card at `seq`: read as the
  * card shows, after each change made from it, each time the conversation
  * refreshes, and once the value's hour is up. `none`: it holds
@@ -360,14 +370,11 @@ export function SecretCard({
 		<div className="flex max-w-md flex-col gap-1.5">
 			{sent && <>
 				{message.editedAtMs !== undefined && children}
-				<WithCode words={sent.phoneName ? "team.secret.fromPhone" : "team.secret.fromComputer"}
-					slot="label" code={sent.label} vars={sent.phoneName ? { phone: sent.phoneName } : undefined} />
+				<SecretSource phone={sent.phoneName} label={sent.label} />
 				{sent.command && <WithCode words="team.secret.askedBy" slot="command" code={sent.command} />}
 			</>}
 			{response && <>
-				{held && held !== "none" && held.phoneName && (
-					<p className="m-0 text-muted-foreground break-all">{t("team.secret.givenFrom", { phone: held.phoneName })}</p>
-				)}
+				{held && held !== "none" && held.phoneName && <SecretSource phone={held.phoneName} />}
 				<WithCode words="team.secret.as" slot="name" code={response.name} />
 				<InsetPanel className="px-2 py-1">
 					<code className="font-mono break-all whitespace-pre-wrap">{response.command}</code>
