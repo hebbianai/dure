@@ -4669,7 +4669,8 @@ async fn dispatch_authorized(
                 })?;
             boxed_operation(|| agent_dispatch_stop_apply::status(state, body)).await
         }
-        "agent_runtime.project_move.preview.v1"
+        "agent_runtime.project_move.availability.v1"
+        | "agent_runtime.project_move.preview.v1"
         | "agent_runtime.project_move.apply.v1"
         | "agent_runtime.transition"
         | "agent_runtime.repair_intent.inspect.v1"
@@ -4784,7 +4785,9 @@ async fn dispatch_authorized(
                 .map_err(Into::into)
         }
         operation if operation.starts_with("schedule.") => {
-            boxed_operation(|| schedule_runtime::invoke(state, operation, &request.body)).await
+            let form = schedule_runtime::ScheduleForm::of(&request.expected.required_capabilities);
+            boxed_operation(|| schedule_runtime::invoke(state, form, operation, &request.body))
+                .await
         }
         "sessions.list" => {
             let body: SessionsListBody = serde_json::from_value(request.body.clone())

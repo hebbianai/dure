@@ -10,9 +10,10 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { BackendTransportError, backendRefusalCode } from "./backend-transport-error.mjs";
 import { TEAM_CAPABILITY } from "./channel-command.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
-import { formatDuration } from "./hub-run-records.mjs";
-import { ASK_HELP, askFromValues, notAskedWords, withdrawQuestion } from "./notify-ask.mjs";
+import { ASK_HELP, askFromValues, withdrawQuestion } from "./notify-ask.mjs";
 import { DECISIONS_HELP, decisionsOffered, decisionsReadFrom, heldWords, sendAnywayCommand } from "./notify-decisions.mjs";
+import { describeNotifyReceipt } from "./notify-receipt-words.mjs";
+import { processExists } from "./process-exists.mjs";
 
 const NOTIFY_CAPABILITY = "agent.notify_v1";
 /** The backend's phone hub, which takes notices once it lists `notices.v1`
@@ -70,7 +71,8 @@ that agent and project, and clicking it opens the agent's conversation in
 Work; anywhere else it is titled "Message from a command". On a
 server or SSH host it reaches the person while the Dure app on their computer
 runs an agent through that host's Dure backend, and an agent's message reaches
-their phones through that computer (the receipt there says phone not_sent).
+their phones through that computer (the receipt there speaks only for phones
+paired with that host, and says so).
 
 An agent's message is kept: it stays in the agent's conversation with the
 person in Dure until they read it, and they can answer there. It may be up to
@@ -108,7 +110,10 @@ Words are joined with spaces. A message that is not kept is 1 to 280
 characters; line breaks are kept, and other control characters, invisible
 characters and characters that reorder text are refused. Each sender may send 3 at once, then 1 every 20 seconds,
 and at most 30 an hour; a computer, for all its senders together, at most 6 at
-once, then 1 a minute, and 100 a UTC day. While 256 senders have each sent
+once, then 1 a minute, and 100 a UTC day. Of those, 1 at once and 10 a day are
+kept for an agent's questions (--option or --field): a message that asks
+nothing leaves them. On a server, a question's phone part counts as any other
+message on the person's computer. While 256 senders have each sent
 within the hour, a new sender waits. A
 phone takes about 100 messages a day, and 10 at once from one computer, then 1
 a minute. Settings > Notifications > Messages from agents turns them off, on the
@@ -299,81 +304,13 @@ function senderSessionId(environment) {
     : undefined;
 }
 
-function surface({ status, reason }) {
-  const label = status.replaceAll("_", " ");
-  return reason ? `${label} (${reason})` : label;
-}
-
-/** Why an agent's message was not kept, as `notKept` says it. */
-const NOT_KEPT = {
-  store_unavailable: "Dure could not keep it just now",
-  refused: "Dure refused to keep it",
-  no_pending_request: "no message from the person is awaiting an answer",
-};
-
-/** This computer's limits, which all its senders share, by the name the
- *  backend gives the one that held back an agent's message's notification
- *  (`computerLimit`). */
-const COMPUTER_LIMITS = {
-  pace: (most) => `this computer's ${most} notifications at once, shared by every agent on it, are spent`,
-  day: (most) => `this computer's ${most} notifications for today (UTC), shared by every agent on it, are spent`,
-};
-
-/** Which of this computer's limits held a kept message's notification back
- *  and when notifications go again; none for a backend that does not say. */
-function heldByComputer(limit) {
-  const spent = COMPUTER_LIMITS[limit?.limit];
-  return spent && `${spent(limit.most)}; notifications go again in ${formatDuration(Math.max(1_000, limit.againInMs))}`;
-}
-
-/** One line for a person reading the terminal. */
-function describeNotifyReceipt(receipt, { ask } = {}) {
-  const notAsked = receipt.notKept === "refused" ? notAskedWords(receipt.refusal) : undefined;
-  if (notAsked) return `Not asked: ${notAsked} Nothing was shown.`;
-  const said = describeKeptReceipt(receipt);
-  const seq = receipt.kept?.seq;
-  return ask && Number.isSafeInteger(seq)
-    ? `${said}\nThe question is message ${seq}; dure notify --withdraw ${seq} withdraws it.`
-    : said;
-}
-
-function describeKeptReceipt(receipt) {
-  const notKept = NOT_KEPT[receipt.notKept];
-  if (receipt.status === "rate_limited") {
-    const seconds = Math.max(1, Math.ceil((receipt.retryAfterMs ?? 0) / 1000));
-    const what = receipt.notKept === "rate_limited" ? "nothing was kept or shown" : "nothing was shown";
-    return `Rate limited; ${what}. Try again in ${seconds} s.`;
-  }
-  const sender = receipt.agent
-    ? [receipt.agent.name, receipt.agent.project].filter(Boolean).join(" · ")
-    : "a command";
-  const surfaces = `desktop ${surface(receipt.desktop)}, phone ${surface(receipt.phone)}`;
-  // An app was told and has not said what it did: it may still show it.
-  const unconfirmed = receipt.desktop.status === "unconfirmed";
-  if (receipt.progress) {
-    if (receipt.kept) {
-      return `Kept quiet progress for the person from ${sender} (no desktop or phone alert; your final answer will still return automatically).`;
-    }
-    return notKept
-      ? `Progress not kept from ${sender}: ${notKept}.`
-      : `Progress not kept from ${sender}.`;
-  }
-  if (receipt.kept) {
-    if (receipt.summary) {
-      const { atMs, pending } = receipt.summary;
-      const time = new Date(atMs).toISOString().slice(11, 19);
-      const kept = `Kept for the person from ${sender}. Alert bundled in the Work summary`;
-      if (pending) return `${kept} scheduled for ${time} UTC.`;
-      return `${kept} at ${time} UTC. Desktop ${surface(receipt.desktop)}, phone ${surface(receipt.phone)}.`;
-    }
-    if (receipt.status === "delivered") return `Kept for the person and delivered from ${sender}: ${surfaces}.`;
-    const held = heldByComputer(receipt.computerLimit);
-    if (held) return `Kept for the person from ${sender}, with no notification: ${held}.`;
-    return `Kept for the person from ${sender}${unconfirmed ? "" : ", with no notification"}: ${surfaces}.`;
-  }
-  const outcome = receipt.status === "delivered" ? "Delivered" : unconfirmed ? "Sent" : "Not delivered";
-  const line = `${outcome} from ${sender}: ${surfaces}.`;
-  return notKept ? `Not kept: ${notKept}. ${line}` : line;
+/** Whether the Dure app that wrote `descriptor` runs on this host now: an
+ *  app leaves its descriptor behind when it quits. One that names no process
+ *  counts as running. */
+function appRunsHere(descriptor) {
+  if (!descriptor) return false;
+  const pid = descriptor.processId;
+  return !(Number.isSafeInteger(pid) && pid > 0) || processExists(pid);
 }
 
 /** Whether the person has the message: kept for them, shown or queued for
@@ -723,14 +660,17 @@ export async function runNotifyCommand(args, {
       + "Nothing was shown.");
     return 1;
   }
+  // With no app running on this host, an app that took the message runs
+  // on another computer, and the receipt says so.
+  const descriptor = loadDescriptor();
   const print = (receipt) => {
-    stdout(`${values.json ? JSON.stringify(receipt) : describeNotifyReceipt(receipt, { ask })}\n`);
+    const said = values.json ? JSON.stringify(receipt) : describeNotifyReceipt(receipt, { ask, appHere: appRunsHere(descriptor) });
+    stdout(`${said}\n`);
     return reached(receipt) ? 0 : 1;
   };
   // Shown, queued for a phone, rate limited, quiet progress, or told to an app that did not
   // answer in time: the backend's receipt is the answer.
   if (fromBackend && (progress || fromBackend.desktop?.reason !== "no_app")) return print(fromBackend);
-  const descriptor = loadDescriptor();
   const appTakesNotices = Array.isArray(descriptor?.capabilities) && descriptor.capabilities.includes(NOTIFY_CAPABILITY);
   // The backend told no app. What it kept, or a phone it queued the message
   // for, is the answer when no app can show it; the receipt goes with any

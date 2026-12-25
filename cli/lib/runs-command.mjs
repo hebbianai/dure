@@ -75,9 +75,10 @@ List and show add the pull requests the backend observed on each Run's own branc
 (opened, merged; pullRequests in --json) and name any repository it cannot ask.
 Show also prints the agent's manager when its backend keeps manager links: where a
 person put it, otherwise the parent its Run recorded (managerLink and manager in --json).
-For a Run that did not launch, show names the launch state, the stage and the error
-(launch in --json). It prints the open, switch-account and resume commands only for
-an Agent whose runtime the backend has recorded, as they are refused without one.
+For a Run that did not launch, show names the launch state, the stage and the error,
+and says when it waits for the person to trust its folder (launch in --json). It
+prints the open, switch-account and resume commands only for an Agent whose runtime
+the backend has recorded, as they are refused without one.
 Switch-account and resume read such an Agent's runtime once more before they refuse,
 and go on if the backend has recorded it since; otherwise they say how far its launch got.
 List shows recovery (on/off) and current liveness (alive/exited); either is unknown
@@ -651,9 +652,9 @@ const WAIT_EXIT_CODES = Object.freeze({ timed_out: 124, interrupted: 130 });
 /** Resume, and an account switch that restarts its exited target, is
  * finished only after native execution and binding publication. */
 export function runsCommandExitCode(report) {
-  const { accountSwitch, recovery } = report.conversationResume ?? report;
+  const { accountSwitch, recovery, projectMove } = report.conversationResume ?? report;
   return (!report.ok && WAIT_EXIT_CODES[accountSwitch?.waited?.outcome]) ||
-    managedRecoveryExitCode({ ok: report.ok, state: (accountSwitch ?? recovery)?.state }, 2);
+    managedRecoveryExitCode({ ok: report.ok, state: (accountSwitch ?? recovery ?? projectMove)?.state }, 2);
 }
 
 /** A listed Run's name, with the handle that selects it beside a given name.

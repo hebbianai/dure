@@ -134,7 +134,13 @@ impl SqliteDomainStore {
                     return Ok(None);
                 }
             }
-            let template = serde_json::to_string(&schedule.run_template)
+            // Only a schedule that starts an agent has occurrences so far:
+            // what one that sends to an existing agent records comes with
+            // its sending (#3508).
+            let Some(template) = schedule.target.run_template() else {
+                return Ok(None);
+            };
+            let template = serde_json::to_string(template)
                 .map_err(|e| serialization("schedule occurrence run template", e))?;
             sqlx::query(
                 r#"INSERT INTO schedule_occurrences (

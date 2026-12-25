@@ -790,7 +790,8 @@ async fn a_scheduled_run_waits_for_the_answer_and_starts_with_it() {
     let asked = questions(state).await;
     assert_eq!(asked.len(), 1);
     let body = json!({"schemaVersion":1, "maxItems":10, "includeRuntime":true});
-    let shown = schedule_runtime::invoke(state, "schedule.occurrences", &body).await;
+    let form = schedule_runtime::ScheduleForm::default();
+    let shown = schedule_runtime::invoke(state, form, "schedule.occurrences", &body).await;
     let shown = shown.unwrap();
     let runtime = &shown["occurrences"][0]["runtime"];
     assert_eq!(runtime["errorCode"], WAITING);
@@ -800,7 +801,7 @@ async fn a_scheduled_run_waits_for_the_answer_and_starts_with_it() {
     // A run that comes due or is asked for meanwhile would only ask the same.
     let body = json!({"schemaVersion": 1, "scheduleId": "every-minute", "expectedRevision": 1,
         "idempotencyKey": "by-hand"});
-    let by_hand = schedule_runtime::invoke(state, "schedule.run_once", &body).await;
+    let by_hand = schedule_runtime::invoke(state, form, "schedule.run_once", &body).await;
     let by_hand = by_hand.unwrap();
     assert_eq!(
         by_hand["occurrence"]["errorCode"],
@@ -857,7 +858,7 @@ async fn a_scheduled_run_ends_when_the_person_does_not_trust_its_folder() {
         "schemaVersion": 1, "scheduleId": "every-minute", "expectedRevision": 2,
         "idempotencyKey": "schedule-resume", "name": paused.name, "enabled": true,
         "expression": paused.expression, "timezone": paused.timezone,
-        "runTemplate": paused.run_template,
+        "runTemplate": paused.target.run_template(),
     }));
     store
         .put_schedule(&resumed.unwrap(), 190_000)
@@ -913,7 +914,7 @@ async fn an_older_question_neither_skips_nor_pauses_an_edited_schedule() {
     let run = scheduled(&on).await;
     let store = &state.store;
     let schedule = store.schedule(&run.schedule_id).await.unwrap().unwrap();
-    let mut template = json!(schedule.run_template);
+    let mut template = json!(schedule.target.run_template());
     template["worktree"] = json!({"kind": "project_root"});
     let moved = serde_json::from_value(json!({
         "schemaVersion": 1, "scheduleId": "every-minute", "expectedRevision": 1,

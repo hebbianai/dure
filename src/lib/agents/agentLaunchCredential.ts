@@ -2,6 +2,10 @@ import {
 	ProviderCredentialUnsupportedError,
 	providerSupportsAccountProfiles,
 } from "@/lib/agents/providerCredentials";
+import {
+	accountOfLoginId,
+	registeredLoginChoice,
+} from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
 import type {
 	AccountProfile,
@@ -57,6 +61,36 @@ export function agentCredentialReferenceId(
 		agent.credentialId ??
 		(typeof agent.accountId === "string" ? agent.accountId : undefined)
 	);
+}
+
+/** The label of the account an agent runs on: its login's, as `label`
+ * names it; "Default" for its provider's own login; none for an agent that
+ * recorded neither, since unknown is not the default. */
+export function agentAccountLabel(
+	agent: Parameters<typeof agentCredentialReferenceId>[0],
+	label: (referenceId: string) => string,
+): string | undefined {
+	const reference = agentCredentialReferenceId(agent);
+	if (reference !== undefined) return label(reference);
+	return agent.executionProfile?.kind === "provider_default"
+		? t("common.default")
+		: undefined;
+}
+
+/** The queued account switch an Agent's account control draws, if any. A
+ * launch-settings change that keeps the current account is not an account
+ * switch. */
+export function pendingAccountSwitch(
+	agent: Pick<Agent, "runtimeBinding" | "pendingCredentialSwitch">,
+) {
+	const pending = agent.pendingCredentialSwitch;
+	if (agent.runtimeBinding?.runtime !== "hmux_managed_v1" || !pending) {
+		return undefined;
+	}
+	return !pending.targetLaunchSelection ||
+		pending.targetCredentialId !== pending.sourceCredentialId
+		? pending
+		: undefined;
 }
 
 /**
@@ -205,9 +239,17 @@ export function buildInitialAgentRegistration(input: {
 	};
 }
 
+/** The accounts a login is named among: this computer's, with their
+ * folders, so a login that goes by its folder's name is found. */
+type NamedAccounts = readonly Pick<
+	AccountProfile,
+	"id" | "name" | "provider" | "dir"
+>[];
+
 /** The name of the account a credential reference names, as menus show it:
  * the provider's own login for `null`. An account this app does not list
- * goes by its ID. */
+ * goes by its ID. A reference alone does not say whose computer its folder
+ * is on, so only an ID names an account here (`agentAccountName` knows). */
 export function credentialAccountName(
 	reference: string | null,
 	accounts: readonly Pick<AccountProfile, "id" | "name">[],
@@ -216,19 +258,48 @@ export function credentialAccountName(
 	return accounts.find(({ id }) => id === reference)?.name ?? reference;
 }
 
-/** The name of the account an Agent runs on, as its rows and menus show it;
- * undefined for the provider's own login. An account this app does not list
- * goes by its ID. */
+/** A login's name as plain text, for a sentence or for a phone, which shows
+ * it as sent: never a screen's words for an unnamed login (`loginLabel` has
+ * those). It is the provider's account with that ID or, for a login that
+ * goes by its folder's name, the one account that uses that folder
+ * (`accountOfLoginId`). A login no account lists is still nobody else's: it
+ * goes by its registration's name where its ID names a folder ("team" for
+ * `claude-team`), else by its ID.
+ *
+ * `serverLogins`: the logins are a remote backend's own
+ * (`agentUsesBackendLogins`). Its folders are not this computer's, so only
+ * the account with that very ID names one, and any other keeps its ID. */
+export function loginPlainName(
+	provider: Provider,
+	referenceId: string,
+	accounts: NamedAccounts,
+	serverLogins: boolean,
+): string {
+	const own = accounts.filter((account) => account.provider === provider);
+	if (serverLogins)
+		return own.find(({ id }) => id === referenceId)?.name ?? referenceId;
+	const account = accountOfLoginId(own, referenceId);
+	if (account) return account.name;
+	const registered = registeredLoginChoice(provider, referenceId);
+	return registered.unnamed ? referenceId : registered.name;
+}
+
+/** The name of the account an Agent runs on, as its notes say it
+ * (`loginPlainName`); undefined for the provider's own login. */
 export function agentAccountName(
 	agent: Pick<
 		Agent,
-		"executionProfile" | "runtimeBinding" | "credentialId" | "accountId"
+		| "provider"
+		| "executionProfile"
+		| "runtimeBinding"
+		| "credentialId"
+		| "accountId"
 	>,
-	accounts: readonly Pick<AccountProfile, "id" | "name">[],
+	accounts: NamedAccounts,
+	serverLogins: boolean,
 ): string | undefined {
 	const referenceId = agentCredentialReferenceId(agent);
 	return referenceId === undefined
 		? undefined
-		: (accounts.find((account) => account.id === referenceId)?.name ??
-				referenceId);
+		: loginPlainName(agent.provider, referenceId, accounts, serverLogins);
 }

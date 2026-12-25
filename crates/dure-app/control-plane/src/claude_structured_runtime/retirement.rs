@@ -1,8 +1,8 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use dure_app::{
-    AgentInteractionBindingV1, AgentRuntimeTransitionStore, AgentTimelineStore, DomainStore,
-    ProviderCredentialProfileStore,
+    AgentInteractionBindingV1, AgentInteractionSessionIdV1, AgentRuntimeTransitionStore,
+    AgentTimelineStore, DomainStore, ProviderCredentialProfileStore,
 };
 
 use super::journal::{
@@ -77,30 +77,45 @@ where
         {
             return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
         }
-        self.release_predecessor_authority(&failed.journal).await?;
-        failed.journal.consume_provider_predecessor();
-        write_journal(&failed.files.runtime_directory, &failed.journal)
+        self.release_and_consume_predecessor(failed).await
+    }
+
+    /// Releases the retirement of the runtime that `ended` replaced, which no
+    /// later runtime then replaces.
+    pub(super) async fn release_and_consume_predecessor(
+        &self,
+        ended: &mut PreparedClaudeRuntime,
+    ) -> Result<(), ClaudeStructuredRuntimeErrorV1> {
+        if ended.journal.provider_predecessor().is_none() {
+            return Ok(());
+        }
+        self.release_predecessor_authority(&ended.journal).await?;
+        ended.journal.consume_provider_predecessor();
+        write_journal(&ended.files.runtime_directory, &ended.journal)
     }
 
     pub(super) async fn failed_target_replacement_source(
         &self,
         failed_binding: &AgentInteractionBindingV1,
-        workspace_id: &str,
-        cwd: &Path,
         failed: &mut PreparedClaudeRuntime,
     ) -> Result<Option<ClaudeDch1QueryIdentity>, ClaudeStructuredRuntimeErrorV1> {
         let failed_identity = failed.journal.query_identity();
         if !failed.journal.is_legacy_v4() {
-            return Ok(if failed.journal.retirement_authority().is_some() {
-                Some(failed_identity)
-            } else {
-                failed.journal.provider_predecessor().cloned()
-            });
+            if failed.journal.retirement_authority().is_some() {
+                return Ok(Some(failed_identity));
+            }
+            if failed.journal.had_attached() {
+                // It had bound Claude, but its launch stopped before it
+                // released the source authority. The host retargets that one
+                // no more.
+                self.release_and_consume_predecessor(failed).await?;
+            }
+            return Ok(failed.journal.provider_predecessor().cloned());
         }
 
         if failed.journal.provider_predecessor().is_some() {
-            let Some((mut source, authority)) = self
-                .ensure_replacement_authority(failed_binding, workspace_id, cwd, &failed.journal)
+            let Some((source_directory, mut source, authority)) = self
+                .ensure_replacement_authority(failed_binding, &failed.journal)
                 .await?
             else {
                 return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
@@ -108,7 +123,7 @@ where
             if authority.allowed_target.as_ref() != Some(&failed_identity) {
                 return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
             }
-            self.release_journal_authority(&source.files.runtime_directory, &mut source.journal)
+            self.release_journal_authority(&source_directory, &mut source)
                 .await?;
         }
         failed.journal.consume_provider_predecessor();
@@ -145,13 +160,49 @@ where
         let Some(source_identity) = successor.provider_predecessor() else {
             return Ok(());
         };
-        let source_directory = runtime_directory_for_query(
+        let successor_identity = successor.query_identity();
+        let (source_directory, mut source) =
+            self.read_predecessor(successor.interaction_session_id(), source_identity)?;
+        if source.retirement_authority().is_none() {
+            let target_binding = self
+                .conversation_service
+                .binding(successor.interaction_session_id())
+                .await
+                .map_err(|_| ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable)?
+                .ok_or(ClaudeStructuredRuntimeErrorV1::RuntimeConflict)?;
+            if runtime_query_identity(&self.configuration, &target_binding)? != successor_identity {
+                return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
+            }
+            self.adopt_legacy_retirement(
+                &target_binding,
+                &source_directory,
+                &mut source,
+                &successor_identity,
+            )
+            .await?;
+        }
+        self.name_successor(&source_directory, &mut source, &successor_identity)
+            .await?;
+        self.release_journal_authority(&source_directory, &mut source)
+            .await
+    }
+
+    /// The journal of the ended runtime that `source_identity` names. It is
+    /// found by its exact identity: after a workspace move it was recorded in
+    /// another workspace than its successor.
+    fn read_predecessor(
+        &self,
+        interaction_session_id: &AgentInteractionSessionIdV1,
+        source_identity: &ClaudeDch1QueryIdentity,
+    ) -> Result<(PathBuf, ClaudeRuntimeLaunchJournalV1), ClaudeStructuredRuntimeErrorV1> {
+        let directory = runtime_directory_for_query(
             &self.configuration,
-            successor.interaction_session_id(),
+            interaction_session_id,
             source_identity,
         )?;
-        let mut source = read_journal(&source_directory)?;
+        let source = read_journal(&directory)?;
         if source.query_identity() != *source_identity
+            || source.interaction_session_id() != interaction_session_id
             || !matches!(
                 source.state(),
                 ClaudeRuntimeLaunchStateV1::Stopped | ClaudeRuntimeLaunchStateV1::Failed
@@ -159,52 +210,75 @@ where
         {
             return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
         }
-        if source.retirement_authority().is_none() {
-            if !source.has_legacy_successor_retirement_proof() {
-                return Err(ClaudeStructuredRuntimeErrorV1::JournalFailed);
-            }
-            let target_binding = self
-                .conversation_service
-                .binding(successor.interaction_session_id())
-                .await
-                .map_err(|_| ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable)?
-                .ok_or(ClaudeStructuredRuntimeErrorV1::RuntimeConflict)?;
-            if runtime_query_identity(&self.configuration, &target_binding)?
-                != successor.query_identity()
-            {
-                return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
-            }
-            let source_binding = predecessor_binding(&target_binding, source_identity)?;
-            let authority = self
-                .host
-                .reconcile_proven_retirement(
-                    &source_binding,
-                    source_identity,
-                    Some(&successor.query_identity()),
-                )
-                .await
-                .map_err(|_| ClaudeStructuredRuntimeErrorV1::StopFailed)?;
-            persist_authority(&source_directory, &mut source, &authority)?;
+        Ok((directory, source))
+    }
+
+    /// Records the retirement that a schema v4 journal proves without naming
+    /// its authority.
+    async fn adopt_legacy_retirement(
+        &self,
+        successor_binding: &AgentInteractionBindingV1,
+        source_directory: &Path,
+        source: &mut ClaudeRuntimeLaunchJournalV1,
+        successor: &ClaudeDch1QueryIdentity,
+    ) -> Result<(), ClaudeStructuredRuntimeErrorV1> {
+        if !source.has_legacy_successor_retirement_proof() {
+            return Err(ClaudeStructuredRuntimeErrorV1::JournalFailed);
         }
+        let source_identity = source.query_identity();
+        let source_binding = predecessor_binding(successor_binding, &source_identity)?;
+        let authority = self
+            .host
+            .reconcile_proven_retirement(&source_binding, &source_identity, Some(successor))
+            .await
+            .map_err(|_| ClaudeStructuredRuntimeErrorV1::StopFailed)?;
+        persist_authority(source_directory, source, &authority)
+    }
+
+    /// The retirement of `source`, naming `successor`. One that still names a
+    /// target on record as failed before it bound Claude moves on to it; the
+    /// host repeats that move for a caller that stopped before recording it.
+    async fn name_successor(
+        &self,
+        source_directory: &Path,
+        source: &mut ClaudeRuntimeLaunchJournalV1,
+        successor: &ClaudeDch1QueryIdentity,
+    ) -> Result<ClaudeDch1ProviderRetirementAuthority, ClaudeStructuredRuntimeErrorV1> {
         let authority = source
             .retirement_authority()
+            .cloned()
             .ok_or(ClaudeStructuredRuntimeErrorV1::JournalFailed)?;
-        if authority.allowed_target.as_ref() != Some(&successor.query_identity()) {
+        if authority.allowed_target.as_ref() == Some(successor) {
+            return Ok(authority);
+        }
+        if authority.phase != ClaudeDch1ProviderRetirementPhase::Retired {
             return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
         }
-        self.release_journal_authority(&source_directory, &mut source)
+        if let Some(previous_target) = authority.allowed_target.as_ref()
+            && !self.previous_target_is_retargetable(
+                source.interaction_session_id(),
+                &authority.source,
+                previous_target,
+            )?
+        {
+            return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
+        }
+        let authority = self
+            .host
+            .retarget_retirement(&authority, successor)
             .await
+            .map_err(|_| ClaudeStructuredRuntimeErrorV1::StopFailed)?;
+        persist_authority(source_directory, source, &authority)?;
+        Ok(authority)
     }
 
     pub(super) async fn replacement_authority_for_target(
         &self,
         target_binding: &AgentInteractionBindingV1,
-        workspace_id: &str,
-        cwd: &Path,
         target: &ClaudeRuntimeLaunchJournalV1,
     ) -> Result<Option<ClaudeDch1ProviderRetirementAuthority>, ClaudeStructuredRuntimeErrorV1> {
-        let Some((_, authority)) = self
-            .ensure_replacement_authority(target_binding, workspace_id, cwd, target)
+        let Some((_, _, authority)) = self
+            .ensure_replacement_authority(target_binding, target)
             .await?
         else {
             return Ok(None);
@@ -218,15 +292,13 @@ where
     pub(super) async fn finalize_replacement_authority(
         &self,
         target_binding: &AgentInteractionBindingV1,
-        workspace_id: &str,
-        cwd: &Path,
         target: &mut PreparedClaudeRuntime,
     ) -> Result<(), ClaudeStructuredRuntimeErrorV1> {
         let target_identity = target.journal.query_identity();
         let consumes_predecessor =
             target.journal.provider_predecessor().is_some() || target.journal.is_legacy_v4();
-        let Some((mut source, mut authority)) = self
-            .ensure_replacement_authority(target_binding, workspace_id, cwd, &target.journal)
+        let Some((source_directory, mut source, mut authority)) = self
+            .ensure_replacement_authority(target_binding, &target.journal)
             .await?
         else {
             if consumes_predecessor {
@@ -241,13 +313,9 @@ where
                 .commit_replacement(&authority, &target_identity)
                 .await
                 .map_err(|_| ClaudeStructuredRuntimeErrorV1::StopFailed)?;
-            persist_authority(
-                &source.files.runtime_directory,
-                &mut source.journal,
-                &authority,
-            )?;
+            persist_authority(&source_directory, &mut source, &authority)?;
         }
-        self.release_journal_authority(&source.files.runtime_directory, &mut source.journal)
+        self.release_journal_authority(&source_directory, &mut source)
             .await?;
         if consumes_predecessor {
             target.journal.consume_provider_predecessor();
@@ -259,88 +327,45 @@ where
     async fn ensure_replacement_authority(
         &self,
         target_binding: &AgentInteractionBindingV1,
-        workspace_id: &str,
-        cwd: &Path,
         target: &ClaudeRuntimeLaunchJournalV1,
     ) -> Result<
-        Option<(PreparedClaudeRuntime, ClaudeDch1ProviderRetirementAuthority)>,
+        Option<(
+            PathBuf,
+            ClaudeRuntimeLaunchJournalV1,
+            ClaudeDch1ProviderRetirementAuthority,
+        )>,
         ClaudeStructuredRuntimeErrorV1,
     > {
         let Some(source_identity) = target.provider_predecessor() else {
             return Ok(None);
         };
         let target_identity = target.query_identity();
-        let source_binding = predecessor_binding(target_binding, source_identity)?;
-        let mut source = self
-            .read_runtime(&source_binding, workspace_id, cwd)?
-            .ok_or(ClaudeStructuredRuntimeErrorV1::RuntimeConflict)?;
-        if source.journal.query_identity() != *source_identity
-            || !matches!(
-                source.journal.state(),
-                ClaudeRuntimeLaunchStateV1::Stopped | ClaudeRuntimeLaunchStateV1::Failed
+        let (source_directory, mut source) =
+            self.read_predecessor(&target_binding.interaction_session_id, source_identity)?;
+        if source.retirement_authority().is_none() {
+            self.adopt_legacy_retirement(
+                target_binding,
+                &source_directory,
+                &mut source,
+                &target_identity,
             )
-        {
-            return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
+            .await?;
         }
-        let mut authority = match source.journal.retirement_authority().cloned() {
-            Some(authority) => authority,
-            None => {
-                if !source.journal.has_legacy_successor_retirement_proof() {
-                    return Err(ClaudeStructuredRuntimeErrorV1::JournalFailed);
-                }
-                let authority = self
-                    .host
-                    .reconcile_proven_retirement(
-                        &source_binding,
-                        source_identity,
-                        Some(&target_identity),
-                    )
-                    .await
-                    .map_err(|_| ClaudeStructuredRuntimeErrorV1::StopFailed)?;
-                persist_authority(
-                    &source.files.runtime_directory,
-                    &mut source.journal,
-                    &authority,
-                )?;
-                authority
-            }
-        };
-        if authority.allowed_target.as_ref() != Some(&target_identity) {
-            if authority.phase != ClaudeDch1ProviderRetirementPhase::Retired {
-                return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
-            }
-            if let Some(previous_target) = authority.allowed_target.as_ref()
-                && !self.previous_target_is_retargetable(
-                    target_binding,
-                    source_identity,
-                    previous_target,
-                )?
-            {
-                return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
-            }
-            authority = self
-                .host
-                .retarget_retirement(&authority, &target_identity)
-                .await
-                .map_err(|_| ClaudeStructuredRuntimeErrorV1::StopFailed)?;
-            persist_authority(
-                &source.files.runtime_directory,
-                &mut source.journal,
-                &authority,
-            )?;
-        }
-        Ok(Some((source, authority)))
+        let authority = self
+            .name_successor(&source_directory, &mut source, &target_identity)
+            .await?;
+        Ok(Some((source_directory, source, authority)))
     }
 
     fn previous_target_is_retargetable(
         &self,
-        target_binding: &AgentInteractionBindingV1,
+        interaction_session_id: &AgentInteractionSessionIdV1,
         source_identity: &ClaudeDch1QueryIdentity,
         previous_target: &ClaudeDch1QueryIdentity,
     ) -> Result<bool, ClaudeStructuredRuntimeErrorV1> {
         let previous_directory = runtime_directory_for_query(
             &self.configuration,
-            &target_binding.interaction_session_id,
+            interaction_session_id,
             previous_target,
         )?;
         let previous = read_journal(&previous_directory)?;

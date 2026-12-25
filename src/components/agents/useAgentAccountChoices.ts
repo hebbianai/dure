@@ -3,7 +3,6 @@ import type { AgentRuntimeProjectionProjectV1 } from "@/lib/agents/agentRuntimeP
 import {
 	agentLoginBackendProfileId,
 	appAccountChoices,
-	backendAddLoginCommand,
 	registryLoginChoices,
 } from "@/lib/agents/agentAccountChoices";
 import {
@@ -13,9 +12,9 @@ import {
 import {
 	type AccountChoice,
 	type AccountChoices,
-	loginReferenceIds,
+	accountOfLoginId,
+	loginDirectoryAmong,
 	registeredLoginChoice,
-	registeredLoginDirectory,
 } from "@/lib/agents/registeredLoginAccounts";
 import type { AccountProfile, Agent, Provider } from "@/types";
 
@@ -26,22 +25,21 @@ export interface AgentAccountChoices {
 	/** The offered login an ID names: a login a backend registered may carry
 	 * several IDs. Undefined for none, or one not offered. */
 	choiceOf(id: string | null | undefined): AccountChoice | undefined;
-	/** The account an Agent on `id` reads as. On a remote backend a login it
-	 * doesn't list, or not yet, is named by its ID as the backend's own
-	 * choices would be: never as the default. */
+	/** The account an Agent on `id` reads as. A login the choices don't
+	 * list, or not yet, is named as a registered login nobody named
+	 * (`registeredLoginChoice`): never as the default. */
 	current(id: string | null | undefined): AccountChoice | undefined;
 	/** This computer's account with the ID, for the actions that need its
 	 * folder (signing in, copying to a Host). Never one on a remote backend. */
 	localAccount(id: string | null | undefined): AccountProfile | undefined;
 	/** Set when the logins are those a remote backend registered (#1432):
 	 * that backend's profile, while they load, when they could not be read,
-	 * while it observes them, and the command that adds one there. */
+	 * and while it observes them. */
 	readonly backend?: {
 		readonly profileId: string;
 		readonly loading: boolean;
 		readonly failed: boolean;
 		readonly observing: boolean;
-		readonly addLoginCommand?: string;
 		/** The folder of the login an ID names on that backend's host, when one
 		 * of the login's IDs names it. */
 		loginDirectory(id: string | null | undefined): string | undefined;
@@ -118,47 +116,42 @@ export function useAgentAccountChoices(
 			id
 				? pool.choices.find((choice) => choice.id === pool.choiceOf(id))
 				: undefined;
+		// A login the pool does not list, or not yet, is still a login: the
+		// control names it as a registered login nobody named, and its menu
+		// checks no row, so every pick is a real switch (#3901).
+		const current = (id: string | null | undefined) =>
+			choiceOf(id) ?? (id ? registeredLoginChoice(provider, id) : undefined);
 		if (!backendProfileId) {
 			return {
 				choices: pool.choices,
 				choiceOf,
-				current: choiceOf,
+				current,
 				localAccount: (id) =>
-					accounts.find(
-						(account) =>
-							account.id === id && account.provider === provider,
-					),
+					id
+						? accountOfLoginId(
+								accounts.filter((account) => account.provider === provider),
+								id,
+							)
+						: undefined,
 			};
 		}
 		return {
 			choices: pool.choices,
 			choiceOf,
-			current: (id) =>
-				choiceOf(id) ??
-				(id ? registeredLoginChoice(provider, id) : undefined),
+			current,
 			localAccount: () => undefined,
 			backend: {
 				profileId: backendProfileId,
 				loading: remote.loading,
 				failed: remote.failed,
 				observing: remote.observing,
-				addLoginCommand: backendAddLoginCommand(
-					provider,
-					backendProfileId,
-				),
 				loginDirectory: (id) =>
 					id
-						? loginReferenceIds(
-								{ id, provider },
-								remote.registry && [
-									{
-										providerId: provider,
-										profiles: remote.registry.profiles,
-									},
-								],
+						? loginDirectoryAmong(
+								provider,
+								id,
+								remote.registry?.profiles ?? [],
 							)
-								.map((ref) => registeredLoginDirectory(provider, ref))
-								.find((directory) => directory !== undefined)
 						: undefined,
 				retry: remote.retry,
 			},

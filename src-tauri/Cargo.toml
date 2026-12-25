@@ -41,7 +41,6 @@ base64 = "0.23"
 tiny_http = "0.12"
 getrandom = "0.4"
 tauri-plugin-clipboard-manager = "2.3.2"
-tauri-plugin-notification = "2.3.3"
 sha2 = "0.10"
 hmac = "0.12"
 fs2 = "0.4"
@@ -154,19 +153,25 @@ rfd = { version = "0.17", default-features = false, features = ["common-controls
 # The native confirm on Linux: a GTK dialog on the app's own main loop,
 # with Cancel its default response (`src/team/commands.rs` `native_answer`).
 gtk = "0.18"
+# When the person asked for the quick message box, under X11
+# (`src/quick_message.rs`); the version wry links.
+gdkx11 = "0.18"
 # Whether the WebView draws a backdrop blur (`src/backdrop_blur.rs`); the
 # version wry links.
 webkit2gtk = "=2.0.2"
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 # Notifications sent to the freedesktop notification server, and withdrawn
-# there by the id it answers (`src/freedesktop_notifications.rs`); the
-# version the notification plugin links.
+# there by the id it answers (`src/freedesktop_notifications.rs`).
 zbus = "5"
 
 [target.'cfg(windows)'.dependencies]
 hmux-client = { path = "../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }
-windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62.2", features = ["Wdk_System_SystemServices", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+# The quick message box's picture, copied off the screen, becomes a PNG file
+# (`src/quick_message/capture/windows.rs`); the version the tray icon links on
+# macOS and Linux.
+png = "0.18"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
@@ -219,6 +224,7 @@ objc2-user-notifications = "0.3.2"
 dure-relay = { path = "../crates/dure-relay" }
 dure-team = { path = "../crates/dure-app/team", features = ["memory"] }
 dure-team-qa = { path = "../crates/dure-team-qa" }
+png = "0.18"
 tauri = { version = "2", features = ["test"] }
 
 [target.'cfg(unix)'.dev-dependencies]

@@ -3,6 +3,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { noChoices, organizeWorkRows } from "@/lib/work/workSections";
+import { agentRecoveryText } from "@/components/agents/AgentRow";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
@@ -16,7 +17,8 @@ import { compactDuration } from "@/lib/ui/moment";
 import type { FailedStart } from "@/lib/work/failedStart";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { useStore } from "@/store";
-import { agentFixture } from "@/test/agentFixtures";
+import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
+import type { Agent } from "@/types";
 
 const listed = vi.hoisted(() => ({
 	rows: [] as WorkRow[],
@@ -40,7 +42,8 @@ import { WORK_ROW_HOVER_DELAY_MS } from "@/components/work/WorkRowHoverCard";
 
 afterEach(() => {
 	cleanup();
-	useAgentAttention.setState({ displayStates: {} });
+	useAgentAttention.setState({ displayStates: {}, recoveryLimits: {}, recoveryWaits: {}, switchingAccount: {} });
+	useStore.setState({ accounts: [] });
 	listed.needs.clear();
 });
 
@@ -87,21 +90,137 @@ function row(key: string, unread: number, extra: Partial<DirectConversation> = {
 	};
 }
 
-describe("the Work list's rows (#2970)", () => {
-	it("names the active login beside a pinned agent without a Space", () => {
-		const current = agentRow("review", 0, "working");
-		listed.rows = [{
+describe("the account on a Work row (#3901)", () => {
+	/** The agent's row on the login registered under its folder's name, which
+	 * this computer's account "Work" uses. */
+	function onWork(key: string, state: AgentDisplayState, patch: Partial<Agent> = {}): WorkRow {
+		useStore.setState({
+			accounts: [
+				{ id: "acc-work", provider: "claude", name: "Work", dir: "/home/me/.dure/accounts/claude-work" },
+				{ id: "acc-spare", provider: "claude", name: "Spare", dir: "/home/me/.dure/accounts/claude-spare" },
+			],
+		});
+		const current = agentRow(key, 0, state);
+		return {
 			...current,
-			agent: {
-				...current.agent!,
-				pinned: 0,
-				app: agentFixture({ id: "review", provider: "claude", credentialId: "review-login" }),
-			},
-		}];
+			agent: { ...current.agent!, app: agentFixture({ id: key, provider: "claude", credentialId: "claude-work", ...patch }) },
+		};
+	}
+	const account = (key: string) => named(key).querySelector<HTMLElement>("[data-slot='work-row-account']");
+	/** Whether the row draws its account in the accent of what waits for the person. */
+	const accented = (key: string) => {
+		const label = account(key)?.firstElementChild;
+		const classes = label?.className.split(/\s+/) ?? [];
+		expect(classes.includes("text-status-warn")).toBe(!classes.includes("text-muted-foreground"));
+		return classes.includes("text-status-warn");
+	};
+	const queued = (patch: object = {}) => ({
+		runtimeBinding: managedBindingFixture(),
+		pendingCredentialSwitch: {
+			targetCredentialId: "acc-spare",
+			sourceCredentialId: "claude-work",
+			...patch,
+		} as Agent["pendingCredentialSwitch"],
+	});
+	const RESET = Date.now() + 3_600_000;
+
+	it("names no account by default", () => {
+		listed.rows = [onWork("review", "working"), onWork("rests", "waiting"), onWork("failed", "error")];
 		render(<WorkConversationList />);
-		expect(named("review").textContent).toContain("review-login");
+		for (const key of ["review", "rests", "failed"]) {
+			expect(account(key)).toBeNull();
+			expect(named(key).textContent).not.toContain("Work");
+			expect(named(key).textContent).not.toContain("claude-work");
+		}
 	});
 
+	it("names it by its label at its usage limit: in the accent when the limit stopped it, quietly while it waits for the reset", () => {
+		listed.rows = [onWork("stopped", "error"), onWork("waits", "error")];
+		useAgentAttention.setState({ recoveryLimits: { stopped: RESET }, recoveryWaits: { waits: RESET } });
+		render(<WorkConversationList />);
+		expect(account("stopped")?.textContent).toBe("Work");
+		expect(named("stopped").textContent).toContain(`Work · ${agentRecoveryText({ limitResetsAtMs: RESET })}`);
+		expect(accented("stopped")).toBe(true);
+		expect(account("waits")?.textContent).toBe("Work");
+		expect(named("waits").textContent).toContain(`Work · ${agentRecoveryText({ continuesAtMs: RESET })}`);
+		expect(accented("waits")).toBe(false);
+	});
+
+	it("names it by its label when it is signed out", () => {
+		listed.rows = [onWork("out", "signedOut"), onWork("left", "exited")];
+		listed.needs.set("left", { reason: "unexpected_exit", signIn: true });
+		render(<WorkConversationList />);
+		for (const key of ["out", "left"]) {
+			expect(account(key)?.textContent).toBe("Work");
+			expect(named(key).textContent).toContain(`Work · ${t("agents.status.signedOut")}`);
+			expect(accented(key)).toBe(true);
+		}
+	});
+
+	it("names the account a pending switch moves it to, and its own while recovery moves it", () => {
+		listed.rows = [onWork("queued", "working", queued()), onWork("moving", "connecting")];
+		useAgentAttention.setState({ switchingAccount: { moving: true } });
+		render(<WorkConversationList />);
+		expect(account("queued")?.textContent).toBe(t("agents.account.switchTarget", { name: "Spare" }));
+		expect(named("queued").textContent).toContain(t("agents.account.switchAfterTurn", { name: "Spare" }));
+		expect(account("moving")?.textContent).toBe("Work");
+		expect(named("moving").textContent).toContain(`Work · ${t("agents.row.switchingAccount")}`);
+		// Both go on by themselves.
+		expect(accented("queued")).toBe(false);
+		expect(accented("moving")).toBe(false);
+	});
+
+	it("names the account a failed switch left it on, in the accent, never that the switch still waits", () => {
+		listed.rows = [onWork("stuck", "working", queued({ lastError: "no such login" }))];
+		render(<WorkConversationList />);
+		expect(account("stuck")?.textContent).toBe("Work");
+		expect(named("stuck").textContent).toContain(t("agents.account.scheduleSwitchFailed", { error: "no such login" }));
+		expect(named("stuck").textContent).not.toContain(t("agents.account.switchAfterTurn", { name: "Spare" }));
+		expect(accented("stuck")).toBe(true);
+	});
+
+	it("names a login no account lists by what its registration says, its provider's own as Default, and none it can't name", () => {
+		listed.rows = [
+			onWork("unlisted", "signedOut", { credentialId: "claude-team" }),
+			onWork("opaque", "signedOut", { credentialId: "0f3a9c" }),
+			onWork("own", "signedOut", { credentialId: undefined, executionProfile: { kind: "provider_default" } }),
+			onWork("unknown", "signedOut", { credentialId: undefined }),
+		];
+		render(<WorkConversationList />);
+		// Never the bare ID.
+		expect(account("unlisted")?.textContent).toBe("team");
+		expect(account("opaque")?.textContent).toBe(t("agents.account.unnamedLogin"));
+		expect(account("own")?.textContent).toBe(t("common.default"));
+		// Unknown is not the default: its hover card names none either.
+		expect(account("unknown")).toBeNull();
+	});
+
+	// jsdom lays nothing out, so this pins the rule the layout follows; the
+	// widths themselves are measured in a browser (see the pull request).
+	it("never cuts the name short to make room for the account: the account takes only the room the name leaves", () => {
+		listed.rows = [onWork("a-long-name-that-fills-its-row", "signedOut"), onWork("plain", "working")];
+		render(<WorkConversationList />);
+		const name = (key: string) => named(key).querySelector<HTMLElement>("[data-slot='work-row-name']")!;
+		const classes = (element: Element) => element.className.split(/\s+/);
+		// Beside an account the name has its own width and gives none of it up.
+		expect(name("a-long-name-that-fills-its-row").textContent).toBe("a-long-name-that-fills-its-row");
+		expect(classes(name("a-long-name-that-fills-its-row"))).not.toContain("flex-1");
+		// The account's box has no width of its own (a size container that
+		// starts from nothing), cancels the gap before it, and grows into what
+		// is left; its label is the part that is cut, and shows only once the
+		// box has room for a few letters.
+		const box = account("a-long-name-that-fills-its-row")!;
+		expect(name("a-long-name-that-fills-its-row").nextElementSibling).toBe(box);
+		expect(classes(box)).toEqual(expect.arrayContaining(["@container", "flex-1", "min-w-0", "-ml-1.5"]));
+		expect(classes(box.firstElementChild!)).toEqual(
+			expect.arrayContaining(["hidden", "truncate", "@min-[3rem]:block"]),
+		);
+		// Without an account the name has the whole row, as before.
+		expect(classes(name("plain"))).toContain("flex-1");
+	});
+});
+
+describe("the Work list's rows (#2970)", () => {
 	it("shows how many words are unread under the time from two up, and says it in words", () => {
 		listed.rows = [row("one", 1), row("three", 3), row("asks", 0, { asking: 1 }, true), row("read", 0)];
 		render(<WorkConversationList />);

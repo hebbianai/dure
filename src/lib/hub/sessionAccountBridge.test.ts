@@ -407,6 +407,38 @@ describe("createHubSessionAccountAnswerer", () => {
 		expect(replies[1]).toMatchObject({ outcome: "in_progress" });
 	});
 
+	it("says a switch past its first stage is still running, and one Dure couldn't learn of in time in its own words, keeping the press (#2662)", async () => {
+		const finishing = t("agents.accountSwitch.underWay", {
+			account: "Spare",
+			pending: t("agents.changeUnderWay.keepsTrying"),
+		});
+		const unsure = t("agents.accountSwitch.unconfirmed", { account: "Spare" });
+		const switchAccount = vi
+			.fn()
+			.mockRejectedValueOnce(
+				new AccountSwitchFailure("account_switch_finishing", finishing),
+			)
+			.mockRejectedValueOnce(
+				new AccountSwitchFailure("account_switch_unconfirmed", unsure),
+			);
+		const { answer, replies } = harness({ switchAccount });
+		await answer(press("acct-spare", "press-1"));
+		expect(replies[0]).toMatchObject({
+			outcome: "in_progress",
+			code: "still_switching",
+			detail: finishing,
+		});
+		await answer(press("acct-spare", "press-2"));
+		expect(replies[1]).toMatchObject({
+			outcome: "in_progress",
+			code: "still_switching",
+			detail: unsure,
+		});
+		// Its retry is that same switch, never a second one.
+		await answer(press("acct-spare", "press-2"));
+		expect(switchAccount).toHaveBeenCalledTimes(2);
+	});
+
 	it("refuses an account outside the provider's pool and the account in use", async () => {
 		const switchAccount = vi.fn();
 		const { answer, replies } = harness({ switchAccount });
@@ -417,6 +449,49 @@ describe("createHubSessionAccountAnswerer", () => {
 			"already_current",
 		]);
 		expect(switchAccount).not.toHaveBeenCalled();
+	});
+
+	it("takes a press on the default as a real switch for an agent on a login no account lists (#3901)", async () => {
+		const switchAccount = vi.fn(
+			async (): Promise<AgentCredentialTransitionResult> => ({
+				kind: "completed",
+				conversationId: "conv-1",
+			}),
+		);
+		// Unknown is not the default: the sheet marks no row for it.
+		const unlisted = agent("claude-team");
+		const { answer, replies } = harness({
+			switchAccount,
+			agentForSession: () => unlisted,
+			agentById: () => unlisted,
+		});
+		await answer(read);
+		expect(replies[0].accounts?.filter((choice) => choice.current)).toEqual([]);
+		await answer(press(null));
+		expect(switchAccount).toHaveBeenCalledExactlyOnceWith("agent-1", null);
+		expect(replies[1].outcome).toBe("switched");
+	});
+
+	it("does the same for a server's login its backend's registry does not list (#3901)", async () => {
+		const registry = vi.fn(async () => registryOf(null, [ranOn("claude-work")]));
+		const switchAccount = vi.fn(
+			async (): Promise<AgentCredentialTransitionResult> => ({
+				kind: "completed",
+				conversationId: "conv-1",
+			}),
+		);
+		// On "acct-work", which that backend did not register.
+		const remote = remoteAgent("remote-box");
+		const { answer, replies } = harness({
+			registry,
+			switchAccount,
+			agentForSession: () => remote,
+			agentById: () => remote,
+		});
+		await answer(read);
+		expect(replies[0].accounts?.filter((choice) => choice.current)).toEqual([]);
+		await answer(press(null));
+		expect(switchAccount).toHaveBeenCalledExactlyOnceWith("agent-remote", null);
 	});
 
 	it("refuses a session this computer does not hold", async () => {
@@ -467,8 +542,18 @@ describe("createHubSessionAccountAnswerer", () => {
 			outcome: "refused",
 			detail: t("sessions.hubAccountSwitch.needsComputer"),
 		});
-		// Whatever went wrong, the phone says it as the desktop does: also that
-		// the agent has stopped.
+		// A session Dure is still bringing back is said whole, with no "Could
+		// not switch" before it, and asks for a new press (#2662).
+		const recovering = t("agents.accountSwitch.recovering", {
+			account: "Spare",
+		});
+		const answered = await refusing(
+			new AccountSwitchFailure("account_switch_session_recovering", recovering),
+		);
+		expect(answered).toMatchObject({ outcome: "refused", code: "failed" });
+		expect(answered.detail).toBe(recovering);
+		// Whatever else went wrong, the phone says it as the desktop does: also
+		// that the agent has stopped.
 		for (const sentence of [
 			t("agents.accountSwitch.unchanged", {
 				reason: t("agents.accountSharing.failed.inUse"),

@@ -388,11 +388,19 @@ it.each([
 		offeredAgain: false,
 		underWay: true,
 	},
+	// One Dure couldn't learn of in time may have gone ahead.
+	{
+		kind: "a switch Dure couldn't learn of in time, which may have gone ahead",
+		failure: { kind: "operation", disposition: "retry_same" } as const,
+		offeredAgain: false,
+		unsure: true,
+	},
 ])("keeps the pressed move on screen while it moves, and says why after $kind", async ({
 	failure,
 	offeredAgain,
 	worded,
 	underWay,
+	unsure,
 }) => {
 	let refuse: (error: Error) => void = () => {};
 	const perform = vi.fn().mockImplementation(
@@ -430,20 +438,24 @@ it.each([
 	);
 	const said = underWay
 		? new AccountSwitchFailure("account_switch_under_way", why, refusal)
-		: worded
-			? new AccountSwitchFailure(
-					"account_switch_target_login_failed",
-					why,
-					refusal,
-				)
-			: refusal;
+		: unsure
+			? new AccountSwitchFailure("account_switch_unconfirmed", why, refusal)
+			: worded
+				? new AccountSwitchFailure(
+						"account_switch_target_login_failed",
+						why,
+						refusal,
+					)
+				: refusal;
 	await act(async () => {
 		refuse(said);
 		await pressed?.catch(() => undefined);
 	});
+	// Only a move that can't still go ahead is said to have failed.
 	expect(hook.result.current.providerMoveFailure).toEqual({
 		provider: "codex",
 		error: said.message,
+		failed: !underWay && !unsure,
 	});
 	// The failure's own choices are read again either way.
 	await waitFor(() =>

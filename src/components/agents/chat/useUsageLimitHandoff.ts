@@ -11,7 +11,7 @@ import type {
 } from "@/lib/agents/accountRecoveryContract";
 import {
 	AccountSwitchFailure,
-	isSwitchUnderWay,
+	isSwitchNotFailed,
 } from "@/lib/agents/accountSwitchFailure";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
@@ -92,6 +92,9 @@ interface ProviderMovePress {
 	/** Refused in a way another press can't change, such as the
 	 * organization rule: the offer doesn't come back for this failure. */
 	readonly final?: boolean;
+	/** False while the move may still go ahead: under way, or not learnt
+	 * in time (#2662). */
+	readonly failed?: boolean;
 }
 
 /** Manual account suggestions and the backend's observed automatic outcome.
@@ -144,7 +147,11 @@ export function useUsageLimitHandoff({
 	/** Why the person's press on the latest failure didn't move the agent,
 	 * and where to; the offer itself comes back when it still holds. */
 	readonly providerMoveFailure:
-		| { readonly provider: Provider; readonly error: string }
+		| {
+				readonly provider: Provider;
+				readonly error: string;
+				readonly failed: boolean;
+		  }
 		| undefined;
 	readonly requestProviderMove: () => Promise<void>;
 } {
@@ -326,10 +333,12 @@ export function useUsageLimitHandoff({
 				offer: move,
 				failureAtMs,
 				error: error instanceof Error ? error.message : String(error),
+				failed: !isSwitchNotFailed(error),
 				// A worded refusal of the new login is the backend's to judge. A
-				// switch under way finishes by itself: nothing to press again.
+				// switch under way finishes by itself, and one Dure couldn't learn
+				// of in time may have gone ahead: nothing to press again.
 				final:
-					isSwitchUnderWay(error) ||
+					isSwitchNotFailed(error) ||
 					dureBackendRefusedForGood(
 						error instanceof AccountSwitchFailure && error.refusal
 							? error.refusal
@@ -346,7 +355,11 @@ export function useUsageLimitHandoff({
 	const providerMoveFailure =
 		pressed?.error === undefined
 			? undefined
-			: { provider: pressed.offer.provider, error: pressed.error };
+			: {
+					provider: pressed.offer.provider,
+					error: pressed.error,
+					failed: pressed.failed === true,
+				};
 	// The pressed offer stays on screen while it moves, under its own words.
 	const moving: ProviderMoveOffer | undefined =
 		pressed && pressed.error === undefined

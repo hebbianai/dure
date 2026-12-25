@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	type AgentHostBuild,
 	afterRestart,
+	agentRestart,
 	agentUpdateCounts,
 	agentUpdateListOrder,
 	agentUpdateReleases,
@@ -655,5 +656,57 @@ describe("afterRestart", () => {
 		expect(
 			afterRestart(observed({ state: "transitioning" }), 4, "lost"),
 		).toEqual({ kind: "checking", sourceRevision: 4, message: "lost" });
+	});
+});
+
+describe("agentRestart", () => {
+	const chat = agent("c", "Chat", {
+		runtimeBinding: undefined,
+		interactionProfile: {
+			schemaVersion: 1,
+			kind: "structured_protocol",
+			backendProfileId: "local",
+			interactionSessionId: "interaction-c",
+		},
+	});
+
+	it("restarts a terminal agent and a Chat on their backend's release, however new they are", () => {
+		for (const one of [agent("a", "Builder"), chat]) {
+			expect(agentRestart(one, project, releases)).toEqual({
+				agentId: one.id,
+				sessionId: one.sessionId,
+				name: one.name,
+				profileId: "local",
+				fromVersion: "0.2.150",
+				toVersion: "0.2.150",
+				restart: true,
+			});
+		}
+	});
+
+	it("names a renamed agent as the person does", () => {
+		const renamed = agent("a", "builder-1", { displayName: "Builder" });
+		expect(agentRestart(renamed, project, releases)?.name).toBe("Builder");
+		expect(
+			olderAgents(
+				[renamed],
+				[project],
+				reads({ a: running("0.2.142") }),
+				releases,
+			).map(({ name }) => name),
+		).toEqual(["Builder"]);
+	});
+
+	it("offers none where no restart reaches the backend, or a queued change restarts the agent", () => {
+		expect(agentRestart(chat, project, {})).toBeUndefined();
+		expect(agentRestart(chat, undefined, releases)).toBeUndefined();
+		for (const queued of [
+			{ pendingCredentialSwitch: {} as never },
+			{ pendingChatHandover: {} as never },
+		]) {
+			expect(
+				agentRestart(agent("a", "Builder", queued), project, releases),
+			).toBeUndefined();
+		}
 	});
 });

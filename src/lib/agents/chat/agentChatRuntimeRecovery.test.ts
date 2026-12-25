@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	type AgentChatSessionPort,
 	currentProviderExit,
@@ -26,6 +26,16 @@ import type { DureAgentActivityV1 } from "@/lib/ipc/dureAgentActivity";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+
+const runtime = vi.hoisted(() => ({ startStopped: vi.fn() }));
+vi.mock("@/lib/agents/agentRuntimeStart", () => ({
+	startStoppedAgentRuntime: runtime.startStopped,
+}));
+// The runtime behind the conversation runs, unless a case says otherwise:
+// only its provider exited.
+beforeEach(() => {
+	runtime.startStopped.mockReset().mockResolvedValue(false);
+});
 
 const routeAuthority = testDureBackendRouteAuthority("backend", "one");
 
@@ -264,9 +274,25 @@ describe("a wait of the queued prompt that stands as the exit (#3475)", () => {
 		).toBe(false);
 	});
 
-	it("says nothing new for a person's wait, a kind it doesn't know, or a login it doesn't word", () => {
+	it("stands for a person's fix, which a Resume then starts again", () => {
+		const PERSON = wait("person", "managed_provider_request_invalid");
+		const exit = currentProviderExit({ page: RUNNING, runtimeWait: PERSON });
+		expect(exit).toEqual(exitOf(PERSON));
+		const notice = exit && presentProviderExit(exit, undefined);
+		expect(notice).toMatchObject({
+			action: t("agents.chat.resumeSession"),
+			pending: false,
+			cause: { message: t("agents.chat.waitsForFix") },
+		});
+		expect(notice?.outcome).toBeUndefined();
+		expect(JSON.stringify(notice)).not.toContain(PERSON.code);
+		expect(
+			resumeChoosesAccountAgain({ page: RUNNING, runtimeWait: PERSON }),
+		).toBe(false);
+	});
+
+	it("says nothing new for a kind it doesn't know, or a login it doesn't word", () => {
 		for (const runtimeWait of [
-			wait("person", "codex_hook_review_required"),
 			wait("future_kind"),
 			wait("login", "future_login_reason"),
 			wait("login"),
@@ -519,7 +545,68 @@ describe("a wait of the queued prompt that stands as the exit (#3475)", () => {
 		).toBeUndefined();
 	});
 
-	it("ends a refused Resume's answer when only a person can end the wait", async () => {
+	it("shows a refused Resume's answer under a person's fix, the line it waits on staying above it", async () => {
+		const PERSON = wait("person", "managed_provider_request_invalid");
+		const tierFeed = feed(tier(PERSON).waiting);
+		const error = refusal("agent_conversation_runtime_unavailable");
+		const { port, current } = resumeSession(
+			async () => {
+				throw error;
+			},
+			undefined,
+			RUNNING,
+		);
+		await expect(resumeExitedProvider(port, tierFeed)).rejects.toBe(error);
+		const exit = currentProviderExit({ ...current(), runtimeWait: PERSON });
+		const notice = exit && presentProviderExit(exit, current().providerResume);
+		expect(notice?.cause).toEqual({ message: t("agents.chat.waitsForFix") });
+		expect(notice?.outcome).toBeDefined();
+		expect(notice?.action).toBe(t("agents.chat.resumeSession"));
+		// A record without the wait ends the answer with it.
+		tierFeed.announce(undefined);
+		expect(current().providerResume).toBeUndefined();
+		expect(tierFeed.listening()).toBe(0);
+	});
+
+	it("lets a later failure say its own words once the refusal's wait has been read", async () => {
+		vi.useFakeTimers();
+		try {
+			const PERSON = wait("person", "managed_provider_request_invalid");
+			const tierFeed = feed(tier(PERSON).waiting);
+			const error = refusal("agent_conversation_runtime_unavailable");
+			const { port, current } = resumeSession(
+				async () => {
+					throw error;
+				},
+				undefined,
+				RUNNING,
+			);
+			await expect(resumeExitedProvider(port, tierFeed)).rejects.toBe(error);
+			expect(current().providerResume).toBeDefined();
+			// After the person's fix, recovery's own start fails on its login.
+			await vi.advanceTimersByTimeAsync(5_000);
+			tierFeed.announce(STALE);
+			expect(current().providerResume).toBeUndefined();
+			expect(tierFeed.listening()).toBe(0);
+			const exit = currentProviderExit({ ...current(), runtimeWait: STALE });
+			expect(
+				exit && presentProviderExit(exit, current().providerResume).outcome,
+			).toEqual({
+				message: t("agents.chat.resumeFailed", {
+					reason: t("agents.chat.resumeLoginChanged", {
+						reason: t("agents.runtime.keptLogin.stale"),
+					}),
+				}),
+			});
+			expect(
+				resumeChoosesAccountAgain({ ...current(), runtimeWait: STALE }),
+			).toBe(true);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("moves a refused Resume's answer on to a wait that only a person's fix ends", async () => {
 		const tierFeed = feed(tier(STALE).waiting);
 		const error = refusal("agent_conversation_runtime_unavailable");
 		const { port, current } = resumeSession(
@@ -532,14 +619,22 @@ describe("a wait of the queued prompt that stands as the exit (#3475)", () => {
 		await expect(resumeExitedProvider(port, tierFeed)).rejects.toBe(error);
 		const person = wait("person", "agent_runtime_recovery_required");
 		tierFeed.announce(person);
-		expect(current().providerResume).toBeUndefined();
-		expect(tierFeed.listening()).toBe(0);
+		expect(current().providerResume).toMatchObject({
+			exitItemId: person.attentionId,
+			state: "failed",
+		});
+		const exit = currentProviderExit({ ...current(), runtimeWait: person });
+		expect(exit?.itemId).toBe(person.attentionId);
 		expect(
-			currentProviderExit({ ...current(), runtimeWait: person }),
-		).toBeUndefined();
+			exit && presentProviderExit(exit, current().providerResume).outcome,
+		).toBeDefined();
+		// A person's fix isn't a login choosing its account again clears.
 		expect(
 			resumeChoosesAccountAgain({ ...current(), runtimeWait: person }),
 		).toBe(false);
+		tierFeed.announce(undefined);
+		expect(current().providerResume).toBeUndefined();
+		expect(tierFeed.listening()).toBe(0);
 	});
 
 	it("reads a Resume that ended the wait without a relaunch as one that worked", async () => {
@@ -661,6 +756,97 @@ describe("resumeExitedProvider", () => {
 				code: "agent_conversation_conflict",
 				message: "agent_conversation_conflict",
 			},
+		});
+	});
+
+	describe("of a runtime that does not run (#3631)", () => {
+		// Stopped by its person, hibernated or parked: recover starts none of
+		// these, and refuses each as a runtime that moved on.
+		const refused = () => Promise.reject(refusal("agent_conversation_conflict"));
+		const started = () => ({
+			page: {
+				...page(...EXITED.rows, lifecycle(3, "session_ready")),
+				binding: RELAUNCHED,
+			},
+		});
+
+		it("starts it, and the conversation read after the start stands as the relaunch", async () => {
+			runtime.startStopped.mockResolvedValue(true);
+			const { port, states, current } = resumeSession(refused, started);
+			await resumeExitedProvider(port);
+			expect(port.client.recover).toHaveBeenCalledOnce();
+			expect(runtime.startStopped).toHaveBeenCalledExactlyOnceWith(
+				EXITED.binding.agentId,
+				routeAuthority.profileId,
+			);
+			expect(port.reobserve).toHaveBeenCalledOnce();
+			expect(states).toEqual([
+				{ exitItemId: "lifecycle-2", state: "resuming" },
+				{
+					exitItemId: "lifecycle-2",
+					state: "relaunched",
+					runtime: RELAUNCHED.runtime,
+				},
+				undefined,
+			]);
+			expect(currentProviderExit(current())).toBeUndefined();
+		});
+
+		it("stands as the relaunch while the conversation it runs on cannot be read yet", async () => {
+			runtime.startStopped.mockResolvedValue(true);
+			const { port, current } = resumeSession(refused);
+			vi.mocked(port.reobserve).mockRejectedValue(new Error("unreachable"));
+			await resumeExitedProvider(port);
+			expect(current().providerResume).toEqual({
+				exitItemId: "lifecycle-2",
+				state: "relaunched",
+				runtime: EXITED.binding.runtime,
+			});
+			expect(currentProviderExit(current())).toBeUndefined();
+		});
+
+		it("shows the refusal of a runtime that runs, as before", async () => {
+			const { port, current } = resumeSession(refused);
+			await resumeExitedProvider(port);
+			expect(runtime.startStopped).toHaveBeenCalledOnce();
+			expect(port.reobserve).toHaveBeenCalledOnce();
+			expect(current().providerResume).toEqual({
+				exitItemId: "lifecycle-2",
+				state: "failed",
+				refusal: {
+					code: "agent_conversation_conflict",
+					message: "agent_conversation_conflict",
+				},
+			});
+		});
+
+		it("records a start that failed in its own words and rethrows it", async () => {
+			const error = refusal("agent_runtime_repair_required");
+			runtime.startStopped.mockRejectedValue(error);
+			const { port, current } = resumeSession(refused);
+			await expect(resumeExitedProvider(port)).rejects.toBe(error);
+			expect(port.reobserve).not.toHaveBeenCalled();
+			expect(current().providerResume).toEqual({
+				exitItemId: "lifecycle-2",
+				state: "failed",
+				refusal: {
+					code: "agent_runtime_repair_required",
+					message: "agent_runtime_repair_required",
+				},
+			});
+		});
+
+		it.each([
+			["relaunched", async () => RELAUNCHED],
+			["left running", async () => EXITED.binding],
+			[
+				"refused for another reason",
+				() => Promise.reject(refusal("agent_conversation_provider_failed")),
+			],
+		])("asks nothing of the runtime behind a provider recover %s", async (_name, recover) => {
+			const { port } = resumeSession(recover, started);
+			await resumeExitedProvider(port).catch(() => {});
+			expect(runtime.startStopped).not.toHaveBeenCalled();
 		});
 	});
 

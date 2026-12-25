@@ -61,6 +61,7 @@
       "agent_runtime.stake.inspect.v1",
       "agent_runtime.stop",
       "agent_runtime.remove",
+      "agent_runtime.project_move.availability.v1",
       "agent_runtime.project_move.preview.v1",
       "agent_runtime.project_move.apply.v1",
       "agent_runtime.transition",

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { collectAgentRuntimeCommand, inspectRuntimeIntent, KEEP_CURRENT_LOGIN_CAPABILITY, readAgentRuntimeChangeOutcome,
-  stopUnconfirmedMessage } from "./agent-runtime-command.mjs";
+  underWayMessage } from "./agent-runtime-command.mjs";
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { scheduledUntold } from "./background-work-summary.mjs";
@@ -26,7 +26,7 @@ import { ownLoginFailure, preparationCheck } from "./contracts/agent-login-failu
 import { accountFolderSentence } from "./contracts/account-preparation-check.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { callerIsSource } from "./run-agent-selection.mjs";
-import { WAIT_AGAIN, isSourceBusyRefusal, isSourceRetained, ownLoginComesBack, refusalLabel,
+import { WAIT_AGAIN, isSourceBusyRefusal, isSourceRetained, keptSourceSteps, ownLoginComesBack, refusalLabel,
   ownLoginPending, parkedCheckWords, retryWhileSourceBusy, targetCheckWords,
   withSourceBusyGuidance } from "./runtime-source-busy.mjs";
 
@@ -339,7 +339,7 @@ export async function collectRunAccountSwitch({
       continuation: { ...applied.continuation, resume: resumeCommand(run.agentId, backend) } };
   };
   if (report.error?.remoteCode === "agent_runtime_repair_required") return parked(report.error);
-  const stopUnconfirmed = stopUnconfirmedMessage(report.error, "switch");
+  const stopUnconfirmed = underWayMessage(report.error, "switch");
   if (stopUnconfirmed) {
     return { ...applied, ok: false, state: "waiting", execution: "admitted",
       error: { ...report.error, message: stopUnconfirmed } };
@@ -390,6 +390,11 @@ export async function collectRunAccountSwitch({
       const targetCheck = observed?.targetExecutionProfile?.reference_id === account
         ? agentRuntimeTargetCheck(observed) : undefined;
       return parked({ ...report.error, ...(targetFailure && { targetFailure }), ...(targetCheck && { targetCheck }) });
+    }
+    // Still driven for no login of its own: it isn't unconfirmed (#2662).
+    const underWay = !folderRefusal && underWayMessage(report.error, "switch", outcome);
+    if (underWay) {
+      return { ...applied, ok: false, state: "waiting", execution: "admitted", error: { ...report.error, message: underWay } };
     }
     if (outcome !== "completed") {
       return folderRefusal ? refused(folderRefusal)
@@ -518,7 +523,7 @@ const NEXT_STEPS = {
   refused: (report, reference, account) => report.waited?.backendUnanswered
     ? [`Once Dure's backend answers: ${switchCommandLine(reference, account, ...sharingFlag(report), "--when-idle")}`]
     : triesAgainAtOnce(report.error)
-      ? [`Try again: ${switchCommandLine(reference, account, ...sharingFlag(report))}`]
+      ? keptSourceSteps(report.error, switchCommandLine(reference, account, ...sharingFlag(report)))
       : [`Retry once the session is idle: ${switchCommandLine(reference, account, ...sharingFlag(report))}`,
         `Or wait and switch as soon as it is idle: ${switchCommandLine(reference, account, ...sharingFlag(report),
           "--when-idle")}`],

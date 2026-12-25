@@ -15,8 +15,13 @@ export function buildPromptWithAttachments(text, attachmentPaths) {
 	return body ? `${body}\n\n${references}` : references;
 }
 
+/** A reference line calls its file an image or a file. The builder still
+ * writes `image` for every file: a phone or a server that reads only that
+ * word pairs a message's pictures with its lines by their place, so a file
+ * that is no picture gets its own word only once every reader in use takes
+ * both (#3634). */
 const ATTACHMENT_REFERENCE =
-	/^Read the attached image \d+ before starting: ((?:\/|[A-Za-z]:[\\/]|\\\\).+)$/;
+	/^Read the attached (?:image|file) \d+ before starting: ((?:\/|[A-Za-z]:[\\/]|\\\\).+)$/;
 
 function attachmentFileName(path) {
 	if (path.startsWith("/")) return path.slice(path.lastIndexOf("/") + 1);

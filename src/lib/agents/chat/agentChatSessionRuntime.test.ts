@@ -3,16 +3,22 @@ import {
 	type AgentChatSubmission,
 	agentChatSubmissionKey,
 } from "@/lib/agents/chat/agentChatSubmission";
+import type { AgentTimelinePageV1 } from "@/lib/agents/chat/agentConversationContract";
+import { t } from "@/lib/i18n";
 import type { DureAgentConversationClient } from "@/lib/ipc/dureAgentConversation";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { conversationClientFixture } from "@/test/agentConversationClientFixture";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
-import { sendAgentChatMessage } from "./agentChatSessionRuntime";
+import { resumeAgentChat, sendAgentChatMessage } from "./agentChatSessionRuntime";
 
 const fixture = vi.hoisted(() => ({
 	client: undefined as DureAgentConversationClient | undefined,
 	stored: undefined as Map<string, AgentChatSubmission> | undefined,
+	startStopped: vi.fn(),
+}));
+vi.mock("@/lib/agents/agentRuntimeStart", () => ({
+	startStoppedAgentRuntime: fixture.startStopped,
 }));
 vi.mock("@/lib/ipc/dureAgentConversation", async (importOriginal) => ({
 	...(await importOriginal<object>()),
@@ -26,8 +32,17 @@ vi.mock("./agentChatSubmissionStore", async () => {
 	fixture.stored = stored;
 	return { agentChatSubmissionStore: store };
 });
-vi.mock("@/store", () => ({ useStore: { getState: () => ({ agents: [] }) } }));
-beforeEach(() => fixture.stored?.clear());
+vi.mock("@/store", () => ({
+	useStore: {
+		getState: () => ({ agents: [], structuredAgentRuntimeTiers: {} }),
+		subscribe: () => () => {},
+	},
+}));
+beforeEach(() => {
+	fixture.stored?.clear();
+	// A runtime that runs, unless a case says otherwise.
+	fixture.startStopped.mockReset().mockResolvedValue(false);
+});
 
 describe("sendAgentChatMessage", () => {
 	// The window keeps one client per backend profile, so each case names its own.
@@ -116,5 +131,90 @@ describe("sendAgentChatMessage", () => {
 			"first",
 		]);
 		expect(fixture.stored?.size).toBe(0);
+	});
+});
+
+describe("resumeAgentChat (#3631)", () => {
+	// The window keeps one client per backend profile, so each case names its own.
+	const resume = (backendProfileId: string) =>
+		resumeAgentChat("agent-1", {
+			schemaVersion: 1,
+			kind: "structured_protocol",
+			backendProfileId,
+			interactionSessionId: "interaction-1",
+		});
+	const exited = (): AgentTimelinePageV1 => ({
+		...chatComposerSessionFixture("claude").page!,
+		liveText: [],
+		rows: [
+			{
+				cursor: { epoch: "timeline-1", sequence: 1 },
+				item: {
+					itemId: "exit-1",
+					turnId: null,
+					clientMessageId: null,
+					providerMessageId: null,
+					createdAtMs: 1,
+					body: { type: "lifecycle", state: "session_exited", detail: null },
+				},
+			},
+		],
+	});
+	const conflict = () =>
+		new DureBackendRequestError(
+			"agent_conversation_conflict",
+			"agent_conversation_conflict",
+			{ kind: "operation", disposition: "stale_generation" },
+		);
+
+	it("starts a Chat whose runtime does not run without asking its conversation", async () => {
+		const recover = vi.fn<DureAgentConversationClient["recover"]>();
+		fixture.client = conversationClientFixture(exited, { recover });
+		fixture.startStopped.mockResolvedValue(true);
+		await resume("stopped");
+		expect(fixture.startStopped).toHaveBeenCalledExactlyOnceWith(
+			"agent-1",
+			"stopped",
+		);
+		expect(recover).not.toHaveBeenCalled();
+	});
+
+	it("runs the composer's own Resume of a Chat whose provider ended by itself", async () => {
+		const page = exited();
+		const recover = vi.fn<DureAgentConversationClient["recover"]>(
+			async (binding) => ({
+				...binding,
+				runtime: { runtimeGeneration: "runtime-2", providerEpoch: "query-2" },
+			}),
+		);
+		fixture.client = conversationClientFixture(() => page, { recover });
+		await resume("exited");
+		// It was read as running once, before its conversation was asked.
+		expect(fixture.startStopped).toHaveBeenCalledExactlyOnceWith(
+			"agent-1",
+			"exited",
+		);
+		expect(recover).toHaveBeenCalledExactlyOnceWith(
+			page.binding,
+			expect.anything(),
+		);
+	});
+
+	it("rejects with what the Resume was refused, in the composer's words", async () => {
+		fixture.client = conversationClientFixture(exited, {
+			recover: vi.fn(() => Promise.reject(conflict())),
+		});
+		await expect(resume("refused")).rejects.toThrow(
+			t("agents.chat.error.conflict"),
+		);
+	});
+
+	it("rejects with the refusal of a start that failed", async () => {
+		const recover = vi.fn<DureAgentConversationClient["recover"]>();
+		fixture.client = conversationClientFixture(exited, { recover });
+		const refused = new Error("agent_runtime_repair_required");
+		fixture.startStopped.mockRejectedValue(refused);
+		await expect(resume("unstartable")).rejects.toBe(refused);
+		expect(recover).not.toHaveBeenCalled();
 	});
 });

@@ -101,6 +101,17 @@ function readBackendLogins(place: Place, observe: boolean): Promise<void> {
 	return done;
 }
 
+/** Reads one backend's logins anew after they changed there: a read already
+ * out may have been answered before the change. */
+export async function refreshBackendLogins(
+	profileId: string,
+	provider: Provider,
+): Promise<void> {
+	const place = { profileId, provider };
+	await inFlight.get(`${entryKey(place)}\u0000true`);
+	await readBackendLogins(place, true);
+}
+
 export interface BackendLogins {
 	/** The latest registry read; undefined until the first read answers. */
 	readonly registry?: BackendLoginRegistry;
@@ -151,6 +162,33 @@ export function useBackendLogins(
 		observing: known && (entry?.observing ?? false),
 		retry,
 	};
+}
+
+/**
+ * The same registry for a surface that only names logins (a list row, a
+ * hover card; #3901): what the window last read, and one read of its own
+ * where nothing has asked this backend for the provider yet. That read is
+ * the one every reader shares and is never observed. A read that failed is
+ * not asked again from here, so the name stays as it was; a menu that opens
+ * asks again. Nothing is read without a profile and a provider.
+ */
+export function useBackendLoginNames(
+	profileId: string | undefined,
+	provider: Provider | undefined,
+): BackendLoginRegistry | undefined {
+	const place = profileId && provider ? { profileId, provider } : undefined;
+	const key = place && entryKey(place);
+	const registry = useEntries((entries) =>
+		key ? entries[key]?.registry : undefined,
+	);
+	useEffect(() => {
+		if (!place || !key) return;
+		// An entry is there from the first read on, also while it is out and
+		// after it failed.
+		if (!useEntries.getState()[key]) void readBackendLogins(place, false);
+		// The place is in `key`.
+	}, [key]);
+	return registry;
 }
 
 /**

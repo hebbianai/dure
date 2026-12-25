@@ -616,6 +616,7 @@ async fn the_shared_table_through_the_watch() {
                 .map(|due| {
                     let kind = match due["kind"].as_str().unwrap() {
                         "approval" => "approval",
+                        "failure" => "failure",
                         "question" | "signIn" => "input",
                         other => panic!("{other}"),
                     };
