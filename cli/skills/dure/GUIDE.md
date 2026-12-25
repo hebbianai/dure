@@ -814,7 +814,8 @@ the `claude stop <id>` command the refusal gives, from another shell on the agen
 preview again. What is typed in the agent's own terminal while Claude Code shows its agents counts as
 unsent input, which also holds the move back. Dure never stops the session itself. The list and
 the record are read for the account the agent uses now and for those Dure switched the
-conversation away from, and the command names the account that runs the session. When Claude Code can't be checked, for example with its agent view turned off, the move is refused
+conversation away from, as `claude stop` finds a session only on its own account: the command
+names that account's folder, or none for Claude Code's default one. When Claude Code can't be checked, for example with its agent view turned off, the move is refused
 too, and Chat is the way. On Windows these versions can't move a Terminal conversation yet: switch the Agent to Chat
 with `dure runtime switch <agent-id> chat` or in the app, then move it.
 

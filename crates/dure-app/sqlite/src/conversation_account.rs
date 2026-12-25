@@ -59,9 +59,7 @@ impl SqliteDomainStore {
             let source = &transition.intent.source;
             if transition.intent.moves_account()
                 && &source.provider_id == provider_id
-                && left
-                    .iter()
-                    .all(|one| one.reference_id() != source.execution_profile.reference_id())
+                && !left.contains(&source.execution_profile)
             {
                 left.push(source.execution_profile.clone());
             }

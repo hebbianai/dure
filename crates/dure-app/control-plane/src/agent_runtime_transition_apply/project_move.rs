@@ -526,14 +526,17 @@ pub(super) async fn preflight(
 }
 
 /// Adds the accounts Dure switched the conversation away from, where a
-/// background session of it can still run. One whose folder is gone or was
-/// given to another login has nothing to read, and must not hold every later
-/// move back: there the process table alone shows a session.
+/// background session of it can still run. Only their folders matter, not
+/// whether their logins still work. One whose folder is gone has nothing to
+/// read, and must not hold every later move back: there the process table
+/// alone shows a session.
 async fn add_left_accounts(
     state: &ServiceState,
     intent: &AgentRuntimeTransitionIntentV1,
     accounts: &mut Vec<background::Account>,
 ) -> Result<(), crate::BackendDispatchError> {
+    use crate::provider_credential_profile as profiles;
+
     let provider = &intent.source.provider_id;
     let Some(conversation) = intent.provider_conversation_ref.as_option() else {
         return Ok(());
@@ -544,25 +547,23 @@ async fn add_left_accounts(
         .await
         .map_err(store_error)?;
     for profile in left {
-        let Ok(credential) = state
-            .credential_profiles
-            .resolve_bound(provider, &profile)
-            .await
-        else {
-            continue;
+        let (environment, folder) = if profile.reference_id().is_none() {
+            let folder = profiles::provider_state_directory(provider, None);
+            let Some(folder) = folder.filter(|folder| folder.is_dir()) else {
+                continue;
+            };
+            let environment = profiles::native_provider_state_environment(provider, None);
+            (environment, folder)
+        } else {
+            let folder = state.credential_profiles.bound_folder(provider, &profile);
+            let Some(folder) = folder.await else {
+                continue;
+            };
+            let environment = profiles::account_folder_environment(provider, &folder);
+            (environment, folder)
         };
-        let environment = crate::provider_credential_profile::native_provider_state_environment(
-            provider,
-            credential.as_ref(),
-        )
-        .map_err(|error| error.code().to_owned())?;
-        let folder = crate::provider_credential_profile::provider_state_directory(
-            provider,
-            credential.as_ref(),
-        );
-        if let Some(folder) = folder.filter(|folder| folder.is_dir())
-            && accounts.iter().all(|one| one.folder != folder)
-        {
+        let environment = environment.map_err(|error| error.code().to_owned())?;
+        if accounts.iter().all(|one| one.folder != folder) {
             accounts.push(background::Account {
                 environment,
                 folder,

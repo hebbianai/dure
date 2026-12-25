@@ -913,10 +913,11 @@ async fn a_background_session_on_an_account_the_conversation_left_holds_the_move
             answers.display()
         ),
     );
-    // Nothing is known of the other account until a switch left it.
+    // Nothing is known of the other account until a switch left it. Which login
+    // it had then may be unrecorded, or another one than its folder has now.
     let mut switch = preview(&state, "before-the-switch").await.unwrap()["plan"].clone();
     switch["source"]["executionProfile"] = json!({"kind": "credential_reference",
-        "reference_id": registered.reference_id, "credential_generation": registered.credential_generation});
+        "reference_id": registered.reference_id, "credential_generation": null});
     let committed = json!({"schemaVersion": 1, "intent": switch, "state": "committed",
         "targetAuthority": null, "journalRevision": 4, "createdAtMs": 1, "updatedAtMs": 1});
     let _: dure_app::AgentRuntimeTransitionRecordV1 =

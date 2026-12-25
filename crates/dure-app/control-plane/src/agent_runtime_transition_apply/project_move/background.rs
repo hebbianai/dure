@@ -35,7 +35,7 @@ const START_CHECK_WAIT: Duration = Duration::from_secs(1);
 
 const LIST_TIMEOUT: Duration = Duration::from_secs(5);
 /// Each is a start of Claude's program.
-const LISTS_AT_ONCE: usize = 4;
+const LISTS_AT_ONCE: usize = 8;
 const MAX_LIST_BYTES: usize = 256 * 1024;
 const MAX_ROSTER_BYTES: usize = 1024 * 1024;
 /// A process's start is read in whole seconds on some systems.
@@ -99,10 +99,10 @@ struct Running {
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Refusal {
     /// It still runs, with the ID `claude stop` takes when one is certain, on
-    /// this one of [`Proof::accounts`].
+    /// this one of [`Proof::accounts`] when that is known.
     Runs {
         stop_id: Option<String>,
-        account: usize,
+        account: Option<usize>,
     },
     Unchecked,
 }
@@ -186,16 +186,15 @@ impl Proof {
         })
         .await
         .map_err(|_| Refusal::Unchecked)??;
-        answer(
-            &self.conversation,
-            &lists.iter().flatten().collect::<Vec<_>>(),
-            &running,
-            own,
-        )?;
-        for (account, (listed, recorded)) in lists.iter().zip(&recorded).enumerate() {
-            recorded.proves(&background(listed).collect::<Vec<_>>(), account)?;
-        }
-        Ok(())
+        let listed = lists.iter().flatten().collect::<Vec<_>>();
+        let answered = answer(&self.conversation, &listed, &running, own);
+        let records = lists.iter().zip(&recorded).enumerate();
+        let refused = records.filter_map(|(account, (listed, recorded))| {
+            recorded
+                .proves(&background(listed).collect::<Vec<_>>(), account)
+                .err()
+        });
+        settle(answered, &refused.collect::<Vec<_>>())
     }
 
     /// With what a person's `claude stop` needs: the ID, or the folder to find
@@ -206,7 +205,7 @@ impl Proof {
             return VERSION_UNAVAILABLE.into();
         };
         let refused = BackendDispatchError::from(RUNS);
-        let folder = self.accounts[account]
+        let folder = self.accounts[account.unwrap_or(0)]
             .environment
             .values()
             .get("CLAUDE_CONFIG_DIR");
@@ -224,6 +223,27 @@ impl Proof {
             refused.with_details(details.into())
         }
     }
+}
+
+/// A process that no list explains names no account, and a record can: that
+/// answer comes first, as `claude stop` works on that account only.
+fn settle(answered: Result<(), Refusal>, records: &[Refusal]) -> Result<(), Refusal> {
+    let named = |refusal: &&Refusal| {
+        matches!(
+            refusal,
+            Refusal::Runs {
+                account: Some(_),
+                ..
+            }
+        )
+    };
+    let listed = answered.as_ref().err();
+    listed
+        .filter(named)
+        .or_else(|| records.iter().find(named))
+        .or(listed)
+        .or_else(|| records.first())
+        .map_or(Ok(()), |refusal| Err(refusal.clone()))
 }
 
 fn background(listed: &[Listed]) -> impl Iterator<Item = &Listed> {
@@ -381,7 +401,7 @@ impl Recorded {
             Named::By(_) | Named::Elsewhere => {
                 return Err(Refusal::Runs {
                     stop_id: None,
-                    account,
+                    account: Some(account),
                 });
             }
         }
@@ -415,7 +435,7 @@ fn answer(
             // Its process names nothing, so its ID isn't given.
             return Err(Refusal::Runs {
                 stop_id: None,
-                account: session.account,
+                account: Some(session.account),
             });
         }
     }
@@ -445,7 +465,7 @@ fn answer(
         .or_else(|| known().next());
     Err(Refusal::Runs {
         stop_id: session.and_then(|one| one.stop_id()),
-        account: session.map_or(0, |one| one.account),
+        account: session.map(|one| one.account),
     })
 }
 
@@ -577,7 +597,13 @@ mod tests {
         let runs = |id: Option<&str>| {
             Err(Refusal::Runs {
                 stop_id: id.map(str::to_owned),
-                account: 0,
+                account: Some(0),
+            })
+        };
+        let unlisted = || {
+            Err(Refusal::Runs {
+                stop_id: None,
+                account: None,
             })
         };
         let own = session("interactive", CONVERSATION, Some(7), "");
@@ -645,12 +671,12 @@ mod tests {
                 vec![],
                 Ok(()),
             ),
-            ("a process Claude doesn't list", vec![], vec![8], runs(None)),
+            ("a process Claude doesn't list", vec![], vec![8], unlisted()),
             (
                 "a second terminal",
                 vec![own, session("interactive", CONVERSATION, Some(8), "")],
                 vec![7, 8],
-                runs(None),
+                unlisted(),
             ),
             (
                 "a kind Claude adds later",
@@ -688,7 +714,7 @@ mod tests {
             ),
             Err(Refusal::Runs {
                 stop_id: Some("99999999".into()),
-                account: 0,
+                account: Some(0),
             })
         );
         let stopped = listed(serde_json::json!([session(
@@ -706,7 +732,7 @@ mod tests {
                 answer(CONVERSATION, &stopped, &[running(7)], own),
                 Err(Refusal::Runs {
                     stop_id: None,
-                    account: 0
+                    account: None
                 })
             );
         }
@@ -730,9 +756,32 @@ mod tests {
             ),
             Err(Refusal::Runs {
                 stop_id: Some("99999999".into()),
-                account: 2,
+                account: Some(2),
             })
         );
+    }
+
+    #[test]
+    fn a_record_names_the_account_of_a_process_that_no_list_explains() {
+        let runs = |stop_id: Option<&str>, account| Refusal::Runs {
+            stop_id: stop_id.map(str::to_owned),
+            account,
+        };
+        let records = [Refusal::Unchecked, runs(None, Some(1))];
+        for (answered, records, expected) in [
+            (Ok(()), &[][..], Ok(())),
+            (Ok(()), &records[..1], Err(Refusal::Unchecked)),
+            (Ok(()), &records, Err(runs(None, Some(1)))),
+            (Err(runs(None, None)), &records, Err(runs(None, Some(1)))),
+            (Err(runs(None, None)), &records[..1], Err(runs(None, None))),
+            (
+                Err(runs(Some("a"), Some(0))),
+                &records,
+                Err(runs(Some("a"), Some(0))),
+            ),
+        ] {
+            assert_eq!(settle(answered, records), expected);
+        }
     }
 
     /// The process that has the listed one's ID now started after it.
@@ -752,7 +801,7 @@ mod tests {
             answer(CONVERSATION, &list, &[later], None),
             Err(Refusal::Runs {
                 stop_id: None,
-                account: 0
+                account: None
             })
         );
     }
@@ -771,7 +820,7 @@ mod tests {
                 ),
                 Err(Refusal::Runs {
                     stop_id: None,
-                    account: 0
+                    account: Some(0)
                 }),
                 "{id:?}"
             );
@@ -812,7 +861,7 @@ mod tests {
                 Some(made_from(CONVERSATION)),
                 Err(Refusal::Runs {
                     stop_id: None,
-                    account: 0,
+                    account: Some(0),
                 }),
             ),
             (Some(made_from(COPY)), Ok(())),
@@ -820,7 +869,7 @@ mod tests {
                 Some(made_from(&format!("\\n{CONVERSATION}"))),
                 Err(Refusal::Runs {
                     stop_id: None,
-                    account: 0,
+                    account: Some(0),
                 }),
             ),
             // Cut short, rebuilt or gone: it doesn't name the copy that runs.
@@ -861,7 +910,7 @@ mod tests {
         let runs = || {
             Err(Refusal::Runs {
                 stop_id: None,
-                account: 0,
+                account: Some(0),
             })
         };
         let ended = || worker(GONE, GONE, 1);
