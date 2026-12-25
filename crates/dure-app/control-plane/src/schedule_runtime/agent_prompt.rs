@@ -4,11 +4,11 @@
 //! conversation wakes for it, and nothing answers an open question. The
 //! prompt takes a turn of its own ([`Hearing::NextTurn`]) and is never sent
 //! on top of a running one. While the agent works, waits on its person or is
-//! stopped at a limit, the occurrence stays pending, and a later one of its
-//! schedule is merged into it ([`MERGED`]) rather than left to wait beside
-//! it. An agent that was ended or removed takes no prompt again, and a
-//! schedule never starts one (#3249): the schedule is turned off, and the
-//! occurrence says why.
+//! stopped at its account, a usage limit or a sign-in, the occurrence keeps
+//! the prompt and stays pending, and a later one of its schedule is merged
+//! into it ([`MERGED`]) rather than left to wait beside it. An agent that
+//! was ended or removed takes no prompt again, and a schedule never starts
+//! one (#3249): the schedule is turned off, and the occurrence says why.
 use dure_app::{ScheduleAgentPromptV1, ScheduleOccurrenceRecordV2};
 use sha2::{Digest, Sha256};
 
@@ -22,13 +22,13 @@ use crate::{ServiceState, now_ms};
 /// waited for the agent's turn, and stands for this one too.
 pub(crate) const MERGED: &str = "schedule_prompt_merged";
 
-/// The person withdrew the prompt from the agent's queue before a turn took
-/// it.
+/// The prompt was withdrawn from the agent's queue before a turn took it: by
+/// the person, or by the agent's move into its terminal.
 const WITHDRAWN: &str = "schedule_prompt_withdrawn";
 
 /// Where one occurrence's prompt stands.
 enum Prompt {
-    /// The agent can't take it yet, or has it in its queue.
+    /// The agent can't take it yet, or its runtime has to start for it.
     Waits,
     /// A turn took it, or the agent's terminal has it.
     Taken,
@@ -113,7 +113,7 @@ async fn hand(
     match inbox.hand(state, message).await {
         Ok(Handed::Taken) => Prompt::Taken,
         Ok(Handed::Withdrawn) => Prompt::Withdrawn,
-        // In its queue, or it can't start a turn of its own now.
+        // Its runtime has to start, or it can't start a turn of its own now.
         Ok(Handed::Waits) | Err(_) => Prompt::Waits,
     }
 }

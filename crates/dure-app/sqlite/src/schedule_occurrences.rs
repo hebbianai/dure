@@ -304,13 +304,15 @@ impl SqliteDomainStore {
                 .bind(key).bind(launch_state.as_str()).bind(operation_id).bind(error_code).bind(observed_at_ms)
                 .execute(&mut *connection).await.map_err(|e| map_sqlx("finish_schedule_launch", e))?;
             let (record, _) = occurrence_on(&mut connection, key).await?.ok_or_else(|| storage("schedule_occurrence_missing", key))?;
-            // Keep pending work and missing reports. Manual keys stay durable so
+            // Keep pending work and missing reports. A prompt that was sent
+            // starts no Run and has no report to come. Manual keys stay durable so
             // retrying a manual request can never admit the same effect again.
             sqlx::query(r#"DELETE FROM schedule_occurrences WHERE rowid IN (
                 SELECT occurrence.rowid FROM schedule_occurrences AS occurrence
                 LEFT JOIN workflow_dispatches AS dispatch ON dispatch.dispatch_id = occurrence.dispatch_id
                 WHERE occurrence.schedule_id = ?1 AND occurrence.scheduled_for_ms IS NOT NULL
-                  AND (occurrence.state = 'failed' OR dispatch.state = 'completed')
+                  AND (occurrence.state = 'failed' OR dispatch.state = 'completed'
+                    OR (occurrence.state = 'started' AND json_type(occurrence.run_template_json, '$.agentPrompt') IS NOT NULL))
                 ORDER BY occurrence.scheduled_for_ms DESC LIMIT -1 OFFSET 256
             )"#).bind(record.schedule_id.as_str()).execute(&mut *connection).await
                 .map_err(|e| map_sqlx("compact_finished_schedule_occurrences", e))?;

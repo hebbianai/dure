@@ -208,6 +208,49 @@ async fn only_a_client_that_knows_the_target_reads_and_asks_for_its_occurrences(
     assert_eq!(merged["occurrence"]["errorCode"], "schedule_prompt_merged");
 }
 
+/// A stop that was asked for has ended nothing yet, and can still be refused:
+/// the agent runs on, so its schedule stays on and the prompt waits.
+#[tokio::test]
+async fn a_stop_that_has_not_stopped_the_agent_leaves_its_schedule_on() {
+    use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
+    let chat = conversation::chat_agent().await;
+    let state = &chat.state;
+    let body = check_in("check-in", &chat.agent, true);
+    answered(state, knows(), "schedule.put", &body).await;
+    let (observed, _) = read_unwaited(state, &chat.agent).await.unwrap();
+    let AgentRuntimeObservedV1::Stable {
+        selection,
+        authority,
+    } = observed
+    else {
+        panic!("the agent runs")
+    };
+    state
+        .store
+        .admit_agent_runtime_close(&dure_app::AgentRuntimeCloseIntentV1 {
+            schema_version: dure_app::AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1,
+            operation_id: dure_app::OperationIdV1::new("stop-asked-for").unwrap(),
+            idempotency_key: "stop-asked-for-key".into(),
+            source: *selection,
+            source_authority: *authority,
+            stopped_transition: None,
+            requested_at_ms: crate::now_ms().unwrap(),
+        })
+        .await
+        .unwrap();
+
+    schedule_runtime::tick(state, 120_000).await.unwrap();
+    let waiting = state.store.schedule_occurrences(None, 10).await.unwrap();
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    assert_eq!(
+        waiting[0].launch_state,
+        dure_app::ScheduleLaunchStateV1::Pending
+    );
+    let show = json!({ "schemaVersion": 1, "scheduleId": "check-in" });
+    let on = answered(state, knows(), "schedule.show", &show).await;
+    assert_eq!(on["schedule"]["enabled"], true);
+}
+
 /// An agent that was ended takes no prompt again, and a schedule never starts
 /// it (#3249): the schedule turns itself off, and its occurrence says why.
 #[tokio::test]

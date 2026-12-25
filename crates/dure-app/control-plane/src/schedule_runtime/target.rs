@@ -201,6 +201,8 @@ async fn run_template(
 
 /// Refuses an agent a schedule could never send to ([`AGENT_NOT_FOUND`],
 /// [`AGENT_ENDED`]): when the schedule is saved, and each time it is due.
+/// Only a stop that happened ended the agent: one that was asked for can
+/// still be refused, and the agent runs on.
 pub(super) async fn takes_prompts(
     state: &ServiceState,
     agent_id: &AgentIdV1,
@@ -210,7 +212,7 @@ pub(super) async fn takes_prompts(
         return Err(AGENT_NOT_FOUND.into());
     }
     match read_unwaited(state, agent_id).await? {
-        (AgentRuntimeObservedV1::Closed { .. }, _) => Err(AGENT_ENDED.into()),
+        (ended, _) if ended.is_stopped() => Err(AGENT_ENDED.into()),
         // Not one that is still being started.
         (AgentRuntimeObservedV1::Unmanaged, false) => Err(AGENT_NOT_FOUND.into()),
         _ => Ok(()),

@@ -95,8 +95,8 @@ A schedule saved in the app under Default agent pane: Terminal starts terminal r
 It requires backend capability schedule.worktree_project_root_v1; shared files are not isolated.
 --agent takes an agent's ID or name and none of the options that describe a new agent. Its prompt
 takes a turn of its own: while the agent works, has a question or an approval open, or is stopped
-at a usage limit it waits, and a later one of the schedule is merged into it. Once the agent was
-ended or removed, the schedule turns itself off. It requires backend capability schedule.agent_target_v1.
+at a usage limit or its sign-in it waits, and a later one of the schedule is merged into it. Once the
+agent was ended or removed, the schedule turns itself off. It requires backend capability schedule.agent_target_v1.
 A run whose provider doesn't trust its folder waits for the person's answer in Dure while the app
 is open on the backend's computer; runs of its schedule that come due meanwhile are skipped. Only
 the person can answer, and Don't trust pauses the schedule. Without the app, a Claude run fails with schedule_claude_project_trust_required:

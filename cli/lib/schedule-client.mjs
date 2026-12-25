@@ -569,13 +569,17 @@ const PROMPT_WAITS = {
   approvalRequired: "it has an approval open",
   signedOut: "it is signed out",
   providerError: "it is stopped at an error or a limit",
+  turnFailed: "it is stopped at an error or a limit",
   asleep: "it is asleep",
+  providerStarting: "it is starting",
+  exitedWithoutReport: "its terminal session has ended",
+  runtimeUnavailable: "its runtime is changing or does not answer",
 };
 
 /** Why a prompt for an agent that exists was not sent. */
 const PROMPT_NOT_SENT = {
   schedule_prompt_merged: (agent) => `Merged into an earlier prompt of this schedule that still waited for ${agent}`,
-  schedule_prompt_withdrawn: (agent) => `Not sent: the person withdrew it from the queue of ${agent}`,
+  schedule_prompt_withdrawn: (agent) => `Not sent: it was withdrawn from the queue of ${agent} before a turn took it`,
   schedule_agent_ended: (agent) => `Not sent: ${agent} was ended or removed. The schedule turned itself off`,
   schedule_agent_not_found: (agent) => `Not sent: the backend has no ${agent} to send to. The schedule turned itself off`,
 };

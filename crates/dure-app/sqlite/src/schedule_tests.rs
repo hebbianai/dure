@@ -601,6 +601,75 @@ async fn failed_occurrences_compact_without_reopening_old_admission() {
     );
 }
 
+/// How many occurrences the schedule keeps.
+async fn occurrences_kept(store: &SqliteDomainStore, schedule: &ScheduleIdV1) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM schedule_occurrences WHERE schedule_id = ?1")
+        .bind(schedule.as_str())
+        .fetch_one(&store.pool)
+        .await
+        .unwrap()
+}
+
+/// A prompt that was sent starts no Run and has no report to come: its
+/// occurrence is over, and compacts as a failed one does. A started Run
+/// whose report is missing is kept, as before.
+#[tokio::test]
+async fn sent_prompts_compact_while_started_runs_wait_for_their_reports() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("state.sqlite");
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    let starts = store
+        .put_schedule(&put_request(), 1_700_000_000_000)
+        .await
+        .unwrap();
+    let mut request = put_request();
+    request.schedule_id = ScheduleIdV1::new("check-in").unwrap();
+    request.idempotency_key = "schedule-put-2".into();
+    request.target = ScheduleTargetV1::AgentPrompt(dure_app::ScheduleAgentPromptV1 {
+        agent_id: dure_app::AgentIdV1::new("agent-1").unwrap(),
+        prompt: "How is it going?".into(),
+    });
+    let sends = store
+        .put_schedule(&request, 1_700_000_000_000)
+        .await
+        .unwrap();
+
+    let first_minute = 1_700_000_040_000;
+    for schedule in [&starts, &sends] {
+        for index in 0..258_i64 {
+            let scheduled_for_ms = first_minute + index * 60_000;
+            let key = format!("{}-{index}", schedule.schedule_id.as_str());
+            store
+                .claim_schedule_occurrence(
+                    &schedule.schedule_id,
+                    schedule.revision,
+                    scheduled_for_ms,
+                    &key,
+                    scheduled_for_ms,
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            let started = format!("started-{key}");
+            store
+                .finish_schedule_launch(&key, Some(&started), None, scheduled_for_ms + 1)
+                .await
+                .unwrap();
+        }
+    }
+
+    assert_eq!(occurrences_kept(&store, &sends.schedule_id).await, 256);
+    assert_eq!(occurrences_kept(&store, &starts.schedule_id).await, 258);
+    let newest = store
+        .schedule_occurrences(Some(&sends.schedule_id), 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        newest[0].trigger.scheduled_for_ms(),
+        Some(first_minute + 257 * 60_000)
+    );
+}
+
 #[tokio::test]
 async fn schema_twenty_backfills_admission_before_compacting_terminal_rows() {
     let temp = TempDir::new().unwrap();

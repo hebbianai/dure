@@ -10,7 +10,8 @@
 //! provider's next step, as messages from people and other agents do. What
 //! no running turn takes waits for the next turn. A message never answers an open request or interrupts a turn.
 //! A schedule's prompt takes a turn of its own ([`Hearing::NextTurn`]): it
-//! never joins a running one.
+//! never joins a running one, and its sender keeps it until the agent is at
+//! rest ([`own_turn`]).
 //!
 //! Each Message carries IDs its sender derives from what it reports, which
 //! are also its idempotency keys: a restarted control plane that sends the
@@ -24,9 +25,9 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::{Mutex, PoisonError};
 
 use dure_app::{
-    AccountRecoveryCauseV1, AgentClientMessageIdV1, AgentInteractionBindingV1,
-    AgentRuntimeBindingAuthorityV1, AgentSpawnParentV1, AgentStartTurnIntentV1, AgentTurnIdV1,
-    ProviderIdV1, WorkflowSessionGenerationV1,
+    AgentClientMessageIdV1, AgentInteractionBindingV1, AgentRuntimeBindingAuthorityV1,
+    AgentSpawnParentV1, AgentStartTurnIntentV1, AgentTurnIdV1, ProviderIdV1,
+    WorkflowSessionGenerationV1,
 };
 
 use crate::agent_conversation_api::InputState;
@@ -40,6 +41,8 @@ use crate::{
 };
 use agent_orchestration::domain::InteractionSender;
 
+mod own_turn;
+
 /// The recipient can't receive now: it is stopped, changing runtime, or its
 /// Session exited while the Agent lives on. It may receive again once its
 /// runtime changes, so the sender keeps what it has.
@@ -50,9 +53,10 @@ const RECIPIENT_UNAVAILABLE: &str = "agent_inbox_unavailable";
 /// and less often the longer it lasts, as it does after a reboot.
 const RECIPIENT_SILENT: &str = "agent_inbox_silent";
 
-/// The terminal agent can't start a turn of its own now: it works, waits on
-/// its person or is stopped at a usage limit. What must not reach a running
-/// turn ([`Hearing::NextTurn`]) is kept by its sender until then.
+/// The agent can't start a turn of its own now: it works, waits on its
+/// person, or is stopped at its account, a usage limit or a sign-in. What
+/// must not reach a running turn ([`Hearing::NextTurn`]) is kept by its
+/// sender until then.
 const RECIPIENT_BUSY: &str = "agent_inbox_busy";
 
 /// Why a recipient that may receive again can't now.
@@ -110,21 +114,22 @@ pub(crate) enum Hearing {
     /// waits for a turn of its own (#3132). It lifts a pause of theirs.
     PersonsTurn,
     /// In a turn of its own, never on top of a running one: what a schedule
-    /// sends to its agent (#3508). A conversation keeps it in its queue,
-    /// which starts it once the running turn is over and wakes a hibernated
-    /// agent for it. A terminal agent is given it only while it neither
-    /// works, waits on its person nor is stopped at a usage limit.
+    /// sends to its agent (#3508). The agent is given it only while it
+    /// neither works, waits on its person nor is stopped at its account, and
+    /// its sender keeps it until then. A hibernated Chat Agent wakes for it.
     NextTurn,
 }
 
 /// Where a Message handed to an inbox stands ([`AgentInbox::hand`]).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Handed {
-    /// It waits in a conversation's queue for a turn of its own.
+    /// It waits in the queue of a conversation whose runtime has to start
+    /// first, as after hibernation.
     Waits,
     /// A turn took it, a Session's inbox holds it, or it was typed.
     Taken,
-    /// The person withdrew it from the queue before a turn took it.
+    /// It was withdrawn from the queue before a turn took it: by the person,
+    /// or by the agent's move into its terminal, which keeps no queue.
     Withdrawn,
 }
 
@@ -211,11 +216,15 @@ impl AgentInbox {
     ) -> Result<(), BackendDispatchError> {
         match self {
             Self::Session(session) => {
-                admits(state, &session, message.hearing).await?;
+                if message.hearing == Hearing::NextTurn {
+                    own_turn::admits(state, &session).await?;
+                }
                 open_message(state, session, message).await
             }
             Self::Terminal(session) => {
-                admits(state, &session, message.hearing).await?;
+                if message.hearing == Hearing::NextTurn {
+                    own_turn::admits(state, &session).await?;
+                }
                 type_message(state, session, message).await
             }
             Self::Conversation(binding) => {
@@ -237,7 +246,9 @@ impl AgentInbox {
     /// [`Self::deliver`], then where the Message stands. Only a
     /// conversation's queue keeps one waiting: a Session's inbox and a
     /// terminal have it once it is delivered. The Message's IDs are its
-    /// idempotency keys, so handing it again asks where it stands now.
+    /// idempotency keys, so handing it again asks where it stands now. A
+    /// turn its provider refused took it all the same: the conversation
+    /// shows the Message and that failure.
     pub(crate) async fn hand(
         self,
         state: &ServiceState,
@@ -267,35 +278,6 @@ impl AgentInbox {
             InputState::Undelivered => Err(RECIPIENT_UNAVAILABLE.into()),
         }
     }
-}
-
-/// Refuses what takes a turn of its own ([`Hearing::NextTurn`]) while the
-/// terminal agent can't start one: it works, waits on its person, or is
-/// stopped at a usage limit. An agent at rest takes it, and so does one whose
-/// Host can't say how it stands, as it takes any other Message.
-async fn admits(
-    state: &ServiceState,
-    session: &WorkflowSessionGenerationV1,
-    hearing: Hearing,
-) -> Result<(), BackendDispatchError> {
-    if hearing != Hearing::NextTurn {
-        return Ok(());
-    }
-    let session = AgentSpawnParentV1 {
-        session_id: session.session_id.clone(),
-        workspace_id: session.workspace_id.clone(),
-    };
-    let observed = inspect(state, &session).await?;
-    let at_limit = observed
-        .settled_turn_failure()
-        .and_then(|failure| failure.account_recovery_cause())
-        == Some(AccountRecoveryCauseV1::Limit);
-    if !observed.is_agent_at_rest()
-        && (observed.is_agent_working() || observed.awaits_person() || at_limit)
-    {
-        return Err(RECIPIENT_BUSY.into());
-    }
-    Ok(())
 }
 
 /// A terminal Session's inbox, or `None` once the Session exited.
@@ -547,7 +529,7 @@ async fn give_input(
     let conversations = &state.agent_conversations;
     let given = match hearing {
         Hearing::NextStep | Hearing::OwnTurn => conversations.deliver_input(&intent, notice).await,
-        Hearing::NextTurn => conversations.queue_input(&intent, notice, None).await,
+        Hearing::NextTurn => return own_turn::start(state, binding, &intent, notice).await,
         // The person's words reach the running turn as their typing does;
         // only what no turn takes waits for one of its own (#3132).
         Hearing::PersonsTurn => {

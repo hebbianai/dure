@@ -2,10 +2,7 @@
 //! Host attention and the retained Dispatch report remain separate facts.
 use super::*;
 use crate::agent_runtime_projection::AgentRuntimeObservedV1;
-use dure_app::{
-    AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseStateV1, AgentSpawnJournalStore,
-    ScheduleLaunchStateV1,
-};
+use dure_app::{AgentRuntimeBindingAuthorityV1, AgentSpawnJournalStore, ScheduleLaunchStateV1};
 use futures_util::{StreamExt, stream};
 
 pub(super) async fn occurrences(
@@ -115,11 +112,7 @@ pub(crate) async fn agent_runtime(
         AgentRuntimeObservedV1::Transitioning { transition, .. } if transition.is_dormant() => {
             return Err("schedule_runtime_sleeping");
         }
-        AgentRuntimeObservedV1::Closed { close, .. }
-            if close.state == AgentRuntimeCloseStateV1::Stopped =>
-        {
-            return Err("schedule_runtime_stopped");
-        }
+        stopped if stopped.is_stopped() => return Err("schedule_runtime_stopped"),
         _ => return Err("schedule_runtime_not_stable"),
     };
     let authority = match *authority {

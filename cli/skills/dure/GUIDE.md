@@ -895,8 +895,8 @@ dure schedule create --agent <agent> --cron "0 * * * *" -- "report where the wor
 `--agent` takes an agent's ID or name as other commands do, and the schedule
 keeps the whole ID. The prompt takes a turn of its own and is never sent on top
 of a running one. While the agent works, has a question or an approval open, or
-is stopped at a usage limit, the occurrence waits, and a later occurrence of the
-same schedule is merged into the one that waits. A hibernated chat-runtime agent
+is stopped at a usage limit or its sign-in, the occurrence waits, and a later
+occurrence of the same schedule is merged into the one that waits. A hibernated chat-runtime agent
 wakes for it; a hibernated terminal agent is not woken yet, and its prompt waits
 until it runs again (`dure runs resume --confirm-restart`). Once the agent was
 ended (`dure stop --keep`) or removed, the schedule turns itself off and its last
