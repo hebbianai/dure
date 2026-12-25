@@ -534,6 +534,12 @@ export const agents: Record<string, string> = {
 	"agents.accountSwitch.moreEntries": "mais {count}",
 	"agents.accountSwitch.targetCheck": "A conta “{account}” não pode ser usada onde o agente é executado, então nada foi alterado. {check}",
 	"agents.accountSwitch.underWay": "A troca para a conta “{account}” está em andamento. {pending}",
+	"agents.accountSwitch.unconfirmed":
+		"O Dure não conseguiu saber a tempo se a troca para a conta “{account}” aconteceu. Confira a conta que ele usa antes de escolher de novo.",
+	"agents.changeUnderWay.waitsForStop":
+		"Ela aguarda a sessão anterior parar e termina sozinha quando ela parar.",
+	"agents.changeUnderWay.keepsTrying":
+		"O Dure continua tentando sozinho, então você não precisa tentar de novo.",
 	"agents.accountSwitch.underWayOrChoose": "{sentence} Ou escolha outra conta.",
 	"agents.accountSwitch.underWayOrStay": "{sentence} Ou escolha outra conta, ou “{account}” para continuar nela.",
 	"agents.accountSwitch.underWayStayNeedsUpdate": "{sentence} Ou escolha outra conta. Atualize o Dure no computador que executa este agente para continuar em “{account}”.",
@@ -764,7 +770,7 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.sourceBusy":
 		"Esta conversa ainda está em andamento. Mova-a depois que terminar ou parar.",
 	"agents.projectMove.unconfirmed":
-		"A mudança não foi confirmada. Tente novamente este plano exato ou consulte o estado do ambiente antes de outra mudança.",
+		"O Dure não conseguiu saber a tempo se a movimentação para “{project}” aconteceu. Confira em qual projeto ele está antes de movê-lo de novo.",
 	"agents.projectMove.status": "Verificar estado",
 	"agents.projectMove.repair": "Retomar na pasta original",
 	"agents.projectMove.versionRequired":

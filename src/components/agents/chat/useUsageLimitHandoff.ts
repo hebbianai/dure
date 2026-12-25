@@ -11,7 +11,7 @@ import type {
 } from "@/lib/agents/accountRecoveryContract";
 import {
 	AccountSwitchFailure,
-	isSwitchUnderWay,
+	isSwitchNotFailed,
 } from "@/lib/agents/accountSwitchFailure";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
@@ -327,9 +327,10 @@ export function useUsageLimitHandoff({
 				failureAtMs,
 				error: error instanceof Error ? error.message : String(error),
 				// A worded refusal of the new login is the backend's to judge. A
-				// switch under way finishes by itself: nothing to press again.
+				// switch under way finishes by itself, and one Dure couldn't learn
+				// of in time may have gone ahead: nothing to press again.
 				final:
-					isSwitchUnderWay(error) ||
+					isSwitchNotFailed(error) ||
 					dureBackendRefusedForGood(
 						error instanceof AccountSwitchFailure && error.refusal
 							? error.refusal

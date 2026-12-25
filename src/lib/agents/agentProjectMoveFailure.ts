@@ -1,4 +1,4 @@
-import { ownLoginCause, pendingLoginWords } from "@/lib/agents/ownLoginCause";
+import { ownLoginCause, underWayWords } from "@/lib/agents/ownLoginCause";
 import { t } from "@/lib/i18n";
 import { isSourceBusyRefusal } from "../../../cli/lib/contracts/agent-busy-reasons.mjs";
 import {
@@ -53,6 +53,7 @@ export function agentProjectMoveFailure(
 			? (cause as {
 					code?: unknown;
 					submitted?: unknown;
+					outcome?: unknown;
 					details?: {
 						reasonCode?: unknown;
 						reasonCheck?: unknown;
@@ -74,17 +75,22 @@ export function agentProjectMoveFailure(
 			message: t(CANNOT_MOVE[cannot]),
 			startOver: startOver || (step === "prepare" && FRESH_LOOK.has(cannot)),
 		};
-	// The backend names the check a move it already admitted waits on: the
-	// move is under way and finishes by itself, so its plan stays.
+	// A move the backend already admitted and still drives says what it
+	// waits on, and its plan stays: it isn't applied again.
 	const pending =
 		step === "plan" && fields.submitted !== false
-			? pendingLoginWords(code, fields.details?.pendingCheck)
+			? underWayWords({ ...fields, code })
 			: undefined;
 	if (pending && project)
 		return {
 			message: t("agents.projectMove.underWay", { project, pending }),
 			startOver: false,
 			underWay: true,
+		};
+	if (step === "plan" && fields.outcome === "unconfirmed" && project)
+		return {
+			message: t("agents.projectMove.unconfirmed", { project }),
+			startOver: false,
 		};
 	if (isSourceBusyRefusal(code, reasonCode)) {
 		return { message: t("agents.projectMove.sourceBusy"), startOver };

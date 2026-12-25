@@ -16,6 +16,8 @@ import {
 	accountSwitchFailureSentence,
 	isParkedSwitch,
 	isSharingNotAgreed,
+	isSwitchNotFailed,
+	isSwitchReplaceable,
 	isSwitchUnderWay,
 } from "@/lib/agents/accountSwitchFailure";
 import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
@@ -204,9 +206,9 @@ export function useAgentAccountSwitch({
 	// Say why it was blocked: waiting for the first message and a conflict the
 	// user must resolve are different states.
 	const reportAccountFailure = (error: unknown) => {
-		// A switch under way keeps its code, which the switcher reads as a
-		// waiting switch rather than a failed one (#2662).
-		if (isSwitchUnderWay(error)) {
+		// A switch that didn't fail keeps its code, which the switcher reads as
+		// a waiting or unconfirmed switch rather than a failed one (#2662).
+		if (isSwitchNotFailed(error)) {
 			setAccountFailure(error instanceof Error ? error.message : String(error));
 			return;
 		}
@@ -243,7 +245,7 @@ export function useAgentAccountSwitch({
 			referenceId: effectiveAccountId,
 			current: currentAccount,
 			waiting: waitingAccount,
-			underWay: isSwitchUnderWay(accountFailure),
+			underWay: isSwitchReplaceable(accountFailure),
 		});
 		// Whether a plain switch that comes back under way can end that way:
 		// read while the switch still shows as running.
@@ -321,9 +323,9 @@ export function useAgentAccountSwitch({
 					setBusyChat({ accountId, revision: error.expectedSourceRevision, agreed });
 					return;
 				}
-				// A switch under way finishes by itself: the sharing dialog that
-				// asked for it closes, and the switcher says what it waits on.
-				if (agreed && isSwitchUnderWay(error)) setSharing(undefined);
+				// A switch that didn't fail closes the sharing dialog that asked
+				// for it, and the switcher says what became of it.
+				if (agreed && isSwitchNotFailed(error)) setSharing(undefined);
 				else if (agreed) {
 					// Said where the person is looking, and where they can try again.
 					const text = error instanceof Error ? error.message : String(error);

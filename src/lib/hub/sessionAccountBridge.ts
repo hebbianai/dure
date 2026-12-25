@@ -48,7 +48,7 @@ import {
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
 import {
 	isSharingNotAgreed,
-	isSwitchUnderWay,
+	isSwitchNotFailed,
 } from "@/lib/agents/accountSwitchFailure";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
@@ -151,7 +151,9 @@ function errorText(error: unknown): string {
 function failure(
 	error: unknown,
 ): Exclude<Settled, { kind: "switched" | "scheduled" }> {
-	if (isSwitchUnderWay(error)) {
+	// A switch under way, or one Dure couldn't learn of in time, keeps the
+	// press: another press is that same switch, never a second (#2662).
+	if (isSwitchNotFailed(error)) {
 		const message = errorText(error);
 		return {
 			kind: "under_way",

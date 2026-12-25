@@ -69,6 +69,10 @@ export function AgentProjectMove({
 			setRepairAvailable(next.recoveredStatus === "repair_required");
 		}
 	};
+	const target =
+		projects.find((project) => project.id === projectId)?.displayName ??
+		plan?.workspaceMove.targetWorkspace.rootPath ??
+		"";
 	const run = async (action: () => Promise<void>) => {
 		setBusy(true);
 		onBusyChange?.(true);
@@ -79,8 +83,7 @@ export function AgentProjectMove({
 			const failure = agentProjectMoveFailure(
 				cause,
 				plan ? "plan" : "prepare",
-				projects.find((project) => project.id === projectId)?.displayName ??
-					plan?.workspaceMove.targetWorkspace.rootPath,
+				target,
 			);
 			setError(failure);
 			if (failure.startOver) {
@@ -185,7 +188,16 @@ export function AgentProjectMove({
 											setAttempted(false);
 											setPrepared(undefined);
 										} else if (status === "completed") finish();
-										else if (status === "under_way" && waiting) setError(waiting);
+										else if (status === "under_way")
+											setError(
+												waiting ?? {
+													message: t("agents.projectMove.underWay", {
+														project: target,
+														pending: t("agents.changeUnderWay.keepsTrying"),
+													}),
+													underWay: true,
+												},
+											);
 										else setError({ message: "unconfirmed" });
 									});
 								}}
@@ -209,21 +221,17 @@ export function AgentProjectMove({
 							)}
 						</div>
 					)}
-					{/* A move the backend already admitted waits, as a waiting account
-					    switch does: it finishes by itself, so it isn't an error and
-					    isn't applied again (#2662). */}
-					{error?.underWay ? (
+					{/* A move the backend still drives waits, as a waiting account
+					    switch does, and one Dure couldn't learn of may have gone
+					    ahead: neither is an error (#2662). */}
+					{error && (error.underWay || attempted) ? (
 						<p role="status" className="text-xs text-status-warn">
-							{error.message}
+							{error.underWay
+								? error.message
+								: t("agents.projectMove.unconfirmed", { project: target })}
 						</p>
 					) : (
-						error && (
-							<ErrorText>
-								{attempted
-									? t("agents.projectMove.unconfirmed")
-									: error.message}
-							</ErrorText>
-						)
+						error && <ErrorText>{error.message}</ErrorText>
 					)}
 					<DialogActionFooter
 						busy={busy}

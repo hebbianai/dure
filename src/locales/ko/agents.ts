@@ -534,6 +534,12 @@ export const agents: Record<string, string> = {
 	"agents.accountSwitch.moreEntries": "그 밖의 {count}개",
 	"agents.accountSwitch.targetCheck": "‘{account}’ 계정을 에이전트가 실행되는 곳에서 쓸 수 없어 아무것도 바뀌지 않았습니다. {check}",
 	"agents.accountSwitch.underWay": "‘{account}’ 계정으로 전환하는 중입니다. {pending}",
+	"agents.accountSwitch.unconfirmed":
+		"‘{account}’ 계정으로 전환이 진행됐는지 Dure가 제때 확인하지 못했습니다. 다시 선택하기 전에 지금 쓰는 계정을 확인하세요.",
+	"agents.changeUnderWay.waitsForStop":
+		"이전 세션이 멈추기를 기다리며, 그 세션이 멈추면 알아서 완료됩니다.",
+	"agents.changeUnderWay.keepsTrying":
+		"Dure가 알아서 계속 시도하므로 다시 시도하지 않아도 됩니다.",
 	"agents.accountSwitch.underWayOrChoose": "{sentence} 또는 다른 계정을 선택하세요.",
 	"agents.accountSwitch.underWayOrStay": "{sentence} 다른 계정을 선택하거나, ‘{account}’ 계정을 선택해 지금 계정을 유지하세요.",
 	"agents.accountSwitch.underWayStayNeedsUpdate": "{sentence} 또는 다른 계정을 선택하세요. ‘{account}’ 계정을 유지하려면 에이전트가 실행 중인 컴퓨터의 Dure를 업데이트하세요.",
@@ -763,7 +769,7 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.sourceBusy":
 		"이 대화는 아직 작업 중입니다. 작업이 끝나거나 멈춘 뒤에 옮기세요.",
 	"agents.projectMove.unconfirmed":
-		"이동이 확인되지 않았습니다. 동일한 계획을 재시도하거나 다른 이동 전에 런타임 상태를 확인하세요.",
+		"‘{project}’ 프로젝트로 이동이 진행됐는지 Dure가 제때 확인하지 못했습니다. 다시 옮기기 전에 지금 어느 프로젝트에 있는지 확인하세요.",
 	"agents.projectMove.status": "상태 확인",
 	"agents.projectMove.repair": "기존 폴더에서 재개",
 	"agents.projectMove.versionRequired":

@@ -535,6 +535,11 @@ export const agents: Record<string, string> = {
 	"agents.accountSwitch.moreEntries": "另外 {count} 项",
 	"agents.accountSwitch.targetCheck": "账户“{account}”在代理运行的位置无法使用，因此未做任何更改。{check}",
 	"agents.accountSwitch.underWay": "切换到账户“{account}”的操作正在进行中。{pending}",
+	"agents.accountSwitch.unconfirmed":
+		"Dure 未能及时确认切换到账户“{account}”的操作是否已进行。再次选择前，请先查看它正在使用的账户。",
+	"agents.changeUnderWay.waitsForStop":
+		"它在等待旧会话停止，旧会话停止后会自动完成。",
+	"agents.changeUnderWay.keepsTrying": "Dure 会自动继续尝试，你无需重试。",
 	"agents.accountSwitch.underWayOrChoose": "{sentence}或者选择其他账户。",
 	"agents.accountSwitch.underWayOrStay": "{sentence}你可以选择其他账户，或选择“{account}”继续使用当前账户。",
 	"agents.accountSwitch.underWayStayNeedsUpdate": "{sentence}或者选择其他账户。要继续使用“{account}”，请更新运行此智能体的电脑上的 Dure。",
@@ -764,7 +769,7 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.sourceBusy":
 		"此对话仍在工作中。请在其完成或停止后再移动。",
 	"agents.projectMove.unconfirmed":
-		"移动尚未确认。请重试此计划，或在再次移动前检查运行时状态。",
+		"Dure 未能及时确认移至“{project}”的操作是否已进行。再次移动前，请先查看它在哪个项目中。",
 	"agents.projectMove.status": "检查状态",
 	"agents.projectMove.repair": "在原文件夹中恢复",
 	"agents.projectMove.versionRequired":
