@@ -680,6 +680,32 @@ describe("headless runtime command", () => {
     expect(other.error.message).not.toContain("under way");
   });
 
+  it("names the account a switch goes to when that login kept the session, and only then (#2662)", async () => {
+    const keptWith = (more) => collectAgentRuntimeCommand({
+      args: ["switch", "agent-1", "chat"], account: "work", credentialGeneration: "generation-2",
+      expectedRevision: 2, requestId: "kept-switch",
+      resolveBackend: async () => ({ profile: { id: "selected", transport: { kind: "local" } } }),
+      requestBackend: async () => {
+        throw new BackendTransportError("backend_transport_remote_error", {
+          details: { code: "agent_runtime_source_retained", disposition: "terminal",
+            reasonCode: "codex_app_server_credential_unavailable", ...more },
+        });
+      },
+    });
+    const target = await keptWith({ reasonLogin: "target" });
+    expect(target).toMatchObject({ ok: false, error: { reasonLogin: "target" } });
+    expect(target.error.message).toBe("Nobody is signed in to work where the session runs. " +
+      "The session was kept as it was, on its current login. Nothing was stopped or changed.");
+    // A backend that doesn't say whose login it was means the session's own.
+    const own = await keptWith({});
+    expect(own.error.message).toContain("The session's provider says nobody is signed in to its account.");
+    expect(own.error.message).not.toContain("work");
+    // Another reason found on that login isn't worded as the session's own.
+    const folder = await keptWith({ reasonCode: "managed_provider_credential_unavailable", reasonLogin: "target" });
+    expect(folder.error.message).toContain("The session could not be stopped safely");
+    expect(folder.error.message).not.toContain("The session's account");
+  });
+
   it.each(["switch", "hibernate"])("names why a busy source refused runtime %s", async (action) => {
     const report = await collectAgentRuntimeCommand({
       args: action === "switch" ? ["switch", "agent-1", "chat"] : ["hibernate", "agent-1"],

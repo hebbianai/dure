@@ -38,6 +38,7 @@ import {
 	supportsAccounts,
 	supportsStructuredChat,
 } from "@/lib/agents/providers";
+import { openProviderSignIn } from "@/lib/agents/providerSignIn";
 import { t } from "@/lib/i18n";
 import { agentRuntimeTransitionRefusalError } from "@/lib/ipc/dureAgentRuntime";
 import type { AgentToolbarSurface } from "@/lib/workspace/pane/agentToolbarControls";
@@ -174,6 +175,17 @@ function StructuredAgentViewContent({
 		server: hostName,
 		accounts: accountChoices.choices,
 	});
+	// The account a failed switch was moving to signs in here when it is on
+	// this computer (#2662).
+	const failedTarget =
+		!backend && project?.kind === "local" && presentation.failedAccountId
+			? accountChoices.localAccount(presentation.failedAccountId)
+			: undefined;
+	const signInTarget = failedTarget && {
+		name: failedTarget.name,
+		signIn: () =>
+			openProviderSignIn(agent.provider, failedTarget.name, failedTarget),
+	};
 	const accountFailure =
 		presentation.accountFailure ??
 		(localFailure?.scope === "account" ? localFailure.message : undefined);
@@ -288,6 +300,7 @@ function StructuredAgentViewContent({
 							failure={accountFailure}
 							waitingAccountId={presentation.waitingAccountId}
 							waitingKeepsCurrent={presentation.waitingKeepsCurrent}
+							signInTarget={signInTarget}
 							hostName={hostName}
 							accountBusy={presentation.accountBusy}
 							allowCurrentAccountReselect={

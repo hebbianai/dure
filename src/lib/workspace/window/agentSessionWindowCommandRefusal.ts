@@ -58,6 +58,10 @@ export function agentSessionWindowCommandRefusal(
 		...(isRecord(details) && boundedNonEmptyString(details.reasonCheck, 256)
 			? { reasonCheck: details.reasonCheck }
 			: {}),
+		// The login a kept source's reason is about, when not its own (#2662).
+		...(isRecord(details) && boundedNonEmptyString(details.reasonLogin, 256)
+			? { reasonLogin: details.reasonLogin }
+			: {}),
 		...(isRecord(details) && boundedNonEmptyString(details.pendingCheck, 256)
 			? { pendingCheck: details.pendingCheck }
 			: {}),

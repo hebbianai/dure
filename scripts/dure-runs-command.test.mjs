@@ -2528,7 +2528,7 @@ describe("Run account switching", () => {
 
   /** A switch backend whose stop keeps the source, for each reason in turn,
    * then admits the switch (#2662). */
-  function keptThenAdmitted(f, reasons) {
+  function keptThenAdmitted(f, reasons, more = {}) {
     const request = f.requestBackend.getMockImplementation();
     const transitions = [];
     f.requestBackend.mockImplementation(async (backend, r) => {
@@ -2536,8 +2536,11 @@ describe("Run account switching", () => {
       transitions.push(r);
       const reasonCode = reasons[transitions.length - 1];
       if (reasonCode === undefined) return request(backend, r);
-      throw new BackendTransportError("backend_transport_remote_error", { details: {
-        code: "agent_runtime_source_retained", disposition: "terminal", reasonCode } });
+      // As the transport keeps the backend's refusal.
+      throw new BackendTransportError("backend_transport_remote_error", { details: remoteRefusalDetails(undefined, {
+        code: "agent_runtime_source_retained", message: "kept",
+        details: { disposition: "terminal", reasonCode, ...more },
+      }) });
     });
     return transitions;
   }
@@ -2755,6 +2758,8 @@ describe("Run account switching", () => {
       "missing from the accounts in this backend's Dure home, or the account isn't registered here.", "Once that is fixed"],
     ["managed_provider_credential_stale", "The session's account was registered again since the session started, " +
       "so the session no longer runs on the login it names.", "Try again"],
+    // Codex's own login fails with the codes a switch's check of the new
+    // login names, and an older backend says no more: the session's own.
     ["codex_app_server_credential_unavailable", "The session's provider says nobody is signed in to its account.",
       "Once that is fixed"],
     ["codex_app_server_credential_stale", "The session's provider runs on another account folder than the one " +
@@ -2778,6 +2783,33 @@ describe("Run account switching", () => {
     else expect(text).not.toContain(again);
     expect(text).not.toContain("resume");
     if (next !== "Try again") expect(text).not.toContain("Try again");
+  });
+
+  // A Codex Chat's switch asks Codex about the login it switches to before it
+  // stops anything, and the backend says the codes are that login's (#2662,
+  // #2816).
+  it.each([
+    ["codex_app_server_credential_unavailable", "Nobody is signed in to work where the session runs.",
+      "Once work is signed in again"],
+    ["codex_app_server_credential_stale", "Where the session runs, Codex doesn't use the folder of work.",
+      undefined],
+  ])("names the account it switches to when its login %s kept the session (#2662)", async (reasonCode, why, next) => {
+    const f = accountFixture("codex", "local", "structured_protocol");
+    const transitions = keptThenAdmitted(f, [reasonCode], { reasonLogin: "target" });
+    const clock = fakeClock();
+    const report = await collectRunsCommand({ ...f, now: clock.now, pause: clock.sleep, errorOutput: vi.fn(),
+      environment: {}, opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
+    expect(transitions).toHaveLength(1);
+    expect(report).toMatchObject({ ok: false, accountSwitch: { state: "refused", error: {
+      remoteCode: "agent_runtime_source_retained", reasonCode, reasonLogin: "target",
+      message: `${why} The session was kept as it was, on its current login. Nothing was stopped or changed.` } } });
+    const text = formatRunsCommand(report);
+    expect(text).toContain(`agent_runtime_source_retained (${reasonCode}): ${why}`);
+    const again = `dure runs switch-account ${f.entry.name} --account work --confirm-restart`;
+    if (next) expect(text).toContain(`${next}: ${again}`);
+    else expect(text).not.toContain(again);
+    expect(text).not.toContain("The session's provider");
+    expect(text).not.toContain("Try again");
   });
 
   it("names a session Dure is still bringing back, and switches once it runs (#2662)", async () => {

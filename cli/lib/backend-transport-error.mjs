@@ -157,7 +157,7 @@ export function environmentRecipeRefusalDetails(details) {
 /** What the CLI keeps of the refusal `error` that the backend behind `profile`
  * answered with. The transport has checked its shape and its disposition. */
 export function remoteRefusalDetails(profile, error) {
-  const { disposition, reasonCode, reasonCheck, pendingCheck, throughProfileId } = error.details ?? {};
+  const { disposition, reasonCode, reasonCheck, reasonLogin, pendingCheck, throughProfileId } = error.details ?? {};
   const provider = providerFailure(error);
   // Remote text stays private but for sentences a reviewed contract reads.
   const remoteMessage = sharingRefusalSentence(error) ?? accountFolderSentence(error) ??
@@ -172,6 +172,9 @@ export function remoteRefusalDetails(profile, error) {
     // The check of an account's folder a refused login failed, beside the
     // code: a reader words only a check it knows (#2662).
     ...(validTransportToken(reasonCheck) ? { reasonCheck } : {}),
+    // The login a kept source's reason is about, when it isn't the
+    // session's own: the codes are the same for both (#2662).
+    ...(validTransportToken(reasonLogin) ? { reasonLogin } : {}),
     // The check a change the backend already admitted waits on (#2662).
     ...(validTransportToken(pendingCheck) ? { pendingCheck } : {}),
     ...(provider ? { providerCode: provider.providerCode } : {}),

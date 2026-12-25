@@ -564,6 +564,12 @@ export const agents: Record<string, string> = {
 		"此次切换所需的账户在代理运行的位置无法使用：其文件夹不存在，或该账户未在那里添加。请将文件夹放回原处，或重新添加该账户。",
 	"agents.accountSwitch.recovering":
 		"Dure 仍在恢复此会话，因此账户没有更改。会话运行后，请再次选择账户“{account}”。",
+	"agents.accountSwitch.targetSignedOut":
+		"在代理运行的位置，账户“{account}”已退出登录，因此未做任何更改。请登录该账户，然后再次选择它。",
+	"agents.accountSwitch.targetSignedOutCause":
+		"在代理运行的位置，账户“{account}”已退出登录，因此未做任何更改。",
+	"agents.accountSwitch.targetOtherFolder":
+		"在代理运行的位置，Codex 没有使用账户“{account}”的文件夹，因此未做任何更改。",
 	"agents.accountSwitch.stateUnknown": "代理启动后还没有报告任何状态，Dure 无法判断它是否空闲。请给它发一条消息，等它回答后再切换。",
 	"agents.accountSwitch.accountFolder":
 		"新账户的文件夹里有自己的 {entries}，占用了 Dure 链接共享内容的位置。把它们移出该文件夹，然后再切换一次。",

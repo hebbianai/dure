@@ -111,6 +111,19 @@ export class DureAgentRuntimeSourceActiveError extends Error {
 		return keptLoginCause(
 			this.requestError.code,
 			this.requestError.details?.reasonCode,
+			this.requestError.details?.reasonLogin,
+		);
+	}
+
+	/** The stop kept the session for a reason found on the login a switch
+	 * goes to, which the backend names as `reasonLogin`: the codes are the
+	 * same as for the session's own login. Older backends never name it
+	 * (#2662). */
+	get keptForTargetLogin(): boolean {
+		const { code, details } = this.requestError;
+		return (
+			code === "agent_runtime_source_retained" &&
+			details?.reasonLogin === "target"
 		);
 	}
 
@@ -178,6 +191,7 @@ function sourceActiveMessage(requestError: DureBackendRequestError): string {
 	const login = keptLoginMessage(
 		requestError.code,
 		requestError.details?.reasonCode,
+		requestError.details?.reasonLogin,
 	);
 	if (login) return login;
 	if (keptForWriter(requestError)) return t("agents.runtime.sourceKeptWriter");

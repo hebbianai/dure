@@ -121,19 +121,43 @@ const RECOVERING = "Dure is still bringing this session back, so it was kept as 
 
 /** What a kept source that wasn't busy says: why its login failed or who
  * holds its conversation, when that is the cause, that it is still being
- * brought back, else that it could not be stopped safely. */
-const sourceKeptMessage = (reasonCode) => {
-  if (Object.hasOwn(LOGIN_FAILURES, reasonCode ?? "")) return `${LOGIN_FAILURES[reasonCode]} ${LOGIN_KEPT}`;
+ * brought back, else that it could not be stopped safely. A login failure
+ * the backend says is another login's isn't the session's (#2662). */
+const sourceKeptMessage = ({ reasonCode, reasonLogin }) => {
+  if (reasonLogin === undefined && Object.hasOwn(LOGIN_FAILURES, reasonCode ?? "")) {
+    return `${LOGIN_FAILURES[reasonCode]} ${LOGIN_KEPT}`;
+  }
   if (Object.hasOwn(WRITER_HELD, reasonCode ?? "")) return `${WRITER_HELD[reasonCode]} ${WRITER_KEPT}`;
   if (reasonCode === "managed_provider_recovery_pending") return RECOVERING;
   return SOURCE_KEPT;
 };
 
+/** A source kept for a reason the backend says is the login a switch goes
+ * to, not the session's own: Codex's codes are the same for both (#2662).
+ * Older backends never say so. */
+const keptForTarget = (error) => isSourceRetained(error) && error.reasonLogin === "target";
+
+/** Why a switch to `account` kept its session when the check of that login
+ * failed: a Codex Chat's switch asks Codex about the login it switches to
+ * before it stops anything (#2662, #2816). */
+const SWITCH_TARGET_WORDS = {
+  codex_app_server_credential_unavailable: (account) => `Nobody is signed in to ${account} where the session runs.`,
+  codex_app_server_credential_stale: (account) => `Where the session runs, Codex doesn't use the folder of ${account}.`,
+};
+const SWITCH_TARGET_KEPT = "The session was kept as it was, on its current login. Nothing was stopped or changed.";
+
+/** A switch to `account` kept for that login, in its words; undefined for any
+ * other error, which `withSourceBusyGuidance` words (#2662). */
+export function withSwitchTargetGuidance(error, account) {
+  const reason = keptForTarget(error) ? error.reasonCode ?? "" : "";
+  return Object.hasOwn(SWITCH_TARGET_WORDS, reason)
+    ? { ...error, message: `${SWITCH_TARGET_WORDS[reason](account)} ${SWITCH_TARGET_KEPT}` }
+    : undefined;
+}
+
 /** When a change kept on its session's state goes again, by why it was kept
  * (#2662). A login added again since the session started is cleared by the
- * change itself, and any other kept source may go at once. A Codex Chat's
- * switch checks its new login before it stops anything and names the same
- * codes for it, so these say nothing of whose login it is. */
+ * change itself, and any other kept source may go at once. */
 const KEPT_UNTIL = {
   managed_provider_credential_unavailable: "Once that is fixed",
   codex_app_server_credential_unavailable: "Once that is fixed",
@@ -143,11 +167,18 @@ const KEPT_UNTIL = {
 /** The steps after a change refused for its kept source: `again`, the same
  * change's command, once what kept the source is fixed. A Codex session on
  * another account's folder has none: a Resume leaves a running provider as it
- * is, and a stop on the same login keeps it (#2662). */
-export function keptSourceSteps(error, again) {
+ * is, and a stop on the same login keeps it. A switch kept for the login it
+ * goes to, `account`, goes again once that account is signed in; one Codex
+ * runs on another folder has none either: Dure can't move that folder
+ * (#2662). */
+export function keptSourceSteps(error, again, account) {
   const reason = isSourceRetained(error) ? error.reasonCode ?? "" : "";
   if (reason === "codex_app_server_credential_stale") return [];
-  return [`${Object.hasOwn(KEPT_UNTIL, reason) ? KEPT_UNTIL[reason] : "Try again"}: ${again}`];
+  if (keptForTarget(error) && reason === "codex_app_server_credential_unavailable") {
+    return [`Once ${account} is signed in again: ${again}`];
+  }
+  const until = !keptForTarget(error) && Object.hasOwn(KEPT_UNTIL, reason) ? KEPT_UNTIL[reason] : "Try again";
+  return [`${until}: ${again}`];
 }
 
 /** Replace the transport's generic text on a busy refusal or a kept source;
@@ -162,7 +193,7 @@ export function withSourceBusyGuidance(error, providerId, interactionProfile, ne
       interactionProfile, backgroundWork: error.backgroundWork, known,
       next: next === "retry" && isSourceRetained(error) ? "renew" : next }) };
   }
-  return isSourceRetained(error) ? { ...error, message: sourceKeptMessage(error.reasonCode) } : error;
+  return isSourceRetained(error) ? { ...error, message: sourceKeptMessage(error) } : error;
 }
 
 /** Why a change that restarts the session on its own login was refused, when

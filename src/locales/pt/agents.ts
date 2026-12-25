@@ -563,6 +563,12 @@ export const agents: Record<string, string> = {
 		"Uma conta de que esta troca precisa não pode ser usada onde o agente roda: a pasta dela não existe, ou a conta não foi adicionada lá. Coloque a pasta de volta ou adicione a conta de novo.",
 	"agents.accountSwitch.recovering":
 		"O Dure ainda está recuperando esta sessão, então a conta não mudou. Escolha a conta “{account}” de novo quando ela estiver em execução.",
+	"agents.accountSwitch.targetSignedOut":
+		"A conta “{account}” está com a sessão encerrada onde o agente é executado, então nada foi alterado. Entre nela e escolha-a outra vez.",
+	"agents.accountSwitch.targetSignedOutCause":
+		"A conta “{account}” está com a sessão encerrada onde o agente é executado, então nada foi alterado.",
+	"agents.accountSwitch.targetOtherFolder":
+		"Onde o agente é executado, o Codex não usa a pasta da conta “{account}”, então nada foi alterado.",
 	"agents.accountSwitch.stateUnknown": "O Dure ainda não sabe se o agente está ocioso, porque ele não informou nada desde que iniciou. Envie uma mensagem e troque de conta quando ele responder.",
 	"agents.accountSwitch.accountFolder":
 		"A pasta da nova conta já tem {entries} onde o Dure vincula o que é compartilhado. Tire esses itens da pasta e troque de conta de novo.",

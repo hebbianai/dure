@@ -117,6 +117,24 @@ describe("agentProjectMoveFailure", () => {
 		);
 	});
 
+	it("keeps across the window bridge whose login a kept source's reason is about (#2662)", () => {
+		const crossed = new AgentSessionWindowCommandError(
+			"refused",
+			agentSessionWindowCommandRefusal({
+				code: "agent_runtime_source_retained",
+				details: {
+					reasonCode: "codex_app_server_credential_unavailable",
+					reasonLogin: "target",
+					path: "/tmp",
+				},
+			}),
+		);
+		expect(crossed.details).toEqual({
+			reasonCode: "codex_app_server_credential_unavailable",
+			reasonLogin: "target",
+		});
+	});
+
 	it("says what a move the backend already admitted waits on, across the window bridge too, and keeps its plan (#2662)", () => {
 		// The registry's refusal names the check the admitted move waits on
 		// beside its code alone.
