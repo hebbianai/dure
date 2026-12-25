@@ -169,7 +169,7 @@ const both = [
 	),
 ];
 const SCENES: Record<string, AgentTimelineRowV1[]> = { unread, given, told, both };
-const givenAgain = scene in SCENES;
+const givenAgain = Object.hasOwn(SCENES, scene);
 const waits = scene === "waits" || scene === "unread";
 const base = qaChatSessionView({
 	identity,

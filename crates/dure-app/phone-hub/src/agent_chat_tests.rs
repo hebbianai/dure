@@ -1265,8 +1265,8 @@ fn a_message_queued_again_crosses_once() {
 
 /// A second message had joined the turn before its provider ended unread,
 /// and both wait again (#3633): each crosses once, where it waits and then
-/// where it runs. A steered message whose copy left the queue unsent shows
-/// nowhere else, and crosses where it was written.
+/// where it runs. A message whose copy left the queue unsent shows nowhere
+/// else, and crosses where it was written.
 #[test]
 fn messages_of_one_cut_turn_queued_again_cross_once() {
     let chat_binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
@@ -1360,7 +1360,23 @@ fn messages_of_one_cut_turn_queued_again_cross_once() {
     // The person took the second back out of the queue.
     assert_eq!(
         crossed(vec![copy(9, second, "canceled")], &[first]),
-        [message(4, "message-b", "And the lint"), ended]
+        [message(4, "message-b", "And the lint"), ended.clone()]
+    );
+
+    // They took the first back: its turn crosses as it failed, and the
+    // second still shows only where it waits.
+    assert_eq!(
+        crossed(vec![copy(9, first, "canceled")], &[second]),
+        [
+            message(3, "message-a", "Fix the build"),
+            ended,
+            AgentChatItem::Status {
+                sequence: 6,
+                state: AgentChatStatus::TurnFailed,
+                reason: Some("runtime_replaced".to_string()),
+                client_message_id: Some("message-a".to_string()),
+            },
+        ]
     );
 }
 

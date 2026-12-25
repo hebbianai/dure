@@ -47,7 +47,7 @@ impl InputShownOnce {
     /// Whether `row` shows what a later row or the queue shows: a notice whose
     /// steer was refused, the start and the message of a turn of
     /// [`Self::queued_again`], and a message steered into a cut turn that
-    /// Dure queued again with it. So does the row by which a provider that
+    /// Dure queued again. So does the row by which a provider that
     /// came back says again that the turn ended, as stopped: nobody stopped
     /// it, and its failure row already says what became of it.
     #[must_use]
@@ -93,7 +93,7 @@ pub fn input_shown_once<'a>(
     let mut failed = BTreeMap::new();
     // Those failure rows, with the message that began the turn.
     let mut began = BTreeMap::new();
-    // The messages of each turn so far.
+    // The messages of each turn that has not been cut so far.
     let mut messages: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     // Of those messages, the ones whose copy, queued since, still waits or
     // ran, as its newest queue row says.
@@ -115,11 +115,11 @@ pub fn input_shown_once<'a>(
                 failed.insert(id.as_str(), &row.item.item_id);
                 let turn = row.item.turn_id.as_ref();
                 for message in turn
-                    .and_then(|turn| messages.get(turn.as_str()))
+                    .and_then(|turn| messages.remove(turn.as_str()))
                     .into_iter()
                     .flatten()
                 {
-                    failed.insert(*message, &row.item.item_id);
+                    failed.insert(message, &row.item.item_id);
                 }
             }
             AgentTimelineItemBodyV1::Message {

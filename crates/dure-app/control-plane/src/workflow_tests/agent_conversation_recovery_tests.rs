@@ -1668,19 +1668,23 @@ async fn provider_takes_a_message(
         .record_agent_turn_intent(&intent, Some(dure_app::AgentInputOriginV1::Person))
         .await
         .unwrap();
-    if !acknowledged {
-        return;
+    if acknowledged {
+        provider_acknowledges(state, intent).await;
     }
+}
+
+/// The provider acknowledges `input`, a message or a steer it was sent.
+async fn provider_acknowledges(state: &ServiceState, input: dure_app::AgentStartTurnIntentV1) {
     state
         .store
         .complete_agent_turn_effect(&dure_app::AgentCompleteTurnEffectV1 {
             schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-            interaction_session_id: intent.interaction_session_id,
-            runtime: intent.runtime,
-            client_message_id: intent.client_message_id,
+            interaction_session_id: input.interaction_session_id,
+            runtime: input.runtime,
+            client_message_id: input.client_message_id,
             state: dure_app::AgentTurnEffectStateV1::Accepted,
             provider_receipt: Some(json!({ "accepted": true })),
-            updated_at_ms: binding.updated_at_ms + 1,
+            updated_at_ms: input.requested_at_ms,
         })
         .await
         .unwrap();
@@ -1706,19 +1710,7 @@ async fn provider_takes_a_steered_message(
         .record_agent_steer_intent(&steer, Some(dure_app::AgentInputOriginV1::Person))
         .await
         .unwrap();
-    state
-        .store
-        .complete_agent_turn_effect(&dure_app::AgentCompleteTurnEffectV1 {
-            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-            interaction_session_id: steer.interaction_session_id,
-            runtime: steer.runtime,
-            client_message_id: steer.client_message_id,
-            state: dure_app::AgentTurnEffectStateV1::Accepted,
-            provider_receipt: Some(json!({ "accepted": true })),
-            updated_at_ms: binding.updated_at_ms + 2,
-        })
-        .await
-        .unwrap();
+    provider_acknowledges(state, steer).await;
 }
 
 /// The provider's host records `body` as the next event of `binding`'s

@@ -8,10 +8,13 @@
 //! gives messages again by what a turn held too, when it replaces a runtime
 //! whose provider ended in the turn ([`cut_turn_unread_messages`]).
 
+use std::collections::BTreeSet;
+
 use super::{
-    AGENT_PROVIDER_ERROR_CODE_V1, AgentConversationSummaryV1, AgentTimelineItemBodyV1,
-    AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1, AgentTimelineLiveTextV1,
-    AgentTimelineMessageRoleV1, AgentTimelineRowV1,
+    AGENT_PROMPT_STATE_EVIDENCE_KIND_V1, AGENT_PROVIDER_ERROR_CODE_V1, AgentConversationSummaryV1,
+    AgentPromptStateV1, AgentTimelineItemBodyV1, AgentTimelineItemIdV1,
+    AgentTimelineLifecycleStateV1, AgentTimelineLiveTextV1, AgentTimelineMessageRoleV1,
+    AgentTimelineRowV1, prompt_take_up::prompt_state,
 };
 use crate::AgentClientMessageIdV1;
 
@@ -85,15 +88,23 @@ fn no_work(row: &AgentTimelineRowV1, prompt: Option<&AgentClientMessageIdV1>) ->
 }
 
 /// The messages that the turn its runtime's replacement cut at `failure`
-/// left unread (#3633), oldest first: the one that began it and those steered
-/// into it since. `rows` hold the exit status of its provider's process in
-/// that turn, and nothing else but those messages. Empty for any other turn.
+/// left unread (#3633), oldest first: the one that began it, then those
+/// steered into it since. `rows` hold the exit status of its provider's
+/// process in that turn, after the turn's last start, and nothing else but
+/// those messages. Empty for any other turn.
 ///
 /// The provider's host tells the exit of the provider's process after what
-/// it read of the provider's output, so the provider did nothing with a
-/// message that Dure could read, and one that froze before it ended never
-/// read it. A provider Dure lost or stopped has no exit status, and may have
-/// worked unread.
+/// it read of the provider's output, so the provider did no work on these
+/// messages that Dure could read, and one that froze before it ended never
+/// read them. A provider Dure lost or stopped has no exit status, and may
+/// have worked unread.
+///
+/// What a provider said of a prompt it held
+/// ([`AGENT_PROMPT_STATE_EVIDENCE_KIND_V1`]) is no work either. That it took
+/// the prompt up says no more than its silence does of one it takes up at
+/// once. A steered message it dropped is left out, and so is the whole turn
+/// when it dropped the message that began it: what followed a message is not
+/// given without it.
 #[must_use]
 pub fn cut_turn_unread_messages<'a>(
     rows: &'a [AgentTimelineRowV1],
@@ -109,7 +120,9 @@ fn unread_messages<'a>(
     let end = rows.iter().position(|row| &row.item.item_id == failure)?;
     let prompt = rows[end].item.client_message_id.as_ref()?;
     // The store writes a turn's start before its message, under that
-    // message's ID. A start its runtime repeats comes after it.
+    // message's ID. A start its runtime repeats comes after it, and may
+    // follow a steered message: the walk back from the failure that
+    // `failed_turn_holds_only_its_message` makes would end there.
     let start = rows[..end].iter().position(|row| {
         row.item.client_message_id.as_ref() == Some(prompt)
             && matches!(
@@ -122,21 +135,45 @@ fn unread_messages<'a>(
     })?;
     let mut ended = false;
     let mut messages = Vec::new();
+    // The prompts the provider dropped, by its newest word of each.
+    let mut dropped = BTreeSet::new();
     for row in &rows[start + 1..end] {
         match &row.item.body {
             AgentTimelineItemBodyV1::Message {
                 role: AgentTimelineMessageRoleV1::User,
                 ..
             } => messages.push(row.item.client_message_id.as_ref()?),
+            // A turn its runtime started again did not end with a process
+            // that exited before that.
+            AgentTimelineItemBodyV1::Lifecycle {
+                state: AgentTimelineLifecycleStateV1::TurnStarted,
+                ..
+            } => ended = false,
             AgentTimelineItemBodyV1::Lifecycle {
                 state: AgentTimelineLifecycleStateV1::SessionExited,
                 detail,
             } if process_exit(detail.as_deref()) => ended = true,
+            AgentTimelineItemBodyV1::ProviderEvidence { kind, value, .. }
+                if kind == AGENT_PROMPT_STATE_EVIDENCE_KIND_V1 =>
+            {
+                let Some(of) = row.item.client_message_id.as_ref() else {
+                    continue;
+                };
+                if prompt_state(value) == Some(AgentPromptStateV1::Canceled) {
+                    dropped.insert(of);
+                } else {
+                    dropped.remove(of);
+                }
+            }
             _ if no_work(row, Some(prompt)) => {}
             _ => return None,
         }
     }
-    (ended && messages.first() == Some(&prompt)).then_some(messages)
+    if !ended || messages.first() != Some(&prompt) || dropped.contains(prompt) {
+        return None;
+    }
+    messages.retain(|message| !dropped.contains(message));
+    Some(messages)
 }
 
 /// Whether `detail`, a `SessionExited` row's, is the exit status of the
@@ -336,6 +373,46 @@ mod tests {
         let mut rows = cut_turn(vec![person("also run clippy"), provider_ended()]);
         rows[2].item.client_message_id = None;
         assert!(unread(&rows).is_empty());
+        // Neither is a turn whose rows do not hold the message that began
+        // it: what followed a message is not given without it.
+        let rows = cut_turn(vec![provider_ended()]);
+        assert!(unread(&steered(rows, 1, "message-2")).is_empty());
+    }
+
+    /// What the provider said of `message`, a prompt it held.
+    fn held(mut row: AgentTimelineRowV1, message: &str, state: &str) -> AgentTimelineRowV1 {
+        row.item.client_message_id = Some(AgentClientMessageIdV1::new(message).unwrap());
+        row.item.body = AgentTimelineItemBodyV1::ProviderEvidence {
+            namespace: "provider.claude".into(),
+            kind: AGENT_PROMPT_STATE_EVIDENCE_KIND_V1.into(),
+            value: json!({ "state": state }),
+        };
+        row
+    }
+
+    #[test]
+    fn a_message_its_provider_dropped_is_not_unread() {
+        // The turn of two messages, with what the provider said of each in
+        // the rows between them and its end.
+        let said = |states: &[(&str, &str)]| {
+            let mut steps = vec![person("also run clippy")];
+            steps.extend(states.iter().map(|_| person("")));
+            steps.push(provider_ended());
+            let mut rows = steered(cut_turn(steps), 2, "message-2");
+            for (at, (message, state)) in states.iter().enumerate() {
+                rows[3 + at] = held(rows[3 + at].clone(), message, state);
+            }
+            rows
+        };
+        // It held the steered message, and took it up: no work on record.
+        let rows = said(&[("message-2", "waiting"), ("message-2", "started")]);
+        assert_eq!(unread(&rows), ["message-1", "message-2"]);
+        // It dropped the steered message.
+        let rows = said(&[("message-2", "waiting"), ("message-2", "canceled")]);
+        assert_eq!(unread(&rows), ["message-1"]);
+        // It dropped the message that began the turn.
+        let rows = said(&[("message-1", "waiting"), ("message-1", "canceled")]);
+        assert!(unread(&rows).is_empty());
     }
 
     #[test]
@@ -343,6 +420,13 @@ mod tests {
         // A provider Dure lost, or stopped after it refused to attach, may
         // have worked where Dure could not read it.
         assert!(unread(&cut_turn(Vec::new())).is_empty());
+        // So may one whose runtime started the turn again after a process
+        // ended.
+        let rows = cut_turn(vec![
+            provider_ended(),
+            lifecycle(AgentTimelineLifecycleStateV1::TurnStarted, None),
+        ]);
+        assert!(unread(&rows).is_empty());
         // So may one whose session Dure ended itself: it could not follow
         // the provider's output, lost its relay, could not start it, or
         // closed it as planned.

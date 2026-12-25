@@ -344,8 +344,8 @@ function TimelineRow({
 					<CenteredNotice>
 						{t(
 							projected.queuedAgain > 1
-								? "agents.chat.messagesQueuedAgain"
-								: "agents.chat.messageQueuedAgain",
+								? "agents.chat.messageQueuedAgainMany"
+								: "agents.chat.messageQueuedAgainOne",
 						)}
 					</CenteredNotice>
 				);

@@ -226,7 +226,10 @@ async fn a_message_its_provider_never_read_waits_again_ahead_of_input_queued_beh
 /// input queued behind them. The next runtime's first turn begins with the
 /// first, and the second joins that turn as it joined the one that was cut.
 /// A steer its provider never acknowledged is not given again: its sender
-/// was not told that it was delivered.
+/// was not told that it was delivered. Both copies are one write with the
+/// cut. When the next provider ends on them too, neither is given a third
+/// time, and a message that joined them since is not given without the one
+/// that began the turn.
 #[tokio::test]
 async fn messages_steered_into_a_turn_its_provider_never_read_wait_again_in_order() {
     for acknowledged in [true, false] {
@@ -250,6 +253,31 @@ async fn messages_steered_into_a_turn_its_provider_never_read_wait_again_in_orde
         }
         host_records(&store, 1, 1, exited(KILLED)).await;
         store.enqueue_agent_turn(&later(), None).await.unwrap();
+
+        // The second copy cannot be written: the first is not kept alone.
+        sqlx::query(
+            "CREATE TRIGGER fail_second_copy BEFORE INSERT ON agent_queued_turns \
+             WHEN NEW.client_message_id = 'client-message-steered-queued' \
+             BEGIN SELECT RAISE(ABORT, 'injected replacement failure'); END",
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            store
+                .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+                .await
+                .is_err(),
+            acknowledged
+        );
+        sqlx::query("DROP TRIGGER fail_second_copy")
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        if acknowledged {
+            assert_eq!(waiting(&store).await, ["client-message-later"]);
+            assert_eq!(tail(&store).await.binding.runtime, runtime(1));
+        }
 
         store
             .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
@@ -298,6 +326,44 @@ async fn messages_steered_into_a_turn_its_provider_never_read_wait_again_in_orde
         assert_eq!(second.intent.input, steer.input);
         assert_eq!(second.intent.turn_id, first.intent.turn_id);
         assert_eq!(waiting(&store).await, ["client-message-later"]);
+
+        // A third message joins them, and that provider is killed too.
+        let third = AgentStartTurnIntentV1 {
+            runtime: runtime(2),
+            turn_id: first.intent.turn_id.clone(),
+            client_message_id: id("client-message-third"),
+            input: "and the docs".into(),
+            requested_at_ms: 172,
+            ..start_turn()
+        };
+        store.record_agent_steer_intent(&third, None).await.unwrap();
+        for message in [
+            "client-message-1-queued",
+            "client-message-steered-queued",
+            "client-message-third",
+        ] {
+            acknowledge(&store, 2, message).await;
+        }
+        host_records(&store, 2, 1, exited(KILLED)).await;
+        store
+            .replace_agent_interaction_runtime(&replacement(2, 3, 2, 180))
+            .await
+            .unwrap();
+        assert_eq!(waiting(&store).await, ["client-message-later"]);
+        for copy in [
+            "client-message-1-queued-queued",
+            "client-message-steered-queued-queued",
+            "client-message-third-queued",
+        ] {
+            assert_eq!(
+                store
+                    .inspect_agent_input(&session(), &id(copy))
+                    .await
+                    .unwrap(),
+                None,
+                "{copy}"
+            );
+        }
     }
 }
 

@@ -15,8 +15,8 @@ function firstId(id: string): string | undefined {
 export interface InputShownOnce {
 	rows: readonly AgentTimelineRowV1[];
 	/** Item IDs of the failure rows that say "its message was queued again",
-	 * each with how many messages of its turn were: each is all that shows of
-	 * the turn it failed. */
+	 * each with how many messages of its turn were. Such a row stands for the
+	 * turn's start and for those messages. */
 	queuedAgainRows: ReadonlyMap<string, number>;
 }
 
@@ -33,7 +33,9 @@ export interface InputShownOnce {
  * stopped it. What else the turn held stays.
  *
  * A message steered into that turn went unread with the one that began it,
- * and Dure queues each again: the steered one leaves the page as well.
+ * and Dure queues each again: a steered one whose copy waits or ran leaves
+ * the page as well. The turn is one line only where the copy of the message
+ * that began it does.
  *
  * Dure queues that message as the turn fails, so only a copy queued after
  * the failure counts: an older backend's earlier retry under the same ID is
@@ -54,7 +56,7 @@ export function showInputOnce(
 	const failed = new Map<string, string>();
 	// Those failure rows, with the message that began the turn.
 	const began = new Map<string, string>();
-	// The messages of each turn so far.
+	// The messages of each turn that has not been cut so far.
 	const messages = new Map<string, string[]>();
 	// Of those messages, the ones whose copy, queued since, still waits or
 	// ran, as its newest queue row says.
@@ -68,11 +70,12 @@ export function showInputOnce(
 			body.detail === "runtime_replaced"
 		) {
 			began.set(item.itemId, clientMessageId);
-			const held = turnId === null ? [] : (messages.get(turnId) ?? []);
+			const held = (turnId && messages.get(turnId)) || [];
+			if (turnId) messages.delete(turnId);
 			for (const message of [clientMessageId, ...held])
 				failed.set(message, item.itemId);
 		} else if (body.type === "message" && body.role === "user") {
-			if (turnId === null) continue;
+			if (!turnId) continue;
 			const held = messages.get(turnId);
 			if (held) held.push(clientMessageId);
 			else messages.set(turnId, [clientMessageId]);

@@ -152,9 +152,9 @@ describe("messages steered into a cut turn", () => {
 		expect(drawn(rows, queued)).toEqual(["And of Italy?", "session_exited", "queued again"]);
 	});
 
-	it("leaves a turn whose own message was not queued again as it failed", () => {
+	it("leaves a turn whose own message does not wait again as it failed", () => {
 		const { rows, queued } = page(
-			"of two messages of a cut turn, only the steered one was queued again",
+			"of two messages of a cut turn, the first one's copy left the queue unsent",
 		);
 		expect(showInputOnce(rows, queued).queuedAgainRows.size).toBe(0);
 		expect(drawn(rows, queued)).toEqual([
@@ -162,6 +162,21 @@ describe("messages steered into a cut turn", () => {
 			"session_exited",
 			"turn_failed",
 		]);
+	});
+
+	it("counts the messages whose rows the page holds", () => {
+		const counted = (name: string) => {
+			const { rows, queued } = page(name);
+			return [...showInputOnce(rows, queued).queuedAgainRows.values()];
+		};
+		expect(
+			counted("a page begins between two messages of a cut turn that were queued again"),
+		).toEqual([2]);
+		// A page that begins below the second message cannot tell that it was
+		// one of the turn's: the line says one until the older rows load.
+		expect(
+			counted("a page begins below two messages of a cut turn that were queued again"),
+		).toEqual([1]);
 	});
 });
 

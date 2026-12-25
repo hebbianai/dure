@@ -808,7 +808,7 @@ describe("TranscriptContents", () => {
 		);
 
 		expect(view.getAllByText(question)).toHaveLength(1);
-		expect(view.getByText(t("agents.chat.messageQueuedAgain"))).toBeTruthy();
+		expect(view.getByText(t("agents.chat.messageQueuedAgainOne"))).toBeTruthy();
 		expect(view.container.querySelector(".text-destructive")).toBeNull();
 		expect(view.queryByText(t("agents.chat.turnFailure.runtimeReplaced"))).toBeNull();
 		expect(view.queryByText(t("agents.chat.lifecycle.turn_interrupted"))).toBeNull();
@@ -827,8 +827,8 @@ describe("TranscriptContents", () => {
 
 		expect(view.getAllByText("What is the capital of France?")).toHaveLength(1);
 		expect(view.getAllByText("And of Italy?")).toHaveLength(1);
-		expect(view.getByText(t("agents.chat.messagesQueuedAgain"))).toBeTruthy();
-		expect(view.queryByText(t("agents.chat.messageQueuedAgain"))).toBeNull();
+		expect(view.getByText(t("agents.chat.messageQueuedAgainMany"))).toBeTruthy();
+		expect(view.queryByText(t("agents.chat.messageQueuedAgainOne"))).toBeNull();
 	});
 
 	it("shows no empty hint over a first message that waits", () => {
