@@ -29,7 +29,7 @@ pub(crate) async fn read_on(
     session: &AgentInteractionSessionIdV1,
     input: &AgentClientMessageIdV1,
 ) -> Result<Option<Read>, DomainStoreErrorV1> {
-    let Some(original) = input.as_str().strip_suffix("-queued") else {
+    let Some(original) = dure_app::refused_steer_original_id(input.as_str()) else {
         return Ok(None);
     };
     let source: Option<Option<String>> = sqlx::query_scalar(READ)
