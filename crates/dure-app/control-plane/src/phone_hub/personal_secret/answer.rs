@@ -6,6 +6,7 @@ use dure_team::id::HomeId;
 pub(super) enum Answer {
     New(Slot),
     Known,
+    Pending,
     Refused(SecretRefusal),
     Declined(Value),
 }
@@ -44,6 +45,7 @@ pub(super) async fn give_value(
         )
         .await?
         {
+            Answer::Pending => return Err(refused("given_already")),
             Answer::Known => {
                 drop(value);
                 let held = card_states(
@@ -85,7 +87,7 @@ pub(super) async fn stage(
     if card.given_by.as_ref() == Some(&client_id) {
         return Ok(Answer::Known);
     }
-    if secrets.holds(&conversation, seq) {
+    if !card.open && secrets.holds(&conversation, seq) {
         return Err(refused("given_already"));
     }
     if !card.open {
@@ -114,11 +116,20 @@ pub(super) async fn stage(
         },
         given_at_ms: 0,
         until_ms: 0,
-        state: Holding::Pending,
+        state: Holding::Pending(client_id.clone()),
     };
     let slot = match secrets.reserve(given) {
         Ok(slot) => slot,
-        Err(SecretRefusal::SettledCard) => return Err(refused("given_already")),
+        Err(SecretRefusal::SettledCard) => {
+            // A repeat can read the open question before the first answer commits.
+            if secrets.0.kept().0.iter().any(|it| {
+                it.is(&conversation, seq)
+                    && matches!(&it.state, Holding::Pending(id) if id == &client_id)
+            }) {
+                return Ok(Answer::Pending);
+            }
+            return Err(refused("given_already"));
+        }
         Err(reason) => return Ok(Answer::Refused(reason)),
     };
     let said = opened

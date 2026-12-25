@@ -21,6 +21,13 @@ impl Recipient {
         conversation: String,
         agent_id: String,
     ) -> Result<Self, Refusal> {
+        #[cfg(test)]
+        {
+            let pause = secrets(state).test().pause_lookup.take();
+            if let Some(pause) = pause {
+                pause.wait().await;
+            }
+        }
         let target = offer::Target {
             conversation: ResourceId::new(conversation).map_err(|_| Refusal::InvalidInput)?,
             agent_id: AgentIdV1::new(agent_id).map_err(|_| Refusal::InvalidInput)?,
@@ -61,7 +68,7 @@ impl Recipient {
         let card = if let Some(it) = held {
             // A phone can read the committed row before installation.
             // SettledCard would retire its inspection for this conversation.
-            if matches!(it.state, Holding::Pending) {
+            if matches!(it.state, Holding::Pending(_)) {
                 return Err(Refusal::TargetUnavailable);
             }
             Preview::Held {
@@ -101,7 +108,7 @@ impl Recipient {
         action: &Action,
         id: ClientId,
         source: Source,
-    ) -> Result<Offered<Slot>, Refusal> {
+    ) -> Result<Offered<Slot>, Failure> {
         let conversation = self.target.conversation.clone();
         match action {
             Action::Answer { seq } => {
@@ -126,10 +133,11 @@ impl Recipient {
                     }
                 })?;
                 match outcome {
+                    answer::Answer::Pending => Err(Failure::Unconfirmed),
                     answer::Answer::Known => Ok(Offered::Known(*seq)),
                     answer::Answer::New(slot) => Ok(Offered::New(slot)),
-                    answer::Answer::Refused(reason) => Err(reason),
-                    answer::Answer::Declined(_) => Err(Refusal::SettledCard),
+                    answer::Answer::Refused(reason) => Err(reason.into()),
+                    answer::Answer::Declined(_) => Err(Refusal::SettledCard.into()),
                 }
             }
             Action::SendFirst { label } => {
@@ -142,7 +150,7 @@ impl Recipient {
                 };
                 offer::stage(secrets(state), &self.opened, self.home.clone(), post)
                     .await
-                    .map_err(|_| Refusal::TargetUnavailable)
+                    .map_err(|_| Refusal::TargetUnavailable.into())
             }
         }
     }
@@ -163,10 +171,7 @@ impl Recipient {
             Action::Answer { .. } => None,
         };
         let (device, name) =
-            phone.authorized(|origin| (origin.device_id.to_owned(), origin.name.to_owned()))?;
-        if !protocol::agent_ok(&name) {
-            return Err(Refusal::InvalidInput.into());
-        }
+            phone.authorized(|origin| (origin.device_id.to_owned(), origin.card_name()))?;
         let id = submission_id(
             "offer",
             &format!("phone:{}:{device}:{raw_id}", device.len()),
@@ -194,7 +199,7 @@ impl Recipient {
         {
             return Err(Refusal::TargetUnavailable.into());
         }
-        phone.at_write(|_| {
+        phone.at_write(|_| -> Outcome {
             let seq = match stage {
                 Offered::New(slot) => {
                     let seq = slot.seq;
@@ -202,35 +207,30 @@ impl Recipient {
                         .accept(slot, HeldValue::Phone(value))
                         .is_none_or(|card| card["state"] != "held")
                     {
-                        return refused_reply(Refusal::SettledCard);
+                        return Err(Refusal::SettledCard.into());
                     }
                     seq
                 }
-                Offered::Known(seq)
-                    if held.matches(
-                        &self.target.conversation,
-                        seq,
-                        self.agent.as_str(),
-                        label,
-                        value.text(),
-                    ) == Some(true) =>
-                {
-                    seq
-                }
-                Offered::Known(_) => return refused_reply(Refusal::SettledCard),
-                Offered::Refused(reason) => return refused_reply(reason),
+                Offered::Known(seq) => match held.repeat(
+                    &self.target.conversation,
+                    seq,
+                    self.agent.as_str(),
+                    label,
+                    value.text(),
+                ) {
+                    Repeat::Same => seq,
+                    Repeat::Pending => return Err(Failure::Unconfirmed),
+                    Repeat::Gone | Repeat::Different => return Err(Refusal::SettledCard.into()),
+                },
+                Offered::Refused(reason) => return Err(reason.into()),
             };
-            Reply::Accepted {
+            Ok(Reply::Accepted {
                 submission_id: raw_id,
                 conversation: self.target.conversation.as_str().to_owned(),
                 seq,
-            }
-        })
+            })
+        })?
     }
-}
-
-fn refused_reply(reason: Refusal) -> Reply {
-    Reply::Refused { reason }
 }
 
 pub(in crate::phone_hub) fn serve(
@@ -243,10 +243,19 @@ pub(in crate::phone_hub) fn serve(
     let holder = secrets(state);
     // Stop waiting at the same deadline across both stages. Before a
     // write starts it is still possible to give a definite refusal.
+    let remaining = || {
+        let time = phone.remaining();
+        #[cfg(test)]
+        let time = holder
+            .test()
+            .phone_limit
+            .map_or(time, |limit| time.min(limit));
+        time
+    };
     let resolve = |conversation, agent_id| {
         phones
             .wait(
-                phone.remaining(),
+                remaining(),
                 Recipient::resolve(state, workspace, conversation, agent_id),
             )
             .ok_or(Refusal::TargetUnavailable)?
@@ -259,7 +268,7 @@ pub(in crate::phone_hub) fn serve(
         } => {
             let recipient = resolve(conversation, agent_id)?;
             let preview = phones
-                .wait(phone.remaining(), recipient.inspect(holder, seq))
+                .wait(remaining(), recipient.inspect(holder, seq))
                 .ok_or(Refusal::TargetUnavailable)??;
             phone.at_write(|_| preview)?
         }
@@ -279,7 +288,7 @@ pub(in crate::phone_hub) fn serve(
             let recipient = resolve(conversation, agent_id)?;
             phones
                 .wait(
-                    phone.remaining(),
+                    remaining(),
                     recipient.give(state, phone, action, submission_id, value),
                 )
                 .ok_or(Failure::Unconfirmed)??
@@ -290,7 +299,9 @@ pub(in crate::phone_hub) fn serve(
                 if holder.take_back(&conversation, seq) {
                     Reply::TakenBack {}
                 } else {
-                    refused_reply(Refusal::SettledCard)
+                    Reply::Refused {
+                        reason: Refusal::SettledCard,
+                    }
                 }
             })?
         }

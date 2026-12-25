@@ -180,8 +180,15 @@ impl From<Secret> for HeldValue {
     }
 }
 
-enum Holding {
+enum Repeat {
     Pending,
+    Gone,
+    Same,
+    Different,
+}
+
+enum Holding {
+    Pending(ClientId),
     Ready(HeldValue),
     Releasing,
     Ended(Ended, i64),
@@ -193,7 +200,7 @@ impl Given {
     }
 
     fn active(&self) -> bool {
-        matches!(self.state, Holding::Pending | Holding::Ready(_))
+        matches!(self.state, Holding::Pending(_) | Holding::Ready(_))
     }
 
     fn end(&mut self, how: Ended, at_ms: i64) {
@@ -204,7 +211,7 @@ impl Given {
 
     fn status(&self) -> Option<Value> {
         let ended = match self.state {
-            Holding::Pending | Holding::Releasing => return None,
+            Holding::Pending(_) | Holding::Releasing => return None,
             Holding::Ready(_) => None,
             Holding::Ended(how, at_ms) => Some((how, at_ms)),
         };
@@ -231,6 +238,8 @@ fn card_status(seq: u64, given_at_ms: i64, ended: Option<(Ended, i64)>) -> Value
 #[derive(Default)]
 pub(crate) struct TestComputer {
     pub(crate) now_ms: Option<i64>,
+    pub(crate) phone_limit: Option<Duration>,
+    pub(crate) pause_lookup: Option<Arc<tokio::sync::Barrier>>,
     pub(crate) pause_install: Option<Arc<tokio::sync::Barrier>>,
     pub(crate) pause_give: Option<Arc<tokio::sync::Barrier>>,
     pub(crate) roots: HashMap<String, ProcessDescriptor>,
@@ -418,31 +427,44 @@ impl Secrets {
         let given = kept
             .iter_mut()
             .find(|it| it.is(&slot.conversation, slot.seq))?;
-        if matches!(given.state, Holding::Pending) {
+        if matches!(given.state, Holding::Pending(_)) {
             given.state = Holding::Ready(value.into());
         }
         slot.holder = None;
         given.status()
     }
 
-    fn matches(
+    fn repeat(
         &self,
         conversation: &ResourceId,
         seq: u64,
         agent: &str,
         label: Option<&str>,
         value: &str,
-    ) -> Option<bool> {
+    ) -> Repeat {
         let (kept, _) = self.0.kept();
-        let it = kept.iter().find(|it| it.is(conversation, seq))?;
-        let Holding::Ready(held) = &it.state else {
-            return None;
+        let Some(it) = kept.iter().find(|it| it.is(conversation, seq)) else {
+            return Repeat::Gone;
+        };
+        let held = match &it.state {
+            Holding::Pending(_) => return Repeat::Pending,
+            Holding::Ready(held) => held,
+            Holding::Releasing | Holding::Ended(..) => return Repeat::Gone,
         };
         let purpose = match &it.purpose {
             Purpose::Asked { .. } => label.is_none(),
             Purpose::Offered => label == Some(it.label.as_str()),
         };
-        Some(purpose && it.agent.as_str() == agent && held.text() == value)
+        if purpose && it.agent.as_str() == agent && held.text() == value {
+            Repeat::Same
+        } else {
+            Repeat::Different
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn slot_count(&self) -> usize {
+        self.0.kept().0.len()
     }
 
     pub(crate) fn holds(&self, conversation: &ResourceId, seq: u64) -> bool {
@@ -486,7 +508,7 @@ impl Secrets {
         } else {
             None
         };
-        if matches!(it.state, Holding::Pending) {
+        if matches!(it.state, Holding::Pending(_)) {
             return Ok(Claim::Waiting(
                 json!({ "conversation": it.conversation, "seq": it.seq, "same": true }),
             ));
@@ -1123,7 +1145,7 @@ mod tests {
             },
             given_at_ms: 0,
             until_ms: 0,
-            state: Holding::Pending,
+            state: Holding::Pending(ClientId::new("pending").unwrap()),
         }
     }
 

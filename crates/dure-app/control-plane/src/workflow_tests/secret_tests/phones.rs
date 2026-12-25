@@ -3,7 +3,8 @@ use super::*;
 use crate::phone_hub::test_support::{Phone, phone_registry, relay, turn_on};
 use dure_hub_protocol::hello::HubRequest;
 use dure_hub_protocol::secret::{
-    Action, Header, Lifetime, Outgoing, Preview, Refusal, Reply, Source, Submission, read_reply,
+    Action, Header, Lifetime, Outgoing, Preview, ReadError, Refusal, Reply, Source, Submission,
+    read_reply,
 };
 use std::time::Duration;
 use tokio::sync::Barrier;
@@ -25,7 +26,11 @@ async fn paired() -> (TempDir, Arc<ServiceState>, Phone, String) {
 }
 
 async fn allow(state: &ServiceState) -> Phone {
-    let phone = Phone::pair(&state.phone_hub).await;
+    allow_named(state, "phone").await
+}
+
+async fn allow_named(state: &ServiceState, name: &str) -> Phone {
+    let phone = Phone::pair_named(&state.phone_hub, name).await;
     phone.catalog().await;
     let registry = phone_registry(&state.phone_hub).await;
     assert!(
@@ -65,15 +70,25 @@ fn first(conversation: &str, label: &str) -> Header {
 }
 
 async fn send(phone: &Phone, header: Header, bytes: &'static [u8]) -> Reply {
+    exchange(phone, header, bytes, || {}).await.unwrap()
+}
+
+async fn exchange(
+    phone: &Phone,
+    header: Header,
+    bytes: &'static [u8],
+    ready: impl FnOnce() + Send + 'static,
+) -> Result<Reply, ReadError> {
     let phone = phone.clone();
     tokio::task::spawn_blocking(move || {
         let mut stream = phone.connect(HubRequest::SecretV1);
         assert!(matches!(read_reply(&mut stream), Ok(Reply::Ready {})));
+        ready();
         Outgoing::new(&header, bytes)
             .unwrap()
             .send(&mut stream)
             .unwrap();
-        read_reply(&mut stream).unwrap()
+        read_reply(&mut stream)
     })
     .await
     .unwrap()
@@ -322,5 +337,204 @@ async fn a_session_that_stops_during_preparation_cannot_accept_a_give() {
     let page = timeline(&state, &json!(conversation)).await;
     let seq = page.last().unwrap()["seq"].as_u64().unwrap();
     assert!(!holder.holds(&dure_team::id::ResourceId::new(conversation).unwrap(), seq));
+    state.phone_hub.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repeat_during_installation_waits_for_the_original_receipt() {
+    let (_root, state, phone, conversation) = paired().await;
+    let holder = &state.phone_hub.secrets;
+    let seq = asked(&state).await["seq"].as_u64().unwrap();
+    let answer = submit(&conversation, "answer", Action::Answer { seq });
+    for (index, request) in [answer, first(&conversation, "Deploy")]
+        .into_iter()
+        .enumerate()
+    {
+        let gate = Arc::new(Barrier::new(2));
+        holder.test().pause_install = Some(gate.clone());
+        let original = request.clone();
+        let from = phone.clone();
+        let attempt = tokio::spawn(async move { call(&from, original).await });
+        tokio::time::timeout(Duration::from_secs(8), gate.wait())
+            .await
+            .unwrap();
+        assert!(matches!(
+            exchange(&phone, request.clone(), MARKER.as_bytes(), || {}).await,
+            Err(ReadError::Incomplete)
+        ));
+        gate.wait().await;
+        let accepted = attempt.await.unwrap();
+        assert!(matches!(accepted, Reply::Accepted { .. }));
+        assert!(call(&phone, request).await == accepted);
+        assert_eq!(holder.slot_count(), index + 1);
+    }
+    state.phone_hub.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn both_retry_and_take_back_check_permission_again_after_ready() {
+    let (_root, state, phone, conversation) = paired().await;
+    let request = first(&conversation, "Deploy");
+    let accepted = call(&phone, request.clone()).await;
+    let Reply::Accepted { seq, .. } = accepted else {
+        panic!("offer refused")
+    };
+    let registry = phone_registry(&state.phone_hub).await;
+    let take = Header::TakeBack {
+        conversation: conversation.clone(),
+        seq,
+    };
+    for (header, bytes) in [(request.clone(), MARKER.as_bytes()), (take, &[][..])] {
+        let permission = registry.clone();
+        let id = phone.field("deviceId").to_owned();
+        let reply = exchange(&phone, header, bytes, move || {
+            assert!(permission.decide_answers(&id, false).unwrap());
+        })
+        .await;
+        assert!(matches!(
+            reply,
+            Ok(Reply::Refused {
+                reason: Refusal::PermissionRequired
+            })
+        ));
+        assert!(
+            registry
+                .decide_answers(phone.field("deviceId"), true)
+                .unwrap()
+        );
+        assert!(call(&phone, request.clone()).await == accepted);
+    }
+    state.phone_hub.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn answering_an_asked_card_checks_permission_at_installation() {
+    let (_root, state, phone, conversation) = paired().await;
+    let seq = asked(&state).await["seq"].as_u64().unwrap();
+    let registry = phone_registry(&state.phone_hub).await;
+    let id = phone.field("deviceId").to_owned();
+    let gate = Arc::new(Barrier::new(2));
+    let holder = &state.phone_hub.secrets;
+    holder.test().pause_install = Some(gate.clone());
+    let answer = submit(&conversation, "answer", Action::Answer { seq });
+    let attempt = tokio::spawn(async move { call(&phone, answer).await });
+    tokio::time::timeout(Duration::from_secs(8), gate.wait())
+        .await
+        .unwrap();
+    assert!(registry.decide_answers(&id, false).unwrap());
+    gate.wait().await;
+    assert!(matches!(
+        attempt.await.unwrap(),
+        Reply::Refused {
+            reason: Refusal::PermissionRequired
+        }
+    ));
+    assert_eq!(holder.slot_count(), 0);
+    state.phone_hub.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deadline_before_lookup_or_after_commit_frees_the_slot() {
+    let (_root, state, phone, conversation) = paired().await;
+    let holder = &state.phone_hub.secrets;
+    let request = first(&conversation, "Deploy");
+    holder.test().phone_limit = Some(Duration::from_millis(800));
+    holder.test().pause_lookup = Some(Arc::new(Barrier::new(2)));
+    assert!(matches!(
+        call(&phone, request.clone()).await,
+        Reply::Refused {
+            reason: Refusal::TargetUnavailable
+        }
+    ));
+    assert_eq!(holder.slot_count(), 0);
+    assert!(holder.test().pause_lookup.is_none());
+    holder.test().pause_install = Some(Arc::new(Barrier::new(2)));
+    assert!(matches!(
+        exchange(&phone, request.clone(), MARKER.as_bytes(), || {}).await,
+        Err(ReadError::Incomplete)
+    ));
+    assert!(holder.test().pause_install.is_none());
+    assert_eq!(holder.slot_count(), 0);
+    holder.test().phone_limit = None;
+    assert!(matches!(
+        call(&phone, request).await,
+        Reply::Refused {
+            reason: Refusal::SettledCard
+        }
+    ));
+    let again = submit(
+        &conversation,
+        "new",
+        Action::SendFirst {
+            label: "Deploy".into(),
+        },
+    );
+    assert!(matches!(call(&phone, again).await, Reply::Accepted { .. }));
+    state.phone_hub.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_acknowledgement_belongs_to_one_card_and_one_kind_of_submission() {
+    let (_root, state, phone, conversation) = paired().await;
+    let one = asked(&state).await["seq"].as_u64().unwrap();
+    let other = secret(
+        &state,
+        Some(300),
+        run(LEAD, "OTHER", "deploy", "/work/site"),
+    )
+    .await
+    .unwrap();
+    let two = other["asked"]["seq"].as_u64().unwrap();
+    assert_ne!(one, two);
+    let answer = submit(&conversation, "same", Action::Answer { seq: one });
+    let accepted = call(&phone, answer.clone()).await;
+    assert!(matches!(accepted, Reply::Accepted{seq,..} if seq==one));
+    let offer = submit(
+        &conversation,
+        "post",
+        Action::SendFirst {
+            label: "Offer".into(),
+        },
+    );
+    assert!(matches!(call(&phone, offer).await, Reply::Accepted { .. }));
+    for request in [
+        submit(&conversation, "same", Action::Answer { seq: two }),
+        first(&conversation, "New"),
+        submit(&conversation, "post", Action::Answer { seq: two }),
+    ] {
+        assert!(matches!(
+            call(&phone, request).await,
+            Reply::Refused {
+                reason: Refusal::SettledCard
+            }
+        ));
+    }
+    assert!(call(&phone, answer).await == accepted);
+    assert_eq!(state.phone_hub.secrets.slot_count(), 2);
+    state.phone_hub.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_names_are_one_visible_line_on_both_preview_and_card() {
+    let (_root, state, _, conversation) = paired().await;
+    for (raw, name) in [("Study 👨‍💻", "Study 👨💻"), ("\u{200d}\u{200b}", "Phone")] {
+        let phone = allow_named(&state, raw).await;
+        let Reply::Accepted { seq, .. } = call(&phone, first(&conversation, name)).await else {
+            panic!("phone did not give")
+        };
+        assert!(
+            matches!(call(&phone, inspect(&conversation,Some(seq))).await,
+            Reply::Preview{card:Preview::Held{source:Source::Phone{name:shown},..},..} if shown==name)
+        );
+        let status = offers::send(
+            &state,
+            "read",
+            json!({"schemaVersion":1,"offer":{"conversation":conversation,"seq":seq}}),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(status["offer"]["phoneName"], name);
+    }
     state.phone_hub.shutdown().await;
 }

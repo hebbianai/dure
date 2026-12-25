@@ -158,16 +158,16 @@ pub(super) async fn give(
         Offered::Refused(reason) => return Ok(declined(reason)),
         Offered::Known(seq) => {
             return Ok(
-                match holder.matches(
+                match holder.repeat(
                     &conversation,
                     seq,
                     target.agent_id.as_str(),
                     Some(&label),
                     value.text(),
                 ) {
-                    None => unknown(seq),
-                    Some(true) => accepted(seq),
-                    Some(false) => declined(SecretRefusal::SettledCard),
+                    Repeat::Pending | Repeat::Gone => unknown(seq),
+                    Repeat::Same => accepted(seq),
+                    Repeat::Different => declined(SecretRefusal::SettledCard),
                 },
             );
         }
@@ -215,7 +215,7 @@ pub(super) async fn stage(
             home,
             agent,
             conversation,
-            id,
+            id.clone(),
             label,
             move |message, agent, label| {
                 let phone_name = match &source {
@@ -232,7 +232,7 @@ pub(super) async fn stage(
                     purpose: Purpose::Offered,
                     given_at_ms: 0,
                     until_ms: 0,
-                    state: Holding::Pending,
+                    state: Holding::Pending(id),
                 })?;
                 Ok((slot, phone_name))
             },

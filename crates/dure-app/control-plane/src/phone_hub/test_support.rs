@@ -139,7 +139,11 @@ pub(crate) struct Phone(Value);
 
 impl Phone {
     pub(crate) async fn pair(hub: &PhoneHubService) -> Self {
-        let body = json!({ "schemaVersion": 1, "label": "phone" });
+        Self::pair_named(hub, "phone").await
+    }
+
+    pub(crate) async fn pair_named(hub: &PhoneHubService, label: &str) -> Self {
+        let body = json!({ "schemaVersion": 1, "label": label });
         Self(operation(hub, super::PAIR, body).await)
     }
 

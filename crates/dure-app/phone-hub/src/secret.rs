@@ -48,13 +48,21 @@ pub struct Origin<'a> {
     pub name: &'a str,
 }
 
-impl SecretPhone<'_> {
-    /// Serialize with removal and answer permission changes. The callback
-    /// must only commit the already resolved operation, with no network I/O.
-    pub fn at_write(&self, commit: impl FnOnce(Origin<'_>) -> Reply) -> Outcome {
-        self.checked(commit)
+impl Origin<'_> {
+    /// Use the same short line as pairing, including for older device records.
+    pub fn card_name(&self) -> String {
+        let visible: String = self
+            .name
+            .chars()
+            .filter(|c| !dure_hub_protocol::notice::is_unseen_character(*c))
+            .collect();
+        crate::pairing_codes::phone_label(&visible)
+            .filter(|name| secret::agent_ok(name))
+            .unwrap_or_else(|| "Phone".into())
     }
+}
 
+impl SecretPhone<'_> {
     pub fn remaining(&self) -> Duration {
         self.until.saturating_duration_since(Instant::now())
     }
@@ -62,13 +70,15 @@ impl SecretPhone<'_> {
     /// Read the current device for this request only. Never retain the
     /// registry lock while preparing a card.
     pub fn authorized<T>(&self, read: impl FnOnce(Origin<'_>) -> T) -> Result<T, Refusal> {
-        self.checked(read).map_err(|failure| match failure {
+        self.at_write(read).map_err(|failure| match failure {
             Failure::Unconfirmed => Refusal::TargetUnavailable,
             Failure::Refused(reason) => reason,
         })
     }
 
-    fn checked<T>(&self, read: impl FnOnce(Origin<'_>) -> T) -> Result<T, Failure> {
+    /// Serialize with removal and answer permission changes. The callback
+    /// must only commit the already resolved operation, with no network I/O.
+    pub fn at_write<T>(&self, read: impl FnOnce(Origin<'_>) -> T) -> Result<T, Failure> {
         let refused = Refusal::PermissionRequired;
         let _lock = self
             .registry
@@ -141,7 +151,7 @@ pub(super) fn serve(
             // Check before resolving even an inspection. A take-back is
             // itself a write, with no separate preparation step.
             let permission = if matches!(request, Request::TakeBack { .. }) {
-                phone.checked(|_| ())
+                phone.at_write(|_| ())
             } else {
                 phone.authorized(|_| ()).map_err(Failure::from)
             };
