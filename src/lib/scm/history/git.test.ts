@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { withoutLocalGitOverrides } from "../../../../scripts/lib/git-environment.mjs";
+import { allowProcessTestTime } from "@/test/processTests";
 import type { Project } from "@/types";
 import {
 	type GitInfo,
@@ -29,6 +30,9 @@ vi.mock("@/lib/ipc", () => ({
 vi.mock("@/store", () => ({
 	useStore: { getState: () => ({ sshHosts: [{ id: "host-a", name: "Build box" }] }) },
 }));
+
+// The status and exec tests run real git.
+allowProcessTestTime();
 
 const roots: string[] = [];
 const environment = { ...withoutLocalGitOverrides(), GIT_OPTIONAL_LOCKS: "1" };
