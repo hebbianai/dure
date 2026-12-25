@@ -2750,7 +2750,7 @@ async function cmdSchedule(sub, opts) {
     const { collectAgentRemoval } = await import("./lib/agent-remove-command.mjs");
     return collectAgentRemoval({ selector, appServer: loadServer(), resolveBackend: async () => backend });
   };
-  await runScheduleCli(sub, opts, { backendProfileQueryContext, backendProjectPathSelector, fail, removeAgent });
+  await runScheduleCli(sub, opts, { backendProfileQueryContext, backendProjectPathSelector, fail, loadRegistry: loadClientProjection, removeAgent });
 }
 
 // ---------- hooks (retired SessionStart hook removal) ----------

@@ -1,11 +1,15 @@
 import { useConversationContinuation } from "@/components/sessions/useConversationContinuation";
 import { useExitedAtSignIn } from "@/components/sessions/useExitedAtSignIn";
 import { agentAccountName } from "@/lib/agents/agentLaunchCredential";
+import { resumeAgentChat } from "@/lib/agents/chat/agentChatSessionRuntime";
 import {
 	managedAgentAwaitsFirstStart,
 	startManagedAgentFirstSession,
 } from "@/lib/sessions/launch/managedAgentFirstStart";
-import { canResumeEndedAgent } from "@/lib/sessions/managed/endedAgentResumability";
+import {
+	canResumeEndedAgent,
+	chatProfileOf,
+} from "@/lib/sessions/managed/endedAgentResumability";
 import { managedAgentWorktreeRecovery } from "@/lib/sessions/managed/managedAgentWorktreeRecovery";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { recoverManagedConversationPane } from "@/lib/sessions/managed/managedConversationRecovery";
@@ -28,20 +32,23 @@ export interface EndedSessionSurface {
 }
 
 /** The one Resume of an ended Agent, with or without its pane: one whose
- * session was never created starts, and any other resumes its exact
+ * session was never created starts, a Chat runs its own Resume, which has no
+ * terminal session to bring back (#3631), and any other resumes its exact
  * conversation. Every Resume outside the pane runs it: the end bar, a
  * conversation's About, its Work row and the line above its box (#3407). */
 export function resumeEndedAgent(
 	agent: Agent,
 	panelId = `agent:${agent.id}`,
 ): Promise<unknown> {
-	return managedAgentAwaitsFirstStart(agent)
-		? startManagedAgentFirstSession(agent.id)
-		: recoverManagedConversationPane(
-				agent.id,
-				panelId,
-				managedConversationId(agent) ?? "",
-			);
+	if (managedAgentAwaitsFirstStart(agent))
+		return startManagedAgentFirstSession(agent.id);
+	const chat = chatProfileOf(agent);
+	if (chat) return resumeAgentChat(agent.id, chat);
+	return recoverManagedConversationPane(
+		agent.id,
+		panelId,
+		managedConversationId(agent) ?? "",
+	);
 }
 
 /** The way on from an ended Agent in a Work column or a large window: the

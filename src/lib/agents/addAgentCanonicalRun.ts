@@ -49,6 +49,8 @@ const GIT_OBJECT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 export interface CanonicalAddAgentRunPolicy {
 	project: Project;
 	agentName: string;
+	/** `agentName` follows a name somebody gave, so every client shows it. */
+	agentNameSupplied?: true;
 	provider: Provider;
 	/** The login to start on. In a project on this computer, the account
 	 * `account` names. In an SSH project, a login its Host's backend
@@ -253,6 +255,7 @@ async function buildCanonicalRunRequest(
 		providerId: input.provider,
 		executionProfile,
 		agentName: input.agentName,
+		...(input.agentNameSupplied ? { agentNameSupplied: true as const } : {}),
 		worktree,
 		...(input.existingWorkspace
 			? {

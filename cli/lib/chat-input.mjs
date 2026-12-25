@@ -117,7 +117,11 @@ function delivered(answer, body) {
   if (answer.delivery === "refused") return { failed: true, providerReceipt: receipt.providerReceipt };
   if (answer.delivery === "withdrawn") return { withdrawn: true };
   const delivery = DELIVERED[answer.delivery];
-  return delivery ? { delivery, inputId: receipt.intent.clientMessageId } : { uncertain: true };
+  if (!delivery) return { uncertain: true };
+  // Queued for a provider that isn't running: its sender reports it queued,
+  // and reads what the queue waits on (chat-queue-wait.mjs).
+  const providerGone = answer.delivery === "relaunching";
+  return { delivery, inputId: receipt.intent.clientMessageId, ...(providerGone ? { providerGone } : {}) };
 }
 
 /** Has the backend deliver the input. While the backend refuses it for now
@@ -181,7 +185,9 @@ function notSent(code, reason, error) {
  * Sends `text` as one submitted message to `agentId`'s conversation on
  * `backend`. Returns the input as `dure send` reports it, with a
  * `structured_chat` receipt whose delivery is sent, steered or queued and
- * whose inputId is the client message ID the conversation keeps it under.
+ * whose inputId is the client message ID the conversation keeps it under,
+ * and with `providerGone` when the backend queued it because the agent's
+ * provider isn't running.
  * Throws only SendFailure, when nothing was sent or the outcome is
  * unknown; the message says which, and a send with the same idempotency key
  * is never delivered twice; without one the send is a new message.
@@ -272,6 +278,7 @@ export async function sendChatInput({
     return {
       agentId, sessionId: interactionSessionId, enter: true, byteLength: Buffer.byteLength(text, "utf8") + 1,
       receipt: { kind: "structured_chat", delivery: outcome.delivery, inputId: outcome.inputId },
+      ...(outcome.providerGone ? { providerGone: true } : {}),
     };
   };
 

@@ -13,7 +13,7 @@ import { usePaneActions } from "@/components/workspace/usePaneActions";
 import { agentRuntimePaneActionOwnerKey } from "@/lib/agents/agentRuntimePaneAction";
 import { agentUpdateStateValue } from "@/lib/agents/agentUpdate";
 import { agentUpdateBackend } from "@/lib/agents/agentUpdateBackend";
-import { agentUpdatePaneText } from "@/lib/agents/agentUpdateText";
+import { agentPaneRowText } from "@/lib/agents/agentUpdateText";
 import { addAgentUpdate } from "@/lib/agents/agentUpdateRun";
 import {
 	isConversationHeldElsewhere,
@@ -206,10 +206,7 @@ export function usePaneRehostAction<Params extends LocalHmuxPaneParameters>({
 					const handed = addAgentUpdate(handoff, agentUpdateBackend);
 					showToast(
 						handed.kind === "waiting"
-							? agentUpdatePaneText(handed, {
-									from: handoff.fromVersion,
-									to: handoff.toVersion,
-								})
+							? agentPaneRowText(handoff, handed)
 							: t("agents.update.betweenTurns"),
 						{ paneId: api.id },
 					);

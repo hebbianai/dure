@@ -328,7 +328,6 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             // Tauri has built the configured windows by now.
             crate::full_window::main_opened(app.handle());
