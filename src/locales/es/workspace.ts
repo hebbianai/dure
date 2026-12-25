@@ -129,6 +129,7 @@ export const workspace: Record<string, string> = {
 	"workspace.agentWindow.forkPresentationFailed": "Se creó la bifurcación, pero la ventana de origen no pudo abrir su panel de Agent",
 	"workspace.popout.returnAction": "Volver",
 	"workspace.popout.returnToOrigin": "Volver a la posición original",
+	"workspace.paneMove.failed": "No se pudo mover el panel. Sigue donde está. Inténtalo de nuevo.",
 	"workspace.paneDrop.splitUp": "Dividir arriba",
 	"workspace.health.notResponding": "Sin respuesta",
 	"workspace.paneRename.description": "Solo se aplica a este panel. La sesión, la carpeta de trabajo y el nombre del agente no cambian.",

@@ -129,6 +129,7 @@ export const workspace: Record<string, string> = {
 	"workspace.agentWindow.forkPresentationFailed": "Le fork a été créé, mais la fenêtre source n’a pas pu ouvrir son pane Agent",
 	"workspace.popout.returnAction": "Revenir",
 	"workspace.popout.returnToOrigin": "Revenir à la position d'origine",
+	"workspace.paneMove.failed": "Impossible de déplacer le volet. Il reste là où il est. Réessayez.",
 	"workspace.paneDrop.splitUp": "Diviser en haut",
 	"workspace.health.notResponding": "Ne répond pas",
 	"workspace.paneRename.description": "Cela s’applique uniquement à ce volet. La session, le dossier de travail et le nom de l’agent restent inchangés.",
