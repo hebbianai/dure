@@ -883,8 +883,12 @@ async fn a_restart_stopping_background_work_retains_source_if_turn_starts_before
     assert!(
         matches!(
             outcome,
-            agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained(Some(ref code))
-                if code == "agent_working"
+            agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained(
+                crate::agent_runtime_stop_boundary::RetainedReason {
+                    code: Some(ref code),
+                    login: None,
+                }
+            ) if code == "agent_working"
         ),
         "unexpected outcome: {outcome:?}"
     );

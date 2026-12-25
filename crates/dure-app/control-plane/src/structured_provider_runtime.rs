@@ -120,6 +120,10 @@ pub(crate) struct StructuredProviderRuntimeErrorV1 {
     /// idle check could not run touched nothing. Its kind and code still say
     /// why, so a stop that failed to launch isn't reported as busy (#2662).
     pub source_retained: bool,
+    /// The login the failure is about when it isn't the Agent's own: a
+    /// switch's check of the login it goes to (#2662). The codes are the
+    /// same either way, so only this tells the clients which to name.
+    pub login: Option<dure_app::AgentRuntimeRetainedLoginV1>,
     /// The exact runtime left after trying to start a replacement for a
     /// missing provider. An uncertain attach or a refused stop has none.
     pub failed_relaunch: Option<Box<dure_app::AgentProviderRuntimeFenceV1>>,
@@ -134,6 +138,7 @@ impl StructuredProviderRuntimeErrorV1 {
             target_workspace: None,
             detail: None,
             source_retained: false,
+            login: None,
             failed_relaunch: None,
         }
     }
@@ -182,6 +187,13 @@ impl StructuredProviderRuntimeErrorV1 {
     /// See [`Self::source_retained`].
     pub(crate) fn retaining_source(mut self) -> Self {
         self.source_retained = true;
+        self
+    }
+
+    /// A failure of the login an account switch goes to, found before
+    /// anything stopped (#2662).
+    pub(crate) fn of_target_login(mut self) -> Self {
+        self.login = Some(dure_app::AgentRuntimeRetainedLoginV1::Target);
         self
     }
 

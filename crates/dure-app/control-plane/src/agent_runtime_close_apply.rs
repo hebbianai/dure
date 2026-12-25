@@ -112,6 +112,9 @@ pub(super) async fn drive_locked(
                 Err(SourceStopFailure::SourceRetained(reason)) => {
                     return retain_source(state, close, reason).await;
                 }
+                Err(SourceStopFailure::SourceRetainedFor { reason, .. }) => {
+                    return retain_source(state, close, Some(reason)).await;
+                }
                 Err(SourceStopFailure::Failed(error)) => {
                     return Err(BackendDispatchError::from(error)
                         .with_disposition(BackendFailureDispositionV1::RetrySame));

@@ -895,7 +895,9 @@ async fn stop_replacement_target_with_id(
     match stop::retired(state, authority).await {
         Ok(true) => return Ok(()),
         Ok(false) => {}
-        Err(SourceStopFailure::SourceRetained(_)) => return Err(ReplacementStopFailure::Refused),
+        Err(SourceStopFailure::SourceRetained(_) | SourceStopFailure::SourceRetainedFor { .. }) => {
+            return Err(ReplacementStopFailure::Refused);
+        }
         Err(SourceStopFailure::Failed(code)) => {
             return Err(ReplacementStopFailure::Retryable(code));
         }
