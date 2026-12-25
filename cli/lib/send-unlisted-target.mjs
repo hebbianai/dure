@@ -80,11 +80,15 @@ async function namedAgent(target, scope, environment, retry) {
 }
 
 /** The whole ID of the one Session of the backend that the beginning
- * `target`, as dure ls shows it, selects (wholeSessionPair), or null. */
+ * `target`, as dure ls shows it, selects (wholeSessionPair), or null. A
+ * listing that fails for now can't say that no Session has it, and the word
+ * may mean an agent elsewhere too, so nothing is sent. */
 async function sessionBeginning(target, scope) {
   if (!shortForm(target)) return null;
+  let report;
   const { error, sessionId, workspaceId } = await wholeSessionPair({ sessionId: target, alone: true,
-    list: (keep) => sessionCensus(keep, scope) });
+    list: async (keep) => (report = await sessionCensus(keep, scope)) });
+  if (report.error && !CAPABILITY_MISSING.has(report.error.code)) throw unreadable(target, report.error);
   if (error) throw new SendFailure("dure_send_target_ambiguous", `${error.message}\nNothing was sent.`);
   return workspaceId === undefined ? null : sessionId;
 }
@@ -186,7 +190,8 @@ export async function findUnlistedTarget(typed, { workspace, backendSpecified },
       if (named.agentId) return { agent: inputTarget(named, currentBackend) };
       const chatAgentId = await chatRuntimeAgent(target, workspace, scope);
       if (chatAgentId) return { agent: { id: chatAgentId, name: chatAgentId, chat: true } };
-      if (!named.notFound) return { agent: target };
+      // A Session the backend lists is here, whether or not an Agent runs in it.
+      if (whole || !named.notFound) return { agent: target };
       return { agent: target, notAgent: notAgent(named.notFound, target, { backend: currentBackend, environment }) };
     }, { backend, pickBackend, onBackend, pause });
   } catch (error) {

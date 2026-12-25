@@ -358,7 +358,15 @@ describe("dure send to a Session as dure ls prints it", () => {
   it("writes to the whole Session where no Agent runs in it", async () => {
     const other = { sessionId: `session-${hex("5d1c0a7e")}`, workspaceId: MOVED.workspaceId };
     const f = named({ answers: { "sessions.list": listing(MOVED, other) } });
-    expect(await find(shortId(other.sessionId), f)).toMatchObject({ agent: other.sessionId });
+    // Without `notAgent`, which would let the message go to an agent of that ID on a linked computer.
+    expect(await find(shortId(other.sessionId), f)).toEqual({ agent: other.sessionId });
+    expect(await find("0badcafe", f)).toMatchObject({ agent: "0badcafe", notAgent: expect.any(String) });
+  });
+
+  it("sends nothing while the Sessions can't be listed", async () => {
+    const f = named({ answers: { "sessions.list": () => refusal("backend_busy") } });
+    const { refusal: refused } = await find("5d1c0a7e", f);
+    expect(refused).toMatchObject({ code: "dure_send_target_unreadable", message: expect.stringContaining("Nothing was sent.") });
   });
 
   it("refuses a beginning several Sessions have", async () => {
