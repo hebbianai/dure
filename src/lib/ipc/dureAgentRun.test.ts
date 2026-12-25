@@ -1035,4 +1035,31 @@ describe("Dure Agent Run transport", () => {
 			),
 		).rejects.toMatchObject({ code: "agent_run_receipt_invalid" });
 	});
+
+	it("tells the backend when the Run's name is one to show", async () => {
+		const previewed = async (run: typeof request & { agentNameSupplied?: true }) => {
+			const fixture = createAgentRunBackendFixture();
+			let body: Record<string, unknown> | undefined;
+			const transport = createDureAgentRunTransport({
+				invokeCommand: (command, arguments_) => {
+					const call = arguments_ as {
+						operation: string;
+						body: Record<string, unknown>;
+					};
+					if (call.operation === "agent_spawn.preview") body = call.body;
+					return fixture.invokeCommand(command, arguments_);
+				},
+			});
+			// The plan echoes the request, as the backend's does.
+			await expect(transport.run(run, routeAuthority)).resolves.toMatchObject({
+				agentName: run.agentName,
+			});
+			return body;
+		};
+
+		expect(
+			await previewed({ ...request, agentName: "docs-new", agentNameSupplied: true }),
+		).toMatchObject({ agentName: "docs-new", agentNameSupplied: true });
+		expect(await previewed(request)).not.toHaveProperty("agentNameSupplied");
+	});
 });

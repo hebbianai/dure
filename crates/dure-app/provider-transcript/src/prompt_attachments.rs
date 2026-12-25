@@ -25,7 +25,7 @@ pub fn prompt_with_attachments(text: &str, paths: &[impl AsRef<str>]) -> String 
         .enumerate()
         .map(|(index, path)| {
             format!(
-                "{REFERENCE_START}{} before starting: {}",
+                "{REFERENCE_START}{WRITTEN_KIND} {} before starting: {}",
                 index + 1,
                 path.as_ref()
             )
@@ -66,13 +66,21 @@ pub fn split_prompt_attachments(text: &str) -> (String, Vec<&str>) {
     )
 }
 
-const REFERENCE_START: &str = "Read the attached image ";
+const REFERENCE_START: &str = "Read the attached ";
+/// What a line calls its file. Every line is written with `image`; a reader
+/// takes `file` too, the word for a file that is no picture, which the
+/// authority writes only once every reader in use takes both (#3634).
+const WRITTEN_KIND: &str = "image";
+const READ_KINDS: [&str; 2] = [WRITTEN_KIND, "file"];
 
 /// The path a reference line names: the authority's
-/// `/^Read the attached image \d+ before starting: ((?:\/|[A-Za-z]:[\\/]|\\\\).+)$/`,
+/// `/^Read the attached (?:image|file) \d+ before starting: ((?:\/|[A-Za-z]:[\\/]|\\\\).+)$/`,
 /// where `\d` is an ASCII digit and `.` any character but a line terminator.
 fn reference_path(line: &str) -> Option<&str> {
     let rest = line.strip_prefix(REFERENCE_START)?;
+    let rest = READ_KINDS
+        .iter()
+        .find_map(|kind| rest.strip_prefix(kind)?.strip_prefix(' '))?;
     let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
     if digits == 0 {
         return None;

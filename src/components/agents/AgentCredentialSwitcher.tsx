@@ -12,6 +12,7 @@ import { useState } from "react";
 import { AccountServersMenu } from "@/components/agents/AccountServersMenu";
 import { CredentialAccountMenu } from "@/components/agents/CredentialAccountMenu";
 import { RecoveryPinMenuItem } from "@/components/agents/RecoveryPinMenuItem";
+import type { BackendSignInActions } from "@/components/agents/useBackendSignIn";
 import type { AccountServersOffer } from "@/components/agents/useAccountServersOffer";
 import {
 	DropdownMenuItem,
@@ -54,8 +55,8 @@ interface AgentCredentialSwitcherProps {
 	accountsLoading?: boolean;
 	accountsFailure?: { retry(): void };
 	accountsChecking?: boolean;
-	/** The command that adds a login on the remote backend (`hostName`). */
-	addLogin?: string;
+	/** Signing accounts in on the remote backend (`hostName`). */
+	signIn?: BackendSignInActions;
 	followsGlobal: boolean;
 	pending?: DeferredCredentialSwitchIntentV1;
 	failure?: string;
@@ -107,7 +108,7 @@ export function AgentCredentialSwitcher({
 	accountsLoading = false,
 	accountsFailure,
 	accountsChecking = false,
-	addLogin,
+	signIn,
 	followsGlobal,
 	pending,
 	failure: reportedFailure,
@@ -152,12 +153,14 @@ export function AgentCredentialSwitcher({
 		name: accountChoiceName(account).name,
 	});
 	// The account the agent still runs on ends a switch under way at its
-	// first stage, on a backend that keeps it (#3836).
+	// first stage, on a backend that keeps it (#3836). Only an account the
+	// menu lists: a login it doesn't list has no row to pick.
 	const finishing = isSwitchUnderWay(failure) && !isSwitchReplaceable(failure);
 	const staysOn =
 		waitingKeepsCurrent !== undefined &&
 		isSwitchReplaceable(failure) &&
-		currentAccount
+		currentAccount &&
+		accounts.some(({ id }) => id === currentAccount.id)
 			? {
 					account: named(currentAccount).name,
 					...(!waitingKeepsCurrent && { outdated: true as const }),
@@ -236,9 +239,9 @@ export function AgentCredentialSwitcher({
 					retry: accountsFailure.retry,
 				}
 			}
-			addLogin={addLogin}
+			signInAgain={signIn?.again}
 			onSwitch={switchAccount}
-			onManageAccounts={onManageAccounts}
+			onManageAccounts={onManageAccounts ?? signIn?.add}
 			header={
 				label.state !== "ready" ? (
 					<>

@@ -8,7 +8,8 @@
 //!   day together or not at all. The day's count is the only thing written: a
 //!   number and the UTC date, beside the backend's own state ([`DAY_FILE`]),
 //!   before the notice is admitted. A restart refills the buckets, not the
-//!   day.
+//!   day. A share of the hub's pace and day is kept for an agent's questions
+//!   ([`Reserve`], #3229): every other notice leaves it.
 //! - **The sender** is what the backend resolves from the caller's claim. Any
 //!   process of this user may claim any sender, so a sender grants nothing:
 //!   the hub's bound holds for all of them together, but for an agent's
@@ -457,14 +458,45 @@ enum Refused {
     Unavailable,
 }
 
-/// Which of this computer's limits held back a kept notice's alert. Every
-/// sender on the computer shares them.
+/// What a notice leaves of this computer's limits when it alerts: the share
+/// kept for questions (#3229). An agent that waits on the person's decision
+/// costs them more than one more alert, so only a notice that asks spends
+/// it. The limits themselves stay what they are for all notices together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Reserve {
+    /// Of the notices at once ([`HUB_PACE`]).
+    pub(crate) pace: u32,
+    /// Of the day's ([`DAY_LIMIT`]).
+    pub(crate) day: u32,
+}
+
+impl Reserve {
+    /// What every notice that asks nothing leaves.
+    pub(crate) const FOR_QUESTIONS: Self = Self { pace: 1, day: 10 };
+    /// A question leaves nothing.
+    const NONE: Self = Self { pace: 0, day: 0 };
+
+    /// What a notice leaves, by what it asks the person.
+    fn left_by(ask: Option<&Question>) -> Self {
+        match ask {
+            Some(_) => Self::NONE,
+            None => Self::FOR_QUESTIONS,
+        }
+    }
+}
+
+// A share: every other notice still has some of each limit.
+const _: () =
+    assert!(Reserve::FOR_QUESTIONS.pace < HUB_PACE.burst && Reserve::FOR_QUESTIONS.day < DAY_LIMIT);
+
+/// Which of this computer's limits held back a kept notice's alert, and
+/// what the notice left of it. Every sender on the computer shares them.
 #[derive(Debug, PartialEq, Eq)]
 enum ComputerLimit {
     /// Its notices at once ([`HUB_PACE`]) are spent for this long.
-    Pace(Duration),
+    Pace(Duration, Reserve),
     /// Its notices of this UTC day ([`DAY_LIMIT`]) are spent for this long.
-    Day(Duration, Option<Summary>),
+    Day(Duration, Reserve, Option<Summary>),
     /// The day's count could not be kept.
     Unavailable,
 }
@@ -472,14 +504,19 @@ enum ComputerLimit {
 impl ComputerLimit {
     /// What the answer says of it (`computerLimit`), so the agent knows
     /// whether alerts come back in seconds or tomorrow: none when the day's
-    /// count could not be kept.
+    /// count could not be kept. `most` is what a notice of its kind may
+    /// spend, and `forQuestions` the rest, which only a question may.
     fn json(&self) -> Value {
-        let (limit, most, wait) = match self {
-            Self::Pace(wait) => ("pace", HUB_PACE.burst, wait),
-            Self::Day(wait, _) => ("day", DAY_LIMIT, wait),
+        let (limit, whole, kept, wait) = match self {
+            Self::Pace(wait, left) => ("pace", HUB_PACE.burst, left.pace, wait),
+            Self::Day(wait, left, _) => ("day", DAY_LIMIT, left.day, wait),
             Self::Unavailable => return Value::Null,
         };
-        json!({ "limit": limit, "most": most, "againInMs": millis(*wait) })
+        let mut held = json!({ "limit": limit, "most": whole - kept, "againInMs": millis(*wait) });
+        if kept > 0 {
+            held["forQuestions"] = json!(kept);
+        }
+        held
     }
 }
 
@@ -612,12 +649,12 @@ impl Notices {
     }
 
     /// Charge this computer's pace and day: what a kept notice's alert
-    /// takes.
-    async fn admit_computer(&self, muted: bool) -> Result<(), ComputerLimit> {
+    /// takes, leaving `left` of them.
+    async fn admit_computer(&self, muted: bool, left: Reserve) -> Result<(), ComputerLimit> {
         let admission = Arc::clone(&self.admission);
         tokio::task::spawn_blocking(move || {
             let mut admission = admission.lock().unwrap_or_else(PoisonError::into_inner);
-            admission.admit_computer(Instant::now(), SystemTime::now(), muted)
+            admission.admit_computer(Instant::now(), SystemTime::now(), muted, left)
         })
         .await
         .unwrap_or(Err(ComputerLimit::Unavailable))
@@ -837,35 +874,55 @@ fn busy() -> Value {
 }
 
 impl Admission {
+    /// How long this computer's pace and its day each hold a notice that
+    /// leaves `left` of them: zero for one that takes it now. Nothing is
+    /// charged.
+    fn computer_wait(
+        &mut self,
+        now: Instant,
+        wall: SystemTime,
+        left: Reserve,
+    ) -> (Duration, Duration) {
+        (
+            self.hub.wait_leaving("hub", now, left.pace),
+            self.day.wait(wall, left.day),
+        )
+    }
+
     /// A full day bundles kept messages independently of the burst bucket.
-    /// Otherwise charge both budgets together or neither.
+    /// Otherwise charge both budgets together or neither. A muted agent's
+    /// question alerts nobody, so it leaves the questions' share like a
+    /// notice that asks nothing.
     fn admit_computer(
         &mut self,
         now: Instant,
         wall: SystemTime,
         muted: bool,
+        left: Reserve,
     ) -> Result<(), ComputerLimit> {
-        let (pace, day) = (self.hub.wait("hub", now), self.day.wait(wall));
+        let left = if muted { Reserve::FOR_QUESTIONS } else { left };
+        let (pace, day) = self.computer_wait(now, wall, left);
         if !day.is_zero() {
             // A muted agent must neither start a window for other agents
             // nor add to a summary that will be shown under another name.
             let summary = (!muted && self.day.count.is_some()).then(|| self.day.bundle(now, wall));
-            return Err(ComputerLimit::Day(day, summary));
+            return Err(ComputerLimit::Day(day, left, summary));
         }
         if !pace.is_zero() {
-            return Err(ComputerLimit::Pace(pace));
+            return Err(ComputerLimit::Pace(pace, left));
         }
         self.day.charge().map_err(|()| ComputerLimit::Unavailable)?;
         let _ = self.hub.spend("hub", now);
         Ok(())
     }
 
+    /// A notice that is not kept carries no question: a command's, a
+    /// limit's, or one relayed from a server, whose question this computer
+    /// cannot tell from its other notices. Each leaves the questions' share,
+    /// like a kept one that asks nothing.
     fn admit(&mut self, key: &str, now: Instant, wall: SystemTime) -> Result<(), Refused> {
-        let wait = self
-            .senders
-            .wait(key, now)
-            .max(self.hub.wait("hub", now))
-            .max(self.day.wait(wall));
+        let (pace, day) = self.computer_wait(now, wall, Reserve::FOR_QUESTIONS);
+        let wait = self.senders.wait(key, now).max(pace).max(day);
         if !wait.is_zero() {
             return Err(Refused::RateLimited(wait));
         }
@@ -895,8 +952,9 @@ impl Day {
         }
     }
 
-    /// How long until one more notice fits in the day.
-    fn wait(&mut self, wall: SystemTime) -> Duration {
+    /// How long until one more notice fits in the day and leaves `kept` of
+    /// it.
+    fn wait(&mut self, wall: SystemTime, kept: u32) -> Duration {
         let today = utc_date(wall);
         if self.date != today {
             self.date = today;
@@ -917,7 +975,7 @@ impl Day {
         {
             self.count = self.count.map(|count| count.max(record.count));
         }
-        if self.count.is_some_and(|count| count < DAY_LIMIT) {
+        if self.count.is_some_and(|count| count < DAY_LIMIT - kept) {
             return Duration::ZERO;
         }
         until_tomorrow(wall)
@@ -1190,7 +1248,8 @@ fn elapsed_ms(duration: Duration) -> u64 {
 
 /// An agent's notice: kept for the person unless the sender's own budget
 /// is spent, then alerted as this computer's pace and day allow, or
-/// whatever they stand at when it answers the person. What
+/// whatever they stand at when it answers the person. A question may spend
+/// the share of them kept for questions ([`Reserve`]). What
 /// alerts and the feed carry is its beginning, without what looks like a
 /// secret; the answer carries it too (`shown`), for an app the feed does
 /// not reach. The sender's budget is charged only for a notice that was
@@ -1227,6 +1286,7 @@ pub(super) async fn from_agent(
     // Files go only with a notice that is kept, and so does a question: one
     // shown as words alone would be answered without its choices.
     let whole = shown == redacted && said.attachments.is_empty() && said.ask.is_none();
+    let left = Reserve::left_by(said.ask.as_ref());
     let keep_started = Instant::now();
     let keeping = keep_notice(state, &sender, said).await;
     let keep_ms = elapsed_ms(keep_started.elapsed());
@@ -1236,7 +1296,7 @@ pub(super) async fn from_agent(
         Keeping::Kept(at) => {
             notices.spend_sender(&key, now);
             let admit_started = Instant::now();
-            let limit = kept_limit(state, &sender, at).await;
+            let limit = kept_limit(state, &sender, at, left).await;
             admit_ms = elapsed_ms(admit_started.elapsed());
             let desktop_wait =
                 RECEIPT_WAIT.min(notices.response_budget().saturating_sub(started.elapsed()));
@@ -1296,17 +1356,24 @@ pub(crate) async fn alert_kept(state: &ServiceState, sender: &Sender, text: &str
     }
     notices.spend_sender(sender.agent_id.as_str(), now);
     let shown = beginning(&redact(text).text, RECENT_TEXT_CHARACTERS);
-    let limit = kept_limit(state, sender, &at).await;
+    let limit = kept_limit(state, sender, &at, Reserve::FOR_QUESTIONS).await;
     kept_alert(state, sender, &shown, &at, limit, RECEIPT_WAIT).await;
 }
 
-/// Replies the person asked for still bypass both computer limits.
-async fn kept_limit(state: &ServiceState, sender: &Sender, at: &KeptAt) -> Option<ComputerLimit> {
+/// Replies the person asked for still bypass both computer limits. Any
+/// other kept notice's alert leaves `left` of them.
+async fn kept_limit(
+    state: &ServiceState,
+    sender: &Sender,
+    at: &KeptAt,
+    left: Reserve,
+) -> Option<ComputerLimit> {
     if at.answers_the_person {
         return None;
     }
     let muted = state.agent_mutes.held(sender.agent_id.as_str()) == Some(true);
-    state.phone_hub.notices.admit_computer(muted).await.err()
+    let notices = &state.phone_hub.notices;
+    notices.admit_computer(muted, left).await.err()
 }
 
 /// Keep the individual message in Work regardless of the computer's limit.
@@ -1320,7 +1387,7 @@ async fn kept_alert(
 ) -> Value {
     let id = at.notice();
     let summary = match &limit {
-        Some(ComputerLimit::Day(_, summary)) => *summary,
+        Some(ComputerLimit::Day(_, _, summary)) => *summary,
         _ => None,
     };
     let text = summary.map(Summary::text);

@@ -2,6 +2,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	useBackendLoginNames,
 	useBackendLoginRegistries,
 	useBackendLogins,
 } from "@/lib/agents/backendLoginRegistry";
@@ -110,6 +111,78 @@ describe("useBackendLogins", () => {
 		renderHook(() =>
 			useBackendLogins(undefined, "claude", { open: true, observe: true }),
 		);
+		expect(registry.get).not.toHaveBeenCalled();
+	});
+});
+
+describe("useBackendLoginNames (#3901)", () => {
+	let profileId: string;
+	beforeEach(() => {
+		registry.get.mockReset();
+		profileId = `backend-${++backend}`;
+	});
+
+	it("starts one read for every row that names a login there, shared and never observed", async () => {
+		let answer!: (value: unknown) => void;
+		registry.get.mockReturnValueOnce(
+			new Promise((resolve) => {
+				answer = resolve;
+			}),
+		);
+		const rows = [1, 2, 3].map(() =>
+			renderHook(() => useBackendLoginNames(profileId, "claude")),
+		);
+		// A row that mounts while the read is out starts no second one.
+		const late = renderHook(() => useBackendLoginNames(profileId, "claude"));
+		expect(registry.get).toHaveBeenCalledOnce();
+		expect(registry.get).toHaveBeenCalledWith("claude", undefined, {
+			observeLogins: false,
+		});
+		await act(async () => answer(snapshot("claude-work")));
+		for (const row of [...rows, late]) {
+			expect(row.result.current?.profiles).toHaveLength(1);
+		}
+		// Nor does one that mounts after it answered.
+		renderHook(() => useBackendLoginNames(profileId, "claude"));
+		expect(registry.get).toHaveBeenCalledOnce();
+	});
+
+	it("reads nothing where a menu already read the backend's logins", async () => {
+		registry.get.mockResolvedValueOnce(snapshot("claude-work"));
+		const menu = renderHook(() =>
+			useBackendLogins(profileId, "claude", { open: true, observe: true }),
+		);
+		await waitFor(() => expect(menu.result.current.registry).toBeDefined());
+		const row = renderHook(() => useBackendLoginNames(profileId, "claude"));
+		expect(row.result.current).toBe(menu.result.current.registry);
+		expect(registry.get).toHaveBeenCalledOnce();
+	});
+
+	it("leaves the name as it was after a read that failed, and never asks again by itself", async () => {
+		registry.get.mockRejectedValueOnce(new Error("unreachable"));
+		const row = renderHook(() => useBackendLoginNames(profileId, "claude"));
+		await waitFor(() => expect(registry.get).toHaveBeenCalledOnce());
+		await act(async () => {});
+		expect(row.result.current).toBeUndefined();
+		// Another row, a card opened again, the same row drawn again: no read.
+		row.rerender();
+		renderHook(() => useBackendLoginNames(profileId, "claude"));
+		row.unmount();
+		renderHook(() => useBackendLoginNames(profileId, "claude"));
+		expect(registry.get).toHaveBeenCalledOnce();
+		// A menu that opens asks again, and the rows follow what it read.
+		registry.get.mockResolvedValueOnce(snapshot("claude-work"));
+		const later = renderHook(() => useBackendLoginNames(profileId, "claude"));
+		renderHook(() =>
+			useBackendLogins(profileId, "claude", { open: true, observe: false }),
+		);
+		await waitFor(() => expect(later.result.current?.profiles).toHaveLength(1));
+		expect(registry.get).toHaveBeenCalledTimes(2);
+	});
+
+	it("reads nothing without a profile or a provider", () => {
+		renderHook(() => useBackendLoginNames(undefined, "claude"));
+		renderHook(() => useBackendLoginNames(profileId, undefined));
 		expect(registry.get).not.toHaveBeenCalled();
 	});
 });

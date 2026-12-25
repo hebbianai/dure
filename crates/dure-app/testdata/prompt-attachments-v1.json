@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "about": "The text a prompt with attached files is delivered as: the person's words, then one reference line per saved file. Read by the Rust copy (dure-provider-transcript's prompt_attachments), which the backend's phone hub writes a phone's pictures with (#1749), and by buildPromptWithAttachments / splitPromptAttachments in cli/lib/contracts/prompt-attachments.mjs, the format's authority, which the desktop composers, the CLI and the phone read. Each case is the person's text, the saved absolute paths in order, and the prompt delivered; each split is a delivered prompt and the words and paths a reader takes from it.",
+  "about": "The text a prompt with attached files is delivered as: the person's words, then one reference line per saved file. A line is written calling its file an image; a reader also takes one that calls it a file, the word a file that is no picture gets once every reader in use takes both (#3634). Read by the Rust copy (dure-provider-transcript's prompt_attachments), which the backend's phone hub writes a phone's pictures with (#1749), and by buildPromptWithAttachments / splitPromptAttachments in cli/lib/contracts/prompt-attachments.mjs, the format's authority, which the desktop composers, the CLI and the phone read. Each case is the person's text, the saved absolute paths in order, and the prompt delivered; each split is a delivered prompt and the words and paths a reader takes from it.",
   "cases": [
     {
       "case": "words and one picture",
@@ -152,6 +152,36 @@
       "case": "a bare double backslash is not a path",
       "prompt": "look\n\nRead the attached image 1 before starting: \\\\",
       "body": "look\n\nRead the attached image 1 before starting: \\\\",
+      "paths": []
+    },
+    {
+      "case": "a line that calls its file a file",
+      "prompt": "look\n\nRead the attached file 1 before starting: /r/0-build.log",
+      "body": "look",
+      "paths": ["/r/0-build.log"]
+    },
+    {
+      "case": "lines of both words, in their order",
+      "prompt": "look\n\nRead the attached image 1 before starting: /r/0-shot.png\nRead the attached file 2 before starting: /r/1-notes.txt\nRead the attached image 3 before starting: /r/2-chart.webp",
+      "body": "look",
+      "paths": ["/r/0-shot.png", "/r/1-notes.txt", "/r/2-chart.webp"]
+    },
+    {
+      "case": "no other word names a reference",
+      "prompt": "look\n\nRead the attached document 1 before starting: /r/0-notes.txt",
+      "body": "look\n\nRead the attached document 1 before starting: /r/0-notes.txt",
+      "paths": []
+    },
+    {
+      "case": "the word stands whole",
+      "prompt": "look\n\nRead the attached files 1 before starting: /r/0-notes.txt",
+      "body": "look\n\nRead the attached files 1 before starting: /r/0-notes.txt",
+      "paths": []
+    },
+    {
+      "case": "a line without the word is not a reference",
+      "prompt": "look\n\nRead the attached 1 before starting: /r/0-notes.txt",
+      "body": "look\n\nRead the attached 1 before starting: /r/0-notes.txt",
       "paths": []
     }
   ]

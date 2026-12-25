@@ -5,7 +5,10 @@ import {
 	unqueuedSwitchFailure,
 } from "@/lib/agents/accountSwitchFailure";
 import { switchAgentRuntimeCredential } from "@/lib/agents/agentRuntimeTransitionAction";
-import { resolveTargetAgent } from "@/lib/agents/agentRuntimeTransitionTarget";
+import {
+	deferredQueueTakes,
+	resolveTargetAgent,
+} from "@/lib/agents/agentRuntimeTransitionTarget";
 import {
 	managedCredentialSwitchIdentityBlock,
 	usesBackendCredentialSwitch,
@@ -96,14 +99,13 @@ export function requestAgentCredentialTransition({
 				if (!(error instanceof DureAgentRuntimeSourceActiveError)) {
 					throw await accountSwitchFailure(agentId, targetCredentialId, error);
 				}
-				// The deferred queue belongs to a local terminal. Never enqueue
-				// another computer's matching ID or a confirmed immediate change.
+				// Never enqueue a confirmed immediate change, or an agent the
+				// deferred queue doesn't take.
 				if (
 					error.waitable &&
 					error.expectedSourceRevision !== undefined &&
 					stopAtRevision === undefined &&
-					agent.runtimeBinding?.source === "local" &&
-					resolveTargetAgent(agentId).sessionId === agent.sessionId
+					deferredQueueTakes(agent)
 				) {
 					const scheduled = await scheduleBusyAgentCredentialSwitch(
 						agentId,
