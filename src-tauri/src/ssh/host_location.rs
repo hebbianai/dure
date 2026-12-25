@@ -53,7 +53,8 @@ fn remote_absolute_path_of(line: &str, prefix: &str) -> Option<RemotePosixPath> 
     RemotePosixPath::from_absolute(line.strip_prefix(prefix)?).ok()
 }
 
-#[cfg(test)]
+// The probe is a script for a Host's `sh`; these run it in one.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::{symlink, PermissionsExt};
