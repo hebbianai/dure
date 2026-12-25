@@ -41,6 +41,7 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
 }));
 
 import {
+	closePopoutWindow,
 	isMainWindow,
 	openAgentSessionWindow,
 	openDesktopWindow,
@@ -55,6 +56,7 @@ import {
 	followSessionWindow,
 } from "@/lib/workspace/window/agentSessionWindowSource";
 import { rememberKeepOnTop } from "@/lib/workspace/window/windowKeepOnTop";
+import { popoutWindowLabel } from "@/lib/workspace/window/windowLabel";
 import { currentWindowRole } from "@/lib/workspace/window/windowRole";
 import {
 	SECONDARY_WINDOW_EVENT_TIMEOUT_MS,
@@ -209,6 +211,40 @@ describe("popout creation acknowledgement", () => {
 		expect(await openPopoutWindow("existing-popout")).toBe(true);
 		expect(mocks.created).toHaveLength(0);
 		expect(mocks.show).toHaveBeenCalledOnce();
+	});
+});
+
+describe("popout window close after a failed move", () => {
+	afterEach(() => vi.useRealTimers());
+
+	it("closes the window of the Space", async () => {
+		const close = vi.fn(async () => {});
+		mocks.getByLabel.mockImplementation(async (label: string) =>
+			label === popoutWindowLabel("gone-space") ? { close } : null,
+		);
+		await closePopoutWindow("gone-space");
+		expect(close).toHaveBeenCalledOnce();
+	});
+
+	it("closes a window that appears after its creation was given up on", async () => {
+		vi.useFakeTimers();
+		const close = vi.fn(async () => {});
+		const closing = closePopoutWindow("late-space");
+		await vi.advanceTimersByTimeAsync(3_000);
+		expect(close).not.toHaveBeenCalled();
+		mocks.getByLabel.mockResolvedValue({ close });
+		await vi.advanceTimersByTimeAsync(600);
+		await closing;
+		expect(close).toHaveBeenCalledOnce();
+	});
+
+	it("stops looking for a window that never appears", async () => {
+		vi.useFakeTimers();
+		const closing = closePopoutWindow("no-space");
+		await vi.advanceTimersByTimeAsync(10_600);
+		await expect(closing).resolves.toBeUndefined();
+		expect(mocks.getByLabel.mock.calls.length).toBeLessThan(30);
+		expect(vi.getTimerCount()).toBe(0);
 	});
 });
 

@@ -49,6 +49,7 @@ import { executeAgentSessionWindowCommand } from "@/lib/workspace/window/agentSe
 import {
 	type CreatedSecondaryWindow,
 	lookupSecondaryWindow,
+	pollForWindow,
 	revealSecondaryWindow,
 	SecondaryWindowOperationTimeout,
 	waitForSecondaryWindowCreation,
@@ -505,11 +506,18 @@ export async function openPopoutWindow(desktopId: string, title?: string) {
   });
 }
 
-/** Closes the window of a popout Space, if one is open. */
+/** How long a failed move keeps looking for the window it opened: a window
+ *  whose creation was given up on can still appear. */
+const LATE_POPOUT_WINDOW_WAIT_MS = 10_000;
+
+/** Closes the window of a popout Space, once it is there. */
 export async function closePopoutWindow(desktopId: string) {
   const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
-  const opened = await lookupSecondaryWindow(() =>
-    WebviewWindow.getByLabel(popoutWindowLabel(desktopId)),
+  const label = popoutWindowLabel(desktopId);
+  const opened = await pollForWindow(
+    () => WebviewWindow.getByLabel(label),
+    LATE_POPOUT_WINDOW_WAIT_MS,
+    500,
   );
   await opened?.close();
 }
