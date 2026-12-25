@@ -1064,6 +1064,7 @@ describe("ChatComposer after its provider exited", () => {
 				"agent_conversation_runtime_unavailable",
 				{ kind: "operation", disposition: "terminal" },
 			);
+			value.inputRefusedFor = value.page?.binding.runtime;
 			restore?.(input, refused);
 			throw refused;
 		});

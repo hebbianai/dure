@@ -4074,13 +4074,58 @@ describe("input whose backend decides where it goes (deliver_input)", () => {
 		controller.stop();
 	});
 
+	const refused = () =>
+		new DureBackendRequestError(
+			"agent_conversation_runtime_unavailable",
+			"agent_conversation_runtime_unavailable",
+			{ kind: "operation", disposition: "terminal" },
+		);
+
+	it("keeps refused input whose draft cannot take it, for the next composer to return", async () => {
+		const fixture = client(ended());
+		vi.mocked(fixture.transport.deliverInput).mockRejectedValueOnce(refused());
+		vi.mocked(fixture.transport.inspectInput).mockResolvedValue(null);
+		const controller = await started(fixture);
+		await expect(controller.send("hello", () => false)).rejects.toThrow(
+			"agent_conversation_runtime_unavailable",
+		);
+		expect(storedSubmissions.size).toBe(1);
+		expect(controller.getSnapshot().retryTurnAvailable).toBe(true);
+		await vi.waitFor(() =>
+			expect(controller.getSnapshot()).toMatchObject({
+				phase: "ready",
+				reconnecting: false,
+			}),
+		);
+
+		const restore = vi.fn();
+		await controller.editRetryableTurn(restore, "lifecycle-2");
+		expect(restore).toHaveBeenCalledExactlyOnceWith("hello", expect.anything());
+		expect(storedSubmissions.size).toBe(0);
+		controller.stop();
+	});
+
+	it("says for which runtime input was refused until the next send, also after it reconnects", async () => {
+		const fixture = client(ended());
+		const deliver = vi.mocked(fixture.transport.deliverInput);
+		deliver.mockRejectedValueOnce(refused());
+		const controller = await started(fixture);
+		const { runtime } = controller.getSnapshot().page!.binding;
+		await expect(controller.send("hello", vi.fn())).rejects.toThrow();
+		await vi.waitFor(() =>
+			expect(controller.getSnapshot()).toMatchObject({
+				phase: "ready",
+				reconnecting: false,
+				inputRefusedFor: runtime,
+			}),
+		);
+		deliver.mockResolvedValueOnce("relaunching");
+		await controller.send("hello", vi.fn());
+		expect(controller.getSnapshot().inputRefusedFor).toBeUndefined();
+		controller.stop();
+	});
+
 	it("gives the text back when the backend refuses it with nothing sent, and keeps a refused Retry", async () => {
-		const refused = () =>
-			new DureBackendRequestError(
-				"agent_conversation_runtime_unavailable",
-				"agent_conversation_runtime_unavailable",
-				{ kind: "operation", disposition: "terminal" },
-			);
 		const fixture = client(ended());
 		const deliver = vi.mocked(fixture.transport.deliverInput);
 		deliver.mockRejectedValueOnce(refused());
@@ -4134,6 +4179,43 @@ describe("input whose backend decides where it goes (deliver_input)", () => {
 				retryTurnAvailable: false,
 				actionError: undefined,
 			});
+			controller.stop();
+		}
+	});
+
+	it("does not return a send the conversation keeps for a later runtime, or under its second ID after a refused steer", async () => {
+		for (const requeued of [false, true]) {
+			const fixture = client(ended());
+			const deliver = vi.mocked(fixture.transport.deliverInput);
+			deliver.mockRejectedValueOnce(new Error("response lost"));
+			const controller = await started(fixture);
+			await expect(controller.send("hello")).rejects.toThrow("response lost");
+			const [request] = deliver.mock.calls[0]!;
+			const intent = {
+				...request,
+				runtime: { ...request.runtime, providerEpoch: "later" },
+			};
+			const queuedId = `${request.clientMessageId}-queued`;
+			vi.mocked(fixture.transport.inspectInput).mockImplementation(
+				async ({ clientMessageId }) => {
+					if (!requeued) return { kind: "queued", intent, state: "queued" };
+					if (clientMessageId === queuedId)
+						return {
+							kind: "queued",
+							intent: { ...intent, clientMessageId, turnId: queuedId },
+							state: "queued",
+						};
+					return {
+						kind: "turn",
+						intent: { ...intent, turnId: "running-turn" },
+						state: "failed",
+					};
+				},
+			);
+			const restore = vi.fn();
+			await controller.editRetryableTurn(restore, "lifecycle-2");
+			expect(restore).not.toHaveBeenCalled();
+			expect(storedSubmissions.size).toBe(0);
 			controller.stop();
 		}
 	});

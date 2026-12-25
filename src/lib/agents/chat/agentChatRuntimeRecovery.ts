@@ -3,6 +3,7 @@ import type {
 	AgentChatProviderResume,
 	AgentChatRefusal,
 	AgentChatSessionSnapshot,
+	RestoreUnsentInput,
 } from "@/lib/agents/chat/agentChatSessionView";
 import {
 	type AgentInteractionBindingV1,
@@ -141,7 +142,7 @@ export interface AgentChatSessionPort {
 	/** The composer's send (`AgentChatSubmissionController.send`). */
 	send(
 		input: string,
-		restore: (input: string, error: unknown) => void,
+		restore: RestoreUnsentInput,
 	): Promise<void>;
 }
 

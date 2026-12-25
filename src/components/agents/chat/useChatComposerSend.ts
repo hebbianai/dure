@@ -8,6 +8,7 @@ import {
 	presentActionError,
 } from "@/lib/agents/chat/actionErrorPresentation";
 import { agentChatErrorMessage } from "@/lib/agents/chat/agentChatConnectionError";
+import { sameAgentRuntimeFence } from "@/lib/agents/chat/agentConversationContract";
 import { EMPTY_CHAT_DRAFT } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import { currentProviderExit } from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
@@ -188,8 +189,6 @@ export function useChatComposerSend({
 	);
 	const providerExitRef = useRef(providerExit);
 	providerExitRef.current = providerExit;
-	// The exit for which the backend last refused a message.
-	const [sendRefusedFor, setSendRefusedFor] = useState<string | null>(null);
 	const [returnedExitedSendFor, setReturnedExitedSendFor] = useState<
 		string | null
 	>(null);
@@ -373,21 +372,32 @@ export function useChatComposerSend({
 			let sent: ChatComposerSent = "unconfirmed";
 			try {
 				const giveBack = (returned: string, cause: unknown) => {
+					const shown = authorityRef.current === authority;
+					let taken = false;
+					// Before what was typed since, as an unconfirmed send goes back.
+					if (shown)
+						updateDraft((current) => {
+							taken = workMessage
+								? chatDraftIsEmpty(current)
+								: !current.workMessage;
+							if (!taken) return current;
+							if (workMessage) return composed;
+							const text = current.text
+								? `${returned}\n${current.text}`
+								: returned;
+							return { ...current, text };
+						});
+					// Input the backend refused stays with the session until a
+					// draft has it.
+					const refused = dureBackendRefused(cause, RUNTIME_UNAVAILABLE);
+					if (refused && !taken) return false;
 					sent = "failed";
-					if (authorityRef.current !== authority) return;
-					// The notice of the exit says why, beside its Resume.
-					const exit = providerExitRef.current;
-					if (exit && dureBackendRefused(cause, RUNTIME_UNAVAILABLE))
-						setSendRefusedFor(exit.itemId);
-					else
+					// The notice of an exit says it was refused, beside its Resume.
+					if (shown && !(refused && providerExitRef.current))
 						setAttachmentError(
 							presentActionError(agentChatErrorMessage(cause)),
 						);
-					if (workMessage)
-						updateDraft((current) =>
-							chatDraftIsEmpty(current) ? composed : current,
-						);
-					else setDraft((current) => (current ? current : returned));
+					return taken;
 				};
 				await (workMessage
 					? activeSession.send(input, giveBack, workMessage.clientMessageId)
@@ -514,7 +524,9 @@ export function useChatComposerSend({
 		/** The backend refused a message for that exit: only a Resume starts
 		 * the Chat, and the draft stays until then. */
 		exitedSendRefused:
-			providerExit !== undefined && sendRefusedFor === providerExit.itemId,
+			providerExit !== undefined &&
+			session.inputRefusedFor !== undefined &&
+			sameAgentRuntimeFence(session.inputRefusedFor, runtime),
 		/** A send left unconfirmed by that exit is on its way back to the
 		 * draft: the notice of it waits for a return that failed. */
 		exitedSendReturning,

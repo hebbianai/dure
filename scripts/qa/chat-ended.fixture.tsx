@@ -73,6 +73,7 @@ function EndedChat() {
 	const [queued, setQueued] = useState(
 		scene === "waits" ? ["Run the tests again."] : [],
 	);
+	const [refused, setRefused] = useState(false);
 	const typography = useChatContentTypography();
 	return (
 		<div
@@ -86,6 +87,7 @@ function EndedChat() {
 				typography={typography}
 				session={{
 					...base,
+					...(refused && { inputRefusedFor: base.page?.binding.runtime }),
 					queuedMessages: queued.map((preview, at) => ({
 						clientMessageId: `queued-${at}`,
 						sequence: at + 1,
@@ -100,6 +102,7 @@ function EndedChat() {
 							kind: "operation",
 							disposition: "terminal",
 						});
+						setRefused(true);
 						restore?.(input, refusal);
 						throw refusal;
 					},

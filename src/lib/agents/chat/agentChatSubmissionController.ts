@@ -14,6 +14,7 @@ import { agentChatErrorMessage } from "./agentChatConnectionError";
 import type {
 	AgentChatSessionSnapshot,
 	RestoreRetainedInput,
+	RestoreUnsentInput,
 } from "./agentChatSessionView";
 import {
 	type AgentChatDeliverySubmission,
@@ -33,6 +34,7 @@ import {
 	type AgentInputDeliveryV1,
 	DELIVER_INPUT_CAPABILITY,
 	type DureAgentConversationClient,
+	requeuedInputId,
 } from "@/lib/ipc/dureAgentConversation";
 import {
 	type DureBackendInputOriginV1,
@@ -164,14 +166,15 @@ export class AgentChatSubmissionController {
 	 * The composer's input, where the backend says (`deliver`), also for a
 	 * Chat that ended: the backend starts it for the input, or refuses. Input
 	 * it cannot confirm stays retained, offered as Retry or Edit. Input it
-	 * neither delivered nor retained, such as input for a Chat its person
-	 * stopped, goes back through `restore` with the error, which is also
-	 * thrown. An edited Work message goes out as an edit of the input it was,
+	 * neither delivered nor retained goes back through `restore` with the
+	 * error, which is also thrown. So does input the backend refused, as for a
+	 * Chat its person stopped; where `restore` answers false, as for a
+	 * composer that is gone, it stays retained. An edited Work message goes out as an edit of the input it was,
 	 * `editOf`.
 	 */
 	async send(
 		input: string,
-		restore?: (input: string, error: unknown) => void,
+		restore?: RestoreUnsentInput,
 		editOf?: string,
 	): Promise<void> {
 		await this.sendFromSession(
@@ -193,7 +196,7 @@ export class AgentChatSubmissionController {
 	private async sendFromSession(
 		input: string,
 		first: (text: AgentChatInput) => AgentChatDeliverySubmission,
-		restore?: (input: string, error: unknown) => void,
+		restore?: RestoreUnsentInput,
 	): Promise<void> {
 		if (this.snapshot.sending || this.retryableTurn) {
 			const error = new Error("agent_chat_turn_already_pending");
@@ -204,24 +207,24 @@ export class AgentChatSubmissionController {
 			sending: true,
 			retryTurnAvailable: false,
 			actionError: undefined,
+			inputRefusedFor: undefined,
 		});
 		const retention: AgentChatRetention = {};
 		try {
 			await this.deliver(first(parseAgentChatInput(input)), retention);
 		} catch (error) {
-			// Refused with nothing sent: the composer takes its text back.
-			if (
-				restore &&
-				retention.turn &&
-				dureBackendRefused(error, RUNTIME_UNAVAILABLE)
-			) {
-				await this.release(retention.turn);
-				retention.turn = undefined;
-			}
+			const { turn } = retention;
+			const refused = dureBackendRefused(error, RUNTIME_UNAVAILABLE);
+			if (turn && refused)
+				this.update({ inputRefusedFor: turn.request.runtime });
 			// What this send retained is offered as Retry or Edit while it stays
-			// retained; anything else goes back to the composer.
-			if (!retention.turn) restore?.(input, error);
-			else if (this.pendingInputs.has(agentChatSubmissionKey(retention.turn)))
+			// retained; anything else goes back to the composer. Refused, nothing
+			// was sent: the composer takes its text back too, and only then does
+			// the record of it go.
+			if (!turn) restore?.(input, error);
+			else if (refused && restore && restore(input, error) !== false)
+				await this.release(turn);
+			else if (this.pendingInputs.has(agentChatSubmissionKey(turn)))
 				this.update({ actionError: agentChatErrorMessage(error) });
 			throw error;
 		} finally {
@@ -437,7 +440,7 @@ export class AgentChatSubmissionController {
 		this.pendingInputs.set(key, { input: turn, persisted: true });
 	}
 
-	private async release(turn: AgentChatDeliverySubmission): Promise<void> {
+	private async release(turn: AgentChatSubmission): Promise<void> {
 		await this.submissionStore.remove(turn);
 		this.pendingInputs.delete(agentChatSubmissionKey(turn));
 	}
@@ -613,35 +616,50 @@ export class AgentChatSubmissionController {
 		this.update({});
 	}
 
+	/** Whether the conversation took `input`, which is then no longer
+	 * retained. */
 	async confirmSubmission(
 		input: AgentChatSubmission,
 		authority: DureBackendRouteAuthorityV1,
 	): Promise<boolean> {
 		if (!submissionBelongsToRoute(input, authority)) return false;
-		const observation = await this.client.inspectInput(
-			{
-				schemaVersion: 1,
-				interactionSessionId: input.request.interactionSessionId,
-				clientMessageId: input.request.clientMessageId,
-			},
-			authority,
-		);
-		if (
-			!observation ||
+		const { interactionSessionId, clientMessageId, turnId, runtime } =
+			input.request;
+		const inspect = (clientMessageId: string) =>
+			this.client.inspectInput(
+				{ schemaVersion: 1, interactionSessionId, clientMessageId },
+				authority,
+			);
+		const took = (
+			observation: Awaited<ReturnType<typeof inspect>>,
+			clientMessageId: string,
+		) =>
+			observation !== null &&
 			// A new turn the conversation refused at a turn boundary is queued
 			// as the same input.
-			(input.kind !== "start" && observation.kind !== "queued") ||
-			// A steer is kept under the running turn's ID.
-			!sameAgentStartTurnIntent(input.request, {
-				...observation.intent,
-				turnId: input.request.turnId,
-			}) ||
-			(observation.kind === "turn" && observation.state !== "accepted") ||
-			(input.kind === "edit" && observation.state !== "dispatched")
-		)
-			return false;
-		await this.submissionStore.remove(input);
-		this.pendingInputs.delete(agentChatSubmissionKey(input));
+			(input.kind === "start" || observation.kind === "queued") &&
+			sameAgentStartTurnIntent(
+				{ ...input.request, clientMessageId },
+				{
+					...observation.intent,
+					// A steer is kept under the running turn's ID.
+					turnId,
+					// `deliver_input` keeps input for the runtime the conversation
+					// has then, which can be a later one than the page showed.
+					...(input.kind === "start" ? { runtime } : {}),
+				},
+			) &&
+			(observation.kind !== "turn" || observation.state === "accepted") &&
+			(input.kind !== "edit" || observation.state === "dispatched");
+		const kept = await inspect(clientMessageId);
+		if (!took(kept, clientMessageId)) {
+			// Input whose turn did not take it can wait in the queue under a
+			// second ID.
+			if (input.kind !== "start" || kept?.kind !== "turn") return false;
+			const queuedId = requeuedInputId(clientMessageId);
+			if (!took(await inspect(queuedId), queuedId)) return false;
+		}
+		await this.release(input);
 		return true;
 	}
 

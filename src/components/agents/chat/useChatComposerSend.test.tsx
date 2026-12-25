@@ -630,14 +630,48 @@ describe("useChatComposerSend after the provider exited", () => {
 		expect(mounted.send.exitedSendRefused).toBe(false);
 	});
 
-	it("keeps the draft where the backend refuses, for that exit alone, and asks again on the next send", async () => {
+	const refused = new DureBackendRequestError(
+		"agent_conversation_runtime_unavailable",
+		"agent_conversation_runtime_unavailable",
+		{ kind: "operation", disposition: "terminal" },
+	);
+
+	it("puts a refused message before what was typed since, and says when no draft can take it", async () => {
+		const session = exitedSession();
+		let refuse!: () => unknown;
+		session.send = vi.fn(
+			(input, restore) =>
+				new Promise<void>((_, reject) => {
+					refuse = () => {
+						const taken = restore?.(input, refused);
+						reject(refused);
+						return taken;
+					};
+				}),
+		);
+		const mounted = mount({ session });
+		writeDraft("hello");
+		const first = await startSubmit(mounted);
+		await vi.waitFor(() => expect(session.send).toHaveBeenCalledOnce());
+		await act(async () => {
+			mounted.send.setDraft("and more");
+		});
+		await act(async () => {
+			expect(refuse()).toBe(true);
+			expect(await first.over).toBe("failed");
+		});
+		expect(mounted.send.draft).toBe("hello\nand more");
+
+		const second = await startSubmit(mounted);
+		await vi.waitFor(() => expect(session.send).toHaveBeenCalledTimes(2));
+		cleanup();
+		expect(refuse()).toBe(false);
+		expect(await second.over).toBe("unconfirmed");
+	});
+
+	it("keeps the draft where the backend refuses, for that runtime alone, and asks again on the next send", async () => {
 		const session = exitedSession();
 		session.send = vi.fn(async (input, restore) => {
-			const refused = new DureBackendRequestError(
-				"agent_conversation_runtime_unavailable",
-				"agent_conversation_runtime_unavailable",
-				{ kind: "operation", disposition: "terminal" },
-			);
 			restore?.(input, refused);
 			throw refused;
 		});
@@ -645,6 +679,12 @@ describe("useChatComposerSend after the provider exited", () => {
 		writeDraft("hello");
 		expect(await submit(mounted)).toBe("failed");
 		expect(mounted.send.draft).toBe("hello");
+		mounted.rerender({
+			session: {
+				...session,
+				inputRefusedFor: session.page!.binding.runtime,
+			},
+		});
 		expect(mounted.send.exitedSendRefused).toBe(true);
 		expect(mounted.send.attachmentError).toBeNull();
 		expect(mounted.send.gate.send).toEqual({ kind: "ready" });
@@ -654,12 +694,10 @@ describe("useChatComposerSend after the provider exited", () => {
 
 		// It ran again meanwhile and ended anew: nothing was refused since.
 		const later = exitedSession();
-		later.page!.rows = [
-			...later.page!.rows,
-			sessionLifecycleRow(3, "session_ready", null),
-			sessionLifecycleRow(4, "session_exited", null),
-		];
-		mounted.rerender({ session: later });
+		later.page!.binding.runtime.providerEpoch = "later";
+		mounted.rerender({
+			session: { ...later, inputRefusedFor: session.page!.binding.runtime },
+		});
 		expect(mounted.send.exitedSendRefused).toBe(false);
 	});
 
