@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { runNotifyCommand } from "../cli/lib/notify-command.mjs";
 import { describeNotifyReceipt } from "../cli/lib/notify-receipt-words.mjs";
@@ -19,11 +20,13 @@ describe("the dure notify receipt in words (#2943)", () => {
     [{ status: "shown" }, { status: "queued" }, "desktop shown, phone queued."],
     [{ status: "shown" }, notSent("no_phone"),
       "desktop shown, phone not alerted (no phone paired with this host gets messages)."],
-    [{ status: "shown" }, notSent("off"), "desktop shown, phone not alerted (Messages from agents is off in Settings)."],
+    [{ status: "shown" }, notSent("off"), "desktop shown, phone not alerted (these notifications are off in Settings)."],
     [{ status: "shown" }, notSent("no_push_service"),
       "desktop shown, phone not alerted (this host has no push service it can use)."],
     [{ status: "shown" }, notSent("not_registered"),
-      "desktop shown, phone not alerted (no paired phone has turned its alerts on yet)."],
+      "desktop shown, phone not alerted (no paired phone is registered with the push service yet)."],
+    // A command's message that only the app took.
+    [{ status: "shown" }, notSent("no_agent"), "desktop shown, phone not alerted (the sender is not an agent a phone can list)."],
     [{ status: "shown" }, notSent("unsupported"),
       "desktop shown, phone not alerted (only this host's Dure backend alerts phones, and it did not take the message)."],
     [notSent("no_app"), { status: "queued" }, "desktop not shown (no Dure app is connected to this host), phone queued."],
@@ -38,7 +41,7 @@ describe("the dure notify receipt in words (#2943)", () => {
       "desktop not shown (the app could not show it), phone queued."],
     [{ status: "unconfirmed", reason: "no_answer" }, notSent("off"),
       "desktop unconfirmed (the app was told and has not said whether it showed it), "
-      + "phone not alerted (Messages from agents is off in Settings)."],
+      + "phone not alerted (these notifications are off in Settings)."],
   ])("says what %j and %j came to, and why", (desktop, phone, words) => {
     expect(parts(desktop, phone)).toBe(words);
   });
@@ -46,10 +49,15 @@ describe("the dure notify receipt in words (#2943)", () => {
   it.each([
     ["muted", "the person muted this agent"],
     ["rate_limited", "rate limited"],
-    ["computer_limit", "this computer's notification limit is spent"],
+    ["computer_limit", "this computer's notification limits held it back"],
     ["not_kept", "a notification would show only part of it"],
   ])("says once why neither part alerted (%s)", (reason, why) => {
     expect(parts(notSent(reason), notSent(reason))).toBe(`desktop not shown and phone not alerted (${why}).`);
+  });
+
+  it("says once that the person has these notifications off, which holds both parts", () => {
+    expect(parts({ status: "disabled" }, notSent("off")))
+      .toBe("desktop not shown and phone not alerted (these notifications are off in Settings).");
   });
 
   it("keeps the code of a status or reason it has no words for", () => {
@@ -109,13 +117,19 @@ describe("dure notify on a host with and without a Dure app (#2943)", () => {
     return { code, stdout };
   };
 
-  it("names the person's computer only where the app that showed the message is not on this host", async () => {
-    const server = await notify(["Build is green"], null);
-    expect(server).toEqual({ code: 0, stdout: "Kept for the person and delivered from Builder: desktop shown, "
-      + `phone not alerted (no phone paired with this host gets messages). ${OTHER_PHONES}\n` });
-    const own = await notify(["Build is green"], { port: 1, token: "t", capabilities: ["agent.notify_v1"] });
-    expect(own).toEqual({ code: 0, stdout: "Kept for the person and delivered from Builder: desktop shown, "
-      + "phone not alerted (no phone paired with this host gets messages).\n" });
+  it("names the person's computer only where no Dure app runs on this host", async () => {
+    const said = "Kept for the person and delivered from Builder: desktop shown, "
+      + "phone not alerted (no phone paired with this host gets messages).";
+    const app = { port: 1, token: "t", capabilities: ["agent.notify_v1"] };
+    // A server that never ran the app, and one whose app quit and left its descriptor behind.
+    const quit = spawnSync(process.execPath, ["-e", ""]).pid;
+    for (const descriptor of [null, { ...app, processId: quit }]) {
+      expect(await notify(["Build is green"], descriptor)).toEqual({ code: 0, stdout: `${said} ${OTHER_PHONES}\n` });
+    }
+    // The person's own computer: its app runs, or is one from before a descriptor named its process.
+    for (const descriptor of [{ ...app, processId: process.pid }, app]) {
+      expect(await notify(["Build is green"], descriptor)).toEqual({ code: 0, stdout: `${said}\n` });
+    }
   });
 
   it("leaves the codes of --json as they were", async () => {

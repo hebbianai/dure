@@ -1817,8 +1817,8 @@ computer that runs you do not hold back their notifications; on a server, the
 phone part still counts against the person's computer's limits. A message from a muted agent, or while
 notifications are off, is kept without one too: do not retry or route around a
 mute. The command exits 0 when the message was kept
-or shown, and 1 when neither. It prints one line in words: what the desktop and
-the phone part came to, and why. `--json` prints the receipt: `status`
+or shown, and 1 when neither. It says in words what the desktop and the phone
+part came to, and why. `--json` prints the receipt: `status`
 (`delivered`, `kept` for kept with no notification known of, `not_delivered` or
 `rate_limited`), `alerted`, `kept` (where the message is kept, or `null` with
 the reason in `notKept`), `agent`, `desktop.status` and `phone.status`. A message

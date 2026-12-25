@@ -395,7 +395,7 @@ describe("dure notify through this host's backend", () => {
     const command = withBackend({ answer: () => ({ result: { ...told, status: "not_delivered" } }), app: APP });
     expect(await command.run(["hi"])).toBe(1);
     const parts = "desktop unconfirmed (the app was told and has not said whether it showed it), "
-      + "phone not alerted (Messages from agents is off in Settings).\n";
+      + "phone not alerted (these notifications are off in Settings).\n";
     expect(command.output.stdout).toBe(`Sent from a command: ${parts}`);
     const agent = withBackend({ answer: () => ({ result: { ...told, status: "kept", alerted: false,
       agent: { id: "agent-1", name: "Builder" }, kept: { organizationId: "org-1", conversation: "cnv-1", seq: 9 } } }), app: APP });
@@ -450,7 +450,7 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
     expect(quiet.appRequests).toEqual([]);
     expect(quiet.output.stdout).toBe(
       "Kept for the person from Builder, with no notification: desktop not shown and phone not alerted "
-      + "(this computer's notification limit is spent).\n");
+      + "(this computer's notification limits held it back).\n");
 
     // A backend that names the limit says which, shared by every agent on
     // this computer, and when notifications go again (#3151).

@@ -35,16 +35,20 @@ const APP_SAYS = {
 /** Why this host's backend told no app. */
 const HOST_SAYS = {
   no_app: "no Dure app is connected to this host",
-  computer_limit: "this computer's notification limit is spent",
+  computer_limit: "this computer's notification limits held it back",
   not_kept: "a notification would show only part of it",
 };
+
+/** Why neither part alerts while the person has these notifications off in
+ *  Settings > Notifications: all of them, or Messages from agents. */
+const TURNED_OFF = "these notifications are off in Settings";
 
 /** What each part of a receipt came to, by its `status`: the words for it
  *  (`says`) and why, by its `reason` (`whys`) or whatever the reason
  *  (`why`). */
 const DESKTOP = {
   shown: { says: "shown" },
-  disabled: { says: "not shown", why: "these notifications are off in Settings" },
+  disabled: { says: "not shown", why: TURNED_OFF },
   permission_denied: { says: "not shown", why: "the system does not let Dure show notifications" },
   failed: { says: "not shown", why: "the app could not show it" },
   unconfirmed: { says: "unconfirmed", why: "the app was told and has not said whether it showed it" },
@@ -59,10 +63,11 @@ const PHONE = {
       rate_limited: APP_SAYS.rate_limited,
       computer_limit: HOST_SAYS.computer_limit,
       not_kept: HOST_SAYS.not_kept,
+      off: TURNED_OFF,
       no_phone: "no phone paired with this host gets messages",
-      off: "Messages from agents is off in Settings",
       no_push_service: "this host has no push service it can use",
-      not_registered: "no paired phone has turned its alerts on yet",
+      not_registered: "no paired phone is registered with the push service yet",
+      no_agent: "the sender is not an agent a phone can list",
       // The app's own answer, where no backend took the message.
       unsupported: "only this host's Dure backend alerts phones, and it did not take the message",
     },

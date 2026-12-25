@@ -13,6 +13,7 @@ import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { ASK_HELP, askFromValues, withdrawQuestion } from "./notify-ask.mjs";
 import { DECISIONS_HELP, decisionsOffered, decisionsReadFrom, heldWords, sendAnywayCommand } from "./notify-decisions.mjs";
 import { describeNotifyReceipt } from "./notify-receipt-words.mjs";
+import { processExists } from "./process-exists.mjs";
 
 const NOTIFY_CAPABILITY = "agent.notify_v1";
 /** The backend's phone hub, which takes notices once it lists `notices.v1`
@@ -298,6 +299,15 @@ function senderSessionId(environment) {
   return sessionId && sessionId.length <= MAX_SESSION_ID_LENGTH && !/\p{Cc}/u.test(sessionId)
     ? sessionId
     : undefined;
+}
+
+/** Whether the Dure app that wrote `descriptor` runs on this host now: an
+ *  app leaves its descriptor behind when it quits. One that names no process
+ *  counts as running. */
+function appRunsHere(descriptor) {
+  if (!descriptor) return false;
+  const pid = descriptor.processId;
+  return !(Number.isSafeInteger(pid) && pid > 0) || processExists(pid);
 }
 
 /** Whether the person has the message: kept for them, shown or queued for
@@ -647,11 +657,11 @@ export async function runNotifyCommand(args, {
       + "Nothing was shown.");
     return 1;
   }
-  // The app running on this host, if one does: without it, an app that
-  // took the message runs on another computer, and the receipt says so.
+  // With no app running on this host, an app that took the message runs
+  // on another computer, and the receipt says so.
   const descriptor = loadDescriptor();
   const print = (receipt) => {
-    const said = values.json ? JSON.stringify(receipt) : describeNotifyReceipt(receipt, { ask, appHere: Boolean(descriptor) });
+    const said = values.json ? JSON.stringify(receipt) : describeNotifyReceipt(receipt, { ask, appHere: appRunsHere(descriptor) });
     stdout(`${said}\n`);
     return reached(receipt) ? 0 : 1;
   };
