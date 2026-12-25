@@ -496,8 +496,9 @@ mod tests {
             )
             .expect("the phone reads the answer")
         };
-        // A message attaching a picture on its first line and a missing one
-        // on its last: read as they are written.
+        // A message from before the pictures' lines came first, attaching a
+        // picture on its first line and a missing one on its last: read as
+        // they are written.
         let base = tempfile::tempdir().unwrap();
         let root = base.path().join("chat-attachments");
         std::fs::create_dir_all(root.join("phone-1")).unwrap();
@@ -511,9 +512,9 @@ mod tests {
             root.join("phone-1/1-notes.txt").display().to_string(),
             root.join("phone-1/2-missing.png").display().to_string(),
         ];
-        let words = dure_provider_transcript::prompt_attachments::prompt_with_attachments(
-            "Look",
-            &paths.iter().map(String::as_str).collect::<Vec<_>>(),
+        let words = format!(
+            "Look\n\nRead the attached image 1 before starting: {}\nRead the attached image 2 before starting: {}\nRead the attached image 3 before starting: {}",
+            paths[0], paths[1], paths[2]
         );
         let mut written = Vec::new();
         write_attachments(&mut written, &AttachmentsAnswer::Read { words, root }).unwrap();

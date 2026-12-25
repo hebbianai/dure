@@ -16,17 +16,32 @@ const vectors = JSON.parse(
   readFileSync(new URL("../crates/dure-app/testdata/prompt-attachments-v1.json", import.meta.url), "utf8"),
 );
 
+// The reader every phone and server ran before it took both words (#3910), as
+// it was written then: one word, the lines from the last one up.
+function earlierReader(prompt) {
+  const taken = [];
+  for (const line of prompt.split("\n").reverse()) {
+    const match = /^Read the attached image \d+ before starting: ((?:\/|[A-Za-z]:[\\/]|\\\\).+)$/.exec(line);
+    if (!match) break;
+    taken.unshift(match[1]);
+  }
+  return taken;
+}
+
 describe("a prompt with attached files", () => {
   it("reads the shared table", () => {
     expect(vectors.schemaVersion).toBe(1);
     expect(vectors.cases.length).toBeGreaterThan(0);
   });
 
-  it.each(vectors.cases)("$case", ({ text, paths, prompt }) => {
+  it.each(vectors.cases)("$case", ({ text, paths, prompt, written = paths, earlierReader: takes }) => {
     expect(buildPromptWithAttachments(text, paths)).toBe(prompt);
     const split = splitPromptAttachments(prompt);
-    expect(split.attachments.map(({ path }) => path)).toEqual(paths);
+    expect(split.attachments.map(({ path }) => path)).toEqual(written);
     expect(split.body).toBe(paths.length === 0 ? prompt : text.trim());
+    // A reader that has not updated takes every line of a message or none.
+    expect(["all", "none"]).toContain(takes);
+    expect(earlierReader(prompt)).toEqual(takes === "all" ? written : []);
   });
 
   it.each(vectors.splits)("reads: $case", ({ prompt, body, paths }) => {

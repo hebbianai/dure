@@ -186,6 +186,48 @@ fn prompt(note: &str, attachments: &[String]) -> Result<String, BackendDispatchE
     Ok(prompt)
 }
 
+/// The text a start with files was written as before its lines told a
+/// picture from another file (#3634): every file an image, in the order
+/// given. It goes in 0.4.0.
+fn earlier_prompt(note: &str, attachments: &[String]) -> String {
+    let lines = attachments
+        .iter()
+        .enumerate()
+        .map(|(index, path)| {
+            format!(
+                "Read the attached image {} before starting: {path}",
+                index + 1
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    match note.trim() {
+        "" => lines,
+        words => format!("{words}\n\n{lines}"),
+    }
+}
+
+/// The text a start that was already planned is delivered in: `written`, or
+/// the earlier text where the plan holds that text's digest. A start planned
+/// before an update is then the same start after it, in the words it was
+/// planned in.
+fn planned_prompt(
+    written: String,
+    planned: &AgentSpawnPromptDigestV1,
+    note: &str,
+    attachments: &[String],
+) -> String {
+    if attachments.is_empty() {
+        return written;
+    }
+    let earlier = earlier_prompt(note, attachments);
+    if *planned == AgentSpawnPromptDigestV1::sha256(&earlier) {
+        earlier
+    } else {
+        written
+    }
+}
+
 /// Reserves only the name/plan under the shared lock. Launches do not hold
 /// it, so one provider's slow first turn cannot block another New request.
 pub(crate) async fn start(
@@ -214,7 +256,7 @@ pub(crate) async fn start(
     if cloud && !incoming.attachments.is_empty() {
         return Err(invalid().with_message("Cloud agents accept text only."));
     }
-    let prompt = prompt(&incoming.note, &incoming.attachments)?;
+    let mut prompt = prompt(&incoming.note, &incoming.attachments)?;
     let nonce = nonce(&authority.backend_id, &incoming.idempotency_key);
     let agent_id = AgentIdV1::new(format!("agent-{nonce}")).map_err(|_| invalid())?;
     if incoming
@@ -233,6 +275,12 @@ pub(crate) async fn start(
         .map_err(crate::agent_spawn_support::store_error)?;
     if existing.is_none() {
         attachments::validate(&incoming.attachments)?;
+    }
+    if let Some(planned) = existing
+        .as_ref()
+        .and_then(|existing| existing.plan.request.prompt_digest.as_ref())
+    {
+        prompt = planned_prompt(prompt, planned, &incoming.note, &incoming.attachments);
     }
     if let Some(existing) = &existing
         && (existing.plan.agent_id != agent_id
@@ -589,13 +637,34 @@ mod tests {
     #[test]
     fn a_note_with_files_is_written_as_the_shared_attachment_contract_writes_it() {
         assert_eq!(prompt("  as typed  ", &[]).unwrap(), "  as typed  ");
-        let files = ["/p/0-shot.png".to_owned(), "/p/1-notes.txt".to_owned()];
+        let files = ["/p/0-notes.txt".to_owned(), "/p/1-shot.png".to_owned()];
         assert_eq!(
             prompt("  Summarize these  ", &files).unwrap(),
             "Summarize these\n\n\
-             Read the attached image 1 before starting: /p/0-shot.png\n\
-             Read the attached file 2 before starting: /p/1-notes.txt"
+             Read the attached image 1 before starting: /p/1-shot.png\n\
+             Read the attached file 2 before starting: /p/0-notes.txt"
         );
         assert!(prompt("Summarize", &["notes.txt".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn a_start_planned_in_the_earlier_words_is_retried_in_them() {
+        let files = ["/p/0-notes.txt".to_owned(), "/p/1-shot.png".to_owned()];
+        let written = prompt("  Summarize these  ", &files).unwrap();
+        let earlier = "Summarize these\n\n\
+             Read the attached image 1 before starting: /p/0-notes.txt\n\
+             Read the attached image 2 before starting: /p/1-shot.png";
+        let planned_as = |text: &str| {
+            planned_prompt(
+                written.clone(),
+                &AgentSpawnPromptDigestV1::sha256(text),
+                "  Summarize these  ",
+                &files,
+            )
+        };
+        assert_eq!(planned_as(earlier), earlier);
+        assert_eq!(planned_as(&written), written);
+        // A plan of any other text is another start: its digest refuses this one.
+        assert_eq!(planned_as("Summarize those"), written);
     }
 }

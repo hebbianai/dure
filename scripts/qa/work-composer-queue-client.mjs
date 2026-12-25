@@ -309,9 +309,11 @@ function attachmentsFailures(captures) {
   const sent = attached[0];
   if (!sent) return ["the agent's API never received the message with files"];
   const text = sent.texts.join("\n");
-  const paths = [...text.matchAll(/Read the attached (?:image|file) \d+ before starting: (\/\S+)/gu)].map((match) => match[1]);
-  const log = paths.find((path) => path.endsWith("build.log"));
-  const image = paths.find((path) => path.endsWith("pasted-image.png"));
+  // Each line calls its file what it is: the screenshot an image, the log a file.
+  const lines = [...text.matchAll(/Read the attached (image|file) \d+ before starting: (\/\S+)/gu)];
+  const named = (kind, name) => lines.find((line) => line[1] === kind && line[2].endsWith(name))?.[2];
+  const log = named("file", "build.log");
+  const image = named("image", "pasted-image.png");
   if (!log) failures.push(`the request named no saved log: ${text}`);
   else if (readFileSync(log, "utf8") !== fixture.attachments.log) failures.push(`the saved log ${log} does not hold what was dropped`);
   if (!image && sent.images === 0) failures.push(`the request carried no screenshot: ${text}`);
