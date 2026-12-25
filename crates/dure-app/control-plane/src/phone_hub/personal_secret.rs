@@ -496,15 +496,23 @@ impl Secrets {
 
     /// A workspace can reopen without a backend restart. Direct a live
     /// wait's eventual end to the newly opened store.
-    pub(super) fn waiting(&self, message: &ResourceId, opened: &crate::team::Opened) -> bool {
+    pub(super) fn waiting(
+        &self,
+        message: &ResourceId,
+        opened: &crate::team::Opened,
+    ) -> crate::team::SecretState {
+        use crate::team::SecretState;
         let (mut kept, _) = self.0.kept();
         let Some(card) = kept.iter_mut().find(|it| &it.message == message) else {
-            return false;
+            return SecretState::Unknown;
         };
+        if let Holding::Ended(how, at) = card.state {
+            return SecretState::Ended(how, at);
+        }
         if card.active() {
             card.record_end = Some(waiting::record(opened, message.clone()));
         }
-        !matches!(card.state, Holding::Ended(..))
+        SecretState::Held
     }
 
     pub(crate) fn holds(&self, conversation: &ResourceId, seq: u64) -> bool {

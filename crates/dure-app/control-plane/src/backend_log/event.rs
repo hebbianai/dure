@@ -1170,6 +1170,9 @@ log_events! {
     /// What Dure adds to the providers' settings stays as it was.
     integrations_kept(requirement: Option<Reason>);
 
+    /// Cards still awaiting recovery at the next workspace opening.
+    secret_wait_recovery_failed(count: Count);
+
     /// A waiting answer ended on a backend stop, with this much time left.
     secret_wait_interrupted(count: Count, remaining_ms: WaitTimes);
 

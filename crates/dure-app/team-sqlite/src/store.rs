@@ -402,9 +402,12 @@ impl TeamStore {
         .await
     }
 
-    pub async fn waiting_secrets(&self) -> Result<Vec<(ResourceId, i64)>, StoreError> {
-        self.on_connection(|db| sql::WAITING_SECRETS.many(db, [], |r| Ok((row::id(r)?, r.get(1)?))))
-            .await
+    /// Each unreadable record has its own place so recovery can continue.
+    pub async fn waiting_secrets(&self) -> Result<Vec<Option<(ResourceId, i64)>>, StoreError> {
+        self.on_connection(|db| {
+            sql::WAITING_SECRETS.many(db, [], |r| Ok(row::id(r).ok().zip(r.get(1).ok())))
+        })
+        .await
     }
 
     /// A stopped wait and its pending notice are the same durable change.

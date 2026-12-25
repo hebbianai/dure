@@ -39,27 +39,49 @@ pub(crate) enum Offered<T> {
     Refused(SecretRefusal),
 }
 
+pub(crate) enum SecretState {
+    Held,
+    Ended(dure_team_sqlite::SecretEnd, i64),
+    Unknown,
+}
+
 impl super::PersonalWorkspace {
-    pub(super) async fn finish_waits(
-        &self,
-        opened: &Opened,
-    ) -> Result<(), dure_team_sqlite::StoreError> {
+    /// Recovery is per card. A failed read or write leaves that record
+    /// pending for the next opening without blocking the workspace.
+    pub(super) async fn finish_waits(&self, opened: &Opened) {
         use crate::backend_log::{self, event};
         use dure_team_sqlite::SecretEnd;
         let store = &opened.store;
         let mut remaining = Vec::new();
-        for (message, deadline) in store.waiting_secrets().await? {
-            if (self.waiting)(&message, opened) {
+        let mut failed = 0;
+        let Ok(waits) = store.waiting_secrets().await else {
+            backend_log::record(event::secret_wait_recovery_failed(event::Count(1)));
+            return;
+        };
+        for wait in waits {
+            let Some((message, deadline)) = wait else {
+                failed += 1;
                 continue;
-            }
+            };
             let now = (self.clock)();
-            if deadline <= now {
-                store.end_wait(message, SecretEnd::TimeUp, deadline).await?;
-            } else if store.end_wait(message, SecretEnd::Stopped, now).await? {
-                let left =
-                    std::time::Duration::from_millis(deadline.saturating_sub(now).unsigned_abs());
-                remaining.push(left);
+            let (how, at) = match (self.waiting)(&message, opened) {
+                SecretState::Held => continue,
+                SecretState::Ended(reason, at) => (reason, at),
+                SecretState::Unknown if deadline <= now => (SecretEnd::TimeUp, deadline),
+                SecretState::Unknown => (SecretEnd::Stopped, now),
+            };
+            match store.end_wait(message, how, at).await {
+                Err(_) => failed += 1,
+                Ok(true) if how == SecretEnd::Stopped => {
+                    remaining.push(std::time::Duration::from_millis(
+                        deadline.saturating_sub(now).unsigned_abs(),
+                    ));
+                }
+                Ok(_) => {}
             }
+        }
+        if failed > 0 {
+            backend_log::record(event::secret_wait_recovery_failed(event::Count::of(failed)));
         }
         if !remaining.is_empty() {
             backend_log::record(event::secret_wait_interrupted(
@@ -67,7 +89,6 @@ impl super::PersonalWorkspace {
                 event::WaitTimes(remaining),
             ));
         }
-        Ok(())
     }
 }
 

@@ -1017,7 +1017,7 @@ async fn the_private_deadline_survives_reopening_and_goes_with_its_message() {
     }).await;
     assert_eq!(
         store.waiting_secrets().await.unwrap(),
-        [(id.clone(), NOW + 1)]
+        [Some((id.clone(), NOW + 1))]
     );
     assert!(
         store

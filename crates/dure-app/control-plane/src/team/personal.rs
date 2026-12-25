@@ -47,7 +47,7 @@ mod stretch;
 pub(crate) use direct::{Due, Said};
 pub(crate) use files::{Beginning, Carried, UploadError};
 pub(crate) use route::{AnsweredBy, Mention, Planned, Reading};
-pub(crate) use secret::Offered;
+pub(crate) use secret::{Offered, SecretState};
 
 use super::cursor::{CursorKey, SealedCursors};
 use super::home::{Audited, NotKept, TeamHome};
@@ -63,7 +63,7 @@ use crate::phone_hub::HostLock;
 /// words.
 const NAME: &str = "Personal";
 
-type Waiting = dyn Fn(&ResourceId, &Opened) -> bool + Send + Sync;
+type Waiting = dyn Fn(&ResourceId, &Opened) -> SecretState + Send + Sync;
 type OnDelete = dyn Fn(&ResourceId, u64) + Send + Sync;
 
 /// The person's personal workspace, while this backend hosts.
@@ -174,7 +174,7 @@ impl PersonalWorkspace {
         _lock: &HostLock,
         clock: Clock,
         on: bool,
-        waiting: impl Fn(&ResourceId, &Opened) -> bool + Send + Sync + 'static,
+        waiting: impl Fn(&ResourceId, &Opened) -> SecretState + Send + Sync + 'static,
         on_delete: impl Fn(&ResourceId, u64) + Send + Sync + 'static,
     ) -> Self {
         home.sweep_tombstones();
@@ -289,10 +289,7 @@ impl PersonalWorkspace {
                     uploads: Arc::default(),
                     received: directory.join(files::RECEIVED),
                 };
-                if let Err(error) = self.finish_waits(&opened).await {
-                    let _ = opened.store.close().await;
-                    return Err(PersonalError::Store(error));
-                }
+                self.finish_waits(&opened).await;
                 Ok(opened)
             }
             // Its founding stopped before it held anything: it is founded
