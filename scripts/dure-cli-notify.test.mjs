@@ -66,7 +66,8 @@ describe("dure notify", () => {
     const { run, requests } = await fixture();
     const result = await run(["  Build", "is", "green  "], { HMUX_SESSION_ID: "managed_0123abcd" });
     expect(result).toMatchObject({ code: 0, stderr: "" });
-    expect(result.stdout).toBe("Delivered from Codex · Workspace: desktop shown, phone not sent (unsupported).\n");
+    expect(result.stdout).toBe("Delivered from Codex · Workspace: desktop shown, phone not alerted "
+      + "(only this host's Dure backend alerts phones, and it did not take the message).\n");
     expect(requests).toEqual([{ path: "/agent/notify", authorization: "Bearer fixture-control-token",
       body: { message: "Build is green", sessionId: "managed_0123abcd" } }]);
   });
@@ -368,7 +369,8 @@ describe("dure notify through this host's backend", () => {
 
     const phoneOnly = withBackend({ answer: noApp({ status: "queued" }) });
     expect(await phoneOnly.run(["hi"])).toBe(0);
-    expect(phoneOnly.output.stdout).toBe("Delivered from a command: desktop not sent (no_app), phone queued.\n");
+    expect(phoneOnly.output.stdout).toBe(
+      "Delivered from a command: desktop not shown (no Dure app is connected to this host), phone queued.\n");
 
     const nobody = withBackend({ answer: noApp(notSent) });
     expect(await nobody.run(["--json", "hi"])).toBe(1);
@@ -392,11 +394,13 @@ describe("dure notify through this host's backend", () => {
       desktop: { status: "unconfirmed", reason: "no_answer" }, phone: { status: "not_sent", reason: "off" } };
     const command = withBackend({ answer: () => ({ result: { ...told, status: "not_delivered" } }), app: APP });
     expect(await command.run(["hi"])).toBe(1);
-    expect(command.output.stdout).toBe("Sent from a command: desktop unconfirmed (no_answer), phone not sent (off).\n");
+    const parts = "desktop unconfirmed (the app was told and has not said whether it showed it), "
+      + "phone not alerted (these notifications are off in Settings).\n";
+    expect(command.output.stdout).toBe(`Sent from a command: ${parts}`);
     const agent = withBackend({ answer: () => ({ result: { ...told, status: "kept", alerted: false,
       agent: { id: "agent-1", name: "Builder" }, kept: { organizationId: "org-1", conversation: "cnv-1", seq: 9 } } }), app: APP });
     expect(await agent.run(["hi"], { DURE_AGENT_ID: "agent-1" })).toBe(0);
-    expect(agent.output.stdout).toBe("Kept for the person from Builder: desktop unconfirmed (no_answer), phone not sent (off).\n");
+    expect(agent.output.stdout).toBe(`Kept for the person from Builder: ${parts}`);
     expect([...command.appRequests, ...agent.appRequests]).toEqual([]);
   });
 
@@ -445,8 +449,8 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
     expect(quiet.backendRequests[0].body.text).toBe(long);
     expect(quiet.appRequests).toEqual([]);
     expect(quiet.output.stdout).toBe(
-      "Kept for the person from Builder, with no notification: desktop not sent (computer_limit), "
-      + "phone not sent (computer_limit).\n");
+      "Kept for the person from Builder, with no notification: desktop not shown and phone not alerted "
+      + "(this computer's notification limits held it back).\n");
 
     // A backend that names the limit says which, shared by every agent on
     // this computer, and when notifications go again (#3151).
@@ -502,7 +506,8 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
       shown: "2 new messages in Work" };
     const alone = withBackend({ answer: () => ({ result: noApp }) });
     expect(await alone.run(["hi"])).toBe(0);
-    expect(alone.output.stdout).toContain("Work summary at 13:10:00 UTC. Desktop not sent (no_app), phone not sent (no_phone).");
+    expect(alone.output.stdout).toContain("Work summary at 13:10:00 UTC. Desktop not shown (no Dure app is connected to this host), "
+      + "phone not alerted (no phone paired with this host gets messages).");
     const shown = withBackend({ answer: () => ({ result: noApp }), app: APP });
     expect(await shown.run(["--json", "hi"])).toBe(0);
     expect(shown.appRequests[0].body.message).toBe(noApp.shown);
@@ -523,7 +528,9 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
     const shownOnly = withBackend({ answer: () => ({ result: unkept }) });
     expect(await shownOnly.run(["hi"], { DURE_AGENT_ID: "agent-1" })).toBe(0);
     expect(shownOnly.output.stdout).toBe(
-      "Not kept: Dure could not keep it just now. Delivered from Builder: desktop shown, phone not sent (no_phone).\n");
+      "Not kept: Dure could not keep it just now. Delivered from Builder: desktop shown, "
+      + "phone not alerted (no phone paired with this host gets messages). "
+      + "Whether a phone paired with the person's computer alerts is decided on that computer, not on this host.\n");
 
     // Longer than an alert carries and not kept: nothing showed a part of
     // it, no app is asked to, and the agent can send it again.
@@ -563,7 +570,8 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
     expect(busy.backendRequests.map((request) => request.body.text)).toEqual([long, long, long]);
     expect(busy.pauses).toEqual([250, 1_000]);
     expect(busy.output.stdout).toBe("Kept for the person from Builder, with no notification: "
-      + "desktop not sent (no_app), phone not sent (no_phone).\n");
+      + "desktop not shown (no Dure app is connected to this host), "
+      + "phone not alerted (no phone paired with this host gets messages).\n");
 
     // Still busy: the message is fine and was not kept, so the same command
     // is the next step, not a shorter message.
