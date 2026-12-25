@@ -16,7 +16,10 @@ import {
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentAccountName } from "@/lib/agents/agentLaunchCredential";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
-import type { AgentRowFacts } from "@/lib/agents/agentRowModel";
+import type {
+	AgentRecoveryNote,
+	AgentRowFacts,
+} from "@/lib/agents/agentRowModel";
 import { agentTitle } from "@/lib/agents/agentTitle";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
 import {
@@ -183,6 +186,25 @@ function useRunsElsewhere(
 		: t("agents.row.runsOn", { location: elsewhere.location });
 }
 
+/** What an agent's backend recovery last reported for it, as
+ * `agentRecoveryNote` reads it. The held account's name is the reader's to
+ * add. */
+export function useAgentRecovery(
+	agentId: string,
+): Omit<AgentRecoveryNote, "heldAccount"> {
+	const continuesAtMs = useAgentAttention(
+		(state) => state.recoveryWaits[agentId],
+	);
+	const heldReason = useAgentAttention((state) => state.recoveryHeld[agentId]);
+	const limitResetsAtMs = useAgentAttention(
+		(state) => state.recoveryLimits[agentId],
+	);
+	const switchingAccount = useAgentAttention(
+		(state) => state.switchingAccount[agentId],
+	);
+	return { continuesAtMs, heldReason, limitResetsAtMs, switchingAccount };
+}
+
 export function useAgentRowFacts(
 	agentId: string,
 	{ below, ...placement }: AgentRowPlacement,
@@ -193,17 +215,9 @@ export function useAgentRowFacts(
 		(state) => state.sessionAgentRuntimeState[sessionId],
 	);
 	const promptActivity = useStore((state) => state.sessionActivity[sessionId]);
-	const continuesAtMs = useAgentAttention(
-		(state) => state.recoveryWaits[agentId],
-	);
-	const heldReason = useAgentAttention((state) => state.recoveryHeld[agentId]);
-	const limitResetsAtMs = useAgentAttention(
-		(state) => state.recoveryLimits[agentId],
-	);
+	const { continuesAtMs, heldReason, limitResetsAtMs, switchingAccount } =
+		useAgentRecovery(agentId);
 	const heldAccount = useAgentAccountName(agent);
-	const switchingAccount = useAgentAttention(
-		(state) => state.switchingAccount[agentId],
-	);
 	const projectName = useAgentProjectName(agentId);
 	const title = useStore((state) =>
 		agent ? agentTitle(agent, state) : undefined,

@@ -104,11 +104,11 @@ describe("loginLabel (#3901)", () => {
 		// A login registered from the CLI goes by its folder's name: the
 		// account that uses the folder names it, never the folder.
 		expect(loginLabel("claude", "claude-work", [work])).toBe("Work");
-		// Another provider's folder of the same name is another login.
+		// Another provider's login under the same ID is another login.
 		expect(loginLabel("codex", "acc-1", [work])).toBe(t("agents.account.unnamedLogin"));
 	});
 
-	it("names a login no account lists as a registered login nobody named, never by its bare ID", () => {
+	it("names a login no account lists by what its registration says (team for claude-team), never by its bare ID", () => {
 		expect(loginLabel("claude", "claude-team", [work])).toBe("team");
 		expect(loginLabel("claude", "0f3a9c", [work])).toBe(t("agents.account.unnamedLogin"));
 	});

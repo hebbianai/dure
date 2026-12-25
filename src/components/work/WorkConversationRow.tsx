@@ -6,7 +6,7 @@ import { Titled } from "@/components/ui/tooltip";
 import { useScheduleNotice } from "@/lib/work/scheduleNotice";
 import { Button } from "@/components/ui/button";
 import { useOpenBesideRow } from "@/components/work/useOpenBesideRow";
-import { useWorkRowAccount, type WorkRowAccount } from "@/components/work/useWorkRowAccount";
+import { useWorkRowAccount } from "@/components/work/useWorkRowAccount";
 import { type WorkRow, useRowName } from "@/components/work/useWorkConversations";
 import { useWorkResume } from "@/components/work/useWorkResume";
 import { WorkRowHoverCard } from "@/components/work/WorkRowHoverCard";
@@ -22,6 +22,7 @@ import { dayLabel } from "@/lib/team/teamTime";
 import { clockTime, daysBefore } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 import { rowMarkState } from "@/lib/work/conversationList";
+import type { RowAccount as RowAccountNamed } from "@/lib/work/rowAccount";
 import { rowAgentNow } from "@/lib/work/rowAgentNow";
 import { useFailedStart, useFailedStarts, useStartWaits } from "@/lib/work/failedStartStore";
 import type { WorkListChoices } from "@/lib/work/workSections";
@@ -299,13 +300,13 @@ export function WorkConversationRow({
 	);
 }
 
-/** The account of a row whose person must act on it (#3901), in the accent
- * of what waits for them. Its box has no width of its own and cancels the
- * gap before it, so the name is laid out as if no account were there: the
- * account gets only the room the name leaves, is cut first, and shows
- * nothing in less room than a few letters take. A screen reader hears it
- * either way. */
-function RowAccount({ account }: { account: WorkRowAccount }) {
+/** The account a row names (#3901), in the accent of what waits for the
+ * person only when they must act on it. Its box has no width of its own and
+ * cancels the gap before it, so the name is laid out as if no account were
+ * there: the account gets only the room the name leaves, is cut first, and
+ * shows nothing in less room than a few letters take. A screen reader hears
+ * it either way. */
+function RowAccount({ account }: { account: RowAccountNamed }) {
 	return (
 		<>
 			<span
@@ -315,7 +316,11 @@ function RowAccount({ account }: { account: WorkRowAccount }) {
 				<Titled title={account.why}>
 					<span
 						aria-hidden="true"
-						className="hidden min-w-0 truncate pl-1.5 text-meta text-status-warn @min-[3rem]:block"
+						data-acts={account.acts || undefined}
+						className={cn(
+							"hidden min-w-0 truncate pl-1.5 text-meta @min-[3rem]:block",
+							account.acts ? "text-status-warn" : "text-muted-foreground",
+						)}
 					>
 						{account.text}
 					</span>

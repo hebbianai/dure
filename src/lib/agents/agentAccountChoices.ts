@@ -65,13 +65,14 @@ export function accountChoiceLabel(choice: AccountChoice): string {
 }
 
 /**
- * The label of the login `referenceId` names for `provider`, as the
- * account control names it, from what this window already holds: the last
- * read of the remote backend the login is on (`registry`), or this
- * computer's `accounts` without one. An account is found by its own ID or
- * by the folder the ID names, since a login registered from the CLI goes by
- * its folder's name. A login neither lists reads as a registered login
- * nobody named (`registeredLoginChoice`). Never the bare ID (#3901).
+ * The label of the login `referenceId` names for `provider`, for a surface
+ * that only names it (a Work list row, its hover card; #3901). On a remote
+ * backend (`registry`, its last read), the login as the account control
+ * reads the one an agent is on. On this computer, the account with that ID,
+ * or the one that uses the folder the ID names: a login registered from the
+ * CLI goes by its folder's name, and is the same login. A login neither
+ * lists is named as a registered login nobody named
+ * (`registeredLoginChoice`), never as the default and never by its bare ID.
  */
 export function loginLabel(
 	provider: Provider,

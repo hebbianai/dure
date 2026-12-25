@@ -107,9 +107,24 @@ describe("the account on a Work row (#3901)", () => {
 		};
 	}
 	const account = (key: string) => named(key).querySelector<HTMLElement>("[data-slot='work-row-account']");
+	/** Whether the row draws its account in the accent of what waits for the person. */
+	const accented = (key: string) => {
+		const label = account(key)?.firstElementChild;
+		const classes = label?.className.split(/\s+/) ?? [];
+		expect(classes.includes("text-status-warn")).toBe(!classes.includes("text-muted-foreground"));
+		return classes.includes("text-status-warn");
+	};
+	const queued = (patch: object = {}) => ({
+		runtimeBinding: managedBindingFixture(),
+		pendingCredentialSwitch: {
+			targetCredentialId: "acc-spare",
+			sourceCredentialId: "claude-work",
+			...patch,
+		} as Agent["pendingCredentialSwitch"],
+	});
 	const RESET = Date.now() + 3_600_000;
 
-	it("names no account by default: the name, the time and the newest words only", () => {
+	it("names no account by default", () => {
 		listed.rows = [onWork("review", "working"), onWork("rests", "waiting"), onWork("failed", "error")];
 		render(<WorkConversationList />);
 		for (const key of ["review", "rests", "failed"]) {
@@ -119,14 +134,16 @@ describe("the account on a Work row (#3901)", () => {
 		}
 	});
 
-	it("names it by its label at its usage limit, stopped there or waiting for the reset", () => {
+	it("names it by its label at its usage limit: in the accent when the limit stopped it, quietly while it waits for the reset", () => {
 		listed.rows = [onWork("stopped", "error"), onWork("waits", "error")];
 		useAgentAttention.setState({ recoveryLimits: { stopped: RESET }, recoveryWaits: { waits: RESET } });
 		render(<WorkConversationList />);
 		expect(account("stopped")?.textContent).toBe("Work");
 		expect(named("stopped").textContent).toContain(`Work · ${agentRecoveryText({ limitResetsAtMs: RESET })}`);
+		expect(accented("stopped")).toBe(true);
 		expect(account("waits")?.textContent).toBe("Work");
 		expect(named("waits").textContent).toContain(`Work · ${agentRecoveryText({ continuesAtMs: RESET })}`);
+		expect(accented("waits")).toBe(false);
 	});
 
 	it("names it by its label when it is signed out", () => {
@@ -136,33 +153,46 @@ describe("the account on a Work row (#3901)", () => {
 		for (const key of ["out", "left"]) {
 			expect(account(key)?.textContent).toBe("Work");
 			expect(named(key).textContent).toContain(`Work · ${t("agents.status.signedOut")}`);
+			expect(accented(key)).toBe(true);
 		}
 	});
 
 	it("names the account a pending switch moves it to, and its own while recovery moves it", () => {
-		const queued = { targetCredentialId: "acc-spare", sourceCredentialId: "claude-work" } as Agent["pendingCredentialSwitch"];
-		listed.rows = [
-			onWork("queued", "working", { runtimeBinding: managedBindingFixture(), pendingCredentialSwitch: queued }),
-			onWork("moving", "connecting"),
-		];
+		listed.rows = [onWork("queued", "working", queued()), onWork("moving", "connecting")];
 		useAgentAttention.setState({ switchingAccount: { moving: true } });
 		render(<WorkConversationList />);
 		expect(account("queued")?.textContent).toBe(t("agents.account.switchTarget", { name: "Spare" }));
 		expect(named("queued").textContent).toContain(t("agents.account.switchAfterTurn", { name: "Spare" }));
 		expect(account("moving")?.textContent).toBe("Work");
 		expect(named("moving").textContent).toContain(`Work · ${t("agents.row.switchingAccount")}`);
+		// Both go on by themselves.
+		expect(accented("queued")).toBe(false);
+		expect(accented("moving")).toBe(false);
 	});
 
-	it("names a login nobody named as its account control does, never by its folder or bare ID", () => {
+	it("names the account a failed switch left it on, in the accent, never that the switch still waits", () => {
+		listed.rows = [onWork("stuck", "working", queued({ lastError: "no such login" }))];
+		render(<WorkConversationList />);
+		expect(account("stuck")?.textContent).toBe("Work");
+		expect(named("stuck").textContent).toContain(t("agents.account.scheduleSwitchFailed", { error: "no such login" }));
+		expect(named("stuck").textContent).not.toContain(t("agents.account.switchAfterTurn", { name: "Spare" }));
+		expect(accented("stuck")).toBe(true);
+	});
+
+	it("names a login no account lists by what its registration says, its provider's own as Default, and none it can't name", () => {
 		listed.rows = [
 			onWork("unlisted", "signedOut", { credentialId: "claude-team" }),
 			onWork("opaque", "signedOut", { credentialId: "0f3a9c" }),
-			onWork("own", "signedOut", { credentialId: undefined }),
+			onWork("own", "signedOut", { credentialId: undefined, executionProfile: { kind: "provider_default" } }),
+			onWork("unknown", "signedOut", { credentialId: undefined }),
 		];
 		render(<WorkConversationList />);
+		// Never the bare ID.
 		expect(account("unlisted")?.textContent).toBe("team");
 		expect(account("opaque")?.textContent).toBe(t("agents.account.unnamedLogin"));
 		expect(account("own")?.textContent).toBe(t("common.default"));
+		// Unknown is not the default: its hover card names none either.
+		expect(account("unknown")).toBeNull();
 	});
 
 	// jsdom lays nothing out, so this pins the rule the layout follows; the

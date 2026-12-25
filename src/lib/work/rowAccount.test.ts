@@ -1,50 +1,135 @@
 import { describe, expect, it } from "vitest";
-import { rowAccountNeed } from "@/lib/work/rowAccount";
+import type { AgentRecoveryNote } from "@/lib/agents/agentRowModel";
+import { t } from "@/lib/i18n";
+import { agentAccountLabel, rowAccount } from "@/lib/work/rowAccount";
 
 const RESET = 1_800_000_000_000;
+const LABELS: Record<string, string> = { "acc-work": "Work", "acc-spare": "Spare" };
+/** The recovery note in a word, so a test reads which note was worded. */
+const recoveryText = (note: AgentRecoveryNote) =>
+	note.switchingAccount
+		? "moving"
+		: note.limitResetsAtMs !== undefined
+			? "stopped"
+			: note.continuesAtMs !== undefined
+				? note.heldReason
+					? `kept on ${note.heldAccount}`
+					: "waits"
+				: undefined;
+const named = (facts: Partial<Parameters<typeof rowAccount>[0]>) =>
+	rowAccount({
+		recovery: {},
+		current: "Work",
+		label: (id) => LABELS[id] ?? id,
+		recoveryText,
+		...facts,
+	});
 
-describe("rowAccountNeed (#3901)", () => {
+describe("agentAccountLabel", () => {
+	const label = (id: string) => LABELS[id] ?? id;
+
+	it("names the login an agent runs on by its label, and its provider's own as Default", () => {
+		expect(agentAccountLabel({ credentialId: "acc-work" }, label)).toBe("Work");
+		expect(
+			agentAccountLabel({ executionProfile: { kind: "provider_default" } }, label),
+		).toBe(t("common.default"));
+	});
+
+	it("names none for an agent that recorded neither: unknown is not the default", () => {
+		expect(agentAccountLabel({}, label)).toBeUndefined();
+	});
+});
+
+describe("rowAccount (#3901)", () => {
 	it("names no account by default, whatever the agent does", () => {
 		for (const state of ["working", "waiting", "input", "blocked", "error", "exited", undefined] as const) {
-			expect(rowAccountNeed({ state, recovery: {} })).toBeUndefined();
+			expect(named({ state })).toBeUndefined();
 		}
 	});
 
-	it("names it at its usage limit: stopped there, or waiting for the reset", () => {
-		const stopped = { limitResetsAtMs: RESET };
-		expect(rowAccountNeed({ state: "error", recovery: stopped })).toEqual({ kind: "limit", note: stopped });
-		const waits = { continuesAtMs: RESET };
-		expect(rowAccountNeed({ state: "error", recovery: waits })).toEqual({ kind: "limit", note: waits });
-		// A limit that stopped it once says nothing after the agent went on,
-		// and one it waited on says nothing once it works again.
-		expect(rowAccountNeed({ state: "waiting", recovery: stopped })).toBeUndefined();
-		expect(rowAccountNeed({ state: "working", recovery: waits })).toBeUndefined();
+	it("names it at its usage limit: stopped there for the person, or waiting for the reset by itself", () => {
+		expect(named({ state: "error", recovery: { limitResetsAtMs: RESET } })).toEqual({
+			text: "Work",
+			why: "Work · stopped",
+			acts: true,
+		});
+		expect(named({ state: "error", recovery: { continuesAtMs: RESET } })).toEqual({
+			text: "Work",
+			why: "Work · waits",
+			acts: false,
+		});
+		// A wait kept on its account says which in its own words.
+		expect(
+			named({ state: "error", recovery: { continuesAtMs: RESET, heldReason: "pinned" } }),
+		).toEqual({ text: "Work", why: "kept on Work", acts: false });
+		// A limit that stopped it says nothing after the agent went on, and one
+		// it waited on says nothing once it works again.
+		expect(named({ state: "waiting", recovery: { limitResetsAtMs: RESET } })).toBeUndefined();
+		expect(named({ state: "working", recovery: { continuesAtMs: RESET } })).toBeUndefined();
 	});
 
 	it("names it when it is signed out, also for a provider that exited at its sign-in screen", () => {
-		expect(rowAccountNeed({ state: "signedOut", recovery: {} })).toEqual({ kind: "signed_out" });
-		expect(rowAccountNeed({ state: "exited", signInExit: true, recovery: {} })).toEqual({ kind: "signed_out" });
+		const signedOut = {
+			text: "Work",
+			why: `Work · ${t("agents.status.signedOut")}`,
+			acts: true,
+		};
+		expect(named({ state: "signedOut" })).toEqual(signedOut);
+		expect(named({ state: "exited", signInExit: true })).toEqual(signedOut);
 	});
 
-	it("names where a pending switch goes: the queued one's target, or that recovery is moving it", () => {
+	it("names where a queued switch goes, in its account control's words", () => {
 		expect(
-			rowAccountNeed({ state: "working", recovery: {}, queuedSwitch: { targetCredentialId: "acc-spare" } }),
-		).toEqual({ kind: "switch", target: "acc-spare" });
+			named({ state: "working", queuedSwitch: { targetCredentialId: "acc-spare" } }),
+		).toEqual({
+			text: t("agents.account.switchTarget", { name: "Spare" }),
+			why: t("agents.account.switchAfterTurn", { name: "Spare" }),
+			acts: false,
+		});
 		// Back to the provider's own login is a target too.
 		expect(
-			rowAccountNeed({ state: "working", recovery: {}, queuedSwitch: { targetCredentialId: null } }),
-		).toEqual({ kind: "switch", target: null });
-		const moving = { switchingAccount: true as const };
-		expect(rowAccountNeed({ state: "connecting", recovery: moving })).toEqual({ kind: "switch", note: moving });
+			named({ state: "working", queuedSwitch: { targetCredentialId: null } })?.text,
+		).toBe(t("agents.account.switchTarget", { name: t("common.default") }));
+	});
+
+	it("names the account a failed switch left it on, never that the switch still waits", () => {
+		const failed = named({
+			state: "working",
+			queuedSwitch: { targetCredentialId: "acc-spare", lastError: "no such login" },
+		});
+		expect(failed).toEqual({
+			text: "Work",
+			why: t("agents.account.scheduleSwitchFailed", { error: "no such login" }),
+			acts: true,
+		});
+		expect(failed?.why).not.toBe(t("agents.account.switchAfterTurn", { name: "Spare" }));
+	});
+
+	it("names its own account while recovery moves it to another", () => {
+		expect(named({ state: "connecting", recovery: { switchingAccount: true } })).toEqual({
+			text: "Work",
+			why: "Work · moving",
+			acts: false,
+		});
 	});
 
 	it("says where the agent goes before what is wrong with the account it leaves", () => {
 		expect(
-			rowAccountNeed({
+			named({
 				state: "signedOut",
 				recovery: { limitResetsAtMs: RESET },
 				queuedSwitch: { targetCredentialId: "acc-spare" },
-			}),
-		).toEqual({ kind: "switch", target: "acc-spare" });
+			})?.text,
+		).toBe(t("agents.account.switchTarget", { name: "Spare" }));
+	});
+
+	it("names none for an agent whose login is unknown, but still where its switch goes", () => {
+		expect(named({ state: "signedOut", current: undefined })).toBeUndefined();
+		expect(
+			named({ state: "error", current: undefined, recovery: { limitResetsAtMs: RESET } }),
+		).toBeUndefined();
+		expect(
+			named({ current: undefined, queuedSwitch: { targetCredentialId: "acc-spare" } })?.text,
+		).toBe(t("agents.account.switchTarget", { name: "Spare" }));
 	});
 });

@@ -57,19 +57,6 @@ export function knownBackendLogins(profileId: string, provider: Provider) {
 	return useEntries.getState()[entryKey({ profileId, provider })]?.registry;
 }
 
-/** The same last read for a surface that follows it and starts none: a
- * list row, a hover card. Nothing without a profile and provider. */
-export function useKnownBackendLogins(
-	profileId: string | undefined,
-	provider: Provider | undefined,
-): BackendLoginRegistry | undefined {
-	return useEntries((entries) =>
-		profileId && provider
-			? entries[entryKey({ profileId, provider })]?.registry
-			: undefined,
-	);
-}
-
 const EMPTY: Entry = { loading: false, failed: false, observing: false };
 
 function patch(key: string, next: Partial<Entry>) {
@@ -129,11 +116,11 @@ export interface BackendLogins {
 /**
  * The registry of the backend `profileId` for `provider`, read once it is
  * named and again each time `open` turns on, observed when `observe`.
- * Nothing is read without a profile.
+ * Nothing is read without a profile and a provider.
  */
 export function useBackendLogins(
 	profileId: string | undefined,
-	provider: Provider,
+	provider: Provider | undefined,
 	{
 		routeAuthority,
 		open,
@@ -144,7 +131,10 @@ export function useBackendLogins(
 		observe: boolean;
 	},
 ): BackendLogins {
-	const place = profileId ? { profileId, provider, routeAuthority } : undefined;
+	const place =
+		profileId && provider
+			? { profileId, provider, routeAuthority }
+			: undefined;
 	const key = place && entryKey(place);
 	const entry = useEntries((entries) => (key ? entries[key] : undefined));
 	useEffect(() => {

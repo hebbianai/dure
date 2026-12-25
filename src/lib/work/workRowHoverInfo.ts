@@ -4,12 +4,12 @@
 
 import { agentTargetBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
-import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { humanizeModelId } from "@/lib/agents/providerModels";
 import { t } from "@/lib/i18n";
 import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/ipc/dureAgentRuntime";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { cloudProvider } from "@/lib/work/cloudPlace";
+import { agentAccountLabel } from "@/lib/work/rowAccount";
 import { type Agent, PROVIDERS, type Project, type Provider } from "@/types";
 
 export type WorkRowHoverEnvironmentKind = "local" | "server" | "cloud";
@@ -159,13 +159,7 @@ export function resolveWorkRowHoverInfo({
 			: undefined;
 	const model = rawModel ? humanizeModelId(rawModel) : undefined;
 
-	const reference = agentCredentialReferenceId(agent);
-	const account =
-		reference !== undefined
-			? accountLabel?.(reference)
-			: agent.executionProfile?.kind === "provider_default"
-				? t("common.default")
-				: undefined;
+	const account = accountLabel && agentAccountLabel(agent, accountLabel);
 
 	return {
 		title,
