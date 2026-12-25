@@ -117,6 +117,17 @@ pub fn write_local(path: &str, content: &str) -> Result<u64, String> {
 /// Saves bytes over the local file at `path` the way `write_local` saves
 /// text: whole or not at all, keeping an existing file's permissions.
 pub fn write_local_bytes(path: &str, bytes: &[u8]) -> Result<u64, String> {
+    write_local_bytes_prepared(path, bytes, |_| ())
+}
+
+/// [`write_local_bytes`], giving `prepare` the written file before it takes
+/// its place at `path`, and before it takes the permissions of a file it
+/// replaces, which may allow no change to it.
+pub fn write_local_bytes_prepared(
+    path: &str,
+    bytes: &[u8],
+    prepare: impl FnOnce(&std::path::Path),
+) -> Result<u64, String> {
     use std::io::Write;
     let p = std::path::Path::new(path);
     if p.is_dir() {
@@ -142,6 +153,7 @@ pub fn write_local_bytes(path: &str, bytes: &[u8]) -> Result<u64, String> {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
+    prepare(&tmp);
 
     // 원본 권한 유지 (신규 파일이면 기본 권한 그대로).
     if let Ok(meta) = std::fs::metadata(p) {
