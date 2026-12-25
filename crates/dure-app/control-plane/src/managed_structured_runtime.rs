@@ -1117,7 +1117,10 @@ where
         }
         // Validate a Codex account switch's target login before stopping the
         // running Chat, so switching to a signed-out login retains the source
-        // instead of parking the agent in repair_required (#2816).
+        // instead of parking the agent in repair_required (#2816). What
+        // Codex says of that login is said to be that login's: the Chat's own
+        // fails with the same codes when the stop below needs it (#2662). A
+        // folder or record that can't be read says so in its own code.
         if transition.intent.target_interaction_profile
             == dure_app::AgentInteractionProfileV1::StructuredProtocol
             && transition.intent.target_provider_id() == &binding.provider_id
@@ -1131,13 +1134,13 @@ where
                     AccountLookup::Registered,
                 )
                 .await
-                .map_err(Error::retaining_source)?;
+                .map_err(|error| error.retaining_source())?;
             self.probe_login(
                 target,
                 crate::codex_structured_connection::SWITCH_LOGIN_PROBE,
             )
             .await
-            .map_err(Error::retaining_source)?;
+            .map_err(|error| error.of_target_login().retaining_source())?;
         }
         let mut target_binding = binding.clone();
         target_binding.runtime = transition_runtime(transition);

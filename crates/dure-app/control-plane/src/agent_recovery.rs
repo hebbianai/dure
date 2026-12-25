@@ -476,6 +476,13 @@ fn failure_every_account_meets(transition: &AgentRuntimeTransitionRecordV1) -> O
     }
 }
 
+/// Whether a stop kept the source for the login the switch goes to, which
+/// the provider says can't be used where the conversation runs (#2662).
+fn kept_for_target_login(transition: &AgentRuntimeTransitionRecordV1) -> bool {
+    transition.state == AgentRuntimeTransitionStateV1::SourceRetained
+        && transition.retained_login == Some(dure_app::AgentRuntimeRetainedLoginV1::Target)
+}
+
 /// Whether an apply refused before admission because the target's login
 /// itself is unavailable or changed since it was chosen.
 fn login_refused_before_admission(code: &str) -> bool {
@@ -894,7 +901,7 @@ async fn advance_locked(
             }
             // The stop kept the source, read again after its journal was
             // written but before this attempt stopped: why, from the journal,
-            // as the first pass records it from the stop's refusal (#2662).
+            // as the first pass acts on the stop's refusal (#2662).
             Some(AgentRuntimeTransitionStateV1::SourceRetained) => {
                 let code = transition
                     .as_ref()
@@ -902,6 +909,10 @@ async fn advance_locked(
                     .unwrap_or_else(|| {
                         crate::agent_runtime_stop_boundary::SOURCE_RETAINED_CODE.to_owned()
                     });
+                if transition.as_ref().is_some_and(kept_for_target_login) {
+                    record = set_aside_target(state, &record, &code).await?;
+                    continue;
+                }
                 return stop(state, &record, AgentRecoveryStopV1::Failed { code }).await;
             }
             Some(AgentRuntimeTransitionStateV1::Superseded) => {
@@ -986,12 +997,22 @@ async fn advance_locked(
             .agent_runtime_transition(&operation_id)
             .await
             .map_err(|_| "agent_recovery_store_failed")?;
+        let target_kept = transition.as_ref().is_some_and(kept_for_target_login);
         match transition.map(|transition| transition.state) {
             // The target failed after the source stopped: the next pass
             // reads why from its journal, as a replay does.
             Some(AgentRuntimeTransitionStateV1::RepairRequired) => continue,
             None if login_refused_before_admission(&error.code) => {
                 record = set_aside_target(state, &record, &error.code).await?;
+                continue;
+            }
+            // The login it switches to kept the source, so another account
+            // may still take the conversation (#2662).
+            Some(AgentRuntimeTransitionStateV1::SourceRetained) if target_kept => {
+                let code = crate::agent_runtime_stop_boundary::retained_reason(&error)
+                    .unwrap_or(&error.code)
+                    .to_owned();
+                record = set_aside_target(state, &record, &code).await?;
                 continue;
             }
             // Any other refusal, such as the source's, is not the

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::agent_runtime_projection::AgentRuntimeSourceSnapshotV1;
-use crate::agent_runtime_stop_boundary::{SourceStopFailure, source_retained};
+use crate::agent_runtime_stop_boundary::{RetainedReason, SourceStopFailure, kept_source};
 use crate::hmux_session_inspection::{
     AgentBusyReason, HmuxSessionInspection, HmuxSessionInspectionFailure,
 };
@@ -256,8 +256,9 @@ pub(super) enum TransitionDriveOutcome {
     Committed(Box<AgentRuntimeTransitionApplyReceiptV1>),
     Deferred,
     /// The stop kept the source as it was; when it said why, the reason a
-    /// client explains (a busy source's reason, or the stop's own code).
-    SourceRetained(Option<String>),
+    /// client explains (a busy source's reason, or the stop's own code), and
+    /// the login it is about when that isn't the Agent's own.
+    SourceRetained(RetainedReason),
     RepairRequired,
     Superseded,
 }
@@ -382,7 +383,7 @@ fn drive_outcome(
         TransitionDriveOutcome::Deferred => Err(super::BackendDispatchError::terminal(
             "agent_runtime_target_deferred",
         )),
-        TransitionDriveOutcome::SourceRetained(reason) => Err(source_retained(reason)),
+        TransitionDriveOutcome::SourceRetained(reason) => Err(kept_source(reason)),
         TransitionDriveOutcome::RepairRequired => Err(repair_required_error()),
         TransitionDriveOutcome::Superseded => Err(superseded_error()),
     }
@@ -427,7 +428,7 @@ async fn observe_replayed_repair(
             super::BackendDispatchError::terminal("agent_runtime_repair_in_progress"),
         ),
         AgentRuntimeTransitionStateV1::SourceRetained => {
-            Err(source_retained(transition.retained_reason.clone()))
+            Err(kept_source(RetainedReason::of(&transition)))
         }
     }
 }
@@ -723,7 +724,10 @@ fn structured_stop_failure(
             .to_owned(),
         _ => error.code,
     };
-    SourceStopFailure::SourceRetained(Some(reason))
+    match error.login {
+        Some(login) => SourceStopFailure::SourceRetainedFor { reason, login },
+        None => SourceStopFailure::SourceRetained(Some(reason)),
+    }
 }
 
 async fn start_target(
@@ -755,8 +759,8 @@ async fn start_structured_target(
     let launch = transition.intent.effective_launch_selection();
     project_move::preflight(state, &transition.intent)
         .await
-        .map_err(|code| {
-            TargetStartFailure::repair(AgentRuntimeTargetFailureKindV1::TargetInvalid, code)
+        .map_err(|refused| {
+            TargetStartFailure::repair(AgentRuntimeTargetFailureKindV1::TargetInvalid, refused.code)
         })?;
     if transition.intent.workspace_move.is_none() {
         // A chat agent a schedule started may have lost its checkout while it
@@ -1472,6 +1476,26 @@ mod tests {
         assert!(matches!(
             failure,
             SourceStopFailure::SourceRetained(Some(reason)) if reason == "provider_runtime_conflict"
+        ));
+    }
+
+    /// A stop kept for the login a switch goes to keeps that login beside its
+    /// code (#2662).
+    #[test]
+    fn a_structured_stop_kept_for_the_target_login_names_that_login() {
+        let failure = structured_stop_failure(
+            crate::codex_structured_connection::signed_out()
+                .of_target_login()
+                .retaining_source(),
+            None,
+        );
+
+        assert!(matches!(
+            failure,
+            SourceStopFailure::SourceRetainedFor {
+                reason,
+                login: dure_app::AgentRuntimeRetainedLoginV1::Target,
+            } if reason == "codex_app_server_credential_unavailable"
         ));
     }
 

@@ -30,6 +30,20 @@ import {
 	parseAgentChatDraftMoveRequest,
 } from "./agentChatDraftMoveRequest";
 
+/** How long a move waits for a window it has just opened: to load its page and
+ * show its Space, then for every window to say which panes it shows, then for
+ * the new one to answer once more. Open windows get five seconds and one
+ * question of half a second; on a busy machine a new one needs longer, and the
+ * move failed with its pane left where it was and an empty window beside it
+ * (#3635). */
+const NEW_WINDOW_WAIT_MS = 30_000;
+
+/** What is left of that limit. A question gets half a second at the least, as
+ * for an open window. */
+function leftUntil(deadline: number) {
+	return Math.max(500, deadline - Date.now());
+}
+
 /** Called inside the existing pane move queue. The destination stores an inert
  * copy before the synchronous layout commit; source bytes survive until its
  * exact committed receipt. There is no automatic mutation retry. */
@@ -53,10 +67,17 @@ export async function withAgentChatDraftMoves(
 		return agent ? [{ item, target: prepareAgentChatDraftTarget(agent) }] : [];
 	});
 	if (!targets.length) return commit([]);
-	const destination = options.newWindowLabel
+	const opened = options.newWindowLabel
+		? {
+				windowLabel: options.newWindowLabel,
+				deadline: Date.now() + NEW_WINDOW_WAIT_MS,
+			}
+		: undefined;
+	const destination = opened
 		? await waitForMountedWorkspaceWindow(
 				targetDesktopId,
-				options.newWindowLabel,
+				opened.windowLabel,
+				NEW_WINDOW_WAIT_MS,
 			)
 		: options.destination
 			? await resolveMountedWorkspaceWindow(
@@ -92,7 +113,15 @@ export async function withAgentChatDraftMoves(
 	let commitAttempted = false;
 	try {
 		for (const { item, target } of targets) {
-			const source = await resolveMountedPaneWindow(item.panelId);
+			// Every window answers this one. After a window was opened they get what
+			// is left of its limit: it is busy right after it loads, and another
+			// window may itself still be loading.
+			const source = await resolveMountedPaneWindow(
+				item.panelId,
+				undefined,
+				undefined,
+				opened && leftUntil(opened.deadline),
+			);
 			if (
 				source.windowLabel !== getCurrentWebviewWindow().label ||
 				source.desktopId !== item.fromDesktopId
@@ -100,6 +129,20 @@ export async function withAgentChatDraftMoves(
 				throw new Error(
 					"The draft must be moved by the window containing its source pane.",
 				);
+			// The new window is read again last: closed while the others were
+			// asked, it would be sent a draft that nobody answers for minutes.
+			if (opened) {
+				const still = await waitForMountedWorkspaceWindow(
+					targetDesktopId,
+					opened.windowLabel,
+					leftUntil(opened.deadline),
+				);
+				if (
+					still.dockviewId !== destination.dockviewId ||
+					still.windowGeneration !== destination.windowGeneration
+				)
+					throw new Error("The draft destination changed before transfer.");
+			}
 			const expected = useStore.getState().chatDrafts[target.identity.agentId];
 			const request = parseAgentChatDraftMoveRequest({
 				step: "stage",

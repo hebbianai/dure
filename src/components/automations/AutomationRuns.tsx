@@ -10,7 +10,9 @@ import {
 	type ScheduleOccurrence,
 	saysWhyNotStarted,
 	scheduleErrorMessage,
+	withoutReport,
 } from "@/lib/automations/scheduleContract";
+import { type TurnedOff, turnsOff } from "@/lib/automations/scheduleNotes";
 import { t } from "@/lib/i18n";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import type { ScheduleClient } from "@/lib/ipc/dureSchedule";
@@ -21,11 +23,20 @@ export function AutomationRuns({
 	authority,
 	scheduleId,
 	initialSelection,
+	agentGoneStep,
+	turnedOff,
 }: {
 	client: ScheduleClient;
 	authority: DureBackendRouteAuthorityV1;
 	scheduleId: string;
 	initialSelection?: string;
+	/** What the person does next, while the schedule is off because its
+	 * agent was ended or removed: said under the run that turned it off. */
+	agentGoneStep?: string;
+	/** What turned the schedule off, where one of its runs did. Runs opens on
+	 * that run: later ones, such as the prompts merged into one that still
+	 * waited, are listed above it. */
+	turnedOff?: TurnedOff;
 }) {
 	const [runs, setRuns] = useState<ScheduleOccurrence[]>([]);
 	const [selected, setSelected] = useState(initialSelection);
@@ -38,7 +49,11 @@ export function AutomationRuns({
 		setReport(undefined);
 		return observeRunHistory({
 			list: () => client.occurrences(scheduleId, authority),
-			select: (runs) => selected ?? runs[0]?.idempotencyKey,
+			select: (runs) =>
+				selected ??
+				(turnedOff && runs.find((run) => turnsOff(run) === turnedOff))
+					?.idempotencyKey ??
+				runs[0]?.idempotencyKey,
 			inspect: (key) => client.inspect(key, authority),
 			onList: setRuns,
 			onResult: (_runs, next) => {
@@ -48,7 +63,15 @@ export function AutomationRuns({
 			onError: (reason) => setError(scheduleErrorMessage(reason)),
 			onLoading: setLoading,
 		});
-	}, [client, authority, scheduleId, selected, refresh]);
+	}, [client, authority, scheduleId, selected, turnedOff, refresh]);
+	const missing =
+		report?.resultMarkdown === null
+			? withoutReport(report.occurrence)
+			: undefined;
+	const step =
+		report && turnsOff(report.occurrence) === "agent_gone"
+			? agentGoneStep
+			: undefined;
 	return (
 		<section
 			className="grid min-h-[340px] min-w-0 gap-0 md:grid-cols-[230px_minmax(0,1fr)]"
@@ -123,14 +146,13 @@ export function AutomationRuns({
 						{report.occurrence.errorCode && !saysWhyNotStarted(report.occurrence) && (
 							<Alert>{report.occurrence.errorCode}</Alert>
 						)}
-						{report.resultMarkdown !== null ? (
+						{report.resultMarkdown !== null && (
 							<SafeMarkdown markdown={report.resultMarkdown} />
-						) : (
-							report.occurrence.launchState !== "failed" && (
-								<p className="text-xs leading-6 text-muted-foreground">
-									{t("automations.noReport")}
-								</p>
-							)
+						)}
+						{(missing ?? step) && (
+							<p className="text-xs leading-6 text-muted-foreground">
+								{missing ?? step}
+							</p>
 						)}
 						{(report.occurrence.run || report.occurrence.runtime?.session) && (
 							<dl className="grid min-w-0 gap-1 border-t border-border pt-3 text-[11px] text-muted-foreground">

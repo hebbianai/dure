@@ -185,25 +185,31 @@ export async function resolveMountedWorkspaceWindow(
 }
 
 /** Await observable frontend readiness before any transfer mutation. Repeated
- * samples are reads; an unanswered/new native window never authorizes a move. */
+ * samples are reads; an unanswered/new native window never authorizes a move.
+ * `waitMs` is how long the caller lets an open window take; the wait ends at
+ * once when the window is gone. */
 export async function waitForMountedWorkspaceWindow(
 	desktopId: string,
 	windowLabel: string,
+	waitMs = 5_000,
+	transport: WorkspaceWindowCollector = collector,
 ): Promise<MountedWorkspaceWindow> {
-	const deadline = Date.now() + 5_000;
+	const deadline = Date.now() + waitMs;
 	for (;;) {
 		try {
 			return await resolveMountedWorkspaceWindow(
 				desktopId,
 				windowLabel,
-				collector,
+				transport,
 				Math.min(500, Math.max(1, deadline - Date.now())),
 			);
 		} catch (error) {
 			if (
 				!(error instanceof PaneCommandError) ||
 				error.code !== "pane_not_found" ||
-				Date.now() >= deadline
+				Date.now() >= deadline ||
+				// A window closed while it loaded will not report.
+				!(await transport.listWindowLabels()).includes(windowLabel)
 			)
 				throw error;
 		}
