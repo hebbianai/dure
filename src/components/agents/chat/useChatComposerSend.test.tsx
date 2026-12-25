@@ -385,7 +385,6 @@ describe("useChatComposerSend refusals", () => {
 			},
 		],
 		["the runtime is being replaced", () => ({ replacing: true })],
-		["the provider has exited", () => ({ session: exitedSession() })],
 	];
 	it.each(refused)("sends nothing and keeps the draft while %s", async (_name, options) => {
 		const mounted = mount(options());
@@ -584,10 +583,6 @@ describe("useChatComposerSend refusals", () => {
 			(session) => ({ session: { ...session, phase: "connecting" } }),
 		],
 		[
-			"its provider exited",
-			(session) => ({ session: { ...exitedSession(), send: session.send } }),
-		],
-		[
 			"the draft was changed",
 			() => {
 				writeDraft("look at that", [PICTURE]);
@@ -626,6 +621,86 @@ describe("useChatComposerSend refusals", () => {
 });
 
 describe("useChatComposerSend after the provider exited", () => {
+	it("sends all the same, for the backend to start the Chat", async () => {
+		const mounted = mount({ session: exitedSession() });
+		writeDraft("hello");
+		expect(await submit(mounted)).toBe("sent");
+		expect(mounted.session.send).toHaveBeenCalledOnce();
+		expect(mounted.send.draft).toBe("");
+		expect(mounted.send.exitedSendRefused).toBe(false);
+	});
+
+	const refused = new DureBackendRequestError(
+		"agent_conversation_runtime_unavailable",
+		"agent_conversation_runtime_unavailable",
+		{ kind: "operation", disposition: "terminal" },
+	);
+
+	it("puts a refused message before what was typed since, and says when no draft can take it", async () => {
+		const session = exitedSession();
+		let refuse!: () => unknown;
+		session.send = vi.fn(
+			(input, restore) =>
+				new Promise<void>((_, reject) => {
+					refuse = () => {
+						const taken = restore?.(input, refused);
+						reject(refused);
+						return taken;
+					};
+				}),
+		);
+		const mounted = mount({ session });
+		writeDraft("hello");
+		const first = await startSubmit(mounted);
+		await vi.waitFor(() => expect(session.send).toHaveBeenCalledOnce());
+		await act(async () => {
+			mounted.send.setDraft("and more");
+		});
+		await act(async () => {
+			expect(refuse()).toBe(true);
+			expect(await first.over).toBe("failed");
+		});
+		expect(mounted.send.draft).toBe("hello\nand more");
+
+		const second = await startSubmit(mounted);
+		await vi.waitFor(() => expect(session.send).toHaveBeenCalledTimes(2));
+		cleanup();
+		expect(refuse()).toBe(false);
+		expect(await second.over).toBe("unconfirmed");
+	});
+
+	it("keeps the draft where the backend refuses, for that runtime alone, and asks again on the next send", async () => {
+		const session = exitedSession();
+		session.send = vi.fn(async (input, restore) => {
+			restore?.(input, refused);
+			throw refused;
+		});
+		const mounted = mount({ session });
+		writeDraft("hello");
+		expect(await submit(mounted)).toBe("failed");
+		expect(mounted.send.draft).toBe("hello");
+		mounted.rerender({
+			session: {
+				...session,
+				inputRefusedFor: session.page!.binding.runtime,
+			},
+		});
+		expect(mounted.send.exitedSendRefused).toBe(true);
+		expect(mounted.send.attachmentError).toBeNull();
+		expect(mounted.send.gate.send).toEqual({ kind: "ready" });
+
+		expect(await submit(mounted)).toBe("failed");
+		expect(session.send).toHaveBeenCalledTimes(2);
+
+		// It ran again meanwhile and ended anew: nothing was refused since.
+		const later = exitedSession();
+		later.page!.binding.runtime.providerEpoch = "later";
+		mounted.rerender({
+			session: { ...later, inputRefusedFor: session.page!.binding.runtime },
+		});
+		expect(mounted.send.exitedSendRefused).toBe(false);
+	});
+
 	it("returns a send left unconfirmed to the draft, once for that exit", async () => {
 		const session = exitedSession();
 		session.retryTurnAvailable = true;

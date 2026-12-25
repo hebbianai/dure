@@ -20,6 +20,8 @@ import {
 	type AgentChatSubmission,
 	agentChatSubmissionKey,
 } from "./agentChatSubmission";
+import { START_NOTE_MS } from "./agentChatSubmissionController";
+import { agentChatSubmissionStore } from "./agentChatSubmissionStore";
 
 const storedSubmissions = vi.hoisted(
 	() => new Map<string, AgentChatSubmission>(),
@@ -784,71 +786,6 @@ describe("AgentChatSessionController", () => {
 			reopened.stop();
 		},
 	);
-
-	it("refuses input while its provider has exited and accepts it again after a ready", async () => {
-		// Issue #807: the transcript shows "Session ended · exit 143", yet a
-		// send went to the dead target and came back as an unconfirmed retry.
-		const initial = read();
-		if (initial.type !== "page") throw new Error("expected page fixture");
-		initial.page.rows = [
-			lifecycleRow(1, "session_ready", null),
-			lifecycleRow(2, "session_exited", '{"code":143,"signal":null}'),
-		];
-		initial.page.finalCursor.sequence = 2;
-		const fixture = client(initial);
-		vi.mocked(fixture.transport.startTurn).mockRejectedValue(
-			terminalProviderFailure(),
-		);
-		const controller = new AgentChatSessionController({
-			agentId: "agent-1",
-			interactionSessionId: "interaction-1",
-			client: fixture.transport,
-		});
-		controller.start();
-		await vi.waitFor(() =>
-			expect(controller.getSnapshot().phase).toBe("ready"),
-		);
-		expect(observedProviderExit(controller.getSnapshot().page)).toEqual({
-			itemId: "lifecycle-2",
-			reason: "exit 143",
-		});
-
-		await expect(controller.send("hello")).rejects.toThrow(
-			"agent_chat_provider_exited",
-		);
-		await expect(controller.queueMessage("later")).rejects.toThrow(
-			"agent_chat_provider_exited",
-		);
-		expect(fixture.transport.startTurn).not.toHaveBeenCalled();
-		expect(fixture.transport.enqueueTurn).not.toHaveBeenCalled();
-		expect(storedSubmissions.size).toBe(0);
-		expect(controller.getSnapshot()).toMatchObject({
-			retryTurnAvailable: false,
-			actionError: undefined,
-		});
-
-		// A relaunched provider reports itself ready on the same timeline.
-		initial.page.rows = [
-			...initial.page.rows,
-			lifecycleRow(3, "session_ready", null),
-		];
-		initial.page.finalCursor.sequence = 3;
-		vi.mocked(fixture.transport.startTurn).mockResolvedValue("accepted");
-		fixture.invalidation()?.({
-			kind: "changed",
-			interactionSessionId: "interaction-1",
-			timelineCursor: { epoch: "timeline-1", sequence: 3 },
-			kinds: ["timeline"],
-		});
-		await vi.waitFor(() =>
-			expect(
-				observedProviderExit(controller.getSnapshot().page),
-			).toBeUndefined(),
-		);
-		await controller.send("hello");
-		expect(fixture.transport.startTurn).toHaveBeenCalledTimes(1);
-		controller.stop();
-	});
 
 	it("does not execute before its durable client intent is stored", async () => {
 		const fixture = client();
@@ -4102,6 +4039,225 @@ describe("input whose backend decides where it goes (deliver_input)", () => {
 			expect(first!.turnId).not.toBe("turn-1");
 			untouched(fixture);
 			expect(controller.getSnapshot().retryTurnAvailable).toBe(false);
+			controller.stop();
+		}
+	});
+
+	/** A conversation whose provider exited. */
+	const ended = () => {
+		const value = read();
+		if (value.type !== "page") throw new Error("expected page fixture");
+		value.page.rows = [
+			lifecycleRow(1, "session_ready", null),
+			lifecycleRow(2, "session_exited", '{"code":143,"signal":null}'),
+		];
+		value.page.finalCursor.sequence = 2;
+		return value;
+	};
+
+	it("asks the backend about input for a conversation whose provider exited, as about any other", async () => {
+		const fixture = client(ended());
+		vi.mocked(fixture.transport.deliverInput).mockResolvedValue("relaunching");
+		const controller = await started(fixture);
+		expect(observedProviderExit(controller.getSnapshot().page)).toEqual({
+			itemId: "lifecycle-2",
+			reason: "exit 143",
+		});
+		const restore = vi.fn();
+		await controller.send("hello", restore);
+		expect(controller.getSnapshot().startingForInput).toBe(true);
+		expect(await controller.deliverFromSender("from an agent")).toBe("queued");
+		expect(asked(fixture)).toMatchObject([
+			{ input: "hello", origin: "person" },
+			{ input: "from an agent", origin: undefined },
+		]);
+		expect(restore).not.toHaveBeenCalled();
+		expect(storedSubmissions.size).toBe(0);
+		untouched(fixture);
+		controller.stop();
+	});
+
+	const refused = () =>
+		new DureBackendRequestError(
+			"agent_conversation_runtime_unavailable",
+			"agent_conversation_runtime_unavailable",
+			{ kind: "operation", disposition: "terminal" },
+		);
+
+	it("keeps refused input whose draft cannot take it, for the next composer to return", async () => {
+		const fixture = client(ended());
+		vi.mocked(fixture.transport.deliverInput).mockRejectedValueOnce(refused());
+		vi.mocked(fixture.transport.inspectInput).mockResolvedValue(null);
+		const controller = await started(fixture);
+		await expect(controller.send("hello", () => false)).rejects.toThrow(
+			"agent_conversation_runtime_unavailable",
+		);
+		expect(storedSubmissions.size).toBe(1);
+		expect(controller.getSnapshot().retryTurnAvailable).toBe(true);
+		await vi.waitFor(() =>
+			expect(controller.getSnapshot()).toMatchObject({
+				phase: "ready",
+				reconnecting: false,
+			}),
+		);
+
+		const restore = vi.fn();
+		await controller.editRetryableTurn(restore, "lifecycle-2");
+		expect(restore).toHaveBeenCalledExactlyOnceWith("hello", expect.anything());
+		expect(storedSubmissions.size).toBe(0);
+		controller.stop();
+	});
+
+	it("does not return refused input again whose record could not be retired", async () => {
+		const fixture = client(ended());
+		vi.mocked(fixture.transport.deliverInput).mockRejectedValueOnce(refused());
+		const controller = await started(fixture);
+		const removal = vi
+			.spyOn(agentChatSubmissionStore, "remove")
+			.mockRejectedValueOnce(new Error("The record could not be removed"));
+		const restore = vi.fn();
+		await expect(controller.send("hello", restore)).rejects.toThrow();
+		expect(removal).toHaveBeenCalledOnce();
+		expect(controller.getSnapshot().retryTurnAvailable).toBe(true);
+		await controller.editRetryableTurn(restore, "lifecycle-2");
+		expect(restore).toHaveBeenCalledOnce();
+		removal.mockRestore();
+		controller.stop();
+	});
+
+	it("says for which runtime input was refused until the next send, also after it reconnects", async () => {
+		const fixture = client(ended());
+		const deliver = vi.mocked(fixture.transport.deliverInput);
+		deliver.mockRejectedValueOnce(refused());
+		const controller = await started(fixture);
+		const { runtime } = controller.getSnapshot().page!.binding;
+		await expect(controller.send("hello", vi.fn())).rejects.toThrow();
+		await vi.waitFor(() =>
+			expect(controller.getSnapshot()).toMatchObject({
+				phase: "ready",
+				reconnecting: false,
+				inputRefusedFor: runtime,
+			}),
+		);
+		deliver.mockResolvedValueOnce("relaunching");
+		await controller.send("hello", vi.fn());
+		expect(controller.getSnapshot().inputRefusedFor).toBeUndefined();
+		// Stopped while it started: the next refusal ends that start.
+		expect(controller.getSnapshot().startingForInput).toBe(true);
+		deliver.mockRejectedValueOnce(refused());
+		await expect(controller.send("again", vi.fn())).rejects.toThrow();
+		expect(controller.getSnapshot().startingForInput).toBe(false);
+		controller.stop();
+	});
+
+	it("stops saying that a start runs when nothing is heard of it for a while", async () => {
+		const fixture = client(ended());
+		vi.mocked(fixture.transport.deliverInput).mockResolvedValue("relaunching");
+		const controller = await started(fixture);
+		vi.useFakeTimers();
+		try {
+			await controller.send("hello", vi.fn());
+			await vi.advanceTimersByTimeAsync(START_NOTE_MS - 1);
+			expect(controller.getSnapshot().startingForInput).toBe(true);
+			await vi.advanceTimersByTimeAsync(1);
+			expect(controller.getSnapshot().startingForInput).toBe(false);
+		} finally {
+			vi.useRealTimers();
+			controller.stop();
+		}
+	});
+
+	it("gives the text back when the backend refuses it with nothing sent, and keeps a refused Retry", async () => {
+		const fixture = client(ended());
+		const deliver = vi.mocked(fixture.transport.deliverInput);
+		deliver.mockRejectedValueOnce(refused());
+		const controller = await started(fixture);
+		const restore = vi.fn();
+		await expect(controller.send("hello", restore)).rejects.toThrow(
+			"agent_conversation_runtime_unavailable",
+		);
+		expect(restore).toHaveBeenCalledExactlyOnceWith("hello", expect.anything());
+		expect(storedSubmissions.size).toBe(0);
+		expect(controller.getSnapshot().retryTurnAvailable).toBe(false);
+		await vi.waitFor(() =>
+			expect(controller.getSnapshot()).toMatchObject({
+				phase: "ready",
+				reconnecting: false,
+			}),
+		);
+
+		// Retry has nowhere to give its text back to.
+		deliver.mockRejectedValueOnce(new Error("response lost"));
+		await expect(controller.send("again", restore)).rejects.toThrow();
+		deliver.mockRejectedValueOnce(refused());
+		await expect(controller.retryTurn()).rejects.toThrow();
+		expect(storedSubmissions.size).toBe(1);
+		expect(controller.getSnapshot().retryTurnAvailable).toBe(true);
+		controller.stop();
+	});
+
+	it("returns a send left unconfirmed to the draft for an exit only when the conversation did not take it", async () => {
+		for (const taken of [true, false]) {
+			const fixture = client(ended());
+			const deliver = vi.mocked(fixture.transport.deliverInput);
+			deliver.mockRejectedValueOnce(new Error("response lost"));
+			const controller = await started(fixture);
+			await expect(controller.send("hello")).rejects.toThrow("response lost");
+			const [request] = deliver.mock.calls[0]!;
+			vi.mocked(fixture.transport.inspectInput).mockResolvedValue(
+				taken
+					? {
+							kind: "queued",
+							intent: request,
+							state: "queued",
+						}
+					: null,
+			);
+			const restore = vi.fn(() => true);
+			await controller.editRetryableTurn(restore, "lifecycle-2");
+			expect(restore).toHaveBeenCalledTimes(taken ? 0 : 1);
+			expect(storedSubmissions.size).toBe(0);
+			expect(controller.getSnapshot()).toMatchObject({
+				retryTurnAvailable: false,
+				actionError: undefined,
+			});
+			controller.stop();
+		}
+	});
+
+	it("does not return a send the conversation keeps for a later runtime, or under its second ID after a refused steer", async () => {
+		for (const requeued of [false, true]) {
+			const fixture = client(ended());
+			const deliver = vi.mocked(fixture.transport.deliverInput);
+			deliver.mockRejectedValueOnce(new Error("response lost"));
+			const controller = await started(fixture);
+			await expect(controller.send("hello")).rejects.toThrow("response lost");
+			const [request] = deliver.mock.calls[0]!;
+			const intent = {
+				...request,
+				runtime: { ...request.runtime, providerEpoch: "later" },
+			};
+			const queuedId = `${request.clientMessageId}-queued`;
+			vi.mocked(fixture.transport.inspectInput).mockImplementation(
+				async ({ clientMessageId }) => {
+					if (!requeued) return { kind: "queued", intent, state: "queued" };
+					if (clientMessageId === queuedId)
+						return {
+							kind: "queued",
+							intent: { ...intent, clientMessageId, turnId: queuedId },
+							state: "queued",
+						};
+					return {
+						kind: "turn",
+						intent: { ...intent, turnId: "running-turn" },
+						state: "failed",
+					};
+				},
+			);
+			const restore = vi.fn();
+			await controller.editRetryableTurn(restore, "lifecycle-2");
+			expect(restore).not.toHaveBeenCalled();
+			expect(storedSubmissions.size).toBe(0);
 			controller.stop();
 		}
 	});

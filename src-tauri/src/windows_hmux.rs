@@ -1918,12 +1918,51 @@ mod tests {
         assert!(serde_json::to_value(unknown).unwrap()["providerStateEnvironment"].is_null());
     }
 
+    /// Runs the ignored test `entry` of this module in a process of its own,
+    /// with a home and an application home under `root`. Ending or creating a
+    /// session opens the application database, which a process opens once,
+    /// where its environment says: without this, in the home of whoever runs
+    /// the tests.
+    fn run_in_a_home_of_its_own(entry: &str, root: &Path) {
+        let entry = format!("windows_hmux::tests::{entry}");
+        // Into a file, not a pipe: the wait is then for the child alone, not
+        // for every process that inherited its output.
+        let said = root.join("said.txt");
+        let output = std::fs::File::create(&said).unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", entry.as_str(), "--ignored", "--nocapture"])
+            .env("DURE_QA_WINDOWS_HMUX_ROOT", root)
+            .env("HOME", root)
+            .env("USERPROFILE", root)
+            .env("DURE_HOME", root.join("application"))
+            .env("HMUX_DISCOVERY_ROOT", root.join("discovery"))
+            .stdout(output.try_clone().unwrap())
+            .stderr(output)
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "{}",
+            std::fs::read_to_string(&said).unwrap_or_default()
+        );
+        assert!(root
+            .join("application/backend/application-state.sqlite3")
+            .is_file());
+    }
+
     #[test]
     fn exact_absent_replay_waits_for_an_in_flight_create() {
         let fixture = tempfile::tempdir().unwrap();
+        run_in_a_home_of_its_own("exact_absent_replay_process", fixture.path());
+    }
+
+    #[test]
+    #[ignore = "child process entry point for the isolated replay test"]
+    fn exact_absent_replay_process() {
+        let root = PathBuf::from(std::env::var_os("DURE_QA_WINDOWS_HMUX_ROOT").unwrap());
         let state = Arc::new(WindowsHmuxState::with_paths(
-            fixture.path().join("unused-runtime.exe"),
-            fixture.path().join("discovery"),
+            root.join("unused-runtime.exe"),
+            root.join("discovery"),
         ));
         let create_operation = state.operations.lock().unwrap();
         let state_for_termination = Arc::clone(&state);
@@ -1961,8 +2000,11 @@ mod tests {
     struct NativeSessionCleanup {
         state: Arc<WindowsHmuxState>,
         observer_ids: Vec<String>,
+        idempotency_key: String,
         session_id: String,
         workspace_id: String,
+        terminal_epoch: String,
+        ended: bool,
     }
 
     impl Drop for NativeSessionCleanup {
@@ -1970,44 +2012,70 @@ mod tests {
             for observer_id in &self.observer_ids {
                 let _ = self.state.detach_structured_terminal(observer_id);
             }
-            let _ = self
-                .state
-                .terminate_standalone(&self.session_id, &self.workspace_id);
+            if self.ended {
+                return;
+            }
+            // The test failed. A shell that is not live yet has no exact end,
+            // so its create is stopped, as the app stops one it could not use.
+            let exact = self.state.terminate_exact(
+                &self.session_id,
+                &self.workspace_id,
+                &self.terminal_epoch,
+                SessionClass::Managed,
+            );
+            if exact.is_err() {
+                let _ = self.state.stop_managed_create_chain_v2(
+                    self.idempotency_key.clone(),
+                    self.session_id.clone(),
+                    self.workspace_id.clone(),
+                );
+            }
         }
     }
 
     #[test]
     fn native_adapter_creates_streams_inputs_resizes_and_reattaches() {
+        let fixture = tempfile::tempdir().unwrap();
+        run_in_a_home_of_its_own("native_adapter_process", fixture.path());
+    }
+
+    /// Its session is the shell the app opens for a local terminal on Windows
+    /// (`hmux_managed_shell_create`), under the identifiers the app gives one.
+    /// The Windows runtime refuses the app's standalone create (#2517).
+    #[test]
+    #[ignore = "child process entry point for the isolated adapter test"]
+    fn native_adapter_process() {
+        let root = PathBuf::from(std::env::var_os("DURE_QA_WINDOWS_HMUX_ROOT").unwrap());
         let runtime = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("binaries/hmux-runtime-x86_64-pc-windows-msvc.exe")
             .canonicalize()
             .expect("Windows release Hmux runtime must be staged before adapter tests");
-        let fixture = tempfile::tempdir().unwrap();
-        let discovery_root = fixture.path().join("discovery");
+        let discovery_root = root.join("discovery");
         let state = Arc::new(WindowsHmuxState::with_paths(runtime, discovery_root));
+        let idempotency_key = "shell_term-adapter".to_string();
         let created = state
-            .create_standalone(WindowsStandaloneCreateRequest {
-                operation_id: None,
-                cwd: fixture
-                    .path()
-                    .canonicalize()
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned(),
+            .create_managed_shell(WindowsManagedShellCreatePayload {
+                idempotency_key: idempotency_key.clone(),
+                session_id: "term-adapter".to_string(),
+                workspace_id: "dure-local-shells-v1".to_string(),
+                cwd: root.canonicalize().unwrap().to_string_lossy().into_owned(),
                 rows: 24,
                 columns: 80,
                 terminal_env: None,
-                command_line: None,
                 terminal_default_colors: TerminalDefaultColors::default(),
             })
-            .expect("native Windows adapter must create a standalone Hmux session");
-        let session_id = created.session_id.clone();
-        let workspace_id = created.workspace_id.clone();
+            .expect("native Windows adapter must create a managed Hmux shell");
+        let session_id = created.session.session_id.clone();
+        let workspace_id = created.session.workspace_id.clone();
+        let terminal_epoch = created.session.terminal_epoch.clone();
         let mut cleanup = NativeSessionCleanup {
             state: Arc::clone(&state),
             observer_ids: Vec::new(),
+            idempotency_key,
             session_id: session_id.clone(),
             workspace_id: workspace_id.clone(),
+            terminal_epoch: terminal_epoch.clone(),
+            ended: false,
         };
 
         let observer_one = "windows-adapter-observer-1".to_string();
@@ -2154,9 +2222,74 @@ mod tests {
             [ExactSessionInspectionResult::Found { .. }]
         ));
         state.detach_structured_terminal(&observer_two).unwrap();
+
+        // A page whose web process ended detaches nothing. What it attached
+        // ends with it, an attachment it had asked for is not registered
+        // after, and the page loaded in its place attaches the same pane.
+        let observer_three = "windows-adapter-observer-3".to_string();
+        cleanup.observer_ids.push(observer_three.clone());
         state
-            .terminate_standalone(&session_id, &workspace_id)
-            .unwrap();
+            .attach_structured_terminal(
+                state.asking_page("main", "windows-adapter-webview-3".to_string()),
+                observer_three.clone(),
+                "windows-adapter-pane".to_string(),
+                session_id.clone(),
+                Some(workspace_id.clone()),
+                RequestedTerminalSurfaceAccess::Writer,
+            )
+            .expect("native Windows adapter must attach for the page that will end");
+        let asked_before_the_end =
+            state.asking_page("main", "windows-adapter-webview-3".to_string());
+        assert_eq!(state.end_page("another-window"), 0);
+        assert_eq!(state.end_page("main"), 1);
+        assert!(state
+            .next_structured_terminal_record(&observer_three, "windows-adapter-webview-3")
+            .unwrap_err()
+            .starts_with("hmux_structured_pull_retired"));
+        let observer_late = "windows-adapter-observer-late".to_string();
+        cleanup.observer_ids.push(observer_late.clone());
+        let late = state
+            .attach_structured_terminal(
+                asked_before_the_end,
+                observer_late,
+                "windows-adapter-pane".to_string(),
+                session_id.clone(),
+                Some(workspace_id.clone()),
+                RequestedTerminalSurfaceAccess::Writer,
+            )
+            .expect_err("an attachment asked for before the page ended must not be registered");
+        assert_eq!(
+            serde_json::to_value(&late).unwrap()["code"],
+            "hmux_structured_attach_conflict"
+        );
+        let observer_four = "windows-adapter-observer-4".to_string();
+        cleanup.observer_ids.push(observer_four.clone());
+        let after_the_end = state
+            .attach_structured_terminal(
+                state.asking_page("main", "windows-adapter-webview-4".to_string()),
+                observer_four.clone(),
+                "windows-adapter-pane".to_string(),
+                session_id.clone(),
+                Some(workspace_id.clone()),
+                RequestedTerminalSurfaceAccess::Writer,
+            )
+            .expect("the page loaded in its place must attach the same pane");
+        assert_eq!(after_the_end.terminal_epoch, attached.terminal_epoch);
+        state.detach_structured_terminal(&observer_four).unwrap();
+
+        let ended = state
+            .terminate_exact(
+                &session_id,
+                &workspace_id,
+                &terminal_epoch,
+                SessionClass::Managed,
+            )
+            .expect("native Windows adapter must end the shell it created");
+        assert_eq!(
+            ended.outcome,
+            crate::hmux_exact_termination::ExactSessionTerminationOutcome::Terminated
+        );
+        cleanup.ended = true;
     }
 
     fn next_binary_record(

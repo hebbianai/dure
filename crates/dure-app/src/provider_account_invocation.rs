@@ -229,12 +229,6 @@ impl ProviderAccountInvocationV1 {
         }))
     }
 
-    fn login_directories(&self, account: &Path) -> [PathBuf; 2] {
-        let folder = self.provider_folder(account);
-        let login = folder.join(self.login_directory);
-        [folder, login]
-    }
-
     /// The login files the provider has written in `account`, sorted. Only
     /// their names and metadata may be used: their contents are the login.
     pub fn login_files(&self, account: &Path) -> std::io::Result<Vec<PathBuf>> {
@@ -262,6 +256,12 @@ impl ProviderAccountInvocationV1 {
 
 #[cfg(unix)]
 impl ProviderAccountInvocationV1 {
+    fn login_directories(&self, account: &Path) -> [PathBuf; 2] {
+        let folder = self.provider_folder(account);
+        let login = folder.join(self.login_directory);
+        [folder, login]
+    }
+
     /// Leaves the login a sign-in wrote in `account` owner-only: its folders
     /// `0700` and its files `0600`. A link among them is refused.
     pub fn secure_login(&self, account: &Path) -> Result<(), ProviderAccountLoginRefusalV1> {

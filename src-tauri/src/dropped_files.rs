@@ -623,7 +623,9 @@ fn save_under_a_free_name(folder: &Path, file: DecodedDroppedFile) -> Result<Str
 
 /// Saves a file a conversation carries at the path the person picked in the
 /// save dialog (#3114), whole or not at all. The dialog has already asked
-/// before replacing a file there, so one there is replaced.
+/// before replacing a file there, so one there is replaced. The Windows shell
+/// does not register this command.
+#[cfg_attr(windows, allow(dead_code))]
 #[tauri::command(async)]
 pub(crate) fn save_file_as(path: String, data_b64: String) -> Result<(), String> {
     let file_name = Path::new(&path)
@@ -711,7 +713,9 @@ pub(crate) fn ssh_upload_files_to_temp_directory(
 /// terminal for that session is: uploaded to a fresh private directory on the
 /// box, then routed to the session's process for `terminal_epoch`. A box
 /// whose `hmux` cannot route files keeps it unrouted, where it was uploaded,
-/// as before. `may_write` is asked right before each of the two.
+/// as before. `may_write` is asked right before each of the two. The Windows
+/// build has no phone hub.
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn paste_on_remote_box(
     opts: super::ssh::SshOptions,
     file_name: &str,
@@ -849,7 +853,9 @@ const CHAT_ATTACHMENTS_FOLDER: &str = "chat-attachments";
 const QUICK_DISPATCH_FOLDER: &str = "quick-dispatch";
 /// Matches Recent Sessions' 30-day visibility window: attachment folders whose
 /// files have not changed in 30 days are removed at startup; older messages
-/// fall back to the existing "Image unavailable" notice.
+/// fall back to the existing "Image unavailable" notice. That startup check
+/// (`keep_attachment_folders_private`) is built for macOS and Linux only.
+#[cfg_attr(windows, allow(dead_code))]
 const ATTACHMENT_RETENTION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// Save a message's files in `folder`, a conversation's or a task's, private
@@ -916,7 +922,9 @@ pub(crate) fn keep_attachment_folders_private() {
 /// Removes flat, account-owned attachment subfolders directly inside `parent`
 /// whose newest modification time is older than `max_age`. Never follows
 /// symlinks on `parent`, its direct children, or files inside them, and never
-/// descends into nested directories.
+/// descends into nested directories. Only the startup check of macOS and
+/// Linux calls it.
+#[cfg_attr(windows, allow(dead_code))]
 fn prune_expired_attachment_folders(parent: &Path, max_age: Duration) -> usize {
     prune_expired_attachment_folders_at(parent, max_age, SystemTime::now())
 }
@@ -1536,7 +1544,18 @@ mod tests {
         let retention = Duration::from_secs(30 * 24 * 60 * 60);
 
         let set_mtime = |path: &Path, time: SystemTime| {
-            let file = OpenOptions::new().read(true).open(path).unwrap();
+            let mut how = OpenOptions::new();
+            // Windows changes a time only through a handle that may write, and
+            // opens a folder only with backup semantics.
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+                how.write(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+            }
+            #[cfg(not(windows))]
+            how.read(true);
+            let file = how.open(path).unwrap();
             file.set_modified(time).unwrap();
         };
 

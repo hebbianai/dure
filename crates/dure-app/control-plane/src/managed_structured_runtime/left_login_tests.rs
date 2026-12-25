@@ -35,6 +35,9 @@ pub(super) enum FailedLogin {
     /// Codex says nobody is signed in there, as for a revoked or expired
     /// token.
     SignedOut,
+    /// The Chat runs on Codex's own login, which has no folder of Dure's,
+    /// and Codex says nobody is signed in to it.
+    DefaultSignedOut,
 }
 
 pub(super) struct Fixture {
@@ -80,6 +83,12 @@ impl Fixture {
             }
             notified.await;
         }
+    }
+
+    /// The fixture's own folder: its account home is `home`, its Codex
+    /// `codex`.
+    pub(super) fn base(&self) -> PathBuf {
+        self._root.path().canonicalize().unwrap()
     }
 
     pub(super) fn hmux_calls(&self) -> String {
@@ -257,8 +266,9 @@ pub(super) async fn fixture(
         generation,
         reference_id: "codex-a".into(),
     };
-    let login =
-        execution_profile(&store, &credential_home, Some(&registered(generation('1')))).await;
+    let own = registered(generation('1'));
+    let own = (failed != Some(FailedLogin::DefaultSignedOut)).then_some(&own);
+    let login = execution_profile(&store, &credential_home, own).await;
     match failed {
         Some(FailedLogin::Replaced) => {
             let marker = account.join(".dure-profile-generation-v1");
@@ -268,7 +278,7 @@ pub(super) async fn fixture(
         Some(FailedLogin::FolderGone) => {
             fs::rename(&account, base.join("codex-a-moved")).unwrap();
         }
-        Some(FailedLogin::SignedOut) | None => {}
+        Some(FailedLogin::SignedOut | FailedLogin::DefaultSignedOut) | None => {}
     }
 
     let request = StructuredProviderOpenRequestV1 {
@@ -456,7 +466,12 @@ fn app_server(
                             json!({ "id": id, "error": { "code": -32600, "message": "refused" } })
                         }
                         "initialize" => json!({ "id": id, "result": { "codexHome": home } }),
-                        "account/read" if failed == Some(FailedLogin::SignedOut) => {
+                        "account/read"
+                            if matches!(
+                                failed,
+                                Some(FailedLogin::SignedOut | FailedLogin::DefaultSignedOut)
+                            ) =>
+                        {
                             json!({ "id": id, "result": {
                                 "account": null, "requiresOpenaiAuth": true,
                             }})

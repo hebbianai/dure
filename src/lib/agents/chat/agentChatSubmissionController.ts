@@ -14,8 +14,8 @@ import { agentChatErrorMessage } from "./agentChatConnectionError";
 import type {
 	AgentChatSessionSnapshot,
 	RestoreRetainedInput,
+	RestoreUnsentInput,
 } from "./agentChatSessionView";
-import { currentProviderExit } from "./agentChatRuntimeRecovery";
 import {
 	type AgentChatDeliverySubmission,
 	type AgentChatSubmission,
@@ -34,11 +34,13 @@ import {
 	type AgentInputDeliveryV1,
 	DELIVER_INPUT_CAPABILITY,
 	type DureAgentConversationClient,
+	requeuedInputId,
 } from "@/lib/ipc/dureAgentConversation";
 import {
 	type DureBackendInputOriginV1,
 	DureBackendRequestError,
 	dureBackendCapabilityMissing,
+	dureBackendRefused,
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 
@@ -63,6 +65,14 @@ interface SubmissionControllerOptions {
 
 /** For a backend without `deliver_input`. It goes in 0.4.0. */
 const STEER_UNSUPPORTED = "agent_conversation_steer_unsupported";
+
+/** `deliver_input`'s refusal of input for a conversation that takes none now,
+ * such as that of a Chat its person stopped. Nothing was sent. */
+export const RUNTIME_UNAVAILABLE = "agent_conversation_runtime_unavailable";
+
+/** How long a start for queued input reads as running, with Resume inactive,
+ * when nothing else is heard of it. */
+export const START_NOTE_MS = 60_000;
 
 /** What the session retained of one composer input for Retry or Edit, until
  * it is delivered. A sender outside the pane (`dure send`) keeps its own
@@ -103,6 +113,10 @@ export class AgentChatSubmissionController {
 	/** The kept send last returned to the draft for a provider's exit with
 	 * nobody asking, and that exit (`editRetryableTurn`). */
 	private returnedUnasked?: string;
+	/** The refused send whose words a draft took back last, whether or not
+	 * its record could be retired. */
+	private returnedRefused?: string;
+	private startNoteEnds?: ReturnType<typeof setTimeout>;
 	constructor(private readonly options: SubmissionControllerOptions) {}
 	private get agentId() {
 		return this.options.agentId;
@@ -156,25 +170,19 @@ export class AgentChatSubmissionController {
 		);
 	}
 
-	/** Input for a provider the conversation shows has exited, and no Resume
-	 * has relaunched, cannot be delivered or confirmed, so it is refused
-	 * before any intent exists; the caller keeps its text. */
-	private refuseWhileProviderExited(): void {
-		if (currentProviderExit(this.snapshot))
-			throw new Error("agent_chat_provider_exited");
-	}
-
 	/**
-	 * The composer's input, where the backend says (`deliver`). Input it
-	 * cannot confirm stays retained, offered as Retry or Edit. Input it
-	 * neither delivered nor retained, such as a steer an older backend
-	 * refused, goes back through `restore` with the error, which is also
-	 * thrown. An edited Work message goes out as an edit of the input it was,
-	 * `editOf`.
+	 * The composer's input, where the backend says (`deliver`), also for a
+	 * Chat that ended: the backend starts it for the input, or refuses. Input
+	 * it cannot confirm stays retained, offered as Retry or Edit. Input it
+	 * neither delivered nor retained goes back through `restore` with the
+	 * error, which is also thrown. So does input the backend refused, as for a
+	 * Chat its person stopped; where `restore` answers false, as for a
+	 * composer that is gone, it stays retained. An edited Work message goes
+	 * out as an edit of the input it was, `editOf`.
 	 */
 	async send(
 		input: string,
-		restore?: (input: string, error: unknown) => void,
+		restore?: RestoreUnsentInput,
 		editOf?: string,
 	): Promise<void> {
 		await this.sendFromSession(
@@ -196,7 +204,7 @@ export class AgentChatSubmissionController {
 	private async sendFromSession(
 		input: string,
 		first: (text: AgentChatInput) => AgentChatDeliverySubmission,
-		restore?: (input: string, error: unknown) => void,
+		restore?: RestoreUnsentInput,
 	): Promise<void> {
 		if (this.snapshot.sending || this.retryableTurn) {
 			const error = new Error("agent_chat_turn_already_pending");
@@ -207,15 +215,28 @@ export class AgentChatSubmissionController {
 			sending: true,
 			retryTurnAvailable: false,
 			actionError: undefined,
+			inputRefusedFor: undefined,
 		});
 		const retention: AgentChatRetention = {};
 		try {
 			await this.deliver(first(parseAgentChatInput(input)), retention);
 		} catch (error) {
+			const { turn } = retention;
+			const refused = dureBackendRefused(error, RUNTIME_UNAVAILABLE);
+			if (turn && refused)
+				this.update({
+					inputRefusedFor: turn.request.runtime,
+					startingForInput: false,
+				});
 			// What this send retained is offered as Retry or Edit while it stays
-			// retained; anything else goes back to the composer.
-			if (!retention.turn) restore?.(input, error);
-			else if (this.pendingInputs.has(agentChatSubmissionKey(retention.turn)))
+			// retained; anything else goes back to the composer. Refused, nothing
+			// was sent: the composer takes its text back too, and only then does
+			// the record of it go.
+			if (!turn) restore?.(input, error);
+			else if (refused && restore && restore(input, error) !== false) {
+				this.returnedRefused = agentChatSubmissionKey(turn);
+				await this.release(turn);
+			} else if (this.pendingInputs.has(agentChatSubmissionKey(turn)))
 				this.update({ actionError: agentChatErrorMessage(error) });
 			throw error;
 		} finally {
@@ -252,7 +273,6 @@ export class AgentChatSubmissionController {
 		inputOrigin?: DureBackendInputOriginV1,
 		editOf?: string,
 	): AgentChatDeliverySubmission {
-		this.refuseWhileProviderExited();
 		const { binding, routeAuthority } = this.requireConversationAuthority();
 		return {
 			agentId: this.agentId,
@@ -305,6 +325,7 @@ export class AgentChatSubmissionController {
 		// word is not confirmed, and the input stays offered as Retry.
 		const delivered = delivery === "withdrawn" ? "queued" : DELIVERED[delivery];
 		if (!delivered) throw deliveryUnconfirmed({ delivery });
+		if (delivery === "relaunching") this.startsForInput();
 		if (retention) await this.release(turn);
 		return delivered;
 	}
@@ -423,6 +444,17 @@ export class AgentChatSubmissionController {
 		}
 	}
 
+	/** Notes that the backend starts the provider for queued input. It can go
+	 * on trying without saying why it can't, so the note ends by itself. */
+	private startsForInput(): void {
+		clearTimeout(this.startNoteEnds);
+		this.update({ startingForInput: true });
+		this.startNoteEnds = setTimeout(
+			() => this.update({ startingForInput: false }),
+			START_NOTE_MS,
+		);
+	}
+
 	/** Keeps a new turn or queued input for Retry or Edit until it is
 	 * delivered: in memory first, so a store that fails still leaves it. */
 	private async retain(turn: AgentChatDeliverySubmission): Promise<void> {
@@ -432,7 +464,7 @@ export class AgentChatSubmissionController {
 		this.pendingInputs.set(key, { input: turn, persisted: true });
 	}
 
-	private async release(turn: AgentChatDeliverySubmission): Promise<void> {
+	private async release(turn: AgentChatSubmission): Promise<void> {
 		await this.submissionStore.remove(turn);
 		this.pendingInputs.delete(agentChatSubmissionKey(turn));
 	}
@@ -538,8 +570,10 @@ export class AgentChatSubmissionController {
 
 	/** Gives the retained send back through `restore`, which answers false to
 	 * leave it retained. `forExit` names the provider's exit a composer
-	 * returns it for with nobody asking. The session asks that once for that
-	 * send and that exit, however many composers run over it and whenever
+	 * returns it for with nobody asking. The backend may have queued it for
+	 * the ended Chat with its answer lost, so it is looked up first, and one
+	 * the conversation took is not returned. The session asks that once for
+	 * that send and that exit, however many composers run over it and whenever
 	 * each of them opens: a return whose record could not be retired has put
 	 * the words in the draft already, and the next composer must not write
 	 * them there again; one a draft could not take is not asked of the next
@@ -552,12 +586,27 @@ export class AgentChatSubmissionController {
 		const turn = this.retryableTurn;
 		if (!turn) return;
 		if (forExit !== undefined) {
-			const unasked = JSON.stringify([forExit, agentChatSubmissionKey(turn)]);
-			if (this.returnedUnasked === unasked) return;
+			const key = agentChatSubmissionKey(turn);
+			const unasked = JSON.stringify([forExit, key]);
+			if (this.returnedUnasked === unasked || this.returnedRefused === key)
+				return;
 			this.returnedUnasked = unasked;
 		}
 		this.update({ sending: true });
 		try {
+			if (
+				forExit !== undefined &&
+				(await this.confirmSubmission(
+					turn,
+					this.requireConversationAuthority().routeAuthority,
+				))
+			) {
+				this.update({
+					retryTurnAvailable: !!this.retryableTurn,
+					actionError: undefined,
+				});
+				return;
+			}
 			// Transfer the text synchronously before retiring its recovery record.
 			// A window move can then capture the restored draft during persistence.
 			if (restore(turn.request.input, turn.request.clientMessageId) === false)
@@ -593,35 +642,55 @@ export class AgentChatSubmissionController {
 		this.update({});
 	}
 
+	/** Whether the conversation took `input`, which is then no longer
+	 * retained. */
 	async confirmSubmission(
 		input: AgentChatSubmission,
 		authority: DureBackendRouteAuthorityV1,
 	): Promise<boolean> {
 		if (!submissionBelongsToRoute(input, authority)) return false;
-		const observation = await this.client.inspectInput(
-			{
-				schemaVersion: 1,
-				interactionSessionId: input.request.interactionSessionId,
-				clientMessageId: input.request.clientMessageId,
-			},
-			authority,
-		);
-		if (
-			!observation ||
+		const { interactionSessionId, clientMessageId, turnId, runtime } =
+			input.request;
+		const inspect = (clientMessageId: string) =>
+			this.client.inspectInput(
+				{ schemaVersion: 1, interactionSessionId, clientMessageId },
+				authority,
+			);
+		const took = (
+			observation: Awaited<ReturnType<typeof inspect>>,
+			clientMessageId: string,
+		) =>
+			observation !== null &&
 			// A new turn the conversation refused at a turn boundary is queued
 			// as the same input.
-			(input.kind !== "start" && observation.kind !== "queued") ||
-			// A steer is kept under the running turn's ID.
-			!sameAgentStartTurnIntent(input.request, {
-				...observation.intent,
-				turnId: input.request.turnId,
-			}) ||
-			(observation.kind === "turn" && observation.state !== "accepted") ||
-			(input.kind === "edit" && observation.state !== "dispatched")
-		)
-			return false;
-		await this.submissionStore.remove(input);
-		this.pendingInputs.delete(agentChatSubmissionKey(input));
+			(input.kind === "start" || observation.kind === "queued") &&
+			sameAgentStartTurnIntent(
+				{ ...input.request, clientMessageId },
+				{
+					...observation.intent,
+					// A steer is kept under the running turn's ID.
+					turnId,
+					// `deliver_input` keeps input for the runtime the conversation
+					// has then, which can be a later one than the page showed.
+					...(input.kind === "start" ? { runtime } : {}),
+				},
+			) &&
+			(observation.kind !== "turn" || observation.state === "accepted") &&
+			(input.kind !== "edit" || observation.state === "dispatched");
+		const kept = await inspect(clientMessageId);
+		if (!took(kept, clientMessageId)) {
+			// Input a turn failed to take, such as a refused steer, can wait in
+			// the queue under a second ID.
+			if (
+				input.kind !== "start" ||
+				kept?.kind !== "turn" ||
+				kept.state !== "failed"
+			)
+				return false;
+			const queuedId = requeuedInputId(clientMessageId);
+			if (!took(await inspect(queuedId), queuedId)) return false;
+		}
+		await this.release(input);
 		return true;
 	}
 

@@ -31,6 +31,7 @@ import { resendFailedTurn } from "@/lib/agents/chat/failedTurnResend";
 import {
 	type AgentChatSessionSnapshot,
 	type RestoreRetainedInput,
+	type RestoreUnsentInput,
 	settledAgentChatSnapshot,
 } from "@/lib/agents/chat/agentChatSessionView";
 import type {
@@ -358,7 +359,7 @@ export class AgentChatSessionController {
 
 	async send(
 		input: string,
-		restore?: (input: string, error: unknown) => void,
+		restore?: RestoreUnsentInput,
 		editOf?: string,
 	): Promise<void> {
 		await this.submissions.send(input, restore, editOf);

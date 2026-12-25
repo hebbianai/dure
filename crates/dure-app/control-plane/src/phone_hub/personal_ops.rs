@@ -134,6 +134,9 @@ pub(super) async fn serve(
         COMMAND => {
             let request: CommandRequest = parse(body)?;
             let (opened, home) = opened(state, given).await?;
+            if given.is_some() {
+                check_alert_reply(&opened, &home, &request.command).await?;
+            }
             let who = match speaker(state, request.agent.as_ref()).await? {
                 Some(agent) => Who::Agent(agent),
                 None => Who::Person {
@@ -224,6 +227,62 @@ pub(super) async fn serve(
         }
         _ => Err(BackendDispatchError::terminal("team_operation_unknown")),
     }
+}
+
+/// The phone names a notification reply `alert-<seq>-<time>` (push.rs).
+/// Its read cursor can move on a retry. Check the original message before
+/// handing any words to the posting or delivery path, even for a closed card.
+async fn check_alert_reply(
+    opened: &Opened,
+    home: &HomeId,
+    command: &Command,
+) -> Result<(), BackendDispatchError> {
+    let Command::Post {
+        conversation,
+        client_id,
+        ..
+    } = command
+    else {
+        return Ok(());
+    };
+    let Some(id) = client_id.as_str().strip_prefix("alert-") else {
+        return Ok(());
+    };
+    let invalid = || BackendDispatchError::terminal("team_request_invalid");
+    let seq = id
+        .split_once('-')
+        .and_then(|(seq, _)| seq.parse::<u64>().ok())
+        .ok_or_else(invalid)?;
+    let query = Query::Messages {
+        conversation: conversation.clone(),
+        range: dure_team::conversation::Range::After(seq.checked_sub(1).ok_or_else(invalid)?),
+        limit: 1,
+    };
+    let person = Who::Person {
+        present: BTreeSet::new(),
+    };
+    let Decided::Done(Answer::Messages(page)) = opened
+        .ask(home, person, query)
+        .await
+        .map_err(personal_error)?
+    else {
+        return Err(invalid());
+    };
+    let message = page
+        .messages
+        .first()
+        .filter(|it| it.seq == seq && it.deleted_at_ms.is_none())
+        .ok_or_else(invalid)?;
+    if matches!(
+        message
+            .ask
+            .as_ref()
+            .and_then(|ask| ask.question.response.as_ref()),
+        Some(dure_team::ask::AskResponse::Secret { .. })
+    ) {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 impl PhoneHubService {

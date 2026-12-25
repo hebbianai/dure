@@ -18,6 +18,7 @@ import {
 	type AgentChatLiveText,
 	hiddenChatSnapshotReader,
 	type RestoreRetainedInput,
+	type RestoreUnsentInput,
 } from "@/lib/agents/chat/agentChatSessionView";
 import type { AgentGoalUpdateV1 } from "@/lib/agents/chat/agentConversationContract";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
@@ -156,7 +157,7 @@ export function useAgentChatSession(
 				: Promise.reject(new Error("agent_chat_controller_unavailable")),
 		send: (
 			input: string,
-			restore?: (input: string, error: unknown) => void,
+			restore?: RestoreUnsentInput,
 			editOf?: string,
 		) =>
 			controller
