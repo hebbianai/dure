@@ -5,7 +5,7 @@ export const automations: Record<string, string> = {
 	"automations.title": "Automatizaciones",
 	"automations.new": "Nueva automatización",
 	"automations.intro":
-		"Las programaciones inician un agente a horas fijas. Pide a un agente que cree una o ejecuta {command}.",
+		"Las programaciones inician un agente a horas fijas o envían instrucciones a un agente que ya tienes. Pide a un agente que cree una o ejecuta {command}.",
 	"automations.runtime": "Entorno: {name}",
 	"automations.empty": "Aún no hay automatizaciones",
 	"automations.active": "Programada",
@@ -218,4 +218,48 @@ export const automations: Record<string, string> = {
 	"automations.folderSkipped": "Omitida: una ejecución anterior esperaba tu respuesta sobre su carpeta",
 	"automations.skippedRuns": "{count} ejecuciones",
 	"automations.pausedNotTrusted": "En pausa: no confiaste en su carpeta",
+	"automations.sendsTo": "Envía a {name}",
+	"automations.pausedAgentGone": "En pausa: {name} se finalizó o se eliminó",
+	"automations.agentPrompt.agent": "Envía a",
+	"automations.agentPrompt.help":
+		"Las instrucciones ocupan un turno propio. Mientras el agente trabaja, tiene una pregunta abierta o está detenido en un límite, esperan, y las posteriores se combinan con ellas. Si el agente se finaliza o se elimina, la programación se pausa.",
+	"automations.agentPrompt.flowScope":
+		"Unas instrucciones para un agente que ya tienes, enviadas a cada hora programada. Selecciona un paso para configurarlo.",
+	"automations.agentPrompt.runtimeHelp":
+		"El entorno debe estar activo a la hora programada. Pausar detiene los envíos futuros; las instrucciones que aún esperan no se envían.",
+	"automations.agentPrompt.result": "En su conversación",
+	"automations.agentPrompt.resultHelp":
+		"El agente responde en su propia conversación y aquí no se guarda nada. Abre Ejecuciones para ver si se hizo cada envío.",
+	"automations.agentPrompt.sent": "Enviado",
+	"automations.agentPrompt.notSent": "No enviado",
+	"automations.agentPrompt.merged":
+		"Combinado con un envío anterior que aún esperaba",
+	"automations.agentPrompt.withdrawn":
+		"No enviado: se retiró de la cola del agente",
+	"automations.agentPrompt.outdated":
+		"No enviado: mientras esperaba, la programación se pausó, se eliminó o cambió",
+	"automations.agentPrompt.agentEnded":
+		"No enviado: el agente se finalizó o se eliminó, así que la programación está en pausa",
+	"automations.agentPrompt.agentNotFound":
+		"No enviado: el entorno no tiene ese agente, así que la programación está en pausa",
+	"automations.agentPrompt.waiting": "Esperando al agente",
+	"automations.agentPrompt.waits.working":
+		"Esperando: el agente está trabajando",
+	"automations.agentPrompt.waits.question":
+		"Esperando: el agente tiene una pregunta abierta",
+	"automations.agentPrompt.waits.approval":
+		"Esperando: el agente tiene una aprobación pendiente",
+	"automations.agentPrompt.waits.signedOut":
+		"Esperando: el agente tiene la sesión cerrada",
+	"automations.agentPrompt.waits.stopped":
+		"Esperando: el agente está detenido en un error o un límite",
+	"automations.agentPrompt.waits.asleep": "Esperando: el agente está en reposo",
+	"automations.agentPrompt.waits.starting":
+		"Esperando: el agente se está iniciando",
+	"automations.agentPrompt.waits.sessionEnded":
+		"Esperando: la sesión de terminal del agente terminó",
+	"automations.agentPrompt.answersThere":
+		"El agente responde en su propia conversación.",
+	"automations.agentPrompt.waitsHelp":
+		"Se envía como un turno propio cuando el agente puede recibirlo. Los envíos posteriores de esta programación se combinan con este.",
 };

@@ -5,7 +5,7 @@ export const automationsEnglishTranslations: Record<string, string> = {
 	"automations.title": "Automations",
 	"automations.new": "New automation",
 	"automations.intro":
-		"Schedules start an agent at set times. Ask an agent to make one, or run {command}.",
+		"Schedules start an agent at set times, or send a prompt to an agent you already have. Ask an agent to make one, or run {command}.",
 	"automations.runtime": "Runtime: {name}",
 	"automations.empty": "No automations yet",
 	"automations.active": "Scheduled",
@@ -215,4 +215,45 @@ export const automationsEnglishTranslations: Record<string, string> = {
 	"automations.folderSkipped": "Skipped: an earlier run was waiting for your answer about its folder",
 	"automations.skippedRuns": "{count} runs",
 	"automations.pausedNotTrusted": "Paused: you didn't trust its folder",
+	"automations.sendsTo": "Sends to {name}",
+	"automations.pausedAgentGone": "Paused: {name} was ended or removed",
+	"automations.agentPrompt.agent": "Sends to",
+	"automations.agentPrompt.help":
+		"The prompt takes a turn of its own. While the agent works, has a question open or is stopped at a limit, the prompt waits, and later ones are merged into it. If the agent is ended or removed, the schedule pauses.",
+	"automations.agentPrompt.flowScope":
+		"One prompt for an agent you already have, sent each time the schedule is due. Select a step to configure it.",
+	"automations.agentPrompt.runtimeHelp":
+		"The selected runtime must be running when a schedule is due. Pausing stops future prompts; one that still waits is not sent.",
+	"automations.agentPrompt.result": "In its conversation",
+	"automations.agentPrompt.resultHelp":
+		"The agent answers in its own conversation, and nothing is saved here. Open Runs to see whether each prompt was sent.",
+	"automations.agentPrompt.sent": "Sent",
+	"automations.agentPrompt.notSent": "Not sent",
+	"automations.agentPrompt.merged":
+		"Merged into an earlier prompt that still waited",
+	"automations.agentPrompt.withdrawn":
+		"Not sent: it was withdrawn from the agent's queue",
+	"automations.agentPrompt.outdated":
+		"Not sent: while it waited, the schedule was paused, deleted or changed",
+	"automations.agentPrompt.agentEnded":
+		"Not sent: the agent was ended or removed, so the schedule is paused",
+	"automations.agentPrompt.agentNotFound":
+		"Not sent: the runtime has no such agent, so the schedule is paused",
+	"automations.agentPrompt.waiting": "Waiting for the agent",
+	"automations.agentPrompt.waits.working": "Waiting: the agent is working",
+	"automations.agentPrompt.waits.question":
+		"Waiting: the agent has a question open",
+	"automations.agentPrompt.waits.approval":
+		"Waiting: the agent has an approval open",
+	"automations.agentPrompt.waits.signedOut": "Waiting: the agent is signed out",
+	"automations.agentPrompt.waits.stopped":
+		"Waiting: the agent is stopped at an error or a limit",
+	"automations.agentPrompt.waits.asleep": "Waiting: the agent is asleep",
+	"automations.agentPrompt.waits.starting": "Waiting: the agent is starting",
+	"automations.agentPrompt.waits.sessionEnded":
+		"Waiting: the agent's terminal session has ended",
+	"automations.agentPrompt.answersThere":
+		"The agent answers in its own conversation.",
+	"automations.agentPrompt.waitsHelp":
+		"It is sent as a turn of its own once the agent can take it. Later prompts of this schedule are merged into it.",
 };

@@ -1,18 +1,79 @@
 import { ArrowRight, Bot, Clock3, FileText } from "lucide-react";
+import { useScheduleAgentName } from "@/components/automations/useScheduleAgentName";
 import { FormField } from "@/components/common/FormField";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { Textarea } from "@/components/ui/textarea";
 import { PROVIDERS } from "@/lib/agents/providerCatalog";
-import type { ScheduleDraft } from "@/lib/automations/scheduleContract";
+import type {
+	AgentPromptDraft,
+	ScheduleDraft,
+} from "@/lib/automations/scheduleContract";
 import { t } from "@/lib/i18n";
 import type { ScheduleProject } from "@/lib/ipc/dureSchedule";
 
 export type AutomationStep = "trigger" | "agent" | "result";
 
+/** The words of the flow that depend on what the schedule does when it is
+ * due: it starts an agent, or sends its prompt to one that exists. */
+const WORDS = {
+	starts: {
+		scope: "automations.flowScope",
+		runtimeHelp: "automations.runtimeHelp",
+		result: "automations.retainedReport",
+		resultHelp: "automations.resultHelp",
+	},
+	sends: {
+		scope: "automations.agentPrompt.flowScope",
+		runtimeHelp: "automations.agentPrompt.runtimeHelp",
+		result: "automations.agentPrompt.result",
+		resultHelp: "automations.agentPrompt.resultHelp",
+	},
+} as const;
+
+/** The Agent step of a schedule that sends its prompt to an agent that
+ * exists: which agent, and the prompt. */
+function SentPromptFields({
+	draft,
+	agentName,
+	setDraft,
+}: {
+	draft: AgentPromptDraft;
+	agentName: string | undefined;
+	setDraft: (draft: ScheduleDraft) => void;
+}) {
+	return (
+		<>
+			{/* A fact, not a field: another agent takes another schedule. */}
+			<dl className="grid gap-2 text-xs">
+				<dt className="leading-none font-medium">
+					{t("automations.agentPrompt.agent")}
+				</dt>
+				<dd className="text-muted-foreground">{agentName}</dd>
+			</dl>
+			<FormField label={t("automations.prompt")}>
+				<Textarea
+					className="min-h-32 text-xs"
+					value={draft.agentPrompt.prompt}
+					onChange={(event) =>
+						setDraft({
+							...draft,
+							agentPrompt: { ...draft.agentPrompt, prompt: event.target.value },
+						})
+					}
+				/>
+			</FormField>
+			<p className="text-xs leading-5 text-muted-foreground">
+				{t("automations.agentPrompt.help")}
+			</p>
+		</>
+	);
+}
+
 export function AutomationFlow({
 	draft,
+	profileId,
 	step,
 	setStep,
 	setDraft,
@@ -20,16 +81,24 @@ export function AutomationFlow({
 	projects,
 }: {
 	draft: ScheduleDraft;
+	/** The backend that keeps the schedule. */
+	profileId: string;
 	step: AutomationStep;
 	setStep: (step: AutomationStep) => void;
 	setDraft: (draft: ScheduleDraft) => void;
 	disabled: boolean;
 	projects: ScheduleProject[];
 }) {
+	const agentName = useScheduleAgentName(draft.agentPrompt?.agentId, profileId);
+	const words = WORDS[draft.agentPrompt ? "sends" : "starts"];
 	const steps = [
 		{ id: "trigger", icon: Clock3, detail: draft.expression },
-		{ id: "agent", icon: Bot, detail: draft.runTemplate.providerId },
-		{ id: "result", icon: FileText, detail: t("automations.retainedReport") },
+		{
+			id: "agent",
+			icon: Bot,
+			detail: agentName ?? draft.runTemplate?.providerId,
+		},
+		{ id: "result", icon: FileText, detail: t(words.result) },
 	] as const;
 	return (
 		<div className="grid min-h-0 min-w-0 gap-0 md:grid-cols-[minmax(0,1fr)_300px]">
@@ -64,7 +133,7 @@ export function AutomationFlow({
 					))}
 				</ol>
 				<p className="mx-auto max-w-80 text-center text-xs leading-5 text-muted-foreground">
-					{t("automations.flowScope")}
+					{t(words.scope)}
 				</p>
 			</div>
 			<div className="min-w-0 border-t border-border p-5 md:border-t-0 md:border-l">
@@ -111,11 +180,18 @@ export function AutomationFlow({
 								</SelectField>
 							</FormField>
 							<p className="text-xs leading-5 text-muted-foreground">
-								{t("automations.runtimeHelp")}
+								{t(words.runtimeHelp)}
 							</p>
 						</>
 					)}
-					{step === "agent" && (
+					{step === "agent" && draft.agentPrompt && (
+						<SentPromptFields
+							draft={draft}
+							agentName={agentName}
+							setDraft={setDraft}
+						/>
+					)}
+					{step === "agent" && draft.runTemplate && (
 						<>
 							<FormField
 								label={t("automations.project")}
@@ -293,7 +369,7 @@ export function AutomationFlow({
 					)}
 					{step === "result" && (
 						<p className="text-xs leading-6 text-muted-foreground">
-							{t("automations.resultHelp")}
+							{t(words.resultHelp)}
 						</p>
 					)}
 				</fieldset>

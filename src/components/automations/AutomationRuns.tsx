@@ -10,6 +10,7 @@ import {
 	type ScheduleOccurrence,
 	saysWhyNotStarted,
 	scheduleErrorMessage,
+	withoutReport,
 } from "@/lib/automations/scheduleContract";
 import { t } from "@/lib/i18n";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
@@ -49,6 +50,10 @@ export function AutomationRuns({
 			onLoading: setLoading,
 		});
 	}, [client, authority, scheduleId, selected, refresh]);
+	const missing =
+		report?.resultMarkdown === null
+			? withoutReport(report.occurrence)
+			: undefined;
 	return (
 		<section
 			className="grid min-h-[340px] min-w-0 gap-0 md:grid-cols-[230px_minmax(0,1fr)]"
@@ -123,14 +128,13 @@ export function AutomationRuns({
 						{report.occurrence.errorCode && !saysWhyNotStarted(report.occurrence) && (
 							<Alert>{report.occurrence.errorCode}</Alert>
 						)}
-						{report.resultMarkdown !== null ? (
+						{report.resultMarkdown !== null && (
 							<SafeMarkdown markdown={report.resultMarkdown} />
-						) : (
-							report.occurrence.launchState !== "failed" && (
-								<p className="text-xs leading-6 text-muted-foreground">
-									{t("automations.noReport")}
-								</p>
-							)
+						)}
+						{missing && (
+							<p className="text-xs leading-6 text-muted-foreground">
+								{missing}
+							</p>
 						)}
 						{(report.occurrence.run || report.occurrence.runtime?.session) && (
 							<dl className="grid min-w-0 gap-1 border-t border-border pt-3 text-[11px] text-muted-foreground">

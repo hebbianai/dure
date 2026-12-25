@@ -2,9 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import { scheduleErrorMessage } from "@/lib/automations/scheduleContract";
 import {
-	readScheduleFolderNotes,
-	type ScheduleFolderNotes,
-} from "@/lib/automations/scheduleFolders";
+	readScheduleNotes,
+	type ScheduleNotes,
+} from "@/lib/automations/scheduleNotes";
 import {
 	DureBackendRequestError,
 	dureBackendRefused,
@@ -29,7 +29,7 @@ export function readScheduleInteractionPreference(): "native_cli" | undefined {
 	return agentSpawnInteractionPreference(useStore.getState().uiPrefs);
 }
 
-const NO_NOTES: ScheduleFolderNotes = new Map();
+const NO_NOTES: ScheduleNotes = new Map();
 
 export function useAutomations() {
 	const [client] = useState(() => createScheduleClient());
@@ -39,7 +39,7 @@ export function useAutomations() {
 	const [error, setError] = useState<string>();
 	const [revision, refresh] = useState(0);
 	const pro = useInterfaceMode() === "pro";
-	const [folderNotes, setFolderNotes] = useState(NO_NOTES);
+	const [notes, setNotes] = useState(NO_NOTES);
 	// Changes when a question about a folder came or was answered, which can
 	// pause a schedule.
 	const questions = useFailedStarts((state) => state.questions);
@@ -85,8 +85,8 @@ export function useAutomations() {
 	useEffect(() => {
 		if (!snapshot) return;
 		let current = true;
-		void readScheduleFolderNotes(client, snapshot).then((notes) => {
-			if (current) setFolderNotes(notes);
+		void readScheduleNotes(client, snapshot).then((read) => {
+			if (current) setNotes(read);
 		});
 		return () => {
 			current = false;
@@ -98,7 +98,7 @@ export function useAutomations() {
 		graphs: catalog?.graphs,
 		graphError: catalog?.graphError,
 		snapshot,
-		folderNotes,
+		notes,
 		loading,
 		error,
 		pro,

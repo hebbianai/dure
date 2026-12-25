@@ -15,6 +15,7 @@ import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { createScheduleClient } from "@/lib/ipc/dureSchedule";
 import { useStore } from "@/store";
+import { agentFixture } from "@/test/agentFixtures";
 import { chooseSelectValue } from "@/test/select";
 
 const authority: DureBackendRouteAuthorityV1 = {
@@ -189,6 +190,66 @@ describe("AutomationEditor", () => {
 			);
 		} finally {
 			setPane(pane);
+		}
+	});
+
+	it("names the agent a schedule sends its prompt to and saves a changed prompt for it (#3508)", async () => {
+		const { runTemplate: _starts, ...facts } = existing;
+		const sends: AutomationSchedule = {
+			...facts,
+			agentPrompt: { agentId: "agent-1", prompt: "How is it going?" },
+		};
+		const agents = useStore.getState().agents;
+		useStore.setState({
+			agents: [agentFixture({ id: "agent-1", displayName: "Release lead" })],
+		});
+		try {
+			const { client, invokeCommand } = fixture();
+			const onSaved = vi.fn();
+			render(
+				<AutomationEditor
+					client={client}
+					authority={authority}
+					schedule={sends}
+					pro
+					onSaved={onSaved}
+					onClose={vi.fn()}
+				/>,
+			);
+			const sendsTo = t("automations.sendsTo", { name: "Release lead" });
+			expect(
+				screen.getByText(`${t("automations.active")} · ${sendsTo}`),
+			).toBeTruthy();
+			fireEvent.click(screen.getByRole("button", { name: /Release lead/ }));
+			// A fact of the schedule, not a field to change.
+			expect(
+				screen.getByText(t("automations.agentPrompt.agent")).nextElementSibling
+					?.textContent,
+			).toBe("Release lead");
+			// It starts no agent: nothing of a new agent's is asked.
+			expect(screen.queryByLabelText(t("automations.project"))).toBeNull();
+			expect(screen.queryByLabelText(t("automations.provider"))).toBeNull();
+			fireEvent.change(screen.getByLabelText(t("automations.prompt")), {
+				target: { value: "Report the open pull requests" },
+			});
+			fireEvent.click(screen.getByRole("button", { name: "Save" }));
+			await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+			const put = invokeCommand.mock.calls.find(
+				([, args]) => args.operation === "schedule.put",
+			)?.[1];
+			expect(put?.body).toMatchObject({
+				agentPrompt: {
+					agentId: "agent-1",
+					prompt: "Report the open pull requests",
+				},
+			});
+			expect(put?.body).not.toHaveProperty("runTemplate");
+			fireEvent.click(screen.getByRole("button", { name: /Result/ }));
+			expect(
+				screen.getByText(t("automations.agentPrompt.resultHelp")),
+			).toBeTruthy();
+		} finally {
+			useStore.setState({ agents });
 		}
 	});
 

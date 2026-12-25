@@ -32,7 +32,7 @@ import {
 	withScheduleInteractionPreference,
 } from "@/lib/automations/scheduleContract";
 import { t } from "@/lib/i18n";
-import type { ScheduleFolderNote } from "@/lib/automations/scheduleFolders";
+import type { ScheduleNote } from "@/lib/automations/scheduleNotes";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import type {
 	ScheduleClient,
@@ -44,7 +44,7 @@ export function AutomationEditor({
 	client,
 	authority,
 	schedule,
-	folderNote,
+	note,
 	pro,
 	onSaved,
 	onClose,
@@ -52,8 +52,8 @@ export function AutomationEditor({
 	client: ScheduleClient;
 	authority: DureBackendRouteAuthorityV1;
 	schedule: AutomationSchedule;
-	/** What it says of the question about its folder. */
-	folderNote?: ScheduleFolderNote;
+	/** What its row says beside whether it is on. */
+	note?: ScheduleNote;
 	pro: boolean;
 	onSaved: () => void;
 	onClose: () => void;
@@ -170,8 +170,9 @@ export function AutomationEditor({
 					/>
 					<span className="min-w-0 text-right text-xs text-muted-foreground">
 						<ScheduleStatus
-							enabled={saved.enabled}
-							note={saved.revision === schedule.revision ? folderNote : undefined}
+							schedule={saved}
+							profileId={authority.profileId}
+							note={saved.revision === schedule.revision ? note : undefined}
 						/>
 					</span>
 				</div>
@@ -204,6 +205,7 @@ export function AutomationEditor({
 							)}
 							<AutomationFlow
 								draft={draft}
+								profileId={authority.profileId}
 								step={step}
 								setStep={setStep}
 								setDraft={setDraft}

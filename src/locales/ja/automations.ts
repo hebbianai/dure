@@ -5,7 +5,7 @@ export const automations: Record<string, string> = {
 	"automations.title": "自動化",
 	"automations.new": "自動化を作成",
 	"automations.intro":
-		"スケジュールは決めた時刻にエージェントを開始します。エージェントに作成を頼むか、{command} を実行してください。",
+		"スケジュールは決めた時刻にエージェントを開始するか、既存のエージェントに指示を送ります。エージェントに作成を頼むか、{command} を実行してください。",
 	"automations.runtime": "実行環境: {name}",
 	"automations.empty": "自動化はまだありません",
 	"automations.active": "スケジュール有効",
@@ -212,4 +212,37 @@ export const automations: Record<string, string> = {
 	"automations.folderSkipped": "スキップ: 前の実行がフォルダーについての回答を待っていました",
 	"automations.skippedRuns": "{count}件の実行",
 	"automations.pausedNotTrusted": "一時停止: フォルダーが信頼されませんでした",
+	"automations.sendsTo": "{name} に送信",
+	"automations.pausedAgentGone": "一時停止: {name} が終了または削除されました",
+	"automations.agentPrompt.agent": "送信先",
+	"automations.agentPrompt.help":
+		"指示は独立したターンとして送られます。エージェントが作業中、質問が未回答、または上限で停止している間は待機し、その後の指示は待機中のものにまとめられます。エージェントが終了または削除されると、スケジュールは一時停止します。",
+	"automations.agentPrompt.flowScope":
+		"既存のエージェントに、予定時刻ごとに指示を 1 件送ります。ステップを選んで設定してください。",
+	"automations.agentPrompt.runtimeHelp":
+		"予定時刻に実行環境が起動している必要があります。一時停止すると次回以降は送信されず、待機中の指示も送信されません。",
+	"automations.agentPrompt.result": "エージェントの会話",
+	"automations.agentPrompt.resultHelp":
+		"エージェントは自身の会話で応答し、ここには保存されません。各指示が送信されたかどうかは実行履歴で確認できます。",
+	"automations.agentPrompt.sent": "送信済み",
+	"automations.agentPrompt.notSent": "未送信",
+	"automations.agentPrompt.merged": "待機中だった以前の指示にまとめられました",
+	"automations.agentPrompt.withdrawn": "未送信: エージェントのキューから取り消されました",
+	"automations.agentPrompt.outdated": "未送信: 待機中にスケジュールが一時停止、削除、または変更されました",
+	"automations.agentPrompt.agentEnded":
+		"未送信: エージェントが終了または削除されたため、スケジュールは一時停止しました",
+	"automations.agentPrompt.agentNotFound":
+		"未送信: 実行環境に該当するエージェントがないため、スケジュールは一時停止しました",
+	"automations.agentPrompt.waiting": "エージェントを待機中",
+	"automations.agentPrompt.waits.working": "待機中: エージェントが作業中です",
+	"automations.agentPrompt.waits.question": "待機中: エージェントに未回答の質問があります",
+	"automations.agentPrompt.waits.approval": "待機中: エージェントに未処理の承認があります",
+	"automations.agentPrompt.waits.signedOut": "待機中: エージェントがサインアウトしています",
+	"automations.agentPrompt.waits.stopped": "待機中: エージェントがエラーまたは上限で停止しています",
+	"automations.agentPrompt.waits.asleep": "待機中: エージェントがスリープ中です",
+	"automations.agentPrompt.waits.starting": "待機中: エージェントが起動中です",
+	"automations.agentPrompt.waits.sessionEnded": "待機中: エージェントのターミナルセッションが終了しています",
+	"automations.agentPrompt.answersThere": "エージェントは自身の会話で応答します。",
+	"automations.agentPrompt.waitsHelp":
+		"エージェントが受け取れるようになると、独立したターンとして送られます。このスケジュールのその後の指示はこれにまとめられます。",
 };
