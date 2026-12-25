@@ -75,11 +75,12 @@ static void checkStorage(void) {
     NSDictionary *asked = @{@"label":@"Example only", @"name":@"EXAMPLE", @"command":@"example check --folder ./project/preview --report summary", @"folder":@"/project/examples/preview"};
     UIViewController *parent = self.window.rootViewController;
     report(-2);
-    BOOL offer = [state isEqual:@"once"] || [state isEqual:@"until"] || [state isEqual:@"invalid"];
+    BOOL shortOffer = [state isEqual:@"once"] || [state isEqual:@"until"];
+    BOOL offer = shortOffer || [state isEqual:@"invalid"] || [state isEqual:@"until-long"];
     BOOL invalid = [state hasPrefix:@"invalid"];
     BOOL timed = invalid || [state hasPrefix:@"until"];
     BOOL picker = offer || timed || [state isEqual:@"review"];
-    NSString *agent = picker ? @"release-review-and-publishing-assistant" : @"login-fix";
+    NSString *agent = picker && !shortOffer ? @"release-review-and-publishing-assistant" : @"login-fix";
     BOOL refused = [state isEqual:@"reason"];
     NSDictionary *preview = refused ? @{@"reason":@"permission_required"} :
         @{@"agent":agent, @"card":offer ? @{@"kind":@"offer"} : asked, @"until":@(picker), @"nowMs":@1800000000000};
@@ -121,7 +122,16 @@ static void checkStorage(void) {
             require(controller.value.hasText && controller.give.enabled && controller.problem.hidden);
         }
         [controller.view layoutIfNeeded];
-        if (!refused) require([controller.give.currentTitle isEqual:timed && offer ? controller.timedTitle : words[@"giveOnce"]]);
+        if (timed && offer) {
+            NSDateFormatter *clock = [NSDateFormatter new];
+            clock.locale = [NSLocale localeWithLocaleIdentifier:lang];
+            [clock setLocalizedDateFormatFromTemplate:@"MMMdjm"];
+            NSString *title = [words[@"giveUntil"] stringByReplacingOccurrencesOfString:@"{time}"
+                withString:[clock stringFromDate:controller.date.date]];
+            CGFloat measured = [title sizeWithAttributes:@{NSFontAttributeName:controller.give.titleLabel.font}].width;
+            require([controller.give.currentTitle isEqual:measured <= width.doubleValue - 56 ? title : words[@"giveUntilThen"]]);
+            require(CGRectGetHeight(controller.give.titleLabel.bounds) <= ceil(controller.give.titleLabel.font.lineHeight));
+        } else if (!refused) require([controller.give.currentTitle isEqual:words[@"giveOnce"]]);
         if (picker) {
             require([controller.stack.arrangedSubviews containsObject:controller.life]);
             if (invalid) require([controller.scope.text isEqual:words[@"invalidTime"]]);
@@ -134,7 +144,7 @@ static void checkStorage(void) {
         UIView *last = controller.stack.arrangedSubviews.lastObject;
         CGRect button = [last convertRect:last.bounds toView:controller.view];
         UIScrollView *scroll = (UIScrollView *)controller.stack.superview;
-        if (picker) {
+        if (picker && !shortOffer) {
             [scroll scrollRectToVisible:[last convertRect:last.bounds toView:scroll] animated:NO];
             button = [last convertRect:last.bounds toView:controller.view];
         }
@@ -226,7 +236,7 @@ static void checkStorage(void) {
     NSData *data = [NSData dataWithContentsOfURL:[NSBundle.mainBundle URLForResource:@"words" withExtension:@"json"]];
     NSDictionary *words = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     for (NSString *lang in @[@"en", @"ko"]) for (NSNumber *width in @[@320, @390]) {
-        for (NSString *state in @[@"empty", @"dots", @"reason", @"once", @"until", @"check", @"review", @"until-answer", @"invalid", @"invalid-answer"]) {
+        for (NSString *state in @[@"empty", @"dots", @"reason", @"once", @"until", @"check", @"review", @"until-long", @"until-answer", @"invalid", @"invalid-answer"]) {
             if ([state isEqual:@"check"] && width.intValue != 320) continue;
             dispatch_async(dispatch_get_main_queue(), ^{
                 [self capture:state width:width language:lang words:words[lang]];
