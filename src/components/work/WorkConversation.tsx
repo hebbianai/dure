@@ -8,7 +8,7 @@ import { AgentChatTranscript } from "@/components/agents/chat/AgentChatTranscrip
 import { AgentGoalBar } from "@/components/agents/chat/AgentGoalBar";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatComposer } from "@/components/agents/chat/ChatComposer";
-import { ChatComposerPlace } from "@/components/agents/chat/ChatComposerShell";
+import { ChatComposerPlace, KeptClear } from "@/components/agents/chat/ChatComposerShell";
 import { ChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
@@ -422,7 +422,9 @@ function WorkNativeTranscript({
 				))}
 		</>
 	) : (
-		<WorkEndedSession agent={agent} paneId={paneId} />
+		<KeptClear>
+			<WorkEndedSession agent={agent} paneId={paneId} />
+		</KeptClear>
 	);
 	return (
 		<div
