@@ -521,7 +521,7 @@ describe("agent spawn query contract", () => {
         error_detail: "waiting for the person to answer in Dure whether to trust /work/cedar" };
       const { message, detail } = runReceiptSummary(applied(value), headless).error;
       expect(detail).toContain("/work/cedar");
-      expect(message).toMatch(/only they can answer\. Once they trust it, the agent starts by itself\. Do not run the command again\./u);
+      expect(message).toMatch(/only they can answer\. Once they trust it, the agent starts by itself\. .*Do not run the command again\./u);
       expect(message).toContain(`runs show ${value.plan.agentId}`);
       expect(formatAgentRun(applied(value), { presentation: headless })).toContain(message);
     });

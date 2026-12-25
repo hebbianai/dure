@@ -114,7 +114,8 @@ const waitsForFolderTrust = (receipt) => receipt?.recovery?.error_code === "agen
 export function folderTrustStanding(receipt) {
   if (waitsForFolderTrust(receipt)) {
     return "The agent has not started: Dure is asking the person, in its window or on their paired phone, whether to " +
-      "trust its folder, and only they can answer. Once they trust it, the agent starts by itself.";
+      "trust its folder, and only they can answer. Once they trust it, the agent starts by itself. If its account was " +
+      "removed or signed in again meanwhile, they can only end this start there.";
   }
   if (receipt?.terminalCode !== "agent_spawn_folder_not_trusted") return null;
   const folder = receipt.checkoutRegistration?.instance?.canonicalPath;
