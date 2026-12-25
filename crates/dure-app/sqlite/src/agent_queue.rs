@@ -392,6 +392,35 @@ pub(crate) async fn record_state_on(
     state: AgentQueuedTurnStateV1,
     at_ms: i64,
 ) -> Result<AgentQueuedTurnRecordV1, DomainStoreErrorV1> {
+    record_on(connection, binding, intent, state, at_ms, None).await
+}
+
+/// Queues `intent` at `place`, the sequence at which the conversation
+/// admitted its input before, in place of the queue's end: input the
+/// conversation gives again keeps its turn ahead of what was queued behind
+/// it (#3633).
+pub(crate) async fn queue_at_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    intent: &AgentStartTurnIntentV1,
+    place: i64,
+    at_ms: i64,
+) -> Result<AgentQueuedTurnRecordV1, DomainStoreErrorV1> {
+    let queued = AgentQueuedTurnStateV1::Queued;
+    record_on(connection, binding, intent, queued, at_ms, Some(place)).await
+}
+
+/// Records `state` of `intent`'s input in the queue and in the timeline. New
+/// input takes `place` in the queue's order, or its end; input the queue
+/// holds keeps the place it has.
+async fn record_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    intent: &AgentStartTurnIntentV1,
+    state: AgentQueuedTurnStateV1,
+    at_ms: i64,
+    place: Option<i64>,
+) -> Result<AgentQueuedTurnRecordV1, DomainStoreErrorV1> {
     let token = match state {
         AgentQueuedTurnStateV1::Queued => "queued",
         AgentQueuedTurnStateV1::Dispatched => "dispatched",
@@ -427,7 +456,7 @@ pub(crate) async fn record_state_on(
         "INSERT INTO agent_queued_turns (interaction_session_id, client_message_id, queued_sequence, record_json) VALUES (?1, ?2, ?3, ?4) \
          ON CONFLICT(interaction_session_id, client_message_id) DO UPDATE SET record_json = excluded.record_json",
     ).bind(intent.interaction_session_id.as_str()).bind(intent.client_message_id.as_str())
-        .bind(receipt.timeline_cursor.sequence).bind(encode(&receipt)?)
+        .bind(place.unwrap_or(receipt.timeline_cursor.sequence)).bind(encode(&receipt)?)
         .execute(&mut *connection).await.map_err(|error| map_sqlx("record_queued_turn", error))?;
     // Who a link's input is from matters only while it waits: a turn that
     // takes it records its notice, and withdrawn it is gone.
