@@ -1918,8 +1918,42 @@ mod tests {
         assert!(serde_json::to_value(unknown).unwrap()["providerStateEnvironment"].is_null());
     }
 
+    /// Runs the ignored test `entry` of this module in a process of its own,
+    /// with a home and an application home under `root`. Ending or creating a
+    /// session opens the application database, which a process opens once,
+    /// where its environment says: without this, in the home of whoever runs
+    /// the tests.
+    fn run_in_a_home_of_its_own(entry: &str, root: &Path) {
+        let entry = format!("windows_hmux::tests::{entry}");
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", entry.as_str(), "--ignored", "--nocapture"])
+            .env("DURE_QA_WINDOWS_HMUX_ROOT", root)
+            .env("HOME", root)
+            .env("USERPROFILE", root)
+            .env("DURE_HOME", root.join("application"))
+            .env("HMUX_DISCOVERY_ROOT", root.join("discovery"))
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr),
+        );
+        assert!(root
+            .join("application/backend/application-state.sqlite3")
+            .is_file());
+    }
+
     #[test]
     fn exact_absent_replay_waits_for_an_in_flight_create() {
+        let fixture = tempfile::tempdir().unwrap();
+        run_in_a_home_of_its_own("exact_absent_replay_process", fixture.path());
+    }
+
+    #[test]
+    #[ignore = "child process entry point for the isolated replay test"]
+    fn exact_absent_replay_process() {
         let fixture = tempfile::tempdir().unwrap();
         let state = Arc::new(WindowsHmuxState::with_paths(
             fixture.path().join("unused-runtime.exe"),
@@ -1994,37 +2028,10 @@ mod tests {
         }
     }
 
-    /// Runs [`native_adapter_process`] in a process of its own, with a home
-    /// and an application home that end with the test: a shell is recorded in
-    /// the application database, which a process opens once, where its
-    /// environment says.
     #[test]
     fn native_adapter_creates_streams_inputs_resizes_and_reattaches() {
         let fixture = tempfile::tempdir().unwrap();
-        let root = fixture.path();
-        let result = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "windows_hmux::tests::native_adapter_process",
-                "--ignored",
-                "--nocapture",
-            ])
-            .env("DURE_QA_WINDOWS_ADAPTER_ROOT", root)
-            .env("HOME", root)
-            .env("USERPROFILE", root)
-            .env("DURE_HOME", root.join("application"))
-            .env("HMUX_DISCOVERY_ROOT", root.join("discovery"))
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{}\n{}",
-            String::from_utf8_lossy(&result.stdout),
-            String::from_utf8_lossy(&result.stderr),
-        );
-        assert!(root
-            .join("application/backend/application-state.sqlite3")
-            .is_file());
+        run_in_a_home_of_its_own("native_adapter_process", fixture.path());
     }
 
     /// Its session is the shell the app opens for a local terminal on Windows
@@ -2033,7 +2040,7 @@ mod tests {
     #[test]
     #[ignore = "child process entry point for the isolated adapter test"]
     fn native_adapter_process() {
-        let root = PathBuf::from(std::env::var_os("DURE_QA_WINDOWS_ADAPTER_ROOT").unwrap());
+        let root = PathBuf::from(std::env::var_os("DURE_QA_WINDOWS_HMUX_ROOT").unwrap());
         let runtime = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("binaries/hmux-runtime-x86_64-pc-windows-msvc.exe")
             .canonicalize()
