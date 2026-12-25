@@ -252,9 +252,10 @@ async fn active_source_waits_for_a_quiescent_preserve_transition(
     let retained = agent_runtime_transition_apply::apply(&state, "draft-switch", body.clone())
         .await
         .unwrap_err();
+    assert_eq!(retained.code, "agent_runtime_source_busy", "{retained:?}");
     assert_eq!(
-        retained.code, "agent_runtime_source_retained",
-        "{retained:?}"
+        retained.details,
+        Some(json!({ "reasonCode": "controller_input_pending" }))
     );
     assert!(hmux.session(&source).same_generation(&original));
     assert_eq!(hmux.requests().len(), 1);
@@ -444,7 +445,7 @@ async fn stopped_close_successor(corrected_target: bool) {
             transition.intent.operation_id.as_str()
         );
         assert_eq!(observation["stage"], "repair_required");
-        assert_eq!(observation["providerConversationRef"], "conversation-1");
+        assert_eq!(observation["providerConversationRef"], CONVERSATION);
         assert_eq!(
             agent_runtime_transition_apply::apply(&state, &key, body.clone())
                 .await

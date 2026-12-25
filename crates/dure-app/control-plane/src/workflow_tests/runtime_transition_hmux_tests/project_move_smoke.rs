@@ -14,12 +14,13 @@ async fn project_move_case(reject_after_start: bool, live: bool) {
     let destination = crate::workspace_git::tests::repository().await;
     let destination_root = destination.path().canonicalize().unwrap();
     let marker = root.path().join("target-starts");
-    // The source exits by itself. Only the fixture replacement remains alive;
-    // the standard QA guardian owns its exact-generation cleanup.
+    // The source exits by itself once it reads a line: one that ends at once
+    // never launched. Only the fixture replacement remains alive; the standard
+    // QA guardian owns its exact-generation cleanup.
     write_fixture_executable(
         root.path().join("codex-fixture"),
         format!(
-            "#!/bin/sh\nif [ \"$PWD\" = '{}' ]; then printf '%s\\n' \"$PWD\" \"$@\" >> '{}'; exec sleep 120; fi\nif [ ! -e '{}' ]; then touch '{}'; exit 0; fi\nexec sleep 120\n",
+            "#!/bin/sh\nif [ \"$PWD\" = '{}' ]; then printf '%s\\n' \"$PWD\" \"$@\" >> '{}'; exec sleep 120; fi\nif [ ! -e '{}' ]; then touch '{}'; read -r _line; exit 0; fi\nexec sleep 120\n",
             destination_root.display(),
             marker.display(),
             root.path().join("source-exited").display(),
@@ -78,6 +79,15 @@ async fn project_move_case(reject_after_start: bool, live: bool) {
             hmux_client::AgentRuntimeAttention::None,
             true,
         );
+    } else {
+        hmux_client::LocalSessionCatalog::new(&hmux.discovery)
+            .open(&hmux_client::SessionSelector::new(
+                &source.session_id,
+                Some(source.workspace_id.clone()),
+            ))
+            .unwrap()
+            .send_input(b"\r".to_vec())
+            .unwrap();
     }
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {

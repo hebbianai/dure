@@ -2,24 +2,23 @@
 // Hmux, in a home of their own. Through scripts/run-hmux-tests.mjs:
 //
 //   hmux-control-plane-smoke.mjs <part of a test name>   the tests it matches
-//   hmux-control-plane-smoke.mjs --all [--part=1/2]      every one the nightly
-//     can run (lib/on-demand-backend-tests.mjs), or one part of them. Linux
-//     only: on a Mac one of them opens the system's own prompt.
+//   hmux-control-plane-smoke.mjs --all                   every one the nightly
+//     can run (lib/on-demand-backend-tests.mjs). Linux only: on a Mac one of
+//     them opens the system's own prompt.
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runWithBuildStorage } from "../run-with-build-storage.mjs";
 import { hmuxTestBinaries, linuxTestRunnerVariable } from "../run-hmux-tests.mjs";
-import { listedTests, parsePart, selectOnDemandTests } from "./lib/on-demand-backend-tests.mjs";
+import { listedTests, selectOnDemandTests } from "./lib/on-demand-backend-tests.mjs";
 
 const test = process.argv[2];
 if (!test || !process.env.DURE_HMUX_TEST_STATE_ROOT) {
   throw new Error("Select a control-plane smoke through scripts/run-hmux-tests.mjs");
 }
 const all = test === "--all";
-const part = all ? parsePart(process.argv[3]) : undefined;
 if (all && process.platform !== "linux") throw new Error("--all runs on Linux only");
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const toolchain = spawnSync("rustc", ["-vV"], { encoding: "utf8" });
@@ -38,6 +37,8 @@ if (Boolean(suppliedCli) !== Boolean(suppliedRuntime)) {
 }
 const { hmuxCli, hmuxRuntime } = hmuxTestBinaries(process.env);
 const fixtureHome = mkdtempSync(join(tmpdir(), "dure-control-plane-qa-home-"));
+const discoveryRoot = join(fixtureHome, "discovery");
+mkdirSync(discoveryRoot, { mode: 0o700 });
 
 function run(kind, args, environment = process.env) {
   const status = runWithBuildStorage([kind, "--", ...args], {
@@ -62,7 +63,7 @@ const environment = {
   RUSTUP_HOME: process.env.RUSTUP_HOME ?? join(homedir(), ".rustup"),
   HOME: fixtureHome,
   DURE_HOME: join(fixtureHome, "dure"),
-  HMUX_DISCOVERY_ROOT: join(fixtureHome, "discovery"),
+  HMUX_DISCOVERY_ROOT: discoveryRoot,
   DURE_QA_HMUX_BIN: hmuxCli,
   DURE_QA_HMUX_RUNTIME: hmuxRuntime,
 };
@@ -70,7 +71,7 @@ const environment = {
 if (all) runAll();
 else run("cli", [...testCommand, test, ...(suppliedTest ? [] : ["--"]), "--ignored", "--nocapture"], environment);
 
-/** Everything any of the tests starts, built, then the tests of this part. */
+/** Everything any of the tests starts, built, then the tests. */
 function runAll() {
   // On Linux only the static target links the terminal core. The backend is
   // built and tested for the machine itself, as every other test of it is.
@@ -96,7 +97,7 @@ function runAll() {
   const listed = listedTests(execFileSync(program, args, {
     cwd: root, encoding: "utf8", env: native, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "inherit"],
   }));
-  const selected = selectOnDemandTests(listed, part);
-  console.log(`on-demand backend tests: ${selected.length} of ${listed.length} in part ${part.part}/${part.of}`);
+  const selected = selectOnDemandTests(listed);
+  console.log(`on-demand backend tests: ${selected.length} of ${listed.length}`);
   run("cli", [...testCommand, ...separator, "--ignored", "--exact", "--test-threads=3", ...selected], native);
 }

@@ -271,9 +271,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [checks, interface-1, interface-2, interface-3, backend-on-demand-1, backend-on-demand-2]
+        part: [checks, interface-1, interface-2, interface-3, backend-on-demand]
     runs-on: ubuntu-24.04
-    # Less than 10 minutes each (#2862).
+    # Less than 10 minutes each (#2862), the backend's on-demand tests 25 (#4006).
     timeout-minutes: 60
     env:
       HEBBIAN_CI_TARGET_PROFILE: verify

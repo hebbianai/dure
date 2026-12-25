@@ -44,25 +44,17 @@ export function listedTests(output) {
     .map((line) => line.slice(0, -": test".length));
 }
 
-/** Which of `count` runs beside each other this is, from `--part=2/3`. */
-export function parsePart(argument) {
-  if (argument === undefined) return { part: 1, of: 1 };
-  const [, part, of] = argument.match(/^--part=([1-9]\d?)\/([1-9]\d?)$/u) ?? [];
-  if (!part || Number(part) > Number(of)) throw new Error(`expected --part=<n>/<count>, not ${argument}`);
-  return { part: Number(part), of: Number(of) };
-}
-
 /**
- * The tests of one part: all that are listed but the ones named in `left`,
- * taken in turn. A name in `left` that is no longer a test, or no test at all,
- * is an error, so that neither can pass for a run.
+ * All that are listed but the ones named in `left`. A name in `left` that is
+ * no longer a test, or no test at all, is an error, so that neither can pass
+ * for a run.
  */
-export function selectOnDemandTests(listed, { part, of }, left = NOT_IN_THE_NIGHTLY) {
+export function selectOnDemandTests(listed, left = NOT_IN_THE_NIGHTLY) {
   const gone = Object.keys(left).filter((name) => !listed.includes(name));
   if (gone.length > 0) {
     throw new Error(`scripts/qa/lib/on-demand-backend-tests.mjs names on-demand tests that don't exist:\n${gone.join("\n")}`);
   }
-  const selected = listed.filter((name) => !Object.hasOwn(left, name)).filter((_, index) => index % of === part - 1);
-  if (selected.length === 0) throw new Error(`part ${part}/${of} has no on-demand test`);
+  const selected = listed.filter((name) => !Object.hasOwn(left, name));
+  if (selected.length === 0) throw new Error("there is no on-demand test to run");
   return selected;
 }
