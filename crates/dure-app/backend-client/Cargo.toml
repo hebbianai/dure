@@ -27,5 +27,15 @@ sha2 = "0.10"
 tempfile = "3"
 tokio = { version = "1", features = ["io-util", "net", "process", "time"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+hmux-client = { path = "../../../hmux/crates/hmux-client" }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+hmux-local-platform = { path = "../../../hmux/crates/hmux-local-platform" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"
+core-foundation = "0.10"
+
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }

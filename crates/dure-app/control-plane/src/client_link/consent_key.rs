@@ -246,7 +246,7 @@ mod keychain {
     /// An item's access list names the signature of the build that made
     /// it, so only a build nobody else can make keeps its key in the
     /// keychain.
-    pub(super) use crate::release_signature::RELEASE;
+    pub(super) use dure_backend_client::peer::RELEASE;
 
     /// Keychain calls one at a time: turning the system's dialogs off holds
     /// for the whole process, and turning them back on must not happen

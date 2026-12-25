@@ -1,0 +1,240 @@
+//! The kernel identity of a backend on a local connection. A desktop
+//! submission and a backend handover check the same connected peer.
+
+#[cfg(target_os = "linux")]
+use hmux_client::{LocalFileIdentity, ProcessDescriptor};
+use std::path::Path;
+use tokio::net::UnixStream;
+
+/// Exactly which process is at the other end of a socket, as the kernel holds
+/// it, in a form no other process that later gets its pid can match: on Linux
+/// its pid and start, read through a pidfd of it; on macOS its audit token.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Exact(Kernel);
+
+#[cfg(target_os = "linux")]
+type Kernel = ProcessDescriptor;
+#[cfg(target_os = "macos")]
+type Kernel = [u32; 8];
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+type Kernel = std::convert::Infallible;
+
+impl Exact {
+    pub fn process_id(&self) -> u32 {
+        #[cfg(target_os = "linux")]
+        {
+            self.0.process_id
+        }
+        // The token's sixth word is its pid (`audit_token_to_pid`).
+        #[cfg(target_os = "macos")]
+        {
+            self.0[5]
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        match self.0 {}
+    }
+
+    /// A different generation of this pid, for handover tests.
+    #[cfg(feature = "test-support")]
+    pub fn another_generation(&self) -> Self {
+        let mut other = self.clone();
+        #[cfg(target_os = "linux")]
+        other.0.start_marker.push_str("-another-start");
+        #[cfg(target_os = "macos")]
+        {
+            other.0[7] = other.0[7].wrapping_add(1);
+        }
+        other
+    }
+}
+
+/// A kernel that gives no pidfd of a socket's peer, before Linux 6.5.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+pub struct NoPidfd;
+
+/// The process at the other end of `stream`, read through a pidfd of it:
+/// none once it has ended, whichever process has its pid now.
+#[cfg(target_os = "linux")]
+pub fn pidfd_peer(stream: &UnixStream) -> Result<Option<ProcessDescriptor>, NoPidfd> {
+    use hmux_local_platform::local_peer_identity::{
+        PeerIdentityError, pidfd_process_id, socket_peer_pidfd,
+    };
+    use std::os::fd::AsFd as _;
+    let pidfd = match socket_peer_pidfd(stream.as_fd()) {
+        Ok(pidfd) => pidfd,
+        Err(PeerIdentityError::Os { source, .. })
+            if source.raw_os_error() == Some(libc::ENOPROTOOPT) =>
+        {
+            return Err(NoPidfd);
+        }
+        Err(_) => return Ok(None),
+    };
+    let Some(pid) = pidfd_process_id(pidfd.as_fd()) else {
+        return Ok(None);
+    };
+    let process = hmux_client::exact_local_process_generation(pid).ok();
+    // Still running once its start was read, so that start is its own.
+    Ok(process.filter(|_| pidfd_process_id(pidfd.as_fd()) == Some(pid)))
+}
+
+/// The listener at the other end of `stream` bound `path` itself: its socket
+/// wasn't moved or linked there from another path.
+pub fn bound_at(stream: &UnixStream, path: &Path) -> bool {
+    stream
+        .peer_addr()
+        .is_ok_and(|address| address.as_pathname() == Some(path))
+}
+
+/// On a kernel that gives no pidfd of a socket's peer, none.
+#[cfg(target_os = "linux")]
+pub fn exact_peer(stream: &UnixStream) -> Option<Exact> {
+    let process = pidfd_peer(stream);
+    process.ok().flatten().map(Exact)
+}
+
+#[cfg(target_os = "macos")]
+pub fn exact_peer(stream: &UnixStream) -> Option<Exact> {
+    use std::os::fd::AsFd as _;
+    let token = hmux_local_platform::local_peer_identity::socket_peer_audit_token;
+    token(stream.as_fd()).ok().map(Exact)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn exact_peer(_stream: &UnixStream) -> Option<Exact> {
+    None
+}
+
+/// The backend program expected at the other end of a local connection.
+#[cfg(target_os = "linux")]
+pub struct BackendProgram {
+    path: std::path::PathBuf,
+    file: LocalFileIdentity,
+}
+
+#[cfg(target_os = "linux")]
+impl BackendProgram {
+    /// The app's channel-pinned control-plane companion.
+    pub fn installed(path: std::path::PathBuf) -> Option<Self> {
+        let file = LocalFileIdentity::at(&path).ok()?;
+        Some(Self::recorded(path, file))
+    }
+
+    /// The installation identity recorded when a backend started.
+    pub fn recorded(path: std::path::PathBuf, file: LocalFileIdentity) -> Self {
+        Self { path, file }
+    }
+
+    fn runs(&self, process: &Exact) -> bool {
+        use std::os::unix::ffi::OsStrExt as _;
+        let running = format!("/proc/{}/exe", process.process_id());
+        let Ok(link) = std::fs::read_link(&running) else {
+            return false;
+        };
+        link == self.path
+            && !link.as_os_str().as_bytes().ends_with(b" (deleted)")
+            && LocalFileIdentity::at(Path::new(&running)).ok() == Some(self.file)
+            && LocalFileIdentity::at(&link).ok() == Some(self.file)
+    }
+}
+
+#[cfg(target_os = "macos")]
+/// A release of the backend: Developer ID, this team, this program.
+pub const RELEASE: &str = concat!(
+    "identifier \"dure-control-plane\" and anchor apple generic",
+    " and certificate 1[field.1.2.840.113635.100.6.2.6]",
+    " and certificate leaf[field.1.2.840.113635.100.6.1.13]",
+    " and certificate leaf[subject.OU] = \"8L5WFHS4F9\"",
+);
+
+#[cfg(target_os = "macos")]
+pub enum BackendProgram {
+    Release,
+    #[cfg(any(test, feature = "test-support"))]
+    ThisBuild,
+}
+
+#[cfg(target_os = "macos")]
+impl BackendProgram {
+    fn runs(&self, process: &Exact) -> bool {
+        let requirement = match self {
+            Self::Release => RELEASE.parse().ok(),
+            #[cfg(any(test, feature = "test-support"))]
+            Self::ThisBuild => signature::this_build(),
+        };
+        requirement.is_some_and(|requirement| signature::meets(&process.0, &requirement))
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub enum BackendProgram {}
+
+impl BackendProgram {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn this_build() -> Option<Self> {
+        #[cfg(target_os = "linux")]
+        return Self::installed(std::env::current_exe().ok()?.canonicalize().ok()?);
+        #[cfg(target_os = "macos")]
+        return Some(Self::ThisBuild);
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        None
+    }
+
+    /// Check this connection itself, with the same kernel identity on both
+    /// sides of the program check.
+    pub fn prove(&self, stream: &UnixStream, socket: &Path) -> Option<Exact> {
+        if !bound_at(stream, socket) {
+            return None;
+        }
+        let process = exact_peer(stream)?;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if !self.runs(&process) {
+            return None;
+        }
+        (exact_peer(stream).as_ref() == Some(&process)).then_some(process)
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod signature {
+    use core_foundation::base::TCFType as _;
+    use core_foundation::data::CFData;
+    use security_framework::os::macos::code_signing::{
+        Flags, GuestAttributes, SecCode, SecRequirement,
+    };
+
+    /// Whether the process `token` names, and no later one with its pid,
+    /// is signed as `requirement` asks.
+    pub(super) fn meets(token: &[u32; 8], requirement: &SecRequirement) -> bool {
+        let bytes: Vec<u8> = token.iter().flat_map(|word| word.to_ne_bytes()).collect();
+        let token = CFData::from_buffer(&bytes);
+        let mut attributes = GuestAttributes::new();
+        attributes.set_audit_token(token.as_concrete_TypeRef());
+        SecCode::copy_guest_with_attribues(None, &attributes, Flags::NONE)
+            .and_then(|code| code.check_validity(Flags::NONE, requirement))
+            .is_ok()
+    }
+
+    /// This build's own designated requirement.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn this_build() -> Option<SecRequirement> {
+        use std::ffi::c_void;
+        unsafe extern "C" {
+            fn SecCodeCopyDesignatedRequirement(
+                code: *const c_void,
+                flags: u32,
+                requirement: *mut *const c_void,
+            ) -> i32;
+        }
+        let code = SecCode::for_self(Flags::NONE).ok()?;
+        let mut requirement = std::ptr::null();
+        // SAFETY: code is a live SecCode, and requirement is writable storage
+        // for the one reference the call creates.
+        let status =
+            unsafe { SecCodeCopyDesignatedRequirement(code.as_CFTypeRef(), 0, &mut requirement) };
+        (status == 0 && !requirement.is_null()).then(|| {
+            // SAFETY: the call created this reference, and nothing else owns it.
+            unsafe { SecRequirement::wrap_under_create_rule(requirement.cast_mut().cast()) }
+        })
+    }
+}

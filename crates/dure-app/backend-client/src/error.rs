@@ -16,6 +16,13 @@ pub struct DureBackendTransportError {
 }
 
 impl DureBackendTransportError {
+    pub fn untrusted_peer() -> Self {
+        Self::new(
+            "backend_transport_peer_untrusted",
+            "the local backend peer is not trusted",
+        )
+    }
+
     pub fn new(code: &str, message: &str) -> Self {
         Self {
             code: code.into(),

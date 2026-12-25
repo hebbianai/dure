@@ -5,6 +5,8 @@ pub(crate) mod previous_backend;
 pub(crate) use commands::resolve_channel_dure_payload;
 #[cfg(unix)]
 pub(crate) use commands::resolve_control_plane_companion;
+#[cfg(all(target_os = "linux", not(test)))]
+pub(crate) use commands::installed_companion;
 pub(crate) use dure_provider_adapter::cli_channel::DureChannelCommand;
 
 use hebbian_bounded_process::CommandSpec;

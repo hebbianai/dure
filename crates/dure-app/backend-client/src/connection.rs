@@ -11,6 +11,7 @@ use tokio::net::UnixStream;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::time::{Duration, Instant, timeout_at};
 
+use crate::peer::BackendProgram;
 use crate::pinned_keys::{PinnedKey, pinned_copy};
 use crate::{
     DureBackendTransportError, MAX_RESPONSE_BYTES, ProfileEndpoint, ProfileTransport,
@@ -86,20 +87,14 @@ pub fn verify_local_backend_peer_uid(uid: u32) -> Result<(), DureBackendTranspor
     if uid == unsafe { libc::geteuid() } {
         Ok(())
     } else {
-        Err(DureBackendTransportError::new(
-            "backend_transport_peer_untrusted",
-            "the local backend peer is not trusted",
-        ))
+        Err(DureBackendTransportError::untrusted_peer())
     }
 }
 
 pub fn verify_local_backend_peer(stream: &UnixStream) -> Result<(), DureBackendTransportError> {
-    let credentials = stream.peer_cred().map_err(|_| {
-        DureBackendTransportError::new(
-            "backend_transport_peer_untrusted",
-            "the local backend peer is not trusted",
-        )
-    })?;
+    let credentials = stream
+        .peer_cred()
+        .map_err(|_| DureBackendTransportError::untrusted_peer())?;
     verify_local_backend_peer_uid(credentials.uid())
 }
 
@@ -139,34 +134,53 @@ pub async fn read_bounded_line<R: AsyncBufRead + Unpin>(
     }
 }
 
+async fn connect_local(
+    path: &Path,
+    deadline: Instant,
+) -> Result<BufReader<UnixStream>, DureBackendTransportError> {
+    let stream = timeout_at(deadline, UnixStream::connect(path))
+        .await
+        .map_err(|_| {
+            DureBackendTransportError::new(
+                "backend_transport_timeout",
+                "the backend connection exceeded its deadline",
+            )
+        })?
+        .map_err(|_| {
+            DureBackendTransportError::new(
+                "backend_transport_unavailable",
+                "the local backend endpoint is unavailable",
+            )
+        })?;
+    verify_local_backend_peer(&stream)?;
+    Ok(BufReader::new(stream))
+}
+
 /// `request`, a line [`serialize_request_alone`](crate::serialize_request_alone)
 /// made, on a connection of its own to this computer's backend, and the
 /// answer, read until the backend closes the connection. A server's backend
 /// is never sent one.
 pub async fn exchange_alone(
+    program: &BackendProgram,
     selected: &SelectedProfile,
-    config: &RuntimeConfig,
     request: &[u8],
     deadline: Instant,
 ) -> Result<Vec<u8>, DureBackendTransportError> {
-    if !matches!(selected.profile.transport, ProfileTransport::Local { .. }) {
+    let ProfileTransport::Local {
+        endpoint: ProfileEndpoint::UnixSocket { path },
+    } = &selected.profile.transport
+    else {
         return Err(DureBackendTransportError::new(
             "backend_transport_endpoint_unsupported",
             "the operation goes to this computer's backend alone",
         ));
-    }
-    let mut reader = match PersistentConnection::connect(selected, config, deadline).await? {
-        PersistentConnection::Local(reader) => reader,
-        other => {
-            other.close().await;
-            return Err(DureBackendTransportError::new(
-                "backend_transport_endpoint_unsupported",
-                "the operation goes to this computer's backend alone",
-            ));
-        }
     };
+    let mut reader = connect_local(path, deadline).await?;
     let exchanged = async {
         let stream = reader.get_mut();
+        program
+            .prove(stream, path)
+            .ok_or_else(DureBackendTransportError::untrusted_peer)?;
         let written = stream.write_all(request).await;
         written.and(stream.flush().await).map_err(|_| {
             DureBackendTransportError::new(
@@ -364,24 +378,7 @@ impl PersistentConnection {
         match &selected.profile.transport {
             ProfileTransport::Local {
                 endpoint: ProfileEndpoint::UnixSocket { path },
-            } => {
-                let stream = timeout_at(deadline, UnixStream::connect(path))
-                    .await
-                    .map_err(|_| {
-                        DureBackendTransportError::new(
-                            "backend_transport_timeout",
-                            "the backend connection exceeded its deadline",
-                        )
-                    })?
-                    .map_err(|_| {
-                        DureBackendTransportError::new(
-                            "backend_transport_unavailable",
-                            "the local backend endpoint is unavailable",
-                        )
-                    })?;
-                verify_local_backend_peer(&stream)?;
-                Ok(Self::Local(BufReader::new(stream)))
-            }
+            } => connect_local(path, deadline).await.map(Self::Local),
             ProfileTransport::Ssh { endpoint, .. } => {
                 let (mut child, materials) = spawn_ssh(
                     selected,
