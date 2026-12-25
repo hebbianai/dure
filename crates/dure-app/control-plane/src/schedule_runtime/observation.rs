@@ -2,10 +2,7 @@
 //! Host attention and the retained Dispatch report remain separate facts.
 use super::*;
 use crate::agent_runtime_projection::AgentRuntimeObservedV1;
-use dure_app::{
-    AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseStateV1, AgentSpawnJournalStore,
-    ScheduleLaunchStateV1,
-};
+use dure_app::{AgentRuntimeBindingAuthorityV1, AgentSpawnJournalStore, ScheduleLaunchStateV1};
 use futures_util::{StreamExt, stream};
 
 pub(super) async fn occurrences(
@@ -26,9 +23,16 @@ pub(super) async fn occurrences(
                 });
                 return value;
             }
-            if occurrence.launch_state != ScheduleLaunchStateV1::Started
-                || occurrence.run.as_ref().is_some_and(|run| run.completed)
-            {
+            let watched = match occurrence.agent_id {
+                // A prompt that waits for its agent: how that agent stands
+                // now says why.
+                Some(_) => occurrence.launch_state == ScheduleLaunchStateV1::Pending,
+                None => {
+                    occurrence.launch_state == ScheduleLaunchStateV1::Started
+                        && !occurrence.run.as_ref().is_some_and(|run| run.completed)
+                }
+            };
+            if !watched {
                 return value;
             }
             let observed = tokio::time::timeout_at(deadline, runtime(state, &occurrence))
@@ -68,6 +72,9 @@ async fn runtime(
     state: &ServiceState,
     occurrence: &ScheduleOccurrenceRecordV2,
 ) -> Result<Value, &'static str> {
+    if let Some(agent) = &occurrence.agent_id {
+        return agent_runtime(state, agent).await;
+    }
     let operation = OperationIdV1::new(
         occurrence
             .operation_id
@@ -84,8 +91,8 @@ async fn runtime(
     agent_runtime(state, &spawn.plan.agent_id).await
 }
 
-/// The runtime state of one schedule-started agent, whichever interface it
-/// runs on.
+/// The runtime state of one agent a schedule started or sends its prompt to,
+/// whichever interface it runs on.
 pub(crate) async fn agent_runtime(
     state: &ServiceState,
     agent: &dure_app::AgentIdV1,
@@ -105,11 +112,7 @@ pub(crate) async fn agent_runtime(
         AgentRuntimeObservedV1::Transitioning { transition, .. } if transition.is_dormant() => {
             return Err("schedule_runtime_sleeping");
         }
-        AgentRuntimeObservedV1::Closed { close, .. }
-            if close.state == AgentRuntimeCloseStateV1::Stopped =>
-        {
-            return Err("schedule_runtime_stopped");
-        }
+        stopped if stopped.is_stopped() => return Err("schedule_runtime_stopped"),
         _ => return Err("schedule_runtime_not_stable"),
     };
     let authority = match *authority {

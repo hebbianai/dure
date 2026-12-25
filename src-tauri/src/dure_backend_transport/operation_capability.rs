@@ -39,6 +39,11 @@ fn enabled_in_build(capability: &str) -> bool {
 /// In order: the first that applies wins.
 const BODY_CAPABILITIES: &[BodyCapability] = &[
     BodyCapability {
+        operations: &["team.personal_secret"],
+        applies: |body| body.pointer("/held/seq").is_some(),
+        capability: "agent_secret.release_once.v1",
+    },
+    BodyCapability {
         operations: &["agent_spawn.cloud_environments"],
         applies: |body| body.get("place").is_some(),
         capability: CLOUD_ENVIRONMENTS,
@@ -306,18 +311,27 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
         .screens
         .values()
         .map(String::as_str)
-        .chain(BODY_CAPABILITIES.iter().map(|variant| variant.capability))
+        .chain(
+            BODY_CAPABILITIES
+                .iter()
+                .filter(|variant| {
+                    variant
+                        .operations
+                        .iter()
+                        .any(|name| OPERATIONS.screens.contains_key(*name))
+                })
+                .map(|variant| variant.capability),
+        )
         .filter(|capability| {
             !matches!(
                 *capability,
-                ONLY_HERE
-                    | CLOUD
-                    | CLOUD_ENVIRONMENTS
-                    | FOLDER_QUESTIONS
-                    | MOVE_AVAILABILITY
+                ONLY_HERE | CLOUD | FOLDER_QUESTIONS | MOVE_AVAILABILITY
             ) && enabled_in_build(capability)
         })
 }
+
+/// A schedule that sends its prompt to an agent that exists.
+const AGENT_TARGETS: &str = "schedule.agent_target_v1";
 
 /// Capabilities whose newer forms the app asks for wherever the backend
 /// declares one, the newest first. A backend that predates a newer form
@@ -339,6 +353,18 @@ const NEWER_FORMS: &[(&str, &str)] = &[
     ("agent_conversation.read_queue", "agent_conversation.read.v10"),
     ("agent_conversation.read_queue", "agent_conversation.read.v9"),
     ("agent_conversation.read_queue", "agent_conversation.read.v8"),
+    // A backend that sends a schedule's prompt to an agent that exists is
+    // asked for such schedules and their runs with every schedule request,
+    // whatever else its body asks for (#3508): the app reads both kinds. One
+    // that predates them answers the schedules that start agents.
+    ("schedule.list", AGENT_TARGETS),
+    ("schedule.put", AGENT_TARGETS),
+    ("schedule.run_once", AGENT_TARGETS),
+    ("schedule.occurrences", AGENT_TARGETS),
+    ("schedule.inspect", AGENT_TARGETS),
+    ("schedule.runtime_observation_v1", AGENT_TARGETS),
+    ("schedule.interaction_preference_v1", AGENT_TARGETS),
+    ("schedule.worktree_project_root_v1", AGENT_TARGETS),
 ];
 
 /// The form of `capability` to ask a backend that declares `declared`.
@@ -360,6 +386,21 @@ pub(crate) fn operation_capability(operation: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_the_single_card_read_requires_release_once() {
+        let operation = "team.personal_secret";
+        let mut body = serde_json::json!({"held": {"conversation": "dm"}});
+        assert_eq!(
+            super::operation_body_capability(operation, &body),
+            Some("team.personal_secret.v1")
+        );
+        body["held"]["seq"] = serde_json::json!(2);
+        assert_eq!(
+            super::operation_body_capability(operation, &body),
+            Some("agent_secret.release_once.v1")
+        );
+    }
+
     /// A backend that declares a conversation read's newer forms is asked for
     /// the newest it has; an older one keeps answering the form it has.
     #[test]
@@ -419,6 +460,54 @@ mod tests {
         );
     }
 
+    /// A backend that sends a schedule's prompt to an agent that exists is
+    /// asked for such schedules with every schedule request a window sends,
+    /// whatever its body asks for; an older one is asked as before.
+    #[test]
+    fn a_schedule_request_asks_for_agent_targets_where_the_backend_has_them() {
+        let newer = [super::AGENT_TARGETS.to_owned()];
+        let bodies = [
+            serde_json::json!({}),
+            serde_json::json!({"includeRuntime": true}),
+            serde_json::json!({"runTemplate": {"interactionPreference": "native_cli"}}),
+            serde_json::json!({"runTemplate": {"worktree": {"kind": "project_root"}}}),
+        ];
+        let schedule_operations: Vec<&String> = super::OPERATIONS
+            .screens
+            .keys()
+            .filter(|name| name.starts_with("schedule."))
+            .collect();
+        assert_eq!(schedule_operations.len(), 5);
+        for operation in schedule_operations {
+            for body in &bodies {
+                let capability = super::operation_body_capability(operation, body)
+                    .unwrap_or_else(|| panic!("{operation} has a capability"));
+                assert_eq!(
+                    super::declared_form(capability, &newer),
+                    super::AGENT_TARGETS,
+                    "{operation} {body}"
+                );
+                assert_eq!(super::declared_form(capability, &[]), capability);
+            }
+        }
+        // Every capability a schedule request can be sent under has that
+        // form, so one added later is not sent without it.
+        let of_schedules = |variant: &&super::BodyCapability| {
+            variant
+                .operations
+                .iter()
+                .any(|name| name.starts_with("schedule."))
+        };
+        for variant in super::BODY_CAPABILITIES.iter().filter(of_schedules) {
+            assert_eq!(
+                super::declared_form(variant.capability, &newer),
+                super::AGENT_TARGETS,
+                "{}",
+                variant.capability
+            );
+        }
+    }
+
     /// A QA page's operation is refused in a release, as any other name is.
     #[test]
     fn a_release_passes_what_screens_send_and_nothing_of_the_qa_pages() {
@@ -471,6 +560,7 @@ mod tests {
         let asked: std::collections::BTreeSet<&str> = super::requestable_capabilities().collect();
         for capability in [
             super::ONLY_HERE,
+            "agent_secret.release_once.v1",
             super::CLOUD,
             super::CLOUD_ENVIRONMENTS,
             super::REMOTE_CLOUD,

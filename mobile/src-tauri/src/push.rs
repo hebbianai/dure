@@ -595,6 +595,17 @@ fn unsent_notice(
 ) -> Option<FailureNotice> {
     let client_id = match answered {
         Answered::Kept => return None,
+        // A secret card can be opened, but its alert takes no words.
+        Answered::InvalidRequest => {
+            // Drop this cut once upgrades can no longer read a mirror from
+            // 0.2.1 build 19 or earlier. Its second sentence suggests a retry
+            // in the conversation. Keep only the failure.
+            let mut failure = notice;
+            if let Some(end) = failure.body.find(". ") {
+                failure.body.truncate(end + 1);
+            }
+            return Some(failure);
+        }
         Answered::Unconfirmed => Some(client_id),
         Answered::Refused => None,
     };
@@ -973,7 +984,7 @@ async fn sync_alerts(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use dure_hub_protocol::catalog::{
         SessionApproval, SessionApprovalRequest, SessionPresentation,
@@ -983,6 +994,13 @@ mod tests {
     /// paired it.
     fn hub() -> String {
         dure_hub_protocol::fingerprint::of_der(b"hub")
+    }
+
+    pub(crate) fn assert_opens_conversation(payload: &[u8], hub: &str, conversation: &str) {
+        let tap = PushActivation::from_payload(payload, &paired_with(hub)).unwrap();
+        let talk = tap.talk.unwrap();
+        assert_eq!(talk.conversation, conversation);
+        assert!(talk.unsent.is_none());
     }
 
     fn paired_with(hub: &str) -> Vec<HubEntry> {
@@ -1335,6 +1353,39 @@ mod tests {
             let tapped = PushActivation::from_own_notice(&posted, &hubs).unwrap();
             let text = "B, please.".to_string();
             assert_eq!(tapped.talk, talk(Some(UnsentAnswer { text, client_id })));
+        }
+    }
+
+    /// The same tap data goes through the WebView in talkScreens.test.ts.
+    #[test]
+    fn an_invalid_reply_leaves_no_words_on_the_notification_or_its_tap() {
+        let marker = typed_answer_id(1);
+        let taps: serde_json::Value = serde_json::from_str(
+            &include_str!("../../testdata/alert-reply-taps.json").replace("{words}", &marker),
+        )
+        .unwrap();
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "aps": {}, "dure": {"session": "managed_1", "kind": "message", "hub": hub(), "notice": "cnv-1:1"}
+        })).unwrap();
+        let context = PushAlertContext::from_payload(&payload);
+        for (answer, name, restores) in [
+            (Answered::InvalidRequest, "invalid", false),
+            (Answered::Unconfirmed, "unconfirmed", true),
+        ] {
+            let mut actions = approval_alert(Some(false)).1.unwrap();
+            actions.answer_failed =
+                "Dure could not send your answer. Open the conversation to send it again.".into();
+            let notice = answer_failure(&context, actions).unwrap();
+            let failure =
+                unsent_notice(notice, answer, marker.clone(), "alert-1-9".into()).unwrap();
+            if !restores {
+                assert_eq!(failure.body, "Dure could not send your answer.");
+            }
+            let info = failure.user_info();
+            assert_eq!(info.to_string().contains(&marker), restores);
+            let posted = serde_json::to_vec(&info).unwrap();
+            let tap = PushActivation::from_own_notice(&posted, &paired_with(&hub())).unwrap();
+            assert!(serde_json::json!(tap)["talk"] == taps[name]);
         }
     }
 

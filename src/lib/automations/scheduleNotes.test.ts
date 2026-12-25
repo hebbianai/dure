@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AutomationSchedule, ScheduleOccurrence } from "@/lib/automations/scheduleContract";
-import { pausedByDontTrust, readScheduleFolderNotes } from "@/lib/automations/scheduleFolders";
+import { readScheduleNotes, turnedOffBy, turnsOff } from "@/lib/automations/scheduleNotes";
 import type { FolderQuestion } from "@/lib/ipc/dureFolderQuestions";
 import type { ScheduleSnapshot } from "@/lib/ipc/dureSchedule";
 
@@ -21,20 +21,31 @@ const asks = (id: string | null, folder: string) =>
 
 afterEach(() => vi.restoreAllMocks());
 
-describe("what a schedule says of its folder", () => {
+describe("what a schedule's row says beside whether it is on", () => {
 	it("was paused by Don't trust until something changes it again", () => {
 		const skipped = run(130, "schedule_skipped_folder_question");
-		expect(pausedByDontTrust(schedule("a", false), [skipped, run(100, DECLINED)])).toBe(true);
-		expect(pausedByDontTrust(schedule("a", true), [run(100, DECLINED)])).toBe(false);
-		expect(pausedByDontTrust(schedule("a", false, 200), [run(100, DECLINED)])).toBe(false);
-		expect(pausedByDontTrust(schedule("a", false), [skipped])).toBe(false);
+		expect(turnedOffBy(schedule("a", false), [skipped, run(100, DECLINED)])).toBe("not_trusted");
+		expect(turnedOffBy(schedule("a", true), [run(100, DECLINED)])).toBeUndefined();
+		expect(turnedOffBy(schedule("a", false, 200), [run(100, DECLINED)])).toBeUndefined();
+		expect(turnedOffBy(schedule("a", false), [skipped])).toBeUndefined();
+	});
+
+	it("was paused by the end of the agent it sends its prompt to (#3508)", () => {
+		const merged = run(130, "schedule_prompt_merged");
+		expect(turnsOff(merged)).toBeUndefined();
+		for (const gone of ["schedule_agent_ended", "schedule_agent_not_found"]) {
+			expect(turnsOff(run(100, gone))).toBe("agent_gone");
+			expect(turnedOffBy(schedule("a", false), [merged, run(100, gone)])).toBe("agent_gone");
+			expect(turnedOffBy(schedule("a", false, 200), [run(100, gone)])).toBeUndefined();
+		}
+		expect(turnedOffBy(schedule("a", false), [merged, run(100)])).toBeUndefined();
 	});
 
 	it("names the folder one waits for, and reads the runs of paused ones only", async () => {
 		questions.mockResolvedValue([asks("waits", "/work/one"), asks(null, "/work/two")]);
 		const occurrences = vi.fn(async () => [run(100, DECLINED)]);
 		const all = [schedule("waits", true), schedule("paused", false), schedule("on", true)];
-		const notes = await readScheduleFolderNotes({ occurrences }, snapshot(all));
+		const notes = await readScheduleNotes({ occurrences }, snapshot(all));
 		expect([...notes].sort()).toEqual([
 			["paused", { kind: "not_trusted" }],
 			["waits", { kind: "waits", folder: "/work/one" }],
@@ -46,8 +57,8 @@ describe("what a schedule says of its folder", () => {
 		vi.spyOn(console, "error").mockImplementation(() => undefined);
 		questions.mockRejectedValue(new Error("gone"));
 		const occurrences = vi.fn(async () => Promise.reject(new Error("gone")));
-		expect((await readScheduleFolderNotes({ occurrences }, snapshot([schedule("a", false)]))).size).toBe(0);
+		expect((await readScheduleNotes({ occurrences }, snapshot([schedule("a", false)]))).size).toBe(0);
 		questions.mockResolvedValue([asks("a", "/work/one")]);
-		expect((await readScheduleFolderNotes({ occurrences }, snapshot([schedule("a", true)], "server"))).size).toBe(0);
+		expect((await readScheduleNotes({ occurrences }, snapshot([schedule("a", true)], "server"))).size).toBe(0);
 	});
 });

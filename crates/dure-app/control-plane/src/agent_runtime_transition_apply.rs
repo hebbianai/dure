@@ -22,7 +22,7 @@ use crate::provider_credential_profile::{
     AccountLookup, PreparedProviderCredentialLaunchV1, ProviderCredentialProfileErrorV1,
 };
 use crate::structured_provider_runtime::{
-    StructuredProviderOpenRequestV1, StructuredProviderRuntimeErrorKindV1,
+    SourceDriver, StructuredProviderOpenRequestV1, StructuredProviderRuntimeErrorKindV1,
     StructuredProviderRuntimeErrorV1,
 };
 

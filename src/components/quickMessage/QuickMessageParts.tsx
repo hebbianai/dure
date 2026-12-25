@@ -5,6 +5,7 @@ import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { TeamMessageQuote } from "@/components/team/TeamMessageQuote";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
+import { TooltipRoom } from "@/components/ui/tooltip";
 import { t } from "@/lib/i18n";
 import type { QuickPictureOf, QuickPictureRefusal } from "@/lib/quickMessage/quickMessagePicture";
 import type { QuickQuote, QuickRecipient } from "@/lib/quickMessage/quickMessageProtocol";
@@ -15,10 +16,18 @@ import { rowMarkState } from "@/lib/work/conversationList";
 /** The room around the box: see `QuickMessageFrame`. The native side makes
  * the window 56 px wider than the box for it (`ROOM` in quick_message.rs). */
 const QUICK_MESSAGE_ROOM = "px-7 pt-5 pb-10";
+/** Its `px-7`, which the box's tooltips keep out of. */
+const QUICK_MESSAGE_ROOM_SIDE = 28;
 /** The opaque box draws no shadow: the window's edge would cut it, and
  * between the box and its list it would show as a grey band. The card and
  * the list take theirs from `shadow-menu`, which reads this token. */
 const QUICK_MESSAGE_NO_SHADOW = "[--glass-shadow-menu:0_0_transparent]";
+/** Nor does the box where WebKitGTK draws without the graphics card
+ * (`markMissingBackdropBlur`): it draws a see-through part again over what was
+ * there, so the shadow grew darker each time, to black. The box keeps its
+ * line. */
+const QUICK_MESSAGE_NO_SHADOW_REDRAWN =
+	"in-data-[backdrop-blur=none]:[--glass-shadow-menu:0_0_transparent]";
 
 /** The quick message box's page: the box at its whole height, which
  * `content` measures for the window, in a page that scrolls when the window
@@ -50,6 +59,7 @@ export function QuickMessageFrame({
 			data-slot="quick-message-frame"
 			className={cn(
 				"h-full overflow-y-auto overscroll-none",
+				QUICK_MESSAGE_NO_SHADOW_REDRAWN,
 				opaque && OPAQUE_SURFACE_CLASS,
 				opaque && QUICK_MESSAGE_NO_SHADOW,
 			)}
@@ -65,7 +75,7 @@ export function QuickMessageFrame({
 					if (event.button === 0 && event.target === event.currentTarget) onPressOutside?.();
 				}}
 			>
-				{children}
+				<TooltipRoom value={opaque ? 0 : QUICK_MESSAGE_ROOM_SIDE}>{children}</TooltipRoom>
 			</div>
 		</div>
 	);

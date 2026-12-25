@@ -1,8 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
 	buildPromptWithAttachments,
+	isShownImageFile,
 	splitPromptAttachments,
 } from "@/lib/agents/attachmentPrompt";
+
+describe("which attached files show as thumbnails", () => {
+	it("is the image types every client draws, by extension in any case", () => {
+		for (const name of ["shot.png", "photo.JPG", "a.jpeg", "loop.gif", "x.webp"])
+			expect(isShownImageFile(name), name).toBe(true);
+		for (const name of ["build.log", "diagram.svg", "scan.heic", "png", ".png", "notes"])
+			expect(isShownImageFile(name), name).toBe(false);
+	});
+});
 
 describe("buildPromptWithAttachments", () => {
 	it("returns the trimmed body untouched without attachments", () => {

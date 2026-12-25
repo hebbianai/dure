@@ -14,7 +14,7 @@ export type NativeAgentPromptSent = "sent" | "unconfirmed" | "failed";
 
 /** The prompt a send writes: the draft's text as typed, then a reference to
  * each attached file where the session reads it, in the shared format
- * (buildPromptWithAttachments) the conversation shows as images. */
+ * (buildPromptWithAttachments) the conversation shows as its files. */
 export function nativeAgentPromptText(
 	text: string,
 	attachmentPaths: readonly string[],

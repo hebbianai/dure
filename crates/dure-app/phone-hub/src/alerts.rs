@@ -48,10 +48,10 @@ pub enum Occasion {
     TurnFinished {
         reply: Option<PushReply>,
     },
-    /// A notice (`dure notify`), with the id its phones read its words by
-    /// when this computer keeps them: an agent's, or a command's relayed from
-    /// a server. Only the hub's own notices raise one, apart from every
-    /// other alert.
+    /// A notice (`dure notify`), with the id its phones read it by: an
+    /// agent's, whose id is also the place a tap opens, or that of a command
+    /// relayed from a server, whose words this computer keeps. Only the
+    /// hub's own notices raise one, apart from every other alert.
     Notice(Option<PushId>),
 }
 

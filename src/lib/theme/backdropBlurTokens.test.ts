@@ -37,7 +37,8 @@ describe("a WebView that draws no backdrop blur", () => {
 			encoding: "utf8",
 		})
 			.split("\n")
-			.filter((line) => /\bbackdrop-blur(?!-none)/.test(line))
+			// `[backdrop-blur=none]` asks for the page's mark and blurs nothing.
+			.filter((line) => /\bbackdrop-blur(?!-none|=none)/.test(line))
 			.filter((line) => !/^\S+\.test\.tsx?:/.test(line))
 			.filter((line) => !NOTHING_BEHIND.some((file) => line.startsWith(file)));
 		expect(blurred.length).toBeGreaterThan(0);

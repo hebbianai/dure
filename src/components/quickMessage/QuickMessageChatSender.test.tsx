@@ -553,7 +553,7 @@ describe("QuickMessageChatSender", () => {
 		expect(draftText(chat)).toBe("");
 	});
 
-	it("stays chosen with Send off, the composer's words and the way to Dure, once the provider exited while it was chosen", async () => {
+	it("sends to a Chat that ended, and says why with the way to Dure only once the backend refused to start it", async () => {
 		const { chat, deliverInput, changed } = stage();
 		want(chat);
 		await composer();
@@ -561,11 +561,20 @@ describe("QuickMessageChatSender", () => {
 		expect(says().held).toBeUndefined();
 		const page = chat.page();
 		await changed(withRows(page, exitRow(2)));
-		await waitFor(() => expect(says()).toMatchObject({ held: "", inDure: t("agents.chat.providerExited") }));
+		expect(says().held).toBeUndefined();
+		expect(says().inDure).toBeUndefined();
+		deliverInput.mockRejectedValueOnce(
+			new DureBackendRequestError(
+				"agent_conversation_runtime_unavailable",
+				"agent_conversation_runtime_unavailable",
+				{ kind: "operation", disposition: "terminal" },
+			),
+		);
+		expect(await sendBy((port() as QuickPromptPort).submit)).toBe("failed");
+		expect(deliverInput).toHaveBeenCalledOnce();
+		await waitFor(() => expect(says()).toMatchObject({ inDure: t("agents.chat.providerExited"), sending: false }));
 		expect(port()?.inDurePane).toBeUndefined();
 		expect(port()?.row).toBe(chat.row);
-		expect(await sendBy((port() as QuickPromptPort).submit)).toBeUndefined();
-		expect(deliverInput).not.toHaveBeenCalled();
 		// What is written stays as the draft, for Resume in Dure.
 		expect(draftText(chat)).toBe("Ship it");
 	});
@@ -756,15 +765,19 @@ describe("QuickMessageChatSender", () => {
 
 	it("says and sends the same while the main window is hidden", async () => {
 		const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
-		const { chat, deliverInput, changed } = stage();
+		const { chat, deliverInput } = stage();
 		want(chat);
 		const { submit } = await composer();
 		write(chat, "Ship it");
 		expect(await sendBy(submit)).toBe("sent");
 		expect(deliverInput).toHaveBeenCalledOnce();
 		// What only Dure can do is told there too.
-		await changed(withRows(chat.page(), exitRow(2)));
-		await waitFor(() => expect(says()).toMatchObject({ held: "", inDure: t("agents.chat.providerExited") }));
+		deliverInput.mockResolvedValueOnce("lost" as never);
+		write(chat, "Again");
+		expect(await sendBy(submit)).toBe("unconfirmed");
+		await waitFor(() =>
+			expect(says()).toMatchObject({ held: "", inDure: t("ipc.agentConversation.deliveryUnconfirmed") }),
+		);
 		visibility.mockRestore();
 	});
 
@@ -864,10 +877,12 @@ describe("QuickMessageChatSender", () => {
 		expect(draftText(chat)).toBe("Ship it");
 		await waitFor(() =>
 			expect(host.last()).toMatchObject({
-				draft: { body: "Ship it", held: "", inDure: t("agents.chat.providerExited") },
+				draft: { body: "Ship it", sending: false },
 				applied: { from: "box-1", seq: 3 },
 			}),
 		);
+		// It can go again: the backend starts the Chat for it.
+		expect(host.last()?.draft).not.toHaveProperty("held");
 	});
 
 	// Nothing the composer's send runs marks an agent read today. This guards

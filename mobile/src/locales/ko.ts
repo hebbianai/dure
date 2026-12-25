@@ -117,7 +117,7 @@ export const ko: Record<string, string> = {
   "notifications.push.answer.failed": "Dure가 그 승인에 답하지 못했습니다. 열어서 답하세요.",
   "notifications.push.answer.gone": "그 승인은 더 이상 기다리고 있지 않습니다.",
   "notifications.push.reply.failed": "Dure가 그 답장을 보내지 못했습니다. 에이전트를 열어 다시 보내세요.",
-  "notifications.push.message.failed": "Dure가 답을 보내지 못했습니다. 대화를 열어 다시 보내세요.",
+  "notifications.push.message.failed": "Dure가 답을 보내지 못했습니다.",
   "notifications.local.description": "앱이 열려 있는 동안만 알립니다.",
   "notifications.permission.denied": "알림 권한이 없습니다. 시스템 설정에서 허용하세요.",
   "notifications.permission.prompt": "항목을 고르면 알림 권한을 요청합니다.",

@@ -12,9 +12,10 @@ import { isScheduleChatRuntime, isScheduleRuntime, scheduleRuntimeStatus, SCHEDU
 // A schedule that records the interface its runs start on (`native_cli`).
 const SCHEDULE_INTERACTION_PREFERENCE_CAPABILITY = "schedule.interaction_preference_v1";
 // A schedule that sends its prompt to an agent that exists (#3508). A request
-// names it to save one, and to be answered with those a backend holds.
+// names it to save one, and to be answered with those a backend holds and
+// with their occurrences.
 export const SCHEDULE_AGENT_TARGET_CAPABILITY = "schedule.agent_target_v1";
-const READS_A_SCHEDULE = new Set(["list", "show", "delete"]);
+const READS_A_SCHEDULE = new Set(["list", "show", "delete", "occurrences", "run_once", "inspect"]);
 
 const SCHEDULE_CLIENT_SCHEMA_VERSION = 1;
 const DEFAULT_SCHEDULE_COMMAND_DEADLINE_MS = 2_500;
@@ -132,6 +133,7 @@ function validRun(value) {
 function validOccurrence(value, scheduleId) {
   return (
     exactKeys(value, ["schemaVersion", "scheduleId", "scheduleRevision", "trigger", "idempotencyKey", "launchState",
+      ...(value?.agentId === undefined ? [] : ["agentId"]),
       ...(value?.operationId === undefined ? [] : ["operationId"]),
       ...(value?.errorCode === undefined ? [] : ["errorCode"]),
       ...(value?.run === undefined ? [] : ["run"]),
@@ -143,6 +145,7 @@ function validOccurrence(value, scheduleId) {
       exactKeys(value.trigger, ["kind", "scheduledForMs"]) && value.trigger.kind === "scheduled" &&
       nonNegativeInteger(value.trigger.scheduledForMs) && value.trigger.scheduledForMs % 60_000 === 0) &&
     isDureDomainIdV1(value.idempotencyKey) && LAUNCH_STATES.has(value.launchState) &&
+    (value.agentId === undefined || isDureDomainIdV1(value.agentId)) &&
     (value.operationId === undefined || isDureDomainIdV1(value.operationId)) &&
     (value.errorCode === undefined || isDureDomainIdV1(value.errorCode)) &&
     (value.launchState === "pending" ? value.errorCode === undefined : value.launchState === "started"
@@ -559,8 +562,43 @@ const PROVIDER_LOGIN_UNAVAILABLE = new Set([
   "claude_conversation_credential_unavailable",
 ]);
 
+/** Why a prompt for an agent that exists waits, as that agent stands now. */
+const PROMPT_WAITS = {
+  providerWorking: "it is working",
+  inputRequired: "it has a question open",
+  approvalRequired: "it has an approval open",
+  signedOut: "it is signed out",
+  providerError: "it is stopped at an error or a limit",
+  turnFailed: "it is stopped at an error or a limit",
+  asleep: "it is asleep",
+  providerStarting: "it is starting",
+  exitedWithoutReport: "its terminal session has ended",
+  runtimeUnavailable: "its runtime is changing or does not answer",
+};
+
+/** Why a prompt for an agent that exists was not sent. */
+const PROMPT_NOT_SENT = {
+  schedule_prompt_merged: (agent) => `Merged into an earlier prompt of this schedule that still waited for ${agent}`,
+  schedule_prompt_withdrawn: (agent) => `Not sent: it was withdrawn from the queue of ${agent} before a turn took it`,
+  schedule_prompt_outdated: (agent) => `Not sent: while it waited for ${agent}, its schedule was turned off or deleted, or came to send something else`,
+  schedule_agent_ended: (agent) => `Not sent: ${agent} was ended or removed, so its schedule is off`,
+  schedule_agent_not_found: (agent) => `Not sent: the backend has no ${agent} to send to, so its schedule is off`,
+};
+
+/** Where a prompt for an agent that exists stands: it starts no Run. */
+function promptStatus(occurrence) {
+  const agent = `agent ${occurrence.agentId}`;
+  if (occurrence.launchState === "started") return `Sent to ${agent}`;
+  if (occurrence.launchState === "failed") {
+    return PROMPT_NOT_SENT[occurrence.errorCode]?.(agent) ?? `Not sent to ${agent}: ${occurrence.errorCode}`;
+  }
+  const why = PROMPT_WAITS[scheduleRuntimeStatus(occurrence.runtime)];
+  return `Waiting for a turn of ${agent}${why ? `: ${why}` : ""}`;
+}
+
 /** One line on where an occurrence's launch, runtime and report stand. */
 export function occurrenceStatus(occurrence) {
+  if (occurrence.agentId !== undefined) return promptStatus(occurrence);
   if (occurrence.run?.completed) return "Report received";
   if (occurrence.run?.blockedBy) return "Awaiting decision";
   if (occurrence.launchState === "failed") {

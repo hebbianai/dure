@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { backendCalls, backendWorkspace, openBackendConversation } from "@/lib/ipc/backendWorkspace";
+import { secretCalls } from "@/lib/ipc/personalWorkspace";
+import { createSecretActions } from "@/lib/team/client/secretActions";
+import { conversationKey } from "@/lib/team/teamModel";
 import { noticeKey } from "@/lib/team/teamNotices";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -63,6 +66,28 @@ describe("a server's workspace", () => {
 		expect(await backendWorkspace("ssh-build")).not.toHaveProperty("decisions");
 		says({ ...OPEN, features: KEEPS });
 		expect(await backendWorkspace("local")).not.toHaveProperty("decisions");
+	});
+
+	it("only offers one release on a local backend that holds values and promises it", async () => {
+		const features = [...KEEPS, "agent_secret.release_once.v1"];
+		says({ ...OPEN, features });
+		expect(await backendWorkspace("local")).not.toHaveProperty("secrets");
+		says({ ...OPEN, features: [...features, "team.personal_secret.v1"] });
+		expect(await backendWorkspace("local")).toMatchObject({ secrets: "once" });
+		expect(await backendWorkspace("ssh-build")).not.toHaveProperty("secrets");
+		says({ ...OPEN, features: [...KEEPS, "team.personal_secret.v1"] });
+		expect(await backendWorkspace("local")).toMatchObject({ secrets: "onSuccess" });
+	});
+
+	it("reads just the requested card after negotiation and keeps older requests conversation-only", async () => {
+		const key = conversationKey("org-build", "dm-agent");
+		mocks.invoke.mockResolvedValue({ schemaVersion: 1, cards: [] });
+		await createSecretActions(secretCalls, "once").held(key, 7);
+		await createSecretActions(secretCalls, "onSuccess").held(key, 7);
+		expect(mocks.invoke.mock.calls.map(([, request]) => request.body.held)).toEqual([
+			{ conversation: "dm-agent", seq: 7 },
+			{ conversation: "dm-agent" },
+		]);
 	});
 
 	it("needs an update while the server does not offer both", async () => {

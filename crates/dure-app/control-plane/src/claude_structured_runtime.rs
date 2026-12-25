@@ -47,9 +47,9 @@ use crate::provider_credential_profile::{
     AccountLookup, ProviderCredentialProfileErrorV1, ProviderCredentialProfileRegistry,
 };
 use crate::structured_provider_runtime::{
-    StructuredProviderTargetQuiescenceV1, StructuredStop, replacement_provider_conversation_ref,
-    replacement_target_conversation_matches, runs_session_generation,
-    transition_owns_structured_source,
+    SourceDriver, StructuredProviderTargetQuiescenceV1, StructuredStop,
+    replacement_provider_conversation_ref, replacement_target_conversation_matches,
+    runs_session_generation, transition_owns_structured_source,
 };
 use crate::workflow_launch::started_hosts::{Generation, StartedHosts};
 
@@ -683,23 +683,40 @@ where
         self.attached_query_is_live(&prepared.journal).await
     }
 
-    /// A replacement may interrupt only the exact query still running. The
-    /// host may have kept it alive after the last backend disconnected.
-    pub(crate) async fn source_query_running(
+    /// Whether `binding`'s exact query still runs. The host may have kept it
+    /// alive after the last backend disconnected. An unfinished launch, stop
+    /// or cleanup proves nothing.
+    pub(crate) async fn source_driver(
         &self,
         binding: &AgentInteractionBindingV1,
-    ) -> Result<bool, ClaudeStructuredRuntimeErrorV1> {
+    ) -> Result<SourceDriver, ClaudeStructuredRuntimeErrorV1> {
         let files = runtime_files(&self.configuration, binding)?;
         if !runtime_directory_exists(&files.runtime_directory)? {
-            return Ok(false);
+            return Ok(SourceDriver::Unknown);
         }
         let journal = read_journal(&files.runtime_directory)?;
-        if journal.state() != ClaudeRuntimeLaunchStateV1::Attached
-            || journal.query_identity() != runtime_query_identity(&self.configuration, binding)?
-        {
-            return Ok(false);
+        if journal.query_identity() != runtime_query_identity(&self.configuration, binding)? {
+            return Ok(SourceDriver::Unknown);
         }
-        self.attached_query_is_live(&journal).await
+        Ok(match journal.state() {
+            ClaudeRuntimeLaunchStateV1::Stopped => SourceDriver::Ended,
+            ClaudeRuntimeLaunchStateV1::Attached => {
+                if self.attached_query_is_live(&journal).await? {
+                    SourceDriver::Running
+                } else if relay_is_ready(&files.endpoint) {
+                    // No host has connected to this relay yet.
+                    SourceDriver::Unknown
+                } else {
+                    SourceDriver::Ended
+                }
+            }
+            ClaudeRuntimeLaunchStateV1::Prepared
+            | ClaudeRuntimeLaunchStateV1::RelayReady
+            | ClaudeRuntimeLaunchStateV1::QueryRetired
+            | ClaudeRuntimeLaunchStateV1::StopCleanupPending
+            | ClaudeRuntimeLaunchStateV1::FailureCleanupPending
+            | ClaudeRuntimeLaunchStateV1::Failed => SourceDriver::Unknown,
+        })
     }
 
     async fn attached_query_is_live(

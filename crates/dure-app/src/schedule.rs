@@ -181,6 +181,15 @@ impl ScheduleTargetV1 {
             Self::AgentPrompt(_) => None,
         }
     }
+
+    /// The agent and the prompt, for a schedule that sends to an agent that
+    /// exists.
+    pub fn agent_prompt(&self) -> Option<&ScheduleAgentPromptV1> {
+        match self {
+            Self::RunTemplate(_) => None,
+            Self::AgentPrompt(agent) => Some(agent),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -340,6 +349,11 @@ pub struct ScheduleOccurrenceRecordV2 {
     pub launch_state: ScheduleLaunchStateV1,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<ScheduleRunSummaryV1>,
+    /// The agent this occurrence's prompt goes to, when its schedule sends
+    /// to one that exists. Its `operation_id` is then that prompt's ID, not
+    /// a start's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<AgentIdV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

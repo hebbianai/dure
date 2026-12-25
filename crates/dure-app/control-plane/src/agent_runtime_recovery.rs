@@ -24,6 +24,8 @@ use crate::structured_provider_runtime::{
     StructuredProviderRuntimeErrorKindV1, StructuredProviderRuntimeErrorV1,
 };
 
+mod ended_chat;
+
 const AUTHORITY_RETRY: Duration = Duration::from_millis(100);
 const RECOVERY_RETRY_MIN: Duration = Duration::from_millis(50);
 /// A candidate that keeps failing on the same durable step is re-decided at
@@ -55,7 +57,8 @@ const UNRECOVERED_RUNTIME_HOLD: Duration = if cfg!(test) {
     RECOVERY_RETRY_MAX
 };
 
-/// Restores selected structured runtimes once at startup, then owns recovery
+/// Restores selected structured runtimes once at startup, except a Chat that
+/// ended with nothing waiting for it (`ended_chat`), then owns recovery
 /// for lifecycle operations admitted during this service lifetime. A converged
 /// runtime is a candidate again only when input waits for it and no provider
 /// takes it (`request_stable`). Dropping the coordinator aborts all child
@@ -68,7 +71,14 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
     let mut workers = JoinSet::new();
     let wakes = RecoveryWakes::default();
     let candidates = wait_for_candidates(&state, &wakes, RecoveryScan::Startup).await;
-    spawn_candidates(&state, &wakes, candidates, &mut active, &mut workers);
+    spawn_candidates(
+        &state,
+        &wakes,
+        RecoveryScan::Startup,
+        candidates,
+        &mut active,
+        &mut workers,
+    );
 
     loop {
         if workers.is_empty() {
@@ -77,19 +87,40 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
                 () = tokio::time::sleep(RECOVERY_RESCAN_INTERVAL) => {}
             }
             let candidates = wait_for_candidates(&state, &wakes, RecoveryScan::Incomplete).await;
-            spawn_candidates(&state, &wakes, candidates, &mut active, &mut workers);
+            spawn_candidates(
+                &state,
+                &wakes,
+                RecoveryScan::Incomplete,
+                candidates,
+                &mut active,
+                &mut workers,
+            );
             continue;
         }
         tokio::select! {
             () = wakes.notified(&state) => {
                 let candidates =
                     wait_for_candidates(&state, &wakes, RecoveryScan::Incomplete).await;
-                spawn_candidates(&state, &wakes, candidates, &mut active, &mut workers);
+                spawn_candidates(
+                    &state,
+                    &wakes,
+                    RecoveryScan::Incomplete,
+                    candidates,
+                    &mut active,
+                    &mut workers,
+                );
             }
             () = tokio::time::sleep(RECOVERY_RESCAN_INTERVAL) => {
                 let candidates =
                     wait_for_candidates(&state, &wakes, RecoveryScan::Incomplete).await;
-                spawn_candidates(&state, &wakes, candidates, &mut active, &mut workers);
+                spawn_candidates(
+                    &state,
+                    &wakes,
+                    RecoveryScan::Incomplete,
+                    candidates,
+                    &mut active,
+                    &mut workers,
+                );
             }
             completed = workers.join_next() => {
                 match completed {
@@ -98,7 +129,14 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
                         state.goal_wakeup.notify_one();
                         let candidates =
                             wait_for_candidates(&state, &wakes, RecoveryScan::Incomplete).await;
-                        spawn_candidates(&state, &wakes, candidates, &mut active, &mut workers);
+                        spawn_candidates(
+                            &state,
+                            &wakes,
+                            RecoveryScan::Incomplete,
+                            candidates,
+                            &mut active,
+                            &mut workers,
+                        );
                     }
                     Some(Err(_)) => {
                         workers.abort_all();
@@ -106,7 +144,14 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
                         active.clear();
                         let candidates =
                             wait_for_candidates(&state, &wakes, RecoveryScan::Startup).await;
-                        spawn_candidates(&state, &wakes, candidates, &mut active, &mut workers);
+                        spawn_candidates(
+                            &state,
+                            &wakes,
+                            RecoveryScan::Startup,
+                            candidates,
+                            &mut active,
+                            &mut workers,
+                        );
                     }
                     None => active.clear(),
                 }
@@ -556,6 +601,7 @@ async fn wait_for_candidates(
 fn spawn_candidates(
     state: &Arc<ServiceState>,
     wakes: &RecoveryWakes,
+    scan: RecoveryScan,
     candidates: Vec<AgentIdV1>,
     active: &mut HashSet<String>,
     workers: &mut JoinSet<RecoveryWorkerCompletion>,
@@ -569,7 +615,13 @@ fn spawn_candidates(
         let worker_wakes = wakes.subscribe();
         workers.spawn(async move {
             let started = Instant::now();
-            recover_agent(Arc::clone(&worker_state), agent_id.clone(), worker_wakes).await;
+            recover_agent(
+                Arc::clone(&worker_state),
+                scan,
+                agent_id.clone(),
+                worker_wakes,
+            )
+            .await;
             answer_stable_request(&worker_state, &agent_id, started).await;
             RecoveryWorkerCompletion { agent_id: key }
         });
@@ -578,6 +630,7 @@ fn spawn_candidates(
 
 async fn recover_agent(
     state: Arc<ServiceState>,
+    mut scan: RecoveryScan,
     agent_id: AgentIdV1,
     mut wakes: watch::Receiver<()>,
 ) {
@@ -593,7 +646,7 @@ async fn recover_agent(
             if !state.is_mutation_authority() {
                 Err(None)
             } else {
-                recover_locked(&state, &agent_id, agent_guard).await
+                recover_locked(&state, scan, &agent_id, agent_guard).await
             }
         })
         .catch_unwind()
@@ -601,7 +654,11 @@ async fn recover_agent(
         .unwrap_or(Err(None));
         match outcome {
             Ok(RecoveryStep::Complete) => return,
-            Ok(RecoveryStep::Continue) => backoff = RecoveryBackoff::default(),
+            Ok(RecoveryStep::Continue) => {
+                // What this worker just drove to a start is no leftover.
+                scan = RecoveryScan::Incomplete;
+                backoff = RecoveryBackoff::default();
+            }
             Err(subject) => {
                 let retry_at = Instant::now() + backoff.failed(subject);
                 wait_for_retry(&state, &agent_id, &backoff, &mut wakes, retry_at).await;
@@ -741,18 +798,20 @@ enum RecoveryStep {
 /// could not be read.
 async fn recover_locked(
     state: &ServiceState,
+    scan: RecoveryScan,
     agent_id: &AgentIdV1,
     agent_guard: tokio::sync::OwnedMutexGuard<()>,
 ) -> Result<RecoveryStep, Option<RecoverySubject>> {
     let observation = observe_locked(state, agent_id).await.map_err(|()| None)?;
     let subject = observation.subject();
-    drive_observed(state, agent_id, agent_guard, observation)
+    drive_observed(state, scan, agent_id, agent_guard, observation)
         .await
         .map_err(|()| Some(subject))
 }
 
 async fn drive_observed(
     state: &ServiceState,
+    scan: RecoveryScan,
     agent_id: &AgentIdV1,
     agent_guard: tokio::sync::OwnedMutexGuard<()>,
     observation: RecoveryObservation,
@@ -846,6 +905,12 @@ async fn drive_observed(
                     .ok_or(())?;
                 let retry = state.stable_runtime_requests.retry(&binding);
                 if matches!(retry, Some(Retry::Resume)) {
+                    return Ok(RecoveryStep::Complete);
+                }
+                if matches!(scan, RecoveryScan::Startup)
+                    && ended_chat::stays_ended(state, runtime.as_ref(), &selection, &binding)
+                        .await?
+                {
                     return Ok(RecoveryStep::Complete);
                 }
                 let attached = match runtime.attach_existing(&selection, &binding).await {

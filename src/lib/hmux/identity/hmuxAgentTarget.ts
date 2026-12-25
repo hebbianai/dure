@@ -1,3 +1,4 @@
+import { agentTargetBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import {
@@ -49,6 +50,23 @@ export function resolveHmuxAgentTarget(name: string): HmuxAgentTarget {
 		agent,
 		binding: requireHmuxAgentBinding(agent),
 	};
+}
+
+/** Batch removal never falls back to a name or Session with the same spelling. */
+export function resolveExactAgent(
+	agentId: string,
+	backendProfileId?: string,
+): Agent {
+	const { agents, projects } = useStore.getState();
+	const matches = agents.filter((agent) => {
+		if (agent.id !== agentId) return false;
+		// Canonical removal uses the spawn route even after the runtime ends.
+		const owner =
+			agent.canonicalSpawn?.backendProfileId ??
+			agentTargetBackendProfileId(agent, projects);
+		return backendProfileId === undefined || owner === backendProfileId;
+	});
+	return uniqueAgentMatch(matches, "Agent ID", agentId);
 }
 
 export function resolveAgentByName(name: string): Agent {

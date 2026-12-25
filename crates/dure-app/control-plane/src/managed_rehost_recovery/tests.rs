@@ -53,9 +53,11 @@ impl PendingRehostResumer for ScriptedResumer {
     }
 }
 
-/// The store's answer for every operation: whether its conversation went on.
+/// The store's answers for every operation: whether its conversation went on,
+/// and whether its Agent was stopped since.
 struct ScriptedRecords {
     went_on: Result<bool, String>,
+    agent_stopped: Result<bool, String>,
     calls: AtomicUsize,
 }
 
@@ -67,16 +69,25 @@ impl ScriptedRecords {
     fn new(went_on: Result<bool, String>) -> Self {
         Self {
             went_on,
+            agent_stopped: Ok(false),
             calls: AtomicUsize::new(0),
         }
     }
 }
 
-impl ConversationRecords for ScriptedRecords {
+impl RehostRecords for ScriptedRecords {
     fn went_on<'a>(&'a self, rehost: RehostSource<'a>) -> BoxFuture<'a, Result<bool, String>> {
         assert_eq!(rehost.session_id, SOURCE_SESSION);
         self.calls.fetch_add(1, Ordering::SeqCst);
         Box::pin(std::future::ready(self.went_on.clone()))
+    }
+
+    fn agent_stopped<'a>(
+        &'a self,
+        rehost: RehostSource<'a>,
+    ) -> BoxFuture<'a, Result<bool, String>> {
+        assert_eq!(rehost.session_id, SOURCE_SESSION);
+        Box::pin(std::future::ready(self.agent_stopped.clone()))
     }
 }
 
@@ -488,6 +499,46 @@ async fn an_operation_whose_replacement_reached_the_ledger_is_resumed_although_i
             ..SweepReport::default()
         }
     );
+}
+
+/// The operation stays as it is when finishing it is the only way to release
+/// what it holds, and when the store can't say whether its Agent was stopped.
+#[tokio::test]
+async fn an_operation_that_may_start_a_stopped_agent_waits_and_never_runs() {
+    for (agent_stopped, reached_ledger) in [
+        (Ok(true), true),
+        (Err("fixture store is unreadable".into()), false),
+    ] {
+        let root = discovery_root();
+        strand(root.path(), true);
+        if reached_ledger {
+            managed_create_ledger::reserve(
+                root.path(),
+                WORKSPACE,
+                REPLACEMENT,
+                REPLACEMENT,
+                &request_fingerprint(&[REPLACEMENT]),
+            )
+            .unwrap();
+        }
+        let resumer = ScriptedResumer::new(Ok(()));
+        let records = ScriptedRecords {
+            agent_stopped,
+            ..ScriptedRecords::answering(false)
+        };
+
+        let report = sweep_with(root.path(), Arc::clone(&resumer), &records).await;
+
+        assert_eq!(resumer.calls(), 0);
+        assert_eq!(
+            report,
+            SweepReport {
+                retained: 1,
+                ..SweepReport::default()
+            }
+        );
+        assert_eq!(pending(root.path()), 1);
+    }
 }
 
 #[tokio::test]

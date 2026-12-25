@@ -995,6 +995,52 @@ mod tests {
         }
     }
 
+    /// A secret card keeps its place and answers Gone on the notice read.
+    /// An ordinary message in the same conversation still takes a reply.
+    #[test]
+    fn secret_alert_opens_the_conversation_without_offering_reply() {
+        let presentation = SessionPresentation {
+            project_name: Some("dure".into()),
+            ..SessionPresentation::default()
+        };
+        let mut probe = probe(vec![entry(
+            "managed_1",
+            Some("Fix the login"),
+            presentation,
+        )]);
+        probe.personal = true;
+        let generic = "An agent sent you a message.";
+        let hub = dure_hub_protocol::fingerprint::of_der(b"hub");
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "aps": { "alert": { "title": "Dure", "body": generic }, "mutable-content": 1 },
+            "dure": { "session": "managed_1", "kind": "message", "notice": "cnv-0b:7", "hub": hub },
+        }))
+        .unwrap();
+        let context = PushAlertContext::from_payload(&payload);
+        for (answer, body, category) in [
+            (HubNoticeAnswer::gone(), generic, None),
+            (found("A or B?", None), "A or B?", Some(PUSH_REPLY_CATEGORY)),
+        ] {
+            let said = message_said(&context, &message_actions(""), |id| {
+                assert_eq!(id, "cnv-0b:7");
+                let frame = dure_hub_protocol::notice::encode(&answer).unwrap();
+                Some(dure_hub_protocol::notice::read(&mut frame.as_slice()).unwrap())
+            });
+            let sentence = generic_body(&payload).unwrap();
+            assert_eq!(
+                message_alert(&probe, &probe.sessions[0], &context, sentence, said),
+                Some(AlertText {
+                    title: "Fix the login · dure".into(),
+                    subtitle: None,
+                    body: body.into(),
+                    category,
+                    thread: Some("cnv-0b".into()),
+                })
+            );
+        }
+        crate::push::tests::assert_opens_conversation(&payload, &hub, "cnv-0b");
+    }
+
     #[test]
     fn without_a_detail_the_alert_keeps_its_text_under_the_agents_name() {
         let presentation = SessionPresentation::default();

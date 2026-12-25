@@ -157,7 +157,12 @@ pub(crate) async fn retry(
         },
         // The resumed transcript may already describe a later wakeup.
         // Use only the move's schedule list and the generic wakeup guidance.
-        handoff: source_background_work::scheduled_prompts_notice(prompts, None, 0),
+        handoff: source_background_work::scheduled_prompts_notice(
+            prompts,
+            source_background_work::RestartGap::of(state, &transition).await,
+            None,
+            0,
+        ),
     };
     // Consume the revision before the write. A lost response, even across
     // a backend restart, cannot make the same request send twice.

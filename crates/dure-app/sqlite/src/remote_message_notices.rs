@@ -50,7 +50,7 @@ pub(crate) async fn project_replaced_steers(
         // original unconfirmed notice or appear as input still waiting to send.
         if matches!(&row.item.body, AgentTimelineItemBodyV1::QueuedInput { .. })
             && let Some(id) = &row.item.client_message_id
-            && id.as_str().ends_with("-queued")
+            && dure_app::refused_steer_original_id(id.as_str()).is_some()
             && sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(unconfirmed_fallback_sql()))
                 .bind(session.as_str())
                 .bind(id.as_str())
