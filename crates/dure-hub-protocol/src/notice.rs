@@ -281,11 +281,11 @@ pub fn read<R: Read>(reader: &mut R) -> Result<HubNoticeAnswer, FrameError> {
     }
     // Words are shown under an agent, or as a command's on a named server.
     // An answer that names neither has nothing to be shown under, and a
-    // group is of agents.
+    // count of either kind, a group's or a summary's, is of agents.
     if let NoticeStatus::Found {
         server, key: None, ..
     } = &answer.status
-        && (server.is_none() || answer.limit_count.is_some())
+        && (server.is_none() || answer.limit_count.is_some() || answer.summary_count.is_some())
     {
         return Err(FrameError::Malformed("The notice names nobody"));
     }
@@ -315,8 +315,8 @@ mod tests {
     }
 
     /// A phone shows words under an agent, or as a command's on a named
-    /// server. Words that name neither are no answer, and neither is a group
-    /// of agents that names no agent.
+    /// server. Words that name neither are no answer, and neither is a count
+    /// of agents, a group's or a summary's, that names no agent.
     #[test]
     fn words_that_name_neither_a_sender_nor_a_server_are_refused() {
         let unnamed = HubNoticeAnswer {
@@ -334,10 +334,24 @@ mod tests {
             "build box".into(),
         );
         group.limit_count = Some(2);
-        for refused in [unnamed, group] {
+        let mut summary = HubNoticeAnswer::from_server_command(
+            "2 new messages in Work".into(),
+            "build box".into(),
+        );
+        summary.summary_count = Some(2);
+        for refused in [unnamed, group, summary] {
             let frame = encode(&refused).unwrap();
             assert!(read(&mut frame.as_slice()).is_err());
         }
+        // The same counts beside a sender's key are an agent's, and read.
+        let mut agents = HubNoticeAnswer::found(
+            "2 new messages in Work".into(),
+            Some("build box".into()),
+            "managed_1".into(),
+        );
+        agents.summary_count = Some(2);
+        let frame = encode(&agents).unwrap();
+        assert_eq!(read(&mut frame.as_slice()).unwrap(), agents);
     }
 
     #[test]

@@ -74,8 +74,8 @@ runs an agent through that host's Dure backend, and it reaches their iPhones
 through that computer: an agent's message, and a command's too. The receipt
 and the exit code there speak for the app and for phones paired with that
 host only, and the receipt says so. A phone paired with that host as well
-gets a command's message from the host alone, as "A command sent you a
-message."
+gets a command's message from the host alone when the host answers their
+computer in time, as "A command sent you a message."
 
 An agent's message is kept: it stays in the agent's conversation with the
 person in Dure until they read it, and they can answer there. It may be up to
@@ -116,9 +116,9 @@ and at most 30 an hour; a computer, for all its senders together, at most 6 at
 once, then 1 a minute, and 100 a UTC day. Of those, 1 at once and 10 a day are
 kept for an agent's questions (--option or --field): a message that asks
 nothing leaves them. On a server, a question's phone part counts as any other
-message on the person's computer, which forwards its servers' messages only
-up to 70 of its 100 a day. While 256 senders have each sent
-within the hour, a new sender waits. A
+message on the person's computer, which passes its servers' messages on only
+while fewer than 70 of its 100 for the day are used, its own included. While
+256 senders have each sent within the hour, a new sender waits. A
 phone takes about 100 messages a day, and 10 at once from one computer, then 1
 a minute. Settings > Notifications > Messages from agents turns them off, on the
 desktop and the phones.

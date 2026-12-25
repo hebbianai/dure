@@ -27,6 +27,7 @@ use sign::{V2, sign_request};
 
 use super::devices::DeviceRegistry;
 use super::identity;
+use super::trouble::HubTrouble;
 use address::{Address, Api, Resolved, Route};
 use dure_hub_protocol::push::{
     PushApproval, PushGrant, PushId, PushKind, PushReply, PushSubscription,
@@ -474,6 +475,10 @@ impl PushService {
         let posted = post(service, event)?;
         match (&posted.answer, event.without_agentless_notice()) {
             (Ok(Answer { status: 403, .. }), Some(plain)) => {
+                // Told to the log, so that a person who runs their own
+                // service can see why phones show only the sentence.
+                let why = "the push service takes no notice without an agent";
+                super::trouble::report(HubTrouble::NoticeSentPlain, None, &why);
                 Ok(post(posted.service, &plain)?.answer)
             }
             _ => Ok(posted.answer),
@@ -1396,17 +1401,24 @@ mod tests {
         }
     }
 
-    /// A service from before a notice could go without an agent (#1297): it
-    /// forbids such a message, and `plain` is its answer to any other alert.
-    /// It keeps the path and the event of each request.
+    /// A service that says `named` to a message that names a notice and no
+    /// agent, and `plain` to any other alert: None is no answer at all. One
+    /// from before such a message could go forbids it (#1297). It keeps the
+    /// path and the event of each request.
     struct BeforeAgentlessNotices {
-        plain: u16,
+        named: Option<u16>,
+        plain: Option<u16>,
         sent: Mutex<Vec<(String, serde_json::Value)>>,
     }
 
     impl BeforeAgentlessNotices {
         fn answering(plain: u16) -> Arc<Self> {
+            Self::saying(Some(403), Some(plain))
+        }
+
+        fn saying(named: Option<u16>, plain: Option<u16>) -> Arc<Self> {
             Arc::new(Self {
+                named,
                 plain,
                 sent: Mutex::default(),
             })
@@ -1424,11 +1436,14 @@ mod tests {
             let event = message["event"].clone();
             let path = url.path().to_owned();
             let status = match path.as_str() {
-                "/v1/register" | "/v2/register" => 200,
-                _ if event.get("notice").is_some() && event.get("sessionId").is_none() => 403,
+                "/v1/register" | "/v2/register" => Some(200),
+                _ if event.get("notice").is_some() && event.get("sessionId").is_none() => {
+                    self.named
+                }
                 _ => self.plain,
             };
             self.sent.lock().unwrap().push((path, event));
+            let status = status.ok_or(Unreachable)?;
             Ok(Answer::saying(
                 status,
                 if status == 200 {
@@ -1457,6 +1472,123 @@ mod tests {
         (event, [named, plain])
     }
 
+    /// A phone the service `http` took over v1 or v2, with the hub's phones
+    /// and its way to that service. The folder lives as long as the test.
+    fn phone_registered_over(
+        v2: bool,
+        http: &Arc<BeforeAgentlessNotices>,
+    ) -> (
+        tempfile::TempDir,
+        Arc<DeviceRegistry>,
+        Arc<PushService>,
+        PushSubscription,
+    ) {
+        use dure_hub_protocol::push::PushRegistration;
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("phone-hub");
+        std::fs::create_dir(&root).unwrap();
+        let hub = identity::load_or_create_certificate(&root)
+            .unwrap()
+            .fingerprint();
+        let registry = Arc::new(DeviceRegistry::new(&root));
+        let phone = registry.register("Phone".into()).unwrap();
+        let wish = subscription("aaaa");
+        let push = if v2 {
+            let address = Address::Home(home.path().to_path_buf());
+            let push = Arc::new(PushService::at(address, http.clone()));
+            let grant = test_grant::TestPhoneKey::default().grant(&hub, &wish, 1, 1, u64::MAX / 2);
+            let registration = PushRegistration {
+                subscription: wish.clone(),
+                grant,
+            };
+            answer_registration(&registry, Some(&push), &phone, Some(registration));
+            push
+        } else {
+            let endpoint = Some("https://push.invalid/".into());
+            let push = Arc::new(PushService::reached_through(endpoint, http.clone()));
+            answer_subscription(&registry, Some(&push), &phone, Some(wish.clone()));
+            push
+        };
+        assert_eq!(http.take().len(), 1, "registered once");
+        (home, registry, push, wish)
+    }
+
+    /// Only a 403 for a message that names a notice and no agent is sent
+    /// once more. Any other first answer is read as ever. When the second
+    /// send gets no clear answer the alert waits, and the phone keeps its
+    /// alerts, over v1 and over v2 (#1297).
+    #[tokio::test]
+    async fn only_a_forbidden_notice_without_an_agent_is_sent_once_more() {
+        for v2 in [false, true] {
+            let send = if v2 { "/v2/send" } else { "/v1/send" };
+            for (named, plain, sends, later) in [
+                (Some(404), Some(202), 1, false),
+                (Some(429), Some(202), 1, true),
+                (None, Some(202), 1, true),
+                (Some(403), Some(503), 2, true),
+                (Some(403), None, 2, true),
+            ] {
+                let said = format!("v2 {v2}: {named:?} then {plain:?}");
+                let service = BeforeAgentlessNotices::saying(named, plain);
+                let (_home, registry, push, _) = phone_registered_over(v2, &service);
+                let (event, _) = command_notice("1");
+                let result = deliver_alert(Arc::clone(&registry), push, event, None, None)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    matches!(result[..], [(_, Delivery::Later { .. })]),
+                    later,
+                    "{said}: {result:?}"
+                );
+                assert_eq!(
+                    matches!(result[..], [(_, Delivery::Refused(_))]),
+                    !later,
+                    "{said}: {result:?}"
+                );
+                // Nothing was sent again, and the service was not asked
+                // about the phone.
+                let sent = service.take();
+                assert_eq!(sent.len(), sends, "{said}: {sent:?}");
+                assert!(
+                    sent.iter().all(|(path, _)| path == send),
+                    "{said}: {sent:?}"
+                );
+                // An alert that waits has cost the phone nothing. A 404 is
+                // read as ever: over v2 the service serves the phone no more.
+                let stored = registry.load().unwrap().remove(0);
+                assert_eq!(stored.alert_route().is_some(), later || !v2, "{said}");
+            }
+        }
+    }
+
+    /// The resend is told to the log, with no id and no words, and only the
+    /// resend: an alert that goes as it is tells nothing (#1297).
+    #[test]
+    fn a_message_that_went_without_its_notice_is_reported() {
+        let old = BeforeAgentlessNotices::answering(202);
+        let root = tempfile::tempdir().unwrap();
+        let certificate = identity::load_or_create_certificate(root.path()).unwrap();
+        let endpoint = Some("https://push.invalid/".into());
+        let push = PushService::reached_through(endpoint, old.clone());
+        let post = |event: &PushEvent| {
+            let service = push.address.resolve().unwrap();
+            push.post_alert(service, &certificate, &subscription("aaaa"), event, None)
+                .unwrap()
+                .map(|answer| answer.status)
+        };
+        let turn = "hmux:pane-1:7:turn:1".to_owned();
+        let finished = PushEvent::new(PushKind::Done, turn, None, None, None, None);
+        crate::trouble::take_reported();
+        assert_eq!(post(&finished), Ok(202));
+        assert!(crate::trouble::take_reported().is_empty());
+        let (event, _) = command_notice("1");
+        assert_eq!(post(&event), Ok(202));
+        assert_eq!(
+            crate::trouble::take_reported(),
+            vec![(HubTrouble::NoticeSentPlain, None)]
+        );
+    }
+
     /// A service that forbids a notice without an agent does not cost a v1
     /// phone its alerts: the message goes once more as the plain sentence,
     /// and only a refusal of that one has the registration asked again. This
@@ -1464,16 +1596,9 @@ mod tests {
     #[tokio::test]
     async fn a_v1_phone_keeps_its_alerts_when_the_service_forbids_a_notice_without_an_agent() {
         for (plain, delivered) in [(202, true), (403, false)] {
-            let root = tempfile::tempdir().unwrap();
-            identity::load_or_create_certificate(root.path()).unwrap();
-            let registry = Arc::new(DeviceRegistry::new(root.path()));
-            let phone = registry.register("Phone".into()).unwrap();
             let old = BeforeAgentlessNotices::answering(plain);
-            let endpoint = Some("https://push.invalid/".into());
-            let service = Arc::new(PushService::reached_through(endpoint, old.clone()));
-            let wish = Some(subscription("aaaa"));
-            answer_subscription(&registry, Some(&service), &phone, wish.clone());
-            old.take();
+            let (_home, registry, service, wish) = phone_registered_over(false, &old);
+            let wish = Some(wish);
             let (event, [named, sentence]) = command_notice("1");
             let result = deliver_alert(
                 Arc::clone(&registry),
@@ -1510,33 +1635,9 @@ mod tests {
     /// lost registration at once.
     #[tokio::test]
     async fn a_v2_phone_keeps_its_alerts_when_the_service_forbids_a_notice_without_an_agent() {
-        use dure_hub_protocol::push::PushRegistration;
         for (plain, delivered) in [(202, true), (403, false)] {
-            let home = tempfile::tempdir().unwrap();
-            let root = home.path().join("phone-hub");
-            std::fs::create_dir(&root).unwrap();
-            let hub = identity::load_or_create_certificate(&root)
-                .unwrap()
-                .fingerprint();
-            let registry = Arc::new(DeviceRegistry::new(&root));
-            let phone = registry.register("Phone".into()).unwrap();
             let old = BeforeAgentlessNotices::answering(plain);
-            let push = Arc::new(PushService::at(
-                Address::Home(home.path().to_path_buf()),
-                old.clone(),
-            ));
-            let wish = subscription("aaaa");
-            let grant = test_grant::TestPhoneKey::default().grant(&hub, &wish, 1, 1, u64::MAX / 2);
-            answer_registration(
-                &registry,
-                Some(&push),
-                &phone,
-                Some(PushRegistration {
-                    subscription: wish.clone(),
-                    grant,
-                }),
-            );
-            assert_eq!(old.take().len(), 1, "registered over v2");
+            let (_home, registry, push, _) = phone_registered_over(true, &old);
             let (event, [named, sentence]) = command_notice("1");
             let result = deliver_alert(Arc::clone(&registry), Arc::clone(&push), event, None, None)
                 .await
