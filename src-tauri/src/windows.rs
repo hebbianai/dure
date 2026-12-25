@@ -446,6 +446,8 @@ pub fn run() {
             crate::quick_message::capture::quick_message_capture_target,
             crate::dropped_files::save_temp_file,
             crate::dropped_files::save_file_as,
+            crate::dropped_files::copy_file_as,
+            crate::dropped_files::save_received_copy,
             crate::dropped_files::save_temp_files,
             crate::dropped_files::save_received_file,
             crate::dropped_files::save_files_to_directory,

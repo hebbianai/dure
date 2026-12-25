@@ -2532,6 +2532,8 @@ pub fn run() {
             save_temp_image,
             dropped_files::save_temp_file,
             dropped_files::save_file_as,
+            dropped_files::copy_file_as,
+            dropped_files::save_received_copy,
             dropped_files::save_temp_files,
             dropped_files::save_received_file,
             dropped_files::save_files_to_directory,

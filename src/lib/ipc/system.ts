@@ -272,6 +272,16 @@ export const saveTempFiles = (files: DroppedFilePayload[]) =>
 export const saveFileAs = (path: string, dataB64: string) =>
 	invoke<void>("save_file_as", { path, dataB64 });
 
+/** The same for a file on this computer: its bytes are copied as they are,
+ *  and none pass through here. */
+export const copyFileAs = (source: string, path: string) =>
+	invoke<void>("copy_file_as", { source, path });
+
+/** A private temporary copy of a file a conversation carries, to share; the
+ *  app marks it as downloaded. */
+export const saveReceivedCopy = (file: DroppedFilePayload) =>
+	invoke<string>("save_received_copy", { file });
+
 /** Where a file from a conversation was put (#2651): `binary`, a kind the
  * file window doesn't show, is in Downloads; any other kind alone in a new
  * private folder of the system's temporary folder. */
