@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { visibleActiveDesktopId } from "@/lib/workspace/desktop/activeDesktop";
+import {
+  deckSpaces,
+  visibleActiveDesktopId,
+} from "@/lib/workspace/desktop/activeDesktop";
 
 describe("visibleActiveDesktopId", () => {
   const spaces = [{ id: "a" }, { id: "b" }];
@@ -15,5 +18,29 @@ describe("visibleActiveDesktopId", () => {
 
   it("returns undefined with no spaces", () => {
     expect(visibleActiveDesktopId([], "a")).toBeUndefined();
+  });
+});
+
+describe("deckSpaces", () => {
+  const spaces = [
+    { id: "a" },
+    { id: "moved", kind: "popout" },
+    { id: "b" },
+  ];
+
+  it("leaves out a popout Space, which lives in its own window", () => {
+    expect(deckSpaces(spaces, "a").map((space) => space.id)).toEqual(["a", "b"]);
+    expect(deckSpaces(spaces, undefined).map((space) => space.id)).toEqual([
+      "a",
+      "b",
+    ]);
+  });
+
+  it("keeps the popout Space the window shows", () => {
+    expect(deckSpaces(spaces, "moved").map((space) => space.id)).toEqual([
+      "a",
+      "moved",
+      "b",
+    ]);
   });
 });

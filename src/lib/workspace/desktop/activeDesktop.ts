@@ -12,3 +12,19 @@ export function visibleActiveDesktopId(
     ? activeSpaceId
     : spaces[0]?.id;
 }
+
+/**
+ * The Spaces a full window's deck may keep mounted. A popout Space lives in
+ * its own window (`spaceWindowAccepts`), so the deck holds one only while it
+ * is the Space this window shows, as a window of the older `?desktop` form
+ * opened on a popout Space still does. Mounted beside another Space it would
+ * be a second owner of that Space's panes and layout.
+ */
+export function deckSpaces<T extends { id: string; kind?: string }>(
+  spaces: readonly T[],
+  activeSpaceId: string | undefined,
+): readonly T[] {
+  return spaces.filter(
+    (space) => space.kind !== "popout" || space.id === activeSpaceId,
+  );
+}

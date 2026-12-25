@@ -104,6 +104,51 @@ describe("WorkspaceDeck speculative prewarm", () => {
   });
 });
 
+describe("WorkspaceDeck and a Space that lives in its own window", () => {
+  const moved = { id: "moved", name: "Moved", kind: "popout" as const, originSpaceId: "active" };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useStore.setState({ layouts: {} });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  });
+
+  it("never mounts a popout Space beside the active Space, and warms the next Space of this window instead", async () => {
+    render(
+      <WorkspaceDeck
+        spaces={[spaces[0], moved, spaces[1], spaces[2]]}
+        activeSpaceId="active"
+      />,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+
+    expect(screen.getByTestId("workspace-active")).toBeTruthy();
+    expect(screen.queryByTestId("workspace-moved")).toBeNull();
+    expect(screen.getByTestId("workspace-neighbor")).toBeTruthy();
+    expect(screen.queryByTestId("workspace-far")).toBeNull();
+  });
+
+  it("keeps a popout Space mounted in the window that shows it", async () => {
+    render(<WorkspaceDeck spaces={[spaces[0], moved]} activeSpaceId="moved" />);
+
+    await act(async () => {
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+
+    expect(screen.getByTestId("workspace-moved").dataset.active).toBe("true");
+  });
+});
+
 describe("WorkspaceDeck behind the Work view", () => {
   beforeEach(() => {
     vi.useFakeTimers();

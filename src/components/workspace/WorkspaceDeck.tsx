@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Workspace } from "@/components/workspace/Workspace";
+import { deckSpaces } from "@/lib/workspace/desktop/activeDesktop";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import { onDesktopPrewarmRequest } from "@/lib/workspace/desktop/desktopPrewarm";
 import {
@@ -199,7 +200,10 @@ function sameTiers(a: WorkspaceCacheTiers, b: WorkspaceCacheTiers) {
  * not retained renderer/model accounting. This policy itself has no
  * session-lifecycle capability.
  */
-function useDesktopTiers(spaces: Space[], activeSpaceId: string | undefined) {
+function useDesktopTiers(
+  spaces: readonly Space[],
+  activeSpaceId: string | undefined,
+) {
   const browserHardwareProfile = useRef(readWorkspaceHardwareProfile());
   const [hardwareProfile, setHardwareProfile] = useState<WorkspaceHardwareProfile>(
     browserHardwareProfile.current,
@@ -441,11 +445,16 @@ export function WorkspaceDeck({
   activeSpaceId: string | undefined;
   occluded?: boolean;
 }) {
-  const tiers = useDesktopTiers(spaces, activeSpaceId);
+  // The store lists every window's Spaces; the deck caches only this one's.
+  const shown = useMemo(
+    () => deckSpaces(spaces, activeSpaceId),
+    [spaces, activeSpaceId],
+  );
+  const tiers = useDesktopTiers(shown, activeSpaceId);
 
   return (
     <>
-      {spaces
+      {shown
         .filter((desktop) => tiers.mounted.includes(desktop.id))
         .map((desktop) => (
           <Workspace
