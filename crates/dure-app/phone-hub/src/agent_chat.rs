@@ -920,9 +920,6 @@ fn project(
             .iter()
             .map(|input| &input.client_message_id),
     );
-    let stays = |row: &dure_app::AgentTimelineItemIdV1| {
-        once.left_out.contains(row) || once.queued_again.contains(row)
-    };
     // The store's latest failure, by the row the phone shows it as. A phone
     // offers to send the message again whenever it is given one, so it gets
     // the message only while that would repeat nothing the agent did, and not
@@ -931,7 +928,8 @@ fn project(
     let latest_failure = page.latest_failure.as_ref().and_then(|failure| {
         page.rows
             .iter()
-            .find(|row| row.item.item_id == failure.item_id && !stays(&row.item.item_id))
+            .find(|row| row.item.item_id == failure.item_id)
+            .filter(|row| !once.queued_again.contains(&row.item.item_id))
             .map(|row| {
                 let waits_again = row.item.client_message_id.as_ref().is_some_and(|message| {
                     let again = dure_app::refused_steer_queue_id(message.as_str());
@@ -958,7 +956,7 @@ fn project(
     // per call, where it started.
     let mut tools: HashMap<String, usize> = HashMap::new();
     for row in page.rows {
-        if stays(&row.item.item_id) {
+        if once.leaves_out(&row) || once.queued_again.contains(&row.item.item_id) {
             continue;
         }
         let at = sequence(row.cursor.sequence);

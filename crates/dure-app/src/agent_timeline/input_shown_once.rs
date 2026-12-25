@@ -17,13 +17,13 @@ use crate::{
     AgentClientMessageIdV1, AgentNoticeKindV1, AgentQueuedTurnStateV1, refused_steer_original_id,
 };
 
-/// The rows by which a page would show such input twice.
+/// What a page holds under two IDs, by which it would show that input twice.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InputShownOnce {
-    /// Rows that show what a later row or the queue shows: a notice whose
-    /// steer was refused, and the start and the message of each turn of
-    /// [`Self::queued_again`].
-    pub left_out: BTreeSet<AgentTimelineItemIdV1>,
+    /// First IDs of all input that waits, or waited, again.
+    copies: BTreeSet<String>,
+    /// Of those, the messages of the turns of [`Self::queued_again`].
+    given: BTreeSet<String>,
     /// The failure rows of the turns their runtime's replacement cut, whose
     /// message Dure queued again since, where that copy still waits or a turn
     /// took it. The desktop draws each as one line that says so.
@@ -34,14 +34,45 @@ pub struct InputShownOnce {
     pub queued_again: BTreeSet<AgentTimelineItemIdV1>,
 }
 
-/// What `rows` would show twice. `queued` names the input that waits in the
+impl InputShownOnce {
+    /// Whether `row` shows what a later row or the queue shows: a notice whose
+    /// steer was refused, and the start and the message of a turn of
+    /// [`Self::queued_again`].
+    #[must_use]
+    pub fn leaves_out(&self, row: &AgentTimelineRowV1) -> bool {
+        let Some(id) = row.item.client_message_id.as_ref() else {
+            return false;
+        };
+        match &row.item.body {
+            AgentTimelineItemBodyV1::Notice { notice, .. } => {
+                self.copies.contains(id.as_str())
+                    && matches!(
+                        notice.kind,
+                        AgentNoticeKindV1::RemoteMessage
+                            | AgentNoticeKindV1::ChildResults
+                            | AgentNoticeKindV1::AccountMove
+                    )
+            }
+            AgentTimelineItemBodyV1::Lifecycle {
+                state: AgentTimelineLifecycleStateV1::TurnStarted,
+                ..
+            }
+            | AgentTimelineItemBodyV1::Message {
+                role: AgentTimelineMessageRoleV1::User,
+                ..
+            } => self.given.contains(id.as_str()),
+            _ => false,
+        }
+    }
+}
+
+/// What `rows` hold under two IDs. `queued` names the input that waits in the
 /// conversation's queue, for a page that lacks that input's own row.
 #[must_use]
 pub fn input_shown_once<'a>(
-    rows: &'a [AgentTimelineRowV1],
+    rows: &[AgentTimelineRowV1],
     queued: impl IntoIterator<Item = &'a AgentClientMessageIdV1>,
 ) -> InputShownOnce {
-    // First IDs of all input that waits, or waited, again.
     let mut copies = BTreeSet::new();
     // The failure row of each turn its runtime's replacement cut, by message.
     let mut failed = BTreeMap::new();
@@ -67,14 +98,14 @@ pub fn input_shown_once<'a>(
                 let Some(first) = refused_steer_original_id(id.as_str()) else {
                     continue;
                 };
-                copies.insert(first);
+                copies.insert(first.to_string());
                 if !failed.contains_key(first) {
                     continue;
                 }
                 if *state == AgentQueuedTurnStateV1::Canceled {
                     given.remove(first);
                 } else {
-                    given.insert(first);
+                    given.insert(first.to_string());
                 }
             }
             _ => {}
@@ -85,47 +116,19 @@ pub fn input_shown_once<'a>(
         .into_iter()
         .filter_map(|id| refused_steer_original_id(id.as_str()))
     {
-        copies.insert(first);
+        copies.insert(first.to_string());
         if failed.contains_key(first) {
-            given.insert(first);
+            given.insert(first.to_string());
         }
     }
-    let twice = |row: &&AgentTimelineRowV1| {
-        let Some(id) = row.item.client_message_id.as_ref() else {
-            return false;
-        };
-        match &row.item.body {
-            AgentTimelineItemBodyV1::Notice { notice, .. } => {
-                copies.contains(id.as_str())
-                    && matches!(
-                        notice.kind,
-                        AgentNoticeKindV1::RemoteMessage
-                            | AgentNoticeKindV1::ChildResults
-                            | AgentNoticeKindV1::AccountMove
-                    )
-            }
-            AgentTimelineItemBodyV1::Lifecycle {
-                state: AgentTimelineLifecycleStateV1::TurnStarted,
-                ..
-            }
-            | AgentTimelineItemBodyV1::Message {
-                role: AgentTimelineMessageRoleV1::User,
-                ..
-            } => given.contains(id.as_str()),
-            _ => false,
-        }
-    };
     InputShownOnce {
-        left_out: rows
-            .iter()
-            .filter(twice)
-            .map(|row| row.item.item_id.clone())
-            .collect(),
         queued_again: given
             .iter()
-            .filter_map(|message| failed.get(message))
+            .filter_map(|message| failed.get(message.as_str()))
             .map(|failure| (*failure).clone())
             .collect(),
+        copies,
+        given,
     }
 }
 
@@ -148,7 +151,7 @@ mod tests {
         case: String,
         rows: Vec<AgentTimelineRowV1>,
         queued: Vec<AgentClientMessageIdV1>,
-        left_out: BTreeSet<AgentTimelineItemIdV1>,
+        left_out: Vec<AgentTimelineItemIdV1>,
         queued_again: BTreeSet<AgentTimelineItemIdV1>,
     }
 
@@ -160,15 +163,15 @@ mod tests {
         assert_eq!(vectors.schema_version, 1);
         assert!(!vectors.cases.is_empty());
         for case in vectors.cases {
-            assert_eq!(
-                input_shown_once(&case.rows, &case.queued),
-                InputShownOnce {
-                    left_out: case.left_out,
-                    queued_again: case.queued_again,
-                },
-                "{}",
-                case.case
-            );
+            let once = input_shown_once(&case.rows, &case.queued);
+            let left_out: Vec<_> = case
+                .rows
+                .iter()
+                .filter(|row| once.leaves_out(row))
+                .map(|row| row.item.item_id.clone())
+                .collect();
+            assert_eq!(left_out, case.left_out, "{}", case.case);
+            assert_eq!(once.queued_again, case.queued_again, "{}", case.case);
         }
     }
 }

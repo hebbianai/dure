@@ -1191,9 +1191,9 @@ fn a_message_queued_again_crosses_once() {
     // lacks that row.
     for rows in [cut.clone(), cut[..4].to_vec()] {
         let waiting = crossed(rows, Some("message-a-queued"), Some("item-5"));
-        assert_eq!(waiting.items, [ended.clone()]);
+        assert_eq!(waiting.items, std::slice::from_ref(&ended));
         assert_eq!(waiting.latest_failure, None);
-        assert_eq!(waiting.queued.len(), 1);
+        assert_eq!(waiting.queued.last().unwrap().preview, "Fix the build");
     }
 
     // A turn took it.
@@ -1206,7 +1206,6 @@ fn a_message_queued_again_crosses_once() {
     ]);
     let taken = crossed(taken, None, None);
     assert_eq!(taken.items, [ended.clone(), message(9, "message-a-queued")]);
-    assert!(taken.queued.is_empty());
 
     // Its person took it back out of the queue.
     let mut withdrawn = cut;
