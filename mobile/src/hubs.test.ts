@@ -193,6 +193,11 @@ describe("hubListing", () => {
     expect(hubListing(hub(), probe({ personal: true }))).not.toHaveProperty("personalAnswers");
   });
 
+  it("keeps the secret offer only while the hub says it serves it", () => {
+    expect(hubListing(hub(), probe({ personal: true, secret_v1: true })).secretV1).toBe(true);
+    expect(hubListing(hub(), probe({ personal: true, personal_answers: true }))).not.toHaveProperty("secretV1");
+  });
+
   it("keeps the newest phone feature the computer serves when this phone shows less", () => {
     expect(hubListing(hub(), probe({ newer_phone_feature: 2 })).newerPhoneFeature).toBe(2);
   });
