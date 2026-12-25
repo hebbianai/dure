@@ -6,7 +6,7 @@ import type { HubSessions, UnifiedRow } from "./allSessions";
 import iconKey from "./assets/icon-key.svg";
 import { element } from "./dom";
 import { OWN_BOX } from "./hostListing";
-import { t } from "./i18n";
+import { currentLanguage, t } from "./i18n";
 import { invoke } from "./invokeCommand";
 import { sheetWords } from "./secretWords";
 import { isServer } from "./personalPlaces";
@@ -55,7 +55,7 @@ export function secretPort(talk: RecentListRow, hubs: () => readonly HubSessions
 		available,
 		leave: () => { void invoke("hub_secret_leave").catch(() => {}); },
 		inspect: (seq) => send({ op: "inspect", conversation, agentId, seq, ...lifetime() }),
-		give: (seq) => send({ op: "give", conversation, agentId, seq, ...lifetime(), words: sheetWords(t) }),
+		give: (seq) => send({ op: "give", conversation, agentId, seq, ...lifetime(), words: sheetWords(t, currentLanguage()) }),
 		takeBack: (seq) => send({ op: "take_back", conversation, seq }),
 	};
 }

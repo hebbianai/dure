@@ -31,7 +31,8 @@ static NSString *characterProblem(NSString *text) {
 @property(nonatomic, strong) UITextField *label;
 @property(nonatomic, strong) UISegmentedControl *life;
 @property(nonatomic, strong) UIDatePicker *date;
-@property(nonatomic, strong) UILabel *repeated;
+@property(nonatomic, strong) UILabel *scope;
+@property(nonatomic) NSTimeInterval opened;
 @property(nonatomic, strong) UILabel *problem;
 @property(nonatomic, copy) NSString *pasteProblem;
 @property(nonatomic, strong) UIButton *give;
@@ -156,9 +157,10 @@ static NSString *characterProblem(NSString *text) {
     } else {
         self.label = [self field:words[@"label"] secure:NO];
         [self line:words[@"visible"]];
-        [self line:words[@"any"]];
     }
     if ([preview[@"until"] boolValue]) {
+        [self line:words[@"restart"]];
+        self.opened = NSProcessInfo.processInfo.systemUptime;
         self.life = [[UISegmentedControl alloc] initWithItems:@[words[@"once"], words[@"until"]]];
         self.life.selectedSegmentIndex = 0;
         [self.life addTarget:self action:@selector(lifetime) forControlEvents:UIControlEventValueChanged];
@@ -169,10 +171,12 @@ static NSString *characterProblem(NSString *text) {
         NSDate *now = [NSDate dateWithTimeIntervalSince1970:[preview[@"nowMs"] doubleValue] / 1000];
         self.date.minimumDate = now;
         self.date.maximumDate = [now dateByAddingTimeInterval:7 * 24 * 60 * 60];
-        self.date.date = [now dateByAddingTimeInterval:3600];
+        self.date.locale = [NSLocale localeWithLocaleIdentifier:words[@"language"]];
+        self.date.date = [NSDate dateWithTimeIntervalSince1970:floor(now.timeIntervalSince1970 / 60) * 60 + 3600];
+        [self.date addTarget:self action:@selector(lifetime) forControlEvents:UIControlEventValueChanged];
         [self.stack addArrangedSubview:self.date];
-        if (self.label) self.repeated = [self line:words[@"repeated"]];
     }
+    self.scope = [self line:@""];
     self.value = [self field:words[@"placeholder"] secure:YES];
     self.problem = [self line:@""];
     self.problem.hidden = YES;
@@ -187,19 +191,55 @@ static NSString *characterProblem(NSString *text) {
     [self captureChanged:nil];
 }
 
+- (NSTimeInterval)remaining {
+    return [self.date.date timeIntervalSinceDate:self.date.minimumDate] - (NSProcessInfo.processInfo.systemUptime - self.opened);
+}
+
+- (NSString *)timedTitle {
+    NSDictionary *words = self.sheet[@"words"];
+    NSDateFormatter *format = [NSDateFormatter new];
+    format.locale = self.date.locale;
+    [format setLocalizedDateFormatFromTemplate:@"MMMdjm"];
+    NSString *title = [words[@"giveUntil"] stringByReplacingOccurrencesOfString:@"{time}" withString:[format stringFromDate:self.date.date]];
+    CGFloat width = [title sizeWithAttributes:@{NSFontAttributeName:self.give.titleLabel.font}].width;
+    return width <= self.view.bounds.size.width - 56 ? title : words[@"giveUntilThen"];
+}
+
 - (void)lifetime {
     BOOL timed = self.life.selectedSegmentIndex == 1;
     self.date.hidden = !timed;
-    self.repeated.hidden = !timed;
-    NSString *action = timed && self.label ? @"give" : @"giveOnce";
-    [UIView performWithoutAnimation:^{
-        [self.give setTitle:self.sheet[@"words"][action] forState:UIControlStateNormal];
-        [self.give layoutIfNeeded];
-    }];
+    NSDictionary *words = self.sheet[@"words"];
+    NSString *scope = self.label ? words[@"onceFor"] : @"";
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(lifetime) object:nil];
+    if (timed) {
+        NSTimeInterval left = self.remaining;
+        scope = words[@"invalidTime"];
+        if (left > 0) {
+            NSDateFormatter *format = [NSDateFormatter new];
+            format.locale = self.date.locale;
+            format.dateStyle = NSDateFormatterMediumStyle;
+            format.timeStyle = NSDateFormatterShortStyle;
+            scope = [words[self.label ? @"untilAny" : @"untilFor"] stringByReplacingOccurrencesOfString:@"{time}"
+                withString:[format stringFromDate:self.date.date]];
+            [self performSelector:@selector(lifetime) withObject:nil afterDelay:left];
+        }
+    }
+    self.scope.text = [scope stringByReplacingOccurrencesOfString:@"{agent}" withString:self.sheet[@"preview"][@"agent"]];
+    self.scope.hidden = !scope.length;
+    [self.give setTitle:timed && self.label ? self.timedTitle : words[@"giveOnce"] forState:UIControlStateNormal];
+    [self edited];
+}
+
+- (void)viewDidDisappear:(BOOL)animated {
+    [super viewDidDisappear:animated];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(lifetime) object:nil];
 }
 
 - (void)viewWillLayoutSubviews {
     [super viewWillLayoutSubviews];
+    if (self.label && self.life.selectedSegmentIndex == 1 && ![self.give.currentTitle isEqual:self.timedTitle]) {
+        [self.give setTitle:self.timedTitle forState:UIControlStateNormal];
+    }
     self.stack.spacing = self.view.bounds.size.width <= 340 ? 6 : 12;
 }
 
@@ -225,7 +265,7 @@ static NSString *characterProblem(NSString *text) {
     } else {
         self.pasteProblem = nil;
     }
-    self.give.enabled = text.length && !problem && (!self.label || self.label.hasText);
+    self.give.enabled = (self.life.selectedSegmentIndex != 1 || self.remaining > 0) && text.length && !problem && (!self.label || self.label.hasText);
     self.give.alpha = self.give.enabled ? 1 : 0.5;
     self.problem.hidden = !problem;
     self.problem.text = problem ? self.sheet[@"words"][problem] : @"";
@@ -297,6 +337,7 @@ static NSString *characterProblem(NSString *text) {
 }
 
 - (void)submit {
+    [self lifetime];
     [self captureChanged:nil];
     if (self.cover || self.value.hidden || !self.request || !self.give.enabled) return;
     uint8_t bytes[4096];

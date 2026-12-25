@@ -47,6 +47,12 @@ class SecretSheet(
   private var value: EditText? = null
   private var deadline: Calendar? = null
   private var done = false
+  private val opened = android.os.SystemClock.elapsedRealtime()
+  private fun remaining(at: Calendar) = at.timeInMillis - preview.getLong("nowMs") -
+    (android.os.SystemClock.elapsedRealtime() - opened)
+  private fun maximum() = preview.getLong("nowMs") + 7 * 24 * 3600000L
+  private fun valid() = deadline?.let { remaining(it) > 0 && it.timeInMillis <= maximum() } ?: true
+  private fun onceFor() = word("onceFor").replace("{agent}", preview.getString("agent"))
 
   private fun dp(n: Int) = (n * activity.resources.displayMetrics.density).toInt()
   private fun word(key: String) = words.getString(key)
@@ -124,7 +130,7 @@ class SecretSheet(
       } else {
         label = field(word("label"), false)
         line(word("visible"))
-        line(word("any"))
+        if (!preview.getBoolean("until")) line(onceFor())
       }
       val choices = if (preview.getBoolean("until")) lifetime() else null
       value = field(word("placeholder"), true)
@@ -142,7 +148,7 @@ class SecretSheet(
         override fun afterTextChanged(s: Editable?) {
           val text = value?.text ?: return
           val issue = valueProblem(text)
-          give.isEnabled = text.isNotEmpty() && issue == null && label?.text?.isBlank() != true
+          give.isEnabled = valid() && text.isNotEmpty() && issue == null && label?.text?.isBlank() != true
           give.alpha = if (give.isEnabled) 1f else 0.5f
           problem.text = issue?.let { word(it) }
           problem.visibility = if (issue == null) View.GONE else View.VISIBLE
@@ -150,14 +156,15 @@ class SecretSheet(
       }
       value?.addTextChangedListener(edited)
       label?.addTextChangedListener(edited)
-      choices?.invoke(give)
+      choices?.invoke(give) { edited.afterTextChanged(null) }
       button(word("cancel")) { cancel() }
     }
     dialog.show()
     window?.setLayout(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
   }
 
-  private fun lifetime(): (Button) -> Unit {
+  private fun lifetime(): (Button, () -> Unit) -> Unit {
+    line(word("restart"))
     val group = add(RadioGroup(dialog.context).apply { orientation = RadioGroup.HORIZONTAL })
     fun choice(key: String) = RadioButton(dialog.context).apply {
       id = View.generateViewId()
@@ -167,21 +174,20 @@ class SecretSheet(
     choice("once").isChecked = true
     val timed = choice("until")
     val now = preview.getLong("nowMs")
-    val maximum = now + 7 * 24 * 3600000L
-    val time = Calendar.getInstance().apply { timeInMillis = now + 3600000L }
+    val maximum = maximum()
+    val time = Calendar.getInstance().apply { timeInMillis = now / 60000 * 60000 + 3600000L }
     val date = button("") { }.apply { visibility = View.GONE }
-    fun refresh() {
-      date.text = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(time.time)
-    }
-    refresh()
+    val scope = line(if (label == null) "" else onceFor())
+    val locale = java.util.Locale.forLanguageTag(word("language"))
+    val full = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT, locale)
+    val short = java.text.SimpleDateFormat(DateFormat.getBestDateTimePattern(locale, "MMMdjm"), locale)
+    lateinit var refresh: Runnable
     date.setOnClickListener {
       picker = DatePickerDialog(dialog.context, { _, y, m, d ->
         picker = TimePickerDialog(dialog.context, { _, hour, minute ->
           time.set(y, m, d, hour, minute, 0)
           time.set(Calendar.MILLISECOND, 0)
-          // The system time picker has no range on the two boundary days.
-          time.timeInMillis = time.timeInMillis.coerceIn(now, maximum)
-          refresh()
+          refresh.run()
         }, time.get(Calendar.HOUR_OF_DAY), time.get(Calendar.MINUTE), DateFormat.is24HourFormat(activity)).apply {
           window?.addFlags(FLAG_SECURE)
           show()
@@ -193,15 +199,32 @@ class SecretSheet(
         show()
       }
     }
-    val repeated = if (label != null) line(word("repeated")).apply { visibility = View.GONE } else null
-    return { give ->
-      group.setOnCheckedChangeListener { _, selected ->
-        val until = selected == timed.id
+    return { give, edited ->
+      refresh = Runnable {
+        date.removeCallbacks(refresh)
+        val until = group.checkedRadioButtonId == timed.id
         deadline = if (until) time else null
         date.visibility = if (until) View.VISIBLE else View.GONE
-        repeated?.visibility = date.visibility
-        give.text = word(if (until && label != null) "give" else "giveOnce")
+        val left = remaining(time)
+        date.text = full.format(time.time)
+        scope.visibility = if (until || label != null) View.VISIBLE else View.GONE
+        scope.text = when {
+          !until -> onceFor()
+          !valid() -> word("invalidTime")
+          else -> word(if (label != null) "untilAny" else "untilFor")
+            .replace("{time}", date.text.toString()).replace("{agent}", preview.getString("agent"))
+        }
+        if (until && left > 0) date.postDelayed(refresh, left)
+        give.text = if (until && label != null) {
+          val title = word("giveUntil").replace("{time}", short.format(time.time))
+          if (give.paint.measureText(title) <= give.width - give.paddingLeft - give.paddingRight) title else word("giveUntilThen")
+        } else word("giveOnce")
+        edited()
       }
+      group.setOnCheckedChangeListener { _, _ -> refresh.run() }
+      give.addOnLayoutChangeListener { _, l, _, r, _, oldL, _, oldR, _ -> if (r - l != oldR - oldL) refresh.run() }
+      dialog.setOnDismissListener { date.removeCallbacks(refresh); cancel() }
+      refresh.run()
     }
   }
 
@@ -233,7 +256,7 @@ class SecretSheet(
 
   private fun submit() {
     val text = value?.text ?: return
-    if (done || text.isEmpty() || valueProblem(text) != null || label?.text?.isBlank() == true) return
+    if (done || !valid() || text.isEmpty() || valueProblem(text) != null || label?.text?.isBlank() == true) return
     // Do not let an encoder grow its output and leave previous copies
     // behind. A too-long or malformed input is refused, never truncated.
     val encoded = ByteBuffer.allocate(4096)
