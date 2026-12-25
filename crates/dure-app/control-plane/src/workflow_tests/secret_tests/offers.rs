@@ -216,3 +216,37 @@ async fn a_simultaneous_retry_creates_one_card_and_a_restart_never_reinstalls_th
             == json!([])
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_current_root_of_the_same_agent_can_use_an_offer_after_a_session_change() {
+    let (_root, state) = setup().await;
+    let target = direct(&state, LEAD).await;
+    state.phone_hub.secrets.test().roots.remove(LEAD);
+    let check = json!({"schemaVersion":1,"preview":target});
+    assert!(
+        send(&state, "check", check, None).await.unwrap()["refused"]["refused"]
+            == "secret.target_unavailable"
+    );
+    let request = offer(&target, "npm token");
+    assert!(send(&state, "early", request.clone(), None).await.unwrap()["refused"].is_object());
+    computer(&state);
+    let receipt = send(&state, "send", request, None).await.unwrap();
+    assert!(receipt["accepted"]["seq"].is_u64());
+    state
+        .phone_hub
+        .secrets
+        .test()
+        .roots
+        .insert(LEAD.into(), made_up(700).0);
+    assert!(send(&state, "old", lead_run(), Some(300)).await.is_err());
+    let other = run(OTHER, "NPM_TOKEN", "npm publish", "/work/site");
+    assert!(
+        send(&state, "another", other, Some(600))
+            .await
+            .unwrap()
+            .get("value")
+            .is_none()
+    );
+    let released = send(&state, "new", lead_run(), Some(700)).await.unwrap();
+    assert!(released["value"] == MARKER);
+}

@@ -1159,6 +1159,28 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn reservations_count_both_kinds_across_all_agents_and_reuse_ended_slots() {
+        let holder = Secrets::default();
+        for index in 0..MOST_KEPT {
+            let mut card = given(index as u64 + 1);
+            card.agent = AgentRef::new(format!("worker-{}", index / MOST_PER_AGENT)).unwrap();
+            card.label = format!("label-{index}");
+            if index % 2 == 0 {
+                card.purpose = Purpose::Offered;
+            }
+            let slot = holder.reserve(card).unwrap();
+            holder.accept(slot, Secret::new("sample")).unwrap();
+        }
+        assert_eq!(
+            holder.reserve(given(100)).err(),
+            Some(SecretRefusal::NoRoom)
+        );
+        let reusable = given(100);
+        assert!(holder.take_back(&reusable.conversation, 1));
+        assert!(holder.reserve(reusable).is_ok());
+    }
+
     fn hold(secrets: &Secrets, seq: u64) {
         let slot = secrets.reserve(given(seq)).unwrap();
         secrets
