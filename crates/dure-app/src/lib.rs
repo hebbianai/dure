@@ -393,10 +393,10 @@ pub use runtime_adapter_registry::{
     RuntimeAdapterRegistrationErrorV1, RuntimeAdapterRegistry, RuntimeSessionProbeReceiptV1,
 };
 pub use schedule::{
-    SCHEDULE_OCCURRENCE_SCHEMA_VERSION_V2, SCHEDULE_SCHEMA_VERSION_V1, ScheduleDeleteRequestV1,
-    ScheduleIdV1, ScheduleLaunchStateV1, ScheduleMutationErrorV1, ScheduleOccurrenceRecordV2,
-    SchedulePutRequestV1, ScheduleRecordV1, ScheduleRunSummaryV1, ScheduleRunTemplateV1,
-    ScheduleTriggerV1, ScheduleWorkspacePolicyV1,
+    SCHEDULE_OCCURRENCE_SCHEMA_VERSION_V2, SCHEDULE_SCHEMA_VERSION_V1, ScheduleAgentPromptV1,
+    ScheduleDeleteRequestV1, ScheduleIdV1, ScheduleLaunchStateV1, ScheduleMutationErrorV1,
+    ScheduleOccurrenceRecordV2, SchedulePutRequestV1, ScheduleRecordV1, ScheduleRunSummaryV1,
+    ScheduleRunTemplateV1, ScheduleTargetV1, ScheduleTriggerV1, ScheduleWorkspacePolicyV1,
 };
 pub use session_checkout::{
     AgentRuntimeRemovalPlanV1, AgentRuntimeRemovalRequesterV1, AgentRuntimeRemovalV1,
