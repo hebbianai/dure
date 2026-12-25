@@ -34,11 +34,13 @@ const SWITCH_HOLDER = /held for the runtime switch of (agent-[A-Za-z0-9_-]{1,128
  * that worked `here` and don't run, and how many `others`.
  * `runsItNow(except)` looks once more, after a session that took the
  * conversation since refused the start, for the ID of the one Agent other than
- * `except` that runs it now, or undefined. Each Agent in `heldBy` and
+ * `except` that runs it now, or undefined. `earlierAgents(except)` finds, once
+ * the new Agent started, the IDs of those it took over from; `continuation.stopEarlier`
+ * has the command that ends each and keeps it. Each Agent in `heldBy` and
  * `mayHaveIt` comes with the command that continues it, as `retry`. */
 export async function collectRunConversationResume({
   conversationId, providerId, projectId, projectPath, worktreePath, agentName, account, idempotencyKey,
-  agentLookup = "none", notice, running = [], heldBy = [], mayHaveIt, runsItNow, backendProfileId, confirmRestart, backend, resolveAppBackend, descriptor, requestBackend = performBackendProfileRequest,
+  agentLookup = "none", notice, running = [], heldBy = [], mayHaveIt, runsItNow, earlierAgents, backendProfileId, confirmRestart, backend, resolveAppBackend, descriptor, requestBackend = performBackendProfileRequest,
   resolveAccount = resolveAgentRunAccount, register = registerAgentRunInBackground,
 }) {
   const requestId = idempotencyKey ?? `resume-${randomUUID().replaceAll("-", "").slice(0, 12)}`;
@@ -133,7 +135,11 @@ export async function collectRunConversationResume({
     // A replayed plan registers too: the app keeps one record of a Run.
     const registration = await register({ report: { kind: "dure.agent_spawn.apply", receipt },
       profile: backend.profile, projectPath: preview.presentationProject?.root, descriptor });
+    // The new Agent runs, whatever this look finds.
+    const earlier = await earlierAgents?.(planned.plan.agentId).catch(() => undefined) ?? [];
     return { ...prepared, state: "completed", execution: "completed", sessionId: summary.sessionId, receipt,
+      ...(earlier.length === 0 ? {} : { continuation: { ...prepared.continuation,
+        stopEarlier: earlier.map((agentId) => ["stop", agentId, "--keep", "--backend", backendId]) } }),
       ...(registration ? { registration } : {}) };
   }
   const code = receipt.terminalCode ?? receipt.recovery?.error_code ?? "agent_spawn_incomplete";
@@ -192,6 +198,8 @@ export function formatRunConversationResume(report) {
     ] : []),
     ...(report.sessionId ? [`Session: ${show(report.sessionId)}`,
       `Open: ${dureCommandLine(["runs", "open", show(report.agentId)])} --space <space-id>`] : []),
+    ...(report.continuation?.stopEarlier ?? []).map((command) => `Next: ${command[1]} still has this conversation and is ` +
+      `not ended. To end it and keep it for reading: ${dureCommandLine(command)}`),
     ...(report.registration?.state === "failed"
       ? [`Registration: failed (${report.registration.error.code}); the app lists this Agent once it is opened.`] : []),
     ...(report.error ? [`${report.error.remoteCode ?? report.error.code}: ${report.error.message ?? "Resume failed"}`] : []),
