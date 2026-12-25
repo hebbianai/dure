@@ -939,7 +939,7 @@ fn project(
                 .iter()
                 .map(|input| &input.client_message_id),
         )
-        .filter_map(|id| id.as_str().strip_suffix("-queued").map(str::to_string))
+        .filter_map(|id| dure_app::refused_steer_original_id(id.as_str()).map(str::to_string))
         .collect();
     let mut items: Vec<AgentChatItem> = Vec::new();
     // A tool call's later rows report its later state; the phone shows one row
