@@ -309,6 +309,44 @@ describe("buildWorkTeamJobs", () => {
 		});
 	});
 
+	it("says which server a job's agents run on, each once, and who is there when the job has agents elsewhere too", () => {
+		const here = agent({ id: "here", title: "login-fix" });
+		const solo = agent({ id: "solo", title: "docs-site", runsOn: "on build-box" });
+		const there = agent({ id: "there", title: "bench-runner", runsOn: "on build-box" });
+		const thereToo = agent({ id: "there-too", title: "bench-tests", runsOn: "on build-box" });
+		const far = agent({ id: "far", title: "gpu-train", runsOn: "on gpu" });
+		const farToo = agent({ id: "far-too", title: "gpu-eval", runsOn: "on gpu" });
+		const beside = agent({ id: "beside", title: "gpu-notes" });
+		const result = buildWorkTeamJobs({
+			agents: [here, solo, there, thereToo, far, farToo, beside],
+			claims: [
+				claim({ holder: "h1", sessionId: there.sessionId, issue: "418" }),
+				claim({ holder: "h2", sessionId: thereToo.sessionId, issue: "418" }),
+				claim({ holder: "h3", sessionId: far.sessionId, issue: "419" }),
+				claim({ holder: "h4", sessionId: farToo.sessionId, issue: "419" }),
+				claim({ holder: "h5", sessionId: beside.sessionId, issue: "419" }),
+			],
+			github: githubLookup(),
+			nowMs: NOW,
+		});
+		const row = (title: string) =>
+			result.inProgress.find((each) => each.title === title);
+		expect(row("login-fix")?.runsOn).toEqual([]);
+		// Its title is already its name: the server alone follows it.
+		expect(row("docs-site")).toMatchObject({
+			agentTitles: [],
+			runsOn: [{ words: "on build-box", agentTitles: [] }],
+		});
+		expect(row("#418")).toMatchObject({
+			agentTitles: ["bench-runner", "bench-tests"],
+			runsOn: [{ words: "on build-box", agentTitles: [] }],
+		});
+		expect(row("#419")).toMatchObject({
+			agentTitles: ["gpu-train", "gpu-eval", "gpu-notes"],
+			runsOn: [{ words: "on gpu", agentTitles: ["gpu-train", "gpu-eval"] }],
+		});
+	});
+
 	it("groups claimed issue numbers per repository for one batched lookup", () => {
 		const a = agent({ id: "a", title: "a", localRepoPath: "/repo/dure" });
 		const b = agent({ id: "b", title: "b", localRepoPath: "/repo/dure" });

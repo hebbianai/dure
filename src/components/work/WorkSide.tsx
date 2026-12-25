@@ -20,6 +20,7 @@ import {
 	WorkSideWork,
 	WorkSideWorkActions,
 } from "@/components/work/WorkSideWork";
+import { useTeamUnmanagedServerAgents } from "@/components/work/useWorkSideTeam";
 import { useWorkHasPersonalTerminal } from "@/components/work/useWorkSideTerminal";
 import type { NativeAgentViewV1 } from "@/lib/agents/chatHandover";
 import { setNativeAgentView } from "@/lib/agents/chatHandoverRuntime";
@@ -53,8 +54,9 @@ export interface WorkSideAttentionRequest {
 
 /** The right side of a Work conversation (#2651): one header aligned with the
  * conversation's head, one close button, and the tabs for this agent's work,
- * team (when it manages others), files, and details, replacing the old
- * WorkDetail card beside the conversation. */
+ * team (when it manages others, or could take a server's agents that have no
+ * manager), files, and details, replacing the old WorkDetail card beside the
+ * conversation. */
 export function WorkSide({
 	rowKey,
 	agent,
@@ -94,7 +96,8 @@ export function WorkSide({
 	onClose: () => void;
 }) {
 	const teamCount = useAgentRelations().managedBy(agent.id).length;
-	const hasTeam = teamCount > 0;
+	const unmanagedOnServers = useTeamUnmanagedServerAgents(agent.id).length;
+	const hasTeam = teamCount > 0 || unmanagedOnServers > 0;
 	const hasPersonalTerminal = useWorkHasPersonalTerminal(rowKey);
 	const hasTerminal = Boolean(
 		rowKey && (hasPersonalTerminal || remembered === "terminal"),
