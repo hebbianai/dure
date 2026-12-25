@@ -401,10 +401,10 @@ async fn converge_open_turns_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
     replaced_at_ms: i64,
-) -> Result<(), DomainStoreErrorV1> {
+) -> Result<Vec<CutTurn>, DomainStoreErrorV1> {
     let open_turns = sqlx::query(
         r#"
-        SELECT started.turn_id, started.client_message_id
+        SELECT started.turn_id, started.client_message_id, started.sequence
         FROM agent_timeline_rows AS started
         WHERE started.interaction_session_id = ?1
           AND started.timeline_epoch = ?2
@@ -431,9 +431,11 @@ async fn converge_open_turns_on(
     .fetch_all(&mut *connection)
     .await
     .map_err(|error| map_sqlx("replace_agent_interaction_runtime", error))?;
+    let mut cut = Vec::with_capacity(open_turns.len());
     for row in open_turns {
         let turn_id: Option<String> = row.get("turn_id");
         let client_message_id: String = row.get("client_message_id");
+        let started_sequence: i64 = row.get("sequence");
         let client_message_id = AgentClientMessageIdV1::new(client_message_id)
             .map_err(|error| storage("turn_convergence_identity", error.to_string()))?;
         let draft = AgentTimelineItemDraftV1 {
@@ -448,7 +450,7 @@ async fn converge_open_turns_on(
                 .map(AgentTurnIdV1::new)
                 .transpose()
                 .map_err(|error| storage("turn_convergence_identity", error.to_string()))?,
-            client_message_id: Some(client_message_id),
+            client_message_id: Some(client_message_id.clone()),
             provider_message_id: None,
             body: AgentTimelineItemBodyV1::Lifecycle {
                 state: AgentTimelineLifecycleStateV1::TurnFailed,
@@ -461,8 +463,21 @@ async fn converge_open_turns_on(
             created_at_ms: replaced_at_ms,
         };
         append_item_on(connection, binding, &draft).await?;
+        cut.push(CutTurn {
+            message: client_message_id,
+            started_sequence,
+            failure: draft.item_id,
+        });
     }
-    Ok(())
+    Ok(cut)
+}
+
+/// A turn its runtime's replacement cut: the message that began it, the
+/// sequence of its start, and the row that closes it.
+pub(crate) struct CutTurn {
+    pub(crate) message: AgentClientMessageIdV1,
+    pub(crate) started_sequence: i64,
+    pub(crate) failure: AgentTimelineItemIdV1,
 }
 
 pub(crate) async fn replace_runtime(
@@ -603,7 +618,21 @@ async fn replace_runtime_on(
     )
     .await?;
     keep_streamed_text_on(connection, &current, replacement.replaced_at_ms).await?;
-    converge_open_turns_on(connection, &current, replacement.replaced_at_ms).await?;
+    let cut = converge_open_turns_on(connection, &current, replacement.replaced_at_ms).await?;
+    // A conversation that goes on is given back a message its provider never
+    // read (#3633). One that resumes another conversation had its queue
+    // canceled above: a prompt written for one is never sent into another.
+    if !opens_timeline {
+        for turn in &cut {
+            crate::agent_queued_steer::requeue_unread_on(
+                connection,
+                &current,
+                turn,
+                replacement.replaced_at_ms,
+            )
+            .await?;
+        }
+    }
     sqlx::query(
         r#"
         UPDATE agent_turn_effects
@@ -4260,7 +4289,7 @@ fn pending_from_row(
     Ok(record)
 }
 
-fn timeline_row_from_row(
+pub(crate) fn timeline_row_from_row(
     row: sqlx::sqlite::SqliteRow,
 ) -> Result<AgentTimelineRowV1, DomainStoreErrorV1> {
     let body_source: String = row
