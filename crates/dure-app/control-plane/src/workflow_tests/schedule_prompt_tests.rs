@@ -12,22 +12,25 @@ fn knows() -> ScheduleForm {
     ScheduleForm::of(&["schedule.agent_target_v1".to_owned()])
 }
 
-/// Saves the schedule over its `revision`: due every minute for the chat's
-/// agent.
-async fn save(chat: &Chat, revision: u64, enabled: bool) {
-    let body = json!({
+/// Saves the schedule over its `revision`: on, and due every minute for the
+/// chat's agent, but for what `change` says of it.
+async fn save(chat: &Chat, revision: u64, change: Value) {
+    let mut body = json!({
         "schemaVersion": 1, "scheduleId": "check-in", "expectedRevision": revision,
         "idempotencyKey": format!("check-in-save-{revision}"), "name": "Check-in",
-        "enabled": enabled, "expression": "* * * * *", "timezone": "UTC",
+        "enabled": true, "expression": "* * * * *", "timezone": "UTC",
         "agentPrompt": { "agentId": chat.conversation.binding.agent_id, "prompt": PROMPT },
     });
+    for (field, value) in change.as_object().unwrap() {
+        body[field] = value.clone();
+    }
     schedule_runtime::invoke(&chat.state, knows(), "schedule.put", &body)
         .await
         .unwrap();
 }
 
 async fn check_in(chat: &Chat) {
-    save(chat, 0, true).await;
+    save(chat, 0, json!({})).await;
 }
 
 /// Leaves nothing running the chat's conversation, as while the agent's
@@ -195,7 +198,7 @@ async fn a_prompt_that_waits_is_not_sent_once_its_schedule_is_off() {
     let mut chat = Chat::working().await;
     check_in(&chat).await;
     schedule_runtime::tick(&chat.state, 120_000).await.unwrap();
-    save(&chat, 1, false).await;
+    save(&chat, 1, json!({ "enabled": false })).await;
     let finished = chat
         .conversation
         .lifecycle("finished", AgentTimelineLifecycleStateV1::TurnCompleted);
@@ -237,11 +240,11 @@ async fn a_queued_prompt_is_taken_back_once_its_schedule_is_deleted() {
     );
 }
 
-/// A turn the agent's provider refused is the conversation's to show, and
-/// is not started again: its occurrence says the prompt was refused, not
-/// that it was sent.
+/// A turn the agent's provider refused took the prompt all the same: the
+/// conversation shows it and the failure, so the occurrence is over as sent
+/// and the prompt is not started again.
 #[tokio::test]
-async fn a_prompt_whose_turn_the_provider_refused_says_so() {
+async fn a_prompt_whose_turn_the_provider_refused_is_not_started_again() {
     let chat = Chat::idle().await;
     check_in(&chat).await;
     *chat.provider.refusal.lock().unwrap() = Some("provider_unavailable");
@@ -252,10 +255,12 @@ async fn a_prompt_whose_turn_the_provider_refused_says_so() {
     assert!(chat.queue().await.is_empty());
     let refused = occurrences(&chat).await;
     assert_eq!(refused.len(), 1, "{refused:?}");
-    assert_eq!(
-        refused[0].error_code.as_deref(),
-        Some("schedule_prompt_refused")
-    );
+    assert_eq!(refused[0].launch_state, ScheduleLaunchStateV1::Started);
+    let shown = chat.page().await.rows.into_iter();
+    let shown = shown.filter(|row| {
+        matches!(&row.item.body, AgentTimelineItemBodyV1::Message { markdown, .. } if markdown == PROMPT)
+    });
+    assert_eq!(shown.count(), 1, "the conversation shows the prompt once");
 }
 
 /// A prompt asked for by hand is sent though its schedule is off: only the
@@ -264,7 +269,7 @@ async fn a_prompt_whose_turn_the_provider_refused_says_so() {
 async fn a_prompt_asked_for_by_hand_is_sent_though_its_schedule_is_off() {
     let chat = Chat::idle().await;
     check_in(&chat).await;
-    save(&chat, 1, false).await;
+    save(&chat, 1, json!({ "enabled": false })).await;
     let now = json!({ "schemaVersion": 1, "scheduleId": "check-in", "expectedRevision": 2,
         "idempotencyKey": "check-in-now" });
     schedule_runtime::invoke(&chat.state, knows(), "schedule.run_once", &now)
@@ -276,4 +281,31 @@ async fn a_prompt_asked_for_by_hand_is_sent_though_its_schedule_is_off() {
     let sent = occurrences(&chat).await;
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0].launch_state, ScheduleLaunchStateV1::Started);
+}
+
+/// A prompt waits while its schedule sends that prompt: a new name for the
+/// schedule leaves it waiting, and a new prompt ends it, for the next
+/// occurrence to send the new one.
+#[tokio::test]
+async fn a_prompt_that_waits_is_kept_until_its_schedule_sends_another() {
+    let chat = Chat::working().await;
+    check_in(&chat).await;
+    schedule_runtime::tick(&chat.state, 120_000).await.unwrap();
+
+    save(&chat, 1, json!({ "name": "Hourly check-in" })).await;
+    schedule_runtime::tick(&chat.state, 120_001).await.unwrap();
+    let kept = occurrences(&chat).await;
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0].launch_state, ScheduleLaunchStateV1::Pending);
+
+    let agent = &chat.conversation.binding.agent_id;
+    let other = json!({ "agentPrompt": { "agentId": agent, "prompt": "What is left?" } });
+    save(&chat, 2, other).await;
+    schedule_runtime::tick(&chat.state, 120_002).await.unwrap();
+    let dropped = occurrences(&chat).await;
+    assert_eq!(dropped.len(), 1, "{dropped:?}");
+    assert_eq!(
+        dropped[0].error_code.as_deref(),
+        Some("schedule_prompt_outdated")
+    );
 }

@@ -11,12 +11,13 @@
 //! removed takes no prompt again, and a schedule never starts one (#3249):
 //! the schedule is turned off, and the occurrence says why.
 use dure_app::{
-    ScheduleAgentPromptV1, ScheduleOccurrenceRecordV2, ScheduleRecordV1, ScheduleTriggerV1,
+    ScheduleAgentPromptV1, ScheduleOccurrenceRecordV2, ScheduleRecordV1, ScheduleTargetV1,
+    ScheduleTriggerV1,
 };
 use sha2::{Digest, Sha256};
 
 use super::target::{AGENT_ENDED, AGENT_NOT_FOUND, takes_prompts};
-use super::{Execution, turn_off};
+use super::{Execution, asks_the_same, turn_off};
 use crate::agent_inbox::{self, AgentInbox, Handed, Hearing, InboxMessage, InboxMessageIds};
 use crate::child_result_delivery::ChildParent;
 use crate::{ServiceState, now_ms};
@@ -25,23 +26,20 @@ use crate::{ServiceState, now_ms};
 /// waited for the agent's turn, and stands for this one too.
 pub(crate) const MERGED: &str = "schedule_prompt_merged";
 
-/// The person withdrew the prompt from the agent's queue before a turn took
-/// it.
+/// The prompt was withdrawn from the agent's queue before a turn took it.
 const WITHDRAWN: &str = "schedule_prompt_withdrawn";
 
-/// The schedule was turned off, changed or deleted while the prompt waited:
-/// nothing asks for it any more.
+/// Nothing asks for the prompt any more: while it waited, its schedule was
+/// turned off or deleted, or came to send another prompt or to another
+/// agent.
 const OUTDATED: &str = "schedule_prompt_outdated";
-
-/// The agent's provider refused the turn the prompt started. The agent's
-/// conversation shows the prompt and why.
-const REFUSED: &str = "schedule_prompt_refused";
 
 /// Where one occurrence's prompt stands.
 enum Prompt {
     /// The agent can't take it yet, or its runtime has to start for it.
     Waits,
-    /// A turn took it, or the agent's terminal has it.
+    /// A turn took it, or the agent's terminal has it. What became of that
+    /// turn is the conversation's to show.
     Taken,
     /// It is not sent, and why.
     NotSent(&'static str),
@@ -53,7 +51,6 @@ impl From<Handed> for Prompt {
             Handed::Waits => Self::Waits,
             Handed::Taken => Self::Taken,
             Handed::Withdrawn => Self::NotSent(WITHDRAWN),
-            Handed::Refused => Self::NotSent(REFUSED),
         }
     }
 }
@@ -95,10 +92,10 @@ async fn hand(
     let Ok(schedule) = state.store.schedule(&occurrence.schedule_id).await else {
         return Prompt::Waits;
     };
-    let sends_here = |schedule: &ScheduleRecordV1| {
-        let now = schedule.target.agent_prompt();
-        schedule.deleted_at_ms.is_none() && now.is_some_and(|now| now.agent_id == prompt.agent_id)
-    };
+    let asked = ScheduleTargetV1::AgentPrompt(prompt.clone());
+    // Deleted, or it sends elsewhere now: no schedule of this agent's to
+    // turn off.
+    let sends_here = |schedule: &ScheduleRecordV1| asks_the_same(&schedule.target, &asked);
     let Some(schedule) = schedule.filter(sends_here) else {
         return give_up(state, prompt, &ids, OUTDATED).await;
     };
@@ -118,7 +115,7 @@ async fn hand(
         }
         return give_up(state, prompt, &ids, why).await;
     }
-    if !still_asks(&schedule, occurrence, prompt) {
+    if !still_asks(&schedule, occurrence, &asked) {
         return give_up(state, prompt, &ids, OUTDATED).await;
     }
     let recipient = ChildParent::Agent {
@@ -145,15 +142,15 @@ async fn hand(
     }
 }
 
-/// Whether the schedule asks for the occurrence's prompt still: it is on,
-/// unless the occurrence was asked for by hand, and sends this prompt.
+/// Whether the schedule asks for the occurrence's prompt still: it sends
+/// this prompt, and is on unless the occurrence was asked for by hand.
 fn still_asks(
     schedule: &ScheduleRecordV1,
     occurrence: &ScheduleOccurrenceRecordV2,
-    prompt: &ScheduleAgentPromptV1,
+    asked: &ScheduleTargetV1,
 ) -> bool {
-    (schedule.enabled || occurrence.trigger == ScheduleTriggerV1::Manual)
-        && schedule.target.agent_prompt() == Some(prompt)
+    schedule.target == *asked
+        && (schedule.enabled || occurrence.trigger == ScheduleTriggerV1::Manual)
 }
 
 /// Ends an occurrence whose prompt is not sent. What waits of it in the

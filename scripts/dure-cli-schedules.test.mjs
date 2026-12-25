@@ -789,7 +789,6 @@ describe("a schedule that sends its prompt to an agent that exists", () => {
       prompt("merged", notSent("schedule_prompt_merged")),
       prompt("withdrawn", notSent("schedule_prompt_withdrawn")),
       prompt("outdated", notSent("schedule_prompt_outdated")),
-      prompt("refused", notSent("schedule_prompt_refused")),
       prompt("ended", notSent("schedule_agent_ended")),
       prompt("gone", notSent("schedule_agent_not_found")),
       prompt("other", notSent("schedule_store_unavailable")),
@@ -812,10 +811,9 @@ describe("a schedule that sends its prompt to an agent that exists", () => {
       "Sent to agent agent-work-3",
       "Merged into an earlier prompt of this schedule that still waited for agent agent-work-3",
       "Not sent: it was withdrawn from the queue of agent agent-work-3 before a turn took it",
-      "Not sent: the schedule was turned off, changed or deleted while it waited for agent agent-work-3",
-      "Refused by the provider of agent agent-work-3: its conversation shows the prompt and why",
-      "Not sent: agent agent-work-3 was ended or removed. The schedule turned itself off",
-      "Not sent: the backend has no agent agent-work-3 to send to. The schedule turned itself off",
+      "Not sent: while it waited for agent agent-work-3, its schedule was turned off or deleted, or came to send something else",
+      "Not sent: agent agent-work-3 was ended or removed, so its schedule is off",
+      "Not sent: the backend has no agent agent-work-3 to send to, so its schedule is off",
       "Not sent to agent agent-work-3: schedule_store_unavailable",
     ]);
   });

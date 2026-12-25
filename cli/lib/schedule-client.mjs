@@ -580,10 +580,9 @@ const PROMPT_WAITS = {
 const PROMPT_NOT_SENT = {
   schedule_prompt_merged: (agent) => `Merged into an earlier prompt of this schedule that still waited for ${agent}`,
   schedule_prompt_withdrawn: (agent) => `Not sent: it was withdrawn from the queue of ${agent} before a turn took it`,
-  schedule_prompt_outdated: (agent) => `Not sent: the schedule was turned off, changed or deleted while it waited for ${agent}`,
-  schedule_prompt_refused: (agent) => `Refused by the provider of ${agent}: its conversation shows the prompt and why`,
-  schedule_agent_ended: (agent) => `Not sent: ${agent} was ended or removed. The schedule turned itself off`,
-  schedule_agent_not_found: (agent) => `Not sent: the backend has no ${agent} to send to. The schedule turned itself off`,
+  schedule_prompt_outdated: (agent) => `Not sent: while it waited for ${agent}, its schedule was turned off or deleted, or came to send something else`,
+  schedule_agent_ended: (agent) => `Not sent: ${agent} was ended or removed, so its schedule is off`,
+  schedule_agent_not_found: (agent) => `Not sent: the backend has no ${agent} to send to, so its schedule is off`,
 };
 
 /** Where a prompt for an agent that exists stands: it starts no Run. */

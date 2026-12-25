@@ -128,11 +128,9 @@ pub(crate) enum Handed {
     Waits,
     /// A turn took it, a Session's inbox holds it, or it was typed.
     Taken,
-    /// The person withdrew it from the queue before a turn took it.
+    /// It was withdrawn from the queue before a turn took it: by the person,
+    /// or when a change of the agent's runtime emptied the queue.
     Withdrawn,
-    /// The conversation started a turn with it, and the provider refused
-    /// that turn: the conversation shows the Message and the failure.
-    Refused,
 }
 
 impl Handed {
@@ -142,9 +140,10 @@ impl Handed {
         match state {
             InputState::Undelivered => None,
             InputState::Queued => Some(Self::Waits),
-            InputState::Taken => Some(Self::Taken),
+            // A turn its provider refused took it all the same: the
+            // conversation shows the Message and that failure.
+            InputState::Taken | InputState::SteerRefused => Some(Self::Taken),
             InputState::Canceled => Some(Self::Withdrawn),
-            InputState::SteerRefused => Some(Self::Refused),
         }
     }
 }

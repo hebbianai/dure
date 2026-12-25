@@ -899,7 +899,11 @@ keeps the whole ID. The prompt takes a turn of its own and is never sent on top
 of a running one. While the agent works, has a question or an approval open, or
 its last turn stopped at a usage limit or its sign-in, the occurrence waits, and a
 later occurrence of the same schedule is merged into the one that waits. A prompt
-that still waits when its schedule is turned off, changed or deleted is not sent.
+that still waits when its schedule is turned off or deleted, or comes to send
+another prompt or to another agent, is not sent; one asked for with
+`dure schedule run` is sent though the schedule is off. A prompt counts as sent
+once the agent's conversation or terminal has it: a turn its provider refused
+shows in the conversation.
 A hibernated chat-runtime agent wakes for it; a hibernated terminal agent is not
 woken yet, and its prompt waits until it runs again
 (`dure runs resume --confirm-restart`). Once the agent was ended

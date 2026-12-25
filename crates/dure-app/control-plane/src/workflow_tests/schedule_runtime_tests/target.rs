@@ -293,12 +293,11 @@ async fn a_prompt_that_waited_for_an_agent_that_ended_is_taken_back() {
     answered(state, knows(), "schedule.put", &body).await;
     let queued = async || {
         let conversations = state.agent_conversations.service();
-        let Ok(Some(binding)) = conversations.binding_for_agent(&chat.agent).await else {
-            return 0;
-        };
+        let binding = conversations.binding_for_agent(&chat.agent).await;
+        let binding = binding.unwrap().expect("the agent's conversation");
         let page = crate::agent_conversation_outcome::read_tail(&state.store, &binding, 1).await;
-        let waiting = |page: dure_app::AgentTimelinePageV1| page.queued_inputs.inputs.len();
-        page.ok().flatten().map_or(0, waiting)
+        let page = page.unwrap().expect("its conversation as it is now");
+        page.queued_inputs.inputs.len()
     };
     schedule_runtime::tick(state, 120_000).await.unwrap();
     assert_eq!(queued().await, 1);
