@@ -115,7 +115,7 @@ Resuming an Agent retains its original project and working folder, and refuses
 conversation on the same backend. Move previews first and returns an exact Apply
 command requiring --confirm-restart. Live sources require the exact observed idle
 revision and output position; new activity invalidates the preview. Claude Terminal moves require
-CLI 2.1.223–2.1.284 and unambiguous exact history. Original checkout claims are retained.
+CLI 2.1.223 or later and unambiguous exact history. Original checkout claims are retained.
 Chat and Terminal moves preserve their mode. Unobservable sources remain unsupported.
 No project files are copied or deleted. The selected backend owns both projects.
 A retained record alone cannot recover a source whose conversation or native

@@ -799,18 +799,25 @@ Any activity after preview refuses the move; preview again only after the source
 is retained and idle. The Agent keeps its original checkout claim across the move,
 including reconnects and rollback. No worktree is deleted or copied.
 
-Claude Terminal moves require CLI 2.1.223–2.1.284: its documented exact
+Claude Terminal moves require CLI 2.1.223 or later: its documented exact
 `--resume UUID` lookup searches all project directories. Dure checks the installed version and selected
 account's history before stopping; missing or ambiguous transcripts are refused.
 It neither copies that history nor forks a new conversation. See the
 [Claude CLI reference](https://code.claude.com/docs/en/cli-reference#cli-flags).
 
-Claude Terminal moves on CLI 2.1.285 and later are currently refused: `--resume`
-may attach a running background worker in its original folder. The terminal stop fence does not own
-that worker. The same official resume contract documents this change. Switch the Agent to
-Chat with `dure runtime switch <agent-id> chat` or in the app, then move it; Chat
-moves have no such limit. Dure never
-stops that independent worker or forks the conversation to work around it.
+From CLI 2.1.285, `--resume` can open a background session that still runs, in its
+original folder, and stopping the terminal doesn't stop that session. So on macOS and Linux
+Dure first checks that none runs this conversation, before the stop and again before the start:
+in `claude agents --json --all`, the process table and Claude Code's own record of its workers.
+If one does, the move is refused with `agent_project_move_background_session`: stop it with
+the `claude stop <id>` command the refusal gives, from another shell on the agent's computer, then
+preview again. What is typed in the agent's own terminal while Claude Code shows its agents counts as
+unsent input, which also holds the move back. Dure never stops the session itself. The list and
+the record are those of the account the agent uses now, so after an account switch, stop a background
+session of the earlier account first. When
+Claude Code can't be checked, for example with its agent view turned off, the move is refused
+too, and Chat is the way. On Windows these versions can't move a Terminal conversation yet: switch the Agent to Chat
+with `dure runtime switch <agent-id> chat` or in the app, then move it.
 
 The desktop Agent toolbar's Move conversation action uses this same preview and
 restart confirmation, followed by the backend's committed workspace projection.

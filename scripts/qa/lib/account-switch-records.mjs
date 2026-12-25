@@ -43,7 +43,10 @@ function failureText(failure) {
 /** The reason a switch that didn't commit holds, as its record says it. */
 function reasonOf(state, record) {
   if (state === "source_retained") {
-    return typeof record.retainedReason === "string" ? token(record.retainedReason) : "the record holds no reason";
+    if (typeof record.retainedReason !== "string") return "the record holds no reason";
+    // Since store version 95 it names the login the reason is about, when not the source's own (#2662).
+    const login = record.retainedLogin === undefined ? "" : ` (the ${token(record.retainedLogin)} login's)`;
+    return `${token(record.retainedReason)}${login}`;
   }
   if (state === "repair_required") return failureText(record.targetFailure) ?? "the record holds no failure";
   if (state === "superseded") {
