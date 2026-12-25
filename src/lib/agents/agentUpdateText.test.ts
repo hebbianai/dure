@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { AgentUpdateWaitReason } from "@/lib/agents/agentUpdate";
 import type { AgentUpdateRow } from "@/lib/agents/agentUpdateRun";
 import {
+	agentRestartText,
+	agentPaneRowText,
 	agentUpdatePaneText,
 	agentUpdateProgressText,
 	agentUpdateRowText,
@@ -340,6 +342,82 @@ describe("Update agents texts", () => {
 		).toBe(t("agents.update.lineReleases"));
 		expect(agentUpdateStatusText(run, false, [])).toBe(
 			t("agents.update.doneLineReleases"),
+		);
+	});
+});
+
+describe("agentRestartText", () => {
+	const docs = {
+		agentId: "docs",
+		sessionId: "session-docs",
+		name: "Docs",
+		profileId: "local",
+		fromVersion: "0.2.150",
+		toVersion: "0.2.150",
+	};
+	it("says that it restarted, still runs and why, or stopped and why", () => {
+		expect(agentRestartText(docs, { kind: "updated" })).toBe(
+			t("agents.restart.done", { name: "Docs" }),
+		);
+		const kept = t("agents.restart.refused", { name: "Docs" });
+		expect(agentRestartText(docs, { kind: "refused", message: "" })).toBe(kept);
+		expect(
+			agentRestartText(docs, { kind: "refused", message: "It is away" }),
+		).toBe(`${kept} It is away.`);
+		const stopped = t("agents.restart.startFailed", { name: "Docs" });
+		const open = t("agents.restart.openToResume");
+		expect(
+			agentRestartText(docs, { kind: "start_failed", cause: "start" }),
+		).toBe(`${stopped} ${open}`);
+		expect(
+			agentRestartText(docs, { kind: "start_failed", cause: "sign_in" }),
+		).toBe(
+			`${stopped} ${t("agents.chat.runtimeRepair.signInCause")} ${open}`,
+		);
+		// A failed check names its own way on.
+		const checked = agentRestartText(docs, {
+			kind: "start_failed",
+			cause: "sign_in",
+			check: "credential_overlay_unwritable",
+		});
+		expect(checked).toContain(stopped);
+		expect(checked).toContain(t("agents.parkedCheck.resume.unwritable"));
+		expect(checked).not.toContain(open);
+		expect(
+			agentRestartText(docs, { kind: "start_failed", cause: "cannot_restart" }),
+		).toBe(t("agents.restart.cannot", { name: "Docs" }));
+	});
+
+	it("says what it waits for, without a word of an update", () => {
+		const waits = (reason: AgentUpdateWaitReason) =>
+			agentRestartText(docs, { kind: "waiting", reason, message: "" });
+		expect(waits("controller_input_pending")).toBe(
+			t("agents.update.state.unsentText"),
+		);
+		expect(waits("agent_provider_limit")).toBe(t("agents.restart.usageLimit"));
+		expect(
+			agentRestartText(docs, { kind: "ready", scheduled: false }, "Build"),
+		).toBe(t("agents.restart.stoppedLine", { agent: "Docs", name: "Build" }));
+		// Sent already, it no longer waits behind that agent.
+		expect(agentRestartText(docs, { kind: "updating" }, "Build")).toBe(
+			t("agents.restart.restarting"),
+		);
+	});
+
+	it("words an agent's pane row as the restart or the update it is", () => {
+		const limit = {
+			kind: "waiting",
+			reason: "agent_provider_limit",
+			message: "",
+		} as const;
+		expect(agentPaneRowText({ ...docs, restart: true }, limit)).toBe(
+			t("agents.restart.usageLimit"),
+		);
+		expect(agentPaneRowText(docs, limit)).toBe(
+			t("agents.update.state.usageLimit"),
+		);
+		expect(agentRestartText(docs, { kind: "updating" })).toBe(
+			t("agents.restart.restarting"),
 		);
 	});
 });

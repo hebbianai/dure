@@ -168,55 +168,90 @@ pub(crate) fn apply_provider_environment(
     command.envs(environment.values());
 }
 
-/// A bounded metadata probe through the shared process owner. This never starts
-/// a conversation and never receives an account's credential environment.
-pub(super) async fn require_version_range(
-    executable: &str,
-    minimum: [u64; 3],
-    maximum_exclusive: [u64; 3],
-) -> Result<(), String> {
-    use hebbian_bounded_process::{CommandSpec, OutputLimitAction, run_async};
-    let executable = resolve_provider_executable(executable).map_err(|error| error.code)?;
-    let mut command = CommandSpec::new(executable);
-    command
-        .arg("--version")
-        .clear_env()
-        .on_output_limit(OutputLimitAction::TerminateProcessTree);
-    if let Some(path) = std::env::var_os("PATH") {
-        command.env("PATH", path);
-    }
-    let output = run_async(
-        &command,
-        std::time::Duration::from_secs(3),
-        4096,
-        tokio::time::sleep,
-    )
-    .await
-    .map_err(|_| "agent_project_move_provider_version_unavailable")?;
-    if !output.status.success() || !version_in_range(&output.stdout, minimum, maximum_exclusive) {
-        return Err("agent_project_move_provider_version_unsupported".into());
-    }
-    Ok(())
+/// How long one version probe answers readers that only describe the host.
+const RECENT_VERSION: std::time::Duration = std::time::Duration::from_secs(60);
+const VERSION_UNSUPPORTED: &str = "agent_project_move_provider_version_unsupported";
+const VERSION_UNAVAILABLE: &str = "agent_project_move_provider_version_unavailable";
+
+/// The versions of a provider's program a project move works with.
+pub(super) struct ProviderVersionRange {
+    pub(super) executable: String,
+    pub(super) minimum: [u64; 3],
+    pub(super) maximum_exclusive: [u64; 3],
 }
 
-fn version_in_range(output: &[u8], minimum: [u64; 3], maximum_exclusive: [u64; 3]) -> bool {
-    let Some(version) = std::str::from_utf8(output)
-        .ok()
-        .and_then(|output| output.split_whitespace().next())
-    else {
-        return false;
-    };
+impl ProviderVersionRange {
+    /// The refusal [`Self::require`] gives a version outside the range, or none
+    /// when it is inside or couldn't be read. One probe answers everyone who
+    /// asks at once or within a minute. What stops or starts a session asks
+    /// [`Self::require`].
+    pub(super) async fn recent_refusal(&self) -> Option<&'static str> {
+        type Recent = (String, std::time::Instant, Option<&'static str>);
+        static RECENT: tokio::sync::Mutex<Option<Recent>> = tokio::sync::Mutex::const_new(None);
+        let mut recent = RECENT.lock().await;
+        if let Some((probed, at, refusal)) = recent.as_ref()
+            && *probed == self.executable
+            && at.elapsed() < RECENT_VERSION
+        {
+            return *refusal;
+        }
+        let refusal = self
+            .require()
+            .await
+            .err()
+            .and_then(|code| (code == VERSION_UNSUPPORTED).then_some(VERSION_UNSUPPORTED));
+        *recent = Some((self.executable.clone(), std::time::Instant::now(), refusal));
+        refusal
+    }
+
+    /// A bounded metadata probe through the shared process owner. This never
+    /// starts a conversation and never receives an account's credential
+    /// environment.
+    pub(super) async fn require(&self) -> Result<(), String> {
+        use hebbian_bounded_process::{CommandSpec, OutputLimitAction, run_async};
+        let executable =
+            resolve_provider_executable(&self.executable).map_err(|error| error.code)?;
+        let mut command = CommandSpec::new(executable);
+        command
+            .arg("--version")
+            .clear_env()
+            .on_output_limit(OutputLimitAction::TerminateProcessTree);
+        if let Some(path) = std::env::var_os("PATH") {
+            command.env("PATH", path);
+        }
+        let output = run_async(
+            &command,
+            std::time::Duration::from_secs(3),
+            4096,
+            tokio::time::sleep,
+        )
+        .await
+        .map_err(|_| VERSION_UNAVAILABLE)?;
+        if !output.status.success() {
+            return Err(VERSION_UNAVAILABLE.into());
+        }
+        match version_in_range(&output.stdout, self.minimum, self.maximum_exclusive) {
+            Some(true) => Ok(()),
+            Some(false) => Err(VERSION_UNSUPPORTED.into()),
+            None => Err(VERSION_UNAVAILABLE.into()),
+        }
+    }
+}
+
+/// Whether the version a program printed is in the range; none when it
+/// printed no exact version.
+fn version_in_range(output: &[u8], minimum: [u64; 3], maximum_exclusive: [u64; 3]) -> Option<bool> {
+    let version = std::str::from_utf8(output)
+        .ok()?
+        .split_whitespace()
+        .next()?;
     let parts = version
         .split('.')
         .map(str::parse::<u64>)
-        .collect::<Result<Vec<_>, _>>();
-    let Ok(parts) = parts else {
-        return false;
-    };
-    let Ok(version) = <[u64; 3]>::try_from(parts) else {
-        return false;
-    };
-    version >= minimum && version < maximum_exclusive
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    let version = <[u64; 3]>::try_from(parts).ok()?;
+    Some(version >= minimum && version < maximum_exclusive)
 }
 
 #[cfg(test)]
@@ -251,29 +286,25 @@ mod tests {
 
     #[test]
     fn project_move_version_requires_known_supported_cross_project_resume() {
-        for version in ["2.1.223 (Claude Code)", "2.1.284 (Claude Code)"] {
-            assert!(version_in_range(
-                version.as_bytes(),
-                [2, 1, 223],
-                [2, 1, 285]
-            ));
-        }
-        for version in [
-            "2.1.222 (Claude Code)",
-            "2.1.285 (Claude Code)",
-            "2.1.296 (Claude Code)",
-            "3.0.0",
-            "1.9.999",
-            "unknown",
-            "2.1",
-            "2.1.223-dev",
-            "999999999999999999999.0.0",
+        for (output, answer) in [
+            ("2.1.223 (Claude Code)", Some(true)),
+            ("2.1.284 (Claude Code)", Some(true)),
+            ("2.1.222 (Claude Code)", Some(false)),
+            ("2.1.285 (Claude Code)", Some(false)),
+            ("2.1.296 (Claude Code)", Some(false)),
+            ("3.0.0", Some(false)),
+            ("1.9.999", Some(false)),
+            ("", None),
+            ("unknown", None),
+            ("2.1", None),
+            ("2.1.223-dev", None),
+            ("999999999999999999999.0.0", None),
         ] {
-            assert!(!version_in_range(
-                version.as_bytes(),
-                [2, 1, 223],
-                [2, 1, 285]
-            ));
+            assert_eq!(
+                version_in_range(output.as_bytes(), [2, 1, 223], [2, 1, 285]),
+                answer,
+                "{output}"
+            );
         }
     }
 

@@ -18,7 +18,6 @@ import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
-import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { agentOnHost } from "@/lib/hub/agentOnHost";
 import { agentSeatKey } from "@/lib/hub/sidebarLayout";
 import { t } from "@/lib/i18n";
@@ -76,6 +75,7 @@ interface AgentNotificationPolicy {
 
 const NOTIFICATION_POLICY: Readonly<Record<AgentNotificationKind, AgentNotificationPolicy>> = {
   approval: { pref: "approvalRequired", suppressWhenVisible: true, dispatchedWorkers: true, phone: "approval", answeredInWork: true },
+  failure: { pref: "approvalRequired", suppressWhenVisible: true, dispatchedWorkers: true, phone: "failure", answeredInWork: false },
   // A question or trust prompt open in the terminal waits for the person, as
   // an approval does, under the same switch. A dispatched worker's question
   // is not a separate cue for the user: its unread dot remains.
@@ -179,31 +179,32 @@ function desktopReceipt(receipt: NotificationDispatchReceipt): AgentNotification
  *  the phone card say. */
 const EPISODE_NOTIFICATION_BODY: Readonly<Record<Exclude<AttentionEpisodeKind, "done">, string>> = {
   approval: "agents.attention.approvalNeeded",
+  failure: "agents.chat.lifecycle.turn_failed",
   signIn: "agents.status.signedOutGuidance",
   input: "agents.chat.questionRequired",
 };
 
 /** What a Chat's error alert says when its queued prompt waits on its own
- *  login or a Resume (#3475): the login as its composer words it, or that
- *  the session ended, as its status card says. */
+ *  login, a Resume or a person's fix (#3475): the login as its composer
+ *  words it, that the session ended, as its status card says, or the fix
+ *  and the Resume after it, as its composer says. */
 function waitNotificationBody(
   wait: DureAgentActivityWaitV1 | undefined,
 ): string | undefined {
   const waiting = waitingRestart(wait);
   if (waiting?.kind === "login") return waiting.message;
+  if (waiting?.kind === "person") return t("agents.chat.waitsForFix");
   return waiting && t("sessions.recovery.ended");
 }
 
 export function episodeNotificationBody(
   kind: Exclude<AttentionEpisodeKind, "done">,
-  displayState: AgentDisplayState,
   /** What a Chat's queued prompt waits on, as its backend reads it. */
   wait?: DureAgentActivityWaitV1,
 ): string {
-  // The desktop and phone share an approval episode for both waits. The
-  // watcher's state in the same update tells which one the desktop names.
-  if (kind === "approval" && displayState === "error") {
-    return waitNotificationBody(wait) ?? t("agents.chat.lifecycle.turn_failed");
+  if (kind === "failure") {
+    const reason = waitNotificationBody(wait);
+    if (reason) return reason;
   }
   return t(EPISODE_NOTIFICATION_BODY[kind]);
 }
@@ -381,7 +382,6 @@ export async function notifyAgentExited(agentId: string): Promise<void> {
 async function announceEpisode(
   agentId: string,
   kind: Exclude<AttentionEpisodeKind, "done">,
-  display: AgentDisplayState,
   eventId?: string,
 ): Promise<void> {
   const { agents, projects, structuredAgentRuntimeTiers } = useStore.getState();
@@ -389,8 +389,8 @@ async function announceEpisode(
   // Read as the episode is announced: by the time the limit lookup
   // answers, the tier may hold a later reading.
   const wait = agent && structuredAgentWait(agent, structuredAgentRuntimeTiers);
-  const body = episodeNotificationBody(kind, display, wait);
-  if (kind === "approval" && display === "error" && eventId) {
+  const body = episodeNotificationBody(kind, wait);
+  if (kind === "failure" && eventId) {
     const profile = agent && agentRecoveryBackendProfileId(agent, projects);
     if (profile && await createAccountRecoveryClient(profile).ownsLimit(agentId, eventId).catch(() => false)) return;
   }
@@ -415,7 +415,7 @@ export function installAgentAttentionNotifier(): () => void {
       const kind = state.episodeKinds[agentId] ?? "done";
       // A finished turn alerts nothing by itself (#3124).
       if (kind === "done") continue;
-      void announceEpisode(agentId, kind, state.displayStates[agentId], state.episodeIds[agentId]);
+      void announceEpisode(agentId, kind, state.episodeIds[agentId]);
     }
   });
 }

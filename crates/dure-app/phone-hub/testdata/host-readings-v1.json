@@ -215,7 +215,7 @@
       ]
     },
     {
-      "name": "a failed turn is told as an approval",
+      "name": "a failed turn is told once as a failure",
       "steps": [
         {
           "reading": {
@@ -249,7 +249,7 @@
             "dated": false
           },
           "due": {
-            "kind": "approval",
+            "kind": "failure",
             "id": "attention:attention-3"
           }
         }
@@ -613,7 +613,7 @@
             "dated": false
           },
           "due": {
-            "kind": "approval",
+            "kind": "failure",
             "id": "attention:attention-2"
           }
         }

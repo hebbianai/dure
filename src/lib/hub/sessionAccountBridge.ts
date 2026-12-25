@@ -48,7 +48,8 @@ import {
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
 import {
 	isSharingNotAgreed,
-	isSwitchUnderWay,
+	isSwitchNotFailed,
+	isSwitchRecovering,
 } from "@/lib/agents/accountSwitchFailure";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
@@ -151,11 +152,23 @@ function errorText(error: unknown): string {
 function failure(
 	error: unknown,
 ): Exclude<Settled, { kind: "switched" | "scheduled" }> {
-	if (isSwitchUnderWay(error)) {
+	// A switch under way, or one Dure couldn't learn of in time, keeps the
+	// press: another press is that same switch, never a second (#2662).
+	if (isSwitchNotFailed(error)) {
 		const message = errorText(error);
 		return {
 			kind: "under_way",
 			detail: credentialSwitchFailureDescription(message) ?? message,
+		};
+	}
+	// A session Dure is still bringing back says so whole, with its step: a
+	// "Could not switch" before it would say the outcome twice (#2662).
+	if (isSwitchRecovering(error)) {
+		const message = errorText(error);
+		return {
+			kind: "refused",
+			detail: credentialSwitchFailureDescription(message) ?? message,
+			code: "failed",
 		};
 	}
 	if (error instanceof DureAgentRuntimeSourceActiveError) {

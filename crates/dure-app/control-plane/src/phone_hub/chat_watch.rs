@@ -20,7 +20,7 @@ use dure_app_sqlite::{AgentTimelineRowKey, SqliteDomainStore};
 use dure_phone_hub::attention::{Episode, EpisodeKind, Heard, Reading};
 use dure_phone_hub::row_state::{self, ChatActivity, TimelineMark};
 use dure_phone_hub::watched_rows::{WatchedRows, Writer};
-use hmux_session_protocol::{AgentRuntimeAttention, AgentRuntimeLifecycle};
+use hmux_session_protocol::AgentRuntimeLifecycle;
 use tokio::sync::{Notify, broadcast};
 use tokio::task::JoinHandle;
 
@@ -323,9 +323,9 @@ impl Conversation {
         now_ms: u64,
     ) -> bool {
         let new_here = known.is_none_or(|heard| heard.epoch != reading.terminal_epoch);
-        let failed = episode.kind == EpisodeKind::Approval
-            && reading.attention == AgentRuntimeAttention::Error;
-        let (true, Some(failure)) = (failed && new_here, reading.attention_id.as_deref()) else {
+        let (EpisodeKind::Failure, true, Some(failure)) =
+            (episode.kind, new_here, reading.attention_id.as_deref())
+        else {
             return false;
         };
         let row = AgentTimelineRowKey::Item(failure);

@@ -27,6 +27,7 @@ interface AlertTapsApp {
 	readonly screen: () => unknown;
 	/** The agent's own screen is up already. */
 	readonly shows: (activation: PushActivation) => boolean;
+	readonly openWork: () => void;
 	readonly openAgent: (source: UnifiedSource) => void;
 	/** The conversation as its computer lists it, or none. */
 	readonly talk: (hubId: string, conversation: string) => Promise<RecentListRow | undefined>;
@@ -109,7 +110,8 @@ export function createAlertTaps(app: AlertTapsApp): (activation: PushActivation)
 
 	return async (activation) => {
 		taps += 1;
-		if (activation.answer) await answer(activation, activation.answer);
+		if (activation.openWork && app.screen() !== undefined) app.openWork();
+		else if (activation.answer) await answer(activation, activation.answer);
 		else if (activation.talk) await openTalk(activation, activation.talk);
 		else await openAgent(activation);
 	};

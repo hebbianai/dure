@@ -134,6 +134,13 @@ let permissionRequests = 0;
 /** What the person answers on the system sheet, the one time it is shown. */
 let sheetAnswer: "granted" | "denied" = "granted";
 
+const camera = vi.hoisted(() => ({
+  checkPermissions: vi.fn(async (): Promise<string> => { throw new Error("no scanner"); }),
+  scan: vi.fn<() => Promise<{ content: string }>>(),
+  cancel: vi.fn(async () => {}),
+}));
+vi.mock("@tauri-apps/plugin-barcode-scanner", () => camera);
+
 vi.mock("@tauri-apps/plugin-opener", () => ({
   openUrl: (url: string) => {
     openedUrls.push(url);
@@ -187,7 +194,8 @@ vi.mock("@tauri-apps/plugin-notification", () => ({
 }));
 
 /** The channel the app listens for alert taps on (`push_activations`). */
-let pushActivationChannel: { onmessage?: (activation: { hub: string; sessionId: string }) => void } | undefined;
+let pushActivationChannel: { onmessage?: (activation: import("./pushActivation").PushActivation) => void } | undefined;
+let launchTap: import("./pushActivation").PushActivation | undefined;
 
 vi.mock("@tauri-apps/api/core", () => ({
   Channel: class {
@@ -198,6 +206,7 @@ vi.mock("@tauri-apps/api/core", () => ({
     switch (command) {
       case "push_activations":
         pushActivationChannel = args.channel as typeof pushActivationChannel;
+        if (launchTap) pushActivationChannel?.onmessage?.(launchTap);
         return Promise.resolve();
       case "list_servers":
         if (holdServerList) {
@@ -958,6 +967,17 @@ async function settle(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+function tapGroup(hub = HUB_ID): void {
+  if (!pushActivationChannel?.onmessage) throw new Error("The phone is not listening for taps");
+  pushActivationChannel.onmessage({ hub, sessionId: "gone", openWork: true });
+}
+
+function holdAnswer() {
+  let resume!: () => void;
+  const pending = new Promise<void>((resolve) => { resume = resolve; });
+  return { pending, resume };
+}
+
 async function openTerminal(): Promise<HTMLElement> {
   const root = await launch();
   pick(root, ".work-row__open").click();
@@ -1050,6 +1070,7 @@ beforeEach(() => {
   hubRows = [];
   hubNewOffered = false;
   pushActivationChannel = undefined;
+  launchTap = undefined;
   rejectNextAccountSwitch = false;
   refuseNextAgentSetting = undefined;
   catalogLagsAgentSetting = false;
@@ -5407,6 +5428,112 @@ describe("페어링한 컴퓨터", () => {
     expect(invocations.filter((entry) => entry.command === "attach_hub_session")).toHaveLength(1);
   });
 
+  it("shows the pending pairing preview after a paste field edit", async () => {
+    const { ipc } = await import("./ipc");
+    const root = await openPairing();
+    const preview = ipc.hubPreview;
+    const { pending, resume } = holdAnswer();
+    const held = vi.spyOn(ipc, "hubPreview").mockImplementation(async (code) => { await pending; return preview(code); });
+    try {
+      root.querySelector<HTMLTextAreaElement>(".paste__payload")!.value = "dure-hub:preview";
+      pick(root, ".paste__submit").click();
+      await vi.waitFor(() => expect(held).toHaveBeenCalledOnce());
+      const name = root.querySelector<HTMLInputElement>(".paste__label")!;
+      name.value = "Edited phone";
+      name.dispatchEvent(new Event("input", { bubbles: true }));
+      resume();
+      await settle();
+      expect(root.querySelector(".confirm__connect")).not.toBeNull();
+    } finally {
+      held.mockRestore();
+    }
+  });
+
+  it("keeps Work open when a pairing succeeds after a group tap", async () => {
+    const { ipc } = await import("./ipc");
+    hubRows = [hubRow()];
+    const root = await openPairing();
+    const pair = ipc.pairFromScan;
+    const { pending, resume } = holdAnswer();
+    const held = vi.spyOn(ipc, "pairFromScan").mockImplementation(async (...args) => { await pending; return pair(...args); });
+    try {
+      root.querySelector<HTMLTextAreaElement>(".paste__payload")!.value = "hmux-pair:1?online";
+      pick(root, ".paste__submit").click();
+      await vi.waitFor(() => expect(held).toHaveBeenCalledOnce());
+      tapGroup();
+      resume();
+      await settle();
+      expect(invocations.map((entry) => entry.command)).toContain("pair_from_scan");
+      expect(root.querySelector(".work-search")).not.toBeNull();
+      expect(root.querySelector(".pair__result")).toBeNull();
+    } finally {
+      held.mockRestore();
+    }
+  });
+
+  it("dismisses the computer sheet on a group tap", async () => {
+    hubRows = [hubRow()];
+    const root = await launch();
+    pick(root, ".work-foot__computers").click();
+    await settle();
+    expect(root.querySelector(".sheet--computers")).not.toBeNull();
+    tapGroup();
+    await settle();
+    expect(root.querySelector(".sheet--computers")).toBeNull();
+    expect(root.querySelector(".work-search")).not.toBeNull();
+  });
+
+  it("stops pairing on a group tap and ignores a late camera result", async () => {
+    let finish!: (result: { content: string }) => void;
+    camera.checkPermissions.mockResolvedValueOnce("granted");
+    camera.scan.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    hubRows = [hubRow()];
+    const root = await launch();
+    pick(root, ".work-foot__computers").click();
+    await settle();
+    pick(root, ".computers-sheet__row").click();
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    const cancels = camera.cancel.mock.calls.length;
+    tapGroup();
+    await settle();
+    finish({ content: "dure-hub:late" });
+    await settle();
+    expect(camera.cancel).toHaveBeenCalledTimes(cancels + 1);
+    expect(invocations.map((entry) => entry.command)).not.toContain("pairing_flow_for");
+    expect(root.querySelector(".work-search")).not.toBeNull();
+  });
+
+  it("opens Work when a group tap launched the app", async () => {
+    hubRows = [hubRow()];
+    launchTap = { hub: HUB_ID, sessionId: "hub-live", openWork: true };
+    const root = await launch();
+    expect(root.querySelector(".work-search")).not.toBeNull();
+    expect(invocations.map((entry) => entry.command)).not.toContain("attach_hub_session");
+    expect(root.textContent).not.toContain(t("notifications.push.open.unavailable"));
+  });
+
+  it("returns to Work on a group tap, even from a terminal or after the agent leaves", async () => {
+    hubRows = [hubRow()];
+    const root = await launch();
+    const tap = (sessionId: string, openWork?: boolean) =>
+      pushActivationChannel?.onmessage?.({ hub: HUB_ID, sessionId, openWork });
+    tap("hub-live");
+    await settle();
+    expect(root.querySelector(".terminal")).not.toBeNull();
+    tap("hub-live", true);
+    await settle();
+    expect(root.querySelector(".terminal")).toBeNull();
+    pick(root, ".work-search").click();
+    await settle();
+    expect(root.querySelector(".work-search__input")).not.toBeNull();
+    tap("gone", true);
+    await settle();
+    expect(root.querySelector(".work-search__input")).toBeNull();
+    expect(root.querySelector(".work-search")).not.toBeNull();
+    expect(root.textContent).not.toContain(t("notifications.push.open.unavailable"));
+    expect(invocations.filter((entry) => entry.command === "attach_hub_session")).toHaveLength(1);
+  });
+
   it("stays home with the reason when no paired computer lists the tapped alert's agent", async () => {
     hubRows = [hubRow()];
     const root = await launch();
@@ -6049,6 +6176,20 @@ describe("페어링한 컴퓨터", () => {
     expect(document.documentElement.lang).toBe("en");
   });
 
+  it("keeps Work after a group tap during a failed reset", async () => {
+    hubRows = [hubRow()];
+    failReset = true;
+    const root = await launch();
+    pick(root, ".work-foot__settings").click();
+    settingsRow(root, "reset").click();
+    pick(root, ".confirm-dialog__button--confirm").click();
+    tapGroup();
+    await settle();
+    expect(failReset).toBe(false);
+    expect(root.querySelector(".work-search")).not.toBeNull();
+    expect(root.querySelector(".toast--destructive")).not.toBeNull();
+  });
+
   /** A failed reset leaves the phone exactly as it was — nothing half-forgotten. */
   it("초기화가 실패하면 로컬 기록은 남는다", async () => {
     seedLocalStores();
@@ -6180,29 +6321,43 @@ describe("페어링한 컴퓨터", () => {
     expect(root.textContent).not.toContain("Loopback lab");
   });
 
+  async function holdHostChange(operation: "save" | "delete"): Promise<HTMLElement> {
+    const root = await launch();
+    pick(root, ".work-foot__settings").click();
+    pick(root, ".settings__host").click();
+    pick(root, ".host-settings__list-row").click();
+    await settle();
+
+    holdServerMutation = operation;
+    if (operation === "save") {
+      const port = root.querySelector<HTMLInputElement>('[name="port"]');
+      if (!port) throw new Error("host port input missing");
+      port.value = "2222";
+      port.dispatchEvent(new Event("input", { bubbles: true }));
+      pick(root, ".host-settings__save").click();
+    } else {
+      // The fixture is paired, so the remove asks first; the race is only
+      // exercised once the confirm has actually started the delete.
+      pick(root, ".host-settings__remove").click();
+      pick(root, ".confirm-dialog__button--confirm").click();
+    }
+    return root;
+  }
+
+  it.each(["save", "delete"] as const)("keeps Work after a group tap during host %s", async (operation) => {
+    hubRows = [hubRow()];
+    const root = await holdHostChange(operation);
+    expect(releaseServerMutation).toBeDefined();
+    tapGroup();
+    releaseServerMutation?.();
+    await settle();
+    expect(root.querySelector(".work-search")).not.toBeNull();
+  });
+
   it.each(["save", "delete"] as const)(
     "초기화 전에 시작한 호스트 %s 응답이 초기화 화면을 덮지 않는다",
     async (operation) => {
-      const root = await launch();
-      pick(root, ".work-foot__settings").click();
-      pick(root, ".settings__host").click();
-      pick(root, ".host-settings__list-row").click();
-      await settle();
-
-      holdServerMutation = operation;
-      if (operation === "save") {
-        const port = root.querySelector<HTMLInputElement>('[name="port"]');
-        if (!port) throw new Error("host port input missing");
-        port.value = "2222";
-        port.dispatchEvent(new Event("input", { bubbles: true }));
-        pick(root, ".host-settings__save").click();
-      } else {
-        // The fixture is paired, so the remove asks first; the race is only
-        // exercised once the confirm has actually started the delete.
-        pick(root, ".host-settings__remove").click();
-        pick(root, ".confirm-dialog__button--confirm").click();
-      }
-
+      const root = await holdHostChange(operation);
       pick(root, ".host-settings .icon-tap").click();
       pick(root, ".host-settings .icon-tap").click();
       settingsRow(root, "reset").click();
@@ -6296,7 +6451,7 @@ describe("the foot's + and computers entry", () => {
     expect(root.querySelector(".scan")).not.toBeNull();
   });
 
-  it("opens the returned New conversation with its returned name and never posts its note again", async () => {
+  it.each([false, true])("starts New once and opens its named conversation unless a group tap intervenes (%s)", async (tap) => {
     // Earlier app cases reload modules; spy on the instance this app will use.
     const [{ ipc }, { personalCommands }, { watchCommands }] = await Promise.all([
       import("./ipc"), import("./personalCommands"), import("./watchCommands"),
@@ -6308,7 +6463,8 @@ describe("the foot's + and computers entry", () => {
     const row = { conversation: "conversation-demo", kind: "dm", with: [{ principal: "principal-demo-agent", kind: "agent", agentId: "agent-demo", name: "stale-name" }],
       newest: { seq: 1, atMs: Date.now(), author: "principal-demo-person", text: note, files: 0 }, unread: 0, lastReadSeq: 1 };
     const offer = vi.spyOn(ipc, "hubAgentSpawnOffer").mockResolvedValue(answered(newOffer));
-    const start = vi.spyOn(ipc, "hubAgentSpawnStart").mockImplementation(async () => { committed = true; return answered(newResult); });
+    const { pending, resume } = holdAnswer();
+    const start = vi.spyOn(ipc, "hubAgentSpawnStart").mockImplementation(async () => { await pending; committed = true; return answered(newResult); });
     const query = vi.spyOn(personalCommands, "hubPersonalQuery").mockImplementation(async (_hub, query) => ({ result: { answer: query.read === "recent"
       ? { answer: "recent", with: { organizationId: "org-1", items: committed ? [row] : [] } }
       : { answer: "messages", with: { messages: [{ id: "message-demo", conversation: row.conversation, seq: 1, author: "principal-demo-person", body: note, createdAtMs: Date.now() }], more: false } } } }));
@@ -6322,7 +6478,17 @@ describe("the foot's + and computers entry", () => {
       await vi.waitFor(() => expect(pick(root, ".chat__send").disabled, root.textContent ?? "").toBe(false));
       pick(root, ".chat__send").click();
       await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
-      await vi.waitFor(() => expect(root.querySelector(".session__title")?.textContent).toBe("improve-the-sign-in"));
+      if (tap) tapGroup();
+      resume();
+      if (tap) {
+        const { NEW_DRAFT_KEY } = await import("./newAgent");
+        await vi.waitFor(() => expect(localStorage.getItem(NEW_DRAFT_KEY)).toBeNull());
+        expect(committed).toBe(true);
+        expect(root.querySelector(".session__title")).toBeNull();
+        expect(root.querySelector(".work-search")).not.toBeNull();
+      } else {
+        await vi.waitFor(() => expect(root.querySelector(".session__title")?.textContent).toBe("improve-the-sign-in"));
+      }
       expect(start).toHaveBeenCalledOnce();
       expect(start).toHaveBeenCalledWith(HUB_ID, expect.objectContaining({ note }));
       expect(command.mock.calls.some(([, command]) => command.do === "post")).toBe(false);
@@ -6417,6 +6583,18 @@ describe("SSH 호스트 추가", () => {
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
   }
+
+  it.each([false, true])("keeps Work after a group tap during Add Host (unreachable %s)", async (unreachable) => {
+    sshHostUnreachable = unreachable;
+    const root = await openAdd();
+    fill(root, ["100.64.0.1", "", "demo"]);
+    pick(root, ".ssh-add__save").click();
+    tapGroup();
+    await settle();
+    expect(sshHostDrafts).toHaveLength(1);
+    expect(root.querySelector(".work-search")).not.toBeNull();
+    expect(invocations.some((entry) => entry.command === "server_public_key")).toBe(false);
+  });
 
   /**
    * 지문 칸이 없는 것이 이 화면의 요점이다. 사람은 호스트 키 해시를 알 수 없고,
@@ -7235,6 +7413,19 @@ describe("설정 › 호스트", () => {
     return root;
   }
 
+  it("keeps Work after a group tap during session creation", async () => {
+    hubRows = [hubRow()];
+    createRefusal = false;
+    const root = await openDetail();
+    pick(root, ".host-settings__start").click();
+    tapGroup();
+    await settle();
+    const calls = invocations.map((entry) => entry.command);
+    expect(calls).toContain("ssh_create_session");
+    expect(calls).not.toContain("attach_session");
+    expect(root.querySelector(".work-search")).not.toBeNull();
+  });
+
   it("호스트 상세에서 SSH 키 화면에 들어간다", async () => {
     const root = await openDetail();
     pick(root, ".host-settings__keys").click();
@@ -7531,6 +7722,17 @@ describe("설정 › 컴퓨터", () => {
     expect(
       settingsRow(root, "computers").querySelector(".settings__row-detail")?.textContent,
     ).toBe(t("{host} 외 {count}", { host: "맥북", count: 1 }));
+  });
+
+  it.each([false, true])("keeps Work after a group tap during Forget (refused %s)", async (refused) => {
+    rejectHubForget = refused;
+    const root = await openComputers();
+    pick(root, ".host-settings__forget").click();
+    pick(root, ".confirm-dialog__button--confirm").click();
+    tapGroup(`${HUB_ID}-2`);
+    await settle();
+    expect(hubRows.some((row) => row.id === HUB_ID)).toBe(refused);
+    expect(root.querySelector(".work-search")).not.toBeNull();
   });
 
   it("설정 › 컴퓨터의 잊기는 확인 뒤 hub_forget 을 부르고 그 컴퓨터만 지운다", async () => {

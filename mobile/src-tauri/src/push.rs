@@ -29,6 +29,9 @@ pub struct PushActivation {
     hub: String,
     /// The phone's catalog key for the agent (`PushId`).
     session_id: String,
+    /// A group tap opens Work even when the representative has gone.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    open_work: bool,
     /// Allow once or Deny, pressed while approvals need Face ID: the screen
     /// answers it past its approval sheet, as a Needs you card does.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -87,6 +90,7 @@ impl PushActivation {
         });
         Some(Self {
             hub: paired(hubs, context.hub.as_deref()?)?.id.clone(),
+            open_work: context.opens_work(),
             session_id: context.session?.into(),
             answer: None,
             talk,
@@ -198,6 +202,10 @@ pub struct AlertActions {
     more: String,
     /// What the phone says when an answer from an alert did not land.
     failed: String,
+    /// The body of a failed turn's alert, distinct from an answer that did
+    /// not land (`failed`). An older mirror leaves the relay's text intact.
+    #[serde(default)]
+    pub(crate) turn_failed: String,
     /// The reply action, its send button and its field's placeholder.
     reply: String,
     send: String,
@@ -218,6 +226,9 @@ pub struct AlertActions {
     summary_one: String,
     #[serde(default)]
     summary_many: String,
+    /// The title for agents that stopped together, absent in earlier mirrors.
+    #[serde(default)]
+    pub(crate) stopped_agents: String,
 }
 
 impl AlertActions {
@@ -355,6 +366,7 @@ fn alert_answer(
                 terminal_epoch: approval.terminal_epoch.as_str().to_string(),
                 shown: shown.to_string(),
             }),
+            open_work: false,
             talk: None,
         });
     }
@@ -650,6 +662,7 @@ pub fn push_alert_actions(
         &actions.deny,
         &actions.more,
         &actions.failed,
+        &actions.turn_failed,
         &actions.reply,
         &actions.send,
         &actions.placeholder,
@@ -981,6 +994,51 @@ mod tests {
     }
 
     #[test]
+    fn only_a_paired_group_message_opens_work_on_launch_or_while_listening() {
+        use std::sync::Arc;
+        let hubs = paired_with(&hub());
+        let group = format!("w.{}", "b".repeat(32));
+        let payload = |kind: &str, id: &str| {
+            serde_json::to_vec(&serde_json::json!({
+                "aps": {}, "dure": {"hub":hub(),"session":"managed_1","notice":id,"kind":kind}
+            }))
+            .unwrap()
+        };
+        let tap = payload("message", &group);
+        // Before Work-list taps, an ordinary message without a conversation
+        // opens the paired session. Exercise the same fields an older phone reads.
+        let older = PushAlertContext::from_payload(&tap);
+        assert!(paired(&hubs, older.hub.as_deref().unwrap()).is_some());
+        assert_eq!(older.notice.as_ref().unwrap().as_str(), group);
+        assert_eq!(older.message(), None);
+        assert_eq!(older.session.unwrap().as_str(), "managed_1");
+        assert_eq!(PushActivation::from_payload(&tap, &[]), None);
+        for (kind, id) in [
+            ("message", "n.7"),
+            ("message", "w.1"),
+            ("failure", group.as_str()),
+        ] {
+            let ordinary = PushActivation::from_payload(&payload(kind, id), &hubs).unwrap();
+            assert!(!ordinary.open_work);
+            assert_eq!(ordinary.session_id, "managed_1");
+        }
+        let activations = PushActivations::default();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let screen = Arc::clone(&seen);
+        activations.offer(PushActivation::from_payload(&tap, &hubs).unwrap());
+        activations.listen(Box::new(move |activation| {
+            screen
+                .lock()
+                .unwrap()
+                .push(serde_json::to_value(activation).unwrap());
+            true
+        }));
+        activations.offer(PushActivation::from_payload(&tap, &hubs).unwrap());
+        let work = serde_json::json!({"hub":hub(),"sessionId":"managed_1","openWork":true});
+        assert_eq!(*seen.lock().unwrap(), [work.clone(), work]);
+    }
+
+    #[test]
     fn a_tap_that_launched_the_app_waits_for_the_screen_and_the_latest_wins() {
         use std::sync::{Arc, Mutex};
         let hubs = paired_with(&hub());
@@ -1056,8 +1114,10 @@ mod tests {
             reply_failed: "Dure could not send that reply.".into(),
             answer_failed: "Dure could not send your answer.".into(),
             via: "via {server}".into(),
+            turn_failed: "Turn failed".into(),
             summary_one: "1 new message in Work".into(),
             summary_many: "{count} new messages in Work".into(),
+            stopped_agents: "{count} agents stopped".into(),
         });
         (context, actions)
     }
@@ -1107,6 +1167,7 @@ mod tests {
                         terminal_epoch: "7".into(),
                         shown: "Bash: ls".into(),
                     }),
+                    open_work: false,
                     talk: None,
                 })
             );
@@ -1189,6 +1250,7 @@ mod tests {
                 hub: hub(),
                 session_id: "managed_1".into(),
                 answer: None,
+                open_work: false,
                 talk: None,
             })
         );

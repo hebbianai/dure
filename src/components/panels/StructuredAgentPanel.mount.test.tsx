@@ -11,6 +11,7 @@ import {
 } from "@testing-library/react";
 import type { ComponentProps, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { BackendSignInActions } from "@/components/agents/useBackendSignIn";
 import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract";
 import { StructuredAgentPanel as StructuredAgentPanelImpl } from "@/components/panels/StructuredAgentPanel";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
@@ -1271,6 +1272,10 @@ describe("StructuredAgentPanel mount", () => {
 				hostName: "build-box",
 			}),
 		);
+		// An account is added there from here (#2298).
+		const { signIn } = mocks.accountProps as { signIn: BackendSignInActions };
+		act(() => signIn.add());
+		expect(screen.getByRole("dialog").textContent).toContain("build-box");
 		// Nothing of this computer is offered on that host.
 		expect(mocks.accountProps?.onManageAccounts).toBeUndefined();
 		expect(mocks.accountProps?.hostActions).toBeUndefined();

@@ -16,6 +16,29 @@ pub const MAX_NOTICE_CODE_POINTS: usize = 280;
 /// The longest name a notice's server is shown by, in Unicode code points.
 pub const MAX_SERVER_CODE_POINTS: usize = 64;
 
+/// A phone hub advertising this feature accepts a relayed group count.
+pub const LIMIT_COUNT_FEATURE: &str = "phone_hub.notify.limit_count.v1";
+
+/// A Work-list tap. The remaining 32 hex digits are random, as on any notice.
+pub const WORK_NOTICE_PREFIX: &str = "w.";
+
+/// The shared English introduction stays in the notice for older phones.
+#[must_use]
+pub fn stopped_agents(count: u16) -> String {
+    format!("{count} agents stopped")
+}
+
+/// The rest of a group notice, only when its words match its private count.
+#[must_use]
+pub fn group_detail(text: &str, count: u16) -> Option<&str> {
+    if count < 2 {
+        return None;
+    }
+    text.strip_prefix(&stopped_agents(count))?
+        .strip_prefix(". ")
+        .filter(|rest| !rest.trim().is_empty())
+}
+
 /// The longest id of a notice, in bytes.
 const MAX_NOTICE_ID_BYTES: usize = 64;
 
@@ -133,6 +156,9 @@ pub struct HubNoticeAnswer {
     /// A Work summary. Older phones show the English text in `status`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary_count: Option<u32>,
+    /// Agents stopped together. Only a paired phone reads the count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_count: Option<u16>,
     #[serde(flatten)]
     pub status: NoticeStatus,
 }
@@ -179,6 +205,7 @@ impl HubNoticeAnswer {
         Self {
             hub_notice_version: HUB_NOTICE_VERSION,
             summary_count: None,
+            limit_count: None,
             status: NoticeStatus::Found {
                 text,
                 server,
@@ -192,6 +219,7 @@ impl HubNoticeAnswer {
         Self {
             hub_notice_version: HUB_NOTICE_VERSION,
             summary_count: None,
+            limit_count: None,
             status: NoticeStatus::Gone,
         }
     }
@@ -217,6 +245,11 @@ pub fn read<R: Read>(reader: &mut R) -> Result<HubNoticeAnswer, FrameError> {
         .map_err(|_| FrameError::Malformed("Could not read the notice"))?;
     if answer.hub_notice_version != HUB_NOTICE_VERSION {
         return Err(FrameError::Malformed("Another notice version"));
+    }
+    if let Some(count) = answer.limit_count
+        && (count < 2 || answer.summary_count.is_some())
+    {
+        return Err(FrameError::Malformed("Invalid group count"));
     }
     if let NoticeStatus::Found { text, server, .. } = &answer.status
         && (check_notice_text(text).is_err()
@@ -353,11 +386,45 @@ mod tests {
 
         let mut answer = HubNoticeAnswer::found("2 new messages in Work".into(), None, "a1".into());
         answer.summary_count = Some(2);
-        let frame = encode(&answer).unwrap();
-        let bytes = frame::read_bytes(&mut frame.as_slice(), MAX_NOTICE_ANSWER_BYTES).unwrap();
-        let old: OriginalAnswer = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(old.hub_notice_version, 1);
-        assert!(old.status == answer.status);
+        let mut group = HubNoticeAnswer::found(
+            "2 agents stopped. Studio is at its usage limit.".into(),
+            None,
+            "a1".into(),
+        );
+        group.limit_count = Some(2);
+        for answer in [answer, group] {
+            let frame = encode(&answer).unwrap();
+            let bytes = frame::read_bytes(&mut frame.as_slice(), MAX_NOTICE_ANSWER_BYTES).unwrap();
+            let old: OriginalAnswer = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(old.hub_notice_version, 1);
+            assert!(old.status == answer.status);
+        }
+    }
+
+    #[test]
+    fn group_counts_are_optional_and_only_describe_groups() {
+        let mut answer = HubNoticeAnswer::found(
+            "2 agents stopped. Studio is at its usage limit.".into(),
+            None,
+            "agent-1".into(),
+        );
+        assert!(
+            serde_json::to_value(&answer)
+                .unwrap()
+                .get("limit_count")
+                .is_none()
+        );
+        for count in [0, 1, 2, u16::MAX] {
+            answer.limit_count = Some(count);
+            let parsed = read(&mut encode(&answer).unwrap().as_slice());
+            if count >= 2 {
+                assert_eq!(parsed.unwrap(), answer);
+            } else {
+                assert!(parsed.is_err());
+            }
+        }
+        answer.summary_count = Some(2);
+        assert!(read(&mut encode(&answer).unwrap().as_slice()).is_err());
     }
 
     #[test]

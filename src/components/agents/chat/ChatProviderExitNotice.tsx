@@ -7,8 +7,8 @@ import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionVie
 import { presentProviderExit } from "@/lib/agents/chat/providerExitPresentation";
 
 /** The strip that heads the composer while its provider has exited: what
- * ended and how, that the draft stays, what became of the last Resume or
- * else why it ended, and Resume, which restarts the provider on the same
+ * ended and how, that the draft stays, why it ended, what became of the
+ * last Resume, and Resume, which restarts the provider on the same
  * conversation. */
 export function ChatProviderExitNotice({
 	exit,
@@ -21,7 +21,6 @@ export function ChatProviderExitNotice({
 	disabled: boolean;
 }) {
 	const notice = presentProviderExit(exit, session.providerResume);
-	const outcome = notice.outcome ?? notice.cause;
 	// While the backend holds the session (#3099), Resume waits for the time
 	// the notice names, and comes back on its own then.
 	const [, held] = useReducer((count: number) => count + 1, 0);
@@ -49,11 +48,15 @@ export function ChatProviderExitNotice({
 			}
 		>
 			<ActionErrorText className="block" presentation={notice.ended} />
-			{outcome && (
-				<ActionErrorText
-					className="block text-muted-foreground"
-					presentation={outcome}
-				/>
+			{[notice.cause, notice.outcome].map(
+				(line) =>
+					line && (
+						<ActionErrorText
+							key={line.message}
+							className="block text-muted-foreground"
+							presentation={line}
+						/>
+					),
 			)}
 		</ChatAlert>
 	);

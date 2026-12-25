@@ -3,7 +3,7 @@ import {
 	keptLoginCause,
 	keptLoginMessage,
 	ownLoginCause,
-	pendingLoginWords,
+	underWayWords,
 	resumeLoginRefusal,
 } from "@/lib/agents/ownLoginCause";
 import { currentLang, setLang, t } from "@/lib/i18n";
@@ -195,6 +195,8 @@ describe("a failed check of the account's folder", () => {
 describe("a check an admitted change waits on", () => {
 	const UNAVAILABLE = "provider_credential_profile_unavailable";
 	const checks = Object.keys(PREPARATION_CHECK_WORDS);
+	const pendingLoginWords = (code: string, pendingCheck: unknown) =>
+		underWayWords({ code, details: { pendingCheck } });
 
 	it("words each check the CLI words, and only for a login that can't be used", () => {
 		// The words are read in English, where "try again" is spelt so.
@@ -227,5 +229,33 @@ describe("a check an admitted change waits on", () => {
 				"credential_file_untrusted",
 			),
 		).toBeUndefined();
+	});
+
+	it("says what a change still driven after its error waits on, and promises an end only after a stop (#2662)", () => {
+		const underWay = (code: string, details?: { pendingCheck?: unknown }) =>
+			underWayWords({
+				code,
+				outcome: "under_way",
+				...(details && { details }),
+			});
+		expect(underWay("agent_runtime_stop_outcome_unknown")).toBe(
+			t("agents.changeUnderWay.waitsForStop"),
+		);
+		for (const code of [
+			"agent_runtime_stop_failed",
+			"hmux_managed_rehost_retry_required",
+			"backend_request_deadline_exceeded",
+		])
+			expect(underWay(code), code).toBe(t("agents.changeUnderWay.keepsTrying"));
+		// The login check a person fixes says that fix.
+		expect(
+			underWay(UNAVAILABLE, { pendingCheck: "credential_file_untrusted" }),
+		).toBe(t("agents.accountPending.signInFile"));
+		// A change the read didn't find driven says nothing new.
+		for (const outcome of [undefined, "unconfirmed", "unknown"])
+			expect(
+				underWayWords({ code: "agent_runtime_stop_outcome_unknown", outcome }),
+				String(outcome),
+			).toBeUndefined();
 	});
 });

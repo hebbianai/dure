@@ -23,6 +23,42 @@ pub(crate) struct ApplyBody {
     confirm_restart: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AvailabilityBody {
+    schema_version: u16,
+    agent_id: AgentIdV1,
+}
+
+/// Why any move of this Agent would be refused, whatever its destination, so
+/// a client need not offer one (#3893). It only describes: it waits for no
+/// operation on the Agent, and the preview checks everything again. An Agent
+/// whose runtime is changing has no answer here, as its move may need repair.
+pub(crate) async fn availability(
+    state: &ServiceState,
+    body: AvailabilityBody,
+) -> Result<serde_json::Value, crate::BackendDispatchError> {
+    if body.schema_version != 1 {
+        return Err("agent_project_move_request_invalid".into());
+    }
+    // A restart holds the Agent before it records anything.
+    let changing = state.agent_operations.in_use(&body.agent_id);
+    let observed = crate::agent_runtime_projection::read_from(&state.store, &body.agent_id).await?;
+    let refusal = match observed.into_explicit_successor_source() {
+        Ok(source)
+            if !changing
+                && source.selection.interaction_profile == AgentInteractionProfileV1::NativeCli =>
+        {
+            match native_version_range(state, &source.selection.provider_id)? {
+                Some(range) => range.recent_refusal().await,
+                None => None,
+            }
+        }
+        _ => None,
+    };
+    Ok(serde_json::json!({"schemaVersion": 1, "refusal": refusal}))
+}
+
 pub(crate) async fn preview(
     state: &ServiceState,
     body: PreviewBody,
@@ -324,6 +360,31 @@ async fn plan(
     Ok(intent)
 }
 
+/// The provider's own program and the versions of it a Terminal move works
+/// with, or none for a provider whose version doesn't matter. Its launch plan
+/// may start through an integration or launch-channel wrapper with another
+/// version.
+fn native_version_range(
+    state: &ServiceState,
+    provider_id: &dure_app::ProviderIdV1,
+) -> Result<Option<crate::provider_executable::ProviderVersionRange>, String> {
+    let Some((minimum, maximum_exclusive)) =
+        dure_provider_adapter::native_provider_project_move_version_range(provider_id)
+    else {
+        return Ok(None);
+    };
+    let provider = state
+        .agent_providers
+        .preflight_plan(provider_id)
+        .map_err(|error| error.code.as_str().to_owned())?
+        .ok_or("agent_runtime_native_profile_unavailable")?;
+    Ok(Some(crate::provider_executable::ProviderVersionRange {
+        executable: provider.executable,
+        minimum,
+        maximum_exclusive,
+    }))
+}
+
 /// Recheck host-local registration and exact history before each target effect.
 /// Never transfer project files or provider history across execution hosts.
 pub(super) async fn preflight(
@@ -372,24 +433,8 @@ pub(super) async fn preflight(
             )
             .map_err(|error| error.code.as_str().to_owned())?
             .ok_or("agent_runtime_native_profile_unavailable")?;
-        if let Some((minimum, maximum_exclusive)) =
-            dure_provider_adapter::native_provider_project_move_version_range(
-                &intent.source.provider_id,
-            )
-        {
-            // Probe the provider itself. Its launch plan may start through an
-            // integration or launch-channel wrapper with another version.
-            let provider = state
-                .agent_providers
-                .preflight_plan(&intent.source.provider_id)
-                .map_err(|error| error.code.as_str().to_owned())?
-                .ok_or("agent_runtime_native_profile_unavailable")?;
-            crate::provider_executable::require_version_range(
-                &provider.executable,
-                minimum,
-                maximum_exclusive,
-            )
-            .await?;
+        if let Some(range) = native_version_range(state, &intent.source.provider_id)? {
+            range.require().await?;
         }
     }
     let credential = state
