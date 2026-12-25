@@ -20,7 +20,10 @@
 
 use std::path::Path;
 
-use dure_app::{AgentInteractionBindingV1, AgentRuntimeScheduledPromptV1, AgentRuntimeSelectionV1};
+use dure_app::{
+    AgentInteractionBindingV1, AgentRuntimeScheduledPromptV1, AgentRuntimeSelectionV1,
+    AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStore as _,
+};
 use dure_provider_profile::background_work::{
     BackgroundWorkList, PendingWakeup, ScheduledPrompt, last_claude_turn_finished_at,
     only_scheduled_claude_turns_since, read_claude_background_work, read_claude_pending_wakeup,
@@ -266,16 +269,105 @@ const MIN_WAKEUP_DELAY_SECS: u64 = 60;
 /// prompt's 16 KiB.
 const MAX_WAKEUP_CALL_BYTES: usize = 8 * 1024;
 
+/// The attempts of one restart the journal is followed back through; a
+/// longer chain names no gap.
+const MAX_RESTART_ATTEMPTS: usize = 16;
+
+/// How long a committed restart kept its conversation from running: from
+/// when it was asked for, after which the old session started nothing, to
+/// its commit, when the new session was the Agent's. A scheduled prompt due
+/// in between had no session to fire in (#2954).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct RestartGap {
+    pub(super) from_unix_ms: i64,
+    pub(super) to_unix_ms: i64,
+}
+
+impl RestartGap {
+    /// The gap `committed` closed. A restart whose target did not start
+    /// stopped its source then, and the Resume that went on names it as its
+    /// predecessor: the gap counts from the first such attempt's request,
+    /// which can be hours before the last. None when the journal can't name
+    /// that attempt.
+    pub(super) async fn of(
+        state: &ServiceState,
+        committed: &AgentRuntimeTransitionRecordV1,
+    ) -> Option<Self> {
+        let mut from_unix_ms = committed.intent.requested_at_ms;
+        let mut earlier = committed.predecessor_operation_id.clone();
+        for _ in 0..MAX_RESTART_ATTEMPTS {
+            let Some(operation) = earlier.take() else {
+                break;
+            };
+            let attempt = state
+                .store
+                .agent_runtime_transition(&operation)
+                .await
+                .ok()??;
+            from_unix_ms = attempt.intent.requested_at_ms;
+            earlier = attempt.predecessor_operation_id;
+        }
+        earlier.is_none().then_some(Self {
+            from_unix_ms,
+            to_unix_ms: committed.updated_at_ms,
+        })
+    }
+
+    /// The one sentence that names both times, in UTC, and the time between
+    /// them; nothing for times no calendar holds.
+    fn sentence(self) -> Option<String> {
+        let at = |unix_ms| {
+            chrono::DateTime::from_timestamp_millis(unix_ms)
+                .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        };
+        let secs = u64::try_from(self.to_unix_ms.checked_sub(self.from_unix_ms)?).ok()? / 1000;
+        Some(format!(
+            " It was not running for {}, from {} to {}.",
+            span_words(secs),
+            at(self.from_unix_ms)?,
+            at(self.to_unix_ms)?,
+        ))
+    }
+}
+
+/// A length of time by its two largest units, such as "11 seconds" or
+/// "1 hour 38 minutes"; what is smaller than those is left out.
+fn span_words(secs: u64) -> String {
+    let mut left = secs;
+    let words = [
+        ("day", 86_400),
+        ("hour", 3_600),
+        ("minute", 60),
+        ("second", 1),
+    ]
+    .into_iter()
+    .filter_map(|(unit, size)| {
+        let count = left / size;
+        left %= size;
+        let plural = if count == 1 { "" } else { "s" };
+        (count > 0).then(|| format!("{count} {unit}{plural}"))
+    })
+    .take(2)
+    .collect::<Vec<_>>();
+    if words.is_empty() {
+        "under a second".to_owned()
+    } else {
+        words.join(" ")
+    }
+}
+
 /// The one prompt a restarted Terminal conversation starts with when its
 /// provider held scheduled prompts. Claude Code (2.1.337 to 2.1.353) brings
 /// cron jobs back as it resumes, with the same ids, and drops a pending
-/// wakeup. So this says which carried over, and has the agent check before
-/// it creates one again, which would run it twice. A `wakeup` the records
-/// name is handed over with the call that sets it again as of
-/// `now_unix_ms`; where they name none, which they can miss, any is
-/// covered. Fixed text around ids, schedules and that call.
+/// wakeup. So this says how long nothing ran (`gap`, when the journal names
+/// it) and which carried over, and has the agent check before it creates one
+/// again, which would run it twice. A `wakeup` the records name is handed
+/// over with the call that sets it again as of `now_unix_ms`; where they
+/// name none, which they can miss, any is covered. Fixed text around times,
+/// ids, schedules and that call.
 pub(super) fn scheduled_prompts_notice(
     prompts: &[AgentRuntimeScheduledPromptV1],
+    gap: Option<RestartGap>,
     wakeup: Option<&PendingWakeup>,
     now_unix_ms: u64,
 ) -> String {
@@ -306,9 +398,10 @@ pub(super) fn scheduled_prompts_notice(
         },
         |wakeup| wakeup_notice(wakeup, now_unix_ms),
     );
+    let gap = gap.and_then(RestartGap::sentence).unwrap_or_default();
     format!(
-        "Dure restarted this conversation in a new session, as requested. {carried_over} Do not \
-        create one again unless CronList shows that it is missing.{wakeup}"
+        "Dure restarted this conversation in a new session, as requested.{gap} {carried_over} Do \
+        not create one again unless CronList shows that it is missing.{wakeup}"
     )
 }
 
@@ -530,6 +623,13 @@ mod tests {
 
     const CONVERSATION: &str = "conversation-1";
     const STARTED: u64 = 1_793_600_000_000; // 2026-11-02T06:13:20Z
+    /// A restart asked for 11 seconds before `STARTED`, when it committed.
+    const GAP: Option<RestartGap> = Some(RestartGap {
+        from_unix_ms: 1_793_599_989_000,
+        to_unix_ms: 1_793_600_000_000,
+    });
+    const NOT_RUNNING: &str =
+        " It was not running for 11 seconds, from 2026-11-02T06:13:09Z to 2026-11-02T06:13:20Z.";
 
     fn iso(ms: u64) -> String {
         // Fixture timestamps sit inside one known day.
@@ -774,25 +874,83 @@ mod tests {
         let advice = " Do not create one again unless CronList shows that it is missing.";
         let any_wakeup =
             " A pending ScheduleWakeup does not carry over: set it again if you still need it.";
-        let opening = "Dure restarted this conversation in a new session, as requested. ";
+        let opening = format!(
+            "Dure restarted this conversation in a new session, as requested.{NOT_RUNNING} "
+        );
         let jobs = [
             AgentRuntimeScheduledPromptV1::new("e5a8992b", Some("41 * * * *".into()), true)
                 .unwrap(),
             AgentRuntimeScheduledPromptV1::new("17ab3c4d", None, false).unwrap(),
         ];
         assert_eq!(
-            scheduled_prompts_notice(&jobs, None, STARTED),
+            scheduled_prompts_notice(&jobs, GAP, None, STARTED),
             format!(
                 "{opening}These cron jobs you had scheduled carried over: e5a8992b (41 * * * *, \
                 recurring); 17ab3c4d (once).{advice}{any_wakeup}"
             )
         );
-        let unnamed = scheduled_prompts_notice(&[], None, STARTED);
+        let unnamed = scheduled_prompts_notice(&[], GAP, None, STARTED);
         assert_eq!(
             unnamed,
             format!("{opening}Any cron job you had scheduled carried over.{advice}{any_wakeup}")
         );
         assert!(dure_app::agent_provider_launch_prompt_is_valid(&unnamed));
+    }
+
+    /// A cron job due while the conversation had no session did not fire,
+    /// which the conversation cannot see: it is told both times (#2954).
+    #[test]
+    fn the_restarted_conversation_is_told_how_long_it_was_not_running() {
+        let asked = GAP.unwrap().from_unix_ms;
+        let told = |millis: i64| {
+            let gap = RestartGap {
+                from_unix_ms: asked,
+                to_unix_ms: asked + millis,
+            };
+            scheduled_prompts_notice(&[], Some(gap), None, STARTED)
+        };
+        let opening = "Dure restarted this conversation in a new session, as requested.";
+        let from = "from 2026-11-02T06:13:09Z to";
+        for (millis, sentence) in [
+            (11_000, NOT_RUNNING.to_owned()),
+            // The time a job was due is read from the two times, so what is
+            // smaller than the two largest units is left out of the length.
+            (
+                5_889_999,
+                format!(" It was not running for 1 hour 38 minutes, {from} 2026-11-02T07:51:18Z."),
+            ),
+            (
+                61_000,
+                format!(" It was not running for 1 minute 1 second, {from} 2026-11-02T06:14:10Z."),
+            ),
+            (
+                2 * 86_400_000 + 7_000,
+                format!(" It was not running for 2 days 7 seconds, {from} 2026-11-04T06:13:16Z."),
+            ),
+            (
+                999,
+                format!(" It was not running for under a second, {from} 2026-11-02T06:13:09Z."),
+            ),
+        ] {
+            let notice = told(millis);
+            assert!(
+                notice.starts_with(&format!("{opening}{sentence} Any cron job")),
+                "{notice}"
+            );
+            assert!(dure_app::agent_provider_launch_prompt_is_valid(&notice));
+        }
+        // Times that are no span, or a restart whose first attempt the
+        // journal can't name, say nothing rather than a wrong length.
+        for notice in [
+            told(-1),
+            told(i64::MAX - asked),
+            scheduled_prompts_notice(&[], None, None, STARTED),
+        ] {
+            assert!(
+                notice.starts_with(&format!("{opening} Any cron job")),
+                "{notice}"
+            );
+        }
     }
 
     fn wakeup(prompt: &str, due_unix_ms: u64) -> PendingWakeup {
@@ -815,11 +973,16 @@ mod tests {
             "Check the deploy, then \"report\"\nback",
             STARTED + 1_680_000,
         );
-        let notice =
-            scheduled_prompts_notice(std::slice::from_ref(&job), Some(&pending), STARTED + 400);
+        let notice = scheduled_prompts_notice(
+            std::slice::from_ref(&job),
+            GAP,
+            Some(&pending),
+            STARTED + 400,
+        );
         assert_eq!(
             notice,
-            "Dure restarted this conversation in a new session, as requested. These cron jobs \
+            "Dure restarted this conversation in a new session, as requested. It was not running \
+            for 11 seconds, from 2026-11-02T06:13:09Z to 2026-11-02T06:13:20Z. These cron jobs \
             you had scheduled carried over: e5a8992b (41 * * * *, recurring). Do not create one \
             again unless CronList shows that it is missing. The wakeup you had set with \
             ScheduleWakeup did not carry over. It is due in 28 minutes, at 2026-11-02T06:41:20Z: \
@@ -836,7 +999,7 @@ mod tests {
     #[test]
     fn a_dropped_wakeup_whose_time_passed_is_due_now() {
         let pending = wakeup("Check the deploy", STARTED);
-        let notice = scheduled_prompts_notice(&[], Some(&pending), STARTED + 1);
+        let notice = scheduled_prompts_notice(&[], GAP, Some(&pending), STARTED + 1);
         assert!(
             notice.ends_with(
                 " The wakeup you had set with ScheduleWakeup did not carry over. Its time, \
@@ -847,7 +1010,7 @@ mod tests {
             "{notice}"
         );
         // Less than a minute left is set as the shortest delay too.
-        let soon = scheduled_prompts_notice(&[], Some(&pending), STARTED - 20_000);
+        let soon = scheduled_prompts_notice(&[], GAP, Some(&pending), STARTED - 20_000);
         assert!(
             soon.contains(
                 "It is due in 1 minute, at 2026-11-02T06:13:20Z: if you still need it, set it \
@@ -862,8 +1025,8 @@ mod tests {
     #[test]
     fn a_wakeup_too_long_or_unsafe_to_quote_is_named_without_its_prompt() {
         for prompt in ["x".repeat(MAX_WAKEUP_CALL_BYTES), "Check\u{7f} it".into()] {
-            let notice =
-                scheduled_prompts_notice(&[], Some(&wakeup(&prompt, STARTED + 120_000)), STARTED);
+            let pending = wakeup(&prompt, STARTED + 120_000);
+            let notice = scheduled_prompts_notice(&[], GAP, Some(&pending), STARTED);
             assert!(
                 notice.ends_with(
                     "It is due in 2 minutes, at 2026-11-02T06:15:20Z: if you still need it, set it \

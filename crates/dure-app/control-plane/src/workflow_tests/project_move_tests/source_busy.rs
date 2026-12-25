@@ -979,7 +979,9 @@ async fn a_restart_is_told_what_carried_over_through_the_host_never_its_command_
         assert_eq!(launches[0].initial_prompt, None, "{provider}");
         assert!(deliverer.requests().is_empty(), "{provider}");
 
-        // `dure runs resume` replaces the failed change with its source.
+        // `dure runs resume` replaces the failed change with its source,
+        // here more than a second after that change stopped it.
+        tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
         let (resumed, _) = dure_app::agent_runtime_transition_identity("scheduled-resume").unwrap();
         write_restart_inspection(
             &mut state,
@@ -1020,6 +1022,34 @@ async fn a_restart_is_told_what_carried_over_through_the_host_never_its_command_
             told[0]
                 .handoff
                 .contains("Any cron job you had scheduled carried over."),
+            "{}",
+            told[0].handoff
+        );
+        // The resumed session hears how long its conversation had no
+        // session: since the change that stopped its source was asked for,
+        // not since the Resume (#2954).
+        let resumed = state
+            .store
+            .agent_runtime_transition(&resumed)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            resumed.predecessor_operation_id.as_ref(),
+            Some(&admitted.intent.operation_id)
+        );
+        assert!(resumed.intent.requested_at_ms >= admitted.intent.requested_at_ms + 1_000);
+        let at = |unix_ms| {
+            chrono::DateTime::from_timestamp_millis(unix_ms)
+                .unwrap()
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        };
+        assert!(
+            told[0].handoff.contains(&format!(
+                ", from {} to {}. Any cron job",
+                at(admitted.intent.requested_at_ms),
+                at(resumed.updated_at_ms)
+            )),
             "{}",
             told[0].handoff
         );
@@ -1354,6 +1384,31 @@ async fn a_restart_hands_the_wakeup_it_drops_to_the_new_session() {
             "{handoff}"
         );
         assert!(!handoff.contains("does not carry over"), "{handoff}");
+        // It also hears how long the restart kept it from running, by the
+        // journal's own two times (#2954).
+        let committed = state
+            .store
+            .agent_runtime_transition(&admitted.intent.operation_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let at = |unix_ms| {
+            chrono::DateTime::from_timestamp_millis(unix_ms)
+                .unwrap()
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        };
+        assert!(
+            handoff.contains("as requested. It was not running for "),
+            "{handoff}"
+        );
+        assert!(
+            handoff.contains(&format!(
+                ", from {} to {}. These cron jobs",
+                at(committed.intent.requested_at_ms),
+                at(committed.updated_at_ms)
+            )),
+            "{handoff}"
+        );
     }
 }
 
