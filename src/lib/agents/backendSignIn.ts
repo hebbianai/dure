@@ -145,8 +145,7 @@ export function canSignInDirectory(
 	directory: string | undefined,
 ): directory is string {
 	return (
-		directory !== undefined &&
-		directory.startsWith(`${provider}-`) &&
+		directory?.startsWith(`${provider}-`) === true &&
 		validSignInName(directory.slice(provider.length + 1))
 	);
 }

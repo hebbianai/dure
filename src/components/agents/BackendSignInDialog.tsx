@@ -297,7 +297,8 @@ export function BackendSignInDialog({
 							label={t("agents.signIn.page")}
 							copyLabel={t("common.copyLink")}
 							value={waiting.url}
-							className="max-h-24 overflow-y-auto text-xs leading-5 break-all"
+							// Ends inside a line, so a longer page shows that it goes on.
+							className="max-h-22 overflow-y-auto text-xs leading-5 break-all"
 						/>
 						{waiting.code && (
 							<CopyableValue
@@ -334,7 +335,7 @@ export function BackendSignInDialog({
 
 				<DialogFooter>
 					{done ? (
-						<ConfirmationButton onClick={onClose}>
+						<ConfirmationButton autoFocus onClick={onClose}>
 							{t("common.done")}
 						</ConfirmationButton>
 					) : (
@@ -348,7 +349,10 @@ export function BackendSignInDialog({
 								</ConfirmationButton>
 							)}
 							{waiting && (
+								// Each stage's main button takes the focus, so Enter never
+								// falls on Cancel.
 								<ConfirmationButton
+									autoFocus
 									onClick={() => void openUrl(waiting.url).catch(() => {})}
 								>
 									{t("common.openLink")}
@@ -356,6 +360,7 @@ export function BackendSignInDialog({
 							)}
 							{failure && failure.reason !== "outdated" && (
 								<ConfirmationButton
+									autoFocus
 									onClick={() => {
 										setState({ kind: "starting" });
 										// A name that is taken is chosen anew.

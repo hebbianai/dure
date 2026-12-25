@@ -90,6 +90,7 @@ it("names a new account, then shows its page and code", async () => {
 	expect(button(t("common.copyLink"))).toBeTruthy();
 	expect(button(t("common.copyCode"))).toBeTruthy();
 	expect(screen.getByText(t("agents.signIn.caution"))).toBeTruthy();
+	expect(document.activeElement).toBe(button(t("common.openLink")));
 	fireEvent.click(button(t("common.openLink")));
 	expect(mocks.openUrl).toHaveBeenCalledExactlyOnceWith(PAGE);
 });
