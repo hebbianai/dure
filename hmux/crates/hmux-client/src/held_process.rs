@@ -317,34 +317,33 @@ mod platform {
             .map(str::to_owned))
     }
 
-    /// Who says what the sockets of a process are.
+    /// Who says what the Unix sockets of this network namespace are.
     enum Reader {
         /// The kernel, asked about each socket by itself.
         Kernel(SocketDiagnostics),
-        /// The table of every Unix socket in the process's network
-        /// namespace, which shows each name as it was bound.
+        /// The table of every Unix socket in the namespace, which shows each
+        /// name as it was bound: where the kernel has no diagnostics for
+        /// Unix sockets, or keeps this process from them.
         Table,
     }
 
     impl Reader {
-        /// The kernel wherever it can be asked. The table answers only for a
-        /// kernel that has no diagnostics for Unix sockets or keeps this
-        /// process from them, and for a process in another network namespace:
-        /// the kernel answers for the namespace of whoever asks.
-        fn of(process_id: u32) -> io::Result<Self> {
-            let namespace = |process: &dyn std::fmt::Display| {
-                LocalFileIdentity::at(Path::new(&format!("/proc/{process}/ns/net")))
-            };
-            // A process that is just ending has no namespace, which is an
-            // error here.
-            if namespace(&process_id)? != namespace(&"thread-self")? {
-                return Ok(Self::Table);
-            }
+        fn new() -> io::Result<Self> {
             Ok(SocketDiagnostics::open()?.map_or(Self::Table, Self::Kernel))
         }
     }
 
+    /// Whether the process is in another network namespace than this thread.
+    /// One that is just ending has none, which is an error.
+    fn is_elsewhere(process_id: u32) -> io::Result<bool> {
+        let namespace = |process: &dyn std::fmt::Display| {
+            LocalFileIdentity::at(Path::new(&format!("/proc/{process}/ns/net")))
+        };
+        Ok(namespace(&process_id)? != namespace(&"thread-self")?)
+    }
+
     /// What a reader says of one Unix socket and one path.
+    #[derive(Clone, Copy)]
     struct SocketAt {
         /// The path is its name.
         named: bool,
@@ -425,19 +424,37 @@ mod platform {
         // Asked for after the files were listed, also of a process without
         // sockets: one that is just ending lists no files, and only this
         // says that it cannot be read.
-        let sockets = match Reader::of(process_id)? {
-            Reader::Kernel(kernel) => kernel_sockets(kernel, &open, path)?,
-            Reader::Table => table_sockets_at(process_id, &open, path)?,
+        let elsewhere = is_elsewhere(process_id)?;
+        let reader = Reader::new()?;
+        // The kernel answers for the network namespace of whoever asks. A
+        // process in another one can hold sockets of that one, which only
+        // the table of its own namespace shows.
+        let table = if elsewhere || matches!(reader, Reader::Table) {
+            table_sockets_at(process_id, &open, path)?
+        } else {
+            vec![None; open.len()]
         };
-        for ((file, inode), socket) in open.iter().zip(sockets) {
+        let kernel = match reader {
+            Reader::Kernel(kernel) => kernel_sockets(kernel, &open, path)?,
+            Reader::Table => vec![None; open.len()],
+        };
+        for (((file, inode), kernel), table) in open.iter().zip(kernel).zip(table) {
+            let socket = match (kernel, table) {
+                (Some(_), Some(_)) => {
+                    return Err(io::Error::other(
+                        "a socket in each of two network namespaces has this inode",
+                    ));
+                }
+                (kernel, table) => kernel.or(table),
+            };
             match socket {
                 Some(socket) if socket.named => {
                     found.named = true;
                     found.listens |= socket.listens;
                 }
                 Some(_) => {}
-                // It is no Unix socket of this namespace, unless it was
-                // closed since it was listed.
+                // It is no Unix socket of a namespace that was asked, unless
+                // it was closed since it was listed.
                 None => match open_socket(file) {
                     Ok(still) if still.as_deref() == Some(inode.as_str()) => found.unread = true,
                     Ok(_) => whole = false,
@@ -451,7 +468,10 @@ mod platform {
 
     #[cfg(test)]
     mod tests {
-        use super::{Reader, TableSocket, open_socket, read_sockets, socket_table, table_sockets};
+        use super::{
+            Reader, TableSocket, is_elsewhere, open_socket, read_sockets, socket_table,
+            table_sockets,
+        };
         use crate::held_process::SocketsAt;
         use crate::held_process::tests::{holding, shows};
         use std::os::fd::AsRawFd;
@@ -465,7 +485,7 @@ mod platform {
 
         #[test]
         fn the_kernel_answers_wherever_it_can_be_asked() {
-            let table = matches!(Reader::of(std::process::id()).unwrap(), Reader::Table);
+            let table = matches!(Reader::new().unwrap(), Reader::Table);
             assert_eq!(
                 table,
                 std::env::var_os(NO_DIAGNOSTICS).is_some(),
@@ -543,47 +563,77 @@ mod platform {
             }
         }
 
-        /// The kernel answers for the namespace of whoever asks, so the
-        /// process's own table answers for it. Its socket here was made in
-        /// this test's namespace, and that table does not have it. Where a
-        /// process may not make a namespace, nothing is checked.
+        /// A process in another network namespace, with one socket that was
+        /// made in this test's namespace and one that it made in its own.
+        /// The kernel answers for the first and the table of the process's
+        /// namespace for the second. Where a process may not make a
+        /// namespace, nothing is checked.
         #[test]
-        fn a_process_in_another_network_namespace_is_read_from_its_own_table() {
+        fn a_process_in_another_network_namespace_is_asked_about_here_and_in_its_own_table() {
+            use std::os::unix::ffi::OsStrExt;
             use std::os::unix::net::UnixListener;
             use std::os::unix::process::CommandExt;
-            use std::process::Stdio;
 
             let folder = tempfile::tempdir_in("/tmp").unwrap();
-            let path = folder.path().join("socket");
-            let listener = UnixListener::bind(&path).unwrap();
+            let (here, there) = (folder.path().join("here"), folder.path().join("there"));
+            let listener = UnixListener::bind(&here).unwrap();
+            // SAFETY: sockaddr_un is plain integers, for which zero is a
+            // value.
+            let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+            address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+            for (to, from) in address
+                .sun_path
+                .iter_mut()
+                .zip(there.as_os_str().as_bytes())
+            {
+                *to = *from as libc::c_char;
+            }
             let mut command = Command::new("/bin/sleep");
             command
                 .arg("60")
-                .stdin(Stdio::from(std::os::fd::OwnedFd::from(listener)))
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            let namespaces = libc::CLONE_NEWUSER | libc::CLONE_NEWNET;
-            // SAFETY: unshare is one system call, which a process may make
-            // between fork and exec.
+                .stdin(std::os::fd::OwnedFd::from(listener))
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            // SAFETY: only system calls, which a process may make between
+            // fork and exec. The socket it makes stays open in the program.
             unsafe {
-                command.pre_exec(move || match libc::unshare(namespaces) {
-                    0 => Ok(()),
-                    _ => Err(std::io::Error::last_os_error()),
+                command.pre_exec(move || {
+                    let length = size_of::<libc::sockaddr_un>() as libc::socklen_t;
+                    let made = libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) == 0 && {
+                        let socket = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
+                        libc::bind(socket, (&raw const address).cast(), length) == 0
+                            && libc::listen(socket, 1) == 0
+                    };
+                    if made {
+                        Ok(())
+                    } else {
+                        Err(std::io::Error::last_os_error())
+                    }
                 });
             }
             let Ok(mut child) = command.spawn() else {
                 eprintln!("not checked: this process may not make a network namespace");
                 return;
             };
-            assert!(matches!(Reader::of(child.id()), Ok(Reader::Table)));
-            shows(
-                &child,
-                &path,
+            assert!(is_elsewhere(child.id()).unwrap());
+            let listens = SocketsAt {
+                listens: true,
+                named: true,
+                unread: false,
+            };
+            // Without the kernel's answer, the socket made here is one that
+            // nothing says anything about.
+            let unread = std::env::var_os(NO_DIAGNOSTICS).is_some();
+            shows(&child, &there, SocketsAt { unread, ..listens });
+            let expected = if unread {
                 SocketsAt {
-                    unread: true,
+                    unread,
                     ..SocketsAt::default()
-                },
-            );
+                }
+            } else {
+                listens
+            };
+            shows(&child, &here, expected);
             child.kill().unwrap();
             child.wait().unwrap();
         }
