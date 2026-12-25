@@ -294,7 +294,10 @@ async fn a_switch_that_keeps_the_chat_keeps_its_queue() {
     let retained = step(
         &store,
         &plan,
-        AgentRuntimeTransitionAdvanceV1::SourceRetained { reason: None },
+        AgentRuntimeTransitionAdvanceV1::SourceRetained {
+            reason: None,
+            login: None,
+        },
         150,
     )
     .await;
@@ -387,7 +390,10 @@ async fn a_switch_that_keeps_the_terminal_cancels_the_input_it_accepted() {
     step(
         &store,
         &plan,
-        AgentRuntimeTransitionAdvanceV1::SourceRetained { reason: None },
+        AgentRuntimeTransitionAdvanceV1::SourceRetained {
+            reason: None,
+            login: None,
+        },
         150,
     )
     .await;

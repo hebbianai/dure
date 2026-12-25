@@ -13,7 +13,7 @@ import {
 } from "@/lib/workspace/layout/layoutLifecycle";
 import { composeReturnLayout } from "@/lib/workspace/window/popoutReturnLayout";
 import { publishLayoutPush } from "@/lib/workspace/layout/layoutPushChannel";
-import { openPopoutWindow } from "@/lib/workspace/window/windows";
+import { closePopoutWindow, openPopoutWindow } from "@/lib/workspace/window/windows";
 import { useStore } from "@/store";
 
 /** popout 데스크탑 이름 — pane 제목을 그대로 쓰되 데스크탑 바에 들어갈 길이로 자른다 */
@@ -67,7 +67,12 @@ export async function popOutPanels(
   const compensateEmptyDestination = () => {
     const pendingDraft = Object.values(useStore.getState().chatDraftMoves).some((move) =>
       move.role === "source" && move.transfer.destination.desktopId === newDesktopId);
-    if (stagedDestinationIsEmpty() && !pendingDraft) useStore.getState().removeSpace(newDesktopId);
+    if (stagedDestinationIsEmpty() && !pendingDraft) {
+      useStore.getState().removeSpace(newDesktopId);
+      // The window opened for this move has nothing left to show.
+      void closePopoutWindow(newDesktopId).catch((error) =>
+        console.error(`[pane popout:${fromDesktopId}] the empty window stayed open`, error));
+    }
     return null;
   };
   try {

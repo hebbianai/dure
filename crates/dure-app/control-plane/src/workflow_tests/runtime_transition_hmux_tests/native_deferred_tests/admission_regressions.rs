@@ -108,7 +108,10 @@ async fn runtime_idle_refusal_fresh_fence_uses_real_hmux() {
             schema_version: 1,
             operation_id: operation_id.clone(),
             expected_journal_revision: 1,
-            advance: AgentRuntimeTransitionAdvanceV1::SourceRetained { reason: None },
+            advance: AgentRuntimeTransitionAdvanceV1::SourceRetained {
+                reason: None,
+                login: None,
+            },
             advanced_at_ms: intent.requested_at_ms + 1,
         })
         .await
