@@ -186,13 +186,11 @@ impl ProviderVersionRange {
     /// asks at once or within a minute. What stops or starts a session asks
     /// [`Self::require`].
     pub(super) async fn recent_refusal(&self) -> Option<&'static str> {
-        type Recent = (String, std::time::Instant, Option<&'static str>);
-        static RECENT: tokio::sync::Mutex<Option<Recent>> = tokio::sync::Mutex::const_new(None);
+        type Recent = BTreeMap<String, (std::time::Instant, Option<&'static str>)>;
+        static RECENT: tokio::sync::Mutex<Recent> = tokio::sync::Mutex::const_new(BTreeMap::new());
         let mut recent = RECENT.lock().await;
-        if let Some((probed, at, refusal)) = recent.as_ref()
-            && *probed == self.executable
-            && at.elapsed() < RECENT_VERSION
-        {
+        recent.retain(|_, (at, _)| at.elapsed() < RECENT_VERSION);
+        if let Some((_, refusal)) = recent.get(&self.executable) {
             return *refusal;
         }
         let refusal = self
@@ -200,7 +198,10 @@ impl ProviderVersionRange {
             .await
             .err()
             .and_then(|code| (code == VERSION_UNSUPPORTED).then_some(VERSION_UNSUPPORTED));
-        *recent = Some((self.executable.clone(), std::time::Instant::now(), refusal));
+        recent.insert(
+            self.executable.clone(),
+            (std::time::Instant::now(), refusal),
+        );
         refusal
     }
 

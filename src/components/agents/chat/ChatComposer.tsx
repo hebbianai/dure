@@ -158,6 +158,7 @@ export function ChatComposer({
 		dismissCommandNotice,
 		slashCommands,
 		providerExit,
+		exitedSendRefused,
 		exitedSendReturning,
 		switchInFlight,
 		submissionInFlight,
@@ -284,16 +285,14 @@ export function ChatComposer({
 							)}
 							{session.retryTurnAvailable && (
 								<div className="ml-auto flex w-full flex-wrap justify-end gap-1 @lg/chat:w-auto">
-									{!providerExit && (
-										<Button
-											type="button"
-											size="xs"
-											variant="outline"
-											onClick={() => void session.retryTurn().catch(() => {})}
-										>
-											{t("agents.chat.retrySend")}
-										</Button>
-									)}
+									<Button
+										type="button"
+										size="xs"
+										variant="outline"
+										onClick={() => void session.retryTurn().catch(() => {})}
+									>
+										{t("agents.chat.retrySend")}
+									</Button>
 									<Button
 										type="button"
 										size="xs"
@@ -321,6 +320,7 @@ export function ChatComposer({
 							<ChatProviderExitNotice
 								exit={providerExit}
 								session={session}
+								sendRefused={exitedSendRefused}
 								disabled={
 									disabled ||
 									replacementInFlight ||

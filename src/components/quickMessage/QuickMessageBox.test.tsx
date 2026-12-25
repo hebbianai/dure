@@ -616,10 +616,10 @@ describe("the quick message box (#3098)", () => {
 		await settleQuickWindow();
 		expect(quickAsks()).toHaveLength(1);
 
-		// A hold that is not of the words (the session ended): changed words
+		// A hold that is not of the words (its load failed): changed words
 		// are written, and Enter sends none of them.
 		await answerQuickWindow({
-			...shown({ body: "Ship it", held: "", inDure: t("agents.chat.providerExited") }),
+			...shown({ body: "Ship it", held: "", inDure: t("agents.chat.loadFailed") }),
 			applied: { from: quickBoxRun(), seq: 4 },
 		});
 		fireEvent.change(field("chatty"), { target: { value: "Ship it now" } });
@@ -651,11 +651,12 @@ describe("the quick message box (#3098)", () => {
 		await settleQuickWindow();
 		expect(quickAsks()).toEqual([{ kind: "openInDure", id: chatty.id }]);
 
-		// Its session ended: Send is off, in the composer's words, with the
-		// same button. The words stay to be changed, and Enter sends none.
-		const ended = t("agents.chat.providerExited");
-		await answerQuickWindow(shown({ held: "", inDure: ended }));
-		expect(screen.getByRole("status").textContent).toBe(ended);
+		// Its conversation did not load: Send is off, in the composer's words,
+		// with the same button. The words stay to be changed, and Enter sends
+		// none.
+		const failed = t("agents.chat.loadFailed");
+		await answerQuickWindow(shown({ held: "", inDure: failed }));
+		expect(screen.getByRole("status").textContent).toBe(failed);
 		expect(send().disabled).toBe(true);
 		expect(open()).not.toBeNull();
 		expect(field("chatty")).toHaveProperty("readOnly", false);

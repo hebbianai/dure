@@ -5,7 +5,7 @@ export const automations: Record<string, string> = {
 	"automations.title": "자동화",
 	"automations.new": "새 자동화",
 	"automations.intro":
-		"예약은 정한 시각에 에이전트를 시작합니다. 에이전트에게 만들어 달라고 하거나 {command}를 실행하세요.",
+		"예약은 정한 시각에 에이전트를 시작하거나, 이미 있는 에이전트에게 작업 지시를 보냅니다. 에이전트에게 만들어 달라고 하거나 {command}를 실행하세요.",
 	"automations.runtime": "실행 환경: {name}",
 	"automations.empty": "아직 자동화가 없습니다",
 	"automations.active": "예약 켜짐",
@@ -55,6 +55,7 @@ export const automations: Record<string, string> = {
 	"automations.saveFirst": "실행 전에 설정을 저장하세요.",
 	"automations.name": "이름",
 	"automations.pause": "예약 일시정지",
+	"automations.resume": "예약 재개",
 	"automations.testRun": "실행",
 	"automations.reportReceived": "보고서 수신",
 	"automations.awaitingDecision": "결정 대기",
@@ -211,4 +212,43 @@ export const automations: Record<string, string> = {
 	"automations.folderSkipped": "건너뜀: 앞선 실행이 폴더에 대한 답을 기다리고 있었습니다",
 	"automations.skippedRuns": "실행 {count}개",
 	"automations.pausedNotTrusted": "일시정지: 폴더를 신뢰하지 않았습니다",
+	"automations.sendsTo": "{name}에게 보냄",
+	"automations.pausedAgentGone": "일시정지: {name} 에이전트가 종료되었거나 삭제되었습니다",
+	"automations.agentPrompt.agent": "보낼 에이전트",
+	"automations.agentPrompt.help":
+		"작업 지시는 별도의 턴으로 전달됩니다. 에이전트가 작업 중이거나, 열린 질문이 있거나, 한도에 걸려 멈춰 있으면 기다리며, 이후의 작업 지시는 기다리는 것에 합쳐집니다. 에이전트가 종료되거나 삭제되면 예약이 일시정지됩니다.",
+	"automations.agentPrompt.flowScope":
+		"이미 있는 에이전트에게 예약 시각마다 작업 지시 하나를 보냅니다. 단계를 눌러 설정하세요.",
+	"automations.agentPrompt.runtimeHelp":
+		"예약 시간에 선택한 실행 환경이 켜져 있어야 합니다. 일시정지하면 이후 작업 지시를 보내지 않으며, 아직 기다리는 예약된 작업 지시도 보내지 않습니다.",
+	"automations.agentPrompt.result": "에이전트의 대화",
+	"automations.agentPrompt.resultHelp":
+		"에이전트는 자신의 대화에서 답하며, 여기에는 저장되지 않습니다. 실행 기록에서 각 작업 지시가 전달되었는지 볼 수 있습니다.",
+	"automations.agentPrompt.sent": "보냄",
+	"automations.agentPrompt.notSent": "보내지 않음",
+	"automations.agentPrompt.merged": "아직 기다리던 앞선 작업 지시에 합쳐짐",
+	"automations.agentPrompt.withdrawn": "보내지 않음: 에이전트의 대기열에서 취소되었습니다",
+	"automations.agentPrompt.outdated": "보내지 않음: 기다리는 동안 예약이 일시정지, 삭제 또는 변경되었습니다",
+	"automations.agentPrompt.agentEnded":
+		"보내지 않음: 에이전트가 종료되었거나 삭제되어 예약이 일시정지되었습니다",
+	"automations.agentPrompt.agentNotFound":
+		"보내지 않음: 실행 환경에 해당 에이전트가 없어 예약이 일시정지되었습니다",
+	"automations.agentPrompt.waiting": "에이전트를 기다리는 중",
+	"automations.agentPrompt.waits.working": "대기 중: 에이전트가 작업 중입니다",
+	"automations.agentPrompt.waits.question": "대기 중: 에이전트에 열린 질문이 있습니다",
+	"automations.agentPrompt.waits.approval": "대기 중: 에이전트에 열린 승인 요청이 있습니다",
+	"automations.agentPrompt.waits.signedOut": "대기 중: 에이전트가 로그아웃되어 있습니다",
+	"automations.agentPrompt.waits.stopped": "대기 중: 에이전트가 오류나 한도에서 멈췄습니다",
+	"automations.agentPrompt.waits.asleep": "대기 중: 에이전트가 절전 중입니다",
+	"automations.agentPrompt.waits.starting": "대기 중: 에이전트가 시작하는 중입니다",
+	"automations.agentPrompt.waits.sessionEnded": "대기 중: 에이전트의 터미널 세션이 끝났습니다",
+	"automations.agentPrompt.answersThere": "에이전트는 자신의 대화에서 답합니다.",
+	"automations.agentPrompt.waitsHelp":
+		"에이전트가 받을 수 있게 되면 별도의 턴으로 전달됩니다. 이 예약의 이후 작업 지시는 여기에 합쳐집니다.",
+	"automations.agentPrompt.prompt": "작업 지시",
+	"automations.agentPrompt.resumeAgent": "{name} 에이전트를 재개한 다음 이 예약을 재개하세요.",
+	"automations.agentPrompt.replace":
+		"에이전트에게 이 예약을 삭제하거나 다른 에이전트용 예약을 만들어 달라고 요청하세요.",
+	"automations.agentPrompt.notChanged":
+		"변경되지 않았습니다. 이 예약의 에이전트가 종료되었거나 삭제되었습니다.",
 };
