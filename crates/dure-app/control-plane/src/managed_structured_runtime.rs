@@ -36,7 +36,7 @@ use crate::provider_credential_profile::{
 };
 use crate::provider_turn_settings::ProviderTurnSettings;
 use crate::structured_provider_runtime::{
-    StructuredProviderOpenRequestV1, StructuredProviderRuntime,
+    SourceDriver, StructuredProviderOpenRequestV1, StructuredProviderRuntime,
     StructuredProviderRuntimeErrorKindV1 as ErrorKind, StructuredProviderRuntimeErrorV1 as Error,
     StructuredProviderRuntimeFuture, StructuredProviderWorkspaceOpenReceiptV1, StructuredStop,
     replacement_provider_conversation_ref, runs_session_generation,

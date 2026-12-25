@@ -1328,7 +1328,8 @@ async fn read_settlement(
 /// an active goal reports nothing. Input that waits on a person after a
 /// refusal outranks an exit before it, such as the failed restart a failed
 /// relaunch's park records: what the child needs is that person, and sending
-/// more won't run. An exit outranks a login's wait.
+/// more won't run. An exit outranks a login's wait. A Chat a backend start
+/// left ended reports what it did before, which its parent may have heard.
 fn chat_outcome(
     interaction_session_id: &AgentInteractionSessionIdV1,
     reading: &ConversationOutcome,
@@ -1336,7 +1337,7 @@ fn chat_outcome(
     let attention = (reading.activity.attention, &reading.attention_id);
     let wait = reading.activity.person_wait.as_ref();
     let resume_wait = wait.is_some_and(|wait| wait.waits_for != WaitsFor::Login);
-    let exit = reading.provider_exit.as_ref().filter(|_| !resume_wait);
+    let exit = reading.exit_to_report().filter(|_| !resume_wait);
     let (outcome, id, result) = match (exit, attention) {
         (Some(exit), _) => (
             ChildOutcomeV1::SessionEnded,
@@ -2643,6 +2644,7 @@ mod tests {
                 }),
                 latest_failure: Some(AgentTimelineItemIdV1::new("failed-2").unwrap()),
                 provider_exit: None,
+                left_ended: false,
             };
         let observed = |reading: &ConversationOutcome| {
             chat_outcome(&session, reading).map(|observed| (observed.outcome, observed.marker))
@@ -2770,6 +2772,18 @@ mod tests {
             assert_eq!(outcome.marker, "exited:interaction-1:exited-4");
             assert_eq!(outcome.result.is_some(), answered);
         }
+        // A Chat a backend start left ended still reports its finished turn,
+        // by the marker its parent already heard (#3248).
+        let mut left = reading(ConversationAttention::None, true, None);
+        left.provider_exit = Some(AgentTimelineItemIdV1::new("exited-4").unwrap());
+        left.left_ended = true;
+        assert_eq!(
+            observed(&left),
+            Some((
+                ChildOutcomeV1::TurnCompleted,
+                "turn_completed:interaction-1:completed-3".into()
+            ))
+        );
         // Clients read it as an exit, but it does not end the Run: a resume
         // starts the provider again.
         assert_eq!(ChildOutcomeV1::SessionEnded.code(), "exited");
