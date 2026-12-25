@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { useLoginLabel } from "@/components/agents/useLoginLabel";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import {
 	conversationPlace,
@@ -28,6 +29,7 @@ export function useWorkRowHoverInfo(
 		conversationPresentationRevision,
 	);
 	const observedPlace = conversationPlace(row.agent?.id);
+	const accountLabel = useLoginLabel(row.agent?.app);
 
 	return resolveWorkRowHoverInfo({
 		row,
@@ -36,5 +38,6 @@ export function useWorkRowHoverInfo(
 		sshHosts,
 		launchPresentations,
 		observedPlace,
+		accountLabel,
 	});
 }

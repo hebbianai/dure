@@ -8,6 +8,7 @@ import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
 import type { AccountProfile, Provider, SshHostConfig } from "@/types";
+import { validSignInName } from "../../../../cli/lib/contracts/provider-sign-in.mjs";
 
 /** How a Chat pane signs its Agent's login in again: a command in a pane of
  * this computer, or the provider's own sign-in in a terminal on the Host. */
@@ -18,10 +19,6 @@ export type ChatSignIn =
 			readonly host: SshHostConfig;
 			readonly commandLine: string;
 	  };
-
-/** A folder `dure accounts add --name` signs in again, by the part after its
- * provider's prefix: the CLI takes no other name. */
-const SIGN_IN_NAME = /^[a-z0-9_-]{1,150}$/u;
 
 /**
  * How to sign the login an Agent runs on in again, where that login lives.
@@ -69,7 +66,7 @@ export function chatSignIn({
 	const addLogin =
 		remote.backendProfileId &&
 		backendAddLoginCommand(provider, remote.backendProfileId);
-	if (!name || !SIGN_IN_NAME.test(name) || !addLogin) return undefined;
+	if (!name || !validSignInName(name) || !addLogin) return undefined;
 	// Unquoted: the name needs no quotes, and Windows' cmd would pass them on.
 	return { kind: "command", command: `${addLogin} --name ${name}` };
 }

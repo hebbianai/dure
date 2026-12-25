@@ -33,6 +33,16 @@ export interface TeamAgentFact {
 	readonly waitingWords?: string;
 	/** Newest message or activity timestamp. */
 	readonly atMs?: number;
+	/** Where it runs, in words, when a server runs it ("on build-box"). */
+	readonly runsOn?: string;
+}
+
+interface TeamJobPlace {
+	/** "on build-box". */
+	readonly words: string;
+	/** The agents there, when the job has agents elsewhere too; none when all
+	 * of them are there, as the row's agents then need no telling apart. */
+	readonly agentTitles: readonly string[];
 }
 
 interface TeamJobPullRequest {
@@ -56,6 +66,8 @@ export interface TeamJobRow {
 	/** Names of the agents working on this job; omitted when the row is an
 	 * unclaimed agent whose title is already its name. */
 	readonly agentTitles: readonly string[];
+	/** The servers the job's agents run on: each once, in agent order. */
+	readonly runsOn: readonly TeamJobPlace[];
 	/** Pull requests whose head branch matches a claim's branch on this job. */
 	readonly pullRequests: readonly TeamJobPullRequest[];
 	/** Representative provider and display state for the 14px glyph. */
@@ -252,6 +264,21 @@ function newestTimestamp(
 	return best;
 }
 
+/** The servers a job's agents run on, with who is there when not all are. */
+function jobPlaces(agents: readonly TeamAgentFact[]): TeamJobPlace[] {
+	const titlesAt = new Map<string, string[]>();
+	for (const agent of agents) {
+		if (!agent.runsOn) continue;
+		const titles = titlesAt.get(agent.runsOn) ?? [];
+		titles.push(agent.title);
+		titlesAt.set(agent.runsOn, titles);
+	}
+	return [...titlesAt].map(([words, titles]) => ({
+		words,
+		agentTitles: titles.length === agents.length ? [] : titles,
+	}));
+}
+
 /** Builds the Team tab's grouped job rows from direct managed agents, their
  * matched work claims, and cached GitHub issue/PR lookups. */
 export function buildWorkTeamJobs({
@@ -387,6 +414,7 @@ export function buildWorkTeamJobs({
 				: { issueNumber: group.issueNumber }),
 			...(issueSummary?.url ? { issueUrl: issueSummary.url } : {}),
 			agentTitles: showAgentLine ? groupAgents.map((agent) => agent.title) : [],
+			runsOn: jobPlaces(groupAgents),
 			pullRequests,
 			provider: primary.provider,
 			glyphState: glyphStateOf(groupAgents, waits),

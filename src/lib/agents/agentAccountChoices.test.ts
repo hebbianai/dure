@@ -3,7 +3,9 @@ import type { RecoveryProfile } from "@/lib/agents/accountRecoveryContract";
 import {
 	appAccountChoices,
 	appAccountReadings,
+	loginLabel,
 } from "@/lib/agents/agentAccountChoices";
+import { t } from "@/lib/i18n";
 import type { BackendLoginRegistry } from "@/lib/agents/backendLoginRegistry";
 import type { RegisteredLoginReading } from "@/lib/usage/registeredLoginUsage";
 import type { AccountProfile } from "@/types";
@@ -91,5 +93,33 @@ describe("appAccountChoices", () => {
 
 	it("offers the accounts alone without a registry", () => {
 		expect(appAccountChoices("claude", accounts).choices).toEqual(accounts);
+	});
+});
+
+describe("loginLabel (#3901)", () => {
+	const work: AccountProfile = { ...account("acc-1", "claude-work"), name: "Work" };
+
+	it("names this computer's account by its label, found by its ID or by the folder the ID names", () => {
+		expect(loginLabel("claude", "acc-1", [work])).toBe("Work");
+		// A login registered from the CLI goes by its folder's name: the
+		// account that uses the folder names it, never the folder.
+		expect(loginLabel("claude", "claude-work", [work])).toBe("Work");
+		// Another provider's login under the same ID is another login.
+		expect(loginLabel("codex", "acc-1", [work])).toBe(t("agents.account.unnamedLogin"));
+	});
+
+	it("names a login no account lists by what its registration says (team for claude-team), never by its bare ID", () => {
+		expect(loginLabel("claude", "claude-team", [work])).toBe("team");
+		expect(loginLabel("claude", "0f3a9c", [work])).toBe(t("agents.account.unnamedLogin"));
+	});
+
+	it("names a remote backend's login as that backend does, once its logins are read", () => {
+		const remote: BackendLoginRegistry = {
+			...registry([profile("claude-team", "generation-9")], null),
+			names: new Map([["generation-9", "Team"]]),
+		};
+		expect(loginLabel("claude", "claude-team", [], remote)).toBe("Team");
+		// A login that backend doesn't list reads as before its logins were read.
+		expect(loginLabel("claude", "claude-other", [], remote)).toBe("other");
 	});
 });

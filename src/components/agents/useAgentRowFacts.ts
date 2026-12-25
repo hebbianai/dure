@@ -16,7 +16,10 @@ import {
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentAccountName } from "@/lib/agents/agentLaunchCredential";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
-import type { AgentRowFacts } from "@/lib/agents/agentRowModel";
+import type {
+	AgentRecoveryNote,
+	AgentRowFacts,
+} from "@/lib/agents/agentRowModel";
 import { agentTitle } from "@/lib/agents/agentTitle";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
 import {
@@ -135,11 +138,51 @@ export function useAgentServerName(agentId: string): string | undefined {
 	});
 }
 
-/** Where `agentId` runs, in words: "on build-box", and that its backend can't
- * be reached while its status says so. An agent listed under another says it
- * when it runs on a remote backend other than that one's (#1799), and one
- * listed by itself when its repository has copies on several computers and it
- * is not on this one (#2823). */
+/** The same for each of `agentIds`, in their order. */
+export function useAgentServerNames(
+	agentIds: readonly string[],
+): readonly (string | undefined)[] {
+	return useStore(
+		useShallow((state) => {
+			const index = agentIndexOf(state.agents);
+			return agentIds.map((id) => {
+				const agent = index.get(id);
+				return agent && serverName(state, agent);
+			});
+		}),
+	);
+}
+
+/** The server `agent` runs on, when one does: its name, and the backend whose
+ * reach the words about it follow. */
+function serverOf(
+	state: ReturnType<typeof useStore.getState>,
+	agent: Agent,
+):
+	| { readonly profileId: string | undefined; readonly location: string }
+	| undefined {
+	const hostId = projectIndexFor(state.projects).byId.get(
+		agent.projectId,
+	)?.sshHostId;
+	const backend = agentManagerBackendProfileId(agent);
+	const profileId = backend === "local" ? undefined : backend;
+	return hostId || profileId
+		? { profileId, location: serverName(state, agent) }
+		: undefined;
+}
+
+/** "on build-box", and that its backend can't be reached while its status
+ * says so. */
+function runsOnWords(location: string, unreachable: boolean): string {
+	return unreachable
+		? t("agents.row.runsOnUnreachable", { location })
+		: t("agents.row.runsOn", { location });
+}
+
+/** Where `agentId` runs, in words, for its row. An agent listed under another
+ * says it when it runs on a remote backend other than that one's (#1799), and
+ * one listed by itself when its repository has copies on several computers and
+ * it is not on this one (#2823). */
 function useRunsElsewhere(
 	agentId: string,
 	below: string | undefined,
@@ -148,39 +191,83 @@ function useRunsElsewhere(
 		useShallow((state) => {
 			const index = agentIndexOf(state.agents);
 			const agent = index.get(agentId);
-			if (!agent) return undefined;
-			const projects = projectIndexFor(state.projects);
-			const hostId = projects.byId.get(agent.projectId)?.sshHostId;
-			const backend = agentManagerBackendProfileId(agent);
-			const profileId = backend === "local" ? undefined : backend;
+			const server = agent && serverOf(state, agent);
+			if (!agent || !server) return undefined;
 			if (below === undefined) {
-				if (
-					!(hostId || profileId) ||
-					!projects.onSeveralComputers(agent.projectId)
-				) {
-					return undefined;
-				}
-			} else {
-				const manager = index.get(below);
-				// A manager no backend runs runs on this computer, as its
-				// sessions do.
-				const managerRunsOn =
-					(manager && agentManagerBackendProfileId(manager)) ?? "local";
-				if (!manager || !profileId || profileId === managerRunsOn) {
-					return undefined;
-				}
+				return projectIndexFor(state.projects).onSeveralComputers(
+					agent.projectId,
+				)
+					? server
+					: undefined;
 			}
-			return {
-				profileId,
-				location: serverName(state, agent),
-			};
+			const manager = index.get(below);
+			// A manager no backend runs runs on this computer, as its
+			// sessions do.
+			const managerRunsOn =
+				(manager && agentManagerBackendProfileId(manager)) ?? "local";
+			return manager && server.profileId && server.profileId !== managerRunsOn
+				? server
+				: undefined;
 		}),
 	);
-	const unreachable = useBackendCompatibilityStore(saidUnreachable(elsewhere?.profileId));
-	if (elsewhere === undefined) return undefined;
-	return unreachable
-		? t("agents.row.runsOnUnreachable", { location: elsewhere.location })
-		: t("agents.row.runsOn", { location: elsewhere.location });
+	const unreachable = useBackendCompatibilityStore(
+		saidUnreachable(elsewhere?.profileId),
+	);
+	return elsewhere && runsOnWords(elsewhere.location, unreachable);
+}
+
+/** The same words for each of `agentIds` that a server runs, in their order,
+ * and nothing for one on this computer. For a list whose lines are not agent
+ * rows under their manager, so a line that says nothing always means this
+ * computer: a Work conversation's Team tab lists jobs (#3557). */
+export function useAgentsOnServers(
+	agentIds: readonly string[],
+): readonly (string | undefined)[] {
+	const serversOf = (state: ReturnType<typeof useStore.getState>) => {
+		const index = agentIndexOf(state.agents);
+		return agentIds.map((id) => {
+			const agent = index.get(id);
+			return agent && serverOf(state, agent);
+		});
+	};
+	// A flat list from each store, which compares a selection item by item.
+	const locations = useStore(
+		useShallow((state) => serversOf(state).map((server) => server?.location)),
+	);
+	const profileIds = useStore(
+		useShallow((state) => serversOf(state).map((server) => server?.profileId)),
+	);
+	const unreachable = useBackendCompatibilityStore(
+		useShallow((state) => profileIds.map((id) => saidUnreachable(id)(state))),
+	);
+	return useMemo(
+		() =>
+			locations.map((location, index) =>
+				location === undefined
+					? undefined
+					: runsOnWords(location, unreachable[index]),
+			),
+		[locations, unreachable],
+	);
+}
+
+/** What an agent's backend recovery last reported for it, as
+ * `agentRecoveryNote` reads it. The held account's name is the reader's to
+ * add. */
+export function useAgentRecovery(
+	agentId: string,
+): Omit<AgentRecoveryNote, "heldAccount"> {
+	const continuesAtMs = useAgentAttention(
+		(state) => state.recoveryWaits[agentId],
+	);
+	const heldReason = useAgentAttention((state) => state.recoveryHeld[agentId]);
+	const limitResetsAtMs = useAgentAttention(
+		(state) => state.recoveryLimits[agentId],
+	);
+	const switchingAccount = useAgentAttention(
+		(state) => state.switchingAccount[agentId],
+	);
+	return { continuesAtMs, heldReason, limitResetsAtMs, switchingAccount };
 }
 
 export function useAgentRowFacts(
@@ -193,17 +280,9 @@ export function useAgentRowFacts(
 		(state) => state.sessionAgentRuntimeState[sessionId],
 	);
 	const promptActivity = useStore((state) => state.sessionActivity[sessionId]);
-	const continuesAtMs = useAgentAttention(
-		(state) => state.recoveryWaits[agentId],
-	);
-	const heldReason = useAgentAttention((state) => state.recoveryHeld[agentId]);
-	const limitResetsAtMs = useAgentAttention(
-		(state) => state.recoveryLimits[agentId],
-	);
+	const { continuesAtMs, heldReason, limitResetsAtMs, switchingAccount } =
+		useAgentRecovery(agentId);
 	const heldAccount = useAgentAccountName(agent);
-	const switchingAccount = useAgentAttention(
-		(state) => state.switchingAccount[agentId],
-	);
 	const projectName = useAgentProjectName(agentId);
 	const title = useStore((state) =>
 		agent ? agentTitle(agent, state) : undefined,
