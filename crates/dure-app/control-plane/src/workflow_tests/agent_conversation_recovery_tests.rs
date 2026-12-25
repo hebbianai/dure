@@ -1686,6 +1686,41 @@ async fn provider_takes_a_message(
         .unwrap();
 }
 
+/// A second message joins the turn [`provider_takes_a_message`] began, and
+/// the provider acknowledges it.
+async fn provider_takes_a_steered_message(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+) {
+    let steer = dure_app::AgentStartTurnIntentV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: binding.interaction_session_id.clone(),
+        runtime: binding.runtime.clone(),
+        turn_id: dure_app::AgentTurnIdV1::new("turn-taken").unwrap(),
+        client_message_id: dure_app::AgentClientMessageIdV1::new("message-steered").unwrap(),
+        input: "and is the build green?".into(),
+        requested_at_ms: binding.updated_at_ms + 2,
+    };
+    state
+        .store
+        .record_agent_steer_intent(&steer, Some(dure_app::AgentInputOriginV1::Person))
+        .await
+        .unwrap();
+    state
+        .store
+        .complete_agent_turn_effect(&dure_app::AgentCompleteTurnEffectV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: steer.interaction_session_id,
+            runtime: steer.runtime,
+            client_message_id: steer.client_message_id,
+            state: dure_app::AgentTurnEffectStateV1::Accepted,
+            provider_receipt: Some(json!({ "accepted": true })),
+            updated_at_ms: binding.updated_at_ms + 2,
+        })
+        .await
+        .unwrap();
+}
+
 /// The provider's host records `body` as the next event of `binding`'s
 /// runtime.
 async fn host_records(
@@ -1853,6 +1888,44 @@ async fn a_message_given_again_runs_before_input_that_was_queued_behind_it() {
         behind.unwrap(),
         crate::agent_conversation_api::InputState::Queued,
         "the input queued behind the message waits for its own turn"
+    );
+}
+
+/// A second message came while the provider stood frozen in the turn the
+/// person's message began, and joined that turn. Killed, the provider had
+/// read neither, and the conversation showed both as sent (#3633). The
+/// replacement queues both again in the order they were sent: the relaunched
+/// provider is given the first, and the second waits behind it for a
+/// provider that takes none in the middle of a turn.
+#[tokio::test]
+async fn a_message_steered_into_a_turn_its_provider_never_read_is_given_again_behind_the_first() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    let heard = || runtime.commands.inputs.lock().unwrap().clone();
+
+    provider_takes_a_message(&state, &binding, true).await;
+    provider_takes_a_steered_message(&state, &binding).await;
+    provider_is_killed_and_resumed(&state, &binding, "provider-killed").await;
+
+    let given = eventually(async || !heard().is_empty()).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let first = heard();
+    let behind = state
+        .agent_conversations
+        .input_state(
+            &binding.interaction_session_id,
+            &dure_app::AgentClientMessageIdV1::new("message-steered-queued").unwrap(),
+        )
+        .await;
+    for task in loops {
+        task.abort();
+    }
+
+    given.expect("nothing reached the relaunched provider");
+    assert_eq!(first, ["what is left to do?"]);
+    assert_eq!(
+        behind.unwrap(),
+        crate::agent_conversation_api::InputState::Queued,
+        "the second message waits behind the first"
     );
 }
 

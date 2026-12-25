@@ -1263,6 +1263,107 @@ fn a_message_queued_again_crosses_once() {
     }
 }
 
+/// A second message had joined the turn before its provider ended unread,
+/// and both wait again (#3633): each crosses once, where it waits and then
+/// where it runs. A steered message whose copy left the queue unsent shows
+/// nowhere else, and crosses where it was written.
+#[test]
+fn messages_of_one_cut_turn_queued_again_cross_once() {
+    let chat_binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
+    let life =
+        |state: &str, detail: Value| json!({"type": "lifecycle", "state": state, "detail": detail});
+    let copy = |sequence, id: &str, state: &str| {
+        of_prompt(
+            sequence,
+            id,
+            json!({"type": "queued_input", "state": state}),
+        )
+    };
+    let (first, second) = ("message-a-queued", "message-b-queued");
+    let cut = vec![
+        of_prompt(2, "message-a", life("turn_started", Value::Null)),
+        of_prompt(3, "message-a", said("user", "Fix the build")),
+        of_prompt(4, "message-b", said("user", "And the lint")),
+        row(
+            5,
+            life(
+                "session_exited",
+                json!(r#"{"code":null,"signal":"SIGKILL"}"#),
+            ),
+        ),
+        of_prompt(
+            6,
+            "message-a",
+            life("turn_failed", json!("runtime_replaced")),
+        ),
+        copy(7, first, "queued"),
+        copy(8, second, "queued"),
+    ];
+    // A page of the cut turn and `more`, with `waiting` in the queue.
+    let crossed = |more: Vec<Value>, waiting: &[&str]| {
+        let mut read = page(false);
+        read["page"]["rows"] = Value::Array([cut.clone(), more].concat());
+        read["page"]["liveText"] = json!([]);
+        read["page"]["queuedInputs"]["inputs"] = waiting
+            .iter()
+            .zip(7..)
+            .map(|(id, sequence)| json!({"clientMessageId": id, "sequence": sequence, "preview": "…"}))
+            .collect();
+        let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
+            panic!("a page")
+        };
+        project(&chat_binding, *page, &BTreeSet::new()).items
+    };
+    let ended = AgentChatItem::Status {
+        sequence: 5,
+        state: AgentChatStatus::SessionExited,
+        reason: None,
+        client_message_id: None,
+    };
+    let message = |sequence, id: &str, text: &str| AgentChatItem::Message {
+        sequence,
+        role: AgentChatRole::User,
+        text: text.to_string(),
+        truncated: false,
+        held: false,
+        client_message_id: Some(id.to_string()),
+        notice: None,
+    };
+
+    // Both wait.
+    assert_eq!(
+        crossed(Vec::new(), &[first, second]),
+        std::slice::from_ref(&ended)
+    );
+
+    // A turn took the first, and the second joined it.
+    let taken = crossed(
+        vec![
+            copy(9, first, "dispatched"),
+            of_prompt(10, first, life("turn_started", Value::Null)),
+            of_prompt(11, first, said("user", "Fix the build")),
+            copy(12, second, "dispatched"),
+            of_prompt(13, second, said("user", "And the lint")),
+            of_prompt(14, first, life("turn_completed", Value::Null)),
+        ],
+        &[],
+    );
+    assert_eq!(
+        taken,
+        [
+            ended.clone(),
+            message(11, first, "Fix the build"),
+            message(13, second, "And the lint"),
+        ]
+    );
+
+    // The person took the second back out of the queue.
+    assert_eq!(
+        crossed(vec![copy(9, second, "canceled")], &[first]),
+        [message(4, "message-b", "And the lint"), ended]
+    );
+}
+
 /// Where Dure could not tell whether the agent had begun on a cut turn's
 /// message, the copy is Dure's notice of the cut with the message inside it
 /// (#3633). The notice's words are the agent's: the turn that runs the copy

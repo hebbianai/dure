@@ -501,6 +501,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.toolState.failed": "échoué",
 	"agents.chat.toolState.running": "en cours",
 	"agents.chat.messageQueuedAgain": "Son fournisseur s’est terminé avant de répondre au message ci-dessous, donc Dure l’a remis en file d’attente.",
+	"agents.chat.messagesQueuedAgain": "Son fournisseur s’est terminé avant de répondre aux messages ci-dessous, donc Dure les a remis en file d’attente.",
 	"agents.account.add": "Ajouter un compte…",
 	"agents.account.cancelScheduledSwitch": "Annuler le changement planifié",
 	"agents.account.copyLocalToHost": "Copier le compte local vers cet hôte",

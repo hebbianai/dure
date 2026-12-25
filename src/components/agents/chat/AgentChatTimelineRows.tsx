@@ -341,7 +341,13 @@ function TimelineRow({
 			// or runs, below this row.
 			if (projected.queuedAgain) {
 				return (
-					<CenteredNotice>{t("agents.chat.messageQueuedAgain")}</CenteredNotice>
+					<CenteredNotice>
+						{t(
+							projected.queuedAgain > 1
+								? "agents.chat.messagesQueuedAgain"
+								: "agents.chat.messageQueuedAgain",
+						)}
+					</CenteredNotice>
 				);
 			}
 			const lifecycle = presentLifecycleRow(body.state, body.detail);

@@ -5,14 +5,15 @@
 //! (`onlyItsMessage` in `src/lib/agents/chat/agentChatProjection.ts`, held
 //! with this one to `testdata/failed-turn-resend-v1.json`) and an answer the
 //! failure cut off (`src/lib/agents/chat/failedTurnResend.ts`). The store
-//! gives a message again by this rule too, when it replaces a runtime whose
-//! provider ended in the turn ([`cut_turn_left_its_message_unread`]).
+//! gives messages again by what a turn held too, when it replaces a runtime
+//! whose provider ended in the turn ([`cut_turn_unread_messages`]).
 
 use super::{
     AGENT_PROVIDER_ERROR_CODE_V1, AgentConversationSummaryV1, AgentTimelineItemBodyV1,
     AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1, AgentTimelineLiveTextV1,
     AgentTimelineMessageRoleV1, AgentTimelineRowV1,
 };
+use crate::AgentClientMessageIdV1;
 
 /// Whether `rows` show the whole turn that failed at `failure`, and it holds
 /// only the person's message that opened it. Sending that message again would
@@ -37,9 +38,6 @@ pub fn failed_turn_holds_only_its_message(
     let prompt = rows[end].item.client_message_id.as_ref();
     let mut message = false;
     for row in rows[..end].iter().rev() {
-        if AgentConversationSummaryV1::read(&row.item.body).is_some() {
-            return false;
-        }
         match &row.item.body {
             // The store writes the start before the message. One a runtime
             // repeats after it does not open the turn.
@@ -47,70 +45,98 @@ pub fn failed_turn_holds_only_its_message(
                 state: AgentTimelineLifecycleStateV1::TurnStarted,
                 ..
             } if message => return true,
-            AgentTimelineItemBodyV1::Lifecycle {
-                state:
-                    AgentTimelineLifecycleStateV1::TurnCompleted
-                    | AgentTimelineLifecycleStateV1::TurnFailed
-                    | AgentTimelineLifecycleStateV1::TurnCanceled,
-                ..
-            } => return false,
-            AgentTimelineItemBodyV1::Lifecycle { .. }
-            | AgentTimelineItemBodyV1::QueuedInput { .. }
-            | AgentTimelineItemBodyV1::ProviderEvidence { .. } => {}
-            AgentTimelineItemBodyV1::Error { code, .. }
-                if code == AGENT_PROVIDER_ERROR_CODE_V1
-                    && prompt.is_some()
-                    && row.item.client_message_id.as_ref() == prompt => {}
             AgentTimelineItemBodyV1::Message {
                 role: AgentTimelineMessageRoleV1::User,
                 ..
             } if !message => message = true,
+            _ if no_work(row, prompt) => {}
             _ => return false,
         }
     }
     false
 }
 
-/// Whether the turn its runtime's replacement cut at `failure` left the
-/// message that began it unread (#3633): `rows` hold the exit status of its
-/// provider's process in that turn, and nothing else but the message
-/// ([`failed_turn_holds_only_its_message`]).
+/// Whether `row` is none of a turn's work: a state of the session, the turn
+/// or the queue, what a provider's host recorded of the provider, or what the
+/// provider said about the failure of the turn `prompt` began. The end of a
+/// turn is none of these, and neither is a compaction's summary.
+fn no_work(row: &AgentTimelineRowV1, prompt: Option<&AgentClientMessageIdV1>) -> bool {
+    match &row.item.body {
+        AgentTimelineItemBodyV1::Lifecycle {
+            state:
+                AgentTimelineLifecycleStateV1::TurnCompleted
+                | AgentTimelineLifecycleStateV1::TurnFailed
+                | AgentTimelineLifecycleStateV1::TurnCanceled,
+            ..
+        } => false,
+        AgentTimelineItemBodyV1::Lifecycle { .. } | AgentTimelineItemBodyV1::QueuedInput { .. } => {
+            true
+        }
+        body @ AgentTimelineItemBodyV1::ProviderEvidence { .. } => {
+            AgentConversationSummaryV1::read(body).is_none()
+        }
+        AgentTimelineItemBodyV1::Error { code, .. } => {
+            code == AGENT_PROVIDER_ERROR_CODE_V1
+                && prompt.is_some()
+                && row.item.client_message_id.as_ref() == prompt
+        }
+        _ => false,
+    }
+}
+
+/// The messages that the turn its runtime's replacement cut at `failure`
+/// left unread (#3633), oldest first: the one that began it and those steered
+/// into it since. `rows` hold the exit status of its provider's process in
+/// that turn, and nothing else but those messages. Empty for any other turn.
 ///
 /// The provider's host tells the exit of the provider's process after what
-/// it read of the provider's output, so the provider did nothing with the
+/// it read of the provider's output, so the provider did nothing with a
 /// message that Dure could read, and one that froze before it ended never
 /// read it. A provider Dure lost or stopped has no exit status, and may have
 /// worked unread.
 #[must_use]
-pub fn cut_turn_left_its_message_unread(
-    rows: &[AgentTimelineRowV1],
+pub fn cut_turn_unread_messages<'a>(
+    rows: &'a [AgentTimelineRowV1],
     failure: &AgentTimelineItemIdV1,
-) -> bool {
-    let Some(end) = rows.iter().position(|row| &row.item.item_id == failure) else {
-        return false;
-    };
-    let ended = rows[..end]
-        .iter()
-        .rev()
-        .take_while(|row| {
-            !matches!(
+) -> Vec<&'a AgentClientMessageIdV1> {
+    unread_messages(rows, failure).unwrap_or_default()
+}
+
+fn unread_messages<'a>(
+    rows: &'a [AgentTimelineRowV1],
+    failure: &AgentTimelineItemIdV1,
+) -> Option<Vec<&'a AgentClientMessageIdV1>> {
+    let end = rows.iter().position(|row| &row.item.item_id == failure)?;
+    let prompt = rows[end].item.client_message_id.as_ref()?;
+    // The store writes a turn's start before its message, under that
+    // message's ID. A start its runtime repeats comes after it.
+    let start = rows[..end].iter().position(|row| {
+        row.item.client_message_id.as_ref() == Some(prompt)
+            && matches!(
                 row.item.body,
                 AgentTimelineItemBodyV1::Lifecycle {
                     state: AgentTimelineLifecycleStateV1::TurnStarted,
                     ..
                 }
             )
-        })
-        .any(|row| {
-            matches!(
-                &row.item.body,
-                AgentTimelineItemBodyV1::Lifecycle {
-                    state: AgentTimelineLifecycleStateV1::SessionExited,
-                    detail,
-                } if process_exit(detail.as_deref())
-            )
-        });
-    ended && failed_turn_holds_only_its_message(rows, &[], failure)
+    })?;
+    let mut ended = false;
+    let mut messages = Vec::new();
+    for row in &rows[start + 1..end] {
+        match &row.item.body {
+            AgentTimelineItemBodyV1::Message {
+                role: AgentTimelineMessageRoleV1::User,
+                ..
+            } => messages.push(row.item.client_message_id.as_ref()?),
+            AgentTimelineItemBodyV1::Lifecycle {
+                state: AgentTimelineLifecycleStateV1::SessionExited,
+                detail,
+            } if process_exit(detail.as_deref()) => ended = true,
+            _ if no_work(row, Some(prompt)) => {}
+            _ => return None,
+        }
+    }
+    (ended && messages.first() == Some(&prompt)).then_some(messages)
 }
 
 /// Whether `detail`, a `SessionExited` row's, is the exit status of the
@@ -130,8 +156,8 @@ fn process_exit(detail: Option<&str>) -> bool {
 mod tests {
     use super::*;
     use crate::{
-        AgentClientMessageIdV1, AgentTimelineCursorV1, AgentTimelineEpochV1,
-        AgentTimelineItemDraftV1, AgentTimelineToolStateV1, AgentTurnIdV1,
+        AgentTimelineCursorV1, AgentTimelineEpochV1, AgentTimelineItemDraftV1,
+        AgentTimelineToolStateV1, AgentTurnIdV1,
     };
     use serde::Deserialize;
     use serde_json::json;
@@ -228,9 +254,23 @@ mod tests {
             .collect()
     }
 
-    fn unread(rows: &[AgentTimelineRowV1]) -> bool {
+    /// The messages the cut turn `rows` end in left unread.
+    fn unread(rows: &[AgentTimelineRowV1]) -> Vec<&str> {
         let cut = &rows.last().expect("the cut").item.item_id;
-        cut_turn_left_its_message_unread(rows, cut)
+        cut_turn_unread_messages(rows, cut)
+            .into_iter()
+            .map(AgentClientMessageIdV1::as_str)
+            .collect()
+    }
+
+    /// `rows` with the row at `index` as the message `id` names.
+    fn steered(
+        mut rows: Vec<AgentTimelineRowV1>,
+        index: usize,
+        id: &str,
+    ) -> Vec<AgentTimelineRowV1> {
+        rows[index].item.client_message_id = Some(AgentClientMessageIdV1::new(id).unwrap());
+        rows
     }
 
     #[test]
@@ -245,7 +285,7 @@ mod tests {
             },
             provider_ended(),
         ]);
-        assert!(unread(&rows));
+        assert_eq!(unread(&rows), ["message-1"]);
         // Input queued behind it while its provider was gone is Dure's too.
         let rows = cut_turn(vec![
             provider_ended(),
@@ -253,20 +293,56 @@ mod tests {
                 state: crate::AgentQueuedTurnStateV1::Queued,
             },
         ]);
-        assert!(unread(&rows));
+        assert_eq!(unread(&rows), ["message-1"]);
         // A process that ended by itself has a code in place of a signal.
         let rows = cut_turn(vec![lifecycle(
             AgentTimelineLifecycleStateV1::SessionExited,
             Some(r#"{"code":1,"signal":null}"#),
         )]);
-        assert!(unread(&rows));
+        assert_eq!(unread(&rows), ["message-1"]);
+    }
+
+    #[test]
+    fn messages_steered_into_the_turn_are_unread_with_the_one_that_began_it() {
+        // Two more messages came while the provider was frozen (#3633).
+        let rows = cut_turn(vec![
+            person("also run clippy"),
+            person("and the docs"),
+            provider_ended(),
+        ]);
+        let rows = steered(steered(rows, 2, "message-2"), 3, "message-3");
+        assert_eq!(unread(&rows), ["message-1", "message-2", "message-3"]);
+        // A start its runtime wrote again between them is the same turn's.
+        let rows = cut_turn(vec![
+            lifecycle(AgentTimelineLifecycleStateV1::TurnStarted, None),
+            person("also run clippy"),
+            provider_ended(),
+        ]);
+        assert_eq!(
+            unread(&steered(rows, 3, "message-2")),
+            ["message-1", "message-2"]
+        );
+        // What the provider did between them is work, and so is a message
+        // that has no ID to wait again under: nothing of the turn is unread.
+        let rows = cut_turn(vec![
+            AgentTimelineItemBodyV1::Message {
+                role: AgentTimelineMessageRoleV1::Assistant,
+                markdown: "On it.".into(),
+            },
+            person("also run clippy"),
+            provider_ended(),
+        ]);
+        assert!(unread(&steered(rows, 3, "message-2")).is_empty());
+        let mut rows = cut_turn(vec![person("also run clippy"), provider_ended()]);
+        rows[2].item.client_message_id = None;
+        assert!(unread(&rows).is_empty());
     }
 
     #[test]
     fn a_message_is_not_unread_unless_its_providers_process_ended_with_nothing_done() {
         // A provider Dure lost, or stopped after it refused to attach, may
         // have worked where Dure could not read it.
-        assert!(!unread(&cut_turn(Vec::new())));
+        assert!(unread(&cut_turn(Vec::new())).is_empty());
         // So may one whose session Dure ended itself: it could not follow
         // the provider's output, lost its relay, could not start it, or
         // closed it as planned.
@@ -282,7 +358,7 @@ mod tests {
                 AgentTimelineLifecycleStateV1::SessionExited,
                 detail,
             )]);
-            assert!(!unread(&rows), "{detail:?}");
+            assert!(unread(&rows).is_empty(), "{detail:?}");
         }
 
         for more in [
@@ -307,12 +383,10 @@ mod tests {
             AgentTimelineItemBodyV1::Plan {
                 value: json!({ "steps": [] }),
             },
-            // A second message, steered into the turn.
-            person("also run clippy"),
         ] {
             let held = format!("{more:?}");
             let rows = cut_turn(vec![more, provider_ended()]);
-            assert!(!unread(&rows), "{held}");
+            assert!(unread(&rows).is_empty(), "{held}");
         }
 
         // The exit of an earlier turn's provider is not this turn's.
@@ -334,13 +408,13 @@ mod tests {
                 },
             },
         );
-        assert!(!unread(&rows));
+        assert!(unread(&rows).is_empty());
         // Its start is past the rows read, or the cut is not among them.
         let rows = cut_turn(vec![provider_ended()]);
-        assert!(!unread(&rows[1..]));
-        assert!(!cut_turn_left_its_message_unread(
-            &rows[..rows.len() - 1],
-            &rows.last().unwrap().item.item_id
-        ));
+        assert!(unread(&rows[1..]).is_empty());
+        assert!(
+            cut_turn_unread_messages(&rows[..rows.len() - 1], &rows.last().unwrap().item.item_id)
+                .is_empty()
+        );
     }
 }

@@ -2,10 +2,11 @@
 //!
 //! Dure queues input again under a second ID
 //! ([`crate::refused_steer_queue_id`]): a notice whose steer its provider
-//! refused, and a message whose provider ended before reading it (#3633).
-//! The journal keeps the first row as well. The desktop chat reads the same
-//! rule (`showInputOnce` in `src/lib/agents/chat/showInputOnce.ts`), held with
-//! this one to `testdata/input-shown-once-v1.json`.
+//! refused, and a message whose provider ended before reading it (#3633),
+//! with those steered into its turn. The journal keeps the first row as
+//! well. The desktop chat reads the same rule (`showInputOnce` in
+//! `src/lib/agents/chat/showInputOnce.ts`), held with this one to
+//! `testdata/input-shown-once-v1.json`.
 //!
 //! Where Dure could not tell whether the agent had begun on a cut turn's
 //! message, the copy is Dure's notice of the cut with the message inside it
@@ -27,11 +28,14 @@ use crate::{
 pub struct InputShownOnce {
     /// First IDs of all input that waits, or waited, again.
     copies: BTreeSet<String>,
-    /// Of those, the messages of the turns of [`Self::queued_again`].
+    /// Of those, the messages of turns their runtime's replacement cut, the
+    /// one that began each and those steered into it, whose copy, queued
+    /// since, still waits or a turn took it.
     given: BTreeSet<String>,
     /// The failure rows of the turns their runtime's replacement cut, whose
     /// message Dure queued again since, where that copy still waits or a turn
-    /// took it. The desktop draws each as one line that says so.
+    /// took it: the message that began the turn. The desktop draws each as
+    /// one line that says so.
     ///
     /// A copy queued before the failure is an older backend's retry, which no
     /// reader gives, and one that left the queue unsent shows nowhere else:
@@ -41,8 +45,9 @@ pub struct InputShownOnce {
 
 impl InputShownOnce {
     /// Whether `row` shows what a later row or the queue shows: a notice whose
-    /// steer was refused, and the start and the message of a turn of
-    /// [`Self::queued_again`]. So does the row by which a provider that
+    /// steer was refused, the start and the message of a turn of
+    /// [`Self::queued_again`], and a message steered into a cut turn that
+    /// Dure queued again with it. So does the row by which a provider that
     /// came back says again that the turn ended, as stopped: nobody stopped
     /// it, and its failure row already says what became of it.
     #[must_use]
@@ -83,8 +88,13 @@ pub fn input_shown_once<'a>(
     queued: impl IntoIterator<Item = &'a AgentClientMessageIdV1>,
 ) -> InputShownOnce {
     let mut copies = BTreeSet::new();
-    // The failure row of each turn its runtime's replacement cut, by message.
+    // The failure row of each turn its runtime's replacement cut, by the
+    // message that began it and by each steered into it.
     let mut failed = BTreeMap::new();
+    // Those failure rows, with the message that began the turn.
+    let mut began = BTreeMap::new();
+    // The messages of each turn so far.
+    let mut messages: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     // Of those messages, the ones whose copy, queued since, still waits or
     // ran, as its newest queue row says.
     let mut given = BTreeSet::new();
@@ -101,7 +111,24 @@ pub fn input_shown_once<'a>(
                 Some(AgentTurnFailureReasonV1::RuntimeReplaced)
             ) =>
             {
+                began.insert(&row.item.item_id, id.as_str());
                 failed.insert(id.as_str(), &row.item.item_id);
+                let turn = row.item.turn_id.as_ref();
+                for message in turn
+                    .and_then(|turn| messages.get(turn.as_str()))
+                    .into_iter()
+                    .flatten()
+                {
+                    failed.insert(*message, &row.item.item_id);
+                }
+            }
+            AgentTimelineItemBodyV1::Message {
+                role: AgentTimelineMessageRoleV1::User,
+                ..
+            } => {
+                if let Some(turn) = row.item.turn_id.as_ref() {
+                    messages.entry(turn.as_str()).or_default().push(id.as_str());
+                }
             }
             AgentTimelineItemBodyV1::QueuedInput { state } => {
                 let Some(first) = refused_steer_original_id(id.as_str()) else {
@@ -131,9 +158,15 @@ pub fn input_shown_once<'a>(
         }
     }
     InputShownOnce {
+        // A turn is one line only where the message that began it is given.
         queued_again: given
             .iter()
             .filter_map(|message| failed.get(message.as_str()))
+            .filter(|failure| {
+                began
+                    .get(*failure)
+                    .is_some_and(|message| given.contains(*message))
+            })
             .map(|failure| (*failure).clone())
             .collect(),
         copies,

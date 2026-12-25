@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "about": "Which rows a conversation leaves out so that input its journal holds under two IDs shows once (#3633), and which failed turns that makes one line. Read by dure-app's input_shown_once, by which the phone hub leaves those rows out, and by the desktop chat's showInputOnce. Each case lists a page's rows, the IDs of the input that waits in its queue, the rows left out in their order, and the failure rows of the turns whose message was queued again, sorted. Where a copy is Dure's notice of the cut with the message inside it, asWritten gives what that row says to a person: the message alone, for the notice's words are the agent's. dure-app's without_cut_notice and withoutCutNotice in cli/lib/contracts/prompt-attachments.mjs read it, and every other message of a person says what its row holds.",
+  "about": "Which rows a conversation leaves out so that input its journal holds under two IDs shows once (#3633), and which failed turns that makes one line. Read by dure-app's input_shown_once, by which the phone hub leaves those rows out, and by the desktop chat's showInputOnce. Each case lists a page's rows, the IDs of the input that waits in its queue, the rows left out in their order, and the failure rows of the turns whose message was queued again, sorted. A message steered into a cut turn is left out where its own copy was queued again, and that turn is one line only where the message that began it was. Where a copy is Dure's notice of the cut with the message inside it, asWritten gives what that row says to a person: the message alone, for the notice's words are the agent's. dure-app's without_cut_notice and withoutCutNotice in cli/lib/contracts/prompt-attachments.mjs read it, and every other message of a person says what its row holds.",
   "cases": [
     {
       "case": "the copy waits, as its queue row says",
@@ -190,6 +190,62 @@
       ],
       "queued": [],
       "leftOut": [],
+      "queuedAgain": []
+    },
+    {
+      "case": "two messages of one cut turn were queued again",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_ready","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"What is the capital of France?"},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"m2","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"And of Italy?"},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_exited","detail":"{\"code\":null,\"signal\":\"SIGKILL\"}"},"createdAtMs":5}},
+        {"cursor":{"epoch":"timeline-1","sequence":6},"item":{"itemId":"item-6","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"runtime_replaced"},"createdAtMs":6}},
+        {"cursor":{"epoch":"timeline-1","sequence":7},"item":{"itemId":"item-7","turnId":null,"clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"queued_input","state":"queued"},"createdAtMs":7}},
+        {"cursor":{"epoch":"timeline-1","sequence":8},"item":{"itemId":"item-8","turnId":null,"clientMessageId":"m2-queued","providerMessageId":null,"body":{"type":"queued_input","state":"queued"},"createdAtMs":8}},
+        {"cursor":{"epoch":"timeline-1","sequence":9},"item":{"itemId":"item-9","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_ready","detail":null},"createdAtMs":9}},
+        {"cursor":{"epoch":"timeline-1","sequence":10},"item":{"itemId":"item-10","turnId":null,"clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"queued_input","state":"dispatched"},"createdAtMs":10}},
+        {"cursor":{"epoch":"timeline-1","sequence":11},"item":{"itemId":"item-11","turnId":"turn-2","clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":11}},
+        {"cursor":{"epoch":"timeline-1","sequence":12},"item":{"itemId":"item-12","turnId":"turn-2","clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"What is the capital of France?"},"createdAtMs":12}},
+        {"cursor":{"epoch":"timeline-1","sequence":13},"item":{"itemId":"item-13","turnId":null,"clientMessageId":"m2-queued","providerMessageId":null,"body":{"type":"queued_input","state":"dispatched"},"createdAtMs":13}},
+        {"cursor":{"epoch":"timeline-1","sequence":14},"item":{"itemId":"item-14","turnId":"turn-2","clientMessageId":"m2-queued","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"And of Italy?"},"createdAtMs":14}},
+        {"cursor":{"epoch":"timeline-1","sequence":15},"item":{"itemId":"item-15","turnId":"turn-2","clientMessageId":null,"providerMessageId":null,"body":{"type":"message","role":"assistant","markdown":"Paris, and Rome."},"createdAtMs":15}},
+        {"cursor":{"epoch":"timeline-1","sequence":16},"item":{"itemId":"item-16","turnId":"turn-2","clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_completed","detail":null},"createdAtMs":16}}
+      ],
+      "queued": [],
+      "leftOut": ["item-2","item-3","item-4"],
+      "queuedAgain": ["item-6"]
+    },
+    {
+      "case": "of two messages of a cut turn, the steered one's copy left the queue unsent",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_ready","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"What is the capital of France?"},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"m2","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"And of Italy?"},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_exited","detail":"{\"code\":null,\"signal\":\"SIGKILL\"}"},"createdAtMs":5}},
+        {"cursor":{"epoch":"timeline-1","sequence":6},"item":{"itemId":"item-6","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"runtime_replaced"},"createdAtMs":6}},
+        {"cursor":{"epoch":"timeline-1","sequence":7},"item":{"itemId":"item-7","turnId":null,"clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"queued_input","state":"queued"},"createdAtMs":7}},
+        {"cursor":{"epoch":"timeline-1","sequence":8},"item":{"itemId":"item-8","turnId":null,"clientMessageId":"m2-queued","providerMessageId":null,"body":{"type":"queued_input","state":"queued"},"createdAtMs":8}},
+        {"cursor":{"epoch":"timeline-1","sequence":9},"item":{"itemId":"item-9","turnId":null,"clientMessageId":"m2-queued","providerMessageId":null,"body":{"type":"queued_input","state":"canceled"},"createdAtMs":9}}
+      ],
+      "queued": ["m1-queued"],
+      "leftOut": ["item-2","item-3"],
+      "queuedAgain": ["item-6"]
+    },
+    {
+      "case": "of two messages of a cut turn, only the steered one was queued again",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_ready","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"What is the capital of France?"},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"m2","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"And of Italy?"},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_exited","detail":"{\"code\":null,\"signal\":\"SIGKILL\"}"},"createdAtMs":5}},
+        {"cursor":{"epoch":"timeline-1","sequence":6},"item":{"itemId":"item-6","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"runtime_replaced"},"createdAtMs":6}},
+        {"cursor":{"epoch":"timeline-1","sequence":7},"item":{"itemId":"item-7","turnId":null,"clientMessageId":"m2-queued","providerMessageId":null,"body":{"type":"queued_input","state":"queued"},"createdAtMs":7}}
+      ],
+      "queued": ["m2-queued"],
+      "leftOut": ["item-4"],
       "queuedAgain": []
     },
     {

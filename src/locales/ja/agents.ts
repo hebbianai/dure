@@ -502,6 +502,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.toolState.failed": "失敗",
 	"agents.chat.toolState.running": "実行中",
 	"agents.chat.messageQueuedAgain": "プロバイダーが下のメッセージに応答する前に終了したため、Dure がもう一度キューに入れました。",
+	"agents.chat.messagesQueuedAgain": "プロバイダーが下の複数のメッセージに応答する前に終了したため、Dure がもう一度キューに入れました。",
 	"agents.account.add": "アカウントを追加…",
 	"agents.account.cancelScheduledSwitch": "切り替え予約をキャンセル",
 	"agents.account.copyLocalToHost": "ローカルアカウントをこのホストにコピー",

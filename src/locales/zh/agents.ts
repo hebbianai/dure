@@ -502,6 +502,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.toolState.failed": "失败",
 	"agents.chat.toolState.running": "运行中",
 	"agents.chat.messageQueuedAgain": "其提供方在回复下方消息前已结束，因此 Dure 已将该消息重新排队。",
+	"agents.chat.messagesQueuedAgain": "其提供方在回复下方多条消息前已结束，因此 Dure 已将这些消息重新排队。",
 	"agents.account.add": "添加账户…",
 	"agents.account.cancelScheduledSwitch": "取消预约的切换",
 	"agents.account.copyLocalToHost": "将本地账户复制到此主机",
