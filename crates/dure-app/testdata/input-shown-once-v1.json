@@ -1,0 +1,163 @@
+{
+  "schemaVersion": 1,
+  "about": "Which rows a conversation leaves out so that input its journal holds under two IDs shows once (#3633), and which failed turns that makes one line. Read by dure-app's input_shown_once, by which the phone hub leaves those rows out, and by the desktop chat's showInputOnce. Each case lists a page's rows, the IDs of the input that waits in its queue, the rows left out, and the failure rows of the turns whose message was queued again.",
+  "cases": [
+    {
+      "case": "the copy waits, as its queue row says",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_ready","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"What is the capital of France?"},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.claude","kind":"prompt_submitted","value":{}},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_exited","detail":"{\"code\":null,\"signal\":\"SIGKILL\"}"},"createdAtMs":5}},
+        {"cursor":{"epoch":"timeline-1","sequence":6},"item":{"itemId":"item-6","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"runtime_replaced"},"createdAtMs":6}},
+        {"cursor":{"epoch":"timeline-1","sequence":7},"item":{"itemId":"item-7","turnId":null,"clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"queued_input","state":"queued"},"createdAtMs":7}}
+      ],
+      "queued": [],
+      "leftOut": ["item-2","item-3"],
+      "queuedAgain": ["item-6"]
+    },
+    {
+      "case": "the copy waits, as the queue alone says",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_ready","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"What is the capital of France?"},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.claude","kind":"prompt_submitted","value":{}},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_exited","detail":"{\"code\":null,\"signal\":\"SIGKILL\"}"},"createdAtMs":5}},
+        {"cursor":{"epoch":"timeline-1","sequence":6},"item":{"itemId":"item-6","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"runtime_replaced"},"createdAtMs":6}}
+      ],
+      "queued": ["m1-queued"],
+      "leftOut": ["item-2","item-3"],
+      "queuedAgain": ["item-6"]
+    },
+    {
+      "case": "a turn took the copy",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_ready","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"What is the capital of France?"},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.claude","kind":"prompt_submitted","value":{}},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_exited","detail":"{\"code\":null,\"signal\":\"SIGKILL\"}"},"createdAtMs":5}},
+        {"cursor":{"epoch":"timeline-1","sequence":6},"item":{"itemId":"item-6","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"runtime_replaced"},"createdAtMs":6}},
+        {"cursor":{"epoch":"timeline-1","sequence":7},"item":{"itemId":"item-7","turnId":null,"clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"queued_input","state":"queued"},"createdAtMs":7}},
+        {"cursor":{"epoch":"timeline-1","sequence":8},"item":{"itemId":"item-8","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_ready","detail":null},"createdAtMs":8}},
+        {"cursor":{"epoch":"timeline-1","sequence":9},"item":{"itemId":"item-9","turnId":null,"clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"queued_input","state":"dispatched"},"createdAtMs":9}},
+        {"cursor":{"epoch":"timeline-1","sequence":10},"item":{"itemId":"item-10","turnId":"turn-2","clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":10}},
+        {"cursor":{"epoch":"timeline-1","sequence":11},"item":{"itemId":"item-11","turnId":"turn-2","clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"What is the capital of France?"},"createdAtMs":11}},
+        {"cursor":{"epoch":"timeline-1","sequence":12},"item":{"itemId":"item-12","turnId":"turn-2","clientMessageId":null,"providerMessageId":null,"body":{"type":"message","role":"assistant","markdown":"Paris."},"createdAtMs":12}},
+        {"cursor":{"epoch":"timeline-1","sequence":13},"item":{"itemId":"item-13","turnId":"turn-2","clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_completed","detail":null},"createdAtMs":13}}
+      ],
+      "queued": [],
+      "leftOut": ["item-2","item-3"],
+      "queuedAgain": ["item-6"]
+    },
+    {
+      "case": "the page starts below the cut turn's message",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":6},"item":{"itemId":"item-6","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"runtime_replaced"},"createdAtMs":6}},
+        {"cursor":{"epoch":"timeline-1","sequence":7},"item":{"itemId":"item-7","turnId":null,"clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"queued_input","state":"queued"},"createdAtMs":7}},
+        {"cursor":{"epoch":"timeline-1","sequence":8},"item":{"itemId":"item-8","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_ready","detail":null},"createdAtMs":8}},
+        {"cursor":{"epoch":"timeline-1","sequence":9},"item":{"itemId":"item-9","turnId":null,"clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"queued_input","state":"dispatched"},"createdAtMs":9}},
+        {"cursor":{"epoch":"timeline-1","sequence":10},"item":{"itemId":"item-10","turnId":"turn-2","clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":10}},
+        {"cursor":{"epoch":"timeline-1","sequence":11},"item":{"itemId":"item-11","turnId":"turn-2","clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"What is the capital of France?"},"createdAtMs":11}},
+        {"cursor":{"epoch":"timeline-1","sequence":12},"item":{"itemId":"item-12","turnId":"turn-2","clientMessageId":null,"providerMessageId":null,"body":{"type":"message","role":"assistant","markdown":"Paris."},"createdAtMs":12}},
+        {"cursor":{"epoch":"timeline-1","sequence":13},"item":{"itemId":"item-13","turnId":"turn-2","clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_completed","detail":null},"createdAtMs":13}}
+      ],
+      "queued": [],
+      "leftOut": [],
+      "queuedAgain": ["item-6"]
+    },
+    {
+      "case": "the turn that ran the copy was cut too, and nothing queued that one again",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_ready","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"What is the capital of France?"},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.claude","kind":"prompt_submitted","value":{}},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_exited","detail":"{\"code\":null,\"signal\":\"SIGKILL\"}"},"createdAtMs":5}},
+        {"cursor":{"epoch":"timeline-1","sequence":6},"item":{"itemId":"item-6","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"runtime_replaced"},"createdAtMs":6}},
+        {"cursor":{"epoch":"timeline-1","sequence":7},"item":{"itemId":"item-7","turnId":null,"clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"queued_input","state":"queued"},"createdAtMs":7}},
+        {"cursor":{"epoch":"timeline-1","sequence":8},"item":{"itemId":"item-8","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_ready","detail":null},"createdAtMs":8}},
+        {"cursor":{"epoch":"timeline-1","sequence":9},"item":{"itemId":"item-9","turnId":null,"clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"queued_input","state":"dispatched"},"createdAtMs":9}},
+        {"cursor":{"epoch":"timeline-1","sequence":10},"item":{"itemId":"item-10","turnId":"turn-2","clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":10}},
+        {"cursor":{"epoch":"timeline-1","sequence":11},"item":{"itemId":"item-11","turnId":"turn-2","clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"What is the capital of France?"},"createdAtMs":11}},
+        {"cursor":{"epoch":"timeline-1","sequence":12},"item":{"itemId":"item-12","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_exited","detail":"{\"code\":null,\"signal\":\"SIGKILL\"}"},"createdAtMs":12}},
+        {"cursor":{"epoch":"timeline-1","sequence":13},"item":{"itemId":"item-13","turnId":"turn-2","clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"runtime_replaced"},"createdAtMs":13}}
+      ],
+      "queued": [],
+      "leftOut": ["item-2","item-3"],
+      "queuedAgain": ["item-6"]
+    },
+    {
+      "case": "its person took the copy back out of the queue",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_ready","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"What is the capital of France?"},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.claude","kind":"prompt_submitted","value":{}},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_exited","detail":"{\"code\":null,\"signal\":\"SIGKILL\"}"},"createdAtMs":5}},
+        {"cursor":{"epoch":"timeline-1","sequence":6},"item":{"itemId":"item-6","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"runtime_replaced"},"createdAtMs":6}},
+        {"cursor":{"epoch":"timeline-1","sequence":7},"item":{"itemId":"item-7","turnId":null,"clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"queued_input","state":"queued"},"createdAtMs":7}},
+        {"cursor":{"epoch":"timeline-1","sequence":8},"item":{"itemId":"item-8","turnId":null,"clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"queued_input","state":"canceled"},"createdAtMs":8}}
+      ],
+      "queued": [],
+      "leftOut": [],
+      "queuedAgain": []
+    },
+    {
+      "case": "the second ID was queued before the cut",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_ready","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"What is the capital of France?"},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":null,"clientMessageId":"m1-queued","providerMessageId":null,"body":{"type":"queued_input","state":"queued"},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_exited","detail":"{\"code\":null,\"signal\":\"SIGKILL\"}"},"createdAtMs":5}},
+        {"cursor":{"epoch":"timeline-1","sequence":6},"item":{"itemId":"item-6","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"runtime_replaced"},"createdAtMs":6}}
+      ],
+      "queued": [],
+      "leftOut": [],
+      "queuedAgain": []
+    },
+    {
+      "case": "the turn failed for another reason",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_ready","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"What is the capital of France?"},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.claude","kind":"prompt_submitted","value":{}},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_exited","detail":"{\"code\":null,\"signal\":\"SIGKILL\"}"},"createdAtMs":5}},
+        {"cursor":{"epoch":"timeline-1","sequence":6},"item":{"itemId":"item-6","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"provider_error"},"createdAtMs":6}}
+      ],
+      "queued": ["m1-queued"],
+      "leftOut": [],
+      "queuedAgain": []
+    },
+    {
+      "case": "nothing queued the message again",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_ready","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"What is the capital of France?"},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.claude","kind":"prompt_submitted","value":{}},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_exited","detail":"{\"code\":null,\"signal\":\"SIGKILL\"}"},"createdAtMs":5}},
+        {"cursor":{"epoch":"timeline-1","sequence":6},"item":{"itemId":"item-6","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"runtime_replaced"},"createdAtMs":6}}
+      ],
+      "queued": [],
+      "leftOut": [],
+      "queuedAgain": []
+    },
+    {
+      "case": "a notice whose steer was refused waits as its copy",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":"turn-1","clientMessageId":"m0","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"m0","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Run the tests."},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"n1","providerMessageId":null,"body":{"type":"notice","notice":{"kind":"remote_message","parts":[],"revision":"remote-message","sender":{"label":"builder"}},"markdown":"The build is green."},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":null,"clientMessageId":"n1-queued","providerMessageId":null,"body":{"type":"queued_input","state":"queued"},"createdAtMs":4}}
+      ],
+      "queued": [],
+      "leftOut": ["item-3"],
+      "queuedAgain": []
+    }
+  ]
+}

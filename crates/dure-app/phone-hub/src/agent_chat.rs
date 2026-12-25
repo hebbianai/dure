@@ -908,6 +908,21 @@ fn project(
         .has_more
         .then(|| page.rows.first().map(|row| sequence(row.cursor.sequence)))
         .flatten();
+    // Input the journal holds under two IDs crosses once. The phone has no
+    // line for a turn whose message Dure queued again (#3633), so that turn's
+    // failure stays here with its message: the phone shows the message among
+    // the queued ones, then in the turn that runs it. Taken back out of the
+    // queue, it shows nowhere else, and both cross again.
+    let once = dure_app::input_shown_once(
+        &page.rows,
+        page.queued_inputs
+            .inputs
+            .iter()
+            .map(|input| &input.client_message_id),
+    );
+    let stays = |row: &dure_app::AgentTimelineItemIdV1| {
+        once.left_out.contains(row) || once.queued_again.contains(row)
+    };
     // The store's latest failure, by the row the phone shows it as. A phone
     // offers to send the message again whenever it is given one, so it gets
     // the message only while that would repeat nothing the agent did, and not
@@ -916,7 +931,7 @@ fn project(
     let latest_failure = page.latest_failure.as_ref().and_then(|failure| {
         page.rows
             .iter()
-            .find(|row| row.item.item_id == failure.item_id)
+            .find(|row| row.item.item_id == failure.item_id && !stays(&row.item.item_id))
             .map(|row| {
                 let waits_again = row.item.client_message_id.as_ref().is_some_and(|message| {
                     let again = dure_app::refused_steer_queue_id(message.as_str());
@@ -938,34 +953,12 @@ fn project(
                 }
             })
     });
-    // A refused notice stays in the journal. Its queued fallback is
-    // the one visible input, including after that fallback was dispatched.
-    let requeued: BTreeSet<String> = page
-        .rows
-        .iter()
-        .filter(|row| matches!(row.item.body, AgentTimelineItemBodyV1::QueuedInput { .. }))
-        .filter_map(|row| row.item.client_message_id.as_ref())
-        .chain(
-            page.queued_inputs
-                .inputs
-                .iter()
-                .map(|input| &input.client_message_id),
-        )
-        .filter_map(|id| dure_app::refused_steer_original_id(id.as_str()).map(str::to_string))
-        .collect();
     let mut items: Vec<AgentChatItem> = Vec::new();
     // A tool call's later rows report its later state; the phone shows one row
     // per call, where it started.
     let mut tools: HashMap<String, usize> = HashMap::new();
     for row in page.rows {
-        if matches!(&row.item.body, AgentTimelineItemBodyV1::Notice { notice, .. }
-            if matches!(notice.kind, AgentNoticeKindV1::RemoteMessage | AgentNoticeKindV1::ChildResults | AgentNoticeKindV1::AccountMove))
-            && row
-                .item
-                .client_message_id
-                .as_ref()
-                .is_some_and(|id| requeued.contains(id.as_str()))
-        {
+        if stays(&row.item.item_id) {
             continue;
         }
         let at = sequence(row.cursor.sequence);

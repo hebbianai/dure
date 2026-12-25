@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { projectAgentChatTranscript } from "@/lib/agents/chat/agentChatProjection";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationTypes";
+import { showInputOnce } from "@/lib/agents/chat/showInputOnce";
+import vectors from "../../../../crates/dure-app/testdata/input-shown-once-v1.json";
 
 type Body = AgentTimelineRowV1["item"]["body"];
 
@@ -91,6 +93,20 @@ function drawn(
 		];
 	});
 }
+
+describe("input the journal holds under two IDs", () => {
+	it.each(vectors.cases)("shows once, as the phone hub reads it: $case", (vector) => {
+		const rows = vector.rows as AgentTimelineRowV1[];
+		const once = showInputOnce(
+			rows,
+			vector.queued.map((clientMessageId) => ({ clientMessageId })),
+		);
+		expect(
+			rows.filter((row) => !once.rows.includes(row)).map((row) => row.item.itemId),
+		).toEqual(vector.leftOut);
+		expect([...once.queuedAgainRows]).toEqual(vector.queuedAgain);
+	});
+});
 
 describe("a message Dure queued again after its provider ended unread", () => {
 	it("leaves of the cut turn one line, below the session's exit, while the message waits", () => {
