@@ -438,6 +438,24 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		return { answer, secrets };
 	}
 
+	it("defaults to Once and gives only for a valid chosen minute on an Until backend", async () => {
+		const nowMs = new Date(2026, 0, 1, 9, 30).getTime();
+		const { secrets } = showsSecret(asked(), [], () => [], undefined, "once", {
+			check: async () => ({ taken: true, nowMs }),
+		});
+		await screen.findByText(t("team.secret.restart"));
+		expect(screen.getByRole("radio", { name: t("team.secret.once") }).getAttribute("aria-checked")).toBe("true");
+		fireEvent.click(screen.getByRole("radio", { name: t("team.secret.until") }));
+		const picker = screen.getByDisplayValue("2026-01-01T10:30");
+		fireEvent.change(picker, { target: { value: "2026-01-12T11:10" } });
+		fireEvent.change(screen.getByLabelText("npm token"), { target: { value: crypto.randomUUID() } });
+		expect(screen.getByText(t("team.secret.invalidTime"))).toBeTruthy();
+		expect(button(t("team.secret.give"))).toHaveProperty("disabled", true);
+		fireEvent.change(picker, { target: { value: "2026-01-03T11:10" } });
+		fireEvent.click(button(t("team.secret.give")));
+		await waitFor(() => expect(secrets?.give.mock.calls[0]?.[3]).toBe(new Date(2026, 0, 3, 11, 10).getTime()));
+	});
+
 	it("waits for room before accepting an answer and still allows declining", async () => {
 		let full = true;
 		showsSecret(asked(), [], () => [], undefined, "once", {

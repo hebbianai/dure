@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { AgentUpdateDialog } from "@/components/agents/AgentUpdateDialog";
 import {
   AgentUpdateAutomatic,
@@ -40,6 +40,7 @@ import {
   type ToastItem,
   toastsForColumn,
 } from "@/lib/toast";
+import { secretEnd, whenShown } from "@/lib/team/direct/secretEnds";
 import { useModalOpen } from "@/lib/ui/modalPresence";
 import { useUpdateNoticeSnapshot } from "@/lib/updates/useUpdateNoticeSnapshot";
 import { cn } from "@/lib/utils";
@@ -148,6 +149,19 @@ export function BriefToasts({
   );
 }
 
+export function SecretEndNotice() {
+  const notice = useSyncExternalStore(secretEnd.subscribe, secretEnd.get);
+  if (!notice) return null;
+  return (
+    <div ref={whenShown(notice.shown)} className="fixed right-5 bottom-5 z-[100] w-[min(24rem,calc(100vw-2.5rem))]">
+      <Alert surface="toast" tone="neutral" role="status"
+        dismiss={{ label: t("common.close"), onClick: notice.dismiss }}>
+        {t("team.secret.stopNotice", { agent: notice.agent })}
+      </Alert>
+    </div>
+  );
+}
+
 /** Render one update action at bottom-right, the restart band, and — unless
  * the window places BriefToasts itself — the brief toasts at bottom-centre.
  * Each window root mounts one instance; only the main window publishes updates.
@@ -178,7 +192,8 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
   const agentWaits = keyAsk || folderQuestions.length > 0;
   // Then a phone that may not answer for the person yet.
   const phonesToAllow = usePhonesToAllow(mainWindow);
-  const personAsked = agentWaits || phonesToAllow.phones.length > 0;
+  const interruption = useSyncExternalStore(secretEnd.subscribe, secretEnd.get);
+  const personAsked = agentWaits || phonesToAllow.phones.length > 0 || !!interruption;
   const visibleNotice = modalOpen || personAsked ? undefined : updateNotice;
   // The first-run guide has the corner before the telemetry question does.
   const onboarding = useOnboardingPending();
@@ -196,6 +211,7 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
   return (
     <>
       <RestartPreparationNotice />
+      {mainWindow && !modalOpen && !agentWaits && !phonesToAllow.phones.length && <SecretEndNotice />}
       <SshRefusalStepsDialog />
       {visibleNotice ? (
         <div

@@ -116,6 +116,7 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	["hosting.switch_off", "team.notice.hostingSwitchOff"],
 	["hosting.off", "team.notice.hostingOff"],
 	// This computer's personal workspace (#2651).
+	["secret.unsupported_lifetime", "team.secret.invalidTime"],
 	["secret.invalid_input", "team.secret.invalidLabel"],
 	["secret.settled_card", "team.secret.settled"],
 	["secret.label_matches", "team.secret.labelMatches"],
