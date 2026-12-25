@@ -465,7 +465,21 @@ impl LimitNotice {
         (self.count > 1).then_some(self.count)
     }
 
-    pub(crate) fn words(self, now: i64) -> (String, Option<Self>) {
+    /// Omit only names the notice cannot carry. Keep the count, reset and
+    /// held-message facts for both the desktop and its relay.
+    pub(crate) fn words(mut self, now: i64) -> (String, Self) {
+        if check_notice_text(&self.account).is_err() {
+            self.account = "This account".into();
+        }
+        let mut text = self.sentence(now);
+        if check_notice_text(&text).is_err() {
+            self.scope = None;
+            text = self.sentence(now);
+        }
+        (text, self)
+    }
+
+    fn sentence(&self, now: i64) -> String {
         let one = self.count == 1;
         let lead = if one {
             "It stopped".to_owned()
@@ -507,11 +521,7 @@ impl LimitNotice {
                 None => String::new(),
             };
         }
-        if check_notice_text(&text).is_ok() && !self.account.is_empty() {
-            (text, Some(self))
-        } else {
-            (format!("{lead} at the {kind} limit."), None)
-        }
+        text
     }
 }
 
@@ -579,6 +589,20 @@ mod tests {
             provider: dure_app::ProviderIdV1::new("provider").unwrap(),
             login: AgentExecutionProfileV1::ProviderDefault,
         };
+        // An account with an invisible joiner cannot be relayed verbatim.
+        // The bounded fallback still carries the group and its reset.
+        let (safe, facts) = LimitNotice::new(&reading, "Studio 👩‍💻", 2, Some(0)).words(0);
+        assert_eq!(
+            safe,
+            "2 agents stopped. This account is at its weekly limit for Fable. It resets in 1 minute. They wait until you give them work."
+        );
+        assert_eq!(facts.group_count(), Some(2));
+        let mut long = facts;
+        long.scope.as_mut().unwrap().name = "x".repeat(280);
+        let (safe, facts) = long.words(0);
+        assert!(check_notice_text(&safe).is_ok());
+        assert!(facts.scope.is_none());
+        assert_eq!(facts.group_count(), Some(2));
         let mut single = LimitNotice::new(&reading, "Work", 1, Some(0));
         single.resets_at_ms = Some(4 * MARGIN);
         assert_eq!(

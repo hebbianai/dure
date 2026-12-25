@@ -888,6 +888,8 @@ export function startApp(root: HTMLElement): () => void {
    * that runs *because* the keyboard came up: see `publishViewport`.
    */
   function writeState(next: Partial<State>): void {
+    if (next.screen && state.screen.kind === "pair" && state.screen.stage.kind === "scan"
+      && !(next.screen.kind === "pair" && next.screen.stage.kind === "scan")) stopScan();
     state = { ...state, ...next };
     // Every write of what home lists or of the screen passes here, with or without a redraw,
     // so this is where the phone notes which result the person sees.
@@ -2420,9 +2422,14 @@ export function startApp(root: HTMLElement): () => void {
       return screen.kind === "terminal" && screen.source.kind === "hub"
         && screen.source.id === hub && screen.session.session_id === sessionId;
     },
-    openWork: () => leaveForHomeAction(() => setState({
-      screen: { kind: "home" }, workSearch: undefined, panel: "none", armed: undefined, banner: undefined,
-    })),
+    openWork: () => leaveForHomeAction(() => {
+      if (state.screen.kind === "new") newAgent.release();
+      setState({
+        screen: { kind: "home" }, workSearch: undefined, panel: "none", armed: undefined, banner: undefined,
+        computersSheet: false, rowMenu: undefined, rowInfo: undefined, accountSheet: undefined,
+        removeConfirm: state.removeConfirm?.busy ? state.removeConfirm : undefined,
+      });
+    }),
     openAgent: (source) => actionsOpenSession(source),
     talk: home.talk,
     openTalk,
@@ -2622,12 +2629,8 @@ export function startApp(root: HTMLElement): () => void {
         return renderScan(
           { notice: stage.notice },
           {
-            close: nativeBack.bind(() => {
-              stopScan();
-              setState({ screen: { kind: "home" } });
-            }),
+            close: nativeBack.bind(() => setState({ screen: { kind: "home" } })),
             paste: () => {
-              stopScan();
               setState({
                 screen: pairScreen({
                   kind: "paste",
@@ -2717,7 +2720,7 @@ export function startApp(root: HTMLElement): () => void {
     setState({ screen: pairScreen({ kind: "scan" }), banner: undefined });
     let outcome: ScanOutcome;
     try {
-      outcome = await scanPairingCode(await cameraBridge());
+      outcome = await scanPairingCode(await cameraBridge(), () => generation === scanGeneration);
     } catch (error) {
       outcome = { kind: "unavailable", detail: describeError(error) };
     }
@@ -2813,12 +2816,14 @@ export function startApp(root: HTMLElement): () => void {
     deviceLabel: string,
     origin: PairOrigin,
   ): Promise<void> {
+    const from = state.screen;
     const label = deviceLabel.trim() || defaultDeviceLabel();
     let flow: "online" | "offline" | "hub" | "link";
     try {
       flow = await ipc.pairingFlowFor(scanned);
+      if (state.screen !== from) return;
     } catch (error) {
-      failPairing(error);
+      if (state.screen === from) failPairing(error);
       return;
     }
 
@@ -2853,8 +2858,9 @@ export function startApp(root: HTMLElement): () => void {
       let offer: HubOfferPreview;
       try {
         offer = await ipc.hubPreview(scanned);
+        if (state.screen !== from) return;
       } catch (error) {
-        failPairing(error);
+        if (state.screen === from) failPairing(error);
         return;
       }
       setState({

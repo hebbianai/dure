@@ -1652,11 +1652,10 @@ pub(super) async fn announce_limit(
     {
         return false;
     }
-    let id = notice_id(id, limit.group_count());
     let (text, limit) = limit.words(super::alerts::now_ms() as i64);
     let event = FeedEvent {
-        id,
-        limit,
+        id: notice_id(id, limit.group_count()),
+        limit: Some(limit),
         text,
         sender: Some(sender),
         kept: None,

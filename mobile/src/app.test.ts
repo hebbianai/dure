@@ -134,6 +134,13 @@ let permissionRequests = 0;
 /** What the person answers on the system sheet, the one time it is shown. */
 let sheetAnswer: "granted" | "denied" = "granted";
 
+const camera = vi.hoisted(() => ({
+  checkPermissions: vi.fn(async (): Promise<string> => { throw new Error("no scanner"); }),
+  scan: vi.fn<() => Promise<{ content: string }>>(),
+  cancel: vi.fn(async () => {}),
+}));
+vi.mock("@tauri-apps/plugin-barcode-scanner", () => camera);
+
 vi.mock("@tauri-apps/plugin-opener", () => ({
   openUrl: (url: string) => {
     openedUrls.push(url);
@@ -5408,6 +5415,38 @@ describe("페어링한 컴퓨터", () => {
     pushActivationChannel?.onmessage?.({ hub: HUB_ID, sessionId: "hub-live" });
     await settle();
     expect(invocations.filter((entry) => entry.command === "attach_hub_session")).toHaveLength(1);
+  });
+
+  it("dismisses the computer sheet on a group tap", async () => {
+    hubRows = [hubRow()];
+    const root = await launch();
+    pick(root, ".work-foot__computers").click();
+    await settle();
+    expect(root.querySelector(".sheet--computers")).not.toBeNull();
+    pushActivationChannel?.onmessage?.({ hub: HUB_ID, sessionId: "gone", openWork: true });
+    await settle();
+    expect(root.querySelector(".sheet--computers")).toBeNull();
+    expect(root.querySelector(".work-search")).not.toBeNull();
+  });
+
+  it("stops pairing on a group tap and ignores a late camera result", async () => {
+    let finish!: (result: { content: string }) => void;
+    camera.checkPermissions.mockResolvedValueOnce("granted");
+    camera.scan.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    hubRows = [hubRow()];
+    const root = await launch();
+    pick(root, ".work-foot__computers").click();
+    await settle();
+    pick(root, ".computers-sheet__row").click();
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    const cancels = camera.cancel.mock.calls.length;
+    pushActivationChannel?.onmessage?.({ hub: HUB_ID, sessionId: "gone", openWork: true });
+    await settle();
+    finish({ content: "dure-hub:late" });
+    await settle();
+    expect(camera.cancel).toHaveBeenCalledTimes(cancels + 1);
+    expect(invocations.map((entry) => entry.command)).not.toContain("pairing_flow_for");
+    expect(root.querySelector(".work-search")).not.toBeNull();
   });
 
   it("opens Work when a group tap launched the app", async () => {
