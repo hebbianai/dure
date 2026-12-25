@@ -1,0 +1,149 @@
+use super::*;
+use crate::personal::HubPersonal;
+
+fn answer() -> Header {
+    Header::Give(Submission {
+        submission_id: "submission".into(),
+        conversation: "direct".into(),
+        agent_id: "agent".into(),
+        action: Action::Answer { seq: 9 },
+        lifetime: Lifetime::Once,
+    })
+}
+
+fn marker(n: usize) -> Vec<u8> {
+    (0..n).map(|i| b'A' + (i % 26) as u8).collect()
+}
+
+#[test]
+fn optional_offer_and_closed_hello() {
+    let old: HubPersonal = serde_json::from_str(r#"{"version":1,"answers":true}"#).unwrap();
+    assert!(!old.secret_v1);
+    assert_eq!(
+        serde_json::to_value(crate::HubRequest::SecretV1).unwrap(),
+        serde_json::json!({"kind":"secret_v1"})
+    );
+}
+
+#[test]
+fn the_value_moves_with_the_read_buffer_and_never_enters_json() {
+    for n in [4, 511, MAX_VALUE_BYTES] {
+        let marker = marker(n);
+        let out = Outgoing::new(&answer(), &marker).unwrap();
+        let mut wire = Vec::new();
+        out.send(&mut wire).unwrap();
+        assert_eq!(wire.len(), FRAME);
+        assert!(!wire[..VALUE].windows(n).any(|w| w == marker));
+        let Request::Give(_, value) = read_request(&mut wire.as_slice()).unwrap() else {
+            panic!()
+        };
+        assert!(value.text().as_bytes() == marker);
+        assert!(value.bytes[..VALUE].iter().all(|&b| b == 0));
+        assert_eq!(value.bytes.len(), FRAME);
+        wipe(&mut wire);
+        assert!(wire.iter().all(|&b| b == 0));
+    }
+}
+
+#[test]
+fn rejects_partial_length_bad_padding_values_outside_give_and_extra_fields() {
+    let take = Header::TakeBack {
+        conversation: "direct".into(),
+        seq: 9,
+    };
+    let inspect = Header::Inspect {
+        conversation: "direct".into(),
+        agent_id: "agent".into(),
+        seq: None,
+    };
+    let invalid =
+        |frame: &SecretValue| matches!(read_request(&mut &*frame.bytes), Err(ReadError::Invalid));
+    for header in [take, inspect] {
+        assert!(Outgoing::new(&header, &marker(4)).is_err());
+        let mut frame = Outgoing::new(&header, &[]).unwrap().0;
+        assert!(read_request(&mut &*frame.bytes).is_ok());
+        frame.bytes[7] = 4;
+        frame.bytes[VALUE..VALUE + 4].copy_from_slice(&marker(4));
+        assert!(invalid(&frame));
+    }
+    for index in [0, 4, 6, VALUE - 1, VALUE + 11, FRAME - 1] {
+        let mut frame = Outgoing::new(&answer(), &marker(10)).unwrap().0;
+        frame.bytes[index] = 255;
+        assert!(invalid(&frame));
+    }
+    let frame = Outgoing::new(&answer(), &marker(4096)).unwrap().0;
+    for end in [0, 3, VALUE + 1, FRAME - 1] {
+        assert!(matches!(
+            read_request(&mut &frame.bytes[..end]),
+            Err(ReadError::Incomplete)
+        ));
+    }
+    let mut tampered = SecretValue::empty();
+    tampered.prepare(&serde_json::json!({"op":"take_back", "conversation":"direct", "seq":9, "agentId":"other"}), VALUE).unwrap();
+    assert!(invalid(&tampered));
+}
+
+#[test]
+fn only_one_line_of_bounded_untrimmed_utf8() {
+    for invalid in [
+        marker(3),
+        marker(4097),
+        vec![255; 4],
+        vec![b'\t'; 4],
+        vec![b'\n'; 4],
+        vec![0; 4],
+    ] {
+        assert!(Outgoing::new(&answer(), &invalid).is_err());
+    }
+    let marker = format!(" {} ", "가".repeat(2));
+    let packet = Outgoing::new(&answer(), marker.as_bytes()).unwrap();
+    let Request::Give(_, value) = read_request(&mut &*packet.0.bytes).unwrap() else {
+        panic!()
+    };
+    assert!(value.text() == marker);
+}
+
+#[test]
+fn every_reply_is_padded_and_receipts_have_only_identity_or_a_reason() {
+    let accepted = Reply::Accepted {
+        submission_id: "submission".into(),
+        conversation: "direct".into(),
+        seq: 9,
+    };
+    assert_eq!(
+        serde_json::to_value(&accepted).unwrap(),
+        serde_json::json!({
+            "result":"accepted", "submissionId":"submission", "conversation":"direct", "seq":9
+        })
+    );
+    let full = Reply::Refused {
+        reason: Refusal::NoRoom,
+    };
+    assert_eq!(
+        serde_json::to_value(&full).unwrap(),
+        serde_json::json!({"result":"refused","reason":"no_room"})
+    );
+    for reply in [
+        accepted,
+        full,
+        Reply::Ready,
+        Reply::TakenBack,
+        Reply::Preview {
+            card: Preview::Asked {
+                label: "label".into(),
+                name: "name".into(),
+                command: "\\".repeat(1024),
+                folder: "\\".repeat(1024),
+            },
+            now_ms: 1,
+            until: true,
+        },
+    ] {
+        let mut wire = Vec::new();
+        write_reply(&mut wire, &reply).unwrap();
+        assert_eq!(wire.len(), FRAME);
+        assert!(read_reply(&mut wire.as_slice()).unwrap() == reply);
+        wire[FRAME - 1] = 1;
+        assert!(read_reply(&mut wire.as_slice()).is_err());
+    }
+}

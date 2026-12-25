@@ -787,6 +787,9 @@ pub enum HubRequest {
     TeamJoinV1 {
         organization_id: String,
     },
+    /// Only on a fresh paired connection. Wait for the local holder's
+    /// ready frame before sending one padded request (see [`crate::secret`]).
+    SecretV1,
     /// Read what this computer's agents said to the person (`personal.rs`,
     /// #2824): one `PersonalQuery` follows the acknowledgement, and one
     /// `HubPersonalAnswer` answers it.
@@ -1759,6 +1762,7 @@ mod tests {
         }
 
         for request in [
+            HubRequest::SecretV1,
             HubRequest::ConversationTranscriptV1 {
                 box_id: "this-laptop".to_string(),
                 workspace_id: "workspace-1".to_string(),

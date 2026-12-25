@@ -1,0 +1,326 @@
+//! One local holder request on a paired connection (#2843). Wait for Ready
+//! after the greeting. Both directions use fixed frames so a relay sees the
+//! same sizes for an inspection, a give of any length and a take-back.
+//!
+//! The u32 frame length and both u16 section lengths are big endian. The
+//! first half of the body is lengths and JSON metadata, the second is raw
+//! UTF-8. Unused bytes must be zero. Replies use just the JSON section.
+
+use serde::{Deserialize, Serialize};
+use std::io::{self, Read, Write};
+
+const BODY: usize = 8192;
+const FRAME: usize = 4 + BODY;
+const META: usize = 8;
+const VALUE: usize = 4 + BODY / 2;
+pub const MAX_VALUE_BYTES: usize = FRAME - VALUE;
+
+/// A draft never crosses this boundary. Only the matching opaque submission
+/// ID and card identity come back on success.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Submission {
+    pub submission_id: String,
+    pub conversation: String,
+    pub agent_id: String,
+    pub action: Action,
+    pub lifetime: Lifetime,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Action {
+    Answer { seq: u64 },
+    SendFirst { label: String },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum Lifetime {
+    Once,
+    Until { deadline_ms: i64 },
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(
+    tag = "op",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum Header {
+    Inspect {
+        conversation: String,
+        agent_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seq: Option<u64>,
+    },
+    Give(Submission),
+    TakeBack {
+        conversation: String,
+        seq: u64,
+    },
+}
+
+pub enum Request {
+    Inspect {
+        conversation: String,
+        agent_id: String,
+        seq: Option<u64>,
+    },
+    Give(Submission, SecretValue),
+    TakeBack {
+        conversation: String,
+        seq: u64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Refusal {
+    Unsupported,
+    PermissionRequired,
+    TargetUnavailable,
+    InvalidInput,
+    SettledCard,
+    LabelUnavailable,
+    UnsupportedLifetime,
+    NoRoom,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Source {
+    Computer,
+    Phone { name: String },
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Preview {
+    Offer,
+    Asked {
+        label: String,
+        name: String,
+        command: String,
+        folder: String,
+    },
+    Held {
+        label: String,
+        source: Source,
+    },
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "result",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum Reply {
+    Ready,
+    Preview {
+        card: Preview,
+        until: bool,
+        now_ms: i64,
+    },
+    Accepted {
+        submission_id: String,
+        conversation: String,
+        seq: u64,
+    },
+    TakenBack,
+    Refused {
+        reason: Refusal,
+    },
+}
+
+/// A single allocation from the first read, including on truncation and
+/// malformed input. No formatting, serialization or cloning. The holder can
+/// retain the value by moving this object, without copying the bytes.
+pub struct SecretValue {
+    bytes: Box<[u8]>,
+    len: usize,
+}
+
+fn wipe(bytes: &mut [u8]) {
+    for byte in bytes {
+        // SAFETY: the reference is exclusively held and valid for one byte.
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+impl Drop for SecretValue {
+    fn drop(&mut self) {
+        wipe(&mut self.bytes);
+    }
+}
+
+impl SecretValue {
+    fn empty() -> Self {
+        Self {
+            bytes: vec![0; FRAME].into_boxed_slice(),
+            len: 0,
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        std::str::from_utf8(&self.bytes[VALUE..VALUE + self.len]).expect("validated UTF-8")
+    }
+
+    fn read(input: &mut impl Read, reply: bool) -> Result<Self, ReadError> {
+        let mut frame = Self::empty();
+        let bytes = &mut frame.bytes;
+        input
+            .read_exact(&mut bytes[..4])
+            .map_err(|_| ReadError::Incomplete)?;
+        if bytes[..4] != (BODY as u32).to_be_bytes() {
+            return Err(ReadError::Invalid);
+        }
+        input
+            .read_exact(&mut bytes[4..])
+            .map_err(|_| ReadError::Incomplete)?;
+        frame.len = u16::from_be_bytes([bytes[6], bytes[7]]) as usize;
+        if reply && frame.len != 0
+            || !reply
+                && (frame.len > MAX_VALUE_BYTES
+                    || bytes[VALUE + frame.len..].iter().any(|&b| b != 0))
+        {
+            return Err(ReadError::Invalid);
+        }
+        Ok(frame)
+    }
+
+    fn metadata(&self, end: usize) -> Result<&[u8], ReadError> {
+        let n = u16::from_be_bytes([self.bytes[4], self.bytes[5]]) as usize;
+        if META + n > end || self.bytes[META + n..end].iter().any(|&b| b != 0) {
+            return Err(ReadError::Invalid);
+        }
+        Ok(&self.bytes[META..META + n])
+    }
+
+    fn prepare(&mut self, metadata: &impl Serialize, end: usize) -> Result<(), Refusal> {
+        let mut space = &mut self.bytes[META..end];
+        serde_json::to_writer(&mut space, metadata).map_err(|_| Refusal::InvalidInput)?;
+        let n = end - META - space.len();
+        self.bytes[..4].copy_from_slice(&(BODY as u32).to_be_bytes());
+        self.bytes[4..6].copy_from_slice(&(n as u16).to_be_bytes());
+        self.bytes[6..8].copy_from_slice(&(self.len as u16).to_be_bytes());
+        Ok(())
+    }
+
+    fn send(&self, out: &mut impl Write) -> io::Result<()> {
+        out.write_all(&self.bytes)?;
+        out.flush()
+    }
+}
+
+/// The same allocation travels on at most one in-flight retry.
+pub struct Outgoing(SecretValue);
+
+impl Outgoing {
+    pub fn new(header: &Header, value: &[u8]) -> Result<Self, Refusal> {
+        if !valid(header, value) {
+            return Err(Refusal::InvalidInput);
+        }
+        let mut frame = SecretValue::empty();
+        frame.len = value.len();
+        frame.prepare(header, VALUE)?;
+        frame.bytes[VALUE..VALUE + value.len()].copy_from_slice(value);
+        Ok(Self(frame))
+    }
+
+    pub fn send(&self, out: &mut impl Write) -> io::Result<()> {
+        self.0.send(out)
+    }
+}
+
+fn id(s: &str) -> bool {
+    s.len() <= 128
+        && s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
+}
+
+fn line(s: &str) -> bool {
+    !s.chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+}
+
+fn valid(header: &Header, value: &[u8]) -> bool {
+    match header {
+        Header::Inspect {
+            conversation,
+            agent_id,
+            seq,
+        } => value.is_empty() && id(conversation) && id(agent_id) && *seq != Some(0),
+        Header::TakeBack { conversation, seq } => value.is_empty() && id(conversation) && *seq > 0,
+        Header::Give(give) => {
+            id(&give.conversation)
+                && id(&give.agent_id)
+                && id(&give.submission_id)
+                && (4..=MAX_VALUE_BYTES).contains(&value.len())
+                && std::str::from_utf8(value).is_ok_and(line)
+                && match &give.action {
+                    Action::Answer { seq } => *seq > 0,
+                    Action::SendFirst { label } => {
+                        !label.trim().is_empty()
+                            && label.chars().count() <= 80
+                            && line(label)
+                            && label.as_bytes() != value
+                    }
+                }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadError {
+    Incomplete,
+    Invalid,
+}
+
+pub fn read_request(input: &mut impl Read) -> Result<Request, ReadError> {
+    let mut frame = SecretValue::read(input, false)?;
+    let header = serde_json::from_slice(frame.metadata(VALUE)?).map_err(|_| ReadError::Invalid)?;
+    if !valid(&header, &frame.bytes[VALUE..VALUE + frame.len]) {
+        return Err(ReadError::Invalid);
+    }
+    wipe(&mut frame.bytes[..VALUE]);
+    Ok(match header {
+        Header::Inspect {
+            conversation,
+            agent_id,
+            seq,
+        } => Request::Inspect {
+            conversation,
+            agent_id,
+            seq,
+        },
+        Header::TakeBack { conversation, seq } => Request::TakeBack { conversation, seq },
+        Header::Give(give) => Request::Give(give, frame),
+    })
+}
+
+pub fn write_reply(out: &mut impl Write, reply: &Reply) -> io::Result<()> {
+    let mut frame = SecretValue::empty();
+    frame
+        .prepare(reply, FRAME)
+        .map_err(|_| io::ErrorKind::InvalidData)?;
+    frame.send(out)
+}
+
+pub fn read_reply(input: &mut impl Read) -> Result<Reply, ReadError> {
+    let frame = SecretValue::read(input, true)?;
+    serde_json::from_slice(frame.metadata(FRAME)?).map_err(|_| ReadError::Invalid)
+}
+
+#[cfg(test)]
+mod tests;
