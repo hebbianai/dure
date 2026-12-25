@@ -434,6 +434,29 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		return { answer, secrets };
 	}
 
+	it("clears a refused give and explains that nothing was sent before another try", async () => {
+		const { secrets } = showsSecret(asked(), [], () => []);
+		secrets?.give.mockResolvedValueOnce({
+			taken: false,
+			notice: { reason: "hosting.secret_not_sent" },
+		});
+		const box = screen.getByLabelText("npm token") as HTMLInputElement;
+		const give = () => fireEvent.click(button(t("team.secret.give")));
+		const enter = () =>
+			fireEvent.change(box, { target: { value: crypto.randomUUID() } });
+		enter();
+		give();
+		const text = t("team.notice.secretNotSent");
+		expect(await screen.findByText(text)).toBeTruthy();
+		expect(box.value).toBe("");
+		expect(button(t("team.secret.give"))).toHaveProperty("disabled", true);
+		enter();
+		give();
+		await waitFor(() => expect(screen.queryByText(text)).toBeNull());
+		expect(box.value).toBe("");
+		expect(secrets?.give).toHaveBeenCalledTimes(2);
+	});
+
 	it("shows the command and its folder exactly, and gives the value once from a masked box, never as an answer", async () => {
 		const { answer, secrets } = showsSecret(asked(), [], () => []);
 		expect(screen.getByText("npm publish --tag next")).toBeTruthy();

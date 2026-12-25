@@ -393,6 +393,7 @@ export const team: Record<string, string> = {
 	"team.personal.conversation.emptyHintMention": "你的代理用 {command} 在这里发帖。用 @ 点名某个代理的消息会送达该代理。其余内容留在这里，供它阅读。",
 	"team.personal.addAgents": "添加代理",
 	"team.personal.add": "添加",
+	"team.notice.secretNotSent": "Dure 无法验证这台电脑上的 Dure 后端，因此未发送该值。",
 	"team.notice.personalOff": "你的个人工作区已关闭。你可以在 设置 → 工作区 中打开。",
 	"team.notice.personalSwitchOff": "你的个人工作区已关闭，但这台电脑无法保存该更改。重新启动后可能会再次打开。",
 	"team.notice.agentUnknown": "这个代理已不在这台电脑上。",
