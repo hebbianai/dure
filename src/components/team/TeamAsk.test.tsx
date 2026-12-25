@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SecretCard, TeamAsk } from "@/components/team/TeamAsk";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
@@ -646,6 +646,24 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 	it("uses a localized sentence for a phone without a visible name", async () => {
 		showsSecret(asked({ state: "answered", settledBy: 4 }), [gave], () => [{ ...held("held"), phoneName: "Phone" }]);
 		expect(await screen.findByText(t("team.secret.fromUnnamedPhone"))).toBeTruthy();
+	});
+
+	it("shows uncertainty on a missed deadline read and retries once", async () => {
+		vi.useFakeTimers();
+		try {
+			const untilMs = Date.now() + 1000;
+			const { secrets } = showsSecret(asked({ state: "answered", settledBy: 4 }), [gave],
+				() => [{ ...held("held", untilMs), timed: true }]);
+			await act(async () => {});
+			secrets!.held.mockResolvedValueOnce(undefined).mockResolvedValueOnce([{ ...held("time_up", untilMs), timed: true }]);
+			await act(() => vi.advanceTimersByTimeAsync(2100));
+			expect(screen.getByText(t("team.secret.statusUnknown"))).toBeTruthy();
+			await act(() => vi.advanceTimersByTimeAsync(2100));
+			expect(screen.getByText(t("team.secret.expired"))).toBeTruthy();
+			expect(secrets!.held).toHaveBeenCalledTimes(3);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("says where a value given stands, and takes it back while it is held", async () => {

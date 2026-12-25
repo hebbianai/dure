@@ -284,6 +284,7 @@ struct Held {
     kept: Mutex<Vec<Given>>,
     /// Whether [`time_up`] runs: set and cleared only under `kept`'s lock.
     timer: AtomicBool,
+    earlier: tokio::sync::Notify,
     #[cfg(test)]
     test: Mutex<TestComputer>,
     #[cfg(test)]
@@ -345,7 +346,10 @@ async fn time_up(held: Arc<Held>) {
             left
         };
         let left = Duration::from_millis(u64::try_from(left_ms).unwrap_or(0));
-        tokio::time::sleep(left.min(TIME_UP_STEP)).await;
+        tokio::select! {
+            _ = tokio::time::sleep(left.min(TIME_UP_STEP)) => {},
+            _ = held.earlier.notified() => {},
+        }
     }
 }
 
@@ -443,6 +447,9 @@ impl Secrets {
             #[cfg(test)]
             self.0.timers_started.fetch_add(1, Ordering::Relaxed);
             tokio::spawn(time_up(Arc::clone(&self.0)));
+        } else {
+            // The new answer can expire before the current sleep ends.
+            self.0.earlier.notify_one();
         }
         let given = kept
             .iter_mut()
@@ -1455,6 +1462,28 @@ mod tests {
         );
         drop(kept);
         assert!(!timer_runs(&secrets), "nothing is held");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_earlier_answer_wakes_the_existing_timer() {
+        let secrets = Secrets::default();
+        secrets.test().now_ms = Some(1_000);
+        hold(&secrets, 4);
+        tokio::task::yield_now().await;
+        let mut short = given(5);
+        short.deadline = Some(waiting::Deadline::new(&secrets.0, 3_000).unwrap());
+        let slot = secrets.reserve(short).unwrap();
+        secrets.accept(slot, Secret::new("example")).unwrap();
+        tokio::task::yield_now().await;
+        secrets.test().now_ms = Some(3_000);
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let kept = lock(&secrets.0.kept);
+        assert!(matches!(kept[0].state, Holding::Ready(_)));
+        assert!(matches!(
+            kept[1].state,
+            Holding::Ended(Ended::TimeUp, 3_000)
+        ));
+        assert_eq!(timers_started(&secrets), 1);
     }
 
     /// No timer runs while nothing is held; one runs for all held values,

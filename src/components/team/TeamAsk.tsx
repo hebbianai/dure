@@ -268,7 +268,9 @@ function useHeldSecret(
 				setHeld(offer.held);
 			} else {
 				const cards = await secrets.held(conversation, seq);
-				if (!current || cards === undefined) return;
+				if (!current) return;
+				setStale(cards === undefined);
+				if (!cards) return;
 				setHeld(cards.find((card) => card.seq === seq) ?? "none");
 			}
 			setNowMs(Date.now());
@@ -286,10 +288,12 @@ function useHeldSecret(
 				setNowMs(Date.now());
 				readAgain();
 			},
-			Math.max(0, untilMs - Date.now()) + 1_000,
+			// A missed deadline read gets one retry when the status turns
+			// unknown. Further failures wait for the conversation to refresh.
+			Math.max(0, untilMs - Date.now()) + (stale ? 2_000 : 1_000),
 		);
 		return () => window.clearTimeout(timer);
-	}, [untilMs]);
+	}, [untilMs, stale]);
 	return { held, sent, stale, nowMs, readAgain };
 }
 
