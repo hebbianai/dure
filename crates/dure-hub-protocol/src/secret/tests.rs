@@ -129,14 +129,30 @@ fn every_reply_is_padded_and_receipts_have_only_identity_or_a_reason() {
         Reply::Ready,
         Reply::TakenBack,
         Reply::Preview {
+            agent: "\\".repeat(256),
             card: Preview::Asked {
-                label: "label".into(),
-                name: "name".into(),
-                command: "\\".repeat(1024),
-                folder: "\\".repeat(1024),
+                label: "😀".repeat(80),
+                name: "\"".repeat(128),
+                command: "\\".repeat(1536),
+                folder: "\\".repeat(1536),
             },
+            now_ms: i64::MAX,
+            until: true,
+        },
+        Reply::Preview {
+            agent: "Builder".into(),
+            card: Preview::Offer,
             now_ms: 1,
             until: true,
+        },
+        Reply::Preview {
+            agent: "Builder".into(),
+            card: Preview::Held {
+                label: "Example".into(),
+                source: Source::Computer,
+            },
+            now_ms: 1,
+            until: false,
         },
     ] {
         let mut wire = Vec::new();
@@ -145,6 +161,56 @@ fn every_reply_is_padded_and_receipts_have_only_identity_or_a_reason() {
         assert!(read_reply(&mut wire.as_slice()).unwrap() == reply);
         wire[FRAME - 1] = 1;
         assert!(read_reply(&mut wire.as_slice()).is_err());
+    }
+}
+
+#[test]
+fn both_ends_check_every_visible_field_before_showing_a_preview() {
+    let refused = Reply::Refused {
+        reason: Refusal::TargetUnavailable,
+    };
+    let invalid = |reply: Reply| {
+        let mut wire = vec![];
+        write_reply(&mut wire, &reply).unwrap();
+        assert!(read_reply(&mut wire.as_slice()).unwrap() == refused);
+        // Bypass the writer as a nonconforming computer would.
+        let mut frame = SecretValue::empty();
+        frame.prepare(&reply, FRAME).unwrap();
+        assert!(matches!(
+            read_reply(&mut &*frame.bytes),
+            Err(ReadError::Invalid)
+        ));
+    };
+    for (index, limit) in [256, 80, 128, 1536, 1536, 256].into_iter().enumerate() {
+        for bad in [
+            " ".into(),
+            "bad\nline".into(),
+            "bad\u{2028}line".into(),
+            "a".repeat(limit + 1),
+        ] {
+            let mut fields = std::array::from_fn::<_, 6, _>(|_| "Example".to_owned());
+            fields[index] = bad;
+            let [agent, label, name, command, folder, phone] = fields;
+            let card = if index == 5 {
+                Preview::Held {
+                    label,
+                    source: Source::Phone { name: phone },
+                }
+            } else {
+                Preview::Asked {
+                    label,
+                    name,
+                    command,
+                    folder,
+                }
+            };
+            invalid(Reply::Preview {
+                agent,
+                card,
+                now_ms: 1,
+                until: false,
+            });
+        }
     }
 }
 

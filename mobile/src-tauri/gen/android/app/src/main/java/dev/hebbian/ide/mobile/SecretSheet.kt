@@ -102,7 +102,8 @@ class SecretSheet(
       setTextColor(Color.WHITE)
       setTypeface(typeface, Typeface.BOLD)
     }
-    line(data.getString("agent") + " · " + data.getString("computer"))
+    val computer = data.getString("computer")
+    line(if (card == null) computer else preview.getString("agent") + " · " + computer)
     // Android 11 and older cannot reliably enforce secure windows across devices.
     val protected = Build.VERSION.SDK_INT >= 31 && window != null && window.attributes.flags and FLAG_SECURE != 0
     if (card == null || !protected) {

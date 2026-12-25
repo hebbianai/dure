@@ -104,7 +104,8 @@ extern void dure_secret_finished(uint64_t, const char *, int64_t, const uint8_t 
     UILabel *title = [self line:card[@"label"] ?: words[@"title"]];
     title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleTitle2];
     title.textColor = UIColor.labelColor;
-    [self line:[NSString stringWithFormat:@"%@ · %@", self.sheet[@"agent"], self.sheet[@"computer"]]];
+    NSString *computer = self.sheet[@"computer"];
+    [self line:card ? [NSString stringWithFormat:@"%@ · %@", preview[@"agent"], computer] : computer];
     NSNotificationCenter *notifications = NSNotificationCenter.defaultCenter;
     for (NSString *event in @[UIApplicationWillResignActiveNotification, UISceneWillDeactivateNotification]) {
         [notifications addObserver:self selector:@selector(leave:) name:event object:nil];

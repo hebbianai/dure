@@ -49,7 +49,7 @@ export function secretPort(talk: RecentListRow, hubs: () => readonly HubSessions
 		available,
 		leave: () => { void invoke("hub_secret_leave").catch(() => {}); },
 		inspect: (seq) => send({ op: "inspect", conversation, agentId, seq }),
-		give: (seq) => send({ op: "give", conversation, agentId, seq, agent: party.name, words: sheetWords(t) }),
+		give: (seq) => send({ op: "give", conversation, agentId, seq, words: sheetWords(t) }),
 		takeBack: (seq) => send({ op: "take_back", conversation, seq }),
 	};
 }

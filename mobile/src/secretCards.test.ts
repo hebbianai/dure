@@ -84,6 +84,17 @@ describe("the phone's native entry", () => {
 		expect(secretPort(remote, () => [hub])).toBeUndefined();
 	});
 
+	it("leaves the recipient name to the computer for both ways of giving", async () => {
+		invokeNative.mockResolvedValue({ result: "cancelled" });
+		await port.give(7);
+		await port.give();
+		expect(invokeNative).toHaveBeenCalledTimes(2);
+		for (const [, args] of invokeNative.mock.calls) {
+			expect(args).toHaveProperty("input.agentId", "agent-1");
+			expect(args).not.toHaveProperty("input.agent");
+		}
+	});
+
 	it.each(["sent", "failed", "backgrounded"] as const)("keeps the marker out of phone storage after entry is %s", async (event) => {
 		// The native fixture tests the real field. Here even an unexpected
 		// property on a reply or failure must stay out of every web store.

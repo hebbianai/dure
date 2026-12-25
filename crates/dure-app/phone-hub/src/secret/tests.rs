@@ -46,7 +46,7 @@ impl LocalSecrets for Holder {
                     },
                     _ => return refused(Refusal::SettledCard),
                 };
-                Reply::Preview { card, now_ms: NOW, until: true }
+                Reply::Preview { agent: "Builder".into(), card, now_ms: NOW, until: true }
             }
             Request::TakeBack { conversation, seq: 9 } if conversation == "direct" && state.held => {
                 state.held = false;
@@ -153,8 +153,8 @@ fn card_details_and_named_source_only_on_the_session_and_same_id_only_once() {
         seq: Some(9),
     };
     assert!(
-        matches!(call(inspect()),Reply::Preview { card: Preview::Asked { name, command, folder, .. }, .. }
-        if name == "EXAMPLE" && command == "example --check" && folder == "/project")
+        matches!(call(inspect()),Reply::Preview { agent, card: Preview::Asked { name, command, folder, .. }, .. }
+        if agent == "Builder" && name == "EXAMPLE" && command == "example --check" && folder == "/project")
     );
     // The ordinary question alert still only identifies the episode. Its
     // text and the card's private fields require a paired session.
@@ -189,6 +189,17 @@ fn card_details_and_named_source_only_on_the_session_and_same_id_only_once() {
 #[test]
 fn backend_time_and_capacity_decide_send_first() {
     let (hub, holder) = start();
+    let offer = send(
+        ready(&hub),
+        Header::Inspect {
+            conversation: "direct".into(),
+            agent_id: "local".into(),
+            seq: None,
+        },
+    );
+    assert!(
+        matches!(offer, Reply::Preview { agent, card: Preview::Offer, .. } if agent == "Builder")
+    );
     let call = |deadline_ms| {
         send(
             ready(&hub),

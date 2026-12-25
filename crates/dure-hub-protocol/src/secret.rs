@@ -126,6 +126,8 @@ pub enum Preview {
 pub enum Reply {
     Ready,
     Preview {
+        /// Display name of the agent resolved by the local holder.
+        agent: String,
         card: Preview,
         until: bool,
         now_ms: i64,
@@ -254,6 +256,37 @@ fn line(s: &str) -> bool {
         .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
 }
 
+fn label_ok(s: &str) -> bool {
+    !s.trim().is_empty() && s.chars().count() <= 80 && line(s)
+}
+
+// Do not truncate the statement of who receives the value or what runs.
+// Even when every byte needs JSON escaping, the longest asked card fits:
+// 2 * (256 + 80 * 4 + 128 + 1536 + 1536) leaves 636 bytes for the envelope.
+fn preview_ok(reply: &Reply) -> bool {
+    let Reply::Preview { agent, card, .. } = reply else {
+        return true;
+    };
+    let field = |s: &str, limit| s.len() <= limit && !s.trim().is_empty() && line(s);
+    field(agent, 256)
+        && match card {
+            Preview::Offer => true,
+            Preview::Asked {
+                label,
+                name,
+                command,
+                folder,
+            } => label_ok(label) && field(name, 128) && field(command, 1536) && field(folder, 1536),
+            Preview::Held { label, source } => {
+                label_ok(label)
+                    && match source {
+                        Source::Computer => true,
+                        Source::Phone { name } => field(name, 256),
+                    }
+            }
+        }
+}
+
 fn valid(header: &Header, value: &[u8]) -> bool {
     match header {
         Header::Inspect {
@@ -270,12 +303,7 @@ fn valid(header: &Header, value: &[u8]) -> bool {
                 && std::str::from_utf8(value).is_ok_and(line)
                 && match &give.action {
                     Action::Answer { seq } => *seq > 0,
-                    Action::SendFirst { label } => {
-                        !label.trim().is_empty()
-                            && label.chars().count() <= 80
-                            && line(label)
-                            && label.as_bytes() != value
-                    }
+                    Action::SendFirst { label } => label_ok(label) && label.as_bytes() != value,
                 }
         }
     }
@@ -310,6 +338,13 @@ pub fn read_request(input: &mut impl Read) -> Result<Request, ReadError> {
 }
 
 pub fn write_reply(out: &mut impl Write, reply: &Reply) -> io::Result<()> {
+    let reply = if preview_ok(reply) {
+        reply
+    } else {
+        &Reply::Refused {
+            reason: Refusal::TargetUnavailable,
+        }
+    };
     let mut frame = SecretValue::empty();
     frame
         .prepare(reply, FRAME)
@@ -319,7 +354,11 @@ pub fn write_reply(out: &mut impl Write, reply: &Reply) -> io::Result<()> {
 
 pub fn read_reply(input: &mut impl Read) -> Result<Reply, ReadError> {
     let frame = SecretValue::read(input, true)?;
-    serde_json::from_slice(frame.metadata(FRAME)?).map_err(|_| ReadError::Invalid)
+    let reply = serde_json::from_slice(frame.metadata(FRAME)?).map_err(|_| ReadError::Invalid)?;
+    if !preview_ok(&reply) {
+        return Err(ReadError::Invalid);
+    }
+    Ok(reply)
 }
 
 #[cfg(test)]

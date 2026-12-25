@@ -32,7 +32,6 @@ pub enum Operation {
         conversation: String,
         agent_id: String,
         seq: Option<u64>,
-        agent: String,
         words: Box<Words>,
     },
     TakeBack {
@@ -186,9 +185,9 @@ fn inspect(entry: &HubEntry, conversation: &str, agent_id: &str, seq: Option<u64
 fn perform(
     entry: &HubEntry,
     input: Operation,
-    prompt: impl FnOnce(&str, &Words, &Reply) -> Result<Option<Entry>, Refusal>,
+    prompt: impl FnOnce(&Words, &Reply) -> Result<Option<Entry>, Refusal>,
 ) -> Outcome {
-    let (conversation, agent_id, seq, agent, words) = match input {
+    let (conversation, agent_id, seq, words) = match input {
         Operation::TakeBack { conversation, seq } => {
             let Ok(packet) = Outgoing::new(&Header::TakeBack { conversation, seq }, &[]) else {
                 return refused(Refusal::InvalidInput);
@@ -217,9 +216,8 @@ fn perform(
             conversation,
             agent_id,
             seq,
-            agent,
             words,
-        } => (conversation, agent_id, seq, agent, words),
+        } => (conversation, agent_id, seq, words),
     };
     let preview = inspect(entry, &conversation, &agent_id, seq);
     match (&preview, seq) {
@@ -238,12 +236,12 @@ fn perform(
             None,
         ) => {}
         (Reply::Refused { reason }, _) => {
-            let _ = prompt(&agent, &words, &preview);
+            let _ = prompt(&words, &preview);
             return refused(*reason);
         }
         _ => return refused(Refusal::SettledCard),
     }
-    let input = match prompt(&agent, &words, &preview) {
+    let input = match prompt(&words, &preview) {
         Ok(Some(input)) => input,
         Ok(None) => return Outcome::Cancelled,
         Err(reason) => return refused(reason),
@@ -295,15 +293,15 @@ pub async fn hub_secret(
         return refused(Refusal::TargetUnavailable);
     };
     tauri::async_runtime::spawn_blocking(move || {
-        perform(&entry, input, |agent, words, preview| {
+        perform(&entry, input, |words, preview| {
             if screen != SCREEN.load(Ordering::SeqCst) {
                 return Ok(None);
             }
             #[cfg(any(target_os = "ios", target_os = "android"))]
-            return native::show(&window, &entry.box_label, agent, words, preview, screen);
+            return native::show(&window, &entry.box_label, words, preview, screen);
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
             {
-                let _ = (window, agent, words, preview);
+                let _ = (window, words, preview);
                 Err(Refusal::Unsupported)
             }
         })

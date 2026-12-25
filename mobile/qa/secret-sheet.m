@@ -73,14 +73,16 @@ static void checkStorage(void) {
     BOOL offer = [state isEqual:@"once"] || [state isEqual:@"until"];
     BOOL refused = [state isEqual:@"reason"];
     NSDictionary *preview = refused ? @{@"reason":@"permission_required"} :
-        @{@"card":offer ? @{@"kind":@"offer"} : asked, @"until":@(offer), @"nowMs":@1800000000000};
+        @{@"agent":@"login-fix", @"card":offer ? @{@"kind":@"offer"} : asked, @"until":@(offer), @"nowMs":@1800000000000};
     DureSecretSheet *controller = [DureSecretSheet new];
-    controller.sheet = @{@"preview":preview, @"words":words, @"agent":@"login-fix", @"computer":@"Work computer"};
+    controller.sheet = @{@"preview":preview, @"words":words, @"computer":@"Work computer"};
     [parent addChildViewController:controller];
     controller.view.frame = CGRectMake(0, 0, width.doubleValue, width.intValue == 390 ? 844 : 568);
     [parent.view addSubview:controller.view];
     [controller didMoveToParentViewController:parent];
     [controller captureChanged:nil];
+    UILabel *recipient = (UILabel *)controller.stack.arrangedSubviews[1];
+    require([recipient.text isEqual:refused ? @"Work computer" : @"login-fix · Work computer"]);
     controller.date.locale = [NSLocale localeWithLocaleIdentifier:lang];
     if ([state isEqual:@"until"]) controller.life.selectedSegmentIndex = 1;
     if (offer) controller.label.text = @"Example only";

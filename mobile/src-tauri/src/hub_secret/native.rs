@@ -21,14 +21,12 @@ fn finish(id: u64, answer: Answer) {
 pub(super) fn show(
     window: &tauri::WebviewWindow,
     computer: &str,
-    agent: &str,
     words: &Words,
     preview: &Reply,
     screen: u64,
 ) -> Answer {
     let data =
-        serde_json::json!({ "agent":agent, "computer":computer, "words":words, "preview":preview })
-            .to_string();
+        serde_json::json!({ "computer":computer, "words":words, "preview":preview }).to_string();
     let (tx, rx) = mpsc::channel();
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     {
