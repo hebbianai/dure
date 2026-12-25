@@ -465,6 +465,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.runtimeRepair.checkCause": "Ce compte est inutilisable là où l’agent s’exécute. {check}",
 	"agents.chat.runtimeRepair.checkCauseNamed": "«\u00a0{account}\u00a0» est inutilisable là où l’agent s’exécute. {check}",
 	"agents.chat.runtimeRepair.startCause": "Son fournisseur n’a pas démarré.",
+	"agents.chat.waitsForFix": "Elle attend que vous corrigiez ce qui l’empêche de démarrer, puis que vous la repreniez.",
 	"agents.chat.runtimeRepair.restores": "Reprendre la relance telle qu’elle était avant.",
 	"agents.chat.runtimeRepair.restoresOn": "Reprendre la relance sur «\u00a0{account}\u00a0».",
 	"agents.chat.runtimeRepair.resumeFailed": "La reprise ne l’a pas relancée.",

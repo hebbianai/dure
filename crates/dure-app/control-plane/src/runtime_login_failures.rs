@@ -209,9 +209,11 @@ pub(crate) enum WaitsFor {
     /// Recovery stopped trying it, or tries it on a timer that may not clear
     /// it. The start hold, which ends by itself, is none of these.
     Resume,
-    /// A person, with no step known to start it again: a Resume only repeats
-    /// the refusal, as while its folder is gone, its host has no room or its
-    /// provider's program is missing. Recovery may still try it on a timer.
+    /// A person's fix, and then a Resume (#3475). Until the fix a Resume
+    /// only repeats the refusal, as while its folder is gone, its host has no
+    /// room or its provider's program is missing, and doesn't count toward
+    /// the start hold. Most of these wait for that Resume; recovery tries the
+    /// rest on a timer too.
     Person,
 }
 

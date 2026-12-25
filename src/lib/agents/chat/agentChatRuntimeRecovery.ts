@@ -63,21 +63,22 @@ export async function recoverConversationRuntime(
 }
 
 type WaitingRestart =
-	| { readonly kind: "resume" }
+	| { readonly kind: "resume" | "person" }
 	| ({ readonly kind: "login" } & NonNullable<
 			ReturnType<typeof resumeLoginRefusal>
 	  >);
 
 /** What keeps a Chat whose queued prompt waits on a person from starting
- * again, when a Resume is the step (#3475): a Resume, or the session's own
- * login, worded as a Resume refused for that login reads
- * (`resumeLoginRefusal`). Undefined for a wait only a person can end, a kind
+ * again, each with a Resume as the step (#3475): a Resume, a fix by a
+ * person and then a Resume, or the session's own login, worded as a Resume
+ * refused for that login reads (`resumeLoginRefusal`). Undefined for a kind
  * this app doesn't know and a login it doesn't word: those read as the
  * error they are. */
 export function waitingRestart(
 	wait: DureAgentActivityWaitV1 | undefined,
 ): WaitingRestart | undefined {
-	if (wait?.kind === "resume") return { kind: "resume" };
+	if (wait?.kind === "resume" || wait?.kind === "person")
+		return { kind: wait.kind };
 	const login =
 		wait?.kind === "login"
 			? resumeLoginRefusal(wait.code, wait.check)
@@ -212,25 +213,34 @@ function waitEnds(source: RuntimeWaitSource, attentionId: string) {
 
 /** Keeps a Resume's answer to a wait on the conversation's wait for as long
  * as it waits (#3475). A refusal can leave the prompt waiting under another
- * attention, which the answer moves on to while a Resume can end it. A
- * reading without a wait, a wait only a person can end, or a newer answer
- * ends it, so a later wait under the same attention starts unanswered. */
+ * attention, as read within `WAIT_END_MS`, which the answer moves on to
+ * while it has a Resume as its step. Any other change of the wait ends it,
+ * as does a newer answer: a later failure, as recovery's own, says its own
+ * words, and a later wait under the same attention starts unanswered. */
 function followWait(
 	port: AgentChatSessionPort,
 	source: RuntimeWaitSource,
 	answer: AgentChatProviderResume,
 ) {
 	let current = answer;
+	let moving = true;
+	const moveEnds = setTimeout(() => {
+		moving = false;
+	}, WAIT_END_MS);
+	const end = () => {
+		clearTimeout(moveEnds);
+		unsubscribe();
+	};
 	const unsubscribe = source.subscribe(() => {
-		if (port.snapshot().providerResume !== current) return unsubscribe();
+		if (port.snapshot().providerResume !== current) return end();
 		const wait = source.read();
 		if (wait?.attentionId === current.exitItemId) return;
-		if (wait && waitingRestart(wait)) {
+		if (moving && wait && waitingRestart(wait)) {
 			current = { ...current, exitItemId: wait.attentionId };
 			port.update({ providerResume: current });
 			return;
 		}
-		unsubscribe();
+		end();
 		port.update({ providerResume: undefined });
 	});
 }

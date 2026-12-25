@@ -86,6 +86,16 @@ impl Fixture {
         fs::read_to_string(self.hmux_runtime.with_extension("calls")).unwrap_or_default()
     }
 
+    /// Makes the driver gone, so that the next attach creates a new runtime,
+    /// and answers that create with `advance`.
+    pub(super) fn answer_creates(&self, advance: &hmux_client::ManagedCreateAdvanceBrokerResponse) {
+        frame(
+            &self.hmux_runtime.with_extension("create-reconcile"),
+            &ManagedCreateReconcileBrokerResponse::NotFound,
+        );
+        frame(&self.hmux_runtime.with_extension("advance"), advance);
+    }
+
     /// Whether the driver's Hmux session was asked to stop.
     pub(super) fn stopped(&self) -> bool {
         self.hmux_calls()
@@ -221,7 +231,9 @@ pub(super) async fn fixture(
             "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$2\" >> \"$0.calls\"\ncase \"$2\" in\n  \
              {MANAGED_CREATE_RECONCILE_BROKER_SUBCOMMAND}) exec cat \"$0.create-reconcile\" ;;\n  \
              {MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND}) exec cat \"$0.stop-reconcile\" ;;\n  \
-             {MANAGED_STOP_BROKER_SUBCOMMAND}) exec cat \"$0.stop\" ;;\n  *) exit 64 ;;\nesac\n"
+             {MANAGED_STOP_BROKER_SUBCOMMAND}) exec cat \"$0.stop\" ;;\n  \
+             {MANAGED_CREATE_ADVANCE_BROKER_SUBCOMMAND}) [ -f \"$0.advance\" ] || exit 64; \
+             exec cat \"$0.advance\" ;;\n  *) exit 64 ;;\nesac\n"
         ),
     );
 

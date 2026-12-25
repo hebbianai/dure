@@ -466,6 +466,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.runtimeRepair.checkCause": "そのアカウントを、エージェントが動いている場所で使えません。{check}",
 	"agents.chat.runtimeRepair.checkCauseNamed": "「{account}」を、エージェントが動いている場所で使えません。{check}",
 	"agents.chat.runtimeRepair.startCause": "プロバイダーが起動しませんでした。",
+	"agents.chat.waitsForFix": "起動を妨げている問題を直してから再開するのを待っています。",
 	"agents.chat.runtimeRepair.restores": "再開すると、変更前の状態で開始します。",
 	"agents.chat.runtimeRepair.restoresOn": "再開すると「{account}」で開始します。",
 	"agents.chat.runtimeRepair.resumeFailed": "再開できませんでした。",

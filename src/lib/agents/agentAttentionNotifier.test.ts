@@ -277,9 +277,11 @@ describe("episodeNotificationBody", () => {
       'agents.chat.resumeLoginChanged {"reason":"agents.runtime.keptLogin.stale"}',
     );
     expect(body({ kind: "resume", code: "claude_conversation_attach_failed" })).toBe("sessions.recovery.ended");
-    // A person's wait, a kind this app doesn't know and a login it doesn't
-    // word read as today, and so does a backend that sends no wait.
-    for (const wait of [{ kind: "person" }, { kind: "future_kind" }, { kind: "login", code: "future_reason" }, { kind: "login" }]) {
+    // A person's fix says so, and then the Resume after it.
+    expect(body({ kind: "person", code: "managed_provider_request_invalid" })).toBe("agents.chat.waitsForFix");
+    // A kind this app doesn't know and a login it doesn't word read as
+    // today, and so does a backend that sends no wait.
+    for (const wait of [{ kind: "future_kind" }, { kind: "login", code: "future_reason" }, { kind: "login" }]) {
       expect(body(wait)).toBe("agents.chat.lifecycle.turn_failed");
     }
     expect(episodeNotificationBody("failure", undefined)).toBe("agents.chat.lifecycle.turn_failed");

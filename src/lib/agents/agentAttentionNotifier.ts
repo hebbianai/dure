@@ -185,13 +185,15 @@ const EPISODE_NOTIFICATION_BODY: Readonly<Record<Exclude<AttentionEpisodeKind, "
 };
 
 /** What a Chat's error alert says when its queued prompt waits on its own
- *  login or a Resume (#3475): the login as its composer words it, or that
- *  the session ended, as its status card says. */
+ *  login, a Resume or a person's fix (#3475): the login as its composer
+ *  words it, that the session ended, as its status card says, or the fix
+ *  and the Resume after it, as its composer says. */
 function waitNotificationBody(
   wait: DureAgentActivityWaitV1 | undefined,
 ): string | undefined {
   const waiting = waitingRestart(wait);
   if (waiting?.kind === "login") return waiting.message;
+  if (waiting?.kind === "person") return t("agents.chat.waitsForFix");
   return waiting && t("sessions.recovery.ended");
 }
 
