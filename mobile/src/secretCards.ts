@@ -29,6 +29,7 @@ export type SecretResult =
 
 export interface SecretPort {
 	available(): boolean;
+	leave?(): void;
 	inspect(seq: number): Promise<SecretResult>;
 	give(seq?: number): Promise<SecretResult>;
 	takeBack(seq: number): Promise<SecretResult>;
@@ -46,6 +47,7 @@ export function secretPort(talk: RecentListRow, hubs: () => readonly HubSessions
 		available() ? invoke("hub_secret", { id, input }) : Promise.resolve({ result: "refused", reason: "unsupported" });
 	return {
 		available,
+		leave: () => { void invoke("hub_secret_leave").catch(() => {}); },
 		inspect: (seq) => send({ op: "inspect", conversation, agentId, seq }),
 		give: (seq) => send({ op: "give", conversation, agentId, seq, agent: party.name, words: sheetWords(t) }),
 		takeBack: (seq) => send({ op: "take_back", conversation, seq }),
@@ -69,13 +71,14 @@ export function secretMenu(
 }
 
 /** Status belongs only to this open screen. No question or composer draft. */
-export function createSecretCards(port: SecretPort, refresh: () => Promise<void>, changed: () => void) {
+export function createSecretCards(port: SecretPort, refresh: (seq?: number) => Promise<void>, changed: () => void) {
 	const note = element("p", "talk-question__note talk-secret-status");
 	note.setAttribute("role", "status");
 	note.hidden = true;
-	const cards = new Map<number, { root: HTMLElement; open: boolean; held?: Extract<SecretResult, { result: "held" }> }>();
+	const cards = new Map<number, { root: HTMLElement; open: boolean; settled?: boolean; held?: Extract<SecretResult, { result: "held" }> }>();
 	let active: Promise<void> | undefined;
 	let disposed = false;
+	let previewing = false;
 	let revision = 0;
 
 	function report(line?: string) {
@@ -94,12 +97,14 @@ export function createSecretCards(port: SecretPort, refresh: () => Promise<void>
 		if (disposed || answer.result === "cancelled") return;
 		if (answer.result === "unknown") report(t(take ? "talk.secret.takeUnknown" : "talk.secret.unknown"));
 		if (answer.result === "refused") report(t(reasons[answer.reason]));
-		await refresh();
+		await refresh(seq);
 	}
 
 	function act(seq?: number, take = false) {
 		if (active || disposed || !port.available()) return;
+		previewing = !take;
 		active = change(seq, take).finally(() => {
+			previewing = false;
 			active = undefined;
 			draw();
 		});
@@ -129,8 +134,14 @@ export function createSecretCards(port: SecretPort, refresh: () => Promise<void>
 		changed();
 	}
 
+	function leave() {
+		if (previewing) port.leave?.();
+		previewing = false;
+	}
+
 	return {
 		note,
+		leave,
 		pending: () => active,
 		giveFirst: () => act(),
 		available: port.available,
@@ -147,14 +158,16 @@ export function createSecretCards(port: SecretPort, refresh: () => Promise<void>
 			// A limited number of phone connections can be held at once.
 			for (const [seq, card] of cards) {
 				if (disposed || revision !== current || !port.available()) return;
-				if (card.open || !card.root.isConnected) continue;
+				if (card.open || card.settled || !card.root.isConnected) continue;
 				const answer = await port.inspect(seq).catch(() => undefined);
 				if (disposed || revision !== current || cards.get(seq) !== card) return;
 				card.held = answer?.result === "held" ? answer : undefined;
+				card.settled = answer?.result === "refused" && answer.reason === "settled_card";
 				draw();
 			}
 		},
 		dispose() {
+			leave();
 			disposed = true;
 			cards.clear();
 		},

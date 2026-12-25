@@ -794,6 +794,7 @@ export const en: Record<string, string> = {
   "team.secret.in": "In {folder}",
   "talk.secret.title": "Give a password, key or code",
   "talk.secret.value": "Password, key or code",
+  "talk.secret.asked": "Asks for a password, key or code for one command.",
   "talk.secret.review": "Review and give",
   "talk.secret.once": "Once",
   "talk.secret.until": "Until",

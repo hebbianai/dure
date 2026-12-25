@@ -2899,7 +2899,9 @@ fn describe(
         folder_answer: catalog.folder_answer,
         agent_spawn: catalog.agent_spawn.clone(),
         personal: catalog.personal.is_some_and(|served| served.readable()),
-        secret_v1: catalog.personal.is_some_and(|served| served.readable() && served.secret_v1),
+        secret_v1: catalog
+            .personal
+            .is_some_and(|served| served.readable() && served.secret_v1),
         personal_answers: catalog
             .personal
             .is_some_and(|served| served.readable() && served.answers),
@@ -3542,6 +3544,7 @@ pub fn run() {
             hub_agent_spawn::hub_agent_spawn_start,
             hub_agent_spawn::hub_agent_spawn_status,
             hub_secret::hub_secret,
+            hub_secret::hub_secret_leave,
             hub_personal::hub_personal_query,
             hub_personal::hub_personal_command,
             hub_watch::hub_unwatch,

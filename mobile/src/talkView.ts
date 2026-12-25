@@ -228,7 +228,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	/** What the agent asks the person, between the messages and the box. */
 	const asks = element("ul", "talk__asks");
 	asks.hidden = true;
-	const secrets = options.secrets && createSecretCards(options.secrets, () => refresh(), () => frame.followEnd());
+	const secrets = options.secrets && createSecretCards(options.secrets, refreshCard, () => frame.followEnd());
 	let offered = secrets?.available();
 	const frame = createChatFrame({
 		className: "talk",
@@ -363,7 +363,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 						const pictures = files.pictures(message);
 						const drawn = messageRow(
 							role,
-							gone ? t("talk.deleted") : message.body,
+							gone ? t("talk.deleted") : secret && role === "agent" ? t("talk.secret.asked") : message.body,
 							false,
 							options.copyText,
 							pictures.length > 0 ? images.render(row.conversation, pictures) : undefined,
@@ -470,6 +470,20 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			return refresh(deliveryWait);
 		});
 		return next;
+	}
+
+	async function refreshCard(seq?: number): Promise<void> {
+		await refresh();
+		// An answer can be on a page older than the newest 50. Re-read
+		// that card without replacing the newest page or its progress.
+		if (disposed || seq === undefined || !pages?.messages.slice(0, -PAGE).some((message) => message.seq === seq)) return;
+		const range = { after: seq - 1 };
+		const read = await ask(range);
+		if (disposed || !read || !pages || !pages.messages.some((message) => message.seq === seq)) return;
+		const updated = withPage(pages, range, read.page);
+		pages = { ...pages, messages: updated.messages };
+		paint();
+		if (visible) void secrets?.read();
 	}
 
 	async function readNewest(deliveryWait: boolean): Promise<void> {
@@ -720,7 +734,10 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			if (visible === shown) return;
 			visible = shown;
 			if (visible) void refresh();
-			else frame.release();
+			else {
+				secrets?.leave();
+				frame.release();
+			}
 			followWait();
 		},
 		told() {

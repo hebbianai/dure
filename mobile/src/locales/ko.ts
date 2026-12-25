@@ -489,6 +489,7 @@ export const ko: Record<string, string> = {
   "team.secret.in": "{folder}에서 실행",
   "talk.secret.title": "비밀번호, 키 또는 코드 주기",
   "talk.secret.value": "비밀번호, 키 또는 코드",
+  "talk.secret.asked": "명령 하나에 쓸 비밀번호, 키 또는 코드를 요청했습니다.",
   "talk.secret.review": "확인하고 주기",
   "talk.secret.once": "한 번",
   "talk.secret.until": "기한 설정",

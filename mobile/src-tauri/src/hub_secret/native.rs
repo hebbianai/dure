@@ -24,6 +24,7 @@ pub(super) fn show(
     agent: &str,
     words: &Words,
     preview: &Reply,
+    screen: u64,
 ) -> Answer {
     let data =
         serde_json::json!({ "agent":agent, "computer":computer, "words":words, "preview":preview })
@@ -39,6 +40,9 @@ pub(super) fn show(
     }
     if window
         .with_webview(move |view| {
+            if screen != super::SCREEN.load(Ordering::SeqCst) {
+                return finish(id, Ok(None));
+            }
             #[cfg(target_os = "ios")]
             {
                 extern "C" {
@@ -63,6 +67,9 @@ pub(super) fn show(
             #[cfg(target_os = "android")]
             view.jni_handle().exec(move |env, activity, _| {
                 use jni::objects::JValue;
+                if screen != super::SCREEN.load(Ordering::SeqCst) {
+                    return finish(id, Ok(None));
+                }
                 let shown = env.new_string(data).and_then(|text| {
                     env.call_method(
                         activity,

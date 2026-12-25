@@ -28,13 +28,19 @@ const settle = async () => {
 	for (let i = 0; i < 40; ++i) await Promise.resolve();
 };
 
-async function open(state = "open", secrets = port) {
+async function open(state = "open", secrets = port, older = false) {
 	keepLists(localStorage, new Map([[source.id, { readAtMs: 1, answer: { answer: "recent" } }]]), new Set([source.id]));
 	document.body.append(host);
-	query.mockResolvedValue({ result: { answer: { answer: "messages", with: { more: false, messages: [{
-		id: "m-7", conversation: row.conversation, seq: 7, author: "worker", body: "Example", createdAtMs: 1,
-		ask: { response: { kind: "secret" }, state },
-	}] } } } });
+	const message = (seq: number) => ({
+		id: `m-${seq}`, conversation: row.conversation, seq, author: "worker", body: "Example", createdAtMs: seq,
+	});
+	query.mockImplementation(async ({ range }) => {
+		const newer = older && range === "latest";
+		const now = older && range?.after === 6 ? "answered" : state;
+		const messages = newer ? Array.from({ length: 50 }, (_, i) => message(i + 8))
+			: [{ ...message(7), ask: { response: { kind: "secret" }, state: now } }];
+		return { result: { answer: { answer: "messages", with: { more: newer, messages } } } };
+	});
 	view = createTalkView({
 		row, computer: source.label, query, command, secrets,
 		keep: (kept) => keepTalk(localStorage, source.id, row.conversation, kept),
@@ -104,6 +110,34 @@ describe("the phone's native entry", () => {
 		const seen = JSON.stringify([localStorage, sessionStorage, history.state, document.cookie, host.outerHTML,
 			command.mock.calls, invokeNative.mock.calls, query.mock.calls]);
 		expect(seen.includes(marker)).toBe(false);
+		expect(command.mock.calls.some(([operation]) => operation.do === "post")).toBe(false);
+	});
+
+	it.each(["accepted", "unknown"] as const)("rechecks the answered card outside the newest page after %s", async (result) => {
+		invokeNative.mockResolvedValueOnce({ result }).mockResolvedValue({
+			result: "held", label: "Example", source: { kind: "phone", name: "Study phone" },
+		});
+		await open("open", port, true);
+		host.querySelector<HTMLButtonElement>(".agent-chat__older")!.click();
+		await settle();
+		press();
+		await settle();
+		expect(host.textContent).toContain("Study phone");
+		expect(host.textContent).toContain(t("team.secret.takeBack"));
+		expect(host.textContent).not.toContain(t("talk.secret.review"));
+		expect(query.mock.calls.some(([ask]) => ask.range?.after === 6)).toBe(true);
+	});
+
+	it("cancels a pending preview when leaving this conversation", async () => {
+		let finish!: () => void;
+		invokeNative.mockImplementationOnce(() => new Promise((resolve) => { finish = () => resolve({ result: "cancelled" } as never); }))
+			.mockResolvedValueOnce(undefined);
+		await open();
+		press();
+		view?.setVisible(false);
+		expect(invokeNative.mock.calls[1]?.[0]).toBe("hub_secret_leave");
+		finish();
+		await settle();
 		expect(command.mock.calls.some(([operation]) => operation.do === "post")).toBe(false);
 	});
 

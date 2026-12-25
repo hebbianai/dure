@@ -104,3 +104,19 @@ fn no_retry_of_a_refusal_and_no_false_certainty_after_a_lost_receipt() {
         assert!(replies.next().is_none());
     }
 }
+
+#[test]
+fn a_removed_phone_never_sends_or_retries_the_body() {
+    let mut attempts = 0;
+    let result = submit(submission(), marker(), |packet| {
+        attempts += 1;
+        let mut stream = Duplex::new(Vec::new(), End::Closed);
+        let result = on_stream(&mut stream, "", packet);
+        let mut sent = stream.written.as_slice();
+        dure_hub_protocol::hello::read_hello(&mut sent).unwrap();
+        assert!(sent.is_empty());
+        result
+    });
+    assert!(result == refused(Refusal::PermissionRequired));
+    assert_eq!(attempts, 1);
+}

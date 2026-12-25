@@ -144,7 +144,7 @@ const settledAs = (response: object, words: string, value: object) => {
 /** An agent's command that asks for a secret, as its computer tells a phone. */
 const secret = (state: string) => [
 	me(52, "Publish the package when the checks pass."),
-	agent(3, paired ? "Asks for a password, key or code for one command." : "Asks for a password, key or code for one command. Give it in Dure's Work screen on this computer.", {
+	agent(3, "Asks for a password, key or code for one command. Give it in Dure's Work screen on this computer.", {
 		ask: { response: { kind: "secret" }, state },
 	}),
 ];

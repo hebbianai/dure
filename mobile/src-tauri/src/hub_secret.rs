@@ -9,6 +9,7 @@ use dure_hub_protocol::secret::{
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
 use zeroize::Zeroizing;
 
 #[cfg(any(target_os = "ios", target_os = "android"))]
@@ -96,7 +97,17 @@ type Exchange = Result<Reply, Lost>;
 struct Lost;
 
 fn on_stream(stream: &mut (impl Read + Write), token: &str, packet: &Outgoing) -> Exchange {
-    hub_client::handshake_for(stream, token, HubRequest::SecretV1).map_err(|_| Lost)?;
+    match hub_client::handshake_for(stream, token, HubRequest::SecretV1) {
+        Ok(_) => {}
+        // A clean close before the acknowledgement means the computer
+        // removed this pairing. No body was sent on this connection.
+        Err(hub_client::HubClientError::Refused) => {
+            return Ok(Reply::Refused {
+                reason: Refusal::PermissionRequired,
+            })
+        }
+        Err(_) => return Err(Lost),
+    }
     match secret::read_reply(stream) {
         Ok(Reply::Ready) => {}
         Ok(reply @ Reply::Refused { .. }) => return Ok(reply),
@@ -262,6 +273,15 @@ fn perform(
     submit(give, input.value, |packet| exchange(entry, packet))
 }
 
+// The phone has one foreground conversation. A slow inspect must never
+// present its sheet over the conversation the person switched to.
+static SCREEN: AtomicU64 = AtomicU64::new(0);
+
+#[tauri::command]
+pub fn hub_secret_leave() {
+    SCREEN.fetch_add(1, Ordering::SeqCst);
+}
+
 #[tauri::command]
 pub async fn hub_secret(
     window: tauri::WebviewWindow,
@@ -269,13 +289,17 @@ pub async fn hub_secret(
     id: String,
     input: Operation,
 ) -> Outcome {
+    let screen = SCREEN.load(Ordering::SeqCst);
     let Ok(entry) = crate::hub_target(&app, &id) else {
         return refused(Refusal::TargetUnavailable);
     };
     tauri::async_runtime::spawn_blocking(move || {
         perform(&entry, input, |agent, words, preview| {
+            if screen != SCREEN.load(Ordering::SeqCst) {
+                return Ok(None);
+            }
             #[cfg(any(target_os = "ios", target_os = "android"))]
-            return native::show(&window, &entry.box_label, agent, words, preview);
+            return native::show(&window, &entry.box_label, agent, words, preview, screen);
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
             {
                 let _ = (window, agent, words, preview);
