@@ -66,6 +66,8 @@ pub(crate) enum Answered {
     Kept,
     /// It may have arrived: sent again under its name, it posts once.
     Unconfirmed,
+    /// The computer does not take replies here. Never put the words in a notice.
+    InvalidRequest,
     Refused,
 }
 
@@ -100,6 +102,9 @@ where
             Ok(PersonalOutcome::Failed(
                 PersonalFailure::Unavailable | PersonalFailure::Unknown,
             )) => unconfirmed = true,
+            Ok(PersonalOutcome::Failed(PersonalFailure::InvalidRequest)) => {
+                return Answered::InvalidRequest;
+            }
             Ok(_) => return Answered::Refused,
             // This time nothing was sent. The time before may have arrived.
             Err(_) => break,
@@ -302,6 +307,11 @@ mod tests {
                 vec![lost(), unreachable()],
                 Answered::Unconfirmed,
                 vec![&post, &post],
+            ),
+            (
+                vec![Ok(PersonalOutcome::Failed(PersonalFailure::InvalidRequest))],
+                Answered::InvalidRequest,
+                vec![&post],
             ),
             (vec![refused()], Answered::Refused, vec![&post]),
             (vec![unreachable()], Answered::Refused, vec![&post]),
