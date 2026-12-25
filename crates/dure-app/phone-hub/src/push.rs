@@ -1459,10 +1459,11 @@ mod tests {
 
     /// A service that forbids a notice without an agent does not cost a v1
     /// phone its alerts: the message goes once more as the plain sentence,
-    /// and only a refusal of that one has the registration asked again.
+    /// and only a refusal of that one has the registration asked again. This
+    /// service still takes the registration, so the phone stays registered.
     #[tokio::test]
     async fn a_v1_phone_keeps_its_alerts_when_the_service_forbids_a_notice_without_an_agent() {
-        for (plain, delivered, registered) in [(202, true, true), (403, false, false)] {
+        for (plain, delivered) in [(202, true), (403, false)] {
             let root = tempfile::tempdir().unwrap();
             identity::load_or_create_certificate(root.path()).unwrap();
             let registry = Arc::new(DeviceRegistry::new(root.path()));
@@ -1501,11 +1502,7 @@ mod tests {
                 .count();
             assert_eq!(asked, usize::from(!delivered), "{plain}");
             let stored = registry.load().unwrap().remove(0);
-            assert_eq!(
-                (stored.registered, stored.push),
-                (registered, wish),
-                "{plain}"
-            );
+            assert_eq!((stored.registered, stored.push), (true, wish), "{plain}");
         }
     }
 
