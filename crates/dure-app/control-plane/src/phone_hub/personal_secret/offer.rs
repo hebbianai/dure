@@ -13,8 +13,8 @@ pub(super) enum Preview {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Target {
-    conversation: ResourceId,
-    agent_id: AgentIdV1,
+    pub(super) conversation: ResourceId,
+    pub(super) agent_id: AgentIdV1,
 }
 
 #[derive(Deserialize)]
@@ -31,7 +31,7 @@ pub(super) fn declined(reason: SecretRefusal) -> Value {
     json!({"schemaVersion":1,"refused":{"refused":format!("secret.{reason}")}})
 }
 
-async fn resolve(state: &ServiceState, target: &Target) -> Option<(AgentRef, String)> {
+pub(super) async fn resolve(state: &ServiceState, target: &Target) -> Option<(AgentRef, String)> {
     let claim = CallerAgentClaimV1 {
         agent_id: Some(target.agent_id.clone()),
         session: None,
@@ -54,6 +54,26 @@ async fn resolve(state: &ServiceState, target: &Target) -> Option<(AgentRef, Str
     live.then_some((agent, sender.name))
 }
 
+pub(super) async fn direct(
+    state: &ServiceState,
+    opened: &crate::team::Opened,
+    home: &dure_team::id::HomeId,
+    target: &Target,
+) -> Result<Option<(AgentRef, String)>, BackendDispatchError> {
+    let Some(resolved) = resolve(state, target).await else {
+        return Ok(None);
+    };
+    Ok(opened
+        .direct_with(
+            home.clone(),
+            resolved.0.clone(),
+            target.conversation.clone(),
+        )
+        .await
+        .map_err(personal_error)?
+        .then_some(resolved))
+}
+
 pub(super) async fn preview(
     state: &ServiceState,
     check: Preview,
@@ -61,16 +81,9 @@ pub(super) async fn preview(
     let (opened, home) = opened(state, None).await?;
     let (agent, name) = match check {
         Preview::Offer(target) => {
-            let Some((agent, name)) = resolve(state, &target).await else {
+            let Some((agent, name)) = direct(state, &opened, &home, &target).await? else {
                 return Ok(declined(SecretRefusal::TargetUnavailable));
             };
-            if !opened
-                .direct_with(home, agent.clone(), target.conversation)
-                .await
-                .map_err(personal_error)?
-            {
-                return Ok(declined(SecretRefusal::TargetUnavailable));
-            }
             (agent, Some(name))
         }
         Preview::Answer(card) => {

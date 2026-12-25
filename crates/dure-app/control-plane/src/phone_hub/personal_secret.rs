@@ -32,6 +32,7 @@
 #[cfg(test)]
 use std::collections::HashMap;
 mod offer;
+mod phone;
 use dure_hub_protocol::secret::{self as protocol, Refusal as SecretRefusal};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
