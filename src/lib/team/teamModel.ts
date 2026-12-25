@@ -576,6 +576,8 @@ interface TeamDraft {
  * notice table says each in words. */
 export interface TeamNotice {
 	reason: string;
+	/** Where to check the original post when its submission is unconfirmed. */
+	card?: { conversation: ConversationKey; seq: number };
 	untilMs?: number;
 	/** For a host too busy: how long it asked to be left before the next
 	 * try. The device client's own "busy" says none. */

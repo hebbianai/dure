@@ -152,7 +152,7 @@ enum Purpose {
         command: String,
         folder: String,
     },
-    Offered(ClientId),
+    Offered,
 }
 
 enum Holding {
@@ -351,8 +351,8 @@ impl Secrets {
             !matches!(it.state, Holding::Ended(..))
                 && it.agent == given.agent
                 && it.label == given.label
-                && (matches!(it.purpose, Purpose::Offered(_))
-                    || matches!(given.purpose, Purpose::Offered(_)))
+                && (matches!(it.purpose, Purpose::Offered)
+                    || matches!(given.purpose, Purpose::Offered))
         }) {
             return Err(SecretRefusal::LabelUnavailable);
         }
@@ -407,7 +407,7 @@ impl Secrets {
                         command,
                         folder,
                     } => name == &run.name && command == &run.command && folder == &run.folder,
-                    Purpose::Offered(_) => it.label == run.label,
+                    Purpose::Offered => it.label == run.label,
                 }
         });
         let Some(it) = matching.next() else {
@@ -416,7 +416,7 @@ impl Secrets {
         if matching.next().is_some() {
             return Err("settled");
         }
-        let offered_command = if matches!(it.purpose, Purpose::Offered(_)) {
+        let offered_command = if matches!(it.purpose, Purpose::Offered) {
             if !send_first {
                 return Err("unsupported");
             }

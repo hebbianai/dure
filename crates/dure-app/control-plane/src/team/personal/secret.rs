@@ -34,6 +34,12 @@ pub(crate) struct Card {
     pub(crate) open: bool,
 }
 
+pub(crate) enum Offered<T> {
+    New(T),
+    Known(u64),
+    Refused(SecretRefusal),
+}
+
 impl Opened {
     pub(crate) async fn use_secret(
         &self,
@@ -88,35 +94,42 @@ impl Opened {
     pub(crate) async fn offer_secret<T: Send + 'static>(
         &self,
         home: HomeId,
-        agent: AgentRef,
+        agent: Option<AgentRef>,
         conversation: ResourceId,
         client_id: ClientId,
         label: String,
-        reserve: impl FnOnce(&Message) -> Result<T, SecretRefusal> + Send + 'static,
-    ) -> Result<Result<T, SecretRefusal>, PersonalError> {
+        reserve: impl FnOnce(&Message, AgentRef, &str) -> Result<T, SecretRefusal> + Send + 'static,
+    ) -> Result<Offered<T>, PersonalError> {
         let caller = super::local_caller(&self.person, &home, None, (self.clock)());
         let served = self
             .store
             .serve_home(move |host, _, ids| {
-                let refuse = |reason| {
+                let unchanged = |outcome| {
                     (
                         Served {
-                            answer: Ok(Err(reason)),
+                            answer: Ok(outcome),
                             changes: Vec::new(),
                             effects: Vec::new(),
                         },
                         Vec::new(),
                     )
                 };
+                let refuse = |reason| unchanged(Offered::Refused(reason));
                 let facts = host.facts;
+                // This lookup includes deleted messages. Only a new submission
+                // can reserve a slot, even if the backend has since restarted.
+                if let Some(prior) = facts.message_by_client(&caller.principal, &client_id) {
+                    return if prior.conversation == conversation {
+                        unchanged(Offered::Known(prior.seq))
+                    } else {
+                        refuse(SecretRefusal::SettledCard)
+                    };
+                }
+                let Some(agent) = agent else {
+                    return refuse(SecretRefusal::TargetUnavailable);
+                };
                 if direct(facts, &home, &caller.principal, &agent).as_ref() != Some(&conversation) {
                     return refuse(SecretRefusal::TargetUnavailable);
-                }
-                if facts
-                    .message_by_client(&caller.principal, &client_id)
-                    .is_some()
-                {
-                    return refuse(SecretRefusal::SettledCard);
                 }
                 if facts
                     .open_asks(&conversation, MAX_OPEN_ASKS)
@@ -158,7 +171,7 @@ impl Opened {
                 if answer.is_err() || !message.not_delivered.is_empty() {
                     return refuse(SecretRefusal::TargetUnavailable);
                 }
-                let slot = match reserve(message) {
+                let slot = match reserve(message, agent, &label) {
                     Ok(slot) => slot,
                     Err(reason) => return refuse(reason),
                 };
@@ -168,7 +181,7 @@ impl Opened {
                 };
                 (
                     Served {
-                        answer: Ok(Ok(slot)),
+                        answer: Ok(Offered::New(slot)),
                         changes,
                         effects,
                     },
@@ -177,7 +190,7 @@ impl Opened {
             })
             .await
             .map_err(PersonalError::Store)?;
-        Ok(served.unwrap_or(Err(SecretRefusal::TargetUnavailable)))
+        Ok(served.unwrap_or(Offered::Refused(SecretRefusal::TargetUnavailable)))
     }
 
     /// The secret's card at `seq` of `conversation`, asked there by an agent

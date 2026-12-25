@@ -97,6 +97,10 @@ describe("a server's workspace", () => {
 		const request = mocks.invoke.mock.lastCall?.[1];
 		expect(request.operation).toBe("secret");
 		expect(request.body.sendFirst.target).toEqual(target);
+		mocks.invoke.mockResolvedValueOnce({ unconfirmed: { conversation: target.conversation, seq: 3 } });
+		expect(await preview.give("publish", crypto.randomUUID())).toEqual({
+			taken: false, notice: { reason: "secret.unknown", card: { conversation: key, seq: 3 } },
+		});
 		mocks.invoke.mockResolvedValueOnce({ offer: { source: "computer", label: "publish" }, cards: [] });
 		expect(await actions.sent?.(key, 3)).toEqual({ label: "publish", held: "none" });
 		mocks.invoke.mockResolvedValue({ refused: { refused: "secret.no_room" } });

@@ -103,7 +103,9 @@ async fn the_person_sends_first_and_only_the_named_agent_can_choose_one_command(
     later(&state, 42);
     let released = send(&state, "run", lead_run(), Some(300)).await.unwrap();
     assert!(released["value"] == MARKER && released["card"]["seq"] == *seq);
-    assert!(send(&state, "one", body.clone(), None).await.unwrap()["refused"].is_object());
+    let retry = send(&state, "one", body.clone(), None).await.unwrap();
+    assert!(retry["unconfirmed"] == json!({"conversation":target["conversation"],"seq":seq}));
+    assert!(retry.get("accepted").is_none());
     assert!(send(&state, "again", lead_run(), Some(300)).await.unwrap()["asked"].is_object());
     let messages = timeline(&state, &target["conversation"]).await;
     assert!(!messages.iter().any(|it| it.to_string().contains(MARKER)));
@@ -157,6 +159,10 @@ async fn an_offer_does_not_answer_a_question_and_shares_its_capacity() {
         .await
         .unwrap();
     assert!(deleted["refused"].is_null());
+    let erased = send(&state, "key-7", offer(&target, "key-7"), None)
+        .await
+        .unwrap();
+    assert!(erased["unconfirmed"]["seq"] == *seq);
     let replacement = send(&state, "replace", offer(&target, "key-7"), None)
         .await
         .unwrap();
@@ -165,6 +171,10 @@ async fn an_offer_does_not_answer_a_question_and_shares_its_capacity() {
     let back =
         json!({"schemaVersion":1,"takeBack":{"conversation":target["conversation"],"seq":seq}});
     assert!(secret(&state, None, back).await.unwrap()["takenBack"] == true);
+    let retry = send(&state, "replace", offer(&target, "key-7"), None)
+        .await
+        .unwrap();
+    assert!(retry["unconfirmed"]["seq"] == *seq);
     assert!(
         send(&state, "read", inspect(&target, seq), None)
             .await
@@ -172,4 +182,37 @@ async fn an_offer_does_not_answer_a_question_and_shares_its_capacity() {
             == "taken_back"
     );
     assert!(send(&state, "check", check, None).await.unwrap()["ready"] == true);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_simultaneous_retry_creates_one_card_and_a_restart_never_reinstalls_the_value() {
+    let (_root, state) = setup().await;
+    let target = direct(&state, LEAD).await;
+    let request = offer(&target, "npm token");
+    let id = "app-6a3dd9f8344eec9da37a745edbb06c98";
+    let (first, second) = tokio::join!(
+        send(&state, id, request.clone(), None),
+        send(&state, id, request.clone(), None)
+    );
+    let replies = [first.unwrap(), second.unwrap()];
+    let receipt = replies.iter().find_map(|r| r.get("accepted")).unwrap();
+    let seq = &receipt["seq"];
+    assert!(
+        replies
+            .iter()
+            .all(|r| r["accepted"] == *receipt || r["unconfirmed"]["seq"] == *seq)
+    );
+    let messages = timeline(&state, &target["conversation"]).await;
+    assert_eq!(messages.len(), 1);
+    assert!(!messages[0].to_string().contains(id));
+    let mut state = Arc::try_unwrap(state).ok().unwrap();
+    state.phone_hub.secrets = Default::default();
+    let retry = send(&state, id, request, None).await.unwrap();
+    assert!(retry["unconfirmed"]["seq"] == *seq);
+    assert!(
+        send(&state, "read", inspect(&target, seq), None)
+            .await
+            .unwrap()["cards"]
+            == json!([])
+    );
 }

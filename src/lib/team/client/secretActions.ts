@@ -26,7 +26,7 @@ export interface SecretCalls {
 /** What a give or a take-back came to: taken when `done` reads it so. A
  * take-back of a value no longer held is not taken; the card then reads
  * where the value stands. */
-async function outcome(asked: () => Promise<unknown>, done: (doc: Document) => boolean): Promise<TeamOutcome> {
+async function outcome(asked: () => Promise<unknown>, done: (doc: Document) => boolean | TeamOutcome): Promise<TeamOutcome> {
 	let answered: unknown;
 	try {
 		answered = await asked();
@@ -35,7 +35,9 @@ async function outcome(asked: () => Promise<unknown>, done: (doc: Document) => b
 	}
 	const read = readHostDocument(answered, (doc) => ({ doc }));
 	if ("refused" in read) return { taken: false, notice: read.refused };
-	return done(read.doc) ? { taken: true } : { taken: false, notice: { reason: "not_held" } };
+	const result = done(read.doc);
+	if (typeof result !== "boolean") return result;
+	return result ? { taken: true } : { taken: false, notice: { reason: "not_held" } };
 }
 
 function sendFirstActions(calls: SecretCalls): Pick<TeamSecretActions, "offer" | "check" | "sent"> {
@@ -56,6 +58,9 @@ function sendFirstActions(calls: SecretCalls): Pick<TeamSecretActions, "offer" |
 					give: (label, value) => outcome(
 						() => calls.sendFirst(target, label, value),
 						(doc) => {
+							const prior = record(doc.unconfirmed);
+							if (prior?.conversation === target.conversation && count(prior.seq) && prior.seq > 0)
+								return { taken: false, notice: { reason: "secret.unknown", card: { conversation: key, seq: prior.seq } } };
 							const card = record(doc.accepted);
 							return card?.conversation === target.conversation && count(card.seq) && card.seq > 0 && text(card.submissionId);
 						},

@@ -3,10 +3,12 @@ import { useEffect, useRef, useState } from "react";
 import { FormField } from "@/components/common/FormField";
 import { SecretForm } from "@/components/team/SecretForm";
 import { TeamInlineNotice, TeamNoticeText } from "@/components/team/TeamNotice";
+import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { IconButton } from "@/components/ui/icon-button";
 import { Input } from "@/components/ui/input";
 import { t } from "@/lib/i18n";
+import { useChannelsView } from "@/lib/team/channelsViewStore";
 import { secretLabelProblem } from "@/lib/team/askCard";
 import type { SecretOffer, TeamNotice, TeamOutcome } from "@/lib/team/teamModel";
 import { settle } from "@/lib/team/teamNotices";
@@ -44,6 +46,7 @@ function GiveOnceDialog({ check, close, refresh }: {
 		void check.then((answer) => { if (current) setPreview(answer); });
 		return () => { current = false; };
 	}, [check]);
+	const card = preview && !preview.taken && preview.notice.card;
 	const give = async (value: string) => {
 		const name = label.current?.value.trim() ?? "";
 		if (!preview?.taken || busy || secretLabelProblem(name)) return;
@@ -72,6 +75,12 @@ function GiveOnceDialog({ check, close, refresh }: {
 						) : t("common.loading")}
 					</DialogDescription>
 				</DialogHeader>
+				{card && (
+					<Button type="button" onClick={() => {
+						close();
+						useChannelsView.getState().goToMessage(card.conversation, card.seq);
+					}}>{t("work.side.files.goToMessage")}</Button>
+				)}
 				{preview?.taken && (
 					<>
 						<FormField label={t("team.secret.visibleLabel")} error={problem === "long" ? t("team.secret.labelLong") : undefined}>

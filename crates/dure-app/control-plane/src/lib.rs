@@ -501,7 +501,11 @@ impl std::fmt::Debug for BackendRequest {
             .field("schema_version", &self.schema_version)
             .field("api_version", &self.api_version)
             .field("kind", &self.kind)
-            .field("request_id", &self.request_id)
+            .field(
+                "request_id",
+                &(self.operation != phone_hub::personal_secret::OPERATION)
+                    .then_some(&self.request_id),
+            )
             .field("operation", &self.operation)
             .field("expected", &self.expected)
             .field("connection", &self.connection)

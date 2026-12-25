@@ -1,6 +1,7 @@
 //! A person can give one command a value before the agent asks for it.
 //! Only the holder knows whether a value still exists.
 use super::*;
+use crate::team::Offered;
 
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -109,50 +110,36 @@ pub(super) async fn give(
         return Ok(declined(SecretRefusal::InvalidInput));
     }
     let (opened, home) = opened(state, None).await?;
-    let Some((agent, _)) = resolve(state, &target).await else {
-        return Ok(declined(SecretRefusal::TargetUnavailable));
-    };
+    let agent = resolve(state, &target).await.map(|(agent, _)| agent);
     let conversation = target.conversation;
-    let accepted = |seq: u64| json!({"schemaVersion":1,"accepted":{"submissionId":request_id,"conversation":conversation,"seq":seq}});
-    let id = submission_id("offer", request_id)?;
+    let accepted = |seq: u64| {
+        json!({
+            "schemaVersion":1,
+            "accepted":{"submissionId":request_id,"conversation":conversation,"seq":seq}
+        })
+    };
+    let unknown = |seq: u64| {
+        json!({
+            "schemaVersion":1, "unconfirmed":{"conversation":conversation,"seq":seq}
+        })
+    };
     let holder = secrets(state);
-    // One transport retry can acknowledge its own still-live submission.
-    // Nothing derived from the value survives to recognize it later.
-    {
-        let (kept, _) = holder.0.kept();
-        if let Some(it) = kept
-            .iter()
-            .find(|it| matches!(&it.purpose,Purpose::Offered(client) if client==&id))
-        {
-            return Ok(
-                if it.agent == agent
-                    && it.conversation == conversation
-                    && it.label == label
-                    && matches!(&it.state,Holding::Ready(original) if value.text()==original.text())
-                {
-                    accepted(it.seq)
-                } else {
-                    declined(SecretRefusal::SettledCard)
-                },
-            );
-        }
-    }
     let reserve = holder.clone();
     let slot = opened
         .offer_secret(
             home,
-            agent.clone(),
+            agent,
             conversation.clone(),
-            id,
+            submission_id("offer", request_id)?,
             label.clone(),
-            move |message| {
+            move |message, agent, label| {
                 reserve.reserve(Given {
                     message: message.id.clone(),
                     conversation: message.conversation.clone(),
                     seq: message.seq,
                     agent,
-                    label,
-                    purpose: Purpose::Offered(message.client_id.clone()),
+                    label: label.to_owned(),
+                    purpose: Purpose::Offered,
                     given_at_ms: 0,
                     until_ms: 0,
                     state: Holding::Pending,
@@ -162,8 +149,27 @@ pub(super) async fn give(
         .await
         .map_err(personal_error)?;
     let slot = match slot {
-        Ok(slot) => slot,
-        Err(reason) => return Ok(declined(reason)),
+        Offered::New(slot) => slot,
+        Offered::Refused(reason) => return Ok(declined(reason)),
+        Offered::Known(seq) => {
+            let (kept, _) = holder.0.kept();
+            let Some(it) = kept.iter().find(|it| it.is(&conversation, seq)) else {
+                return Ok(unknown(seq));
+            };
+            let Holding::Ready(held) = &it.state else {
+                return Ok(unknown(seq));
+            };
+            return Ok(
+                if it.agent.as_str() == target.agent_id.as_str()
+                    && it.label == label
+                    && held.text() == value.text()
+                {
+                    accepted(seq)
+                } else {
+                    declined(SecretRefusal::SettledCard)
+                },
+            );
+        }
     };
     let seq = slot.seq;
     let held = holder.accept(slot, value);
@@ -171,7 +177,7 @@ pub(super) async fn give(
     Ok(if held.is_some_and(|card| card["state"] == "held") {
         accepted(seq)
     } else {
-        declined(SecretRefusal::SettledCard)
+        unknown(seq)
     })
 }
 
