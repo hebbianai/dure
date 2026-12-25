@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
 use x11rb::protocol::xproto::{
-    AtomEnum, ClipOrdering, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, Rectangle,
-    Window, WindowClass,
+    AtomEnum, ClipOrdering, ConnectionExt as _, CreateWindowAux, EventMask, MapState, PropMode,
+    Rectangle, Window, WindowClass,
 };
 use x11rb::wrapper::ConnectionExt as _;
 
@@ -35,9 +35,8 @@ const DRAWN_AGAIN: Duration = Duration::from_millis(200);
 const OTHER_WAY: Duration = Duration::from_millis(250);
 /// Something that moves under the box never stands still: enough waited.
 const ENOUGH: Duration = Duration::from_millis(500);
-
-/// How long a compositor that is late gets to draw the box again.
-const SEEN_AGAIN: Duration = Duration::from_secs(2);
+/// How long a compositor that is late gets, for each step on the way back.
+const LATE: Duration = Duration::from_secs(2);
 
 /// It lies outside the window: some window managers read a shape with nothing
 /// in it as no shape.
@@ -92,8 +91,8 @@ pub(in super::super) struct Own {
     window: Window,
     /// Takes the pointer while the box is shaped to nothing.
     cover: Cell<Option<Window>>,
-    /// The box's strip and what it showed, once the box was seen to go.
-    went: RefCell<Option<(Area, Pixels)>>,
+    /// The box's strip, and what it shows with the box there.
+    there: RefCell<Option<(Area, Pixels)>>,
 }
 
 impl Own {
@@ -102,7 +101,7 @@ impl Own {
             session: Session::open()?,
             window: id as Window,
             cover: Cell::new(None),
-            went: RefCell::new(None),
+            there: RefCell::new(None),
         })
     }
 
@@ -139,6 +138,7 @@ impl Own {
         } else {
             DRAWN_AGAIN
         };
+        self.there.replace(Some((strip, before.clone())));
         self.shape_to_nothing(area)?;
         let mut other_way = false;
         let mut last = self.pixels(shown)?;
@@ -150,10 +150,7 @@ impl Own {
             let gone = in_strip != before;
             same = if now == last { same + 1 } else { 1 };
             match next(gone, same, start.elapsed(), least, other_way) {
-                Next::Over(Ok(())) => {
-                    self.went.replace(Some((strip, before)));
-                    return Ok(());
-                }
+                Next::Over(Ok(())) => return Ok(()),
                 Next::Over(Err(())) => return Err(NOT_TAKEN.to_owned()),
                 Next::OtherWay => {
                     self.see_through()?;
@@ -184,20 +181,33 @@ impl Own {
     }
 
     /// The box's window drawn whole again, where it was `shaped` to nothing.
+    ///
+    /// Each step waits for the screen to show the one before it. Mutter draws
+    /// nothing of a window that goes from the empty shape to none with no
+    /// frame in between, though it has the keys. The whole one in between
+    /// can't stay either: Mutter doesn't draw what the box then grows by.
     fn put_back(&self, session: &Session, shaped: bool) -> Result<(), String> {
+        let there = self.there.borrow();
+        let there = there.as_ref().filter(|_| shaped);
+        // A compositor that was late for the picture still has the box to
+        // take away.
+        let gone = there.and_then(|(strip, there)| {
+            let gone = self.look(session, *strip, |now| now != there).ok()?;
+            gone.0.then_some(gone.1)
+        });
         let seen = session
             .x
             .delete_property(self.window, session.atoms._NET_WM_WINDOW_OPACITY)
             .map_err(failed)
             .and_then(|asked| asked.check().map_err(failed));
         if shaped {
-            // Whole again first, and with no shape of its own only once the
-            // screen shows it so. Mutter draws nothing of a window that loses
-            // its shape before a frame with the box in it, though the box has
-            // the keys; and it does not draw what a window with the whole one
-            // grows by, so that one stays only where the box is not seen.
             self.shape(session, WHOLE)?;
-            if self.seen_again(session) {
+        }
+        if let (Some((strip, there)), Some(gone)) = (there, gone) {
+            let (back, now) = self.look(session, *strip, |now| now == there)?;
+            // Its page may have changed meanwhile: it is not what was there,
+            // nor what was under it.
+            if back || now != gone {
                 session
                     .x
                     .shape_mask(SO::SET, SK::BOUNDING, self.window, 0, 0, x11rb::NONE)
@@ -209,24 +219,32 @@ impl Own {
         seen
     }
 
-    /// Waits until the screen shows the box as it was before it went. No where
-    /// it was not seen to go, which would look the same.
-    fn seen_again(&self, session: &Session) -> bool {
-        let went = self.went.borrow();
-        let Some((strip, before)) = went.as_ref() else {
-            return false;
-        };
+    /// Looks at the box's `strip` until it shows what was waited for, and says
+    /// whether it did and what it showed last. A box that the person closed
+    /// meanwhile is waited for no longer: it is drawn anew when it next comes.
+    fn look(
+        &self,
+        session: &Session,
+        strip: Area,
+        waited_for: impl Fn(&Pixels) -> bool,
+    ) -> Result<(bool, Pixels), String> {
         let start = Instant::now();
         loop {
-            let now = session.shown(*strip).and_then(|now| now.pixels());
-            if now.is_ok_and(|now| now == *before) {
-                return true;
+            let now = session.shown(strip)?.pixels()?;
+            if waited_for(&now) || !self.on_screen(session)? {
+                return Ok((true, now));
             }
-            if start.elapsed() >= SEEN_AGAIN {
-                return false;
+            if start.elapsed() >= LATE {
+                return Ok((false, now));
             }
             std::thread::sleep(LOOK);
         }
+    }
+
+    fn on_screen(&self, session: &Session) -> Result<bool, String> {
+        let asked = session.x.get_window_attributes(self.window);
+        let held = asked.map_err(failed)?.reply().map_err(failed)?;
+        Ok(held.map_state == MapState::VIEWABLE)
     }
 
     fn pixels(&self, area: Area) -> Result<Pixels, String> {

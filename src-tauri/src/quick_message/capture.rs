@@ -173,9 +173,9 @@ fn in_front(listed: &[Listed]) -> Option<&Listed> {
 }
 
 /// Takes with the box out of the way, and brings it back whatever happened, a
-/// panic included: a box left out of the way is one the person no longer sees, or, on
-/// Windows, one their other captures of the screen do not show. What the
-/// taking said comes first, then what bringing it back did.
+/// panic included: a box left out of the way is one the person no longer
+/// sees, or, on Windows, one their other captures of the screen do not show.
+/// What the taking said comes first, then what bringing it back did.
 fn out_of_the_way<T>(
     away: impl FnOnce() -> Result<(), String>,
     take: impl FnOnce() -> Result<T, String>,

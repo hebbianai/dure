@@ -137,7 +137,7 @@ fn app_name(described: Option<&str>, file: &str) -> String {
 }
 
 /// A picture's pixels: a byte each of red, green and blue, row after row.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Pixels {
     width: usize,
     height: usize,
