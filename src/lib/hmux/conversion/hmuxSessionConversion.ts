@@ -10,6 +10,7 @@ export {
 	type HmuxSessionConversionSyncPayload,
 } from "./hmuxConversionProjection";
 import { emit } from "@tauri-apps/api/event";
+import { agentUsesBackendLogins } from "@/lib/agents/agentAccountChoices";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { effectiveAgentPermissionMode } from "@/lib/agents/agentPermissionMode";
 import { withAgentPanePinsMoved } from "@/lib/agents/agentPin";
@@ -249,7 +250,15 @@ export async function inspectHmuxSessionConversion(
 			"managed conversion requires the source session's complete stop fence",
 		);
 	}
-	const account = agent ? agentAccount(agent) : undefined;
+	const account = agent
+		? agentAccount(
+				agent,
+				agentUsesBackendLogins(
+					agent,
+					state.projects.find(({ id }) => id === agent.projectId),
+				),
+			)
+		: undefined;
 	if (
 		target === "standalone" &&
 		sourceBinding.runtime === "hmux_managed_v1" &&

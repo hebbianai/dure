@@ -110,7 +110,11 @@ export async function advanceRemoteManagedAgentRuntime(
 			"remote managed onboarding received an invalid explicit conversation id",
 		);
 	}
-	const selectedAccount = agentAccount(agent);
+	// A login a remote backend registered is that Host's own: this computer's
+	// account with a folder of that name is another login, and is never copied
+	// over it.
+	const serverLogins = binding.backendProfileId !== undefined;
+	const selectedAccount = agentAccount(agent, serverLogins);
 	const credentialId =
 		binding.credentialId ?? agent.credentialId ?? selectedAccount?.id;
 	const account = credentialId
@@ -118,7 +122,7 @@ export async function advanceRemoteManagedAgentRuntime(
 				agent.provider,
 				credentialId,
 				useStore.getState().accounts,
-				false,
+				serverLogins,
 			)
 		: undefined;
 	const accountProfileDirectory = account

@@ -90,7 +90,7 @@ export function agentAccount(
     | "accountId"
     | "credentialId"
   >,
-	serverLogins = false,
+	serverLogins: boolean,
 ): AccountProfile | undefined {
   if (!supportsAccounts(agent.provider)) {
     if (agentCredentialReferenceId(agent)) {
