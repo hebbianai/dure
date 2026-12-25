@@ -211,6 +211,7 @@ pub(super) async fn tell_committed_target(
                     &committed.intent.source.provider_id,
                 ),
                 operation_id,
+                None,
             )
             .await
                 && intent.pending_scheduled_prompts.is_some()
@@ -228,12 +229,13 @@ pub(super) async fn tell_committed_target(
     }
 }
 
-/// How long a restore's own request waits for its notice. The Host waits
-/// for the provider's start before it writes a first prompt or keeps it,
-/// longer than the clients that restore a session wait for their answer
-/// (`dure resume --all`, a pane's recovery). A Host that cannot be reached
-/// says so at once, which leaves the notice in the inbox within this wait.
-const RESTORE_NOTICE_WAIT: Duration = Duration::from_secs(2);
+/// How long a restore's own request waits for the Host's answer to its
+/// notice. A restore is published while the provider starts, and the clients
+/// that restore a session wait less for that request (`dure resume --all`, a
+/// pane's recovery) than the Host otherwise waits for a start. Within this
+/// wait the Host writes the notice, keeps it for the provider's start, or
+/// refuses it, which leaves it in the inbox.
+const RESTORE_NOTICE_WAIT: Duration = Duration::from_secs(3);
 
 /// Tells a Claude terminal session Dure brought back after its last one had
 /// ended what its own records say it may have missed (#2954): from when on
@@ -289,17 +291,14 @@ pub(crate) async fn tell_restored_session(
     };
     let session =
         WorkflowSessionGenerationV1::from_checkpoint_authority(authority, &restored.provider_id);
-    // A Host that took the prompt writes it or keeps it by itself: what it
-    // answers after this wait is not read.
-    let _ = tokio::time::timeout(
-        RESTORE_NOTICE_WAIT,
-        send_successor_prompt(
-            state,
-            notice,
-            &authority.binding.runtime_kind_id,
-            &session,
-            &operation_id,
-        ),
+    // A notice that reached nobody is logged there; the restore stands.
+    let _ = send_successor_prompt(
+        state,
+        notice,
+        &authority.binding.runtime_kind_id,
+        &session,
+        &operation_id,
+        Some(RESTORE_NOTICE_WAIT),
     )
     .await;
 }
@@ -439,13 +438,15 @@ async fn recovery_continues(state: &ServiceState, intent: &AgentRuntimeTransitio
 /// Sends `notice` to `session` as its first prompt, or leaves it in the
 /// session's inbox. The provider runs either way, so a notice that could not
 /// be sent never undoes the change. On failure return whether the Host
-/// may have written it.
+/// may have written it. `answer_within` is how long the sender waits for the
+/// Host's answer, when that is less than the deliverer's own time.
 async fn send_successor_prompt(
     state: &ServiceState,
     notice: SuccessorNotice,
     runtime_kind_id: &RuntimeKindIdV1,
     session: &WorkflowSessionGenerationV1,
     operation_id: &OperationIdV1,
+    answer_within: Option<Duration>,
 ) -> Option<bool> {
     let delivery = WorkflowPromptDeliveryRequestV1 {
         runtime_kind_id: runtime_kind_id.clone(),
@@ -453,6 +454,7 @@ async fn send_successor_prompt(
         session: session.clone(),
         intent: WorkflowPromptDeliveryIntentV1::FreshAgent,
         handoff: notice.text.clone(),
+        answer_within,
     };
     let host = match state.workflow_prompt_deliverer.deliver(delivery).await {
         Ok(_) => return None,

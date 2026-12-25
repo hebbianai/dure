@@ -1475,4 +1475,12 @@ fn the_last_message_before_a_time_is_the_newest_prompt_answer_or_result() {
     s.push(json!({"type":"user","message":{"role":"user","content":"no time"}}));
     s.lines.push("{\"type\":\"user\",\"timestamp\":\"".into());
     assert_eq!(last(&s, T0 + 120_000), Some(T0 + 60_000));
+    // More than the usual span of records that are no message follows the
+    // last one: the read goes as far back as the other readers do.
+    let filler = "x".repeat(1_500_000);
+    s.push(json!({"type":"system","subtype":"note","timestamp":iso(T0 + 61_000),"content":filler}));
+    assert_eq!(last(&s, T0 + 120_000), Some(T0 + 60_000));
+    // So does a last message that is itself larger than that span.
+    person(&mut s, T0 + 62_000, &"y".repeat(1_500_000));
+    assert_eq!(last(&s, T0 + 120_000), Some(T0 + 62_000));
 }

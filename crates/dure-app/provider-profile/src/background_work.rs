@@ -273,7 +273,7 @@ pub fn last_claude_turn_finished_at(conversation_file: &Path) -> Option<u64> {
     .flatten()
 }
 
-/// How much of a conversation file's end is read for its last message.
+/// How much of a conversation file's end usually holds its last message.
 const LAST_MESSAGE_SUFFIX_BYTES: u64 = 1024 * 1024;
 
 /// When the last message `conversation_file` holds from before
@@ -282,10 +282,22 @@ const LAST_MESSAGE_SUFFIX_BYTES: u64 = 1024 * 1024;
 /// this is the last time its records show the conversation going on. What a
 /// later process wrote from `before_unix_ms` on does not count, nor does a
 /// record that is no message, which a process can write as it starts. `None`
-/// when the file's last [`LAST_MESSAGE_SUFFIX_BYTES`] hold none, or it can't
+/// when the part of the file the other readers scan holds none, or it can't
 /// be read.
 pub fn last_claude_message_before(conversation_file: &Path, before_unix_ms: u64) -> Option<u64> {
-    let text = bounded_suffix(conversation_file, LAST_MESSAGE_SUFFIX_BYTES)?;
+    // A record larger than the usual span, such as a picture's, or many
+    // records that are no message can follow the last one.
+    [LAST_MESSAGE_SUFFIX_BYTES, Limits::default().main_bytes]
+        .into_iter()
+        .find_map(|bytes| last_message_in_suffix(conversation_file, bytes, before_unix_ms))
+}
+
+fn last_message_in_suffix(
+    conversation_file: &Path,
+    bytes: u64,
+    before_unix_ms: u64,
+) -> Option<u64> {
+    let text = bounded_suffix(conversation_file, bytes)?;
     text.lines()
         .rev()
         .filter(|line| line.contains("\"timestamp\""))

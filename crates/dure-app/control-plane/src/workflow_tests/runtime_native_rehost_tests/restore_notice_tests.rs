@@ -1,7 +1,7 @@
-//! A rehost's publication tells a Claude terminal session Dure brought back
-//! after its last one had ended what its records say it may have missed
-//! (#2954). A session stopped for its replacement is not told, nor one whose
-//! records name no cron job and no wakeup.
+//! The publication of a rehost or of a pane's Resume tells a Claude terminal
+//! session Dure brought back after its last one had ended what its records
+//! say it may have missed (#2954). A session stopped for its replacement is
+//! not told, nor one whose records name no cron job and no wakeup.
 use super::*;
 
 const CONVERSATION: &str = "019f0000-0000-7000-8000-000000002954";
@@ -51,14 +51,12 @@ fn records(started: u64, scheduled: bool) -> String {
     lines.iter().map(|line| format!("{line}\n")).collect()
 }
 
-/// Publishes a completed rehost of a Claude session whose source Hmux
-/// stopped as `stop` says, and returns what the new session was sent, with
-/// when it started.
-async fn publish_restore(
-    stop: hmux_client::ManagedStopOutcome,
+/// A Claude Agent on an account that holds its conversation's records, and
+/// when its next session starts.
+async fn claude_agent(
     scheduled: bool,
     deliveries: Vec<DeliveryOutcome>,
-) -> (Vec<WorkflowPromptDeliveryRequestV1>, u64) {
+) -> (TempDir, ServiceState, FakePromptDeliverer, AgentIdV1, u64) {
     let agent_id = AgentIdV1::new("restore-notice-agent").unwrap();
     let (root, mut state, _launcher, deliverer, _) = fixture_with_source_launch_authority(
         Vec::new(),
@@ -127,6 +125,28 @@ async fn publish_restore(
         })
         .await
         .unwrap();
+    (root, state, deliverer, agent_id, started)
+}
+
+/// The session the conversation comes back in.
+fn target() -> WorkflowSessionGenerationV1 {
+    serde_json::from_value(json!({
+        "sessionId": TARGET_SESSION, "workspaceId": "coordinator-workspace",
+        "providerId": "claude", "runnerPrincipal": "target-runner", "runnerInstance": "target-instance",
+        "channelEpoch": "2", "hostInstanceId": "target-host", "terminalEpoch": "target-terminal",
+    }))
+    .unwrap()
+}
+
+/// Publishes a completed rehost of a Claude session whose source Hmux
+/// stopped as `stop` says, and returns what the new session was sent, with
+/// when it started.
+async fn publish_restore(
+    stop: hmux_client::ManagedStopOutcome,
+    scheduled: bool,
+    deliveries: Vec<DeliveryOutcome>,
+) -> (Vec<WorkflowPromptDeliveryRequestV1>, u64) {
+    let (_root, state, deliverer, agent_id, started) = claude_agent(scheduled, deliveries).await;
     let request = hmux_client::ManagedRehostRequest::new(
         "restore-notice-operation",
         "coordinator-session",
@@ -187,13 +207,7 @@ async fn publish_restore(
         serde_json::to_vec(&resolution).unwrap(),
     )
     .unwrap();
-    let target: WorkflowSessionGenerationV1 = serde_json::from_value(json!({
-        "sessionId": TARGET_SESSION, "workspaceId": "coordinator-workspace",
-        "providerId": "claude", "runnerPrincipal": "target-runner", "runnerInstance": "target-instance",
-        "channelEpoch": "2", "hostInstanceId": "target-host", "terminalEpoch": "target-terminal",
-    }))
-    .unwrap();
-    write_ready_hmux_session_with_created_ms(&state, &target, CONVERSATION, Some(started));
+    write_ready_hmux_session_with_created_ms(&state, &target(), CONVERSATION, Some(started));
     let body = json!({
         "schemaVersion": 1, "agentId": agent_id, "operationId": request.operation_id(),
         "sourceSessionId": request.source().session_id(),
@@ -214,6 +228,80 @@ async fn publish_restore(
     (deliverer.requests(), started)
 }
 
+/// Records the Agent's session as stopped, as its end is recorded.
+async fn end_session(state: &ServiceState, agent_id: &AgentIdV1) {
+    let source = state.store.agent_runtime_selection(agent_id).await;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(agent_id)
+        .await;
+    let operation = OperationIdV1::new("restore-notice-stop").unwrap();
+    let admitted = state
+        .store
+        .admit_agent_runtime_close(&AgentRuntimeCloseIntentV1 {
+            schema_version: 1,
+            operation_id: operation.clone(),
+            idempotency_key: "restore-notice-stop".into(),
+            source: source.unwrap().unwrap(),
+            source_authority: AgentRuntimeBindingAuthorityV1::NativeCli {
+                authority: authority.unwrap().unwrap(),
+            },
+            stopped_transition: None,
+            requested_at_ms: 20,
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .advance_agent_runtime_close(&AgentRuntimeCloseAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: operation,
+            expected_journal_revision: admitted.journal_revision,
+            advance: AgentRuntimeCloseAdvanceV1::Stopped,
+            advanced_at_ms: 30,
+        })
+        .await
+        .unwrap();
+}
+
+/// Publishes a pane's Resume of the conversation in a new session, after
+/// the Agent's session had `ended` or over one that still runs, and returns
+/// what the new session was sent.
+async fn publish_resume(
+    ended: bool,
+    deliveries: Vec<DeliveryOutcome>,
+) -> Vec<WorkflowPromptDeliveryRequestV1> {
+    let (_root, state, deliverer, agent_id, started) = claude_agent(true, deliveries).await;
+    if ended {
+        end_session(&state, &agent_id).await;
+    }
+    write_ready_hmux_session_with_created_ms(&state, &target(), CONVERSATION, Some(started));
+    let body = json!({
+        "schemaVersion": 1, "agentId": agent_id, "operationId": "restore-notice-resume",
+        "providerId": "claude",
+        "targetCredential": { "kind": "credential_reference", "referenceId": "restored-account" },
+        "providerConversationRef": CONVERSATION, "permissionMode": "default",
+        "launchIdempotencyKey": "restore-notice-resume",
+        "target": generation_json(
+            TARGET_SESSION,
+            "target-runner",
+            "target-instance",
+            "2",
+            "target-host",
+            "target-terminal",
+        ),
+    });
+    let first = dispatch(&state, &native_resume_request(&state, body.clone()))
+        .await
+        .unwrap();
+    // Asked again, the publication answers the same and tells nobody.
+    let replay = dispatch(&state, &native_resume_request(&state, body))
+        .await
+        .unwrap();
+    assert_eq!(first, replay);
+    deliverer.requests()
+}
+
 #[tokio::test]
 async fn a_session_restored_after_it_ended_is_told_once_what_it_may_have_missed() {
     let (told, started) = publish_restore(
@@ -227,6 +315,11 @@ async fn a_session_restored_after_it_ended_is_told_once_what_it_may_have_missed(
     assert_eq!(
         told[0].intent,
         dure_app::WorkflowPromptDeliveryIntentV1::FreshAgent
+    );
+    // The restore's own request waits for the Host's answer only briefly.
+    assert_eq!(
+        told[0].answer_within,
+        Some(std::time::Duration::from_secs(3))
     );
     let handoff = &told[0].handoff;
     let at = |before_ms: u64| iso(started - before_ms, chrono::SecondsFormat::Secs);
@@ -262,4 +355,25 @@ async fn a_restored_session_whose_records_name_no_job_and_no_wakeup_gets_no_prom
     )
     .await;
     assert!(told.is_empty());
+}
+
+#[tokio::test]
+async fn a_session_a_pane_resumes_after_it_ended_is_told_what_it_may_have_missed() {
+    let told = publish_resume(true, vec![DeliveryOutcome::Succeed]).await;
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].session.session_id, TARGET_SESSION);
+    assert!(
+        told[0].handoff.starts_with(
+            "Dure brought this conversation back in a new session after the one before had \
+            ended. The last record here is from "
+        ),
+        "{}",
+        told[0].handoff
+    );
+}
+
+#[tokio::test]
+async fn a_running_session_a_resume_replaces_is_not_told_as_restored() {
+    // No outcome is queued: a prompt would fail the publication's test.
+    assert!(publish_resume(false, Vec::new()).await.is_empty());
 }

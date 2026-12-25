@@ -173,8 +173,9 @@ struct VerifiedRehostLineage {
 
 impl VerifiedRehostLineage {
     /// Whether a session of this lineage had already ended when Hmux
-    /// replaced it, as after a reboot, rather than being stopped for its
-    /// replacement.
+    /// replaced it, as after a reboot, rather than answering the stop its
+    /// replacement asked for. A Host that never answered that stop counts as
+    /// ended: Hmux records both the same way.
     fn restores_ended_session(&self) -> bool {
         self.prefix_receipts
             .iter()
@@ -768,7 +769,7 @@ pub(crate) async fn apply_resume(
         selection,
         authority,
         repair_record,
-        source_stopped: _,
+        source_stopped,
         updated_at_ms: source_updated_at_ms,
     } = source_projection::read(state, &body.agent_id, &body.provider_id).await?;
 
@@ -861,27 +862,30 @@ pub(crate) async fn apply_resume(
             retain_replacement_authority,
             retired_replacement_authority,
         });
-    publish(
-        state,
-        &AgentRuntimeNativeRehostCommitV1 {
-            schema_version: AGENT_RUNTIME_NATIVE_REHOST_SCHEMA_VERSION_V1,
-            operation_id: body.operation_id,
-            request_source: AgentRuntimeNativeRehostSourceV1::from_authority(&authority),
-            source_selection: selection,
-            source_authority: authority,
-            repair_transition,
-            target_authority,
-            target_execution_profile,
-            target_permission_mode: body.permission_mode,
-            target_launch_idempotency_key: body.launch_idempotency_key,
-            // Credential identity and the provider's opaque launch reference
-            // are separate domains. Target-first Resume does not receive the
-            // latter from Hmux, so it must remain unknown.
-            target_provider_launch_reference: None,
-            committed_at_ms,
-        },
-    )
-    .await
+    let commit = AgentRuntimeNativeRehostCommitV1 {
+        schema_version: AGENT_RUNTIME_NATIVE_REHOST_SCHEMA_VERSION_V1,
+        operation_id: body.operation_id,
+        request_source: AgentRuntimeNativeRehostSourceV1::from_authority(&authority),
+        source_selection: selection,
+        source_authority: authority,
+        repair_transition,
+        target_authority,
+        target_execution_profile,
+        target_permission_mode: body.permission_mode,
+        target_launch_idempotency_key: body.launch_idempotency_key,
+        // Credential identity and the provider's opaque launch reference
+        // are separate domains. Target-first Resume does not receive the
+        // latter from Hmux, so it must remain unknown.
+        target_provider_launch_reference: None,
+        committed_at_ms,
+    };
+    let receipt = publish(state, &commit).await?;
+    // A Resume of a running session replaces it on request; only one whose
+    // session had ended comes back after a time without one.
+    if source_stopped {
+        tell_restored(state, &commit, target_inspection.created_unix_ms()).await;
+    }
+    Ok(receipt)
 }
 
 pub(crate) async fn apply(
@@ -1092,24 +1096,35 @@ async fn publish_verified_locked(
         committed_at_ms,
     };
     let receipt = publish(state, &commit).await?;
-    // The publication stands whatever becomes of the notice.
-    if let Some(started_unix_ms) = verified
-        .target_created_unix_ms
-        .filter(|_| verified.restores_ended_session())
-    {
-        let restored = AgentRuntimeSelectionV1 {
-            execution_profile: commit.target_execution_profile.clone(),
-            ..commit.source_selection.clone()
-        };
-        super::agent_runtime_transition_apply::tell_restored_session(
-            state,
-            &restored,
-            &commit.target_authority,
-            started_unix_ms,
-        )
-        .await;
+    if verified.restores_ended_session() {
+        tell_restored(state, &commit, verified.target_created_unix_ms).await;
     }
     Ok(receipt)
+}
+
+/// Tells the session `commit` published, which started at `started_unix_ms`,
+/// what its conversation's records say it may have missed (#2954). For a
+/// conversation whose session before had already ended; the publication
+/// stands whatever becomes of the notice.
+async fn tell_restored(
+    state: &ServiceState,
+    commit: &AgentRuntimeNativeRehostCommitV1,
+    started_unix_ms: Option<u64>,
+) {
+    let Some(started_unix_ms) = started_unix_ms else {
+        return;
+    };
+    let restored = AgentRuntimeSelectionV1 {
+        execution_profile: commit.target_execution_profile.clone(),
+        ..commit.source_selection.clone()
+    };
+    super::agent_runtime_transition_apply::tell_restored_session(
+        state,
+        &restored,
+        &commit.target_authority,
+        started_unix_ms,
+    )
+    .await;
 }
 
 /// Commits one native rehost or Resume publication, announces the Agent's new

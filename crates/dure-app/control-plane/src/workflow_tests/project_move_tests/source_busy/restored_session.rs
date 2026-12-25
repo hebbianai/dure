@@ -61,6 +61,11 @@ async fn a_restored_session_is_told_once_what_its_records_say_it_may_have_missed
         told[0].intent,
         dure_app::WorkflowPromptDeliveryIntentV1::FreshAgent
     );
+    // The restore's own request waits for the Host's answer only briefly.
+    assert_eq!(
+        told[0].answer_within,
+        Some(std::time::Duration::from_secs(3))
+    );
     let handoff = &told[0].handoff;
     assert!(
         handoff.starts_with(
@@ -115,7 +120,8 @@ async fn a_second_restore_adds_no_notice_while_the_first_waits_in_the_inbox() {
     ]);
     state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
     record_cron_job(root.path(), "job-1");
-    // The Agent has an inbox on its session.
+    // The Agent has an inbox on its session, which its Host shows ready.
+    write_restart_inspection(&mut state, "claude", json!({}), false, None);
     let mut run = existing_session_run_body();
     run["session"]["providerId"] = json!("claude");
     invoke_orchestration(&state, "restore-notice-inbox", "run.create", run).await;

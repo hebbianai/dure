@@ -1598,6 +1598,7 @@ fn deliver_agent_prompt(
     request: &WorkflowPromptDeliveryRequestV1,
 ) -> Result<WorkflowPromptDeliveryEvidenceV1, WorkflowPromptDeliveryFailureV1> {
     let fence = workflow_session_fence(&request.session)?;
+    let answer_within = request.answer_within.unwrap_or(PROMPT_DELIVERY_TIMEOUT);
     let catalog = LocalSessionCatalog::new(discovery_root);
     let mut surface = TerminalSurfaceAttachment::connect_local_agent_prompt(&catalog, &fence)
         .map_err(|error| prompt_failure(error.code(), false))?;
@@ -1612,7 +1613,7 @@ fn deliver_agent_prompt(
             AgentProviderPromptTargetV1::ProviderEvent => {
                 let delivered = surface.send_or_hold_fresh_agent_prompt_confirmed(
                     request.handoff.clone(),
-                    PROMPT_DELIVERY_TIMEOUT,
+                    answer_within,
                 );
                 let _ = surface.detach();
                 return match delivered {
@@ -1629,7 +1630,7 @@ fn deliver_agent_prompt(
             AgentProviderPromptTargetV1::LaunchArgument => surface
                 .send_process_observed_fresh_agent_prompt_confirmed(
                     request.handoff.clone(),
-                    PROMPT_DELIVERY_TIMEOUT,
+                    answer_within,
                 ),
         },
         WorkflowPromptDeliveryIntentV1::ExistingConversation {
@@ -1637,7 +1638,7 @@ fn deliver_agent_prompt(
         } => surface.send_existing_idle_agent_prompt_confirmed(
             request.handoff.clone(),
             &expected_conversation(request, provider_conversation_id)?,
-            PROMPT_DELIVERY_TIMEOUT,
+            answer_within,
         ),
         // Another agent's message reaches a provider whose prompt takes typed
         // input during a turn at its next step, as the person's own prompt
@@ -1655,7 +1656,7 @@ fn deliver_agent_prompt(
             ),
             limit_resets_at_ms.and_then(|resets_at_ms| u64::try_from(resets_at_ms).ok()),
             held_messages.as_ref().map(hmux_held_messages).as_ref(),
-            PROMPT_DELIVERY_TIMEOUT,
+            answer_within,
         ),
     };
     let result = delivery
@@ -2177,6 +2178,7 @@ mod prompt_delivery_integration_tests {
                     session,
                     intent: WorkflowPromptDeliveryIntentV1::FreshAgent,
                     handoff: "dure workflow prompt".into(),
+                    answer_within: None,
                 })
                 .await
         });
