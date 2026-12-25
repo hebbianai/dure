@@ -473,6 +473,16 @@ describe("the quick message box's window (#3098)", () => {
 		}
 	});
 
+	it("ties its missing shadow to the page's mark for a web view without the graphics card", async () => {
+		await show(state());
+		// The mark is `markMissingBackdropBlur`'s; without it the box has its
+		// shadow.
+		const frame =
+			document.querySelector('[data-slot="quick-message-frame"]')?.className.split(" ") ?? [];
+		expect(frame).toContain("in-data-[backdrop-blur=none]:[--glass-shadow-menu:0_0_transparent]");
+		expect(frame).not.toContain("[--glass-shadow-menu:0_0_transparent]");
+	});
+
 	it("is shown when first drawn in a shown window, with no word from the native side", async () => {
 		// Built at the press, the window was shown before the page listened for it.
 		await show({ ...state(), chosen: null, draft: null });

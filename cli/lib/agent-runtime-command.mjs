@@ -85,7 +85,7 @@ replaced through the same backend transition as the app.
 Switch and wake retain the original project and working folder. --project,
 --path and --cwd are refused before backend access. Use dure runs move AGENT
 --project PROJECT --json to preview an idle or stopped Claude or Codex
-conversation on the same backend. Claude Terminal moves require CLI 2.1.223–2.1.284 and exact history.
+conversation on the same backend. Claude Terminal moves require CLI 2.1.223 or later and exact history.
 Original checkout ownership is retained. Keep the exact Apply command for retries;
 Chat and Terminal moves preserve their mode; unobservable sources remain unsupported.
 Switch --expected-revision fences the observed source without changing its

@@ -54,7 +54,7 @@ export function AutomationsPane() {
 		graphs,
 		graphError,
 		snapshot,
-		folderNotes,
+		notes,
 		loading,
 		error,
 		pro,
@@ -143,8 +143,9 @@ export function AutomationsPane() {
 							detail={`${schedule.expression} · ${schedule.timezone}`}
 							status={
 								<ScheduleStatus
-									enabled={schedule.enabled}
-									note={folderNotes.get(schedule.scheduleId)}
+									schedule={schedule}
+									profileId={snapshot.authority.profileId}
+									note={notes.get(schedule.scheduleId)}
 								/>
 							}
 							disabled={loading || !!error}
@@ -170,7 +171,7 @@ export function AutomationsPane() {
 					client={client}
 					authority={editing.authority}
 					schedule={editing.schedule}
-					folderNote={folderNotes.get(editing.schedule.scheduleId)}
+					note={notes.get(editing.schedule.scheduleId)}
 					pro={pro}
 					onSaved={refresh}
 					onClose={() => setEditing(undefined)}

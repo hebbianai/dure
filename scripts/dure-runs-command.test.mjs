@@ -4757,6 +4757,70 @@ describe("Resume from a provider conversation ID", () => {
       conversationResume: { state: "completed", agentId: f.planned.plan.agentId } });
   });
 
+  it("names the command that ends each Agent a new one took over from, and ends none itself (#3249)", async () => {
+    const own = heldFixture([]).planned.plan.agentId;
+    const next = async (records, { states = {}, ...options } = {}) => {
+      const f = heldFixture([], options);
+      const answer = f.requestBackend.getMockImplementation();
+      f.requestBackend.mockImplementation(async (profile, request, limits) => {
+        if (request.operation === CONVERSATION_RESOLVE_CAPABILITY) {
+          expect(limits.deadlineMs).toBe(5_000);
+          return { result: { schemaVersion: 1, complete: true, agents: Object.entries(records).map(([agentId, record]) =>
+            ({ agentId, session: null, ended: false, ...record })) } };
+        }
+        if (request.operation === "agent_runtime.projection.inspect") {
+          const { agentId } = request.body;
+          return { result: states[agentId] ?? { schemaVersion: 1, state: "unmanaged", agentId } };
+        }
+        return answer(profile, request);
+      });
+      const report = await collectRunsCommand({ ...f, opts: { ...f.opts, newAgent: true, confirmRestart: true } });
+      expect(report).toMatchObject({ ok: true, conversationResume: { state: "completed" } });
+      expect(f.operations().filter((operation) => /stop|close|remove/u.test(operation))).toEqual([]);
+      return { stops: report.conversationResume.continuation.stopEarlier,
+        lines: formatRunsCommand(report).split("\n").filter((line) => line.startsWith("Next: ")) };
+    };
+    // By what Hmux here says of each session: only an ended one on this conversation counts.
+    const said = { "agent-lead": ["exited", "this"], "agent-moved": ["exited", "another"], "agent-silent": ["exited", "unknown"],
+      "agent-unknown": undefined };
+    const terminal = (agentId) => ({ session: { sessionId: `session-of-${agentId}`, workspaceId: "workspace-1" } });
+    const records = { ...Object.fromEntries(Object.keys(said).map((agentId) => [agentId, terminal(agentId)])),
+      "agent-retired": { ended: true }, "agent-unmanaged": {}, [own]: terminal(own) };
+    const stop = ["stop", "agent-lead", "--keep", "--backend", "local"];
+    expect(await next(records, { unrecorded: said })).toEqual({ stops: [stop], lines: ["Next: agent-lead still has this conversation " +
+      "and is not ended. To end it and keep it for reading: dure stop agent-lead --keep --backend local"] });
+    // Hmux here doesn't answer, so the record may be older than what the Agent works on now.
+    expect(await next(records, { unrecorded: said, answers: false })).toEqual({ stops: undefined, lines: [] });
+    // A Chat keeps its conversation in the backend's own record.
+    const chat = { ...fixture().runtime, receipt: { ...fixture().runtime.receipt, agentId: "agent-chat" } };
+    chat.projectionContext = { ...chat.projectionContext, agent: { ...chat.projectionContext.agent, agentId: "agent-chat" } };
+    const stopChat = ["stop", "agent-chat", "--keep", "--backend", "local"];
+    expect((await next({ "agent-chat": {} }, { states: { "agent-chat": chat } })).stops).toEqual([stopChat]);
+    // A change that failed can be stopped; one under way refuses that.
+    const changing = (stage) => ({ schemaVersion: 1, state: "transitioning", agentId: "agent-chat", operationId: "change-1", stage,
+      journalRevision: 2, projectionContext: chat.projectionContext, targetInteractionProfile: "structured_protocol",
+      targetExecutionProfile: { kind: "provider_default" } });
+    expect((await next({ "agent-chat": {} }, { states: { "agent-chat": changing("repair_required") } })).stops).toEqual([stopChat]);
+    expect((await next({ "agent-chat": {} }, { states: { "agent-chat": changing("admitted") } })).stops).toBeUndefined();
+    // One Agent's failed read hides no other.
+    expect((await next({ "agent-chat": {}, "agent-broken": {} }, { states: { "agent-chat": chat, "agent-broken": {} } })).stops)
+      .toEqual([stopChat]);
+    // Repeated after it succeeded: the Chat may be the one that works on it now.
+    expect((await next({ "agent-chat": {} }, { states: { "agent-chat": chat }, previewState: "succeeded" })).stops).toBeUndefined();
+  });
+
+  it("starts the new Agent all the same when the look for the earlier one fails", async () => {
+    const f = heldFixture(["agent-lead"]);
+    const answer = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (profile, request) => {
+      if (request.operation === "agent_runtime.projection.inspect") throw new BackendTransportError("backend_transport_unavailable");
+      return answer(profile, request);
+    });
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, newAgent: true, confirmRestart: true } });
+    expect(report).toMatchObject({ ok: true, conversationResume: { state: "completed" } });
+    expect(report.conversationResume.continuation).not.toHaveProperty("stopEarlier");
+  });
+
   it("never starts a second session beside one that runs the conversation, unless it is its own", async () => {
     const f = heldFixture([], { running: ["session-9"] });
     for (const newAgent of [false, true]) {

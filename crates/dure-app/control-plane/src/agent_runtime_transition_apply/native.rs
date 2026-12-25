@@ -37,6 +37,7 @@ const STOP_RECONCILE_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(super) mod handoff;
 mod stop;
+pub(crate) use stop::retired as source_retired;
 use stop::{stop_exact, stop_unreachable};
 
 pub(super) fn preflight_target(
@@ -806,6 +807,53 @@ struct NativeTargetLaunch {
     workspace: std::path::PathBuf,
     environment: hmux_client::ProviderStateEnvironment,
     presentation_predecessor: Option<PresentationCheckpointPredecessor>,
+    /// What a move must still prove before this starts.
+    background: Option<super::project_move::background::Proof>,
+}
+
+fn move_refused(refused: crate::BackendDispatchError) -> TargetStartFailure {
+    native_repair(AgentRuntimeTargetFailureKindV1::TargetInvalid, refused.code)
+}
+
+/// Before a move stops its source: a background session of the provider's own
+/// that began since the preview keeps the source as it is (#3893). A move that
+/// waited, for a login or a restart, isn't planned again before this.
+pub(crate) async fn keep_from_background(
+    state: &ServiceState,
+    transition: &AgentRuntimeTransitionRecordV1,
+) -> Result<(), SourceStopFailure> {
+    let intent = &transition.intent;
+    if intent.workspace_move.is_none()
+        || intent.source.interaction_profile != dure_app::AgentInteractionProfileV1::NativeCli
+    {
+        return Ok(());
+    }
+    let checked = super::project_move::preflight(state, intent).await;
+    if matches!(checked, Ok(None)) {
+        return Ok(());
+    }
+    // The same first looks as the stop's, which would come next.
+    let authority = bound_source(state, transition).await?;
+    let SourceObservation::Inspected(source) =
+        observe_source(state, &intent.source, authority).await?
+    else {
+        return Ok(());
+    };
+    if source.is_exited_exact() {
+        return Ok(());
+    }
+    let refused = match checked {
+        Ok(Some(proof)) => proof.none_runs(source.live_provider_process()).await.err(),
+        Ok(None) => None,
+        Err(refused) => Some(refused),
+    };
+    match refused {
+        Some(refused) if super::project_move::background::keeps_source(&refused.code) => {
+            Err(SourceStopFailure::SourceRetained(Some(refused.code)))
+        }
+        // Anything else is met again, and answered, where the target starts.
+        _ => Ok(()),
+    }
 }
 
 /// Before the source stops, its conversation's Hmux writer claim is handed to
@@ -895,7 +943,9 @@ async fn stop_replacement_target_with_id(
     match stop::retired(state, authority).await {
         Ok(true) => return Ok(()),
         Ok(false) => {}
-        Err(SourceStopFailure::SourceRetained(_)) => return Err(ReplacementStopFailure::Refused),
+        Err(SourceStopFailure::SourceRetained(_) | SourceStopFailure::SourceRetainedFor { .. }) => {
+            return Err(ReplacementStopFailure::Refused);
+        }
         Err(SourceStopFailure::Failed(code)) => {
             return Err(ReplacementStopFailure::Retryable(code));
         }
@@ -961,7 +1011,11 @@ pub(super) async fn start_target(
         workspace,
         environment,
         presentation_predecessor,
+        background,
     } = target_launch(state, transition, &prepared_profile).await?;
+    if let Some(proof) = background {
+        proof.none_runs_at_start().await.map_err(move_refused)?;
+    }
     retire_native_replacement_target(state, transition).await?;
     // Again with the request as it now stands: the handoff names its exact
     // digest, which a launch default changed since the stop also changes.
@@ -1070,9 +1124,9 @@ async fn target_launch(
         .to_str()
         .ok_or_else(|| TargetStartFailure::retryable("agent_runtime_native_profile_unavailable"))?
         .to_owned();
-    super::project_move::preflight(state, &transition.intent)
+    let background = super::project_move::preflight(state, &transition.intent)
         .await
-        .map_err(|code| native_repair(AgentRuntimeTargetFailureKindV1::TargetInvalid, code))?;
+        .map_err(move_refused)?;
     let (workspace_id, workspace) = if let Some(movement) = &transition.intent.workspace_move {
         (
             movement.target_workspace.workspace_id.to_string(),
@@ -1129,6 +1183,7 @@ async fn target_launch(
         workspace,
         environment: prepared_profile.environment(),
         presentation_predecessor: presentation_predecessor(transition)?,
+        background,
     })
 }
 

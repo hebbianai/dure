@@ -1788,7 +1788,13 @@ async fn alert_within(
     };
     let phone = state.phone_hub.notice_to_phones(PhoneNotice {
         id: &event.id,
-        text: &event.text,
+        // The extension offers Reply only beside words it reads by this
+        // place. Keep the place for a tap, even on a delayed summary.
+        text: event
+            .kept
+            .as_ref()
+            .is_none_or(|at| !at.secret)
+            .then_some(event.text.as_str()),
         summary_count: event.summary_count,
         limit_count: relayed.map_or_else(
             || event.limit.as_ref().and_then(|limit| limit.group_count()),
@@ -1851,7 +1857,7 @@ fn day_unavailable() -> BackendDispatchError {
 /// What the phone part of one notice needs.
 pub(crate) struct PhoneNotice<'a> {
     pub(crate) id: &'a str,
-    pub(crate) text: &'a str,
+    pub(crate) text: Option<&'a str>,
     pub(crate) summary_count: Option<u32>,
     pub(crate) limit_count: Option<u16>,
     pub(crate) server: Option<&'a str>,
@@ -1903,9 +1909,9 @@ impl PhoneHubService {
         // A command's notice reaches the phones as the push service's own
         // sentence, with nothing for them to read: only an agent's is kept,
         // and only for the phones it is pushed to.
-        if let Some(subject) = &subject {
+        if let (Some(subject), Some(text)) = (&subject, notice.text) {
             let mut answer = dure_hub_protocol::notice::HubNoticeAnswer::found(
-                notice.text.to_string(),
+                text.to_string(),
                 notice.server.map(str::to_string),
                 subject.as_str().to_string(),
             );

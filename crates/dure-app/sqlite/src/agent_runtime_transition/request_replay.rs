@@ -143,7 +143,10 @@ pub(crate) async fn unchanged(
         if let (Some(current), Some(request)) = (pending, retain) {
             if !matches!(
                 request.advance,
-                AgentRuntimeTransitionAdvanceV1::SourceRetained { reason: None }
+                AgentRuntimeTransitionAdvanceV1::SourceRetained {
+                    reason: None,
+                    login: None,
+                }
             ) || current.intent.operation_id != request.operation_id
                 || current.journal_revision != request.expected_journal_revision
                 || current.intent.source != *selection

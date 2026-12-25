@@ -53,10 +53,11 @@ pub fn advance_agent_runtime_transition_v1(
     match (&current.state, &request.advance) {
         (
             AgentRuntimeTransitionStateV1::Admitted,
-            AgentRuntimeTransitionAdvanceV1::SourceRetained { reason },
+            AgentRuntimeTransitionAdvanceV1::SourceRetained { reason, login },
         ) => {
             next.state = AgentRuntimeTransitionStateV1::SourceRetained;
             next.retained_reason = reason.clone();
+            next.retained_login = *login;
         }
         (
             AgentRuntimeTransitionStateV1::Admitted,

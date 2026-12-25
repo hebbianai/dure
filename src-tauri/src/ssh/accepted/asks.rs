@@ -185,7 +185,8 @@ pub(crate) struct HostAccepted {
 }
 
 /// Whether `name` is one Dure could ask under: a name a line can be written
-/// for.
+/// for. The CLI's control server asks; the Windows build has none.
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn askable_name(name: &str) -> bool {
     writable_name(name).is_ok()
 }
@@ -495,7 +496,9 @@ impl super::DureKeys {
     /// has nothing to wait for. It takes no lock, so a long wait never holds
     /// up the card, and dials nothing: the files are only ever replaced
     /// whole. The card writes its line before it ends the ask, so an ask read
-    /// gone here has its line already.
+    /// gone here has its line already. The Windows build has no control
+    /// server.
+    #[cfg_attr(windows, allow(dead_code))]
     pub(crate) fn key_answer(&self, host_id: &str, name: Option<&str>) -> Result<HostKeyAnswer, String> {
         if self.removed(host_id) {
             return Ok(HostKeyAnswer { ask: None, accepted: Vec::new() });

@@ -47,7 +47,9 @@ fn command(plan: &AgentProviderLaunchPlanV1) -> String {
         .join(" ")
 }
 
-/// The executable every reviewed launch of this provider starts.
+/// The executable every reviewed launch of this provider starts, for the
+/// managed hooks, which Windows does not build.
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn executable(provider_id: &str) -> Option<String> {
     fresh_plan(provider_id, PermissionMode::Default).map(|plan| plan.executable)
 }

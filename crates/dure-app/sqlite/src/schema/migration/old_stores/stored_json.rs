@@ -30,9 +30,9 @@ use dure_app::{
     PluginNativeOwnershipLedgerEventBodyV2, PluginNativeOwnershipReceiptV2, ProviderIdV1,
     ProviderLaunchDefaultV1, ProviderLaunchDefaultsPutReceiptV1,
     ProviderLaunchDefaultsPutRequestV1, ProviderLaunchFeatureIdV1, ProviderRecoveryPolicyV1,
-    PullRequestEventV1, ScheduleRecordV1, ScheduleRunTemplateV1, SessionCheckoutBindingV1,
-    SessionCheckoutIdentityV1, WorkClaimRecordV1, WorkflowPromptDeliveryEvidenceV1,
-    WorkflowSessionGenerationV1, WorkflowSessionLaunchRequestV1,
+    PullRequestEventV1, ScheduleRecordV1, SessionCheckoutBindingV1, SessionCheckoutIdentityV1,
+    WorkClaimRecordV1, WorkflowPromptDeliveryEvidenceV1, WorkflowSessionGenerationV1,
+    WorkflowSessionLaunchRequestV1,
 };
 use serde_json::Value;
 
@@ -260,10 +260,7 @@ const READS: &[(&str, Read)] = &[
         "schedule_mutation_receipts.result_json",
         read::<ScheduleRecordV1>,
     ),
-    (
-        "schedule_occurrences.run_template_json",
-        read::<ScheduleRunTemplateV1>,
-    ),
+    ("schedule_occurrences.run_template_json", schedule_target),
     ("schedules.run_template_json", schedule_target),
     (
         "session_checkout_bindings.binding_json",

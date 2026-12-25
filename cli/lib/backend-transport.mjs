@@ -15,6 +15,7 @@ import {
   remoteRefusalDetails,
   validTransportToken as validToken,
 } from "./backend-transport-error.mjs";
+import { moveBackgroundDetails } from "./contracts/move-background-details.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { randomUUID } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
@@ -878,6 +879,7 @@ export function backendTransportErrorReport(error, profile) {
       ...(validToken(typed.details?.pendingCheck)
         ? { pendingCheck: typed.details.pendingCheck }
         : {}),
+      ...moveBackgroundDetails(typed.details),
       ...(validToken(typed.details?.providerCode)
         ? { providerCode: typed.details.providerCode }
         : {}),
