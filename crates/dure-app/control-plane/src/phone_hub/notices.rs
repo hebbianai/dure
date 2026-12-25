@@ -16,7 +16,9 @@
 //!   the hub's bound holds for all of them together, but for an agent's
 //!   answer to the person (below). Its sender's budget and the person's
 //!   messages bound that, and any process of this user can write as the
-//!   person too.
+//!   person too. The server a relayed notice names is its caller's claim in
+//!   the same way: any process of this user may hand words on under any
+//!   name, so the name grants nothing either, and the same bounds hold.
 //! - **Nothing else of a notice touches the disk.** Its text lives in the
 //!   feed's queues and, for the phones, in the hub's [`NoticeStore`].
 //! - **It needs no hosted home.** A backend that hosts no hub, such as a
