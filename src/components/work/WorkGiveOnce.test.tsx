@@ -1,0 +1,119 @@
+// @vitest-environment jsdom
+
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { WorkGiveOnce } from "@/components/work/WorkGiveOnce";
+import { t } from "@/lib/i18n";
+import { useComposerDrafts } from "@/lib/team/composerDrafts";
+import type { TeamOutcome } from "@/lib/team/teamModel";
+
+afterEach(cleanup);
+
+const press = (key: string) => fireEvent.click(screen.getByRole("button", { name: t(key) }));
+const field = (key: string) => screen.getByLabelText(t(key)) as HTMLInputElement;
+const type = (key: string, value: string) => fireEvent.change(field(key), { target: { value } });
+
+function show(prepare: Parameters<typeof WorkGiveOnce>[0]["prepare"]) {
+	const post = vi.fn();
+	const refresh = vi.fn();
+	render(
+		<TooltipProvider>
+			<form onSubmit={post}>
+				<WorkGiveOnce prepare={prepare} refresh={refresh} />
+			</form>
+		</TooltipProvider>,
+	);
+	press("team.secret.sendFirst");
+	return { post, refresh };
+}
+
+describe("giving a value before the agent asks", () => {
+	it.each([
+		["secret.no_room", "team.secret.noRoom"],
+		["secret.target_unavailable", "team.secret.targetUnavailable"],
+	])("explains %s before either field appears", async (reason, key) => {
+		show(async () => ({ taken: false, notice: { reason } }));
+		expect(document.querySelector("input")).toBeNull();
+		expect(await screen.findByText(t(key))).toBeTruthy();
+		expect(document.querySelector("input")).toBeNull();
+	});
+
+	it("checks the recipient, submits once outside the draft and clears the box before waiting", async () => {
+		const marker = crypto.randomUUID();
+		const before = useComposerDrafts.getState();
+		let finish!: (outcome: TeamOutcome) => void;
+		const receipt = new Promise<TeamOutcome>((resolve) => { finish = resolve; });
+		let received = false;
+		const give = vi.fn((name: string, value: string) => {
+			received = name === "Publishing" && value === marker;
+			return receipt;
+		});
+		const { post, refresh } = show(async () => ({ taken: true, agent: "Mint", give }));
+		expect(await screen.findByText(t("team.secret.onceFor", { agent: "Mint" }))).toBeTruthy();
+		const input = field("team.secret.value");
+		expect(input.type).toBe("password");
+		type("team.secret.value", marker);
+		press("team.secret.give");
+		expect(give).not.toHaveBeenCalled();
+		type("team.secret.visibleLabel", " Publishing ");
+		press("team.secret.give");
+		expect(input.value === "").toBe(true);
+		press("team.secret.give");
+		expect(received).toBe(true);
+		expect(give.mock.calls.length).toBe(1);
+		expect(post).not.toHaveBeenCalled();
+		expect(useComposerDrafts.getState()).toBe(before);
+		finish({ taken: true });
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		expect(refresh).toHaveBeenCalledOnce();
+	});
+
+	it("clears equal entries and a lost reply refreshes without a second send", async () => {
+		const give = vi.fn().mockRejectedValue(new Error("lost reply"));
+		const { refresh } = show(async () => ({ taken: true, agent: "Mint", give }));
+		await screen.findByLabelText(t("team.secret.value"));
+		const marker = crypto.randomUUID();
+		type("team.secret.visibleLabel", marker);
+		type("team.secret.value", marker);
+		press("team.secret.give");
+		expect(screen.getByText(t("team.secret.labelMatches"))).toBeTruthy();
+		expect(field("team.secret.visibleLabel").value === "").toBe(true);
+		expect(field("team.secret.value").value === "").toBe(true);
+		expect(give).not.toHaveBeenCalled();
+		type("team.secret.visibleLabel", "Publishing");
+		type("team.secret.value", marker);
+		press("team.secret.give");
+		expect(await screen.findByText(t("team.secret.sendUnknown"))).toBeTruthy();
+		expect(document.querySelector("input")).toBeNull();
+		expect(give.mock.calls.length).toBe(1);
+		expect(refresh).toHaveBeenCalledOnce();
+	});
+
+	it("points to the original message when the backend can identify it", async () => {
+		const give = vi.fn().mockResolvedValue({ taken: false, notice: {
+			reason: "secret.unknown", card: { conversation: "local", seq: 3 },
+		} });
+		show(async () => ({ taken: true, agent: "Mint", give }));
+		await screen.findByLabelText(t("team.secret.value"));
+		type("team.secret.visibleLabel", "Publishing");
+		type("team.secret.value", crypto.randomUUID());
+		press("team.secret.give");
+		expect(await screen.findByText(t("team.secret.checkMessage"))).toBeTruthy();
+		expect(screen.getByRole("button", { name: t("work.side.files.goToMessage") })).toBeTruthy();
+	});
+
+	it("clears on cancel and rechecks the target on the next opening", async () => {
+		const prepare = vi.fn().mockResolvedValueOnce({ taken: true, agent: "Mint", give: vi.fn() })
+			.mockResolvedValueOnce({ taken: false, notice: { reason: "secret.target_unavailable" } });
+		show(prepare);
+		await screen.findByLabelText(t("team.secret.value"));
+		const input = field("team.secret.value");
+		type("team.secret.value", crypto.randomUUID());
+		press("common.cancel");
+		expect(input.value === "").toBe(true);
+		press("team.secret.sendFirst");
+		expect(await screen.findByText(t("team.secret.targetUnavailable"))).toBeTruthy();
+		expect(document.querySelector("input")).toBeNull();
+	});
+});

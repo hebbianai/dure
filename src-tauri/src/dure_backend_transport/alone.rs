@@ -51,7 +51,7 @@ impl DureBackendTransportState {
         let request = serialize_request_alone(selected, id, operation.name, body, &required)?;
         let deadline = Instant::now() + selected.profile.deadline();
         let program = backend_program().ok_or_else(DureBackendTransportError::untrusted_peer)?;
-        let answer = exchange_alone(&program, selected, &request, deadline).await?;
+        let answer = exchange_alone(&program, selected, &request.0, deadline).await?;
         let answered = parse_response(&answer, id, selected, &required)?;
         let current = selected_profile(root, &self.config, route.profile_id())?;
         if !current.same_connection_identity(selected) {

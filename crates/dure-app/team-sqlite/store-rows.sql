@@ -116,3 +116,6 @@ UPDATE message SET ask = '{"response":{"kind":"select","options":[{"id":"o1","la
 
 -- step 15 -> 16
 UPDATE message SET secret_used_at_ms = 1700000045000 WHERE conversation = 'conversation.id' AND seq = 1;
+
+-- step 16 -> 17
+UPDATE message SET secret_offer = '{"label":"Publishing","source":"computer"}' WHERE conversation = 'conversation.id' AND seq = 1;

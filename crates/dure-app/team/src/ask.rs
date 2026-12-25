@@ -327,12 +327,7 @@ impl Question {
                 folder,
             }) => {
                 check_shown(label, MAX_LABEL)?;
-                let letter = |byte: u8| byte.is_ascii_alphabetic() || byte == b'_';
-                let variable = name.bytes().next().is_some_and(letter)
-                    && name
-                        .bytes()
-                        .all(|byte| letter(byte) || byte.is_ascii_digit());
-                if !variable || name.len() > MAX_ID_BYTES {
+                if !variable_name(name) || name.len() > MAX_ID_BYTES {
                     return Err("not_a_variable_name");
                 }
                 // A longer one belongs in a script, which the command runs.
@@ -488,6 +483,15 @@ fn check_told_apart(named: &[(&str, &str)]) -> Result<(), &'static str> {
         }
     }
     Ok(())
+}
+
+/// A command's environment variable name, before the card's size limit.
+pub fn variable_name(name: &str) -> bool {
+    let letter = |byte: u8| byte.is_ascii_alphabetic() || byte == b'_';
+    name.bytes().next().is_some_and(letter)
+        && name
+            .bytes()
+            .all(|byte| letter(byte) || byte.is_ascii_digit())
 }
 
 #[cfg(test)]

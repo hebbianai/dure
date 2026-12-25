@@ -43,6 +43,8 @@ import { useTellChatView } from "@/components/team/useTellChatView";
 import { IconButton } from "@/components/ui/icon-button";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
 import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
+import { WorkGiveOnce } from "@/components/work/WorkGiveOnce";
+import { partyAgentId } from "@/lib/work/conversationList";
 import { WorkAgentAsks } from "@/components/work/WorkAgentAsks";
 import { useWorkAgentStepsRow } from "@/components/work/WorkAgentSteps";
 import { WorkBackgroundWork } from "@/components/work/WorkBackgroundWork";
@@ -84,7 +86,7 @@ import { followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt } from "@/lib
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { askedProject, type ProjectDecisions } from "@/lib/team/projectDecisions";
 import { shareReadMarks } from "@/lib/team/readMarkSharing";
-import { conversationKey, conversationOf, type TeamListedConversation, type TeamParty, type TeamSecretActions } from "@/lib/team/teamModel";
+import { conversationKey, conversationOf, type TeamListedConversation, type TeamParty, type SecretSupport } from "@/lib/team/teamModel";
 import { timelineRows } from "@/lib/team/timelineRows";
 import { directConversationActions } from "@/lib/work/directConversationSource";
 import { grantedBetweenTwo, withAppAgents, withBackend, withParties } from "@/lib/work/directConversationView";
@@ -551,7 +553,7 @@ function ClientSource({
 	decisions?: ProjectDecisions;
 	/** That backend, this computer's, takes a value for an agent's command
 	 * (#2843). */
-	secrets?: TeamSecretActions["release"];
+	secrets?: SecretSupport;
 	children: ReactNode;
 }) {
 	const agents = useBackendAgents(profile);
@@ -636,6 +638,8 @@ function DirectTimeline({
 	const readAgain = useContext(ReadAgain);
 	const { fontSize, lineHeight } = useChatContentTypography();
 	const { key } = listed;
+	const recipient = row.direct && partyAgentId(row.direct);
+	const offer = actions.secrets?.offer;
 	const compose = useWorkConversationStore((state) => state.compose);
 	const place = conversationOf(key);
 	const focusRequested = compose?.organization === place.organization && compose.conversation === place.conversation;
@@ -742,6 +746,13 @@ function DirectTimeline({
 							key={String(key)}
 							conversation={key}
 							granted={granted}
+							extraControl={offer && recipient && (
+								<WorkGiveOnce
+									key={recipient}
+									prepare={() => offer(key, recipient)}
+									refresh={() => void actions.refreshMessages?.(key)}
+								/>
+							)}
 							placeholder={name ? t("team.composer.placeholder", { name }) : t("team.composer.placeholderUnnamed")}
 							focusRequested={focusRequested}
 							onFocusRequestHandled={focusHandled}
