@@ -28,6 +28,7 @@ mod agent_name;
 mod agent_operation_lock;
 mod agent_read;
 mod agent_runtime_api;
+mod agent_runtime_at_rest;
 mod agent_runtime_changes;
 mod agent_runtime_checkout;
 mod agent_runtime_close_apply;
@@ -868,6 +869,8 @@ struct ServiceState {
     /// child-result delivery keeps.
     child_hosts: Arc<child_result_delivery::ChildHosts>,
     wake_watch: Arc<interaction_wake::QueuedWakeWatch>,
+    /// The Agents that keep a change for their rest (#3902).
+    at_rest: Arc<agent_runtime_at_rest::AtRestWatch>,
     agent_runtime_changes: agent_change_feed::AgentChangeTopic,
     agent_manager_changes: agent_change_feed::AgentChangeTopic,
     agent_read_changes: agent_change_feed::AgentChangeTopic,
