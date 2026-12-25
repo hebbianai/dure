@@ -578,6 +578,23 @@ fn gtk_size<R: Runtime>(window: &WebviewWindow<R>, width: f64, height: f64) -> R
     Ok(())
 }
 
+/// Linux: GNOME's window manager puts a window that would come under one that
+/// stays on top, such as a terminal that drops down, below it, and only then
+/// gives it the keys: the person would type into a box they do not see. With
+/// the keys, the box may come up. Main thread only.
+#[cfg(all(target_os = "linux", not(test)))]
+fn raise<R: Runtime>(window: &tauri::Window<R>) {
+    use gtk::prelude::WidgetExt;
+    match window.gtk_window() {
+        Ok(gtk) => {
+            if let Some(own) = gtk.window() {
+                own.raise();
+            }
+        }
+        Err(error) => eprintln!("[quick-message] the box may be under other windows: {error}"),
+    }
+}
+
 fn full_window_caller<R: Runtime>(window: &WebviewWindow<R>) -> Result<(), String> {
     crate::full_window::caller(window.as_ref())
         .map(drop)
@@ -640,6 +657,8 @@ fn window_event<R: Runtime>(window: &tauri::Window<R>, event: &WindowEvent) {
         WindowEvent::Focused(true) if quick => state.person_is(app, true),
         #[cfg(all(target_os = "macos", not(test)))]
         WindowEvent::Focused(true) => person_left(app),
+        #[cfg(all(target_os = "linux", not(test)))]
+        WindowEvent::Focused(true) if quick => raise(window),
         // A box that hides loses the focus too; only one still on screen
         // lost it to something else.
         WindowEvent::Focused(false) if quick && window.is_visible().unwrap_or(false) => {
