@@ -265,12 +265,17 @@ async fn the_cut_and_the_message_queued_again_are_one_write() {
     host_records(&store, 1, 1, exited(KILLED)).await;
     let before = tail(&store).await;
 
-    for failing in [
-        "BEFORE INSERT ON agent_queued_turns",
-        "BEFORE UPDATE OF runtime_generation ON agent_interaction_sessions",
+    // Each trigger has its own name: a pooled connection that has not looked
+    // at the schema since a trigger was dropped still knows that name.
+    for (name, failing) in [
+        ("fail_queueing", "BEFORE INSERT ON agent_queued_turns"),
+        (
+            "fail_binding",
+            "BEFORE UPDATE OF runtime_generation ON agent_interaction_sessions",
+        ),
     ] {
         sqlx::query(sqlx::AssertSqlSafe(format!(
-            "CREATE TRIGGER fail_replacement {failing} \
+            "CREATE TRIGGER {name} {failing} \
              BEGIN SELECT RAISE(ABORT, 'injected replacement failure'); END"
         )))
         .execute(&store.pool)
@@ -296,7 +301,7 @@ async fn the_cut_and_the_message_queued_again_are_one_write() {
             None,
             "{failing}"
         );
-        sqlx::query("DROP TRIGGER fail_replacement")
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TRIGGER {name}")))
             .execute(&store.pool)
             .await
             .unwrap();
