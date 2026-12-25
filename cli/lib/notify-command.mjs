@@ -108,7 +108,10 @@ Words are joined with spaces. A message that is not kept is 1 to 280
 characters; line breaks are kept, and other control characters, invisible
 characters and characters that reorder text are refused. Each sender may send 3 at once, then 1 every 20 seconds,
 and at most 30 an hour; a computer, for all its senders together, at most 6 at
-once, then 1 a minute, and 100 a UTC day. While 256 senders have each sent
+once, then 1 a minute, and 100 a UTC day. Of those, 1 at once and 10 a day are
+kept for an agent's questions (--option or --field): a message that asks
+nothing leaves them. On a server, a question's phone part counts as any other
+message on the person's computer. While 256 senders have each sent
 within the hour, a new sender waits. A
 phone takes about 100 messages a day, and 10 at once from one computer, then 1
 a minute. Settings > Notifications > Messages from agents turns them off, on the
@@ -319,11 +322,20 @@ const COMPUTER_LIMITS = {
   day: (most) => `this computer's ${most} notifications for today (UTC), shared by every agent on it, are spent`,
 };
 
+/** What a message that asks nothing left of that limit for questions
+ *  (`forQuestions`, #3229); nothing for a question, which may spend it. */
+function keptForQuestions(count) {
+  if (!Number.isSafeInteger(count) || count < 1) return "";
+  return `, and ${count} more ${count === 1 ? "is" : "are"} kept for questions (--option or --field)`;
+}
+
 /** Which of this computer's limits held a kept message's notification back
  *  and when notifications go again; none for a backend that does not say. */
 function heldByComputer(limit) {
   const spent = COMPUTER_LIMITS[limit?.limit];
-  return spent && `${spent(limit.most)}; notifications go again in ${formatDuration(Math.max(1_000, limit.againInMs))}`;
+  if (!spent) return undefined;
+  const again = `notifications go again in ${formatDuration(Math.max(1_000, limit.againInMs))}`;
+  return `${spent(limit.most)}${keptForQuestions(limit.forQuestions)}; ${again}`;
 }
 
 /** One line for a person reading the terminal. */

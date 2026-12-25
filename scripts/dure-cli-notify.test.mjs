@@ -457,6 +457,13 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
       [{ limit: "pace", most: 6, againInMs: 40_500 },
         "this computer's 6 notifications at once, shared by every agent on it, are spent; "
         + "notifications go again in 40s"],
+      // A message that asks nothing left a share of the limit for questions (#3229).
+      [{ limit: "day", most: 90, againInMs: 32_400_000, forQuestions: 10 },
+        "this computer's 90 notifications for today (UTC), shared by every agent on it, are spent, "
+        + "and 10 more are kept for questions (--option or --field); notifications go again in 9h 0m"],
+      [{ limit: "pace", most: 5, againInMs: 40_500, forQuestions: 1 },
+        "this computer's 5 notifications at once, shared by every agent on it, are spent, "
+        + "and 1 more is kept for questions (--option or --field); notifications go again in 40s"],
     ];
     for (const [computerLimit, words] of said) {
       const named = withBackend({ answer: () => ({ result: { ...held, computerLimit } }) });
