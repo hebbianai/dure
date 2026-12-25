@@ -81,6 +81,8 @@ export const team: Record<string, string> = {
 	"team.question.wentOnWith": "エージェントは次のように進めました: {otherwise}",
 	"team.question.newerDure": "新しいバージョンの Dure で回答できます",
 	"team.question.permissionOn": "{server} での許可を求めています",
+	"team.secret.fromPhone": "{label} · {phone} から送信",
+	"team.secret.givenFrom": "{phone} から送信",
 	"team.secret.fromComputer": "{label} · このコンピュータから送信",
 	"team.secret.askedBy": "要求したコマンド {command}",
 	"team.secret.statusUnknown": "この値がまだ使用できるか確認できませんでした。",

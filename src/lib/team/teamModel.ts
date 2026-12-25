@@ -315,6 +315,7 @@ export type TeamAnswerGiven =
  * it (#2843). Only the release time survives a restart.
  * `unknown`: a state this build has no word for. */
 export interface TeamHeldSecret {
+	phoneName?: string;
 	seq: number;
 	givenAtMs: number;
 	untilMs: number;
@@ -331,6 +332,7 @@ export interface SecretOffer {
 export type SecretSupport = TeamSecretActions["release"] | "sendFirst";
 
 export interface SentSecret {
+	phoneName?: string;
 	label: string;
 	command?: string;
 	held: TeamHeldSecret | "none";

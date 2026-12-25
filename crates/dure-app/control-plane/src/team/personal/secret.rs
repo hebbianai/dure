@@ -98,7 +98,9 @@ impl Opened {
         conversation: ResourceId,
         client_id: ClientId,
         label: String,
-        reserve: impl FnOnce(&Message, AgentRef, &str) -> Result<T, SecretRefusal> + Send + 'static,
+        reserve: impl FnOnce(&Message, AgentRef, &str) -> Result<(T, Option<String>), SecretRefusal>
+        + Send
+        + 'static,
     ) -> Result<Offered<T>, PersonalError> {
         let caller = super::local_caller(&self.person, &home, None, (self.clock)());
         let served = self
@@ -171,13 +173,14 @@ impl Opened {
                 if answer.is_err() || !message.not_delivered.is_empty() {
                     return refuse(SecretRefusal::TargetUnavailable);
                 }
-                let slot = match reserve(message, agent, &label) {
+                let (slot, phone_name) = match reserve(message, agent, &label) {
                     Ok(slot) => slot,
                     Err(reason) => return refuse(reason),
                 };
                 let keep = HomeChange::SecretOffer {
                     message: message.id.clone(),
                     label,
+                    phone_name,
                 };
                 (
                     Served {

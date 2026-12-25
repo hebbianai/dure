@@ -81,6 +81,8 @@ export const team: Record<string, string> = {
 	"team.question.wentOnWith": "El agente siguió con: {otherwise}",
 	"team.question.newerDure": "Una versión más reciente de Dure puede responder esto",
 	"team.question.permissionOn": "Pide permiso en {server}",
+	"team.secret.fromPhone": "{label} · Enviado desde {phone}",
+	"team.secret.givenFrom": "Enviado desde {phone}",
 	"team.secret.fromComputer": "{label} · Enviado desde este equipo",
 	"team.secret.askedBy": "Solicitado por {command}",
 	"team.secret.statusUnknown": "Dure no pudo confirmar si este valor sigue disponible.",

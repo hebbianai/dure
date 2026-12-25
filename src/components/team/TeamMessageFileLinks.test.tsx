@@ -95,6 +95,14 @@ it.each([{ receipts: undefined }, { receipts: [{ seq: 1, status: "newer-state" }
 	expect(screen.getByText(t("team.message.receipt.sent"))).toBeTruthy();
 });
 
+it("names the phone on its sent card", async () => {
+	const sent = vi.fn(async () => ({ label: "Publish key", phoneName: "Pocket", held: "none" }));
+	show(message({ author: "mina", clientId: `offer-${"a".repeat(32)}` }), THEO_HERE,
+		{ secrets: { sent } } as unknown as TeamChannelsActions);
+	const line = (await screen.findByText("Publish key")).parentElement;
+	expect(line?.textContent).toBe(t("team.secret.fromPhone", { label: "Publish key", phone: "Pocket" }));
+});
+
 it("shows the sent card's own status without another delivery line", async () => {
 	const sent = vi.fn(async () => ({ label: "Publish key", held: "none" }));
 	show(

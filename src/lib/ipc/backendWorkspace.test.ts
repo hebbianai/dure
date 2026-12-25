@@ -111,6 +111,12 @@ describe("a server's workspace", () => {
 		});
 		mocks.invoke.mockResolvedValueOnce({ offer: { source: "computer", label: "publish" }, cards: [] });
 		expect(await actions.sent?.(key, 3)).toEqual({ label: "publish", held: "none" });
+		mocks.invoke.mockResolvedValueOnce({ offer: { source: "phone", phoneName: "Pocket", label: "publish" }, cards: [] });
+		expect(await actions.sent?.(key, 3)).toEqual({ label: "publish", phoneName: "Pocket", held: "none" });
+		mocks.invoke.mockResolvedValueOnce({ offer: { source: "phone", label: "publish" }, cards: [] });
+		expect(await actions.sent?.(key, 3)).toBeUndefined();
+		mocks.invoke.mockResolvedValueOnce({ cards: [{ seq: 3, givenAtMs: 1, untilMs: 50, state: "held", phoneName: "Pocket" }] });
+		expect(await actions.held(key, 3)).toMatchObject([{ seq: 3, phoneName: "Pocket" }]);
 		mocks.invoke.mockResolvedValue({ refused: { refused: "secret.no_room" } });
 		expect(await actions.check?.(key, 1)).toEqual({ taken: false, notice: { reason: "secret.no_room" } });
 		expect(await actions.offer?.(key, target.agentId)).toEqual({ taken: false, notice: { reason: "secret.no_room" } });

@@ -535,7 +535,16 @@ impl Secrets {
                     && &it.conversation == conversation
                     && seq.is_none_or(|seq| it.seq == seq)
             })
-            .filter_map(Given::status)
+            .filter_map(|it| {
+                let mut card = it.status()?;
+                if seq.is_some()
+                    && matches!(it.state, Holding::Ready(_))
+                    && let protocol::Source::Phone { name } = &it.source
+                {
+                    card["phoneName"] = json!(name);
+                }
+                Some(card)
+            })
             .collect()
     }
 

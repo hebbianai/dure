@@ -264,6 +264,7 @@ pub enum HomeChange {
     SecretOffer {
         message: ResourceId,
         label: String,
+        phone_name: Option<String>,
     },
     /// Keeps the name this backend knows one of its agents by now, so that
     /// the agent's conversation with its person still says whose it is

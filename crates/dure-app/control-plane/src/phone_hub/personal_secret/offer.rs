@@ -218,7 +218,11 @@ pub(super) async fn stage(
             id,
             label,
             move |message, agent, label| {
-                reserve.reserve(Given {
+                let phone_name = match &source {
+                    protocol::Source::Computer {} => None,
+                    protocol::Source::Phone { name } => Some(name.clone()),
+                };
+                let slot = reserve.reserve(Given {
                     message: message.id.clone(),
                     conversation: message.conversation.clone(),
                     seq: message.seq,
@@ -229,7 +233,8 @@ pub(super) async fn stage(
                     given_at_ms: 0,
                     until_ms: 0,
                     state: Holding::Pending,
-                })
+                })?;
+                Ok((slot, phone_name))
             },
         )
         .await
@@ -266,9 +271,14 @@ pub(super) async fn read(
         )),
         None => status,
     };
+    let mut offer =
+        json!({"label": record.label, "source": record.source, "command": record.command});
+    if let Some(name) = record.phone_name {
+        offer["phoneName"] = json!(name);
+    }
     Ok(json!({
         "schemaVersion": 1,
-        "offer": {"label": record.label, "source": record.source, "command": record.command},
+        "offer": offer,
         "cards": status.into_iter().collect::<Vec<_>>()
     }))
 }
