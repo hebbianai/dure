@@ -557,6 +557,13 @@ fn awaits_first_turn(provider_id: &str, provider_reported: bool) -> bool {
     matches!(provider_id, "antigravity" | "cursor") && !provider_reported
 }
 
+/// Whether a wake can reach a `provider_id` process that has only just
+/// started and reported nothing yet: not one that waits for its first turn
+/// ([`awaits_first_turn`]).
+pub(crate) fn reaches_a_fresh_process(provider_id: &str) -> bool {
+    !awaits_first_turn(provider_id, false)
+}
+
 /// The Host held the wake: the provider is stopped at a usage or rate limit
 /// that has not reset (`recorded_limit_reset`), and nobody has typed into
 /// its terminal since.
@@ -876,10 +883,12 @@ mod tests {
             // A session-start identity alone does not prove prompt readiness.
             assert!(awaits_first_turn(provider, false));
             assert!(!awaits_first_turn(provider, true));
+            assert!(!reaches_a_fresh_process(provider));
         }
         // Other providers report their prompt themselves.
         assert!(!awaits_first_turn("claude", false));
         assert!(!awaits_first_turn("codex", false));
+        assert!(reaches_a_fresh_process("claude") && reaches_a_fresh_process("codex"));
         assert!(RETRYABLE_WAKE_REASONS.contains(&FIRST_TURN_WAKE_REASON));
     }
 

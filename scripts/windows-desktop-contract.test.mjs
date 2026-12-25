@@ -264,6 +264,17 @@ describe("Windows desktop build gate", () => {
     expect(backend).not.toContain("dure-backend-windows-preview");
   });
 
+  // A command only one shell registers fails in the other when a person uses
+  // it: Save on a conversation's file did on Windows (#3965).
+  test("offers the same attachment commands and startup check as the other desktops", () => {
+    const attachmentUses = (shell) =>
+      [...new Set(read(shell).match(/\bdropped_files::\w+/g))].sort();
+
+    expect(attachmentUses("src-tauri/src/windows.rs")).toEqual(
+      attachmentUses("src-tauri/src/lib.rs"),
+    );
+  });
+
   test("checks the installed application and its bundled runtime", () => {
     const smoke = read("scripts/qa/windows-desktop-smoke.ps1");
     expect(smoke).toContain('"*-setup.exe"');
