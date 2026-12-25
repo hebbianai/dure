@@ -134,15 +134,20 @@ export function createApnsSender({ key, keyId, teamId, openConnection = connect,
       // dure-hub-protocol): the agent a tap opens, what happened, the
       // computer that raised it — as the phone's paired entry names it,
       // unpadded — and, for an approval or a finished turn the phone can
-      // answer, that approval or process; for an agent's message, the id the
-      // computer keeps its text under. Never what was asked or said: the
-      // phone's notification service reads that from the computer itself
+      // answer, that approval or process; for a message, the id the computer
+      // keeps its text under. Never what was asked or said: the phone's
+      // notification service reads that from the computer itself
       // (`mutable-content`) and keeps this text when it cannot. A message
-      // has no category, so it offers no actions.
+      // has no category, so it offers no actions. Its notice needs no agent:
+      // a command's message names none, and the id alone tells a phone that
+      // reads it what to ask the computer. A phone that does not keeps this
+      // text. Any other alert without an agent leaves the phone nothing to
+      // read, and goes as the text only.
       const approval = event.approval && event.sessionId ? event.approval : undefined;
       const reply = event.reply && event.sessionId ? event.reply : undefined;
-      const notice = event.notice && event.sessionId ? event.notice : undefined;
+      const notice = event.kind === "message" ? event.notice : undefined;
       const category = approval ? APPROVAL_CATEGORY : reply ? REPLY_CATEGORY : undefined;
+      const readable = Boolean(event.sessionId || notice);
       const body = JSON.stringify({
         aps: {
           alert: {
@@ -151,10 +156,10 @@ export function createApnsSender({ key, keyId, teamId, openConnection = connect,
           },
           sound: "default",
           ...(category ? { category } : {}),
-          ...(event.sessionId ? { "mutable-content": 1 } : {}),
+          ...(readable ? { "mutable-content": 1 } : {}),
         },
-        ...(event.sessionId ? { dure: {
-          session: event.sessionId,
+        ...(readable ? { dure: {
+          ...(event.sessionId ? { session: event.sessionId } : {}),
           kind: event.kind,
           hub: sender.replace(/=+$/, ""),
           ...(approval ? { approval } : {}),
