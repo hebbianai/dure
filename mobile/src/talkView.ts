@@ -228,7 +228,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	/** What the agent asks the person, between the messages and the box. */
 	const asks = element("ul", "talk__asks");
 	asks.hidden = true;
-	const secrets = options.secrets && createSecretCards(options.secrets, refreshCard, () => frame.followEnd());
+	const secrets = options.secrets && createSecretCards(options.secrets, computer, refreshCard, () => frame.followEnd());
 	let offered = secrets?.available();
 	const frame = createChatFrame({
 		className: "talk",

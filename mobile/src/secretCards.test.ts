@@ -28,7 +28,7 @@ const settle = async () => {
 	for (let i = 0; i < 40; ++i) await Promise.resolve();
 };
 
-async function open(state = "open", secrets = port, older = false) {
+async function open(state = "open", secrets = port, older = false, computer = source.label) {
 	keepLists(localStorage, new Map([[source.id, { readAtMs: 1, answer: { answer: "recent" } }]]), new Set([source.id]));
 	document.body.append(host);
 	const message = (seq: number) => ({
@@ -42,7 +42,7 @@ async function open(state = "open", secrets = port, older = false) {
 		return { result: { answer: { answer: "messages", with: { more: newer, messages } } } };
 	});
 	view = createTalkView({
-		row, computer: source.label, query, command, secrets,
+		row, computer, query, command, secrets,
 		keep: (kept) => keepTalk(localStorage, source.id, row.conversation, kept),
 		draft: {
 			read: () => keptDraft(localStorage, source.id, row.conversation),
@@ -150,6 +150,14 @@ describe("the phone's native entry", () => {
 		finish();
 		await settle();
 		expect(command.mock.calls.some(([operation]) => operation.do === "post")).toBe(false);
+	});
+
+	it.each([source.label, ""])("uses the desktop direction for an unavailable target on %s", async (computer) => {
+		invokeNative.mockResolvedValue({ result: "refused", reason: "target_unavailable" });
+		await open("open", port, false, computer);
+		press();
+		await settle();
+		expect(host.textContent).toContain(computer ? t("team.secret.elsewhere", { computer }) : t("team.secret.elsewhereUnnamed"));
 	});
 
 	it("shows a bounded refusal without queuing another give", async () => {

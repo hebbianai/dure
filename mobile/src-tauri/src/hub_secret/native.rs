@@ -1,23 +1,59 @@
 //! The system text field hands bytes directly to Rust. Only the matching
 //! active sheet can finish a press. A late dismissal cannot answer a new one.
-use super::{Entry, Refusal, Reply, Words, Zeroizing};
-use std::sync::{
-    atomic::{AtomicU64, Ordering},
-    mpsc, Mutex,
-};
+use super::{Entry, Flight, Refusal};
+#[cfg(any(target_os = "ios", target_os = "android"))]
+use super::{Reply, Words, Zeroizing};
+#[cfg(any(target_os = "ios", target_os = "android"))]
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex, Weak};
 
 type Answer = Result<Option<Entry>, Refusal>;
 static SHEET: Mutex<Option<(u64, mpsc::Sender<Answer>)>> = Mutex::new(None);
+#[cfg(any(target_os = "ios", target_os = "android"))]
 static NEXT: AtomicU64 = AtomicU64::new(1);
+static GIVING: Mutex<Weak<Flight>> = Mutex::new(Weak::new());
 
 fn finish(id: u64, answer: Answer) {
     if let Ok(mut slot) = SHEET.lock() {
         if let Some((_, sender)) = slot.take_if(|(current, _)| *current == id) {
+            if let Ok(Some(entry)) = &answer {
+                let mut giving = GIVING.lock().unwrap_or_else(|e| e.into_inner());
+                if giving.upgrade().is_some() {
+                    let _ = sender.send(Err(Refusal::TargetUnavailable));
+                    return;
+                }
+                *giving = Arc::downgrade(&entry.value);
+            }
             let _ = sender.send(answer);
         }
     }
 }
 
+fn background() {
+    super::hub_secret_leave();
+    let mut giving = GIVING.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(flight) = giving.upgrade() {
+        flight.cancel();
+    }
+    *giving = Weak::new();
+}
+
+#[cfg(target_os = "ios")]
+#[no_mangle]
+extern "C" fn dure_secret_background() {
+    background();
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+extern "system" fn Java_dev_hebbian_ide_mobile_MainActivity_secretBackground(
+    _: jni::JNIEnv<'_>,
+    _: jni::objects::JObject<'_>,
+) {
+    background();
+}
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
 pub(super) fn show(
     window: &tauri::WebviewWindow,
     computer: &str,
@@ -91,6 +127,38 @@ pub(super) fn show(
     rx.recv().unwrap_or(Ok(None))
 }
 
+#[test]
+fn leaving_the_foreground_clears_a_queued_entry_and_cancels_an_in_flight_retry() {
+    use super::tests::{marker, submission};
+    let press = || {
+        let (tx, rx) = mpsc::channel();
+        *SHEET.lock().unwrap() = Some((42, tx));
+        finish(
+            42,
+            Ok(Some(Entry {
+                label: None,
+                deadline_ms: None,
+                value: Flight::start(marker()),
+            })),
+        );
+        rx
+    };
+    let queued = press();
+    background();
+    let entry = queued.recv().unwrap().unwrap().unwrap();
+    assert!(entry.value.remaining().is_err());
+    let submitted = press().recv().unwrap().unwrap().unwrap();
+    let mut attempts = 0;
+    let outcome = super::submit(submission(), submitted.value, |packet| {
+        attempts += 1;
+        background();
+        assert!(packet.send(&mut std::io::sink()).is_err());
+        Err(super::Lost)
+    });
+    assert!(outcome == super::Outcome::Unknown);
+    assert_eq!(attempts, 1);
+}
+
 #[cfg(target_os = "ios")]
 #[no_mangle]
 unsafe extern "C" fn dure_secret_finished(
@@ -116,7 +184,7 @@ unsafe extern "C" fn dure_secret_finished(
         Ok(Some(Entry {
             label,
             deadline_ms: (until != 0).then_some(until),
-            value,
+            value: Flight::start(value),
         }))
     };
     finish(id, result);
@@ -145,7 +213,7 @@ extern "system" fn Java_dev_hebbian_ide_mobile_MainActivity_secretFinished(
         Ok(Some(Entry {
             label,
             deadline_ms: (until != 0).then_some(until),
-            value,
+            value: Flight::start(value),
         }))
     };
     finish(

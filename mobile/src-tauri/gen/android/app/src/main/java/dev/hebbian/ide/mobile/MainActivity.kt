@@ -23,9 +23,11 @@ class MainActivity : TauriActivity() {
   }
 
   private external fun secretFinished(id: Long, label: String?, until: Long, bytes: ByteArray?)
+  private external fun secretBackground()
 
   override fun onPause() {
     secret?.cancel()
+    secretBackground()
     super.onPause()
   }
 

@@ -136,7 +136,7 @@ fn every_reply_is_padded_and_receipts_have_only_identity_or_a_reason() {
                 command: "\\".repeat(1536),
                 folder: "\\".repeat(1536),
             },
-            now_ms: i64::MAX,
+            now_ms: 253_402_300_799_999 - 7 * 86_400_000,
             until: true,
         },
         Reply::Preview {
@@ -181,6 +181,14 @@ fn both_ends_check_every_visible_field_before_showing_a_preview() {
             Err(ReadError::Invalid)
         ));
     };
+    for now_ms in [-1, i64::MAX] {
+        invalid(Reply::Preview {
+            agent: "Example".into(),
+            card: Preview::Offer,
+            now_ms,
+            until: true,
+        });
+    }
     for (index, limit) in [256, 80, 128, 1536, 1536, 256].into_iter().enumerate() {
         for bad in [
             " ".into(),
@@ -222,23 +230,21 @@ fn variants_without_fields_reject_every_extra_member() {
     request.len = 12;
     request.prepare(&body, VALUE).unwrap();
     request.bytes[VALUE..VALUE + 12].copy_from_slice(&marker(12));
-    assert!(matches!(
-        read_request(&mut &*request.bytes),
-        Err(ReadError::Invalid)
-    ));
-    for extra in [
+    let once = matches!(read_request(&mut &*request.bytes), Err(ReadError::Invalid));
+    let replies = [
         serde_json::json!({"result":"ready", "seq":7}),
         serde_json::json!({"result":"taken_back", "seq":7}),
         serde_json::json!({"result":"preview", "agent":"Builder", "nowMs":1, "until":false,
             "card":{"kind":"offer","label":"Example"}}),
         serde_json::json!({"result":"preview", "agent":"Builder", "nowMs":1, "until":false,
             "card":{"kind":"held","label":"Example","source":{"kind":"computer","name":"Example"}}}),
-    ] {
+    ].map(|extra| {
         let mut frame = SecretValue::empty();
         frame.prepare(&extra, FRAME).unwrap();
-        assert!(matches!(
+        matches!(
             read_reply(&mut &*frame.bytes),
             Err(ReadError::Invalid)
-        ));
-    }
+        )
+    });
+    assert_eq!((once, replies), (true, [true; 4]));
 }

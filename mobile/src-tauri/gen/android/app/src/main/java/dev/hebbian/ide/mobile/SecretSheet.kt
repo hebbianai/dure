@@ -8,7 +8,9 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.text.format.DateFormat
 import android.view.Gravity
 import android.view.View
@@ -107,12 +109,12 @@ class SecretSheet(
     // Android 11 and older cannot reliably enforce secure windows across devices.
     val protected = Build.VERSION.SDK_INT >= 31 && window != null && window.attributes.flags and FLAG_SECURE != 0
     if (card == null || !protected) {
-      line(word(if (!protected) "unprotected" else when (preview.optString("reason")) {
-        "permission_required" -> "permission"
-        "settled_card" -> "settled"
-        "no_room" -> "full"
-        else -> "unavailable"
-      }))
+      line(if (!protected) word("unprotected") else when (preview.optString("reason")) {
+        "permission_required" -> word("permission")
+        "settled_card" -> word("settled")
+        "no_room" -> word("full")
+        else -> if (computer.isBlank()) word("elsewhereUnnamed") else word("elsewhere").replace("{computer}", computer)
+      })
       button(word("close")) { cancel() }
     } else {
       if (card.has("command")) {
@@ -125,13 +127,26 @@ class SecretSheet(
         line(word("any"))
       }
       val choices = if (preview.getBoolean("until")) lifetime() else null
-      val problem = line(word("invalid")).apply { visibility = View.GONE }
       value = field(word("placeholder"), true)
+      val problem = line("").apply { visibility = View.GONE }
       val give = button(word("giveOnce")) { submit(problem) }.apply {
         setTextColor(Color.BLACK)
         setBackgroundColor(Color.rgb(230, 230, 230))
         filterTouchesWhenObscured = true
+        isEnabled = false
+        alpha = 0.5f
       }
+      val edited = object : TextWatcher {
+        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+        override fun afterTextChanged(s: Editable?) {
+          give.isEnabled = !value?.text.isNullOrEmpty() && label?.text?.isBlank() != true
+          give.alpha = if (give.isEnabled) 1f else 0.5f
+          problem.visibility = View.GONE
+        }
+      }
+      value?.addTextChangedListener(edited)
+      label?.addTextChangedListener(edited)
       choices?.invoke(give)
       button(word("cancel")) { cancel() }
     }
@@ -148,7 +163,9 @@ class SecretSheet(
     }
     choice("once").isChecked = true
     val timed = choice("until")
-    val time = Calendar.getInstance().apply { timeInMillis = preview.getLong("nowMs") + 3600000L }
+    val now = preview.getLong("nowMs")
+    val maximum = now + 7 * 24 * 3600000L
+    val time = Calendar.getInstance().apply { timeInMillis = now + 3600000L }
     val date = button("") { }.apply { visibility = View.GONE }
     fun refresh() {
       date.text = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(time.time)
@@ -159,12 +176,16 @@ class SecretSheet(
         picker = TimePickerDialog(dialog.context, { _, hour, minute ->
           time.set(y, m, d, hour, minute, 0)
           time.set(Calendar.MILLISECOND, 0)
+          // The system time picker has no range on the two boundary days.
+          time.timeInMillis = time.timeInMillis.coerceIn(now, maximum)
           refresh()
         }, time.get(Calendar.HOUR_OF_DAY), time.get(Calendar.MINUTE), DateFormat.is24HourFormat(activity)).apply {
           window?.addFlags(FLAG_SECURE)
           show()
         }
       }, time.get(Calendar.YEAR), time.get(Calendar.MONTH), time.get(Calendar.DAY_OF_MONTH)).apply {
+        datePicker.minDate = now
+        datePicker.maxDate = maximum
         window?.addFlags(FLAG_SECURE)
         show()
       }
@@ -181,16 +202,26 @@ class SecretSheet(
     }
   }
 
-  private fun submit(problem: View) {
+  private fun submit(problem: TextView) {
     val text = value?.text ?: return
-    if (done) return
+    if (done || text.isEmpty() || label?.text?.isBlank() == true) return
     // Do not let an encoder grow its output and leave previous copies
     // behind. A too-long or malformed input is refused, never truncated.
     val encoded = ByteBuffer.allocate(4096)
     try {
       val result = Charsets.UTF_8.newEncoder().encode(CharBuffer.wrap(text), encoded, true)
       encoded.flip()
-      if (!result.isUnderflow || encoded.remaining() < 4 || label?.text?.isBlank() == true) {
+      val issue = when {
+        text.any { it == '\r' || it == '\n' || it == '\u2028' || it == '\u2029' } -> "valueLines"
+        text.any { it.isISOControl() } -> "valueControl"
+        result.isOverflow -> "valueLong"
+        result.isError -> "invalid"
+        encoded.remaining() < 4 -> "valueShort"
+        else -> null
+      }
+      if (issue != null) {
+        text.clear()
+        problem.text = word(issue)
         problem.visibility = View.VISIBLE
         return
       }
@@ -205,7 +236,7 @@ class SecretSheet(
         dialog.dismiss()
       }
     } finally {
-      text.clear()
+      if (text.isNotEmpty()) text.clear()
       encoded.array().fill(0)
     }
   }

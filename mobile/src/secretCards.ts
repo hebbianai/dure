@@ -13,8 +13,8 @@ import type { RowMenuItem } from "./sessionRowMenu";
 
 const reasons = {
 	permission_required: "talk.secret.permission",
-	target_unavailable: "talk.secret.unavailable",
-	unsupported: "talk.secret.unavailable",
+	target_unavailable: "team.secret.elsewhereUnnamed",
+	unsupported: "team.secret.elsewhereUnnamed",
 	no_room: "talk.secret.full",
 	invalid_input: "talk.secret.invalid",
 	label_unavailable: "talk.secret.labelUnavailable",
@@ -71,7 +71,7 @@ export function secretMenu(
 }
 
 /** Status belongs only to this open screen. No question or composer draft. */
-export function createSecretCards(port: SecretPort, refresh: (seq?: number) => Promise<void>, changed: () => void) {
+export function createSecretCards(port: SecretPort, computer: string, refresh: (seq?: number) => Promise<void>, changed: () => void) {
 	const note = element("p", "talk-question__note talk-secret-status");
 	note.setAttribute("role", "status");
 	note.hidden = true;
@@ -96,7 +96,10 @@ export function createSecretCards(port: SecretPort, refresh: (seq?: number) => P
 		}
 		if (disposed || answer.result === "cancelled") return;
 		if (answer.result === "unknown") report(t(take ? "talk.secret.takeUnknown" : "talk.secret.unknown"));
-		if (answer.result === "refused") report(t(reasons[answer.reason]));
+		if (answer.result === "refused") {
+			const reason = reasons[answer.reason];
+			report(reason === "team.secret.elsewhereUnnamed" && computer.trim() ? t("team.secret.elsewhere", { computer }) : t(reason));
+		}
 		await refresh(seq);
 	}
 

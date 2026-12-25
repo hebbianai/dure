@@ -4,6 +4,10 @@
 
 static NSString *marker;
 static BOOL received;
+static NSUInteger backgroundEvents;
+void dure_secret_background(void) {
+    ++backgroundEvents;
+}
 // A failed check reports just its line number, never the input or paths.
 static void report(NSInteger line) {
     NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/check"];
@@ -85,14 +89,27 @@ static void checkStorage(void) {
     require([recipient.text isEqual:refused ? @"Work computer" : @"login-fix · Work computer"]);
     controller.date.locale = [NSLocale localeWithLocaleIdentifier:lang];
     if ([state isEqual:@"until"]) controller.life.selectedSegmentIndex = 1;
-    if (offer) controller.label.text = @"Example only";
+    if (offer) {
+        controller.label.text = @"Example only";
+        require(controller.date.minimumDate.timeIntervalSince1970 == 1800000000);
+        require(controller.date.maximumDate.timeIntervalSince1970 == 1800000000 + 7 * 86400);
+    }
     [controller lifetime];
     if (refused) require(!controller.value && !controller.give);
-    else require(controller.value.secureTextEntry && !controller.value.hidden);
+    else require(controller.value.secureTextEntry && !controller.value.hidden && !controller.give.enabled);
     if ([state isEqual:@"storage"]) {
         [self checkEntry:controller];
     } else {
-        // Only a dots placeholder is ever in a capture. Test input comes later.
+        if ([state isEqual:@"check"]) {
+            controller.request = 4;
+            controller.value.text = [NSUUID.UUID.UUIDString substringToIndex:2];
+            [controller.value sendActionsForControlEvents:UIControlEventEditingChanged];
+            [controller submit];
+            require(!controller.value.hasText && !controller.give.enabled && !controller.problem.hidden);
+            require([controller.problem.text isEqual:words[@"valueShort"]]);
+            controller.request = 0;
+        }
+        // Never capture input. The dots are a placeholder.
         if ([state isEqual:@"dots"]) controller.value.attributedPlaceholder =
             [[NSAttributedString alloc] initWithString:@"••••••••" attributes:@{NSForegroundColorAttributeName:UIColor.labelColor}];
         [controller.view layoutIfNeeded];
@@ -112,12 +129,29 @@ static void checkStorage(void) {
     [controller removeFromParentViewController];
 }
 - (void)checkEntry:(DureSecretSheet *)controller {
+    NSString *sample = NSUUID.UUID.UUIDString;
+    NSDictionary *cases = @{
+        @"valueControl":[sample stringByAppendingString:@"\t"],
+        @"valueLines":[sample stringByAppendingString:@"\n"],
+        @"valueLong":[sample stringByPaddingToLength:4097 withString:sample startingAtIndex:0],
+        @"valueShort":[sample substringToIndex:3],
+    };
+    controller.request = 4;
+    for (NSString *reason in cases) {
+        controller.value.text = cases[reason];
+        [controller.value sendActionsForControlEvents:UIControlEventEditingChanged];
+        require(controller.give.enabled);
+        [controller submit];
+        require(controller.request == 4 && !controller.value.hasText && !controller.give.enabled);
+        require(!controller.problem.hidden && [controller.problem.text isEqual:controller.sheet[@"words"][reason]]);
+    }
     for (int event = 1; event <= 3; ++event) {
         report(-2 - event);
         marker = NSUUID.UUID.UUIDString;
         controller.request = event;
         controller.value.text = marker;
-        require(controller.value.text.length > 0);
+        [controller.value sendActionsForControlEvents:UIControlEventEditingChanged];
+        require(controller.value.text.length > 0 && controller.give.enabled);
         if (event == 3) {
             [controller leave:nil];
             require(controller.cover.superview == controller.view);
@@ -135,7 +169,8 @@ static void checkStorage(void) {
     NSData *data = [NSData dataWithContentsOfURL:[NSBundle.mainBundle URLForResource:@"words" withExtension:@"json"]];
     NSDictionary *words = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     for (NSString *lang in @[@"en", @"ko"]) for (NSNumber *width in @[@320, @390]) {
-        for (NSString *state in @[@"empty", @"dots", @"reason", @"once", @"until"]) {
+        for (NSString *state in @[@"empty", @"dots", @"reason", @"once", @"until", @"check"]) {
+            if ([state isEqual:@"check"] && width.intValue != 320) continue;
             dispatch_async(dispatch_get_main_queue(), ^{
                 [self capture:state width:width language:lang words:words[lang]];
             });
@@ -143,6 +178,9 @@ static void checkStorage(void) {
     }
     dispatch_async(dispatch_get_main_queue(), ^{
         [self capture:@"storage" width:@390 language:@"en" words:words[@"en"]];
+        NSUInteger before = backgroundEvents;
+        [NSNotificationCenter.defaultCenter postNotificationName:UISceneWillDeactivateNotification object:nil];
+        require(backgroundEvents == before + 1);
         report(0);
     });
 }

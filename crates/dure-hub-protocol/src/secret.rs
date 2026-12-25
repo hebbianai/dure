@@ -264,11 +264,19 @@ fn label_ok(s: &str) -> bool {
 // Even when every byte needs JSON escaping, the longest asked card fits:
 // 2 * (256 + 80 * 4 + 128 + 1536 + 1536) leaves 636 bytes for the envelope.
 fn preview_ok(reply: &Reply) -> bool {
-    let Reply::Preview { agent, card, .. } = reply else {
+    let Reply::Preview {
+        agent,
+        card,
+        now_ms,
+        ..
+    } = reply
+    else {
         return true;
     };
     let field = |s: &str, limit| s.len() <= limit && !s.trim().is_empty() && line(s);
-    field(agent, 256)
+    // Leave room for the picker's full week within calendar year 9999.
+    (0..=253_402_300_799_999 - 7 * 86_400_000).contains(now_ms)
+        && field(agent, 256)
         && match card {
             Preview::Offer => true,
             Preview::Asked {

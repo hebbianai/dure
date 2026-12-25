@@ -81,7 +81,8 @@ try {
   while (status() < 0 && Date.now() < until) await wait(300);
   assert.equal(status(), 0, "Native sheet or marker check failed");
   for (const lang of ["en", "ko"]) for (const width of [390, 320]) {
-   for (const state of ["empty", "dots", "reason", "once", "until"]) {
+   for (const state of ["empty", "dots", "reason", "once", "until", "check"]) {
+    if (state === "check" && width !== 320) continue;
     const file = `${state}-${width}-${lang}.png`;
     copyFileSync(join(from, file), join(out, file));
    }

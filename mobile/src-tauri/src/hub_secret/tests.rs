@@ -3,7 +3,7 @@ use crate::hub_conversation::tests::{ack, Duplex, End};
 use dure_hub_protocol::secret::Request;
 use zeroize::Zeroize;
 
-fn submission() -> Submission {
+pub(super) fn submission() -> Submission {
     Submission {
         submission_id: "one".into(),
         conversation: "direct".into(),
@@ -13,7 +13,7 @@ fn submission() -> Submission {
     }
 }
 
-fn marker() -> Zeroizing<Vec<u8>> {
+pub(super) fn marker() -> Zeroizing<Vec<u8>> {
     let mut bytes = Zeroizing::new(vec![0; 42]);
     SystemRandom::new().fill(&mut bytes).unwrap();
     for b in bytes.iter_mut() {
@@ -25,7 +25,8 @@ fn marker() -> Zeroizing<Vec<u8>> {
 #[test]
 fn a_hub_without_ready_never_receives_a_body() {
     let mut stream = Duplex::new(ack(), End::Closed);
-    let packet = Outgoing::new(&Header::Give(submission()), &marker()).unwrap();
+    let packet = Flight::start(marker());
+    packet.prepare(&Header::Give(submission())).unwrap();
     assert!(matches!(
         on_stream(&mut stream, "", &packet),
         Ok(Reply::Refused {
@@ -46,7 +47,7 @@ fn a_hub_without_ready_never_receives_a_body() {
 fn one_transport_retry_keeps_the_same_id_target_and_bytes() {
     let mut attempts = 0;
     let generated = marker();
-    let result = submit(submission(), generated.clone(), |packet| {
+    let result = submit(submission(), Flight::start(generated.clone()), |packet| {
         attempts += 1;
         let mut response = ack();
         secret::write_reply(&mut response, &Reply::Ready).unwrap();
@@ -80,7 +81,7 @@ fn one_transport_retry_keeps_the_same_id_target_and_bytes() {
 #[test]
 fn no_retry_of_a_refusal_and_no_false_certainty_after_a_lost_receipt() {
     let mut attempts = 0;
-    let result = submit(submission(), marker(), |_| {
+    let result = submit(submission(), Flight::start(marker()), |_| {
         attempts += 1;
         Ok(Reply::Refused {
             reason: Refusal::NoRoom,
@@ -100,7 +101,12 @@ fn no_retry_of_a_refusal_and_no_false_certainty_after_a_lost_receipt() {
         }),
     ] {
         let mut replies = [Err(Lost), retry].into_iter();
-        assert!(submit(submission(), marker(), |_| replies.next().unwrap()) == Outcome::Unknown);
+        assert!(
+            submit(submission(), Flight::start(marker()), |_| replies
+                .next()
+                .unwrap())
+                == Outcome::Unknown
+        );
         assert!(replies.next().is_none());
     }
 }
@@ -108,7 +114,7 @@ fn no_retry_of_a_refusal_and_no_false_certainty_after_a_lost_receipt() {
 #[test]
 fn a_removed_phone_never_sends_or_retries_the_body() {
     let mut attempts = 0;
-    let result = submit(submission(), marker(), |packet| {
+    let result = submit(submission(), Flight::start(marker()), |packet| {
         attempts += 1;
         let mut stream = Duplex::new(Vec::new(), End::Closed);
         let result = on_stream(&mut stream, "", packet);

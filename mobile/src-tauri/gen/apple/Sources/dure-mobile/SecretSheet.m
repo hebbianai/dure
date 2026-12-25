@@ -2,6 +2,17 @@
 #import <UIKit/UIKit.h>
 
 extern void dure_secret_finished(uint64_t, const char *, int64_t, const uint8_t *, size_t);
+extern void dure_secret_background(void);
+
+static NSString *characterProblem(NSString *text) {
+    BOOL control = NO;
+    for (NSUInteger i = 0; i < text.length; i++) {
+        unichar c = [text characterAtIndex:i];
+        if (c == '\r' || c == '\n' || c == 0x2028 || c == 0x2029) return @"valueLines";
+        if (c < 32 || (c >= 127 && c <= 159)) control = YES;
+    }
+    return control ? @"valueControl" : nil;
+}
 
 @interface DureSecureField : UITextField
 @end
@@ -51,6 +62,7 @@ extern void dure_secret_finished(uint64_t, const char *, int64_t, const uint8_t 
     field.smartInsertDeleteType = UITextSmartInsertDeleteTypeNo;
     field.autocapitalizationType = UITextAutocapitalizationTypeNone;
     field.delegate = self;
+    [field addTarget:self action:@selector(edited) forControlEvents:UIControlEventEditingChanged];
     field.attributedPlaceholder = [[NSAttributedString alloc] initWithString:hint
         attributes:@{NSForegroundColorAttributeName:UIColor.secondaryLabelColor}];
     field.accessibilityLabel = hint;
@@ -107,6 +119,16 @@ extern void dure_secret_finished(uint64_t, const char *, int64_t, const uint8_t 
     NSString *computer = self.sheet[@"computer"];
     [self line:card ? [NSString stringWithFormat:@"%@ · %@", preview[@"agent"], computer] : computer];
     NSNotificationCenter *notifications = NSNotificationCenter.defaultCenter;
+    // Submission outlives the sheet. Keep observing after its dismissal.
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        for (NSString *event in @[UIApplicationWillResignActiveNotification, UISceneWillDeactivateNotification]) {
+            [notifications addObserverForName:event object:nil queue:nil usingBlock:^(NSNotification *note) {
+                (void)note;
+                dure_secret_background();
+            }];
+        }
+    });
     for (NSString *event in @[UIApplicationWillResignActiveNotification, UISceneWillDeactivateNotification]) {
         [notifications addObserver:self selector:@selector(leave:) name:event object:nil];
     }
@@ -114,7 +136,11 @@ extern void dure_secret_finished(uint64_t, const char *, int64_t, const uint8_t 
     [notifications addObserver:self selector:@selector(returned:) name:UIApplicationDidBecomeActiveNotification object:nil];
     if (!card) {
         NSDictionary *reasons = @{@"permission_required":@"permission", @"no_room":@"full", @"settled_card":@"settled"};
-        [self line:words[reasons[preview[@"reason"]] ?: @"unavailable"]];
+        NSString *elsewhere = computer.length ?
+            [words[@"elsewhere"] stringByReplacingOccurrencesOfString:@"{computer}" withString:computer] :
+            words[@"elsewhereUnnamed"];
+        NSString *reason = reasons[preview[@"reason"]];
+        [self line:reason ? words[reason] : elsewhere];
         [self button:words[@"close"] action:@selector(cancel)];
         return;
     }
@@ -139,18 +165,22 @@ extern void dure_secret_finished(uint64_t, const char *, int64_t, const uint8_t 
         self.date = [UIDatePicker new];
         self.date.datePickerMode = UIDatePickerModeDateAndTime;
         self.date.preferredDatePickerStyle = UIDatePickerStyleCompact;
-        self.date.date = [NSDate dateWithTimeIntervalSince1970:[preview[@"nowMs"] doubleValue] / 1000 + 3600];
+        NSDate *now = [NSDate dateWithTimeIntervalSince1970:[preview[@"nowMs"] doubleValue] / 1000];
+        self.date.minimumDate = now;
+        self.date.maximumDate = [now dateByAddingTimeInterval:7 * 24 * 60 * 60];
+        self.date.date = [now dateByAddingTimeInterval:3600];
         [self.stack addArrangedSubview:self.date];
         if (self.label) self.repeated = [self line:words[@"repeated"]];
     }
+    self.value = [self field:words[@"placeholder"] secure:YES];
     self.problem = [self line:@""];
     self.problem.hidden = YES;
-    self.value = [self field:words[@"placeholder"] secure:YES];
     self.give = [self button:words[@"giveOnce"] action:@selector(submit)];
     self.give.backgroundColor = [UIColor colorWithWhite:0.9 alpha:1];
     self.give.layer.cornerRadius = 10;
     [self.give setTitleColor:self.view.backgroundColor forState:UIControlStateNormal];
     [self button:words[@"cancel"] action:@selector(cancel)];
+    [self edited];
     [self lifetime];
     [notifications addObserver:self selector:@selector(captureChanged:) name:UIScreenCapturedDidChangeNotification object:nil];
     [self captureChanged:nil];
@@ -177,8 +207,21 @@ extern void dure_secret_finished(uint64_t, const char *, int64_t, const uint8_t 
     [self captureChanged:nil];
 }
 
+- (void)edited {
+    self.give.enabled = self.value.hasText && (!self.label || self.label.hasText);
+    self.give.alpha = self.give.enabled ? 1 : 0.5;
+    self.problem.hidden = YES;
+}
+
 - (void)clear {
     self.value.text = @"";
+    [self edited];
+}
+
+- (void)showProblem:(NSString *)key {
+    [self clear];
+    self.problem.text = self.sheet[@"words"][key];
+    self.problem.hidden = NO;
 }
 
 - (void)captureChanged:(NSNotification *)note {
@@ -226,10 +269,9 @@ extern void dure_secret_finished(uint64_t, const char *, int64_t, const uint8_t 
 }
 
 - (BOOL)textField:(UITextField *)field shouldChangeCharactersInRange:(NSRange)range replacementString:(NSString *)text {
-    if (field == self.value && [text rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound) {
-        [self clear];
-        self.problem.text = self.sheet[@"words"][@"invalid"];
-        self.problem.hidden = NO;
+    NSString *problem = field == self.value ? characterProblem(text) : nil;
+    if (problem) {
+        [self showProblem:problem];
         return NO;
     }
     return YES;
@@ -237,18 +279,20 @@ extern void dure_secret_finished(uint64_t, const char *, int64_t, const uint8_t 
 
 - (void)submit {
     [self captureChanged:nil];
-    if (self.cover || self.value.hidden || !self.request) return;
+    if (self.cover || self.value.hidden || !self.request || !self.give.enabled) return;
     uint8_t bytes[4096];
     CFStringRef text = CFBridgingRetain(self.value.text ?: @"");
+    NSString *problem = characterProblem((__bridge NSString *)text);
     CFIndex count = CFStringGetLength(text), length = 0;
     CFIndex converted = CFStringGetBytes(text, CFRangeMake(0, count), kCFStringEncodingUTF8,
         0, false, bytes, sizeof(bytes), &length);
     CFRelease(text);
     [self clear];
-    if (converted != count || length < 4 || (self.label && self.label.text.length == 0)) {
+    if (!problem && converted != count) problem = @"valueLong";
+    if (!problem && length < 4) problem = @"valueShort";
+    if (problem) {
         memset_s(bytes, sizeof(bytes), 0, sizeof(bytes));
-        self.problem.text = self.sheet[@"words"][@"invalid"];
-        self.problem.hidden = NO;
+        [self showProblem:problem];
         return;
     }
     int64_t until = self.life.selectedSegmentIndex == 1 ? llround(self.date.date.timeIntervalSince1970 * 1000) : 0;

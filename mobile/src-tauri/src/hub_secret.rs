@@ -10,9 +10,13 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use zeroize::Zeroizing;
 
-#[cfg(any(target_os = "ios", target_os = "android"))]
+mod flight;
+use flight::Flight;
+
+#[cfg(any(test, target_os = "ios", target_os = "android"))]
 mod native;
 
 #[derive(Deserialize)]
@@ -59,7 +63,12 @@ pub struct Words {
     placeholder: String,
     recording: String,
     unprotected: String,
-    unavailable: String,
+    elsewhere: String,
+    elsewhere_unnamed: String,
+    value_short: String,
+    value_long: String,
+    value_lines: String,
+    value_control: String,
     permission: String,
     full: String,
     settled: String,
@@ -86,7 +95,7 @@ fn refused(reason: Refusal) -> Outcome {
 struct Entry {
     label: Option<String>,
     deadline_ms: Option<i64>,
-    value: Zeroizing<Vec<u8>>,
+    value: Arc<Flight>,
 }
 
 type Exchange = Result<Reply, Lost>;
@@ -96,7 +105,7 @@ type Exchange = Result<Reply, Lost>;
 #[derive(Clone, Copy)]
 struct Lost;
 
-fn on_stream(stream: &mut (impl Read + Write), token: &str, packet: &Outgoing) -> Exchange {
+fn on_stream(stream: &mut (impl Read + Write), token: &str, packet: &Flight) -> Exchange {
     match hub_client::handshake_for(stream, token, HubRequest::SecretV1) {
         Ok(_) => {}
         // A clean close before the acknowledgement means the computer
@@ -118,34 +127,33 @@ fn on_stream(stream: &mut (impl Read + Write), token: &str, packet: &Outgoing) -
             })
         }
     }
-    packet.send(stream).map_err(|_| Lost)?;
+    packet.send(stream)?;
     secret::read_reply(stream).map_err(|_| Lost)
 }
 
-fn exchange(entry: &HubEntry, packet: &Outgoing) -> Exchange {
-    let relay = entry
-        .relay_endpoint
-        .as_deref()
-        .zip(entry.server_id.as_deref());
-    let mut stream = hub_client::dial_tls(relay, &entry.fingerprint).map_err(|_| Lost)?;
-    on_stream(&mut stream, &entry.token, packet)
+fn exchange(entry: &HubEntry, packet: &Flight) -> Exchange {
+    let mut stream = packet.connect(entry)?;
+    let result = on_stream(&mut stream, &entry.token, packet);
+    packet.remaining()?;
+    result
 }
 
 fn submit(
     submission: Submission,
-    bytes: Zeroizing<Vec<u8>>,
-    mut send: impl FnMut(&Outgoing) -> Exchange,
+    packet: Arc<Flight>,
+    mut send: impl FnMut(&Flight) -> Exchange,
 ) -> Outcome {
     let expected = Header::Give(submission);
-    let packet = Outgoing::new(&expected, &bytes);
-    drop(bytes);
-    let Ok(packet) = packet else {
-        return refused(Refusal::InvalidInput);
-    };
+    if let Err(reason) = packet.prepare(&expected) {
+        return refused(reason);
+    }
     let Header::Give(give) = expected else {
         unreachable!()
     };
     for attempt in 0..2 {
+        if packet.remaining().is_err() {
+            break;
+        }
         match send(&packet) {
             Ok(Reply::Accepted {
                 submission_id,
@@ -172,7 +180,8 @@ fn inspect(entry: &HubEntry, conversation: &str, agent_id: &str, seq: Option<u64
         agent_id: agent_id.into(),
         seq,
     };
-    let Ok(packet) = Outgoing::new(&header, &[]) else {
+    let packet = Flight::start(Zeroizing::default());
+    if packet.prepare(&header).is_err() {
         return Reply::Refused {
             reason: Refusal::InvalidInput,
         };
@@ -189,7 +198,11 @@ fn perform(
 ) -> Outcome {
     let (conversation, agent_id, seq, words) = match input {
         Operation::TakeBack { conversation, seq } => {
-            let Ok(packet) = Outgoing::new(&Header::TakeBack { conversation, seq }, &[]) else {
+            let packet = Flight::start(Zeroizing::default());
+            if packet
+                .prepare(&Header::TakeBack { conversation, seq })
+                .is_err()
+            {
                 return refused(Refusal::InvalidInput);
             };
             return match exchange(entry, &packet) {

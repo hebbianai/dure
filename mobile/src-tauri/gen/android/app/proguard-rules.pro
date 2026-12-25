@@ -29,4 +29,5 @@
 -keep class dev.hebbian.ide.mobile.MainActivity {
     public void showSecret(long, java.lang.String);
     private native void secretFinished(long, java.lang.String, long, byte[]);
+    private native void secretBackground();
 }
