@@ -42,26 +42,28 @@ const windowsAre = (...labels: string[]) =>
 	native.list.mockResolvedValue(labels.map((label) => ({ label })));
 const spaceIds = () => useStore.getState().spaces.map((space) => space.id);
 
+/** A Space with panes moved out of "home", and one a failed move left empty. */
+const saved = () => ({
+	spaces: [
+		{ id: "home", name: "Home" },
+		{ id: "held", name: "chat-a", kind: "popout" as const, originSpaceId: "home" },
+		{ id: "empty", name: "Left", kind: "popout" as const, originSpaceId: "home" },
+	],
+	layouts: {
+		home: layout("term:a"),
+		held: layout("agent:chat"),
+		empty: layout(),
+	},
+	activeSpaceId: "home",
+});
+
 beforeEach(() => {
 	native.list.mockReset();
 	native.open.mockReset().mockResolvedValue(true);
 	windowsAre("main");
-	useStore.setState({
-		spaces: [
-			{ id: "home", name: "Home" },
-			{ id: "held", name: "chat-a", kind: "popout", originSpaceId: "home" },
-			{ id: "empty", name: "Left", kind: "popout", originSpaceId: "home" },
-		],
-		layouts: {
-			home: layout("term:a"),
-			held: layout("agent:chat"),
-			empty: layout(),
-		},
-		activeSpaceId: "home",
-	});
+	useStore.setState(saved());
 });
 afterEach(() => {
-	vi.doUnmock("@/store");
 	vi.restoreAllMocks();
 	useStore.setState({ spaces: [], layouts: {} });
 });
@@ -152,53 +154,47 @@ it("goes on to the next Space when one window cannot be opened", async () => {
 	expect(logged).toHaveBeenCalledOnce();
 });
 
-/** The start as a newly loaded page has it: it runs once for each load. */
-async function startOfALoad() {
-	const store = await vi.importActual<typeof import("@/store")>("@/store");
+/** A newly loaded page: the start runs once for each load, so each test of it
+ *  loads the module, and the store it reads, again. `loaded` is whether the
+ *  saved state has loaded; `finish` loads it. */
+async function newlyLoadedPage(loaded: boolean) {
 	vi.resetModules();
-	vi.doMock("@/store", () => store);
-	const { startPopoutWindowReopening } = await import("./popoutWindowReopening");
-	return startPopoutWindowReopening;
-}
-/** The saved state's loading, in the test's hands. */
-function savedState(loaded: boolean) {
-	const saved = { loaded, finish: () => {} };
-	vi.spyOn(useStore.persist, "hasHydrated").mockImplementation(
-		() => saved.loaded,
-	);
-	vi.spyOn(useStore.persist, "onFinishHydration").mockImplementation(
+	const [{ startPopoutWindowReopening }, { useStore: store }] =
+		await Promise.all([import("./popoutWindowReopening"), import("@/store")]);
+	store.setState(saved());
+	const page = { start: startPopoutWindowReopening, loaded, finish: () => {} };
+	vi.spyOn(store.persist, "hasHydrated").mockImplementation(() => page.loaded);
+	vi.spyOn(store.persist, "onFinishHydration").mockImplementation(
 		(listener) => {
-			saved.finish = () => {
-				saved.loaded = true;
-				listener(useStore.getState());
+			page.finish = () => {
+				page.loaded = true;
+				listener(store.getState());
 			};
 			return () => {};
 		},
 	);
-	return saved;
+	return page;
 }
 const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 it("starts at once when the saved state has loaded, and once only", async () => {
-	const start = await startOfALoad();
-	const saved = savedState(true);
-	start();
+	const page = await newlyLoadedPage(true);
+	page.start();
 	await vi.waitFor(() => expect(native.open).toHaveBeenCalledOnce());
 	// Neither a later load, as when another window writes, nor the app's own
 	// retry after an error starts it again.
-	saved.finish();
-	start();
+	page.finish();
+	page.start();
 	await settled();
 	expect(native.list).toHaveBeenCalledOnce();
 	expect(native.open).toHaveBeenCalledOnce();
 });
 
 it("waits for the saved state to load", async () => {
-	const start = await startOfALoad();
-	const saved = savedState(false);
-	start();
+	const page = await newlyLoadedPage(false);
+	page.start();
 	await settled();
 	expect(native.list).not.toHaveBeenCalled();
-	saved.finish();
+	page.finish();
 	await vi.waitFor(() => expect(native.open).toHaveBeenCalledOnce());
 });
