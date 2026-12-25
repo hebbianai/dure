@@ -69,6 +69,7 @@ vi.mock("@/lib/workspace/window/windows", () => ({
 }));
 
 import { WorkspaceDeck } from "@/components/workspace/WorkspaceDeck";
+import { requestDesktopPrewarm } from "@/lib/workspace/desktop/desktopPrewarm";
 import { useStore } from "@/store";
 
 const spaces = [
@@ -118,7 +119,7 @@ describe("WorkspaceDeck and a Space that lives in its own window", () => {
     vi.useRealTimers();
   });
 
-  it("never mounts a popout Space beside the active Space, and warms the next Space of this window instead", async () => {
+  it("does not take a popout Space for a neighbour, and warms the next Space of this window instead", async () => {
     render(
       <WorkspaceDeck
         spaces={[spaces[0], moved, spaces[1], spaces[2]]}
@@ -137,15 +138,20 @@ describe("WorkspaceDeck and a Space that lives in its own window", () => {
     expect(screen.queryByTestId("workspace-far")).toBeNull();
   });
 
-  it("keeps a popout Space mounted in the window that shows it", async () => {
-    render(<WorkspaceDeck spaces={[spaces[0], moved]} activeSpaceId="moved" />);
-
+  it("still mounts a popout Space that a request names, as a pane lookup by its id does", async () => {
+    render(<WorkspaceDeck spaces={[spaces[0], moved]} activeSpaceId="active" />);
     await act(async () => {
       await Promise.resolve();
       await vi.advanceTimersByTimeAsync(5_000);
     });
+    expect(screen.queryByTestId("workspace-moved")).toBeNull();
 
-    expect(screen.getByTestId("workspace-moved").dataset.active).toBe("true");
+    await act(async () => {
+      requestDesktopPrewarm("moved");
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+
+    expect(screen.getByTestId("workspace-moved").dataset.active).toBe("false");
   });
 });
 

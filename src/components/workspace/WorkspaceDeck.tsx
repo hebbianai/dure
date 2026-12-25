@@ -1,8 +1,10 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Workspace } from "@/components/workspace/Workspace";
-import { deckSpaces } from "@/lib/workspace/desktop/activeDesktop";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
-import { onDesktopPrewarmRequest } from "@/lib/workspace/desktop/desktopPrewarm";
+import {
+  neighborDesktopIds,
+  onDesktopPrewarmRequest,
+} from "@/lib/workspace/desktop/desktopPrewarm";
 import {
   consumeDesktopTransitionIntent,
   markDesktopTransitionIntent,
@@ -200,10 +202,7 @@ function sameTiers(a: WorkspaceCacheTiers, b: WorkspaceCacheTiers) {
  * not retained renderer/model accounting. This policy itself has no
  * session-lifecycle capability.
  */
-function useDesktopTiers(
-  spaces: readonly Space[],
-  activeSpaceId: string | undefined,
-) {
+function useDesktopTiers(spaces: Space[], activeSpaceId: string | undefined) {
   const browserHardwareProfile = useRef(readWorkspaceHardwareProfile());
   const [hardwareProfile, setHardwareProfile] = useState<WorkspaceHardwareProfile>(
     browserHardwareProfile.current,
@@ -403,14 +402,7 @@ function useDesktopTiers(
   // 이웃 웜: 종전의 별도 idle 타이머(250/800ms) 대신 레인이 실행 프레임을
   // 고른다 — 전환 상호작용이 끝난 뒤에 자연히 실행된다.
   useEffect(() => {
-    if (!activeSpaceId || spaces.length < 2) return;
-    const activeIndex = spaces.findIndex((space) => space.id === activeSpaceId);
-    if (activeIndex < 0) return;
-
-    const candidates = [
-      spaces[activeIndex + 1]?.id,
-      spaces[activeIndex - 1]?.id,
-    ].filter((id): id is string => Boolean(id));
+    const candidates = neighborDesktopIds(spaces, activeSpaceId);
     if (candidates.length === 0) return;
 
     requestReconcile({
@@ -445,16 +437,11 @@ export function WorkspaceDeck({
   activeSpaceId: string | undefined;
   occluded?: boolean;
 }) {
-  // The store lists every window's Spaces; the deck caches only this one's.
-  const shown = useMemo(
-    () => deckSpaces(spaces, activeSpaceId),
-    [spaces, activeSpaceId],
-  );
-  const tiers = useDesktopTiers(shown, activeSpaceId);
+  const tiers = useDesktopTiers(spaces, activeSpaceId);
 
   return (
     <>
-      {shown
+      {spaces
         .filter((desktop) => tiers.mounted.includes(desktop.id))
         .map((desktop) => (
           <Workspace
