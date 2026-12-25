@@ -274,14 +274,14 @@ fn decoded_sizes_follow_the_padding() {
 
 #[test]
 fn the_files_a_message_attached_are_named_and_its_words_read_back_by_record() {
-    let words = crate::prompt_attachments::prompt_with_attachments(
-        "Look at these",
-        &[
-            "/a/chat-attachments/phone-1/0.png",
-            "/a/notes.txt",
-            "/a/shot.JPG",
-        ],
-    );
+    // As a conversation from before #3634 holds them: a file between two
+    // pictures.
+    let lines = crate::prompt_attachments::earlier_reference_lines(&[
+        "/a/chat-attachments/phone-1/0.png",
+        "/a/notes.txt",
+        "/a/shot.JPG",
+    ]);
+    let words = format!("Look at these\n\n{lines}");
     let (file, offsets) = transcript(&[
         json!({"type":"user","origin":{"kind":"human"},"message":{"role":"user","content":words}}),
         json!({"type":"assistant","message":{"content":[{"type":"text","text":"Seen."}]}}),

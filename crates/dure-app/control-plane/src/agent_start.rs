@@ -190,17 +190,8 @@ fn prompt(note: &str, attachments: &[String]) -> Result<String, BackendDispatchE
 /// picture from another file (#3634): every file an image, in the order
 /// given. It goes in 0.4.0.
 fn earlier_prompt(note: &str, attachments: &[String]) -> String {
-    let lines = attachments
-        .iter()
-        .enumerate()
-        .map(|(index, path)| {
-            format!(
-                "Read the attached image {} before starting: {path}",
-                index + 1
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    let lines =
+        dure_provider_profile::transcript::prompt_attachments::earlier_reference_lines(attachments);
     match note.trim() {
         "" => lines,
         words => format!("{words}\n\n{lines}"),

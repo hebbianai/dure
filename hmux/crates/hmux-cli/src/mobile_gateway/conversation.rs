@@ -513,8 +513,8 @@ mod tests {
             root.join("phone-1/2-missing.png").display().to_string(),
         ];
         let words = format!(
-            "Look\n\nRead the attached image 1 before starting: {}\nRead the attached image 2 before starting: {}\nRead the attached image 3 before starting: {}",
-            paths[0], paths[1], paths[2]
+            "Look\n\n{}",
+            dure_provider_transcript::prompt_attachments::earlier_reference_lines(&paths)
         );
         let mut written = Vec::new();
         write_attachments(&mut written, &AttachmentsAnswer::Read { words, root }).unwrap();

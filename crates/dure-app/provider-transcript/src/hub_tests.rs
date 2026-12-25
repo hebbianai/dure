@@ -196,9 +196,11 @@ fn a_summary_time_reads_from_the_providers_rfc_3339() {
     assert_eq!(at("1969-12-31T23:59:59Z"), None);
 }
 
-/// A message's words with one reference line per attached file.
+/// A message's words with one reference line per attached file, in the order
+/// given, as a conversation from before #3634 holds them.
 fn attached(words: &str, paths: &[&str]) -> ProviderTranscriptEntry {
-    let text = crate::prompt_attachments::prompt_with_attachments(words, paths);
+    let lines = crate::prompt_attachments::earlier_reference_lines(paths);
+    let text = format!("{words}\n\n{lines}");
     let mut entry =
         ProviderTranscriptEntry::new(ConversationTurnRole::User, text.clone(), Vec::new());
     entry.attached_files = crate::images::attached_files(&text, 4_096);

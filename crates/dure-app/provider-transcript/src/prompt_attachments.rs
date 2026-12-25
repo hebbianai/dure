@@ -53,6 +53,26 @@ pub fn prompt_with_attachments(text: &str, paths: &[impl AsRef<str>]) -> String 
     }
 }
 
+/// The reference lines as they were written before a line told a picture
+/// from another file (#3634): every file an image, in the order given.
+/// Conversations from then hold them, where a file's line can stand between
+/// two pictures', and a start planned then holds their digest.
+#[must_use]
+pub fn earlier_reference_lines(paths: &[impl AsRef<str>]) -> String {
+    paths
+        .iter()
+        .enumerate()
+        .map(|(index, path)| {
+            format!(
+                "{REFERENCE_START}{PICTURE} {} before starting: {}",
+                index + 1,
+                path.as_ref()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// A delivered prompt's own words and the paths its trailing reference
 /// lines name, in order, as `splitPromptAttachments` reads them. Only the
 /// trailing block of reference lines counts: a lookalike line inside the
@@ -247,6 +267,15 @@ mod tests {
                 EarlierReader::None => &none,
             };
             assert_eq!(&earlier_reader(&case.prompt), taken, "{}", case.case);
+            // The earlier lines read whole, in the order given, by both.
+            let earlier = earlier_reference_lines(&case.paths);
+            assert_eq!(earlier_reader(&earlier), case.paths, "{}", case.case);
+            assert_eq!(
+                split_prompt_attachments(&earlier).1,
+                case.paths,
+                "{}",
+                case.case
+            );
         }
     }
 
