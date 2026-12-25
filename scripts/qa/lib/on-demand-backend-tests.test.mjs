@@ -11,7 +11,9 @@ describe("the backend's on-demand tests", () => {
 
   it("all run but the ones named with a reason", () => {
     expect(selectOnDemandTests(["a::needs_an_account", "a::one", "b::two"], left)).toEqual(["a::one", "b::two"]);
-    for (const reason of Object.values(NOT_IN_THE_NIGHTLY)) expect(reason).toMatch(/\w+ \w+/);
+    for (const left of Object.values(NOT_IN_THE_NIGHTLY)) {
+      for (const reason of Object.values(left)) expect(reason).toMatch(/\w+ \w+/);
+    }
   });
 
   it("stop the run when a name left out is no longer a test, or none is left", () => {

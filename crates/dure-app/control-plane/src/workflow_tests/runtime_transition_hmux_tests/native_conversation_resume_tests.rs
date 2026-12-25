@@ -599,5 +599,7 @@ fn kill(process: &hmux_client::ProcessDescriptor) {
     assert!(pid > 1);
     // SAFETY: `kill` takes no pointers, and the process above is the exact
     // generation the fixture started.
-    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    let ended = unsafe { libc::kill(pid, libc::SIGKILL) };
+    // A provider whose Host was just killed can end by itself first.
+    assert!(ended == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH));
 }

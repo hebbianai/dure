@@ -156,7 +156,11 @@ impl NativeFixture {
         // removal after reconciling every exact Host/provider generation.
         let root = temporary.keep();
         let runtime = PathBuf::from(std::env::var_os("DURE_QA_HMUX_RUNTIME").unwrap());
-        let compatibility = tempfile::tempdir_in(&root).unwrap().keep();
+        let compatibility = tempfile::Builder::new()
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .tempdir_in(&root)
+            .unwrap()
+            .keep();
         let primary = root.join("never-created-primary");
         let request = StandaloneCreateRequest::new(
             &root,
