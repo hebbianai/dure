@@ -29,6 +29,24 @@ fn questioning_provider() -> String {
     )
 }
 
+/// [`questioning_provider`] that first shows the Code Mode variable it started
+/// with.
+fn shows_code_mode() -> String {
+    format!(
+        "printf 'CODE_MODE=[%s]\\r\\n' \"$CLAUDE_CODE_EXPERIMENTAL_CODE_MODE\"; {}",
+        questioning_provider()
+    )
+}
+
+/// The provider state of a launch on the account folder `account`.
+fn account_folder(account: &std::path::Path) -> ProviderStateEnvironment {
+    ProviderStateEnvironment::new(BTreeMap::from([(
+        "CLAUDE_CONFIG_DIR".to_owned(),
+        account.to_string_lossy().into_owned(),
+    )]))
+    .unwrap()
+}
+
 /// A Claude launch that asks for Code Mode on the account folder `account`.
 /// The provider runs from a file named `claude`, so the Host's process scan
 /// sees Claude start, which starts the grace, as it does for the real one.
@@ -44,13 +62,7 @@ fn code_mode_launch(label: &str, account: &std::path::Path) -> UnixAgentPromptFi
         "claude",
         |request| {
             request
-                .with_provider_state_environment(
-                    hmux_client::ProviderStateEnvironment::new(BTreeMap::from([(
-                        "CLAUDE_CONFIG_DIR".to_owned(),
-                        account.to_string_lossy().into_owned(),
-                    )]))
-                    .unwrap(),
-                )
+                .with_provider_state_environment(account_folder(account))
                 .unwrap()
                 .with_first_run_prompts(vec!["experimental_code_mode".into()])
                 .unwrap()
@@ -250,14 +262,7 @@ fn moved_onto(
     let marker = state.path().join("moved");
     let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
     let provider = account.join("claude");
-    fs::write(
-        &provider,
-        format!(
-            "printf 'CODE_MODE=[%s]\\r\\n' \"$CLAUDE_CODE_EXPERIMENTAL_CODE_MODE\"; {}",
-            questioning_provider()
-        ),
-    )
-    .unwrap();
+    fs::write(&provider, shows_code_mode()).unwrap();
     let created = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
         .with_discovery_root(&discovery_root)
         .create(
@@ -293,11 +298,7 @@ fn moved_onto(
         80,
         TerminalEnvironment::default(),
         None,
-        ProviderStateEnvironment::new(BTreeMap::from([(
-            "CLAUDE_CONFIG_DIR".to_owned(),
-            account.to_string_lossy().into_owned(),
-        )]))
-        .unwrap(),
+        account_folder(account),
         ManagedRehostRecipe::new(
             vec![
                 "/bin/sh".into(),
@@ -375,6 +376,41 @@ fn a_move_onto_an_account_without_a_yes_starts_with_the_feature_off() {
             assert!(!raised(discovery_root, moved), "{shown}");
         });
     }
+}
+
+/// An agent that goes on without its conversation, in place of its earlier
+/// session, is not asked either.
+#[test]
+fn a_new_conversation_in_place_of_an_earlier_session_starts_with_the_feature_off() {
+    let account = tempfile::tempdir().unwrap();
+    let bin = account.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let provider = bin.join("claude");
+    fs::write(&provider, shows_code_mode()).unwrap();
+    let fixture = UnixAgentPromptFixture::with_launch(
+        "code-mode-successor",
+        &format!("exec /bin/sh '{}' \"$1\"", provider.display()),
+        std::path::Path::new(env!("CARGO_BIN_EXE_hmux-runtime")),
+        "claude",
+        |request| {
+            request
+                .with_provider_state_environment(account_folder(account.path()))
+                .unwrap()
+                .with_presentation_predecessor(
+                    PresentationCheckpointPredecessor::new(
+                        "earlier-session",
+                        "local-user",
+                        "runner_earlier",
+                        1,
+                        "host_earlier",
+                        "terminal_earlier",
+                    )
+                    .unwrap(),
+                )
+                .unwrap()
+        },
+    );
+    wait_for_screen_text(fixture.created.session(), &["CODE_MODE=[0]"]);
 }
 
 /// A record the runtime cannot read may hold the person's yes, so the feature

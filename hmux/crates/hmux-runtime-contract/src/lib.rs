@@ -31,9 +31,7 @@ pub use provider_exit_diagnostic::HMUX_PROVIDER_EXIT_DIAGNOSTIC_FILE_ENV;
 #[cfg(unix)]
 pub use provider_exit_diagnostic::leave_provider_exit_diagnostic;
 
-pub use client_session_environment::{
-    is_launching_client_session_env_key, launching_client_session_env_keys,
-};
+pub use client_session_environment::launching_client_session_env_keys;
 
 pub use standalone_create_operation::{
     AdmittedStandaloneCreateOperation, STANDALONE_CREATE_OPERATION_CAPABILITY,

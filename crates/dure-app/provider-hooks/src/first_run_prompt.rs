@@ -126,8 +126,10 @@ pub fn first_run_prompt_unanswered(
 }
 
 /// The environment that starts `provider` without the one-time questions its
-/// record holds no yes to, whoever turned their features on: "no" gives no
-/// consent, so a start nobody watches may say it. Empty for a question the
+/// record holds no yes to, whether Dure or the provider's own settings turn
+/// their features on: "no" gives no consent, so a start nobody watches may say
+/// it. A login shell between the two that exports the variable itself has the
+/// last word. Empty for a question the
 /// person said yes to, and for a record that cannot be read, which may hold
 /// their yes.
 pub fn first_run_prompts_off(
