@@ -120,7 +120,13 @@ impl Opened {
                 // This lookup includes deleted messages. Only a new submission
                 // can reserve a slot, even if the backend has since restarted.
                 if let Some(prior) = facts.message_by_client(&caller.principal, &client_id) {
-                    return if prior.conversation == conversation && prior.answers.is_none() {
+                    // An earlier offer could also be a reply in words.
+                    return if prior.conversation == conversation
+                        && prior
+                            .answers
+                            .as_ref()
+                            .is_none_or(|answer| answer.value.is_none())
+                    {
                         unchanged(Offered::Known(prior.seq))
                     } else {
                         refuse(SecretRefusal::SettledCard)

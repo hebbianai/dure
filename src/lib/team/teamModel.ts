@@ -389,7 +389,7 @@ export interface TeamAnswers {
 
 /** Only a hint to inspect the private card. The holder decides whether it exists. */
 export function isSentSecret(message: TeamMessage): boolean {
-	return !message.answers && !message.ask && /^offer-[0-9a-f]{32}$/.test(message.clientId);
+	return !message.answers?.value && !message.ask && /^offer-[0-9a-f]{32}$/.test(message.clientId);
 }
 
 export interface TeamMessage {

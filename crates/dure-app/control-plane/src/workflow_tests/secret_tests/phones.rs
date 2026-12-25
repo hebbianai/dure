@@ -625,3 +625,76 @@ async fn an_answer_sees_its_own_receipt_when_a_repeat_finishes_first() {
     assert_eq!(holder.slot_count(), 1);
     state.phone_hub.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn both_clients_reopen_and_retry_offers_that_also_answered_in_words() {
+    use super::super::kept_notice_tests::asking;
+
+    let (root, state, phone, conversation) = paired().await;
+    let target = offers::direct(&state, LEAD).await;
+    let ask = asking(LEAD, "Which way?");
+    let post = json!({
+        "schemaVersion":1, "agent":ask["sender"],
+        "command":{"do":"post","conversation":conversation,"clientId":"open",
+            "body":ask["text"],"ask":ask["ask"]},
+    });
+    let question = personal(&state, "team.personal_command", post)
+        .await
+        .unwrap();
+    let question = question["reply"]["seq"].as_u64().unwrap();
+    let request = offers::offer(&target, "Desktop");
+    let desktop = offers::send(&state, "first", request.clone(), None)
+        .await
+        .unwrap();
+    let one = desktop["accepted"]["seq"].as_u64().unwrap();
+    let send_first = first(&conversation, "Mobile");
+    let mobile = call(&phone, send_first.clone()).await;
+    let Reply::Accepted { seq: two, .. } = mobile else {
+        panic!("phone offer refused")
+    };
+
+    // Close the exclusive store to model older rows, keeping the same backend and holder.
+    state.phone_hub.shutdown().await;
+    let home = crate::team::TeamHome::personal_in(root.path());
+    let orgs = home.kept().unwrap();
+    let file = home.directory_of(&orgs[0]).unwrap().join("team.sqlite3");
+    let pool =
+        sqlx::SqlitePool::connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(file))
+            .await
+            .unwrap();
+    let changed = sqlx::query(
+        "UPDATE message SET answers = ? WHERE conversation = ?
+         AND seq IN (?, ?) AND secret_offer IS NOT NULL",
+    )
+    .bind(json!({"seq":question}).to_string())
+    .bind(&conversation)
+    .bind(i64::try_from(one).unwrap())
+    .bind(i64::try_from(two).unwrap())
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(changed.rows_affected(), 2);
+    pool.close().await;
+    state.phone_hub.host(Arc::downgrade(&state)).await.unwrap();
+    crate::phone_hub::test_support::wait_registered(&state.phone_hub).await;
+
+    for (seq, label) in [(one, "Desktop"), (two, "Mobile")] {
+        let status = offers::send(
+            &state,
+            "read",
+            json!({"schemaVersion":1,"offer":{"conversation":conversation,"seq":seq}}),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(status["offer"]["label"], label);
+        assert!(matches!(
+            call(&phone, inspect(&conversation, Some(seq))).await,
+            Reply::Preview { card: Preview::Held { label: shown, .. }, .. } if shown == label
+        ));
+    }
+    assert!(offers::send(&state, "first", request, None).await.unwrap() == desktop);
+    assert!(call(&phone, send_first).await == mobile);
+    assert_eq!(state.phone_hub.secrets.slot_count(), 2);
+    state.phone_hub.shutdown().await;
+}

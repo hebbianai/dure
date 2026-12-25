@@ -216,16 +216,24 @@ describe("the phone's native entry", () => {
 		expect(receipt.textContent).toContain(t("team.secret.takenBack"));
 	});
 
-	async function sentRow(edited = false) {
+	async function sentRow(edited = false, answers?: { seq: number }) {
 		const message = {
 			id: "m-8", conversation: row.conversation, seq: 8, author: "me", createdAtMs: 8,
 			clientId: `offer-${"a".repeat(32)}`, body: edited ? "Publishing key" : "Instructions for the agent",
-			...(edited ? { editedAtMs: 9 } : {}),
+			...(edited ? { editedAtMs: 9 } : {}), answers,
 		};
 		query.mockResolvedValue({ result: { answer: { answer: "messages", with: { more: false, messages: [message] } } } });
 		view?.told();
 		await settle();
 	}
+
+	it("inspects a sent card that also answered a question in words", async () => {
+		await open();
+		invokeNative.mockResolvedValue({ result: "held", label: "Example", source: { kind: "computer" } });
+		await sentRow(false, { seq: 7 });
+		expect(host.textContent).not.toContain("Instructions for the agent");
+		expect(host.textContent).toContain(t("team.secret.takeBack"));
+	});
 
 	it.each(["taken_back", "settled_card"] as const)("keeps the sent label and source on %s", async (result) => {
 		await open();
