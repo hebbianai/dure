@@ -101,7 +101,7 @@ pub(super) async fn preview(
     if !Secrets::room(&secrets(state).0.kept().0, &agent) {
         return Ok(declined(SecretRefusal::NoRoom));
     }
-    Ok(json!({"schemaVersion":1,"ready":true,"agent":name}))
+    Ok(json!({"schemaVersion":1,"ready":true,"agent":name,"nowMs":secrets(state).0.now_ms()}))
 }
 
 pub(super) fn valid(label: &str, value: &str) -> bool {
@@ -231,7 +231,8 @@ pub(super) async fn stage(
                     source,
                     purpose: Purpose::Offered,
                     given_at_ms: 0,
-                    until_ms: 0,
+                    deadline: None,
+                    record_end: None,
                     state: Holding::Pending(id),
                 })?;
                 Ok((slot, phone_name))

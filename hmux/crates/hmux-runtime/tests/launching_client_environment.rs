@@ -18,11 +18,13 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
-const MARKERS: [&str; 8] = [
+const MARKERS: [&str; 9] = [
     "CLAUDECODE",
     "CLAUDE_CODE_ENTRYPOINT",
     "CLAUDE_CODE_CHILD_SESSION",
     "CLAUDE_CODE_SESSION_ID",
+    // Beside CLAUDECODE it is that Claude session's own choice.
+    "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE",
     "CLAUDE_CODE_MESSAGING_SOCKET",
     "CLAUDE_CODE_MESSAGING_TOKEN",
     "CODEX_SESSION_ID",

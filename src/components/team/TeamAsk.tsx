@@ -1,5 +1,6 @@
 import { Check } from "lucide-react";
 import { type ReactNode, useEffect, useId, useReducer, useState } from "react";
+import { useNowTick } from "@/components/spaces/useNowTick";
 import { SecretForm } from "@/components/team/SecretForm";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamKeepDecided } from "@/components/team/TeamDecisions";
@@ -8,11 +9,13 @@ import { usePlaceNotice } from "@/components/team/useChannelsSelection";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { InsetPanel } from "@/components/ui/inset-panel";
+import { Segmented } from "@/components/ui/segmented";
 import { Label } from "@/components/ui/label";
 import { WholeWords } from "@/components/ui/whole-words";
 import { t, tAround } from "@/lib/i18n";
 import { answerFitsResponse } from "@/lib/interactions/interactionProjection";
 import {
+	answerTimes,
 	askNoteKey,
 	askOtherwise,
 	askTakesAnswer,
@@ -40,7 +43,8 @@ import {
 	type TeamSecretActions,
 } from "@/lib/team/teamModel";
 import { settle } from "@/lib/team/teamNotices";
-import { clockTime, momentLabel } from "@/lib/ui/moment";
+import { whenShown } from "@/lib/team/direct/secretEnds";
+import { clockTime, formatMoment, momentLabel } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 
 type Select = Extract<TeamAskResponse, { kind: "select" }>;
@@ -181,6 +185,7 @@ const SECRET_NOTE = {
 	released: "team.secret.released",
 	takenBack: "team.secret.takenBack",
 	timeUp: "team.secret.timeUp",
+	expired: "team.secret.expired",
 	declined: "team.secret.declined",
 	given: "team.secret.given",
 	gone: "team.secret.gone",
@@ -236,7 +241,7 @@ function SecretSource({ phone, label }: { phone?: string; label?: string }) {
 
 /** What this computer's backend holds of the card at `seq`: read as the
  * card shows, after each change made from it, each time the conversation
- * refreshes, and once the value's hour is up. `none`: it holds
+ * refreshes, and once the deadline passes. `none`: it holds
  * nothing of this card. */
 function useHeldSecret(
 	secrets: TeamSecretActions | undefined,
@@ -263,7 +268,9 @@ function useHeldSecret(
 				setHeld(offer.held);
 			} else {
 				const cards = await secrets.held(conversation, seq);
-				if (!current || cards === undefined) return;
+				if (!current) return;
+				setStale(cards === undefined);
+				if (!cards) return;
 				setHeld(cards.find((card) => card.seq === seq) ?? "none");
 			}
 			setNowMs(Date.now());
@@ -281,32 +288,65 @@ function useHeldSecret(
 				setNowMs(Date.now());
 				readAgain();
 			},
-			Math.max(0, untilMs - Date.now()) + 1_000,
+			// A missed deadline read gets one retry when the status turns
+			// unknown. Further failures wait for the conversation to refresh.
+			Math.max(0, untilMs - Date.now()) + (stale ? 2_000 : 1_000),
 		);
 		return () => window.clearTimeout(timer);
-	}, [untilMs]);
+	}, [untilMs, stale]);
 	return { held, sent, stale, nowMs, readAgain };
 }
 
-/** Check again when other cards change or the person retries. Keep an
- * admitted form mounted across a refresh while there is still room. */
-function AnswerSecret({ check, conversation, seq, heard, decline, children }: {
+function untilTime(ms: number) {
+	return formatMoment("secretUntil", { dateStyle: "medium", timeStyle: "short" }, ms);
+}
+
+/** Keep an admitted form mounted across a refresh while there is still room. */
+function AnswerSecret({ check, conversation, seq, heard, decline, agent, children }: {
+	agent: string;
 	check?: TeamSecretActions["check"];
 	conversation: ConversationKey;
 	seq: number;
 	heard?: readonly TeamMessage[];
 	decline: Answering;
-	children: ReactNode;
+	children: (ready: boolean, deadline?: number) => ReactNode;
 }) {
-	const [room, setRoom] = useState<TeamOutcome>();
+	const [room, setRoom] = useState<TeamOutcome<{ nowMs?: number; received: number }>>();
+	const [choice, choose] = useState<{ local: string; at: number }>();
+	const tick = useNowTick(choice !== undefined);
 	const [tries, retry] = useReducer((n: number) => n + 1, 0);
 	useEffect(() => {
 		if (!check) return;
 		let current = true;
-		void settle(() => check(conversation, seq)).then((result) => { if (current) setRoom(result); });
+		void settle(() => check(conversation, seq)).then((result) => { if (current) setRoom(result.taken ? { ...result, received: Date.now() } : result); });
 		return () => { current = false; };
 	}, [check, conversation, seq, heard, tries]);
-	if (!check || room?.taken) return children;
+	if (!check || room?.taken) {
+		if (!room?.taken || room.nowMs === undefined) return children(choice === undefined);
+		const preview = room.nowMs;
+		const backendTime = (at: number) => preview + Math.max(0, at - room.received);
+		const { min, max, deadline } = answerTimes(backendTime(tick), choice?.local, choice?.at);
+		return <>
+			<p className="m-0 text-muted-foreground">{t("team.secret.restart")}</p>
+			<Segmented
+				variant="pills" size="sm"
+				aria-label={t("team.secret.give")}
+				value={choice === undefined ? "once" : "until"}
+				options={[{ value: "once", label: t("team.secret.once") }, { value: "until", label: t("team.secret.until") }]}
+				onChange={(value) => {
+					const at = backendTime(Date.now());
+					choose(value === "until" ? choice ?? { local: answerTimes(at).initial, at } : undefined);
+				}}
+			/>
+			{choice !== undefined && <>
+				<Input type="datetime-local" aria-label={t("team.secret.until")} min={min} max={max}
+					value={choice.local} onChange={(event) => choose({ local: event.target.value, at: backendTime(Date.now()) })} />
+				<p className="m-0" role="status">{deadline === undefined ? t("team.secret.invalidTime")
+					: t("team.secret.untilFor", { agent, time: untilTime(deadline) })}</p>
+			</>}
+			{children(choice === undefined || deadline !== undefined, deadline)}
+		</>;
+	}
 	return <>
 		{room ? <TeamInlineNotice notice={room.notice} /> : t("common.loading")}
 		<div className="flex flex-wrap gap-1.5">
@@ -349,6 +389,7 @@ export function SecretCard({
 	const [notice, setNotice] = useState<TeamNotice>();
 	const heard = snapshot.messages.get(conversation);
 	const { held, sent, stale, nowMs, readAgain } = useHeldSecret(secrets, conversation, message.seq, heard, !question);
+	const agent = snapshot.directory.get(message.author)?.name || message.author;
 	const here = secrets !== undefined && message.author !== snapshot.viewer;
 	if (!question && !sent) return children;
 	const view = question ? secretCardView(question.ask, question.settled, held, here, nowMs, secrets?.release)
@@ -380,19 +421,22 @@ export function SecretCard({
 				<WithCode words="team.secret.in" slot="folder" code={response.folder} />
 			</>}
 			{view.view === "give" && response && decline && (
-				<AnswerSecret check={secrets?.check} conversation={conversation} seq={message.seq} heard={heard} decline={decline}>
-					<SecretForm
+				<AnswerSecret agent={agent} check={secrets?.check} conversation={conversation} seq={message.seq} heard={heard} decline={decline}>
+					{(ready, deadline) => <SecretForm
+						ready={ready}
 						label={response.label}
 						off={off}
-						give={(value) => change((secrets) => secrets.give(conversation, message.seq, value))}
+						give={(value) => change((secrets) => deadline === undefined
+							? secrets.give(conversation, message.seq, value)
+							: secrets.give(conversation, message.seq, value, deadline))}
 						cancel={() => decline.send({ kind: "secret", given: false })}
 						cancelText={t("team.secret.decline")}
-					/>
+					/>}
 				</AnswerSecret>
 			)}
 			{view.view === "held" && (
 				<div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-					<p className="m-0 text-muted-foreground">{stale ? t("team.secret.statusUnknown") : t(sent ? "team.secret.waitingOnce" : "team.secret.held", { time: clockTime(view.untilMs) })}</p>
+					<p className="m-0 text-muted-foreground">{stale ? t("team.secret.statusUnknown") : t(sent ? "team.secret.waitingOnce" : "team.secret.held", { time: held && held !== "none" && held.timed ? untilTime(view.untilMs) : clockTime(view.untilMs) })}</p>
 					<Button
 						type="button"
 						size="xs"
@@ -405,6 +449,11 @@ export function SecretCard({
 						{t("team.secret.takeBack")}
 					</Button>
 				</div>
+			)}
+			{view.view === "stopped" && response && (
+				<p className="m-0 text-muted-foreground" ref={whenShown(() => secrets?.told?.(conversation, message.seq))}>
+					{t("team.secret.stopped", { agent, label: response.label })}
+				</p>
 			)}
 			{note && (
 				<p className="m-0 text-muted-foreground">

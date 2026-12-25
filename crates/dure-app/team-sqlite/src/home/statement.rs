@@ -14,6 +14,10 @@ statements! {
     LET_GO = "DELETE FROM home_held WHERE kind = ?1 AND item = ?2 AND agent = ?3";
     SEEN = "SELECT dropped FROM home_seen WHERE kind = ?1 AND item = ?2";
     SEE = "INSERT INTO home_seen (kind, item) VALUES (?1, ?2) ON CONFLICT DO NOTHING";
+    DEADLINE =
+        "UPDATE message SET secret_wait = json_object('deadlineMs', ?2)
+         WHERE id = ?1 AND deleted_at_ms IS NULL AND secret_wait IS NULL AND secret_used_at_ms IS NULL
+         AND json_extract(ask, '$.response.kind') = 'secret' AND json_extract(ask, '$.state') = 'answered'";
     OFFER =
         "UPDATE message SET secret_offer = CASE WHEN ?3 IS NULL
              THEN json_object('label', ?2, 'source', 'computer')

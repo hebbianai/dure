@@ -122,6 +122,27 @@ describe("a server's workspace", () => {
 		expect(await actions.offer?.(key, target.agentId)).toEqual({ taken: false, notice: { reason: "secret.no_room" } });
 	});
 
+	it("negotiates Until locally and keeps the same card through give, read and acknowledgement", async () => {
+		const features = [...KEEPS, "team.personal_secret.v1", "agent_secret.release_once.v1", "agent_secret.send_first.v1", "agent_secret.until.v1"];
+		says({ ...OPEN, features });
+		expect(await backendWorkspace("local")).toMatchObject({ secrets: "until" });
+		expect(await backendWorkspace("ssh-build")).not.toHaveProperty("secrets");
+		const key = conversationKey("org-build", "dm-agent");
+		const actions = createSecretActions(secretCalls, "until");
+		mocks.invoke.mockResolvedValue({ ready: true, nowMs: 500 });
+		expect(await actions.check?.(key, 3)).toEqual({ taken: true, nowMs: 500 });
+		expect(await createSecretActions(secretCalls, "sendFirst").check?.(key, 3)).toEqual({ taken: true });
+		mocks.invoke.mockResolvedValueOnce({ given: {} });
+		await actions.give(key, 3, crypto.randomUUID(), 900);
+		expect(mocks.invoke.mock.lastCall?.[1].body.give.deadlineMs).toBe(900);
+		const stopped = { seq: 3, givenAtMs: 500, untilMs: 900, timed: true, state: "stopped" };
+		mocks.invoke.mockResolvedValueOnce({ cards: [stopped] });
+		expect(await actions.held(key, 3)).toEqual([stopped]);
+		expect(mocks.invoke.mock.lastCall?.[1].body.held).toEqual({ conversation: "dm-agent", seq: 3, until: true });
+		actions.told?.(key, 3);
+		expect(mocks.invoke.mock.lastCall?.[1].body.told).toEqual({ conversation: "dm-agent", seq: 3 });
+	});
+
 	it("reads just the requested card after negotiation and keeps older requests conversation-only", async () => {
 		const key = conversationKey("org-build", "dm-agent");
 		mocks.invoke.mockResolvedValue({ schemaVersion: 1, cards: [] });

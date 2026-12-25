@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -2928,9 +2928,10 @@ fn prepared_claude_environment(
     base: &BTreeMap<String, String>,
     mutation: &ProviderStateEnvironment,
 ) -> Result<BTreeMap<String, String>, ClaudeStructuredRuntimeErrorV1> {
+    let outer_session = outer_claude_session_environment(base.keys());
     let mut environment = base
         .iter()
-        .filter(|(key, _)| !control_environment(key) && !outer_claude_session_environment(key))
+        .filter(|(key, _)| !control_environment(key) && !outer_session.contains(*key))
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect::<BTreeMap<_, _>>();
     for key in mutation.removals() {
@@ -2962,15 +2963,23 @@ fn control_environment(key: &str) -> bool {
     key == "HMUX" || key.starts_with("HMUX_") || key.starts_with("DURE_")
 }
 
-/// Remove inherited client identity plus settings reserved by the SDK host.
+/// The `present` keys to remove: inherited client identity plus settings
+/// reserved by the SDK host.
 /// Authentication and provider configuration retain their existing authority;
 /// the SDK host supplies its own reserved settings after this boundary.
-pub(crate) fn outer_claude_session_environment(key: &str) -> bool {
-    hmux_runtime_contract::is_launching_client_session_env_key(key)
-        || matches!(
-            key,
-            "CLAUDE_AGENT_SDK_VERSION" | "CLAUDE_PID" | "CLAUDE_EFFORT" | "DISABLE_AUTOUPDATER"
-        )
+pub(crate) fn outer_claude_session_environment<'a>(
+    present: impl Iterator<Item = &'a String>,
+) -> BTreeSet<String> {
+    const RESERVED: [&str; 4] = [
+        "CLAUDE_AGENT_SDK_VERSION",
+        "CLAUDE_PID",
+        "CLAUDE_EFFORT",
+        "DISABLE_AUTOUPDATER",
+    ];
+    hmux_runtime_contract::launching_client_session_env_keys(present)
+        .into_iter()
+        .chain(RESERVED.map(String::from))
+        .collect()
 }
 
 fn validate_environment(

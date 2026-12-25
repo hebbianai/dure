@@ -105,6 +105,8 @@ export interface RemoteHmuxManagedCreateRequestV1 {
 	workspaceId: string;
 	providerId: string;
 	conversationId?: string;
+	/** The conversation a fork starts from. */
+	forkSourceConversationId?: string;
 	permissionMode: "default" | "bypass_approvals";
 	bridgeNonce: string;
 	cwd: string;

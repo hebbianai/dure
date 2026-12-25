@@ -19,6 +19,16 @@ pub(super) async fn setup_provider_mode(
     provider: &'static str,
     mode: AgentInteractionProfileV1,
 ) -> (TempDir, TempDir, ServiceState, FakeLauncher) {
+    setup_provider_running(outcomes, provider, mode, None).await
+}
+
+/// As `setup_provider_mode`, with the Agent selecting `model`.
+pub(super) async fn setup_provider_running(
+    outcomes: Vec<LaunchOutcome>,
+    provider: &'static str,
+    mode: AgentInteractionProfileV1,
+    model: Option<&str>,
+) -> (TempDir, TempDir, ServiceState, FakeLauncher) {
     let (root, mut state, launcher, _, _) = fixture_with_source_launch_authority(
         outcomes,
         Vec::new(),
@@ -111,7 +121,7 @@ pub(super) async fn setup_provider_mode(
                 credential_generation: Some(registered.credential_generation),
             },
             permission_mode: ProviderPermissionModeV1::Default,
-            model: None,
+            model: model.map(|model| dure_app::AgentSpawnModelSelectionV1::parse(model).unwrap()),
             effort: None,
             revision: 1,
             selected_by_operation_id: None,

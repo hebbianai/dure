@@ -119,3 +119,6 @@ UPDATE message SET secret_used_at_ms = 1700000045000 WHERE conversation = 'conve
 
 -- step 16 -> 17
 UPDATE message SET secret_offer = '{"label":"Publishing","source":"computer"}' WHERE conversation = 'conversation.id' AND seq = 1;
+
+-- step 17 -> 18
+UPDATE message SET secret_wait = '{"deadlineMs":1700000080000,"end":"used","endedAtMs":1700000045000}' WHERE conversation = 'conversation.id' AND seq = 1;

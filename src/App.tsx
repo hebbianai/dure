@@ -49,6 +49,7 @@ import { installPaneShortcuts } from "@/lib/workspace/pane/paneShortcuts";
 import { startFocusCtxBroadcast } from "@/lib/scm/focusCtxBroadcast";
 import { startSelectedAccountPublication } from "@/lib/agents/selectedAccountPublication";
 import { returnPopoutPanels } from "@/lib/workspace/window/popout";
+import { startPopoutWindowReopening } from "@/lib/workspace/window/popoutWindowReopening";
 import { installHmuxControlPlaneCensusRuntime } from "@/lib/hmux/identity/hmuxControlPlaneCensusRuntime";
 import { openSettingsPage } from "@/lib/settings/settingsBus";
 import { DesignModeLayer } from "@/components/design/DesignModeLayer";
@@ -305,6 +306,8 @@ export default function App() {
       }
     });
   }, []);
+  // Runs after the restore above, so it sees the Space this window shows.
+  useEffect(() => (isMainWindow() ? startPopoutWindowReopening() : undefined), []);
   // 각 workspace 창이 화면에 보이는 desktop을 짧은 lease로 게시한다. 자동
   // rehost는 live 창 하나라도 fresh lease가 없으면 fail-closed로 멈춘다.
   useEffect(() => installDesktopVisibilityLeasePublisher(), []);
