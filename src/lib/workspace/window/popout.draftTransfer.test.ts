@@ -7,6 +7,7 @@ import {
 	createAgentChatDraftStoreSlice,
 } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import { recoverAgentChatDraftMove } from "@/lib/agents/chat/agentChatDraftMoveRecovery";
+import { DURABLE_APP_STORE_NAME } from "@/lib/persistence/durableAppStoreName";
 import { movePanelsToDesktop } from "@/lib/workspace/dock";
 import {
 	movingPanels,
@@ -137,7 +138,10 @@ vi.mock("@tauri-apps/api/event", () => ({
 vi.mock("@/lib/persistence/currentDurableProjectionRecovery", () => ({
 	recoverCurrentDurableStoreProjection: async () => {
 		if (context.staleReads > 0) {
+			// This window read the store before the source's save showed there,
+			// so its Space is still without the pane.
 			context.staleReads -= 1;
+			context.destinationApi.clear();
 			return true;
 		}
 		const source = context.source.getState();
@@ -463,15 +467,36 @@ it("keeps staged bytes inert if the destination pane was retargeted, then recove
 	}
 });
 
+/** What a look at the saved layouts answers when the stored value is `saved`. */
+const lookAt =
+	(saved: () => unknown) =>
+	(_name: string, reader: (current: never) => unknown) =>
+		Promise.resolve(reader(saved() as never));
+const savedNow = () =>
+	JSON.parse(localStorage.getItem(DURABLE_APP_STORE_NAME) ?? "null") as {
+		state: { layouts: Record<string, unknown> };
+	};
+
 it("waits for the layout the source saved when the new window's read of the store misses it", async () => {
 	const api = source();
+	const layoutBefore = context.source.getState().layouts.source;
 	// The new window took its turn at the store before the source's save
-	// showed there, and the save shows at its third look.
+	// showed there: its first look still sees the layouts from before the move,
+	// its second the pane in both Spaces, its third the save.
 	context.staleReads = 1;
 	const looks = vi
 		.spyOn(durableAppStorage, "query")
-		.mockResolvedValueOnce(false)
-		.mockResolvedValueOnce(false);
+		.mockImplementationOnce(
+			lookAt(() => ({ state: { layouts: { source: layoutBefore } } })),
+		)
+		.mockImplementationOnce(
+			lookAt(() => {
+				const saved = savedNow();
+				return {
+					state: { layouts: { ...saved.state.layouts, source: layoutBefore } },
+				};
+			}),
+		);
 	const before = context.source.getState().chatDrafts[identity.agentId];
 	const log = vi.spyOn(console, "error").mockImplementation(() => {});
 	try {
@@ -498,8 +523,13 @@ it("waits for the layout the source saved when the new window's read of the stor
 
 it("refuses a commit whose saved layout never shows, and the same transfer can still be finished", async () => {
 	source();
+	const layoutBefore = context.source.getState().layouts.source;
 	context.staleReads = Number.POSITIVE_INFINITY;
-	const looks = vi.spyOn(durableAppStorage, "query").mockResolvedValue(false);
+	const looks = vi
+		.spyOn(durableAppStorage, "query")
+		.mockImplementation(
+			lookAt(() => ({ state: { layouts: { source: layoutBefore } } })),
+		);
 	const before = context.source.getState().chatDrafts[identity.agentId];
 	vi.useFakeTimers();
 	const log = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -509,13 +539,11 @@ it("refuses a commit whose saved layout never shows, and the same transfer can s
 	});
 	try {
 		await vi.waitFor(() => expect(looks).toHaveBeenCalled());
-		await vi.advanceTimersByTimeAsync(29_000);
+		await vi.advanceTimersByTimeAsync(9_000);
 		expect(settled).toBe(false);
 		await vi.advanceTimersByTimeAsync(1_100);
 		expect(await pending).toBeNull();
-		expect(String(log.mock.calls[0]?.[1])).toContain(
-			"does not own the moved pane",
-		);
+		expect(String(log.mock.calls[0]?.[1])).toContain("recipient changed");
 		expect(context.source.getState().chatDrafts[identity.agentId]).toBe(before);
 		expect(context.destination.getState().chatDrafts).toEqual({});
 		const { transfer } =
@@ -533,6 +561,23 @@ it("refuses a commit whose saved layout never shows, and the same transfer can s
 	} finally {
 		await vi.advanceTimersByTimeAsync(240_001);
 		await pending;
+		looks.mockRestore();
+		log.mockRestore();
+	}
+});
+
+it("refuses at once when the saved layouts hold the moved pane in neither Space", async () => {
+	source();
+	context.staleReads = Number.POSITIVE_INFINITY;
+	const looks = vi
+		.spyOn(durableAppStorage, "query")
+		.mockImplementation(lookAt(() => ({ state: { layouts: {} } })));
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	try {
+		expect(await popOutPanels("source", [panelId])).toBeNull();
+		expect(looks).toHaveBeenCalledOnce();
+		expect(String(log.mock.calls[0]?.[1])).toContain("recipient changed");
+	} finally {
 		looks.mockRestore();
 		log.mockRestore();
 	}

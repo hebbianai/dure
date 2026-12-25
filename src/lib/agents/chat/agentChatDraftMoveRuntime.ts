@@ -17,21 +17,22 @@ import {
 	draftTransferDigest,
 } from "./agentChatDraftMoveRequest";
 
-/** How long a destination looks for the layout its source saved. The source
- * waits two minutes for the answer; a save that has not shown in this time
- * will not, and the move is left for the person to check. */
-const SAVED_MOVE_WAIT_MS = 30_000;
+/** How long a commit waits for the saved layouts to show the move, and how
+ * often it looks. The turn at the store before it has waited two seconds. */
+const SAVED_MOVE_WAIT_MS = 10_000;
 const SAVED_MOVE_LOOK_MS = 50;
 
 /**
- * Waits until the saved layouts hold the pane in the destination Space and no
- * longer in the source Space. Resolves false when they do not in time.
+ * Whether the saved layouts show the pane in the destination Space. Waits
+ * while they still show it in the source Space, and no longer than
+ * SAVED_MOVE_WAIT_MS.
  *
- * The source saves the moved layout before it asks for the commit, but this
- * window's turn at the store goes ahead after two seconds without the newest
- * write (durableWriteNumbers). On a busy machine the save has shown later than
- * that, and a commit that read the layout from before the move refused it,
- * which left the move pending in both windows until someone checked it (#3635).
+ * When another window moved the pane, it saved the layout before it asked for
+ * the commit, but this window's turn at the store goes ahead after two seconds
+ * without the newest write (durableWriteNumbers). On a busy machine the save
+ * has shown later than that, and a commit that read the layout from before
+ * the move refused it, which left the move pending in both windows until
+ * someone checked it (#3635).
  */
 async function savedLayoutsShowMove(
 	transfer: AgentChatDraftTransfer,
@@ -40,16 +41,19 @@ async function savedLayoutsShowMove(
 		panelsFromLayout(layouts?.[id]).some(
 			(panel) => panel.id === transfer.source.paneId,
 		);
-	const moved = (
-		saved: { state: { layouts?: Record<string, unknown> } } | null,
-	) =>
-		holds(saved?.state.layouts, transfer.destination.desktopId) &&
-		!holds(saved?.state.layouts, transfer.source.desktopId);
+	const where = (
+		saved: { state?: { layouts?: Record<string, unknown> } } | null,
+	) => {
+		const layouts = saved?.state?.layouts;
+		if (holds(layouts, transfer.source.desktopId)) return "source";
+		return holds(layouts, transfer.destination.desktopId)
+			? "destination"
+			: "neither";
+	};
 	const deadline = Date.now() + SAVED_MOVE_WAIT_MS;
 	for (;;) {
-		if (await durableAppStorage.query(DURABLE_APP_STORE_NAME, moved))
-			return true;
-		if (Date.now() >= deadline) return false;
+		const at = await durableAppStorage.query(DURABLE_APP_STORE_NAME, where);
+		if (at !== "source" || Date.now() >= deadline) return at === "destination";
 		await new Promise<void>((resolve) =>
 			setTimeout(resolve, SAVED_MOVE_LOOK_MS),
 		);
