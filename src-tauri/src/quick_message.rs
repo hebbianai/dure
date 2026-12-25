@@ -978,7 +978,7 @@ fn show<R: Runtime>(
     };
     #[cfg(all(target_os = "macos", not(test)))]
     note_front(app, place)?;
-    #[cfg(all(windows, not(test)))]
+    #[cfg(all(any(windows, target_os = "linux"), not(test)))]
     capture::note_front(&quick);
     if place {
         let width = lock(&state.form).width();
@@ -1536,16 +1536,16 @@ mod tests {
             );
         }
         // Where the system takes no picture the box hears so, and shows no
-        // button. A test's window is none the system could take one under.
+        // button. A test's window is none a display could take one under.
         #[cfg(target_os = "linux")]
-        {
+        if std::env::var_os("DISPLAY").is_none() {
             assert_eq!(
                 answer(&quick, "quick_message_capture_target", json!({})),
                 Ok(json!(null))
             );
             assert_eq!(
                 invoke(&quick, "quick_message_capture", json!({})),
-                Err("\"unsupported_platform\"".to_owned())
+                Err("\"screencapture_failed\"".to_owned())
             );
         }
         // macOS alone has a permission to ask for.

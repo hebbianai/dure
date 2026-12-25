@@ -22,10 +22,10 @@ use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetWindowDisplayAffinity,
-    GWL_EXSTYLE, GW_OWNER, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    EnumWindows, GetClassNameW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetWindowDisplayAffinity, GWL_EXSTYLE,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOW_DISPLAY_AFFINITY, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST,
 };
 
@@ -35,7 +35,7 @@ use super::{app_name, Area, Listed, Pixels};
 /// shows. An older one draws a black patch in its place.
 const LEAVES_WINDOWS_OUT: u32 = 19041;
 
-pub(super) fn leaves_windows_out() -> bool {
+pub(super) fn takes_pictures() -> bool {
     let mut version = OSVERSIONINFOW {
         dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
         ..Default::default()
@@ -49,10 +49,12 @@ fn window(id: isize) -> HWND {
     HWND(id as *mut c_void)
 }
 
+/// The window that has the front, or 0, and the windows a person sees.
 #[cfg(not(test))]
-pub(super) fn foreground() -> isize {
+pub(super) fn front(own: isize) -> (isize, Vec<Listed>) {
     // SAFETY: asks for a handle, which may be none.
-    unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize
+    let front = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    (front.0 as isize, listed(own))
 }
 
 /// The windows a person sees, from the front to the back, without `own`.
@@ -110,9 +112,8 @@ fn seen(window: HWND, screen: Area) -> Option<Listed> {
     let style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } as u32;
     Some(Listed {
         id: window.0 as isize,
-        owners: owners(window),
         helper: style & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) != 0,
-        on_top: style & WS_EX_TOPMOST.0 != 0,
+        aside: style & WS_EX_TOPMOST.0 != 0,
         area: Area {
             x: frame.left,
             y: frame.top,
@@ -121,21 +122,6 @@ fn seen(window: HWND, screen: Area) -> Option<Listed> {
         }
         .clipped(screen)?,
     })
-}
-
-/// The windows that window `window` is a dialog of, the nearest first. Asked
-/// one by one: `GetAncestor` passes over the owner of a dialog without the
-/// `WS_POPUP` style, which many apps' dialogs are.
-fn owners(window: HWND) -> Vec<isize> {
-    /// More than any app stacks. A window that goes away in between may have
-    /// its handle given to another.
-    const DEEP: usize = 16;
-    // SAFETY: a question about a window that may be gone, which has none then.
-    let owner = |window: &HWND| unsafe { GetWindow(*window, GW_OWNER) }.ok();
-    std::iter::successors(owner(&window), owner)
-        .take(DEEP)
-        .map(|owner| owner.0 as isize)
-        .collect()
 }
 
 /// The name of the app window `id` is of, or empty where none is known.
@@ -285,27 +271,36 @@ fn screen() -> Area {
     }
 }
 
-/// Leaves this app's window `id` out of what the screen's pixels show, or puts
-/// it back in them. The person sees the window all the while. Leaving it out
-/// waits for the screen to be drawn without it.
-pub(super) fn leave_out(id: isize, out: bool) -> Result<(), String> {
-    let how = if out {
-        WDA_EXCLUDEFROMCAPTURE
-    } else {
-        WDA_NONE
-    };
-    // SAFETY: a window of this app's own.
-    unsafe { SetWindowDisplayAffinity(window(id), how) }
-        .map_err(|error| format!("window_left_in: {error}"))?;
-    if out {
+/// This app's window that a picture leaves out. The person sees it all the
+/// while.
+pub(super) struct Own(HWND);
+
+impl Own {
+    pub(super) fn new(id: isize) -> Result<Self, String> {
+        Ok(Self(window(id)))
+    }
+
+    /// Out of what the screen's pixels show, once this answers.
+    pub(super) fn away(&self) -> Result<(), String> {
+        self.shown(WDA_EXCLUDEFROMCAPTURE)?;
         // Each waits until the system has next drawn the screen. The first
         // drawing may have been under way before the window was left out.
         for _ in 0..2 {
             // SAFETY: waits, and touches nothing.
             unsafe { DwmFlush() }.map_err(|error| format!("window_left_in: {error}"))?;
         }
+        Ok(())
     }
-    Ok(())
+
+    pub(super) fn back(&self) -> Result<(), String> {
+        self.shown(WDA_NONE)
+    }
+
+    fn shown(&self, how: WINDOW_DISPLAY_AFFINITY) -> Result<(), String> {
+        // SAFETY: a window of this app's own.
+        unsafe { SetWindowDisplayAffinity(self.0, how) }
+            .map_err(|error| format!("window_left_in: {error}"))
+    }
 }
 
 struct Screen(HDC);

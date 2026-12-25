@@ -1459,6 +1459,7 @@ dependencies = [
  "png",
  "portable-pty",
  "qrcode",
+ "raw-window-handle",
  "regex",
  "reqwest",
  "rfd",
@@ -1490,6 +1491,7 @@ dependencies = [
  "unicode-security",
  "webkit2gtk",
  "windows 0.62.2",
+ "x11rb",
  "zbus",
  "zeroize",
 ]

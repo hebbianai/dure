@@ -1,29 +1,30 @@
-//! Windows: the box's picture, of the window in front under the box, or of
-//! the box's display. It is cut out of what the screen shows,
-//! with the box left out of that by the system: the box stays where the
-//! person sees it. The system asks nobody's permission for this.
+//! Windows, and Linux under X11: the box's picture, of the window in front
+//! under the box, or of the box's display. It is cut out of what the screen
+//! shows, with the box out of that. Neither system asks for a permission.
 //!
-//! No window is asked to draw itself into the picture (`PrintWindow`): one
-//! that stands still never answers, and one that knows nothing of the
-//! display's scale draws itself small into a black picture. The screen shows
-//! both as the person was looking at them.
+//! No window is asked to draw itself into the picture (`PrintWindow` on
+//! Windows): one that stands still never answers, and one that knows nothing
+//! of the display's scale draws itself small into a black picture. The screen
+//! shows both as the person was looking at them.
 
-#[cfg(windows)]
-use std::sync::atomic::{AtomicIsize, Ordering};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use std::sync::Mutex;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use base64::Engine;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use tauri::{Runtime, WebviewWindow};
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use super::{fit, out_of_the_way, CaptureTarget, QuickPicture, NOT_TAKEN};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use crate::quick_message::lock;
 
 #[cfg(windows)]
+#[path = "screen/windows.rs"]
+mod system;
+#[cfg(target_os = "linux")]
+#[path = "screen/x11.rs"]
 mod system;
 
 /// A part of the screen, in physical px, from the top left of the main
@@ -58,14 +59,11 @@ impl Area {
 struct Listed {
     /// Its handle.
     id: isize,
-    /// The handles of the windows it is a dialog of: its owner, that one's
-    /// owner, and so on. None for a window of its own.
-    owners: Vec<isize>,
-    /// The taskbar, the desktop itself, a floating palette or an overlay: the
-    /// taskbar lists no such window.
+    /// The taskbar, the desktop itself, a floating palette or an overlay.
     helper: bool,
-    /// It stays over windows the person works in.
-    on_top: bool,
+    /// It stays over windows the person works in, or keeps itself off the
+    /// taskbar: a pinned window, or a terminal that drops down.
+    aside: bool,
     /// Its frame, without the shadow and the unseen borders around it, as far
     /// as it lies on the displays.
     area: Area,
@@ -80,21 +78,33 @@ fn ordinary(window: &Listed) -> bool {
     !window.helper && window.area.width >= SLIVER && window.area.height >= SLIVER
 }
 
-/// The window a person would call the one in front: the first ordinary one.
-/// One that stays on top is in front whatever the person works in, so it
-/// counts only where they were in it as the box came (`noted`). An app's
-/// dialog is in front of its window even while the person works in that
-/// window: then it is the window they were in.
-fn in_front(listed: &[Listed], noted: isize) -> Option<&Listed> {
-    let ordinary = || listed.iter().filter(|window| ordinary(window));
-    let first = ordinary().find(|window| !window.on_top || window.id == noted)?;
-    ordinary()
-        .find(|window| window.id == noted && first.owners.contains(&noted))
-        .or(Some(first))
+/// The window that had the front as the box came over it, and those the
+/// system then listed before it: windows that stay on top, its own dialogs,
+/// and, where the front brings no window forward, any other.
+#[derive(Debug, Default)]
+struct Noted {
+    id: isize,
+    before: Vec<isize>,
+}
+
+/// The window a person would call the one in front: the one they were in as
+/// the box came, unless it is gone or another has come before it since, as
+/// when they go to one while the box's file picker is open. Then it is the
+/// first ordinary one that does not stay aside.
+fn in_front<'a>(listed: &'a [Listed], noted: &Noted) -> Option<&'a Listed> {
+    let ordinary: Vec<&Listed> = listed.iter().filter(|window| ordinary(window)).collect();
+    let still = ordinary
+        .iter()
+        .take_while(|window| window.id == noted.id || noted.before.contains(&window.id))
+        .find(|window| window.id == noted.id);
+    still
+        .or_else(|| ordinary.iter().find(|window| !window.aside))
+        .copied()
 }
 
 /// An app's name for the person: how its program describes itself, else the
 /// program file's own name.
+#[cfg(any(windows, test))]
 fn app_name(described: Option<&str>, file: &str) -> String {
     match described.map(str::trim) {
         Some(described) if !described.is_empty() => described.to_owned(),
@@ -117,6 +127,7 @@ struct Pixels {
 impl Pixels {
     /// From the way the system hands them over: blue, green, red, and a byte
     /// that means nothing.
+    #[cfg(any(windows, test))]
     fn from_bgrx(width: usize, height: usize, bgrx: &[u8]) -> Self {
         let mut rgb = Vec::with_capacity(width * height * 3);
         for pixel in bgrx.chunks_exact(4) {
@@ -159,17 +170,26 @@ impl Pixels {
     }
 }
 
-/// The window that had the front when the box last came over it, or 0.
-#[cfg(windows)]
-static NOTED: AtomicIsize = AtomicIsize::new(0);
+#[cfg(any(windows, target_os = "linux"))]
+static NOTED: Mutex<Noted> = Mutex::new(Noted {
+    id: 0,
+    before: Vec::new(),
+});
 
 /// Notes the window in front, as the box is about to come over it. The box
 /// itself is none: one that is asked for again keeps what it came over.
-#[cfg(all(windows, not(test)))]
+#[cfg(all(any(windows, target_os = "linux"), not(test)))]
 pub(in crate::quick_message) fn note_front<R: Runtime>(window: &WebviewWindow<R>) {
-    let front = system::foreground();
-    if handle(window).is_ok_and(|own| own != front) {
-        NOTED.store(front, Ordering::Relaxed);
+    let Ok(own) = handle(window) else {
+        return;
+    };
+    let (id, listed) = system::front(own);
+    if id != own {
+        let before = listed.iter().map(|window| window.id);
+        *lock(&NOTED) = Noted {
+            id,
+            before: before.take_while(|listed| *listed != id).collect(),
+        };
     }
 }
 
@@ -181,28 +201,36 @@ fn handle<R: Runtime>(window: &WebviewWindow<R>) -> Result<isize, String> {
         .map_err(|error| format!("window_handle_failed: {error}"))
 }
 
-/// What a press would take now. None where the system is too old to leave the
-/// box out of a picture of the screen.
-#[cfg(windows)]
+#[cfg(target_os = "linux")]
+fn handle<R: Runtime>(window: &WebviewWindow<R>) -> Result<isize, String> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match window.window_handle().map(|handle| handle.as_raw()) {
+        Ok(RawWindowHandle::Xlib(handle)) if handle.window != 0 => Ok(handle.window as isize),
+        Ok(_) => Err("window_handle_failed: no X11 window".to_owned()),
+        Err(error) => Err(format!("window_handle_failed: {error}")),
+    }
+}
+
+/// What a press would take now. None where no picture can be taken: a Windows
+/// too old to leave the box out of one, and Linux under Wayland.
+#[cfg(any(windows, target_os = "linux"))]
 pub(super) fn target<R: Runtime>(
     window: &WebviewWindow<R>,
 ) -> Result<Option<CaptureTarget>, String> {
-    if !system::leaves_windows_out() {
+    if !system::takes_pictures() {
         return Ok(None);
     }
     let windows = system::listed(handle(window)?);
-    Ok(Some(
-        match in_front(&windows, NOTED.load(Ordering::Relaxed)) {
-            Some(front) => CaptureTarget::Window {
-                app: system::app(front.id),
-            },
-            None => CaptureTarget::Screen,
+    Ok(Some(match in_front(&windows, &lock(&NOTED)) {
+        Some(front) => CaptureTarget::Window {
+            app: system::app(front.id),
         },
-    ))
+        None => CaptureTarget::Screen,
+    }))
 }
 
 /// The box's display, and how many of its px make a point.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn display<R: Runtime>(window: &WebviewWindow<R>) -> Result<(Area, f64), String> {
     let monitor = window
         .current_monitor()
@@ -219,7 +247,7 @@ fn display<R: Runtime>(window: &WebviewWindow<R>) -> Result<(Area, f64), String>
 }
 
 /// How many px make a point where the middle of `area` is.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn scale_at<R: Runtime>(window: &WebviewWindow<R>, area: Area) -> f64 {
     let x = f64::from(area.x) + f64::from(area.width) / 2.0;
     let y = f64::from(area.y) + f64::from(area.height) / 2.0;
@@ -230,9 +258,9 @@ fn scale_at<R: Runtime>(window: &WebviewWindow<R>, area: Area) -> f64 {
         .map_or(1.0, |monitor| monitor.scale_factor())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub(super) fn take<R: Runtime>(window: &WebviewWindow<R>) -> Result<QuickPicture, String> {
-    if !system::leaves_windows_out() {
+    if !system::takes_pictures() {
         return Err(NOT_TAKEN.to_owned());
     }
     // One at a time: the box one picture has put back would be in another.
@@ -240,7 +268,8 @@ pub(super) fn take<R: Runtime>(window: &WebviewWindow<R>) -> Result<QuickPicture
     let _taking = lock(&TAKING);
     let own = handle(window)?;
     let windows = system::listed(own);
-    let (of, area, scale) = match in_front(&windows, NOTED.load(Ordering::Relaxed)) {
+    let front = in_front(&windows, &lock(&NOTED));
+    let (of, area, scale) = match front {
         Some(front) => {
             let of = CaptureTarget::Window {
                 app: system::app(front.id),
@@ -252,11 +281,8 @@ pub(super) fn take<R: Runtime>(window: &WebviewWindow<R>) -> Result<QuickPicture
             (CaptureTarget::Screen, area, scale)
         }
     };
-    let pixels = out_of_the_way(
-        || system::leave_out(own, true),
-        || system::pixels(area),
-        || system::leave_out(own, false),
-    )?;
+    let own = system::Own::new(own)?;
+    let pixels = out_of_the_way(|| own.away(), || system::pixels(area), || own.back())?;
     let long = f64::from(area.width.max(area.height));
     let pixels = match fit(area.width.into(), area.height.into(), long / scale) {
         Some(_) => pixels.halved(),
@@ -286,10 +312,16 @@ mod tests {
     fn listed(id: isize) -> Listed {
         Listed {
             id,
-            owners: Vec::new(),
             helper: false,
-            on_top: false,
+            aside: false,
             area: area(140, 110, 900, 640),
+        }
+    }
+
+    fn noted(id: isize, before: &[isize]) -> Noted {
+        Noted {
+            id,
+            before: before.to_vec(),
         }
     }
 
@@ -297,13 +329,13 @@ mod tests {
     fn the_window_in_front_is_the_one_the_person_was_in() {
         let taskbar = Listed {
             helper: true,
-            on_top: true,
+            aside: true,
             area: area(0, 1032, 1920, 48),
             ..listed(1)
         };
         // A window the person pinned over all others, and works beside.
         let pinned = Listed {
-            on_top: true,
+            aside: true,
             ..listed(2)
         };
         let sliver = Listed {
@@ -321,51 +353,47 @@ mod tests {
             pinned.clone(),
             sliver.clone(),
             front.clone(),
-            behind,
+            behind.clone(),
             desktop.clone(),
         ];
-        assert_eq!(in_front(&all, 4), Some(&front));
-        // The person has gone to another window since, as they can while the
-        // box's file picker is open: the one they went to, now the first.
-        assert_eq!(in_front(&all, 5), Some(&front));
+        assert_eq!(in_front(&all, &noted(4, &[1, 2, 3])), Some(&front));
         // Working in the pinned one, or in one that covers the display and
         // stays on top, such as a presentation: that is the one.
-        assert_eq!(in_front(&all, 2), Some(&pinned));
-
+        assert_eq!(in_front(&all, &noted(2, &[1])), Some(&pinned));
         // Nothing noted, one gone since, or the taskbar, whose tray menu
-        // opened the box: the first ordinary one that does not stay on top.
-        for noted in [0, 99, 1, 3, 6] {
-            assert_eq!(in_front(&all, noted), Some(&front), "{noted}");
+        // opened the box: the first ordinary one that does not stay aside.
+        for id in [0, 99, 1, 3, 6] {
+            assert_eq!(in_front(&all, &noted(id, &[])), Some(&front), "{id}");
         }
-        // A dialog left open over the window the person was in, then over
-        // one they were not in; and the dialog itself, where they were in it.
-        let dialog = Listed {
-            owners: vec![4],
-            ..listed(7)
-        };
-        let beside = [dialog.clone(), front.clone(), listed(5)];
-        assert_eq!(in_front(&beside, 4), Some(&front));
-        assert_eq!(in_front(&beside, 5), Some(&dialog));
-        assert_eq!(in_front(&beside, 7), Some(&dialog));
-        // The dialog's own dialog.
-        let further = Listed {
-            owners: vec![7, 4],
+        // Nothing but the desktop and what floats over it: the display.
+        let none = [taskbar, pinned, sliver, desktop];
+        assert_eq!(in_front(&none, &noted(0, &[])), None);
+        assert_eq!(in_front(&[], &noted(4, &[])), None);
+    }
+
+    #[test]
+    fn the_person_was_in_a_window_that_others_were_listed_before() {
+        // Its own dialog, open over it while they work in the window; two
+        // beside each other, where the system lists them by their place; a
+        // window they work in without bringing it forward.
+        let (before, was_in, behind) = (listed(7), listed(4), listed(5));
+        let all = [before.clone(), was_in.clone(), behind.clone()];
+        assert_eq!(in_front(&all, &noted(4, &[7])), Some(&was_in));
+        // They were in the first one.
+        assert_eq!(in_front(&all, &noted(7, &[])), Some(&before));
+        // They have gone to another since: it came before the one they were
+        // in, and before what was listed before that.
+        let since = [behind.clone(), before.clone(), was_in.clone()];
+        assert_eq!(in_front(&since, &noted(4, &[7])), Some(&behind));
+        let since = [before, behind.clone(), was_in.clone()];
+        assert_eq!(in_front(&since, &noted(4, &[])), Some(&since[0]));
+        // A helper that came since is no window they went to.
+        let tip = Listed {
+            helper: true,
             ..listed(8)
         };
-        let beside = [further.clone(), dialog.clone(), front.clone()];
-        assert_eq!(in_front(&beside, 4), Some(&front));
-        assert_eq!(in_front(&beside, 7), Some(&dialog));
-        assert_eq!(in_front(&beside, 8), Some(&further));
-        // Two windows of an app that keeps a hidden one as the owner of all
-        // its windows: the first, as with any two.
-        let sibling = |id| Listed {
-            owners: vec![9],
-            ..listed(id)
-        };
-        assert_eq!(in_front(&[sibling(4), sibling(5)], 5), Some(&sibling(4)));
-        // Nothing but the desktop and what floats over it: the display.
-        assert_eq!(in_front(&[taskbar, pinned, sliver, desktop], 0), None);
-        assert_eq!(in_front(&[], 4), None);
+        let all = [tip, was_in.clone(), behind];
+        assert_eq!(in_front(&all, &noted(4, &[])), Some(&was_in));
     }
 
     #[test]

@@ -8,8 +8,7 @@
 //! may call: until it has been, no picture is tried, since a first try would
 //! make the system ask.
 //!
-//! macOS and Windows for now. On Linux nothing is taken, and the box shows no
-//! button.
+//! On Linux only under X11: under Wayland the box shows no button.
 
 use serde::Serialize;
 use tauri::{Runtime, WebviewWindow};
@@ -18,16 +17,15 @@ use super::is_box;
 
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(any(windows, test))]
-mod windows;
+#[cfg(any(windows, target_os = "linux", test))]
+mod screen;
 
 #[cfg(all(target_os = "macos", not(test)))]
 pub(super) use macos::window_owner;
-#[cfg(all(windows, not(test)))]
-pub(super) use windows::note_front;
+#[cfg(all(any(windows, target_os = "linux"), not(test)))]
+pub(super) use screen::note_front;
 
-/// What a press would take now. Linux names none for now.
-#[cfg_attr(not(any(target_os = "macos", windows, test)), allow(dead_code))]
+/// What a press would take now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub(crate) enum CaptureTarget {
@@ -39,8 +37,6 @@ pub(crate) enum CaptureTarget {
 }
 
 /// The picture as a base64 PNG, its size in physical px, and what it is of.
-/// Linux takes none for now.
-#[cfg_attr(not(any(target_os = "macos", windows, test)), allow(dead_code))]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct QuickPicture {
@@ -60,9 +56,8 @@ const NOT_ALLOWED: &str = "screen_recording_permission";
 const NOT_ASKED: &str = "screen_recording_not_asked";
 /// Allowed, and still no picture: the window went away meanwhile, or the
 /// system's tool failed.
-#[cfg(any(target_os = "macos", windows, test))]
 const NOT_TAKEN: &str = "screencapture_failed";
-/// This system takes no picture, or has no permission to ask for.
+/// This system has no permission to ask for.
 #[cfg(not(target_os = "macos"))]
 const NOT_HERE: &str = "unsupported_platform";
 const BOX_ONLY: &str = "quick_message_window_required";
@@ -133,7 +128,6 @@ fn in_front(listed: &[Listed]) -> Option<&Listed> {
 /// a box left out of the way is one the person no longer sees, or, on
 /// Windows, one their other captures of the screen do not show. What the
 /// taking said comes first, then what bringing it back did.
-#[cfg(any(target_os = "macos", windows, test))]
 fn out_of_the_way<T>(
     away: impl FnOnce() -> Result<(), String>,
     take: impl FnOnce() -> Result<T, String>,
@@ -180,7 +174,6 @@ fn not_taken(said: bool) -> &'static str {
 /// A 2x display's picture longer than this on its long edge (physical px)
 /// is halved: at 1x it is still sharp, and small enough to travel to the
 /// main window and to an agent.
-#[cfg(any(target_os = "macos", windows, test))]
 const HALVED_ABOVE_PX: i64 = 2560;
 
 /// The long edge to shrink a picture of this size to, or none to keep it.
@@ -188,7 +181,6 @@ const HALVED_ABOVE_PX: i64 = 2560;
 /// fewer than about two pixels a point is kept whatever its size: from a 1x
 /// display, or one at the 150% Windows gives many, halved text could not be
 /// read.
-#[cfg(any(target_os = "macos", windows, test))]
 fn fit(width: i64, height: i64, points: f64) -> Option<i64> {
     let long = width.max(height);
     let dense = long as f64 >= points * 1.9;
@@ -209,13 +201,9 @@ pub(crate) fn quick_message_capture_target<R: Runtime>(
     {
         macos::target(&window).map(Some)
     }
-    #[cfg(windows)]
+    #[cfg(not(target_os = "macos"))]
     {
-        windows::target(&window)
-    }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    {
-        Ok(None)
+        screen::target(&window)
     }
 }
 
@@ -234,13 +222,9 @@ pub(crate) async fn quick_message_capture<R: Runtime>(
     {
         macos::take(&window)
     }
-    #[cfg(windows)]
+    #[cfg(not(target_os = "macos"))]
     {
-        windows::take(&window)
-    }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    {
-        Err(NOT_HERE.to_owned())
+        screen::take(&window)
     }
 }
 
