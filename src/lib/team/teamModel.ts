@@ -576,6 +576,8 @@ interface TeamDraft {
  * notice table says each in words. */
 export interface TeamNotice {
 	reason: string;
+	/** The backend profile the app tried to reach for a workspace request. */
+	profile?: string;
 	/** Where to check the original post when its submission is unconfirmed. */
 	card?: { conversation: ConversationKey; seq: number };
 	untilMs?: number;

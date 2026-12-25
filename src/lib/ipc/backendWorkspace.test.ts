@@ -17,6 +17,14 @@ beforeEach(() => {
 });
 
 describe("a server's workspace", () => {
+	it("keeps the actual destination on a failed take-back", async () => {
+		mocks.invoke.mockRejectedValueOnce({ code: "team_unreachable" });
+		const result = await createSecretActions(secretCalls, "sendFirst").takeBack(conversationKey("o", "c"), 1);
+		expect(result).toEqual({ taken: false, notice: { reason: "unavailable", profile: "local" } });
+		if (!result.notice) throw new Error("Expected the destination of the failed request");
+		expect(noticeKey(result.notice.reason, result.notice.profile)).toBe("team.notice.localUnavailable");
+	});
+
 	it("is asked as that server's, never as this computer's", async () => {
 		says({ ...OPEN, features: KEEPS });
 		await backendWorkspace("ssh-build");

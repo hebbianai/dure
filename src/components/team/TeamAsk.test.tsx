@@ -459,7 +459,7 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		});
 		await screen.findByText("publish");
 		offline = true;
-		secrets?.takeBack.mockResolvedValueOnce({ taken: false, notice: { reason: "unavailable" } });
+		secrets?.takeBack.mockResolvedValueOnce({ taken: false, notice: { reason: "unavailable", profile: "local" } });
 		fireEvent.click(button(t("team.secret.takeBack")));
 		expect(await screen.findByText(t("team.secret.statusUnknown"))).toBeTruthy();
 		expect(screen.getByText(t("team.notice.localUnavailable"))).toBeTruthy();

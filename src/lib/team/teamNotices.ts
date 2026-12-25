@@ -3,6 +3,7 @@
 // what a draft's mentions will not reach. Each is one row of a table keyed
 // by the core's open names, so a new reason is a row, and a reason this
 // build does not know still says something true.
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import type {
 	PrincipalId,
 	TeamAgentLiveState,
@@ -164,14 +165,8 @@ export const NOTICE_LINKS: ReadonlyMap<
 	],
 ]);
 
-/** Work scopes each personal conversation to its own backend. */
-export function noticeDestination(organizations?: TeamChannelsSnapshot["organizations"]) {
-	const only = organizations?.length === 1 ? organizations[0] : undefined;
-	return only?.personal && only.server === undefined ? "local" : "host";
-}
-
-export function noticeKey(reason: string, destination: ReturnType<typeof noticeDestination> = "host"): string {
-	if (reason === UNAVAILABLE && destination === "local") return "team.notice.localUnavailable";
+export function noticeKey(reason: string, profile?: string): string {
+	if (reason === UNAVAILABLE && profile === LOCAL_BACKEND_PROFILE) return "team.notice.localUnavailable";
 	return NOTICE.get(reason) ?? "team.notice.notDone";
 }
 
