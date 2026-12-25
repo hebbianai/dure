@@ -1,6 +1,12 @@
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { runCanonicalAddAgentPresenting } from "@/lib/agents/addAgentCanonicalRun";
 import {
+	cutName,
+	MAX_AGENT_DISPLAY_NAME_LENGTH,
+} from "@/lib/agents/agentDisplayName";
+import { renameAgentDisplayName } from "@/lib/agents/agentDisplayNameState";
+import { agentNameGiven } from "@/lib/agents/agentNameGiven";
+import {
 	conversationHistorySourceAuthority,
 	sameConversationHistorySourceAuthority,
 } from "@/lib/agents/agentConversationHistory";
@@ -40,8 +46,10 @@ import {
 import { admitManagedCreateRegistration } from "@/lib/sessions/managed/managedCreateRegistrationAdmission";
 import { resumeExactManagedAgentPane } from "@/lib/sessions/managed/managedExactConversationResume";
 import { recordManagedRecoveryFailure } from "@/lib/sessions/managed/managedRecoveryDiagnostics";
+import { useContinuedConversations } from "@/lib/sessions/recovery/continuedConversations";
 import { openAgentPanel } from "@/lib/workspace/dock";
 import type { PanelPosition } from "@/lib/workspace/pane/panePlacement";
+import { chosenAgentTitle } from "@/lib/workspace/pane/paneTitle";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -212,23 +220,42 @@ export function managedConversationLaunchFailureMessage(
 	});
 }
 
-function nextResumeName(
-	agents: readonly Pick<Agent, "name" | "projectId">[],
-	projectId: string,
-	sourceName: string,
+/** What the Agent of a conversation started beside the one called `followed`
+ * is called: "docs-new", or "docs-resume" for an earlier conversation, with a
+ * number where `taken` has that. A new one beside "docs-new" is of the same
+ * family, "docs-new-2": clearing again and again does not grow the name.
+ * Within `length` characters where one is given: a long name gives way to
+ * what tells the two apart. */
+function followingName(
+	taken: ReadonlySet<string | undefined>,
+	followed: string,
 	fresh: boolean,
+	length?: number,
 ): string {
-	const names = new Set(
-		agents
-			.filter((agent) => agent.projectId === projectId)
-			.map((agent) => agent.name),
-	);
-	const base = `${sourceName}-${fresh ? "new" : "resume"}`;
-	let name = base;
-	for (let suffix = 2; names.has(name); suffix += 1) {
-		name = `${base}-${suffix}`;
+	const kind = fresh ? "-new" : "-resume";
+	const first = fresh ? followed.replace(/-new(?:-\d+)?$/, "") : followed;
+	for (let number = 1; ; number += 1) {
+		const rest = number === 1 ? kind : `${kind}-${number}`;
+		const kept =
+			length === undefined
+				? first
+				: cutName(first, length - rest.length).trimEnd();
+		if (!taken.has(kept + rest)) return kept + rest;
 	}
-	return name;
+}
+
+/** The name `agent` goes by that a new conversation started beside it is told
+ * from the project's other agents by (#3650): its Run's, or one a person gave
+ * it. A title Dure wrote itself names that conversation, not the next one. */
+function followedName(
+	agent: Agent,
+	agents: readonly Agent[],
+): string | undefined {
+	const title = chosenAgentTitle(agent);
+	const { continued } = useContinuedConversations.getState();
+	return title === agent.name || agentNameGiven(agent, agents, continued)
+		? title
+		: undefined;
 }
 
 function conversationRunPermissionOverride(
@@ -377,12 +404,18 @@ export async function launchManagedConversationPane(input: {
 			"conversation source project changed during exact ownership resolution",
 		);
 	}
-	const agentName = nextResumeName(
-		state.agents,
-		project.id,
-		source.name,
-		!conversationId,
+	const fresh = !conversationId;
+	// What the project's agents are called: their Runs' names, and the names
+	// they go by.
+	const taken = new Set(
+		state.agents
+			.filter((agent) => agent.projectId === project.id)
+			.flatMap((agent) => [agent.name, chosenAgentTitle(agent)]),
 	);
+	const agentName = followingName(taken, source.name, fresh);
+	// An earlier conversation has a title of its own: its provider's, or the
+	// name of the ended Agent that held it.
+	const followed = fresh ? followedName(source, state.agents) : undefined;
 	const presentation = await runCanonicalAddAgentPresenting(
 		{
 			project,
@@ -390,6 +423,8 @@ export async function launchManagedConversationPane(input: {
 				? `managed-conversation:${exactConversationActionDigest.slice("sha256:".length)}`
 				: `managed-conversation:${project.id}:${agentName}`,
 			agentName,
+			// The source goes by its Run's name, so this Run's name follows it.
+			...(followed === source.name ? { agentNameSupplied: true as const } : {}),
 			provider: source.provider,
 			accountId: null,
 			useWorktree: false,
@@ -421,6 +456,15 @@ export async function launchManagedConversationPane(input: {
 				: {}),
 		},
 	);
+	// A name a person gave the source is not its Run's, so neither is the one
+	// that follows it. It stands as the source's does, a person's: phones show
+	// it and the next conversation follows it.
+	if (presentation && followed !== undefined && followed !== source.name) {
+		renameAgentDisplayName(
+			presentation.run.agentId,
+			followingName(taken, followed, true, MAX_AGENT_DISPLAY_NAME_LENGTH),
+		);
+	}
 	const launched = useStore
 		.getState()
 		.agents.find((candidate) => candidate.id === presentation?.run.agentId);

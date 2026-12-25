@@ -1,7 +1,10 @@
 // The Work conversation's right side (#2651) with its tabs Work, Team, Files,
 // and About, over the canned backend of `pnpm ui:capture`. `?scene=` picks what
 // shows: `work` (the default) shows a real live session transcript with a
-// running step; `about` shows the agent's details and actions; `team` shows a
+// running step; `about` shows the agent's details and actions, and
+// `about-kept`, `about-kept-all`, `about-kept-failed` and
+// `about-kept-all-failed` a change kept for the working agent until it rests
+// (its model; its model, effort and account; either one not applied); `team` shows a
 // lead agent's Team tab with one row per job (Waits for you, In progress, and
 // Finished folded), and its scenes across computers
 // (work-side.fixture-servers.ts); `files` shows the Files tab; `file-preview`
@@ -25,7 +28,7 @@ import { conversationKey } from "@/lib/team/teamModel";
 import { withAppAgents } from "@/lib/work/directConversationView";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { useStore } from "@/store";
-import type { Agent, Project } from "@/types";
+import type { Agent, DeferredCredentialSwitchIntentV1, Project } from "@/types";
 import { teamAcrossComputers } from "./work-side.fixture-servers";
 import "@/index.css";
 
@@ -78,9 +81,41 @@ const childOfLead = (
 });
 
 const tokenMigration = childOfLead("agent-token-migration", "token-migration", "claude", "agent/token-migration");
+const isAbout = scene.startsWith("about");
+const keptAll = scene.startsWith("about-kept-all");
+/** The change About keeps for the working agent, in the `about-kept` scenes. */
+const keptChange: DeferredCredentialSwitchIntentV1 | undefined = scene.startsWith("about-kept")
+	? {
+			schemaVersion: 1,
+			requestId: "kept-login-fix-1",
+			sourceSessionId: "session-agent-login-fix",
+			sourceWorkspaceId: "workspace-dure",
+			sourceConversationId: PROVIDER_CONVERSATION_ID,
+			sourceCredentialId: "acc-work",
+			sourceCreateIdempotencyKey: "create-login-fix-1",
+			sourceCredentialGeneration: null,
+			sourceTerminalEpoch: TERMINAL_EPOCH,
+			sourceSelectionRevision: 1,
+			baselineRuntimeRevision: "2",
+			baselineTurnCompletedCount: "1",
+			panelId: "agent:agent-login-fix",
+			requestedAtMs: NOW - 30_000,
+			targetCredentialId: keptAll ? "acc-personal" : "acc-work",
+			targetCredentialDirectory: keptAll
+				? "/Users/dev/.dure/accounts/claude-personal"
+				: "/Users/dev/.dure/accounts/claude-work",
+			targetLaunchSelection: {
+				model: "claude-sonnet-4-6",
+				effort: keptAll ? "medium" : "high",
+				permissionMode: "default",
+			},
+			...(scene.endsWith("-failed") ? { lastError: "source_terminal_epoch_changed" } : {}),
+		}
+	: undefined;
 const loginFix: Agent = {
 	...childOfLead("agent-login-fix", "login-fix", "claude", "login-fix"),
 	...(scene === "work-terminal" ? { nativeView: "terminal" as const } : {}),
+	...(keptChange ? { pendingCredentialSwitch: keptChange } : {}),
 	conversationId: PROVIDER_CONVERSATION_ID,
 	runtimeBinding: {
 		schemaVersion: 1,
@@ -766,7 +801,7 @@ if (scene === "file-preview") {
 		.getState()
 		.openTab(
 			ROW.key,
-			scene === "about"
+			isAbout
 				? "about"
 				: isTeam
 					? "team"

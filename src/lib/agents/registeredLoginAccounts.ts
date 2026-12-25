@@ -214,6 +214,18 @@ export function registeredLoginDirectory(
 	return namesProviderDirectory(provider, id) ? id : undefined;
 }
 
+/** The profile directory of the login `id` names, when any of the IDs
+ * registered for that login names it. */
+export function loginDirectoryAmong(
+	provider: Provider,
+	id: string,
+	profiles: readonly RecoveryProfile[],
+): string | undefined {
+	return loginReferenceIds({ id, provider }, [{ providerId: provider, profiles }])
+		.map((ref) => registeredLoginDirectory(provider, ref))
+		.find((directory) => directory !== undefined);
+}
+
 /** A registered login under `id` that no app account or policy names: named
  * as the app names its own directories, by the part after the provider's
  * prefix (`claude-work` is "work"), else unnamed. */

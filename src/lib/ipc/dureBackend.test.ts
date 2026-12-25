@@ -240,6 +240,65 @@ describe("DureBackendAuthorityFence", () => {
 			failure: { kind: "authority_changed" },
 		});
 	});
+
+	it("takes an answer that a later request overtook when both name one route", async () => {
+		const answers: ((value: unknown) => void)[] = [];
+		const request = createDureBackendRequester({
+			invokeCommand: vi.fn(
+				() => new Promise<unknown>((resolve) => answers.push(resolve)),
+			),
+			invalidResponseCode: "invalid",
+			invalidResponseMessage: "invalid",
+			backendChangedCode: "changed",
+			backendChangedMessage: "changed",
+			requestFailedCode: "failed",
+			requestFailedMessage: "failed",
+		});
+		const answer = {
+			schemaVersion: 1,
+			backendId: "backend-local",
+			backendGeneration: "generation-1",
+			routeAuthority: route(),
+			result: { schemaVersion: 1 },
+		};
+		// As two conversations of one backend are read at once (#3632).
+		const read = () =>
+			request(
+				"agent_conversation.read",
+				{ schemaVersion: 1 },
+				{ kind: "complete_selected_snapshot" },
+			);
+		const first = read();
+		const second = read();
+
+		answers[1]?.(answer);
+		await expect(second).resolves.toMatchObject({ routeAuthority: route() });
+		answers[0]?.(answer);
+		await expect(first).resolves.toMatchObject({ routeAuthority: route() });
+	});
+
+	it("refuses an overtaken answer that names another route, and observes nothing from one it takes", () => {
+		const authority = new DureBackendAuthorityFence();
+		const current = route(undefined, "generation-2");
+		const overtaken = authority.begin();
+		const fromTheBackendBefore = authority.begin();
+		expect(authority.accept(authority.begin(), current, "complete_snapshot")).toBe(
+			true,
+		);
+		expect(authority.accept(overtaken, current)).toBe(true);
+		expect(
+			authority.accept(
+				fromTheBackendBefore,
+				route(undefined, "generation-1"),
+				"complete_snapshot",
+			),
+		).toBe(false);
+		expect(authority.currentRouteAuthority()).toEqual(current);
+		// A later answer from another route is still judged against the newest.
+		expect(
+			authority.accept(authority.begin(), route(undefined, "generation-3")),
+		).toBe(false);
+	});
 });
 
 describe("Dure backend route IPC", () => {
