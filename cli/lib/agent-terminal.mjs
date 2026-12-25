@@ -10,7 +10,7 @@ import { CommandExit } from "./process-exit.mjs";
 import { ambiguousSelectionText, runtimeStateLabel } from "./run-agent-selection.mjs";
 import { sessionCensus, sessionPairOptions, wholeSessionPair } from "./session-pair.mjs";
 import { DEFAULT_SESSION_QUERY_DEADLINE_MS, errorReport } from "./session-query.mjs";
-import { wholeSessionId } from "./short-id.mjs";
+import { shortForm, wholeSessionId } from "./short-id.mjs";
 
 const failed = (code, message) => ({ failure: { code, message } });
 
@@ -70,6 +70,7 @@ async function inspectedSession(opts, { registry, backend, refuse, resolveBacken
   const on = opts.backendSpecified ? ["--backend", backend.profile?.id ?? opts.backend] : [];
   const retry = (agentId) => ["inspect", agentId, ...on];
   const asked = backend ? async () => backend : resolveBackend;
+  const list = (keep) => sessionCensus(keep, { backend, requestBackend });
   const { agent, error } = backend ? {} : await chooseLiveAgent({ selector: word, registry, retry,
     callerSessionId: process.env.HMUX_SESSION_ID, backendOf: resolveBackend, requestBackend });
   if (error) return refuse(ambiguousSelectionText(error), "target_not_unique");
@@ -79,8 +80,14 @@ async function inspectedSession(opts, { registry, backend, refuse, resolveBacken
   }
   const listed = agent && await listedTerminal(agent, { resolveBackend, requestBackend });
   const found = listed ? { session: listed } : await unlistedTerminal(agent?.id ?? word, { registry, retry,
-    listed: backend ? registry : undefined, resolveBackend: asked, requestBackend, list: (keep) => sessionCensus(keep, { backend }) });
-  if (found.failure) return refuse(found.failure.message, found.failure.code);
+    listed: backend ? registry : undefined, resolveBackend: asked, requestBackend, list });
+  if (found.failure) {
+    // The Session of an Agent that ended is still there to look at by its ID.
+    const ended = found.failure.code === "unsupported_target" && shortForm(word)
+      ? await wholeSessionPair({ sessionId: word, alone: true, registry, list }) : {};
+    if (ended.workspaceId === undefined) return refuse(found.failure.message, found.failure.code);
+    return { ...opts, rest: [action, ended.sessionId], workspace: ended.workspaceId };
+  }
   const { sessionId, workspaceId } = found.session;
   return { ...opts, rest: [action, sessionId], workspace: workspaceId };
 }

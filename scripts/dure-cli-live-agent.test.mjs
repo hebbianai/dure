@@ -8,11 +8,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { unlistedReader } from "../cli/lib/read-command.mjs";
 import { chooseLiveAgent } from "../cli/lib/live-agent-choice.mjs";
 import { sessionQueryTarget } from "../cli/lib/agent-terminal.mjs";
+import { findUnlistedTarget } from "../cli/lib/send-unlisted-target.mjs";
+import { shortId } from "../cli/lib/short-id.mjs";
 import { runEnterCommand } from "../cli/lib/enter-command.mjs";
 import { runSendKeysCommand } from "../cli/lib/send-keys-command.mjs";
 import { collectWait, parseWaitArguments } from "../cli/lib/wait-command.mjs";
 import { AGENT_SPAWN_CONVERSATION_OBSERVATION_CAPABILITY } from "../cli/lib/agent-spawn-query.mjs";
-import { refusal, runOf, runtimeOf, sendBackend } from "./fixtures/send-backend.mjs";
+import { refusal, runOf, runtimeOf, sendBackend, sessionRow } from "./fixtures/send-backend.mjs";
 import { hmuxSession } from "./lib/dure-session-test-fixture.mjs";
 
 const hex = (head) => head.padEnd(32, "0");
@@ -339,7 +341,34 @@ else if (args.includes('show')) {
 });
 
 const PLAIN = [["its name", "worker"], ["project/name", "fixture/worker"], ["its Agent ID", LIVE], ["its short Agent ID", "78cc9aa4"]];
+/** A backend's answer to a listing: `sessions`, all of them. */
+const listing = (...sessions) => () => ({ schemaVersion: 1, complete: true,
+  sessions: sessions.map(({ sessionId, workspaceId }) => sessionRow(sessionId, workspaceId)) });
+
 const named = (options = {}) => machine({ projects: { qa: "fixture" }, ...options });
+
+describe("dure send to a Session as dure ls prints it", () => {
+  const find = (word, f, opts = {}) => findUnlistedTarget(word, opts, { backend: f.backend, requestBackend: f.requestBackend, environment: {} });
+
+  it("reaches the Agent an account move put in it, as that Agent takes input", async () => {
+    const f = named({ answers: { "sessions.list": listing(MOVED) }, owners: { [MOVED.sessionId]: [LIVE] } });
+    expect(await find(shortId(MOVED.sessionId), f)).toMatchObject({ agent: { id: LIVE, runtimeBinding: MOVED } });
+  });
+
+  it("writes to the whole Session where no Agent runs in it", async () => {
+    const other = { sessionId: `session-${hex("5d1c0a7e")}`, workspaceId: MOVED.workspaceId };
+    const f = named({ answers: { "sessions.list": listing(MOVED, other) } });
+    expect(await find(shortId(other.sessionId), f)).toMatchObject({ agent: other.sessionId });
+  });
+
+  it("refuses a beginning several Sessions have", async () => {
+    const twin = { sessionId: `session-${"a2ef7206".padEnd(32, "1")}`, workspaceId: MOVED.workspaceId };
+    const f = named({ answers: { "sessions.list": listing(MOVED, twin) } });
+    const { refusal: refused } = await find("a2ef7206", f);
+    expect(refused).toMatchObject({ code: "dure_send_target_ambiguous", message: expect.stringContaining(twin.sessionId) });
+    expect(refused.message).toMatch(/Nothing was sent\.$/u);
+  });
+});
 
 describe("dure enter", () => {
   async function enter(target, f = named(), agents = []) {
@@ -404,6 +433,17 @@ describe("dure inspect", () => {
     // Also one no Run started, on a backend named for the read.
     const f = named({ runs: [] });
     expect(await target("worker", f, { agents, backend: f.backend })).toMatchObject(shown);
+  });
+
+  it("shows the Session of an Agent that ended by its ID, as dure ls prints it", async () => {
+    const ended = endedSession(ENDED[0]);
+    const agents = { [ENDED[0]]: { state: "closed" } };
+    const f = named({ agents, answers: { "sessions.list": listing(MOVED, ended) } });
+    expect(await target(shortId(ended.sessionId), f, { backend: f.backend }))
+      .toMatchObject({ rest: ["show", ended.sessionId], workspace: ended.workspaceId });
+    // One whose Session is gone is said to have ended.
+    const gone = named({ agents, answers: { "sessions.list": listing(MOVED) } });
+    await expect(target(shortId(ended.sessionId), gone, { backend: gone.backend })).rejects.toThrow("runs in no terminal");
   });
 
   it("asks within the read's own deadline, and refuses in JSON when asked for JSON", async () => {
