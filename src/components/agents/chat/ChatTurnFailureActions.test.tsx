@@ -503,7 +503,7 @@ describe("a failed turn's actions", () => {
 			surface({
 				manageAccounts,
 				goOnWith: { provider: "codex", moving: false, run },
-				moveFailure: { provider: "codex", reason },
+				moveFailure: { provider: "codex", reason, failed: true },
 			}),
 		);
 		const again = button(
@@ -522,11 +522,35 @@ describe("a failed turn's actions", () => {
 
 		// Where the offer no longer holds, the reason stays on the line.
 		view.rerender(
-			surface({ manageAccounts, moveFailure: { provider: "codex", reason } }),
+			surface({
+				manageAccounts,
+				moveFailure: { provider: "codex", reason, failed: true },
+			}),
 		);
 		expect(
 			document.querySelector("[data-turn-failure-actions]")?.textContent,
 		).toContain(failed);
+
+		// A move under way, or one Dure couldn't learn of in time, didn't fail:
+		// its sentence stands alone (#2662).
+		const underWay =
+			"The switch to “Work” is under way. It waits for the old session to stop, and finishes on its own once that session has.";
+		view.rerender(
+			surface({
+				manageAccounts,
+				moveFailure: { provider: "codex", reason: underWay, failed: false },
+			}),
+		);
+		const pending = document.querySelector(
+			"[data-turn-failure-actions]",
+		)?.textContent;
+		expect(pending).toContain(underWay);
+		expect(pending).not.toContain(
+			t("agents.chat.recovery.goOnWithFailed", {
+				provider: "Codex",
+				reason: "",
+			}).trim(),
+		);
 		cleanup();
 
 		// Once a move answered the failure, it is gone with the rest.
@@ -535,7 +559,7 @@ describe("a failed turn's actions", () => {
 				manageAccounts,
 				answered: true,
 				goOnWith: { provider: "codex", moving: false, run },
-				moveFailure: { provider: "codex", reason },
+				moveFailure: { provider: "codex", reason, failed: true },
 			}),
 		);
 		expect(document.querySelector("[data-turn-failure-actions]")).toBeNull();
