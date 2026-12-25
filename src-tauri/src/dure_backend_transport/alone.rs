@@ -8,9 +8,8 @@
 use std::path::Path;
 
 use dure_backend_client::{
-    exchange_alone, parse_response, selected_profile, serialize_request_alone,
-    DureBackendRouteV1, DureBackendTransportError, DureBackendTransportResult, SelectedProfile,
-    PERSISTENT_CAPABILITY,
+    exchange_alone, parse_response, selected_profile, serialize_request_alone, DureBackendRouteV1,
+    DureBackendTransportError, DureBackendTransportResult, SelectedProfile, PERSISTENT_CAPABILITY,
 };
 use serde_json::Value;
 use tokio::time::Instant;
