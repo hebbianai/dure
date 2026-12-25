@@ -201,9 +201,9 @@ off](ci-switches.md) without a merge.
 ## The Windows installer
 
 The [Windows installer workflow](../../.github/workflows/windows-desktop.yml) builds
-the installer, starts the packaged app, and then runs the Windows shell's own Rust
-tests and lint: the two commands `pnpm app:windows:verify` ends with, which no
-other check runs. It is not part of
+the installer, starts the packaged app, and then runs the Rust tests and lint of
+the desktop app's Windows program, the same two commands as in
+`pnpm app:windows:verify`, which no other check runs. It is not part of
 `Public repository checks`, and the merge queue does not run it. It
 builds `main` every night, opening an issue when that fails. It builds a pull
 request, except Dependabot's ([below](#dependabot-pull-requests)), only when a

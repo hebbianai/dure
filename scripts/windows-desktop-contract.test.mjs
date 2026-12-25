@@ -298,13 +298,17 @@ describe("Windows desktop build gate", () => {
   // `pnpm app:windows:verify` runs these on a Windows machine, and no check
   // did: both went red unseen (#3951). The nightly job runs the same two, after
   // everything that proves the installer.
-  test("tests and lints the Windows shell with the commands of the verify script", () => {
+  test("tests and lints the Windows program with the commands of the verify script", () => {
     const { steps } = YAML.parse(read(".github/workflows/windows-desktop.yml")).jobs.build;
     const names = steps.map((step) => step.name);
+    const verifyCommands = packageJson.scripts["app:windows:verify"].split(" && ");
     const commands = [
-      ["Test the Windows shell", "cargo test --locked --manifest-path src-tauri/Cargo.toml --bin dure"],
       [
-        "Lint the Windows shell",
+        "Test the desktop app's Windows program",
+        "cargo test --locked --manifest-path src-tauri/Cargo.toml --bin dure",
+      ],
+      [
+        "Lint the desktop app's Windows program",
         "cargo clippy --locked --manifest-path src-tauri/Cargo.toml --bin dure -- -D warnings",
       ],
     ];
@@ -313,8 +317,9 @@ describe("Windows desktop build gate", () => {
     for (const [name, command] of commands) {
       const step = steps.find((step) => step.name === name);
       expect(step.run).toBe(command);
-      expect(packageJson.scripts["app:windows:verify"]).toContain(command);
-      // The runner's own limit is six hours.
+      // The whole command, so an argument added to one side shows.
+      expect(verifyCommands).toContain(command);
+      // A step that hangs ends long before the job's own limit.
       expect(step["timeout-minutes"]).toBeLessThanOrEqual(30);
       // A dispatched build of an older commit keeps its installer green.
       expect(step.if).toBe("${{ inputs.ref == '' }}");
