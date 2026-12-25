@@ -296,7 +296,7 @@ async fn each_episode_of_a_chat_agent_is_told_once() {
         .await;
     assert_eq!(
         watched.told().await,
-        [chat.alert("approval", "attention:f-2")]
+        [chat.alert("failure", "attention:f-2")]
     );
     watched.later(MINUTE);
     assert_eq!(watched.pass().await, []);
@@ -457,7 +457,7 @@ async fn history_a_conversation_gains_is_not_announced() {
         .await;
     assert_eq!(
         watched.told().await,
-        [failed.alert("approval", "attention:f-2")]
+        [failed.alert("failure", "attention:f-2")]
     );
 }
 
@@ -500,6 +500,7 @@ async fn an_old_failure_of_an_agent_seen_starting_is_not_announced() {
         background_work: None,
         reason_code: None,
         reason_check: None,
+        wait_kind: None,
     };
     let starting = shows(ActivityLifecycle::Starting, None);
     let old = shows(ActivityLifecycle::Running, Some("h-1"));
@@ -514,7 +515,7 @@ async fn an_old_failure_of_an_agent_seen_starting_is_not_announced() {
     watch.look_at_chat(new).await;
     assert_eq!(
         watched.pushes.take(),
-        [chat.alert("approval", "attention:f-2")]
+        [chat.alert("failure", "attention:f-2")]
     );
 }
 
@@ -1070,7 +1071,7 @@ async fn a_phone_that_takes_no_alerts_reads_its_chat_agents_rows() {
 #[tokio::test(flavor = "multi_thread")]
 async fn grouped_limit_on_chat_replaces_the_individual_phone_approvals() {
     let mut watched = Watched::hosting().await;
-    watched.phone("aa", PushPreference::All);
+    let phone = watched.phone("aa", PushPreference::All);
     watched.hosts.state.phone_hub.notices =
         crate::phone_hub::notices::Notices::new(watched.home.path(), true);
     let mut chat = Chat::join(&watched, "one").await;
@@ -1105,6 +1106,10 @@ async fn grouped_limit_on_chat_replaces_the_individual_phone_approvals() {
     assert_eq!(watched.pushes.take(), []);
     watch.limits.announce(&state, now).await;
     let event = events.try_recv().unwrap();
+    assert!(
+        event.id.starts_with("w."),
+        "group tap would open the representative session"
+    );
     assert_eq!(
         event.text,
         "2 agents stopped. This account is at its usage limit."
@@ -1117,6 +1122,80 @@ async fn grouped_limit_on_chat_replaces_the_individual_phone_approvals() {
     .await;
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].1, "message");
+    assert_eq!(sent[0].2, format!("notify:{}", event.id));
+    let read = |to: &str| {
+        state
+            .phone_hub
+            .notices
+            .store
+            .answer(&event.id, to, std::time::Instant::now())
+    };
+    assert_eq!(read(&phone).limit_count, Some(2));
+    assert_eq!(read("other").limit_count, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relayed_group_keeps_its_count_on_the_private_read_only() {
+    use crate::phone_hub::notices;
+    let mut watched = Watched::hosting().await;
+    let phone = watched.phone("aa", PushPreference::All);
+    watched.hosts.state.phone_hub.notices = notices::Notices::new(watched.home.path(), true);
+    watched
+        .alerting()
+        .owner
+        .follow_rules(dure_phone_hub::alerts::AlertRules {
+            agent_messages: true,
+        });
+    let state = &watched.hosts.state;
+    let mut request = serde_json::json!({
+        "schemaVersion": 1, "text": "2 agents stopped. Studio is at its usage limit.",
+        "origin": {"server":"Build box","notice":"n.1","key":"agent-there","limitCount":2}
+    });
+    for count in [0, 1, 3, 65536] {
+        request["origin"]["limitCount"] = count.into();
+        assert!(
+            notices::dispatch(state, notices::NOTIFY, &request)
+                .await
+                .is_err()
+        );
+    }
+    request["origin"]["limitCount"] = 2.into();
+    let answer = notices::dispatch(state, notices::NOTIFY, &request)
+        .await
+        .unwrap();
+    let id = answer["notice"].as_str().unwrap();
+    assert!(id.starts_with("w."), "{answer}");
+    let private = state
+        .phone_hub
+        .notices
+        .store
+        .answer(id, &phone, std::time::Instant::now());
+    assert_eq!(private.limit_count, Some(2));
+    assert!(
+        matches!(private.status, dure_hub_protocol::notice::NoticeStatus::Found {
+        server: Some(server), key: Some(key), ..
+    } if server == "Build box" && key == "agent-there")
+    );
+    assert_eq!(
+        notices::dispatch(state, notices::NOTIFY, &request)
+            .await
+            .unwrap()["notice"],
+        id
+    );
+    let sent = once("relayed group", || async {
+        let sent = watched.pushes.take_events();
+        (!sent.is_empty()).then_some(sent)
+    })
+    .await;
+    assert_eq!(
+        sent,
+        [(
+            "aa".to_owned(),
+            serde_json::json!({
+                "kind": "message", "sessionId": "agent-there", "notice": id, "eventId": format!("notify:{id}")
+            })
+        )]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

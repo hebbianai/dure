@@ -1,4 +1,5 @@
 import {
+	DureAgentRuntimeChangeInProgress,
 	DureAgentRuntimeChangeRefusal,
 	type DureAgentRuntimeInspectResultV1,
 } from "@/lib/ipc/dureAgentRuntime";
@@ -60,13 +61,23 @@ export async function observeRuntimeConvergence<
 	return undefined;
 }
 
+/** The asks of one read that the backend's request deadline ends, as the
+ * agent's lock is held by the change still running, before the read gives up
+ * (#3702): `dure` asks as often. */
+const READ_DEADLINE_ASKS = 3;
+
+const isReadDeadline = (error: unknown) =>
+	error instanceof DureBackendRequestError &&
+	error.code === "backend_request_deadline_exceeded";
+
 /** What a change that `failure` left unconfirmed became, read as above, by
  * the classifier `dure` reads it with (#2662, #2877): its runtime once that
  * is the change's result. Otherwise it rejects: with the backend's refusal as
  * a DureAgentRuntimeChangeRefusal when the runtime is still where the change
- * was asked from, so nothing changed; with `failure` as it is when the change
- * may still finish, or the backend did not answer, as a request lost on its
- * way may still run. */
+ * was asked from, so nothing changed; as a DureAgentRuntimeChangeInProgress
+ * that is `under_way`, with its stage, when the backend still drives it, or
+ * `unconfirmed` when no read answered in time; with `failure` as it is
+ * otherwise, as a request lost on its way may still run. */
 export async function observeRuntimeChange(
 	client: Pick<DureAgentRuntimeObservationClient, "inspectChange">,
 	read: { agentId: string; routeAuthority: DureBackendRouteAuthorityV1 },
@@ -74,23 +85,43 @@ export async function observeRuntimeChange(
 	failure: unknown,
 	maxInspections: number,
 ) {
-	const last: { outcome: AgentRuntimeChangeOutcome } = { outcome: "unknown" };
+	const last: {
+		outcome: AgentRuntimeChangeOutcome;
+		stage?: string;
+		timedOut?: true;
+	} = { outcome: "unknown" };
+	const ask = async (asks: number): ReturnType<typeof client.inspectChange> => {
+		try {
+			return await client.inspectChange(
+				read.agentId,
+				read.routeAuthority,
+				change,
+			);
+		} catch (error) {
+			if (!isReadDeadline(error)) throw error;
+			if (asks < READ_DEADLINE_ASKS) return ask(asks + 1);
+			last.timedOut = true;
+			throw error;
+		}
+	};
 	const converged = await observeRuntimeConvergence(
 		{
 			inspect: async () => {
-				const answer = await client.inspectChange(
-					read.agentId,
-					read.routeAuthority,
-					change,
-				);
+				const answer = await ask(1);
 				last.outcome = answer.outcome;
+				last.stage =
+					answer.observed.state === "transitioning"
+						? answer.observed.stage
+						: undefined;
 				return answer.observed;
 			},
 		},
 		read.agentId,
 		{ maxInspections },
 	).catch(() => {
-		last.outcome = "unknown";
+		// A read that ran out of time leaves what an earlier one found: the
+		// change still running holds the agent's lock (#3702).
+		if (!last.timedOut) last.outcome = "unknown";
 		return undefined;
 	});
 	if (converged?.state === "stable" && last.outcome === "completed") {
@@ -102,6 +133,16 @@ export async function observeRuntimeChange(
 		failure.failure.kind === "operation"
 	) {
 		throw new DureAgentRuntimeChangeRefusal(failure);
+	}
+	if (failure instanceof DureBackendRequestError) {
+		if (last.outcome === "under_way")
+			throw new DureAgentRuntimeChangeInProgress(
+				failure,
+				"under_way",
+				last.stage,
+			);
+		if (last.timedOut)
+			throw new DureAgentRuntimeChangeInProgress(failure, "unconfirmed");
 	}
 	throw failure;
 }

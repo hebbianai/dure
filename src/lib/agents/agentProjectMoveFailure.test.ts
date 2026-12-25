@@ -159,6 +159,46 @@ describe("agentProjectMoveFailure", () => {
 		}
 	});
 
+	it("says a move the read after its error found still driven, or couldn't learn of in time, across the window bridge too (#2662)", () => {
+		const stop = {
+			code: "agent_runtime_stop_outcome_unknown",
+			outcome: "under_way",
+		};
+		const words = t("agents.projectMove.underWay", {
+			project: "Website",
+			pending: t("agents.changeUnderWay.waitsForStop"),
+		});
+		const unsure = {
+			code: "backend_request_deadline_exceeded",
+			outcome: "unconfirmed",
+		};
+		for (const [cause, message, underWay] of [
+			[stop, words, true],
+			[
+				unsure,
+				t("agents.projectMove.unconfirmed", { project: "Website" }),
+				false,
+			],
+		] as const) {
+			const crossed = new AgentSessionWindowCommandError(
+				"refused",
+				agentSessionWindowCommandRefusal(cause),
+			);
+			expect(crossed.outcome).toBe(cause.outcome);
+			for (const failure of [cause, crossed])
+				expect(agentProjectMoveFailure(failure, "plan", "Website")).toEqual({
+					message,
+					startOver: false,
+					...(underWay && { underWay: true }),
+				});
+		}
+		// An outcome the bridge doesn't know doesn't cross.
+		expect(
+			agentSessionWindowCommandRefusal({ ...stop, outcome: "finished" })
+				.outcome,
+		).toBeUndefined();
+	});
+
 	it("starts over after any step that wasn't submitted", () => {
 		expect(
 			agentProjectMoveFailure({
@@ -204,7 +244,7 @@ describe("agentProjectMoveFailure", () => {
 			false,
 		],
 		agent_project_move_provider_version_unavailable: [
-			"agents.projectMove.versionRequired",
+			"agents.projectMove.versionUnchecked",
 			false,
 		],
 		agent_project_move_source_unavailable: [
@@ -220,19 +260,26 @@ describe("agentProjectMoveFailure", () => {
 	it.each(Object.entries(CANNOT_MOVE))(
 		"says why the backend can't move it for %s (#2662)",
 		(code, [key, startOver]) => {
+			// Only the version is a limit no destination or retry changes (#3893).
+			const limit = code === "agent_project_move_provider_version_unsupported" && {
+				limit: true,
+			};
 			expect(agentProjectMoveFailure({ code }, "prepare")).toEqual({
 				message: t(key),
 				startOver,
+				...limit,
 			});
 			expect(t(key)).not.toBe(key);
 			// A reviewed plan keeps its plan unless a read found nothing changed.
 			expect(agentProjectMoveFailure({ code })).toEqual({
 				message: t(key),
 				startOver: false,
+				...limit,
 			});
 			expect(agentProjectMoveFailure({ code, submitted: false })).toEqual({
 				message: t(key),
 				startOver: true,
+				...limit,
 			});
 		},
 	);

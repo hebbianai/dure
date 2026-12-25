@@ -95,6 +95,7 @@ mod hub_run_record;
 mod installation_identity;
 mod interaction_wake;
 mod json_rpc_socket_client;
+mod launch_failures;
 mod limit_stop;
 mod listed_sign_ins;
 // Claude reads the error output of a hook.
@@ -4668,7 +4669,8 @@ async fn dispatch_authorized(
                 })?;
             boxed_operation(|| agent_dispatch_stop_apply::status(state, body)).await
         }
-        "agent_runtime.project_move.preview.v1"
+        "agent_runtime.project_move.availability.v1"
+        | "agent_runtime.project_move.preview.v1"
         | "agent_runtime.project_move.apply.v1"
         | "agent_runtime.transition"
         | "agent_runtime.repair_intent.inspect.v1"

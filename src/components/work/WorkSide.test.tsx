@@ -131,6 +131,7 @@ vi.mock("@/lib/agents/agentUpdateRun", () => ({
 
 vi.mock("@/components/agents/useAgentUpdate", () => ({
 	useOlderAgents: () => mocks.olderAgents,
+	useAgentRestart: () => ({}),
 }));
 
 vi.mock("@/components/agents/useAgentAccountSwitch", () => ({

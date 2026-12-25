@@ -1,5 +1,6 @@
 use super::rejected_failure;
 use dure_app::{WorkflowSessionLaunchFailureV1, WorkflowSessionLaunchRequestV1};
+use dure_provider_adapter::ManagedInput;
 use hmux_client::{
     MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION, ManagedCreateRequest, ManagedRehostRecipe,
     PresentationCheckpointPredecessor, ProviderConversationIdentitySeed, ProviderStateEnvironment,
@@ -7,16 +8,22 @@ use hmux_client::{
 
 pub(super) fn managed_launch_command(
     request: &WorkflowSessionLaunchRequestV1,
-    stdin_prefix: &[&str],
+    private: Option<ManagedInput>,
 ) -> Result<Vec<String>, WorkflowSessionLaunchFailureV1> {
-    let mut provider_command = Vec::with_capacity(1 + request.provider_arguments.len());
-    provider_command.extend(stdin_prefix.iter().copied().map(str::to_owned));
+    let mut arguments = request.provider_arguments.clone();
+    let prefix = private
+        .map(|input| input.prepare(&mut arguments))
+        .transpose()
+        .map_err(|error| rejected_failure(error.as_str()))?
+        .unwrap_or_default();
+    let mut provider_command = Vec::with_capacity(1 + arguments.len() + prefix.len());
+    provider_command.extend(prefix.iter().copied().map(str::to_owned));
     provider_command.push(request.provider_executable.clone());
-    provider_command.extend(request.provider_arguments.iter().cloned());
+    provider_command.extend(arguments);
     if let Some(prompt) = request
         .initial_prompt
         .as_ref()
-        .filter(|_| stdin_prefix.is_empty())
+        .filter(|_| private.is_none())
     {
         provider_command = dure_provider_adapter::native_provider_command_with_initial_prompt(
             &request.provider_id,
@@ -32,7 +39,7 @@ pub(super) fn managed_launch_command(
     let mut command = vec![
         "/bin/sh".into(),
         "-c".into(),
-        if stdin_prefix.is_empty() {
+        if private.is_none() {
             r#"set -e; /bin/sh -c "$1"; shift; "$@"; status=$?; exit "$status""#
         } else {
             r#"set -e; /bin/sh -c "$1" 3<&-; shift; exec "$@""#
@@ -85,18 +92,15 @@ pub(super) fn prepare(
     }
     let request = &request;
     let private = match request.initial_prompt.as_ref().and_then(|prompt| {
-        let prefix =
-            dure_provider_adapter::native_provider_stdin_prefix(request.provider_id.as_str())?;
-        Some((prefix, prompt))
+        Some((
+            ManagedInput::for_provider(request.provider_id.as_str())?,
+            prompt,
+        ))
     }) {
-        Some(input) => {
-            let runtime = runtime
-                .filter(|info| info.lists(hmux_runtime_contract::MANAGED_CREATE_CAPABILITY))
-                .ok_or_else(|| super::failure("workflow_runtime_probe_failed"))?;
-            runtime
-                .lists(hmux_runtime_contract::MANAGED_CREATE_PRIVATE_INPUT_CAPABILITY)
-                .then_some(input)
-        }
+        Some((input, prompt)) => input
+            .negotiate(|capability| runtime.is_some_and(|info| info.lists(capability)))
+            .map_err(|_| super::failure("workflow_runtime_probe_failed"))?
+            .map(|route| (route, prompt)),
         None => None,
     };
     let managed = ManagedCreateRequest::new(
@@ -106,7 +110,7 @@ pub(super) fn prepare(
         request.provider_id.as_str(),
         crate::provider_permission::to_hmux(request.permission_mode.clone()),
         &request.working_directory,
-        managed_launch_command(request, private.map_or(&[], |(prefix, _)| prefix))?,
+        managed_launch_command(request, private.map(|(route, _)| route))?,
         24,
         80,
     )

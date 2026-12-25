@@ -1,5 +1,7 @@
 use super::*;
 
+mod resume_wait;
+
 struct DeterministicCodexRecoveryRuntime {
     store: Arc<SqliteDomainStore>,
     attach_count: Arc<AtomicUsize>,
@@ -14,7 +16,17 @@ impl structured_provider_runtime::StructuredProviderRuntime for DeterministicCod
         Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
     }
 
+    /// Only automatic recovery's: a recover asks for `resume_existing`.
     fn attach_existing<'a>(
+        &'a self,
+        _selection: &'a AgentRuntimeSelectionV1,
+        _binding: &'a AgentInteractionBindingV1,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1>
+    {
+        Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
+    }
+
+    fn resume_existing<'a>(
         &'a self,
         _selection: &'a AgentRuntimeSelectionV1,
         binding: &'a AgentInteractionBindingV1,
@@ -440,11 +452,46 @@ pub(super) struct RelaunchingRuntime {
     /// Whether a relaunch fails with nothing started, as the Claude runtime
     /// reports a sign-in that is gone: the start then needs repair.
     start_needs_repair: AtomicBool,
-    /// Holds the next stop once it has stopped the provider, until it is let
-    /// go, after saying so on `stopping`: a test's way into the gap between
-    /// a stop and the start.
-    stop_gate: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
-    stopping: tokio::sync::Notify,
+    /// Whether a relaunch is refused once it wrote the conversation's new
+    /// binding, as Claude's runtime refuses a host attach that failed.
+    recovery_required: AtomicBool,
+    /// Reached once a stop has stopped the provider: a test's way into the
+    /// gap between a stop and the start.
+    stop_gate: StepGate,
+    /// Reached before a relaunch writes the conversation's new binding.
+    relaunch_gate: StepGate,
+}
+
+/// A step of the runtime that a test can hold.
+#[derive(Default)]
+struct StepGate {
+    held: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    reached: tokio::sync::Notify,
+}
+
+impl StepGate {
+    /// Holds the step's next run until the returned sender lets it go.
+    fn hold(&self) -> tokio::sync::oneshot::Sender<()> {
+        let (let_go, held) = tokio::sync::oneshot::channel();
+        *self.held.lock().unwrap() = Some(held);
+        let_go
+    }
+
+    /// Waits until the held step is reached.
+    async fn reached(&self) {
+        tokio::time::timeout(std::time::Duration::from_secs(10), self.reached.notified())
+            .await
+            .expect("the held step was never reached");
+    }
+
+    /// The step itself: waits here while a test holds it.
+    async fn pass(&self) {
+        let held = self.held.lock().unwrap().take();
+        if let Some(held) = held {
+            self.reached.notify_one();
+            let _ = held.await;
+        }
+    }
 }
 
 impl RelaunchingRuntime {
@@ -460,6 +507,7 @@ impl RelaunchingRuntime {
         structured_provider_runtime::StructuredProviderRuntimeErrorV1,
     > {
         let attempt = self.relaunch_attempts.fetch_add(1, Ordering::SeqCst) + 1;
+        self.relaunch_gate.pass().await;
         if self.start_needs_repair.load(Ordering::SeqCst) {
             return Err(
                 structured_provider_runtime::StructuredProviderRuntimeErrorV1::new(
@@ -503,6 +551,15 @@ impl RelaunchingRuntime {
             .map_err(|_| CountingStructuredRuntime::unavailable())?;
         if signed_out {
             return Err(login_refused());
+        }
+        if self.recovery_required.load(Ordering::SeqCst) {
+            return Err(
+                structured_provider_runtime::StructuredProviderRuntimeErrorV1::new(
+                    structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::ExplicitRecoveryRequired,
+                    "relaunching_runtime_host_attach_failed",
+                )
+                .with_detail(Some("host attach failed".into())),
+            );
         }
         if attempt <= self.failed_launches.load(Ordering::SeqCst) {
             return Err(crate::managed_structured_runtime::launch_failed()
@@ -619,11 +676,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for RelaunchingRunti
             self.registry
                 .retire(&binding.interaction_session_id, &binding.runtime)
                 .map_err(|_| CountingStructuredRuntime::unavailable())?;
-            let gate = self.stop_gate.lock().unwrap().take();
-            if let Some(gate) = gate {
-                self.stopping.notify_one();
-                let _ = gate.await;
-            }
+            self.stop_gate.pass().await;
             Ok(())
         })
     }
@@ -713,8 +766,9 @@ fn use_relaunching_runtime(
         refuse_next_stop: AtomicBool::new(false),
         fail_next_stop: AtomicBool::new(false),
         start_needs_repair: AtomicBool::new(false),
-        stop_gate: std::sync::Mutex::new(None),
-        stopping: tokio::sync::Notify::new(),
+        recovery_required: AtomicBool::new(false),
+        stop_gate: StepGate::default(),
+        relaunch_gate: StepGate::default(),
     });
     let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
     runtimes
@@ -1353,18 +1407,12 @@ async fn a_move_cut_off_by_the_backends_end_reads_as_stopped_in_the_next() {
 async fn a_message_in_the_middle_of_a_move_is_delivered_once_after_it() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
     session_started(&state, &binding).await;
-    let (let_go, gate) = tokio::sync::oneshot::channel();
-    *runtime.stop_gate.lock().unwrap() = Some(gate);
+    let let_go = runtime.stop_gate.hold();
     let moving = tokio::spawn({
         let (state, runtime, binding) = (Arc::clone(&state), Arc::clone(&runtime), binding.clone());
         async move { crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &binding).await }
     });
-    tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        runtime.stopping.notified(),
-    )
-    .await
-    .expect("the move never stopped the Chat");
+    runtime.stop_gate.reached().await;
     queue_input(&state, &binding, "the message in the gap").await;
     let_go.send(()).unwrap();
     assert_eq!(moving.await.unwrap(), Ok(true));
@@ -1566,8 +1614,13 @@ async fn a_turn_whose_provider_ended_is_cut_off_and_relaunched_without_a_message
 async fn a_message_queued_after_a_cut_turn_runs_in_place_of_its_notice() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
 
+    // The cut turn alone asks for the relaunch. It is held so that the message
+    // is queued before it, on the runtime the relaunch replaces.
+    let let_go = runtime.relaunch_gate.hold();
     provider_ends(&state, &binding, true).await;
+    runtime.relaunch_gate.reached().await;
     queue_input(&state, &binding, "go on with the tests").await;
+    let_go.send(()).unwrap();
 
     eventually(async || !runtime.commands.inputs.lock().unwrap().is_empty())
         .await

@@ -5,7 +5,11 @@ import {
 import {
 	type AgentRuntimeRepairCause,
 	agentRuntimeFailureCause,
+	accountOf,
+	agentRuntimeFailureCheck,
 } from "@/lib/agents/agentRuntimeRepair";
+import { agentDisplayName } from "@/lib/agents/agentDisplayName";
+import type { HmuxStateInput } from "@/lib/agents/agentStateModel";
 import {
 	hmuxManagedGeneration,
 	sameHmuxManagedGeneration,
@@ -77,7 +81,16 @@ export type AgentUpdateRowState =
 	| { kind: "refused"; message: string }
 	/** Not running: stopped without starting on the new build, or found so.
 	 * The run stops at it. */
-	| { kind: "start_failed"; cause: AgentUpdateStopCause }
+	| {
+			kind: "start_failed";
+			cause: AgentUpdateStopCause;
+			/** The check of the account's folder behind a `sign_in` cause,
+			 * when the app words it (agentRuntimeFailureCheck), and the account
+			 * whose login failed it: its credential reference, `null` for the
+			 * provider's own login. */
+			check?: string;
+			account?: string | null;
+	  }
 	/** The answer to its restart was lost or unclear, and the backend can't
 	 * say yet whether it restarted. The run waits at it and looks again;
 	 * `sourceRevision` is the runtime it was asked to leave. */
@@ -122,6 +135,10 @@ export interface AgentUpdateCandidate {
 	/** One-shot override requested by the person to restart an agent whose
 	 * foreground turn ended and only background work remains. */
 	stopBackgroundWork?: boolean;
+	/** The person restarts this agent by itself, a Chat too, on whatever
+	 * release its backend runs. It is no update: Update agents doesn't list
+	 * or count it, and the run lets go of it once its restart is answered. */
+	restart?: true;
 }
 
 /** One agent's session, as its backend is asked about it, with the Host
@@ -222,11 +239,34 @@ export function olderAgent(
 	return {
 		agentId: agent.id,
 		sessionId: owner.ask.sessionId,
-		name: agent.name.trim() || agent.id,
+		name: agentDisplayName(agent).trim() || agent.id,
 		profileId: owner.profileId,
 		...(owner.hostId === undefined ? {} : { hostId: owner.hostId }),
 		fromVersion: read.build.release,
 		toVersion,
+	};
+}
+
+/** `agent`'s own restart, a terminal or a Chat, while a restart reaches the
+ * backend that owns it (`releases`, by backend profile). None while a change
+ * the person queued restarts the agent anyway. */
+export function agentRestart(
+	agent: Agent,
+	project: AgentRuntimeProjectionProjectV1 | undefined,
+	releases: Readonly<Record<string, string>>,
+): AgentUpdateCandidate | undefined {
+	const profileId = agentRuntimeTransitionRoute(agent, project)?.backendProfileId;
+	const release = profileId === undefined ? undefined : releases[profileId];
+	if (profileId === undefined || release === undefined || queuedChange(agent))
+		return undefined;
+	return {
+		agentId: agent.id,
+		sessionId: agent.sessionId,
+		name: agentDisplayName(agent).trim() || agent.id,
+		profileId,
+		fromVersion: release,
+		toVersion: release,
+		restart: true,
 	};
 }
 
@@ -368,7 +408,13 @@ export function queuedChange(
  * reads it. Only the backend decides; an unobserved agent reads as ready and
  * its refusal corrects it. */
 export function restingState(
-	runtime: HmuxAgentRuntimeState | undefined,
+	runtime:
+		| (Pick<
+				HmuxStateInput,
+				"lifecycle" | "activity" | "attention" | "backgroundWork"
+		  > &
+				Pick<HmuxAgentRuntimeState, "scheduledOnly">)
+		| undefined,
 	agent?: Pick<Agent, "pendingCredentialSwitch" | "pendingChatHandover">,
 ): AgentUpdateRowState {
 	const queued = queuedChange(agent);
@@ -479,11 +525,17 @@ export function afterRestart(
 				: { kind: "updated" };
 		case "dormant":
 			return { kind: "start_failed", cause: null };
-		case "repair_required":
+		case "repair_required": {
+			const check = agentRuntimeFailureCheck(observed);
 			return {
 				kind: "start_failed",
 				cause: agentRuntimeFailureCause(observed.failureKind),
+				...(check && {
+					check,
+					account: accountOf(observed.targetExecutionProfile),
+				}),
 			};
+		}
 		case "transitioning":
 			return { kind: "checking", sourceRevision, message };
 		default:

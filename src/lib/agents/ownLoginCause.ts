@@ -65,19 +65,25 @@ const PENDING: ReadonlyMap<string, string> = new Map([
 	["credential_directory_untrusted", "agents.accountPending.folderUntrusted"],
 ]);
 
-/** What a change the backend already admitted waits on, when it refused the
- * login the change starts on, `code`, as one that can't be used and names a
- * check this app words as `pendingCheck`: the sentence on its fix. Undefined
- * otherwise, which reads as before (#2662). */
-export function pendingLoginWords(
-	code: unknown,
-	pendingCheck: unknown,
-): string | undefined {
-	const words =
-		ownLoginFailure(code) === "managed_provider_credential_unavailable"
-			? PENDING.get(preparationCheck(pendingCheck) ?? "")
+/** The words after "…is under way." (#2662): the fix of a login check the
+ * backend names, else for a change still driven, the old session's stop,
+ * which alone promises an end, or Dure's own next try. */
+export function underWayWords(cause: {
+	readonly code?: unknown;
+	readonly outcome?: unknown;
+	readonly details?: { readonly pendingCheck?: unknown };
+}): string | undefined {
+	const login =
+		ownLoginFailure(cause.code) === "managed_provider_credential_unavailable"
+			? PENDING.get(preparationCheck(cause.details?.pendingCheck) ?? "")
 			: undefined;
-	return words && t(words);
+	if (login) return t(login);
+	if (cause.outcome !== "under_way") return undefined;
+	return t(
+		cause.code === "agent_runtime_stop_outcome_unknown"
+			? "agents.changeUnderWay.waitsForStop"
+			: "agents.changeUnderWay.keepsTrying",
+	);
 }
 
 /** The words for `failure`, the failed check `check` of the account's folder
@@ -107,6 +113,97 @@ function wordedCheck(failure: string, check: unknown): string | undefined {
 export function accountCheckWords(check: unknown): string | undefined {
 	const words = CHECKS.get(preparationCheck(check) ?? "");
 	return words && t(words);
+}
+
+/** What fixes each check of a parked change's login, ending in the step
+ * that is next: switching again for an account switch, and resuming it
+ * otherwise; for a sign-in file that can't be trusted, switching to the
+ * account added again (#2662). */
+const PARKED: Readonly<
+	Record<"switch" | "resume", ReadonlyMap<string, string>>
+> = {
+	switch: new Map([
+		["credential_overlay_wrong_type", "agents.parkedCheck.switch.ownEntries"],
+		["credential_overlay_wrong_target", "agents.parkedCheck.switch.ownEntries"],
+		["credential_overlay_io", "agents.parkedCheck.switch.inspect"],
+		[
+			"credential_overlay_source_untrusted",
+			"agents.parkedCheck.switch.sourceUntrusted",
+		],
+		[
+			"credential_overlay_home_unreadable",
+			"agents.parkedCheck.switch.homeUnreadable",
+		],
+		["credential_overlay_unwritable", "agents.parkedCheck.switch.unwritable"],
+		[
+			"provider_account_login_exposed",
+			"agents.parkedCheck.switch.loginExposed",
+		],
+		[
+			"provider_account_login_untrusted",
+			"agents.parkedCheck.switch.signInFile",
+		],
+		[
+			"provider_account_login_unreadable",
+			"agents.parkedCheck.switch.loginUnreadable",
+		],
+		["credential_file_untrusted", "agents.parkedCheck.switch.signInFile"],
+		[
+			"credential_directory_untrusted",
+			"agents.parkedCheck.switch.folderUntrusted",
+		],
+	]),
+	resume: new Map([
+		["credential_overlay_wrong_type", "agents.parkedCheck.resume.ownEntries"],
+		["credential_overlay_wrong_target", "agents.parkedCheck.resume.ownEntries"],
+		["credential_overlay_io", "agents.parkedCheck.resume.inspect"],
+		[
+			"credential_overlay_source_untrusted",
+			"agents.parkedCheck.resume.sourceUntrusted",
+		],
+		[
+			"credential_overlay_home_unreadable",
+			"agents.parkedCheck.resume.homeUnreadable",
+		],
+		["credential_overlay_unwritable", "agents.parkedCheck.resume.unwritable"],
+		[
+			"provider_account_login_exposed",
+			"agents.parkedCheck.resume.loginExposed",
+		],
+		[
+			"provider_account_login_untrusted",
+			"agents.parkedCheck.resume.signInFile",
+		],
+		[
+			"provider_account_login_unreadable",
+			"agents.parkedCheck.resume.loginUnreadable",
+		],
+		["credential_file_untrusted", "agents.parkedCheck.resume.signInFile"],
+		[
+			"credential_directory_untrusted",
+			"agents.parkedCheck.resume.folderUntrusted",
+		],
+	]),
+};
+
+/** Why a parked change's login can't be used, when it failed a check of
+ * its account's folder that this app words: the account, when named, what
+ * the check means and what fixes it, then `next`, the step that is next;
+ * without one, trying again (#2662). */
+export function parkedCheckWords(
+	check: unknown,
+	{ account, next }: { account?: string | null; next?: "switch" | "resume" },
+): string | undefined {
+	const words = (next ? PARKED[next] : CHECKS).get(
+		preparationCheck(check) ?? "",
+	);
+	if (!words) return undefined;
+	return account
+		? t("agents.chat.runtimeRepair.checkCauseNamed", {
+				account,
+				check: t(words),
+			})
+		: t("agents.chat.runtimeRepair.checkCause", { check: t(words) });
 }
 
 /** Why a stop kept the session, when it was the session's own login: the

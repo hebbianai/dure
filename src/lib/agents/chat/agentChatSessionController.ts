@@ -4,6 +4,7 @@ import type { AgentInputDelivery } from "../../../../cli/lib/contracts/agent-inp
 import { AgentChatSubmissionController } from "./agentChatSubmissionController";
 import {
 	type AgentChatSessionPort,
+	type RuntimeWaitSource,
 	recoverConversationRuntime,
 	resumeExitedProvider,
 	runtimeUnavailable,
@@ -371,8 +372,8 @@ export class AgentChatSessionController {
 		return this.submissions.deliverFromSender(input);
 	}
 
-	resumeProvider(): Promise<void> {
-		return resumeExitedProvider(this.port);
+	resumeProvider(wait?: RuntimeWaitSource): Promise<void> {
+		return resumeExitedProvider(this.port, wait);
 	}
 
 	async queueMessage(input: string): Promise<void> {

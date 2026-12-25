@@ -1,4 +1,5 @@
 import { dureCommandLine } from "../dure-command-line.mjs";
+import { preparationCheck } from "./agent-login-failures.mjs";
 import { isDureDomainIdV1 } from "./protocol-identity.mjs";
 import { record } from "./wire-validation.mjs";
 
@@ -166,6 +167,16 @@ export function agentRuntimeTargetFailure(value) {
   const failure = agentRuntimeRepairTarget(value) ? value.targetFailure : undefined;
   return record(failure) && typeof failure.kind === "string"
     ? `${failure.kind}${typeof failure.providerCode === "string" ? ` (${failure.providerCode})` : ""}`
+    : undefined;
+}
+
+/** The check of the account's folder a parked change's new login failed,
+ * when the backend names one (#3845) and this client words it; undefined for
+ * any other observation, which reads as before (#2662). */
+export function agentRuntimeTargetCheck(value) {
+  const failure = agentRuntimeRepairTarget(value) ? value.targetFailure : undefined;
+  return record(failure) && failure.kind === "credential_unavailable"
+    ? preparationCheck(failure.check)
     : undefined;
 }
 

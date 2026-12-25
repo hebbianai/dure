@@ -8,8 +8,10 @@ import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { remoteCloudSession } from "./contracts/remote-cloud.mjs";
 import { claudeCloudSession } from "./contracts/claude-cloud.mjs";
 import { record } from "./contracts/wire-validation.mjs";
+import { dureCommandLine } from "./dure-command-line.mjs";
 import { resolveRunAgent } from "./run-agent-selection.mjs";
 import { formatRunCandidates } from "./run-candidates.mjs";
+import { unfinishedLaunch } from "./run-children.mjs";
 import { idFits, shortIds } from "./short-id.mjs";
 
 export const TRANSCRIPT_HELP = `dure transcript — copy-ready canonical conversation transcript
@@ -46,7 +48,14 @@ function invalid(message) {
   throw error;
 }
 
-function inspectBinding(result, agentId, expectedInteractionSessionId) {
+/** Why a Run has no conversation when its launch has not succeeded, or nothing. */
+function unlaunchedNote(run, backendId) {
+  if (!run || !unfinishedLaunch(run)) return "";
+  return ` Its launch has not succeeded (${run.launchState}): see why with ` +
+    `${dureCommandLine(["runs", "show", run.agentId, "--backend", backendId])}.`;
+}
+
+function inspectBinding(result, agentId, expectedInteractionSessionId, missingNote) {
   const binding = record(result) && record(result.binding) ? result.binding : null;
   if (
     !binding ||
@@ -59,7 +68,7 @@ function inspectBinding(result, agentId, expectedInteractionSessionId) {
     invalid(
       binding
         ? "The Agent conversation identity no longer matches this request."
-        : "This Agent has no structured conversation transcript.",
+        : `This Agent has no structured conversation transcript.${missingNote}`,
     );
   }
   return binding;
@@ -107,8 +116,9 @@ export function listedTranscriptAgent(registry, query, { workspaceId, backendId,
   return { agent: matches[0] };
 }
 
-/** The Agent a selector names on the backend, by the same rules as dure runs. */
-async function selectedAgentId({ selector, registry, workspaceId, backend, requestBackend, short }) {
+/** The Agent a selector names on the backend, by the same rules as dure runs,
+ * with its Run record if it has one. */
+async function selectedAgent({ selector, registry, workspaceId, backend, requestBackend, short }) {
   const resolved = await resolveRunAgent({
     selector,
     registry,
@@ -126,7 +136,7 @@ async function selectedAgentId({ selector, registry, workspaceId, backend, reque
       { code },
     );
   }
-  return (resolved.run ?? resolved.agent).agentId;
+  return { agentId: (resolved.run ?? resolved.agent).agentId, run: resolved.run };
 }
 
 /** The transcript of the Agent `agentId` names exactly, or else of the one
@@ -165,16 +175,16 @@ export async function collectBackendAgentTranscript({
     maxResponseBytes: MAX_RESPONSE_BYTES,
     signal,
   };
-  const exactAgentId =
-    agentId ??
-    (await selectedAgentId({
-      selector,
-      registry,
-      workspaceId,
-      backend: { ...backend, transportOptions },
-      requestBackend,
-      short,
-    }));
+  const { agentId: exactAgentId, run } = agentId !== undefined
+    ? { agentId }
+    : await selectedAgent({
+        selector,
+        registry,
+        workspaceId,
+        backend: { ...backend, transportOptions },
+        requestBackend,
+        short,
+      });
   const inspected = await requestBackend(
     profile,
     {
@@ -188,6 +198,7 @@ export async function collectBackendAgentTranscript({
     inspected.result,
     exactAgentId,
     expectedInteractionSessionId,
+    unlaunchedNote(run, profile.id),
   );
 
   let cloud;

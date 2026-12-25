@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { collectAgentRuntimeCommand, inspectRuntimeIntent, KEEP_CURRENT_LOGIN_CAPABILITY, readAgentRuntimeChangeOutcome,
-  stopUnconfirmedMessage } from "./agent-runtime-command.mjs";
+  underWayMessage } from "./agent-runtime-command.mjs";
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { scheduledUntold } from "./background-work-summary.mjs";
@@ -15,18 +15,19 @@ import { namedMessage, runCommandLine, sentence, withAgentId } from "./run-refer
 import { conversationHolderSteps, runRecoverySteps } from "./run-recovery.mjs";
 import { serversStaying, serversStayingLine } from "./servers-staying.mjs";
 import { agentExecutionProfile, agentRuntimeRepairTarget, agentRuntimeRestartableClosedSource, agentRuntimeSelectionChange,
-  agentRuntimeSourceUnavailableReason, sameAgentExecutionProfile } from "./contracts/agent-runtime.mjs";
+  agentRuntimeSourceUnavailableReason, agentRuntimeTargetCheck, agentRuntimeTargetFailure,
+  sameAgentExecutionProfile } from "./contracts/agent-runtime.mjs";
 import { accountsToShare, SHARE_CONVERSATIONS_FLAG, sharingLines, sharingParked, sharingUnsupported,
   staysBehindLines } from "./account-conversation-sharing.mjs";
 import { isSharingRefusal, SHARING_NOT_AGREED } from "./contracts/conversation-sharing-refusal.mjs";
 import { CONVERSATION_WRITER_REASONS } from "./contracts/conversation-writer-reasons.mjs";
 import { agentRunningConversation } from "./conversation-holders.mjs";
-import { ownLoginFailure, PREPARATION_CHECK_WORDS, preparationCheck } from "./contracts/agent-login-failures.mjs";
+import { ownLoginFailure, preparationCheck } from "./contracts/agent-login-failures.mjs";
 import { accountFolderSentence } from "./contracts/account-preparation-check.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { callerIsSource } from "./run-agent-selection.mjs";
-import { WAIT_AGAIN, isSourceBusyRefusal, isSourceRetained, ownLoginComesBack, refusalLabel,
-  ownLoginPending, retryWhileSourceBusy,
+import { WAIT_AGAIN, isSourceBusyRefusal, isSourceRetained, keptSourceSteps, ownLoginComesBack, refusalLabel,
+  ownLoginPending, parkedCheckWords, retryWhileSourceBusy, targetCheckWords,
   withSourceBusyGuidance } from "./runtime-source-busy.mjs";
 
 /** What a local backend answers while an update replaces it: nothing, a
@@ -325,16 +326,20 @@ export async function collectRunAccountSwitch({
   // A target that did not start parks the switch for repair: its source is
   // stopped and nothing runs until resume restarts the Agent as it was.
   const parked = (error) => {
-    const reason = error.targetFailure ? ` (${error.targetFailure})` : "";
+    // What to fix in the new account's folder, when the backend names the
+    // check its login failed (#3845) and this client words it (#2662). Its
+    // words take the codes' place, which stay in --json.
+    const fix = error.targetCheck ? `${parkedCheckWords(error.targetCheck, accountLabel ?? account)} ` : "";
+    const reason = error.targetFailure && !fix ? ` (${error.targetFailure})` : "";
     return { ...applied, ok: false, state: "exited", execution: "failed",
       error: { ...error, message: (sharingParked(error.targetFailure)
         ? `The old session stopped, but the accounts could not share the conversation${reason}, so nothing is running now. `
-        : `The provider did not start on the new account${reason}, so nothing is running now. `) +
+        : `The provider didn't start on the new account${reason}, so nothing is running now. ${fix}`) +
         "Resume restarts this Agent on its previous account with the same conversation; switch again once it runs." },
       continuation: { ...applied.continuation, resume: resumeCommand(run.agentId, backend) } };
   };
   if (report.error?.remoteCode === "agent_runtime_repair_required") return parked(report.error);
-  const stopUnconfirmed = stopUnconfirmedMessage(report.error, "switch");
+  const stopUnconfirmed = underWayMessage(report.error, "switch");
   if (stopUnconfirmed) {
     return { ...applied, ok: false, state: "waiting", execution: "admitted",
       error: { ...report.error, message: stopUnconfirmed } };
@@ -362,7 +367,8 @@ export async function collectRunAccountSwitch({
     // what fixes it, which comes before admission as those entries do (#2662).
     const check = failure === "managed_provider_credential_unavailable" && preparationCheck(report.error.reasonCheck);
     const folderRefusal = folder ? `${login}. ${folder} Nothing was stopped or switched.`
-      : check ? `${login}: ${PREPARATION_CHECK_WORDS[check]} Nothing was stopped or switched.` : undefined;
+      : check ? `${targetCheckWords(`The login of ${accountLabel ?? account}`, check)} Nothing was stopped or switched.`
+      : undefined;
     if (outcome === "not_changed") {
       return refused(folderRefusal || (login ? `${login}, so nothing was stopped or switched.`
         : `${sentence(report.error.message)} Nothing was stopped or switched.`));
@@ -377,7 +383,19 @@ export async function collectRunAccountSwitch({
         message: pending ? `The switch to ${accountLabel ?? account} is under way. It finishes once ${pending}`
           : `${login} yet. The switch is under way: Dure finishes it on its own once that is resolved.` } };
     }
-    if (outcome === "repair_required") return parked(report.error);
+    // A lost answer read back as parked: the runtime names why, for this
+    // switch's own target only.
+    if (outcome === "repair_required") {
+      const targetFailure = agentRuntimeTargetFailure(observed);
+      const targetCheck = observed?.targetExecutionProfile?.reference_id === account
+        ? agentRuntimeTargetCheck(observed) : undefined;
+      return parked({ ...report.error, ...(targetFailure && { targetFailure }), ...(targetCheck && { targetCheck }) });
+    }
+    // Still driven for no login of its own: it isn't unconfirmed (#2662).
+    const underWay = !folderRefusal && underWayMessage(report.error, "switch", outcome);
+    if (underWay) {
+      return { ...applied, ok: false, state: "waiting", execution: "admitted", error: { ...report.error, message: underWay } };
+    }
     if (outcome !== "completed") {
       return folderRefusal ? refused(folderRefusal)
         : { ...applied, ok: false, state: "unconfirmed", execution: "unconfirmed", error: report.error };
@@ -505,7 +523,7 @@ const NEXT_STEPS = {
   refused: (report, reference, account) => report.waited?.backendUnanswered
     ? [`Once Dure's backend answers: ${switchCommandLine(reference, account, ...sharingFlag(report), "--when-idle")}`]
     : triesAgainAtOnce(report.error)
-      ? [`Try again: ${switchCommandLine(reference, account, ...sharingFlag(report))}`]
+      ? keptSourceSteps(report.error, switchCommandLine(reference, account, ...sharingFlag(report)))
       : [`Retry once the session is idle: ${switchCommandLine(reference, account, ...sharingFlag(report))}`,
         `Or wait and switch as soon as it is idle: ${switchCommandLine(reference, account, ...sharingFlag(report),
           "--when-idle")}`],

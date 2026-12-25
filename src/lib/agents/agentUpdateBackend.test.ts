@@ -70,6 +70,7 @@ const parked = (failureKind: string) =>
 		operationId: "operation-1",
 		failureKind,
 		providerCode: "exit_1",
+		targetExecutionProfile: { kind: "provider_default" },
 	});
 const busy = (reasonCode: string) =>
 	new DureAgentRuntimeSourceActiveError(
@@ -412,6 +413,8 @@ describe("Start again", () => {
 			operationId: "operation-1",
 			failureKind: "launch_failed",
 			providerCode: "exit_1",
+			// On the provider's own login (#2662).
+			account: null,
 			routeAuthority,
 		});
 	});
@@ -501,8 +504,11 @@ describe("a message to an agent", () => {
 					id: AGENT,
 					sessionId: "session-1",
 					interactionProfile: {
+						schemaVersion: 1,
 						kind: "structured_protocol",
-					} as never,
+						backendProfileId: "local",
+						interactionSessionId: "interaction-1",
+					},
 				}),
 			],
 		});
@@ -520,5 +526,102 @@ describe("a message to an agent", () => {
 		});
 		setAsk("agent-2", null);
 		expect(asks()).toEqual({});
+	});
+});
+
+describe("a Chat's restart", () => {
+	const chat = (providerConversationRef: string | null) =>
+		observed({
+			state: "stable",
+			selectionRevision: 4,
+			interactionProfile: "structured_protocol",
+			providerConversationRef,
+		});
+
+	it("sends the same guarded request when the person asks, and never for an update", async () => {
+		mocks.inspect.mockResolvedValue(chat("thread-1"));
+		mocks.hibernate.mockResolvedValueOnce(stable(5, "structured_protocol"));
+		await expect(update(candidate)).resolves.toEqual({
+			kind: "refused",
+			message: t("agents.update.cannotRestart"),
+		});
+		expect(mocks.hibernate).not.toHaveBeenCalled();
+
+		await expect(update({ ...candidate, restart: true })).resolves.toEqual({
+			kind: "updated",
+		});
+		expect(mocks.hibernate).toHaveBeenCalledExactlyOnceWith({
+			agentId: AGENT,
+			expectedSourceRevision: 4,
+			routeAuthority,
+			wakeAfterStop: true,
+			scheduledWorkHolds: false,
+		});
+	});
+
+	it("says why a Chat without a message, or in the cloud, isn't restarted", async () => {
+		mocks.inspect.mockResolvedValueOnce(chat(null));
+		await expect(update({ ...candidate, restart: true })).resolves.toEqual({
+			kind: "refused",
+			message: t("agents.restart.noConversation"),
+		});
+		expect(mocks.hibernate).not.toHaveBeenCalled();
+
+		mocks.inspect.mockResolvedValue(chat("thread-1"));
+		mocks.hibernate.mockRejectedValueOnce(
+			new DureBackendRequestError("cloud_runtime_unsupported", "cloud", {
+				kind: "operation",
+				disposition: "terminal",
+			}),
+		);
+		await expect(update({ ...candidate, restart: true })).resolves.toEqual({
+			kind: "refused",
+			message: t("agents.restart.cloud"),
+		});
+	});
+});
+
+describe("what a Chat's restart waits for", () => {
+	it("reads the Chat from its backend's reading, and wakes when that moves", () => {
+		const reading = (activity: "working" | "waiting") => ({
+			local: {
+				[AGENT]: {
+					agentId: AGENT,
+					interactionSessionId: "interaction-1",
+					lifecycle: "running" as const,
+					activity,
+					attention: "none" as const,
+					timelineEpoch: "1",
+					turnCompletedSequence: "3",
+				},
+			},
+		});
+		useStore.setState({
+			agents: [
+				managedAgentFixture({
+					id: AGENT,
+					sessionId: "session-1",
+					interactionProfile: {
+						schemaVersion: 1,
+						kind: "structured_protocol",
+						backendProfileId: "local",
+						interactionSessionId: "interaction-1",
+					},
+				}),
+			],
+			structuredAgentRuntimeTiers: reading("working"),
+		});
+		const { host } = agentUpdateBackend;
+		const busy = host(AGENT);
+		expect(busy.resting).toMatchObject({ reason: "agent_working" });
+
+		const wake = vi.fn();
+		const stop = agentUpdateBackend.watchHosts(wake);
+		useStore.setState({ structuredAgentRuntimeTiers: reading("waiting") });
+		stop();
+		expect(wake).toHaveBeenCalledOnce();
+		expect(host(AGENT).resting).toEqual({ kind: "ready", scheduled: false });
+		expect(host(AGENT).revision).not.toBe(busy.revision);
+		useStore.setState({ structuredAgentRuntimeTiers: {} });
 	});
 });

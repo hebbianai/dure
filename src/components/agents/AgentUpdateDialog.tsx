@@ -20,6 +20,7 @@ import {
 	DialogHeader,
 	DialogTitle,
 } from "@/components/ui/dialog";
+import { needsAnotherAccount } from "@/lib/agents/agentRuntimeRepair";
 import {
 	waitsForBackgroundWork,
 	waitsForBackgroundWorkOrAsked,
@@ -62,9 +63,12 @@ function AgentUpdateListRow({
 	canStopBackground: boolean;
 }) {
 	const failed = row.state.kind === "start_failed";
-	// Dure can't restart it at all: Start again would do nothing.
+	// Dure can't restart it at all, or its sign-in file stops every start:
+	// Start again would do nothing.
 	const startable =
-		row.state.kind === "start_failed" && row.state.cause !== "cannot_restart";
+		row.state.kind === "start_failed" &&
+		row.state.cause !== "cannot_restart" &&
+		!needsAnotherAccount(row.state.check);
 	// Its scheduled tasks hold it: the person may restart it now, as a click
 	// on Update agents does, and carry them over.
 	const scheduled =

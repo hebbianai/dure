@@ -9,12 +9,12 @@ import {
 import { collectManagedRehostPublication } from "./managed-rehost-publication.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { collectAgentRuntimeCommand, readAgentRuntimeChangeOutcome, restartRefusedBeforeStop, stopUnconfirmedMessage,
+import { collectAgentRuntimeCommand, readAgentRuntimeChangeOutcome, restartRefusedBeforeStop, keepsTryingMessage, underWayMessage,
   wakeAgentRuntime } from "./agent-runtime-command.mjs";
-import { agentRuntimeRestartChange, agentRuntimeTargetFailure } from "./contracts/agent-runtime.mjs";
+import { agentRuntimeRestartChange, agentRuntimeTargetCheck, agentRuntimeTargetFailure } from "./contracts/agent-runtime.mjs";
 import { recoverAgentConversation } from "./agent-conversation-recover.mjs";
 import { ManagedRuntimeRecoveryIncompleteError } from "./managed-runtime-recovery.mjs";
-import { isSourceBusyRefusal, resumeLoginSteps } from "./runtime-source-busy.mjs";
+import { isSourceBusyRefusal, parkedCheckWords, resumeLoginSteps } from "./runtime-source-busy.mjs";
 import { CONVERSATION_WRITER_REASONS } from "./contracts/conversation-writer-reasons.mjs";
 import { runningConversationHolder, sessionHolder } from "./conversation-holders.mjs";
 import { conversationHolderSteps, waitingRestartSteps } from "./run-recovery.mjs";
@@ -160,10 +160,14 @@ async function parkedRestart(prepared, error, {
     return { ...prepared, ok: false, state: "refused", backendExecution: "refused", publication: "unchanged",
       ...(writer ? { writer } : {}), ...(heldBy ? { heldBy } : {}), error: { ...error, message } };
   }
-  const reason = error.targetFailure ? ` (${error.targetFailure})` : "";
+  // A check of the account's folder that its login failed is fixed there,
+  // not reported, and its words take the codes' place (#2662).
+  const fix = error.targetCheck && parkedCheckWords(error.targetCheck);
+  const reason = error.targetFailure && !fix ? ` (${error.targetFailure})` : "";
   return { ...prepared, ok: false, state: "failed", backendExecution: "failed", publication: "unchanged",
-    error: { ...error, message: `The restart did not start the provider${reason}, so nothing is ` +
-      "running now. dure runs resume tries again; if it fails the same way, report it with dure feedback." } };
+    error: { ...error, message: `The restart didn't start the provider${reason}, so nothing is running now. ` +
+      (fix ? `${fix} Then run dure runs resume again.`
+        : "dure runs resume tries again; if it fails the same way, report it with dure feedback.") } };
 }
 
 /** A restart the backend admitted and keeps trying by itself, though it could
@@ -199,7 +203,7 @@ async function restartBetweenTurns({ prepared, backend, requestBackend, command,
   if (report.error?.remoteCode === "agent_runtime_repair_required") {
     return parkedRestart(after, report.error, { backend, requestBackend, command, run, conversationId });
   }
-  const stopUnconfirmed = stopUnconfirmedMessage(report.error, "restart");
+  const stopUnconfirmed = underWayMessage(report.error, "restart");
   if (stopUnconfirmed) return waitingRestart(after, report.error, stopUnconfirmed);
   // Any other failure leaves open whether the backend goes on with the
   // restart: the Agent's runtime tells.
@@ -207,12 +211,12 @@ async function restartBetweenTurns({ prepared, backend, requestBackend, command,
     const { outcome, observed } = await readAgentRuntimeChangeOutcome(report.error, { agentId: prepared.agentId,
       backend, requestBackend, ...agentRuntimeRestartChange(prepared.observation.receipt) });
     if (outcome === "under_way") {
-      return waitingRestart(after, report.error, "The restart is admitted but not finished, and Dure keeps trying on its " +
-        "own. If it stays that way, the old session's provider may still run: dure ls shows its PID, and the restart " +
-        "goes on once that process has ended.");
+      return waitingRestart(after, report.error, keepsTryingMessage("restart", report.error));
     }
     if (outcome === "repair_required") {
-      return parkedRestart(after, { ...report.error, targetFailure: agentRuntimeTargetFailure(observed) },
+      const targetCheck = agentRuntimeTargetCheck(observed);
+      return parkedRestart(after, { ...report.error, targetFailure: agentRuntimeTargetFailure(observed),
+        ...(targetCheck && { targetCheck }) },
         { backend, requestBackend, command, run, conversationId });
     }
     if (outcome === "completed") report = { ok: true, result: observed };
@@ -256,7 +260,7 @@ export async function collectManagedRehostNamed({
     if (report.error?.remoteCode === "agent_runtime_repair_required") {
       return parkedRestart(prepared, report.error, { backend, requestBackend, command, run, conversationId });
     }
-    const stopUnconfirmed = stopUnconfirmedMessage(report.error, "restart");
+    const stopUnconfirmed = underWayMessage(report.error, "restart");
     if (stopUnconfirmed) return waitingRestart(prepared, report.error, stopUnconfirmed);
     // A change under way refuses the switch, as a move whose commit has not
     // recorded its new session yet (#3243). Its outcome is not unknown: the

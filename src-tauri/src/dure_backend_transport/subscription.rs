@@ -1454,6 +1454,25 @@ mod tests {
         assert!(told.contains(&asks) && !told.contains(&DELEGATED_QUESTIONS));
     }
 
+    /// A backend that lists the activity feed's wait form is asked for it, so
+    /// its records say what a waiting prompt waits on (#3475). An older one
+    /// is asked for today's records, which every app reads.
+    #[test]
+    fn the_activity_feed_asks_for_the_wait_form_only_where_the_backend_has_it() {
+        const WAIT_FORM: &str = "agent_conversation.activity.wait.v1";
+        let kind = SubscriptionKind::Feed(ACTIVITY_FEED);
+        let mut here = selected();
+        let capabilities = &mut here.profile.expected.capabilities;
+        capabilities.push(ACTIVITY_FEED.capability.into());
+        let older = capabilities_for(&here, &kind).unwrap();
+        assert!(older.contains(&ACTIVITY_FEED.capability), "{older:?}");
+        assert!(!older.contains(&WAIT_FORM), "{older:?}");
+        let capabilities = &mut here.profile.expected.capabilities;
+        capabilities.push(WAIT_FORM.into());
+        let told = capabilities_for(&here, &kind).unwrap();
+        assert!(told.contains(&WAIT_FORM), "{told:?}");
+    }
+
     #[test]
     fn an_older_backend_refuses_a_feed_before_anything_is_sent() {
         for feed in BACKEND_FEEDS {

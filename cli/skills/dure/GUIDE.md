@@ -797,7 +797,9 @@ It neither copies that history nor forks a new conversation. See the
 
 Claude Terminal moves on CLI 2.1.285 and later are currently refused: `--resume`
 may attach a running background worker in its original folder. The terminal stop fence does not own
-that worker. The same official resume contract documents this change. Dure never
+that worker. The same official resume contract documents this change. Switch the Agent to
+Chat with `dure runtime switch <agent-id> chat` or in the app, then move it; Chat
+moves have no such limit. Dure never
 stops that independent worker or forks the conversation to work around it.
 
 The desktop Agent toolbar's Move conversation action uses this same preview and

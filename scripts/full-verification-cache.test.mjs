@@ -448,6 +448,24 @@ describe("a night of a Mac part", () => {
     expect(outputs().done).toBe("false");
   });
 
+  it("keeps the copy for tonight's exact dependencies, and does not save it again", async () => {
+    const { step, outputs, summary, target, staging, listed } = night();
+    // The copy a night of the week saved for these dependencies.
+    await step("plan");
+    const { key } = outputs();
+    listed.push({ key, ref: "refs/heads/main", size_in_bytes: 2 * MiB });
+    await step("plan");
+    write(path.join(staging, "debug/deps/libserde-1.rlib"), "restored");
+    await step("adopt", { CACHE_HIT: "true", MATCHED_KEY: key });
+    expect(tree(target)).toEqual(["debug/deps/libserde-1.rlib"]);
+    // The Linux job deletes nothing: the copy is tonight's, and none older is read.
+    expect(outputs().done).toBe("false");
+    await step("room");
+    expect(outputs().save).toBe("false");
+    await step("report", { JOB_STATUS: "success" });
+    expect(summary()).toBe("**Build cache:** Used the copy for these exact dependencies. No copy saved: tonight's copy is saved already.");
+  });
+
   it("measures a run by hand's copy, keeps it, and says what it would take", async () => {
     const { step, outputs, summary, target, packed, staging } = night({ event: "workflow_dispatch" });
     await step("plan");

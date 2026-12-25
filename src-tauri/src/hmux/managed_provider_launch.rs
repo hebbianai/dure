@@ -167,6 +167,29 @@ pub(crate) fn reviewed_command_accepts_launch_prompt(
     .is_some_and(|(_, accepted)| accepted)
 }
 
+/// Render the reviewed plan after negotiation. An older runtime needs
+/// the adapter's complete argument form, including any input placeholder.
+#[cfg(any(not(windows), test))]
+pub(crate) fn negotiated_command(
+    provider_id: &str,
+    permission_mode: PermissionMode,
+    conversation_id: Option<&str>,
+    prompt: &str,
+    private: Option<dure_provider_adapter::ManagedInput>,
+) -> Result<(String, &'static [&'static str]), String> {
+    let Some(input) = private else {
+        let plan = plan_with_launch_prompt(provider_id, permission_mode, conversation_id, prompt)
+            .ok_or("Missing reviewed provider launch argument")?;
+        return Ok((command(&plan), &[]));
+    };
+    let (mut plan, _) = create_plan(provider_id, permission_mode, conversation_id, None)
+        .ok_or("Missing reviewed provider command")?;
+    let prefix = input
+        .prepare(&mut plan.arguments)
+        .map_err(|error| error.as_str().to_owned())?;
+    Ok((command(&plan), prefix))
+}
+
 pub(crate) fn reviewed_plan_matching_command(
     provider_id: &str,
     permission_mode: PermissionMode,
@@ -177,7 +200,19 @@ pub(crate) fn reviewed_plan_matching_command(
         Some(conversation_id) => exact_plan(provider_id, permission_mode, conversation_id),
         None => fresh_plan(provider_id, permission_mode),
     }?;
-    (command(&plan) == requested_command).then_some(plan)
+    if command(&plan) == requested_command {
+        return Some(plan);
+    }
+    #[cfg(unix)]
+    {
+        let input = dure_provider_adapter::ManagedInput::for_provider(provider_id)?;
+        let mut catalog = plan.clone();
+        input.catalog_arguments(&mut catalog.arguments).ok()?;
+        if command(&catalog) == requested_command {
+            return Some(plan);
+        }
+    }
+    None
 }
 
 #[cfg(any(not(windows), test))]
@@ -331,6 +366,60 @@ mod tests {
             &qwen_command,
             "ship it",
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn desktop_session_accepts_a_brief_only_for_the_reviewed_command() {
+        for (id, requested) in [
+            (None, "goose session"),
+            (
+                Some("thread-42"),
+                "goose session --resume --session-id thread-42",
+            ),
+        ] {
+            // Declared before the closure, so it outlives the closure's borrow.
+            let custom = format!("{requested} --custom");
+            let accepts = |command| {
+                reviewed_command_accepts_launch_prompt(
+                    "goose",
+                    PermissionMode::Default,
+                    id,
+                    command,
+                    "task brief",
+                )
+            };
+            assert!(accepts(requested));
+            assert!(!accepts(&custom));
+            assert!(!accepts("goose session --resume --session-id other"));
+        }
+    }
+
+    #[test]
+    fn instructions_replace_the_empty_input_on_exact_resume() {
+        let private = dure_provider_adapter::ManagedInput::for_provider("goose").unwrap();
+        let render = |route| {
+            negotiated_command(
+                "goose",
+                PermissionMode::Default,
+                Some("thread-42"),
+                "task brief",
+                route,
+            )
+            .unwrap()
+        };
+        let (file, prefix) = render(Some(private));
+        assert!(prefix.is_empty());
+        assert_eq!(
+            file,
+            "goose run --interactive --instructions /dev/fd/3 --resume --session-id thread-42"
+        );
+        let (legacy, prefix) = render(None);
+        assert!(prefix.is_empty());
+        assert_eq!(
+            legacy,
+            "goose run --interactive '--text=task brief' --resume --session-id thread-42"
+        );
     }
 
     #[test]

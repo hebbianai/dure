@@ -7,6 +7,7 @@
     "kind": "dure.control_plane.identity",
     "capabilities": [
       "agent_conversation.activity.v1",
+      "agent_conversation.activity.wait.v1",
       "agent_conversation.answer_pending",
       "agent_conversation.cancel_queued_turn",
       "agent_conversation.continue_turn",
@@ -60,6 +61,7 @@
       "agent_runtime.stake.inspect.v1",
       "agent_runtime.stop",
       "agent_runtime.remove",
+      "agent_runtime.project_move.availability.v1",
       "agent_runtime.project_move.preview.v1",
       "agent_runtime.project_move.apply.v1",
       "agent_runtime.transition",

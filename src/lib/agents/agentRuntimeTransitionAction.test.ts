@@ -42,7 +42,10 @@ vi.mock("@/lib/agents/agentRuntimeCredentialSwitch", async (original) => ({
 }));
 
 import { AmbiguousAgentRuntimeTargetError } from "@/lib/agents/agentBackendProfile";
-import { DureAgentRuntimeChangeRefusal } from "@/lib/ipc/dureAgentRuntime";
+import {
+	DureAgentRuntimeChangeInProgress,
+	DureAgentRuntimeChangeRefusal,
+} from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
@@ -373,11 +376,6 @@ describe("a change the backend refused, read once after it (#2662)", () => {
 			asItWas,
 		],
 		[
-			"still under way",
-			refused("provider_credential_profile_unavailable"),
-			admitted,
-		],
-		[
 			"read in vain",
 			refused("provider_credential_profile_unavailable"),
 			new Error("backend unavailable"),
@@ -385,6 +383,98 @@ describe("a change the backend refused, read once after it (#2662)", () => {
 	])("keeps a refusal %s as it is", async (_, answer, after) => {
 		await expect(toChat(answer, after)).resolves.toBe(answer);
 		expect(mocks.transition).toHaveBeenCalledOnce();
+	});
+
+	it("says a change the backend still drives is under way, with the stage it reads at", async () => {
+		const answer = refused("agent_runtime_stop_outcome_unknown");
+		const error = await toChat(answer, admitted);
+		expect(error).toBeInstanceOf(DureAgentRuntimeChangeInProgress);
+		expect(error).toMatchObject({
+			code: answer.code,
+			message: answer.message,
+			failure: answer.failure,
+			outcome: "under_way",
+			stage: "admitted",
+		});
+		expect(mocks.transition).toHaveBeenCalledOnce();
+	});
+
+	it("asks a read again while the backend's deadline ends it, three times, then says it couldn't learn in time", async () => {
+		const deadline = refused("backend_request_deadline_exceeded");
+		let readsBefore = 0;
+		mocks.transition.mockImplementation(async () => {
+			readsBefore = mocks.inspect.mock.calls.length;
+			mocks.inspect.mockRejectedValue(deadline);
+			throw deadline;
+		});
+		const error = await transitionAgentRuntime({
+			agentId: "agent-1",
+			targetInteractionProfile: "structured_protocol",
+		}).catch((failure: unknown) => failure);
+		expect(error).toBeInstanceOf(DureAgentRuntimeChangeInProgress);
+		expect(error).toMatchObject({
+			code: deadline.code,
+			outcome: "unconfirmed",
+		});
+		expect(mocks.inspect.mock.calls.length - readsBefore).toBe(3);
+	});
+
+	it("keeps a change an earlier read found under way when a later read runs out of time", async () => {
+		const deadline = refused("backend_request_deadline_exceeded");
+		const stop = refused("agent_runtime_stop_outcome_unknown");
+		mocks.transition.mockImplementation(async () => {
+			mocks.inspect
+				.mockReset()
+				.mockResolvedValueOnce(admitted)
+				.mockRejectedValue(deadline);
+			throw stop;
+		});
+		await expect(
+			transitionAgentRuntime({
+				agentId: "agent-1",
+				targetInteractionProfile: "structured_protocol",
+			}),
+		).rejects.toMatchObject({
+			code: stop.code,
+			outcome: "under_way",
+			stage: "admitted",
+		});
+	});
+
+	it("passes on an error other than the deadline at once, without asking again", async () => {
+		const deadline = refused("backend_request_deadline_exceeded");
+		let readsBefore = 0;
+		mocks.transition.mockImplementation(async () => {
+			readsBefore = mocks.inspect.mock.calls.length;
+			mocks.inspect
+				.mockRejectedValueOnce(deadline)
+				.mockRejectedValue(new Error("backend unavailable"));
+			throw deadline;
+		});
+		const error = await transitionAgentRuntime({
+			agentId: "agent-1",
+			targetInteractionProfile: "structured_protocol",
+		}).catch((failure: unknown) => failure);
+		// The read failed, not ran out of time: the answer stays the backend's.
+		expect(error).toBe(deadline);
+		expect(mocks.inspect.mock.calls.length - readsBefore).toBe(2);
+	});
+
+	it("reads the change as it is once an ask answers in time", async () => {
+		const deadline = refused("backend_request_deadline_exceeded");
+		mocks.transition.mockImplementation(async () => {
+			mocks.inspect
+				.mockReset()
+				.mockRejectedValueOnce(deadline)
+				.mockResolvedValue(admitted);
+			throw deadline;
+		});
+		await expect(
+			transitionAgentRuntime({
+				agentId: "agent-1",
+				targetInteractionProfile: "structured_protocol",
+			}),
+		).rejects.toMatchObject({ outcome: "under_way", stage: "admitted" });
 	});
 
 	// Sent again, it would name the same login and be refused the same way.
@@ -645,6 +735,9 @@ describe("Resume of a runtime change parked for repair", () => {
 				...repair,
 				operationId: "repair-2",
 				change: "view",
+				// Both on the provider's own login (#2662).
+				account: null,
+				from: null,
 			}),
 		);
 		expect(mocks.inspectTransitionIntent).toHaveBeenLastCalledWith(parkedAgain);
@@ -702,8 +795,36 @@ describe("reading a parked change afresh", () => {
 				providerCode: parked.providerCode,
 				routeAuthority,
 				change: "view",
+				account: null,
+				from: null,
 			}),
 		);
+	});
+
+	it("keeps the account the change ran on before when the same change is read again (#2662)", async () => {
+		mocks.inspect.mockResolvedValue(parked);
+		mocks.inspectTransitionIntent.mockResolvedValue({
+			...intent,
+			...parked,
+			sourceExecutionProfile: {
+				kind: "credential_reference",
+				reference_id: "account-a",
+				credential_generation: "generation-0",
+			},
+		});
+		await refreshAgentRuntimeRepair("agent-1");
+		await vi.waitFor(() =>
+			expect(useStore.getState().agentRuntimeRepair["agent-1"]?.from).toBe(
+				"account-a",
+			),
+		);
+		const reads = mocks.inspectTransitionIntent.mock.calls.length;
+		await refreshAgentRuntimeRepair("agent-1");
+		expect(useStore.getState().agentRuntimeRepair["agent-1"]).toMatchObject({
+			change: "view",
+			from: "account-a",
+		});
+		expect(mocks.inspectTransitionIntent).toHaveBeenCalledTimes(reads);
 	});
 
 	it("keeps a change the backend could not name, and records nothing from an older read that answers later", async () => {

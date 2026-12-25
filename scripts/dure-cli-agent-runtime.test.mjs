@@ -15,6 +15,7 @@ import {
   formatAgentRuntimeCommand,
 } from "../cli/lib/agent-runtime-command.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { agentRuntimeTargetCheck } from "../cli/lib/contracts/agent-runtime.mjs";
 import { createDureAgentRuntimeClient } from "../src/lib/ipc/dureAgentRuntime.ts";
 import { runOf, sendBackend } from "./fixtures/send-backend.mjs";
 import { installRemoteBackendFixture } from "./lib/dure-cli-ssh-fixture.mjs";
@@ -340,6 +341,71 @@ describe("headless runtime command", () => {
     expect(operations).toEqual(["agent_runtime.hibernate", "agent_runtime.projection.inspect"]);
     expect(formatAgentRuntimeCommand(report)).toContain("Target failed: launch_failed (provider_exited)");
     expect(formatAgentRuntimeCommand(report)).toContain("Inspect: dure runtime get agent-1 --backend selected");
+  });
+
+  const checkWords = "can't be used on this backend: its folder has its own files, folders or links where Dure " +
+    "shares the provider's, so move them out of that folder.";
+  it.each([
+    ["names what to fix in the switched-to login's folder", "credential_overlay_wrong_type", "work",
+      `The login of work ${checkWords}`],
+    ["reads as before for a check this client doesn't know", "credential_overlay_new_check", "work", undefined],
+    // Another change parked since: its target is not this switch's.
+    ["names no check of another change's target", "credential_overlay_wrong_type", "other", undefined],
+  ])("%s (#2662)", async (_, check, target, words) => {
+    const parked = {
+      schemaVersion: 1, state: "transitioning", agentId: "agent-1",
+      projectionContext: agentRuntimeProjectionContext(),
+      operationId: "switch-op", journalRevision: 4, stage: "repair_required",
+      targetInteractionProfile: "native_cli",
+      targetExecutionProfile: { kind: "credential_reference", reference_id: target, credential_generation: "generation-2" },
+      targetFailure: { kind: "credential_unavailable", providerCode: "provider_credential_profile_unavailable", check },
+    };
+    const report = await collectAgentRuntimeCommand({
+      args: ["switch", "agent-1", "terminal"], account: "work", credentialGeneration: "generation-2",
+      expectedRevision: 2, requestId: "switch-4",
+      resolveBackend: async () => ({ profile: { id: "selected", transport: { kind: "local" } } }),
+      requestBackend: async (_profile, request) => {
+        if (request.operation === "agent_runtime.projection.inspect") return { result: parked };
+        throw new BackendTransportError("backend_transport_remote_error", {
+          details: { code: "agent_runtime_repair_required" },
+        });
+      },
+    });
+    const text = formatAgentRuntimeCommand(report);
+    expect(text).toContain("Target failed: credential_unavailable (provider_credential_profile_unavailable)");
+    if (words) expect(text).toContain(words);
+    else expect(text).not.toContain("can't be used on this backend");
+    // Only a login the account registry refused names a check; a stale one
+    // is fixed by switching again, not in its folder.
+    for (const kind of ["launch_failed", "credential_stale"]) {
+      expect(agentRuntimeTargetCheck({ ...parked, targetFailure: { ...parked.targetFailure, kind } }))
+        .toBeUndefined();
+    }
+  });
+
+  it("names the session's own login when a restart on it parked for a check of its folder (#2662)", async () => {
+    const parked = {
+      schemaVersion: 1, state: "transitioning", agentId: "agent-1",
+      projectionContext: agentRuntimeProjectionContext(),
+      operationId: "update-op", journalRevision: 4, stage: "repair_required",
+      targetInteractionProfile: "native_cli",
+      targetExecutionProfile: { kind: "credential_reference", reference_id: "home", credential_generation: "generation-1" },
+      targetFailure: { kind: "credential_unavailable", providerCode: "provider_credential_profile_unavailable",
+        check: "credential_overlay_wrong_type" },
+    };
+    const report = await collectAgentRuntimeCommand({
+      args: ["hibernate", "agent-1"], expectedRevision: 2, wakeAfterStop: true, requestId: "update-5",
+      resolveBackend: async () => ({ profile: { id: "selected", transport: { kind: "local" } } }),
+      requestBackend: async (_profile, request) => {
+        if (request.operation === "agent_runtime.projection.inspect") return { result: parked };
+        throw new BackendTransportError("backend_transport_remote_error", {
+          details: { code: "agent_runtime_repair_required" },
+        });
+      },
+    });
+    const text = formatAgentRuntimeCommand(report);
+    expect(text).toContain(`The session's account ${checkWords}`);
+    expect(text).not.toContain("The login of");
   });
 
   it("tells a restart refused at a usage limit to run again after its next turn", async () => {

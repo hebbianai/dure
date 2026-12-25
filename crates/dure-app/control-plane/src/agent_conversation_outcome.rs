@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use crate::ServiceState;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
-use crate::runtime_login_failures::{LoginFailure, LoginWait, wire_reason_code};
+use crate::runtime_login_failures::{PersonWait, ReattachFailure, wire_reason_code};
 
 /// How much of a conversation one outcome reading takes. A finished turn's
 /// row is the newest; its answer is usually just before it.
@@ -54,9 +54,9 @@ pub(crate) struct ConversationActivity {
     /// input, open question or active goal.
     pub(crate) quiescent: bool,
     pub(crate) last_activity_ms: i64,
-    /// The own login whose failure the error attention is
-    /// ([`Self::waiting_on_login`]); `None` for any other attention.
-    pub(crate) login_wait: Option<LoginWait>,
+    /// The login or the person the error attention waits on
+    /// ([`Self::waiting_on_person`]); `None` for any other attention.
+    pub(crate) person_wait: Option<PersonWait>,
 }
 
 impl ConversationActivity {
@@ -96,30 +96,32 @@ impl ConversationActivity {
             attention,
             quiescent: !working && page.pending_requests.is_empty() && !goal_active,
             last_activity_ms,
-            login_wait: None,
+            person_wait: None,
         }
     }
 
     /// The reading while runtime recovery or a Resume could not reattach the
-    /// conversation's runtime on its own login (`login`, as the runtime
-    /// registry keeps it; #2662). Nothing takes the input that waits for
-    /// that runtime until someone signs in again, so the conversation waits
-    /// on that error, unless it waits on a person already. Nothing is
-    /// settled by it: the input stays queued and the conversation stays
-    /// not quiescent, so no reader takes it for idle, finished or ready to
-    /// sleep, and once a runtime registers it reads as its timeline says.
-    pub(crate) fn waiting_on_login(
+    /// conversation's runtime (`failure`, as the runtime registry keeps it;
+    /// #2662): on its own login, or at all until a person resumes it.
+    /// Nothing takes the input that waits for that runtime until someone
+    /// signs in again or resumes it, so the conversation waits on that
+    /// error, unless it waits on a person already. Nothing is settled by it:
+    /// the input stays queued and the conversation stays not quiescent, so
+    /// no reader takes it for idle, finished or ready to sleep, and once a
+    /// runtime registers, or the input is withdrawn, it reads as its
+    /// timeline says.
+    pub(crate) fn waiting_on_person(
         mut self,
         page: &AgentTimelinePageV1,
-        login: Option<LoginFailure>,
+        failure: Option<ReattachFailure>,
     ) -> Self {
-        let (Some(login), Some(first)) = (login, page.queued_inputs.inputs.first()) else {
+        let (Some(failure), Some(first)) = (failure, page.queued_inputs.inputs.first()) else {
             return self;
         };
         self.working = false;
         if self.attention == ConversationAttention::None {
             self.attention = ConversationAttention::Error;
-            self.login_wait = Some(login.waiting(&first.client_message_id));
+            self.person_wait = Some(failure.waiting(&first.client_message_id));
         }
         self
     }
@@ -142,7 +144,7 @@ impl ConversationActivity {
     pub(crate) fn schedule_observation(&self) -> Value {
         let mut value = self.observation();
         if let Some(wait) = self
-            .login_wait
+            .person_wait
             .as_ref()
             .filter(|wait| wire_reason_code(&wait.reason_code))
         {
@@ -188,10 +190,11 @@ pub(crate) struct ConversationOutcome {
 
 impl ConversationOutcome {
     /// The reading of `page`, with the login its runtime could not be
-    /// reattached on as `runtimes` keeps it (#2662): what a reader that
-    /// shows the conversation's state reads (the activity feed, `dure wait`
-    /// and the Run status, child delivery, schedules), so input that waits
-    /// on that login waits on that error for each of them. The personal
+    /// reattached on, or that only a person can start it again, as
+    /// `runtimes` keeps it (#2662): what a reader that shows the
+    /// conversation's state reads (the activity feed, `dure wait` and the
+    /// Run status, child delivery, schedules), so input that waits on that
+    /// login or person waits on that error for each of them. The personal
     /// route reads the timeline alone: the turn it holds is that input's.
     pub(crate) fn read(
         page: &AgentTimelinePageV1,
@@ -200,7 +203,7 @@ impl ConversationOutcome {
         let mut outcome = Self::from_page(page);
         outcome.activity = outcome
             .activity
-            .waiting_on_login(page, runtimes.login_failure(&page.binding));
+            .waiting_on_person(page, runtimes.reattach_failure(&page.binding));
         outcome
     }
 

@@ -1,4 +1,13 @@
-import { ChevronDown, Clock3, KeyRound, LogIn, Upload, X, Zap } from "lucide-react";
+import {
+	ChevronDown,
+	Clock3,
+	KeyRound,
+	LogIn,
+	Upload,
+	UserCog,
+	X,
+	Zap,
+} from "lucide-react";
 import { useState } from "react";
 import { AccountServersMenu } from "@/components/agents/AccountServersMenu";
 import { CredentialAccountMenu } from "@/components/agents/CredentialAccountMenu";
@@ -16,7 +25,12 @@ import {
 	type CredentialSwitcherLabel,
 	credentialSwitcherLabel,
 } from "@/lib/agents/credentialSwitcherLabel";
-import { isSwitchUnderWay } from "@/lib/agents/accountSwitchFailure";
+import {
+	isSwitchNotFailed,
+	isSwitchReplaceable,
+	isSwitchUnderWay,
+	missingLoginFailure,
+} from "@/lib/agents/accountSwitchFailure";
 import { accountChoiceName } from "@/lib/agents/agentAccountChoices";
 import { recoveryMovesAccounts } from "@/lib/agents/providers";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
@@ -124,19 +138,25 @@ export function AgentCredentialSwitcher({
 	const selectedAccountId = currentAccount?.id ?? null;
 	// A switch under way that has since finished on the account it waited
 	// for has nothing more to say.
-	const failure =
+	const settled =
 		isSwitchUnderWay(reportedFailure) && waitingAccountId === selectedAccountId
 			? undefined
 			: reportedFailure;
+	// A login whose folder is missing, or whose account isn't added, is fixed
+	// in the accounts, which the menu then offers under the failure in place
+	// of trying again (#2662).
+	const missingLogin = onManageAccounts && missingLoginFailure(settled);
+	const failure = missingLogin || settled;
 	const named = (account: AccountChoice) => ({
 		id: account.id,
 		name: accountChoiceName(account).name,
 	});
-	// The account the agent still runs on ends a switch under way, on a
-	// backend that keeps it (#3836).
+	// The account the agent still runs on ends a switch under way at its
+	// first stage, on a backend that keeps it (#3836).
+	const finishing = isSwitchUnderWay(failure) && !isSwitchReplaceable(failure);
 	const staysOn =
 		waitingKeepsCurrent !== undefined &&
-		isSwitchUnderWay(failure) &&
+		isSwitchReplaceable(failure) &&
 		currentAccount
 			? {
 					account: named(currentAccount).name,
@@ -196,9 +216,15 @@ export function AgentCredentialSwitcher({
 			}
 			followsGlobal={followsGlobal}
 			hostName={hostName}
-			disabled={mutationDisabled}
+			// Past its first stage a switch can't be replaced or ended by a
+			// pick, so none is offered (#2662).
+			disabled={mutationDisabled || finishing}
 			disabledTitle={
-				switching ? label.description : disabled ? disabledTitle : undefined
+				switching || finishing
+					? label.description
+					: disabled
+						? disabledTitle
+						: undefined
 			}
 			loading={accountsLoading}
 			checking={accountsChecking}
@@ -215,9 +241,22 @@ export function AgentCredentialSwitcher({
 			onManageAccounts={onManageAccounts}
 			header={
 				label.state !== "ready" ? (
-					<DropdownMenuLabel className="whitespace-normal text-xs text-muted-foreground">
-						{label.header}
-					</DropdownMenuLabel>
+					<>
+						<DropdownMenuLabel className="whitespace-normal text-xs text-muted-foreground">
+							{label.header}
+						</DropdownMenuLabel>
+						{missingLogin && (
+							<>
+								<DropdownMenuItem onSelect={onManageAccounts}>
+									<UserCog />
+									<span className="text-xs">
+										{t("agents.chat.recovery.manageAccounts")}
+									</span>
+								</DropdownMenuItem>
+								<DropdownMenuSeparator />
+							</>
+						)}
+					</>
 				) : (
 					// Why the accounts below can't be chosen, before anyone tries.
 					disabled &&
@@ -239,7 +278,7 @@ export function AgentCredentialSwitcher({
 							"inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1 rounded-sm text-xs transition-colors outline-none hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring/50",
 							label.state === "error"
 								? "text-destructive"
-								: label.scheduled
+								: label.scheduled || label.state === "unconfirmed"
 									? "text-status-warn"
 									: "text-foreground",
 						)}
@@ -283,7 +322,7 @@ export function AgentCredentialSwitcher({
 			{pending && (
 				<>
 					<DropdownMenuSeparator />
-					{pending.lastError && !isSwitchUnderWay(pending.lastError) && (
+					{pending.lastError && !isSwitchNotFailed(pending.lastError) && (
 						<DropdownMenuLabel className="text-[10px] text-destructive">
 							{t("agents.account.switchFailedReselect")}
 						</DropdownMenuLabel>
@@ -339,7 +378,8 @@ function CredentialSwitchMark({ label }: { label: CredentialSwitcherLabel }) {
 				"size-3.5 shrink-0",
 				label.state === "error"
 					? "text-destructive"
-					: label.scheduled && "text-status-warn",
+					: (label.scheduled || label.state === "unconfirmed") &&
+							"text-status-warn",
 			)}
 		/>
 	);

@@ -419,3 +419,205 @@ async fn a_real_codex_app_server_answers_a_profile_with_no_login() {
     );
     assert_eq!(result.unwrap_err(), UNAVAILABLE);
 }
+
+/// A real `codex`, named by `DURE_QA_CODEX_BIN`, read by the usage check in
+/// two registered accounts Dure never started in. App Server installs its
+/// system skills into CODEX_HOME when it starts. Started in the folder as the
+/// reader used to start it, it leaves the folder its own `skills`, of exactly
+/// the shape that is set aside, and the next read sets it aside; read as the
+/// reader reads now, the folder keeps its link and starts (#3866). Run it as
+/// the test above, with network.
+#[tokio::test]
+#[ignore = "needs a real codex: set DURE_QA_CODEX_BIN"]
+async fn a_real_codex_read_leaves_an_unstarted_account_able_to_start() {
+    use std::collections::BTreeMap;
+    use std::os::unix::fs::MetadataExt;
+    let executable = std::env::var_os("DURE_QA_CODEX_BIN")
+        .map(PathBuf::from)
+        .expect("DURE_QA_CODEX_BIN names a real codex");
+    let command = LaunchCommand {
+        executable,
+        environment: BTreeMap::from([("PATH".to_owned(), "/usr/bin:/bin".to_owned())]),
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let folder = unstarted_account(&home);
+    let before = home.join(".dure/accounts/codex-bea");
+    std::fs::create_dir_all(&before).unwrap();
+    std::fs::write(before.join("auth.json"), b"{}\n").unwrap();
+
+    let _ = probe_profile(&command, "1.2.3", &home, directory.path(), &before).await;
+    let own = std::fs::symlink_metadata(before.join("skills")).unwrap();
+    assert!(own.is_dir() && !own.file_type().is_symlink());
+    assert!(
+        crate::regenerated_copy::CODEX_SYSTEM_SKILLS
+            .found_at(&before.join("skills"))
+            .is_some(),
+        "Codex left another shape: {:?}",
+        std::fs::read_dir(before.join("skills"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>()
+    );
+    let _ = read_profile(&command, "1.2.3", &home, directory.path(), true, &before).await;
+    crate::check_provider_profile_links("codex", &home, &before).unwrap();
+    assert!(
+        std::fs::symlink_metadata(before.join("skills"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+
+    let reading = read_profile(&command, "1.2.3", &home, directory.path(), true, &folder).await;
+    eprintln!("read with its links: {reading:?}");
+    crate::check_provider_profile_links("codex", &home, &folder).unwrap();
+    // Every running Codex sees the shared skills: a read that rewrote them
+    // would tell each one its skills changed, every poll.
+    let marker = home.join(".codex/skills/.system/.codex-system-skills.marker");
+    let written = std::fs::metadata(&marker).unwrap();
+    let _ = read_profile(&command, "1.2.3", &home, directory.path(), true, &folder).await;
+    let again = std::fs::metadata(&marker).unwrap();
+    assert_eq!(
+        (written.ino(), written.mtime(), written.mtime_nsec()),
+        (again.ino(), again.mtime(), again.mtime_nsec())
+    );
+}
+
+/// A stand-in `codex` whose App Server first installs system skills into its
+/// CODEX_HOME, as Codex 0.180.0 does when it starts, then answers a read.
+fn system_skills_codex(directory: &Path) -> LaunchCommand {
+    use std::os::unix::fs::PermissionsExt;
+
+    let executable = directory.join("codex");
+    let script = r#"#!/bin/sh
+: > "$0.started"
+mkdir -p "$CODEX_HOME/skills/.system" && : > "$CODEX_HOME/skills/.system/.codex-system-skills.marker" || exit 63
+IFS= read -r request || exit 65
+printf '%s\n' '{"id":1,"result":{}}'
+IFS= read -r request || exit 66
+IFS= read -r request || exit 67
+printf '%s\n' '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":21,"resetsAt":10},"secondary":{"usedPercent":34,"resetsAt":20}},"rateLimitResetCredits":{"availableCount":3,"credits":null}}}'
+"#;
+    // Written by a child process, as `probe_with_app_server` explains.
+    let status = std::process::Command::new("/bin/sh")
+        .args(["-c", r#"umask 077 && printf '%s' "$1" > "$2""#, "sh"])
+        .arg(script)
+        .arg(&executable)
+        .status()
+        .unwrap();
+    assert!(status.success(), "write codex probe fixture: {status}");
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    LaunchCommand {
+        executable,
+        environment: std::collections::BTreeMap::new(),
+    }
+}
+
+/// A registered account Dure never started in, with only its login.
+fn unstarted_account(home: &Path) -> PathBuf {
+    let folder = home.join(".dure/accounts/codex-ada");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("auth.json"), b"{}\n").unwrap();
+    folder
+}
+
+#[tokio::test]
+async fn a_read_leaves_an_unstarted_account_able_to_start() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let folder = unstarted_account(&home);
+    let command = system_skills_codex(directory.path());
+
+    let reading = read_profile(&command, "1.2.3", &home, directory.path(), true, &folder).await;
+
+    assert_eq!(reading.unwrap().rate_limits[0].used_percent, Some(21.0));
+    // App Server's skills went through the folder's link into Codex's own
+    // home, so the launch's check of the folder still passes (#3866).
+    assert!(
+        std::fs::symlink_metadata(folder.join("skills"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(
+        home.join(".codex/skills/.system/.codex-system-skills.marker")
+            .is_file()
+    );
+    crate::check_provider_profile_links("codex", &home, &folder).unwrap();
+}
+
+#[tokio::test]
+async fn a_folder_whose_links_cannot_be_made_is_not_started_in() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let folder = unstarted_account(&home);
+    std::fs::create_dir_all(folder.join("sessions/2026")).unwrap();
+    let command = system_skills_codex(directory.path());
+
+    let reading = read_profile(&command, "1.2.3", &home, directory.path(), true, &folder).await;
+
+    assert_eq!(reading.unwrap_err(), UNAVAILABLE);
+    assert!(!command.executable.with_extension("started").exists());
+    assert!(!folder.join("skills").exists());
+}
+
+#[tokio::test]
+async fn a_folder_with_no_login_is_signed_out_and_gets_no_links() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let folder = unstarted_account(&home);
+    std::fs::remove_file(folder.join("auth.json")).unwrap();
+    std::fs::create_dir_all(folder.join("sessions/2026")).unwrap();
+    let command = system_skills_codex(directory.path());
+
+    let reading = read_profile(&command, "1.2.3", &home, directory.path(), true, &folder).await;
+
+    assert_eq!(reading.unwrap_err(), NOT_SIGNED_IN);
+    assert!(!command.executable.with_extension("started").exists());
+    assert!(!home.join(".dure/accounts/.overlay-locks").exists());
+    assert!(!home.join(".codex").exists());
+}
+
+#[tokio::test]
+async fn only_a_folder_in_an_account_root_gets_links() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    for folder in [
+        home.join("elsewhere/codex-ada"),
+        home.join(".dure/accounts/claude-ada"),
+    ] {
+        std::fs::create_dir_all(&folder).unwrap();
+        let refused =
+            crate::overlay_topology::link_provider_profile_shared_state("codex", &home, &folder)
+                .unwrap_err();
+        assert!(
+            refused.starts_with("credential_directory_untrusted:"),
+            "{refused}"
+        );
+        assert!(!folder.join("skills").exists());
+    }
+}
+
+#[tokio::test]
+async fn the_default_login_is_read_in_codex_home_with_no_links() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let codex_home = home.join(".codex");
+    std::fs::create_dir_all(&codex_home).unwrap();
+    std::fs::write(codex_home.join("auth.json"), b"{}\n").unwrap();
+    let command = system_skills_codex(directory.path());
+
+    let reading = read_profile(
+        &command,
+        "1.2.3",
+        &home,
+        directory.path(),
+        false,
+        &codex_home,
+    )
+    .await;
+
+    assert_eq!(reading.unwrap().rate_limits[0].used_percent, Some(21.0));
+    assert!(codex_home.join("skills/.system").is_dir());
+    assert!(!home.join(".overlay-locks").exists());
+}

@@ -17,6 +17,9 @@ const REMOTE_CLOUD: &str = "agent_spawn.cloud_antigravity.v1";
 /// The questions about folders (#3460). A server is asked for them only once it
 /// can take the person's answer, so one that can't isn't missing them.
 const FOLDER_QUESTIONS: &str = "agent_spawn.folder_questions.v1";
+/// Tells before a project move is offered that none can work. Without it the
+/// move is offered and its preview says so (#3893).
+const MOVE_AVAILABILITY: &str = "agent_runtime.project_move.availability.v1";
 
 // A newer backend alone must not enable an unshipped writer. Keep the same
 // rule in the request gate and the list used to describe a profile's fit.
@@ -320,8 +323,10 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
                 .map(|variant| variant.capability),
         )
         .filter(|capability| {
-            !matches!(*capability, ONLY_HERE | CLOUD | FOLDER_QUESTIONS)
-                && enabled_in_build(capability)
+            !matches!(
+                *capability,
+                ONLY_HERE | CLOUD | FOLDER_QUESTIONS | MOVE_AVAILABILITY
+            ) && enabled_in_build(capability)
         })
 }
 
@@ -333,6 +338,9 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
 /// conversation's queue has no capability of its own for them; it asks for
 /// the read's, which only a backend with typed queued notices declares.
 const NEWER_FORMS: &[(&str, &str)] = &[
+    // The activity feed's records say what a prompt waiting on a person
+    // waits on (#3475); the app's parser reads that `wait`.
+    ("agent_conversation.activity.v1", "agent_conversation.activity.wait.v1"),
     ("agent_conversation.read.v7", "agent_conversation.read.v10"),
     ("agent_conversation.read.v7", "agent_conversation.read.v9"),
     ("agent_conversation.read.v7", "agent_conversation.read.v8"),
@@ -494,6 +502,7 @@ mod tests {
             super::CLOUD_ENVIRONMENTS,
             super::REMOTE_CLOUD,
             super::FOLDER_QUESTIONS,
+            super::MOVE_AVAILABILITY,
             "agent_runtime.native_session.resolve.v1",
             "client_link.v1",
             "client_link.relay.v1",

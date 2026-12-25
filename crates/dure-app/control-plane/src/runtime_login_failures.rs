@@ -6,7 +6,13 @@
 //! working. Recovery and a refused Resume keep that failure here, for the
 //! binding the store holds after the refusal, so every reader of the
 //! conversation reads such input as waiting on that error
-//! (`ConversationActivity::waiting_on_login`).
+//! (`ConversationActivity::waiting_on_person`).
+//!
+//! A runtime whose refusal only a person's Resume clears is kept here the
+//! same way, with the refusal's code: one recovery or a refused Resume
+//! stopped trying (`Retry::Resume` in `agent_runtime_recovery`), or one it
+//! still tries on a timer that can't clear it. Nothing takes its input until
+//! then either, so the conversation's input waits on that person too.
 //!
 //! It is kept in memory only and never written to the store. A backend that
 //! starts again knows it once its recovery's attach of that runtime, which
@@ -192,36 +198,78 @@ pub(crate) fn comes_back_by_itself(code: &str) -> bool {
     )
 }
 
-/// Why a conversation's exact runtime could not be reattached.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct LoginFailure {
-    /// The runtime's code for it: one of the closed set a Resume refused for
-    /// the same login names as its `reasonCode`
-    /// (`cli/lib/contracts/agent-login-failures.mjs`).
-    pub(crate) reason_code: String,
-    /// The check of the account's folder that failed, when preparing it
-    /// refused the login: one of [`PREPARATION_CHECKS`].
-    pub(crate) check: Option<&'static str>,
+/// What a person must do before a conversation's runtime takes its input.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum WaitsFor {
+    /// Sign the runtime's own login in again, or switch to it again.
+    Login,
+    /// Resume it, which tries it again: a failed relaunch, a `StopFailed`, a
+    /// `SourceBusy` or an `ExplicitRecoveryRequired` that a Resume starts by
+    /// itself, as Claude's recorded host attach that failed (#3870).
+    /// Recovery stopped trying it, or tries it on a timer that may not clear
+    /// it. The start hold, which ends by itself, is none of these.
+    Resume,
+    /// A person's fix, and then a Resume (#3475). Until the fix a Resume
+    /// only repeats the refusal, as while its folder is gone, its host has no
+    /// room or its provider's program is missing, and doesn't count toward
+    /// the start hold. Most of these wait for that Resume; recovery tries the
+    /// rest on a timer too.
+    Person,
 }
 
-impl LoginFailure {
-    /// The wait of the input queued first, `first`, on this failure.
-    pub(crate) fn waiting(self, first: &AgentClientMessageIdV1) -> LoginWait {
-        LoginWait {
-            attention_id: format!("login:{}:{}", self.reason_code, first.as_str()),
-            reason_code: self.reason_code,
-            check: self.check,
+impl WaitsFor {
+    /// Its name: in the attention id, and in the activity feed's `wait`.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Login => "login",
+            Self::Resume => "resume",
+            Self::Person => "person",
         }
     }
 }
 
-/// Input that waits on a login its runtime could not be reattached on.
+/// Why a conversation's exact runtime could not be reattached.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct LoginWait {
-    /// The runtime's code for the login.
+pub(crate) struct ReattachFailure {
+    /// The runtime's code for it. For a login, one of the closed set a
+    /// Resume refused for the same login names as its `reasonCode`
+    /// (`cli/lib/contracts/agent-login-failures.mjs`). A park's code is
+    /// never one ([`wire_reason_code`]): a park is kept for a refusal that
+    /// isn't a login's, or for a failed relaunch, which is a failed launch.
+    pub(crate) reason_code: String,
+    /// The check of the account's folder that failed, when preparing it
+    /// refused the login: one of [`PREPARATION_CHECKS`].
+    pub(crate) check: Option<&'static str>,
+    pub(crate) waits_for: WaitsFor,
+}
+
+impl ReattachFailure {
+    /// The wait of the input queued first, `first`, on this failure.
+    pub(crate) fn waiting(self, first: &AgentClientMessageIdV1) -> PersonWait {
+        PersonWait {
+            attention_id: format!(
+                "{}:{}:{}",
+                self.waits_for.as_str(),
+                self.reason_code,
+                first.as_str()
+            ),
+            reason_code: self.reason_code,
+            check: self.check,
+            waits_for: self.waits_for,
+        }
+    }
+}
+
+/// Input that waits on a person: on a login its runtime could not be
+/// reattached on, or on a runtime only a person can start again after its
+/// refusal.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct PersonWait {
+    /// The runtime's code for the login or the refusal.
     pub(crate) reason_code: String,
     /// The check of the account's folder that failed, if one did.
     pub(crate) check: Option<&'static str>,
+    pub(crate) waits_for: WaitsFor,
     /// What the error attention waits on, as a failed turn's row names a
     /// turn's: the runtime's code and the input queued first, which the store
     /// keeps. Retries that fail the same way are one wait, whatever runtime
@@ -238,6 +286,7 @@ struct Kept {
     binding: AgentInteractionBindingV1,
     reason_code: String,
     check: Option<&'static str>,
+    waits_for: WaitsFor,
 }
 
 #[derive(Default)]
@@ -250,11 +299,12 @@ struct Failures {
 }
 
 #[derive(Default)]
-pub(crate) struct LoginFailures(Mutex<Failures>);
+pub(crate) struct ReattachFailures(Mutex<Failures>);
 
-impl LoginFailures {
-    /// Keeps that `binding`'s own login failed, with the runtime's code,
-    /// unless `taken` says a runtime has taken the conversation meanwhile;
+impl ReattachFailures {
+    /// Keeps that `binding`'s own login failed, or that only a person can
+    /// start it again, with the runtime's code, as `waits_for` says, unless
+    /// `taken` says a runtime has taken the conversation meanwhile;
     /// it is asked under this record's lock, which a registration's
     /// [`Self::registered`] takes after it registered. True when readers read
     /// something new.
@@ -263,6 +313,7 @@ impl LoginFailures {
         binding: &AgentInteractionBindingV1,
         reason_code: &str,
         check: Option<&'static str>,
+        waits_for: WaitsFor,
         taken: impl FnOnce() -> bool,
     ) -> bool {
         let Ok(mut failures) = self.0.lock() else {
@@ -275,6 +326,7 @@ impl LoginFailures {
                 kept.binding.same_runtime_authority(binding)
                     && kept.reason_code == reason_code
                     && kept.check == check
+                    && kept.waits_for == waits_for
             });
         if known || taken() {
             return false;
@@ -285,6 +337,7 @@ impl LoginFailures {
                 binding: binding.clone(),
                 reason_code: reason_code.to_owned(),
                 check,
+                waits_for,
             },
         );
         true
@@ -294,13 +347,14 @@ impl LoginFailures {
     /// one that failed: a binding that changed since is another runtime. A
     /// binding newer than the one that failed drops it, as nothing waits on
     /// that login any more; an older one, read before the change, leaves it.
-    pub(crate) fn of(&self, binding: &AgentInteractionBindingV1) -> Option<LoginFailure> {
+    pub(crate) fn of(&self, binding: &AgentInteractionBindingV1) -> Option<ReattachFailure> {
         let mut failures = self.0.lock().ok()?;
         let kept = failures.kept.get(&binding.interaction_session_id)?;
         if kept.binding.same_runtime_authority(binding) {
-            return Some(LoginFailure {
+            return Some(ReattachFailure {
                 reason_code: kept.reason_code.clone(),
                 check: kept.check,
+                waits_for: kept.waits_for,
             });
         }
         if kept.binding.binding_revision < binding.binding_revision {
@@ -368,30 +422,44 @@ mod tests {
         }
     }
 
-    fn failure(code: &str) -> Option<LoginFailure> {
-        Some(LoginFailure {
+    fn failure(code: &str) -> Option<ReattachFailure> {
+        Some(ReattachFailure {
             reason_code: code.into(),
             check: None,
+            waits_for: WaitsFor::Login,
         })
     }
 
     #[test]
     fn a_failure_is_kept_for_its_exact_binding_until_a_runtime_registers() {
-        let failures = LoginFailures::default();
+        let failures = ReattachFailures::default();
         let failed = binding("runtime-1");
         assert_eq!(failures.of(&failed), None);
 
-        assert!(failures.keep(&failed, "managed_provider_credential_stale", None, || false));
+        assert!(failures.keep(
+            &failed,
+            "managed_provider_credential_stale",
+            None,
+            WaitsFor::Login,
+            || false
+        ));
         assert_eq!(
             failures.of(&failed),
             failure("managed_provider_credential_stale")
         );
         // The same failure again tells readers nothing new; another code does.
-        assert!(!failures.keep(&failed, "managed_provider_credential_stale", None, || false));
+        assert!(!failures.keep(
+            &failed,
+            "managed_provider_credential_stale",
+            None,
+            WaitsFor::Login,
+            || false
+        ));
         assert!(failures.keep(
             &failed,
             "managed_provider_credential_unavailable",
             None,
+            WaitsFor::Login,
             || false
         ));
 
@@ -419,7 +487,13 @@ mod tests {
         assert!(failures.take_cleared().is_empty());
 
         // A stop clears it without a word.
-        assert!(failures.keep(&failed, "managed_provider_credential_stale", None, || false));
+        assert!(failures.keep(
+            &failed,
+            "managed_provider_credential_stale",
+            None,
+            WaitsFor::Login,
+            || false
+        ));
         failures.forget(&failed.interaction_session_id);
         assert_eq!(failures.of(&failed), None);
         assert!(failures.take_cleared().is_empty());
@@ -429,16 +503,28 @@ mod tests {
     /// that read the conversation before it changed leaves the newer one's.
     #[test]
     fn a_newer_binding_drops_the_failure_of_the_one_it_replaced() {
-        let failures = LoginFailures::default();
+        let failures = ReattachFailures::default();
         let failed = binding("runtime-1");
         let mut newer = binding("runtime-2");
         newer.binding_revision = 2;
-        assert!(failures.keep(&newer, "managed_provider_credential_stale", None, || false));
+        assert!(failures.keep(
+            &newer,
+            "managed_provider_credential_stale",
+            None,
+            WaitsFor::Login,
+            || false
+        ));
         assert_eq!(failures.of(&failed), None);
         assert!(failures.of(&newer).is_some());
 
-        let failures = LoginFailures::default();
-        assert!(failures.keep(&failed, "managed_provider_credential_stale", None, || false));
+        let failures = ReattachFailures::default();
+        assert!(failures.keep(
+            &failed,
+            "managed_provider_credential_stale",
+            None,
+            WaitsFor::Login,
+            || false
+        ));
         assert_eq!(failures.of(&newer), None);
         assert_eq!(failures.of(&failed), None, "the newer binding dropped it");
     }
@@ -448,17 +534,71 @@ mod tests {
     /// the same way is the same wait.
     #[test]
     fn each_wait_is_named_by_its_code_and_first_queued_input() {
+        let first = AgentClientMessageIdV1::new("message-1").unwrap();
         let wait = failure("managed_provider_credential_stale")
             .unwrap()
-            .waiting(&AgentClientMessageIdV1::new("message-1").unwrap());
+            .waiting(&first);
         assert_eq!(
             wait,
-            LoginWait {
+            PersonWait {
                 reason_code: "managed_provider_credential_stale".into(),
                 check: None,
+                waits_for: WaitsFor::Login,
                 attention_id: "login:managed_provider_credential_stale:message-1".into(),
             }
         );
+        // A park is another wait than a login's, whatever the code, and a
+        // wait on a person is another again.
+        let parked = ReattachFailure {
+            reason_code: "managed_provider_stop_failed".into(),
+            check: None,
+            waits_for: WaitsFor::Resume,
+        }
+        .waiting(&first);
+        assert_eq!(
+            parked.attention_id,
+            "resume:managed_provider_stop_failed:message-1"
+        );
+        let explicit = ReattachFailure {
+            reason_code: "managed_provider_request_invalid".into(),
+            check: None,
+            waits_for: WaitsFor::Person,
+        }
+        .waiting(&first);
+        assert_eq!(
+            explicit.attention_id,
+            "person:managed_provider_request_invalid:message-1"
+        );
+    }
+
+    /// A park is kept and cleared as a login is, and the same runtime
+    /// parked after its login failed, or the other way, tells readers
+    /// something new: one wait a conversation at most, the newest.
+    #[test]
+    fn a_park_replaces_a_login_failure_and_is_cleared_the_same_way() {
+        let failures = ReattachFailures::default();
+        let failed = binding("runtime-1");
+        let code = "managed_provider_recovery_required";
+        assert!(failures.keep(&failed, code, None, WaitsFor::Login, || false));
+        assert!(failures.keep(&failed, code, None, WaitsFor::Resume, || false));
+        assert!(!failures.keep(&failed, code, None, WaitsFor::Resume, || false));
+        assert_eq!(
+            failures.of(&failed).map(|kept| kept.waits_for),
+            Some(WaitsFor::Resume)
+        );
+
+        failures.registered(&failed.interaction_session_id);
+        assert_eq!(failures.of(&failed), None);
+        assert_eq!(
+            failures.take_cleared(),
+            std::slice::from_ref(&failed.agent_id)
+        );
+
+        assert!(failures.keep(&failed, code, None, WaitsFor::Resume, || false));
+        failures.forget(&failed.interaction_session_id);
+        assert_eq!(failures.of(&failed), None);
+        assert!(!failures.keep(&failed, code, None, WaitsFor::Resume, || true));
+        assert_eq!(failures.of(&failed), None);
     }
 
     /// A login refused by a check of its account's folder keeps that check,
@@ -466,17 +606,17 @@ mod tests {
     /// something new.
     #[test]
     fn a_failed_check_of_the_folder_is_kept_with_the_login() {
-        let failures = LoginFailures::default();
+        let failures = ReattachFailures::default();
         let failed = binding("runtime-1");
         let unavailable = "managed_provider_credential_unavailable";
         let linked = Some("provider_account_login_untrusted");
-        assert!(failures.keep(&failed, unavailable, linked, || false));
-        assert!(!failures.keep(&failed, unavailable, linked, || false));
+        assert!(failures.keep(&failed, unavailable, linked, WaitsFor::Login, || false));
+        assert!(!failures.keep(&failed, unavailable, linked, WaitsFor::Login, || false));
         assert_eq!(
             failures.of(&failed).unwrap().check,
             Some("provider_account_login_untrusted")
         );
-        assert!(failures.keep(&failed, unavailable, None, || false));
+        assert!(failures.keep(&failed, unavailable, None, WaitsFor::Login, || false));
         assert_eq!(failures.of(&failed).unwrap().check, None);
     }
 
@@ -644,9 +784,15 @@ mod tests {
 
     #[test]
     fn a_runtime_that_took_the_conversation_meanwhile_keeps_none() {
-        let failures = LoginFailures::default();
+        let failures = ReattachFailures::default();
         let failed = binding("runtime-1");
-        assert!(!failures.keep(&failed, "managed_provider_credential_stale", None, || true));
+        assert!(!failures.keep(
+            &failed,
+            "managed_provider_credential_stale",
+            None,
+            WaitsFor::Login,
+            || true
+        ));
         assert_eq!(failures.of(&failed), None);
     }
 

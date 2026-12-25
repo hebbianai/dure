@@ -36,11 +36,15 @@ const presentation: StructuredAgentPanePresentationV1 = {
 		moveFailure: {
 			provider: "codex",
 			reason: "Work moves to another provider only between personal logins.",
+			failed: true,
 		},
 	},
 	runtimeRepair: {
 		change: "account",
 		cause: "sign_in",
+		check: null,
+		account: "Work",
+		previousAccount: "Home",
 		steps: ["resume"],
 		resuming: false,
 		resumeFailed: true,
@@ -72,6 +76,17 @@ describe("structured Agent pane presentation", () => {
 		expect(
 			parseStructuredAgentPanePresentation(JSON.parse(JSON.stringify(resuming))),
 		).toEqual(resuming);
+		// The check of the account's folder behind its cause crosses too (#2662).
+		const checked = {
+			...presentation,
+			runtimeRepair: {
+				...presentation.runtimeRepair!,
+				check: "credential_overlay_unwritable",
+			},
+		};
+		expect(
+			parseStructuredAgentPanePresentation(JSON.parse(JSON.stringify(checked))),
+		).toEqual(checked);
 		// The account an admitted switch waits for crosses too, the default
 		// account as null (#2662).
 		for (const waitingAccountId of ["work", null]) {
@@ -138,7 +153,14 @@ describe("structured Agent pane presentation", () => {
 				...presentation,
 				recovery: {
 					...presentation.recovery,
-					moveFailure: { provider: "codex", reason: "" },
+					moveFailure: { provider: "codex", reason: "", failed: true },
+				},
+			},
+			{
+				...presentation,
+				recovery: {
+					...presentation.recovery,
+					moveFailure: { provider: "codex", reason: "Under way." },
 				},
 			},
 			{
@@ -175,6 +197,26 @@ describe("structured Agent pane presentation", () => {
 			{
 				...presentation,
 				runtimeRepair: { ...presentation.runtimeRepair, operationId: "x" },
+			},
+			// Only a check the app words, which has no other text to mirror.
+			{
+				...presentation,
+				runtimeRepair: {
+					...presentation.runtimeRepair,
+					check: "credential_overlay_new_check",
+				},
+			},
+			// An account's name is bounded text, or none (#2662).
+			{
+				...presentation,
+				runtimeRepair: { ...presentation.runtimeRepair, account: 7 },
+			},
+			{
+				...presentation,
+				runtimeRepair: {
+					...presentation.runtimeRepair,
+					previousAccount: "x".repeat(100_000),
+				},
 			},
 			{ ...presentation, waitingAccountId: 7 },
 			{ ...presentation, waitingKeepsCurrent: "yes" },

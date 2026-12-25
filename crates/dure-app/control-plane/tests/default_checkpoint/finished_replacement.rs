@@ -144,7 +144,7 @@ fn of_two_new_backends_the_newest_takes_over_and_the_other_ends_itself() {
     copy_fixture_executable(env!("CARGO_BIN_EXE_dure-control-plane"), &third_release);
 
     shorten_takeover_wait(root);
-    let waits = home.activation(&third_release).output().unwrap();
+    let waits = output_past_slow_start(&mut home.activation(&third_release), || false);
     assert!(waits_for_an_older_backend(&waits), "{waits:?}");
     let third = read_descriptor(root);
     assert_ne!(third.generation, second.generation);

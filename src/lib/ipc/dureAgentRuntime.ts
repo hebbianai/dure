@@ -150,6 +150,22 @@ export class DureAgentRuntimeChangeRefusal extends DureBackendRequestError {
 	}
 }
 
+/** What the read after a change's error found of it (#2662): still driven by
+ * the backend, so not asked again, or not learnt in time. */
+export type DureAgentRuntimeChangeProgress = "under_way" | "unconfirmed";
+
+export class DureAgentRuntimeChangeInProgress extends DureBackendRequestError {
+	constructor(
+		failure: DureBackendRequestError,
+		readonly outcome: DureAgentRuntimeChangeProgress,
+		/** As read: only at `admitted` does another change replace it. */
+		readonly stage?: string,
+	) {
+		super(failure.code, failure.message, failure.failure, failure.details);
+		this.name = "DureAgentRuntimeChangeInProgress";
+	}
+}
+
 const keptForWriter = ({ code, details }: DureBackendRequestError) =>
 	code === "agent_runtime_source_retained" &&
 	typeof details?.reasonCode === "string" &&
@@ -848,6 +864,10 @@ function parseInspectResult(
 			targetExecutionProfile: executionProfile,
 			failureKind: failure!.kind as DureAgentRuntimeTargetFailureKindV1,
 			providerCode: failure!.providerCode as string,
+			...(typeof failure!.check === "string" &&
+			PROVIDER_DIAGNOSTIC_CODE.test(failure!.check)
+				? { failureCheck: failure!.check }
+				: {}),
 			...common,
 		} as const;
 		return {

@@ -111,23 +111,55 @@ impl<H: CodexUsageHost> AccountUsageReader for CodexUsage<H> {
     async fn read<'a>(
         context: &'a Self::Context,
         home: &'a Path,
-        _account: &'a UsageAccount,
+        account: &'a UsageAccount,
         codex_home: &'a Path,
     ) -> Result<Self::Reading, &'static str> {
-        let staging = codex_home.to_path_buf();
-        let _ = tokio::task::spawn_blocking(move || {
-            sweep_abandoned_marketplace_staging(&staging, SystemTime::now())
-        })
-        .await;
-        probe_profile(
+        read_profile(
             &context.command,
             H::CLIENT_VERSION,
             home,
             &context.sqlite_home,
+            account.credential_id.is_some(),
             codex_home,
         )
         .await
     }
+}
+
+/// Read one profile's limits. A registered account's folder gets its links to
+/// Codex's shared state first, as a launch makes them: App Server installs
+/// its system skills into CODEX_HOME when it starts, and a folder without the
+/// `skills` link keeps them as its own, which every launch then refuses
+/// (#3866). A folder with no login gets none, as it starts nothing; one whose
+/// links can't be made is not started in at all.
+async fn read_profile(
+    command: &LaunchCommand,
+    client_version: &str,
+    home: &Path,
+    sqlite_home: &Path,
+    registered: bool,
+    codex_home: &Path,
+) -> Result<CodexUsageReading, &'static str> {
+    if !std::fs::metadata(codex_home.join(CODEX_AUTH_FILE)).is_ok_and(|metadata| metadata.is_file())
+    {
+        return Err(NOT_SIGNED_IN);
+    }
+    let (shared_home, profile) = (home.to_path_buf(), codex_home.to_path_buf());
+    let linked = tokio::task::spawn_blocking(move || {
+        sweep_abandoned_marketplace_staging(&profile, SystemTime::now());
+        !registered
+            || crate::overlay_topology::link_provider_profile_shared_state(
+                PROVIDER,
+                &shared_home,
+                &profile,
+            )
+            .is_ok()
+    })
+    .await;
+    if !matches!(linked, Ok(true)) {
+        return Err(UNAVAILABLE);
+    }
+    probe_profile(command, client_version, home, sqlite_home, codex_home).await
 }
 
 async fn probe_profile(

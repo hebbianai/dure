@@ -2,6 +2,7 @@ import {
 	ProviderCredentialUnsupportedError,
 	providerSupportsAccountProfiles,
 } from "@/lib/agents/providerCredentials";
+import { t } from "@/lib/i18n";
 import type {
 	AccountProfile,
 	Agent,
@@ -202,6 +203,17 @@ export function buildInitialAgentRegistration(input: {
 			: {}),
 		...credential,
 	};
+}
+
+/** The name of the account a credential reference names, as menus show it:
+ * the provider's own login for `null`. An account this app does not list
+ * goes by its ID. */
+export function credentialAccountName(
+	reference: string | null,
+	accounts: readonly Pick<AccountProfile, "id" | "name">[],
+): string {
+	if (reference === null) return t("agents.account.defaultCli");
+	return accounts.find(({ id }) => id === reference)?.name ?? reference;
 }
 
 /** The name of the account an Agent runs on, as its rows and menus show it;

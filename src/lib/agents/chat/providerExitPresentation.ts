@@ -2,9 +2,12 @@ import {
 	type ActionErrorPresentation,
 	presentBackendRefusal,
 } from "@/lib/agents/chat/actionErrorPresentation";
+import {
+	type ChatProviderExit,
+	waitingRestart,
+} from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type { AgentChatProviderResume } from "@/lib/agents/chat/agentChatSessionView";
 import { sessionExitDetail } from "@/lib/agents/chat/lifecycleRowPresentation";
-import type { ObservedProviderExit } from "@/lib/agents/chat/observedRuntimeFacts";
 import { t } from "@/lib/i18n";
 
 /** How the composer presents an exited provider and its Resume. */
@@ -13,8 +16,12 @@ export interface ProviderExitNotice {
 	 * detail. */
 	readonly ended: ActionErrorPresentation;
 	/** What became of the last Resume, when it did not bring the session
-	 * back. */
+	 * back. Before a Resume answers a wait on the session's own login, that
+	 * login, as a Resume refused for it reads (#3475). */
 	readonly outcome?: ActionErrorPresentation;
+	/** What the queued prompt waits on, when that is a Resume or a person's
+	 * fix and then a Resume. It stays above a Resume's answer (#3475). */
+	readonly cause?: ActionErrorPresentation;
 	readonly action: string;
 	/** A Resume is running; the action waits for it. */
 	readonly pending: boolean;
@@ -44,14 +51,26 @@ const RESUME_PRESENTATION = {
 	{ action: string; pending: boolean; outcome?: string }
 >;
 
+/** Why a Chat whose queued prompt waits on a Resume, or on a person's fix
+ * and then a Resume, ended (#3475). */
+const WAIT_CAUSE = {
+	resume: "agents.chat.runtimeRepair.startCause",
+	person: "agents.chat.waitsForFix",
+} as const;
+
 export function presentProviderExit(
-	exit: ObservedProviderExit,
+	exit: ChatProviderExit,
 	resume: AgentChatProviderResume | undefined,
 	nowMs: number = Date.now(),
 ): ProviderExitNotice {
 	// A Resume answers only the exit it was asked for.
 	const answered = resume?.exitItemId === exit.itemId ? resume : undefined;
 	const presentation = RESUME_PRESENTATION[answered?.state ?? "idle"];
+	// What the queued prompt waits on says why it ended. A login's words read
+	// as a Resume refused for that login, so a Resume's own answer, which
+	// carries the backend's words, replaces them; what a Resume or a person's
+	// fix waits on stays above that answer. Its code is never shown.
+	const waiting = waitingRestart(exit.wait);
 	// A refusal that names the failed check of the account's folder says
 	// what to do in full, so its code isn't shown under it (#2662).
 	const refusal =
@@ -77,5 +96,15 @@ export function presentProviderExit(
 				...(refusal?.detail && { detail: refusal.detail }),
 			},
 		}),
+		...(waiting?.kind === "login" &&
+			!("outcome" in presentation) && {
+				outcome: {
+					message: t("agents.chat.resumeFailed", { reason: waiting.message }),
+				},
+			}),
+		...(waiting &&
+			waiting.kind !== "login" && {
+				cause: { message: t(WAIT_CAUSE[waiting.kind]) },
+			}),
 	};
 }

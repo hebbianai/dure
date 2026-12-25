@@ -4,12 +4,18 @@ import {
 	accountSwitchFailureSentence,
 	isParkedSwitch,
 	isSharingNotAgreed,
+	isSwitchReplaceable,
+	isSwitchUnconfirmed,
+	isSwitchUnderWay,
 	sharingNotAgreed,
 	sharingUnsupported,
 } from "@/lib/agents/accountSwitchFailure";
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
 import { listOf, t } from "@/lib/i18n";
-import { DureAgentRuntimeChangeRefusal } from "@/lib/ipc/dureAgentRuntime";
+import {
+	DureAgentRuntimeChangeInProgress,
+	DureAgentRuntimeChangeRefusal,
+} from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
@@ -46,12 +52,19 @@ describe("why an account switch did not happen (#2046)", () => {
 		t("agents.accountSwitch.unchanged", { reason });
 	const stopped = (reason: string) =>
 		t("agents.accountSwitch.stopped", { reason });
+	// Parked on the account the switch was to, as the backend reads it.
+	const target = {
+		kind: "credential_reference",
+		reference_id: "work",
+		credential_generation: "generation-1",
+	} as const;
 	const parked = (providerCode: string, failureKind = "runtime_unavailable") =>
 		inspect.mockResolvedValue({
 			state: "repair_required",
 			operationId: "operation-1",
 			failureKind,
 			providerCode,
+			targetExecutionProfile: target,
 		});
 
 	beforeEach(() => {
@@ -132,6 +145,24 @@ describe("why an account switch did not happen (#2046)", () => {
 		parked("provider_credential_profile_unavailable", "credential_unavailable");
 		expect(await sentence(refused("agent_runtime_repair_required"))).toBe(
 			stopped(t("agents.chat.runtimeRepair.signInCause")),
+		);
+		// The check of the new account's folder its login failed, naming the
+		// account and ending in switching again (#2662).
+		inspect.mockResolvedValue({
+			state: "repair_required",
+			operationId: "operation-1",
+			failureKind: "credential_unavailable",
+			providerCode: "provider_credential_profile_unavailable",
+			failureCheck: "credential_overlay_wrong_type",
+			targetExecutionProfile: target,
+		});
+		expect(await sentence(refused("agent_runtime_repair_required"))).toBe(
+			stopped(
+				t("agents.chat.runtimeRepair.checkCauseNamed", {
+					account: "Work",
+					check: t("agents.parkedCheck.switch.ownEntries"),
+				}),
+			),
 		);
 		// Also when the backend can't be asked why.
 		inspect.mockRejectedValue(new Error("gone"));
@@ -296,6 +327,52 @@ describe("why an account switch did not happen (#2046)", () => {
 		// A check this app doesn't word reads as before.
 		const unknown = waiting("credential_v9");
 		expect(await word(unknown)).toBe(unknown);
+		expect(inspect).not.toHaveBeenCalled();
+	});
+
+	it("says a switch the backend still drives after its error is under way, and lets another pick replace it only at its first stage (#2662)", async () => {
+		const stop = refused("agent_runtime_stop_outcome_unknown");
+		const atFirst = await word(
+			new DureAgentRuntimeChangeInProgress(stop, "under_way", "admitted"),
+		);
+		expect(accountSwitchFailureSentence(atFirst)).toBe(
+			t("agents.accountSwitch.underWay", {
+				account: "Work",
+				pending: t("agents.changeUnderWay.waitsForStop"),
+			}),
+		);
+		expect(isSwitchUnderWay(atFirst)).toBe(true);
+		expect(isSwitchReplaceable(atFirst)).toBe(true);
+		expect(isSwitchReplaceable(String(atFirst))).toBe(true);
+		// Past it, a new pick is refused, so the menu offers none.
+		const later = await word(
+			new DureAgentRuntimeChangeInProgress(
+				refused("agent_runtime_stop_failed"),
+				"under_way",
+				"source_stopped",
+			),
+		);
+		expect(accountSwitchFailureSentence(later)).toBe(
+			t("agents.accountSwitch.underWay", {
+				account: "Work",
+				pending: t("agents.changeUnderWay.keepsTrying"),
+			}),
+		);
+		expect(isSwitchUnderWay(String(later))).toBe(true);
+		expect(isSwitchReplaceable(String(later))).toBe(false);
+		// Every read ran out of time: it isn't known whether it went ahead.
+		const unsure = await word(
+			new DureAgentRuntimeChangeInProgress(
+				refused("backend_request_deadline_exceeded"),
+				"unconfirmed",
+			),
+		);
+		expect(accountSwitchFailureSentence(unsure)).toBe(
+			t("agents.accountSwitch.unconfirmed", { account: "Work" }),
+		);
+		expect(isSwitchUnconfirmed(String(unsure))).toBe(true);
+		expect(isSwitchUnderWay(unsure)).toBe(false);
+		expect(String(unsure)).not.toContain("backend_request_deadline_exceeded:");
 		expect(inspect).not.toHaveBeenCalled();
 	});
 

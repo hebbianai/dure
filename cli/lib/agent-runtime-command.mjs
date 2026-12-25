@@ -10,6 +10,7 @@ import {
   agentRuntimeChangeOutcome,
   agentRuntimeIdleConfigureBody,
   agentRuntimeRepairTarget,
+  agentRuntimeTargetCheck,
   agentRuntimeTargetFailure,
   agentRuntimeTransitionBody,
   agentRuntimeWakeBody,
@@ -22,10 +23,11 @@ import {
   sameAgentExecutionProfile,
 } from "./contracts/agent-runtime.mjs";
 import { agentDisplayName } from "./client-registry.mjs";
+import { ownLoginFailure } from "./contracts/agent-login-failures.mjs";
 import { withAgentId } from "./run-reference.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { wakeManagedRuntime } from "./managed-runtime-recovery.mjs";
-import { ownLoginPending, refusalLabel, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
+import { ownLoginPending, parkedCheckWords, refusalLabel, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
 import { agentMayRunOn } from "./client-registry.mjs";
 import { formatRunCandidates } from "./run-candidates.mjs";
 import { shortForm } from "./short-id.mjs";
@@ -370,7 +372,11 @@ export async function collectAgentRuntimeCommand({
       const parked = await collectAgentRuntimeCommand({ args: ["get", agentId],
         resolveBackend: async () => backend, requestBackend });
       const targetFailure = parked.ok ? agentRuntimeTargetFailure(parked.result) : undefined;
-      return failure(targetFailure ? { ...refusal, targetFailure } : refusal);
+      // Only this change's own target: another may have parked since.
+      const targetCheck = parked.ok && (!accountSwitch || parked.result.targetExecutionProfile?.reference_id === account)
+        ? agentRuntimeTargetCheck(parked.result) : undefined;
+      return failure({ ...refusal, ...(targetFailure && { targetFailure }), ...(targetCheck && { targetCheck,
+        targetFix: parkedCheckWords(targetCheck, accountSwitch ? account : undefined) }) });
     }
     if (action === "hibernate") {
       return failure(withHibernateGuidance(refusal, { agentId, backendProfileId: base.backendProfileId, wakeAfterStop }));
@@ -384,13 +390,27 @@ export async function collectAgentRuntimeCommand({
   }
 }
 
-/** What a `change` (a switch, a restart) says when the backend admitted it but
- * Hmux could not confirm in time that the old session stopped; undefined for
- * any other failure. The backend retries on its own; nothing else needs to run. */
-export const stopUnconfirmedMessage = (error, change) => error?.remoteCode === "agent_runtime_stop_outcome_unknown"
+/** The backend's codes for a stop of the old session that failed, whose
+ * provider may then still run: Hmux's, a managed provider's and Claude's. */
+const OLD_SESSION_STOP_FAILED = new Set(["agent_runtime_stop_failed", "managed_provider_stop_failed",
+  "claude_conversation_stop_failed"]);
+
+/** What a `change` the backend still drives after `error` says. Only a stop
+ * that failed can need the person to end the old provider, so only then do
+ * the words name how to find it. */
+export const keepsTryingMessage = (change, error) => `The ${change} is under way, and Dure keeps trying on its own.` +
+  (OLD_SESSION_STOP_FAILED.has(error?.remoteCode) ? " If it stays that way, the old session's provider may still " +
+    `run: dure ls shows its PID, and the ${change} goes on once that process has ended.` : "");
+
+/** What a `change` (a switch, a move, a restart) the backend still drives
+ * after `error` says, as the app says it (#2662); undefined otherwise. Hmux
+ * couldn't confirm in time that the old session stopped: the change waits for
+ * that stop. Else, when the read after the error found it `under_way` for no
+ * login of its own, Dure's own next try. */
+export const underWayMessage = (error, change, outcome) => error?.remoteCode === "agent_runtime_stop_outcome_unknown"
   ? `Hmux could not confirm that the old session stopped, so the ${change} waits for it. Dure keeps trying on its own ` +
     `and finishes the ${change} once that session has stopped.`
-  : undefined;
+  : outcome === "under_way" && !ownLoginFailure(error?.remoteCode) ? keepsTryingMessage(change, error) : undefined;
 
 /** What `agentId`'s runtime says about a change the backend refused with an
  * answer that leaves open whether it admitted the change, read and
@@ -484,6 +504,7 @@ export function formatAgentRuntimeCommand(report, { registry } = {}) {
     return [`${refusalLabel(report.error)}: ${report.error.message ?? "Runtime request failed"}`,
       ...formatRunCandidates(report.error.candidates, { short: true, besides: [report.agentId] }),
       ...(report.error.targetFailure ? [`Target failed: ${report.error.targetFailure}`] : []),
+      ...(report.error.targetFix ? [report.error.targetFix] : []),
       ...(report.targetExited ? scheduledUntold(report.result.receipt) : []),
       `Request: ${report.requestId}`,
       // Inspect only by a whole ID: a beginning get refused would be refused

@@ -59,10 +59,12 @@ export interface ChatTurnFailureRecovery {
 		readonly moving: boolean;
 		readonly run: () => void;
 	};
-	/** Why the person's press didn't move the agent, said on this line. */
+	/** Why the person's press didn't move the agent, said on this line. One
+	 * not `failed` may still go ahead, so its reason stands alone. */
 	readonly moveFailure?: {
 		readonly provider: Provider;
 		readonly reason: string;
+		readonly failed: boolean;
 	};
 }
 
@@ -236,10 +238,12 @@ export function ChatTurnFailureActions({
 	const moving = goOnWith?.moving === true;
 	const moveFailure =
 		recovery?.moveFailure &&
-		t("agents.chat.recovery.goOnWithFailed", {
-			provider: PROVIDERS[recovery.moveFailure.provider].label,
-			reason: recovery.moveFailure.reason,
-		});
+		(recovery.moveFailure.failed
+			? t("agents.chat.recovery.goOnWithFailed", {
+					provider: PROVIDERS[recovery.moveFailure.provider].label,
+					reason: recovery.moveFailure.reason,
+				})
+			: recovery.moveFailure.reason);
 	const actions = recovery?.answered
 		? []
 		: [

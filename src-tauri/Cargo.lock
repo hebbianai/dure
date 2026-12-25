@@ -1411,7 +1411,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "dure"
-version = "0.3.44"
+version = "0.3.52"
 dependencies = [
  "base64 0.23.1",
  "block2",
@@ -1456,6 +1456,7 @@ dependencies = [
  "objc2-app-kit",
  "objc2-foundation",
  "objc2-user-notifications",
+ "png",
  "portable-pty",
  "qrcode",
  "regex",
@@ -1656,6 +1657,7 @@ name = "dure-provider-adapter"
 version = "0.1.0"
 dependencies = [
  "dure-app",
+ "hmux-runtime-contract",
  "hmux-session-protocol",
  "serde_json",
 ]

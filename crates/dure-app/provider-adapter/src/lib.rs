@@ -9,6 +9,9 @@ pub mod cli_channel;
 mod codex_account;
 mod launch_features;
 pub mod managed_environment;
+mod managed_input;
+
+pub use managed_input::ManagedInput;
 
 pub use codex_account::{codex_account_confirmed, codex_account_signed_out};
 use launch_features::{CLAUDE_LAUNCH_FEATURES, LaunchFeature};
@@ -109,6 +112,7 @@ enum PromptDelivery {
     Positional,
     FramedPositional,
     StdinOrFramedPositional,
+    InstructionsOrText,
     FreshFramedPositional,
     Named(LaunchFlag),
     /// Managed launches require a startup hook. The direct Windows
@@ -133,6 +137,7 @@ impl PromptDelivery {
             | Self::FramedPositional
             | Self::StdinOrFramedPositional
             | Self::FreshFramedPositional
+            | Self::InstructionsOrText
             | Self::Named(_)
             | Self::NamedWithoutHook(_) => AgentProviderPromptTargetV1::LaunchArgument,
         }
@@ -147,7 +152,9 @@ impl PromptDelivery {
             return Err(failure("initial_prompt_launch_unsupported"));
         }
         match self {
-            Self::ProviderEvent | Self::Stdin => Err(failure("initial_prompt_launch_unsupported")),
+            Self::ProviderEvent | Self::Stdin | Self::InstructionsOrText => {
+                Err(failure("initial_prompt_launch_unsupported"))
+            }
             Self::Positional => Ok(vec!["--".to_owned(), prompt.to_owned()]),
             // ponytail: these CLIs dispatch positional command words even after
             // --. A leading newline frames literal input until they expose an
@@ -567,7 +574,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         provider_id: "goose",
         executable: "goose",
         startup_arguments: &["run", "--interactive", "--text="],
-        prompt_delivery: PromptDelivery::Named(LaunchFlag::Always("--text")),
+        prompt_delivery: PromptDelivery::InstructionsOrText,
         default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,
@@ -657,22 +664,6 @@ impl NativeProviderLaunch {
     }
 }
 
-/// Eligible only when the managed runtime advertises private input. Keep
-/// the PTY on stdin through shell startup and setup. Switch to the one-shot
-/// descriptor at the provider boundary, before any provider flags.
-pub fn native_provider_stdin_prefix(provider_id: &str) -> Option<&'static [&'static str]> {
-    let id = ProviderIdV1::new(provider_id).ok()?;
-    match adapter(&id)?.prompt_delivery {
-        PromptDelivery::StdinOrFramedPositional => Some(&[
-            "/bin/sh",
-            "-c",
-            r#"exec "$@" <&3 3<&-"#,
-            "dure-provider-stdin",
-        ]),
-        _ => None,
-    }
-}
-
 /// Apply initial input to an already prepared command, preserving pinned
 /// executables, model selections and runtime integration wrappers.
 pub fn native_provider_command_with_initial_prompt(
@@ -684,7 +675,6 @@ pub fn native_provider_command_with_initial_prompt(
     let adapter =
         adapter(provider_id).ok_or_else(|| failure("initial_prompt_launch_unsupported"))?;
     command_with_initial_prompt(
-        provider_id,
         NativeProviderLaunch::Managed.delivery(adapter),
         conversation,
         command,
@@ -693,7 +683,6 @@ pub fn native_provider_command_with_initial_prompt(
 }
 
 fn command_with_initial_prompt(
-    provider_id: &ProviderIdV1,
     delivery: PromptDelivery,
     conversation: Option<&str>,
     mut command: Vec<String>,
@@ -716,13 +705,8 @@ fn command_with_initial_prompt(
         wrapped.extend(command);
         return Ok(wrapped);
     }
-    if provider_id.as_str() == "goose" {
-        // Goose run requires input even for an empty interactive launch. Replace
-        // its reviewed empty value instead of emitting a duplicate --text flag.
-        if command.get(1..4) != Some(&["run".into(), "--interactive".into(), "--text=".into()]) {
-            return Err(failure("initial_prompt_launch_unsupported"));
-        }
-        command[3] = format!("--text={prompt}");
+    if matches!(delivery, PromptDelivery::InstructionsOrText) {
+        managed_input::empty_text_slot(&mut command[1..])?.push_str(prompt);
     } else {
         command.extend(delivery.arguments(conversation, prompt)?);
     }
@@ -908,7 +892,6 @@ pub fn native_provider_launch_plan_with_initial_prompt(
     };
     if let Some(prompt) = initial_prompt {
         let mut command = command_with_initial_prompt(
-            provider_id,
             NativeProviderLaunch::Direct.delivery(adapter),
             conversation.as_option(),
             std::iter::once(plan.executable)

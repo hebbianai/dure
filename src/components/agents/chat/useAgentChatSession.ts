@@ -5,6 +5,7 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { useWorkspaceVisible } from "@/components/workspace/useWorkspaceVisible";
 import type { StructuredAgentRuntimeProjectionGenerationV1 } from "@/lib/agents/agentRuntimeProjectionRecovery";
 import type { AgentChatDraftIdentity } from "@/lib/agents/chat/agentChatDraftStoreSlice";
@@ -19,7 +20,12 @@ import type { AgentGoalUpdateV1 } from "@/lib/agents/chat/agentConversationContr
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
 import { publishConversationTitle } from "@/lib/agents/chat/conversationPresentationState";
 import { observedConversationTitle } from "@/lib/agents/chat/observedRuntimeFacts";
+import {
+	type StructuredAgentRuntimeTiers,
+	structuredAgentWait,
+} from "@/lib/agents/structuredAgentRuntime";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import { useStore } from "@/store";
 
 const DETACHED = {
 	phase: "detached",
@@ -99,6 +105,13 @@ export function useAgentChatSession(
 		[controller, subscribe],
 	);
 	const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+	// What the queued prompt waits on, which the backend's activity tier
+	// says and the conversation doesn't (#3475).
+	const waitIn = (tiers: StructuredAgentRuntimeTiers) =>
+		structuredAgentWait({ id: agentId, interactionProfile: profile }, tiers);
+	const runtimeWait = useStore(
+		useShallow((state) => waitIn(state.structuredAgentRuntimeTiers)),
+	);
 
 	// Surface the provider-reported conversation title to pane headers and the
 	// Spaces navigator, which never subscribe to the conversation themselves.
@@ -110,6 +123,7 @@ export function useAgentChatSession(
 	return {
 		...snapshot,
 		liveText,
+		...(runtimeWait && { runtimeWait }),
 		draftIdentity: {
 			agentId,
 			backendProfileId: profile.backendProfileId,
@@ -167,7 +181,10 @@ export function useAgentChatSession(
 				: Promise.reject(new Error("agent_chat_controller_unavailable")),
 		resumeProvider: () =>
 			controller
-				? controller.resumeProvider()
+				? controller.resumeProvider({
+						read: () => waitIn(useStore.getState().structuredAgentRuntimeTiers),
+						subscribe: useStore.subscribe,
+					})
 				: Promise.reject(new Error("agent_chat_controller_unavailable")),
 		dismissActionError: () => controller?.dismissActionError(),
 	};

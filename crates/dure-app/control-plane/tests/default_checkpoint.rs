@@ -4,7 +4,8 @@ use fixture_executable::{copy_fixture_executable, write_fixture_executable};
 #[path = "default_checkpoint/recovery_output.rs"]
 mod recovery_output;
 use recovery_output::{
-    is_recovering_output, output_with_recovery, until, waits_for_an_older_backend,
+    is_recovering_output, output_past_slow_start, output_with_recovery, output_with_recovery_from,
+    until, waits_for_an_older_backend,
 };
 
 #[path = "default_checkpoint/build_upgrade.rs"]
@@ -51,6 +52,9 @@ mod slow_service_start;
 #[cfg(target_os = "linux")]
 #[path = "../../backend-client/tests/support/sshd.rs"]
 mod sshd;
+#[cfg(target_os = "linux")]
+#[path = "default_checkpoint/two_hosts_ssh.rs"]
+mod two_hosts_ssh;
 #[path = "default_checkpoint/unanswered_owner.rs"]
 mod unanswered_owner;
 
@@ -2740,8 +2744,11 @@ fn interrupted_activation_receipt_fixture(prefix: &str) -> InterruptedActivation
         )
         .as_bytes(),
     );
-    let interrupted =
-        command_with_control_plane(root, &hmux, &wrapper, &["backend", "activate", "--json"]);
+    let interrupted = output_past_slow_start(
+        cli_command(root, &hmux, &["backend", "activate", "--json"])
+            .env("DURE_CONTROL_PLANE_BIN", &wrapper),
+        || attempts.exists(),
+    );
     assert!(
         is_recovering_output(&interrupted),
         "stdout={} stderr={}",

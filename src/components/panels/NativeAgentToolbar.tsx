@@ -18,6 +18,7 @@ import { AgentPanelToolbarFrame } from "@/components/panels/AgentPanelToolbarFra
 import { AgentPanelWindowActions } from "@/components/panels/AgentPanelWindowActions";
 import { useNativeAgentToolbarState } from "@/components/panels/useAgentPanelState";
 import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
+import { readAgentProjectMoveRefusal } from "@/lib/agents/agentProjectMoveRefusalRead";
 import type { AgentProjectMovePort } from "@/lib/agents/agentProjectMoveTypes";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import type { NativeAgentViewPort } from "@/lib/agents/chatHandover";
@@ -189,6 +190,7 @@ function NativeAgentToolbarControls({
 								!!agent.pendingCmd
 							}
 							disabledTitle={sourceUnavailableTitle}
+							readRefusal={() => readAgentProjectMoveRefusal(agent, project)}
 							onBusyChange={setTransitioning}
 						/>,
 					)}

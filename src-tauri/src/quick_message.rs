@@ -978,6 +978,8 @@ fn show<R: Runtime>(
     };
     #[cfg(all(target_os = "macos", not(test)))]
     note_front(app, place)?;
+    #[cfg(all(windows, not(test)))]
+    capture::note_front(&quick);
     if place {
         let width = lock(&state.form).width();
         if let Some(spot) = spot(app, width) {
@@ -1535,23 +1537,28 @@ mod tests {
         }
         // Where the system takes no picture the box hears so, and shows no
         // button. A test's window is none the system could take one under.
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         {
             assert_eq!(
                 answer(&quick, "quick_message_capture_target", json!({})),
                 Ok(json!(null))
             );
-            for command in [
-                "quick_message_capture",
-                "quick_message_capture_ask",
-                "quick_message_capture_settings",
-            ] {
-                assert_eq!(
-                    invoke(&quick, command, json!({})),
-                    Err("\"unsupported_platform\"".to_owned()),
-                    "{command}"
-                );
-            }
+            assert_eq!(
+                invoke(&quick, "quick_message_capture", json!({})),
+                Err("\"unsupported_platform\"".to_owned())
+            );
+        }
+        // macOS alone has a permission to ask for.
+        #[cfg(not(target_os = "macos"))]
+        for command in [
+            "quick_message_capture_ask",
+            "quick_message_capture_settings",
+        ] {
+            assert_eq!(
+                invoke(&quick, command, json!({})),
+                Err("\"unsupported_platform\"".to_owned()),
+                "{command}"
+            );
         }
         #[cfg(target_os = "macos")]
         let _ = quick;

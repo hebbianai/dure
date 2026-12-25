@@ -30,6 +30,9 @@ use tokio::time::{Duration, Instant};
 
 use super::*;
 use crate::agent_conversation_api::AgentConversationRuntimeRegistry;
+use crate::claude_sdk_host_client::{
+    ClaudeDch1ProviderRetirementAuthority, ClaudeDch1ProviderRetirementPhase,
+};
 use crate::claude_sdk_host_supervisor::ClaudeSdkHostSupervisorConfiguration;
 
 #[tokio::test]
@@ -464,12 +467,7 @@ async fn attached_finalize_retry_keeps_the_exact_binding_while_its_relay_is_live
         "a finalize retry must not rotate binding revision or runtime identity",
     );
     manager
-        .finalize_replacement_authority(
-            &observed_binding,
-            workspace_id.as_str(),
-            &workspace,
-            &mut observed_runtime,
-        )
+        .finalize_replacement_authority(&observed_binding, &mut observed_runtime)
         .await
         .unwrap();
     let finalized = read_journal(&observed_runtime.files.runtime_directory).unwrap();
@@ -527,6 +525,36 @@ fn dead_relay(files: &ClaudeRuntimeFiles, workspace_id: &str) -> SessionDescript
     }
 }
 
+/// The pinned Node and the SDK host's entrypoint, with a stand-in Claude
+/// installed under `runtime_root`.
+fn install_sdk_host(runtime_root: &Path) -> (PathBuf, PathBuf) {
+    let node = PathBuf::from(std::env::var_os("DURE_NODE_BIN").unwrap())
+        .canonicalize()
+        .unwrap();
+    let manifest_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let driver = manifest_root.join("provider-drivers/claude");
+    let fixtures = manifest_root.join("tests/fixtures");
+    let install = Command::new(&node)
+        .arg(fixtures.join("claude-runtime-install.mjs"))
+        .arg("--runtime-root")
+        .arg(runtime_root)
+        .arg("--source")
+        .arg(fixtures.join("fake-claude-agent-sdk-cli.mjs"))
+        .current_dir(&driver)
+        .output()
+        .unwrap();
+    assert!(
+        install.status.success(),
+        "runtime adoption failed: {}",
+        String::from_utf8_lossy(&install.stderr)
+    );
+    let entrypoint = driver
+        .join("shared-sdk-host-entrypoint.mjs")
+        .canonicalize()
+        .unwrap();
+    (node, entrypoint)
+}
+
 /// A manager on an empty store whose Hmux refuses every request.
 struct RefusedHmuxFixture {
     root: tempfile::TempDir,
@@ -539,6 +567,19 @@ struct RefusedHmuxFixture {
 }
 
 async fn refused_hmux_fixture() -> RefusedHmuxFixture {
+    refused_hmux_fixture_with(|_| {
+        // No SDK host starts from this program.
+        let executable = std::env::current_exe().unwrap();
+        (executable.clone(), executable)
+    })
+    .await
+}
+
+/// The fixture whose SDK host runs the program and entrypoint that
+/// `sdk_host` gives for the host's runtime directory.
+async fn refused_hmux_fixture_with(
+    sdk_host: impl FnOnce(&Path) -> (PathBuf, PathBuf),
+) -> RefusedHmuxFixture {
     let root = tempfile::Builder::new()
         .prefix("dcrt-")
         .tempdir_in("/tmp")
@@ -667,11 +708,12 @@ async fn refused_hmux_fixture() -> RefusedHmuxFixture {
         write_managed_create_response(&mut frame, &response).unwrap();
         fs::write(fake_runtime_file(suffix), frame).unwrap();
     }
+    let (host_program, host_entrypoint) = sdk_host(&host_runtime_root);
     let host = Arc::new(
         ClaudeConversationHost::new(
             ClaudeSdkHostSupervisorConfiguration::new(
-                &executable,
-                &executable,
+                &host_program,
+                &host_entrypoint,
                 &host_state_root,
                 &host_runtime_root,
                 "host-retired-exact",
@@ -691,7 +733,10 @@ async fn refused_hmux_fixture() -> RefusedHmuxFixture {
         relay_executable: executable,
         address_root: runtime_state_root.clone(),
         state_root: runtime_state_root,
-        environment: BTreeMap::new(),
+        environment: BTreeMap::from([
+            ("HOME".into(), root.path().to_string_lossy().into_owned()),
+            ("PATH".into(), std::env::var("PATH").unwrap_or_default()),
+        ]),
     };
     let manager = ClaudeStructuredRuntimeManager::new(
         configuration.clone(),
@@ -817,33 +862,225 @@ async fn failed_launch_cleanup_finishes_for_a_relay_proven_gone() {
     assert!(root.path().join("fake-hmux-runtime.requests").exists());
 }
 
+/// Automatic recovery parks on a recorded launch failure. A Resume starts the
+/// same conversation again, and after three failed starts in a row none more
+/// for a while, since an open Chat asks by itself (#3870).
+#[tokio::test]
+async fn a_resume_relaunches_a_recorded_failure_until_its_starts_keep_failing() {
+    let RefusedHmuxFixture {
+        root,
+        manager,
+        conversation_service,
+        binding,
+        selection,
+        workspace_id,
+        workspace,
+    } = refused_hmux_fixture().await;
+    let mut failed = manager
+        .create_runtime(&binding, workspace_id.as_str(), &workspace, None)
+        .unwrap();
+    failed
+        .journal
+        .failure_cleanup_pending(ClaudeStructuredRecordedFailureV1::RelayReadiness);
+    failed.journal.failure_cleanup_completed();
+    write_journal(&failed.files.runtime_directory, &failed.journal).unwrap();
+    let hmux_requests = root.path().join("fake-hmux-runtime.requests");
+    let requested = || fs::read(&hmux_requests).map_or(0, |requests| requests.len());
+    let current = || async {
+        conversation_service
+            .binding(&binding.interaction_session_id)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+
+    assert_eq!(
+        manager
+            .attach_existing(&selection, &binding)
+            .await
+            .unwrap_err(),
+        ClaudeStructuredRuntimeErrorV1::RelayReadinessRecoveryRequired
+    );
+    assert_eq!(current().await, binding);
+    assert_eq!(requested(), 0);
+
+    let mut asked = binding.clone();
+    for expected in [
+        ClaudeStructuredRuntimeErrorV1::ManagedCreateRecoveryRequired,
+        ClaudeStructuredRuntimeErrorV1::ManagedCreateRecoveryRequired,
+        ClaudeStructuredRuntimeErrorV1::StartsFailed,
+    ] {
+        let before = requested();
+        let refused = manager
+            .resume_existing_with_detail(&selection, &asked)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(refused.error, expected);
+        assert!(requested() > before, "the Resume asks Hmux for a new relay");
+        let next = current().await;
+        assert_eq!(next.binding_revision, asked.binding_revision + 1);
+        assert_ne!(next.runtime, asked.runtime);
+        assert_eq!(
+            next.provider_conversation_ref,
+            binding.provider_conversation_ref
+        );
+        // Automatic recovery still parks on the failure this start recorded,
+        // or on the hold, which a Resume can't start it in.
+        let parked = if expected == ClaudeStructuredRuntimeErrorV1::StartsFailed {
+            expected
+        } else {
+            ClaudeStructuredRuntimeErrorV1::ManagedCreateRecoveryRequired
+        };
+        let before = requested();
+        assert_eq!(
+            manager
+                .attach_existing(&selection, &next)
+                .await
+                .unwrap_err(),
+            parked
+        );
+        assert_eq!(requested(), before);
+        asked = next;
+    }
+
+    // Held: nothing starts, and the conversation says its session ended.
+    let before = requested();
+    let held = manager
+        .resume_existing_with_detail(&selection, &asked)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(held.error.code(), "managed_provider_starts_failed");
+    assert_eq!(requested(), before);
+    assert_eq!(current().await, asked);
+    let page = match conversation_service
+        .read(&dure_app::AgentTimelineReadRequestV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            direction: dure_app::AgentTimelineReadDirectionV1::Tail,
+            cursor: None,
+            limit: 10,
+        })
+        .await
+        .unwrap()
+    {
+        dure_app::AgentTimelineReadV1::Page { page } => page,
+        other => panic!("{other:?}"),
+    };
+    let ended = page
+        .rows
+        .iter()
+        .filter(|row| {
+            matches!(
+                &row.item.body,
+                dure_app::AgentTimelineItemBodyV1::Lifecycle { detail: Some(detail), .. }
+                    if detail == r#"{"reason":"runtime_start_failed"}"#
+            )
+        })
+        .count();
+    assert_eq!(ended, 1);
+}
+
+/// The next automatic attach names a recorded cause someone must fix as the
+/// failed start did, not as an attach a Resume starts again.
+#[tokio::test(flavor = "current_thread")]
+async fn a_recorded_cause_someone_must_fix_keeps_its_name_and_still_opens() {
+    for (reason, expected) in [
+        (
+            "bind_remote_runtime_provision_no_room",
+            ClaudeStructuredRuntimeErrorV1::RuntimeNoRoom,
+        ),
+        (
+            "bind_remote_runtime_executable_digest_mismatch",
+            ClaudeStructuredRuntimeErrorV1::RuntimeChanged,
+        ),
+        (
+            "bind_remote_internal_error",
+            ClaudeStructuredRuntimeErrorV1::HostAttachRecoveryRequired,
+        ),
+    ] {
+        let RefusedHmuxFixture {
+            root: _root,
+            manager,
+            conversation_service,
+            binding,
+            selection,
+            workspace_id,
+            workspace,
+        } = refused_hmux_fixture().await;
+        let mut failed = manager
+            .create_runtime(&binding, workspace_id.as_str(), &workspace, None)
+            .unwrap();
+        failed
+            .journal
+            .failure_cleanup_pending(ClaudeStructuredRecordedFailureV1::HostAttach {
+                reason: reason.into(),
+                detail: None,
+            });
+        failed.journal.failure_cleanup_completed();
+        write_journal(&failed.files.runtime_directory, &failed.journal).unwrap();
+        assert_eq!(
+            manager
+                .attach_existing(&selection, &binding)
+                .await
+                .unwrap_err(),
+            expected
+        );
+
+        // An explicit open still starts it on a new runtime.
+        assert_eq!(
+            manager
+                .open(ClaudeStructuredOpenRequestV1 {
+                    agent_id: binding.agent_id.clone(),
+                    execution_profile: binding.execution_profile.clone(),
+                    provider_conversation_ref: binding.provider_conversation_ref.clone(),
+                    permission_mode: selection.permission_mode.clone(),
+                    model: selection.model.clone(),
+                    effort: selection.effort.clone(),
+                })
+                .await
+                .unwrap_err(),
+            ClaudeStructuredRuntimeErrorV1::ManagedCreateRecoveryRequired
+        );
+        assert_ne!(
+            conversation_service
+                .binding(&binding.interaction_session_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .runtime,
+            binding.runtime
+        );
+    }
+}
+
+/// The explicit starts a recorded launch failure waits for.
+#[derive(Clone, Copy, Debug)]
+enum ExplicitStart {
+    Open,
+    Resume,
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires built Hmux, relay, pinned Node, and Claude driver dependencies"]
 async fn failed_published_target_parks_until_the_next_explicit_open() {
-    let node = PathBuf::from(std::env::var_os("DURE_NODE_BIN").unwrap())
-        .canonicalize()
-        .unwrap();
+    failed_published_target_parks_until(ExplicitStart::Open).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires built Hmux, relay, pinned Node, and Claude driver dependencies"]
+async fn failed_published_target_parks_until_the_next_resume() {
+    failed_published_target_parks_until(ExplicitStart::Resume).await;
+}
+
+async fn failed_published_target_parks_until(start: ExplicitStart) {
     let hmux_runtime = PathBuf::from(std::env::var_os("DURE_HMUX_RUNTIME_BIN").unwrap())
         .canonicalize()
         .unwrap();
     let relay = PathBuf::from(std::env::var_os("DURE_CLAUDE_PROCESS_RELAY_BIN").unwrap())
         .canonicalize()
         .unwrap();
-    let manifest_root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let driver = manifest_root.join("provider-drivers/claude");
-    let entrypoint = driver
-        .join("shared-sdk-host-entrypoint.mjs")
-        .canonicalize()
-        .unwrap();
-    let installer = manifest_root
-        .join("tests/fixtures/claude-runtime-install.mjs")
-        .canonicalize()
-        .unwrap();
-    let fake_claude = manifest_root
-        .join("tests/fixtures/fake-claude-agent-sdk-cli.mjs")
-        .canonicalize()
-        .unwrap();
-
     let root = tempfile::Builder::new()
         .prefix("dcfr-")
         .tempdir_in("/tmp")
@@ -868,22 +1105,7 @@ async fn failed_published_target_parks_until_the_next_explicit_open() {
         fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
     }
     let workspace = workspace.canonicalize().unwrap();
-    let install = Command::new(&node)
-        .args([
-            installer.as_os_str(),
-            "--runtime-root".as_ref(),
-            runtime_root.as_os_str(),
-            "--source".as_ref(),
-            fake_claude.as_os_str(),
-        ])
-        .current_dir(&driver)
-        .output()
-        .unwrap();
-    assert!(
-        install.status.success(),
-        "runtime adoption failed: {}",
-        String::from_utf8_lossy(&install.stderr)
-    );
+    let (node, entrypoint) = install_sdk_host(&runtime_root);
 
     let store = Arc::new(
         SqliteDomainStore::open(root.path().join("domain.sqlite3"))
@@ -1321,24 +1543,36 @@ async fn failed_published_target_parks_until_the_next_explicit_open() {
     );
     assert!(relay_generation_is_absent(&failed_relay_descriptor).unwrap());
 
-    let opened = manager
-        .open(ClaudeStructuredOpenRequestV1 {
-            agent_id: binding.agent_id.clone(),
-            execution_profile: binding.execution_profile.clone(),
-            provider_conversation_ref: binding.provider_conversation_ref.clone(),
-            permission_mode: selection.permission_mode.clone(),
-            model: selection.model.clone(),
-            effort: selection.effort.clone(),
-        })
-        .await
-        .unwrap();
-    let recovered = opened.binding;
+    let recovered = match start {
+        ExplicitStart::Open => {
+            let opened = manager
+                .open(ClaudeStructuredOpenRequestV1 {
+                    agent_id: binding.agent_id.clone(),
+                    execution_profile: binding.execution_profile.clone(),
+                    provider_conversation_ref: binding.provider_conversation_ref.clone(),
+                    permission_mode: selection.permission_mode.clone(),
+                    model: selection.model.clone(),
+                    effort: selection.effort.clone(),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                opened.launch.runtime_generation,
+                opened.binding.runtime.runtime_generation
+            );
+            assert_eq!(
+                opened.launch.query_epoch,
+                opened.binding.runtime.provider_epoch
+            );
+            opened.binding
+        }
+        ExplicitStart::Resume => manager
+            .resume_existing_with_detail(&selection, &failed_binding)
+            .await
+            .map_err(|failure| (failure.error, failure.detail))
+            .unwrap(),
+    };
     assert_eq!(recovered.binding_revision, 3);
-    assert_eq!(
-        opened.launch.runtime_generation,
-        recovered.runtime.runtime_generation
-    );
-    assert_eq!(opened.launch.query_epoch, recovered.runtime.provider_epoch);
     assert_eq!(
         conversation_service
             .binding(&binding.interaction_session_id)
@@ -1414,6 +1648,7 @@ async fn failed_published_target_parks_until_the_next_explicit_open() {
     assert!(!provider_process_is_live(provider_processes[1]));
 }
 
+mod predecessor_retirement;
 mod query_retirement;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1431,24 +1666,6 @@ async fn query_retirement_is_durable_before_an_exact_hmux_stop_refusal() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires the pinned Node and Claude driver dependencies"]
 async fn dead_attached_query_retires_by_absence_proof() {
-    let node = PathBuf::from(std::env::var_os("DURE_NODE_BIN").unwrap())
-        .canonicalize()
-        .unwrap();
-    let manifest_root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let driver = manifest_root.join("provider-drivers/claude");
-    let entrypoint = driver
-        .join("shared-sdk-host-entrypoint.mjs")
-        .canonicalize()
-        .unwrap();
-    let installer = manifest_root
-        .join("tests/fixtures/claude-runtime-install.mjs")
-        .canonicalize()
-        .unwrap();
-    let fake_claude = manifest_root
-        .join("tests/fixtures/fake-claude-agent-sdk-cli.mjs")
-        .canonicalize()
-        .unwrap();
-
     let root = tempfile::Builder::new()
         .prefix("dcds-")
         .tempdir_in("/tmp")
@@ -1469,22 +1686,7 @@ async fn dead_attached_query_retires_by_absence_proof() {
         fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
     }
     let workspace = workspace.canonicalize().unwrap();
-    let install = Command::new(&node)
-        .args([
-            installer.as_os_str(),
-            "--runtime-root".as_ref(),
-            runtime_root.as_os_str(),
-            "--source".as_ref(),
-            fake_claude.as_os_str(),
-        ])
-        .current_dir(&driver)
-        .output()
-        .unwrap();
-    assert!(
-        install.status.success(),
-        "runtime adoption failed: {}",
-        String::from_utf8_lossy(&install.stderr)
-    );
+    let (node, entrypoint) = install_sdk_host(&runtime_root);
 
     let store = Arc::new(
         SqliteDomainStore::open(root.path().join("domain.sqlite3"))
@@ -1644,10 +1846,6 @@ async fn dead_attached_query_retires_by_absence_proof() {
 
 #[tokio::test]
 async fn terminal_stop_converges_when_retired_sources_allowed_target_was_never_created() {
-    use crate::claude_sdk_host_client::{
-        ClaudeDch1ProviderRetirementAuthority, ClaudeDch1ProviderRetirementPhase,
-    };
-
     let root = tempfile::Builder::new()
         .prefix("dcrt-abandoned-target-")
         .tempdir_in("/tmp")
