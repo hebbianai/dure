@@ -36,7 +36,7 @@ export function createProviderSignInClient(
 	const request = createDureBackendRequester({
 		profileId,
 		invokeCommand,
-		invalidResponseCode: "provider_sign_in_response_invalid",
+		invalidResponseCode: "provider_credential_profile_response_invalid",
 		invalidResponseMessage: "ipc.dureRun.invalidResponse",
 		backendChangedCode: "provider_sign_in_backend_changed",
 		backendChangedMessage: "ipc.dureBackend.generationChanged",
@@ -50,7 +50,7 @@ export function createProviderSignInClient(
 		const signIn = validSignIn(result, { providerId, ...target });
 		if (signIn) return signIn;
 		throw new DureBackendRequestError(
-			"provider_sign_in_response_invalid",
+			"provider_credential_profile_response_invalid",
 			t("ipc.dureRun.invalidResponse"),
 			{ kind: "contract" },
 		);
