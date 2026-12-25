@@ -7,6 +7,7 @@ import {
 } from "@/components/agents/AgentUpdateNotice";
 import { FolderQuestionCorner } from "@/components/agents/FolderQuestionCard";
 import { FolderQuestionPhones } from "@/components/agents/FolderQuestionPhones";
+import { CornerNotice } from "@/components/common/CornerNotice";
 import { FilePath } from "@/components/common/FilePath";
 import { UpdateNoticeQueue } from "@/components/common/UpdateNoticeQueue";
 import { RestartPreparationNotice } from "@/components/common/RestartPreparationNotice";
@@ -41,6 +42,7 @@ import {
   toastsForColumn,
 } from "@/lib/toast";
 import { type SecretEnd, useSecretEnd, whenShown } from "@/lib/team/direct/secretEnds";
+import { clearOfComposers } from "@/lib/ui/composerClearance";
 import { useModalOpen } from "@/lib/ui/modalPresence";
 import { useUpdateNoticeSnapshot } from "@/lib/updates/useUpdateNoticeSnapshot";
 import { cn } from "@/lib/utils";
@@ -65,7 +67,8 @@ function ToastText({ text, path }: ToastItem) {
  * sat half a sidebar to the left; owner call 2026-09-13); a secondary window
  * has no sidebar and lets Toaster fix it to the window. With `paneId` it is
  * a pane's own column: every pane mounts one at its bottom edge, and a
- * report made in that pane lands there (owner call 2026-09-13). */
+ * report made in that pane lands there (owner call 2026-09-13), above the
+ * pane's composer where it has one. */
 export function BriefToasts({
   className,
   paneId,
@@ -92,6 +95,7 @@ export function BriefToasts({
     // toast as wide as the box touches the pane's rim (owner report
     // 2026-09-13, a report clipped on both sides in a narrow pane).
     <div
+      ref={clearOfComposers}
       className={cn(
         "pointer-events-none z-[110] flex flex-col items-center gap-2 px-2",
         className,
@@ -151,12 +155,14 @@ export function BriefToasts({
 
 function SecretEndNotice({ notice }: { notice: SecretEnd }) {
   return (
-    <div ref={whenShown(notice.shown)} className="fixed right-5 bottom-5 z-[100] w-[min(24rem,calc(100vw-2.5rem))]">
-      <Alert surface="toast" tone="neutral" role="status"
-        dismiss={{ label: t("common.close"), onClick: notice.dismiss }}>
-        {t("team.secret.stopNotice", { agent: notice.agent })}
-      </Alert>
-    </div>
+    <CornerNotice>
+      <div ref={whenShown(notice.shown)}>
+        <Alert surface="toast" tone="neutral" role="status"
+          dismiss={{ label: t("common.close"), onClick: notice.dismiss }}>
+          {t("team.secret.stopNotice", { agent: notice.agent })}
+        </Alert>
+      </div>
+    </CornerNotice>
   );
 }
 
@@ -166,7 +172,8 @@ function SecretEndNotice({ notice }: { notice: SecretEnd }) {
  *
  * Layers, bottom to top: a notice pinned inside a pane sits at z-20 in that
  * pane; a floating card (update, capture) at 100; the brief toasts at 110 so
- * a report is never under a card; the restart band at 200 over everything. */
+ * a report is never under a card, and so do the menus and tooltips, which open
+ * after it; the restart band at 200 over everything. */
 export function Toaster({ brief = true }: { brief?: boolean } = {}) {
   // Held, not dropped, while a modal is up: this notice stays until someone
   // dismisses it, so waiting costs nothing and it comes back the moment the
@@ -212,12 +219,9 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
       {interruption && <SecretEndNotice notice={interruption} />}
       <SshRefusalStepsDialog />
       {visibleNotice ? (
-        <div
-          aria-live="polite"
-          className="pointer-events-none fixed right-5 bottom-5 z-[100] w-[min(24rem,calc(100vw-2.5rem))]"
-        >
+        <CornerNotice live="polite" className="pointer-events-none">
           <UpdateNoticeQueue notices={updateNotices} />
-        </div>
+        </CornerNotice>
       ) : null}
       {mainWindow ? (
         <RestoreAllAgentsNotice
