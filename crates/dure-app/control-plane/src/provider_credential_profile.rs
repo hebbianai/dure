@@ -2076,6 +2076,22 @@ where
             .limit_resets_at_ms()
     }
 
+    /// When the usage window resets that keeps one login from running
+    /// `model`, if this host's latest reading found that window used up.
+    /// `None` when the reading found room, or says nothing of the login.
+    pub(crate) async fn observe_launch_limit_reset(
+        &self,
+        provider_id: &ProviderIdV1,
+        profile: &AgentExecutionProfileV1,
+        model: Option<&str>,
+        observed_at_ms: i64,
+    ) -> Option<i64> {
+        self.observe_profile_login(provider_id, profile, observed_at_ms)
+            .await?
+            .launch_limit(model, observed_at_ms)
+            .map(|window| window.resets_at_ms)
+    }
+
     /// The organization one execution profile's login signs in to, as its
     /// provider records it on this host.
     pub(crate) async fn observe_organization(

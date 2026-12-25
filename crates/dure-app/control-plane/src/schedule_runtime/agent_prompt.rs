@@ -3,7 +3,9 @@
 //! how a Message reaches a conversation or a terminal: a hibernated
 //! conversation wakes for it, and nothing answers an open question. An agent
 //! that hibernated in a terminal has no inbox until it runs, so the prompt
-//! wakes it first. The prompt takes a turn of its own
+//! wakes it first, unless its login is at a usage limit that no account
+//! recovery moves it from: then it sleeps on until the limit resets (#4000).
+//! The prompt takes a turn of its own
 //! ([`Hearing::NextTurn`]) and is never sent on top of a running one. While
 //! the agent works, waits on its person or is stopped at its account, a
 //! usage limit or a sign-in, the occurrence keeps the prompt and stays
@@ -129,6 +131,10 @@ async fn hand(
         Ok(Some(inbox)) => inbox,
         // No runtime of its own takes a Message now. Asleep in its terminal,
         // it is woken for this prompt; one that sleeps on is asked again.
+        // A start that fails for a reason someone must fix is kept in the
+        // agent's journal, where the occurrence reads why it waits
+        // ([`super::observation`]); any other is runtime recovery's to
+        // finish. So the answer is not kept here as well.
         Err(away) if Away::of(&away) == Some(Away::Unavailable) => {
             let _ = wake_for_scheduled_prompt(state, &prompt.agent_id).await;
             return Prompt::Waits;

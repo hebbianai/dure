@@ -227,6 +227,8 @@ export const automations: Record<string, string> = {
 	"automations.agentPrompt.waits.signedOut": "等待中：智能体已退出登录",
 	"automations.agentPrompt.waits.stopped": "等待中：智能体停在错误或限额上",
 	"automations.agentPrompt.waits.asleep": "等待中：智能体处于休眠中",
+	"automations.agentPrompt.waits.loginAtLimit": "等待中：智能体的账户已达到使用上限",
+	"automations.agentPrompt.waits.couldNotStart": "等待中：无法启动智能体",
 	"automations.agentPrompt.waits.starting": "等待中：智能体正在启动",
 	"automations.agentPrompt.waits.sessionEnded": "等待中：智能体的终端会话已结束",
 	"automations.agentPrompt.answersThere": "智能体在自己的对话中回复。",
