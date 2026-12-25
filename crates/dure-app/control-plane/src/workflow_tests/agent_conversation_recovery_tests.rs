@@ -1160,6 +1160,7 @@ async fn session_started(state: &ServiceState, binding: &AgentInteractionBinding
 }
 
 /// The newest session row of the Agent's conversation: its state and detail.
+/// None also when a relaunch replaces the runtime between the two reads.
 async fn newest_session_row(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
@@ -1172,8 +1173,7 @@ async fn newest_session_row(
         .unwrap();
     let page = crate::agent_conversation_outcome::read_tail(&state.store, &current, 128)
         .await
-        .unwrap()
-        .unwrap();
+        .unwrap()?;
     page.rows.iter().rev().find_map(|row| match &row.item.body {
         dure_app::AgentTimelineItemBodyV1::Lifecycle {
             state:
