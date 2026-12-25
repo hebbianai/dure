@@ -18,10 +18,7 @@ import {
 import { resumeLoginRefusal } from "@/lib/agents/ownLoginCause";
 import type { StructuredAgentWait } from "@/lib/agents/structuredAgentRuntime";
 import type { DureAgentActivityWaitV1 } from "@/lib/ipc/dureAgentActivity";
-import {
-	type DureAgentConversationClient,
-	requeuedInputId,
-} from "@/lib/ipc/dureAgentConversation";
+import type { DureAgentConversationClient } from "@/lib/ipc/dureAgentConversation";
 import {
 	DureBackendRequestError,
 	dureBackendAuthorityChanged,
@@ -127,26 +124,22 @@ export function currentProviderExit(snapshot: {
 }
 
 /** The Resume that `exit` shows. The backend starting the conversation again
- * for input it queued reads as a Resume that runs, whichever began it, for as
- * long as that input is queued and neither a wait nor a hold keeps the
+ * for input it queued reads as a Resume that runs, whichever began it, while
+ * input is queued and neither a wait nor a hold keeps the
  * backend from starting it. */
 export function exitResume(
 	session: Pick<AgentChatSettledSnapshot, "providerResume"> &
 		Partial<
-			Pick<AgentChatSettledSnapshot, "queuedMessages" | "startingInputId">
+			Pick<AgentChatSettledSnapshot, "queuedMessages" | "startingForInput">
 		> & { readonly runtimeWait?: StructuredAgentWait },
 	exit: ChatProviderExit,
 	nowMs: number = Date.now(),
 ): AgentChatProviderResume | undefined {
-	const { startingInputId: id, queuedMessages } = session;
 	const starting =
-		id !== undefined &&
+		session.startingForInput &&
 		!session.runtimeWait &&
 		!(exit.heldUntilMs !== undefined && nowMs < exit.heldUntilMs) &&
-		queuedMessages?.some(
-			({ clientMessageId }) =>
-				clientMessageId === id || clientMessageId === requeuedInputId(id),
-		);
+		session.queuedMessages?.some(({ notice }) => !notice);
 	return starting
 		? { exitItemId: exit.itemId, state: "resuming" }
 		: session.providerResume;

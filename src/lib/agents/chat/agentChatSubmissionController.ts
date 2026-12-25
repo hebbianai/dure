@@ -70,6 +70,10 @@ const STEER_UNSUPPORTED = "agent_conversation_steer_unsupported";
  * such as that of a Chat its person stopped. Nothing was sent. */
 export const RUNTIME_UNAVAILABLE = "agent_conversation_runtime_unavailable";
 
+/** How long a start for queued input reads as running, with Resume inactive,
+ * when nothing else is heard of it. */
+export const START_NOTE_MS = 60_000;
+
 /** What the session retained of one composer input for Retry or Edit, until
  * it is delivered. A sender outside the pane (`dure send`) keeps its own
  * text and is told where it landed, so nothing is retained for it. */
@@ -112,6 +116,7 @@ export class AgentChatSubmissionController {
 	/** The refused send whose words a draft took back last, whether or not
 	 * its record could be retired. */
 	private returnedRefused?: string;
+	private startNoteEnds?: ReturnType<typeof setTimeout>;
 	constructor(private readonly options: SubmissionControllerOptions) {}
 	private get agentId() {
 		return this.options.agentId;
@@ -221,7 +226,7 @@ export class AgentChatSubmissionController {
 			if (turn && refused)
 				this.update({
 					inputRefusedFor: turn.request.runtime,
-					startingInputId: undefined,
+					startingForInput: false,
 				});
 			// What this send retained is offered as Retry or Edit while it stays
 			// retained; anything else goes back to the composer. Refused, nothing
@@ -320,8 +325,7 @@ export class AgentChatSubmissionController {
 		// word is not confirmed, and the input stays offered as Retry.
 		const delivered = delivery === "withdrawn" ? "queued" : DELIVERED[delivery];
 		if (!delivered) throw deliveryUnconfirmed({ delivery });
-		if (delivery === "relaunching")
-			this.update({ startingInputId: turn.request.clientMessageId });
+		if (delivery === "relaunching") this.startsForInput();
 		if (retention) await this.release(turn);
 		return delivered;
 	}
@@ -438,6 +442,17 @@ export class AgentChatSubmissionController {
 			this.reconnectAfterActionFailure(error);
 			return { uncertain: true };
 		}
+	}
+
+	/** Notes that the backend starts the provider for queued input. It can go
+	 * on trying without saying why it can't, so the note ends by itself. */
+	private startsForInput(): void {
+		clearTimeout(this.startNoteEnds);
+		this.update({ startingForInput: true });
+		this.startNoteEnds = setTimeout(
+			() => this.update({ startingForInput: false }),
+			START_NOTE_MS,
+		);
 	}
 
 	/** Keeps a new turn or queued input for Retry or Edit until it is

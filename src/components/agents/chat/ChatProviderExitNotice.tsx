@@ -25,7 +25,7 @@ export function ChatProviderExitNotice({
 		AgentChatSessionView,
 		| "providerResume"
 		| "queuedMessages"
-		| "startingInputId"
+		| "startingForInput"
 		| "runtimeWait"
 		| "resumeProvider"
 	>;

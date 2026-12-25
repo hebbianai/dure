@@ -28,7 +28,7 @@ export function chatCardMessage(
 		"phase" | "page" | "reconnecting" | "providerResume"
 	> &
 		Partial<
-			Pick<AgentChatSettledSnapshot, "queuedMessages" | "startingInputId">
+			Pick<AgentChatSettledSnapshot, "queuedMessages" | "startingForInput">
 		> &
 		Pick<AgentChatSessionView, "runtimeWait">,
 ): ChatCardMessage | undefined {

@@ -1088,7 +1088,7 @@ describe("ChatComposer after its provider exited", () => {
 
 	it("shows a start for a sent message as a running Resume, until the message leaves the queue or waits on a person", () => {
 		const value = exitedSession('{"code":143,"signal":null}');
-		value.startingInputId = "message-1";
+		value.startingForInput = true;
 		value.queuedMessages = [
 			{ clientMessageId: "message-1", sequence: 1, preview: "still here" },
 		];

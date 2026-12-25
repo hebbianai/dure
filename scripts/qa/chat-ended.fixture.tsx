@@ -93,7 +93,7 @@ function EndedChat() {
 						sequence: at + 1,
 						preview,
 					})),
-					...(scene === "starting" && { startingInputId: "queued-0" }),
+					...(scene === "starting" && { startingForInput: true }),
 					...(scene === "waits" && {
 						runtimeWait: { kind: "resume", attentionId: "wait:resume:queued-0" },
 					}),

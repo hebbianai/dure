@@ -20,6 +20,7 @@ import {
 	type AgentChatSubmission,
 	agentChatSubmissionKey,
 } from "./agentChatSubmission";
+import { START_NOTE_MS } from "./agentChatSubmissionController";
 import { agentChatSubmissionStore } from "./agentChatSubmissionStore";
 
 const storedSubmissions = vi.hoisted(
@@ -4064,10 +4065,7 @@ describe("input whose backend decides where it goes (deliver_input)", () => {
 		});
 		const restore = vi.fn();
 		await controller.send("hello", restore);
-		expect(controller.getSnapshot().startingInputId).toBe(
-			vi.mocked(fixture.transport.deliverInput).mock.calls[0]?.[0]
-				.clientMessageId,
-		);
+		expect(controller.getSnapshot().startingForInput).toBe(true);
 		expect(await controller.deliverFromSender("from an agent")).toBe("queued");
 		expect(asked(fixture)).toMatchObject([
 			{ input: "hello", origin: "person" },
@@ -4145,11 +4143,28 @@ describe("input whose backend decides where it goes (deliver_input)", () => {
 		await controller.send("hello", vi.fn());
 		expect(controller.getSnapshot().inputRefusedFor).toBeUndefined();
 		// Stopped while it started: the next refusal ends that start.
-		expect(controller.getSnapshot().startingInputId).toBeDefined();
+		expect(controller.getSnapshot().startingForInput).toBe(true);
 		deliver.mockRejectedValueOnce(refused());
 		await expect(controller.send("again", vi.fn())).rejects.toThrow();
-		expect(controller.getSnapshot().startingInputId).toBeUndefined();
+		expect(controller.getSnapshot().startingForInput).toBe(false);
 		controller.stop();
+	});
+
+	it("stops saying that a start runs when nothing is heard of it for a while", async () => {
+		const fixture = client(ended());
+		vi.mocked(fixture.transport.deliverInput).mockResolvedValue("relaunching");
+		const controller = await started(fixture);
+		vi.useFakeTimers();
+		try {
+			await controller.send("hello", vi.fn());
+			await vi.advanceTimersByTimeAsync(START_NOTE_MS - 1);
+			expect(controller.getSnapshot().startingForInput).toBe(true);
+			await vi.advanceTimersByTimeAsync(1);
+			expect(controller.getSnapshot().startingForInput).toBe(false);
+		} finally {
+			vi.useRealTimers();
+			controller.stop();
+		}
 	});
 
 	it("gives the text back when the backend refuses it with nothing sent, and keeps a refused Retry", async () => {
