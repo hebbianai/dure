@@ -467,12 +467,7 @@ async fn attached_finalize_retry_keeps_the_exact_binding_while_its_relay_is_live
         "a finalize retry must not rotate binding revision or runtime identity",
     );
     manager
-        .finalize_replacement_authority(
-            &observed_binding,
-            workspace_id.as_str(),
-            &workspace,
-            &mut observed_runtime,
-        )
+        .finalize_replacement_authority(&observed_binding, &mut observed_runtime)
         .await
         .unwrap();
     let finalized = read_journal(&observed_runtime.files.runtime_directory).unwrap();
