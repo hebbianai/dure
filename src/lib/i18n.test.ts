@@ -48,6 +48,23 @@ describe("tAround", () => {
 		).toEqual(["この会話は ", " で続いています。"]);
 	});
 
+	it.each(["{time}", "{time} {time}", "{agent}"])("keeps the complete sentence for name %s", (agent) => {
+		setLang("en");
+		const key = "team.secret.untilAny";
+		const words = `${agent} can use it in any command, as many times as it chooses until noon.`;
+		expect(t(key, { agent, time: "noon" })).toBe(words);
+		expect(tAround(key, "time", { agent }).join("noon")).toBe(words);
+		expect(tAround(key, "agent", { time: agent }).join("Mint")).toBe(
+			`Mint can use it in any command, as many times as it chooses until ${agent}.`,
+		);
+	});
+
+	it("leaves missing fields in place", () => {
+		setLang("en");
+		expect(t("team.secret.untilAny", { agent: "Mint" })).toContain("{time}");
+		expect(tAround("team.secret.untilAny", "time", {}).join("noon")).toContain("{agent}");
+	});
+
 	it("leaves an empty end for a slot that ends the message", () => {
 		setLang("en");
 		expect(tAround("terminal.recovery.showAgent", "name")).toEqual([

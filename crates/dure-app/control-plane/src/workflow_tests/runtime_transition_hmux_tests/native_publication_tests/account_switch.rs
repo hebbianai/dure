@@ -1,5 +1,4 @@
 use super::*;
-use hmux_client::{AgentRuntimeActivity, AgentRuntimeAttention};
 
 #[tokio::test]
 #[ignore = "requires isolated real Hmux; use scripts/qa/hmux-control-plane-smoke.mjs"]
@@ -22,11 +21,29 @@ async fn account_switch(provider: &str) {
             environment.display(),
         ),
     );
-    state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
-        provider,
-        executable.to_str().unwrap(),
-        false,
-    ));
+    state.agent_providers = if provider == "claude" {
+        claude_with_settings(root.path(), &executable)
+    } else {
+        Arc::new(provider_extension::test_bundled_provider_registry(
+            provider,
+            executable.to_str().unwrap(),
+            false,
+        ))
+    };
+    // Claude's launch settings are read in the process's own home, which the
+    // account's folder must then link to.
+    let home = if provider == "claude" {
+        disposable_home()
+    } else {
+        root.path().to_path_buf()
+    };
+    state.credential_profiles = Arc::new(
+        provider_credential_profile::ProviderCredentialProfileRegistry::with_platform_home(
+            root.path().to_path_buf(),
+            Some(home.clone()),
+            Arc::clone(&state.store),
+        ),
+    );
     let accounts = root.path().join("accounts");
     fs::create_dir(&accounts).unwrap();
     fs::set_permissions(&accounts, fs::Permissions::from_mode(0o700)).unwrap();
@@ -60,8 +77,16 @@ async fn account_switch(provider: &str) {
             .into(),
     )
     .unwrap();
-    let history_home = root.path().to_path_buf();
+    if provider == "claude" {
+        trust_in_claude(&home, repository.path());
+    } else {
+        trust_in_codex(&home, repository.path());
+    }
     let hmux = RealHmux::install(root, &mut state);
+    if provider == "claude" {
+        // The fixture only sleeps, and the Host types a brief after Claude's start.
+        hmux.claude_reports_its_start();
+    }
     make_fixture_mutation_authority(&mut state);
     let authority = BackendRequestAuthority {
         backend_id: state.descriptor.backend_id.clone(),
@@ -93,13 +118,8 @@ async fn account_switch(provider: &str) {
     let agent_id = AgentIdV1::new(applied["receipt"]["plan"]["agentId"].as_str().unwrap()).unwrap();
     let source = current_session(&hmux, provider);
     wait_for_provider_starts(&starts, 1).await;
-    state_reporter::report(
-        &hmux,
-        &source,
-        AgentRuntimeActivity::Working,
-        AgentRuntimeAttention::None,
-        false,
-    );
+    // After its start report, the first in order, come its turn's.
+    state_reporter::report_prompt_taken_up(&hmux, &source, 2, "turn-1");
     let state = publication_state(state);
     let _server = PublicationServer::start(Arc::clone(&state));
     let (ok, discovered) = run_cli(
@@ -171,17 +191,11 @@ async fn account_switch(provider: &str) {
         hmux.session(&source).lifecycle,
         hmux_client::SessionLifecycle::Ready
     );
-    state_reporter::report(
-        &hmux,
-        &source,
-        AgentRuntimeActivity::Waiting,
-        AgentRuntimeAttention::None,
-        true,
-    );
+    state_reporter::report_turn_ended(&hmux, &source, 3, "turn-1");
     // The run launched on the account defaults, then changed model and
     // effort in session. The provider saved that only to the source
     // account's settings and recorded it on the conversation's turns.
-    let (model, effort) = record_in_session_settings(&history_home, provider);
+    let (model, effort) = record_in_session_settings(&home, provider);
     let (ok, switched) = run_cli(&state, &hmux.root, &confirmed, None, None).await;
     assert!(ok, "{switched}");
     assert_eq!(switched["accountSwitch"]["state"], "completed");
@@ -264,7 +278,7 @@ fn record_background_shell(provider: &str) {
     let provider_id = ProviderIdV1::new(provider).unwrap();
     let canonical =
         crate::provider_credential_profile::provider_state_directory(&provider_id, None).unwrap();
-    let directory = canonical.join("projects/account-switch-background");
+    let directory = canonical.join("projects/account-switch-fixture");
     fs::create_dir_all(&directory).unwrap();
     for ancestor in directory
         .ancestors()

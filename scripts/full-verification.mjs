@@ -17,10 +17,11 @@
 // on after a failure and ends red, so that one night names every failure.
 //
 // A part can also run package scripts that the release does not (`nightly`,
-// keyed by the gate of the part whose build they share). They run after the
-// part's release commands, each within a time limit, so that neither a hang nor
-// their builds cost those commands their results. A night they fail is red, and
-// its row says night only: no version waits for them.
+// keyed by the gate of the part whose build they share, or by what they test in
+// a part with no gate). They run after the part's release commands, each within
+// a time limit, so that neither a hang nor their builds cost those commands
+// their results. A night they fail is red, and its row says night only: no
+// version waits for them.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -81,6 +82,9 @@ export const PARTS = Object.freeze(
       },
     ],
     ...shards(INTERFACE_SHARDS, (shard, of) => [`interface-${shard}`, { runner: "linux", gates: [], javascript: { interface: [shard, of] } }]),
+    // Every on-demand test of the control plane's library but the few
+    // scripts/qa/lib/on-demand-backend-tests.mjs names (#4006).
+    ["backend-on-demand", { runner: "linux", gates: [], nightly: { "real Hmux": ["test:hmux-on-demand"] } }],
   ]),
 );
 
@@ -194,14 +198,14 @@ export function javascriptSelection(role, commands) {
 
 /**
  * What is wrong with the scripts a part runs besides the release: each shares
- * the build of one of the part's own gates, exists, and is not one the release
- * runs.
+ * the build of one of the part's own gates, if it has any, exists, and is not
+ * one the release runs.
  */
 export function nightlyProblems(name, part, plan, scripts) {
   const problems = [];
   const released = new Set(plan.flatMap(({ script }) => [...scriptsRun(script, scripts)]));
   for (const [scope, nightly] of Object.entries(part.nightly ?? {})) {
-    if (!part.gates.includes(scope)) problems.push(`part ${name} runs scripts after ${scope}, which is not one of its gates`);
+    if (part.gates.length > 0 && !part.gates.includes(scope)) problems.push(`part ${name} runs scripts after ${scope}, which is not one of its gates`);
     for (const script of nightly) {
       if (!Object.hasOwn(scripts, script)) problems.push(`part ${name} runs ${script}, which package.json has not`);
       else if (released.has(script)) problems.push(`part ${name} runs ${script} besides the release, which the release's plan runs already`);
@@ -406,7 +410,7 @@ function main([argument]) {
       for (const scope of part.gates) console.log(`- gate ${scope}`);
       for (const entry of javascriptSelection(part.javascript, commands)) console.log(`- ${describe(entry)}`);
       for (const [scope, names] of Object.entries(part.nightly ?? {})) {
-        for (const nightly of names) console.log(`- then, night only, on the build of ${scope}: pnpm ${nightly}`);
+        for (const nightly of names) console.log(`- then, night only, ${part.gates.length > 0 ? "on the build of " : ""}${scope}: pnpm ${nightly}`);
       }
     }
   }

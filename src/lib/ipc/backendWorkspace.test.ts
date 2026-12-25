@@ -122,6 +122,33 @@ describe("a server's workspace", () => {
 		expect(await actions.offer?.(key, target.agentId)).toEqual({ taken: false, notice: { reason: "secret.no_room" } });
 	});
 
+	it("only offers repeated uses with a clock and the local timed send capability", async () => {
+		const features = [...KEEPS, "team.personal_secret.v1", "agent_secret.release_once.v1", "agent_secret.send_first.v1",
+			"agent_secret.until.v1", "agent_secret.send_first_until.v1"];
+		says({ ...OPEN, features });
+		expect(await backendWorkspace("local")).toMatchObject({ secrets: "sendFirstUntil" });
+		expect(await backendWorkspace("ssh-build")).not.toHaveProperty("secrets");
+		const conversation = "dm-agent";
+		const key = conversationKey("org-build", conversation);
+		const actions = createSecretActions(secretCalls, "sendFirstUntil");
+		const older = createSecretActions(secretCalls, "until");
+		mocks.invoke.mockResolvedValue({ ready: true, agent: "Writer", nowMs: 500 });
+		expect(await older.offer?.(key, "a")).not.toHaveProperty("clock");
+		const preview = await actions.offer?.(key, "a");
+		if (!preview?.taken) throw new Error("preview refused");
+		expect(preview.clock?.nowMs).toBe(500);
+		mocks.invoke.mockResolvedValueOnce({ accepted: { submissionId: "one", conversation, seq: 3 } });
+		expect((await preview.give("publish", crypto.randomUUID(), 900)).taken).toBe(true);
+		expect(mocks.invoke.mock.lastCall?.[1].body.sendFirst.deadlineMs).toBe(900);
+		const uses = [{ atMs: 600, command: "build" }, { atMs: 700, command: "deploy" }];
+		const cards = [{ seq: 3, givenAtMs: 500, untilMs: 900, timed: true, state: "held" }];
+		mocks.invoke.mockResolvedValue({ cards, offer: { source: "computer", label: "publish", uses, earlier: 2 } });
+		expect((await actions.sent?.(key, 3))?.history).toEqual({ uses: [uses[1], uses[0]], earlier: 2 });
+		expect(mocks.invoke.mock.lastCall?.[1].body.offer).toEqual({ conversation, seq: 3, until: true });
+		expect(await older.sent?.(key, 3)).toBeUndefined();
+		expect(mocks.invoke.mock.lastCall?.[1].body.offer).toEqual({ conversation, seq: 3 });
+	});
+
 	it("negotiates Until locally and keeps the same card through give, read and acknowledgement", async () => {
 		const features = [...KEEPS, "team.personal_secret.v1", "agent_secret.release_once.v1", "agent_secret.send_first.v1", "agent_secret.until.v1"];
 		says({ ...OPEN, features });

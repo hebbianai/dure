@@ -245,7 +245,7 @@ async fn a_project_move_hands_its_conversation_to_its_target_in_another_workspac
         destination_root.to_str().unwrap().into(),
     )
     .unwrap();
-    let sessions = PathBuf::from(std::env::var_os("HOME").unwrap()).join(".codex/sessions");
+    let sessions = disposable_home().join(".codex/sessions");
     fs::create_dir_all(&sessions).unwrap();
     fs::write(
         sessions.join(format!("rollout-{CONVERSATION}.jsonl")),

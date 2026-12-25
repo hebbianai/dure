@@ -264,6 +264,32 @@ pub(super) fn report_prompt_taken_up(
     );
 }
 
+/// Report the end of that `turn`, and wait until the Host publishes it.
+pub(super) fn report_turn_ended(
+    hmux: &RealHmux,
+    source: &WorkflowSessionGenerationV1,
+    sequence: u64,
+    turn: &str,
+) {
+    let waiting = hmux_client::AgentRuntimeActivity::Waiting;
+    report_state(
+        hmux,
+        source,
+        waiting,
+        hmux_client::AgentRuntimeAttention::None,
+        true,
+        None,
+        Detail {
+            causality: Some(hmux_client::AgentStateReportCausality {
+                sequence,
+                work_id: Some(turn.into()),
+            }),
+            ..Detail::default()
+        },
+    );
+    await_agent_state(hmux, source, |state| state.activity == waiting);
+}
+
 /// Waits up to five seconds until the agent state the Host publishes meets
 /// `published`.
 pub(super) fn await_agent_state(

@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { CornerNotice } from "@/components/common/CornerNotice";
 import { FLOATING_CARD } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
@@ -104,7 +105,7 @@ export function RestoreAllAgentsNotice({
 	const state = useRestoreAllState();
 	if (hidden || state.phase === "idle") return null;
 	return (
-		<div className="fixed right-5 bottom-5 z-[100] w-[min(24rem,calc(100vw-2.5rem))]">
+		<CornerNotice>
 			<section
 				aria-labelledby="restore-all-agents-title"
 				className={`pointer-events-auto p-4 text-foreground ${FLOATING_CARD}`}
@@ -208,6 +209,6 @@ export function RestoreAllAgentsNotice({
 					</>
 				)}
 			</section>
-		</div>
+		</CornerNotice>
 	);
 }

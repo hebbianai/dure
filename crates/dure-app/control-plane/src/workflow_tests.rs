@@ -156,6 +156,21 @@ async fn apply_agent_spawn(
     apply_agent_spawn_in(state, authority, body, UntrustedFolder::Launch, cause).await
 }
 
+/// The process's own home, which only a QA runner's own may be written to: a
+/// test run by hand would write to the person's.
+fn disposable_home() -> PathBuf {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    assert!(std::env::var_os("DURE_HMUX_TEST_STATE_ROOT").is_some());
+    assert!(
+        home.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("dure-control-plane-qa-home-"),
+        "run it through scripts/qa/hmux-control-plane-smoke.mjs"
+    );
+    home
+}
+
 /// What the backend answers for the start of the runtime the Agent is on
 /// (#3249): its cause and its time. It is written beside the start, so this
 /// waits for it.
@@ -1208,6 +1223,15 @@ fn trust_in_codex(home: &Path, folder: &Path) {
         .unwrap();
     let folder = json!(folder.canonicalize().unwrap());
     writeln!(config, "[projects.{folder}]\ntrust_level = \"trusted\"").unwrap();
+}
+
+/// The same for Claude, whose record under `home` this writes anew.
+fn trust_in_claude(home: &Path, folder: &Path) {
+    let folder = folder.canonicalize().unwrap();
+    let record = json!({"projects": {
+        folder.to_str().unwrap(): {"hasTrustDialogAccepted": true}
+    }});
+    fs::write(home.join(".claude.json"), record.to_string()).unwrap();
 }
 
 async fn fixture(

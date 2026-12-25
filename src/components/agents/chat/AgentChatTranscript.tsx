@@ -15,6 +15,7 @@ import {
 	ChatTurnFailureSurfaceProvider,
 } from "@/components/agents/chat/ChatTurnFailureActions";
 import { ChatAttachmentTargetContext } from "@/components/agents/chat/ChatAttachmentTargetContext";
+import { KeptClear } from "@/components/agents/chat/ChatComposerShell";
 import {
 	type ProviderHistoryGaps,
 	ProviderHistoryGapContext,
@@ -269,7 +270,7 @@ export function AgentChatTranscript({
 						/>
 					</ChatAttachmentTargetContext.Provider>
 				</ProviderHistoryGapContext.Provider>
-				{children}
+				<KeptClear className="flex flex-col">{children}</KeptClear>
 			</ChatTurnFailureSurfaceProvider>
 		</div>
 	);

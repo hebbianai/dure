@@ -14,12 +14,13 @@ async fn project_move_case(reject_after_start: bool, live: bool) {
     let destination = crate::workspace_git::tests::repository().await;
     let destination_root = destination.path().canonicalize().unwrap();
     let marker = root.path().join("target-starts");
-    // The source exits by itself. Only the fixture replacement remains alive;
-    // the standard QA guardian owns its exact-generation cleanup.
+    // The source exits by itself once it reads a line: one that ends at once
+    // never launched. Only the fixture replacement remains alive; the standard
+    // QA guardian owns its exact-generation cleanup.
     write_fixture_executable(
         root.path().join("codex-fixture"),
         format!(
-            "#!/bin/sh\nif [ \"$PWD\" = '{}' ]; then printf '%s\\n' \"$PWD\" \"$@\" >> '{}'; exec sleep 120; fi\nif [ ! -e '{}' ]; then touch '{}'; exit 0; fi\nexec sleep 120\n",
+            "#!/bin/sh\nif [ \"$PWD\" = '{}' ]; then printf '%s\\n' \"$PWD\" \"$@\" >> '{}'; exec sleep 120; fi\nif [ ! -e '{}' ]; then touch '{}'; read -r _line; exit 0; fi\nexec sleep 120\n",
             destination_root.display(),
             marker.display(),
             root.path().join("source-exited").display(),
@@ -43,16 +44,7 @@ async fn project_move_case(reject_after_start: bool, live: bool) {
         destination_root.to_str().unwrap().into(),
     )
     .unwrap();
-    let isolated_home = PathBuf::from(std::env::var_os("HOME").unwrap());
-    assert!(std::env::var_os("DURE_HMUX_TEST_STATE_ROOT").is_some());
-    assert!(
-        isolated_home
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .starts_with("dure-control-plane-qa-home-")
-    );
-    let sessions = isolated_home.join(".codex/sessions");
+    let sessions = disposable_home().join(".codex/sessions");
     fs::create_dir_all(&sessions).unwrap();
     let history = sessions.join(format!("rollout-{CONVERSATION}.jsonl"));
     let original_history =
@@ -78,6 +70,15 @@ async fn project_move_case(reject_after_start: bool, live: bool) {
             hmux_client::AgentRuntimeAttention::None,
             true,
         );
+    } else {
+        hmux_client::LocalSessionCatalog::new(&hmux.discovery)
+            .open(&hmux_client::SessionSelector::new(
+                &source.session_id,
+                Some(source.workspace_id.clone()),
+            ))
+            .unwrap()
+            .send_input(b"\r".to_vec())
+            .unwrap();
     }
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
@@ -141,7 +142,10 @@ async fn project_move_case(reject_after_start: bool, live: bool) {
             started.state,
             dure_app::AgentRuntimeTransitionStateV1::TargetStarted
         );
-        fs::remove_file(&history).unwrap();
+        // Once its target runs, a move is held only to its project (#2667).
+        let catalog = state.projects_catalog_path.clone();
+        let unregistered = catalog.with_extension("away");
+        fs::rename(&catalog, &unregistered).unwrap();
         for _ in 0..2 {
             assert_eq!(
                 project_move::apply(&state, serde_json::from_value(body.clone()).unwrap())
@@ -161,6 +165,10 @@ async fn project_move_case(reject_after_start: bool, live: bool) {
         assert_eq!(
             rejected.state,
             dure_app::AgentRuntimeTransitionStateV1::RepairRequired
+        );
+        assert_eq!(
+            rejected.target_failure.as_ref().unwrap().provider_code,
+            "agent_project_move_project_not_registered"
         );
         let AgentRuntimeBindingAuthorityV1::NativeCli { authority: target } =
             started.target_authority.unwrap()
@@ -195,8 +203,8 @@ async fn project_move_case(reject_after_start: bool, live: bool) {
                 .workspace_id
         );
         assert_eq!(fs::read_to_string(&preserved_file).unwrap(), "unchanged");
-        // Restore this fixture's history and use the existing runtime repair owner.
-        fs::write(&history, &original_history).unwrap();
+        // Register the project again and use the existing runtime repair owner.
+        fs::rename(&unregistered, &catalog).unwrap();
         let rollback = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 let result = agent_runtime_transition_apply::apply(

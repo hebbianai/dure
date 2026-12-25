@@ -1,4 +1,5 @@
 import { useTelemetryState } from "@/components/common/useTelemetryState";
+import { CornerNotice } from "@/components/common/CornerNotice";
 import { FLOATING_CARD } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
@@ -15,7 +16,7 @@ export function TelemetryNotice({ hidden = false }: { hidden?: boolean }) {
 	const { state, busy, choose } = useTelemetryState();
 	if (hidden || state?.effective !== "pending") return null;
 	return (
-		<div className="fixed right-5 bottom-5 z-[100] w-[min(24rem,calc(100vw-2.5rem))]">
+		<CornerNotice>
 			<section
 				aria-labelledby="telemetry-notice-title"
 				className={`pointer-events-auto p-4 text-foreground ${FLOATING_CARD}`}
@@ -57,6 +58,6 @@ export function TelemetryNotice({ hidden = false }: { hidden?: boolean }) {
 					</button>
 				</div>
 			</section>
-		</div>
+		</CornerNotice>
 	);
 }
