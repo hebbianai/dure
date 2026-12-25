@@ -11,6 +11,11 @@ import {
 } from "@/components/ui/dialog";
 import { ErrorText } from "@/components/ui/error-text";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
+import {
+	Tooltip,
+	TooltipContent,
+	TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { agentProjectMoveFailure } from "@/lib/agents/agentProjectMoveFailure";
 import type {
 	AgentProjectMovePort,
@@ -50,6 +55,7 @@ export function AgentProjectMove({
 	}>();
 	const [attempted, setAttempted] = useState(false);
 	const [repairAvailable, setRepairAvailable] = useState(false);
+	const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
 	const [refused, setRefused] = useState<string>();
 	const asked = useRef(0);
 	const askRefusal = async () => {
@@ -114,33 +120,41 @@ export function AgentProjectMove({
 	const reason = disabled ? disabledTitle : attempted ? undefined : refused;
 	return (
 		<>
-			{/* A disabled button gets no pointer events, so the reason and the
-			    next ask belong to the element around it. */}
-			<span
-				className="inline-flex"
-				title={reason}
-				onPointerEnter={() => void askRefusal()}
-				onFocus={() => void askRefusal()}
-			>
-				<Button
-					variant="ghost"
-					size="icon-xs"
-					title={reason ?? t("agents.projectMove.title")}
-					aria-label={t("agents.projectMove.title")}
-					disabled={disabled || busy || reason !== undefined}
-					onClick={() => {
-						setOpen(true);
-						if (!attempted) {
-							setPlan(undefined);
-							setPrepared(undefined);
-							setProjectId("");
-							void run(prepare);
-						}
-					}}
-				>
-					<FolderInput className="size-3.5" />
-				</Button>
-			</span>
+			{/* A disabled button gets no pointer events, so the reason's tooltip
+			    and the next ask belong to the element around it. */}
+			<Tooltip>
+				<TooltipTrigger asChild ref={setTrigger}>
+					<span
+						className="inline-flex"
+						onPointerEnter={() => void askRefusal()}
+						onFocus={() => void askRefusal()}
+					>
+						<Button
+							variant="ghost"
+							size="icon-xs"
+							title={reason ?? t("agents.projectMove.title")}
+							aria-label={t("agents.projectMove.title")}
+							disabled={disabled || busy || reason !== undefined}
+							onClick={() => {
+								setOpen(true);
+								if (!attempted) {
+									setPlan(undefined);
+									setPrepared(undefined);
+									setProjectId("");
+									void run(prepare);
+								}
+							}}
+						>
+							<FolderInput className="size-3.5" />
+						</Button>
+					</span>
+				</TooltipTrigger>
+				{reason && (
+					<TooltipContent container={trigger?.ownerDocument.body}>
+						{reason}
+					</TooltipContent>
+				)}
+			</Tooltip>
 			<Dialog
 				open={open}
 				onOpenChange={(value) => {

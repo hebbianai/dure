@@ -106,7 +106,8 @@ describe("a move that can't work whatever its destination (#3893)", () => {
 		reach();
 		await waitFor(() => expect(entry().disabled).toBe(true));
 		// The disabled button gets no pointer events: what is around it says why.
-		expect(entry().parentElement?.title).toBe(
+		fireEvent.pointerMove(entry().parentElement as HTMLElement);
+		expect((await screen.findByRole("tooltip")).textContent).toBe(
 			t("agents.projectMove.versionRequired"),
 		);
 		fireEvent.click(entry());
@@ -123,7 +124,6 @@ describe("a move that can't work whatever its destination (#3893)", () => {
 		await waitFor(() => expect(entry().disabled).toBe(true));
 		reach();
 		await waitFor(() => expect(entry().disabled).toBe(false));
-		expect(entry().parentElement?.title).toBe("");
 	});
 
 	it("keeps the caller's own reason and doesn't ask while it is disabled", () => {
