@@ -237,18 +237,27 @@ fn a_send_during_the_question_follows_a_brief_its_sender_still_waits_with() {
     fixture.stop("first-run-send-waiting");
 }
 
-/// A move or recovery that turns Code Mode on: the source asked nothing, so
-/// the replacement launch's own list is what raises the wait on the new Host.
-#[test]
-fn a_replacement_that_turns_the_feature_on_waits_on_the_person() {
+/// Moves a conversation onto `account` by a replacement launch that turns Code
+/// Mode on, which its source did not, and hands the new session to `check`.
+/// The provider shows the Code Mode variable it started with.
+fn moved_onto(
+    account: &std::path::Path,
+    check: impl FnOnce(&std::path::Path, &hmux_client::SessionDescriptor),
+) {
     const CONVERSATION: &str = "conversation-first-run-move";
-    let account = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let discovery_root = state.path().join("discovery");
     let marker = state.path().join("moved");
     let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
-    let provider = account.path().join("claude");
-    fs::write(&provider, questioning_provider()).unwrap();
+    let provider = account.join("claude");
+    fs::write(
+        &provider,
+        format!(
+            "printf 'CODE_MODE=[%s]\\r\\n' \"$CLAUDE_CODE_EXPERIMENTAL_CODE_MODE\"; {}",
+            questioning_provider()
+        ),
+    )
+    .unwrap();
     let created = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
         .with_discovery_root(&discovery_root)
         .create(
@@ -286,7 +295,7 @@ fn a_replacement_that_turns_the_feature_on_waits_on_the_person() {
         None,
         ProviderStateEnvironment::new(BTreeMap::from([(
             "CLAUDE_CONFIG_DIR".to_owned(),
-            account.path().to_string_lossy().into_owned(),
+            account.to_string_lossy().into_owned(),
         )]))
         .unwrap(),
         ManagedRehostRecipe::new(
@@ -322,17 +331,65 @@ fn a_replacement_that_turns_the_feature_on_waits_on_the_person() {
         .into_iter()
         .find(|descriptor| descriptor.session_id == receipt.replacement_receipt().session_id())
         .unwrap();
-    // No runtime state until an inspection has found the program.
-    let raised = || {
-        observe(&discovery_root, &moved)
-            .agent_runtime_state
-            .as_ref()
-            .is_some_and(|runtime| (runtime.attention, runtime.input_reason) == RAISED)
-    };
-    let deadline = Instant::now() + GRACE + Duration::from_secs(8);
-    while !raised() {
-        assert!(Instant::now() < deadline, "the new Host never raised it");
-        thread::sleep(Duration::from_millis(100));
-    }
+    check(&discovery_root, &moved);
     stop_ready_managed_test_sessions(&discovery_root, &cwd);
+}
+
+/// Waits until the moved session shows `text`.
+fn wait_for_moved_text(
+    discovery_root: &std::path::Path,
+    moved: &hmux_client::SessionDescriptor,
+    text: &str,
+) {
+    let attach = prepare_managed_attach_receipt(
+        &LocalSessionCatalog::new(discovery_root),
+        &ManagedAttachRequest::new(&moved.session_id, &moved.workspace_id).unwrap(),
+    )
+    .unwrap();
+    let session = LocalSession::from_manifest(attach.manifest().clone()).unwrap();
+    wait_for_screen_text(&session, &[text]);
+}
+
+/// Whether the Host raised the person's wait. There is no runtime state until
+/// an inspection has found the program.
+fn raised(discovery_root: &std::path::Path, session: &hmux_client::SessionDescriptor) -> bool {
+    observe(discovery_root, session)
+        .agent_runtime_state
+        .as_ref()
+        .is_some_and(|runtime| (runtime.attention, runtime.input_reason) == RAISED)
+}
+
+/// A conversation that goes on in an account whose record holds no yes: nobody
+/// may be there to answer (#4012), so the provider starts with the feature off
+/// and the Host expects no question. An account that said yes keeps it.
+#[test]
+fn a_move_onto_an_account_without_a_yes_starts_with_the_feature_off() {
+    for (record, shown) in [(None, "CODE_MODE=[0]"), (Some(YES), "CODE_MODE=[]")] {
+        let account = tempfile::tempdir().unwrap();
+        if let Some(record) = record {
+            fs::write(account.path().join(".claude.json"), record).unwrap();
+        }
+        moved_onto(account.path(), |discovery_root, moved| {
+            wait_for_moved_text(discovery_root, moved, shown);
+            thread::sleep(GRACE + Duration::from_secs(3));
+            assert!(!raised(discovery_root, moved), "{shown}");
+        });
+    }
+}
+
+/// A record the runtime cannot read may hold the person's yes, so the feature
+/// stays on. The source asked nothing, so the replacement launch's own list is
+/// what raises the wait on the new Host.
+#[test]
+fn a_move_onto_an_account_with_an_unreadable_record_waits_on_the_person() {
+    let account = tempfile::tempdir().unwrap();
+    fs::write(account.path().join(".claude.json"), "not json").unwrap();
+    moved_onto(account.path(), |discovery_root, moved| {
+        wait_for_moved_text(discovery_root, moved, "CODE_MODE=[]");
+        let deadline = Instant::now() + GRACE + Duration::from_secs(8);
+        while !raised(discovery_root, moved) {
+            assert!(Instant::now() < deadline, "the new Host never raised it");
+            thread::sleep(Duration::from_millis(100));
+        }
+    });
 }

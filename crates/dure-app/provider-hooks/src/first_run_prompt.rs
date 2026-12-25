@@ -7,16 +7,22 @@
 //! `codeModeAutoModeCaveatAcceptedV1` to its global config
 //! (`$CLAUDE_CONFIG_DIR/.claude.json`, or `~/.claude.json` without one); it
 //! asks again at every start until both are true, and "No" writes nothing.
+//! `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0` in its environment is its documented
+//! way to start without Code Mode and without the question, whatever its
+//! settings say (2.1.358). A conversation that ran in Code Mode then goes on
+//! with the ordinary tools for good, as after "No".
 //!
 //! Launchers name a launch's questions (`first_run_prompts`) and the Hmux
 //! runtime, which runs where the provider runs, reads the answer here. It
 //! only reads, bounds the read and checks the file's owner, and an answer it
 //! cannot read counts as missing: the person then sees the question as theirs
-//! to answer, which they can always do in the terminal.
+//! to answer, which they can always do in the terminal. Only an answer known
+//! to be missing lets a start decline the question for them
+//! ([`first_run_prompts_off`]).
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -35,6 +41,19 @@ struct FirstRunPrompt {
     record: fn(Environment<'_>) -> Option<PathBuf>,
     /// Whether the recorded document says the person said yes.
     answered: fn(&Value) -> bool,
+    /// The provider's own switch, in its environment, that keeps the feature
+    /// off and so asks nothing.
+    off: (&'static str, &'static str),
+}
+
+/// What the provider's record says of one question.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RecordedAnswer {
+    Yes,
+    /// The record holds no yes, or the provider has written none yet.
+    Missing,
+    /// The record is there and cannot be read, or its place is unknown.
+    Unreadable,
 }
 
 /// The Host raises each of these as `first_run_prompt`, and readers name that
@@ -52,6 +71,7 @@ const FIRST_RUN_PROMPTS: &[FirstRunPrompt] = &[FirstRunPrompt {
         .iter()
         .all(|key| document.get(*key) == Some(&Value::Bool(true)))
     },
+    off: ("CLAUDE_CODE_EXPERIMENTAL_CODE_MODE", "0"),
 }];
 
 /// Claude Code's global config for the account its environment selects: in
@@ -102,10 +122,43 @@ pub fn first_run_prompt_unanswered(
     owner: Option<u32>,
 ) -> Option<bool> {
     let prompt = prompt(provider, feature)?;
-    let answered = (prompt.record)(environment)
-        .and_then(|path| read_owned_document(&path, owner))
-        .is_some_and(|document| (prompt.answered)(&document));
-    Some(!answered)
+    Some(prompt.recorded(environment, owner) != RecordedAnswer::Yes)
+}
+
+/// The environment that starts `provider` without the one-time questions its
+/// record holds no yes to, whoever turned their features on: "no" gives no
+/// consent, so a start nobody watches may say it. Empty for a question the
+/// person said yes to, and for a record that cannot be read, which may hold
+/// their yes.
+pub fn first_run_prompts_off(
+    provider: &str,
+    environment: Environment<'_>,
+    owner: Option<u32>,
+) -> Vec<(&'static str, &'static str)> {
+    FIRST_RUN_PROMPTS
+        .iter()
+        .filter(|prompt| prompt.provider == provider)
+        .filter(|prompt| prompt.recorded(environment, owner) == RecordedAnswer::Missing)
+        .map(|prompt| prompt.off)
+        .collect()
+}
+
+impl FirstRunPrompt {
+    fn recorded(&self, environment: Environment<'_>, owner: Option<u32>) -> RecordedAnswer {
+        let Some(path) = (self.record)(environment) else {
+            return RecordedAnswer::Unreadable;
+        };
+        match read_owned_document(&path, owner) {
+            Some(document) if (self.answered)(&document) => RecordedAnswer::Yes,
+            Some(_) => RecordedAnswer::Missing,
+            None if is_absent(&path) => RecordedAnswer::Missing,
+            None => RecordedAnswer::Unreadable,
+        }
+    }
+}
+
+fn is_absent(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|error| error.kind() == ErrorKind::NotFound)
 }
 
 /// The JSON document at `path`, when it is a regular file of at most
@@ -227,6 +280,34 @@ mod tests {
         }
     }
 
+    /// The question is declined only where the record is known to hold no yes:
+    /// a yes stands, and a record that cannot be read may hold one.
+    #[test]
+    fn only_an_answer_known_to_be_missing_is_declined() {
+        let account = tempfile::tempdir().unwrap();
+        let config = account.path().join(".claude.json");
+        let nowhere = environment(&[]);
+        let environment = environment(&[("CLAUDE_CONFIG_DIR", account.path())]);
+        let owner = owner_of(account.path());
+        let off = || first_run_prompts_off("claude", &environment, owner);
+        let declined = vec![("CLAUDE_CODE_EXPERIMENTAL_CODE_MODE", "0")];
+        assert_eq!(off(), declined, "no record yet");
+        for (document, expected) in [
+            ("{}", declined.clone()),
+            (r#"{"codeModeCaveatsAcceptedV1":true}"#, declined.clone()),
+            (
+                r#"{"codeModeCaveatsAcceptedV1":true,"codeModeAutoModeCaveatAcceptedV1":true}"#,
+                Vec::new(),
+            ),
+            ("not json", Vec::new()),
+        ] {
+            fs::write(&config, document).unwrap();
+            assert_eq!(off(), expected, "{document}");
+        }
+        assert!(first_run_prompts_off("codex", &environment, owner).is_empty());
+        assert!(first_run_prompts_off("claude", &nowhere, owner).is_empty());
+    }
+
     /// Without an account folder Claude reads the home folder's config.
     #[test]
     fn the_home_config_answers_for_the_default_login() {
@@ -266,6 +347,10 @@ mod tests {
             first_run_prompt_unanswered("claude", "experimental_code_mode", &environment, owner)
         };
         assert_eq!(unanswered(owner), Some(true), "a link");
+        assert!(
+            first_run_prompts_off("claude", &environment, owner).is_empty(),
+            "a link may lead to a yes"
+        );
 
         fs::remove_file(account.join(".claude.json")).unwrap();
         fs::write(account.join(".claude.json"), yes).unwrap();

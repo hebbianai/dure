@@ -12,14 +12,9 @@ pub fn is_launching_client_session_env_key(key: &str) -> bool {
         "CODEX_THREAD_ID",
     ];
     const MESSAGING_PREFIX: &str = "CLAUDE_CODE_MESSAGING_";
-    let equals = |expected: &str| {
-        if cfg!(windows) {
-            key.eq_ignore_ascii_case(expected)
-        } else {
-            key == expected
-        }
-    };
-    EXACT_KEYS.into_iter().any(equals)
+    EXACT_KEYS
+        .into_iter()
+        .any(|expected| names_equal(key, expected))
         || key.get(..MESSAGING_PREFIX.len()).is_some_and(|prefix| {
             if cfg!(windows) {
                 prefix.eq_ignore_ascii_case(MESSAGING_PREFIX)
@@ -29,15 +24,38 @@ pub fn is_launching_client_session_env_key(key: &str) -> bool {
         })
 }
 
+/// Whether the launching client is a Claude Code session, which exports its own
+/// Code Mode choice to every command it runs. That choice is the session's: a
+/// session Dure starts from there has an account and an answer of its own.
+/// Without a Claude Code session around it, the variable is the person's.
+fn is_claude_session_choice(key: &str, in_claude_session: bool) -> bool {
+    in_claude_session && names_equal(key, "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE")
+}
+
+fn names_equal(key: &str, expected: &str) -> bool {
+    if cfg!(windows) {
+        key.eq_ignore_ascii_case(expected)
+    } else {
+        key == expected
+    }
+}
+
 /// Preserve each selected key's original spelling for the platform adapter.
 pub fn launching_client_session_env_keys<I, S>(present_keys: I) -> Vec<String>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    present_keys
+    let present: Vec<String> = present_keys
         .into_iter()
-        .filter(|key| is_launching_client_session_env_key(key.as_ref()))
         .map(|key| key.as_ref().to_owned())
+        .collect();
+    let in_claude_session = present.iter().any(|key| names_equal(key, "CLAUDECODE"));
+    present
+        .into_iter()
+        .filter(|key| {
+            is_launching_client_session_env_key(key)
+                || is_claude_session_choice(key, in_claude_session)
+        })
         .collect()
 }

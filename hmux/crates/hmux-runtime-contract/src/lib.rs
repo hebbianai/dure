@@ -1918,9 +1918,9 @@ pub struct ManagedCreateRequest {
     /// The launch's first-run prompts: launch features its provider asks
     /// about once before it turns them on. The Host reads the provider's own
     /// answer where the provider runs and raises `first_run_prompt` while the
-    /// provider is silent behind one. Advisory: it changes no launch, so it
-    /// is no create identity and no Host is required to know it; runtimes
-    /// that predate it ignore it.
+    /// provider is silent behind one. Advisory: naming one changes no launch,
+    /// so it is no create identity and no Host is required to know it;
+    /// runtimes that predate it ignore it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     first_run_prompts: Vec<String>,
 }
