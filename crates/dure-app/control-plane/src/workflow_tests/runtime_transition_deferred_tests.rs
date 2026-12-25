@@ -598,12 +598,13 @@ async fn deferred_driver_does_not_launch_on_repeated_drive_or_reopened_store() {
     }
 }
 
-/// Seeds what #653 found on a real Mac: a native Agent ran in its own worktree
-/// of a project checkout, hibernated, and its wake was requested. No schedule
-/// started it, so nothing owns restoring the worktree. Returns the woken
-/// transition, the recovery fixture and the worktree folder.
-async fn requested_native_wake(
+/// Seeds a native Agent of `provider` that ran in its own worktree of a
+/// project checkout and hibernated. No schedule started it, so nothing owns
+/// restoring the worktree. Returns the dormant transition, the recovery fixture and the
+/// worktree folder.
+pub(super) async fn hibernated_native(
     agent: &str,
+    provider: &str,
 ) -> (
     TempDir,
     ServiceState,
@@ -621,7 +622,7 @@ async fn requested_native_wake(
         SourceLaunchAuthorityFixture {
             agent_id: agent_id.clone(),
             conversation_id: Some("conversation-asleep".into()),
-            agent_provider_id: ProviderIdV1::new("codex").unwrap(),
+            agent_provider_id: ProviderIdV1::new(provider).unwrap(),
             ..SourceLaunchAuthorityFixture::default()
         },
     )
@@ -655,7 +656,7 @@ async fn requested_native_wake(
     let source = AgentRuntimeSelectionV1 {
         schema_version: 1,
         agent_id: agent_id.clone(),
-        provider_id: ProviderIdV1::new("codex").unwrap(),
+        provider_id: ProviderIdV1::new(provider).unwrap(),
         interaction_profile: AgentInteractionProfileV1::NativeCli,
         execution_profile: AgentExecutionProfileV1::ProviderDefault,
         permission_mode: ProviderPermissionModeV1::Default,
@@ -707,18 +708,33 @@ async fn requested_native_wake(
         .store
         .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
             schema_version: 1,
-            operation_id: operation_id.clone(),
+            operation_id,
             expected_journal_revision: 1,
             advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
             advanced_at_ms: intent.requested_at_ms + 1,
         })
         .await
         .unwrap();
+    (root, state, launcher, asleep, worktree)
+}
+
+/// Seeds what #653 found on a real Mac: [`hibernated_native`], whose wake was
+/// requested. Returns the woken transition in place of the dormant one.
+async fn requested_native_wake(
+    agent: &str,
+) -> (
+    TempDir,
+    ServiceState,
+    FakeLauncher,
+    AgentRuntimeTransitionRecordV1,
+    PathBuf,
+) {
+    let (root, state, launcher, asleep, worktree) = hibernated_native(agent, "codex").await;
     let dure_app::AgentRuntimeTransitionEffectAuthorizationV1::Authorized(woken) = state
         .store
         .authorize_agent_runtime_transition_wake(&dure_app::AgentRuntimeTransitionWakeRequestV1 {
             schema_version: 1,
-            operation_id,
+            operation_id: asleep.intent.operation_id.clone(),
             expected_journal_revision: asleep.journal_revision,
             wake_operation_id: OperationIdV1::new(format!("{agent}-wake")).unwrap(),
             woken_at_ms: asleep.updated_at_ms + 1,
