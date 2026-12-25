@@ -6,6 +6,7 @@ pub(super) struct RealHmux {
     runtime: PathBuf,
     requests: Arc<StdMutex<Vec<WorkflowSessionLaunchRequestV1>>>,
     refusals: Arc<StdMutex<VecDeque<WorkflowSessionLaunchFailureV1>>>,
+    claude_reports_its_start: Arc<AtomicBool>,
 }
 
 impl RealHmux {
@@ -32,6 +33,7 @@ impl RealHmux {
         ));
         let requests = Arc::new(StdMutex::new(Vec::new()));
         let refusals = Arc::new(StdMutex::new(VecDeque::new()));
+        let claude_reports_its_start = Arc::new(AtomicBool::new(false));
         state.credential_aware_workflow_launcher = Arc::new(ObservedLauncher {
             inner: workflow_launch::HmuxWorkflowSessionLauncher::new(
                 runtime.clone(),
@@ -39,6 +41,9 @@ impl RealHmux {
             ),
             requests: Arc::clone(&requests),
             refusals: Arc::clone(&refusals),
+            claude_hook: hmux_client::ManagedClaudeHookReporter::new(&runtime, &root)
+                .with_discovery_root(&discovery),
+            claude_reports_its_start: Arc::clone(&claude_reports_its_start),
         });
         state.workflow_prompt_deliverer =
             Arc::new(workflow_launch::HmuxWorkflowPromptDeliverer::new(
@@ -54,7 +59,16 @@ impl RealHmux {
             runtime,
             requests,
             refusals,
+            claude_reports_its_start,
         }
+    }
+
+    /// From now on each launched provider reports its start as a real Claude's
+    /// `SessionStart` hook does, as the first report of its Host generation.
+    /// The Host types a fresh Claude agent's brief only after that report
+    /// (#2177); a fixture that only sleeps sends none, and its brief is held.
+    pub fn claude_reports_its_start(&self) {
+        self.claude_reports_its_start.store(true, Ordering::Release);
     }
 
     pub fn requests(&self) -> Vec<WorkflowSessionLaunchRequestV1> {
@@ -135,10 +149,26 @@ impl RealHmux {
     }
 }
 
+/// The exact Host generation `session` names, as a provider's hook reads it
+/// from its environment.
+pub(super) fn fence(session: &WorkflowSessionGenerationV1) -> hmux_client::SessionFence {
+    hmux_client::SessionFence {
+        workspace_id: session.workspace_id.clone(),
+        session_id: session.session_id.clone(),
+        runner_principal: session.runner_principal.clone(),
+        runner_instance: session.runner_instance.clone(),
+        channel_epoch: session.channel_epoch.parse().unwrap(),
+        host_instance_id: session.host_instance_id.clone(),
+        terminal_epoch: session.terminal_epoch.clone(),
+    }
+}
+
 struct ObservedLauncher {
     inner: workflow_launch::HmuxWorkflowSessionLauncher,
     requests: Arc<StdMutex<Vec<WorkflowSessionLaunchRequestV1>>>,
     refusals: Arc<StdMutex<VecDeque<WorkflowSessionLaunchFailureV1>>>,
+    claude_hook: hmux_client::ManagedClaudeHookReporter,
+    claude_reports_its_start: Arc<AtomicBool>,
 }
 
 impl workflow_launch::CredentialAwareWorkflowSessionLauncher for ObservedLauncher {
@@ -152,7 +182,28 @@ impl workflow_launch::CredentialAwareWorkflowSessionLauncher for ObservedLaunche
         if let Some(failure) = self.refusals.lock().unwrap().pop_front() {
             return Box::pin(async move { Err(failure) });
         }
-        self.inner
-            .launch_with_provider_state(request, environment, predecessor)
+        let launch = self
+            .inner
+            .launch_with_provider_state(request, environment, predecessor);
+        if !self.claude_reports_its_start.load(Ordering::Acquire) {
+            return launch;
+        }
+        let claude_hook = self.claude_hook.clone();
+        Box::pin(async move {
+            let launched = launch.await?;
+            let start = json!({
+                "hook_event_name": "SessionStart",
+                "source": "startup",
+                "session_id": format!("conversation-{}", launched.session.session_id),
+            });
+            let receipt = claude_hook
+                .report(fence(&launched.session), start, 1, None)
+                .unwrap();
+            assert_eq!(
+                receipt.outcome,
+                hmux_client::AgentStateReportOutcome::Applied
+            );
+            Ok(launched)
+        })
     }
 }

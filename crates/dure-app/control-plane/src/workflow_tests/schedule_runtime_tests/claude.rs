@@ -61,6 +61,8 @@ async fn claude_schedule_run_uses_real_hmux() {
         hmux.root.join("codex-fixture"),
         "#!/bin/sh\nexec sleep 60\n",
     );
+    // The fixture only sleeps, and the Host types a brief after Claude's start.
+    hmux.claude_reports_its_start();
     schedule_runtime::tick(&state, 120_000).await.unwrap();
     let occurrences = state.store.schedule_occurrences(None, 10).await.unwrap();
     assert_eq!(
@@ -104,7 +106,9 @@ async fn claude_schedule_run_uses_real_hmux() {
             Attention::ApprovalRequired,
             Attention::ApprovalRequired,
         ),
-        // The shared Host retains attention until provider work resumes.
+        // The shared Host retains attention until provider work resumes: after
+        // Claude's ordered start report, an idle report without an order is
+        // not taken at all.
         (
             Activity::Waiting,
             Attention::None,
@@ -139,15 +143,7 @@ async fn claude_schedule_run_uses_real_hmux() {
                 turn_failure: None,
                 resolved_startup_gate: None,
             },
-            hmux_client::SessionFence {
-                workspace_id: session.workspace_id.clone(),
-                session_id: session.session_id.clone(),
-                runner_principal: session.runner_principal.clone(),
-                runner_instance: session.runner_instance.clone(),
-                channel_epoch: session.channel_epoch.parse().unwrap(),
-                host_instance_id: session.host_instance_id.clone(),
-                terminal_epoch: session.terminal_epoch.clone(),
-            },
+            real_hmux::fence(&session),
         )
         .unwrap();
         let observed = schedule_runtime::invoke(
