@@ -2129,10 +2129,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
       descriptor: loadServer(), workerColumnFloor: true,
     });
   } catch (error) {
-    presentation = failedRunPresentation(
-      error,
-      presentationTarget.state === "requested",
-    );
+    presentation = failedRunPresentation(error, { report, target: presentationTarget });
   }
   // The summary leads the receipt so agentId/sessionId/panelId/state are the
   // first keys an agent reads; every existing key keeps its name and place.

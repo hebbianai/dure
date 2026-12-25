@@ -55,11 +55,11 @@ export function recordedStartupGate(receipt) {
   return STARTUP_GATES.includes(kind) ? kind : null;
 }
 
-/** The command that shows a person an Agent's waiting terminal in a pane of the
- * app's Space they choose. It answers nothing. */
-function openInApp({ agentId, backendProfileId }) {
+/** The command that opens an Agent's pane in the app, in `spaceId` or a Space
+ * the reader chooses. It answers nothing the Agent asks. */
+export function openInApp({ agentId, backendProfileId, spaceId = "SPACE" }) {
   const backend = backendProfileId ? ["--backend", backendProfileId] : [];
-  return `${dureCommandLine(["runs", "open", agentId, "--space", "SPACE", ...backend])} in the app`;
+  return `${dureCommandLine(["runs", "open", agentId, "--space", spaceId, ...backend])} in the app`;
 }
 
 /** The same, or in a terminal of their own where its Session is known. */
