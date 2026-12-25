@@ -681,6 +681,31 @@ impl DeviceRegistry {
     }
 
     fn lock(&self) -> Result<std::fs::File, IdentityError> {
+        let lock = self.lock_file()?;
+        lock.lock_exclusive()?;
+        Ok(lock)
+    }
+
+    /// A paired request waits on its own thread only, with time left for
+    /// removal and other writers between attempts.
+    pub(crate) fn writer_until(
+        &self,
+        until: std::time::Instant,
+    ) -> Result<Option<std::fs::File>, IdentityError> {
+        let lock = self.lock_file()?;
+        while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+            match lock.try_lock_exclusive() {
+                Ok(()) => return Ok(Some(lock)),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(left.min(std::time::Duration::from_millis(20)))
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(None)
+    }
+
+    fn lock_file(&self) -> Result<std::fs::File, IdentityError> {
         std::fs::create_dir_all(self.root())?;
         let lock = std::fs::OpenOptions::new()
             .read(true)
@@ -689,7 +714,6 @@ impl DeviceRegistry {
             .truncate(false)
             .mode(0o600)
             .open(self.root().join(WRITER_LOCK_FILE))?;
-        lock.lock_exclusive()?;
         Ok(lock)
     }
 

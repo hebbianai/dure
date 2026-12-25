@@ -9,6 +9,21 @@ use dure_hub_protocol::secret::{self, ReadError, Refusal, Reply, Request};
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
+/// Only a definite refusal is a reply. An interrupted commit ends the
+/// connection so the sender checks the card before acting again.
+pub enum Failure {
+    Refused(Refusal),
+    Unconfirmed,
+}
+
+impl From<Refusal> for Failure {
+    fn from(reason: Refusal) -> Self {
+        Self::Refused(reason)
+    }
+}
+
+pub type Outcome = Result<Reply, Failure>;
+
 /// The holder resolves this workspace's direct conversation and the agent's
 /// proven local session on inspection and again at commit. It orders give,
 /// release and take-back under one lock. Check the phone before reserving
@@ -16,7 +31,7 @@ use std::time::{Duration, Instant};
 /// retry and take-back run inside [`SecretPhone::at_write`], taking the
 /// holder lock second. Neither lock spans a store or network wait.
 pub trait LocalSecrets: Send + Sync {
-    fn request(&self, phone: &SecretPhone<'_>, request: Request) -> Reply;
+    fn request(&self, phone: &SecretPhone<'_>, request: Request) -> Outcome;
 }
 
 /// Borrowed only for this request. The phone supplies no part of this proof.
@@ -36,9 +51,8 @@ pub struct Origin<'a> {
 impl SecretPhone<'_> {
     /// Serialize with removal and answer permission changes. The callback
     /// must only commit the already resolved operation, with no network I/O.
-    pub fn at_write(&self, commit: impl FnOnce(Origin<'_>) -> Reply) -> Reply {
-        self.authorized(commit)
-            .unwrap_or_else(|reason| Reply::Refused { reason })
+    pub fn at_write(&self, commit: impl FnOnce(Origin<'_>) -> Reply) -> Outcome {
+        self.checked(commit)
     }
 
     pub fn remaining(&self) -> Duration {
@@ -48,16 +62,29 @@ impl SecretPhone<'_> {
     /// Read the current device for this request only. Never retain the
     /// registry lock while preparing a card.
     pub fn authorized<T>(&self, read: impl FnOnce(Origin<'_>) -> T) -> Result<T, Refusal> {
+        self.checked(read).map_err(|failure| match failure {
+            Failure::Unconfirmed => Refusal::TargetUnavailable,
+            Failure::Refused(reason) => reason,
+        })
+    }
+
+    fn checked<T>(&self, read: impl FnOnce(Origin<'_>) -> T) -> Result<T, Failure> {
         let refused = Refusal::PermissionRequired;
-        let _lock = self.registry.writer().map_err(|_| refused)?;
+        let _lock = self
+            .registry
+            .writer_until(self.until)
+            .map_err(|_| refused)?
+            .ok_or(Failure::Unconfirmed)?;
         let devices = self.registry.load().map_err(|_| refused)?;
         let device = identity::authenticate(&self.device.token, &devices).ok_or(refused)?;
+        if self.remaining().is_zero() {
+            return Err(Failure::Unconfirmed);
+        }
         if device.device_id != self.device.device_id
             || device.answers_allowed_at_ms.is_none()
             || !self.connection.permission().holds()
-            || self.remaining().is_zero()
         {
-            return Err(refused);
+            return Err(refused.into());
         }
         Ok(read(Origin {
             device_id: &device.device_id,
@@ -101,30 +128,32 @@ pub(super) fn serve(
     let Some(request) = receive(stream, Instant::now() + budget) else {
         return;
     };
-    connection.allow(budget);
+    connection.allow(crate::roundtrip::ROUND_TRIP_DEADLINE);
     let phone = SecretPhone {
         registry,
         device,
         connection,
         until: Instant::now() + budget,
     };
-    let response = match request {
-        Err(reason) => Reply::Refused { reason },
+    let result = match request {
+        Err(reason) => Err(reason.into()),
         Ok(request) => {
-            // Check before handing even an inspection to the holder. At
-            // commit the holder must check again, after resolving the target.
-            let permission = phone.at_write(|_| Reply::Ready {});
-            if matches!(permission, Reply::Ready {}) {
-                holder.request(&phone, request)
+            // Check before resolving even an inspection. A take-back is
+            // itself a write, with no separate preparation step.
+            let permission = if matches!(request, Request::TakeBack { .. }) {
+                phone.checked(|_| ())
             } else {
-                permission
-            }
+                phone.authorized(|_| ()).map_err(Failure::from)
+            };
+            permission.and_then(|()| holder.request(&phone, request))
         }
     };
-    // Once the deadline passes, the sender cannot assume either outcome.
-    if !phone.remaining().is_zero() {
-        let _ = secret::write_reply(stream, &response);
-    }
+    let reply = match result {
+        Ok(reply) => reply,
+        Err(Failure::Refused(reason)) => Reply::Refused { reason },
+        Err(Failure::Unconfirmed) => return,
+    };
+    let _ = secret::write_reply(stream, &reply);
 }
 
 fn receive(stream: &mut impl Read, until: Instant) -> Option<Result<Request, Refusal>> {
