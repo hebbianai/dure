@@ -252,8 +252,8 @@ pub fn encode(answer: &HubNoticeAnswer) -> Result<Vec<u8>, FrameError> {
     frame::encode(answer, MAX_NOTICE_ANSWER_BYTES)
 }
 
-/// Phone side: read the answer. Another version, or a text the rules refuse,
-/// is no answer.
+/// Phone side: read the answer. Another version, a text the rules refuse, or
+/// words that name neither their sender nor a server, is no answer.
 ///
 /// # Errors
 /// When the frame is broken, the version differs or the document breaks the
@@ -278,6 +278,16 @@ pub fn read<R: Read>(reader: &mut R) -> Result<HubNoticeAnswer, FrameError> {
     {
         return Err(FrameError::Malformed("The notice breaks its rules"));
     }
+    // Words are shown under an agent, or as a command's on a named server.
+    // An answer that names neither has nothing to be shown under, and a
+    // group is of agents.
+    if let NoticeStatus::Found {
+        server, key: None, ..
+    } = &answer.status
+        && (server.is_none() || answer.limit_count.is_some())
+    {
+        return Err(FrameError::Malformed("The notice names nobody"));
+    }
     Ok(answer)
 }
 
@@ -301,6 +311,32 @@ mod tests {
         );
         let frame = encode(&answer).unwrap();
         assert_eq!(read(&mut frame.as_slice()).unwrap(), answer);
+    }
+
+    /// A phone shows words under an agent, or as a command's on a named
+    /// server. Words that name neither are no answer, and neither is a group
+    /// of agents that names no agent.
+    #[test]
+    fn words_that_name_neither_a_sender_nor_a_server_are_refused() {
+        let unnamed = HubNoticeAnswer {
+            hub_notice_version: HUB_NOTICE_VERSION,
+            summary_count: None,
+            limit_count: None,
+            status: NoticeStatus::Found {
+                text: "Tests pass.".into(),
+                server: None,
+                key: None,
+            },
+        };
+        let mut group = HubNoticeAnswer::from_server_command(
+            "2 agents stopped. Studio is at its usage limit.".into(),
+            "build box".into(),
+        );
+        group.limit_count = Some(2);
+        for refused in [unnamed, group] {
+            let frame = encode(&refused).unwrap();
+            assert!(read(&mut frame.as_slice()).is_err());
+        }
     }
 
     #[test]
