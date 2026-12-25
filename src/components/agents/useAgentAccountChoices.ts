@@ -3,7 +3,6 @@ import type { AgentRuntimeProjectionProjectV1 } from "@/lib/agents/agentRuntimeP
 import {
 	agentLoginBackendProfileId,
 	appAccountChoices,
-	backendAddLoginCommand,
 	registryLoginChoices,
 } from "@/lib/agents/agentAccountChoices";
 import {
@@ -13,9 +12,8 @@ import {
 import {
 	type AccountChoice,
 	type AccountChoices,
-	loginReferenceIds,
+	loginDirectoryAmong,
 	registeredLoginChoice,
-	registeredLoginDirectory,
 } from "@/lib/agents/registeredLoginAccounts";
 import type { AccountProfile, Agent, Provider } from "@/types";
 
@@ -35,13 +33,12 @@ export interface AgentAccountChoices {
 	localAccount(id: string | null | undefined): AccountProfile | undefined;
 	/** Set when the logins are those a remote backend registered (#1432):
 	 * that backend's profile, while they load, when they could not be read,
-	 * while it observes them, and the command that adds one there. */
+	 * and while it observes them. */
 	readonly backend?: {
 		readonly profileId: string;
 		readonly loading: boolean;
 		readonly failed: boolean;
 		readonly observing: boolean;
-		readonly addLoginCommand?: string;
 		/** The folder of the login an ID names on that backend's host, when one
 		 * of the login's IDs names it. */
 		loginDirectory(id: string | null | undefined): string | undefined;
@@ -142,23 +139,13 @@ export function useAgentAccountChoices(
 				loading: remote.loading,
 				failed: remote.failed,
 				observing: remote.observing,
-				addLoginCommand: backendAddLoginCommand(
-					provider,
-					backendProfileId,
-				),
 				loginDirectory: (id) =>
 					id
-						? loginReferenceIds(
-								{ id, provider },
-								remote.registry && [
-									{
-										providerId: provider,
-										profiles: remote.registry.profiles,
-									},
-								],
+						? loginDirectoryAmong(
+								provider,
+								id,
+								remote.registry?.profiles ?? [],
 							)
-								.map((ref) => registeredLoginDirectory(provider, ref))
-								.find((directory) => directory !== undefined)
 						: undefined,
 				retry: remote.retry,
 			},
