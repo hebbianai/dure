@@ -46,15 +46,23 @@ const identifiers = (...fields) => (value) => plainObject(value) && Object.keys(
 
 /**
  * What an alert may carry beside its agent (`PushAlertContext` in
- * dure-hub-protocol), each only on its own kind and with an agent: what the
- * phone answers, or the id under which the computer keeps what the phone
- * reads back from it. Never a path, a title or text.
+ * dure-hub-protocol), each only on its own kind: what the phone answers, or
+ * the id under which the computer keeps what the phone reads back from it.
+ * Never a path, a title or text. Each needs an agent but one marked
+ * `agentless`: a command's message names no agent, and a computer that
+ * keeps its words names them by a notice all the same.
  */
 const ATTACHMENTS = {
   approval: { kind: "approval", valid: identifiers("attentionId", "terminalEpoch") },
   reply: { kind: "done", valid: identifiers("terminalEpoch") },
-  notice: { kind: "message", valid: opaque },
+  notice: { kind: "message", valid: opaque, agentless: true },
 };
+/**
+ * What `/health` lists of the shapes this service takes beyond its kinds,
+ * read from the rule itself: a computer that sends one is released only once
+ * the deployed service lists it.
+ */
+const FEATURES = Object.freeze(Object.entries(ATTACHMENTS).filter(([, { agentless }]) => agentless).map(([field, { kind }]) => `${kind}.${field}_without_agent`));
 
 class Refused extends Error {}
 const refuse = () => { throw new Refused("Refused push request"); };
@@ -130,8 +138,8 @@ function readEvent(event, version) {
   }
   // What travels to APNs beside the text is opaque identifiers only: never a path or a title.
   if (event.sessionId !== undefined && !opaque(event.sessionId)) refuse();
-  for (const [field, { kind, valid }] of Object.entries(ATTACHMENTS)) {
-    if (event[field] !== undefined && (event.kind !== kind || event.sessionId === undefined || !valid(event[field]))) refuse();
+  for (const [field, { kind, valid, agentless }] of Object.entries(ATTACHMENTS)) {
+    if (event[field] !== undefined && (event.kind !== kind || (!agentless && event.sessionId === undefined) || !valid(event[field]))) refuse();
   }
   return { known: true };
 }
@@ -287,7 +295,7 @@ export function createPushServer({ allowedHubs = [], audiences = [], sender, now
       response.end(JSON.stringify({ status, ...fields }));
     };
     if (request.url === "/health" && request.method === "GET") {
-      reply(answer(200, "ready", { api, kinds: ALERT_KINDS, messagesPerPhonePerDay: MESSAGES_PER_DAY }));
+      reply(answer(200, "ready", { api, kinds: ALERT_KINDS, features: FEATURES, messagesPerPhonePerDay: MESSAGES_PER_DAY }));
       return;
     }
     const route = ROUTES[request.url];

@@ -69,6 +69,7 @@ vi.mock("@/lib/workspace/window/windows", () => ({
 }));
 
 import { WorkspaceDeck } from "@/components/workspace/WorkspaceDeck";
+import { requestDesktopPrewarm } from "@/lib/workspace/desktop/desktopPrewarm";
 import { useStore } from "@/store";
 
 const spaces = [
@@ -101,6 +102,56 @@ describe("WorkspaceDeck speculative prewarm", () => {
     });
 
     expect(screen.queryByTestId("workspace-far")).toBeNull();
+  });
+});
+
+describe("WorkspaceDeck and a Space that lives in its own window", () => {
+  const moved = { id: "moved", name: "Moved", kind: "popout" as const, originSpaceId: "active" };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useStore.setState({ layouts: {} });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  });
+
+  it("does not take a popout Space for a neighbour, and warms the next Space of this window instead", async () => {
+    render(
+      <WorkspaceDeck
+        spaces={[spaces[0], moved, spaces[1], spaces[2]]}
+        activeSpaceId="active"
+      />,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+
+    expect(screen.getByTestId("workspace-active")).toBeTruthy();
+    expect(screen.queryByTestId("workspace-moved")).toBeNull();
+    expect(screen.getByTestId("workspace-neighbor")).toBeTruthy();
+    expect(screen.queryByTestId("workspace-far")).toBeNull();
+  });
+
+  it("still mounts a popout Space that a request names, as a pane lookup by its id does", async () => {
+    render(<WorkspaceDeck spaces={[spaces[0], moved]} activeSpaceId="active" />);
+    await act(async () => {
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(screen.queryByTestId("workspace-moved")).toBeNull();
+
+    await act(async () => {
+      requestDesktopPrewarm("moved");
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+
+    expect(screen.getByTestId("workspace-moved").dataset.active).toBe("false");
   });
 });
 

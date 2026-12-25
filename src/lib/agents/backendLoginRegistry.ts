@@ -165,6 +165,33 @@ export function useBackendLogins(
 }
 
 /**
+ * The same registry for a surface that only names logins (a list row, a
+ * hover card; #3901): what the window last read, and one read of its own
+ * where nothing has asked this backend for the provider yet. That read is
+ * the one every reader shares and is never observed. A read that failed is
+ * not asked again from here, so the name stays as it was; a menu that opens
+ * asks again. Nothing is read without a profile and a provider.
+ */
+export function useBackendLoginNames(
+	profileId: string | undefined,
+	provider: Provider | undefined,
+): BackendLoginRegistry | undefined {
+	const place = profileId && provider ? { profileId, provider } : undefined;
+	const key = place && entryKey(place);
+	const registry = useEntries((entries) =>
+		key ? entries[key]?.registry : undefined,
+	);
+	useEffect(() => {
+		if (!place || !key) return;
+		// An entry is there from the first read on, also while it is out and
+		// after it failed.
+		if (!useEntries.getState()[key]) void readBackendLogins(place, false);
+		// The place is in `key`.
+	}, [key]);
+	return registry;
+}
+
+/**
  * The registries of several providers on the backend `profileId`, as a page
  * that lists all of them reads them, by provider: the same entries
  * `useBackendLogins` reads, each read again when `open` turns on. A provider
