@@ -51,6 +51,51 @@ the data apart. The shared runners give every run its own roots:
 Stop only the processes you started, by the process or process-group ID you
 recorded. The runners do the same for theirs.
 
+## Native WebKit evidence on a hosted Mac
+
+For a background smoke that needs a real WebView, start on a disposable
+`macos-15` runner. The [Work card run](https://github.com/hebbianai/dure/actions/runs/51757909677)
+took **34 minutes** from dispatch to completion, including about 28 minutes
+in the smoke. The wait for a Mac and build time vary.
+
+1. In a separate checkout, start a **throwaway branch** at the app commit
+   under test. Keep the smoke, client and any home setup under `scripts/qa/`.
+   Use [the tested harness](https://github.com/hebbianai/dure/compare/d7de19dfe5d1782396359e30561152fdb702433e...200e23edf15e72ce592abd911b596af59a784f15)
+   as an example. Record the app and harness commits separately.
+2. Use the app runner above with `DURE_QA_LAYER=background` and
+   `DURE_QA_UNIQUE_APP_CHANNEL=1`. On the disposable display, set
+   `visible: true`, `focus: false` and `focusable: false` in the window plan.
+   A hidden window can stop drawing. Have the page report each stage through
+   `qaLog`. Wait for the rendered state with [waitForQaLogReceipt](lib/qa-log-receipt.mjs),
+   then [capture only the app window](lib/app-window-capture.mjs) before
+   telling the page to advance. Allow for dependency reloads on a cold start.
+3. On that branch only, adapt the [manual workflow](https://github.com/hebbianai/dure/blob/200e23edf15e72ce592abd911b596af59a784f15/.github/workflows/public-repository.yml)
+   at the same path. Keep the hosted Mac turn, read-only permissions, pinned
+   toolchain setup, runtime staging under storage admission and
+   `node scripts/stage-mobile-runtime.mjs`. The example allows 30 minutes
+   for a cold app build. Match the smoke path check, result script and
+   artifact name to your smoke. Commit and push that branch without a PR.
+4. With dispatch access, run the following from the pushed checkout. These
+   names match the example. The workflow checks out the full `commit` input.
+
+   ```sh
+   gh workflow run public-repository.yml --ref "$(git branch --show-current)" \
+     -f commit="$(git rev-parse HEAD)" -f smoke=scripts/qa/card-smoke.sh
+   gh run list --workflow public-repository.yml --commit "$(git rev-parse HEAD)"
+   # Use the run ID from that list and an empty directory outside the checkout.
+   gh run download RUN_ID -n qa-3855 -D /path/to/empty-directory
+   ```
+
+Job logs and artifacts are public. Use synthetic input. Keep the runner's
+output private on the machine, including failure logs. Before cleanup,
+write only reviewed counts, flags and fixture PNGs to `QA_KEEP_DIR`.
+Check the marker result and look at each image. Download within one day,
+then retire the artifact and temporary branch. Never merge the harness.
+
+The run checks rendering and the interactions the client actually exercises.
+The Work fixture uses a simulated backend. It cannot prove delivery to a real
+command, behavior on a signed release, physical input or foreground focus.
+
 ## Which smoke for which change
 
 "Apple silicon" below means the command builds Hmux with the Ghostty terminal
