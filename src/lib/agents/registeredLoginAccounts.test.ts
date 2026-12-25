@@ -8,6 +8,7 @@ import type { RegisteredLoginReading } from "@/lib/usage/registeredLoginUsage";
 import {
 	accountChoices,
 	accountNameSync,
+	accountOfLoginId,
 	registeredLoginProfile,
 	registryKeeps,
 	unlistedLoginAccounts,
@@ -58,6 +59,29 @@ const unlisted = (
 		accounts,
 		accountsRoot: ROOT,
 	});
+
+describe("accountOfLoginId (#3901)", () => {
+	const work = { id: "acc-1", name: "Work", dir: "/home/me/.dure/accounts/claude-work" };
+	const spare = { id: "acc-2", name: "Spare", dir: "/other/root/claude-spare/" };
+
+	it("finds the account with the ID, else the one whose folder the ID names", () => {
+		expect(accountOfLoginId([work, spare], "acc-2")).toBe(spare);
+		// A login registered from the CLI goes by its folder's name, whichever
+		// root the path was written under.
+		expect(accountOfLoginId([work, spare], "claude-work")).toBe(work);
+		expect(accountOfLoginId([work, spare], "claude-spare")).toBe(spare);
+		expect(accountOfLoginId([work, spare], "claude-team")).toBeUndefined();
+	});
+
+	it("takes the account with the ID before one whose folder has that name", () => {
+		const listedByFolder = { id: "claude-work", name: "From the CLI", dir: "/x/claude-cli" };
+		expect(accountOfLoginId([work, listedByFolder], "claude-work")).toBe(listedByFolder);
+	});
+
+	it("finds none by folder among accounts given without theirs", () => {
+		expect(accountOfLoginId([{ id: "acc-1", name: "Work" }], "claude-work")).toBeUndefined();
+	});
+});
 
 describe("unlistedLoginAccounts", () => {
 	it("lists a login the CLI registered under its directory's name", () => {

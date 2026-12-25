@@ -12,6 +12,7 @@ import {
 import {
 	type AccountChoice,
 	type AccountChoices,
+	accountOfLoginId,
 	loginDirectoryAmong,
 	registeredLoginChoice,
 } from "@/lib/agents/registeredLoginAccounts";
@@ -121,10 +122,12 @@ export function useAgentAccountChoices(
 				choiceOf,
 				current: choiceOf,
 				localAccount: (id) =>
-					accounts.find(
-						(account) =>
-							account.id === id && account.provider === provider,
-					),
+					id
+						? accountOfLoginId(
+								accounts.filter((account) => account.provider === provider),
+								id,
+							)
+						: undefined,
 			};
 		}
 		return {

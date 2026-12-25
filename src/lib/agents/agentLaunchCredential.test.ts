@@ -5,6 +5,7 @@ import {
 	agentAccountLabel,
 	agentAccountName,
 	agentCredentialReferenceId,
+	credentialAccountName,
 	initialAgentLaunchAccountId,
 	pendingAccountSwitch,
 	resolveAgentLaunchCredential,
@@ -98,6 +99,29 @@ describe("agentAccountName", () => {
 		expect(
 			agentAccountName({ executionProfile: { kind: "provider_default" } }, accounts),
 		).toBeUndefined();
+	});
+});
+
+describe("a login that goes by its folder's name (#3901)", () => {
+	const accounts = [
+		{ id: "acc-work", name: "Work", dir: "/home/me/.dure/accounts/claude-work" },
+	];
+
+	it("is named as the account that uses the folder, for an agent on it and for a reference to it", () => {
+		expect(
+			agentAccountName(
+				{
+					executionProfile: {
+						kind: "credential_reference",
+						reference_id: "claude-work",
+						credential_generation: null,
+					},
+				},
+				accounts,
+			),
+		).toBe("Work");
+		expect(credentialAccountName("claude-work", accounts)).toBe("Work");
+		expect(credentialAccountName("claude-team", accounts)).toBe("claude-team");
 	});
 });
 

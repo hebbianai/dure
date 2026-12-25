@@ -96,6 +96,20 @@ describe("appAccountChoices", () => {
 	});
 });
 
+describe("appAccountChoices and a login that goes by its folder's name (#3901)", () => {
+	it("takes an ID that names an account's folder for that account, and never another provider's", () => {
+		const { choiceOf } = appAccountChoices("claude", [
+			account("acc-1", "claude-work"),
+			account("acc-2", "codex-work", "codex"),
+		]);
+		expect(choiceOf("acc-1")).toBe("acc-1");
+		expect(choiceOf("claude-work")).toBe("acc-1");
+		expect(choiceOf("codex-work")).toBe("codex-work");
+		// A login no account lists stays itself: it is not the default.
+		expect(choiceOf("claude-team")).toBe("claude-team");
+	});
+});
+
 describe("loginLabel (#3901)", () => {
 	const work: AccountProfile = { ...account("acc-1", "claude-work"), name: "Work" };
 

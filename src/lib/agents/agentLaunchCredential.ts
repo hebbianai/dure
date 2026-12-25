@@ -2,6 +2,7 @@ import {
 	ProviderCredentialUnsupportedError,
 	providerSupportsAccountProfiles,
 } from "@/lib/agents/providerCredentials";
+import { accountOfLoginId } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
 import type {
 	AccountProfile,
@@ -235,30 +236,36 @@ export function buildInitialAgentRegistration(input: {
 	};
 }
 
+/** The accounts a name is looked up in: with their folders where the caller
+ * has them, so a login that goes by its folder's name is found. */
+type NamedAccounts = readonly (Pick<AccountProfile, "id" | "name"> &
+	Partial<Pick<AccountProfile, "dir">>)[];
+
 /** The name of the account a credential reference names, as menus show it:
- * the provider's own login for `null`. An account this app does not list
- * goes by its ID. */
+ * the provider's own login for `null`. A reference that names an account's
+ * folder is that account (`accountOfLoginId`). An account this app does not
+ * list goes by its ID. */
 export function credentialAccountName(
 	reference: string | null,
-	accounts: readonly Pick<AccountProfile, "id" | "name">[],
+	accounts: NamedAccounts,
 ): string {
 	if (reference === null) return t("agents.account.defaultCli");
-	return accounts.find(({ id }) => id === reference)?.name ?? reference;
+	return accountOfLoginId(accounts, reference)?.name ?? reference;
 }
 
 /** The name of the account an Agent runs on, as its rows and menus show it;
- * undefined for the provider's own login. An account this app does not list
- * goes by its ID. */
+ * undefined for the provider's own login. A reference that names an
+ * account's folder is that account. An account this app does not list goes
+ * by its ID. */
 export function agentAccountName(
 	agent: Pick<
 		Agent,
 		"executionProfile" | "runtimeBinding" | "credentialId" | "accountId"
 	>,
-	accounts: readonly Pick<AccountProfile, "id" | "name">[],
+	accounts: NamedAccounts,
 ): string | undefined {
 	const referenceId = agentCredentialReferenceId(agent);
 	return referenceId === undefined
 		? undefined
-		: (accounts.find((account) => account.id === referenceId)?.name ??
-				referenceId);
+		: (accountOfLoginId(accounts, referenceId)?.name ?? referenceId);
 }

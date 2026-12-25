@@ -200,6 +200,47 @@ describe("NativeAgentToolbar surfaces", () => {
 		expect(item?.getAttribute("aria-disabled")).not.toBe("true");
 	});
 
+	it("names the account of a login that goes by its folder's name, and marks it in the menu (#3901)", async () => {
+		// A login registered from the CLI is recorded under its folder's name;
+		// the app's account for that folder has its own ID.
+		const onFolder = {
+			...agent,
+			executionProfile: {
+				kind: "credential_reference" as const,
+				reference_id: "codex-work",
+				credential_generation: null,
+			},
+		};
+		useStore.setState({
+			agents: [onFolder],
+			accounts: [
+				{ id: "account-1", provider: "codex", name: "Work", dir: "/a/codex-work" },
+			],
+		});
+		const { container } = render(
+			<NativeAgentToolbar
+				agent={onFolder}
+				binding={binding}
+				runtime={completeRuntime("large_window")}
+			/>,
+		);
+		const control = container.querySelector(
+			'[data-agent-toolbar-control="account"] button',
+		) as HTMLButtonElement;
+		expect(control.textContent).toContain("Work");
+		expect(control.textContent).not.toContain(t("common.default"));
+		fireEvent.pointerDown(control, { button: 0 });
+		await screen.findByRole("menu");
+		// The menu's check is on that account, and on no other row: before, it
+		// was on none, and the control read "Default".
+		const checked = screen
+			.getAllByRole("menuitem")
+			.filter((item) => item.querySelector("svg.text-status-run"));
+		expect(checked.map((item) => item.textContent)).toEqual([
+			expect.stringContaining("Work"),
+		]);
+	});
+
 	it("disables every source-pane control while the source pane is unknown", async () => {
 		const { container } = render(
 			<NativeAgentToolbar

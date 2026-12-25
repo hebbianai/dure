@@ -77,6 +77,21 @@ describe("sessionAccountSummary", () => {
 		).toEqual({});
 	});
 
+	it("names the account of a login that goes by its folder's name, as the selector does (#3901)", () => {
+		// A login registered from the CLI is the agent's reference, while the
+		// app's account for that folder has its own ID.
+		const onFolder = agent({
+			executionProfile: { kind: "credential_reference" as const, reference_id: "claude-work", credential_generation: null },
+		} as Partial<Agent>);
+		expect(sessionAccountSummary(onFolder, accounts)).toEqual({ label: "Work" });
+		const current = sessionAccountChoices(
+			onFolder,
+			appAccountChoices("claude", accounts),
+		).filter((choice) => choice.current);
+		// Not the default, which the sheet marked before.
+		expect(current.map((choice) => choice.accountId)).toEqual(["acct-work"]);
+	});
+
 	it("carries a queued switch, including one back to the default", () => {
 		const queued = (targetCredentialId: string | null) =>
 			agent({

@@ -83,6 +83,20 @@ it("gives an Agent on this computer only whether its backend found each login si
 	});
 });
 
+it("reads an Agent on a login that goes by its folder's name as on that account, never on the default (#3901)", () => {
+	useBackendLogins.mockReturnValue(idle);
+	const { result } = renderHook(() =>
+		useAgentAccountChoices(agent, { accounts: [work], project: undefined }, false),
+	);
+	// The CLI registers a login under its folder's name; the app's account for
+	// that folder has its own ID.
+	expect(result.current.current("codex-work")).toEqual(work);
+	expect(result.current.localAccount("codex-work")).toBe(work);
+	// A login no account lists is not that account.
+	expect(result.current.current("codex-team")).toBeUndefined();
+	expect(result.current.localAccount("codex-team")).toBeUndefined();
+});
+
 it("reads nothing of this computer's backend for an Agent on an SSH Host, whose copy of a login may differ (#2658)", () => {
 	observed(signedOut);
 	const { result } = renderHook(() =>
