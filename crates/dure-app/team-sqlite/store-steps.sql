@@ -586,3 +586,11 @@ CREATE INDEX used_secret_cards ON message (conversation, seq) WHERE secret_used_
 -- step 16 -> 17
 -- Personal, local metadata only. The holder alone knows whether a value is waiting.
 ALTER TABLE message ADD COLUMN secret_offer TEXT;
+
+-- step 17 -> 18
+-- Only the personal workspace keeps a deadline and its outcome.
+ALTER TABLE message ADD COLUMN secret_wait TEXT;
+CREATE INDEX waiting_secret_cards ON message (json_extract(secret_wait, '$.end'))
+    WHERE secret_wait IS NOT NULL AND json_extract(secret_wait, '$.end') IS NULL;
+CREATE INDEX untold_secret_cards ON message (json_extract(secret_wait, '$.told'), conversation, seq)
+    WHERE json_extract(secret_wait, '$.told') = 0;

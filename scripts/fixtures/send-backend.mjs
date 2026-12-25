@@ -2,6 +2,7 @@ import { BackendTransportError } from "../../cli/lib/backend-transport.mjs";
 import { agentNameKey } from "../../cli/lib/client-registry.mjs";
 import { DELIVER_INPUT_CAPABILITY } from "../../cli/lib/chat-input.mjs";
 import { NATIVE_SESSION_RESOLVE_CAPABILITY as NATIVE_SESSION_RESOLVE } from "../../cli/lib/run-agent-selection.mjs";
+import { BOUNDED_BACKEND_SESSION_CATALOG_CAPABILITY as LISTS_ASKED_FIRST } from "../../cli/lib/session-query.mjs";
 import { hmuxSession } from "../lib/dure-session-test-fixture.mjs";
 
 // A backend as `dure send` asks it about a target the app's Agent list does
@@ -130,7 +131,9 @@ export const STEER_REFUSED = recordedRefusal("agent_conversation_steer_unsupport
  * the provider refused it, so that ID cannot be queued again, and
  * inspect_input reads what became of an ID. `timeline` holds the
  * conversation's rows and running turn; a started turn becomes the running one.
- * With `delivers` it has `agent_conversation.deliver_input`, which steers or
+ * `sessions.list` shows the Sessions it is asked for first, but those in
+ * `gone`, whose programs ended, only as exited. `capabilities` adds to what
+ * the profile expects. With `delivers` it has `agent_conversation.deliver_input`, which steers or
  * starts a turn, queues while `queues` names the ID's suffix ("" or
  * "-queued"), and looks up input it has; without, it is an older backend.
  * With `providerGone` it answers queued input as `relaunching`, as a backend
@@ -138,7 +141,7 @@ export const STEER_REFUSED = recordedRefusal("agent_conversation_steer_unsupport
  */
 export function sendBackend({
   agents = {}, runs = [], projects = {}, owners = {}, answers = {}, timeline = { rows: [], activeTurn: null },
-  delivers = false, queues, providerGone = false,
+  gone = [], capabilities = [], delivers = false, queues, providerGone = false,
 } = {}) {
   const running = { "agent-chat": { interactionProfile: "structured_protocol" }, ...agents };
   const requests = [];
@@ -199,6 +202,10 @@ export function sendBackend({
     [SHOW]: (request) => ({ schemaVersion: 1, session: sessionRow(request.body.sessionId,
       request.body.workspaceId ?? "workspace-chat",
       request.body.sessionId === "claude-chat-relay" ? "agent-chat" : undefined) }),
+    "sessions.list": ({ body: { prioritized = [] } }) => ({ schemaVersion: 1, complete: true,
+      sessions: prioritized.map(({ sessionId, workspaceId }) => ({ ...sessionRow(sessionId, workspaceId),
+        ...(gone.includes(sessionId) ? { health: "exited", lifecycle: "exited", manifestLifecycle: "exited",
+          effectiveLifecycle: "exited" } : {}) })) }),
     "agent_conversation.inspect": (request) => ({ schemaVersion: 1, binding: { ...binding, agentId: request.body.agentId } }),
     "agent_conversation.inspect_input": (request) =>
       ({ schemaVersion: 1, input: inputs.get(request.body.clientMessageId) ?? null }),
@@ -216,7 +223,7 @@ export function sendBackend({
     operations: () => requests.map((request) => request.operation),
     writes: () => requests.filter((request) => /_turn$|\.deliver_input$/.test(request.operation)),
     backend: { profile: { id: "local", transport: { kind: "local" },
-      expected: { capabilities: [SHOW, NATIVE_SESSION_RESOLVE, ...(delivers ? [DELIVER_INPUT_CAPABILITY] : [])] } },
+      expected: { capabilities: [SHOW, NATIVE_SESSION_RESOLVE, "sessions.list", LISTS_ASKED_FIRST, ...capabilities, ...(delivers ? [DELIVER_INPUT_CAPABILITY] : [])] } },
       transportOptions: {} },
     requestBackend: async (_profile, request) => {
       requests.push(request);

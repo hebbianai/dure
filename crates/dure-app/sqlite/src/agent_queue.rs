@@ -151,6 +151,7 @@ const PREVIEW_SOURCE_CHARS: usize = 4096;
 
 /// The beginning of what `text` says to a person.
 fn preview(text: &str) -> String {
+    let text = dure_app::without_cut_notice(text);
     let work = dure_app::work_message_preview(text);
     work.as_deref()
         .unwrap_or(text)

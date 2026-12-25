@@ -4,6 +4,7 @@ import {
 	openWorkMessage,
 	splitPromptAttachments,
 } from "@/lib/agents/attachmentPrompt";
+import { cutNoticeWith } from "@/test/cutNoticeFixture";
 import { EMPTY_CHAT_DRAFT } from "./agentChatDraftStoreSlice";
 import {
 	draftWithInput,
@@ -51,6 +52,15 @@ describe("a Work message taken back into the Chat composer", () => {
 		const draft = draftWithInput(EMPTY_CHAT_DRAFT, `${instructions}> Hi\n${files(missing)}`, ID, joined)!;
 		expect(draft.text).toBe("Hi");
 		expect(editedWorkInput(draft.workMessage!, "Hello")).toBe(`${instructions}> Hello\n${files(missing)}`);
+	});
+
+	it("takes back a message Dure queued again inside its notice of a cut turn as the message alone", () => {
+		expect(
+			draftWithInput(EMPTY_CHAT_DRAFT, cutNoticeWith("typed in Chat"), "chat-message-1-queued", joined),
+		).toEqual({ text: "typed in Chat", attachments: [] });
+		const draft = draftWithInput(EMPTY_CHAT_DRAFT, cutNoticeWith(sent), `${ID}-queued`, joined)!;
+		expect(draft.text).toBe("Look at this\n\nand that");
+		expect(draft.workMessage?.input).toBe(sent);
 	});
 
 	it("never mixes with other writing", () => {

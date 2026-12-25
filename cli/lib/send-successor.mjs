@@ -39,7 +39,7 @@ export async function followingSuccessor(agent, { first, successor, resting }, {
     const lookup = await successorAfterRefusal(error, agent, opts, findSuccessor);
     const found = lookup?.current;
     const asleep = lookup?.backend ? restingTerminal(agent, lookup.observation) : null;
-    const woken = asleep && await resting(asleep, lookup.backend);
+    const woken = asleep && await resting?.(asleep, lookup.backend);
     if (woken) return woken;
     if (!found) throw sessionUnavailableFailure(error, registry, agent, registrationStateNow(agent.id, lookup));
     try {

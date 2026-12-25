@@ -1,6 +1,6 @@
 import { classifyMessageArgs, flagTakenAsMessage, isHelpFlag, misplacedMessageOption } from "./message-arguments.mjs";
 import {
-  INVALID_STRUCTURED_PROJECTION, agentDisplayName, listedChatConversation, matchingAgents, qualifiedAgentName,
+  INVALID_STRUCTURED_PROJECTION, agentDisplayName, listedChatConversation, qualifiedAgentName,
 } from "./client-registry.mjs";
 import { formatDureSendHeader } from "./contracts/dure-send-header.mjs";
 import { parseSlashCommandDraft } from "./contracts/slash-command.mjs";
@@ -9,10 +9,9 @@ import { deferredWake } from "./deferred-wake.mjs";
 import { extractDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.mjs";
 import { SendFailure, invalidSendArguments, reportSendFailure, sendTargetUnavailable } from "./send-failure.mjs";
 import { followingSuccessor } from "./send-successor.mjs";
-import { sessionUnavailableFailure } from "./send-target-session.mjs";
 import { callerSession } from "./contracts/caller-session.mjs";
 import { callerAgent } from "./caller-agent.mjs";
-import { checkedChoice, listedAgentsAmbiguity } from "./run-agent-selection.mjs";
+import { chooseLiveAgent } from "./live-agent-choice.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { refusedForNow } from "./backend-admission.mjs";
 import { appBackendContext, backendProfileQueryContext } from "./backend-query-context.mjs";
@@ -258,42 +257,6 @@ For app connection failures, use dure diagnostics --json in the same channel.
 Its recovery checks distinguish app availability from backend and session health.
 `;
 
-const ENTER_HELP = `dure enter — Submit what stands at an agent's prompt
-
-Usage: dure enter <name> [options]
-
-Options:
-  --draft-wait SECONDS   Wait up to SECONDS (0-60, default 30) for unsubmitted user input
-                         or an open prompt or dialog to clear
-  --ignore-draft         Send Enter over unsubmitted input, which it submits; a current local
-                         session still holds it for an open question, prompt or dialog,
-                         or what the user's Enter opened
-  --window-label LABEL   Select the app window for input delivery
-  --idempotency-key KEY  Reuse an input key through the running app broker
-  -h, --help             Show this help
-
-Sends one Enter to a registered Agent, for a prompt that spawn or delivery left
-unsubmitted. The Enter is guarded as dure send is: while the user has typed text they
-have not submitted, or the agent reports a question or approval prompt, or shows a dialog
-its program reports open, or what their last Enter opened may still be on screen, it
-waits up to --draft-wait and then fails with
-hmux_input_draft_pending and nothing written. --ignore-draft sends the Enter over the
-user's draft and submits whatever is typed, so use it only when the user asks. A current
-local session still holds it up to --draft-wait for a question, approval prompt or dialog, and
-for what the user's last Enter opened; through the Dure app or to an older session it goes as typed and answers what is open
-(dure send-keys --ignore-draft answers one on purpose, when the user asks you to).
-Text sent with dure send --no-enter is such a draft too: the Host cannot tell it from the
-user's, so no wait clears it. To submit it, check with dure read that only your text
-stands at the prompt, then use --ignore-draft.
-
-A session started before the guard gets an unguarded Enter and a warning on stderr. A
-session whose Host predates Dure 0.2.76 guards drafts and reported prompts but not a
-dialog its program reports; restart it to guard dialogs too. One started before guarded
-writes over a draft takes --ignore-draft's Enter unguarded, with a warning. dure send-keys
-waits for the same guard before each Enter or digit and takes the same options, except
-that its --ignore-draft writes the keys as typed and takes no --draft-wait.
-`;
-
 function extractSource(args) {
   const remaining = [];
   let source;
@@ -392,7 +355,7 @@ const OVER_DRAFT_UNGUARDED_CAUSE = {
 /** A guarded request that came back as ordinary input never checked the
  * user's draft, or for --ignore-draft an open prompt or dialog; say so
  * without changing the delivery receipt. */
-function warnUnguarded(command, agent, input, draftGuard) {
+export function warnUnguarded(command, agent, input, draftGuard) {
   const receipt = input?.receipt;
   if (!draftGuard || !receipt || receipt.kind || receipt.atomic === true) return;
   if (draftGuard.overDraft) {
@@ -501,21 +464,15 @@ async function listedSendTarget(listed, { enter, findListed }) {
     : { refusal: sendTargetUnavailable(`${INVALID_STRUCTURED_PROJECTION} Nothing was sent.`) };
 }
 
-/** The registered Agent a send names, or the name itself as an exact Session
- * ID. A name Agents in several projects share means the sending Agent's own;
- * one that still matches several selects none, and the refusal says which of
- * them runs now (listedAgentsAmbiguity). */
+/** The registered Agent a send names (chooseLiveAgent), or the name itself
+ * as one its backend may know, or an exact Session ID. A name Agents in
+ * several projects share means the sending Agent's own; one several running
+ * Agents still share selects none. */
 async function sendTargetAgent(registry, query, { environment, targetBackend, requestBackend }) {
-  const matches = matchingAgents(registry, query, { callerSessionId: environment.HMUX_SESSION_ID });
-  if (matches.length === 0) return query;
-  if (matches.length === 1) {
-    const { agent, error } = await checkedChoice({ selector: query, agent: matches[0], resolveBackend: targetBackend,
-      requestBackend, retry: (agentId) => ["send", agentId] });
-    if (error) throw ambiguousSendTarget(error);
-    return agent ?? query;
-  }
-  throw ambiguousSendTarget(await listedAgentsAmbiguity({ selector: query, registry, agents: matches,
-    retry: (agentId) => ["send", agentId], backendOf: targetBackend, requestBackend }));
+  const { agent, error } = await chooseLiveAgent({ selector: query, registry,
+    callerSessionId: environment.HMUX_SESSION_ID, retry: (agentId) => ["send", agentId], backendOf: targetBackend, requestBackend });
+  if (error) throw ambiguousSendTarget(error);
+  return agent ?? query;
 }
 
 /** The value `read()` returns; what it throws is the caller's input at fault. */
@@ -856,33 +813,4 @@ async function runSendToClient({ toClient, clientId, remaining }, { parseOptions
   // binding is, whichever profile is selected.
   const receipt = await sendToClient({ to: toClient, text, clientId, backend: await targetBackend() });
   process.stdout.write(formatToClient(toClient, receipt, { json: opts.json }));
-}
-
-/** `dure enter`: one Enter to a registered Agent's terminal, written through
- * the same Host draft guard as `dure send` (a guarded write with no text), so
- * it never submits a person's draft unless --ignore-draft says so, and never
- * answers a prompt or dialog meant for them where the Host guards it. */
-export async function runEnterCommand(args, { parseOptions, loadRegistry, resolveAgent, send, fail }) {
-  if (args.some(isHelpFlag)) {
-    process.stdout.write(ENTER_HELP);
-    return;
-  }
-  let guard;
-  try {
-    guard = extractDraftGuard(args);
-  } catch (error) {
-    return fail(error.message);
-  }
-  const opts = parseOptions(guard.remaining);
-  const registry = loadRegistry();
-  const agent = await resolveAgent(registry, opts.rest[0]);
-  let input;
-  try {
-    input = await send(registry, agent, "", true, opts.windowLabel, opts.idempotencyKey, guard.draftGuard);
-  } catch (error) {
-    if (!(error instanceof SendFailure)) throw error;
-    return fail(sessionUnavailableFailure(error, registry, agent).message);
-  }
-  warnUnguarded("dure enter", agent, input, guard.draftGuard);
-  process.stdout.write(`\x1b[32m✓\x1b[0m Sent Enter to ${qualifiedAgentName(agent)}\n`);
 }

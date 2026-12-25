@@ -52,6 +52,30 @@ export function isShownImageFile(fileName) {
 	);
 }
 
+/** Dure's words around a message it gives an agent again, where a turn the
+ * message began was cut off and nothing shows that the agent began on it
+ * (#3633): a copy of
+ * `crates/dure-app/src/agent_timeline/cut_notice_message.rs`. */
+const CUT_NOTICE_BEFORE =
+	"Your last turn was cut off before it finished: Dure restarted this conversation's runtime. Nothing shows that you began on the message that started it, so here it is again:\n\n";
+const CUT_NOTICE_AFTER =
+	"\n\nIf you had begun on it, check what already happened before you repeat a step that changes something.";
+
+/** What `text` says to a person: the message alone, where `text` is Dure's
+ * notice of a cut turn that gives it again, for the notice's words are the
+ * agent's; `text` itself otherwise. Only those words are taken away, word for
+ * word, so no text can say something to the agent that its person does not
+ * see. A preview may be cut anywhere after the words before the message.
+ * `dure_app::without_cut_notice` reads the same text, and both are held to
+ * `crates/dure-app/testdata/input-shown-once-v1.json`. */
+export function withoutCutNotice(text) {
+	if (!text.startsWith(CUT_NOTICE_BEFORE)) return text;
+	const message = text.slice(CUT_NOTICE_BEFORE.length);
+	return message.endsWith(CUT_NOTICE_AFTER)
+		? message.slice(0, -CUT_NOTICE_AFTER.length)
+		: message;
+}
+
 /** Every form of the instructions Dure has written around a message the person
  * wrote in Work, the newest first: a copy of
  * `crates/dure-app/src/work_message_forms.txt`, which its test compares. */
@@ -158,8 +182,12 @@ function workMessageFiles(after) {
  * other text, however alike, so no text can say something to the agent that
  * its person does not see. Undefined too for an agent's message, whose first
  * sentence names who wrote it. `dure_app::work_message_preview` reads the same
- * text, and both are held to `crates/dure-app/testdata/work-message-v1.json`. */
-export function openWorkMessage(text) {
+ * text, and both are held to `crates/dure-app/testdata/work-message-v1.json`.
+ *
+ * A message Dure gave its agent again is read as it was first given
+ * (`withoutCutNotice`). */
+export function openWorkMessage(given) {
+	const text = withoutCutNotice(given);
 	const opened = afterWorkInstructions(text);
 	if (opened === undefined) return undefined;
 	const { rest: message, replyTo } = opened;
@@ -211,8 +239,10 @@ function splitWorkMessage(text) {
  * wrote around it, or a prompt the builder assembled. Of the latter only the
  * trailing reference block is recognized — a lookalike line inside the body
  * stays visible text — so a message that never carried attachments
- * round-trips unchanged. */
-export function splitPromptAttachments(text) {
+ * round-trips unchanged. A message Dure gave its agent again is read as it
+ * was first given (`withoutCutNotice`). */
+export function splitPromptAttachments(given) {
+	const text = withoutCutNotice(given);
 	const work = splitWorkMessage(text);
 	if (work) return work;
 	const lines = text.split("\n");

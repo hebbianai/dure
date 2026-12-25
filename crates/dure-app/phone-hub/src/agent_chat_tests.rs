@@ -1263,6 +1263,86 @@ fn a_message_queued_again_crosses_once() {
     }
 }
 
+/// Where Dure could not tell whether the agent had begun on a cut turn's
+/// message, the copy is Dure's notice of the cut with the message inside it
+/// (#3633). The notice's words are the agent's: the turn that runs the copy
+/// crosses with the message alone, also on a page that starts below the cut
+/// turn's message, and so does the message a failed turn offers to send again.
+/// A provider that came back may say again that the cut turn ended, as
+/// stopped: nobody stopped it, so that row stays here too.
+#[test]
+fn a_message_given_again_in_the_notice_of_its_cut_crosses_alone() {
+    let chat_binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
+    let life =
+        |state: &str, detail: Value| json!({"type": "lifecycle", "state": state, "detail": detail});
+    let copy = |sequence, state: &str| {
+        of_prompt(
+            sequence,
+            "message-a-queued",
+            json!({"type": "queued_input", "state": state}),
+        )
+    };
+    let notice = dure_app::cut_notice_with_message("Fix the build");
+    let rows = vec![
+        of_prompt(2, "message-a", life("turn_started", Value::Null)),
+        of_prompt(3, "message-a", said("user", "Fix the build")),
+        of_prompt(
+            4,
+            "message-a",
+            life("turn_failed", json!("runtime_replaced")),
+        ),
+        of_prompt(5, "message-a", life("turn_canceled", Value::Null)),
+        copy(6, "queued"),
+        copy(7, "dispatched"),
+        of_prompt(8, "message-a-queued", life("turn_started", Value::Null)),
+        of_prompt(9, "message-a-queued", said("user", &notice)),
+        of_prompt(10, "message-a-queued", life("turn_completed", Value::Null)),
+    ];
+    let projected = |rows: Vec<Value>, failure: Value| {
+        let mut read = page(false);
+        read["page"]["rows"] = Value::Array(rows);
+        read["page"]["liveText"] = json!([]);
+        read["page"]["queuedInputs"]["inputs"] = json!([]);
+        read["page"]["latestFailure"] = failure;
+        let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
+            panic!("a page")
+        };
+        project(&chat_binding, *page, &BTreeSet::new())
+    };
+    let crossed = |rows: Vec<Value>| projected(rows, Value::Null).items;
+    let message = |text: &str| AgentChatItem::Message {
+        sequence: 9,
+        role: AgentChatRole::User,
+        text: text.to_string(),
+        truncated: false,
+        held: false,
+        client_message_id: Some("message-a-queued".to_string()),
+        notice: None,
+    };
+
+    assert_eq!(crossed(rows.clone()), [message("Fix the build")]);
+    assert_eq!(crossed(rows[2..].to_vec()), [message("Fix the build")]);
+
+    // The turn the notice began failed with nothing of the agent's in it.
+    let mut failed = rows;
+    failed[8] = of_prompt(
+        10,
+        "message-a-queued",
+        life("turn_failed", json!("provider_error")),
+    );
+    let failure = json!({
+        "itemId": failed[8]["item"]["itemId"], "createdAtMs": 10,
+        "reason": "provider_error", "userInput": notice,
+    });
+    assert_eq!(
+        projected(failed, failure).latest_failure,
+        Some(AgentChatLatestFailure {
+            sequence: 10,
+            user_input: Some("Fix the build".to_string()),
+        })
+    );
+}
+
 /// A provider's words that could carry a credential or a path, such as
 /// another account's profile directory, stay on the computer: the phone gets
 /// the closed reason and words Dure's own sentence for it. The provider's

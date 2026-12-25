@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { withoutCutNotice } from "@/lib/agents/attachmentPrompt";
 import { projectAgentChatTranscript } from "@/lib/agents/chat/agentChatProjection";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationTypes";
+import { presentUserMessage } from "@/lib/agents/chat/messageImages";
 import { showInputOnce } from "@/lib/agents/chat/showInputOnce";
+import { cutNoticeWith } from "@/test/cutNoticeFixture";
 import vectors from "../../../../crates/dure-app/testdata/input-shown-once-v1.json";
 
 type Body = AgentTimelineRowV1["item"]["body"];
@@ -105,6 +108,45 @@ describe("input the journal holds under two IDs", () => {
 			rows.filter((row) => !once.rows.includes(row)).map((row) => row.item.itemId),
 		).toEqual(vector.leftOut);
 		expect([...once.queuedAgainRows].sort()).toEqual(vector.queuedAgain);
+		// What each message of a person says to them: the message alone, where
+		// its row holds Dure's notice of a cut turn around it.
+		const { asWritten = {} } = vector as { asWritten?: Record<string, string> };
+		for (const { item } of rows) {
+			if (item.body.type !== "message" || item.body.role !== "user") continue;
+			expect(withoutCutNotice(item.body.markdown)).toBe(
+				asWritten[item.itemId] ?? item.body.markdown,
+			);
+		}
+	});
+});
+
+describe("a message Dure's notice of a cut turn gave again", () => {
+	const NOTICE = cutNoticeWith(QUESTION);
+	/** A conversation whose provider Dure lost in a turn that held nothing but
+	 * "m1", as its backend records it (#3633): the turn fails as its runtime
+	 * is replaced, and the relaunched provider is given Dure's notice of the
+	 * cut, which holds the message, under the message's second ID. */
+	const told = [
+		life(1, "session_ready"),
+		life(2, "turn_started", "m1"),
+		said(3, "m1", QUESTION),
+		life(4, "turn_failed", "m1", "runtime_replaced"),
+		life(5, "session_ready"),
+		at(6, "m1-queued", { type: "queued_input", state: "queued" }),
+		at(7, "m1-queued", { type: "queued_input", state: "dispatched" }),
+		life(8, "turn_started", "m1-queued"),
+		said(9, "m1-queued", NOTICE),
+		said(10, null, "Paris.", "assistant"),
+		life(11, "turn_completed", "m1-queued"),
+	];
+
+	it("shows the message once, below the line, in the turn the notice began", () => {
+		expect(drawn(told)).toEqual([
+			"queued again",
+			{ turn: "completed", holds: [NOTICE, "Paris."] },
+		]);
+		// The notice's words are the agent's: the bubble shows the message.
+		expect(presentUserMessage(NOTICE).text).toBe(QUESTION);
 	});
 });
 

@@ -72,6 +72,7 @@
       "agent_runtime.wake.message.v1",
       "agent_secret.release_once.v1",
       "agent_secret.send_first.v1",
+      "agent_secret.until.v1",
       "agent_spawn.account_choice.v1",
       "agent_spawn.account_choice.v2",
       "agent_spawn.agent_name_supplied.v1",

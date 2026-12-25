@@ -387,7 +387,7 @@ fn read_login_of(
     resets_in_s: i64,
     windows: &[(&str, Option<&str>, f64)],
 ) {
-    let now_s = i64::try_from(now_ms().unwrap() / 1_000).unwrap();
+    let now_s = now_ms().unwrap() / 1_000;
     let windows = windows
         .iter()
         .map(|(kind, model, used)| {

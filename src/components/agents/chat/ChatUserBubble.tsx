@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { ChatMessageFiles } from "@/components/agents/chat/ChatAttachments";
 import { useMessageFilesHost } from "@/components/agents/chat/ChatAttachmentTargetContext";
 import { ChatMessageImages } from "@/components/agents/chat/ChatMessageImages";
+import { withoutCutNotice } from "@/lib/agents/attachmentPrompt";
 import type { MessageImageV1 } from "@/lib/agents/chat/agentConversationTypes";
 import { readMessageImage } from "@/lib/agents/chat/messageImageReads";
 import {
@@ -44,16 +45,19 @@ export const readAgentMessageImage = (image: PresentedMessageImage) =>
 	readMessageImage(image.source);
 
 /** A person's message as its bubble shows it: a `dure send` header apart,
- * the rest with its images and any Work reply quote. */
+ * the rest with its images and any Work reply quote. A message Dure gave its
+ * agent again inside its notice of a cut turn shows as it did at first: the
+ * notice's words are the agent's. */
 export function presentBubble(
 	markdown: string,
 	images: readonly MessageImageV1[] | undefined,
 	filesHost: string | undefined,
 ) {
-	const sent = splitDureSendHeader(markdown);
+	const written = withoutCutNotice(markdown);
+	const sent = splitDureSendHeader(written);
 	return {
 		sent,
-		message: presentUserMessage(sent ? sent.body : markdown, images, filesHost),
+		message: presentUserMessage(sent ? sent.body : written, images, filesHost),
 	};
 }
 

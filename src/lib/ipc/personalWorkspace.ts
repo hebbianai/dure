@@ -73,12 +73,14 @@ export const secretCalls = {
 	preview: (preview) => askWorkspace(HERE, "secret", { schemaVersion: 1, preview }),
 	sendFirst: (target, label, value) => askWorkspace(HERE, "secret", { schemaVersion: 1, sendFirst: { target, label, value } }),
 	offer: (conversation, seq) => askWorkspace(HERE, "secret", { schemaVersion: 1, offer: { conversation, seq } }),
-	give: (conversation: string, seq: number, value: string) =>
-		askWorkspace(HERE, "secret", { schemaVersion: 1, give: { conversation, seq, value } }),
+	give: (conversation, seq, value, deadlineMs) =>
+		askWorkspace(HERE, "secret", { schemaVersion: 1, give: { conversation, seq, value, ...(deadlineMs !== undefined ? { deadlineMs } : {}) } }),
 	takeBack: (conversation: string, seq: number) =>
 		askWorkspace(HERE, "secret", { schemaVersion: 1, takeBack: { conversation, seq } }),
-	held: (conversation: string, seq?: number) =>
-		askWorkspace(HERE, "secret", { schemaVersion: 1, held: seq === undefined ? { conversation } : { conversation, seq } }),
+	notices: () => askWorkspace(HERE, "secret", { schemaVersion: 1, notices: true }),
+	told: (conversation, seq) => askWorkspace(HERE, "secret", { schemaVersion: 1, told: { conversation, seq } }),
+	held: (conversation, seq, until) =>
+		askWorkspace(HERE, "secret", { schemaVersion: 1, held: seq === undefined ? { conversation } : { conversation, seq, ...(until ? { until } : {}) } }),
 } satisfies SecretCalls;
 
 /** The status in a `team.status` answer, when it reads as one. */

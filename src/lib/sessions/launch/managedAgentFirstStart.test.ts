@@ -162,11 +162,23 @@ describe("an Agent whose session was never created", () => {
 		});
 	});
 
-	it("refuses an SSH fork, whose create would drop its conversation, and keeps its command", async () => {
+	it("starts an SSH fork that says which conversation it starts from", async () => {
+		const fork = {
+			...neverStarted,
+			pendingCmd: "claude --resume source --fork-session",
+			forkedFromConversationId: "source",
+		};
+		useStore.setState({ agents: [fork] });
+		mocks.begin.mockReturnValue({ source: "ssh", receipt: Promise.resolve() });
+		await expect(startManagedAgentFirstSession(fork.id)).resolves.toBe(true);
+		expect(mocks.begin).toHaveBeenCalledOnce();
+	});
+
+	it("refuses an older SSH fork that has only its command, and keeps it", async () => {
 		const fork = { ...neverStarted, pendingCmd: "claude --resume source --fork-session" };
 		useStore.setState({ agents: [fork] });
 		await expect(startManagedAgentFirstSession(fork.id)).rejects.toThrow(
-			"remote_fork_start_unsupported",
+			"remote_fork_source_unknown",
 		);
 		expect(mocks.begin).not.toHaveBeenCalled();
 		expect(useStore.getState().agents).toEqual([fork]);

@@ -1,3 +1,4 @@
+import { locateAgent } from "./agent-current-session.mjs";
 import { runtimeWakeArgs, wakeAgentRuntime } from "./agent-runtime-command.mjs";
 import { readPastBackendSwitch } from "./backend-admission.mjs";
 import { CAPABILITY_MISSING, backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
@@ -15,8 +16,7 @@ import { isDureBackendProfileIdV1, isDureDomainIdV1 } from "./contracts/protocol
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { ManagedRuntimeRecoveryIncompleteError } from "./managed-runtime-recovery.mjs";
 import {
-  agentProjectName, ambiguousSelectionText, inspectAgentRuntime, liveAgentsInCallerProject,
-  resolveRunAgent, runtimeStateLabel,
+  agentProjectName, ambiguousSelectionText, inspectAgentRuntime, runtimeStateLabel,
 } from "./run-agent-selection.mjs";
 import { refusalLabel } from "./runtime-source-busy.mjs";
 import { hasNoSendBackend, requireSendBackend } from "./send-backend-refusal.mjs";
@@ -25,14 +25,16 @@ import {
 } from "./send-failure.mjs";
 import { FIND_LIVE } from "./send-target-session.mjs";
 import { sessionChatAgent } from "./session-chat-runtime.mjs";
+import { sessionCensus, wholeSessionPair } from "./session-pair.mjs";
+import { shortForm } from "./short-id.mjs";
 import { limitResetTime } from "./usage-pace.mjs";
 
 // `dure send` to a target the app's Agent list does not name: any target on a
 // backend that runs without the app, or an Agent the app does not list. The
 // backend's own records say what the target is, by the rules the app's list
-// follows (resolveRunAgent):
+// follows (locateAgent):
 // - a Run name, project/name, Agent ID or Run operation ID names that Agent.
-//   A name several Runs share selects the one Agent of them that exists now,
+//   A name several Runs share selects the one Agent of them that runs now,
 //   or the one in the sender's own project, or none. The receipt names the
 //   Agent as project/name, by the project's name in the backend's records.
 // - a Chat agent takes the text through its conversation (chat-input.mjs),
@@ -66,16 +68,9 @@ export const ambiguousSendTarget = (ambiguity) =>
  * no such Agent, or `{}` when it cannot look one up. A project/name names
  * no Session, so there nothing is sent. */
 async function namedAgent(target, scope, environment, retry) {
-  let resolved;
-  try {
-    resolved = await resolveRunAgent({
-      selector: target, retry, ...scope,
-      narrow: liveAgentsInCallerProject({ ...scope, environment }),
-    });
-  } catch (error) {
-    resolved = { error };
-  }
-  const { run, agent, error } = resolved;
+  const { agent, observation, error, unread } = await locateAgent({ selector: target, retry, ...scope, environment })
+    .catch((failure) => ({ error: failure }));
+  if (unread) throw unreadable(target, error);
   if (error?.code === "run_not_found" || CAPABILITY_MISSING.has(error?.code)) {
     if (isDureDomainIdV1(target)) return error.code === "run_not_found" ? { notFound: error } : {};
     throw new SendFailure("dure_send_target_not_found", isBackendRequestError(error)
@@ -84,12 +79,23 @@ async function namedAgent(target, scope, environment, retry) {
   }
   if (error?.code === "run_selector_ambiguous") throw ambiguousSendTarget(error);
   if (error) throw unreadable(target, error);
-  const selected = run ?? agent;
-  const { observation, error: unread } = agent ? resolved : await inspectAgentRuntime(scope, run.agentId);
-  if (unread) throw unreadable(target, unread);
-  const project = await agentProjectName(scope, selected, observation);
-  return { agentId: selected.agentId, name: selected.name ?? selected.agentId, ...(project ? { project } : {}),
+  const project = await agentProjectName(scope, agent, observation);
+  return { agentId: agent.agentId, name: agent.name ?? agent.agentId, ...(project ? { project } : {}),
     observation };
+}
+
+/** The whole ID of the one Session of the backend that the beginning
+ * `target`, as dure ls shows it, selects (wholeSessionPair), or null. A
+ * listing that fails for now can't say that no Session has it, and the word
+ * may mean an agent elsewhere too, so nothing is sent. */
+async function sessionBeginning(target, scope) {
+  if (!shortForm(target)) return null;
+  let report;
+  const { error, sessionId, workspaceId } = await wholeSessionPair({ sessionId: target, alone: true,
+    list: async (keep) => (report = await sessionCensus(keep, scope)) });
+  if (report.error && !CAPABILITY_MISSING.has(report.error.code)) throw unreadable(target, report.error);
+  if (error) throw new SendFailure("dure_send_target_ambiguous", `${error.message}\nNothing was sent.`);
+  return workspaceId === undefined ? null : sessionId;
 }
 
 /** What `notFound` says of `target`, and the sends that reach it when it is
@@ -173,7 +179,7 @@ const wakeStep = (agentId, dormant, backend) =>
   `Wake it with ${commandOn(runtimeWakeArgs(agentId, dormant), backend)}, then send again.`;
 
 /**
- * What `target` is on its backend: `{ agent }`, the Agent it names as `dure
+ * What `typed` is on its backend: `{ agent }`, the Agent it names as `dure
  * send` reaches it, or the target itself as an exact Session; or
  * `{ refusal }` when nothing may be sent. A Chat agent is `chat: true` and
  * takes text, tracked or not, through its conversation, however it was named;
@@ -186,24 +192,31 @@ const wakeStep = (agentId, dormant, backend) =>
  * Session a Chat agent's runtime runs in, whose terminal never feeds its
  * conversation: nothing is sent, and the refusal says to retry (#1893).
  */
-export async function findUnlistedTarget(target, { workspace, backendSpecified }, {
+export async function findUnlistedTarget(typed, { workspace, backendSpecified }, {
   backend, pickBackend, onBackend, requestBackend = performBackendProfileRequest, environment = process.env, pause,
 }) {
   if (hasNoSendBackend(backend)) {
-    return { agent: target };
+    return { agent: typed };
   }
   try {
     return await readPastBackendSwitch(async (currentBackend) => {
-      if (hasNoSendBackend(currentBackend)) return { agent: target };
+      if (hasNoSendBackend(currentBackend)) return { agent: typed };
       requireSendBackend(currentBackend);
       const scope = { backend: currentBackend, requestBackend };
       // A send that named its backend names it again in what it suggests.
       const retry = (agentId) => ["send", ...(backendSpecified ? ["--backend", currentBackend.profile.id] : []), agentId];
-      const named = await namedAgent(target, scope, environment, retry);
+      let target = typed;
+      let named = await namedAgent(target, scope, environment, retry);
+      const whole = named.agentId || workspace !== undefined ? null : await sessionBeginning(target, scope);
+      if (whole) {
+        target = whole;
+        named = await namedAgent(target, scope, environment, retry);
+      }
       if (named.agentId) return { agent: inputTarget(named, currentBackend) };
       const chatAgentId = await chatRuntimeAgent(target, workspace, scope);
       if (chatAgentId) return { agent: { id: chatAgentId, name: chatAgentId, chat: true } };
-      if (!named.notFound) return { agent: target };
+      // A Session the backend lists is here, whether or not an Agent runs in it.
+      if (whole || !named.notFound) return { agent: target };
       return { agent: target, notAgent: notAgent(named.notFound, target, { backend: currentBackend, environment }) };
     }, { backend, pickBackend, onBackend, pause });
   } catch (error) {

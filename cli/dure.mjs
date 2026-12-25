@@ -29,9 +29,9 @@ import { hasLaunchSelection, invalidLaunchSelection } from "./lib/run-launch-sel
 import { CHILD_RESULT_NOTIFY_MODES, runNotifyPolicy } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
 import { appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
-import { appBackendContext, backendProfileQueryContext, listedAgentBackend, recordedLocalBackend } from "./lib/backend-query-context.mjs";
+import { appBackendContext, backendProfileQueryContext, listedAgentBackend, recordedLocalBackend, requestWithin } from "./lib/backend-query-context.mjs";
 import { readAgentRegistryFile } from "./lib/agent-registry-file.mjs";
-import { loadSessionClientProjection, matchingAgents } from "./lib/client-registry.mjs";
+import { loadSessionClientProjection } from "./lib/client-registry.mjs";
 import { hmuxSessionUnavailable } from "./lib/send-target-session.mjs";
 import { OUTCOME_UNKNOWN, SendFailure, invalidSendArguments, peerDeliveryState, sendTargetUnavailable } from "./lib/send-failure.mjs";
 import { draftGuardGuidance } from "./lib/draft-guard-options.mjs";
@@ -211,24 +211,11 @@ function groupSubcommand(group, args, runs, literalStart) {
   return args[0];
 }
 
-/** The Agents an Agent ID, name, project/name, Session ID or pane ID that
- * this process gives selects. A name several projects share means the
- * calling Agent's own; one that still names several selects none, and the
- * refusal lists each with its runtime state and the `dure <command>` that
- * selects only it. */
-async function callerScopedAgents(reg, query, command) {
-  const matches = matchingAgents(reg, query, { callerSessionId: process.env.HMUX_SESSION_ID });
-  if (matches.length < 2) return matches;
-  const { ambiguousSelectionText, listedAgentsAmbiguity } = await import("./lib/run-agent-selection.mjs");
-  const ambiguity = await listedAgentsAmbiguity({ selector: query, registry: reg, agents: matches,
-    retry: (agentId) => [command, agentId] });
-  fail(ambiguousSelectionText(ambiguity));
-}
-
-/** The one registered Agent a name selects for `dure <command>`. */
-async function resolve(reg, query, command) {
+/** The one registered Agent whose logs `query` selects. */
+async function resolveLogsAgent(reg, query) {
   if (!query) fail("An agent name is required.");
-  const [agent] = await callerScopedAgents(reg, query, command);
+  const { callerScopedAgent } = await import("./lib/live-agent-choice.mjs");
+  const agent = await callerScopedAgent(reg, query, "logs", fail, { listedOnly: true });
   if (!agent)
     fail(
       `Agent '${query}' was not found in channel '${APP_CHANNEL}'. List agents with: ${CLI_COMMAND} ls. ` +
@@ -239,9 +226,12 @@ async function resolve(reg, query, command) {
 
 /** The registered Agent a name selects, or the query itself as an exact
  * Session ID. */
-async function resolveReadTarget(reg, query) {
+async function resolveReadTarget(reg, query, opts) {
   if (!query) fail("An Agent name or Hmux session identity is required.");
-  return (await callerScopedAgents(reg, query, "read"))[0] ?? query;
+  // The app's list can answer alone, so a busy backend doesn't hold it up.
+  const { callerScopedAgent } = await import("./lib/live-agent-choice.mjs");
+  return await callerScopedAgent(reg, query, "read", fail,
+    { requestBackend: requestWithin({ deadlineMs: Number(opts.deadlineMs ?? 5_000) }) }) ?? query;
 }
 
 function run(argv, { capture = false, timeoutMs } = {}) {
@@ -1143,8 +1133,11 @@ async function cmdRead(query, opts) {
   let readScreen;
   let readLabel;
   if (backendRequested && !opts.workspace && query) {
-    readScreen = await chatReader(query, undefined, opts);
+    const { backendScreenReader, unlistedReader } = await import("./lib/read-command.mjs");
+    const backend = await backendProfileQueryContext(opts);
     readLabel = query;
+    readScreen = unlistedReader({ query, opts, backend, loadRegistry: loadClientProjection,
+      readSession: ({ sessionId, workspaceId }) => backendScreenReader(backend, sessionId, { ...opts, workspace: workspaceId }) });
   } else if (backendRequested) {
     const sessionId = query;
     if (!sessionId || !opts.workspace) {
@@ -1157,7 +1150,7 @@ async function cmdRead(query, opts) {
     readScreen = backendScreenReader(await backendProfileQueryContext(opts), sessionId, opts);
   } else {
     const reg = loadRegistryOptional() ?? { agents: [] };
-    const target = await resolveReadTarget(reg, query);
+    const target = await resolveReadTarget(reg, query, opts);
     readLabel = target;
     if (target.interactionProfile?.kind === "structured_protocol") {
       if (opts.workspace && opts.workspace !== target.runtimeBinding?.workspaceId) {
@@ -1184,7 +1177,13 @@ async function cmdRead(query, opts) {
       // A headless Run has no app registry entry. An exact terminal pair
       // always stays on the fast screen path.
       if (typeof target === "string" && !opts.workspace) {
-        readScreen = await chatReader(query, undefined, opts, readScreen);
+        const { unlistedReader } = await import("./lib/read-command.mjs");
+        readScreen = unlistedReader({ query, opts, backend: await backendProfileQueryContext(opts),
+          loadRegistry: loadClientProjection, local: true,
+          readSession: ({ sessionId, workspaceId }) => {
+            readLabel = sessionId;
+            return (signal) => capture(reg, sessionId, opts.lines, signal, { ...opts, workspace: workspaceId });
+          } });
       }
     }
   }
@@ -1193,7 +1192,7 @@ async function cmdRead(query, opts) {
     try {
       writeScreenRead(screenRead(await readScreen(interruption.signal), opts.json));
     } catch (error) {
-      if (error?.kind === "aborted") {
+      if (error?.kind === "aborted" || interruption.interrupted()) {
         process.exitCode = 130;
         return;
       }
@@ -1301,11 +1300,11 @@ async function writeNativeTranscript(agent, opts) {
   }
 }
 
-async function chatReader(query, agent, opts, unlistedSession) {
+async function chatReader(query, agent, opts) {
   const { conversationReader } = await import("./lib/read-command.mjs");
   const backend = await backendProfileQueryContext(agent
     ? { backendSpecified: true, backend: agent.interactionProfile.backendProfileId } : opts);
-  return conversationReader({ query, agent, opts, backend, loadRegistry: loadClientProjection, unlistedSession });
+  return conversationReader({ query, agent, opts, backend, loadRegistry: loadClientProjection });
 }
 
 async function cmdTranscript(query, opts) {
@@ -1449,8 +1448,8 @@ async function emitSessionQuery(action, opts) {
     return;
   }
   const { registry, backend } = await sessionQueryContext(opts, loadSessionClientProjection);
-  // Expanding a short Session ID can itself read the backend census.
-  const target = await sessionPairOptions("sessions", opts, () => ({ registry, backend }), fail);
+  const { sessionQueryTarget } = await import("./lib/agent-terminal.mjs");
+  const target = await sessionQueryTarget(opts, { registry, backend, deadlineMs, fail });
   const query = {
     action,
     hmuxCommand: hmuxCommand(),
@@ -3946,13 +3945,11 @@ async function main() {
     });
   }
   if (cmd === "enter" || (cmd === "help" && rest[0] === "enter")) {
-    const { runEnterCommand } = await import("./lib/send-command.mjs");
+    const { runEnterCommand } = await import("./lib/enter-command.mjs");
     return await runEnterCommand(cmd === "help" ? ["--help"] : rest, {
       parseOptions: parseOpts,
-      loadRegistry,
-      resolveAgent: (registry, query) => resolve(registry, query, "enter"),
-      send: sendText,
-      fail,
+      loadRegistry: () => loadRegistryOptional() ?? { agents: [] },
+      send: sendText, sendExactSession, targetBackend: listedAgentBackend, findSuccessor: findAgentSessionSuccessor, fail,
     });
   }
   if ((cmd === "help" && rest[0] === "logs") ||
@@ -4151,7 +4148,7 @@ async function main() {
   if (cmd === "whoami" || cmd === "name") return await runWhoamiCommand(opts, { loadRegistry, fail });
   if (cmd === "logs") {
     const reg = loadRegistry();
-    return await cmdLogs(reg, await resolve(reg, opts.rest[0], "logs"), opts.lines || 2000);
+    return await cmdLogs(reg, await resolveLogsAgent(reg, opts.rest[0]), opts.lines || 2000);
   }
   fail(`Unknown command: ${cmd}\n\n${HELP}`);
 }
