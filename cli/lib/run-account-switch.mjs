@@ -28,7 +28,7 @@ import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { callerIsSource } from "./run-agent-selection.mjs";
 import { WAIT_AGAIN, isSourceBusyRefusal, isSourceRetained, keptSourceSteps, ownLoginComesBack, refusalLabel,
   ownLoginPending, parkedCheckWords, retryWhileSourceBusy, targetCheckWords,
-  withSourceBusyGuidance } from "./runtime-source-busy.mjs";
+  withSourceBusyGuidance, withSwitchTargetGuidance } from "./runtime-source-busy.mjs";
 
 /** What a local backend answers while an update replaces it: nothing, a
  * request that times out as the older one ends, or another generation. A
@@ -306,7 +306,8 @@ export async function collectRunAccountSwitch({
   // A busy source or a kept one changed nothing, so the switch can be named
   // again (#2662).
   if (report.unsent || isSourceBusyRefusal(report.error) || isSourceRetained(report.error)) {
-    const error = withSourceBusyGuidance(report.error, run.providerId, mode);
+    const error = withSwitchTargetGuidance(report.error, accountLabel ?? account) ??
+      withSourceBusyGuidance(report.error, run.providerId, mode);
     const holder = await writerNow({ run, sourceRevision, error: report.error, backend, requestBackend, native })
       .catch(() => undefined);
     return { ...applied, ok: false, state: "refused", execution: "refused", ...(holder ? {
@@ -523,7 +524,8 @@ const NEXT_STEPS = {
   refused: (report, reference, account) => report.waited?.backendUnanswered
     ? [`Once Dure's backend answers: ${switchCommandLine(reference, account, ...sharingFlag(report), "--when-idle")}`]
     : triesAgainAtOnce(report.error)
-      ? keptSourceSteps(report.error, switchCommandLine(reference, account, ...sharingFlag(report)))
+      ? keptSourceSteps(report.error, switchCommandLine(reference, account, ...sharingFlag(report)),
+        report.accountLabel ?? account)
       : [`Retry once the session is idle: ${switchCommandLine(reference, account, ...sharingFlag(report))}`,
         `Or wait and switch as soon as it is idle: ${switchCommandLine(reference, account, ...sharingFlag(report),
           "--when-idle")}`],
