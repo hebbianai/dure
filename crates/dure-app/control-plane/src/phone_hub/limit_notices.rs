@@ -461,12 +461,16 @@ impl LimitNotice {
         }
     }
 
+    pub(crate) fn group_count(&self) -> Option<u16> {
+        (self.count > 1).then_some(self.count)
+    }
+
     pub(crate) fn words(self, now: i64) -> (String, Option<Self>) {
         let one = self.count == 1;
-        let agents = if one {
-            "It".to_owned()
+        let lead = if one {
+            "It stopped".to_owned()
         } else {
-            format!("{} agents", self.count)
+            dure_hub_protocol::notice::stopped_agents(self.count)
         };
         let kind = match self.window {
             "weekly" => "weekly",
@@ -477,10 +481,7 @@ impl LimitNotice {
             .scope
             .as_ref()
             .map_or_else(String::new, |s| format!(" for {}", s.name));
-        let mut text = format!(
-            "{agents} stopped. {} is at its {kind} limit{scope}.",
-            self.account
-        );
+        let mut text = format!("{lead}. {} is at its {kind} limit{scope}.", self.account);
         if let Some(at) = self.resets_at_ms {
             let remaining = at.saturating_sub(now).max(1);
             let (unit, length) = if remaining >= MARGIN {
@@ -509,7 +510,7 @@ impl LimitNotice {
         if check_notice_text(&text).is_ok() && !self.account.is_empty() {
             (text, Some(self))
         } else {
-            (format!("{agents} stopped at the {kind} limit."), None)
+            (format!("{lead} at the {kind} limit."), None)
         }
     }
 }

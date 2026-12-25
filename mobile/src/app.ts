@@ -2,7 +2,7 @@ import { notificationPermission, sendLocalNotification } from "./notificationDel
 import { createPhoneAlerts } from "./phoneAlerts";
 import { pushSyncNote, type PushSyncState } from "./pushNotifications";
 import { createAlertTaps } from "./alertTaps";
-import { alertActions } from "./pushActivation";
+import { syncAlertActions } from "./pushActivation";
 import { conversationOf, loadLastConversation, type LastConversation, saveLastConversation, sameConversation, shownConversation } from "./lastConversation";
 import { projectWork, type WorkSearch, workItems } from "./workList";
 import { createIncomingBanner } from "./incomingBanner";
@@ -2420,6 +2420,9 @@ export function startApp(root: HTMLElement): () => void {
       return screen.kind === "terminal" && screen.source.kind === "hub"
         && screen.source.id === hub && screen.session.session_id === sessionId;
     },
+    openWork: () => leaveForHomeAction(() => setState({
+      screen: { kind: "home" }, workSearch: undefined, panel: "none", armed: undefined, banner: undefined,
+    })),
     openAgent: (source) => actionsOpenSession(source),
     talk: home.talk,
     openTalk,
@@ -2427,18 +2430,6 @@ export function startApp(root: HTMLElement): () => void {
     answer: answerHomeCard,
     say: (banner) => setState({ banner }),
   });
-
-  /**
-   * The alert actions follow the approval sheet's preference and the app's
-   * language. A shell without them leaves alerts without actions.
-   */
-  async function syncAlertActions(): Promise<void> {
-    try {
-      await ipc.pushAlertActions(alertActions(state.settings));
-    } catch {
-      return;
-    }
-  }
 
   /** Attaching from the list, wherever the press came from. */
   function actionsOpenSession(source: UnifiedSource, intent: "open" | "terminal" | "reconnect" = "open"): void {
@@ -3110,7 +3101,7 @@ export function startApp(root: HTMLElement): () => void {
     saveSettingsPreferences(next);
     setState({ settings: next });
     if (changedLanguage) syncPush();
-    if (changedLanguage || changedAlerts) void syncAlertActions();
+    if (changedLanguage || changedAlerts) void syncAlertActions(state.settings, ipc.pushAlertActions);
     refocusSettings(refocus);
   }
 
@@ -4381,7 +4372,7 @@ export function startApp(root: HTMLElement): () => void {
     // Alerts come from the Hubs: wait for their read only, which joins census's.
     await readHubs();
     if (disposed) return;
-    void syncAlertActions();
+    void syncAlertActions(state.settings, ipc.pushAlertActions);
     try {
       if (state.screen.kind === "home" && opensOnNew(localStorage)) {
         setState({ screen: { kind: "new" } });

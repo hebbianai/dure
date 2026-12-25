@@ -341,6 +341,9 @@ struct Origin {
     /// The sender's phone key, when the sender is an agent there.
     #[serde(default)]
     key: Option<String>,
+    /// The source feed's limit count, when the notice covers a group.
+    #[serde(default)]
+    limit_count: Option<u16>,
     /// This computer's phones that have the notice from that server's own
     /// phone hub, by device id (#2247). None is sent it again.
     #[serde(default)]
@@ -1433,6 +1436,11 @@ async fn relay(
 ) -> Result<Value, BackendDispatchError> {
     let notices = &state.phone_hub.notices;
     check_server_name(&origin.server).map_err(|refusal| invalid(refusal_name(refusal)))?;
+    if let Some(count) = origin.limit_count
+        && (origin.key.is_none() || dure_hub_protocol::notice::group_detail(&text, count).is_none())
+    {
+        return Err(invalid("origin"));
+    }
     if !is_notice_id(&origin.notice) || origin.key.as_deref().is_some_and(|key| !is_notice_id(key))
     {
         return Err(invalid("origin"));
@@ -1598,6 +1606,15 @@ async fn held_for_decisions(
     }))
 }
 
+fn notice_id(random: String, group: Option<u16>) -> String {
+    let prefix = if group.is_some() {
+        dure_hub_protocol::notice::WORK_NOTICE_PREFIX
+    } else {
+        "n."
+    };
+    format!("{prefix}{random}")
+}
+
 /// A limit is an alert only. Charge the same budgets as a short notice
 /// and count it once an app or the phone service has taken it.
 pub(super) async fn announce_limit(
@@ -1635,10 +1652,11 @@ pub(super) async fn announce_limit(
     {
         return false;
     }
+    let id = notice_id(id, limit.group_count());
     let (text, limit) = limit.words(super::alerts::now_ms() as i64);
     let event = FeedEvent {
+        id,
         limit,
-        id: format!("n.{id}"),
         text,
         sender: Some(sender),
         kept: None,
@@ -1663,7 +1681,7 @@ async fn send(
         Err(Refused::RateLimited(wait)) => return Ok(rate_limited(wait, agent)),
         Err(Refused::Unavailable) => return Err(day_unavailable()),
     }
-    let id = format!("n.{}", random_hex()?);
+    let id = notice_id(random_hex()?, relayed.and_then(|origin| origin.limit_count));
     let (desktop, phone) = alert(state, &id, &text, sender.as_ref(), relayed).await;
     Ok(alerted(&id, agent, &desktop, &phone))
 }
@@ -1706,6 +1724,10 @@ async fn alert_within(
         id: &event.id,
         text: &event.text,
         summary_count: event.summary_count,
+        limit_count: relayed.map_or_else(
+            || event.limit.as_ref().and_then(|limit| limit.group_count()),
+            |origin| origin.limit_count,
+        ),
         server: relayed.map(|origin| origin.server.as_str()),
         key: match relayed {
             Some(origin) => origin.key.as_deref(),
@@ -1765,6 +1787,7 @@ pub(crate) struct PhoneNotice<'a> {
     pub(crate) id: &'a str,
     pub(crate) text: &'a str,
     pub(crate) summary_count: Option<u32>,
+    pub(crate) limit_count: Option<u16>,
     pub(crate) server: Option<&'a str>,
     /// The key the phone lists the sender under. None for a command.
     pub(crate) key: Option<&'a str>,
@@ -1821,6 +1844,7 @@ impl PhoneHubService {
                 subject.as_str().to_string(),
             );
             answer.summary_count = notice.summary_count;
+            answer.limit_count = notice.limit_count;
             self.notices
                 .store
                 .keep_answer(notice.id, answer, phones, Instant::now());

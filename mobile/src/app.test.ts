@@ -187,7 +187,8 @@ vi.mock("@tauri-apps/plugin-notification", () => ({
 }));
 
 /** The channel the app listens for alert taps on (`push_activations`). */
-let pushActivationChannel: { onmessage?: (activation: { hub: string; sessionId: string }) => void } | undefined;
+let pushActivationChannel: { onmessage?: (activation: import("./pushActivation").PushActivation) => void } | undefined;
+let launchTap: import("./pushActivation").PushActivation | undefined;
 
 vi.mock("@tauri-apps/api/core", () => ({
   Channel: class {
@@ -198,6 +199,7 @@ vi.mock("@tauri-apps/api/core", () => ({
     switch (command) {
       case "push_activations":
         pushActivationChannel = args.channel as typeof pushActivationChannel;
+        if (launchTap) pushActivationChannel?.onmessage?.(launchTap);
         return Promise.resolve();
       case "list_servers":
         if (holdServerList) {
@@ -1050,6 +1052,7 @@ beforeEach(() => {
   hubRows = [];
   hubNewOffered = false;
   pushActivationChannel = undefined;
+  launchTap = undefined;
   rejectNextAccountSwitch = false;
   refuseNextAgentSetting = undefined;
   catalogLagsAgentSetting = false;
@@ -5404,6 +5407,37 @@ describe("페어링한 컴퓨터", () => {
     // A second tap on the agent already on screen does not attach it again.
     pushActivationChannel?.onmessage?.({ hub: HUB_ID, sessionId: "hub-live" });
     await settle();
+    expect(invocations.filter((entry) => entry.command === "attach_hub_session")).toHaveLength(1);
+  });
+
+  it("opens Work when a group tap launched the app", async () => {
+    hubRows = [hubRow()];
+    launchTap = { hub: HUB_ID, sessionId: "hub-live", openWork: true };
+    const root = await launch();
+    expect(root.querySelector(".work-search")).not.toBeNull();
+    expect(invocations.map((entry) => entry.command)).not.toContain("attach_hub_session");
+    expect(root.textContent).not.toContain(t("notifications.push.open.unavailable"));
+  });
+
+  it("returns to Work on a group tap, even from a terminal or after the agent leaves", async () => {
+    hubRows = [hubRow()];
+    const root = await launch();
+    const tap = (sessionId: string, openWork?: boolean) =>
+      pushActivationChannel?.onmessage?.({ hub: HUB_ID, sessionId, openWork });
+    tap("hub-live");
+    await settle();
+    expect(root.querySelector(".terminal")).not.toBeNull();
+    tap("hub-live", true);
+    await settle();
+    expect(root.querySelector(".terminal")).toBeNull();
+    pick(root, ".work-search").click();
+    await settle();
+    expect(root.querySelector(".work-search__input")).not.toBeNull();
+    tap("gone", true);
+    await settle();
+    expect(root.querySelector(".work-search__input")).toBeNull();
+    expect(root.querySelector(".work-search")).not.toBeNull();
+    expect(root.textContent).not.toContain(t("notifications.push.open.unavailable"));
     expect(invocations.filter((entry) => entry.command === "attach_hub_session")).toHaveLength(1);
   });
 

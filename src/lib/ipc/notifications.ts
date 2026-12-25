@@ -63,6 +63,7 @@ export interface RelayedAgentNotice {
 	readonly server: string;
 	/** The server's id of the notice. */
 	readonly notice: string;
+	readonly limitCount?: number;
 	/** The key the phone lists the sender under, when it is an agent. */
 	readonly key?: string;
 	readonly text: string;
