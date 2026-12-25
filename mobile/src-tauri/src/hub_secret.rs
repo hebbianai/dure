@@ -27,12 +27,21 @@ mod native;
     deny_unknown_fields
 )]
 pub enum Operation {
+    Notice {},
+    Told {
+        conversation: String,
+        seq: u64,
+    },
     Inspect {
+        #[serde(default)]
+        until: bool,
         conversation: String,
         agent_id: String,
         seq: u64,
     },
     Give {
+        #[serde(default)]
+        until: bool,
         conversation: String,
         agent_id: String,
         seq: Option<u64>,
@@ -79,10 +88,30 @@ pub struct Words {
 #[derive(Serialize, PartialEq, Eq)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Outcome {
-    Held { label: String, source: Source },
-    Accepted { seq: u64 },
+    Held {
+        label: String,
+        source: Source,
+        #[serde(rename = "deadlineMs", skip_serializing_if = "Option::is_none")]
+        deadline_ms: Option<i64>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        repeated: bool,
+    },
+    Stopped {
+        agent: String,
+        label: String,
+    },
+    Expired,
+    Notice {
+        notice: Option<secret::Notice>,
+    },
+    Told,
+    Accepted {
+        seq: u64,
+    },
     TakenBack,
-    Refused { reason: Refusal },
+    Refused {
+        reason: Refusal,
+    },
     Unknown,
     Cancelled,
 }
@@ -173,21 +202,48 @@ fn submit(
     Outcome::Unknown
 }
 
-fn inspect(entry: &HubEntry, conversation: &str, agent_id: &str, seq: Option<u64>) -> Reply {
+fn read(entry: &HubEntry, header: Header) -> Exchange {
+    let packet = Flight::start(Zeroizing::default());
+    if packet.prepare(&header).is_err() {
+        return Ok(Reply::Refused {
+            reason: Refusal::InvalidInput,
+        });
+    }
+    exchange(entry, &packet)
+}
+
+fn inspect(
+    entry: &HubEntry,
+    conversation: &str,
+    agent_id: &str,
+    seq: Option<u64>,
+    until: bool,
+) -> Reply {
     let header = Header::Inspect {
         conversation: conversation.into(),
         agent_id: agent_id.into(),
         seq,
+        until,
     };
-    let packet = Flight::start(Zeroizing::default());
-    if packet.prepare(&header).is_err() {
-        return Reply::Refused {
-            reason: Refusal::InvalidInput,
-        };
-    };
-    exchange(entry, &packet).unwrap_or(Reply::Refused {
-        reason: Refusal::TargetUnavailable,
-    })
+    match read(entry, header) {
+        Ok(Reply::Preview { until: true, .. }) if !until => Reply::Refused {
+            reason: Refusal::UnsupportedLifetime,
+        },
+        Ok(reply) => reply,
+        Err(_) => Reply::Refused {
+            reason: Refusal::TargetUnavailable,
+        },
+    }
+}
+
+fn receipt(entry: &HubEntry, header: Header) -> Outcome {
+    match read(entry, header) {
+        Ok(Reply::TakenBack {}) => Outcome::TakenBack,
+        Ok(Reply::Told {}) => Outcome::Told,
+        Ok(Reply::Notice { notice }) => Outcome::Notice { notice },
+        Ok(Reply::Refused { reason }) => refused(reason),
+        _ => Outcome::Unknown,
+    }
 }
 
 fn perform(
@@ -195,43 +251,58 @@ fn perform(
     input: Operation,
     prompt: impl FnOnce(&Words, &Reply) -> Result<Option<Entry>, Refusal>,
 ) -> Outcome {
-    let (conversation, agent_id, seq, words) = match input {
-        Operation::TakeBack { conversation, seq } => {
-            let packet = Flight::start(Zeroizing::default());
-            if packet
-                .prepare(&Header::TakeBack { conversation, seq })
-                .is_err()
-            {
-                return refused(Refusal::InvalidInput);
-            };
-            return match exchange(entry, &packet) {
-                Ok(Reply::TakenBack {}) => Outcome::TakenBack,
-                Ok(Reply::Refused { reason }) => refused(reason),
-                _ => Outcome::Unknown,
-            };
-        }
-        Operation::Inspect {
-            conversation,
-            agent_id,
-            seq,
-        } => {
-            return match inspect(entry, &conversation, &agent_id, Some(seq)) {
-                Reply::Preview {
-                    card: Preview::Held { label, source },
-                    ..
-                } => Outcome::Held { label, source },
-                Reply::Refused { reason } => refused(reason),
-                _ => refused(Refusal::SettledCard),
-            };
-        }
+    let (conversation, agent_id, seq, until, words) = match input {
         Operation::Give {
             conversation,
             agent_id,
             seq,
+            until,
             words,
-        } => (conversation, agent_id, seq, words),
+        } => (conversation, agent_id, seq, until, words),
+        Operation::Inspect {
+            conversation,
+            agent_id,
+            seq,
+            until,
+        } => {
+            return match inspect(entry, &conversation, &agent_id, Some(seq), until) {
+                Reply::Preview {
+                    card:
+                        Preview::Held {
+                            label,
+                            source,
+                            deadline_ms,
+                            repeated,
+                        },
+                    ..
+                } => Outcome::Held {
+                    label,
+                    source,
+                    deadline_ms,
+                    repeated,
+                },
+                Reply::Preview {
+                    agent,
+                    card: Preview::Stopped { label },
+                    ..
+                } => Outcome::Stopped { agent, label },
+                Reply::Preview {
+                    card: Preview::Expired {},
+                    ..
+                } => Outcome::Expired,
+                Reply::Refused { reason } => refused(reason),
+                _ => refused(Refusal::SettledCard),
+            };
+        }
+        Operation::Notice {} => return receipt(entry, Header::Notice {}),
+        Operation::Told { conversation, seq } => {
+            return receipt(entry, Header::Told { conversation, seq })
+        }
+        Operation::TakeBack { conversation, seq } => {
+            return receipt(entry, Header::TakeBack { conversation, seq })
+        }
     };
-    let preview = inspect(entry, &conversation, &agent_id, seq);
+    let preview = inspect(entry, &conversation, &agent_id, seq, until);
     match (&preview, seq) {
         (
             Reply::Preview {

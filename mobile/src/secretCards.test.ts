@@ -84,6 +84,18 @@ describe("the phone's native entry", () => {
 		expect(secretPort(remote, () => [hub])).toBeUndefined();
 	});
 
+	it("asks for the timed preview only on the paired computer that offers it", async () => {
+		const timed = secretPort(talk, () => [{ ...hub, secretUntilV1: true }])!;
+		for (const client of [port, timed]) {
+			await client.inspect(7);
+			await client.give();
+			for (const [, args] of invokeNative.mock.calls.slice(-2)) {
+				if (client === timed) expect(args).toHaveProperty("input.until", true);
+				else expect(args).not.toHaveProperty("input.until");
+			}
+		}
+	});
+
 	it("leaves the recipient name to the computer for both ways of giving", async () => {
 		invokeNative.mockResolvedValue({ result: "cancelled" });
 		await port.give(7);

@@ -24,7 +24,9 @@ const reasons = {
 };
 
 export type SecretResult =
-	| { result: "held"; label: string; source: { kind: "computer" } | { kind: "phone"; name: string } }
+	| { result: "held"; deadlineMs?: number; repeated?: boolean; label: string; source: { kind: "computer" } | { kind: "phone"; name: string } }
+	| { result: "stopped"; agent: string; label: string }
+	| { result: "expired" }
 	| { result: "accepted"; seq: number }
 	| { result: "taken_back" | "unknown" | "cancelled" }
 	| { result: "refused"; reason: keyof typeof reasons };
@@ -44,14 +46,16 @@ export function secretPort(talk: RecentListRow, hubs: () => readonly HubSessions
 	if (!agentId || party.here === false || row.kind !== "dm" || isServer(source.id)) return undefined;
 	const id = source.id;
 	const conversation = row.conversation;
-	const available = () => hubs().some((hub) => hub.hubId === id && hub.reachable && hub.secretV1);
+	const served = () => hubs().find((hub) => hub.hubId === id && hub.reachable && hub.secretV1);
+	const available = () => !!served();
+	const lifetime = () => served()?.secretUntilV1 ? { until: true } : {};
 	const send = (input: object): Promise<SecretResult> =>
 		available() ? invoke("hub_secret", { id, input }) : Promise.resolve({ result: "refused", reason: "unsupported" });
 	return {
 		available,
 		leave: () => { void invoke("hub_secret_leave").catch(() => {}); },
-		inspect: (seq) => send({ op: "inspect", conversation, agentId, seq }),
-		give: (seq) => send({ op: "give", conversation, agentId, seq, words: sheetWords(t) }),
+		inspect: (seq) => send({ op: "inspect", conversation, agentId, seq, ...lifetime() }),
+		give: (seq) => send({ op: "give", conversation, agentId, seq, ...lifetime(), words: sheetWords(t) }),
 		takeBack: (seq) => send({ op: "take_back", conversation, seq }),
 	};
 }

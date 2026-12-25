@@ -45,37 +45,50 @@ fn a_hub_without_ready_never_receives_a_body() {
 
 #[test]
 fn one_transport_retry_keeps_the_same_id_target_and_bytes() {
-    let mut attempts = 0;
-    let generated = marker();
-    let result = submit(submission(), Flight::start(generated.clone()), |packet| {
-        attempts += 1;
-        let mut response = ack();
-        secret::write_reply(&mut response, &Reply::Ready {}).unwrap();
-        if attempts == 2 {
-            secret::write_reply(
-                &mut response,
-                &Reply::Accepted {
-                    submission_id: "one".into(),
-                    conversation: "direct".into(),
-                    seq: 7,
-                },
-            )
-            .unwrap();
-        }
-        let mut stream = Duplex::new(response, End::Dropped);
-        let outcome = on_stream(&mut stream, "", packet);
-        let mut sent = stream.written.as_slice();
-        dure_hub_protocol::hello::read_hello(&mut sent).unwrap();
-        let Request::Give(give, value) = secret::read_request(&mut sent).unwrap() else {
-            panic!()
-        };
-        assert!(give == submission() && value.text().as_bytes() == generated.as_slice());
-        assert!(sent.is_empty());
-        stream.written.zeroize();
-        outcome
-    });
-    assert!(result == Outcome::Accepted { seq: 7 });
-    assert_eq!(attempts, 2);
+    for lifetime in [
+        Lifetime::Once {},
+        Lifetime::Until {
+            deadline_ms: 123456,
+        },
+    ] {
+        let mut expected = submission();
+        expected.lifetime = lifetime;
+        let mut attempts = 0;
+        let generated = marker();
+        let result = submit(
+            expected.clone(),
+            Flight::start(generated.clone()),
+            |packet| {
+                attempts += 1;
+                let mut response = ack();
+                secret::write_reply(&mut response, &Reply::Ready {}).unwrap();
+                if attempts == 2 {
+                    secret::write_reply(
+                        &mut response,
+                        &Reply::Accepted {
+                            submission_id: "one".into(),
+                            conversation: "direct".into(),
+                            seq: 7,
+                        },
+                    )
+                    .unwrap();
+                }
+                let mut stream = Duplex::new(response, End::Dropped);
+                let outcome = on_stream(&mut stream, "", packet);
+                let mut sent = stream.written.as_slice();
+                dure_hub_protocol::hello::read_hello(&mut sent).unwrap();
+                let Request::Give(give, value) = secret::read_request(&mut sent).unwrap() else {
+                    panic!()
+                };
+                assert!(give == expected && value.text().as_bytes() == generated.as_slice());
+                assert!(sent.is_empty());
+                stream.written.zeroize();
+                outcome
+            },
+        );
+        assert!(result == Outcome::Accepted { seq: 7 });
+        assert_eq!(attempts, 2);
+    }
 }
 
 #[test]
