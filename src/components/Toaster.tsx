@@ -149,7 +149,7 @@ export function BriefToasts({
   );
 }
 
-export function SecretEndNotice({ notice }: { notice: SecretEnd }) {
+function SecretEndNotice({ notice }: { notice: SecretEnd }) {
   return (
     <div ref={whenShown(notice.shown)} className="fixed right-5 bottom-5 z-[100] w-[min(24rem,calc(100vw-2.5rem))]">
       <Alert surface="toast" tone="neutral" role="status"
