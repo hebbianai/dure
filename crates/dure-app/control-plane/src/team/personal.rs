@@ -63,12 +63,13 @@ use crate::phone_hub::HostLock;
 /// words.
 const NAME: &str = "Personal";
 
+type Waiting = dyn Fn(&ResourceId, &Opened) -> bool + Send + Sync;
 type OnDelete = dyn Fn(&ResourceId, u64) + Send + Sync;
 
 /// The person's personal workspace, while this backend hosts.
 pub(crate) struct PersonalWorkspace {
     on_delete: Arc<OnDelete>,
-    waiting: Arc<dyn Fn(&ResourceId) -> bool + Send + Sync>,
+    waiting: Arc<Waiting>,
     home: TeamHome,
     clock: Clock,
     /// What wakes its watchers: it rises each time the workspace logs
@@ -173,7 +174,7 @@ impl PersonalWorkspace {
         _lock: &HostLock,
         clock: Clock,
         on: bool,
-        waiting: impl Fn(&ResourceId) -> bool + Send + Sync + 'static,
+        waiting: impl Fn(&ResourceId, &Opened) -> bool + Send + Sync + 'static,
         on_delete: impl Fn(&ResourceId, u64) + Send + Sync + 'static,
     ) -> Self {
         home.sweep_tombstones();
@@ -272,29 +273,27 @@ impl PersonalWorkspace {
                 })?;
         match TeamStore::open(&directory, organization.clone(), self.ports()).await {
             Ok(store) => {
-                let read = async {
-                    let me = person(&store).await?;
-                    self.finish_waits(&store)
-                        .await
-                        .map_err(PersonalError::Store)?;
-                    Ok(me)
-                }
-                .await;
-                match read {
-                    Ok(person) => Ok(Opened {
-                        organization,
-                        person,
-                        store,
-                        clock: Arc::clone(&self.clock),
-                        wake: Arc::clone(&self.wake),
-                        uploads: Arc::default(),
-                        received: directory.join(files::RECEIVED),
-                    }),
+                let person = match person(&store).await {
+                    Ok(person) => person,
                     Err(error) => {
                         let _ = store.close().await;
-                        Err(error)
+                        return Err(error);
                     }
+                };
+                let opened = Opened {
+                    organization,
+                    person,
+                    store,
+                    clock: Arc::clone(&self.clock),
+                    wake: Arc::clone(&self.wake),
+                    uploads: Arc::default(),
+                    received: directory.join(files::RECEIVED),
+                };
+                if let Err(error) = self.finish_waits(&opened).await {
+                    let _ = opened.store.close().await;
+                    return Err(PersonalError::Store(error));
                 }
+                Ok(opened)
             }
             // Its founding stopped before it held anything: it is founded
             // again, under a new id.

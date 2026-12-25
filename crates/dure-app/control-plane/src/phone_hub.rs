@@ -1444,7 +1444,7 @@ impl PhoneHubService {
             self.switch.personal(&lock),
             {
                 let holder = self.secrets.clone();
-                move |id| holder.waiting(id)
+                move |id, opened| holder.waiting(id, opened)
             },
             move |conversation, seq| {
                 drop(secrets.take_back(conversation, seq));

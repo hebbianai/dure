@@ -40,14 +40,16 @@ pub(crate) enum Offered<T> {
 }
 
 impl super::PersonalWorkspace {
-    async fn finish_waits(
+    pub(super) async fn finish_waits(
         &self,
-        store: &super::TeamStore,
+        opened: &Opened,
     ) -> Result<(), dure_team_sqlite::StoreError> {
         use crate::backend_log::{self, event};
         use dure_team_sqlite::SecretEnd;
+        let store = &opened.store;
+        let mut remaining = Vec::new();
         for (message, deadline) in store.waiting_secrets().await? {
-            if (self.waiting)(&message) {
+            if (self.waiting)(&message, opened) {
                 continue;
             }
             let now = (self.clock)();
@@ -56,8 +58,14 @@ impl super::PersonalWorkspace {
             } else if store.end_wait(message, SecretEnd::Stopped, now).await? {
                 let left =
                     std::time::Duration::from_millis(deadline.saturating_sub(now).unsigned_abs());
-                backend_log::record(event::secret_wait_interrupted(left));
+                remaining.push(left);
             }
+        }
+        if !remaining.is_empty() {
+            backend_log::record(event::secret_wait_interrupted(
+                event::Count::of(remaining.len()),
+                event::WaitTimes(remaining),
+            ));
         }
         Ok(())
     }

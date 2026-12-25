@@ -132,3 +132,22 @@ async fn only_an_early_stop_leaves_a_notice_until_seen() {
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_week_old_notice_is_retired_even_if_the_clock_then_moves_back() {
+    let (_root, state) = setup().await;
+    let card = asked(&state).await;
+    let now = system_now();
+    state.phone_hub.secrets.test().now_ms = Some(now);
+    request(&state, &answer(&card, now + 3600000))
+        .await
+        .unwrap();
+    let state = restart(state).await;
+    assert_eq!(read(&state, &card).await["state"], "stopped");
+    state.phone_hub.secrets.test().now_ms = Some(system_now() + 7 * 24 * 3600000 + 1);
+    assert_eq!(notices(&state).await, json!([]));
+    state.phone_hub.secrets.test().now_ms = Some(now);
+    assert_eq!(notices(&state).await, json!([]));
+    assert_eq!(read(&state, &card).await["state"], "stopped");
+    state.phone_hub.shutdown().await;
+}

@@ -493,12 +493,17 @@ impl Secrets {
         self.0.kept().0.len()
     }
 
-    pub(super) fn waiting(&self, message: &ResourceId) -> bool {
-        self.0
-            .kept()
-            .0
-            .iter()
-            .any(|it| it.message == *message && !matches!(it.state, Holding::Ended(..)))
+    /// A workspace can reopen without a backend restart. Direct a live
+    /// wait's eventual end to the newly opened store.
+    pub(super) fn waiting(&self, message: &ResourceId, opened: &crate::team::Opened) -> bool {
+        let (mut kept, _) = self.0.kept();
+        let Some(card) = kept.iter_mut().find(|it| &it.message == message) else {
+            return false;
+        };
+        if card.active() {
+            card.record_end = Some(waiting::record(opened, message.clone()));
+        }
+        !matches!(card.state, Holding::Ended(..))
     }
 
     pub(crate) fn holds(&self, conversation: &ResourceId, seq: u64) -> bool {
