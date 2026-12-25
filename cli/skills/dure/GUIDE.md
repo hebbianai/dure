@@ -1718,13 +1718,6 @@ macOS), and the person's paired phone gets it too when its notifications are
 set to All. Run outside an agent's pane, it is titled "Message from a command"
 and is shown but not kept.
 
-On a server, the message reaches the person while the Dure app on their
-computer follows that server, and their iPhones get it through that computer,
-a command's message included. The receipt and the exit code on the server speak
-for the app and for phones paired with that server itself, not for that
-forward. A phone paired with the server as well gets a command's message from
-the server alone, as "A command sent you a message."
-
 ```sh
 dure notify "Release v1.4 is published"
 dure notify --json "I need your decision on the schema migration; the options are in my pane"
@@ -1854,11 +1847,13 @@ person reads it in the app first.
 The sender is self-declared. As with `dure send`, any process of the same OS
 user can claim a pane's Session, so a notification does not prove who sent it.
 On a server or SSH host, that host's Dure backend keeps an agent's message
-even when no app is connected. It is shown while the Dure app on the person's
-computer runs an agent through that backend, and an agent's message reaches
-their phone through that computer. The receipt there speaks only for phones
-paired with that host, and says so: with none, its phone part is `not_sent`
-with reason `no_phone`, which is not a failure to reach the person's phone.
+even when no app is connected. A message is shown while the Dure app on the
+person's computer runs an agent through that backend, and it reaches their
+iPhones through that computer, a command's message included. The receipt there
+speaks only for phones paired with that host, and says so: with none, its
+phone part is `not_sent` with reason `no_phone`, which is not a failure to
+reach the person's phone. A phone paired with that host as well gets a
+command's message from the host alone, as "A command sent you a message."
 
 ## Post in the person's channels
 
