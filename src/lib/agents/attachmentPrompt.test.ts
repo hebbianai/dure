@@ -1,8 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
 	buildPromptWithAttachments,
+	isShownImageFile,
 	splitPromptAttachments,
 } from "@/lib/agents/attachmentPrompt";
+
+describe("which attached files show as thumbnails", () => {
+	it("is the image types every client draws, by extension in any case", () => {
+		for (const name of ["shot.png", "photo.JPG", "a.jpeg", "loop.gif", "x.webp"])
+			expect(isShownImageFile(name), name).toBe(true);
+		for (const name of ["build.log", "diagram.svg", "scan.heic", "png", ".png", "notes"])
+			expect(isShownImageFile(name), name).toBe(false);
+	});
+});
 
 describe("buildPromptWithAttachments", () => {
 	it("returns the trimmed body untouched without attachments", () => {
@@ -21,6 +31,15 @@ describe("buildPromptWithAttachments", () => {
 	it("sends references alone for an image-only message", () => {
 		expect(buildPromptWithAttachments("   ", ["/a/1.png"])).toBe(
 			"Read the attached image 1 before starting: /a/1.png",
+		);
+	});
+
+	it("calls a file that is no image a file", () => {
+		expect(
+			buildPromptWithAttachments("why?", ["/a/0-shot.png", "/a/1-notes.txt"]),
+		).toBe(
+			"why?\n\nRead the attached image 1 before starting: /a/0-shot.png\n" +
+				"Read the attached file 2 before starting: /a/1-notes.txt",
 		);
 	});
 });
@@ -47,6 +66,20 @@ describe("splitPromptAttachments", () => {
 			body: "",
 			attachments: [{ path: "/a/1.png", fileName: "1.png" }],
 		});
+	});
+
+	it("reads a file's reference, and one written when every file was an image", () => {
+		const files = [
+			{ path: "/a/0-build.log", fileName: "0-build.log" },
+			{ path: "/a/1-report.pdf", fileName: "1-report.pdf" },
+		];
+		const paths = files.map(({ path }) => path);
+		const built = buildPromptWithAttachments("see", paths);
+		expect(built).not.toContain("image");
+		expect(splitPromptAttachments(built)).toEqual({ body: "see", attachments: files });
+		expect(
+			splitPromptAttachments(built.replaceAll("attached file", "attached image")),
+		).toEqual({ body: "see", attachments: files });
 	});
 
 	it("leaves messages without a trailing reference block untouched", () => {

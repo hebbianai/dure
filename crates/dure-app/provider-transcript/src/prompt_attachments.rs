@@ -1,17 +1,18 @@
 //! The text a prompt with attached files is delivered as (#1749): the
 //! person's words, a blank line, then one reference line per saved file, by
-//! its absolute path. Agents read a picture by path, and every reader of a
-//! conversation recognizes the trailing reference lines: the desktop shows
-//! the pictures, the phone and the CLI list the files
-//! (`splitPromptAttachments`).
+//! its absolute path. A line calls its file what it is: an image where every
+//! view shows it as one (`is_shown_picture`), a file otherwise. Agents
+//! read a file by path, and every reader of a conversation recognizes the
+//! trailing reference lines: the desktop shows the pictures, the phone and
+//! the CLI list the files (`splitPromptAttachments`).
 //!
 //! The format's authority is `buildPromptWithAttachments` and
 //! `splitPromptAttachments` in `cli/lib/contracts/prompt-attachments.mjs`,
 //! which the desktop composers and every reader use. This is its Rust copy:
-//! the backend's phone hub writes a phone's pictures with it, and a reader
-//! names a message's attached pictures with it. Both copies are held to
-//! `crates/dure-app/testdata/prompt-attachments-v1.json`, so they cannot
-//! drift.
+//! the backend writes the files of a start and a phone's pictures with it,
+//! and a reader names a message's attached pictures with it. Both copies are
+//! held to `crates/dure-app/testdata/prompt-attachments-v1.json`, so they
+//! cannot drift.
 
 /// The prompt that delivers `text` with the files saved at `paths`, in order.
 #[must_use]
@@ -24,10 +25,15 @@ pub fn prompt_with_attachments(text: &str, paths: &[impl AsRef<str>]) -> String 
         .iter()
         .enumerate()
         .map(|(index, path)| {
+            let path = path.as_ref();
+            let kind = if is_shown_picture(path) {
+                PICTURE
+            } else {
+                OTHER_FILE
+            };
             format!(
-                "{REFERENCE_START}{} before starting: {}",
-                index + 1,
-                path.as_ref()
+                "{REFERENCE_START}{kind} {} before starting: {path}",
+                index + 1
             )
         })
         .collect::<Vec<_>>()
@@ -66,13 +72,45 @@ pub fn split_prompt_attachments(text: &str) -> (String, Vec<&str>) {
     )
 }
 
-const REFERENCE_START: &str = "Read the attached image ";
+const REFERENCE_START: &str = "Read the attached ";
+/// What a reference line calls a picture every view shows, and any other
+/// file.
+const PICTURE: &str = "image";
+const OTHER_FILE: &str = "file";
+
+/// The extensions of the pictures a view can show.
+const SHOWN_PICTURE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
+
+/// Whether the file at `path` is a picture every view shows, by the
+/// extension of its name in any case: the authority's `isShownImageFile` of
+/// its `attachmentFileName`. The name is read from the text alone, as a
+/// reader on another system reads it: after the last `/` of a path that
+/// starts with one, after the last `/` or `\` of any other.
+pub(crate) fn is_shown_picture(path: &str) -> bool {
+    let separators: &[char] = if path.starts_with('/') {
+        &['/']
+    } else {
+        &['/', '\\']
+    };
+    let name = path.rfind(separators).map_or(path, |at| &path[at + 1..]);
+    name.rfind('.').is_some_and(|dot| {
+        dot > 0
+            && SHOWN_PICTURE_EXTENSIONS
+                .iter()
+                .any(|shown| shown.eq_ignore_ascii_case(&name[dot + 1..]))
+    })
+}
 
 /// The path a reference line names: the authority's
-/// `/^Read the attached image \d+ before starting: ((?:\/|[A-Za-z]:[\\/]|\\\\).+)$/`,
+/// `/^Read the attached (?:image|file) \d+ before starting: ((?:\/|[A-Za-z]:[\\/]|\\\\).+)$/`,
 /// where `\d` is an ASCII digit and `.` any character but a line terminator.
+/// Either word reads: every file was written as an image before the line
+/// told the two apart (#3634).
 fn reference_path(line: &str) -> Option<&str> {
     let rest = line.strip_prefix(REFERENCE_START)?;
+    let rest = [PICTURE, OTHER_FILE]
+        .iter()
+        .find_map(|kind| rest.strip_prefix(kind)?.strip_prefix(' '))?;
     let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
     if digits == 0 {
         return None;
