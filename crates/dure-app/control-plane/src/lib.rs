@@ -143,8 +143,6 @@ mod provider_executable;
 mod provider_login_observation;
 mod provider_recovery_api;
 mod provider_sign_in;
-#[cfg(target_os = "macos")]
-mod release_signature;
 mod release_use;
 pub use release_use::release_use;
 mod workspace_environment;
@@ -5227,6 +5225,8 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
                                         &dispatch_state,
                                         peer.as_ref(),
                                         &body.0,
+                                        &request.request_id,
+                                        &request.expected.required_capabilities,
                                     )
                                     .await;
                                 }

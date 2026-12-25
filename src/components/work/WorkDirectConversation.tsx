@@ -84,7 +84,7 @@ import { followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt } from "@/lib
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { askedProject, type ProjectDecisions } from "@/lib/team/projectDecisions";
 import { shareReadMarks } from "@/lib/team/readMarkSharing";
-import { conversationKey, conversationOf, type TeamListedConversation, type TeamParty } from "@/lib/team/teamModel";
+import { conversationKey, conversationOf, type TeamListedConversation, type TeamParty, type TeamSecretActions } from "@/lib/team/teamModel";
 import { timelineRows } from "@/lib/team/timelineRows";
 import { directConversationActions } from "@/lib/work/directConversationSource";
 import { grantedBetweenTwo, withAppAgents, withBackend, withParties } from "@/lib/work/directConversationView";
@@ -513,7 +513,7 @@ export function WorkConversationSource({ profile, children }: { profile?: string
 			answers={there.answers === true}
 			{...(server === undefined ? {} : { server })}
 			decisions={there.decisions}
-			secrets={there.secrets === true}
+			secrets={there.secrets}
 		>
 			{children}
 		</ClientSource>
@@ -551,7 +551,7 @@ function ClientSource({
 	decisions?: ProjectDecisions;
 	/** That backend, this computer's, takes a value for an agent's command
 	 * (#2843). */
-	secrets: boolean;
+	secrets?: TeamSecretActions["release"];
 	children: ReactNode;
 }) {
 	const agents = useBackendAgents(profile);
@@ -577,7 +577,7 @@ function ClientSource({
 	const actions = useMemo(
 		() => ({
 			...directConversationActions(store, client, files),
-			...(secrets ? { secrets: createSecretActions(secretCalls) } : {}),
+			...(secrets ? { secrets: createSecretActions(secretCalls, secrets) } : {}),
 		}),
 		[store, client, files, secrets],
 	);

@@ -52,7 +52,7 @@ describe("the prompt a native send writes", () => {
 				"Why does this fail?",
 				"",
 				"Read the attached image 1 before starting: /tmp/dure-drop/0-shot.png",
-				"Read the attached image 2 before starting: /tmp/dure-drop/1-build.log",
+				"Read the attached file 2 before starting: /tmp/dure-drop/1-build.log",
 			].join("\n"),
 		);
 		// Files alone are a prompt.

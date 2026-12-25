@@ -116,7 +116,7 @@ export const en: Record<string, string> = {
   "notifications.push.answer.failed": "Dure could not answer that approval. Open it to answer.",
   "notifications.push.answer.gone": "That approval is no longer waiting.",
   "notifications.push.reply.failed": "Dure could not send that reply. Open the agent to send it again.",
-  "notifications.push.message.failed": "Dure could not send your answer. Open the conversation to send it again.",
+  "notifications.push.message.failed": "Dure could not send your answer.",
   "notifications.local.description": "Only while the app is open.",
   "notifications.permission.denied": "Notifications are not allowed. Enable them in system settings.",
   "notifications.permission.prompt": "Choose an option to request notification permission.",

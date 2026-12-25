@@ -166,7 +166,7 @@ function noticeFacts() {
 		},
 		draft: input.value,
 		expected: {
-			ended: t("agents.chat.providerExited"),
+			ended: t("sessions.recovery.ended"),
 			resume: t("agents.chat.resumeSession"),
 			resuming: t("agents.chat.resumingSession"),
 			notRestarted: t("agents.chat.resumeNotRestarted"),

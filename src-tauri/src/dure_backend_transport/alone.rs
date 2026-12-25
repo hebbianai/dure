@@ -7,15 +7,32 @@
 
 use std::path::Path;
 
+use dure_backend_client::peer::BackendProgram;
 use dure_backend_client::{
-    exchange_alone, parse_response, request_id, selected_profile, serialize_request_alone,
-    DureBackendRouteV1, DureBackendTransportError, DureBackendTransportResult, SelectedProfile,
-    PERSISTENT_CAPABILITY,
+    exchange_alone, parse_response, selected_profile, serialize_request_alone, DureBackendRouteV1,
+    DureBackendTransportError, DureBackendTransportResult, SelectedProfile, PERSISTENT_CAPABILITY,
 };
 use serde_json::Value;
 use tokio::time::Instant;
 
 use super::{DureBackendTransportState, SupportedOperation};
+
+/// The app selects the program independently of the profile and socket.
+fn backend_program() -> Option<BackendProgram> {
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    return BackendProgram::this_build();
+    #[cfg(all(not(test), target_os = "macos"))]
+    return Some(BackendProgram::Release);
+    #[cfg(all(not(test), target_os = "linux"))]
+    {
+        let channel = crate::app_channel::current_name().ok()?;
+        let companion =
+            crate::dure_cli_install::installed_companion(&channel, &dirs::home_dir()?).ok()?;
+        BackendProgram::installed(companion)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    None
+}
 
 impl DureBackendTransportState {
     /// `operation` on a connection of its own to `selected`, this computer's
@@ -27,14 +44,15 @@ impl DureBackendTransportState {
         selected: &SelectedProfile,
         operation: SupportedOperation<'_>,
         body: &Value,
+        id: &str,
     ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
         let mut required = operation.required(selected, body)?;
         required.retain(|capability| *capability != PERSISTENT_CAPABILITY);
-        let id = request_id()?;
-        let request = serialize_request_alone(selected, &id, operation.name, body, &required)?;
+        let request = serialize_request_alone(selected, id, operation.name, body, &required)?;
         let deadline = Instant::now() + selected.profile.deadline();
-        let answer = exchange_alone(selected, &self.config, &request, deadline).await?;
-        let answered = parse_response(&answer, &id, selected, &required)?;
+        let program = backend_program().ok_or_else(DureBackendTransportError::untrusted_peer)?;
+        let answer = exchange_alone(&program, selected, &request, deadline).await?;
+        let answered = parse_response(&answer, id, selected, &required)?;
         let current = selected_profile(root, &self.config, route.profile_id())?;
         if !current.same_connection_identity(selected) {
             return Err(DureBackendTransportError::new(
@@ -106,6 +124,13 @@ mod tests {
             json!([PERSISTENT_CAPABILITY, READ, SECRET_CAPABILITY]);
         write_catalog(root, profile);
         let listener = tokio::net::UnixListener::bind(&socket_path).unwrap();
+        let current =
+            super::selected_profile(root, &RuntimeConfig::default(), Some("local")).unwrap();
+        let (recovery, mut requests) =
+            crate::dure_backend_coordinator::ManagedBackendCoordinatorHandle::ready_for_test(
+                current.profile.clone(),
+            );
+        let coordinator = recovery.clone();
         let server = tokio::spawn(async move {
             let (shared, _) = listener.accept().await.unwrap();
             let mut shared = BufReader::new(shared);
@@ -115,10 +140,17 @@ mod tests {
             framed.push(b'\n');
             shared.get_mut().write_all(&framed).await.unwrap();
 
+            // The first connection ends before its reply. Recovery must
+            // repeat that request with its original identity.
+            let (lost, _) = listener.accept().await.unwrap();
+            let original = read_request(&mut BufReader::new(lost)).await;
+            let recovery = requests.recv().await.unwrap();
+            coordinator.complete_for_test(&recovery.ticket, current.profile);
             let (own, _) = listener.accept().await.unwrap();
             let mut own = BufReader::new(own);
             let given = read_request(&mut own).await;
             assert_eq!(given["operation"], SECRET);
+            assert_eq!(given["requestId"], original["requestId"]);
             assert_eq!(given.get("connection"), None, "{given}");
             assert_eq!(
                 given["expected"]["requiredCapabilities"],
@@ -140,6 +172,7 @@ mod tests {
             shared.get_mut().write_all(&framed).await.unwrap();
         });
         let state = DureBackendTransportState {
+            recovery,
             config: RuntimeConfig {
                 profile_selector_override: Some("local".into()),
                 ..RuntimeConfig::default()

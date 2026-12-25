@@ -247,7 +247,7 @@ describe("a wait of the queued prompt that stands as the exit (#3475)", () => {
 			expect(exit).toEqual(exitOf(runtimeWait));
 			const notice = presentProviderExit(exit!, undefined);
 			expect(notice.ended).toEqual({
-				message: t("agents.chat.providerExited"),
+				message: t("sessions.recovery.ended"),
 			});
 			expect(notice.outcome).toEqual({
 				message: t("agents.chat.resumeFailed", { reason: words }),

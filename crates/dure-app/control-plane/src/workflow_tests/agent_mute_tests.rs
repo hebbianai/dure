@@ -278,7 +278,7 @@ async fn a_phone_mutes_an_agent_through_the_hub_with_no_app() {
     let notice = || {
         state.phone_hub.notice_to_phones(PhoneNotice {
             id: "notice-1",
-            text: "Done",
+            text: Some("Done"),
             summary_count: None,
             limit_count: None,
             server: None,

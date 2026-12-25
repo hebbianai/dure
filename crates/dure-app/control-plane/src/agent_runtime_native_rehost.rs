@@ -9,8 +9,8 @@ use dure_app::{
     ProviderLaunchReferenceV1, ProviderPermissionModeV1, SessionBindingRecordV1,
 };
 use hmux_client::recovery_journal::{
-    CompletedManagedReplacementReceipt, ManagedRehostResolutionLookup,
-    read_completed_managed_rehost_receipt, read_completed_managed_replacement_receipt,
+    CompletedManagedReplacementReceipt, read_completed_managed_rehost_receipt,
+    read_completed_managed_replacement_receipt,
 };
 use hmux_client::{
     ManagedCreateReceipt, ManagedRehostGeneration, ManagedRehostReceipt,
@@ -608,6 +608,26 @@ async fn verify_hmux(
     verify_resolved_hmux(state, &resolution).await
 }
 
+async fn inspect_generation(
+    state: &ServiceState,
+    target: &ManagedRehostGeneration,
+) -> Result<HmuxSessionInspection, BackendDispatchError> {
+    super::query_hmux_for_runtime_transition(
+        &state.hmux_identity,
+        target.session_id(),
+        target.workspace_id(),
+        &HmuxStopFence {
+            runner_principal: target.runner_principal().into(),
+            runner_instance: target.runner_instance().into(),
+            channel_epoch: target.channel_epoch().into(),
+            host_instance_id: target.host_instance_id().into(),
+            terminal_epoch: target.terminal_epoch().into(),
+        },
+    )
+    .await
+    .map_err(|error| Stage::TargetObservation.unavailable(error.code()))
+}
+
 async fn verify_resolved_hmux(
     state: &ServiceState,
     resolution: &ManagedRehostResolution,
@@ -659,20 +679,7 @@ async fn verify_resolved_hmux(
         return Err(conflict());
     }
 
-    let target_inspection = super::query_hmux_for_runtime_transition(
-        &state.hmux_identity,
-        target.session_id(),
-        target.workspace_id(),
-        &HmuxStopFence {
-            runner_principal: target.runner_principal().into(),
-            runner_instance: target.runner_instance().into(),
-            channel_epoch: target.channel_epoch().into(),
-            host_instance_id: target.host_instance_id().into(),
-            terminal_epoch: target.terminal_epoch().into(),
-        },
-    )
-    .await
-    .map_err(|error| Stage::TargetObservation.unavailable(error.code()))?;
+    let target_inspection = inspect_generation(state, target).await?;
     if target_inspection.provider_id != resolution.provider_id() {
         return Err(conflict());
     }
@@ -887,7 +894,13 @@ pub(crate) async fn apply_resume(
     // none on record, Hmux's record of the replacement says whether the
     // session it replaced still ran.
     if source_stopped || replaced_ended_session(state, &commit).await {
-        tell_restored(state, &commit, target_inspection.created_unix_ms()).await;
+        let started_unix_ms = target_inspection.created_unix_ms();
+        RestoredSession {
+            commit,
+            started_unix_ms,
+        }
+        .tell(state)
+        .await;
     }
     Ok(receipt)
 }
@@ -942,16 +955,26 @@ async fn apply_locked(
     }
 
     let verified = verify_hmux(state, &body).await?;
-    publish_verified_locked(state, body, source, verified).await
+    let (receipt, restored) = publish_verified_locked(state, body, source, verified).await?;
+    if let Some(restored) = restored {
+        restored.tell(state).await;
+    }
+    Ok(receipt)
 }
 
+/// Publishes a verified lineage, and names the session it published when
+/// that session brought back a conversation whose session before had ended:
+/// the caller tells it, unless it published the session only to stop it.
 async fn publish_verified_locked(
     state: &ServiceState,
     body: AgentRuntimeNativeRehostBodyV1,
     source: source_projection::NativeSourceProjection,
     verified: VerifiedRehostLineage,
 ) -> Result<
-    super::agent_runtime_transition_apply::AgentRuntimeTransitionApplyReceiptV1,
+    (
+        super::agent_runtime_transition_apply::AgentRuntimeTransitionApplyReceiptV1,
+        Option<RestoredSession>,
+    ),
     BackendDispatchError,
 > {
     let source_projection::NativeSourceProjection {
@@ -1100,10 +1123,13 @@ async fn publish_verified_locked(
         committed_at_ms,
     };
     let receipt = publish(state, &commit).await?;
-    if verified.restores_ended_session() {
-        tell_restored(state, &commit, verified.target_created_unix_ms).await;
-    }
-    Ok(receipt)
+    let restored = verified
+        .restores_ended_session()
+        .then_some(RestoredSession {
+            commit,
+            started_unix_ms: verified.target_created_unix_ms,
+        });
+    Ok((receipt, restored))
 }
 
 /// Whether the session `commit` replaced had already ended by Hmux's own
@@ -1114,8 +1140,7 @@ async fn replaced_ended_session(
     state: &ServiceState,
     commit: &AgentRuntimeNativeRehostCommitV1,
 ) -> bool {
-    let Ok(ManagedRehostResolutionLookup::Resolved(resolution)) =
-        request::successor_lineage(state, &commit.source_authority).await
+    let Ok(Some(resolution)) = request::resolve_successor(state, &commit.source_authority).await
     else {
         return false;
     };
@@ -1126,29 +1151,32 @@ async fn replaced_ended_session(
             .is_ok_and(|verified| verified.restores_ended_session())
 }
 
-/// Tells the session `commit` published, which started at `started_unix_ms`,
-/// what its conversation's records say it may have missed (#2954). For a
-/// conversation whose session before had already ended; the publication
-/// stands whatever becomes of the notice.
-async fn tell_restored(
-    state: &ServiceState,
-    commit: &AgentRuntimeNativeRehostCommitV1,
+/// The session `commit` published, which started at `started_unix_ms`, for
+/// a conversation whose session before had already ended.
+struct RestoredSession {
+    commit: AgentRuntimeNativeRehostCommitV1,
     started_unix_ms: Option<u64>,
-) {
-    let Some(started_unix_ms) = started_unix_ms else {
-        return;
-    };
-    let restored = AgentRuntimeSelectionV1 {
-        execution_profile: commit.target_execution_profile.clone(),
-        ..commit.source_selection.clone()
-    };
-    super::agent_runtime_transition_apply::tell_restored_session(
-        state,
-        &restored,
-        &commit.target_authority,
-        started_unix_ms,
-    )
-    .await;
+}
+
+impl RestoredSession {
+    /// Tells the session what its conversation's records say it may have
+    /// missed (#2954). The publication stands whatever becomes of the notice.
+    async fn tell(self, state: &ServiceState) {
+        let Some(started_unix_ms) = self.started_unix_ms else {
+            return;
+        };
+        let restored = AgentRuntimeSelectionV1 {
+            execution_profile: self.commit.target_execution_profile.clone(),
+            ..self.commit.source_selection.clone()
+        };
+        super::agent_runtime_transition_apply::tell_restored_session(
+            state,
+            &restored,
+            &self.commit.target_authority,
+            started_unix_ms,
+        )
+        .await;
+    }
 }
 
 /// Commits one native rehost or Resume publication, announces the Agent's new

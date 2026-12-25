@@ -5,6 +5,7 @@ import {
   agentReadiness,
   applyAnswerFrom,
   applyTranscriptAnswer,
+  attachedFiles,
   attentionNotice,
   approvalAnswerProblem,
   approvalButtons,
@@ -767,7 +768,8 @@ describe("chatLines", () => {
   it("names the files a person attached from the computer, out of the text, as the computer's chat does", () => {
     // The computer's composers reference attached files by path
     // (buildPromptWithAttachments); the phone cannot read those files, so it
-    // names each one.
+    // names each one. These lines are as a conversation from before #3634
+    // holds them: every file an image.
     const text = [
       "This is what CI shows",
       "",
@@ -794,27 +796,71 @@ describe("chatLines", () => {
   });
 
   it("gives a file the picture the computer names for its line, and leaves the rest by name", () => {
-    const text = buildPromptWithAttachments("look", ["/a/0-shot.png", "/a/1-build.log", "/a/2-chart.png"]);
-    const [row] = chatRows([{ role: "user", text, attachments: [{ record: 512, index: 2 }] }]);
+    // The pictures' lines come first, and the computer's numbers leave the
+    // names wherever their lines stand.
+    const paths = ["/a/0-shot.png", "/a/1-build.log", "/a/2-chart.png"];
+    const text = buildPromptWithAttachments("look", paths);
+    const [row] = chatRows([{ role: "user", text, attachments: [{ record: 512, index: 1 }] }]);
     expect(row?.files).toEqual([
       { path: "/a/0-shot.png", name: "shot.png", label: "shot.png" },
-      { path: "/a/1-build.log", name: "build.log", label: "build.log" },
       {
         path: "/a/2-chart.png",
         name: "chart.png",
         label: "chart.png",
-        picture: { record: 512, index: 2, attached: true, label: "chart.png" },
+        picture: { record: 512, index: 1, attached: true, label: "chart.png" },
       },
+      { path: "/a/1-build.log", name: "build.log", label: "build.log" },
+    ]);
+    // A conversation from before that order: each file at its own line.
+    const lines = paths.map((path, index) => `Read the attached image ${index + 1} before starting: ${path}`);
+    const [older] = chatRows([{ role: "user", text: lines.join("\n"), attachments: [{ record: 512, index: 2 }] }]);
+    expect(older?.files.map((file) => [file.name, file.picture?.index])).toEqual([
+      ["shot.png", undefined],
+      ["build.log", undefined],
+      ["chart.png", 2],
     ]);
     // A pasted picture is called by its place among the message's pictures.
     const pasted = buildPromptWithAttachments("", ["/p/0-image.png", "/p/1-notes.txt", "/p/2-image.jpg"]);
     expect(chatRows([{ role: "user", text: pasted }])[0]?.files.map((file) => file.label)).toEqual([
       t("chat.pictures.picture", { n: 1 }),
-      "notes.txt",
       t("chat.pictures.picture", { n: 2 }),
+      "notes.txt",
     ]);
     // A computer that names none: every file by name, as before.
     expect(chatRows([{ role: "user", text }])[0]?.files.every((file) => file.picture === undefined)).toBe(true);
+  });
+});
+
+describe("a message with a picture and another file, split by the rule from before #3910", () => {
+  // The rule a phone from before #3910 splits a message's lines by: one word,
+  // from the last line up. Its computer may be newer and name the pictures by
+  // their lines. The pairing is today's, which pairs by line as that phone did.
+  function earlierRule(text: string): { path: string; fileName: string }[] {
+    const taken = [];
+    for (const line of text.split("\n").reverse()) {
+      const path = /^Read the attached image \d+ before starting: ((?:\/|[A-Za-z]:[\\/]|\\\\).+)$/.exec(line)?.[1];
+      if (path === undefined) break;
+      taken.unshift({ path, fileName: path.slice(path.lastIndexOf("/") + 1) });
+    }
+    return taken;
+  }
+  const named = [
+    { record: 512, index: 0 },
+    { record: 512, index: 1 },
+  ];
+
+  it("takes none of the lines, so it shows no picture in another file's place", () => {
+    const mixed = buildPromptWithAttachments("look", ["/a/0-a.png", "/a/1-notes.txt", "/a/2-b.png"]);
+    expect(earlierRule(mixed)).toEqual([]);
+    expect(attachedFiles(earlierRule(mixed), named)).toEqual([]);
+  });
+
+  it("takes every line of pictures alone, each with its own picture", () => {
+    const pictures = buildPromptWithAttachments("look", ["/a/0-a.png", "/a/1-b.png"]);
+    expect(attachedFiles(earlierRule(pictures), named).map((file) => [file.name, file.picture?.index])).toEqual([
+      ["a.png", 0],
+      ["b.png", 1],
+    ]);
   });
 });
 

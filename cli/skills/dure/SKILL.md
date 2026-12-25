@@ -20,6 +20,8 @@ now (a decision, a blocker, the end of long work), tell them with
 `dure notify "..."`; a command they should paste goes in a fenced code
 block, which gets a copy button. The guide says when not to. It also covers
 `dispatch.deadline.set` / `dispatch.deadline.get` for durable coordinator attention.
+When a new agent takes over another's work, end the old one with
+`dure stop OLD --keep`: it stays for reading and starts again only when someone asks.
 To work on another server, add it yourself with `dure client host add`: it puts
 the server in the running Dure app's SSH host list and prints the host ID that
 `--host` takes (`dure backend install`, `dure profiles add`,

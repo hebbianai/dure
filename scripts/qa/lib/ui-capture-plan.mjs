@@ -59,6 +59,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 900, height: 1000 },
     about: "Settings → Backends with SSH Hosts; ?scene= opens Set up or Add Host",
   },
+  "chat-ended": {
+    page: "scripts/qa/chat-ended.fixture.html",
+    viewport: { width: 900, height: 460 },
+    scenes: ["ended", "starting", "refused", "refused-narrow", "waits"],
+    about: "A Chat that ended with a message written: before Send, starting for the message, refused by the backend, and with a queued message that waits on a Resume",
+  },
   "chat-next-turn-settings": {
     page: "scripts/qa/chat-next-turn-settings.fixture.html",
     viewport: { width: 900, height: 560 },
@@ -157,7 +163,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-secret": {
     page: "scripts/qa/work-secret.fixture.html",
     viewport: { width: 900, height: 640 },
-    scenes: ["give", "short", "held", "used", "elsewhere", "unnamed", "declined"],
+    scenes: ["give", "short", "held", "used", "gone", "elsewhere", "unnamed", "declined"],
     about: "The card of a password, key or code an agent's command asks for: given once, held, used, declined, and where it can't be given",
   },
   "work-side": {
