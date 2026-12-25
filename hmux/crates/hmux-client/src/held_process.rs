@@ -49,16 +49,29 @@ pub(crate) struct SocketsAt {
     /// a connection that socket accepted, which keeps the name for as long
     /// as it is open.
     pub(crate) named: bool,
-    /// An open file could not be read as a Unix socket, or was closed while
-    /// they were read, so nothing says what it was.
+    /// One of them could not be read as a Unix socket, or the open files kept
+    /// changing while they were read, so nothing says what all of them are.
     pub(crate) unread: bool,
 }
 
+/// How often a process's open files are read before the answer is that they
+/// keep changing.
+const SOCKET_READINGS: usize = 4;
+
 /// Reads them of the process that has `process_id` now, by the path as it
-/// was bound, whether or not `path` leads there from here. A caller that
-/// means one exact process checks its generation around this.
+/// was bound, whether or not `path` leads there from here. A file closed
+/// while they were read may have been a socket, so they are read again. A
+/// caller that means one exact process checks its generation around this.
 pub(crate) fn sockets_at(process_id: u32, path: &Path) -> io::Result<SocketsAt> {
-    platform::sockets_at(process_id, path)
+    let (mut found, mut whole) = platform::read_sockets(process_id, path)?;
+    for _ in 1..SOCKET_READINGS {
+        if whole {
+            break;
+        }
+        (found, whole) = platform::read_sockets(process_id, path)?;
+    }
+    found.unread |= !whole;
+    Ok(found)
 }
 
 pub struct HeldLocalProcess {
@@ -291,63 +304,47 @@ mod platform {
         sockets
     }
 
-    /// How often a process's open files are listed before the answer is that
-    /// they keep changing.
-    const LISTINGS: usize = 4;
-
-    /// The inodes of the sockets a process has open, and whether every file
-    /// that was listed could still be read.
-    fn open_sockets(process_id: u32) -> io::Result<(Vec<String>, bool)> {
-        let mut open = Vec::new();
-        let mut whole = true;
-        for (index, entry) in fs::read_dir(format!("/proc/{process_id}/fd"))?.enumerate() {
-            if index >= MAX_OPEN_FILES {
-                return Err(io::Error::other("the process has too many open files"));
-            }
-            match fs::read_link(entry?.path()) {
-                Ok(file) => {
-                    let socket = file
-                        .to_str()
-                        .and_then(|file| file.strip_prefix("socket:[")?.strip_suffix(']'));
-                    if let Some(inode) = socket {
-                        open.push(inode.to_owned());
-                    }
-                }
-                // Closed since the folder was listed.
-                Err(error) if error.kind() == io::ErrorKind::NotFound => whole = false,
-                Err(error) => return Err(error),
-            }
-        }
-        Ok((open, whole))
+    /// The inode of the socket this open file of a process is, or None for
+    /// another kind of file.
+    fn open_socket(file: &Path) -> io::Result<Option<String>> {
+        Ok(fs::read_link(file)?
+            .to_str()
+            .and_then(|open| open.strip_prefix("socket:[")?.strip_suffix(']'))
+            .map(str::to_owned))
     }
 
-    /// The process's open files say which sockets of the table are its own.
-    /// A file closed while they were listed may have been a socket, so they
-    /// are listed again. The table is read after them, so it has the line of
-    /// every Unix socket among them that is still open.
-    pub(super) fn sockets_at(process_id: u32, path: &Path) -> io::Result<SocketsAt> {
+    /// One reading, and whether no file was closed while it was made. The
+    /// process's open files say which sockets of the table are its own. The
+    /// table is read after they were listed, so it has the line of every
+    /// Unix socket among them that is still open.
+    pub(super) fn read_sockets(process_id: u32, path: &Path) -> io::Result<(SocketsAt, bool)> {
         let path = path
             .to_str()
             // The table gives a socket one line, so it shows no such path.
             .filter(|path| !path.contains('\n'))
             .ok_or_else(|| io::Error::other("the socket table cannot show this path"))?;
-        let (mut open, mut whole) = open_sockets(process_id)?;
-        for _ in 1..LISTINGS {
-            if whole {
-                break;
+        let closed = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
+        let mut found = SocketsAt::default();
+        let mut whole = true;
+        let mut open = Vec::new();
+        for (index, entry) in fs::read_dir(format!("/proc/{process_id}/fd"))?.enumerate() {
+            if index >= MAX_OPEN_FILES {
+                return Err(io::Error::other("the process has too many open files"));
             }
-            (open, whole) = open_sockets(process_id)?;
+            let file = entry?.path();
+            match open_socket(&file) {
+                Ok(Some(inode)) => open.push((file, inode)),
+                Ok(None) => {}
+                Err(error) if closed(&error) => whole = false,
+                Err(error) => return Err(error),
+            }
         }
-        let mut found = SocketsAt {
-            unread: !whole,
-            ..SocketsAt::default()
-        };
         if open.is_empty() {
-            return Ok(found);
+            return Ok((found, whole));
         }
         let table = socket_table(process_id)?;
         let sockets = table_sockets(&table);
-        for inode in open {
+        for (file, inode) in open {
             match sockets.get(inode.as_str()) {
                 Some(Some(socket)) if socket.name == Some(path) => {
                     found.named = true;
@@ -359,12 +356,17 @@ mod platform {
                         "the socket table has more than one line for a socket",
                     ));
                 }
-                // Closed since the files were listed, or not a Unix socket
-                // of this namespace.
-                None => found.unread = true,
+                // Without a line it is not a Unix socket of this namespace,
+                // unless it was closed since it was listed.
+                None => match open_socket(&file) {
+                    Ok(still) if still.as_deref() == Some(inode.as_str()) => found.unread = true,
+                    Ok(_) => whole = false,
+                    Err(error) if closed(&error) => whole = false,
+                    Err(error) => return Err(error),
+                },
             }
         }
-        Ok(found)
+        Ok((found, whole))
     }
 
     #[cfg(test)]
@@ -593,12 +595,14 @@ mod platform {
         Ok(false)
     }
 
-    /// The kernel says of each open socket what kind it is, whether it
-    /// accepts connections and, of a Unix socket, the path it was bound to
-    /// or its listener was.
-    pub(super) fn sockets_at(process_id: u32, path: &Path) -> io::Result<SocketsAt> {
+    /// One reading, and whether no socket was closed while it was made. The
+    /// kernel says of each open socket what kind it is, whether it accepts
+    /// connections and, of a Unix socket, the path it was bound to or its
+    /// listener was.
+    pub(super) fn read_sockets(process_id: u32, path: &Path) -> io::Result<(SocketsAt, bool)> {
         let process = checked(process_id)?;
         let mut found = SocketsAt::default();
+        let mut whole = true;
         for open in open_files(process)? {
             if open.proc_fdtype != libc::PROX_FDTYPE_SOCKET as u32 {
                 continue;
@@ -607,7 +611,7 @@ mod platform {
                 open_file_info::<SocketDescriptor>(process, open.proc_fd, PROC_PIDFDSOCKETINFO)?
             else {
                 // Closed since the files were listed.
-                found.unread = true;
+                whole = false;
                 continue;
             };
             if socket.kind != SOCKINFO_UN {
@@ -631,7 +635,7 @@ mod platform {
                 found.listens |= i32::from(socket.options) & libc::SO_ACCEPTCONN != 0;
             }
         }
-        Ok(found)
+        Ok((found, whole))
     }
 
     /// The files a process has open, all of them or an error.
@@ -712,7 +716,7 @@ mod platform {
         unsupported()
     }
 
-    pub(super) fn sockets_at(_process_id: u32, _path: &Path) -> io::Result<SocketsAt> {
+    pub(super) fn read_sockets(_process_id: u32, _path: &Path) -> io::Result<(SocketsAt, bool)> {
         unsupported()
     }
 }
