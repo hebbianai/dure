@@ -48,7 +48,7 @@ if (sheets) {
 int main(int argc, char *argv[]) { @autoreleasepool { return UIApplicationMain(argc, argv, nil, @"QADelegate"); } }
 `);
 writeFileSync(join(app, "Info.plist"), `<?xml version="1.0"?><plist version="1.0"><dict>${sheets ? "<key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>" : ""}<key>CFBundleIdentifier</key><string>com.dure.mobile-simulator-qa</string><key>CFBundleExecutable</key><string>MobileQA</string><key>CFBundleName</key><string>Mobile QA</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleVersion</key><string>1</string><key>CFBundleShortVersionString</key><string>1.0</string><key>LSRequiresIPhoneOS</key><true/><key>UILaunchScreen</key><dict/><key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array><string>mobileqa</string></array></dict></array></dict></plist>`);
-run("/usr/bin/xcrun", ["--sdk", "iphonesimulator", "clang", "-target", `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-ios17.0-simulator`, "-fobjc-arc", "-framework", "UIKit", "-framework", "Foundation", source, "-o", join(app, "MobileQA")]);
+run("/usr/bin/xcrun", ["--sdk", "iphonesimulator", "clang", "-target", `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-ios17.0-simulator`, "-fobjc-arc", "-framework", "UIKit", "-framework", "Foundation", "-framework", "CoreGraphics", source, "-o", join(app, "MobileQA")]);
 const set = sheets ? ["--set", join(root, "devices")] : [];
 if (sheets) mkdirSync(set[1]);
 const sim = (...args) => run("/usr/bin/xcrun", ["simctl", ...set, ...args]).trim();
