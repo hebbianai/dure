@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+	answerTimes,
+	localMinute,
 	askNoteKey,
 	askOtherwise,
 	askTakesAnswer,
@@ -212,4 +214,16 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		expect(keptFor(answered, { kind: "secret", given: true })).toBeUndefined();
 		expect(keptFor(answered, { kind: "secret", given: false })).toBeUndefined();
 	});
+});
+
+it("limits local choices to the backend's next seven days", () => {
+	const now = new Date(2026, 0, 1, 9, 30).getTime();
+	const last = now + 7 * 24 * 3_600_000;
+	const { initial, min, max } = answerTimes(now);
+	expect(initial).toBe("2026-01-01T10:30");
+	expect(min).toBe("2026-01-01T09:31");
+	expect(max).toBe(localMinute(last));
+	expect(answerTimes(now, max).deadline).toBe(last);
+	for (const choice of ["", localMinute(now), localMinute(last + 60_000), "2026-01-04T24:00"])
+		expect(answerTimes(now, choice).deadline).toBeUndefined();
 });
