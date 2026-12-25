@@ -306,7 +306,7 @@ fn replayed_outcome(
 ) -> Option<TransitionDriveOutcome> {
     match journal.state {
         AgentRuntimeTransitionStateV1::SourceRetained => Some(
-            TransitionDriveOutcome::SourceRetained(journal.retained_reason.clone()),
+            TransitionDriveOutcome::SourceRetained(RetainedReason::of(journal)),
         ),
         AgentRuntimeTransitionStateV1::SourceStopped if journal.is_dormant() => {
             Some(TransitionDriveOutcome::Deferred)

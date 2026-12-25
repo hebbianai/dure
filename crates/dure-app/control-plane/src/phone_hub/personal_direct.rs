@@ -139,6 +139,8 @@ pub(crate) struct KeptAt {
     /// It answers what the person wrote to the agent
     /// ([`Opened::say`](crate::team::Opened::say)).
     pub(crate) answers_the_person: bool,
+    /// A secret card opens here, but its phone alert takes no answer.
+    pub(crate) secret: bool,
 }
 
 impl KeptAt {
@@ -190,6 +192,7 @@ pub(crate) async fn keep_notice(state: &ServiceState, sender: &Sender, said: Sai
     let Some(client_id) = notice_client_id() else {
         return unavailable;
     };
+    let secret = said.held;
     let posted = opened
         .say(&home, agent, sender.name.clone(), said, client_id)
         .await;
@@ -199,6 +202,7 @@ pub(crate) async fn keep_notice(state: &ServiceState, sender: &Sender, said: Sai
             conversation,
             seq,
             answers_the_person,
+            secret,
         }),
         Ok(Decided::Refused(refusal)) => Keeping::NotKept("refused", Some(json!(refusal))),
         Ok(Decided::RefusedAtHome(refusal)) => Keeping::NotKept("refused", Some(json!(refusal))),

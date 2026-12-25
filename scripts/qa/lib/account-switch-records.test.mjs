@@ -20,7 +20,7 @@ const DEFAULT = { kind: "provider_default" };
 function transitionRow({
   operation, agent = "agent-secret-1", state = "committed", provider = "claude", from = "native_cli", to = from,
   fromLogin = account("acct-secret-a"), toLogin = account("acct-secret-b"), requestedAt = START + HOUR,
-  endedAt = requestedAt + 2_000, failure, supersededBy, predecessor, retainedReason,
+  endedAt = requestedAt + 2_000, failure, supersededBy, predecessor, retainedReason, retainedLogin,
 }) {
   const record = {
     schemaVersion: 1, state, journalRevision: 3, createdAtMs: requestedAt, updatedAtMs: endedAt,
@@ -32,6 +32,7 @@ function transitionRow({
     ...(supersededBy ? { supersededByOperationId: supersededBy } : {}),
     ...(predecessor ? { predecessorOperationId: predecessor } : {}),
     ...(retainedReason === undefined ? {} : { retainedReason }),
+    ...(retainedLogin === undefined ? {} : { retainedLogin }),
   };
   return {
     operation_id: operation, agent_id: agent, state, record_json: JSON.stringify(record),
@@ -67,6 +68,12 @@ describe("the account-switch records report", () => {
     // Since store version 94 the record keeps why the source was kept (#2662).
     expect(reason({ operation: "c2", state: "source_retained", retainedReason: "agent_working" })).toBe("agent_working");
     expect(reason({ operation: "c3", state: "source_retained", retainedReason: "said: `rm` /x" })).toBe("unreadable");
+    // Since store version 95 it names the login the reason is about, when not the source's own.
+    const target = { state: "source_retained", retainedReason: "codex_app_server_credential_unavailable" };
+    expect(reason({ operation: "c4", ...target, retainedLogin: "target" }))
+      .toBe("codex_app_server_credential_unavailable (the target login's)");
+    expect(reason({ operation: "c5", ...target, retainedLogin: "said: `rm` /x" }))
+      .toBe("codex_app_server_credential_unavailable (the unreadable login's)");
     expect(reason({ operation: "d", state: "source_stopped" })).toBe("still source_stopped");
     expect(reason({ operation: "e", state: "repair_required", failure: { kind: "launch_failed", providerCode: "said: `rm` /x" } }))
       .toBe("launch_failed (unreadable)");

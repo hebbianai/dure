@@ -15,7 +15,6 @@ const READY: Rules = {
 	sessionReady: true,
 	sessionSending: false,
 	unconfirmedSend: false,
-	providerExited: false,
 	hasContent: true,
 };
 
@@ -29,6 +28,7 @@ const composer = (rules: Partial<Rules> = {}, more: Partial<QuickChatComposer> =
 	said: true,
 	updatingData: false,
 	exitedSendReturning: false,
+	exitedSendRefused: false,
 	...more,
 });
 
@@ -136,23 +136,20 @@ describe("what a Chat agent's composer says to the quick message box", () => {
 		).toBe(t("agents.chat.error.providerFailed"));
 	});
 
-	it("turns Send off once the provider exited, in the composer's words, with the way to Dure", () => {
-		const exited = { held: "", sending: false, inDure: t("agents.chat.providerExited") };
-		expect(quickChatSays(composer({ providerExited: true }))).toEqual(exited);
-		// A send the exit left unconfirmed is due back in the draft, then on
-		// its way there: neither is said as a send, nor as one to retry.
+	it("leaves Send on once the backend refused to start an ended Chat, in the composer's words, with the way to Dure", () => {
+		const refused = { sending: false, inDure: t("agents.chat.providerExited") };
+		expect(quickChatSays(composer({}, { exitedSendRefused: true }))).toEqual(refused);
+		// What waits says nothing over it.
+		expect(quickChatSays(composer({}, { exitedSendRefused: true, waitsFor: "Read file" }))).toEqual(refused);
+	});
+
+	it("holds Send with no line while a send the exit left unconfirmed returns to the draft", () => {
+		// Neither said as a send, nor as one to retry.
+		const held = { held: "", sending: false };
+		expect(quickChatSays(composer({ unconfirmedSend: true }, { exitedSendReturning: true }))).toEqual(held);
 		expect(
-			quickChatSays(composer({ providerExited: true, unconfirmedSend: true }, { exitedSendReturning: true })),
-		).toEqual(exited);
-		expect(
-			quickChatSays(
-				composer({ providerExited: true, unconfirmedSend: true, sessionSending: true }, { exitedSendReturning: true }),
-			),
-		).toEqual(exited);
-		// What waits or is typed says nothing over it.
-		expect(
-			quickChatSays(composer({ providerExited: true }, { waitsFor: "Read file", command: { named: "/clear", words: "/clear" } })),
-		).toEqual(exited);
+			quickChatSays(composer({ unconfirmedSend: true, sessionSending: true }, { exitedSendReturning: true })),
+		).toEqual(held);
 	});
 
 	it("turns Send off for one of Dure's own commands, names it, and shows the way to the agent's pane in Dure, which alone runs it", () => {
@@ -168,7 +165,7 @@ describe("what a Chat agent's composer says to the quick message box", () => {
 		}
 		// Every other way to Dure leads to the agent's row in Work.
 		expect(quickChatSays(composer({}, { waitsFor: "Read file" }))).not.toHaveProperty("inDurePane");
-		expect(quickChatSays(composer({ providerExited: true }))).not.toHaveProperty("inDurePane");
+		expect(quickChatSays(composer({}, { exitedSendRefused: true }))).not.toHaveProperty("inDurePane");
 		// Over what the agent waits for: it is what the person is doing now.
 		const clear = { named: "/clear", words: "/clear" };
 		expect(quickChatSays(composer({}, { command: clear, waitsFor: "Read file" })).inDure).toBe(
@@ -179,7 +176,7 @@ describe("what a Chat agent's composer says to the quick message box", () => {
 			held: t("agents.nativeChat.reason.sending"),
 			sending: true,
 		});
-		for (const rule of [{ providerExited: true }, { sessionReady: false }, { switching: true }, { draftMoving: true }]) {
+		for (const rule of [{ sessionReady: false }, { switching: true }, { draftMoving: true }]) {
 			expect(quickChatSays(composer(rule, { command: clear }))).not.toHaveProperty("heldForWords");
 		}
 	});
@@ -191,7 +188,7 @@ describe("what a Chat agent's composer says to the quick message box", () => {
 		expect(quickChatSays(composer({ hasContent: false }, { editsWorkMessage: true }))).toEqual(editing);
 		// What the agent waits on comes first, and a rule that closes Send.
 		expect(quickChatSays(composer({}, { editsWorkMessage: true, waitsFor: "Read file" })).inDure).toBe("Read file");
-		expect(quickChatSays(composer({ providerExited: true }, { editsWorkMessage: true })).inDure).toBe(
+		expect(quickChatSays(composer({}, { exitedSendRefused: true, editsWorkMessage: true })).inDure).toBe(
 			t("agents.chat.providerExited"),
 		);
 		expect(quickChatSays(composer({ switching: true }, { editsWorkMessage: true }))).not.toHaveProperty("inDure");

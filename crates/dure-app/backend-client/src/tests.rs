@@ -70,6 +70,55 @@ fn backend_capability_contract_accepts_current_identity_and_bounded_growth() {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn an_isolated_request_requires_a_verified_backend_before_the_first_byte() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let socket = root.path().join("backend.sock");
+    write_catalog(root.path(), local_profile(&socket));
+    let config = RuntimeConfig::default();
+    let selected = selected_profile(root.path(), &config, Some("local")).unwrap();
+    let listener = tokio::net::UnixListener::bind(socket).unwrap();
+    let selected = &selected;
+    let exchange = |program: peer::BackendProgram| async move {
+        exchange_alone(
+            &program,
+            selected,
+            b"\n",
+            Instant::now() + Duration::from_secs(2),
+        )
+        .await
+    };
+    let receive = move |listener: tokio::net::UnixListener| {
+        tokio::spawn(async move {
+            let (mut peer, _) = listener.accept().await.unwrap();
+            let mut byte = [0];
+            let count = peer.read(&mut byte).await.unwrap();
+            if count > 0 {
+                peer.write_all(b"\n").await.unwrap();
+            }
+            (listener, count)
+        })
+    };
+    #[cfg(target_os = "linux")]
+    let program =
+        peer::BackendProgram::installed(root.path().join("backend-profiles.json")).unwrap();
+    #[cfg(target_os = "macos")]
+    let program = peer::BackendProgram::Release;
+    let read = receive(listener);
+    let result = exchange(program).await;
+    let (listener, count) = read.await.unwrap();
+    assert_eq!(count, 0);
+    assert_eq!(result.unwrap_err().code, "backend_transport_peer_untrusted");
+
+    let read = receive(listener);
+    let result = exchange(peer::BackendProgram::this_build().unwrap()).await;
+    let (_, count) = read.await.unwrap();
+    assert_eq!(count, 1);
+    assert!(result.is_ok());
+}
+
 #[tokio::test]
 async fn local_backend_connection_requires_the_current_effective_uid() {
     let (stream, _peer) = UnixStream::pair().unwrap();

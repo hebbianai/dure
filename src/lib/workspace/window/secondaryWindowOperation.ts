@@ -58,16 +58,18 @@ export function lookupSecondaryWindow<T>(
 	);
 }
 
-async function pollForWindow<T>(
+/** Looks for a window by its stable label until it is there or the time is up. */
+export async function pollForWindow<T>(
 	find: () => Promise<T | null>,
 	timeoutMs: number,
+	everyMs = 50,
 ): Promise<T | null> {
 	const deadline = Date.now() + timeoutMs;
 	while (Date.now() < deadline) {
 		const remainingMs = Math.max(1, deadline - Date.now());
 		const found = await lookupSecondaryWindow(find, remainingMs);
 		if (found) return found;
-		const delayMs = Math.min(50, Math.max(0, deadline - Date.now()));
+		const delayMs = Math.min(everyMs, Math.max(0, deadline - Date.now()));
 		if (delayMs > 0) {
 			await new Promise((resolve) => setTimeout(resolve, delayMs));
 		}

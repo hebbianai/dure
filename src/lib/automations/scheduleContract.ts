@@ -32,7 +32,20 @@ interface ScheduleTemplate {
 	interactionPreference?: "native_cli";
 }
 
-export interface AutomationSchedule {
+/** The prompt a schedule sends to an agent that exists (#3508). */
+interface ScheduleAgentPrompt {
+	agentId: string;
+	prompt: string;
+}
+
+/** What a schedule does when it is due: it starts an agent from a template,
+ * or sends a prompt to one that exists. It has exactly one, as its backend
+ * keeps it. */
+type ScheduleTarget =
+	| { runTemplate: ScheduleTemplate; agentPrompt?: undefined }
+	| { agentPrompt: ScheduleAgentPrompt; runTemplate?: undefined };
+
+interface ScheduleFacts {
 	schemaVersion: 1;
 	scheduleId: string;
 	revision: number;
@@ -40,15 +53,23 @@ export interface AutomationSchedule {
 	enabled: boolean;
 	expression: string;
 	timezone: string;
-	runTemplate: ScheduleTemplate;
 	createdAtMs: number;
 	updatedAtMs: number;
 	deletedAtMs?: number;
 }
 
+export type AutomationSchedule = ScheduleFacts & ScheduleTarget;
+
 export type ScheduleDraft = Pick<
-	AutomationSchedule,
-	"name" | "enabled" | "expression" | "timezone" | "runTemplate"
+	ScheduleFacts,
+	"name" | "enabled" | "expression" | "timezone"
+> &
+	ScheduleTarget;
+
+/** The draft of a schedule that sends its prompt to an agent that exists. */
+export type AgentPromptDraft = Extract<
+	ScheduleDraft,
+	{ agentPrompt: ScheduleAgentPrompt }
 >;
 
 export interface ScheduleOccurrence {
@@ -68,6 +89,10 @@ export interface ScheduleOccurrence {
 		completed: boolean;
 		blockedBy?: string;
 	};
+	/** The agent a prompt was for, where the schedule sends one to an agent
+	 * that exists. Such a run starts no agent: `operationId` is the prompt's
+	 * own, and it has no report. */
+	agentId?: string;
 	operationId?: string;
 	errorCode?: string;
 	createdAtMs: number;
@@ -92,22 +117,11 @@ function integer(value: unknown, minimum = 0): value is number {
 	);
 }
 
-export function parseSchedule(value: unknown): AutomationSchedule {
-	const record = asRecord(value);
-	const template = asRecord(record?.runTemplate);
+function validTemplate(value: unknown): boolean {
+	const template = asRecord(value);
 	const worktree =
 		template?.worktree === undefined ? undefined : asRecord(template.worktree);
-	if (
-		record?.schemaVersion !== 1 ||
-		!text(record.scheduleId) ||
-		!integer(record.revision, 1) ||
-		!text(record.name) ||
-		typeof record.enabled !== "boolean" ||
-		!text(record.expression) ||
-		!text(record.timezone) ||
-		!integer(record.createdAtMs) ||
-		!integer(record.updatedAtMs) ||
-		(record.deletedAtMs !== undefined && !integer(record.deletedAtMs)) ||
+	return !(
 		!template ||
 		!text(template.projectId) ||
 		!text(template.providerId) ||
@@ -139,6 +153,30 @@ export function parseSchedule(value: unknown): AutomationSchedule {
 							worktree.baseCommitSha,
 						)))
 			))
+	);
+}
+
+function validAgentPrompt(value: unknown): boolean {
+	const sent = asRecord(value);
+	return !!sent && text(sent.agentId) && text(sent.prompt);
+}
+
+export function parseSchedule(value: unknown): AutomationSchedule {
+	const record = asRecord(value);
+	if (
+		record?.schemaVersion !== 1 ||
+		!text(record.scheduleId) ||
+		!integer(record.revision, 1) ||
+		!text(record.name) ||
+		typeof record.enabled !== "boolean" ||
+		!text(record.expression) ||
+		!text(record.timezone) ||
+		!integer(record.createdAtMs) ||
+		!integer(record.updatedAtMs) ||
+		(record.deletedAtMs !== undefined && !integer(record.deletedAtMs)) ||
+		!(record.agentPrompt === undefined
+			? validTemplate(record.runTemplate)
+			: record.runTemplate === undefined && validAgentPrompt(record.agentPrompt))
 	)
 		scheduleContractError();
 	// Preserve optional execution identity and worktree fields on every edit.
@@ -163,6 +201,7 @@ export function parseOccurrence(value: unknown): ScheduleOccurrence {
 			(trigger.kind === "scheduled" && integer(trigger.scheduledForMs))
 		) ||
 		!["pending", "started", "failed"].includes(String(record.launchState)) ||
+		(record.agentId !== undefined && !text(record.agentId)) ||
 		(record.operationId !== undefined && !text(record.operationId)) ||
 		(record.errorCode !== undefined && !text(record.errorCode)) ||
 		(record.launchState === "started" &&
@@ -192,12 +231,63 @@ const START_FAILURES: Record<string, string> = {
 	[SKIPPED_FOR_FOLDER]: "automations.folderSkipped",
 };
 
-/** Whether the run's status already says in words why it didn't start. */
-export function saysWhyNotStarted({ launchState, errorCode }: ScheduleOccurrence): boolean {
-	return launchState === "failed" && errorCode !== undefined && errorCode in START_FAILURES;
+/** The agent a prompt was for was ended or removed. The run that says so, or
+ * [`AGENT_NOT_FOUND`], turned its schedule off. */
+export const AGENT_ENDED = "schedule_agent_ended";
+/** The backend has no agent to send the prompt to. */
+export const AGENT_NOT_FOUND = "schedule_agent_not_found";
+
+/** Why a prompt for an agent that exists was not sent. */
+const PROMPT_NOT_SENT: Record<string, string> = {
+	schedule_prompt_merged: "automations.agentPrompt.merged",
+	schedule_prompt_withdrawn: "automations.agentPrompt.withdrawn",
+	schedule_prompt_outdated: "automations.agentPrompt.outdated",
+	[AGENT_ENDED]: "automations.agentPrompt.agentEnded",
+	[AGENT_NOT_FOUND]: "automations.agentPrompt.agentNotFound",
+};
+
+/** Why such a prompt waits, as its agent stands now. */
+const PROMPT_WAITS: Record<string, string> = {
+	providerWorking: "automations.agentPrompt.waits.working",
+	inputRequired: "automations.agentPrompt.waits.question",
+	approvalRequired: "automations.agentPrompt.waits.approval",
+	signedOut: "automations.agentPrompt.waits.signedOut",
+	providerError: "automations.agentPrompt.waits.stopped",
+	turnFailed: "automations.agentPrompt.waits.stopped",
+	asleep: "automations.agentPrompt.waits.asleep",
+	providerStarting: "automations.agentPrompt.waits.starting",
+	exitedWithoutReport: "automations.agentPrompt.waits.sessionEnded",
+};
+
+/** Where a prompt for an agent that exists stands: it starts no agent. */
+function promptStatus({ launchState, errorCode, runtime }: ScheduleOccurrence): string {
+	if (launchState === "started") return t("automations.agentPrompt.sent");
+	if (launchState === "failed")
+		return t(PROMPT_NOT_SENT[errorCode ?? ""] ?? "automations.agentPrompt.notSent");
+	return t(PROMPT_WAITS[scheduleRuntimeStatus(runtime) ?? ""] ?? "automations.agentPrompt.waiting");
+}
+
+/** Whether the run's status already says in words why it didn't start, or
+ * why its prompt was not sent. */
+export function saysWhyNotStarted({ launchState, errorCode, agentId }: ScheduleOccurrence): boolean {
+	const said = agentId === undefined ? START_FAILURES : PROMPT_NOT_SENT;
+	return launchState === "failed" && errorCode !== undefined && errorCode in said;
+}
+
+/** What a run that has no report shows in its place. One that failed says
+ * why in its status. */
+export function withoutReport({ launchState, agentId }: ScheduleOccurrence): string | undefined {
+	if (launchState === "failed") return undefined;
+	if (agentId === undefined) return t("automations.noReport");
+	return t(
+		launchState === "started"
+			? "automations.agentPrompt.answersThere"
+			: "automations.agentPrompt.waitsHelp",
+	);
 }
 
 export function occurrenceStatus(occurrence: ScheduleOccurrence): string {
+	if (occurrence.agentId !== undefined) return promptStatus(occurrence);
 	if (occurrence.run?.completed) return t("automations.reportReceived");
 	if (occurrence.run?.blockedBy) return t("automations.awaitingDecision");
 	if (occurrence.launchState === "failed")
@@ -222,35 +312,48 @@ export function foldSkippedRuns(runs: readonly ScheduleOccurrence[]): ScheduleOc
 	return lines;
 }
 
+/** What a refused change says in words. */
+const REFUSALS: ReadonlyMap<string, string> = new Map([
+	["schedule_revision_conflict", "automations.conflict"],
+	// Saved as on, by a resume or an edit, while its agent can't take a prompt.
+	[AGENT_ENDED, "automations.agentPrompt.notChanged"],
+	[AGENT_NOT_FOUND, "automations.agentPrompt.notChanged"],
+]);
+
 export function scheduleErrorMessage(error: unknown): string {
-	if (
-		error instanceof DureBackendRequestError &&
-		error.code === "schedule_revision_conflict"
-	)
-		return t("automations.conflict");
+	const refusal =
+		error instanceof DureBackendRequestError
+			? REFUSALS.get(error.code)
+			: undefined;
+	if (refusal) return t(refusal);
 	return error instanceof Error
 		? error.message
 		: t("automations.requestFailed");
 }
 
 export function scheduleDraft(schedule: AutomationSchedule): ScheduleDraft {
-	const { name, enabled, expression, timezone, runTemplate } = schedule;
+	const { name, enabled, expression, timezone, runTemplate, agentPrompt } =
+		schedule;
 	return {
 		name,
 		enabled,
 		expression,
 		timezone,
-		runTemplate: structuredClone(runTemplate),
+		...(agentPrompt
+			? { agentPrompt: { ...agentPrompt } }
+			: { runTemplate: structuredClone(runTemplate) }),
 	};
 }
 
 /** Record the app's Default agent pane choice on a schedule as it is saved,
  * so its runs start where the user's new agents do. Chat is the backend
- * default, so only Terminal is recorded; saving under Chat clears it. */
+ * default, so only Terminal is recorded; saving under Chat clears it. A
+ * schedule that sends to an agent that exists starts none. */
 export function withScheduleInteractionPreference<Draft extends ScheduleDraft>(
 	draft: Draft,
 	preference: "native_cli" | undefined,
 ): Draft {
+	if (!draft.runTemplate) return draft;
 	const { interactionPreference: _recorded, ...runTemplate } =
 		draft.runTemplate;
 	return {
@@ -268,16 +371,21 @@ export function isScheduleDraftValid(draft: ScheduleDraft): boolean {
 		draft.name.trim() &&
 		draft.expression.trim() &&
 		draft.timezone.trim() &&
-		template.projectId &&
-		template.prompt.trim() &&
-		(template.model === undefined ||
-			isProviderModelSelection(template.model)) &&
-		(template.effort === undefined ||
-			isProviderEffortSelection(template.effort))
+		(template
+			? template.projectId &&
+				template.prompt.trim() &&
+				(template.model === undefined ||
+					isProviderModelSelection(template.model)) &&
+				(template.effort === undefined ||
+					isProviderEffortSelection(template.effort))
+			: draft.agentPrompt.prompt.trim())
 	);
 }
 
-export function newScheduleDraft(): ScheduleDraft {
+export function newScheduleDraft(): Extract<
+	ScheduleDraft,
+	{ runTemplate: ScheduleTemplate }
+> {
 	return {
 		name: "",
 		enabled: false,

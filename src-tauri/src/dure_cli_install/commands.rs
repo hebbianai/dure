@@ -54,6 +54,11 @@ pub(crate) fn resolve_control_plane_companion(
     }
     #[cfg(not(target_os = "macos"))]
     let _ = resource_dir;
+    installed_companion(channel, home)
+}
+
+#[cfg(unix)]
+pub(crate) fn installed_companion(channel: &str, home: &Path) -> Result<PathBuf, String> {
     let payload = resolve_channel_dure_payload(channel, home)?
         .ok_or_else(|| "managed provider runtime is not installed".to_string())?;
     let directory = payload
