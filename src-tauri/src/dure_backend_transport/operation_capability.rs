@@ -39,6 +39,11 @@ fn enabled_in_build(capability: &str) -> bool {
 /// In order: the first that applies wins.
 const BODY_CAPABILITIES: &[BodyCapability] = &[
     BodyCapability {
+        operations: &["team.personal_secret"],
+        applies: |body| body.pointer("/held/seq").is_some(),
+        capability: "agent_secret.release_once.v1",
+    },
+    BodyCapability {
         operations: &["agent_spawn.cloud_environments"],
         applies: |body| body.get("place").is_some(),
         capability: CLOUD_ENVIRONMENTS,
@@ -306,15 +311,21 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
         .screens
         .values()
         .map(String::as_str)
-        .chain(BODY_CAPABILITIES.iter().map(|variant| variant.capability))
+        .chain(
+            BODY_CAPABILITIES
+                .iter()
+                .filter(|variant| {
+                    variant
+                        .operations
+                        .iter()
+                        .any(|name| OPERATIONS.screens.contains_key(*name))
+                })
+                .map(|variant| variant.capability),
+        )
         .filter(|capability| {
             !matches!(
                 *capability,
-                ONLY_HERE
-                    | CLOUD
-                    | CLOUD_ENVIRONMENTS
-                    | FOLDER_QUESTIONS
-                    | MOVE_AVAILABILITY
+                ONLY_HERE | CLOUD | FOLDER_QUESTIONS | MOVE_AVAILABILITY
             ) && enabled_in_build(capability)
         })
 }
@@ -360,6 +371,21 @@ pub(crate) fn operation_capability(operation: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_the_single_card_read_requires_release_once() {
+        let operation = "team.personal_secret";
+        let mut body = serde_json::json!({"held": {"conversation": "dm"}});
+        assert_eq!(
+            super::operation_body_capability(operation, &body),
+            Some("team.personal_secret.v1")
+        );
+        body["held"]["seq"] = serde_json::json!(2);
+        assert_eq!(
+            super::operation_body_capability(operation, &body),
+            Some("agent_secret.release_once.v1")
+        );
+    }
+
     /// A backend that declares a conversation read's newer forms is asked for
     /// the newest it has; an older one keeps answering the form it has.
     #[test]
@@ -471,6 +497,7 @@ mod tests {
         let asked: std::collections::BTreeSet<&str> = super::requestable_capabilities().collect();
         for capability in [
             super::ONLY_HERE,
+            "agent_secret.release_once.v1",
             super::CLOUD,
             super::CLOUD_ENVIRONMENTS,
             super::REMOTE_CLOUD,

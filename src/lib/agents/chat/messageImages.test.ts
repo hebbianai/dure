@@ -191,6 +191,31 @@ describe("presentUserMessage", () => {
 		]);
 	});
 
+	it("shows thumbnails and file names in the order attached, wherever the lines stand", () => {
+		// The pictures' lines come first; a conversation from before #3634 has
+		// every line in the order attached. The bubble shows both alike.
+		const paths = [
+			"/tmp/drop/0-build.log",
+			"/tmp/drop/1-a.png",
+			"/tmp/drop/2-trace.json",
+			"/tmp/drop/3-b.png",
+		];
+		const earlier = paths.map(
+			(path, index) => `Read the attached image ${index + 1} before starting: ${path}`,
+		);
+		for (const markdown of [
+			buildPromptWithAttachments("look", paths),
+			["look", "", ...earlier].join("\n"),
+		]) {
+			const message = presentUserMessage(markdown);
+			expect(message.images.map((image) => image.fileName)).toEqual(["1-a.png", "3-b.png"]);
+			expect(message.files.map((file) => file.fileName)).toEqual([
+				"0-build.log",
+				"2-trace.json",
+			]);
+		}
+	});
+
 	it("counts the images a message sent to a Host instead of reading them here, and keeps its pasted ones and other files", () => {
 		const markdown = buildPromptWithAttachments("compare these", [
 			"/tmp/dure-drop.a1/before.png",

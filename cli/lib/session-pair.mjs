@@ -64,7 +64,7 @@ export async function wholeSessionPair({ sessionId, workspaceId, alone = false, 
 // `alone` marks a command that takes a Session without its workspace.
 // Transcript selects an Agent, so its Agent selection takes the beginning of
 // a workspace there, among the Agents' workspaces rather than the live ones.
-const SESSION_WORDS = { read: { at: 0, alone: true }, attach: { at: 0 }, inspect: { at: 0, alone: true } };
+const SESSION_WORDS = { read: { at: 0, alone: true }, attach: { at: 0 } };
 
 function sessionWord(cmd, rest) {
   if (cmd === "sessions") return rest[0] === "show" ? { at: 1, alone: true } : null;

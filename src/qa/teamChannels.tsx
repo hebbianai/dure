@@ -185,6 +185,7 @@ function fixtureSecrets(settle: (conversation: ConversationKey, seq: number, val
 		held.set(at(conversation, 11), { seq: 11, givenAtMs: now - 2 * 60_000, untilMs: now + hour - 2 * 60_000, state: "held" });
 	};
 	return {
+		release: "once",
 		give: async (conversation, seq) => {
 			seed(conversation);
 			if (held.has(at(conversation, seq))) return { taken: false, notice: { reason: "given_already" } };
