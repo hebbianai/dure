@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+	act,
 	cleanup,
 	fireEvent,
 	render,
@@ -96,34 +97,35 @@ describe("a move that can't work whatever its destination (#3893)", () => {
 		screen.getByRole("button", {
 			name: t("agents.projectMove.title"),
 		}) as HTMLButtonElement;
-	const reach = () =>
-		fireEvent.pointerEnter(entry().parentElement as HTMLElement);
+	const refused = () => entry().getAttribute("aria-disabled") === "true";
 
-	it("asks as the pointer reaches the entry, then disables it with the reason", async () => {
+	it("asks as the pointer reaches the entry, then says why and opens nothing", async () => {
 		const readRefusal = vi.fn().mockResolvedValue(VERSION);
 		render(<AgentProjectMove port={port} readRefusal={readRefusal} />);
 		expect(readRefusal).not.toHaveBeenCalled();
-		reach();
-		await waitFor(() => expect(entry().disabled).toBe(true));
-		// The disabled button gets no pointer events: what is around it says why.
-		fireEvent.pointerMove(entry().parentElement as HTMLElement);
+		fireEvent.pointerEnter(entry());
+		await waitFor(() => expect(refused()).toBe(true));
+		fireEvent.pointerMove(entry());
 		expect((await screen.findByRole("tooltip")).textContent).toBe(
 			t("agents.projectMove.versionRequired"),
 		);
 		fireEvent.click(entry());
 		expect(f.prepare).not.toHaveBeenCalled();
+		expect(screen.queryByRole("dialog")).toBeNull();
 	});
 
-	it("offers the move again once the backend gives no reason", async () => {
+	it("keeps the keyboard's focus, and offers the move again once the backend gives no reason", async () => {
 		const readRefusal = vi
 			.fn()
 			.mockResolvedValueOnce(VERSION)
 			.mockResolvedValue(null);
 		render(<AgentProjectMove port={port} readRefusal={readRefusal} />);
-		reach();
-		await waitFor(() => expect(entry().disabled).toBe(true));
-		reach();
-		await waitFor(() => expect(entry().disabled).toBe(false));
+		act(() => entry().focus());
+		await waitFor(() => expect(refused()).toBe(true));
+		expect(document.activeElement).toBe(entry());
+		act(() => entry().blur());
+		act(() => entry().focus());
+		await waitFor(() => expect(refused()).toBe(false));
 	});
 
 	it("keeps the caller's own reason and doesn't ask while it is disabled", () => {
@@ -136,7 +138,7 @@ describe("a move that can't work whatever its destination (#3893)", () => {
 				readRefusal={readRefusal}
 			/>,
 		);
-		reach();
+		fireEvent.pointerEnter(entry());
 		expect(readRefusal).not.toHaveBeenCalled();
 		expect(entry().title).toBe("source pane missing");
 	});

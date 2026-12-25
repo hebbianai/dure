@@ -775,6 +775,8 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.repair": "元のフォルダーで再開",
 	"agents.projectMove.versionRequired":
 		"このエージェントが動作している環境の Claude Code では、まだ Terminal の会話を移動できません。Chat に切り替えてから移動してください。",
+	"agents.projectMove.versionUnchecked":
+		"このエージェントが動作している環境の Claude Code のバージョンを確認できなかったため、何も移動していません。しばらくしてからもう一度お試しください。",
 	"agents.projectMove.alreadyThere":
 		"この会話はすでにそのプロジェクトにあるため、何も移動されていません。",
 	"agents.projectMove.projectNotRegistered":

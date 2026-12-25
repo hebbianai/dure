@@ -31,6 +31,8 @@ const CANNOT_MOVE = {
     "or moved. Start a new agent there instead.",
   version_unsupported: () => "The Claude Code where this agent runs can't move a Terminal conversation yet, so " +
     "nothing was stopped or moved. Switch it to Chat in the app, then move it.",
+  version_unchecked: () => "Dure couldn't check the Claude Code version where this agent runs, so nothing was " +
+    "stopped or moved. Try again in a moment.",
   source_changing: ({ agentId }) => "The agent's session is changing, stopping, waiting to be resumed, or " +
     "being removed, so nothing was stopped or moved. See where it stands with dure runs show " +
     `${agentId}, then preview the move again.`,

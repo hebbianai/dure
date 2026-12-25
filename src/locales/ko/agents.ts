@@ -774,6 +774,8 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.repair": "기존 폴더에서 재개",
 	"agents.projectMove.versionRequired":
 		"이 에이전트가 실행되는 곳의 Claude Code로는 아직 Terminal 대화를 옮길 수 없습니다. Chat으로 전환한 뒤 옮기세요.",
+	"agents.projectMove.versionUnchecked":
+		"이 에이전트가 실행되는 곳의 Claude Code 버전을 확인하지 못해 아무것도 옮기지 않았습니다. 잠시 후 다시 시도하세요.",
 	"agents.projectMove.alreadyThere":
 		"이 대화는 이미 그 프로젝트에 있어서 아무것도 이동되지 않았습니다.",
 	"agents.projectMove.projectNotRegistered":

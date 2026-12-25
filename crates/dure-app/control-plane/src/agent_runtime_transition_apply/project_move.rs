@@ -41,10 +41,13 @@ pub(crate) async fn availability(
     if body.schema_version != 1 {
         return Err("agent_project_move_request_invalid".into());
     }
+    // A restart holds the Agent before it records anything.
+    let changing = state.agent_operations.in_use(&body.agent_id);
     let observed = crate::agent_runtime_projection::read_from(&state.store, &body.agent_id).await?;
     let refusal = match observed.into_explicit_successor_source() {
         Ok(source)
-            if source.selection.interaction_profile == AgentInteractionProfileV1::NativeCli =>
+            if !changing
+                && source.selection.interaction_profile == AgentInteractionProfileV1::NativeCli =>
         {
             match native_version_range(state, &source.selection.provider_id)? {
                 Some(range) => range.recent_refusal().await,

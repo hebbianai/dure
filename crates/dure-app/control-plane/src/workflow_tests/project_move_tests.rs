@@ -815,6 +815,7 @@ async fn a_claude_terminal_says_before_a_preview_that_its_version_cannot_move() 
         ),
         ("sleep 10", Value::Null),
         ("exit 1", Value::Null),
+        ("echo unknown", Value::Null),
     ] {
         let (root, _destination, state, launcher) = setup_provider(Vec::new(), "claude").await;
         write_fixture_executable(
@@ -824,6 +825,17 @@ async fn a_claude_terminal_says_before_a_preview_that_its_version_cannot_move() 
         assert_eq!(availability(&state).await, refusal, "{script}");
         assert!(launcher.requests().is_empty());
     }
+    let (root, _destination, state, _) = setup_provider(Vec::new(), "claude").await;
+    write_fixture_executable(
+        root.path().join("codex-fixture"),
+        "#!/bin/sh\nprintf '2.1.285 (Claude Code)\\n'\n",
+    );
+    let changing = state
+        .agent_operations
+        .acquire(&AgentIdV1::new("coordinator-1").unwrap())
+        .await;
+    assert_eq!(availability(&state).await, Value::Null, "it is changing");
+    drop(changing);
     let (root, _destination, state, _) = setup_provider(Vec::new(), "codex").await;
     write_fixture_executable(root.path().join("codex-fixture"), "#!/bin/sh\nexit 1\n");
     assert_eq!(

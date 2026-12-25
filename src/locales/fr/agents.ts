@@ -774,6 +774,8 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.repair": "Reprendre dans le dossier initial",
 	"agents.projectMove.versionRequired":
 		"Le Claude Code de la machine où tourne cet agent ne peut pas encore déplacer une conversation Terminal. Passez-la en Chat, puis déplacez-la.",
+	"agents.projectMove.versionUnchecked":
+		"Dure n'a pas pu vérifier la version de Claude Code sur la machine où tourne cet agent ; rien n'a donc été déplacé. Réessayez dans un instant.",
 	"agents.projectMove.alreadyThere":
 		"Cette conversation est déjà dans ce projet, donc rien n’a été déplacé.",
 	"agents.projectMove.projectNotRegistered":

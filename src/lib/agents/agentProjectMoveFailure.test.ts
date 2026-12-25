@@ -244,7 +244,7 @@ describe("agentProjectMoveFailure", () => {
 			false,
 		],
 		agent_project_move_provider_version_unavailable: [
-			"agents.projectMove.versionRequired",
+			"agents.projectMove.versionUnchecked",
 			false,
 		],
 		agent_project_move_source_unavailable: [

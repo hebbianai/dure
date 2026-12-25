@@ -11,11 +11,6 @@ import {
 } from "@/components/ui/dialog";
 import { ErrorText } from "@/components/ui/error-text";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
-import {
-	Tooltip,
-	TooltipContent,
-	TooltipTrigger,
-} from "@/components/ui/tooltip";
 import { agentProjectMoveFailure } from "@/lib/agents/agentProjectMoveFailure";
 import type {
 	AgentProjectMovePort,
@@ -55,7 +50,6 @@ export function AgentProjectMove({
 	}>();
 	const [attempted, setAttempted] = useState(false);
 	const [repairAvailable, setRepairAvailable] = useState(false);
-	const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
 	const [refused, setRefused] = useState<string>();
 	const asked = useRef(0);
 	const askRefusal = async () => {
@@ -117,44 +111,36 @@ export function AgentProjectMove({
 			onBusyChange?.(false);
 		}
 	};
-	const reason = disabled ? disabledTitle : attempted ? undefined : refused;
+	const reason = attempted ? undefined : refused;
 	return (
 		<>
-			{/* A disabled button gets no pointer events, so the reason's tooltip
-			    and the next ask belong to the element around it. */}
-			<Tooltip>
-				<TooltipTrigger asChild ref={setTrigger}>
-					<span
-						className="inline-flex"
-						onPointerEnter={() => void askRefusal()}
-						onFocus={() => void askRefusal()}
-					>
-						<Button
-							variant="ghost"
-							size="icon-xs"
-							title={reason ?? t("agents.projectMove.title")}
-							aria-label={t("agents.projectMove.title")}
-							disabled={disabled || busy || reason !== undefined}
-							onClick={() => {
-								setOpen(true);
-								if (!attempted) {
-									setPlan(undefined);
-									setPrepared(undefined);
-									setProjectId("");
-									void run(prepare);
-								}
-							}}
-						>
-							<FolderInput className="size-3.5" />
-						</Button>
-					</span>
-				</TooltipTrigger>
-				{reason && (
-					<TooltipContent container={trigger?.ownerDocument.body}>
-						{reason}
-					</TooltipContent>
-				)}
-			</Tooltip>
+			{/* A refused entry stays focusable, so the keyboard reaches its
+			    reason too and asks again. */}
+			<Button
+				variant="ghost"
+				size="icon-xs"
+				className="aria-disabled:opacity-50 aria-disabled:hover:bg-transparent"
+				title={
+					(disabled ? disabledTitle : reason) ?? t("agents.projectMove.title")
+				}
+				aria-label={t("agents.projectMove.title")}
+				aria-disabled={reason ? true : undefined}
+				disabled={disabled || busy}
+				onPointerEnter={() => void askRefusal()}
+				onFocus={() => void askRefusal()}
+				onClick={() => {
+					if (reason) return;
+					setOpen(true);
+					if (!attempted) {
+						setPlan(undefined);
+						setPrepared(undefined);
+						setProjectId("");
+						void run(prepare);
+					}
+				}}
+			>
+				<FolderInput className="size-3.5" />
+			</Button>
 			<Dialog
 				open={open}
 				onOpenChange={(value) => {

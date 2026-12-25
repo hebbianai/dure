@@ -15,6 +15,7 @@ const CANNOT_MOVE: Record<AgentProjectMoveRefusal, string> = {
 	history_unavailable: "agents.projectMove.historyUnavailable",
 	kind_unsupported: "agents.projectMove.kindUnsupported",
 	version_unsupported: "agents.projectMove.versionRequired",
+	version_unchecked: "agents.projectMove.versionUnchecked",
 	source_changing: "agents.projectMove.sourceChanging",
 };
 /** Trying again needs a fresh look at the source or the project list. Only

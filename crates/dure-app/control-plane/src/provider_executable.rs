@@ -230,31 +230,28 @@ impl ProviderVersionRange {
         if !output.status.success() {
             return Err(VERSION_UNAVAILABLE.into());
         }
-        if !version_in_range(&output.stdout, self.minimum, self.maximum_exclusive) {
-            return Err(VERSION_UNSUPPORTED.into());
+        match version_in_range(&output.stdout, self.minimum, self.maximum_exclusive) {
+            Some(true) => Ok(()),
+            Some(false) => Err(VERSION_UNSUPPORTED.into()),
+            None => Err(VERSION_UNAVAILABLE.into()),
         }
-        Ok(())
     }
 }
 
-fn version_in_range(output: &[u8], minimum: [u64; 3], maximum_exclusive: [u64; 3]) -> bool {
-    let Some(version) = std::str::from_utf8(output)
-        .ok()
-        .and_then(|output| output.split_whitespace().next())
-    else {
-        return false;
-    };
+/// Whether the version a program printed is in the range; none when it
+/// printed no exact version.
+fn version_in_range(output: &[u8], minimum: [u64; 3], maximum_exclusive: [u64; 3]) -> Option<bool> {
+    let version = std::str::from_utf8(output)
+        .ok()?
+        .split_whitespace()
+        .next()?;
     let parts = version
         .split('.')
         .map(str::parse::<u64>)
-        .collect::<Result<Vec<_>, _>>();
-    let Ok(parts) = parts else {
-        return false;
-    };
-    let Ok(version) = <[u64; 3]>::try_from(parts) else {
-        return false;
-    };
-    version >= minimum && version < maximum_exclusive
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    let version = <[u64; 3]>::try_from(parts).ok()?;
+    Some(version >= minimum && version < maximum_exclusive)
 }
 
 #[cfg(test)]
@@ -289,29 +286,25 @@ mod tests {
 
     #[test]
     fn project_move_version_requires_known_supported_cross_project_resume() {
-        for version in ["2.1.223 (Claude Code)", "2.1.284 (Claude Code)"] {
-            assert!(version_in_range(
-                version.as_bytes(),
-                [2, 1, 223],
-                [2, 1, 285]
-            ));
-        }
-        for version in [
-            "2.1.222 (Claude Code)",
-            "2.1.285 (Claude Code)",
-            "2.1.296 (Claude Code)",
-            "3.0.0",
-            "1.9.999",
-            "unknown",
-            "2.1",
-            "2.1.223-dev",
-            "999999999999999999999.0.0",
+        for (output, answer) in [
+            ("2.1.223 (Claude Code)", Some(true)),
+            ("2.1.284 (Claude Code)", Some(true)),
+            ("2.1.222 (Claude Code)", Some(false)),
+            ("2.1.285 (Claude Code)", Some(false)),
+            ("2.1.296 (Claude Code)", Some(false)),
+            ("3.0.0", Some(false)),
+            ("1.9.999", Some(false)),
+            ("", None),
+            ("unknown", None),
+            ("2.1", None),
+            ("2.1.223-dev", None),
+            ("999999999999999999999.0.0", None),
         ] {
-            assert!(!version_in_range(
-                version.as_bytes(),
-                [2, 1, 223],
-                [2, 1, 285]
-            ));
+            assert_eq!(
+                version_in_range(output.as_bytes(), [2, 1, 223], [2, 1, 285]),
+                answer,
+                "{output}"
+            );
         }
     }
 

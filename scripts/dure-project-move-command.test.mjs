@@ -232,8 +232,8 @@ describe("conversation project move command", () => {
       "nothing was stopped or moved. Start a new agent there instead.",
     agent_project_move_provider_version_unsupported: "The Claude Code where this agent runs can't move a Terminal " +
       "conversation yet, so nothing was stopped or moved. Switch it to Chat in the app, then move it.",
-    agent_project_move_provider_version_unavailable: "The Claude Code where this agent runs can't move a Terminal " +
-      "conversation yet, so nothing was stopped or moved. Switch it to Chat in the app, then move it.",
+    agent_project_move_provider_version_unavailable: "Dure couldn't check the Claude Code version where this " +
+      "agent runs, so nothing was stopped or moved. Try again in a moment.",
     agent_project_move_source_unavailable: "The agent's session is changing, stopping, waiting to be resumed, or " +
       "being removed, so nothing was stopped or moved. See where it stands with dure runs show agent-1, then " +
       "preview the move again.",
