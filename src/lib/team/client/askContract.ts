@@ -114,6 +114,7 @@ function readHeldSecret(value: unknown): TeamHeldSecret | undefined {
 		seq: doc.seq,
 		givenAtMs: doc.givenAtMs,
 		untilMs: doc.untilMs,
+		...(doc.state === "held" && text(doc.phoneName) && doc.phoneName.trim() ? { phoneName: doc.phoneName } : {}),
 		state: text(doc.state) && HELD_STATES.has(doc.state) ? (doc.state as TeamHeldSecret["state"]) : "unknown",
 		...(moment(doc.endedAtMs) ? { endedAtMs: doc.endedAtMs } : {}),
 	};

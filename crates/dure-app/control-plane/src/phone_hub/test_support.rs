@@ -35,6 +35,16 @@ pub(crate) async fn personal_phones(
     super::personal_phones::PersonalPhones::new(Arc::new(phones), workspace)
 }
 
+pub(crate) async fn phone_registry(
+    hub: &PhoneHubService,
+) -> Arc<dure_phone_hub::devices::DeviceRegistry> {
+    let hosting = hub.hosting.lock().await;
+    let identity = super::hosted(hosting.as_ref().expect("hosting"))
+        .ok()
+        .unwrap();
+    Arc::clone(&identity.registry)
+}
+
 /// Whether the hub offers them to its phones.
 pub(crate) fn offers_personal() -> bool {
     super::personal_phones::kept()
@@ -129,7 +139,11 @@ pub(crate) struct Phone(Value);
 
 impl Phone {
     pub(crate) async fn pair(hub: &PhoneHubService) -> Self {
-        let body = json!({ "schemaVersion": 1, "label": "phone" });
+        Self::pair_named(hub, "phone").await
+    }
+
+    pub(crate) async fn pair_named(hub: &PhoneHubService, label: &str) -> Self {
+        let body = json!({ "schemaVersion": 1, "label": label });
         Self(operation(hub, super::PAIR, body).await)
     }
 

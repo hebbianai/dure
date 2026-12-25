@@ -75,9 +75,12 @@ function sendFirstActions(calls: SecretCalls): Pick<TeamSecretActions, "offer" |
 				const answer = await calls.offer(conversationOf(key).conversation, seq);
 				const offer = record(record(answer)?.offer);
 				const cards = readHeldSecrets(answer);
-				if (offer?.source !== "computer" || !text(offer.label) || !cards) return undefined;
+				if (!offer || !text(offer.label) || !cards) return undefined;
+				const phoneName = offer.source === "phone" && text(offer.phoneName) && offer.phoneName.trim() ? offer.phoneName : undefined;
+				if (!phoneName && offer.source !== "computer") return undefined;
 				return {
 					label: offer.label,
+					...(phoneName ? { phoneName } : {}),
 					held: cards.find((card) => card.seq === seq) ?? "none",
 					...(text(offer.command) ? { command: offer.command } : {}),
 				};

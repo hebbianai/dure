@@ -897,6 +897,36 @@ async fn a_card_records_use_once_before_a_crash_and_forgets_it_on_delete() {
 }
 
 #[tokio::test]
+async fn a_phone_offer_in_step_seventeen_keeps_the_name_on_the_private_row() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, conversation) = harbor_saying(&directory, &["card"]).await;
+    let message = look(&store, move |facts| {
+        facts.message(&conversation, 1).unwrap()
+    })
+    .await
+    .unwrap();
+    store
+        .with(|org| {
+            let sample = r#"{"label":"Publishing","source":"phone","phoneName":"Pocket"}"#;
+            org.connection
+                .execute("UPDATE message SET secret_offer=?1 WHERE seq=1", [sample])
+                .unwrap();
+        })
+        .await;
+    store
+        .release_offer(message.id.clone(), NOW, "publish".into())
+        .await
+        .unwrap();
+    let copy = crashed(&directory);
+    store.close().await.unwrap();
+    let reopened = open(&copy, HARBOR).await.unwrap();
+    let record = reopened.secret_offer(message.id).await.unwrap().unwrap();
+    assert_eq!(record.source, "phone");
+    assert_eq!(record.phone_name.as_deref(), Some("Pocket"));
+    assert_eq!(record.command.as_deref(), Some("publish"));
+}
+
+#[tokio::test]
 async fn only_the_local_record_keeps_an_offer_and_its_single_release() {
     let directory = tempfile::tempdir().unwrap();
     let (store, conversation) = harbor_saying(&directory, &["card", "ordinary"]).await;

@@ -349,9 +349,18 @@ async fn continue_after_reset_only(state: &ServiceState, key: &str) {
 /// What the app's Codex usage check last recorded for account A: its
 /// five-hour window full until `resets_at_ms`, its weekly window not.
 pub(super) fn record_full_window(state: &ServiceState, resets_at_ms: i64) {
+    record_full_window_for(state, Some("account-a"), resets_at_ms);
+}
+
+/// The same reading for any login: the person's own without a credential.
+pub(in crate::workflow_tests) fn record_full_window_for(
+    state: &ServiceState,
+    credential_id: Option<&str>,
+    resets_at_ms: i64,
+) {
     let now_s = now_ms().unwrap() / 1000;
     let snapshots = serde_json::json!({"schemaVersion": 1, "snapshots": [{
-        "credentialId": "account-a", "capturedAt": now_s - 5, "attemptedAt": now_s - 5,
+        "credentialId": credential_id, "capturedAt": now_s - 5, "attemptedAt": now_s - 5,
         "error": null, "rateLimits": [{"limitId": "codex",
             "usedPercent": 100.0, "resetsAt": resets_at_ms / 1000,
             "usedPercentWeekly": 40.0, "weeklyResetsAt": now_s + 3 * 24 * 60 * 60}]}]});

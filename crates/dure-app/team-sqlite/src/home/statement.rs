@@ -15,7 +15,9 @@ statements! {
     SEEN = "SELECT dropped FROM home_seen WHERE kind = ?1 AND item = ?2";
     SEE = "INSERT INTO home_seen (kind, item) VALUES (?1, ?2) ON CONFLICT DO NOTHING";
     OFFER =
-        "UPDATE message SET secret_offer = json_object('label', ?2, 'source', 'computer')
+        "UPDATE message SET secret_offer = CASE WHEN ?3 IS NULL
+             THEN json_object('label', ?2, 'source', 'computer')
+             ELSE json_object('label', ?2, 'source', 'phone', 'phoneName', ?3) END
          WHERE id = ?1 AND author = (SELECT person FROM organization WHERE one = 1)
          AND ask IS NULL AND secret_offer IS NULL AND deleted_at_ms IS NULL";
     NAMED = "SELECT name FROM home_agent_name WHERE agent = ?1";

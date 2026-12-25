@@ -31,6 +31,7 @@ import {
 	type TeamMessage,
 	type TeamNotice,
 	type TeamOutcome,
+	isSentSecret,
 	unnamedAuthor,
 } from "@/lib/team/teamModel";
 import { settle } from "@/lib/team/teamNotices";
@@ -225,7 +226,7 @@ export function TeamMessageRow({
 		setNotice(undefined);
 		setMode("confirmTakeDown");
 	};
-	const sentSecret = message.author === viewer && actions.secrets?.sent && /^offer-[0-9a-f]{32}$/.test(message.clientId);
+	const sentSecret = message.author === viewer && actions.secrets?.sent && isSentSecret(message);
 	const content = (
 		<TeamMessageContent
 			body={message.body}

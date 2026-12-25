@@ -255,6 +255,10 @@ export const automations: Record<string, string> = {
 	"automations.agentPrompt.waits.stopped":
 		"Esperando: el agente está detenido en un error o un límite",
 	"automations.agentPrompt.waits.asleep": "Esperando: el agente está en reposo",
+	"automations.agentPrompt.waits.loginAtLimit":
+		"Esperando: la cuenta del agente alcanzó su límite de uso",
+	"automations.agentPrompt.waits.couldNotStart":
+		"Esperando: no se pudo iniciar el agente",
 	"automations.agentPrompt.waits.starting":
 		"Esperando: el agente se está iniciando",
 	"automations.agentPrompt.waits.sessionEnded":

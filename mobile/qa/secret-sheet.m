@@ -110,8 +110,11 @@ static void checkStorage(void) {
             require(controller.value.hasText && !controller.give.enabled && !controller.problem.hidden);
             require([controller.problem.text isEqual:words[@"valueShort"]]);
         }
-        if ([state isEqual:@"dots"]) controller.value.attributedPlaceholder =
-            [[NSAttributedString alloc] initWithString:@"••••••••" attributes:@{NSForegroundColorAttributeName:UIColor.labelColor}];
+        if ([state isEqual:@"dots"]) {
+            controller.value.text = @"••••••••";
+            [controller.value sendActionsForControlEvents:UIControlEventEditingChanged];
+            require(controller.value.hasText && controller.give.enabled && controller.problem.hidden);
+        }
         [controller.view layoutIfNeeded];
         if (!refused) require([controller.give.currentTitle isEqual:words[[state isEqual:@"until"] ? @"give" : @"giveOnce"]]);
         UIView *last = controller.stack.arrangedSubviews.lastObject;

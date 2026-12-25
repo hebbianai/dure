@@ -10,8 +10,7 @@ use dure_team::ask::{Answers, AskAnswer, AskResponse, AskState};
 use dure_team::conversation::{Message, dm_parties};
 use dure_team::home::HomeChange;
 use dure_team::host::{
-    Change, Command, HostFacts, MAX_OPEN_ASKS, Refusal, Reply, Served, serve_command,
-    serve_held_command,
+    Change, Command, HostFacts, MAX_OPEN_ASKS, Refusal, Reply, Served, serve_held_command,
 };
 use dure_team::id::{AgentRef, ClientId, HomeId, ResourceId};
 
@@ -98,7 +97,9 @@ impl Opened {
         conversation: ResourceId,
         client_id: ClientId,
         label: String,
-        reserve: impl FnOnce(&Message, AgentRef, &str) -> Result<T, SecretRefusal> + Send + 'static,
+        reserve: impl FnOnce(&Message, AgentRef, &str) -> Result<(T, Option<String>), SecretRefusal>
+        + Send
+        + 'static,
     ) -> Result<Offered<T>, PersonalError> {
         let caller = super::local_caller(&self.person, &home, None, (self.clock)());
         let served = self
@@ -119,7 +120,13 @@ impl Opened {
                 // This lookup includes deleted messages. Only a new submission
                 // can reserve a slot, even if the backend has since restarted.
                 if let Some(prior) = facts.message_by_client(&caller.principal, &client_id) {
-                    return if prior.conversation == conversation {
+                    // An earlier offer could also be a reply in words.
+                    return if prior.conversation == conversation
+                        && prior
+                            .answers
+                            .as_ref()
+                            .is_none_or(|answer| answer.value.is_none())
+                    {
                         unchanged(Offered::Known(prior.seq))
                     } else {
                         refuse(SecretRefusal::SettledCard)
@@ -161,7 +168,7 @@ impl Opened {
                     changes,
                     effects,
                     answer,
-                } = serve_command(host, ids, &caller, &post);
+                } = serve_held_command(host, ids, &caller, &post);
                 let Some(message) = changes.iter().find_map(|change| match change {
                     Change::AppendMessage(message) => Some(message),
                     _ => None,
@@ -171,13 +178,14 @@ impl Opened {
                 if answer.is_err() || !message.not_delivered.is_empty() {
                     return refuse(SecretRefusal::TargetUnavailable);
                 }
-                let slot = match reserve(message, agent, &label) {
+                let (slot, phone_name) = match reserve(message, agent, &label) {
                     Ok(slot) => slot,
                     Err(reason) => return refuse(reason),
                 };
                 let keep = HomeChange::SecretOffer {
                     message: message.id.clone(),
                     label,
+                    phone_name,
                 };
                 (
                     Served {
@@ -252,7 +260,7 @@ impl Opened {
             body: String::new(),
             mentions: Vec::new(),
             attachments: Vec::new(),
-            client_id,
+            client_id: client_id.clone(),
             ask: None,
             answers: Some(Box::new(given)),
             signed: None,
@@ -271,7 +279,12 @@ impl Opened {
                         .message(&conversation, seq)
                         .and_then(|message| message.ask)
                         .is_some_and(|ask| ask.state == AskState::Open);
-                    if !open {
+                    if !open
+                        || host
+                            .facts
+                            .message_by_client(&caller.principal, &client_id)
+                            .is_some()
+                    {
                         return Served {
                             answer: Err(Refusal::InvalidAnswer("settled".into())),
                             changes: Vec::new(),

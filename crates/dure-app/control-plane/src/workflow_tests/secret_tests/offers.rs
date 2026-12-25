@@ -1,6 +1,6 @@
 use super::*;
 
-async fn send(
+pub(super) async fn send(
     state: &ServiceState,
     id: &str,
     body: Value,
@@ -20,7 +20,7 @@ async fn send(
     .await
 }
 
-async fn direct(state: &ServiceState, agent: &str) -> Value {
+pub(super) async fn direct(state: &ServiceState, agent: &str) -> Value {
     let opened = personal(
         state,
         "team.personal_open",
@@ -31,7 +31,7 @@ async fn direct(state: &ServiceState, agent: &str) -> Value {
     json!({"conversation":opened["conversation"],"agentId":agent})
 }
 
-fn offer(target: &Value, label: &str) -> Value {
+pub(super) fn offer(target: &Value, label: &str) -> Value {
     json!({"schemaVersion":1,"sendFirst":{"target":target,"label":label,"value":MARKER}})
 }
 
@@ -122,6 +122,52 @@ async fn the_person_sends_first_and_only_the_named_agent_can_choose_one_command(
         record["offer"]["command"] == "npm publish"
             && record["cards"][0]["endedAtMs"] == NOW_MS + 42
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_leaves_a_choice_open_and_keeps_its_receipt() {
+    use super::super::kept_notice_tests::{asking, notify};
+
+    for count in [1, 2] {
+        let (_root, state) = setup().await;
+        let target = direct(&state, LEAD).await;
+        let conversation = &target["conversation"];
+        let mut questions = Vec::new();
+        for text in ["Which way?", "Which day?"].into_iter().take(count) {
+            let answer = notify(&state, asking(LEAD, text)).await;
+            let question = &answer["result"]["kept"];
+            assert_eq!(question["conversation"], *conversation);
+            questions.push(question["seq"].as_u64().unwrap());
+        }
+
+        let request = offer(&target, "Publish");
+        let receipt = send(&state, "first", request.clone(), None).await.unwrap();
+        let seq = receipt["accepted"]["seq"].as_u64().unwrap();
+        let page = timeline(&state, conversation).await;
+        let row = |seq: u64| page.iter().find(|it| it["seq"] == seq).unwrap();
+        for &question in &questions {
+            assert_eq!(row(question)["ask"]["state"], "open");
+        }
+        assert!(row(seq)["answers"].is_null());
+        assert!(send(&state, "first", request, None).await.unwrap() == receipt);
+
+        // Plain words answer just one open question. With two, nothing is guessed.
+        let words = json!({"schemaVersion":1,"command":{
+            "do":"post", "conversation":conversation, "clientId":"words", "body":"Keep going"
+        }});
+        let reply = personal(&state, "team.personal_command", words)
+            .await
+            .unwrap();
+        assert!(reply["reply"]["seq"].is_u64());
+        let page = timeline(&state, conversation).await;
+        for question in questions {
+            let row = page.iter().find(|it| it["seq"] == question).unwrap();
+            assert_eq!(
+                row["ask"]["state"],
+                if count == 1 { "answered" } else { "open" }
+            );
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

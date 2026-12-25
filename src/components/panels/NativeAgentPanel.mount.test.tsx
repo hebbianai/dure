@@ -818,6 +818,38 @@ describe("NativeAgentPanel mount", () => {
 		expect(mocks.openRemoteLogin).not.toHaveBeenCalled();
 	});
 
+	it("starts a fork that already has its conversation's ID, instead of resuming a conversation nobody wrote yet", async () => {
+		const agent = {
+			...mountedAgent(0),
+			provider: "grok" as const,
+			conversationId: "conversation-of-the-fork",
+			pendingCmd: "grok --resume source --fork-session",
+		};
+		useStore.setState({ agents: [agent] });
+		render(
+			<NativeAgentPanel
+				agent={agent}
+				backendManaged={false}
+				panelProps={panelProps(agent.id)}
+				launchSelection={launchSelection()}
+				switchCredential={vi.fn()}
+				switchToStructuredChat={vi.fn()}
+			/>,
+		);
+		mocks.ensureLocal.mockResolvedValueOnce({
+			agent,
+			session: { sessionId: agent.sessionId, workspaceId: agent.projectId },
+			idempotencyKey: agent.id,
+		});
+		await act(async () => {
+			await mocks.terminalAttachRecovery?.resume();
+		});
+		expect(mocks.ensureLocal).toHaveBeenCalledOnce();
+		expect(mocks.ensureLocal.mock.calls[0]?.[0]).toMatchObject({
+			pendingCmd: agent.pendingCmd,
+		});
+	});
+
 	it("opens the Host sign-in when that start finds no credential there", async () => {
 		const created = mountedAgent(1);
 		const agent = {
@@ -838,7 +870,13 @@ describe("NativeAgentPanel mount", () => {
 	});
 
 	it.each([
-		["a local Agent", mountedAgent(0)],
+		[
+			"a local Agent whose session was created",
+			{
+				...mountedAgent(0),
+				runtimeBinding: managedBindingFixture({ sessionId: "session-0", workspaceId: "workspace-0", stopFence: stopFenceFixture() }),
+			},
+		],
 		[
 			"an SSH Agent whose session was created",
 			(() => {

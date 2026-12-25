@@ -476,6 +476,7 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		taken = true;
 		fireEvent.click(button(t("team.secret.takeBack")));
 		expect(await screen.findByText(t("team.secret.takenBack"))).toBeTruthy();
+		expect(screen.queryByText(t("team.secret.fromComputer"))).toBeNull();
 		expect(secrets?.takeBack).toHaveBeenCalledWith(key, 3);
 	});
 
@@ -624,9 +625,15 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		expect(time?.textContent).toBe(momentLabel(endedAtMs, Date.now()));
 	});
 
+	it("uses a localized sentence for a phone without a visible name", async () => {
+		showsSecret(asked({ state: "answered", settledBy: 4 }), [gave], () => [{ ...held("held"), phoneName: "Phone" }]);
+		expect(await screen.findByText(t("team.secret.fromUnnamedPhone"))).toBeTruthy();
+	});
+
 	it("says where a value given stands, and takes it back while it is held", async () => {
 		let holds = [held("held")];
 		const { secrets } = showsSecret(asked({ state: "answered", settledBy: 4 }), [gave], () => holds);
+		expect(await screen.findByText(t("team.secret.fromComputer"))).toBeTruthy();
 		fireEvent.click(await screen.findByRole("button", { name: t("team.secret.takeBack") }));
 		holds = [held("taken_back")];
 		await waitFor(() => expect(secrets?.takeBack).toHaveBeenCalledWith(key, 3));

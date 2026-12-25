@@ -8,12 +8,20 @@ import {
 	keptFor,
 	pastesLines,
 	secretCardView,
+	secretSourceText,
 	secretValueProblem,
 	secretLabelProblem,
 	settledAnswer,
 	withinFieldBytes,
 } from "@/lib/team/askCard";
 import type { TeamAnswerValue, TeamAsk, TeamHeldSecret } from "@/lib/team/teamModel";
+
+it("shares source wording for computer, named and unnamed phone cards", () => {
+	const words = (key: string, vars?: Record<string, string>) => vars?.phone ?? key;
+	expect(secretSourceText(undefined, words)).toBe("team.secret.fromComputer");
+	expect(secretSourceText("Phone", words)).toBe("team.secret.fromUnnamedPhone");
+	expect(secretSourceText("Study phone", words)).toBe("Study phone");
+});
 
 const choices: TeamAsk["response"] = {
 	kind: "select",
@@ -38,6 +46,15 @@ describe("the card under a question", () => {
 		expect(askTakesAnswer(open)).toBe(true);
 		expect(askTakesAnswer({ ...open, state: "passed" })).toBe(true);
 		for (const state of ["answered", "withdrawn", "unknown"] as const) expect(askTakesAnswer({ ...open, state })).toBe(false);
+	});
+
+	it("reads the phone's explicit reply only for its own answered request", () => {
+		const ask: TeamAsk = { response: { kind: "secretElsewhere" }, state: "answered" };
+		const reply = { seq: 4, answers: { seq: 3, value: { kind: "secret" as const, given: false } } };
+		expect(settledAnswer(ask, 3, [reply])).toEqual(reply.answers.value);
+		expect(settledAnswer(ask, 2, [reply])).toBeUndefined();
+		expect(settledAnswer(ask, 3, [{ ...reply, deletedAtMs: 5 }])).toBeUndefined();
+		expect(settledAnswer({ ...ask, state: "open" }, 3, [reply])).toBeUndefined();
 	});
 
 	it("knows how the question was settled once the settling message is there", () => {

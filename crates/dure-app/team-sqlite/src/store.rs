@@ -103,6 +103,7 @@ pub struct UsedSecret {
 pub struct SecretOffer {
     pub label: String,
     pub source: String,
+    pub phone_name: Option<String>,
     pub command: Option<String>,
     pub used_at_ms: Option<i64>,
 }

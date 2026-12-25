@@ -95,6 +95,31 @@ it.each([{ receipts: undefined }, { receipts: [{ seq: 1, status: "newer-state" }
 	expect(screen.getByText(t("team.message.receipt.sent"))).toBeTruthy();
 });
 
+it.each(["Pocket", "Phone"])("shows the source of a sent card from %s", async (phoneName) => {
+	const sent = vi.fn(async () => ({ label: "Publish key", phoneName, held: "none" }));
+	show(message({ author: "mina", clientId: `offer-${"a".repeat(32)}` }), THEO_HERE,
+		{ secrets: { sent } } as unknown as TeamChannelsActions);
+	const line = (await screen.findByText("Publish key")).parentElement;
+	const source = phoneName === "Pocket" ? t("team.secret.givenFrom", { phone: "Pocket" }) : t("team.secret.fromUnnamedPhone");
+	expect(line?.textContent).toBe(`Publish key · ${source}`);
+});
+
+it("opens a sent card that also answered a question in words", async () => {
+	const sent = vi.fn(async () => ({ label: "Publish key", held: "none" }));
+	show(message({ author: "mina", seq: 2, answers: { seq: 1 }, clientId: `offer-${"a".repeat(32)}` }), THEO_HERE,
+		{ secrets: { sent } } as unknown as TeamChannelsActions);
+	expect(await screen.findByText("Publish key")).toBeTruthy();
+});
+
+it("keeps an explicit answer out of sent card inspection", () => {
+	const sent = vi.fn();
+	show(message({
+		author: "mina", seq: 2, answers: { seq: 1, value: { kind: "secret", given: true } },
+		clientId: `offer-${"a".repeat(32)}`,
+	}), THEO_HERE, { secrets: { sent } } as unknown as TeamChannelsActions);
+	expect(sent).not.toHaveBeenCalled();
+});
+
 it("shows the sent card's own status without another delivery line", async () => {
 	const sent = vi.fn(async () => ({ label: "Publish key", held: "none" }));
 	show(
