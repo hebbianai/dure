@@ -338,19 +338,20 @@ export async function sendToRestingAgent(agent, { title, text, track }, {
       `${limitResetTime(failure.limitResetsAtMs)}. Nothing was sent. Send again then, or wake it now: ` +
       `${commandOn(runtimeWakeArgs(agent.id, agent.dormant), backend)}`, { cause: failure });
   }
-  // Only the backend's own answer says that the message went nowhere. One that
-  // ran out of time may still give it.
+  // Only the backend's refusal says that the message went nowhere. One that ran
+  // out of time may still give it, and an answer without a refusal gave it,
+  // though the agent no longer runs, as one that ended right after its start.
   const incomplete = failure instanceof ManagedRuntimeRecoveryIncompleteError;
-  if (!incomplete && (failure?.code !== "backend_transport_remote_error" ||
-      failure.remoteCode === "backend_request_deadline_exceeded")) {
+  const why = incomplete ? runtimeStateLabel(failure.observation) : refusalLabel(failure ?? { code: "request_failed" });
+  if (incomplete ? !track : failure?.code !== "backend_transport_remote_error" ||
+      failure.remoteCode === "backend_request_deadline_exceeded") {
     throw new SendFailure("dure_send_target_unavailable", `Dure could not confirm whether the backend woke ${name} ` +
-      `(${refusalLabel(failure ?? { code: "request_failed" })}). ` + (track ? "Nothing was sent. " : "It may have the message. ") +
+      `(${why}). ` + (track ? "Nothing was sent. " : "It may have the message. ") +
       `Check it with ${commandOn(["runtime", "get", agent.id], backend)}` +
       (track ? ", then send again." : " and dure read before you send again."),
     { cause: failure, ...(track ? {} : { deliveryState: OUTCOME_UNKNOWN }) });
   }
   const { observation } = await inspectAgentRuntime({ backend, requestBackend }, agent.id);
-  const why = incomplete ? runtimeStateLabel(failure.observation) : refusalLabel(failure);
   throw sendTargetUnavailable(agentRuntimeTerminalSession(observation)
     ? `${name} runs now, but did not take the message (${why}). Nothing was sent. Send it again.`
     : `${name} was resting, and its backend did not wake it (${why}). Nothing was sent. ` +

@@ -1,6 +1,6 @@
 use super::*;
 use agent_runtime_transition_apply::deferred::idle::IdleRuntime;
-use agent_runtime_transition_apply::deferred::{WakeBodyV1, wake};
+use agent_runtime_transition_apply::deferred::{WakeBodyV1, WakeMessageV1, wake};
 use dure_app::{AgentSpawnJournalStore, AgentSpawnWorktreePolicyV1};
 use schedule_runtime::lifecycle;
 use std::time::Duration;
@@ -297,4 +297,65 @@ async fn a_prompt_for_a_hibernated_schedule_run_uses_real_hmux() {
             .as_deref()
             .is_some_and(|sent_as| sent_as.starts_with("schedule-prompt-"))
     );
+}
+
+/// A Message for an agent asleep in its terminal (#3928): the one request
+/// starts it in its folder and leaves the Message with its Host, which types
+/// it once the provider can take it. Asked again, it is typed no second time.
+#[tokio::test]
+#[ignore = "requires DURE_QA_HMUX_BIN and DURE_QA_HMUX_RUNTIME; run pnpm test:hmux-schedule"]
+async fn a_message_for_a_hibernated_schedule_run_uses_real_hmux() {
+    let AsleepRun {
+        hmux,
+        state,
+        agent,
+        asleep,
+        checkout,
+        ..
+    } = Box::pin(hibernated_run()).await;
+    let body = WakeBodyV1 {
+        schema_version: 1,
+        agent_id: agent.clone(),
+        operation_id: asleep.intent.operation_id.clone(),
+        expected_journal_revision: asleep.journal_revision,
+        expected_provider_conversation_ref: None,
+        message: Some(WakeMessageV1::Given {
+            title: "[dure send · from lead]".into(),
+            text: "Can you take one more look?".into(),
+        }),
+    };
+    let asked = std::time::Instant::now();
+    Box::pin(wake(&state, "sender", body.clone()))
+        .await
+        .unwrap();
+    println!("woken for a message in {:?}", asked.elapsed());
+    assert_woke_in_its_checkout(&hmux, &checkout);
+    assert_eq!(last_start(&state, &agent).await.0, "message");
+
+    let awake = native_account_recovery_tests::current_generation(&state, &agent).await;
+    state_reporter::report_conversation(
+        &hmux,
+        &awake,
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::None,
+        true,
+        Some(CONVERSATION),
+    );
+    let typed = || {
+        let typed = fs::read(hmux.root.join(TYPED)).unwrap_or_default();
+        let typed = String::from_utf8_lossy(&typed).into_owned();
+        typed.matches("Can you take one more look?").count()
+    };
+    let given = tokio::time::timeout(Duration::from_secs(20), async {
+        while typed() == 0 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+    given
+        .await
+        .expect("the message is typed into the woken agent's terminal");
+
+    Box::pin(wake(&state, "sender", body)).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(typed(), 1, "one request's message is given once");
 }

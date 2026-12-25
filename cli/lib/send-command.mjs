@@ -527,7 +527,7 @@ async function successorAfterRefusal(error, agent, opts, findSuccessor) {
 
 /** The input `first()` sends, or, when the registered Session refused it as
  * unavailable, the input `successor(found)` sends to the Session the backend
- * binds the Agent to now, or that `resting(found)` gives the Agent whose
+ * binds the Agent to now, or that `resting(found, backend)` gives the Agent whose
  * terminal rests there, unless no message wakes it (null). Either refusal
  * names the registration it matched; without a Session to follow, what the
  * backend said of the Agent instead (registrationStateNow). */
@@ -537,8 +537,8 @@ async function followingSuccessor(agent, { first, successor, resting }, { regist
   } catch (error) {
     const lookup = await successorAfterRefusal(error, agent, opts, findSuccessor);
     const found = lookup?.current;
-    const asleep = found ? null : restingTerminal(agent, lookup?.observation);
-    const woken = asleep && await resting(asleep);
+    const asleep = lookup?.backend ? restingTerminal(agent, lookup.observation) : null;
+    const woken = asleep && await resting(asleep, lookup.backend);
     if (woken) return woken;
     if (!found) throw sessionUnavailableFailure(error, registry, agent, registrationStateNow(agent.id, lookup));
     try {
@@ -803,17 +803,17 @@ async function sendCommand(args, {
   // What only a running terminal takes wakes nothing.
   const message = text;
   const wakes = opts.enter && !command && opts.windowLabel === undefined && opts.idempotencyKey === undefined;
-  const resting = async (asleep) => {
+  const resting = async (asleep, asleepOn) => {
     if (!wakes) return null;
     requireInputSize(inbox ? message : `${header} ${message}`);
     const input = await sendToRestingAgent(asleep, { title: header, text: message,
       ...(inbox ? { track: ({ sessionId, workspaceId }) =>
-        sendTracked(sessionId, message, { ...opts, workspace: workspaceId }, backend) } : {}) }, { backend, requestBackend });
+        sendTracked(sessionId, message, { ...opts, workspace: workspaceId }, backend) } : {}) }, { backend: asleepOn, requestBackend });
     if (input && inbox) process.stderr.write(`${agentDisplayName(asleep)} was resting; Dure woke it for this message.\n`);
     return input;
   };
   if (typeof agent !== "string" && agent.dormant && !agent.chat) {
-    const input = await resting(agent);
+    const input = await resting(agent, backend);
     if (!input) throw restingRefusal(agent, backend);
     await afterSending();
     printDelivery(agent, input, opts);

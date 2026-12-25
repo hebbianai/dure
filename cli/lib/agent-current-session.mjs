@@ -12,8 +12,8 @@ const SUCCESSOR_LOOKUP_DEADLINE_MS = 10_000;
  * re-projects that transition. Names select the registry record; the
  * backend's binding, not the registry, says where it runs now: `{ current }`,
  * the Session it binds the Agent to when that differs from the registry's;
- * `{ observation, backendProfileId }`, its runtime view of the same Agent when
- * that names no other Session; or `{ error }` when it could not be read. Null
+ * `{ observation, backendProfileId, backend }`, its runtime view of the same
+ * Agent when that names no other Session, and the backend that gave it; or `{ error }` when it could not be read. Null
  * for an Agent that never follows (not one of this computer's Hmux Sessions). */
 export async function currentAgentSessionSuccessor({
   agent,
@@ -31,9 +31,10 @@ export async function currentAgentSessionSuccessor({
   ) {
     return null;
   }
+  let backend;
   const report = await collectAgentRuntimeCommand({
     args: ["get", agent.id],
-    resolveBackend,
+    resolveBackend: async () => (backend = await resolveBackend()),
     deadlineMs,
     ...(requestBackend ? { requestBackend } : {}),
   });
@@ -42,7 +43,7 @@ export async function currentAgentSessionSuccessor({
   if (current && report.result.receipt.agentId !== agent.id) return null;
   return current && (current.sessionId !== binding.sessionId || current.workspaceId !== binding.workspaceId)
     ? { current }
-    : { observation: report.result, backendProfileId: report.backendProfileId };
+    : { observation: report.result, backendProfileId: report.backendProfileId, backend };
 }
 
 /** The note that a registry Agent now runs in the Session `current`, which

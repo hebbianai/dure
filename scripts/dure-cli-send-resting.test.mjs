@@ -58,6 +58,8 @@ const lost = new BackendTransportError("backend_transport_timeout");
 
 describe.each([["the app lists", true], ["only its backend names", false]])(
   "dure send to a resting terminal agent %s", (_case, listed) => {
+    const name = listed ? "qa/worker" : "worker";
+
     it("gives its backend the message in the one request that wakes it", async () => {
       const c = await command(["worker", "--json", "hello"], { listed });
       expect(c.failures).toEqual([]);
@@ -94,7 +96,7 @@ describe.each([["the app lists", true], ["only its backend names", false]])(
         code: "agent_runtime_wake_at_limit", disposition: "terminal", limitResetsAtMs } }) });
       for (const flags of [[], ["--track"]]) {
         const c = await command(["worker", ...flags, "--json", "hello"], { listed, f });
-        expect(c.failures).toEqual([`qa/worker rests, and its account is at its usage limit until ` +
+        expect(c.failures).toEqual([`${name} rests, and its account is at its usage limit until ` +
           `${limitResetTime(limitResetsAtMs)}. Nothing was sent. Send again then, or wake it now: ${wakeCommand}`]);
         expect(JSON.parse(c.printed).error).toMatchObject({ code: "dure_send_target_unavailable",
           deliveryState: "not_sent", cause: { remoteCode: "agent_runtime_wake_at_limit", limitResetsAtMs } });
@@ -120,7 +122,7 @@ describe.each([["the app lists", true], ["only its backend names", false]])(
     it("says why when the wake fails", async () => {
       const f = restingBackend({ [WAKE]: refusal("agent_runtime_repair_required") });
       const c = await command(["worker", "--json", "hello"], { listed, f });
-      expect(c.failures).toEqual(["qa/worker was resting, and its backend did not wake it " +
+      expect(c.failures).toEqual([`${name} was resting, and its backend did not wake it ` +
         `(agent_runtime_repair_required). Nothing was sent. Wake it with ${wakeCommand}, then send again.`]);
       expect(JSON.parse(c.printed).error.deliveryState).toBe("not_sent");
     });
@@ -132,11 +134,26 @@ describe.each([["the app lists", true], ["only its backend names", false]])(
         "Nothing was sent. Check it with dure runtime get agent-term --backend local, then send again."],
     ])("says the agent %s when the wake's answer is lost", async (_what, flags, deliveryState, tail) => {
       const c = await command(["worker", ...flags, "--json", "hello"], { listed, f: restingBackend({ [WAKE]: lost }) });
-      expect(c.failures).toEqual([`Dure could not confirm whether the backend woke qa/worker (backend_transport_timeout). ${tail}`]);
+      expect(c.failures).toEqual([`Dure could not confirm whether the backend woke ${name} (backend_transport_timeout). ${tail}`]);
       expect(JSON.parse(c.printed).error.deliveryState).toBe(deliveryState);
       expect(c.wakes).toHaveLength(1);
     });
   });
+
+describe("dure send to a resting terminal agent that ends right after its start", () => {
+  // The backend answers without a refusal only once it gave the message.
+  it.each([["may have a given message", [], "outcome_unknown", "It may have the message."],
+    ["has no followed message", ["--track"], "not_sent", "Nothing was sent."]])(
+    "says that it %s", async (_what, flags, deliveryState, said) => {
+      const ended = runtimeOf("agent-term", { state: "closed" });
+      const c = await command(["worker", ...flags, "--json", "hello"], { f: restingBackend({ [WAKE]: ended }) });
+      expect(c.failures).toHaveLength(1);
+      expect(c.failures[0]).toContain("(closed:stopped)");
+      expect(c.failures[0]).toContain(said);
+      expect(JSON.parse(c.printed).error.deliveryState).toBe(deliveryState);
+      expect(c.sendTracked).not.toHaveBeenCalled();
+    });
+});
 
 describe("dure send to a terminal agent that no message wakes", () => {
   it.each([["ended", { state: "closed" }], ["restarting by itself", { ...resting, state: "restarting" }]])(
@@ -161,7 +178,7 @@ describe("dure send to a terminal agent that no message wakes", () => {
       throw refusal("agent_inbox_silent");
     };
     const c = await command(["worker", "hello"], { f });
-    expect(c.failures).toEqual(["qa/worker runs now, but did not take the message (agent_inbox_silent). " +
+    expect(c.failures).toEqual(["worker runs now, but did not take the message (agent_inbox_silent). " +
       "Nothing was sent. Send it again."]);
   });
 });

@@ -210,6 +210,25 @@ async fn a_followed_message_wakes_a_resting_agent_for_its_sender() {
     assert!(rested.inbox().await.is_empty(), "the sender opens its own");
 }
 
+/// The backend bounds a Message itself, before it starts anything for it.
+#[tokio::test]
+async fn a_message_out_of_bounds_wakes_nothing() {
+    use agent_orchestration::domain::{MAX_MARKDOWN_BYTES, MAX_TITLE_BYTES};
+    let rested = rested("codex").await;
+    for (title, text) in [
+        ("a title".to_owned(), "x".repeat(MAX_MARKDOWN_BYTES)),
+        ("x".repeat(MAX_TITLE_BYTES + 1), "hello".to_owned()),
+        (" ".to_owned(), "hello".to_owned()),
+        ("a title".to_owned(), "\n".to_owned()),
+    ] {
+        let mut body = rested.body("");
+        body.message = Some(WakeMessageV1::Given { title, text });
+        let refused = wake(&rested.state, "sender", body).await.unwrap_err();
+        assert_eq!(refused.code, "agent_runtime_wake_request_invalid");
+    }
+    rested.assert_sleeps_on().await;
+}
+
 /// A start that fails is the sender's answer, not silence.
 #[tokio::test]
 async fn a_sender_is_told_when_the_start_fails() {

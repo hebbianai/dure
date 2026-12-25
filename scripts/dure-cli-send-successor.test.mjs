@@ -372,7 +372,6 @@ describe("runSendCommand after the registered Session exited", () => {
     ["could not be read", { error: { code: "backend_transport_unavailable", message: "the backend is unavailable" } },
       "dure_send_target_unreadable", "Dure could not ask its backend where it runs now (backend_transport_unavailable). " +
       "Send again once the backend answers."],
-    // The backend of these collaborators can't wake it for a message.
     ["has it dormant", { observation: runtimeOf("agent-1", { interactionProfile: "native_cli", state: "dormant" }),
       backendProfileId: "local" }, "dure_send_target_unavailable", "Its backend has it dormant. Wake it with dure " +
       "runtime wake agent-1 --operation-id sleep-1 --expected-revision 2 --backend local, then send again."],

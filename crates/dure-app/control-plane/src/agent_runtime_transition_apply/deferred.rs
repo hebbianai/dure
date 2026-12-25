@@ -458,8 +458,13 @@ async fn wake_with_message_locked(
 ) -> Result<(), crate::BackendDispatchError> {
     use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
 
+    // Before the start: an inbox that refused it later would have woken the
+    // Agent for nothing.
     if let WakeMessageV1::Given { title, text } = &message
-        && (title.trim().is_empty() || text.trim().is_empty())
+        && (title.trim().is_empty()
+            || text.trim().is_empty()
+            || title.len() > agent_orchestration::domain::MAX_TITLE_BYTES
+            || title.len() + text.len() > agent_orchestration::domain::MAX_MARKDOWN_BYTES)
     {
         return Err("agent_runtime_wake_request_invalid".into());
     }
