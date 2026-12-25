@@ -11,8 +11,8 @@
  * chosen or typed; one whose confirmation was lost keeps its name, so sent
  * again it posts once.
  *
- * A password, key or code is never given on a phone: under its message one
- * line says where it is, while it is asked for (#3487).
+ * Where native entry is unavailable the card still directs the person to
+ * the computer. A negotiated secret has its own path in secretCards.ts.
  */
 
 import "./agentChatView.css";

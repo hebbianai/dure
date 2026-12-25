@@ -295,6 +295,37 @@ describe("Windows desktop build gate", () => {
     expect(read(guarded)).toMatch(/^#\[test\]$/m);
   });
 
+  // `pnpm app:windows:verify` runs these on a Windows machine, and no check
+  // did: both went red unseen (#3951). The nightly job runs the same two, after
+  // everything that proves the installer.
+  test("tests and lints the Windows program with the commands of the verify script", () => {
+    const { steps } = YAML.parse(read(".github/workflows/windows-desktop.yml")).jobs.build;
+    const names = steps.map((step) => step.name);
+    const verifyCommands = packageJson.scripts["app:windows:verify"].split(" && ");
+    const commands = [
+      [
+        "Test the desktop app's Windows program",
+        "cargo test --locked --manifest-path src-tauri/Cargo.toml --bin dure",
+      ],
+      [
+        "Lint the desktop app's Windows program",
+        "cargo clippy --locked --manifest-path src-tauri/Cargo.toml --bin dure -- -D warnings",
+      ],
+    ];
+
+    expect(names.slice(-2)).toEqual(commands.map(([name]) => name));
+    for (const [name, command] of commands) {
+      const step = steps.find((step) => step.name === name);
+      expect(step.run).toBe(command);
+      // The whole command, so an argument added to one side shows.
+      expect(verifyCommands).toContain(command);
+      // A step that hangs ends long before the job's own limit.
+      expect(step["timeout-minutes"]).toBeLessThanOrEqual(30);
+      // A dispatched build of an older commit keeps its installer green.
+      expect(step.if).toBe("${{ inputs.ref == '' }}");
+    }
+  });
+
   test("builds and smoke-tests a Windows x64 installer in Actions", () => {
     const workflow = YAML.parse(read(".github/workflows/windows-desktop.yml"));
 
