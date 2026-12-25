@@ -32,6 +32,12 @@ fn decode_payloads(files: Vec<DroppedFilePayload>) -> Result<Vec<DecodedDroppedF
     decode_payloads_with_limits(files, MAX_DROPPED_FILES, MAX_DROPPED_BYTES)
 }
 
+fn decode_payload(file: DroppedFilePayload) -> Result<DecodedDroppedFile, String> {
+    decode_payloads(vec![file])?
+        .pop()
+        .ok_or_else(|| "dropped_files_empty: at least one file is required".to_string())
+}
+
 fn decode_payloads_with_limits(
     files: Vec<DroppedFilePayload>,
     max_files: usize,
@@ -482,9 +488,7 @@ pub(crate) struct ReceivedFile {
 /// in its folder rather than open it.
 #[tauri::command(async)]
 pub(crate) fn save_received_file(file: DroppedFilePayload) -> Result<ReceivedFile, String> {
-    let file = decode_payloads(vec![file])?
-        .pop()
-        .ok_or_else(|| "dropped_files_empty: at least one file is required".to_string())?;
+    let file = decode_payload(file)?;
     let kind = received_kind(&file);
     let path = if kind == "binary" {
         let downloads = dirs::download_dir().ok_or_else(|| {
@@ -495,6 +499,13 @@ pub(crate) fn save_received_file(file: DroppedFilePayload) -> Result<ReceivedFil
         save_for_viewing(&paste_root(), &file)?
     };
     Ok(ReceivedFile { path, kind })
+}
+
+/// Puts a file a conversation carries where the share sheet can hand it on,
+/// as [`save_received_file`] does one to view, whatever its kind.
+#[tauri::command(async)]
+pub(crate) fn save_received_copy(file: DroppedFilePayload) -> Result<String, String> {
+    save_for_viewing(&paste_root(), &decode_payload(file)?)
 }
 
 /// How the file window would show `file`: by its name, as it shows any file,
@@ -624,21 +635,17 @@ fn save_under_a_free_name(folder: &Path, file: DecodedDroppedFile) -> Result<Str
 /// Saves a file a conversation carries at the path the person picked in the
 /// save dialog (#3114), whole or not at all. The dialog has already asked
 /// before replacing a file there, so one there is replaced. It is marked as
-/// downloaded, as a file opened from a conversation is. The Windows shell does
-/// not register this command.
-#[cfg_attr(windows, allow(dead_code))]
+/// downloaded, as a file opened from a conversation is.
 #[tauri::command(async)]
 pub(crate) fn save_file_as(path: String, data_b64: String) -> Result<(), String> {
     let file_name = Path::new(&path)
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .ok_or_else(|| "dropped_files_destination_invalid: the path names no file".to_string())?;
-    let file = decode_payloads(vec![DroppedFilePayload {
+    let file = decode_payload(DroppedFilePayload {
         data_b64,
         file_name,
-    }])?
-    .pop()
-    .ok_or_else(|| "dropped_files_empty: at least one file is required".to_string())?;
+    })?;
     crate::files::write_local_from(&path, file.data.as_slice(), mark_as_downloaded).map(|_| ())
 }
 
@@ -871,9 +878,7 @@ const CHAT_ATTACHMENTS_FOLDER: &str = "chat-attachments";
 const QUICK_DISPATCH_FOLDER: &str = "quick-dispatch";
 /// Matches Recent Sessions' 30-day visibility window: attachment folders whose
 /// files have not changed in 30 days are removed at startup; older messages
-/// fall back to the existing "Image unavailable" notice. That startup check
-/// (`keep_attachment_folders_private`) is built for macOS and Linux only.
-#[cfg_attr(windows, allow(dead_code))]
+/// fall back to the existing "Image unavailable" notice.
 const ATTACHMENT_RETENTION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// Save a message's files in `folder`, a conversation's or a task's, private
@@ -893,56 +898,59 @@ fn save_attachments(folder: &Path, files: Vec<DroppedFilePayload>) -> Result<Vec
         .collect())
 }
 
-/// Keep the app's attachment folders private at each start, off the main
-/// thread: the group and other bits of each folder and file this account
-/// owns are cleared, walking by descriptor and never through a link
-/// (`dure_private_files::tighten`), and partial files a stopped writer left
-/// are removed. Says what it changed, and nothing when there was nothing to
-/// change. A folder that is a link is left to its target, and said so.
-#[cfg(unix)]
-pub(crate) fn keep_attachment_folders_private() {
+/// Checks the app's attachment folders at each start, off the main thread
+/// ([`tidy_attachment_folders_in`]).
+pub(crate) fn tidy_attachment_folders() {
     let Ok((root, _)) = crate::app_home::app_root_resolution() else {
         return;
     };
     let spawned = std::thread::Builder::new()
-        .name("attachment-modes".into())
-        .spawn(move || {
-            for folder in [CHAT_ATTACHMENTS_FOLDER, QUICK_DISPATCH_FOLDER] {
-                let path = root.join(folder);
-                if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_symlink()) {
-                    eprintln!("[attachments] {folder} is a link; its target keeps its own modes");
-                    continue;
-                }
-                let tightened = dure_private_files::tighten(&path);
-                if tightened != dure_private_files::Tightened::default() {
-                    eprintln!(
-                        "[attachments] {folder}: made {} folders and {} files private; left {} files that have other links; removed {} partial files; {} could not be changed",
-                        tightened.folders,
-                        tightened.files,
-                        tightened.linked_files,
-                        tightened.reaped,
-                        tightened.failed
-                    );
-                }
-                let pruned = prune_expired_attachment_folders(&path, ATTACHMENT_RETENTION);
-                if pruned > 0 {
-                    eprintln!(
-                        "[attachments] {folder}: removed {pruned} expired attachment folders"
-                    );
-                }
-            }
-        });
+        .name("attachment-folders".into())
+        .spawn(move || tidy_attachment_folders_in(&root));
     if let Err(error) = spawned {
-        eprintln!("[attachments] could not start the attachment mode check: {error}");
+        eprintln!("[attachments] could not start the attachment folder check: {error}");
+    }
+}
+
+/// Removes the attachment folders under the app root that are past
+/// [`ATTACHMENT_RETENTION`]. Where files have modes, it first keeps the
+/// folders private: the group and other bits of each folder and file this
+/// account owns are cleared, walking by descriptor and never through a link
+/// (`dure_private_files::tighten`), and partial files a stopped writer left
+/// are removed. Says what it changed, and nothing when there was nothing to
+/// change. A folder that is a link is left to its target, and said so.
+fn tidy_attachment_folders_in(root: &Path) {
+    for folder in [CHAT_ATTACHMENTS_FOLDER, QUICK_DISPATCH_FOLDER] {
+        let path = root.join(folder);
+        if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_symlink()) {
+            eprintln!("[attachments] {folder} is a link; its target is left as it is");
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            let tightened = dure_private_files::tighten(&path);
+            if tightened != dure_private_files::Tightened::default() {
+                eprintln!(
+                    "[attachments] {folder}: made {} folders and {} files private; left {} files that have other links; removed {} partial files; {} could not be changed",
+                    tightened.folders,
+                    tightened.files,
+                    tightened.linked_files,
+                    tightened.reaped,
+                    tightened.failed
+                );
+            }
+        }
+        let pruned = prune_expired_attachment_folders(&path, ATTACHMENT_RETENTION);
+        if pruned > 0 {
+            eprintln!("[attachments] {folder}: removed {pruned} expired attachment folders");
+        }
     }
 }
 
 /// Removes flat, account-owned attachment subfolders directly inside `parent`
 /// whose newest modification time is older than `max_age`. Never follows
 /// symlinks on `parent`, its direct children, or files inside them, and never
-/// descends into nested directories. Only the startup check of macOS and
-/// Linux calls it.
-#[cfg_attr(windows, allow(dead_code))]
+/// descends into nested directories.
 fn prune_expired_attachment_folders(parent: &Path, max_age: Duration) -> usize {
     prune_expired_attachment_folders_at(parent, max_age, SystemTime::now())
 }
@@ -1166,6 +1174,25 @@ mod tests {
             save(b"replaced a read-only file");
             let mode = fs::metadata(&picked).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o444);
+        }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn a_received_copy_is_marked_as_downloaded_and_a_file_the_person_drops_in_is_not() {
+        let received = save_received_copy(payload("my tool.command", b"received")).unwrap();
+        assert!(received.ends_with("my tool.command"));
+        let dropped = save_temp_files(vec![payload("tool.command", b"dropped")]).unwrap();
+
+        for (path, bytes, marked) in [
+            (&received, b"received".as_slice(), true),
+            (&dropped[0], b"dropped", false),
+        ] {
+            let path = Path::new(path);
+            assert_eq!(fs::read(path).unwrap(), bytes);
+            assert_eq!(downloaded_mark(path).is_some(), marked);
+            fs::remove_file(path).unwrap();
+            fs::remove_dir(path.parent().unwrap()).unwrap();
         }
     }
 
@@ -1641,6 +1668,44 @@ mod tests {
         assert!(!temporary.path().join("quick-dispatch").exists());
     }
 
+    fn set_mtime(path: &Path, time: SystemTime) {
+        let mut how = OpenOptions::new();
+        // Windows changes a time only through a handle that may write, and
+        // opens a folder only with backup semantics.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            how.write(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+        }
+        #[cfg(not(windows))]
+        how.read(true);
+        let file = how.open(path).unwrap();
+        file.set_modified(time).unwrap();
+    }
+
+    #[test]
+    fn the_startup_check_removes_expired_folders_of_messages_and_tasks() {
+        let root = tempfile::tempdir().unwrap();
+        let expired = SystemTime::now() - ATTACHMENT_RETENTION - Duration::from_secs(60 * 60);
+        let folders = [CHAT_ATTACHMENTS_FOLDER, QUICK_DISPATCH_FOLDER].map(|kind| {
+            let kind = root.path().join(kind);
+            for name in ["old", "new"] {
+                save_attachments(&kind.join(name), vec![payload("shot.png", b"bytes")]).unwrap();
+            }
+            set_mtime(&kind.join("old/shot.png"), expired);
+            set_mtime(&kind.join("old"), expired);
+            kind
+        });
+
+        tidy_attachment_folders_in(root.path());
+
+        for kind in folders {
+            assert!(!kind.join("old").exists());
+            assert_eq!(fs::read(kind.join("new/shot.png")).unwrap(), b"bytes");
+        }
+    }
+
     #[test]
     fn prunes_only_expired_flat_attachment_folders_without_following_links() {
         let temporary = tempfile::tempdir().unwrap();
@@ -1651,22 +1716,6 @@ mod tests {
         let old_time = now - Duration::from_secs(40 * 24 * 60 * 60);
         let recent_time = now - Duration::from_secs(2 * 24 * 60 * 60);
         let retention = Duration::from_secs(30 * 24 * 60 * 60);
-
-        let set_mtime = |path: &Path, time: SystemTime| {
-            let mut how = OpenOptions::new();
-            // Windows changes a time only through a handle that may write, and
-            // opens a folder only with backup semantics.
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::OpenOptionsExt;
-                const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-                how.write(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
-            }
-            #[cfg(not(windows))]
-            how.read(true);
-            let file = how.open(path).unwrap();
-            file.set_modified(time).unwrap();
-        };
 
         // Expired flat folder: removed.
         let expired = root.join("native-old-1");

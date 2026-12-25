@@ -18,6 +18,7 @@ import { secretFilter } from "./secret-filter.mjs";
 
 const OPERATION = "team.personal_secret";
 const CAPABILITY = "team.personal_secret.v1";
+const SEND_FIRST = "agent_secret.send_first.v1";
 const RELEASE_ONCE = "agent_secret.release_once.v1";
 /** The exit of a run that asked, or waits for the person: run it again. */
 export const ASKED_EXIT = 75;
@@ -29,7 +30,9 @@ export const SECRET_HELP = `dure secret run NAME=LABEL [--] <command> [arguments
 Runs a command with a password, key or code the person gives it, in the
 environment variable NAME. Only the command gets it.
 
-  The first run asks: the person sees LABEL, the command and the folder in
+  If the person already sent a value, use its exact LABEL. The agent can
+  choose the command. Otherwise the first run asks for a value.
+  The person sees LABEL, the command and the folder in
   Dure's Work screen on this computer, and the run ends at once. Run the
   same command in the same folder again when their answer comes.
 
@@ -133,9 +136,14 @@ export async function runSecretCommand(args, {
   }
   const once = backend.profile.expected.capabilities.includes(RELEASE_ONCE);
   const requiredCapabilities = once ? [CAPABILITY, RELEASE_ONCE] : [CAPABILITY];
+  if (once && backend.profile.expected.capabilities.includes(SEND_FIRST)) requiredCapabilities.push(SEND_FIRST);
   const request = (body) => requestPastAdmission(() => requestOnce(backend.profile, {
     operation: OPERATION, body: { schemaVersion: 1, ...body }, requiredCapabilities,
-  }, { ...backend.transportOptions, deadlineMs: BACKEND_DEADLINE_MS }), { pause });
+  }, {
+    ...backend.transportOptions,
+    deadlineMs: BACKEND_DEADLINE_MS,
+    clearResponse: body.run !== undefined,
+  }), { pause });
   const { name, label } = asked;
   const line = commandLine(command);
   let answer;

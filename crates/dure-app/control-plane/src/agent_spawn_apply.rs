@@ -7,15 +7,16 @@ use dure_app::{
     AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
     AGENT_SPAWN_SCHEMA_VERSION_V1, AgentCheckpointBindingAuthorityV1, AgentClientMessageIdV1,
     AgentDispatchStopStateV1, AgentDispatchStopStore, AgentExecutionProfileV1, AgentIdV1,
-    AgentInteractionBindingV1, AgentInteractionProfileV1, AgentProviderConversationPlanV1,
-    AgentProviderPromptTargetV1, AgentRuntimeSelectionV1, AgentRuntimeTransitionStore,
-    AgentSpawnEffortSelectionV1, AgentSpawnJournalEventBodyV1, AgentSpawnJournalEventV1,
-    AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1, AgentSpawnJournalStore,
-    AgentSpawnLaunchPlanV1, AgentSpawnModelSelectionV1, AgentSpawnPermissionModeV1,
-    AgentSpawnPlanTokenV1, AgentSpawnRecoveryDirectiveV1, AgentSpawnStageDispositionV1,
-    AgentSpawnStageEvidenceV1, AgentSpawnStageInputsV1, AgentSpawnStageV1,
-    AgentSpawnStartupGateKindV1, AgentSpawnStartupGateV1, AgentSpawnTerminalOutcomeV1,
-    AgentSpawnWorktreePolicyV1, AgentTurnEffectReceiptV1, AgentTurnEffectStateV1, AgentTurnIdV1,
+    AgentInteractionBindingV1, AgentInteractionProfileV1, AgentLastStartV1,
+    AgentProviderConversationPlanV1, AgentProviderPromptTargetV1, AgentRuntimeBindingAuthorityV1,
+    AgentRuntimeSelectionV1, AgentRuntimeTransitionStore, AgentSpawnEffortSelectionV1,
+    AgentSpawnJournalEventBodyV1, AgentSpawnJournalEventV1, AgentSpawnJournalReceiptV1,
+    AgentSpawnJournalStateV1, AgentSpawnJournalStore, AgentSpawnLaunchPlanV1,
+    AgentSpawnModelSelectionV1, AgentSpawnPermissionModeV1, AgentSpawnPlanTokenV1,
+    AgentSpawnRecoveryDirectiveV1, AgentSpawnStageDispositionV1, AgentSpawnStageEvidenceV1,
+    AgentSpawnStageInputsV1, AgentSpawnStageV1, AgentSpawnStartupGateKindV1,
+    AgentSpawnStartupGateV1, AgentSpawnTerminalOutcomeV1, AgentSpawnWorktreePolicyV1,
+    AgentStartCauseV1, AgentTurnEffectReceiptV1, AgentTurnEffectStateV1, AgentTurnIdV1,
     DomainStore, DomainStoreErrorV1, OperationEventIdV1, OperationIdV1, ProviderIdV1,
     ProviderLaunchFeatureIdV1, SessionBindingRecordV1, WorkflowPromptActivityObservationRequestV1,
     WorkflowPromptActivityObserver, WorkflowPromptActivityStateV1, WorkflowPromptDeliverer,
@@ -70,6 +71,8 @@ pub(crate) struct AgentSpawnExecution<'a> {
     pub(crate) hold_untrusted_folder: FolderHold,
     /// Keeps what the folder of a start that waits is.
     pub(crate) keep_folder: &'a KeepFolder<'a>,
+    /// What starts the Agent (#3249).
+    pub(crate) start_cause: Option<AgentStartCauseV1>,
     pub(crate) launch: AgentSpawnLaunchExecution<'a>,
 }
 
@@ -631,10 +634,15 @@ pub(crate) async fn apply(
     store: &SqliteDomainStore,
     mut receipt: AgentSpawnJournalReceiptV1,
     body: &AgentSpawnApplyBody,
-    execution: Option<AgentSpawnExecution<'_>>,
+    mut execution: Option<AgentSpawnExecution<'_>>,
 ) -> Result<AgentSpawnJournalReceiptV1, String> {
     let mut workspace_root = None;
     loop {
+        if launches_again(&receipt.recovery)
+            && let Some(execution) = &mut execution
+        {
+            execution.start_cause = None;
+        }
         match receipt.recovery.clone() {
             AgentSpawnRecoveryDirectiveV1::None => return Ok(receipt),
             AgentSpawnRecoveryDirectiveV1::Finish => {
@@ -698,6 +706,25 @@ pub(crate) async fn apply(
             AgentSpawnRecoveryDirectiveV1::DoNotReplayPrompt { .. } => return Ok(receipt),
         }
     }
+}
+
+/// Whether the next step repeats a launch. It can find the runtime that an
+/// earlier try started, at another time and maybe for another reason, so it
+/// says nothing of what started the Agent.
+fn launches_again(recovery: &AgentSpawnRecoveryDirectiveV1) -> bool {
+    let (stage, again) = match recovery {
+        AgentSpawnRecoveryDirectiveV1::Continue {
+            stage,
+            next_attempt,
+        } => (*stage, *next_attempt > 1),
+        AgentSpawnRecoveryDirectiveV1::InspectBeforeRetry { inputs, .. } => (inputs.stage(), true),
+        _ => return false,
+    };
+    again
+        && matches!(
+            stage,
+            AgentSpawnStageV1::RuntimeLaunch | AgentSpawnStageV1::StructuredLaunch
+        )
 }
 
 fn requires_client_action(recovery: &AgentSpawnRecoveryDirectiveV1) -> bool {
@@ -1008,6 +1035,12 @@ async fn execute_prepared_stage(
                         )
                         .await;
                     }
+                    note_start(
+                        store,
+                        &receipt,
+                        execution,
+                        dure_app::native_runtime_ref(&session.session_id, &session.terminal_epoch),
+                    );
                     // A brief the Host types is the delivery's to watch, and
                     // nobody reports its gate: to the Host a report that
                     // input is required is the provider's own stop at
@@ -1169,6 +1202,7 @@ async fn execute_prepared_stage(
                 session,
                 intent: WorkflowPromptDeliveryIntentV1::FreshAgent,
                 handoff: prompt,
+                start_wait: None,
             };
             match prompt_deliverer.deliver(delivery).await {
                 Ok(evidence) => {
@@ -1306,6 +1340,10 @@ async fn execute_prepared_stage(
                 Ok(binding) if exact_structured_identity(&receipt, &binding) => {
                     match persist_structured_runtime_selection(store, &receipt, &binding).await {
                         Ok(()) => {
+                            let started = AgentRuntimeBindingAuthorityV1::StructuredProtocol {
+                                binding: binding.clone(),
+                            };
+                            note_start(store, &receipt, execution, started.runtime_ref());
                             append(
                                 store,
                                 &receipt,
@@ -1443,6 +1481,26 @@ async fn execute_prepared_stage(
                 }
             }
         }
+    }
+}
+
+/// Keeps what started the Agent, now that its runtime is recorded.
+fn note_start(
+    store: &SqliteDomainStore,
+    receipt: &AgentSpawnJournalReceiptV1,
+    execution: &AgentSpawnExecution<'_>,
+    runtime_ref: String,
+) {
+    if let (Some(cause), Ok(started_at_ms)) = (execution.start_cause, clock_ms()) {
+        crate::agent_last_start::note(
+            store,
+            AgentLastStartV1 {
+                agent_id: receipt.plan.agent_id.clone(),
+                runtime_ref,
+                cause,
+                started_at_ms,
+            },
+        );
     }
 }
 

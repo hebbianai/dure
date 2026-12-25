@@ -1621,6 +1621,7 @@ async fn continue_native(
             }
             _ => NATIVE_RESET_CONTINUATION.to_owned(),
         },
+        start_wait: None,
     };
     match state.workflow_prompt_deliverer.deliver(request).await {
         Ok(evidence) => {

@@ -1,5 +1,6 @@
 import { Check } from "lucide-react";
-import { useCallback, useEffect, useId, useReducer, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useReducer, useState } from "react";
+import { SecretForm } from "@/components/team/SecretForm";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamKeepDecided } from "@/components/team/TeamDecisions";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
@@ -16,10 +17,9 @@ import {
 	askOtherwise,
 	askTakesAnswer,
 	fieldsAnswer,
+	heldView,
 	keptFor,
-	pastesLines,
 	secretCardView,
-	secretValueProblem,
 	settledAnswer,
 	withinFieldBytes,
 } from "@/lib/team/askCard";
@@ -31,6 +31,7 @@ import {
 	type TeamAsk as TeamAskState,
 	type TeamAskField,
 	type TeamAskResponse,
+	type SentSecret,
 	type TeamHeldSecret,
 	type TeamMessage,
 	type TeamNotice,
@@ -173,14 +174,6 @@ function Fields({
 
 type SecretResponse = Extract<TeamAskResponse, { kind: "secret" }>;
 
-/** Why the typed value can't be given, by the words that say so. */
-const VALUE_PROBLEM = {
-	lines: "team.secret.valueLines",
-	control: "team.secret.valueControl",
-	short: "team.secret.valueShort",
-	long: "team.secret.valueLong",
-} as const;
-
 /** How a value given ended, or where it stands, in words. */
 const SECRET_NOTE = {
 	used: "team.secret.used",
@@ -227,7 +220,7 @@ function WithCode({ words, slot, code }: { words: string; slot: string; code: st
 	return (
 		<p className="m-0 text-muted-foreground">
 			{before}
-			<code className="font-mono break-all text-foreground">{code}</code>
+			<code className="font-mono break-all whitespace-pre-wrap text-foreground">{code}</code>
 			{after}
 		</p>
 	);
@@ -242,22 +235,36 @@ function useHeldSecret(
 	conversation: ConversationKey,
 	seq: number,
 	heard: readonly TeamMessage[] | undefined,
-): { held: TeamHeldSecret | "none" | undefined; nowMs: number; readAgain: () => void } {
+	offered: boolean,
+) {
+	const [sent, setSent] = useState<SentSecret>();
+	const [stale, setStale] = useState(false);
 	const [held, setHeld] = useState<TeamHeldSecret | "none">();
 	const [nowMs, setNowMs] = useState(() => Date.now());
 	const [reads, readAgain] = useReducer((count: number) => count + 1, 0);
 	useEffect(() => {
 		if (!secrets) return;
 		let current = true;
-		void secrets.held(conversation, seq).then((cards) => {
-			if (!current || cards === undefined) return;
-			setHeld(cards.find((card) => card.seq === seq) ?? "none");
+		const read = async () => {
+			if (offered) {
+				const offer = await secrets.sent?.(conversation, seq);
+				if (!current) return;
+				setStale(!offer);
+				if (!offer) return;
+				setSent(offer);
+				setHeld(offer.held);
+			} else {
+				const cards = await secrets.held(conversation, seq);
+				if (!current || cards === undefined) return;
+				setHeld(cards.find((card) => card.seq === seq) ?? "none");
+			}
 			setNowMs(Date.now());
-		});
+		};
+		void read();
 		return () => {
 			current = false;
 		};
-	}, [secrets, conversation, seq, heard, reads]);
+	}, [secrets, conversation, seq, heard, reads, offered]);
 	const untilMs = held !== undefined && held !== "none" && held.state === "held" ? held.untilMs : undefined;
 	useEffect(() => {
 		if (untilMs === undefined) return;
@@ -270,7 +277,37 @@ function useHeldSecret(
 		);
 		return () => window.clearTimeout(timer);
 	}, [untilMs]);
-	return { held, nowMs, readAgain };
+	return { held, sent, stale, nowMs, readAgain };
+}
+
+/** Check again when other cards change or the person retries. Keep an
+ * admitted form mounted across a refresh while there is still room. */
+function AnswerSecret({ check, conversation, seq, heard, decline, children }: {
+	check?: TeamSecretActions["check"];
+	conversation: ConversationKey;
+	seq: number;
+	heard?: readonly TeamMessage[];
+	decline: Answering;
+	children: ReactNode;
+}) {
+	const [room, setRoom] = useState<TeamOutcome>();
+	const [tries, retry] = useReducer((n: number) => n + 1, 0);
+	useEffect(() => {
+		if (!check) return;
+		let current = true;
+		void settle(() => check(conversation, seq)).then((result) => { if (current) setRoom(result); });
+		return () => { current = false; };
+	}, [check, conversation, seq, heard, tries]);
+	if (!check || room?.taken) return children;
+	return <>
+		{room ? <TeamInlineNotice notice={room.notice} /> : t("common.loading")}
+		<div className="flex flex-wrap gap-1.5">
+			{room && <Button type="button" size="xs" variant="outline" disabled={decline.off} onClick={retry}>{t("common.retry")}</Button>}
+			<Button type="button" size="xs" variant="outline" disabled={decline.off} onClick={() => decline.send({ kind: "secret", given: false })}>
+				{t("team.secret.decline")}
+			</Button>
+		</div>
+	</>;
 }
 
 /** The card of a value an agent's command asks for (#2843): the command
@@ -279,53 +316,36 @@ function useHeldSecret(
  * held. The value goes to this computer's backend alone, which tells the
  * agent that it was given, never what it is. Where that backend does not
  * take it, the card says so; it is declined from anywhere. */
-function Secret({
-	conversation,
-	message,
-	ask,
-	response,
-	settled,
-	closed,
-	decline,
+export function SecretCard({
+	conversation, message, closed, question, children,
 }: {
 	conversation: ConversationKey;
 	message: TeamMessage;
-	ask: TeamAskState;
-	response: SecretResponse;
-	settled: TeamAnswerValue | "words" | undefined;
 	closed: boolean;
-	decline: Answering;
+	question?: {
+		ask: TeamAskState;
+		response: SecretResponse;
+		settled: TeamAnswerValue | "words" | undefined;
+		decline: Answering;
+	};
+	children?: ReactNode;
 }) {
-	const id = useId();
+	const { response, decline } = question ?? {};
 	const { snapshot, actions } = useTeamChannels();
 	const secrets = actions.secrets;
 	// The computer the agent's backend runs on: a server's, as the person
 	// calls it; this computer's has no name here.
 	const { organization } = conversationOf(conversation);
 	const computer = snapshot.organizations.find((each) => each.id === organization)?.server;
-	// The value is in the box alone, never in this card's state: what is
-	// kept is whether there is one and why it can't be given. The box is
-	// emptied when it goes, as on Give.
-	const box = useRef<HTMLInputElement | null>(null);
-	const holdBox = useCallback((node: HTMLInputElement) => {
-		box.current = node;
-		return () => {
-			node.value = "";
-			box.current = null;
-		};
-	}, []);
-	const [typed, setTyped] = useState<{ filled: boolean; problem?: ReturnType<typeof secretValueProblem> }>({
-		filled: false,
-	});
-	const [joined, setJoined] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [notice, setNotice] = useState<TeamNotice>();
 	const heard = snapshot.messages.get(conversation);
-	const { held, nowMs, readAgain } = useHeldSecret(secrets, conversation, message.seq, heard);
+	const { held, sent, stale, nowMs, readAgain } = useHeldSecret(secrets, conversation, message.seq, heard, !question);
 	const here = secrets !== undefined && message.author !== snapshot.viewer;
-	const view = secretCardView(ask, settled, held, here, nowMs, secrets?.release);
-	const { problem } = typed;
-	const off = busy || closed || decline.off;
+	if (!question && !sent) return children;
+	const view = question ? secretCardView(question.ask, question.settled, held, here, nowMs, secrets?.release)
+		: heldView(held, nowMs, "once") ?? { view: "gone" as const };
+	const off = busy || closed || decline?.off === true;
 	const change = (request: (secrets: TeamSecretActions) => Promise<TeamOutcome>) => {
 		if (!secrets) return;
 		setBusy(true);
@@ -338,79 +358,32 @@ function Secret({
 	const note = view.view in SECRET_NOTE ? SECRET_NOTE[view.view as keyof typeof SECRET_NOTE] : undefined;
 	return (
 		<div className="flex max-w-md flex-col gap-1.5">
-			<WithCode words="team.secret.as" slot="name" code={response.name} />
-			<InsetPanel className="px-2 py-1">
-				<code className="font-mono break-all whitespace-pre-wrap">{response.command}</code>
-			</InsetPanel>
-			<WithCode words="team.secret.in" slot="folder" code={response.folder} />
-			{view.view === "give" && (
-				<form
-					className="flex flex-col gap-1.5"
-					onSubmit={(event) => {
-						event.preventDefault();
-						const value = box.current?.value ?? "";
-						if (off || value === "" || secretValueProblem(value) !== undefined) return;
-						// Out of the box at once: the backend holds it now.
-						if (box.current) box.current.value = "";
-						setTyped({ filled: false });
-						change((secrets) => secrets.give(conversation, message.seq, value));
-					}}
-				>
-					<Label htmlFor={id} className="text-[length:inherit] leading-[inherit] font-normal text-muted-foreground">
-						{response.label}
-					</Label>
-					<Input
-						id={id}
-						type="password"
-						autoComplete="off"
-						autoCapitalize="off"
-						autoCorrect="off"
-						spellCheck={false}
-						ref={holdBox}
-						className="h-auto min-h-7 text-[length:inherit] leading-[inherit]"
-						disabled={off}
-						onPaste={(event) => {
-							// A box of one line joins pasted lines into one value.
-							if (!pastesLines(event.clipboardData.getData("text"))) return;
-							event.preventDefault();
-							setJoined(true);
-						}}
-						onChange={(event) => {
-							const value = event.target.value;
-							setJoined(false);
-							setTyped({ filled: value !== "", problem: value === "" ? undefined : secretValueProblem(value) });
-						}}
+			{sent && <>
+				{message.editedAtMs !== undefined && children}
+				<WithCode words="team.secret.fromComputer" slot="label" code={sent.label} />
+				{sent.command && <WithCode words="team.secret.askedBy" slot="command" code={sent.command} />}
+			</>}
+			{response && <>
+				<WithCode words="team.secret.as" slot="name" code={response.name} />
+				<InsetPanel className="px-2 py-1">
+					<code className="font-mono break-all whitespace-pre-wrap">{response.command}</code>
+				</InsetPanel>
+				<WithCode words="team.secret.in" slot="folder" code={response.folder} />
+			</>}
+			{view.view === "give" && response && decline && (
+				<AnswerSecret check={secrets?.check} conversation={conversation} seq={message.seq} heard={heard} decline={decline}>
+					<SecretForm
+						label={response.label}
+						off={off}
+						give={(value) => change((secrets) => secrets.give(conversation, message.seq, value))}
+						cancel={() => decline.send({ kind: "secret", given: false })}
+						cancelText={t("team.secret.decline")}
 					/>
-					{(joined || problem !== undefined) && (
-						<p className="m-0 text-muted-foreground">{t(VALUE_PROBLEM[joined ? "lines" : (problem ?? "lines")])}</p>
-					)}
-					<div className="flex flex-wrap gap-1.5">
-						<Button
-							type="submit"
-							size="xs"
-							wrap
-							className="text-[length:inherit] leading-[inherit]"
-							disabled={off || !typed.filled || problem !== undefined}
-						>
-							{t("team.secret.give")}
-						</Button>
-						<Button
-							type="button"
-							size="xs"
-							wrap
-							variant="outline"
-							className="text-[length:inherit] leading-[inherit] font-normal"
-							disabled={off}
-							onClick={() => decline.send({ kind: "secret", given: false })}
-						>
-							{t("team.secret.decline")}
-						</Button>
-					</div>
-				</form>
+				</AnswerSecret>
 			)}
 			{view.view === "held" && (
 				<div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-					<p className="m-0 text-muted-foreground">{t("team.secret.held", { time: clockTime(view.untilMs) })}</p>
+					<p className="m-0 text-muted-foreground">{stale ? t("team.secret.statusUnknown") : t(sent ? "team.secret.waitingOnce" : "team.secret.held", { time: clockTime(view.untilMs) })}</p>
 					<Button
 						type="button"
 						size="xs"
@@ -431,7 +404,7 @@ function Secret({
 			)}
 			{/* Why it can't be given here comes first, then what can be done. */}
 			{view.view === "elsewhere" && <GiveItOn computer={computer} />}
-			{view.view === "elsewhere" && decline.allowed && (
+			{view.view === "elsewhere" && decline?.allowed && (
 				<Button
 					type="button"
 					size="xs"
@@ -514,14 +487,11 @@ export function TeamAsk({ conversation, message }: { conversation: ConversationK
 			{response.kind === "select" && <Choices response={response} settled={value} answering={answering} />}
 			{response.kind === "fields" && <Fields fields={response.fields} settled={value} answering={answering} />}
 			{response.kind === "secret" && (
-				<Secret
+				<SecretCard
 					conversation={conversation}
 					message={message}
-					ask={ask}
-					response={response}
-					settled={settled}
+					question={{ ask, response, settled, decline: answering }}
 					closed={closed}
-					decline={answering}
 				/>
 			)}
 			{server !== undefined && <AsksOn server={server} />}

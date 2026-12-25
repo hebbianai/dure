@@ -3,6 +3,7 @@
 // what a draft's mentions will not reach. Each is one row of a table keyed
 // by the core's open names, so a new reason is a row, and a reason this
 // build does not know still says something true.
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import type {
 	PrincipalId,
 	TeamAgentLiveState,
@@ -115,6 +116,13 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	["hosting.switch_off", "team.notice.hostingSwitchOff"],
 	["hosting.off", "team.notice.hostingOff"],
 	// This computer's personal workspace (#2651).
+	["secret.invalid_input", "team.secret.invalidLabel"],
+	["secret.settled_card", "team.secret.settled"],
+	["secret.label_matches", "team.secret.labelMatches"],
+	["secret.no_room", "team.secret.noRoom"],
+	["secret.target_unavailable", "team.secret.targetUnavailable"],
+	["secret.label_unavailable", "team.secret.labelUnavailable"],
+	["secret.unknown", "team.secret.sendUnknown"],
 	["hosting.secret_not_sent", "team.notice.secretNotSent"],
 	["hosting.personal_off", "team.notice.personalOff"],
 	["hosting.personal_switch_off", "team.notice.personalSwitchOff"],
@@ -157,7 +165,8 @@ export const NOTICE_LINKS: ReadonlyMap<
 	],
 ]);
 
-export function noticeKey(reason: string): string {
+export function noticeKey(reason: string, profile?: string): string {
+	if (reason === UNAVAILABLE && profile === LOCAL_BACKEND_PROFILE) return "team.notice.localUnavailable";
 	return NOTICE.get(reason) ?? "team.notice.notDone";
 }
 

@@ -172,7 +172,7 @@ async fn deferred_api_reuses_stop_recovery_and_observation_only_replay() {
         .unwrap()
         .unwrap();
     assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(&state, pending)
+        agent_runtime_transition_apply::drive_locked(&state, pending, None)
             .await
             .unwrap(),
         agent_runtime_transition_apply::TransitionDriveOutcome::Committed(_)
@@ -329,7 +329,7 @@ async fn a_hibernation_that_wakes_after_its_stop_restarts_the_same_conversation_
     );
 
     assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(&state, woken)
+        agent_runtime_transition_apply::drive_locked(&state, woken, None)
             .await
             .unwrap(),
         agent_runtime_transition_apply::TransitionDriveOutcome::Committed(_)
@@ -573,7 +573,7 @@ async fn deferred_driver_does_not_launch_on_repeated_drive_or_reopened_store() {
             .unwrap()
             .unwrap();
         assert!(matches!(
-            agent_runtime_transition_apply::drive_locked(&state, retained)
+            agent_runtime_transition_apply::drive_locked(&state, retained, None)
                 .await
                 .unwrap(),
             agent_runtime_transition_apply::TransitionDriveOutcome::Deferred
@@ -598,12 +598,13 @@ async fn deferred_driver_does_not_launch_on_repeated_drive_or_reopened_store() {
     }
 }
 
-/// Seeds what #653 found on a real Mac: a native Agent ran in its own worktree
-/// of a project checkout, hibernated, and its wake was requested. No schedule
-/// started it, so nothing owns restoring the worktree. Returns the woken
-/// transition, the recovery fixture and the worktree folder.
-async fn requested_native_wake(
+/// Seeds a native Agent of `provider` that ran in its own worktree of a
+/// project checkout and hibernated. No schedule started it, so nothing owns
+/// restoring the worktree. Returns the dormant transition, the recovery fixture and the
+/// worktree folder.
+pub(super) async fn hibernated_native(
     agent: &str,
+    provider: &str,
 ) -> (
     TempDir,
     ServiceState,
@@ -621,7 +622,7 @@ async fn requested_native_wake(
         SourceLaunchAuthorityFixture {
             agent_id: agent_id.clone(),
             conversation_id: Some("conversation-asleep".into()),
-            agent_provider_id: ProviderIdV1::new("codex").unwrap(),
+            agent_provider_id: ProviderIdV1::new(provider).unwrap(),
             ..SourceLaunchAuthorityFixture::default()
         },
     )
@@ -655,7 +656,7 @@ async fn requested_native_wake(
     let source = AgentRuntimeSelectionV1 {
         schema_version: 1,
         agent_id: agent_id.clone(),
-        provider_id: ProviderIdV1::new("codex").unwrap(),
+        provider_id: ProviderIdV1::new(provider).unwrap(),
         interaction_profile: AgentInteractionProfileV1::NativeCli,
         execution_profile: AgentExecutionProfileV1::ProviderDefault,
         permission_mode: ProviderPermissionModeV1::Default,
@@ -707,18 +708,33 @@ async fn requested_native_wake(
         .store
         .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
             schema_version: 1,
-            operation_id: operation_id.clone(),
+            operation_id,
             expected_journal_revision: 1,
             advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
             advanced_at_ms: intent.requested_at_ms + 1,
         })
         .await
         .unwrap();
+    (root, state, launcher, asleep, worktree)
+}
+
+/// Seeds what #653 found on a real Mac: [`hibernated_native`], whose wake was
+/// requested. Returns the woken transition in place of the dormant one.
+async fn requested_native_wake(
+    agent: &str,
+) -> (
+    TempDir,
+    ServiceState,
+    FakeLauncher,
+    AgentRuntimeTransitionRecordV1,
+    PathBuf,
+) {
+    let (root, state, launcher, asleep, worktree) = hibernated_native(agent, "codex").await;
     let dure_app::AgentRuntimeTransitionEffectAuthorizationV1::Authorized(woken) = state
         .store
         .authorize_agent_runtime_transition_wake(&dure_app::AgentRuntimeTransitionWakeRequestV1 {
             schema_version: 1,
-            operation_id,
+            operation_id: asleep.intent.operation_id.clone(),
             expected_journal_revision: asleep.journal_revision,
             wake_operation_id: OperationIdV1::new(format!("{agent}-wake")).unwrap(),
             woken_at_ms: asleep.updated_at_ms + 1,
@@ -754,7 +770,7 @@ async fn a_woken_native_agent_whose_worktree_was_removed_needs_repair() {
     assert!(is_recovery_candidate(&state, &agent_id).await);
 
     assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(&state, woken.clone())
+        agent_runtime_transition_apply::drive_locked(&state, woken.clone(), None)
             .await
             .unwrap(),
         agent_runtime_transition_apply::TransitionDriveOutcome::RepairRequired
@@ -792,7 +808,7 @@ async fn a_woken_native_agent_retries_while_its_project_checkout_is_out_of_reach
     let checkout = worktree.parent().unwrap().parent().unwrap();
     fs::remove_dir_all(checkout).unwrap();
 
-    let refused = agent_runtime_transition_apply::drive_locked(&state, woken.clone())
+    let refused = agent_runtime_transition_apply::drive_locked(&state, woken.clone(), None)
         .await
         .unwrap_err();
     assert_eq!(

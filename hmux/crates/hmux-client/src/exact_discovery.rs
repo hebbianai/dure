@@ -60,6 +60,11 @@ pub struct ExactDiscoveryLookupRequest {
     pub selector: SessionSelector,
     pub read_only_discovery_roots: Vec<PathBuf>,
     pub deadline_unix_ms: u64,
+    /// Asks for the Host's provider conversation. Omitted while false, and
+    /// answered only when set: a build from before this field refuses it in a
+    /// request, and refuses the conversation in an answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_provider_conversation_identity: bool,
 }
 
 /// Bounded response returned by the private exact-discovery helper.
@@ -79,6 +84,8 @@ pub enum ExactDiscoveryLookupResponse {
         semantic_idle_ms: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         process_load: Option<crate::ProcessLoadDescriptor>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider_conversation_identity: Option<Box<crate::ProviderConversationIdentityDescriptor>>,
     },
     NotFound {
         schema_version: u8,
@@ -136,6 +143,11 @@ pub struct ExactDiscoveryStreamingBatchLookupRequest {
     pub read_only_discovery_roots: Vec<PathBuf>,
     pub deadline_unix_ms: u64,
     pub max_workers: usize,
+    /// Asks for the Host's provider conversation. Omitted while false, and
+    /// answered only when set: a build from before this field refuses it in a
+    /// request, and refuses the conversation in an answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_provider_conversation_identity: bool,
 }
 
 /// One framed message streamed back by a v4 exact-discovery helper.
@@ -210,7 +222,10 @@ pub fn serve_exact_discovery_lookup(
                         schema_version: EXACT_SCHEMA_VERSION,
                         error_code: WORKER_INVALID_CODE.into(),
                     },
-                    Some(result) => probe_result_to_response(result),
+                    Some(result) => probe_result_to_response(
+                        result,
+                        request.include_provider_conversation_identity,
+                    ),
                 },
                 Err(_) => ExactDiscoveryLookupResponse::LookupFailed {
                     schema_version: EXACT_SCHEMA_VERSION,
@@ -222,7 +237,10 @@ pub fn serve_exact_discovery_lookup(
     write_json_frame(&mut output, &response)
 }
 
-fn probe_result_to_response(result: ExactSessionProbeResult) -> ExactDiscoveryLookupResponse {
+fn probe_result_to_response(
+    result: ExactSessionProbeResult,
+    include_provider_conversation_identity: bool,
+) -> ExactDiscoveryLookupResponse {
     match result {
         ExactSessionProbeResult::Inspection(inspection) => {
             let probe_status = inspection.probe_status();
@@ -233,6 +251,9 @@ fn probe_result_to_response(result: ExactSessionProbeResult) -> ExactDiscoveryLo
                 working_directory: inspection.working_directory.map(Box::new),
                 semantic_idle_ms: inspection.semantic_idle_ms,
                 process_load: inspection.process_load,
+                provider_conversation_identity: inspection
+                    .provider_conversation_identity
+                    .filter(|_| include_provider_conversation_identity),
                 descriptor: Box::new(inspection.descriptor),
             }
         }
@@ -305,7 +326,10 @@ fn serve_streaming_batch_request(
             let frame = ExactDiscoveryStreamingBatchFrame::Result {
                 schema_version: EXACT_STREAMING_BATCH_SCHEMA_VERSION,
                 index,
-                result: probe_result_to_response(result),
+                result: probe_result_to_response(
+                    result,
+                    request.include_provider_conversation_identity,
+                ),
             };
             if let Err(error) = write_json_frame(output, &frame) {
                 write_error = Some(error);
@@ -365,7 +389,10 @@ fn serve_batch_request(
     ) {
         Ok(results) if results.len() == selector_count => ExactDiscoveryBatchLookupResponse {
             schema_version: EXACT_BATCH_SCHEMA_VERSION,
-            results: results.into_iter().map(probe_result_to_response).collect(),
+            results: results
+                .into_iter()
+                .map(|result| probe_result_to_response(result, false))
+                .collect(),
         },
         _ => invalid(selector_count),
     }
@@ -383,6 +410,7 @@ fn serve_batch_request(
 pub struct ExactDiscoveryWorker {
     executable: PathBuf,
     arguments: Arc<[OsString]>,
+    include_provider_conversation_identity: bool,
 }
 
 impl ExactDiscoveryWorker {
@@ -391,7 +419,17 @@ impl ExactDiscoveryWorker {
         Self {
             executable: executable.into(),
             arguments: Arc::from([OsString::from(EXACT_DISCOVERY_WORKER_SUBCOMMAND)]),
+            include_provider_conversation_identity: false,
         }
+    }
+
+    /// Ask the helper for each Host's provider conversation too. Only for an
+    /// executable of the caller's own build: an older helper refuses the
+    /// request, and its lookups then fail.
+    #[must_use]
+    pub fn with_provider_conversation_identity(mut self, include: bool) -> Self {
+        self.include_provider_conversation_identity = include;
+        self
     }
 
     fn command(&self, discovery_root: &Path) -> Command {
@@ -707,6 +745,7 @@ fn run_streaming_batch_lookup_process(
         read_only_discovery_roots: read_only_discovery_roots.to_vec(),
         deadline_unix_ms: streaming_worker_deadline_unix_ms(deadline),
         max_workers,
+        include_provider_conversation_identity: worker.include_provider_conversation_identity,
     };
     let mut child = match worker
         .command(discovery_root)
@@ -943,6 +982,7 @@ fn finalize_lookup(
             mut working_directory,
             mut semantic_idle_ms,
             mut process_load,
+            mut provider_conversation_identity,
         } if descriptor.session_id == selector.session_id
             && selector.workspace_id.as_deref() == Some(descriptor.workspace_id.as_str()) =>
         {
@@ -958,6 +998,7 @@ fn finalize_lookup(
                 working_directory = None;
                 semantic_idle_ms = None;
                 process_load = None;
+                provider_conversation_identity = None;
             }
             let mut inspection = inspection_from_probe(*descriptor, probe_status);
             if probe_status == Some(SessionProbeStatus::Healthy) {
@@ -965,6 +1006,7 @@ fn finalize_lookup(
                 inspection.working_directory = working_directory.map(|directory| *directory);
                 inspection.semantic_idle_ms = semantic_idle_ms;
                 inspection.process_load = process_load;
+                inspection.provider_conversation_identity = provider_conversation_identity;
             }
             ExactSessionProbeResult::Inspection(Box::new(inspection))
         }
@@ -1018,6 +1060,7 @@ fn run_lookup_process(
         selector: selector.clone(),
         read_only_discovery_roots: read_only_discovery_roots.to_vec(),
         deadline_unix_ms: worker_deadline_unix_ms(deadline),
+        include_provider_conversation_identity: worker.include_provider_conversation_identity,
     };
     run_worker_process(discovery_root, worker, request, deadline)
 }
@@ -1320,6 +1363,23 @@ mod tests {
         }
     }
 
+    fn conversation_identity() -> crate::ProviderConversationIdentityDescriptor {
+        crate::ProviderConversationIdentityDescriptor {
+            session_id: "session-1".into(),
+            workspace_id: "workspace-1".into(),
+            runner_principal: "runner".into(),
+            runner_instance: "runner-1".into(),
+            channel_epoch: "1".into(),
+            host_instance_id: "host-1".into(),
+            terminal_epoch: "terminal-1".into(),
+            revision: "2".into(),
+            observed_through_output_seq: "8".into(),
+            provider_id: "fixture".into(),
+            conversation_id: "conversation-1".into(),
+            source: crate::ProviderConversationIdentitySource::ProviderEvent,
+        }
+    }
+
     #[test]
     fn a_descriptor_returned_after_the_deadline_stays_unprobed() {
         let selector = SessionSelector::new("session-1", Some("workspace-1".into()));
@@ -1337,6 +1397,7 @@ mod tests {
                     process_count: 3,
                     window_ms: 3_000,
                 }),
+                provider_conversation_identity: Some(Box::new(conversation_identity())),
             },
             Some(Instant::now()),
         );
@@ -1347,6 +1408,70 @@ mod tests {
         assert_eq!(inspection.health, crate::SessionHealth::Unprobed);
         assert_eq!(inspection.semantic_idle_ms, None);
         assert_eq!(inspection.process_load, None);
+        assert_eq!(inspection.provider_conversation_identity, None);
+    }
+
+    /// The caller may be an older build than the helper it starts, so an
+    /// answer has nothing in it that the request did not ask for.
+    #[test]
+    fn a_helper_answers_with_the_provider_conversation_only_when_asked() {
+        let mut observed =
+            inspection_from_probe(ready_descriptor(), Some(SessionProbeStatus::Healthy));
+        observed.provider_conversation_identity = Some(Box::new(conversation_identity()));
+        let answer = |include| {
+            serde_json::to_value(probe_result_to_response(
+                ExactSessionProbeResult::Inspection(Box::new(observed.clone())),
+                include,
+            ))
+            .unwrap()
+        };
+
+        assert!(
+            answer(false)
+                .get("provider_conversation_identity")
+                .is_none()
+        );
+        let result = finalize_lookup(
+            SessionSelector::new("session-1", Some("workspace-1".into())),
+            serde_json::from_value(answer(true)).unwrap(),
+            None,
+        );
+        let ExactSessionProbeResult::Inspection(inspection) = result else {
+            panic!("a healthy isolated lookup must remain an inspection")
+        };
+        assert_eq!(
+            inspection.provider_conversation_identity.as_deref(),
+            Some(&conversation_identity())
+        );
+    }
+
+    /// The helper may be an older build than its caller, and refuses keys it
+    /// does not know, so a request says nothing about what it leaves out.
+    #[test]
+    fn a_request_names_the_provider_conversation_only_when_it_asks() {
+        const KEY: &str = "includeProviderConversationIdentity";
+        for include in [false, true] {
+            let single = serde_json::to_value(ExactDiscoveryLookupRequest {
+                schema_version: EXACT_SCHEMA_VERSION,
+                selector: SessionSelector::new("session-1", Some("workspace-1".into())),
+                read_only_discovery_roots: Vec::new(),
+                deadline_unix_ms: 0,
+                include_provider_conversation_identity: include,
+            })
+            .unwrap();
+            let streaming = serde_json::to_value(ExactDiscoveryStreamingBatchLookupRequest {
+                schema_version: EXACT_STREAMING_BATCH_SCHEMA_VERSION,
+                selectors: Vec::new(),
+                read_only_discovery_roots: Vec::new(),
+                deadline_unix_ms: 0,
+                max_workers: 1,
+                include_provider_conversation_identity: include,
+            })
+            .unwrap();
+            let expected = include.then_some(&serde_json::Value::Bool(true));
+            assert_eq!(single.get(KEY), expected);
+            assert_eq!(streaming.get(KEY), expected);
+        }
     }
 
     #[test]
@@ -1391,7 +1516,10 @@ mod tests {
 
         let result = finalize_lookup(
             selector,
-            probe_result_to_response(ExactSessionProbeResult::Inspection(Box::new(observed))),
+            probe_result_to_response(
+                ExactSessionProbeResult::Inspection(Box::new(observed)),
+                false,
+            ),
             None,
         );
 
@@ -1467,6 +1595,7 @@ mod tests {
             selector: SessionSelector::new("session-1", Some("workspace-1".into())),
             read_only_discovery_roots: Vec::new(),
             deadline_unix_ms: 0,
+            include_provider_conversation_identity: false,
         };
         let mut input = Vec::new();
         write_json_frame(&mut input, &request).unwrap();
@@ -1499,6 +1628,7 @@ mod tests {
             selector: SessionSelector::new("session-1", Some("workspace-1".into())),
             read_only_discovery_roots: vec![invalid_legacy_root],
             deadline_unix_ms: unix_time_ms() + 1_000,
+            include_provider_conversation_identity: false,
         };
         let mut input = Vec::new();
         write_json_frame(&mut input, &request).unwrap();
@@ -1533,6 +1663,7 @@ mod tests {
             read_only_discovery_roots: Vec::new(),
             deadline_unix_ms: unix_time_ms() + 1_000,
             max_workers: 4,
+            include_provider_conversation_identity: false,
         };
         let mut input = Vec::new();
         write_json_frame(&mut input, &request).unwrap();
@@ -1583,6 +1714,7 @@ mod tests {
             read_only_discovery_roots: Vec::new(),
             deadline_unix_ms: 0,
             max_workers: 4,
+            include_provider_conversation_identity: false,
         };
         let mut input = Vec::new();
         write_json_frame(&mut input, &request).unwrap();

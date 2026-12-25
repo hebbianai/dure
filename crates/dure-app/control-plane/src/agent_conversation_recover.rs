@@ -58,6 +58,8 @@ pub(super) async fn recover(
     if current_selection != selection {
         return Err(AgentConversationApiErrorV1::Conflict);
     }
+    // What started the Agent stays unsaid (#3249): the person's Resume asks for
+    // this, and so does the app by itself for an open Chat, in the same words.
     Ok(current_binding)
 }
 

@@ -1036,6 +1036,8 @@ async fn queued_input_relaunches_a_headless_chat_whose_provider_ended() {
         current.provider_conversation_ref,
         binding.provider_conversation_ref
     );
+    // It ended at rest, so the message is what started it.
+    assert_eq!(last_start(&state, &binding.agent_id).await.0, "message");
     for task in loops {
         task.abort();
     }
@@ -1076,6 +1078,7 @@ async fn a_quiet_chat_on_an_older_host_moves_at_once() {
             .unwrap(),
         crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable { .. }
     ));
+    assert_eq!(last_start(&state, &binding.agent_id).await.0, "update");
     // The older Host still lists the Chat it ran: it is gone from there.
     assert!(crate::chat_host_move::scan(&state, &mut backoff).await);
     let again = crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &current)
@@ -1157,6 +1160,7 @@ async fn session_started(state: &ServiceState, binding: &AgentInteractionBinding
 }
 
 /// The newest session row of the Agent's conversation: its state and detail.
+/// None also when a relaunch replaces the runtime between the two reads.
 async fn newest_session_row(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
@@ -1169,8 +1173,7 @@ async fn newest_session_row(
         .unwrap();
     let page = crate::agent_conversation_outcome::read_tail(&state.store, &current, 128)
         .await
-        .unwrap()
-        .unwrap();
+        .unwrap()?;
     page.rows.iter().rev().find_map(|row| match &row.item.body {
         dure_app::AgentTimelineItemBodyV1::Lifecycle {
             state:
@@ -1600,6 +1603,10 @@ async fn a_turn_whose_provider_ended_is_cut_off_and_relaunched_without_a_message
         .expect("the turn its provider left was never relaunched");
     let current = stored().await;
     assert_eq!(current.runtime.runtime_generation, "runtime-relaunched-1");
+    assert_eq!(
+        last_start(&state, &binding.agent_id).await.0,
+        "unexpected_stop"
+    );
     let page = crate::timeline_bridge_test_support::newest_page(
         state.agent_conversations.service(),
         &current,
@@ -2751,6 +2758,25 @@ async fn a_schedules_prompt_reaches_and_wakes_a_hibernated_chat() {
     .await;
 }
 
+/// A Chat's wake stays its queue's. What a schedule's prompt asks of an
+/// Agent asleep in a terminal asks nothing of a hibernated Chat.
+#[tokio::test]
+async fn a_scheduled_prompts_terminal_wake_leaves_a_hibernated_chat_asleep() {
+    use agent_runtime_transition_apply::deferred::wake_for_scheduled_prompt;
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    let hibernation = hibernate_and_stay_asleep(&state, &binding, &runtime).await;
+
+    wake_for_scheduled_prompt(&state, &binding.agent_id)
+        .await
+        .unwrap();
+
+    let journal = state.store.agent_runtime_transition(&hibernation);
+    assert!(journal.await.unwrap().unwrap().is_dormant());
+    for task in loops {
+        task.abort();
+    }
+}
+
 async fn a_message_reaches_and_wakes_a_hibernated_chat(message: crate::agent_inbox::InboxMessage) {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
     let hibernation = hibernate_and_stay_asleep(&state, &binding, &runtime).await;
@@ -2767,6 +2793,7 @@ async fn a_message_reaches_and_wakes_a_hibernated_chat(message: crate::agent_inb
     inbox.deliver(&state, message).await.unwrap();
 
     assert_woken_for(&state, &binding, &runtime, &hibernation, &input).await;
+    assert_eq!(last_start(&state, &binding.agent_id).await.0, "message");
     for task in loops {
         task.abort();
     }

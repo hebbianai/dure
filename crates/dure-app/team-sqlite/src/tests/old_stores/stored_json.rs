@@ -53,6 +53,7 @@ const READS: &[(&str, Read)] = &[
     ("message.not_delivered", read::<Vec<NotDelivered>>),
     ("message.on_behalf_of", read::<Vec<PrincipalId>>),
     ("message.reactions", read::<Vec<Reaction>>),
+    ("message.secret_offer", read::<crate::SecretOffer>),
     ("message.sent_at_ms", read::<u64>),
     ("message.signed", read::<SignedAs>),
     ("organization.kind", read_name::<OrganizationKind>),

@@ -266,8 +266,24 @@ fn visible(s: &str) -> bool {
         })
 }
 
-fn label_ok(s: &str) -> bool {
+pub fn label_ok(s: &str) -> bool {
     s.chars().count() <= 80 && visible(s)
+}
+
+fn field(s: &str, limit: usize) -> bool {
+    s.len() <= limit && visible(s)
+}
+
+pub fn agent_ok(name: &str) -> bool {
+    field(name, 256)
+}
+
+pub fn command_ok(name: &str, command: &str, folder: &str) -> bool {
+    field(name, 128) && field(command, 1536) && field(folder, 1536)
+}
+
+pub fn value_ok(value: &[u8]) -> bool {
+    (4..=MAX_VALUE_BYTES).contains(&value.len()) && std::str::from_utf8(value).is_ok_and(line)
 }
 
 // Do not truncate the statement of who receives the value or what runs.
@@ -283,10 +299,9 @@ fn preview_ok(reply: &Reply) -> bool {
     else {
         return true;
     };
-    let field = |s: &str, limit| s.len() <= limit && visible(s);
     // Leave room for the picker's full week within calendar year 9999.
     (0..=253_402_300_799_999 - 7 * 86_400_000).contains(now_ms)
-        && field(agent, 256)
+        && agent_ok(agent)
         && match card {
             Preview::Offer {} => true,
             Preview::Asked {
@@ -294,7 +309,7 @@ fn preview_ok(reply: &Reply) -> bool {
                 name,
                 command,
                 folder,
-            } => label_ok(label) && field(name, 128) && field(command, 1536) && field(folder, 1536),
+            } => label_ok(label) && command_ok(name, command, folder),
             Preview::Held { label, source } => {
                 label_ok(label)
                     && match source {
@@ -317,8 +332,7 @@ fn valid(header: &Header, value: &[u8]) -> bool {
             id(&give.conversation)
                 && id(&give.agent_id)
                 && id(&give.submission_id)
-                && (4..=MAX_VALUE_BYTES).contains(&value.len())
-                && std::str::from_utf8(value).is_ok_and(line)
+                && value_ok(value)
                 && match &give.action {
                     Action::Answer { seq } => *seq > 0,
                     Action::SendFirst { label } => label_ok(label) && label.as_bytes() != value,
