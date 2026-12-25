@@ -532,7 +532,7 @@ export const agents: Record<string, string> = {
 	"agents.signIn.codeNotSent": "No se pudo enviar el código. Inténtalo de nuevo.",
 	"agents.signIn.caution": "Continúa solo si has iniciado tú este inicio de sesión.",
 	"agents.signIn.waiting": "Esperando a que inicies sesión en esa página…",
-	"agents.signIn.finishing": "Sesión iniciada en {server}. Añadiendo la cuenta…",
+	"agents.signIn.finishing": "Sesión iniciada en {server}. Actualizando su lista de cuentas…",
 	"agents.signIn.done": "Se ha iniciado sesión en «{account}» en {server}.",
 	"agents.signIn.failed.abandoned": "{server} perdió el contacto con este ordenador y el inicio de sesión se detuvo.",
 	"agents.signIn.failed.notAdded": "{provider} inició sesión en {server}, pero Dure no pudo añadir la cuenta allí.",

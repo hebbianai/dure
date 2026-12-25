@@ -532,7 +532,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.signIn.codeNotSent": "Couldn't send the code. Try again.",
 	"agents.signIn.caution": "Continue only if you started this sign-in yourself.",
 	"agents.signIn.waiting": "Waiting for you to sign in on that page…",
-	"agents.signIn.finishing": "Signed in on {server}. Adding the account…",
+	"agents.signIn.finishing": "Signed in on {server}. Updating its account list…",
 	"agents.signIn.done": "“{account}” is signed in on {server}.",
 	"agents.signIn.failed.abandoned": "{server} lost contact with this computer, so the sign-in stopped.",
 	"agents.signIn.failed.notAdded": "{provider} signed in on {server}, but Dure couldn't add the account there.",

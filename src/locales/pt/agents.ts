@@ -532,7 +532,7 @@ export const agents: Record<string, string> = {
 	"agents.signIn.codeNotSent": "Não foi possível enviar o código. Tente novamente.",
 	"agents.signIn.caution": "Continue somente se você mesmo iniciou este login.",
 	"agents.signIn.waiting": "Aguardando você fazer login nessa página…",
-	"agents.signIn.finishing": "Login feito em {server}. Adicionando a conta…",
+	"agents.signIn.finishing": "Login feito em {server}. Atualizando a lista de contas…",
 	"agents.signIn.done": "Login feito em “{account}” em {server}.",
 	"agents.signIn.failed.abandoned": "{server} perdeu o contato com este computador, e o login parou.",
 	"agents.signIn.failed.notAdded": "O {provider} fez login em {server}, mas o Dure não conseguiu adicionar a conta lá.",

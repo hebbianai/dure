@@ -532,7 +532,7 @@ export const agents: Record<string, string> = {
 	"agents.signIn.codeNotSent": "코드를 보내지 못했습니다. 다시 시도하세요.",
 	"agents.signIn.caution": "직접 시작한 로그인일 때만 계속하세요.",
 	"agents.signIn.waiting": "페이지에서 로그인하기를 기다리는 중…",
-	"agents.signIn.finishing": "{server}에서 로그인했습니다. 계정을 추가하는 중…",
+	"agents.signIn.finishing": "{server}에서 로그인했습니다. 계정 목록을 업데이트하는 중…",
 	"agents.signIn.done": "{server}에서 ‘{account}’에 로그인했습니다.",
 	"agents.signIn.failed.abandoned": "{server}에서 이 컴퓨터와의 연결이 끊겨 로그인이 중단되었습니다.",
 	"agents.signIn.failed.notAdded": "{server}에서 {provider}에 로그인했지만 Dure가 계정을 추가하지 못했습니다.",

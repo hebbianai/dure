@@ -533,7 +533,7 @@ export const agents: Record<string, string> = {
 	"agents.signIn.codeNotSent": "无法发送代码。请重试。",
 	"agents.signIn.caution": "仅当此次登录由你本人发起时才继续。",
 	"agents.signIn.waiting": "正在等待你在该页面登录…",
-	"agents.signIn.finishing": "已在 {server} 上登录。正在添加账户…",
+	"agents.signIn.finishing": "已在 {server} 上登录。正在更新账户列表…",
 	"agents.signIn.done": "已在 {server} 上登录“{account}”。",
 	"agents.signIn.failed.abandoned": "{server} 与这台电脑失去联系，登录因此中断。",
 	"agents.signIn.failed.notAdded": "已在 {server} 上登录 {provider}，但 Dure 无法在那里添加账户。",

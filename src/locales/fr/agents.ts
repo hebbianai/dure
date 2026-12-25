@@ -532,7 +532,7 @@ export const agents: Record<string, string> = {
 	"agents.signIn.codeNotSent": "Impossible d'envoyer le code. Réessayez.",
 	"agents.signIn.caution": "Continuez uniquement si vous avez lancé cette connexion vous-même.",
 	"agents.signIn.waiting": "En attente de votre connexion sur cette page…",
-	"agents.signIn.finishing": "Connecté sur {server}. Ajout du compte…",
+	"agents.signIn.finishing": "Connecté sur {server}. Mise à jour de sa liste de comptes…",
 	"agents.signIn.done": "« {account} » est connecté sur {server}.",
 	"agents.signIn.failed.abandoned": "{server} a perdu le contact avec cet ordinateur, ce qui a interrompu la connexion.",
 	"agents.signIn.failed.notAdded": "{provider} s'est connecté sur {server}, mais Dure n'a pas pu y ajouter le compte.",

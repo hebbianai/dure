@@ -533,7 +533,7 @@ export const agents: Record<string, string> = {
 	"agents.signIn.codeNotSent": "コードを送信できませんでした。もう一度お試しください。",
 	"agents.signIn.caution": "自分で開始したサインインの場合のみ続けてください。",
 	"agents.signIn.waiting": "ページでのサインインを待っています…",
-	"agents.signIn.finishing": "{server} でサインインしました。アカウントを追加しています…",
+	"agents.signIn.finishing": "{server} でサインインしました。アカウント一覧を更新しています…",
 	"agents.signIn.done": "{server} で「{account}」にサインインしました。",
 	"agents.signIn.failed.abandoned": "{server} がこのコンピューターとの接続を失ったため、サインインが中断されました。",
 	"agents.signIn.failed.notAdded": "{server} で {provider} にサインインしましたが、Dure がアカウントを追加できませんでした。",
