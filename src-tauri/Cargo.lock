@@ -1437,6 +1437,7 @@ dependencies = [
  "dure-team",
  "dure-team-qa",
  "fs2",
+ "gdkx11",
  "getrandom 0.4.3",
  "gtk",
  "hebbian-bounded-process",
