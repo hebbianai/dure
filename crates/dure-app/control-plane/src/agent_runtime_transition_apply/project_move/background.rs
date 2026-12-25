@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use dure_provider_profile::usage_check::claude_reader::is_claude_program;
+use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use hebbian_bounded_process::{CommandSpec, OutputLimitAction, run_async};
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -33,6 +34,8 @@ const START_CHECKS: u32 = 3;
 const START_CHECK_WAIT: Duration = Duration::from_secs(1);
 
 const LIST_TIMEOUT: Duration = Duration::from_secs(5);
+/// Each is a start of Claude's program.
+const LISTS_AT_ONCE: usize = 4;
 const MAX_LIST_BYTES: usize = 256 * 1024;
 const MAX_ROSTER_BYTES: usize = 1024 * 1024;
 /// A process's start is read in whole seconds on some systems.
@@ -43,6 +46,9 @@ const START_PRECISION_MS: u64 = 2_000;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Listed {
+    /// Which of [`Proof::accounts`] lists it.
+    #[serde(skip)]
+    account: usize,
     kind: String,
     session_id: String,
     id: Option<String>,
@@ -92,9 +98,11 @@ struct Running {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Refusal {
-    /// It still runs, with the ID `claude stop` takes when one is certain.
+    /// It still runs, with the ID `claude stop` takes when one is certain, on
+    /// this one of [`Proof::accounts`].
     Runs {
         stop_id: Option<String>,
+        account: usize,
     },
     Unchecked,
 }
@@ -112,14 +120,19 @@ pub(super) fn never_opened_by(arguments: &[String]) -> bool {
     arguments.iter().any(|one| one == "--settings")
 }
 
-/// What proves that Claude runs a conversation in no background session. The
-/// list and the record are those of the account the Agent uses now; only the
-/// process table also shows a session of an account it used before.
-pub(crate) struct Proof {
-    pub(super) executable: String,
+/// An account's own list and record, as Claude keeps them apart.
+pub(super) struct Account {
     pub(super) environment: hmux_client::ProviderStateEnvironment,
     /// The folder Claude keeps this account's sessions in.
     pub(super) folder: PathBuf,
+}
+
+/// What proves that Claude runs a conversation in no background session.
+pub(crate) struct Proof {
+    pub(super) executable: String,
+    /// The account the Agent uses now, then those that Dure switched the
+    /// conversation away from: a session of theirs goes on there.
+    pub(super) accounts: Vec<Account>,
     pub(super) conversation: String,
     /// The name of the folder the Agent works in, by which a person knows its
     /// sessions in Claude's list.
@@ -149,34 +162,55 @@ impl Proof {
     /// The list is read first: a session that goes to the background in
     /// between is then in the process table.
     async fn check(&self, own: Option<u32>) -> Result<(), Refusal> {
-        let listed = list(&self.executable, &self.environment).await?;
-        let background: Vec<_> = listed
-            .iter()
-            .filter(|session| !session.is_terminal())
-            .collect();
-        let sessions = background
-            .iter()
-            .map(|session| session.session_id.clone())
-            .collect::<Vec<_>>();
-        let (name, folder) = (self.conversation.clone(), self.folder.clone());
+        let mut lists: Vec<Vec<Listed>> = stream::iter(
+            self.accounts
+                .iter()
+                .map(|one| list(&self.executable, &one.environment)),
+        )
+        .buffered(LISTS_AT_ONCE)
+        .try_collect()
+        .await?;
+        for (account, listed) in lists.iter_mut().enumerate() {
+            listed.iter_mut().for_each(|one| one.account = account);
+        }
+        let records = lists.iter().zip(&self.accounts).map(|(listed, account)| {
+            let sessions = background(listed).map(|one| one.session_id.clone());
+            (account.folder.clone(), sessions.collect::<Vec<_>>())
+        });
+        let (name, records) = (self.conversation.clone(), records.collect::<Vec<_>>());
         let (running, recorded) = tokio::task::spawn_blocking(move || {
-            Ok::<_, Refusal>((running(&name)?, roster(&folder, &name, &sessions)?))
+            let recorded = records
+                .iter()
+                .map(|(folder, sessions)| roster(folder, &name, sessions))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok::<_, Refusal>((running(&name)?, recorded))
         })
         .await
         .map_err(|_| Refusal::Unchecked)??;
-        answer(&self.conversation, &listed, &running, own)?;
-        recorded.proves(&background)
+        answer(
+            &self.conversation,
+            &lists.iter().flatten().collect::<Vec<_>>(),
+            &running,
+            own,
+        )?;
+        for (account, (listed, recorded)) in lists.iter().zip(&recorded).enumerate() {
+            recorded.proves(&background(listed).collect::<Vec<_>>(), account)?;
+        }
+        Ok(())
     }
 
     /// With what a person's `claude stop` needs: the ID, or the folder to find
     /// it by, and the folder of an account that isn't Claude's default, where
     /// alone Claude finds the session.
     fn words(&self, refusal: Refusal) -> BackendDispatchError {
-        let Refusal::Runs { stop_id } = refusal else {
+        let Refusal::Runs { stop_id, account } = refusal else {
             return VERSION_UNAVAILABLE.into();
         };
         let refused = BackendDispatchError::from(RUNS);
-        let folder = self.environment.values().get("CLAUDE_CONFIG_DIR");
+        let folder = self.accounts[account]
+            .environment
+            .values()
+            .get("CLAUDE_CONFIG_DIR");
         let details: serde_json::Map<_, _> = [
             ("backgroundSessionId", stop_id),
             ("accountFolder", folder.map(ToString::to_string)),
@@ -191,6 +225,10 @@ impl Proof {
             refused.with_details(details.into())
         }
     }
+}
+
+fn background(listed: &[Listed]) -> impl Iterator<Item = &Listed> {
+    listed.iter().filter(|session| !session.is_terminal())
 }
 
 /// Whether the process that had this ID at `started` is shown to have ended:
@@ -333,7 +371,7 @@ impl Recorded {
     /// there, also after `claude stop`. A background session that runs but
     /// isn't recorded shows a record that moved, was rebuilt or was cut short,
     /// which proves nothing.
-    fn proves(&self, background: &[&Listed]) -> Result<(), Refusal> {
+    fn proves(&self, background: &[&Listed], account: usize) -> Result<(), Refusal> {
         let ended = |worker: &Worker| {
             let gone = |pid| is_gone(pid, Some(worker.started_at));
             gone(worker.pid) && gone(worker.repl_pid)
@@ -341,7 +379,12 @@ impl Recorded {
         match &self.conversation {
             Named::Nowhere => {}
             Named::By(workers) if workers.iter().all(ended) => {}
-            Named::By(_) | Named::Elsewhere => return Err(Refusal::Runs { stop_id: None }),
+            Named::By(_) | Named::Elsewhere => {
+                return Err(Refusal::Runs {
+                    stop_id: None,
+                    account,
+                });
+            }
         }
         // Without a process ID, only a finished one is known not to run.
         let runs = |session: &Listed| match session.pid {
@@ -364,14 +407,17 @@ fn names(text: &[u8], id: &str) -> usize {
 
 fn answer(
     conversation: &str,
-    listed: &[Listed],
+    listed: &[&Listed],
     running: &[Running],
     own: Option<u32>,
 ) -> Result<(), Refusal> {
     for session in listed {
         if session.session_id == conversation && !session.is_terminal() && !session.has_ended() {
             // Its process names nothing, so its ID isn't given.
-            return Err(Refusal::Runs { stop_id: None });
+            return Err(Refusal::Runs {
+                stop_id: None,
+                account: session.account,
+            });
         }
     }
     // The Agent's terminal: its own process, or before that is known, the one
@@ -387,19 +433,20 @@ fn answer(
         } else if session.is_some_and(|one| one.is_terminal() && one.session_id != conversation) {
             // A terminal that began with this conversation and has another now.
         } else {
-            others.push(
-                session
-                    .filter(|one| !one.is_terminal())
-                    .and_then(Listed::stop_id),
-            );
+            others.push(session.filter(|one| !one.is_terminal()));
         }
     }
     if others.is_empty() {
         return Ok(());
     }
     // A worker's host process names the conversation too, unlisted.
+    let known = || others.iter().copied().flatten();
+    let session = known()
+        .find(|one| one.stop_id().is_some())
+        .or_else(|| known().next());
     Err(Refusal::Runs {
-        stop_id: others.into_iter().flatten().next(),
+        stop_id: session.and_then(|one| one.stop_id()),
+        account: session.map_or(0, |one| one.account),
     })
 }
 
@@ -497,6 +544,20 @@ mod tests {
         serde_json::from_value(json).unwrap()
     }
 
+    fn answer(
+        conversation: &str,
+        listed: &[Listed],
+        running: &[Running],
+        own: Option<u32>,
+    ) -> Result<(), Refusal> {
+        super::answer(
+            conversation,
+            &listed.iter().collect::<Vec<_>>(),
+            running,
+            own,
+        )
+    }
+
     fn running(pid: u32) -> Running {
         Running {
             pid,
@@ -517,6 +578,7 @@ mod tests {
         let runs = |id: Option<&str>| {
             Err(Refusal::Runs {
                 stop_id: id.map(str::to_owned),
+                account: 0,
             })
         };
         let own = session("interactive", CONVERSATION, Some(7), "");
@@ -626,7 +688,8 @@ mod tests {
                 Some(7)
             ),
             Err(Refusal::Runs {
-                stop_id: Some("99999999".into())
+                stop_id: Some("99999999".into()),
+                account: 0,
             })
         );
         let stopped = listed(serde_json::json!([session(
@@ -642,9 +705,35 @@ mod tests {
         for own in [None, Some(6)] {
             assert_eq!(
                 answer(CONVERSATION, &stopped, &[running(7)], own),
-                Err(Refusal::Runs { stop_id: None })
+                Err(Refusal::Runs {
+                    stop_id: None,
+                    account: 0
+                })
             );
         }
+    }
+
+    /// `claude stop` finds a session only in the folder of the account that
+    /// runs it.
+    #[test]
+    fn the_account_that_lists_the_session_is_named() {
+        let mut list = listed(serde_json::json!([
+            session("interactive", CONVERSATION, Some(7), ""),
+            session("background", COPY, Some(8), "blocked"),
+        ]));
+        list[1].account = 2;
+        assert_eq!(
+            answer(
+                CONVERSATION,
+                &list,
+                &[running(7), running(9), running(8)],
+                None
+            ),
+            Err(Refusal::Runs {
+                stop_id: Some("99999999".into()),
+                account: 2,
+            })
+        );
     }
 
     /// The process that has the listed one's ID now started after it.
@@ -662,7 +751,10 @@ mod tests {
         };
         assert_eq!(
             answer(CONVERSATION, &list, &[later], None),
-            Err(Refusal::Runs { stop_id: None })
+            Err(Refusal::Runs {
+                stop_id: None,
+                account: 0
+            })
         );
     }
 
@@ -678,7 +770,10 @@ mod tests {
                     &[running(8)],
                     None
                 ),
-                Err(Refusal::Runs { stop_id: None }),
+                Err(Refusal::Runs {
+                    stop_id: None,
+                    account: 0
+                }),
                 "{id:?}"
             );
         }
@@ -695,7 +790,7 @@ mod tests {
         let ids: Vec<_> = listed.iter().map(|one| one.session_id.clone()).collect();
         let read = roster(account.path(), CONVERSATION, &ids)?;
         assert!(!format!("{read:?}").contains(MARKER), "{read:?}");
-        let answer = read.proves(&listed.iter().collect::<Vec<_>>());
+        let answer = read.proves(&listed.iter().collect::<Vec<_>>(), 0);
         assert!(!format!("{answer:?}").contains(MARKER), "{answer:?}");
         answer
     }
@@ -716,12 +811,18 @@ mod tests {
         for (text, expected) in [
             (
                 Some(made_from(CONVERSATION)),
-                Err(Refusal::Runs { stop_id: None }),
+                Err(Refusal::Runs {
+                    stop_id: None,
+                    account: 0,
+                }),
             ),
             (Some(made_from(COPY)), Ok(())),
             (
                 Some(made_from(&format!("\\n{CONVERSATION}"))),
-                Err(Refusal::Runs { stop_id: None }),
+                Err(Refusal::Runs {
+                    stop_id: None,
+                    account: 0,
+                }),
             ),
             // Cut short, rebuilt or gone: it doesn't name the copy that runs.
             (Some(String::new()), Err(Refusal::Unchecked)),
@@ -758,7 +859,12 @@ mod tests {
             serde_json::json!({"pid": pid, "replPid": repl, "startedAt": started, "other": MARKER,
                 "names": [format!("/projects/{CONVERSATION}.jsonl")], "more": {"nested": MARKER}})
         };
-        let runs = || Err(Refusal::Runs { stop_id: None });
+        let runs = || {
+            Err(Refusal::Runs {
+                stop_id: None,
+                account: 0,
+            })
+        };
         let ended = || worker(GONE, GONE, 1);
         for (what, text, expected) in [
             (

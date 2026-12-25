@@ -1,7 +1,8 @@
 //! Whether Dure moved a provider conversation to another account.
 
 use dure_app::{
-    AgentRuntimeTransitionRecordV1, AgentSpawnJournalReceiptV1, DomainStoreErrorV1, ProviderIdV1,
+    AgentExecutionProfileV1, AgentRuntimeTransitionRecordV1, AgentSpawnJournalReceiptV1,
+    DomainStoreErrorV1, ProviderIdV1,
 };
 use serde::de::DeserializeOwned;
 
@@ -42,6 +43,30 @@ impl SqliteDomainStore {
             &spawn.plan.request.provider_id == provider_id
                 && spawn.plan.request.resumes_on_chosen_account()
         }))
+    }
+
+    /// The accounts Dure switched a conversation away from, each once. As
+    /// [`Self::conversation_moved_account`], this reads every transition.
+    pub async fn accounts_conversation_left(
+        &self,
+        provider_id: &ProviderIdV1,
+        conversation: &str,
+    ) -> Result<Vec<AgentExecutionProfileV1>, DomainStoreErrorV1> {
+        let transitions: Vec<AgentRuntimeTransitionRecordV1> =
+            self.records_of(COMMITTED_TRANSITIONS, conversation).await?;
+        let mut left: Vec<AgentExecutionProfileV1> = Vec::new();
+        for transition in transitions {
+            let source = &transition.intent.source;
+            if transition.intent.moves_account()
+                && &source.provider_id == provider_id
+                && left
+                    .iter()
+                    .all(|one| one.reference_id() != source.execution_profile.reference_id())
+            {
+                left.push(source.execution_profile.clone());
+            }
+        }
+        Ok(left)
     }
 
     async fn records_of<T: DeserializeOwned>(
