@@ -200,10 +200,7 @@ async fn exact_resume_during_admitted_transition_uses_real_hmux() {
 
 /// Claude as `executable`, with the settings file a launch on another account
 /// adds to.
-fn claude_with_settings(
-    root: &Path,
-    executable: &Path,
-) -> Arc<dure_app::AgentProviderRegistry> {
+fn claude_with_settings(root: &Path, executable: &Path) -> Arc<dure_app::AgentProviderRegistry> {
     let settings_file = root.join("managed-claude-settings.json");
     fs::write(&settings_file, b"{}\n").unwrap();
     fs::set_permissions(&settings_file, fs::Permissions::from_mode(0o600)).unwrap();
