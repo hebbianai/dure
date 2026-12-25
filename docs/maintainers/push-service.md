@@ -126,9 +126,11 @@ only sees `notice`, the opaque id the computer keeps the text under, for the
 phone to ask that computer for the text. A `notice` on another kind is
 refused. A `message` without an agent is a command's `dure notify` and reads
 "A command sent you a message.". With a `notice`, its `dure` object names the
-`kind`, the `hub` and the `notice` and no `session`, and the phone asks that
-computer what was said and where it came from: the service is told neither.
-Without one there is nothing for the phone to look up, and no `dure` object.
+`kind`, the `hub` and the `notice` and no `session`. A phone that reads such a
+notice asks that computer what was said and where it came from, and the
+service is told neither; a phone from before that keeps the sentence as
+delivered. Without one there is nothing for a phone to look up, and no `dure`
+object.
 A phone set to approvals only gets
 `200 filtered` for every kind but `approval`.
 

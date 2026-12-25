@@ -139,8 +139,9 @@ export function createApnsSender({ key, keyId, teamId, openConnection = connect,
       // notification service reads that from the computer itself
       // (`mutable-content`) and keeps this text when it cannot. A message
       // has no category, so it offers no actions. Its notice needs no agent:
-      // a command's names none, and the phone asks the computer by the id
-      // alone. Any other alert without an agent leaves the phone nothing to
+      // a command's message names none, and the id alone tells a phone that
+      // reads it what to ask the computer. A phone that does not keeps this
+      // text. Any other alert without an agent leaves the phone nothing to
       // read, and goes as the text only.
       const approval = event.approval && event.sessionId ? event.approval : undefined;
       const reply = event.reply && event.sessionId ? event.reply : undefined;

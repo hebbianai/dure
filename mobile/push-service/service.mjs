@@ -49,8 +49,8 @@ const identifiers = (...fields) => (value) => plainObject(value) && Object.keys(
  * dure-hub-protocol), each only on its own kind: what the phone answers, or
  * the id under which the computer keeps what the phone reads back from it.
  * Never a path, a title or text. Each needs an agent but one marked
- * `agentless`: a command's message names no agent, and the computer keeps
- * its words under a notice all the same.
+ * `agentless`: a command's message names no agent, and a computer that
+ * keeps its words names them by a notice all the same.
  */
 const ATTACHMENTS = {
   approval: { kind: "approval", valid: identifiers("attentionId", "terminalEpoch") },

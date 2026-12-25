@@ -154,8 +154,8 @@ test("a message is an alert kind, and its notice is one opaque id on a message, 
   assert.equal(sent.length, 0);
   assert.equal((await notice(() => {}, "notify:n.1")).status, 202);
   assert.equal((await notice((event) => { delete event.notice; }, "notify:n.2")).status, 202, "a message without a notice keeps the generic text");
-  // A command's message names no agent. The computer keeps its words under
-  // an id all the same, so the notice needs none.
+  // A command's message names no agent. A computer that keeps its words
+  // names them by an id all the same, so the notice needs none.
   assert.equal((await notice((event) => { delete event.sessionId; }, "notify:n.3")).status, 202, "a command's notice");
   assert.deepEqual(sent.map((event) => [event.sessionId, event.notice]), [
     ["managed_1", "n.0123456789abcdef0123456789abcdef"],
@@ -274,8 +274,9 @@ test("HTTP/2 APNs alert has a valid ES256 provider token and carries the agent's
       dure: { session: "managed_0123456789abcdef", kind: "message", hub: fingerprint.replace(/=+$/, ""), notice: "n.1" },
     });
     // A command's message names no agent. Its notice still goes, with the
-    // computer to ask, under the command's own sentence: the phone reads
-    // there what was said and where, and nothing of either goes through here.
+    // computer to ask, under the command's own sentence: a phone that reads
+    // it asks there what was said and where, and nothing of either goes
+    // through here.
     const commanded = baseMessage();
     commanded.event = { kind: "message", eventId: "notify:n.2", notice: "n.2" };
     assert.deepEqual(await sender.send(commanded, fingerprint), { status: "accepted" });
