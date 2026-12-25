@@ -468,7 +468,9 @@ impl LimitNotice {
     /// Omit only names the notice cannot carry. Keep the count, reset and
     /// held-message facts for both the desktop and its relay.
     pub(crate) fn words(mut self, now: i64) -> (String, Self) {
-        if check_notice_text(&self.account).is_err() {
+        if check_notice_text(&self.account).is_err()
+            || self.account.chars().any(dure_team::conversation::is_format)
+        {
             self.account = "This account".into();
         }
         let mut text = self.sentence(now);
@@ -597,6 +599,8 @@ mod tests {
             "2 agents stopped. This account is at its weekly limit for Fable. It resets in 1 minute. They wait until you give them work."
         );
         assert_eq!(facts.group_count(), Some(2));
+        let (_, formatted) = LimitNotice::new(&reading, "Studio \u{0600}", 2, Some(0)).words(0);
+        assert_eq!(formatted.account, "This account");
         let mut long = facts;
         long.scope.as_mut().unwrap().name = "x".repeat(280);
         let (safe, facts) = long.words(0);
