@@ -32,6 +32,12 @@ fn decode_payloads(files: Vec<DroppedFilePayload>) -> Result<Vec<DecodedDroppedF
     decode_payloads_with_limits(files, MAX_DROPPED_FILES, MAX_DROPPED_BYTES)
 }
 
+fn decode_payload(file: DroppedFilePayload) -> Result<DecodedDroppedFile, String> {
+    decode_payloads(vec![file])?
+        .pop()
+        .ok_or_else(|| "dropped_files_empty: at least one file is required".to_string())
+}
+
 fn decode_payloads_with_limits(
     files: Vec<DroppedFilePayload>,
     max_files: usize,
@@ -482,9 +488,7 @@ pub(crate) struct ReceivedFile {
 /// in its folder rather than open it.
 #[tauri::command(async)]
 pub(crate) fn save_received_file(file: DroppedFilePayload) -> Result<ReceivedFile, String> {
-    let file = decode_payloads(vec![file])?
-        .pop()
-        .ok_or_else(|| "dropped_files_empty: at least one file is required".to_string())?;
+    let file = decode_payload(file)?;
     let kind = received_kind(&file);
     let path = if kind == "binary" {
         let downloads = dirs::download_dir().ok_or_else(|| {
@@ -495,6 +499,13 @@ pub(crate) fn save_received_file(file: DroppedFilePayload) -> Result<ReceivedFil
         save_for_viewing(&paste_root(), &file)?
     };
     Ok(ReceivedFile { path, kind })
+}
+
+/// Puts a file a conversation carries where the share sheet can hand it on,
+/// as [`save_received_file`] does one to view, whatever its kind.
+#[tauri::command(async)]
+pub(crate) fn save_received_copy(file: DroppedFilePayload) -> Result<String, String> {
+    save_for_viewing(&paste_root(), &decode_payload(file)?)
 }
 
 /// How the file window would show `file`: by its name, as it shows any file,
@@ -633,12 +644,10 @@ pub(crate) fn save_file_as(path: String, data_b64: String) -> Result<(), String>
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .ok_or_else(|| "dropped_files_destination_invalid: the path names no file".to_string())?;
-    let file = decode_payloads(vec![DroppedFilePayload {
+    let file = decode_payload(DroppedFilePayload {
         data_b64,
         file_name,
-    }])?
-    .pop()
-    .ok_or_else(|| "dropped_files_empty: at least one file is required".to_string())?;
+    })?;
     crate::files::write_local_from(&path, file.data.as_slice(), mark_as_downloaded).map(|_| ())
 }
 
@@ -1166,6 +1175,25 @@ mod tests {
             save(b"replaced a read-only file");
             let mode = fs::metadata(&picked).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o444);
+        }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn a_received_copy_is_marked_as_downloaded_and_a_file_the_person_drops_in_is_not() {
+        let received = save_received_copy(payload("my tool.command", b"received")).unwrap();
+        assert!(received.ends_with("my tool.command"));
+        let dropped = save_temp_files(vec![payload("tool.command", b"dropped")]).unwrap();
+
+        for (path, bytes, marked) in [
+            (&received, b"received".as_slice(), true),
+            (&dropped[0], b"dropped", false),
+        ] {
+            let path = Path::new(path);
+            assert_eq!(fs::read(path).unwrap(), bytes);
+            assert_eq!(downloaded_mark(path).is_some(), marked);
+            fs::remove_file(path).unwrap();
+            fs::remove_dir(path.parent().unwrap()).unwrap();
         }
     }
 

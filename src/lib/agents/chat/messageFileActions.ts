@@ -4,7 +4,7 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { pictureFileName } from "@/lib/agents/chat/pictureViewer";
 import type { InlineImage } from "@/lib/ipc";
-import { copyFileAs, saveFileAs, saveTempFiles } from "@/lib/ipc/system";
+import { copyFileAs, saveFileAs, saveReceivedCopy } from "@/lib/ipc/system";
 import { base64ToBytes } from "@/lib/platform/base64";
 import { shareFileAtPointer } from "@/lib/platform/share";
 
@@ -69,8 +69,9 @@ export function copyPicture(image: Promise<InlineImage>): Promise<void> {
 /** Opens the platform's share sheet on a file, by its path here or, when it
  * has none, on a copy of its bytes in a private temporary folder. */
 export async function shareMessageFile(file: NamedMessageFile): Promise<void> {
-	const path = file.path ?? (await saveTempFiles([{ fileName: file.fileName, dataB64: await file.read() }]))[0];
-	if (path) await shareFileAtPointer(path);
+	await shareFileAtPointer(
+		file.path ?? (await saveReceivedCopy({ fileName: file.fileName, dataB64: await file.read() })),
+	);
 }
 
 /** Shares a picture under its own name and format. */

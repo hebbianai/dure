@@ -5,7 +5,7 @@ const mocks = vi.hoisted(() => ({
 	reveal: vi.fn(),
 	saveFileAs: vi.fn(),
 	copyFileAs: vi.fn(),
-	saveTempFiles: vi.fn(),
+	saveReceivedCopy: vi.fn(),
 	share: vi.fn(),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ save: mocks.save }));
@@ -13,7 +13,7 @@ vi.mock("@tauri-apps/plugin-opener", () => ({ revealItemInDir: mocks.reveal }));
 vi.mock("@/lib/ipc/system", () => ({
 	saveFileAs: mocks.saveFileAs,
 	copyFileAs: mocks.copyFileAs,
-	saveTempFiles: mocks.saveTempFiles,
+	saveReceivedCopy: mocks.saveReceivedCopy,
 }));
 vi.mock("@/lib/platform/share", () => ({ shareFileAtPointer: mocks.share }));
 
@@ -52,22 +52,22 @@ describe("picture actions", () => {
 
 	it("shares a picture's own file, or a private copy when it has none here", async () => {
 		await sharePicture({ path: "/attachments/s1/shot.png" }, png);
-		expect(mocks.saveTempFiles).not.toHaveBeenCalled();
+		expect(mocks.saveReceivedCopy).not.toHaveBeenCalled();
 		expect(mocks.share).toHaveBeenLastCalledWith("/attachments/s1/shot.png");
 
-		mocks.saveTempFiles.mockResolvedValue(["/tmp/dure-1/board.png"]);
+		mocks.saveReceivedCopy.mockResolvedValue("/tmp/dure-1/board.png");
 		await sharePicture({ fileName: "board.png" }, png);
-		expect(mocks.saveTempFiles).toHaveBeenCalledWith([{ fileName: "board.png", dataB64: "iVBORw0K" }]);
+		expect(mocks.saveReceivedCopy).toHaveBeenCalledWith({ fileName: "board.png", dataB64: "iVBORw0K" });
 		expect(mocks.share).toHaveBeenLastCalledWith("/tmp/dure-1/board.png");
 	});
 
 	it("shares a file with no path here from a copy of the bytes it reads only then", async () => {
 		const read = vi.fn(async () => "UEsDBA==");
 		await shareMessageFile({ path: "/Users/me/report.zip", fileName: "report.zip" });
-		expect(mocks.saveTempFiles).not.toHaveBeenCalled();
-		mocks.saveTempFiles.mockResolvedValue(["/tmp/dure-2/report.zip"]);
+		expect(mocks.saveReceivedCopy).not.toHaveBeenCalled();
+		mocks.saveReceivedCopy.mockResolvedValue("/tmp/dure-2/report.zip");
 		await shareMessageFile({ fileName: "report.zip", read });
-		expect(mocks.saveTempFiles).toHaveBeenCalledWith([{ fileName: "report.zip", dataB64: "UEsDBA==" }]);
+		expect(mocks.saveReceivedCopy).toHaveBeenCalledWith({ fileName: "report.zip", dataB64: "UEsDBA==" });
 		expect(mocks.share).toHaveBeenLastCalledWith("/tmp/dure-2/report.zip");
 	});
 
