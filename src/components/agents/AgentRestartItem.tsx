@@ -4,7 +4,7 @@ import { useAgentRestart } from "@/components/agents/useAgentUpdate";
 import type { AgentUpdateCandidate } from "@/lib/agents/agentUpdate";
 import { agentUpdateBackend } from "@/lib/agents/agentUpdateBackend";
 import { addAgentUpdate, getAgentUpdateRun } from "@/lib/agents/agentUpdateRun";
-import { agentUpdateRowText } from "@/lib/agents/agentUpdateText";
+import { agentRestartText } from "@/lib/agents/agentUpdateText";
 import { t } from "@/lib/i18n";
 import { showToast } from "@/lib/toast";
 import type { Agent } from "@/types";
@@ -14,17 +14,10 @@ function restartAgent(candidate: AgentUpdateCandidate): void {
 	const handed = addAgentUpdate(candidate, agentUpdateBackend);
 	const { rows, stoppedAt } = getAgentUpdateRun();
 	const stopped = rows.find((row) => row.agentId === stoppedAt);
-	if (stopped) {
-		showToast(t("agents.update.stoppedLine", { name: stopped.name }));
-		return;
-	}
 	showToast(
-		handed.kind === "waiting"
-			? agentUpdateRowText(handed, {
-					from: candidate.fromVersion,
-					to: candidate.toVersion,
-				})
-			: t("agents.update.betweenTurns"),
+		stopped
+			? t("agents.update.stoppedLine", { name: stopped.name })
+			: agentRestartText(candidate, handed),
 	);
 }
 

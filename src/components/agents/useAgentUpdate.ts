@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { useAgentDisplayState } from "@/components/agents/useAgentDisplayState";
 import {
 	readAgentHostBuilds,
 	readAgentHostBuildsAtPass,
@@ -213,7 +214,8 @@ export function useAgentRestart(agent: Agent): {
 	const project = useStore((state) =>
 		state.projects.find((one) => one.id === agent.projectId),
 	);
-	const ended = useStore((state) => state.agentActivity[agent.id] === "exited");
+	const { state: shown, observed } = useAgentDisplayState(agent);
+	const parked = useStore((state) => !!state.agentRuntimeRepair[agent.id]);
 	const row = useSyncExternalStore(subscribeAgentUpdateRun, () =>
 		agentUpdateRowInHand(agent.id),
 	);
@@ -222,7 +224,9 @@ export function useAgentRestart(agent: Agent): {
 			? { cancel: () => cancelAgentRestart(agent.id) }
 			: {};
 	}
-	return ended ? {} : { restart: agentRestart(agent, project, releases) };
+	return (observed && shown === "exited") || parked
+		? {}
+		: { restart: agentRestart(agent, project, releases) };
 }
 
 /** The terminal agents whose Host, as their backend last listed it, runs an

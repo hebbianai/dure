@@ -92,8 +92,9 @@ export interface AgentUpdateDependencies {
 		session: string,
 		text: string,
 	): Promise<AgentUpdateMessageOutcome>;
-	/** Tells the person how the restart they asked of one agent ended. */
-	restartEnded(row: AgentUpdateRow, outcome: AgentUpdateRowState): void;
+	/** Tells the person how the restart they asked of one agent ended, or what
+	 * it turned out to wait for when it was first asked. */
+	restartAnswered(row: AgentUpdateRow, answer: AgentUpdateRowState): void;
 	/** Agents in a pane that has the focus. */
 	focused(): ReadonlySet<string>;
 	/** Calls `wake` on every Host report; returns the unsubscribe. */
@@ -331,7 +332,7 @@ function settleRow(
 	const restart = state.rows.find((row) => row.agentId === agentId && row.restart);
 	if (restart && !isPending(outcome) && outcome.kind !== "checking") {
 		dropRow(agentId);
-		deps.restartEnded(restart, outcome);
+		deps.restartAnswered(restart, outcome);
 		return;
 	}
 	setRow(agentId, outcome);
@@ -497,6 +498,13 @@ async function drive(): Promise<void> {
 			}
 			const outcome = withAsk(deps, next, rawOutcome);
 			if (outcome.kind === "waiting") {
+				// The Host's report, which the person heard already, leaves out
+				// what only the backend knows, such as unsent text.
+				const heard =
+					heldBack.has(agentId) ||
+					(next.state.kind === "waiting" &&
+						next.state.reason === outcome.reason);
+				if (next.restart && !heard) deps.restartAnswered(next, outcome);
 				heldBack.set(agentId, {
 					at: deps.now(),
 					revision: deps.host(agentId).revision,
@@ -666,7 +674,8 @@ export function restartAgentOverBackgroundWork(
 	refusals.delete(agentId);
 	const existing = state.rows.find((row) => row.agentId === agentId);
 	const nextRow: AgentUpdateRow = {
-		...(existing ?? candidate),
+		// A restart the person asked for becomes the update, as in `take`.
+		...(existing && !existing.restart ? existing : candidate),
 		scheduledWorkHolds: false,
 		stopBackgroundWork: true,
 		state: { kind: "ready", scheduled: false },

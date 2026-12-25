@@ -346,12 +346,19 @@ describe("Update agents texts", () => {
 });
 
 describe("agentRestartText", () => {
-	const docs = { name: "Docs" };
+	const docs = {
+		agentId: "docs",
+		sessionId: "session-docs",
+		name: "Docs",
+		profileId: "local",
+		fromVersion: "0.2.150",
+		toVersion: "0.2.150",
+	};
 	it("says that it restarted, still runs and why, or stopped and why", () => {
 		expect(agentRestartText(docs, { kind: "updated" })).toBe(
-			t("agents.restart.done", docs),
+			t("agents.restart.done", { name: "Docs" }),
 		);
-		const kept = t("agents.restart.refused", docs);
+		const kept = t("agents.restart.refused", { name: "Docs" });
 		expect(agentRestartText(docs, { kind: "refused", message: "" })).toBe(kept);
 		expect(
 			agentRestartText(docs, { kind: "refused", message: "It is away" }),
@@ -359,7 +366,22 @@ describe("agentRestartText", () => {
 		expect(
 			agentRestartText(docs, { kind: "start_failed", cause: "start" }),
 		).toBe(
-			`${t("agents.restart.startFailed", docs)} ${t("agents.chat.runtimeRepair.startCause")}`,
+			`${t("agents.restart.startFailed", { name: "Docs" })} ${t("agents.chat.runtimeRepair.startCause")}`,
+		);
+		expect(
+			agentRestartText(docs, { kind: "start_failed", cause: "cannot_restart" }),
+		).toBe(t("agents.restart.cannot", { name: "Docs" }));
+	});
+
+	it("says what it waits for, without a word of an update", () => {
+		const waits = (reason: AgentUpdateWaitReason) =>
+			agentRestartText(docs, { kind: "waiting", reason, message: "" });
+		expect(waits("controller_input_pending")).toBe(
+			t("agents.update.state.unsentText"),
+		);
+		expect(waits("agent_provider_limit")).toBe(t("agents.restart.usageLimit"));
+		expect(agentRestartText(docs, { kind: "updating" })).toBe(
+			t("agents.restart.restarting"),
 		);
 	});
 });

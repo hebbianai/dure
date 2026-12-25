@@ -14,6 +14,7 @@ import type {
 } from "@/lib/agents/agentUpdateRun";
 import { agentRuntimeTransitionRoute } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { agentRuntimeRepair } from "@/lib/agents/agentRuntimeRepair";
+import { structuredAgentTierInputs } from "@/lib/agents/structuredAgentRuntime";
 import { agentUpdateRefusal } from "@/lib/agents/agentUpdateRefusal";
 import { agentRestartText } from "@/lib/agents/agentUpdateText";
 import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
@@ -189,12 +190,24 @@ async function startAgain(agentId: string): Promise<AgentUpdateRowState> {
 function host(agentId: string) {
 	const state = useStore.getState();
 	const agent = state.agents.find((one) => one.id === agentId);
+	if (agent?.interactionProfile) {
+		// A Chat has no Host: its backend's reading stands in for one.
+		const chat = structuredAgentTierInputs(
+			agent,
+			state.structuredAgentRuntimeTiers,
+			undefined,
+		)?.hmux;
+		return {
+			revision: chat && JSON.stringify(chat),
+			resting: restingState(chat, agent),
+		};
+	}
 	const runtime =
 		agent === undefined
 			? undefined
 			: state.sessionAgentRuntimeState[agent.sessionId];
 	return {
-		session: agent?.interactionProfile ? undefined : agent?.sessionId,
+		session: agent?.sessionId,
 		revision: runtime?.revision,
 		// Its hooks' start report can be lost, as under load; the program then
 		// still says itself, in its status line, that it rests at its prompt.
@@ -237,9 +250,14 @@ async function message(
 	}
 }
 
-function restartEnded(row: AgentUpdateRow, outcome: AgentUpdateRowState): void {
-	const text = agentRestartText(row, outcome);
-	if (outcome.kind === "updated") showToast(text);
+function restartAnswered(
+	row: AgentUpdateRow,
+	answer: AgentUpdateRowState,
+): void {
+	// Deleted while it waited: there is nothing left to say it of.
+	if (!useStore.getState().agents.some((one) => one.id === row.agentId)) return;
+	const text = agentRestartText(row, answer);
+	if (answer.kind === "updated" || answer.kind === "waiting") showToast(text);
 	else showErrorToast(text);
 }
 
@@ -260,7 +278,10 @@ function focused(): ReadonlySet<string> {
 
 function watchHosts(wake: () => void): () => void {
 	return useStore.subscribe((next, previous) => {
-		if (next.sessionAgentRuntimeState !== previous.sessionAgentRuntimeState) {
+		if (
+			next.sessionAgentRuntimeState !== previous.sessionAgentRuntimeState ||
+			next.structuredAgentRuntimeTiers !== previous.structuredAgentRuntimeTiers
+		) {
 			wake();
 		}
 	});
@@ -282,7 +303,7 @@ export const agentUpdateBackend: AgentUpdateDependencies = {
 	asks,
 	setAsk,
 	message,
-	restartEnded,
+	restartAnswered,
 	focused,
 	watchHosts,
 	tick,

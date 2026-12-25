@@ -817,6 +817,8 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.restart.done": "{name} restarted.",
 	"agents.restart.refused": "{name} wasn't restarted and still runs.",
 	"agents.restart.startFailed": "{name} stopped, but didn't start again.",
+	"agents.restart.cannot": "Dure can't restart {name}.",
+	"agents.restart.usageLimit": "At its usage limit. Restarts after its next turn.",
 	"agents.restart.noConversation": "It has no messages yet, so there's nothing to restart.",
 	"agents.restart.cloud": "It runs in the cloud, so Dure can't restart it.",
 	"agents.update.cardTitleOne": "1 agent still runs an older Dure",

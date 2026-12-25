@@ -19,7 +19,7 @@ vi.mock("@/lib/agents/agentUpdateBackend", () => ({
 		host: () => ({ resting: { kind: "ready", scheduled: false } }),
 		asks: () => ({}),
 		setAsk: () => {},
-		restartEnded: () => {},
+		restartAnswered: () => {},
 		focused: () => new Set(),
 		watchHosts: () => () => {},
 		tick: () => () => {},
@@ -109,8 +109,17 @@ describe("an agent menu's Restart", () => {
 		useStore.setState({ agentActivity: { "agent-1": "exited" } });
 		show();
 		expect(entry()).toBeUndefined();
+		// Parked: its pane offers what runs it again.
+		act(() =>
+			useStore.setState({
+				agentActivity: {},
+				agentRuntimeRepair: { "agent-1": {} as never },
+			}),
+		);
+		expect(entry()).toBeUndefined();
+		act(() => useStore.setState({ agentRuntimeRepair: {} }));
+		expect(entry()).toBe(t("agents.restart.action"));
 		act(() => {
-			useStore.setState({ agentActivity: {} });
 			useBackendCompatibilityStore.setState({ localBackend: null });
 		});
 		expect(entry()).toBeUndefined();

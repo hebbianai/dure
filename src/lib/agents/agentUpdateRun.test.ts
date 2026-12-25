@@ -113,7 +113,7 @@ function fakeBackend(
 			messages.push([agentId, session, text]);
 			return "sent";
 		},
-		restartEnded: vi.fn(),
+		restartAnswered: vi.fn(),
 		focused: () => new Set(["focused"]),
 		watchHosts: (wake) => {
 			wakeHosts = wake;
@@ -1429,16 +1429,17 @@ describe("a restart the person asks of one agent", () => {
 
 	it("waits until the agent rests, then leaves the run and says how it ended", async () => {
 		const backend = fakeBackend({ a: [WORKING, { kind: "updated" }] });
+		backend.hosts.a = { revision: "1", resting: WORKING };
 		addAgentUpdate(restart("a"), backend.deps);
 		await settled();
 		expect(states()).toEqual({ a: "waiting" });
-		expect(backend.deps.restartEnded).not.toHaveBeenCalled();
+		expect(backend.deps.restartAnswered).not.toHaveBeenCalled();
 
 		backend.hosts.a = { revision: "2", resting: READY };
 		backend.hostReport();
 		await settled();
 		expect(states()).toEqual({});
-		expect(backend.deps.restartEnded).toHaveBeenCalledExactlyOnceWith(
+		expect(backend.deps.restartAnswered).toHaveBeenCalledExactlyOnceWith(
 			expect.objectContaining({ agentId: "a" }),
 			{ kind: "updated" },
 		);
@@ -1463,7 +1464,7 @@ describe("a restart the person asks of one agent", () => {
 	it("can't be taken back once it is under way, and never takes an update back", async () => {
 		const backend = fakeBackend({ b: [WORKING] });
 		let answer!: (state: AgentUpdateRowState) => void;
-		backend.deps.update.mockImplementationOnce(
+		vi.mocked(backend.deps.update).mockImplementationOnce(
 			() => new Promise((resolve) => (answer = resolve)),
 		);
 		addAgentUpdate(restart("a"), backend.deps);
@@ -1495,7 +1496,7 @@ describe("a restart the person asks of one agent", () => {
 		await settled();
 		expect(getAgentUpdateRun().stoppedAt).toBeNull();
 		expect(states()).toEqual({ b: "checking", c: "updated" });
-		expect(backend.deps.restartEnded).toHaveBeenCalledExactlyOnceWith(
+		expect(backend.deps.restartAnswered).toHaveBeenCalledExactlyOnceWith(
 			expect.objectContaining({ agentId: "a" }),
 			NOT_STARTED,
 		);
@@ -1504,6 +1505,43 @@ describe("a restart the person asks of one agent", () => {
 		backend.tick();
 		await settled();
 		expect(states()).toEqual({ c: "updated" });
+	});
+
+	it("says once what holds it that the Host's report left out", async () => {
+		const unsent: AgentUpdateRowState = {
+			kind: "waiting",
+			reason: "controller_input_pending",
+			message: "",
+		};
+		const backend = fakeBackend({ a: [unsent] });
+		addAgentUpdate(restart("a"), backend.deps);
+		await settled();
+		backend.advance(AGENT_UPDATE_RETRY_MS);
+		backend.tick();
+		await settled();
+		expect(backend.calls).toEqual(["a", "a"]);
+		expect(backend.deps.restartAnswered).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ agentId: "a" }),
+			unsent,
+		);
+
+		// What the Host reported was said when the person asked.
+		const reported = fakeBackend({ b: [WORKING] });
+		reported.hosts.b = { revision: "1", resting: WORKING };
+		resetAgentUpdateRunForTest();
+		addAgentUpdate(restart("b"), reported.deps);
+		await settled();
+		expect(reported.deps.restartAnswered).not.toHaveBeenCalled();
+	});
+
+	it("becomes the update when the person restarts the agent over its background work", async () => {
+		const backend = fakeBackend({ a: [WORKING] });
+		addAgentUpdate(restart("a"), backend.deps);
+		await settled();
+		restartAgentOverBackgroundWork(candidate("a"), backend.deps);
+		await settled();
+		expect(getAgentUpdateRun().rows).toHaveLength(1);
+		expect(getAgentUpdateRun().rows[0]).not.toHaveProperty("restart");
 	});
 
 	it("becomes the update when Update agents asks for the same agent", async () => {

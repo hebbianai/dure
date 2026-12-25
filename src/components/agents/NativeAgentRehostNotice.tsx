@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction";
 import { agentUpdateBackend } from "@/lib/agents/agentUpdateBackend";
 import { addAgentUpdate } from "@/lib/agents/agentUpdateRun";
-import { agentUpdatePaneText } from "@/lib/agents/agentUpdateText";
+import { agentRestartText, agentUpdatePaneText } from "@/lib/agents/agentUpdateText";
 import { t } from "@/lib/i18n";
 
 /** The strip that heads the composer while only a newer Host would open
@@ -32,11 +32,13 @@ export function NativeAgentRehostNotice({
 	const row = held ?? refused;
 	const rowText =
 		row &&
-		agentUpdatePaneText(
-			row.state,
-			{ from: row.fromVersion, to: row.toVersion },
-			stoppedAt,
-		);
+		(row.restart && stoppedAt === undefined
+			? agentRestartText(row, row.state)
+			: agentUpdatePaneText(
+					row.state,
+					{ from: row.fromVersion, to: row.toVersion },
+					stoppedAt,
+				));
 	return (
 		<ChatAlert
 			tone={refused ? "destructive" : "neutral"}

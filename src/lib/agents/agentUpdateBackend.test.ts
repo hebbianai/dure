@@ -504,8 +504,11 @@ describe("a message to an agent", () => {
 					id: AGENT,
 					sessionId: "session-1",
 					interactionProfile: {
+						schemaVersion: 1,
 						kind: "structured_protocol",
-					} as never,
+						backendProfileId: "local",
+						interactionSessionId: "interaction-1",
+					},
 				}),
 			],
 		});
@@ -575,5 +578,50 @@ describe("a Chat's restart", () => {
 			kind: "refused",
 			message: t("agents.restart.cloud"),
 		});
+	});
+});
+
+describe("what a Chat's restart waits for", () => {
+	it("reads the Chat from its backend's reading, and wakes when that moves", () => {
+		const reading = (activity: "working" | "waiting") => ({
+			local: {
+				[AGENT]: {
+					agentId: AGENT,
+					interactionSessionId: "interaction-1",
+					lifecycle: "running" as const,
+					activity,
+					attention: "none" as const,
+					timelineEpoch: "1",
+					turnCompletedSequence: "3",
+				},
+			},
+		});
+		useStore.setState({
+			agents: [
+				managedAgentFixture({
+					id: AGENT,
+					sessionId: "session-1",
+					interactionProfile: {
+						schemaVersion: 1,
+						kind: "structured_protocol",
+						backendProfileId: "local",
+						interactionSessionId: "interaction-1",
+					},
+				}),
+			],
+			structuredAgentRuntimeTiers: reading("working"),
+		});
+		const { host } = agentUpdateBackend;
+		const busy = host(AGENT);
+		expect(busy.resting).toMatchObject({ reason: "agent_working" });
+
+		const wake = vi.fn();
+		const stop = agentUpdateBackend.watchHosts(wake);
+		useStore.setState({ structuredAgentRuntimeTiers: reading("waiting") });
+		stop();
+		expect(wake).toHaveBeenCalledOnce();
+		expect(host(AGENT).resting).toEqual({ kind: "ready", scheduled: false });
+		expect(host(AGENT).revision).not.toBe(busy.revision);
+		useStore.setState({ structuredAgentRuntimeTiers: {} });
 	});
 });

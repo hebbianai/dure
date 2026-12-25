@@ -99,24 +99,37 @@ export function agentUpdateRowText(
 	}
 }
 
-/** How the restart a person asked of one agent ended. */
+/** The state of a restart the person asked of one agent: the same states,
+ * without a word of an update. How it ended names the agent. */
 export function agentRestartText(
-	{ name }: Pick<AgentUpdateCandidate, "name">,
-	outcome: AgentUpdateRowState,
+	{ name, fromVersion: from, toVersion: to }: AgentUpdateCandidate,
+	state: AgentUpdateRowState,
 ): string {
-	if (outcome.kind === "updated") return t("agents.restart.done", { name });
-	if (outcome.kind === "start_failed") {
-		return stoppedText(
-			outcome.cause,
-			t("agents.restart.startFailed", { name }),
-			outcome.check,
-			outcome.account,
-		);
+	switch (state.kind) {
+		case "ready":
+			return t("agents.update.betweenTurns");
+		case "updating":
+			return t("agents.restart.restarting");
+		case "updated":
+			return t("agents.restart.done", { name });
+		case "refused": {
+			const kept = t("agents.restart.refused", { name });
+			return state.message ? `${kept} ${sentence(state.message)}` : kept;
+		}
+		case "start_failed":
+			return state.cause === "cannot_restart"
+				? t("agents.restart.cannot", { name })
+				: stoppedText(
+						state.cause,
+						t("agents.restart.startFailed", { name }),
+						state.check,
+						state.account,
+					);
+		default:
+			return state.kind === "waiting" && state.reason === "agent_provider_limit"
+				? t("agents.restart.usageLimit")
+				: agentUpdateRowText(state, { from, to });
 	}
-	const kept = t("agents.restart.refused", { name });
-	return outcome.kind === "refused" && outcome.message
-		? `${kept} ${sentence(outcome.message)}`
-		: kept;
 }
 
 /** What an agent's pane says of its row in the Update agents run, in the

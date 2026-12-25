@@ -817,6 +817,8 @@ export const agents: Record<string, string> = {
 	"agents.restart.done": "{name} 에이전트를 다시 시작했습니다.",
 	"agents.restart.refused": "{name} 에이전트를 다시 시작하지 않았고, 계속 실행 중입니다.",
 	"agents.restart.startFailed": "{name} 에이전트가 멈췄지만 다시 시작하지 못했습니다.",
+	"agents.restart.cannot": "Dure가 {name} 에이전트를 다시 시작할 수 없습니다.",
+	"agents.restart.usageLimit": "사용 한도에 도달했습니다. 다음 턴이 끝나면 다시 시작합니다.",
 	"agents.restart.noConversation": "아직 메시지가 없어 다시 시작할 것이 없습니다.",
 	"agents.restart.cloud": "클라우드에서 실행되므로 Dure가 다시 시작할 수 없습니다.",
 	"agents.update.cardTitleOne": "에이전트 1개가 아직 이전 Dure로 실행 중입니다",

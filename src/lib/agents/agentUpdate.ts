@@ -8,6 +8,7 @@ import {
 	accountOf,
 	agentRuntimeFailureCheck,
 } from "@/lib/agents/agentRuntimeRepair";
+import type { HmuxStateInput } from "@/lib/agents/agentStateModel";
 import {
 	hmuxManagedGeneration,
 	sameHmuxManagedGeneration,
@@ -406,7 +407,13 @@ export function queuedChange(
  * reads it. Only the backend decides; an unobserved agent reads as ready and
  * its refusal corrects it. */
 export function restingState(
-	runtime: HmuxAgentRuntimeState | undefined,
+	runtime:
+		| (Pick<
+				HmuxStateInput,
+				"lifecycle" | "activity" | "attention" | "backgroundWork"
+		  > &
+				Pick<HmuxAgentRuntimeState, "scheduledOnly">)
+		| undefined,
 	agent?: Pick<Agent, "pendingCredentialSwitch" | "pendingChatHandover">,
 ): AgentUpdateRowState {
 	const queued = queuedChange(agent);
