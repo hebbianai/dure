@@ -572,6 +572,7 @@ mod platform {
                 });
             }
             let Ok(mut child) = command.spawn() else {
+                eprintln!("not checked: this process may not make a network namespace");
                 return;
             };
             assert!(matches!(Reader::of(child.id()), Ok(Reader::Table)));
