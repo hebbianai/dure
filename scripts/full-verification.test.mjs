@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
 import {
+  BACKEND_SHARDS,
   INTERFACE_SHARDS,
   NIGHT_ONLY_MINUTES,
   PARTS,
@@ -143,6 +144,24 @@ describe("the parts of the full verification", () => {
     expect(test[1]).not.toContain("#[cfg");
   });
 
+  it("run every on-demand test of the backend at night, in parts of their own on Linux (#4006)", () => {
+    const parts = Object.values(PARTS).filter(({ nightly }) => nightly?.["real Hmux"]);
+    expect(parts.map(({ nightly }) => nightly["real Hmux"])).toEqual(
+      Array.from({ length: BACKEND_SHARDS }, (_, index) => [`test:hmux-on-demand --part=${index + 1}/${BACKEND_SHARDS}`]),
+    );
+    for (const { runner, gates, javascript, environment } of parts) {
+      expect({ runner, gates, javascript }).toEqual({ runner: "linux", gates: [], javascript: undefined });
+      expect(environment).toEqual({ CARGO_BUILD_TARGET: "x86_64-unknown-linux-musl" });
+    }
+    expect(scripts["test:hmux-on-demand"]).toBe(
+      "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs --all",
+    );
+    const misspelt = { ...parts[0], nightly: { "real Hmux": ["test:nothing-of-the-kind --part=1/2"] } };
+    expect(checkParts({ ...PARTS, "backend-on-demand-1": misspelt })).toEqual([
+      "part backend-on-demand-1 runs test:nothing-of-the-kind, which package.json has not",
+    ]);
+  });
+
   it("find out when the gate no longer runs a suite once", () => {
     const twice = { ...scripts, test: `${scripts.test} && corepack pnpm test:src` };
     expect(() => javascriptCommands(twice)).toThrow("runs `vitest run --project src` 2 times");
@@ -230,6 +249,18 @@ describe("a part's run", () => {
     expect(last.options.env).toBe(gate.options.env);
     expect(summaries[0]).toContain(`### app-core: 1 of ${lines.length} commands failed`);
     expect(summaries[0]).toContain("| app-core, night only | `corepack pnpm test:hmux-phone-hub-native` | **failed** |");
+  });
+
+  it("gives a night-only script its arguments and its part's environment", () => {
+    const started = [];
+    const spawn = (command, args, options) => {
+      started.push({ args, options });
+      return { status: 0 };
+    };
+    expect(quietly(() => runPart("backend-on-demand-2", { spawn, admit, walk, summarize: () => {} }))).toBe(0);
+    expect(started).toHaveLength(1);
+    expect(started[0].args.slice(-4)).toEqual(["corepack", "pnpm", "test:hmux-on-demand", `--part=2/${BACKEND_SHARDS}`]);
+    expect(started[0].options.env).toMatchObject({ CARGO_BUILD_TARGET: "x86_64-unknown-linux-musl", CARGO_HOME: "/cargo" });
   });
 
   it("counts a script that ran out of its time as failed", () => {
