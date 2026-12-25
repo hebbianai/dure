@@ -967,6 +967,12 @@ async function settle(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+function holdAnswer() {
+  let resume!: () => void;
+  const pending = new Promise<void>((resolve) => { resume = resolve; });
+  return { pending, resume };
+}
+
 async function openTerminal(): Promise<HTMLElement> {
   const root = await launch();
   pick(root, ".work-row__open").click();
@@ -5417,6 +5423,49 @@ describe("페어링한 컴퓨터", () => {
     expect(invocations.filter((entry) => entry.command === "attach_hub_session")).toHaveLength(1);
   });
 
+  it("shows the pending pairing preview after a paste field edit", async () => {
+    const { ipc } = await import("./ipc");
+    const root = await openPairing();
+    const preview = ipc.hubPreview;
+    const { pending, resume } = holdAnswer();
+    const held = vi.spyOn(ipc, "hubPreview").mockImplementation(async (code) => { await pending; return preview(code); });
+    try {
+      root.querySelector<HTMLTextAreaElement>(".paste__payload")!.value = "dure-hub:preview";
+      pick(root, ".paste__submit").click();
+      await vi.waitFor(() => expect(held).toHaveBeenCalledOnce());
+      const name = root.querySelector<HTMLInputElement>(".paste__label")!;
+      name.value = "Edited phone";
+      name.dispatchEvent(new Event("input", { bubbles: true }));
+      resume();
+      await settle();
+      expect(root.querySelector(".confirm__connect")).not.toBeNull();
+    } finally {
+      held.mockRestore();
+    }
+  });
+
+  it("keeps Work open when a pairing succeeds after a group tap", async () => {
+    const { ipc } = await import("./ipc");
+    hubRows = [hubRow()];
+    const root = await openPairing();
+    const pair = ipc.pairFromScan;
+    const { pending, resume } = holdAnswer();
+    const held = vi.spyOn(ipc, "pairFromScan").mockImplementation(async (...args) => { await pending; return pair(...args); });
+    try {
+      root.querySelector<HTMLTextAreaElement>(".paste__payload")!.value = "hmux-pair:1?online";
+      pick(root, ".paste__submit").click();
+      await vi.waitFor(() => expect(held).toHaveBeenCalledOnce());
+      pushActivationChannel?.onmessage?.({ hub: HUB_ID, sessionId: "gone", openWork: true });
+      resume();
+      await settle();
+      expect(invocations.map((entry) => entry.command)).toContain("pair_from_scan");
+      expect(root.querySelector(".work-search")).not.toBeNull();
+      expect(root.querySelector(".pair__result")).toBeNull();
+    } finally {
+      held.mockRestore();
+    }
+  });
+
   it("dismisses the computer sheet on a group tap", async () => {
     hubRows = [hubRow()];
     const root = await launch();
@@ -6369,7 +6418,7 @@ describe("the foot's + and computers entry", () => {
     expect(root.querySelector(".scan")).not.toBeNull();
   });
 
-  it("opens the returned New conversation with its returned name and never posts its note again", async () => {
+  it.each([false, true])("starts New once and opens its named conversation unless a group tap intervenes (%s)", async (tap) => {
     // Earlier app cases reload modules; spy on the instance this app will use.
     const [{ ipc }, { personalCommands }, { watchCommands }] = await Promise.all([
       import("./ipc"), import("./personalCommands"), import("./watchCommands"),
@@ -6381,7 +6430,8 @@ describe("the foot's + and computers entry", () => {
     const row = { conversation: "conversation-demo", kind: "dm", with: [{ principal: "principal-demo-agent", kind: "agent", agentId: "agent-demo", name: "stale-name" }],
       newest: { seq: 1, atMs: Date.now(), author: "principal-demo-person", text: note, files: 0 }, unread: 0, lastReadSeq: 1 };
     const offer = vi.spyOn(ipc, "hubAgentSpawnOffer").mockResolvedValue(answered(newOffer));
-    const start = vi.spyOn(ipc, "hubAgentSpawnStart").mockImplementation(async () => { committed = true; return answered(newResult); });
+    const { pending, resume } = holdAnswer();
+    const start = vi.spyOn(ipc, "hubAgentSpawnStart").mockImplementation(async () => { await pending; committed = true; return answered(newResult); });
     const query = vi.spyOn(personalCommands, "hubPersonalQuery").mockImplementation(async (_hub, query) => ({ result: { answer: query.read === "recent"
       ? { answer: "recent", with: { organizationId: "org-1", items: committed ? [row] : [] } }
       : { answer: "messages", with: { messages: [{ id: "message-demo", conversation: row.conversation, seq: 1, author: "principal-demo-person", body: note, createdAtMs: Date.now() }], more: false } } } }));
@@ -6395,7 +6445,17 @@ describe("the foot's + and computers entry", () => {
       await vi.waitFor(() => expect(pick(root, ".chat__send").disabled, root.textContent ?? "").toBe(false));
       pick(root, ".chat__send").click();
       await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
-      await vi.waitFor(() => expect(root.querySelector(".session__title")?.textContent).toBe("improve-the-sign-in"));
+      if (tap) pushActivationChannel?.onmessage?.({ hub: HUB_ID, sessionId: "gone", openWork: true });
+      resume();
+      if (tap) {
+        const { NEW_DRAFT_KEY } = await import("./newAgent");
+        await vi.waitFor(() => expect(localStorage.getItem(NEW_DRAFT_KEY)).toBeNull());
+        expect(committed).toBe(true);
+        expect(root.querySelector(".session__title")).toBeNull();
+        expect(root.querySelector(".work-search")).not.toBeNull();
+      } else {
+        await vi.waitFor(() => expect(root.querySelector(".session__title")?.textContent).toBe("improve-the-sign-in"));
+      }
       expect(start).toHaveBeenCalledOnce();
       expect(start).toHaveBeenCalledWith(HUB_ID, expect.objectContaining({ note }));
       expect(command.mock.calls.some(([, command]) => command.do === "post")).toBe(false);

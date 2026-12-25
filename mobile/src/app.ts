@@ -845,15 +845,9 @@ export function startApp(root: HTMLElement): () => void {
    * make a refresh of the *list* silently discard a patch that is still coming.
    */
   let patchGeneration = 0;
-  /**
-   * Which scan the screen is currently waiting on.
-   *
-   * In windowed mode the camera keeps reading after the person has walked off
-   * the scan screen, so an answer can arrive for a screen nobody is looking at.
-   * Letting it through would drag someone out of the paste field they had
-   * started typing in, or send them home from a form they were filling.
-   */
-  let scanGeneration = 0;
+  // Editing a field keeps the pending answer. Leaving the stage or
+  // starting a new scan makes it stale, even if the person comes back.
+  let pairingGeneration = 0;
   let hostRetryTimer: number | undefined;
   let connectionEpoch = 0;
 
@@ -888,8 +882,11 @@ export function startApp(root: HTMLElement): () => void {
    * that runs *because* the keyboard came up: see `publishViewport`.
    */
   function writeState(next: Partial<State>): void {
-    if (next.screen && state.screen.kind === "pair" && state.screen.stage.kind === "scan"
-      && !(next.screen.kind === "pair" && next.screen.stage.kind === "scan")) stopScan();
+    if (next.screen && state.screen.kind === "pair"
+      && (next.screen.kind !== "pair" || next.screen.stage.kind !== state.screen.stage.kind)) {
+      pairingGeneration += 1;
+      if (state.screen.stage.kind === "scan") stopScan();
+    }
     state = { ...state, ...next };
     // Every write of what home lists or of the screen passes here, with or without a redraw,
     // so this is where the phone notes which result the person sees.
@@ -906,6 +903,11 @@ export function startApp(root: HTMLElement): () => void {
     }
   }
 
+  // A Work tap leaves New while the conversation can still be committing.
+  function openTalkFromNew(from: Screen, talk: RecentListRow): void {
+    if (from.kind === "new" && state.screen === from) openTalk(talk);
+  }
+
   const newAgent = createNewAgentView({
     storage: localStorage,
     computers: () => sortHubs(state.hubs).map((hub) => ({
@@ -915,6 +917,7 @@ export function startApp(root: HTMLElement): () => void {
     refresh: () => readHubs({ fresh: true }), browse: ipc.hubBrowseFolder, createFolder: ipc.hubCreateFolder,
     offer: ipc.hubAgentSpawnOffer, start: ipc.hubAgentSpawnStart, status: ipc.hubAgentSpawnStatus,
     opened: async (hubId, result) => {
+      const from = state.screen;
       await readHubs({ fresh: true });
       const conversation = result.conversation?.conversation;
       const receipt = result.receipt;
@@ -924,9 +927,10 @@ export function startApp(root: HTMLElement): () => void {
       home.started(hubId, conversation);
       const named = { ...talk, row: { ...talk.row, with: talk.row.with.map((party) =>
         party.agentId === receipt.plan.agentId ? { ...party, name: receipt.plan.request.agentName } : party) } };
-      setState({ screen: { kind: "talk", talk: named, returnTo: { kind: "home" } } });
+      openTalkFromNew(from, named);
     },
     moveToLead: async (hubId, agentId, note) => {
+      const from = state.screen;
       const answer = await personalCommands.hubPersonalCommand(hubId, { do: "open", agentId });
       if (!("result" in answer)) throw new Error("The lead conversation could not be opened");
       const conversation = (answer.result as { conversation?: string }).conversation;
@@ -934,7 +938,7 @@ export function startApp(root: HTMLElement): () => void {
       const talk = await home.talk(hubId, conversation);
       if (!talk) throw new Error("The lead conversation could not be read");
       if (note && !chatOnly.putBack(hubId, conversation, { text: note })) throw new Error("The lead draft could not be saved");
-      setState({ screen: { kind: "talk", talk, returnTo: { kind: "home" } } });
+      openTalkFromNew(from, talk);
     },
     showQuestion: (hubId, operationId) => { newAgent.release(); setState({ screen: { kind: "home" } });
       void showFolderQuestion(hubId, operationId, { root: view, hubs: () => Object.values(state.hubSessions), read: () => readHubs({ fresh: true }), shown: () => !disposed && state.screen.kind === "home" }); },
@@ -2716,17 +2720,17 @@ export function startApp(root: HTMLElement): () => void {
    * current screen when `scan()` is called.
    */
   async function startScan(): Promise<void> {
-    const generation = ++scanGeneration;
     setState({ screen: pairScreen({ kind: "scan" }), banner: undefined });
+    const generation = ++pairingGeneration;
     let outcome: ScanOutcome;
     try {
-      outcome = await scanPairingCode(await cameraBridge(), () => generation === scanGeneration);
+      outcome = await scanPairingCode(await cameraBridge(), () => generation === pairingGeneration);
     } catch (error) {
       outcome = { kind: "unavailable", detail: describeError(error) };
     }
     // An answer to a scan the person already left does not get to move the
     // screen they are on now.
-    if (generation !== scanGeneration) return;
+    if (generation !== pairingGeneration) return;
     switch (outcome.kind) {
       case "scanned":
         // Nothing on this screen asks for a device name, so the laptop gets
@@ -2773,15 +2777,8 @@ export function startApp(root: HTMLElement): () => void {
     }
   }
 
-  /**
-   * Leave the scan screen: stop the camera, and disown its answer.
-   *
-   * Both halves matter. The plugin keeps reading until it is told to stop, and
-   * the outstanding promise resolves as cancelled — which, unguarded, would
-   * send the person home from whatever screen they moved to.
-   */
+  /** The windowed camera keeps reading until explicitly cancelled. */
   function stopScan(): void {
-    scanGeneration += 1;
     void cameraBridge()
       .then((bridge) => bridge.cancel?.())
       .catch(() => {
@@ -2816,14 +2813,14 @@ export function startApp(root: HTMLElement): () => void {
     deviceLabel: string,
     origin: PairOrigin,
   ): Promise<void> {
-    const from = state.screen;
+    const generation = pairingGeneration;
     const label = deviceLabel.trim() || defaultDeviceLabel();
     let flow: "online" | "offline" | "hub" | "link";
     try {
       flow = await ipc.pairingFlowFor(scanned);
-      if (state.screen !== from) return;
+      if (generation !== pairingGeneration) return;
     } catch (error) {
-      if (state.screen === from) failPairing(error);
+      if (generation === pairingGeneration) failPairing(error);
       return;
     }
 
@@ -2858,9 +2855,9 @@ export function startApp(root: HTMLElement): () => void {
       let offer: HubOfferPreview;
       try {
         offer = await ipc.hubPreview(scanned);
-        if (state.screen !== from) return;
+        if (generation !== pairingGeneration) return;
       } catch (error) {
-        if (state.screen === from) failPairing(error);
+        if (generation === pairingGeneration) failPairing(error);
         return;
       }
       setState({
@@ -2876,7 +2873,7 @@ export function startApp(root: HTMLElement): () => void {
       return;
     }
 
-    await pairOnline(scanned, label);
+    await finishPairing(ipc.pairFromScan(scanned, label));
   }
 
   /** Put the screen back in reach after a failed step, with the reason. */
@@ -2946,14 +2943,21 @@ export function startApp(root: HTMLElement): () => void {
     }
   }
 
-  /** The v1 (online) path: the laptop installs this device's key on each server. */
-  async function pairOnline(scanned: string, deviceLabel: string): Promise<void> {
+  /** Keep a successful pairing even when its result screen is no longer wanted. */
+  async function finishPairing(
+    pending: Promise<PairingOutcome>,
+    offline?: Extract<PairStage, { kind: "code" }>,
+  ): Promise<void> {
+    const generation = pairingGeneration;
     try {
-      const outcome = await ipc.pairFromScan(scanned, deviceLabel);
+      const outcome = await pending;
       await refresh();
-      setState({ screen: pairScreen({ kind: "done", outcome }) });
+      if (generation === pairingGeneration) setState({ screen: pairScreen({ kind: "done", outcome }) });
     } catch (error) {
-      failPairing(error);
+      if (generation !== pairingGeneration) return;
+      // Keep the scanned payload on a mistyped offline code.
+      if (offline) setState({ screen: pairScreen({ ...offline, notice: describePairingError(error) }) });
+      else failPairing(error);
     }
   }
 
@@ -2964,9 +2968,12 @@ export function startApp(root: HTMLElement): () => void {
   ): Promise<void> {
     // Check the shape before starting the derivation. Rust checks it too, but
     // doing it here returns the answer without spending 0.2 seconds first.
+    const generation = pairingGeneration;
     const normalized = await ipc.pairingCodeNormalize(typed).catch(() => null);
+    if (generation !== pairingGeneration) return;
     if (!normalized) {
       const length = await ipc.pairingCodeLength().catch(() => 6);
+      if (generation !== pairingGeneration) return;
       setState({
         screen: pairScreen({
           ...stage,
@@ -2978,18 +2985,7 @@ export function startApp(root: HTMLElement): () => void {
       return;
     }
 
-    try {
-      const outcome = await ipc.pairOffline(stage.payload, normalized);
-      await refresh();
-      setState({ screen: pairScreen({ kind: "done", outcome }) });
-    } catch (error) {
-      // Failure keeps the payload and stays on the code screen. Making the
-      // person rescan the QR when one character was wrong sends them back to
-      // the laptop.
-      setState({
-        screen: pairScreen({ ...stage, notice: describePairingError(error) }),
-      });
-    }
+    await finishPairing(ipc.pairOffline(stage.payload, normalized), stage);
   }
 
   function renderPairResult(outcome: PairingOutcome): HTMLElement {
