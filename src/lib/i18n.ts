@@ -110,7 +110,7 @@ export function t(key: string, vars?: Record<string, string | number>): string {
 function fill(template: string, vars?: Record<string, string | number>): string {
   if (!vars) return template;
   return template.replace(/\{(\w+)\}/g, (whole, name: string) =>
-    Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : whole,
+    Object.getOwnPropertyDescriptor(vars, name) !== undefined ? String(vars[name]) : whole,
   );
 }
 
