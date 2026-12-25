@@ -10,8 +10,7 @@ use dure_team::ask::{Answers, AskAnswer, AskResponse, AskState};
 use dure_team::conversation::{Message, dm_parties};
 use dure_team::home::HomeChange;
 use dure_team::host::{
-    Change, Command, HostFacts, MAX_OPEN_ASKS, Refusal, Reply, Served, serve_command,
-    serve_held_command,
+    Change, Command, HostFacts, MAX_OPEN_ASKS, Refusal, Reply, Served, serve_held_command,
 };
 use dure_team::id::{AgentRef, ClientId, HomeId, ResourceId};
 
@@ -161,7 +160,7 @@ impl Opened {
                     changes,
                     effects,
                     answer,
-                } = serve_command(host, ids, &caller, &post);
+                } = serve_held_command(host, ids, &caller, &post);
                 let Some(message) = changes.iter().find_map(|change| match change {
                     Change::AppendMessage(message) => Some(message),
                     _ => None,
