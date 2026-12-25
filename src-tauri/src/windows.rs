@@ -315,6 +315,7 @@ pub fn run() {
         eprintln!("[app-startup] app_channel_ownership_unavailable: {error}");
         return;
     }
+    crate::dropped_files::tidy_attachment_folders();
     // As on the other desktops: main is a full window, and the quick message
     // box is the app's own.
     let builder = crate::full_window::configure(tauri::Builder::default());
@@ -444,6 +445,7 @@ pub fn run() {
             crate::quick_message::capture::quick_message_capture_settings,
             crate::quick_message::capture::quick_message_capture_target,
             crate::dropped_files::save_temp_file,
+            crate::dropped_files::save_file_as,
             crate::dropped_files::save_temp_files,
             crate::dropped_files::save_received_file,
             crate::dropped_files::save_files_to_directory,

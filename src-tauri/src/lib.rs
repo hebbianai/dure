@@ -2188,7 +2188,7 @@ pub fn run() {
         }
     };
     let mut app_run = app_run_record::AppRunRecord::begin(&app_instance.channel().control_dir);
-    dropped_files::keep_attachment_folders_private();
+    dropped_files::tidy_attachment_folders();
     dure_backend_transport::remove_left_ssh_folders_in_background();
     #[cfg(target_os = "macos")]
     migrate_legacy_app_identity_data();
