@@ -427,7 +427,7 @@ async fn observe_replayed_repair(
             super::BackendDispatchError::terminal("agent_runtime_repair_in_progress"),
         ),
         AgentRuntimeTransitionStateV1::SourceRetained => {
-            Err(kept_source(RetainedReason::of(&transition)))
+            Err(kept_source(RetainedReason::of(transition)))
         }
     }
 }

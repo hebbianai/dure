@@ -154,6 +154,68 @@ describe("AgentCredentialSwitcher", () => {
 		expect(manage()).toBeUndefined();
 	});
 
+	it("offers signing in to the account a switch found signed out, under its cause (#2662)", () => {
+		const home = { id: "home", name: "Home" };
+		const work = { id: "work", name: "Work" };
+		const props = {
+			provider: "codex" as const,
+			accounts: [home, work],
+			currentAccount: home,
+			followsGlobal: false,
+			accountBusy: false,
+			disabled: false,
+			disabledTitle: "Pane account",
+			onSwitch: vi.fn(),
+			onApplyNow: vi.fn(),
+			onCancel: vi.fn(),
+			open: true,
+			onOpenChange: vi.fn(),
+		};
+		const whole = t("agents.accountSwitch.targetSignedOut", {
+			account: "Work",
+		});
+		const signedOut = `account_switch_target_signed_out: ${whole}`;
+		const signInLabel = t("agents.chat.recovery.signInTo", { account: "Work" });
+		const signInItem = () =>
+			screen
+				.queryAllByRole("menuitem")
+				.find((item) => item.textContent === signInLabel);
+		const signIn = vi.fn();
+		const view = render(
+			<AgentCredentialSwitcher
+				{...props}
+				failure={signedOut}
+				signInTarget={{ name: "Work", signIn }}
+			/>,
+		);
+		expect(
+			screen.getByText(
+				t("agents.accountSwitch.targetSignedOutCause", { account: "Work" }),
+			),
+		).toBeTruthy();
+		expect(screen.queryByText(whole)).toBeNull();
+		fireEvent.click(signInItem()!);
+		expect(signIn).toHaveBeenCalledOnce();
+		// Where the account doesn't sign in here, as on a remote backend, the
+		// sentence keeps its step.
+		view.rerender(<AgentCredentialSwitcher {...props} failure={signedOut} />);
+		expect(signInItem()).toBeUndefined();
+		expect(screen.getByText(whole)).toBeTruthy();
+		// Codex on another folder has no sign-in to offer.
+		const otherFolder = t("agents.accountSwitch.targetOtherFolder", {
+			account: "Work",
+		});
+		view.rerender(
+			<AgentCredentialSwitcher
+				{...props}
+				failure={`account_switch_target_other_folder: ${otherFolder}`}
+				signInTarget={{ name: "Work", signIn }}
+			/>,
+		);
+		expect(screen.getByText(otherFolder)).toBeTruthy();
+		expect(signInItem()).toBeUndefined();
+	});
+
 	it("lets the account the agent still runs on end a switch under way, only on a backend that keeps it (#3836)", () => {
 		const work = { id: "work", name: "Work" };
 		const home = { id: "home", name: "Home" };

@@ -563,6 +563,12 @@ export const agents: Record<string, string> = {
 		"Una cuenta que necesita este cambio no se puede usar donde se ejecuta el agente: falta su carpeta o la cuenta no está añadida allí. Vuelve a poner la carpeta o añade la cuenta de nuevo.",
 	"agents.accountSwitch.recovering":
 		"Dure todavía está recuperando esta sesión, así que la cuenta no cambió. Vuelve a elegir la cuenta «{account}» cuando se esté ejecutando.",
+	"agents.accountSwitch.targetSignedOut":
+		"La cuenta «{account}» tiene la sesión cerrada donde se ejecuta el agente, así que no se cambió nada. Inicia sesión en ella y vuelve a elegirla.",
+	"agents.accountSwitch.targetSignedOutCause":
+		"La cuenta «{account}» tiene la sesión cerrada donde se ejecuta el agente, así que no se cambió nada.",
+	"agents.accountSwitch.targetOtherFolder":
+		"Donde se ejecuta el agente, Codex no usa la carpeta de la cuenta «{account}», así que no se cambió nada.",
 	"agents.accountSwitch.stateUnknown": "Dure aún no puede saber si el agente está inactivo, porque no ha informado de nada desde que se inició. Envíale un mensaje y cambia de cuenta cuando haya respondido.",
 	"agents.accountSwitch.accountFolder":
 		"La carpeta de la cuenta nueva ya tiene {entries} donde Dure enlaza lo compartido. Saca esos elementos de la carpeta y vuelve a cambiar de cuenta.",

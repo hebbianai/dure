@@ -563,6 +563,12 @@ export const agents: Record<string, string> = {
 		"Un compte dont ce changement a besoin ne peut pas être utilisé là où l’agent s’exécute\u00a0: son dossier est absent, ou le compte n’y est pas ajouté. Remettez le dossier en place ou ajoutez de nouveau le compte.",
 	"agents.accountSwitch.recovering":
 		"Dure est encore en train de rétablir cette session, donc le compte n’a pas changé. Choisissez à nouveau le compte «\u00a0{account}\u00a0» une fois qu’elle tourne.",
+	"agents.accountSwitch.targetSignedOut":
+		"Le compte «\u00a0{account}\u00a0» est déconnecté là où l’agent s’exécute, donc rien n’a été modifié. Connectez-vous à ce compte, puis choisissez-le à nouveau.",
+	"agents.accountSwitch.targetSignedOutCause":
+		"Le compte «\u00a0{account}\u00a0» est déconnecté là où l’agent s’exécute, donc rien n’a été modifié.",
+	"agents.accountSwitch.targetOtherFolder":
+		"Là où l’agent s’exécute, Codex n’utilise pas le dossier du compte «\u00a0{account}\u00a0», donc rien n’a été modifié.",
 	"agents.accountSwitch.stateUnknown": "Dure ne peut pas encore savoir si l'agent est inactif, car il n'a rien signalé depuis son démarrage. Envoyez-lui un message, puis changez de compte quand il aura répondu.",
 	"agents.accountSwitch.accountFolder":
 		"Le dossier du nouveau compte contient déjà {entries}, là où Dure relie les éléments partagés. Sortez ces éléments du dossier, puis changez de compte à nouveau.",
