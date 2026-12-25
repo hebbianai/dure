@@ -374,7 +374,7 @@ export function SecretCard({
 				{sent.command && <WithCode words="team.secret.askedBy" slot="command" code={sent.command} />}
 			</>}
 			{response && <>
-				{held && held !== "none" && held.phoneName && <SecretSource phone={held.phoneName} />}
+				{view.view === "held" && held && held !== "none" && <SecretSource phone={held.phoneName} />}
 				<WithCode words="team.secret.as" slot="name" code={response.name} />
 				<InsetPanel className="px-2 py-1">
 					<code className="font-mono break-all whitespace-pre-wrap">{response.command}</code>
