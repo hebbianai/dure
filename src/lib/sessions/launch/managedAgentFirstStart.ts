@@ -107,7 +107,9 @@ async function startShownInPane(
 			try {
 				return await start();
 			} catch (error) {
-				fail(error instanceof Error ? error.message : String(error));
+				fail(error instanceof Error ? error.message : String(error), {
+					sessionNeverStarted: true,
+				});
 				throw error;
 			}
 		},

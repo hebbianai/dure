@@ -25,6 +25,8 @@ interface HmuxPaneRecoveryRecord {
 	readonly health: HmuxPaneHealth & { readonly reason: string };
 	/** The operation that still runs; absent once it failed. */
 	readonly running?: HmuxPaneRecovery;
+	/** It failed to make the session the pane attaches to. */
+	readonly sessionNeverStarted?: boolean;
 	/** The pane's view turned to another session since this began. */
 	readonly sessionReplaced?: boolean;
 	/** Another window runs it and has brought a session back, which the pane's
@@ -148,7 +150,8 @@ function commitPresentation(
  * the pane shows a session, so it ends any recovery's word on it. Every other
  * observation waits behind a recovery that still runs, and an attachment that
  * only goes on retrying the lost session has nothing newer to say than a
- * recovery that gave up. */
+ * recovery that gave up. Nor has any word but a frame where that recovery
+ * failed to start the session: the attachment then fails because of it. */
 export function publishHmuxPaneHealthObservation(
 	paneHealthId: string,
 	observation: HmuxPaneHealthObservation,
@@ -165,7 +168,9 @@ export function publishHmuxPaneHealthObservation(
 		: observed;
 	const retries =
 		observation.kind === "connection" && observation.state === "recovering";
-	const recovery = retries
+	const recovery = retries ||
+		(observation.kind === "connection" &&
+			previous?.recovery?.sessionNeverStarted)
 		? previous?.recovery
 		: observation.kind === "connection"
 			? runningRecovery(previous)
@@ -187,7 +192,7 @@ export function publishHmuxPaneHealthObservation(
 export interface HmuxPaneRecovery {
 	/** It gave up: the pane says so until its attachment says something newer
 	 * or another recovery starts. */
-	fail(reason: string): void;
+	fail(reason: string, options?: { sessionNeverStarted: boolean }): void;
 	/** It brought the pane's session back: the pane shows its attachment's own
 	 * health again, or none where no terminal is attached. */
 	restored(): void;
@@ -222,10 +227,11 @@ export function beginHmuxPaneRecovery(
 	};
 	const end = () => update(() => undefined);
 	const recovery: HmuxPaneRecovery = {
-		fail: (cause) =>
+		fail: (cause, options) =>
 			update(() => ({
 				id,
 				health: { state: "error", reason: cause, updatedAt: Date.now() },
+				...options,
 			})),
 		restored: () =>
 			update(() => {
