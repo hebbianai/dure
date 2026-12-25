@@ -25,6 +25,11 @@ vi.mock("@/lib/agents/resourceLifecycle", () => ({
 	planProjectRemoval: removal.plan,
 	executeProjectRemoval: removal.execute,
 }));
+const thisWindow = vi.hoisted(() => ({ label: undefined as string | undefined }));
+vi.mock("@/lib/platform/windowBroadcast", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/platform/windowBroadcast")>()),
+	currentWindowLabel: () => thisWindow.label,
+}));
 
 import { SpacesRepositoryHeader } from "@/components/spaces/SpacesRepositoryHeader";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
@@ -61,10 +66,13 @@ function renderHeader(
 	);
 }
 
+const spacesAtStart = useStore.getState().spaces;
+
 afterEach(() => {
 	cleanup();
 	vi.clearAllMocks();
-	useStore.setState({ pinnedProjects: [] });
+	thisWindow.label = undefined;
+	useStore.setState({ pinnedProjects: [], spaces: spacesAtStart });
 });
 
 describe("SpacesRepositoryHeader quick-add rail", () => {
@@ -92,6 +100,53 @@ describe("SpacesRepositoryHeader quick-add rail", () => {
 			expect.objectContaining({ projectId: "p1", path: "/repo" }),
 		);
 		expect(onToggleCollapsed).not.toHaveBeenCalled();
+	});
+});
+
+describe("SpacesRepositoryHeader quick-add rail under a Space that is in its own window", () => {
+	function renderUnder(desktopId: string) {
+		useStore.setState({
+			spaces: [
+				{ id: "d1", name: "Main" },
+				{ id: "held", name: "chat-a", kind: "popout", originSpaceId: "d1" },
+			],
+		});
+		render(
+			<SpacesRepositoryHeader
+				group={{ key: "p1", label: "Dure", projectId: "p1", spaces: [] }}
+				headingId="repo-heading"
+				level="sub"
+				collapsed={false}
+				onToggleCollapsed={vi.fn()}
+				desktopId={desktopId}
+				projects={[PROJECT]}
+				sshHosts={[]}
+				onAddRepositoryTerminal={vi.fn()}
+				onAddRepositoryAgent={vi.fn(async () => {})}
+				onAddRepositoryAgentWithOptions={vi.fn()}
+			/>,
+		);
+	}
+	const terminal = () =>
+		screen.queryByRole("button", { name: t("common.openTerminal") });
+
+	it("is not offered in another window", () => {
+		thisWindow.label = "main";
+		renderUnder("held");
+		expect(screen.getByRole("heading", { name: "Dure" })).toBeTruthy();
+		expect(terminal()).toBeNull();
+	});
+
+	it("is offered under a Space this window shows", () => {
+		thisWindow.label = "main";
+		renderUnder("d1");
+		expect(terminal()).toBeTruthy();
+	});
+
+	it("is offered in the Space's own window", () => {
+		thisWindow.label = "win-popout-held";
+		renderUnder("held");
+		expect(terminal()).toBeTruthy();
 	});
 });
 
