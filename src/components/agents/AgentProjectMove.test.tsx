@@ -116,7 +116,11 @@ describe("project move confirmation", () => {
 				pending: t("agents.accountPending.loginExposed"),
 			}),
 		);
-		expect(screen.queryByText(t("agents.projectMove.unconfirmed"))).toBeNull();
+		expect(
+			screen.queryByText(
+				t("agents.projectMove.unconfirmed", { project: "New" }),
+			),
+		).toBeNull();
 		expect(screen.queryByRole("alert")).toBeNull();
 		// It isn't applied again; the plan stays, with its status check.
 		expect(
@@ -143,7 +147,39 @@ describe("project move confirmation", () => {
 				pending: t("agents.accountPending.loginExposed"),
 			}),
 		);
-		expect(screen.queryByText(t("agents.projectMove.unconfirmed"))).toBeNull();
+		expect(
+			screen.queryByText(
+				t("agents.projectMove.unconfirmed", { project: "New" }),
+			),
+		).toBeNull();
+	});
+	it("says a move a status check finds still driven is under way, and doesn't apply it again (#2662)", async () => {
+		f.apply.mockRejectedValue(new Error("response lost"));
+		f.status.mockResolvedValue("under_way");
+		await preview();
+		fireEvent.click(
+			screen.getByRole("button", { name: t("agents.projectMove.confirm") }),
+		);
+		await screen.findByText(
+			t("agents.projectMove.unconfirmed", { project: "New" }),
+		);
+		fireEvent.click(
+			screen.getByRole("button", { name: t("agents.projectMove.status") }),
+		);
+		await screen.findByText(
+			t("agents.projectMove.underWay", {
+				project: "New",
+				pending: t("agents.changeUnderWay.keepsTrying"),
+			}),
+		);
+		expect(
+			(
+				screen.getByRole("button", {
+					name: t("agents.projectMove.confirm"),
+				}) as HTMLButtonElement
+			).disabled,
+		).toBe(true);
+		expect(f.apply).toHaveBeenCalledOnce();
 	});
 	it("retains an uncertain plan and offers repair only after an exact status check", async () => {
 		f.apply.mockRejectedValue(new Error("response lost"));
@@ -152,7 +188,9 @@ describe("project move confirmation", () => {
 		fireEvent.click(
 			screen.getByRole("button", { name: t("agents.projectMove.confirm") }),
 		);
-		await screen.findByText(t("agents.projectMove.unconfirmed"));
+		await screen.findByText(
+			t("agents.projectMove.unconfirmed", { project: "New" }),
+		);
 		expect(f.preview).toHaveBeenCalledOnce();
 		expect(
 			screen.queryByRole("button", { name: t("agents.projectMove.repair") }),
@@ -281,7 +319,11 @@ it.each([
 		);
 		expect((await screen.findByRole("alert")).textContent).toBe(message());
 		// Nothing moved, so the dialog starts over instead of offering a repair.
-		expect(screen.queryByText(t("agents.projectMove.unconfirmed"))).toBeNull();
+		expect(
+			screen.queryByText(
+				t("agents.projectMove.unconfirmed", { project: "New" }),
+			),
+		).toBeNull();
 		// The chosen project still reads, held until the move is prepared again.
 		const select = screen.getByRole("combobox") as HTMLSelectElement;
 		expect(select.disabled).toBe(true);
@@ -374,7 +416,9 @@ it("keeps the exact plan when an apply's refusal has no confirmed outcome (#2662
 		screen.getByRole("button", { name: t("agents.projectMove.confirm") }),
 	);
 	expect(
-		await screen.findByText(t("agents.projectMove.unconfirmed")),
+		await screen.findByText(
+			t("agents.projectMove.unconfirmed", { project: "New" }),
+		),
 	).toBeTruthy();
 	expect(screen.getByText("/new")).toBeTruthy();
 	expect(
@@ -455,7 +499,9 @@ it.each(["apply", "status", "repair"])(
 			screen.getByRole("button", { name: t("agents.projectMove.confirm") }),
 		);
 		if (completion !== "apply") {
-			await screen.findByText(t("agents.projectMove.unconfirmed"));
+			await screen.findByText(
+				t("agents.projectMove.unconfirmed", { project: "New" }),
+			);
 			fireEvent.click(
 				screen.getByRole("button", { name: t("agents.projectMove.status") }),
 			);

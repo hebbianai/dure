@@ -1,3 +1,4 @@
+import type { DureAgentRuntimeChangeProgress } from "@/lib/ipc/dureAgentRuntime";
 import { boundedNonEmptyString, isRecord } from "@/lib/payloadGuards";
 
 /** The typed part of a source-window refusal. A refusal keeps its code across
@@ -7,17 +8,25 @@ import { boundedNonEmptyString, isRecord } from "@/lib/payloadGuards";
  * check of an account's folder that a refused login failed beside it
  * (`reasonCheck`, #2662), or the one a change the backend already admitted
  * waits on (`pendingCheck`).
- * `submitted: false` says the refused step started nothing. */
+ * `submitted: false` says the refused step started nothing; `outcome` says
+ * what the read after an error found of a change the backend admitted: still
+ * driven, or not learnt in time. */
 interface RefusalDetails {
 	reasonCode?: string;
 	reasonCheck?: string;
 	pendingCheck?: string;
 }
 
+const OUTCOMES: readonly unknown[] = [
+	"under_way",
+	"unconfirmed",
+] satisfies readonly DureAgentRuntimeChangeProgress[];
+
 export interface AgentSessionWindowCommandRefusal {
 	code?: string;
 	details?: RefusalDetails;
 	submitted?: false;
+	outcome?: DureAgentRuntimeChangeProgress;
 }
 
 /** A refusal as the requesting window rejects with it. */
@@ -25,11 +34,13 @@ export class AgentSessionWindowCommandError extends Error {
 	readonly code?: string;
 	readonly details?: RefusalDetails;
 	readonly submitted?: false;
+	readonly outcome?: DureAgentRuntimeChangeProgress;
 	constructor(message: string, refusal: AgentSessionWindowCommandRefusal) {
 		super(message);
 		if (refusal.code !== undefined) this.code = refusal.code;
 		if (refusal.details !== undefined) this.details = refusal.details;
 		if (refusal.submitted === false) this.submitted = false;
+		if (refusal.outcome !== undefined) this.outcome = refusal.outcome;
 	}
 }
 
@@ -39,7 +50,7 @@ export function agentSessionWindowCommandRefusal(
 	value: unknown,
 ): AgentSessionWindowCommandRefusal {
 	if (!isRecord(value)) return {};
-	const { code, submitted, details } = value;
+	const { code, submitted, details, outcome } = value;
 	const typed = {
 		...(isRecord(details) && boundedNonEmptyString(details.reasonCode, 256)
 			? { reasonCode: details.reasonCode }
@@ -55,5 +66,8 @@ export function agentSessionWindowCommandRefusal(
 		...(boundedNonEmptyString(code, 256) ? { code } : {}),
 		...(Object.keys(typed).length ? { details: typed } : {}),
 		...(submitted === false ? { submitted } : {}),
+		...(OUTCOMES.includes(outcome)
+			? { outcome: outcome as DureAgentRuntimeChangeProgress }
+			: {}),
 	};
 }

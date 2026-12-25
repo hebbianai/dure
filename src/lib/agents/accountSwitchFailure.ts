@@ -12,11 +12,12 @@ import {
 import {
 	accountCheckWords,
 	parkedCheckWords,
-	pendingLoginWords,
+	underWayWords,
 } from "@/lib/agents/ownLoginCause";
 import { listOf, t } from "@/lib/i18n";
 import {
 	createDureAgentRuntimeClient,
+	DureAgentRuntimeChangeInProgress,
 	DureAgentRuntimeChangeRefusal,
 	type DureAgentRuntimeSourceActiveError,
 } from "@/lib/ipc/dureAgentRuntime";
@@ -34,8 +35,11 @@ import {
 
 /** The agent stopped for the switch, which then could not be finished. */
 const PARKED = "agent_runtime_repair_required";
-/** A switch the backend admitted waits on a check of the new account's folder. */
+/** A switch the backend still drives after its error: at its first stage,
+ * which another pick replaces, or past it. */
 const UNDER_WAY = "account_switch_under_way";
+const FINISHING = "account_switch_finishing";
+const UNCONFIRMED = "account_switch_unconfirmed";
 /** The backend predates sharing; the code `dure` uses for it too. */
 const BACKEND_OUTDATED = "account_switch_backend_outdated";
 /** Checks of the new account's folder its own entries fail: the switch's
@@ -115,12 +119,32 @@ export function isSharingNotAgreed(failure: unknown): boolean {
 	return code === SHARING_NOT_AGREED;
 }
 
-/** Whether a switch is under way and waits on a check of the new account's
- * folder: not a failure to show as one, since it finishes by itself (#2662). */
+/** Whether a switch is under way: not a failure to show as one, since it
+ * finishes by itself (#2662). */
 export function isSwitchUnderWay(failure: unknown): boolean {
+	const code = failureCode(failure);
+	return code === UNDER_WAY || code === FINISHING;
+}
+
+/** Whether a switch under way is still at the stage another pick replaces. */
+export function isSwitchReplaceable(failure: unknown): boolean {
+	return failureCode(failure) === UNDER_WAY;
+}
+
+export function isSwitchUnconfirmed(failure: unknown): boolean {
+	return failureCode(failure) === UNCONFIRMED;
+}
+
+/** Whether a switch didn't fail, being under way or unconfirmed: its sentence
+ * says which, and it is never shown as failed or asked again (#2662). */
+export function isSwitchNotFailed(failure: unknown): boolean {
+	return isSwitchUnderWay(failure) || isSwitchUnconfirmed(failure);
+}
+
+function failureCode(failure: unknown): string | undefined {
 	return failure instanceof AccountSwitchFailure
-		? failure.code === UNDER_WAY
-		: WORDED.exec(textOf(failure))?.[1] === UNDER_WAY;
+		? failure.code
+		: WORDED.exec(textOf(failure))?.[1];
 }
 
 /** Whether the agent stopped for a switch that then was not finished. */
@@ -248,21 +272,34 @@ export async function accountSwitchFailure(
 	error: unknown,
 	client: typeof createDureAgentRuntimeClient = createDureAgentRuntimeClient,
 ): Promise<unknown> {
-	// A switch the backend already admitted names the check of the new
-	// account's folder it waits on beside the code: it is under way and
-	// finishes by itself once that passes, so it neither changed nothing nor
-	// needs another try (#2662).
+	// A switch the backend still drives after its error neither changed
+	// nothing nor needs another try (#2662).
 	const pending =
 		error instanceof DureBackendRequestError &&
 		!(error instanceof DureAgentRuntimeChangeRefusal)
-			? pendingLoginWords(error.code, error.details?.pendingCheck)
+			? underWayWords(error)
 			: undefined;
 	if (pending && error instanceof DureBackendRequestError)
 		return new AccountSwitchFailure(
-			UNDER_WAY,
+			error instanceof DureAgentRuntimeChangeInProgress &&
+				error.stage !== undefined &&
+				error.stage !== "admitted"
+				? FINISHING
+				: UNDER_WAY,
 			t("agents.accountSwitch.underWay", {
 				account: accountName(targetCredentialId),
 				pending,
+			}),
+			error,
+		);
+	if (
+		error instanceof DureAgentRuntimeChangeInProgress &&
+		error.outcome === "unconfirmed"
+	)
+		return new AccountSwitchFailure(
+			UNCONFIRMED,
+			t("agents.accountSwitch.unconfirmed", {
+				account: accountName(targetCredentialId),
 			}),
 			error,
 		);

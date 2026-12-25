@@ -407,6 +407,38 @@ describe("createHubSessionAccountAnswerer", () => {
 		expect(replies[1]).toMatchObject({ outcome: "in_progress" });
 	});
 
+	it("says a switch past its first stage is still running, and one Dure couldn't learn of in time in its own words, keeping the press (#2662)", async () => {
+		const finishing = t("agents.accountSwitch.underWay", {
+			account: "Spare",
+			pending: t("agents.changeUnderWay.keepsTrying"),
+		});
+		const unsure = t("agents.accountSwitch.unconfirmed", { account: "Spare" });
+		const switchAccount = vi
+			.fn()
+			.mockRejectedValueOnce(
+				new AccountSwitchFailure("account_switch_finishing", finishing),
+			)
+			.mockRejectedValueOnce(
+				new AccountSwitchFailure("account_switch_unconfirmed", unsure),
+			);
+		const { answer, replies } = harness({ switchAccount });
+		await answer(press("acct-spare", "press-1"));
+		expect(replies[0]).toMatchObject({
+			outcome: "in_progress",
+			code: "still_switching",
+			detail: finishing,
+		});
+		await answer(press("acct-spare", "press-2"));
+		expect(replies[1]).toMatchObject({
+			outcome: "in_progress",
+			code: "still_switching",
+			detail: unsure,
+		});
+		// Its retry is that same switch, never a second one.
+		await answer(press("acct-spare", "press-2"));
+		expect(switchAccount).toHaveBeenCalledTimes(2);
+	});
+
 	it("refuses an account outside the provider's pool and the account in use", async () => {
 		const switchAccount = vi.fn();
 		const { answer, replies } = harness({ switchAccount });

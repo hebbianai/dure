@@ -159,6 +159,46 @@ describe("agentProjectMoveFailure", () => {
 		}
 	});
 
+	it("says a move the read after its error found still driven, or couldn't learn of in time, across the window bridge too (#2662)", () => {
+		const stop = {
+			code: "agent_runtime_stop_outcome_unknown",
+			outcome: "under_way",
+		};
+		const words = t("agents.projectMove.underWay", {
+			project: "Website",
+			pending: t("agents.changeUnderWay.waitsForStop"),
+		});
+		const unsure = {
+			code: "backend_request_deadline_exceeded",
+			outcome: "unconfirmed",
+		};
+		for (const [cause, message, underWay] of [
+			[stop, words, true],
+			[
+				unsure,
+				t("agents.projectMove.unconfirmed", { project: "Website" }),
+				false,
+			],
+		] as const) {
+			const crossed = new AgentSessionWindowCommandError(
+				"refused",
+				agentSessionWindowCommandRefusal(cause),
+			);
+			expect(crossed.outcome).toBe(cause.outcome);
+			for (const failure of [cause, crossed])
+				expect(agentProjectMoveFailure(failure, "plan", "Website")).toEqual({
+					message,
+					startOver: false,
+					...(underWay && { underWay: true }),
+				});
+		}
+		// An outcome the bridge doesn't know doesn't cross.
+		expect(
+			agentSessionWindowCommandRefusal({ ...stop, outcome: "finished" })
+				.outcome,
+		).toBeUndefined();
+	});
+
 	it("starts over after any step that wasn't submitted", () => {
 		expect(
 			agentProjectMoveFailure({

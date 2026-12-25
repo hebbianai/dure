@@ -534,6 +534,12 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.accountSwitch.moreEntries": "{count} more",
 	"agents.accountSwitch.targetCheck": "The account “{account}” can't be used where the agent runs, so nothing was changed. {check}",
 	"agents.accountSwitch.underWay": "The switch to “{account}” is under way. {pending}",
+	"agents.accountSwitch.unconfirmed":
+		"Dure couldn't tell in time whether the switch to “{account}” went ahead. Check the account it runs on before choosing again.",
+	"agents.changeUnderWay.waitsForStop":
+		"It waits for the old session to stop, and finishes on its own once that session has.",
+	"agents.changeUnderWay.keepsTrying":
+		"Dure keeps trying on its own, so you don't need to try again.",
 	"agents.accountSwitch.underWayOrChoose": "{sentence} Or choose another account.",
 	"agents.accountSwitch.underWayOrStay": "{sentence} Or choose another account, or “{account}” to stay on it.",
 	"agents.accountSwitch.underWayStayNeedsUpdate": "{sentence} Or choose another account. Update Dure on the computer running this agent to stay on “{account}”.",
@@ -763,7 +769,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.projectMove.sourceBusy":
 		"This conversation is still working. Move it after it finishes or stops.",
 	"agents.projectMove.unconfirmed":
-		"The move is unconfirmed. Retry this exact plan or inspect runtime status before another move.",
+		"Dure couldn't tell in time whether the move to “{project}” went ahead. Check which project it's in before moving it again.",
 	"agents.projectMove.status": "Check status",
 	"agents.projectMove.repair": "Resume in original folder",
 	"agents.projectMove.versionRequired":

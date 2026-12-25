@@ -535,6 +535,12 @@ export const agents: Record<string, string> = {
 	"agents.accountSwitch.moreEntries": "ほか {count} 件",
 	"agents.accountSwitch.targetCheck": "アカウント「{account}」はエージェントが動いている場所で使えないため、何も変更していません。{check}",
 	"agents.accountSwitch.underWay": "アカウント「{account}」への切り替えは進行中です。{pending}",
+	"agents.accountSwitch.unconfirmed":
+		"アカウント「{account}」への切り替えが進んだかどうか、Dure は時間内に確認できませんでした。もう一度選ぶ前に、使っているアカウントを確認してください。",
+	"agents.changeUnderWay.waitsForStop":
+		"古いセッションが止まるのを待っていて、止まれば自動で完了します。",
+	"agents.changeUnderWay.keepsTrying":
+		"Dure が自動で試し続けるので、やり直す必要はありません。",
 	"agents.accountSwitch.underWayOrChoose": "{sentence}または、別のアカウントを選んでください。",
 	"agents.accountSwitch.underWayOrStay": "{sentence}別のアカウントを選ぶか、「{account}」を選んでそのまま使い続けてください。",
 	"agents.accountSwitch.underWayStayNeedsUpdate": "{sentence}または、別のアカウントを選んでください。「{account}」のまま使い続けるには、エージェントを実行しているコンピューターの Dure をアップデートしてください。",
@@ -764,7 +770,7 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.sourceBusy":
 		"この会話はまだ作業中です。作業が終わるか停止してから移動してください。",
 	"agents.projectMove.unconfirmed":
-		"移動は未確認です。同じ計画を再試行するか、別の移動を行う前にランタイムの状態を確認してください。",
+		"「{project}」への移動が進んだかどうか、Dure は時間内に確認できませんでした。もう一度移動する前に、どのプロジェクトにあるか確認してください。",
 	"agents.projectMove.status": "状態を確認",
 	"agents.projectMove.repair": "元のフォルダーで再開",
 	"agents.projectMove.versionRequired":
