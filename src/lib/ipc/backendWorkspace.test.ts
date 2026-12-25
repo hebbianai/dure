@@ -79,6 +79,31 @@ describe("a server's workspace", () => {
 		expect(await backendWorkspace("local")).toMatchObject({ secrets: "onSuccess" });
 	});
 
+	it("previews a local recipient and sends once to that same conversation", async () => {
+		const key = conversationKey("org-build", "dm-agent");
+		const target = { conversation: "dm-agent", agentId: "agent-1" };
+		says({ ...OPEN, features: [...KEEPS, "team.personal_secret.v1", "agent_secret.release_once.v1", "agent_secret.send_first.v1"] });
+		expect(await backendWorkspace("local")).toMatchObject({ secrets: "sendFirst" });
+		expect(await backendWorkspace("ssh-build")).not.toHaveProperty("secrets");
+		expect(createSecretActions(secretCalls, "once").offer).toBeUndefined();
+		const actions = createSecretActions(secretCalls, "sendFirst");
+		mocks.invoke.mockResolvedValueOnce({ ready: true, agent: "Writer" });
+		const preview = await actions.offer?.(key, target.agentId);
+		if (!preview?.taken) throw new Error("preview refused");
+		expect(preview.agent).toBe("Writer");
+		expect(mocks.invoke.mock.lastCall?.[1].body.preview).toEqual(target);
+		mocks.invoke.mockResolvedValueOnce({ accepted: { submissionId: "one", conversation: target.conversation, seq: 3 } });
+		expect((await preview.give("publish", crypto.randomUUID())).taken).toBe(true);
+		const request = mocks.invoke.mock.lastCall?.[1];
+		expect(request.operation).toBe("secret");
+		expect(request.body.sendFirst.target).toEqual(target);
+		mocks.invoke.mockResolvedValueOnce({ offer: { source: "computer", label: "publish" }, cards: [] });
+		expect(await actions.sent?.(key, 3)).toEqual({ label: "publish", held: "none" });
+		mocks.invoke.mockResolvedValue({ refused: { refused: "secret.no_room" } });
+		expect(await actions.check?.(key, 1)).toEqual({ taken: false, notice: { reason: "secret.no_room" } });
+		expect(await actions.offer?.(key, target.agentId)).toEqual({ taken: false, notice: { reason: "secret.no_room" } });
+	});
+
 	it("reads just the requested card after negotiation and keeps older requests conversation-only", async () => {
 		const key = conversationKey("org-build", "dm-agent");
 		mocks.invoke.mockResolvedValue({ schemaVersion: 1, cards: [] });

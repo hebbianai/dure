@@ -16,7 +16,7 @@ import {
 } from "@/components/team/TeamMessageParts";
 import { TeamName } from "@/components/team/TeamName";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
-import { TeamAsk } from "@/components/team/TeamAsk";
+import { SecretCard, TeamAsk } from "@/components/team/TeamAsk";
 import { TeamRefusedChanges, TeamUnsentChangeLine } from "@/components/team/TeamUnsent";
 import { useChannelsSelection } from "@/components/team/useChannelsSelection";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
@@ -225,6 +225,18 @@ export function TeamMessageRow({
 		setNotice(undefined);
 		setMode("confirmTakeDown");
 	};
+	const content = (
+		<TeamMessageContent
+			body={message.body}
+			mentions={mentioned}
+			viewer={viewer}
+			// An agent names files in its own folder; a person's words may
+			// mean any.
+			files={author?.kind === "agent" ? fileLinks : undefined}
+			// A reading line length, whatever the column's width.
+			className="max-w-[var(--prose-message-max-width,75ch)]"
+		/>
+	);
 	// While it is edited or asks to confirm, a right-click is the field's.
 	const offered =
 		mode === "read" && !removed ? { ...controls, takeDown: takeDownQuestion !== undefined } : NO_MESSAGE_CONTROLS;
@@ -299,16 +311,9 @@ export function TeamMessageRow({
 						}
 					/>
 				) : (
-					<TeamMessageContent
-						body={message.body}
-						mentions={mentioned}
-						viewer={viewer}
-						// An agent names files in its own folder; a person's words may
-						// mean any.
-						files={author?.kind === "agent" ? fileLinks : undefined}
-						// A reading line length, whatever the column's width.
-						className="max-w-[var(--prose-message-max-width,75ch)]"
-					/>
+					message.author === viewer && actions.secrets?.sent && /^offer-[0-9a-f]{32}$/.test(message.clientId) ? (
+						<SecretCard conversation={conversation} message={message} closed={closed}>{content}</SecretCard>
+					) : content
 				)}
 				{!deleted && <TeamAttachments conversation={conversation} message={message} />}
 				{!deleted && (message.ask?.response || message.ask?.permission) && (

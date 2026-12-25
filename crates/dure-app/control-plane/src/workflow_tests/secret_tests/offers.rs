@@ -1,0 +1,165 @@
+use super::*;
+
+async fn send(
+    state: &ServiceState,
+    id: &str,
+    body: Value,
+    process: Option<u32>,
+) -> Result<Value, BackendDispatchError> {
+    let peer = process.map(made_up);
+    personal_secret::dispatch(
+        state,
+        peer.as_ref(),
+        &body,
+        id,
+        &[
+            personal_secret::SEND_FIRST.to_owned(),
+            personal_secret::RELEASE_ONCE.to_owned(),
+        ],
+    )
+    .await
+}
+
+async fn direct(state: &ServiceState, agent: &str) -> Value {
+    let opened = personal(
+        state,
+        "team.personal_open",
+        json!({"schemaVersion":1,"agentId":agent}),
+    )
+    .await
+    .unwrap();
+    json!({"conversation":opened["conversation"],"agentId":agent})
+}
+
+fn offer(target: &Value, label: &str) -> Value {
+    json!({"schemaVersion":1,"sendFirst":{"target":target,"label":label,"value":MARKER}})
+}
+
+fn inspect(target: &Value, seq: &Value) -> Value {
+    json!({"schemaVersion":1,"offer":{"conversation":target["conversation"],"seq":seq}})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_person_sends_first_and_only_the_named_agent_can_choose_one_command() {
+    let (_root, state) = setup().await;
+    let target = direct(&state, LEAD).await;
+    let other = direct(&state, OTHER).await;
+    let preview = json!({"schemaVersion":1,"preview":target});
+    assert!(secret(&state, None, preview.clone()).await.is_err());
+    assert!(send(&state, "check", preview, None).await.unwrap()["ready"] == true);
+    let mut wrong = target.clone();
+    wrong["agentId"] = json!(OTHER);
+    for body in [
+        json!({"schemaVersion":1,"preview":wrong}),
+        offer(&wrong, "npm token"),
+    ] {
+        assert!(
+            send(&state, "wrong", body, None).await.unwrap()["refused"]["refused"]
+                == "secret.target_unavailable"
+        );
+    }
+    let body = offer(&target, "npm token");
+    assert!(secret(&state, None, body.clone()).await.is_err());
+    let receipt = send(&state, "one", body.clone(), None).await.unwrap();
+    let seq = &receipt["accepted"]["seq"];
+    assert!(seq.is_u64() && receipt["accepted"]["submissionId"] == "one");
+    assert!(send(&state, "one", body.clone(), None).await.unwrap() == receipt);
+    let mut changed = body.clone();
+    changed["sendFirst"]["value"] = json!("different");
+    for (id, request) in [
+        ("one", changed),
+        ("one", offer(&target, "other")),
+        ("two", body.clone()),
+    ] {
+        assert!(send(&state, id, request, None).await.unwrap()["refused"].is_object());
+    }
+    let read = inspect(&target, seq);
+    assert!(
+        send(&state, "read", inspect(&other, seq), None)
+            .await
+            .is_err()
+    );
+    let held = send(&state, "read", read.clone(), None).await.unwrap();
+    assert!(held["cards"][0]["state"] == "held" && held["offer"]["source"] == "computer");
+    assert!(held["offer"]["command"].is_null() && !held.to_string().contains(MARKER));
+    assert!(secret(&state, Some(300), lead_run()).await.is_err());
+    assert!(
+        send(&state, "outside", lead_run(), Some(600))
+            .await
+            .is_err()
+    );
+    for command in ["bad\ncommand", "invisible\u{202e}", MARKER] {
+        assert!(
+            send(
+                &state,
+                "invalid",
+                run(LEAD, "KEY", command, "/work"),
+                Some(300)
+            )
+            .await
+            .is_err()
+        );
+    }
+    later(&state, 42);
+    let released = send(&state, "run", lead_run(), Some(300)).await.unwrap();
+    assert!(released["value"] == MARKER && released["card"]["seq"] == *seq);
+    assert!(send(&state, "one", body.clone(), None).await.unwrap()["refused"].is_object());
+    assert!(send(&state, "again", lead_run(), Some(300)).await.unwrap()["asked"].is_object());
+    let messages = timeline(&state, &target["conversation"]).await;
+    assert!(!messages.iter().any(|it| it.to_string().contains(MARKER)));
+    let card = messages
+        .iter()
+        .find(|it| it["seq"] == *seq)
+        .unwrap()
+        .to_string();
+    assert!(!card.contains("npm publish") && !card.contains("secretOffer"));
+    let mut state = Arc::try_unwrap(state).ok().unwrap();
+    state.phone_hub.secrets = Default::default();
+    let record = send(&state, "read", read, None).await.unwrap();
+    assert!(
+        record["offer"]["command"] == "npm publish"
+            && record["cards"][0]["endedAtMs"] == NOW_MS + 42
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_does_not_answer_a_question_and_shares_its_capacity() {
+    let (_root, state) = setup().await;
+    let card = asked(&state).await;
+    let target = direct(&state, LEAD).await;
+    for label in [MARKER, "", "npm token", "\u{200b}", " leading"] {
+        assert!(
+            send(&state, "collision", offer(&target, label), None)
+                .await
+                .unwrap()["refused"]
+                .is_object()
+        );
+    }
+    secret(&state, None, give(&card, MARKER)).await.unwrap();
+    let mut last = Value::Null;
+    for number in 1..8 {
+        let label = format!("key-{number}");
+        last = send(&state, &label, offer(&target, &label), None)
+            .await
+            .unwrap();
+        assert!(last["accepted"]["seq"].is_u64());
+    }
+    let check = json!({"schemaVersion":1,"preview":target});
+    for body in [check.clone(), offer(&target, "full")] {
+        assert!(
+            send(&state, "full", body, None).await.unwrap()["refused"]["refused"]
+                == "secret.no_room"
+        );
+    }
+    let seq = &last["accepted"]["seq"];
+    let back =
+        json!({"schemaVersion":1,"takeBack":{"conversation":target["conversation"],"seq":seq}});
+    assert!(secret(&state, None, back).await.unwrap()["takenBack"] == true);
+    assert!(
+        send(&state, "read", inspect(&target, seq), None)
+            .await
+            .unwrap()["cards"][0]["state"]
+            == "taken_back"
+    );
+    assert!(send(&state, "check", check, None).await.unwrap()["ready"] == true);
+}

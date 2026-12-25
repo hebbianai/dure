@@ -24,7 +24,9 @@ pub(super) struct SendFirst {
     value: Secret,
 }
 
-pub(super) fn declined(reason: &str) -> Value {
+pub(super) fn declined(reason: SecretRefusal) -> Value {
+    let reason = json!(reason);
+    let reason = reason.as_str().unwrap_or("unsupported");
     json!({"schemaVersion":1,"refused":{"refused":format!("secret.{reason}")}})
 }
 
@@ -59,14 +61,14 @@ pub(super) async fn preview(
     let (agent, name) = match check {
         Preview::Offer(target) => {
             let Some((agent, name)) = resolve(state, &target).await else {
-                return Ok(declined("target_unavailable"));
+                return Ok(declined(SecretRefusal::TargetUnavailable));
             };
             if !opened
                 .direct_with(home, agent.clone(), target.conversation)
                 .await
                 .map_err(personal_error)?
             {
-                return Ok(declined("target_unavailable"));
+                return Ok(declined(SecretRefusal::TargetUnavailable));
             }
             (agent, Some(name))
         }
@@ -77,13 +79,13 @@ pub(super) async fn preview(
                 .map_err(personal_error)?
                 .filter(|card| card.open)
             else {
-                return Ok(declined("settled_card"));
+                return Ok(declined(SecretRefusal::SettledCard));
             };
             (card.agent, None)
         }
     };
     if !Secrets::room(&secrets(state).0.kept().0, &agent) {
-        return Ok(declined("no_room"));
+        return Ok(declined(SecretRefusal::NoRoom));
     }
     Ok(json!({"schemaVersion":1,"ready":true,"agent":name}))
 }
@@ -104,11 +106,11 @@ pub(super) async fn give(
         || value.text() == label
         || dure_team::redact::holds_known_key(&label)
     {
-        return Ok(declined("invalid_input"));
+        return Ok(declined(SecretRefusal::InvalidInput));
     }
     let (opened, home) = opened(state, None).await?;
     let Some((agent, _)) = resolve(state, &target).await else {
-        return Ok(declined("target_unavailable"));
+        return Ok(declined(SecretRefusal::TargetUnavailable));
     };
     let conversation = target.conversation;
     let accepted = |seq: u64| json!({"schemaVersion":1,"accepted":{"submissionId":request_id,"conversation":conversation,"seq":seq}});
@@ -130,7 +132,7 @@ pub(super) async fn give(
                 {
                     accepted(it.seq)
                 } else {
-                    declined("settled_card")
+                    declined(SecretRefusal::SettledCard)
                 },
             );
         }
@@ -169,7 +171,7 @@ pub(super) async fn give(
     Ok(if held.is_some_and(|card| card["state"] == "held") {
         accepted(seq)
     } else {
-        declined("settled_card")
+        declined(SecretRefusal::SettledCard)
     })
 }
 

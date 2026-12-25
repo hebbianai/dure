@@ -4,12 +4,20 @@
 import { readHeldSecrets } from "@/lib/team/client/askContract";
 import { readTeamError } from "@/lib/team/client/contract";
 import { readHostDocument } from "@/lib/team/client/hostDocument";
-import type { Document } from "@/lib/team/client/wireReaders";
-import { conversationOf, type TeamOutcome, type TeamSecretActions } from "@/lib/team/teamModel";
+import { count, type Document, record, text } from "@/lib/team/client/wireReaders";
+import { conversationOf, type TeamOutcome, type TeamSecretActions, type SecretSupport } from "@/lib/team/teamModel";
 
 /** The requests of `team.personal_secret` the person makes, each by the
  * conversation's id on this computer's backend. */
+interface Target {
+	conversation: string;
+	agentId: string;
+}
+
 export interface SecretCalls {
+	preview(check: Target | { conversation: string; seq: number }): Promise<unknown>;
+	sendFirst(target: Target, label: string, value: string): Promise<unknown>;
+	offer(conversation: string, seq: number): Promise<unknown>;
 	give(conversation: string, seq: number, value: string): Promise<unknown>;
 	takeBack(conversation: string, seq: number): Promise<unknown>;
 	held(conversation: string, seq?: number): Promise<unknown>;
@@ -30,9 +38,56 @@ async function outcome(asked: () => Promise<unknown>, done: (doc: Document) => b
 	return done(read.doc) ? { taken: true } : { taken: false, notice: { reason: "not_held" } };
 }
 
-export function createSecretActions(calls: SecretCalls, release: TeamSecretActions["release"]): TeamSecretActions {
+function sendFirstActions(calls: SecretCalls): Pick<TeamSecretActions, "offer" | "check" | "sent"> {
+	return {
+		check: (key, seq) => outcome(
+			() => calls.preview({ conversation: conversationOf(key).conversation, seq }),
+			(doc) => doc.ready === true,
+		),
+		offer: async (key, agentId) => {
+			const target = { conversation: conversationOf(key).conversation, agentId };
+			try {
+				const read = readHostDocument(await calls.preview(target), (doc) => ({ doc }));
+				if ("refused" in read) return { taken: false, notice: read.refused };
+				const { ready, agent } = read.doc;
+				if (ready !== true || !text(agent) || !agent.trim()) return { taken: false, notice: { reason: "unreadable" } };
+				return {
+					taken: true, agent,
+					give: (label, value) => outcome(
+						() => calls.sendFirst(target, label, value),
+						(doc) => {
+							const card = record(doc.accepted);
+							return card?.conversation === target.conversation && count(card.seq) && card.seq > 0 && text(card.submissionId);
+						},
+					),
+				};
+			} catch (error) {
+				return { taken: false, notice: readTeamError(error).refused };
+			}
+		},
+		sent: async (key, seq) => {
+			try {
+				const answer = await calls.offer(conversationOf(key).conversation, seq);
+				const offer = record(record(answer)?.offer);
+				const cards = readHeldSecrets(answer);
+				if (offer?.source !== "computer" || !text(offer.label) || !cards) return undefined;
+				return {
+					label: offer.label,
+					held: cards.find((card) => card.seq === seq) ?? "none",
+					...(text(offer.command) ? { command: offer.command } : {}),
+				};
+			} catch {
+				return undefined;
+			}
+		},
+	};
+}
+
+export function createSecretActions(calls: SecretCalls, support: SecretSupport): TeamSecretActions {
+	const release = support === "sendFirst" ? "once" : support;
 	return {
 		release,
+		...(support === "sendFirst" ? sendFirstActions(calls) : {}),
 		give: (key, seq, value) =>
 			outcome(
 				() => calls.give(conversationOf(key).conversation, seq, value),

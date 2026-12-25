@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 
+use dure_hub_protocol::secret::Refusal as SecretRefusal;
 use dure_team::ask::{Answers, AskAnswer, AskResponse, AskState};
 use dure_team::conversation::{Message, dm_parties};
 use dure_team::home::HomeChange;
@@ -91,44 +92,92 @@ impl Opened {
         conversation: ResourceId,
         client_id: ClientId,
         label: String,
-        reserve: impl FnOnce(&Message) -> Result<T, &'static str> + Send + 'static,
-    ) -> Result<Result<T, &'static str>, PersonalError> {
+        reserve: impl FnOnce(&Message) -> Result<T, SecretRefusal> + Send + 'static,
+    ) -> Result<Result<T, SecretRefusal>, PersonalError> {
         let caller = super::local_caller(&self.person, &home, None, (self.clock)());
-        let served = self.store.serve_home(move |host,_,ids| {
-            let refuse = |reason| (Served {answer:Ok(Err(reason)), changes:Vec::new(),effects:Vec::new()},Vec::new());
-            let facts = host.facts;
-            if direct(facts,&home,&caller.principal,&agent).as_ref()!=Some(&conversation) {
-                return refuse("target_unavailable");
-            }
-            if facts.message_by_client(&caller.principal,&client_id).is_some() {
-                return refuse("settled_card");
-            }
-            if facts.open_asks(&conversation,MAX_OPEN_ASKS).into_iter().any(|seq| {
-                facts.message(&conversation,seq).and_then(|m| card_of(facts,&home,&conversation,m)).is_some_and(|card| card.label==label)
-            }) {
-                return refuse("label_unavailable");
-            }
-            let post = Command::Post {
-                conversation, thread: None,
-                body: format!("I sent a password labelled {label:?} for one command within an hour. Use dure secret run NAME=LABEL -- COMMAND with that label."),
-                mentions: Vec::new(), attachments: Vec::new(), client_id, ask: None, answers: None, signed: None,
-            };
-            let Served {changes,effects,answer} = serve_command(host,ids,&caller,&post);
-            let Some(message) = changes.iter().find_map(|change| match change {
-                Change::AppendMessage(message) => Some(message),
-                _ => None,
-            }) else {return refuse("target_unavailable")};
-            if answer.is_err() || !message.not_delivered.is_empty() {
-                return refuse("target_unavailable");
-            }
-            let slot = match reserve(message) {
-                Ok(slot)=>slot,
-                Err(reason)=>return refuse(reason),
-            };
-            let keep = HomeChange::SecretOffer {message:message.id.clone(),label};
-            (Served{answer:Ok(Ok(slot)),changes,effects},vec![keep])
-        }).await.map_err(PersonalError::Store)?;
-        Ok(served.unwrap_or(Err("target_unavailable")))
+        let served = self
+            .store
+            .serve_home(move |host, _, ids| {
+                let refuse = |reason| {
+                    (
+                        Served {
+                            answer: Ok(Err(reason)),
+                            changes: Vec::new(),
+                            effects: Vec::new(),
+                        },
+                        Vec::new(),
+                    )
+                };
+                let facts = host.facts;
+                if direct(facts, &home, &caller.principal, &agent).as_ref() != Some(&conversation) {
+                    return refuse(SecretRefusal::TargetUnavailable);
+                }
+                if facts
+                    .message_by_client(&caller.principal, &client_id)
+                    .is_some()
+                {
+                    return refuse(SecretRefusal::SettledCard);
+                }
+                if facts
+                    .open_asks(&conversation, MAX_OPEN_ASKS)
+                    .into_iter()
+                    .any(|seq| {
+                        facts
+                            .message(&conversation, seq)
+                            .and_then(|m| card_of(facts, &home, &conversation, m))
+                            .is_some_and(|card| card.label == label)
+                    })
+                {
+                    return refuse(SecretRefusal::LabelUnavailable);
+                }
+                let post = Command::Post {
+                    conversation,
+                    thread: None,
+                    body: format!(
+                        "I sent a password labelled {label:?} for one command within an hour. \
+                     Use dure secret run NAME=LABEL -- COMMAND with that label."
+                    ),
+                    mentions: Vec::new(),
+                    attachments: Vec::new(),
+                    client_id,
+                    ask: None,
+                    answers: None,
+                    signed: None,
+                };
+                let Served {
+                    changes,
+                    effects,
+                    answer,
+                } = serve_command(host, ids, &caller, &post);
+                let Some(message) = changes.iter().find_map(|change| match change {
+                    Change::AppendMessage(message) => Some(message),
+                    _ => None,
+                }) else {
+                    return refuse(SecretRefusal::TargetUnavailable);
+                };
+                if answer.is_err() || !message.not_delivered.is_empty() {
+                    return refuse(SecretRefusal::TargetUnavailable);
+                }
+                let slot = match reserve(message) {
+                    Ok(slot) => slot,
+                    Err(reason) => return refuse(reason),
+                };
+                let keep = HomeChange::SecretOffer {
+                    message: message.id.clone(),
+                    label,
+                };
+                (
+                    Served {
+                        answer: Ok(Ok(slot)),
+                        changes,
+                        effects,
+                    },
+                    vec![keep],
+                )
+            })
+            .await
+            .map_err(PersonalError::Store)?;
+        Ok(served.unwrap_or(Err(SecretRefusal::TargetUnavailable)))
     }
 
     /// The secret's card at `seq` of `conversation`, asked there by an agent

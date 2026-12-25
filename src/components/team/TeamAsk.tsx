@@ -1,5 +1,5 @@
 import { Check } from "lucide-react";
-import { useEffect, useId, useReducer, useState } from "react";
+import { type ReactNode, useEffect, useId, useReducer, useState } from "react";
 import { SecretForm } from "@/components/team/SecretForm";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamKeepDecided } from "@/components/team/TeamDecisions";
@@ -17,6 +17,7 @@ import {
 	askOtherwise,
 	askTakesAnswer,
 	fieldsAnswer,
+	heldView,
 	keptFor,
 	secretCardView,
 	settledAnswer,
@@ -30,6 +31,7 @@ import {
 	type TeamAsk as TeamAskState,
 	type TeamAskField,
 	type TeamAskResponse,
+	type SentSecret,
 	type TeamHeldSecret,
 	type TeamMessage,
 	type TeamNotice,
@@ -233,22 +235,33 @@ function useHeldSecret(
 	conversation: ConversationKey,
 	seq: number,
 	heard: readonly TeamMessage[] | undefined,
-): { held: TeamHeldSecret | "none" | undefined; nowMs: number; readAgain: () => void } {
+	offered: boolean,
+) {
+	const [sent, setSent] = useState<SentSecret>();
 	const [held, setHeld] = useState<TeamHeldSecret | "none">();
 	const [nowMs, setNowMs] = useState(() => Date.now());
 	const [reads, readAgain] = useReducer((count: number) => count + 1, 0);
 	useEffect(() => {
 		if (!secrets) return;
 		let current = true;
-		void secrets.held(conversation, seq).then((cards) => {
-			if (!current || cards === undefined) return;
-			setHeld(cards.find((card) => card.seq === seq) ?? "none");
+		const read = async () => {
+			if (offered) {
+				const offer = await secrets.sent?.(conversation, seq);
+				if (!current) return;
+				setSent(offer);
+				setHeld(offer?.held);
+			} else {
+				const cards = await secrets.held(conversation, seq);
+				if (!current || cards === undefined) return;
+				setHeld(cards.find((card) => card.seq === seq) ?? "none");
+			}
 			setNowMs(Date.now());
-		});
+		};
+		void read();
 		return () => {
 			current = false;
 		};
-	}, [secrets, conversation, seq, heard, reads]);
+	}, [secrets, conversation, seq, heard, reads, offered]);
 	const untilMs = held !== undefined && held !== "none" && held.state === "held" ? held.untilMs : undefined;
 	useEffect(() => {
 		if (untilMs === undefined) return;
@@ -261,7 +274,7 @@ function useHeldSecret(
 		);
 		return () => window.clearTimeout(timer);
 	}, [untilMs]);
-	return { held, nowMs, readAgain };
+	return { held, sent, nowMs, readAgain };
 }
 
 /** The card of a value an agent's command asks for (#2843): the command
@@ -270,23 +283,21 @@ function useHeldSecret(
  * held. The value goes to this computer's backend alone, which tells the
  * agent that it was given, never what it is. Where that backend does not
  * take it, the card says so; it is declined from anywhere. */
-function Secret({
-	conversation,
-	message,
-	ask,
-	response,
-	settled,
-	closed,
-	decline,
+export function SecretCard({
+	conversation, message, closed, question, children,
 }: {
 	conversation: ConversationKey;
 	message: TeamMessage;
-	ask: TeamAskState;
-	response: SecretResponse;
-	settled: TeamAnswerValue | "words" | undefined;
 	closed: boolean;
-	decline: Answering;
+	question?: {
+		ask: TeamAskState;
+		response: SecretResponse;
+		settled: TeamAnswerValue | "words" | undefined;
+		decline: Answering;
+	};
+	children?: ReactNode;
 }) {
+	const { response, decline } = question ?? {};
 	const { snapshot, actions } = useTeamChannels();
 	const secrets = actions.secrets;
 	// The computer the agent's backend runs on: a server's, as the person
@@ -296,10 +307,12 @@ function Secret({
 	const [busy, setBusy] = useState(false);
 	const [notice, setNotice] = useState<TeamNotice>();
 	const heard = snapshot.messages.get(conversation);
-	const { held, nowMs, readAgain } = useHeldSecret(secrets, conversation, message.seq, heard);
+	const { held, sent, nowMs, readAgain } = useHeldSecret(secrets, conversation, message.seq, heard, !question);
 	const here = secrets !== undefined && message.author !== snapshot.viewer;
-	const view = secretCardView(ask, settled, held, here, nowMs, secrets?.release);
-	const off = busy || closed || decline.off;
+	if (!question && !sent) return children;
+	const view = question ? secretCardView(question.ask, question.settled, held, here, nowMs, secrets?.release)
+		: heldView(held, nowMs, "once") ?? { view: "gone" as const };
+	const off = busy || closed || decline?.off === true;
 	const change = (request: (secrets: TeamSecretActions) => Promise<TeamOutcome>) => {
 		if (!secrets) return;
 		setBusy(true);
@@ -312,15 +325,25 @@ function Secret({
 	const note = view.view in SECRET_NOTE ? SECRET_NOTE[view.view as keyof typeof SECRET_NOTE] : undefined;
 	return (
 		<div className="flex max-w-md flex-col gap-1.5">
-			<WithCode words="team.secret.as" slot="name" code={response.name} />
-			<InsetPanel className="px-2 py-1">
-				<code className="font-mono break-all whitespace-pre-wrap">{response.command}</code>
-			</InsetPanel>
-			<WithCode words="team.secret.in" slot="folder" code={response.folder} />
-			{view.view === "give" && (
+			{sent && <>
+				{message.editedAtMs !== undefined && children}
+				<WithCode words="team.secret.fromComputer" slot="label" code={sent.label} />
+				{sent.command && <WithCode words="team.secret.askedBy" slot="command" code={sent.command} />}
+			</>}
+			{response && <>
+				<WithCode words="team.secret.as" slot="name" code={response.name} />
+				<InsetPanel className="px-2 py-1">
+					<code className="font-mono break-all whitespace-pre-wrap">{response.command}</code>
+				</InsetPanel>
+				<WithCode words="team.secret.in" slot="folder" code={response.folder} />
+			</>}
+			{view.view === "give" && response && decline && (
 				<SecretForm
 					label={response.label}
 					off={off}
+					check={secrets?.check}
+					conversation={conversation}
+					seq={message.seq}
 					give={(value) => change((secrets) => secrets.give(conversation, message.seq, value))}
 					cancel={() => decline.send({ kind: "secret", given: false })}
 					cancelText={t("team.secret.decline")}
@@ -328,7 +351,7 @@ function Secret({
 			)}
 			{view.view === "held" && (
 				<div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-					<p className="m-0 text-muted-foreground">{t("team.secret.held", { time: clockTime(view.untilMs) })}</p>
+					<p className="m-0 text-muted-foreground">{t(sent ? "team.secret.waitingOnce" : "team.secret.held", { time: clockTime(view.untilMs) })}</p>
 					<Button
 						type="button"
 						size="xs"
@@ -349,7 +372,7 @@ function Secret({
 			)}
 			{/* Why it can't be given here comes first, then what can be done. */}
 			{view.view === "elsewhere" && <GiveItOn computer={computer} />}
-			{view.view === "elsewhere" && decline.allowed && (
+			{view.view === "elsewhere" && decline?.allowed && (
 				<Button
 					type="button"
 					size="xs"
@@ -432,14 +455,11 @@ export function TeamAsk({ conversation, message }: { conversation: ConversationK
 			{response.kind === "select" && <Choices response={response} settled={value} answering={answering} />}
 			{response.kind === "fields" && <Fields fields={response.fields} settled={value} answering={answering} />}
 			{response.kind === "secret" && (
-				<Secret
+				<SecretCard
 					conversation={conversation}
 					message={message}
-					ask={ask}
-					response={response}
-					settled={settled}
+					question={{ ask, response, settled, decline: answering }}
 					closed={closed}
-					decline={answering}
 				/>
 			)}
 			{server !== undefined && <AsksOn server={server} />}

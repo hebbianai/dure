@@ -86,7 +86,7 @@ import { followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt } from "@/lib
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { askedProject, type ProjectDecisions } from "@/lib/team/projectDecisions";
 import { shareReadMarks } from "@/lib/team/readMarkSharing";
-import { conversationKey, conversationOf, type TeamListedConversation, type TeamParty, type TeamSecretActions } from "@/lib/team/teamModel";
+import { conversationKey, conversationOf, type TeamListedConversation, type TeamParty, type SecretSupport } from "@/lib/team/teamModel";
 import { timelineRows } from "@/lib/team/timelineRows";
 import { directConversationActions } from "@/lib/work/directConversationSource";
 import { grantedBetweenTwo, withAppAgents, withBackend, withParties } from "@/lib/work/directConversationView";
@@ -553,7 +553,7 @@ function ClientSource({
 	decisions?: ProjectDecisions;
 	/** That backend, this computer's, takes a value for an agent's command
 	 * (#2843). */
-	secrets?: TeamSecretActions["release"];
+	secrets?: SecretSupport;
 	children: ReactNode;
 }) {
 	const agents = useBackendAgents(profile);

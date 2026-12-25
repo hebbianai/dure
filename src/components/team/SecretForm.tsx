@@ -1,4 +1,7 @@
-import { useCallback, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { TeamInlineNotice } from "@/components/team/TeamNotice";
+import type { ConversationKey, TeamOutcome, TeamSecretActions } from "@/lib/team/teamModel";
+import { settle } from "@/lib/team/teamNotices";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -13,7 +16,10 @@ const VALUE_PROBLEM = {
 	long: "team.secret.valueLong",
 } as const;
 
-export function SecretForm({ label, off, ready = true, give, cancel, cancelText }: {
+export function SecretForm({ label, off, ready = true, give, cancel, cancelText, check, conversation, seq }: {
+	check?: TeamSecretActions["check"];
+	conversation?: ConversationKey;
+	seq?: number;
 	label: string;
 	off: boolean;
 	ready?: boolean;
@@ -22,6 +28,13 @@ export function SecretForm({ label, off, ready = true, give, cancel, cancelText 
 	cancelText: string;
 }) {
 	const id = useId();
+	const [room, setRoom] = useState<TeamOutcome>();
+	useEffect(() => {
+		if (!check || conversation === undefined || seq === undefined) return;
+		let current = true;
+		void settle(() => check(conversation, seq)).then((result) => { if (current) setRoom(result); });
+		return () => { current = false; };
+	}, [check, conversation, seq]);
 	// The value is in the box alone, never in this card's state: what is
 	// kept is whether there is one and why it can't be given. The box is
 	// emptied when it goes, as on Give.
@@ -38,6 +51,10 @@ export function SecretForm({ label, off, ready = true, give, cancel, cancelText 
 	});
 	const [joined, setJoined] = useState(false);
 	const { problem } = typed;
+	if (check && !room?.taken) return <>
+		{room ? <TeamInlineNotice notice={room.notice} /> : t("common.loading")}
+		<Button type="button" size="xs" variant="outline" disabled={off} onClick={cancel}>{cancelText}</Button>
+	</>;
 	return (
 		<form
 			className="flex flex-col gap-1.5"

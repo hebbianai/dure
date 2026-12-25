@@ -328,12 +328,22 @@ export interface SecretOffer {
 	give(label: string, value: string): Promise<TeamOutcome>;
 }
 
+export type SecretSupport = TeamSecretActions["release"] | "sendFirst";
+
+export interface SentSecret {
+	label: string;
+	command?: string;
+	held: TeamHeldSecret | "none";
+}
+
 /** The person's part in a value an agent's command asks for (#2843), on
  * this computer's backend, which holds it. */
 export interface TeamSecretActions {
 	release: "once" | "onSuccess";
 	/** Check the exact direct conversation before showing either input. */
 	offer?(conversation: ConversationKey, agentId: string): Promise<TeamOutcome<SecretOffer>>;
+	check?(conversation: ConversationKey, seq: number): Promise<TeamOutcome>;
+	sent?(conversation: ConversationKey, seq: number): Promise<SentSecret | undefined>;
 	/** Gives the value once: the backend holds it, and it says on the card
 	 * that it was given, never the value. */
 	give(conversation: ConversationKey, seq: number, value: string): Promise<TeamOutcome>;

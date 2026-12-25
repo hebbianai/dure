@@ -2,7 +2,7 @@
 
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { TeamAsk } from "@/components/team/TeamAsk";
+import { SecretCard, TeamAsk } from "@/components/team/TeamAsk";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { TeamDecidedCount, TeamDecisionsProvider } from "@/components/team/TeamDecisions";
 import { t } from "@/lib/i18n";
@@ -408,9 +408,11 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		holds?: () => TeamHeldSecret[],
 		server?: string,
 		release: TeamSecretActions["release"] = "once",
+		more?: Pick<TeamSecretActions, "check" | "sent">,
 	) {
 		const answer = vi.fn<TeamChannelsActions["answer"]>(async () => ({ taken: true }));
 		const secrets = holds && {
+			...more,
 			release,
 			give: vi.fn<TeamSecretActions["give"]>(async () => ({ taken: true })),
 			takeBack: vi.fn<TeamSecretActions["takeBack"]>(async () => ({ taken: true })),
@@ -428,11 +430,45 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		} as unknown as Parameters<typeof TeamChannelsProvider>[0]["source"];
 		render(
 			<TeamChannelsProvider source={source}>
-				<TeamAsk conversation={key} message={card} />
+				{more?.sent ? (
+					<SecretCard message={card} conversation={key} closed={false}>fallback</SecretCard>
+				) : <TeamAsk conversation={key} message={card} />}
 			</TeamChannelsProvider>,
 		);
 		return { answer, secrets };
 	}
+
+	it("waits for room before accepting an answer and still allows declining", async () => {
+		showsSecret(asked(), [], () => [], undefined, "once", {
+			check: async () => ({ taken: false, notice: { reason: "secret.no_room" } }),
+		});
+		expect(screen.queryByLabelText("npm token")).toBeNull();
+		expect(await screen.findByText(t("team.secret.noRoom"))).toBeTruthy();
+		expect(screen.queryByLabelText("npm token")).toBeNull();
+		expect(button(t("team.secret.decline"))).toBeTruthy();
+	});
+
+	it("reads the sent label from the local record and follows a take-back", async () => {
+		let taken = false;
+		const { secrets } = showsSecret(message(3, viewer), [], () => [], undefined, "once", {
+			sent: async () => ({ label: "publish", held: held(taken ? "taken_back" : "held") }),
+		});
+		expect(await screen.findByText("publish")).toBeTruthy();
+		expect(screen.queryByText("fallback")).toBeNull();
+		taken = true;
+		fireEvent.click(button(t("team.secret.takeBack")));
+		expect(await screen.findByText(t("team.secret.takenBack"))).toBeTruthy();
+		expect(secrets?.takeBack).toHaveBeenCalledWith(key, 3);
+	});
+
+	it("shows the command only on the released card", async () => {
+		showsSecret(message(3, viewer), [], () => [], undefined, "once", {
+			sent: async () => ({ label: "publish", held: held("used"), command: "./ship" }),
+		});
+		expect(await screen.findByText("./ship")).toBeTruthy();
+		expect(screen.getByText(t("team.secret.released"))).toBeTruthy();
+		expect(screen.queryByText(t("team.secret.takeBack"))).toBeNull();
+	});
 
 	it("clears a refused give and explains that nothing was sent before another try", async () => {
 		const { secrets } = showsSecret(asked(), [], () => []);

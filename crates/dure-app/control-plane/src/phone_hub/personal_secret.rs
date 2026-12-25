@@ -31,7 +31,7 @@
 #[cfg(test)]
 use std::collections::HashMap;
 mod offer;
-use dure_hub_protocol::secret as protocol;
+use dure_hub_protocol::secret::{self as protocol, Refusal as SecretRefusal};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -339,13 +339,13 @@ impl Secrets {
     }
 
     /// Reserve a slot before asking the host. No value enters it yet.
-    fn reserve(&self, mut given: Given) -> Result<Slot, &'static str> {
+    fn reserve(&self, mut given: Given) -> Result<Slot, SecretRefusal> {
         let (mut kept, now_ms) = self.0.kept();
         if kept.iter().any(|it| it.is(&given.conversation, given.seq)) {
-            return Err("given_already");
+            return Err(SecretRefusal::SettledCard);
         }
         if !Self::room(&kept, &given.agent) {
-            return Err("no_room");
+            return Err(SecretRefusal::NoRoom);
         }
         if kept.iter().any(|it| {
             !matches!(it.state, Holding::Ended(..))
@@ -354,13 +354,13 @@ impl Secrets {
                 && (matches!(it.purpose, Purpose::Offered(_))
                     || matches!(given.purpose, Purpose::Offered(_)))
         }) {
-            return Err("label_unavailable");
+            return Err(SecretRefusal::LabelUnavailable);
         }
         if kept.len() >= MOST_KEPT {
             let ended = kept
                 .iter()
                 .position(|it| matches!(it.state, Holding::Ended(..)));
-            kept.remove(ended.ok_or("too_many_held")?);
+            kept.remove(ended.ok_or(SecretRefusal::NoRoom)?);
         }
         given.given_at_ms = now_ms;
         given.until_ms = now_ms.saturating_add(LASTS_MS);
@@ -414,7 +414,7 @@ impl Secrets {
             return Ok(Claim::Ask);
         };
         if matching.next().is_some() {
-            return Err("label_unavailable");
+            return Err("settled");
         }
         let offered_command = if matches!(it.purpose, Purpose::Offered(_)) {
             if !send_first {
@@ -981,8 +981,8 @@ async fn give_value(
     };
     let slot = match secrets.reserve(given) {
         Ok(slot) => slot,
-        Err(reason @ ("no_room" | "label_unavailable")) => return Ok(offer::declined(reason)),
-        Err(reason) => return Err(refused(reason)),
+        Err(SecretRefusal::SettledCard) => return Err(refused("given_already")),
+        Err(reason) => return Ok(offer::declined(reason)),
     };
     let said = opened
         .say_given(&home, conversation, seq, card.agent, client_id)
@@ -1245,7 +1245,7 @@ mod tests {
         assert!(!secrets.take_back(&release.slot.conversation, 4));
         assert_eq!(
             secrets.reserve(given(4)).err(),
-            Some("given_already"),
+            Some(SecretRefusal::SettledCard),
             "the first give counts"
         );
     }

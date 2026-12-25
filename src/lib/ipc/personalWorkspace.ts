@@ -67,6 +67,9 @@ export const personalCalls = {
 /** The person's part in a value an agent's command asks for (#2843):
  * this computer's backend alone takes it, and holds it in memory. */
 export const secretCalls = {
+	preview: (preview) => askWorkspace(HERE, "secret", { schemaVersion: 1, preview }),
+	sendFirst: (target, label, value) => askWorkspace(HERE, "secret", { schemaVersion: 1, sendFirst: { target, label, value } }),
+	offer: (conversation, seq) => askWorkspace(HERE, "secret", { schemaVersion: 1, offer: { conversation, seq } }),
 	give: (conversation: string, seq: number, value: string) =>
 		askWorkspace(HERE, "secret", { schemaVersion: 1, give: { conversation, seq, value } }),
 	takeBack: (conversation: string, seq: number) =>

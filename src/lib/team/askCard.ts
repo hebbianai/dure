@@ -109,7 +109,7 @@ const SECRET_VALUE_BYTES = { fewest: 4, most: 4096 } as const;
 /** Why a value can't be given, as this computer's backend would refuse it:
  * one line, 4 to 4,096 bytes, no control character. */
 export function secretValueProblem(value: string): "lines" | "short" | "long" | "control" | undefined {
-	if (/[\r\n]/.test(value)) return "lines";
+	if (/[\r\n\u2028\u2029]/.test(value)) return "lines";
 	if (/\p{Cc}/u.test(value)) return "control";
 	const bytes = encoder.encode(value).length;
 	if (bytes < SECRET_VALUE_BYTES.fewest) return "short";
@@ -153,6 +153,19 @@ export function secretCardView(
 	nowMs: number,
 	release?: TeamSecretActions["release"],
 ): SecretCardView {
+	const status = heldView(held, nowMs, release);
+	if (status) return status;
+	if (settled !== undefined && settled !== "words" && settled.kind === "secret") {
+		if (!settled.given) return { view: "declined" };
+		return held === "none" ? { view: "gone" } : { view: "given" };
+	}
+	if (ask.state === "open") return here ? { view: "give" } : { view: "elsewhere" };
+	return { view: "closed" };
+}
+
+export function heldView(
+	held: TeamHeldSecret | "none" | undefined, nowMs: number, release: TeamSecretActions["release"] | undefined,
+): SecretCardView | undefined {
 	if (held !== undefined && held !== "none") {
 		if (held.state === "held") return held.untilMs > nowMs ? { view: "held", untilMs: held.untilMs } : { view: "timeUp" };
 		if (held.state === "used")
@@ -161,10 +174,5 @@ export function secretCardView(
 		if (held.state === "time_up") return { view: "timeUp" };
 		return { view: "given" };
 	}
-	if (settled !== undefined && settled !== "words" && settled.kind === "secret") {
-		if (!settled.given) return { view: "declined" };
-		return held === "none" ? { view: "gone" } : { view: "given" };
-	}
-	if (ask.state === "open") return here ? { view: "give" } : { view: "elsewhere" };
-	return { view: "closed" };
+	return undefined;
 }
