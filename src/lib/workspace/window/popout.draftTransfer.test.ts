@@ -102,6 +102,12 @@ vi.mock("./mountedPaneWindow", async (original) => {
 			context.patience.push({ wait: "owner", ms: args[3] });
 			return actual.resolveMountedPaneWindow(...args);
 		},
+		waitForMountedPaneWindow: (
+			...args: Parameters<typeof actual.waitForMountedPaneWindow>
+		) => {
+			context.patience.push({ wait: "owner", ms: args[1] });
+			return actual.waitForMountedPaneWindow(...args);
+		},
 	};
 });
 /** The window that shows a Space: the opened window shows its own, "main"
@@ -314,11 +320,14 @@ it("popout transfers exact text/images through the actual command parser/runtime
 	expect(
 		context.destination.getState().chatDrafts[identity.agentId][key].text,
 	).toBe("새 창의 편집");
-	// The window this move opened gets half a minute to load and to answer.
+	// The window this move opened gets half a minute in all: to load, and
+	// then for every window to say which panes it shows.
 	expect(context.patience).toEqual([
 		{ wait: "mount", windowLabel: context.destinationLabel, ms: 30_000 },
-		{ wait: "owner", ms: 30_000 },
+		{ wait: "owner", ms: expect.any(Number) },
 	]);
+	expect(context.patience[1].ms).toBeGreaterThan(20_000);
+	expect(context.patience[1].ms).toBeLessThanOrEqual(30_000);
 });
 
 it.each(["pane:opaque", "launcher:slot", "agent:old-owner"])(

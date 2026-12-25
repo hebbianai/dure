@@ -124,7 +124,7 @@ it("keeps the source editable and compensates only its empty staged Space after 
 	expect(useStore.getState().spaces.map((space) => space.id)).toEqual([
 		sourceId,
 	]);
-	expect(native.close).toHaveBeenCalledOnce();
+	expect(native.close.mock.calls).toEqual([[native.open.mock.calls[0][0]]]);
 	useStore
 		.getState()
 		.updateChatDraft(identity, (current) => ({
@@ -146,6 +146,7 @@ it("refuses to retire a source Dockview replaced during native creation", async 
 		useStore.getState().saveLayout(sourceId, replacement.toJSON());
 		settle(true);
 		expect(await pending).toBeNull();
+		expect(native.close.mock.calls).toEqual([[native.open.mock.calls[0][0]]]);
 		expect(replacement.getPanel(panelId)).toBeDefined();
 		expect(draft()).toEqual({ text: "작성 중인 초안", attachments: [image] });
 	} finally {
@@ -220,6 +221,8 @@ it("preserves concurrent content placed in the staged destination after creation
 				(panel) => panel.id,
 			),
 		).toEqual(["term:peer"]);
+		// A Space that got content keeps its window.
+		expect(native.close).not.toHaveBeenCalled();
 		expect(api.getPanel(panelId)).toBeDefined();
 		expect(draft()).toEqual({ text: "작성 중인 초안", attachments: [image] });
 	} finally {

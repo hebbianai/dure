@@ -82,3 +82,25 @@ export async function collectWindowSamples<
 	}
 	return { expectedWindowLabels, samples };
 }
+
+/** Samples again, for at most `waitMs`, while `read` fails with an error
+ * `again` accepts. Each sample gets half a second, so a window that was still
+ * loading is asked again once its page listens, and a window closed meanwhile
+ * is no longer asked. */
+export async function sampleWindowsUntil<T>(
+	read: (timeoutMs: number) => Promise<T>,
+	waitMs: number,
+	again: (error: unknown) => boolean | Promise<boolean>,
+): Promise<T> {
+	const deadline = Date.now() + waitMs;
+	for (;;) {
+		try {
+			return await read(Math.min(500, Math.max(1, deadline - Date.now())));
+		} catch (error) {
+			if (Date.now() >= deadline || !(await again(error))) throw error;
+		}
+		await new Promise<void>((resolve) =>
+			setTimeout(resolve, Math.min(100, Math.max(0, deadline - Date.now()))),
+		);
+	}
+}

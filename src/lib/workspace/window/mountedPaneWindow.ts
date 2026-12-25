@@ -17,6 +17,7 @@ import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
 import { isDurablePaneOwned } from "@/lib/workspace/pane/paneOwnership";
 import {
 	collectWindowSamples,
+	sampleWindowsUntil,
 	type WindowSampleRequest,
 } from "@/lib/workspace/window/windowSampleCollection";
 import { useStore } from "@/store";
@@ -186,6 +187,16 @@ const collector: PaneWindowCollector = {
 		),
 };
 
+/** A listed window gave no answer in time. It may still be loading. */
+class UnansweredPaneWindowError extends PaneCommandError {
+	constructor() {
+		super(
+			"pane_not_found",
+			"A workspace window did not report its pane ownership.",
+		);
+	}
+}
+
 /** Observe the mounted Dockviews afresh; this retains no pane/window registry.
  * Explicit window selection disambiguates presentations, never their identity. */
 export async function resolveMountedPaneWindow(
@@ -239,12 +250,8 @@ export async function resolveMountedPaneWindow(
 			...query,
 		}),
 	);
-	if (expectedWindowLabels.some((label) => !samples.has(label))) {
-		throw new PaneCommandError(
-			"pane_not_found",
-			"A workspace window did not report its pane ownership.",
-		);
-	}
+	if (expectedWindowLabels.some((label) => !samples.has(label)))
+		throw new UnansweredPaneWindowError();
 	const relevant = [...samples.values()].filter(
 		(sample) =>
 			selectedWindowLabel === undefined ||
@@ -277,6 +284,23 @@ export async function resolveMountedPaneWindow(
 		);
 	const { active: _active, ...owner } = candidates[0];
 	return owner;
+}
+
+/** The window that shows a pane, asked for until every open window has
+ * answered or `waitMs` is over. A move that has just opened a window uses it:
+ * that window, and any other that is still loading, hears the question only
+ * once its page listens. */
+export function waitForMountedPaneWindow(
+	target: PaneWindowTarget,
+	waitMs: number,
+	transport: PaneWindowCollector = collector,
+): Promise<MountedPaneWindow> {
+	return sampleWindowsUntil(
+		(timeoutMs) =>
+			resolveMountedPaneWindow(target, undefined, transport, timeoutMs),
+		waitMs,
+		(error) => error instanceof UnansweredPaneWindowError,
+	);
 }
 
 export function revalidateMountedPaneWindow(owner: MountedPaneWindow): void {

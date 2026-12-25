@@ -8,6 +8,7 @@ import { requestAgentSessionDraftMove } from "@/lib/workspace/window/agentSessio
 import {
 	resolveMountedPaneWindow,
 	revalidateMountedPaneWindow,
+	waitForMountedPaneWindow,
 } from "@/lib/workspace/window/mountedPaneWindow";
 import type { MountedWorkspaceWindow } from "@/lib/workspace/window/mountedWindowIdentity";
 import {
@@ -30,11 +31,11 @@ import {
 	parseAgentChatDraftMoveRequest,
 } from "./agentChatDraftMoveRequest";
 
-/** How long a move waits for a window it has just opened: to load its page and
- * show its Space, and to answer afterwards. An open window gets five seconds
- * and half a second; on a busy machine a new one needs longer for both, and
- * the move failed with its pane left where it was and an empty window beside
- * it (#3635). */
+/** How long a move waits, in all, for a window it has just opened: to load its
+ * page and show its Space, and then for every window to say which panes it
+ * shows. Open windows get five seconds and one question of half a second; on
+ * a busy machine a new one needs longer for both, and the move failed with its
+ * pane left where it was and an empty window beside it (#3635). */
 const NEW_WINDOW_WAIT_MS = 30_000;
 
 /** Called inside the existing pane move queue. The destination stores an inert
@@ -60,6 +61,7 @@ export async function withAgentChatDraftMoves(
 		return agent ? [{ item, target: prepareAgentChatDraftTarget(agent) }] : [];
 	});
 	if (!targets.length) return commit([]);
+	const newWindowDeadline = Date.now() + NEW_WINDOW_WAIT_MS;
 	const destination = options.newWindowLabel
 		? await waitForMountedWorkspaceWindow(
 				targetDesktopId,
@@ -100,13 +102,14 @@ export async function withAgentChatDraftMoves(
 	let commitAttempted = false;
 	try {
 		for (const { item, target } of targets) {
-			// Every window answers this one, and a window still loading answers late.
-			const source = await resolveMountedPaneWindow(
-				item.panelId,
-				undefined,
-				undefined,
-				options.newWindowLabel ? NEW_WINDOW_WAIT_MS : undefined,
-			);
+			// Every window answers this one. The new window is asked until it does:
+			// its page hears a question only once it listens.
+			const source = options.newWindowLabel
+				? await waitForMountedPaneWindow(
+						item.panelId,
+						Math.max(500, newWindowDeadline - Date.now()),
+					)
+				: await resolveMountedPaneWindow(item.panelId);
 			if (
 				source.windowLabel !== getCurrentWebviewWindow().label ||
 				source.desktopId !== item.fromDesktopId
