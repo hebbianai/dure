@@ -287,17 +287,22 @@ async function transitionOnce(
 		observation.executionProfile.credential_generation === null
 			? { targetCredentialId: observation.executionProfile.reference_id }
 			: undefined);
-	const targetCredentialPreparation = targetCredentialAction
-		? resolveAgentRuntimeCredentialPreparation({
-				...(targetProviderId ? { provider: targetProviderId } : {}),
-				backendProfileId: observation.backendProfileId,
-				routeAuthority: observation.routeAuthority,
-				action: targetCredentialAction,
-				projectionContext,
-				agent: credentialContext.agent,
-				accounts: credentialContext.accounts,
-			})
-		: undefined;
+	// Staying on the login the agent still runs on prepares nothing: its
+	// request names the source's own profile (`keepLoginRequest`). So no
+	// account is looked up for it, and a login this computer lists under
+	// another ID, one registered under its folder's name, can be kept (#3901).
+	const targetCredentialPreparation =
+		targetCredentialAction && !keepCurrentLogin
+			? resolveAgentRuntimeCredentialPreparation({
+					...(targetProviderId ? { provider: targetProviderId } : {}),
+					backendProfileId: observation.backendProfileId,
+					routeAuthority: observation.routeAuthority,
+					action: targetCredentialAction,
+					projectionContext,
+					agent: credentialContext.agent,
+					accounts: credentialContext.accounts,
+				})
+			: undefined;
 	const repairCredentialPreparation = repairIntent
 		? createAgentRuntimeRepairCredentialPreparation({
 				required: repairIntent,
