@@ -1620,7 +1620,7 @@ mod tests {
                 if none {
                     Ok(json!(null))
                 } else {
-                    Err(json!(stops.trim_matches('"')))
+                    Err(stops.clone())
                 }
             );
             assert_eq!(

@@ -271,7 +271,7 @@ mod tests {
         };
         assert_eq!(list(&[11, 12, 13, 14], 14), [13, 12, 11]);
         assert_eq!(list(&[11, 14, 12], 14), [12, 11]);
-        assert_eq!(list(&[], 14), []);
+        assert!(list(&[], 14).is_empty());
     }
 
     #[test]
