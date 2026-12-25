@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
 	show: vi.fn(),
 	unminimize: vi.fn(),
 	windowLabel: "main",
+	/** What this window's page reads as its own label; nothing outside the app. */
+	thisWindow: undefined as string | undefined,
 	webviewStorageOptions: vi.fn(),
 	openNativeDesktopWindow: vi.fn(),
 }));
@@ -20,6 +22,10 @@ vi.mock("@/lib/ipc/core", async (importOriginal) => ({
 	openNativeDesktopWindow: mocks.openNativeDesktopWindow,
 }));
 vi.mock("@/lib/ipc", () => ({ setShellGlass: vi.fn() }));
+vi.mock("@/lib/platform/windowBroadcast", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/platform/windowBroadcast")>()),
+	currentWindowLabel: () => mocks.thisWindow,
+}));
 vi.mock("@tauri-apps/api/event", () => ({
 	emitTo: mocks.emitTo,
 	listen: vi.fn(),
@@ -46,8 +52,11 @@ import {
 	openAgentSessionWindow,
 	openDesktopWindow,
 	openAgentDiffWindow,
+	openingSpaceId,
 	openPopoutWindow,
+	rememberMainDesktopId,
 	restoreWindowAfterSecondaryClose,
+	startSpaceWindowRequests,
 } from "@/lib/workspace/window/windows";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
@@ -55,6 +64,7 @@ import {
 	followedSessionWindowLabel,
 	followSessionWindow,
 } from "@/lib/workspace/window/agentSessionWindowSource";
+import { requestSpaceWindow } from "@/lib/workspace/window/spaceWindow";
 import { rememberKeepOnTop } from "@/lib/workspace/window/windowKeepOnTop";
 import { popoutWindowLabel } from "@/lib/workspace/window/windowLabel";
 import { currentWindowRole } from "@/lib/workspace/window/windowRole";
@@ -76,6 +86,7 @@ beforeEach(() => {
 	mocks.show.mockReset().mockResolvedValue(undefined);
 	mocks.unminimize.mockReset().mockResolvedValue(undefined);
 	mocks.windowLabel = "main";
+	mocks.thisWindow = undefined;
 	mocks.webviewStorageOptions.mockReset().mockResolvedValue({});
 	mocks.openNativeDesktopWindow.mockReset().mockResolvedValue(undefined);
 	localStorage.clear();
@@ -239,6 +250,92 @@ describe("a popout window and the keyboard", () => {
 		expect(mocks.created).toHaveLength(0);
 		expect(mocks.show).not.toHaveBeenCalled();
 		expect(mocks.setFocus).not.toHaveBeenCalled();
+	});
+});
+
+describe("a popout Space a person goes to from another window", () => {
+	let stop = () => {};
+	let spaces = useStore.getState().spaces;
+	const existing = { show: mocks.show, unminimize: mocks.unminimize, setFocus: mocks.setFocus };
+
+	beforeEach(() => {
+		spaces = useStore.getState().spaces;
+		useStore.setState({
+			spaces: [
+				{ id: "home", name: "Home" },
+				{ id: "held", name: "chat-a", kind: "popout", originSpaceId: "home" },
+			],
+		});
+		stop = startSpaceWindowRequests();
+	});
+	afterEach(() => {
+		stop();
+		useStore.setState({ spaces });
+	});
+
+	it("opens its window, which takes the keyboard", async () => {
+		requestSpaceWindow("held");
+		await vi.waitFor(() => expect(mocks.setFocus).toHaveBeenCalledOnce());
+		expect(mocks.created).toHaveLength(1);
+		expect(mocks.created[0]).toMatchObject({
+			label: popoutWindowLabel("held"),
+			options: { title: "chat-a", focus: true },
+		});
+	});
+
+	it("brings its window forward when it is there", async () => {
+		mocks.getByLabel.mockResolvedValue(existing);
+		requestSpaceWindow("held");
+		await vi.waitFor(() => expect(mocks.setFocus).toHaveBeenCalledOnce());
+		expect(mocks.getByLabel).toHaveBeenCalledWith(popoutWindowLabel("held"));
+		expect(mocks.show).toHaveBeenCalledOnce();
+		expect(mocks.created).toHaveLength(0);
+	});
+
+	it("opens nothing for a Space without a window of its own, or once stopped", async () => {
+		requestSpaceWindow("home");
+		requestSpaceWindow("gone");
+		stop();
+		requestSpaceWindow("held");
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(mocks.getByLabel).not.toHaveBeenCalled();
+		expect(mocks.created).toHaveLength(0);
+	});
+});
+
+describe("the Space a window opens on", () => {
+	const spaces = [
+		{ id: "one" },
+		{ id: "two" },
+		{ id: "held", kind: "popout" as const },
+	];
+	beforeEach(() => {
+		mocks.thisWindow = "main";
+	});
+
+	it("is the one the main window last showed", () => {
+		rememberMainDesktopId("two");
+		expect(openingSpaceId(spaces)).toBe("two");
+	});
+
+	it("is the first one when the last one shown is gone, or there was none", () => {
+		expect(openingSpaceId(spaces)).toBe("one");
+		rememberMainDesktopId("gone");
+		expect(openingSpaceId(spaces)).toBe("one");
+		expect(openingSpaceId([])).toBeUndefined();
+	});
+
+	it("is never a popout Space, which its own window shows", () => {
+		rememberMainDesktopId("held");
+		expect(openingSpaceId(spaces)).toBe("one");
+		expect(openingSpaceId([spaces[2], spaces[1]])).toBe("two");
+	});
+
+	it("is the one a full window's address names", () => {
+		mocks.thisWindow = "win-1751234567890-0";
+		window.history.replaceState({}, "", "/?desktop=two");
+		rememberMainDesktopId("one");
+		expect(openingSpaceId(spaces)).toBe("two");
 	});
 });
 

@@ -85,8 +85,9 @@ import {
   initialDesktopId,
   isFullWindow,
   isMainWindow,
-  rememberedMainDesktopId,
+  openingSpaceId,
   rememberMainDesktopId,
+  startSpaceWindowRequests,
   startWebviewKeyboardFocus,
   startWindowSync,
   useNativeShellGlass,
@@ -286,14 +287,12 @@ export default function App() {
   // 새 창은 웹뷰가 키보드 first responder가 아닌 채로 뜬다 → 입력 자체가 안 됨.
   useEffect(() => startWebviewKeyboardFocus(), []);
   useEffect(() => {
-    // 보조 창은 URL로 지정된 데스크탑을 우선하고, 메인 창은 마지막 선택을
-    // 복원한다. activeDesktopId 자체는 비영속으로 유지해 창끼리 간섭하지 않는다.
-    const explicit = initialDesktopId();
-    const mainWindow = explicit === null;
+    // A full window opens on the Space its address names and the main window
+    // on the one it last showed (openingSpaceId). The active Space itself is
+    // not saved, so that windows do not change each other's.
+    const mainWindow = initialDesktopId() === null;
     const state = useStore.getState();
-    const candidate = explicit ?? rememberedMainDesktopId();
-    const target =
-      state.spaces.find((space) => space.id === candidate)?.id ?? state.spaces[0]?.id;
+    const target = openingSpaceId(state.spaces);
     // Restoring the remembered Space is not a person going to it: a window
     // that last showed Work opens on Work.
     if (target && target !== state.activeSpaceId) state.setActiveSpace(target, "mount");
@@ -306,8 +305,8 @@ export default function App() {
       }
     });
   }, []);
-  // Runs after the restore above, so it sees the Space this window shows.
   useEffect(() => (isMainWindow() ? startPopoutWindowReopening() : undefined), []);
+  useEffect(() => startSpaceWindowRequests(), []);
   // 각 workspace 창이 화면에 보이는 desktop을 짧은 lease로 게시한다. 자동
   // rehost는 live 창 하나라도 fresh lease가 없으면 fail-closed로 멈춘다.
   useEffect(() => installDesktopVisibilityLeasePublisher(), []);

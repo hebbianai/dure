@@ -2,6 +2,12 @@ import type { Space } from "@/types";
 
 export const DEFAULT_SPACE: Space = { id: "desk-1", name: "Main" };
 
+/** Whether one of these is a Space a full window can show. A popout Space is
+ *  not: it lives in its own window, so the main window needs another. */
+export function hasRegularSpace(spaces: readonly Pick<Space, "kind">[]): boolean {
+  return spaces.some((space) => space.kind !== "popout");
+}
+
 export function migrateLegacyDesktopName(name: string): string {
   const match = /^Desktop (\d+)$/.exec(name);
   if (!match) return name;
