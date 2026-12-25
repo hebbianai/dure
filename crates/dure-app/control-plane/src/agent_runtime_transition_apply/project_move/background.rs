@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use dure_provider_profile::usage_check::claude_reader::is_claude_program;
-use futures_util::{StreamExt as _, TryStreamExt as _, stream};
+use futures_util::future::try_join_all;
 use hebbian_bounded_process::{CommandSpec, OutputLimitAction, run_async};
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -162,14 +162,13 @@ impl Proof {
     /// The list is read first: a session that goes to the background in
     /// between is then in the process table.
     async fn check(&self, own: Option<u32>) -> Result<(), Refusal> {
-        let mut lists: Vec<Vec<Listed>> = stream::iter(
-            self.accounts
+        let mut lists = Vec::with_capacity(self.accounts.len());
+        for accounts in self.accounts.chunks(LISTS_AT_ONCE) {
+            let asked = accounts
                 .iter()
-                .map(|one| list(&self.executable, &one.environment)),
-        )
-        .buffered(LISTS_AT_ONCE)
-        .try_collect()
-        .await?;
+                .map(|one| list(&self.executable, &one.environment));
+            lists.extend(try_join_all(asked).await?);
+        }
         for (account, listed) in lists.iter_mut().enumerate() {
             listed.iter_mut().for_each(|one| one.account = account);
         }
