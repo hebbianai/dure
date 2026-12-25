@@ -407,6 +407,45 @@ describe("agent runtime credential switch", () => {
 	});
 });
 
+describe("an app account on this computer's backend", () => {
+	const localSwitch = (
+		targetCredentialId: string | null,
+		accounts: AccountProfile[] = [account],
+	) =>
+		resolveAgentRuntimeCredentialPreparation({
+			backendProfileId: "local",
+			routeAuthority: routeAuthority(),
+			action: { targetCredentialId },
+			agent: agentFixture({ id: "agent-1", provider: "claude" }),
+			accounts,
+		});
+
+	it("finds the account by its ID, and the provider's own login for none", () => {
+		expect(localSwitch(account.id).targetCredentialId).toBe(account.id);
+		expect(localSwitch(null).targetCredentialId).toBeNull();
+	});
+
+	it("finds the account of a login that goes by its folder's name (#3901)", () => {
+		// The agent's own reference, as a pick that stays on it sends.
+		expect(localSwitch("claude-account-b").targetCredentialId).toBe(account.id);
+	});
+
+	it("finds none for a near-miss name, another provider's folder or two folders of one name", () => {
+		for (const id of ["claude-account", "claude-account-b2", "account-c"]) {
+			expect(() => localSwitch(id)).toThrow("credential_reference_unavailable");
+		}
+		expect(() =>
+			localSwitch("claude-account-b", [{ ...account, provider: "codex" }]),
+		).toThrow("credential_reference_unavailable");
+		expect(() =>
+			localSwitch("claude-account-b", [
+				account,
+				{ ...account, id: "account-old", dir: "/backup/claude-account-b" },
+			]),
+		).toThrow("credential_reference_unavailable");
+	});
+});
+
 describe("a login a remote backend registered", () => {
 	const remoteAuthority = routeAuthority("ssh-profile-1");
 	const registered = (referenceId: string, credentialGeneration: string) => ({

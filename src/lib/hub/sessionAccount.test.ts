@@ -124,9 +124,17 @@ describe("sessionAccountSummary", () => {
 		// Never the desktop's words for an unnamed login: the phone shows the
 		// label as sent.
 		expect(sessionAccountSummary(on("acct-gone"), accounts)).toEqual({ label: "acct-gone" });
-		// A remote backend's login is not this computer's to name.
+		// A remote backend's login is not this computer's to name: not by
+		// its registration, and not by an account here whose folder has its
+		// name. Only the account with that very ID names it, as before.
 		expect(sessionAccountSummary(on("claude-team"), accounts, true)).toEqual({
 			label: "claude-team",
+		});
+		expect(sessionAccountSummary(on("claude-work"), accounts, true)).toEqual({
+			label: "claude-work",
+		});
+		expect(sessionAccountSummary(on("acct-work"), accounts, true)).toEqual({
+			label: "Work",
 		});
 		// A queued switch's target reads the same way.
 		expect(

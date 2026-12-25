@@ -90,6 +90,7 @@ describe("agentAccountName", () => {
 				},
 			},
 			accounts,
+			false,
 		);
 
 	it("names a listed account, and one this app does not list by its ID", () => {
@@ -97,7 +98,11 @@ describe("agentAccountName", () => {
 		// Never the provider's own login, which is another account.
 		expect(on("claude-team")).toBe("claude-team");
 		expect(
-			agentAccountName({ executionProfile: { kind: "provider_default" } }, accounts),
+			agentAccountName(
+				{ executionProfile: { kind: "provider_default" } },
+				accounts,
+				false,
+			),
 		).toBeUndefined();
 	});
 });
@@ -107,21 +112,31 @@ describe("a login that goes by its folder's name (#3901)", () => {
 		{ id: "acc-work", name: "Work", dir: "/home/me/.dure/accounts/claude-work" },
 	];
 
-	it("is named as the account that uses the folder, for an agent on it and for a reference to it", () => {
-		expect(
-			agentAccountName(
-				{
-					executionProfile: {
-						kind: "credential_reference",
-						reference_id: "claude-work",
-						credential_generation: null,
-					},
-				},
-				accounts,
-			),
-		).toBe("Work");
-		expect(credentialAccountName("claude-work", accounts)).toBe("Work");
-		expect(credentialAccountName("claude-team", accounts)).toBe("claude-team");
+	const on = (reference_id: string) => ({
+		executionProfile: {
+			kind: "credential_reference" as const,
+			reference_id,
+			credential_generation: null,
+		},
+	});
+
+	it("is named as the account that uses the folder, for an agent on this computer's logins", () => {
+		expect(agentAccountName(on("claude-work"), accounts, false)).toBe("Work");
+	});
+
+	it("keeps its ID on a remote backend, whose folders are its own", () => {
+		// That backend's "claude-work" is no account of this computer's for
+		// having its folder's name.
+		expect(agentAccountName(on("claude-work"), accounts, true)).toBe(
+			"claude-work",
+		);
+		// The account with that very ID is named there, as before.
+		expect(agentAccountName(on("acc-work"), accounts, true)).toBe("Work");
+	});
+
+	it("goes by its ID where only a reference is known: nothing says whose folder it names", () => {
+		expect(credentialAccountName("claude-work", accounts)).toBe("claude-work");
+		expect(credentialAccountName("acc-work", accounts)).toBe("Work");
 	});
 });
 

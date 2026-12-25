@@ -242,30 +242,36 @@ type NamedAccounts = readonly (Pick<AccountProfile, "id" | "name"> &
 	Partial<Pick<AccountProfile, "dir">>)[];
 
 /** The name of the account a credential reference names, as menus show it:
- * the provider's own login for `null`. A reference that names an account's
- * folder is that account (`accountOfLoginId`). An account this app does not
- * list goes by its ID. */
+ * the provider's own login for `null`. An account this app does not list
+ * goes by its ID. A reference alone does not say whose computer its folder
+ * is on, so only an ID names an account here (`agentAccountName` knows). */
 export function credentialAccountName(
 	reference: string | null,
-	accounts: NamedAccounts,
+	accounts: readonly Pick<AccountProfile, "id" | "name">[],
 ): string {
 	if (reference === null) return t("agents.account.defaultCli");
-	return accountOfLoginId(accounts, reference)?.name ?? reference;
+	return accounts.find(({ id }) => id === reference)?.name ?? reference;
 }
 
 /** The name of the account an Agent runs on, as its rows and menus show it;
  * undefined for the provider's own login. A reference that names an
- * account's folder is that account. An account this app does not list goes
- * by its ID. */
+ * account's folder is that account (`accountOfLoginId`), except where the
+ * agent's logins are a remote backend's (`serverLogins`, by
+ * `agentLoginBackendProfileId`): that backend's folders are its own, and
+ * one of them is no account of this computer's for having its folder's
+ * name. An account this app does not list goes by its ID. */
 export function agentAccountName(
 	agent: Pick<
 		Agent,
 		"executionProfile" | "runtimeBinding" | "credentialId" | "accountId"
 	>,
 	accounts: NamedAccounts,
+	serverLogins: boolean,
 ): string | undefined {
 	const referenceId = agentCredentialReferenceId(agent);
-	return referenceId === undefined
-		? undefined
-		: (accountOfLoginId(accounts, referenceId)?.name ?? referenceId);
+	if (referenceId === undefined) return undefined;
+	const account = serverLogins
+		? accounts.find(({ id }) => id === referenceId)
+		: accountOfLoginId(accounts, referenceId);
+	return account?.name ?? referenceId;
 }

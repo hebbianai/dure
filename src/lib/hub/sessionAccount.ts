@@ -103,8 +103,9 @@ function choiceIn(pool: AccountChoices, id: string | null | undefined) {
 
 /** The account line a catalog entry carries, or nothing when the phone may
  * not switch it. `serverLogins`: the session's logins are a remote
- * backend's (`agentLoginBackendProfileId`), which this computer's accounts
- * do not list, so such a login keeps its ID on the line. */
+ * backend's (`agentLoginBackendProfileId`). Its folders are its own, so
+ * only the account with that very ID names one of them, as before; any
+ * other keeps its ID on the line. */
 export function sessionAccountSummary(
 	agent: AccountAgent,
 	accounts: readonly AccountProfile[],
@@ -118,10 +119,12 @@ export function sessionAccountSummary(
 	// login does. Never by the desktop's words for an unnamed login: the
 	// phone shows this label as sent, in this computer's language.
 	const nameOf = (id: string) => {
+		if (serverLogins)
+			return pool.choices.find((choice) => choice.id === id)?.name ?? id;
 		const listed = choiceIn(pool, id);
 		if (listed) return listed.name;
 		const registered = registeredLoginChoice(agent.provider, id);
-		return serverLogins || registered.unnamed ? id : registered.name;
+		return registered.unnamed ? id : registered.name;
 	};
 	const id = agentCredentialReferenceId(agent);
 	const pending = pendingAccountSwitch(agent);

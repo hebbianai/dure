@@ -181,6 +181,17 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 	}, [agents]);
 	const lastSent = useRef<string>("");
 
+	/** Whether the agent's logins are a remote backend's own: this computer's
+	 * accounts then name one only by its ID, never by a folder's name. */
+	const serverLoginsOf = useMemo(
+		() => (agent: Agent) =>
+			agentLoginBackendProfileId(
+				agent,
+				projectIndexFor(projects).byId.get(agent.projectId),
+			) !== undefined,
+		[projects],
+	);
+
 	/** What the agent's backend recovery does and keeps for it, as the
 	 * desktop's rows read it: the backend's own wait, not the row's words. */
 	const recoveryOf = useMemo(
@@ -189,25 +200,17 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 			limitResetsAtMs: recoveryLimits[agent.id],
 			switchingAccount: switchingAccount[agent.id],
 			heldReason: recoveryHeld[agent.id],
-			heldAccount: agentAccountName(agent, accounts),
+			heldAccount: agentAccountName(agent, accounts, serverLoginsOf(agent)),
 			recoveryPinned: recoveryKept[agent.id],
 		}),
-		[recoveryWaits, recoveryLimits, switchingAccount, recoveryHeld, recoveryKept, accounts],
+		[recoveryWaits, recoveryLimits, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
 	);
 
-	/** The session's account line. A remote backend's logins are not this
-	 * computer's to name: the line keeps such a login's ID. */
+	/** The session's account line. */
 	const accountOf = useMemo(
 		() => (agent: Agent) =>
-			sessionAccountSummary(
-				agent,
-				accounts,
-				agentLoginBackendProfileId(
-					agent,
-					projectIndexFor(projects).byId.get(agent.projectId),
-				) !== undefined,
-			),
-		[accounts, projects],
+			sessionAccountSummary(agent, accounts, serverLoginsOf(agent)),
+		[accounts, serverLoginsOf],
 	);
 
 	/** How far the person has read the agent's turns, once its backend's

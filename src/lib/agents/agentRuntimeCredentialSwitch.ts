@@ -1,6 +1,9 @@
 import type { AgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
 import { providerAccountDirectoryName } from "@/lib/agents/providers";
-import { registeredLoginProfile } from "@/lib/agents/registeredLoginAccounts";
+import {
+	accountOfLoginId,
+	registeredLoginProfile,
+} from "@/lib/agents/registeredLoginAccounts";
 import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
 import type { DureAgentRuntimeProjectionContextV1 } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
@@ -165,13 +168,15 @@ export function resolveAgentRuntimeCredentialPreparation({
 			targetCredentialId: action.targetCredentialId,
 		});
 	}
+	// A login registered from the CLI goes by its folder's name: the app
+	// account that uses that folder is the same login (`accountOfLoginId`),
+	// so staying on it, or resuming on it, finds it (#3901).
 	const account =
 		action.targetCredentialId === null
 			? undefined
-			: accounts.find(
-					(candidate) =>
-						candidate.id === action.targetCredentialId &&
-						candidate.provider === provider,
+			: accountOfLoginId(
+					accounts.filter((candidate) => candidate.provider === provider),
+					action.targetCredentialId,
 				);
 	if (action.targetCredentialId !== null && !account) {
 		throw new Error("credential_reference_unavailable");
