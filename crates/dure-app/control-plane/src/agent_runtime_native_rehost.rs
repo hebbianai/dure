@@ -175,8 +175,11 @@ impl VerifiedRehostLineage {
     /// Whether a session of this lineage had already ended when Hmux
     /// replaced it, as after a reboot, rather than answering the stop its
     /// replacement asked for: a rehost and a pane's Resume or Refresh record
-    /// that stop the same way. A Host that never answered it counts as
-    /// ended: Hmux records both the same way.
+    /// that stop the same way. A session whose stop Hmux could not confirm
+    /// counts as ended too, since Hmux records one outcome for both: a Host
+    /// that did not answer in time and was ended by force, or one whose
+    /// answer was lost. Every session of the lineage counts: one the backend
+    /// never published was never told.
     fn restores_ended_session(&self) -> bool {
         self.prefix_receipts
             .iter()
