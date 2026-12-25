@@ -42,7 +42,10 @@ async fn timed(state: &ServiceState) -> (Value, Value) {
     (read, card)
 }
 
-async fn attempt(state: &ServiceState, command: &str) -> Result<Value, BackendDispatchError> {
+pub(super) async fn attempt(
+    state: &ServiceState,
+    command: &str,
+) -> Result<Value, BackendDispatchError> {
     let request = run(LEAD, "NPM_TOKEN", command, "/work/site");
     personal_secret::dispatch(
         state,

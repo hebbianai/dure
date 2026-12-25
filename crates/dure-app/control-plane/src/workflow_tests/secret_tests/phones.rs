@@ -804,7 +804,9 @@ async fn phone_deadlines_use_the_same_holder_as_desktop_and_bind_the_retry() {
             ..
         }
     ));
-    assert!(!timed_offers::release(&state, "npm publish").await);
+    let next = timed_offers::attempt(&state, "npm publish").await.unwrap();
+    assert!(next.get("value").is_none());
+    assert!(next["asked"]["seq"].is_u64());
     state.phone_hub.shutdown().await;
 }
 
@@ -826,7 +828,9 @@ async fn a_phone_deadline_can_pass_between_reservation_and_installation() {
             reason: Refusal::SettledCard
         }
     ));
-    assert!(!timed_offers::release(&state, "npm publish").await);
+    let next = timed_offers::attempt(&state, "npm publish").await.unwrap();
+    assert!(next.get("value").is_none());
+    assert!(next["asked"]["seq"].is_u64());
     state.phone_hub.shutdown().await;
 }
 
@@ -848,6 +852,9 @@ async fn a_phone_can_still_read_an_end_shown_on_an_unattended_desktop() {
         panic!("offer refused")
     };
     let state = until::restart(state).await;
+    // The restarted holder has no synthetic process table yet.
+    computer(&state);
+    state.phone_hub.secrets.test().now_ms = Some(until::system_now());
     let desktop = until::notices(&state).await;
     assert_eq!(desktop.as_array().unwrap().len(), 2);
     turn_on(&state.phone_hub, &relay()).await;
