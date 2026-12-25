@@ -290,6 +290,11 @@ describe("pane account usage", () => {
 				selector: ".whitespace-nowrap",
 			});
 			expect(host).toBeTruthy();
+			// Adding an account doesn't wait for the list: the backend refuses a
+			// name it already has.
+			expect(
+				within(menu).getByRole("menuitem", { name: t("agents.account.add") }),
+			).toBeTruthy();
 			fireEvent.click(
 				within(menu).getByRole("menuitem", { name: t("common.retry") }),
 			);

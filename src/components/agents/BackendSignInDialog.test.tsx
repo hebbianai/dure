@@ -107,11 +107,16 @@ it("signs a registered account in again at once, and says when it is done", () =
 		directory: "codex-work",
 		again: true,
 	});
+	// Nothing Enter would cancel has the focus while it starts.
+	expect(document.activeElement).toBe(screen.getByRole("dialog"));
+	act(() => say({ kind: "finishing" }));
+	expect(screen.queryByRole("button", { name: t("common.cancel") })).toBeNull();
 	act(() => say({ kind: "done", name: "work" }));
 	expect(onSignedIn).toHaveBeenCalledOnce();
 	expect(screen.getByRole("status").textContent).toBe(
 		t("agents.signIn.done", { account: "work", server }),
 	);
+	expect(document.activeElement).toBe(button(t("common.done")));
 	fireEvent.click(button(t("common.done")));
 	expect(onClose).toHaveBeenCalledOnce();
 });

@@ -16,8 +16,6 @@ import {
 // `dure accounts add` asks for it: only the page, the codes and its state
 // cross to this computer.
 
-export const SIGN_IN_CAPABILITY = "provider_credential_profile.sign_in.v1";
-
 /** A read waits on the backend for a change, well inside the request's
  * deadline. */
 const READ_WAIT_MS = 4_000;

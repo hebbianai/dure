@@ -456,7 +456,12 @@ export function useAgentAccountSwitch({
 				}
 			: undefined,
 		mustShow: !!pendingCredentialSwitch || !!accountFailure || accountMenuOpen,
-		dialog: sharing ? (
+		// The sign-in keeps its place beside the others: closing one of them
+		// must not start it again.
+		dialog: (
+			<>
+				{signIn.dialog}
+				{sharing ? (
 			<AccountSharingDialog
 				provider={agent.provider}
 				target={nameOfAccount(sharing.accountId)}
@@ -475,8 +480,8 @@ export function useAgentAccountSwitch({
 					setAccountRecovery(undefined);
 				}}
 			/>
-		) : (
-			signIn.dialog
+		) : null}
+			</>
 		),
 	};
 }

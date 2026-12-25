@@ -13,6 +13,7 @@ import { createInterface } from "node:readline";
 import { REGISTER_OPERATION, signInByHand } from "./accounts-by-hand.mjs";
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { backendCapabilityUnsupported, backendRequestFailure } from "./backend-request-failure.mjs";
+import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { validAnswer, validProfileDirectory, validSignIn } from "./contracts/provider-sign-in.mjs";
 import { accountRows, readRegisteredAccounts, SIGN_IN_CAPABILITY, SIGN_IN_PROVIDERS, wordList }
   from "./recovery-accounts.mjs";

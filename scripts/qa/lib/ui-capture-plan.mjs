@@ -116,7 +116,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "remote-account-sign-in": {
     page: "scripts/qa/remote-account-sign-in.fixture.html",
     viewport: { width: 760, height: 620 },
-    scenes: ["menu-empty", "menu-few", "menu-many", "settings", "name", "code", "paste", "failed", "done",
+    scenes: ["menu-empty", "menu-few", "menu-many", "settings", "name", "code", "paste", "failed", "finishing", "done",
       "menu-few-ko", "settings-ko", "name-ko", "code-ko", "paste-ko", "failed-ko"],
     about: "Adding an account on a remote backend and signing one in again: the account menu, Settings → Accounts, and the dialog in each state",
   },

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
 	backendProfileDisplayName,
 	liveAgentsByLogin,
@@ -79,6 +79,8 @@ export function useAccountRecoverySettings(
 		() => (backendId ? createAccountRecoveryClient(backendId) : undefined),
 		[backendId],
 	);
+	const viewed = useRef({ client, provider });
+	viewed.current = { client, provider };
 	useEffect(() => {
 		let current = true;
 		void listDureBackendProfiles()
@@ -194,13 +196,19 @@ export function useAccountRecoverySettings(
 		});
 	}
 
-	/** Reads the accounts again and keeps what was changed but not saved. */
+	/** Reads the accounts again and keeps what was changed but not saved, with
+	 * the policy it was changed from: a save still conflicts with a newer one. */
 	async function reloadAccounts() {
-		if (!client) return;
+		const view = client;
+		if (!view) return;
+		const shown = () =>
+			viewed.current.client === view && viewed.current.provider === provider;
 		try {
-			setSnapshot(await client.get(provider, undefined, { observeLogins: true }));
+			const next = await view.get(provider, undefined, { observeLogins: true });
+			if (shown())
+				setSnapshot((held) => (held ? { ...next, policy: held.policy } : held));
 		} catch (reason) {
-			setError(String(reason));
+			if (shown()) setError(String(reason));
 		}
 	}
 

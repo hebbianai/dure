@@ -1,11 +1,6 @@
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { Check, Copy } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
-import {
-	CopyFailureDetailsButton,
-	FailureDetailsPanel,
-	ViewFailureDetailsButton,
-} from "@/components/common/FailureDetails";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { FailureLine } from "@/components/common/FailureLine";
 import { FormField } from "@/components/common/FormField";
 import { KeepWhole } from "@/components/common/KeepWhole";
 import { useCopyFeedback } from "@/components/common/useCopyFeedback";
@@ -30,6 +25,7 @@ import {
 	runBackendSignIn,
 } from "@/lib/agents/backendSignIn";
 import { t } from "@/lib/i18n";
+import { openExternalUrl } from "@/lib/platform/externalOpen";
 import { cn } from "@/lib/utils";
 import { PROVIDERS, type Provider } from "@/types";
 import { validAnswer } from "../../../cli/lib/contracts/provider-sign-in.mjs";
@@ -42,7 +38,9 @@ const FAILURE_COPY: Readonly<Record<BackendSignInFailure, string>> = {
 	name_taken: "agents.signIn.nameTaken",
 	expired: "agents.signIn.failed.expired",
 	canceled: "agents.signIn.failed.canceled",
+	abandoned: "agents.signIn.failed.abandoned",
 	cli_missing: "agents.signIn.failed.cliMissing",
+	not_added: "agents.signIn.failed.notAdded",
 	refused: "agents.signIn.failed.refused",
 };
 
@@ -88,6 +86,7 @@ function CodeAnswer({
 	run: BackendSignInRun | undefined;
 	notice?: string;
 }) {
+	const field = useId();
 	const [code, setCode] = useState("");
 	const [sending, setSending] = useState(false);
 	const [problem, setProblem] = useState<string>();
@@ -119,12 +118,12 @@ function CodeAnswer({
 		>
 			<FormField
 				label={t("agents.signIn.pasteCode")}
-				htmlFor="backend-sign-in-code"
+				htmlFor={field}
 				error={problem ?? notice}
 			>
 				<div className="flex gap-2">
 					<Input
-						id="backend-sign-in-code"
+						id={field}
 						autoComplete="off"
 						spellCheck={false}
 						value={code}
@@ -153,23 +152,6 @@ function Progress({ children }: { children: ReactNode }) {
 			<DureLoader size={14} decorative />
 			<span className="min-w-0">{children}</span>
 		</p>
-	);
-}
-
-function SignInFailure({ sentence, detail }: { sentence: ReactNode; detail: string }) {
-	const [open, setOpen] = useState(false);
-	return (
-		<div className="grid gap-2">
-			<div className="flex items-start gap-1">
-				<ErrorText className="min-w-0 flex-1 text-sm">{sentence}</ErrorText>
-				<CopyFailureDetailsButton details={detail} />
-				<ViewFailureDetailsButton
-					open={open}
-					onToggle={() => setOpen((shown) => !shown)}
-				/>
-			</div>
-			{open && <FailureDetailsPanel details={detail} />}
-		</div>
 	);
 }
 
@@ -203,6 +185,7 @@ export function BackendSignInDialog({
 	);
 	const [state, setState] = useState<BackendSignInState>({ kind: "starting" });
 	const [run, setRun] = useState<BackendSignInRun>();
+	const form = useId();
 	const signedIn = useRef(onSignedIn);
 	signedIn.current = onSignedIn;
 	const again = account !== undefined;
@@ -240,7 +223,16 @@ export function BackendSignInDialog({
 	return (
 		<Dialog open onOpenChange={(open) => !open && onClose()}>
 			{/* A click beside it would cancel a sign-in under way. */}
-			<DialogContent dismiss="escape-only" className="sm:max-w-md">
+			<DialogContent
+				dismiss="escape-only"
+				className="sm:max-w-md"
+				onOpenAutoFocus={(event) => {
+					// A sign-in that starts at once has only Cancel to focus.
+					if (!account) return;
+					event.preventDefault();
+					(event.currentTarget as HTMLElement).focus();
+				}}
+			>
 				<DialogHeader>
 					<DialogTitle className="pr-6 leading-snug">
 						{account
@@ -252,7 +244,7 @@ export function BackendSignInDialog({
 
 				{naming && (
 					<form
-						id="backend-sign-in-name"
+						id={form}
 						onSubmit={(event) => {
 							event.preventDefault();
 							begin();
@@ -284,6 +276,10 @@ export function BackendSignInDialog({
 
 				{!naming && state.kind === "starting" && (
 					<Progress>{whole("agents.signIn.starting")}</Progress>
+				)}
+
+				{!naming && state.kind === "finishing" && (
+					<Progress>{whole("agents.signIn.finishing")}</Progress>
 				)}
 
 				{waiting && (
@@ -319,10 +315,17 @@ export function BackendSignInDialog({
 				)}
 
 				{failure && (
-					<SignInFailure
-						sentence={whole(FAILURE_COPY[failure.reason])}
-						detail={failure.detail}
-					/>
+					<div role="alert">
+						<FailureLine
+							text={whole(
+								// An account signed in again takes no other name.
+								account && failure.reason === "name_taken"
+									? FAILURE_COPY.refused
+									: FAILURE_COPY[failure.reason],
+							)}
+							details={failure.detail}
+						/>
+					</div>
 				)}
 
 				{done && (
@@ -340,11 +343,14 @@ export function BackendSignInDialog({
 						</ConfirmationButton>
 					) : (
 						<>
-							<ConfirmationButton variant="glass" onClick={onClose}>
-								{failure ? t("common.close") : t("common.cancel")}
-							</ConfirmationButton>
+							{/* Signed in: there is nothing left to cancel. */}
+							{(naming || state.kind !== "finishing") && (
+								<ConfirmationButton variant="glass" onClick={onClose}>
+									{failure ? t("common.close") : t("common.cancel")}
+								</ConfirmationButton>
+							)}
 							{naming && (
-								<ConfirmationButton type="submit" form="backend-sign-in-name">
+								<ConfirmationButton type="submit" form={form}>
 									{t("common.login")}
 								</ConfirmationButton>
 							)}
@@ -353,7 +359,7 @@ export function BackendSignInDialog({
 								// falls on Cancel.
 								<ConfirmationButton
 									autoFocus
-									onClick={() => void openUrl(waiting.url).catch(() => {})}
+									onClick={() => void openExternalUrl(waiting.url)}
 								>
 									{t("common.openLink")}
 								</ConfirmationButton>

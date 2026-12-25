@@ -101,7 +101,11 @@ describe("a sign-in on a remote backend", () => {
 		expect(states).toContainEqual(
 			expect.objectContaining({ kind: "waiting", url: PAGE, code: "ABCD-12345" }),
 		);
-		expect(last()).toEqual({ kind: "done", name: "work" });
+		// The page is gone while the account is added.
+		expect(states.slice(-2)).toEqual([
+			{ kind: "finishing" },
+			{ kind: "done", name: "work" },
+		]);
 		expect(requests[0].body).toEqual({
 			schemaVersion: 1,
 			providerId: "codex",
@@ -182,6 +186,79 @@ describe("a sign-in on a remote backend", () => {
 		expect(second.operations()).toEqual(["start", "read"]);
 	});
 
+	it("doesn't wait for another server's cancel", async () => {
+		const first = backend({
+			start: [waiting(1)],
+			read: [new Promise<object>(() => {})],
+			cancel: [new Promise<object>(() => {})],
+		});
+		const states: BackendSignInState[] = [];
+		const stuck = runBackendSignIn(
+			{ profileId: "gone-box", provider: "codex", again: false },
+			(state) => states.push(state),
+			first.client,
+		);
+		await vi.waitFor(() => expect(first.operations()).toEqual(["start", "read"]));
+		stuck.cancel();
+		const second = backend({
+			start: [waiting(1)],
+			read: [new Promise<object>(() => {})],
+		});
+		const { last } = follow(second.client);
+		await vi.waitFor(() => expect(last()?.kind).toBe("waiting"));
+	});
+
+	it("adds no account when it was canceled as the provider signed in", async () => {
+		let read: (value: object) => void = () => {};
+		const { client, operations } = backend({
+			start: [waiting(1)],
+			read: [new Promise<object>((resolve) => { read = resolve; })],
+			cancel: [signIn(2, { stage: "signed_in" })],
+		});
+		const { run, last } = follow(client);
+		await vi.waitFor(() => expect(operations()).toEqual(["start", "read"]));
+		run.cancel();
+		read(signIn(2, { stage: "signed_in" }));
+		await vi.waitFor(() => expect(operations()).toContain("cancel"));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(mocks.register).not.toHaveBeenCalled();
+		expect(last()?.kind).toBe("waiting");
+	});
+
+	it("reports an account that was already being added when it closed", async () => {
+		let registered: (value: object) => void = () => {};
+		mocks.register.mockReturnValue(
+			new Promise<object>((resolve) => { registered = resolve; }),
+		);
+		const { client } = backend({
+			start: [signIn(1)],
+			read: [signIn(2, { stage: "signed_in" })],
+		});
+		const { run, last } = follow(client);
+		await vi.waitFor(() => expect(last()?.kind).toBe("finishing"));
+		run.cancel();
+		registered({});
+		await vi.waitFor(() => expect(last()?.kind).toBe("done"));
+	});
+
+	it("says so when it signed in but the account wasn't added", async () => {
+		mocks.register.mockRejectedValue(
+			new DureBackendRequestError("credential_refused", "no", {
+				kind: "operation",
+				disposition: "terminal",
+			} as never),
+		);
+		const { client } = backend({
+			start: [signIn(1)],
+			read: [signIn(2, { stage: "signed_in" })],
+		});
+		const { last } = follow(client);
+		await vi.waitFor(() =>
+			expect(last()).toMatchObject({ kind: "failed", reason: "not_added" }),
+		);
+		expect(mocks.refresh).not.toHaveBeenCalled();
+	});
+
 	it("sends back the code the page shows and keeps the provider's word on it", async () => {
 		let read: (value: object) => void = () => {};
 		const { client, requests } = backend({
@@ -210,7 +287,8 @@ describe("a sign-in on a remote backend", () => {
 
 	it.each([
 		["provider_sign_in_expired", "expired"],
-		["provider_sign_in_abandoned", "canceled"],
+		["provider_sign_in_canceled", "canceled"],
+		["provider_sign_in_abandoned", "abandoned"],
 		["provider_executable_not_found", "cli_missing"],
 		["provider_sign_in_refused", "refused"],
 	])("reads %s as %s and keeps the backend's words", async (code, reason) => {
@@ -233,6 +311,20 @@ describe("a sign-in on a remote backend", () => {
 		const gone = follow(backend({ start: [unreachable()] }).client);
 		await vi.waitFor(() =>
 			expect(gone.last()).toMatchObject({ reason: "unreachable" }),
+		);
+		const replaced = follow(
+			backend({
+				start: [
+					new DureBackendRequestError(
+						"backend_transport_generation_mismatch",
+						"replaced",
+						{ kind: "transport" },
+					),
+				],
+			}).client,
+		);
+		await vi.waitFor(() =>
+			expect(replaced.last()).toMatchObject({ reason: "restarted" }),
 		);
 		const old = follow(
 			backend({

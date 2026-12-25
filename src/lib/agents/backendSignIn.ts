@@ -2,17 +2,15 @@ import { refreshBackendLogins } from "@/lib/agents/backendLoginRegistry";
 import { registeredLoginDirectory } from "@/lib/agents/registeredLoginAccounts";
 import {
 	dureBackendAuthorityChanged,
-	dureBackendCapabilityMissing,
+	dureBackendReachFailure,
 	dureBackendRefusedForGood,
 	DureBackendRequestError,
-	dureBackendUnreachable,
 } from "@/lib/ipc/dureBackend";
 import { registerDureProviderCredentialProfile } from "@/lib/ipc/dureProviderCredentialProfile";
 import {
 	createProviderSignInClient,
 	type ProviderSignInClient,
 	type RunningSignIn,
-	SIGN_IN_CAPABILITY,
 } from "@/lib/ipc/dureProviderSignIn";
 import type { Provider } from "@/types";
 import {
@@ -33,7 +31,11 @@ export type BackendSignInFailure =
 	| "name_taken"
 	| "expired"
 	| "canceled"
+	/** Nobody asked the backend about it for a while. */
+	| "abandoned"
 	| "cli_missing"
+	/** Signed in, but the backend didn't take the account. */
+	| "not_added"
 	| "refused";
 
 export type BackendSignInState =
@@ -48,6 +50,8 @@ export type BackendSignInState =
 			/** The provider's own word on the last code sent back. */
 			readonly notice?: string;
 	  }
+	/** Signed in; the backend registers the account and lists it. */
+	| { readonly kind: "finishing" }
 	/** Signed in, registered and listed: the folder's name after its
 	 * provider's prefix. */
 	| { readonly kind: "done"; readonly name: string }
@@ -70,7 +74,7 @@ const FAILURES: Readonly<Record<string, BackendSignInFailure>> = {
 	provider_sign_in_name_conflict: "name_taken",
 	provider_sign_in_expired: "expired",
 	provider_sign_in_canceled: "canceled",
-	provider_sign_in_abandoned: "canceled",
+	provider_sign_in_abandoned: "abandoned",
 	provider_sign_in_not_found: "restarted",
 	provider_executable_not_found: "cli_missing",
 	provider_executable_not_executable: "cli_missing",
@@ -91,18 +95,32 @@ function failed(
 	};
 }
 
-function requestFailed(error: unknown, directory?: string): BackendSignInState {
+/** What a request that never ran on its backend means for the sign-in. */
+const REACH = {
+	unreachable: "unreachable",
+	moved: "unreachable",
+	shared: "unreachable",
+	replaced: "restarted",
+	outdated: "outdated",
+} as const;
+
+function requestFailed(
+	error: unknown,
+	directory: string | undefined,
+	signedIn: boolean,
+): BackendSignInState {
 	if (!(error instanceof DureBackendRequestError))
 		return failed({ code: "refused", message: String(error) }, directory);
+	const reach = dureBackendReachFailure(error);
 	return failed(
 		error,
 		directory,
-		dureBackendUnreachable(error)
-			? "unreachable"
+		reach
+			? REACH[reach]
 			: dureBackendAuthorityChanged(error)
 				? "restarted"
-				: dureBackendCapabilityMissing(error, SIGN_IN_CAPABILITY)
-					? "outdated"
+				: signedIn
+					? "not_added"
 					: undefined,
 	);
 }
@@ -153,7 +171,8 @@ export function canSignInDirectory(
 export interface BackendSignInRun {
 	/** Sends the code the page showed; rejects when it couldn't be sent. */
 	answer(code: string): Promise<void>;
-	/** Ends the sign-in on the backend unless it already finished. */
+	/** Ends the sign-in on the backend. One that just signed in is not added;
+	 * one already being added still is, and is reported as done. */
 	cancel(): void;
 }
 
@@ -163,13 +182,13 @@ export interface BackendSignInTarget {
 	/** The account folder; without one the backend names it. */
 	readonly directory?: string;
 	/** The folder is a registered account's. A new account never signs in over
-	 * one that is already there. */
+	 * a registered one. */
 	readonly again: boolean;
 }
 
-/** The last sign-in being canceled: a start in the same folder would join it
- * while it still runs. */
-let canceling: Promise<unknown> = Promise.resolve();
+/** The sign-ins being canceled on each backend: a start in the same folder
+ * would join one that still runs. */
+const canceling = new Map<string, Promise<unknown>>();
 
 const wait = (ms: number) =>
 	new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -219,7 +238,7 @@ export function runBackendSignIn(
 
 	const follow = async () => {
 		report({ kind: "starting" });
-		await canceling;
+		await canceling.get(profileId);
 		if (canceled) return;
 		const { signIn, authority } = await client.start(directory);
 		const { signInId } = signIn;
@@ -244,7 +263,8 @@ export function runBackendSignIn(
 			if (current.signIn.revision === before.signIn.revision && left > 0)
 				await wait(left);
 		}
-		if (current.signIn.stage !== "signed_in") return;
+		if (current.signIn.stage !== "signed_in" || canceled) return;
+		report({ kind: "finishing" });
 		const { profileDirectoryName, registeredAs } = current.signIn;
 		// Registering again also binds a folder that was replaced since.
 		await persistently(() =>
@@ -258,7 +278,8 @@ export function runBackendSignIn(
 			),
 		);
 		await refreshBackendLogins(profileId, provider);
-		report({
+		// Said even once canceled: the account is there, and its list shows it.
+		onState({
 			kind: "done",
 			name: profileDirectoryName.slice(provider.length + 1),
 		});
@@ -266,7 +287,9 @@ export function runBackendSignIn(
 	const following = follow().catch(async (error: unknown) => {
 		const ran = current?.signIn.profileDirectoryName ?? directory;
 		await end();
-		report(requestFailed(error, ran));
+		report(
+			requestFailed(error, ran, current?.signIn.stage === "signed_in"),
+		);
 	});
 
 	return {
@@ -277,7 +300,10 @@ export function runBackendSignIn(
 			if (canceled) return;
 			canceled = true;
 			// A start still on its way is canceled once it names its sign-in.
-			canceling = current ? end() : following;
+			canceling.set(
+				profileId,
+				Promise.all([canceling.get(profileId), current ? end() : following]),
+			);
 		},
 	};
 }

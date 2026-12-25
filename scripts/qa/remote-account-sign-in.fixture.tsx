@@ -3,7 +3,8 @@
 // account menu with no account, a few and many (`menu-empty`, `menu-few`,
 // `menu-many`), Settings → Accounts for that server (`settings`), and the
 // dialog: naming a new account (`name`), the page and code (`code`), a page
-// whose code goes back (`paste`), a failure (`failed`) and the end (`done`).
+// whose code goes back (`paste`), a failure (`failed`), the account being added
+// (`finishing`) and the end (`done`).
 // A scene ending in `-ko` reads in Korean.
 import { createRoot } from "react-dom/client";
 import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
@@ -43,7 +44,7 @@ const signIn = (providerId: string, directory: string) => ({
 	expiresAtMs: Date.now() + 900_000,
 	...(scene === "failed"
 		? { stage: "failed", failure: { code: "provider_sign_in_expired" } }
-		: scene === "done"
+		: scene === "done" || scene === "finishing"
 			? { stage: "signed_in" }
 			: scene === "paste"
 				? {
@@ -76,7 +77,11 @@ internals.invoke = async (command, args) => {
 		operation: string;
 		body: { providerId: string; profileDirectoryName?: string; referenceId?: string };
 	};
-	if (operation.endsWith("sign_in.read")) return new Promise(() => {});
+	if (
+		operation.endsWith("sign_in.read") ||
+		(scene === "finishing" && operation.endsWith(".register"))
+	)
+		return new Promise(() => {});
 	const listed = accounts(4);
 	const result = operation.includes(".sign_in.")
 		? { signIn: signIn(body.providerId, body.profileDirectoryName ?? "codex-1") }

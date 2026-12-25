@@ -17,6 +17,7 @@ import { setLang } from "@/lib/i18n";
 
 const mocks = vi.hoisted(() => ({
 	get: vi.fn(),
+	signIn: vi.fn(),
 	put: vi.fn(),
 	register: vi.fn(),
 	profiles: vi.fn(),
@@ -45,6 +46,10 @@ vi.mock("@/lib/ipc/dureAccountRecovery", () => ({
 			mocks.get(backendId, providerId, authority, options),
 		put: mocks.put,
 	}),
+}));
+vi.mock("@/lib/agents/backendSignIn", async (original) => ({
+	...(await original<typeof import("@/lib/agents/backendSignIn")>()),
+	runBackendSignIn: mocks.signIn,
 }));
 vi.mock("@/lib/ipc/dureBackendProfiles", () => ({
 	listDureBackendProfiles: mocks.profiles,
@@ -79,6 +84,7 @@ beforeEach(() => {
 	setLang("en");
 	vi.clearAllMocks();
 	mocks.interfaceMode = "pro";
+	mocks.signIn.mockReturnValue({ answer: vi.fn(), cancel: vi.fn() });
 	mocks.state.agents = [];
 	mocks.state.agentActivity = {};
 	mocks.state.sshHosts = [];
@@ -427,7 +433,7 @@ it("adds an account and signs one in again on the viewed server, never on this c
 	mocks.get.mockImplementation(async (backend, provider) => ({
 		...snapshot(backend, provider), profiles, logins,
 	}));
-	const again = { name: "Sign in again to “one”…" };
+	const again = { name: "Sign in to “one” again…" };
 	const view = render(<AccountRecoverySettings />);
 	await screen.findByRole("checkbox", { name: "one" });
 	expect(screen.queryByRole("button", again)).toBeNull();
@@ -440,4 +446,64 @@ it("adds an account and signs one in again on the viewed server, never on this c
 	expect((await screen.findByRole("dialog")).textContent).toContain(
 		"Add a new Codex account on team",
 	);
+});
+
+it("lists a finished sign-in and keeps the edits and policy it was changed from (#2298)", async () => {
+	const profile = (name: string) => ({
+		schemaVersion: 1 as const,
+		providerId: "codex",
+		referenceId: `codex-${name}`,
+		credentialGeneration: `generation-${name}`,
+	});
+	const logins = (signedIn: boolean) =>
+		new Map([["generation-one", { signedIn, usage: null }]]);
+	mocks.get.mockResolvedValue({
+		...snapshot("team"), profiles: [profile("one")], logins: logins(false),
+	});
+	const view = render(<AccountRecoverySettings initialBackendId="team" />);
+	const box = (name: string) =>
+		screen.findByRole("checkbox", { name }) as Promise<HTMLInputElement>;
+	fireEvent.click(await box("one"));
+	const again = { name: "Sign in to “one” again…" };
+	fireEvent.click(screen.getByRole("button", again));
+	expect(mocks.signIn.mock.calls[0][0]).toMatchObject({
+		profileId: "team", directory: "codex-one", again: true,
+	});
+	// Another client changed the policy meanwhile.
+	mocks.get.mockResolvedValue({
+		...snapshot("team"),
+		profiles: [profile("one"), profile("two")],
+		logins: logins(true),
+		policy: { revision: 7, enabled: true, continueAfterReset: false, accounts: [] } as never,
+	});
+	act(() => mocks.signIn.mock.calls[0][1]({ kind: "done", name: "one" }));
+	fireEvent.click(await screen.findByRole("button", { name: "Done" }));
+	expect((await box("two")).checked).toBe(false);
+	expect((await box("one")).checked).toBe(true);
+	expect(screen.queryByRole("button", again)).toBeNull();
+	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+	await waitFor(() => expect(mocks.put).toHaveBeenCalledOnce());
+	expect(mocks.put.mock.calls[0][0].expectedRevision).toBe(0);
+	view.unmount();
+});
+
+it("drops a reload that answers after another server is shown (#2298)", async () => {
+	const { result, rerender } = renderHook(
+		({ backendId }) => useAccountRecoverySettings({ backendId }),
+		{ initialProps: { backendId: "team" } },
+	);
+	await waitFor(() => expect(result.current.remote?.profileId).toBe("team"));
+	let answer: (value: RecoverySettingsSnapshot) => void = () => {};
+	mocks.get.mockReturnValueOnce(
+		new Promise((resolve) => { answer = resolve; }),
+	);
+	const reloading = result.current.reloadAccounts();
+	rerender({ backendId: "local" });
+	await waitFor(() => expect(result.current.ready).toBe(true));
+	await act(async () => {
+		answer(snapshot("team"));
+		await reloading;
+	});
+	expect(result.current.ready).toBe(true);
+	expect(result.current.remote).toBeUndefined();
 });
