@@ -407,7 +407,7 @@ impl DureBackendTransportState {
         let mut selected = route_authority::select(root, &self.config, route)?;
         // A single-use submission retains its identity across local recovery.
         let alone_id = served_alone(operation.name).then(request_id).transpose()?;
-        let mut recovered = false;
+        let mut prior_failure = None;
         let follows_selected_generation =
             operation.durable_observation && matches!(route, DureBackendRouteV1::Selected { .. });
         loop {
@@ -434,7 +434,9 @@ impl DureBackendTransportState {
             };
             match answer {
                 Ok(result) => return Ok(result),
-                Err(error) if !recovered && local_liveness_failure(&selected, &error) => {
+                Err(error)
+                    if prior_failure.is_none() && local_liveness_failure(&selected, &error) =>
+                {
                     let Some(ticket) = self.recovery.begin_recovery(&selected.profile) else {
                         return Err(error);
                     };
@@ -443,7 +445,14 @@ impl DureBackendTransportState {
                         .await
                         .map_err(coordinator_error)?;
                     selected = route_authority::select(root, &self.config, route)?;
-                    recovered = true;
+                    prior_failure = Some(error);
+                }
+                // A first attempt may have reached the backend. If recovery
+                // stops before writing, the original outcome is still unknown.
+                Err(error)
+                    if alone_id.is_some() && error.code == "backend_transport_peer_untrusted" =>
+                {
+                    return Err(prior_failure.unwrap_or(error));
                 }
                 Err(error) => return Err(error),
             }

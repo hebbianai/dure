@@ -115,13 +115,8 @@ async fn an_isolated_request_requires_a_verified_backend_before_the_first_byte()
     let read = receive(listener);
     let result = exchange(peer::BackendProgram::this_build().unwrap()).await;
     let (_, count) = read.await.unwrap();
-    if exact_peers() {
-        assert_eq!(count, 1);
-        assert!(result.is_ok());
-    } else {
-        assert_eq!(count, 0);
-        assert_eq!(result.unwrap_err().code, "backend_transport_peer_untrusted");
-    }
+    assert_eq!(count, 1);
+    assert!(result.is_ok());
 }
 
 #[tokio::test]

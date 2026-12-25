@@ -2,13 +2,14 @@
 //! submission and a backend handover check the same connected peer.
 
 #[cfg(target_os = "linux")]
-use hmux_client::{LocalFileIdentity, ProcessDescriptor};
+use hmux_client::LocalFileIdentity;
+use hmux_client::ProcessDescriptor;
 use std::path::Path;
 use tokio::net::UnixStream;
 
-/// Exactly which process is at the other end of a socket, as the kernel holds
-/// it, in a form no other process that later gets its pid can match: on Linux
-/// its pid and start, read through a pidfd of it; on macOS its audit token.
+/// A process generation. Handover requires a pidfd on Linux, while a
+/// desktop request can use the peer pid and observed start on older kernels.
+/// On macOS both require the audit token.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Exact(Kernel);
 
@@ -51,12 +52,12 @@ impl Exact {
 /// A kernel that gives no pidfd of a socket's peer, before Linux 6.5.
 #[cfg(target_os = "linux")]
 #[derive(Debug)]
-pub struct NoPidfd;
+struct NoPidfd;
 
 /// The process at the other end of `stream`, read through a pidfd of it:
 /// none once it has ended, whichever process has its pid now.
 #[cfg(target_os = "linux")]
-pub fn pidfd_peer(stream: &UnixStream) -> Result<Option<ProcessDescriptor>, NoPidfd> {
+fn pidfd_peer(stream: &UnixStream) -> Result<Option<ProcessDescriptor>, NoPidfd> {
     use hmux_local_platform::local_peer_identity::{
         PeerIdentityError, pidfd_process_id, socket_peer_pidfd,
     };
@@ -76,6 +77,32 @@ pub fn pidfd_peer(stream: &UnixStream) -> Result<Option<ProcessDescriptor>, NoPi
     let process = hmux_client::exact_local_process_generation(pid).ok();
     // Still running once its start was read, so that start is its own.
     Ok(process.filter(|_| pidfd_process_id(pidfd.as_fd()) == Some(pid)))
+}
+
+/// The peer of a request, shared by the app and the agent's command.
+/// Only a missing kernel feature allows reading the start by pid. An
+/// unreadable or exited peer on a supporting kernel stays a refusal.
+pub fn request_process(stream: &UnixStream) -> Option<ProcessDescriptor> {
+    #[cfg(target_os = "linux")]
+    {
+        request_identity(stream, pidfd_peer(stream))
+    }
+    #[cfg(not(target_os = "linux"))]
+    peer_by_pid(stream)
+}
+
+#[cfg(target_os = "linux")]
+fn request_identity(
+    stream: &UnixStream,
+    peer: Result<Option<ProcessDescriptor>, NoPidfd>,
+) -> Option<ProcessDescriptor> {
+    peer.unwrap_or_else(|NoPidfd| peer_by_pid(stream))
+}
+
+fn peer_by_pid(stream: &UnixStream) -> Option<ProcessDescriptor> {
+    use std::os::fd::AsFd as _;
+    let pid = hmux_local_platform::local_peer_identity::socket_peer_process(stream.as_fd()).ok()?;
+    hmux_client::exact_local_process_generation(pid).ok()
 }
 
 /// The listener at the other end of `stream` bound `path` itself: its socket
@@ -180,18 +207,35 @@ impl BackendProgram {
         None
     }
 
-    /// Check this connection itself, with the same kernel identity on both
-    /// sides of the program check.
+    /// Handover always needs the kernel's exact identity.
     pub fn prove(&self, stream: &UnixStream, socket: &Path) -> Option<Exact> {
+        self.check(stream, socket, exact_peer)
+    }
+
+    pub(crate) fn prove_request(&self, stream: &UnixStream, socket: &Path) -> Option<Exact> {
+        #[cfg(target_os = "linux")]
+        let peer = |stream: &UnixStream| request_process(stream).map(Exact);
+        #[cfg(not(target_os = "linux"))]
+        let peer = exact_peer;
+        self.check(stream, socket, peer)
+    }
+
+    /// Check the same generation on both sides of the program check.
+    fn check(
+        &self,
+        stream: &UnixStream,
+        socket: &Path,
+        peer: fn(&UnixStream) -> Option<Exact>,
+    ) -> Option<Exact> {
         if !bound_at(stream, socket) {
             return None;
         }
-        let process = exact_peer(stream)?;
+        let process = peer(stream)?;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if !self.runs(&process) {
             return None;
         }
-        (exact_peer(stream).as_ref() == Some(&process)).then_some(process)
+        (peer(stream).as_ref() == Some(&process)).then_some(process)
     }
 }
 
@@ -237,4 +281,24 @@ mod signature {
             unsafe { SecRequirement::wrap_under_create_rule(requirement.cast_mut().cast()) }
         })
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[tokio::test]
+async fn only_an_unsupported_pidfd_allows_the_request_to_use_pid_and_start() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("backend.sock");
+    let _listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let stream = UnixStream::connect(&path).await.unwrap();
+    let program = BackendProgram::this_build().unwrap();
+    let older_kernel = |stream: &UnixStream| request_identity(stream, Err(NoPidfd)).map(Exact);
+    let process = program.check(&stream, &path, older_kernel).unwrap();
+    assert_eq!(process.process_id(), std::process::id());
+    assert_eq!(request_identity(&stream, Ok(None)), None);
+    let other = BackendProgram::installed(root.path().to_path_buf()).unwrap();
+    assert!(other.check(&stream, &path, older_kernel).is_none());
+    assert_eq!(
+        program.prove(&stream, &path).is_some(),
+        crate::test_support::exact_peers()
+    );
 }

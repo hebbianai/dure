@@ -131,7 +131,6 @@ mod tests {
                 current.profile.clone(),
             );
         let coordinator = recovery.clone();
-        let can_verify = dure_backend_client::test_support::exact_peers();
         let server = tokio::spawn(async move {
             let (shared, _) = listener.accept().await.unwrap();
             let mut shared = BufReader::new(shared);
@@ -141,36 +140,30 @@ mod tests {
             framed.push(b'\n');
             shared.get_mut().write_all(&framed).await.unwrap();
 
+            // The first connection ends before its reply. Recovery must
+            // repeat that request with its original identity.
             let (lost, _) = listener.accept().await.unwrap();
-            if can_verify {
-                // The first connection ends before its reply. Recovery must
-                // repeat that request with its original identity.
-                let original = read_request(&mut BufReader::new(lost)).await;
-                let recovery = requests.recv().await.unwrap();
-                coordinator.complete_for_test(&recovery.ticket, current.profile);
-                let (own, _) = listener.accept().await.unwrap();
-                let mut own = BufReader::new(own);
-                let given = read_request(&mut own).await;
-                assert_eq!(given["operation"], SECRET);
-                assert_eq!(given["requestId"], original["requestId"]);
-                assert_eq!(given.get("connection"), None, "{given}");
-                assert_eq!(
-                    given["expected"]["requiredCapabilities"],
-                    json!([SECRET_CAPABILITY]),
-                    "{given}"
-                );
-                // Unframed, and then closed: as the backend answers one request.
-                let held = json!({ "schemaVersion": 1, "cards": [] });
-                own.get_mut()
-                    .write_all(&answer(&given, held))
-                    .await
-                    .unwrap();
-                own.get_mut().shutdown().await.unwrap();
-            } else {
-                use tokio::io::AsyncReadExt as _;
-                let mut lost = lost;
-                assert_eq!(lost.read(&mut [0]).await.unwrap(), 0);
-            }
+            let original = read_request(&mut BufReader::new(lost)).await;
+            let recovery = requests.recv().await.unwrap();
+            coordinator.complete_for_test(&recovery.ticket, current.profile);
+            let (own, _) = listener.accept().await.unwrap();
+            let mut own = BufReader::new(own);
+            let given = read_request(&mut own).await;
+            assert_eq!(given["operation"], SECRET);
+            assert_eq!(given["requestId"], original["requestId"]);
+            assert_eq!(given.get("connection"), None, "{given}");
+            assert_eq!(
+                given["expected"]["requiredCapabilities"],
+                json!([SECRET_CAPABILITY]),
+                "{given}"
+            );
+            // Unframed, and then closed: as the backend answers one request.
+            let held = json!({ "schemaVersion": 1, "cards": [] });
+            own.get_mut()
+                .write_all(&answer(&given, held))
+                .await
+                .unwrap();
+            own.get_mut().shutdown().await.unwrap();
 
             let last = read_request(&mut shared).await;
             assert_eq!(last["operation"], READ);
@@ -201,11 +194,7 @@ mod tests {
         let last = state.request(root, &route, READ, read(), None).await;
 
         assert_eq!(first.unwrap().backend_id, "dure-local");
-        if can_verify {
-            assert_eq!(given.unwrap().result["cards"], json!([]));
-        } else {
-            assert_eq!(given.unwrap_err().code, "backend_transport_peer_untrusted");
-        }
+        assert_eq!(given.unwrap().result["cards"], json!([]));
         assert_eq!(last.unwrap().backend_id, "dure-local");
         tokio::time::timeout(Duration::from_secs(1), server)
             .await

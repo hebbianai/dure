@@ -211,16 +211,7 @@ pub(crate) struct Peer(pub(crate) ProcessDescriptor);
 /// the kernel gives a pidfd of it, it is read through that: then one that
 /// has ended is none, whichever process has its pid now.
 pub(crate) fn peer_of(stream: &UnixStream) -> Option<Peer> {
-    use std::os::fd::AsFd as _;
-    #[cfg(target_os = "linux")]
-    if let Ok(process) = dure_backend_client::peer::pidfd_peer(stream) {
-        return process.map(Peer);
-    }
-    let peer = hmux_local_platform::local_peer_identity::socket_peer_process;
-    let process = peer(stream.as_fd()).ok()?;
-    hmux_client::exact_local_process_generation(process)
-        .ok()
-        .map(Peer)
+    dure_backend_client::peer::request_process(stream).map(Peer)
 }
 
 /// Whether this build serves [`OPERATION`]: it advertises it once Dure's

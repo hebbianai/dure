@@ -179,7 +179,7 @@ pub async fn exchange_alone(
     let exchanged = async {
         let stream = reader.get_mut();
         program
-            .prove(stream, path)
+            .prove_request(stream, path)
             .ok_or_else(DureBackendTransportError::untrusted_peer)?;
         let written = stream.write_all(request).await;
         written.and(stream.flush().await).map_err(|_| {
