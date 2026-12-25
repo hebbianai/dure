@@ -1,15 +1,17 @@
 // Pure metadata model for the Work conversation list row hover card.
-// All facts come from data the frontend store already holds — hovering a row
-// never starts a backend request or opens a chat session.
+// All facts come from what it is given, which the frontend store already
+// holds: hovering a row opens no chat session. The one thing its hook may
+// ask a backend for is the names of a remote backend's logins, once for the
+// window (`useLoginLabel`, #3901).
 
 import { agentTargetBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { agentAccountLabel } from "@/lib/agents/agentLaunchCredential";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
 import { humanizeModelId } from "@/lib/agents/providerModels";
 import { t } from "@/lib/i18n";
 import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/ipc/dureAgentRuntime";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { cloudProvider } from "@/lib/work/cloudPlace";
-import { agentAccountLabel } from "@/lib/work/rowAccount";
 import { type Agent, PROVIDERS, type Project, type Provider } from "@/types";
 
 export type WorkRowHoverEnvironmentKind = "local" | "server" | "cloud";
@@ -101,7 +103,7 @@ export function resolveWorkRowHoverInfo({
 	>;
 	readonly observedPlace?: "cloud";
 	/** Names a login by its label where the agent runs (`loginLabel`).
-	 * Without it the card names no account but the provider's own. */
+	 * Without it the card names no account. */
 	readonly accountLabel?: (referenceId: string) => string;
 }): WorkRowHoverInfo {
 	const agent = row.agent?.app;

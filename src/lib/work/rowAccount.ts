@@ -4,7 +4,6 @@
 // waits or failed, it is signed out, or it is at its usage limit. Each fact
 // is one the agent's other rows and its account control already read, in
 // their words; none is derived again here.
-import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import {
 	type AgentRecoveryNote,
 	agentRecoveryNote,
@@ -14,20 +13,6 @@ import { credentialSwitcherLabel } from "@/lib/agents/credentialSwitcherLabel";
 import { t } from "@/lib/i18n";
 import type { DeferredCredentialSwitchIntentV1 } from "@/types";
 
-/** The label of the account an agent runs on: its login's, as `label`
- * names it; "Default" for its provider's own login; none for an agent that
- * recorded neither, since unknown is not the default. */
-export function agentAccountLabel(
-	agent: Parameters<typeof agentCredentialReferenceId>[0],
-	label: (referenceId: string) => string,
-): string | undefined {
-	const reference = agentCredentialReferenceId(agent);
-	if (reference !== undefined) return label(reference);
-	return agent.executionProfile?.kind === "provider_default"
-		? t("common.default")
-		: undefined;
-}
-
 export interface RowAccount {
 	/** The account's label; "→ Work" for the account a queued switch moves
 	 * the agent to, as its account control shows it. */
@@ -35,8 +20,9 @@ export interface RowAccount {
 	/** The whole of it in words, for a tooltip and a screen reader. */
 	readonly why: string;
 	/** Only the person can move it on: it is signed out, a limit nothing
-	 * continues stopped it, or its switch failed. A wait or a switch that
-	 * goes on by itself needs no one, and its row stays quiet. */
+	 * continues stopped it, or its switch failed or could not be confirmed.
+	 * A wait or a switch that goes on by itself needs no one, and its row
+	 * stays quiet. */
 	readonly acts: boolean;
 }
 
@@ -75,6 +61,7 @@ export function rowAccount({
 	label,
 	recoveryText,
 }: RowAccountFacts): RowAccount | undefined {
+	const signedOut = state === "signedOut" || signInExit === true;
 	if (queuedSwitch) {
 		const target = queuedSwitch.targetCredentialId;
 		const said = credentialSwitcherLabel({
@@ -87,10 +74,19 @@ export function rowAccount({
 		const text = said.account ?? current ?? said.status;
 		return text === undefined
 			? undefined
-			: { text, why: said.description, acts: said.state === "error" };
+			: {
+					text,
+					why: said.description,
+					// A switch the backend still drives finishes by itself; one
+					// that failed, or that nothing could confirm, does not.
+					acts:
+						signedOut ||
+						said.state === "error" ||
+						said.state === "unconfirmed",
+				};
 	}
 	if (current === undefined) return undefined;
-	if (state === "signedOut" || signInExit) {
+	if (signedOut) {
 		return {
 			text: current,
 			why: `${current} · ${t("agents.status.signedOut")}`,

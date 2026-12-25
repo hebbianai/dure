@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { AgentRecoveryNote } from "@/lib/agents/agentRowModel";
 import { t } from "@/lib/i18n";
-import { agentAccountLabel, rowAccount } from "@/lib/work/rowAccount";
+import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
+import { rowAccount } from "@/lib/work/rowAccount";
 
 const RESET = 1_800_000_000_000;
 const LABELS: Record<string, string> = { "acc-work": "Work", "acc-spare": "Spare" };
@@ -24,21 +25,6 @@ const named = (facts: Partial<Parameters<typeof rowAccount>[0]>) =>
 		recoveryText,
 		...facts,
 	});
-
-describe("agentAccountLabel", () => {
-	const label = (id: string) => LABELS[id] ?? id;
-
-	it("names the login an agent runs on by its label, and its provider's own as Default", () => {
-		expect(agentAccountLabel({ credentialId: "acc-work" }, label)).toBe("Work");
-		expect(
-			agentAccountLabel({ executionProfile: { kind: "provider_default" } }, label),
-		).toBe(t("common.default"));
-	});
-
-	it("names none for an agent that recorded neither: unknown is not the default", () => {
-		expect(agentAccountLabel({}, label)).toBeUndefined();
-	});
-});
 
 describe("rowAccount (#3901)", () => {
 	it("names no account by default, whatever the agent does", () => {
@@ -103,6 +89,48 @@ describe("rowAccount (#3901)", () => {
 			acts: true,
 		});
 		expect(failed?.why).not.toBe(t("agents.account.switchAfterTurn", { name: "Spare" }));
+	});
+
+	it("keeps a switch its backend still drives quiet, and one nothing could confirm in the accent", () => {
+		const underWay = "account_switch_under_way: The switch is still under way.";
+		expect(
+			named({ state: "working", queuedSwitch: { targetCredentialId: "acc-spare", lastError: underWay } }),
+		).toEqual({
+			text: t("agents.account.switchTarget", { name: "Spare" }),
+			why: credentialSwitchFailureDescription(underWay),
+			acts: false,
+		});
+		const unconfirmed = "account_switch_unconfirmed: Check the account it runs on before choosing again.";
+		expect(
+			named({ state: "working", queuedSwitch: { targetCredentialId: "acc-spare", lastError: unconfirmed } }),
+		).toEqual({
+			text: t("agents.account.switchTarget", { name: "Spare" }),
+			why: credentialSwitchFailureDescription(unconfirmed),
+			acts: true,
+		});
+	});
+
+	it("says a switch failed in the account's place for an agent whose login is unknown", () => {
+		expect(
+			named({
+				current: undefined,
+				queuedSwitch: { targetCredentialId: "acc-spare", lastError: "no such login" },
+			}),
+		).toEqual({
+			text: t("agents.account.switchFailed"),
+			why: t("agents.account.scheduleSwitchFailed", { error: "no such login" }),
+			acts: true,
+		});
+	});
+
+	it("shows a signed-out agent's queued switch in the accent: the person is still needed", () => {
+		expect(
+			named({ state: "signedOut", queuedSwitch: { targetCredentialId: "acc-spare" } }),
+		).toEqual({
+			text: t("agents.account.switchTarget", { name: "Spare" }),
+			why: t("agents.account.switchAfterTurn", { name: "Spare" }),
+			acts: true,
+		});
 	});
 
 	it("names its own account while recovery moves it to another", () => {

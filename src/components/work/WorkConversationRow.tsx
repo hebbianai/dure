@@ -13,7 +13,7 @@ import { WorkRowHoverCard } from "@/components/work/WorkRowHoverCard";
 import { WorkRowMenu } from "@/components/work/WorkRowMenu";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
-import { exitedOnItsOwn } from "@/lib/agents/needsPerson";
+import { exitedOnItsOwn, type NeedsPerson } from "@/lib/agents/needsPerson";
 import { t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { saidUnreachable } from "@/lib/platform/backendStatus";
@@ -62,6 +62,7 @@ const AWAY_WORDS = {
 function useAgentWords(
 	row: WorkRow,
 	markedUnread: boolean,
+	need: NeedsPerson | undefined,
 ): { words?: string; state?: string; ended?: true } {
 	const messageWaits = row.direct !== undefined && readerMessageWaits(row.direct);
 	const wordsWait =
@@ -69,7 +70,6 @@ function useAgentWords(
 	const unreachable = useBackendCompatibilityStore(
 		saidUnreachable(row.agent?.profile),
 	);
-	const needs = useNeedsPerson();
 	const now = rowAgentNow(
 		useAppAgentNow(
 			row.agent?.id,
@@ -80,8 +80,7 @@ function useAgentWords(
 			messageWaits,
 			wordsWait,
 			unreachable,
-			exitedAlone:
-				row.agent !== undefined && exitedOnItsOwn(needs.get(row.agent.id)),
+			exitedAlone: row.agent !== undefined && exitedOnItsOwn(need),
 		},
 	);
 	const time = useWorkedFor(
@@ -144,8 +143,10 @@ export function WorkConversationRow({
 	const session = useAgentAttention((state) =>
 		row.agent ? state.displayStates[row.agent.id] : undefined,
 	);
-	const account = useWorkRowAccount(row, session);
-	const said = useAgentWords(row, markedUnread);
+	// Why its agent needs the person, if it does: read once for the row.
+	const need = useNeedsPerson().get(row.agent?.id ?? "");
+	const account = useWorkRowAccount(row, session, need?.signIn === true);
+	const said = useAgentWords(row, markedUnread, need);
 	const failedStart = useFailedStart(row);
 	const folderWaits = useStartWaits(row);
 	const retrying = useFailedStarts((state) => state.busy.has(row.key));

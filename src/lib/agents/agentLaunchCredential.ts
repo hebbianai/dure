@@ -59,6 +59,20 @@ export function agentCredentialReferenceId(
 	);
 }
 
+/** The label of the account an agent runs on: its login's, as `label`
+ * names it; "Default" for its provider's own login; none for an agent that
+ * recorded neither, since unknown is not the default. */
+export function agentAccountLabel(
+	agent: Parameters<typeof agentCredentialReferenceId>[0],
+	label: (referenceId: string) => string,
+): string | undefined {
+	const reference = agentCredentialReferenceId(agent);
+	if (reference !== undefined) return label(reference);
+	return agent.executionProfile?.kind === "provider_default"
+		? t("common.default")
+		: undefined;
+}
+
 /** The queued account switch an Agent's account control draws, if any. A
  * launch-settings change that keeps the current account is not an account
  * switch. */
