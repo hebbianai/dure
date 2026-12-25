@@ -88,18 +88,20 @@ impl SqliteDomainStore {
         begin_immediate(&mut connection, "admit_schedule_occurrence").await?;
         let result = async {
             if let Some(existing) = occurrence_on(&mut connection, idempotency_key).await? {
+                // A minute is admitted once, whatever its schedule was saved
+                // as since. A run asked for by hand names the revision it
+                // was asked of.
+                let by_hand = trigger == ScheduleTriggerV1::Manual;
                 if existing.0.schedule_id != *schedule_id
                     || existing.0.trigger != trigger
-                    || existing.0.schedule_revision != schedule_revision
+                    || (by_hand && existing.0.schedule_revision != schedule_revision)
                 {
                     return Err(DomainStoreErrorV1::IdempotencyConflict {
                         reason: "schedule occurrence identity changed".into(),
                     });
                 }
                 return Ok(
-                    if trigger == ScheduleTriggerV1::Manual
-                        || existing.0.launch_state == ScheduleLaunchStateV1::Pending
-                    {
+                    if by_hand || existing.0.launch_state == ScheduleLaunchStateV1::Pending {
                         Some(existing)
                     } else {
                         None

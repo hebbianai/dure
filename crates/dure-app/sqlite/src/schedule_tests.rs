@@ -386,6 +386,46 @@ async fn occurrence_claim_survives_reopen_and_converges_on_one_terminal_receipt(
     );
 }
 
+/// A minute is admitted once, whatever its schedule was saved as since: the
+/// next claim of that minute answers the occurrence as it was while it is
+/// pending, and none once it is over.
+#[tokio::test]
+async fn a_minute_is_claimed_as_it_was_after_its_schedule_is_saved_again() {
+    let temp = TempDir::new().unwrap();
+    let store = SqliteDomainStore::open(temp.path().join("state.sqlite"))
+        .await
+        .unwrap();
+    let schedule = store
+        .put_schedule(&put_request(), 1_700_000_000_000)
+        .await
+        .unwrap();
+    let scheduled_for_ms = 1_700_000_040_000;
+    let key = "schedule:morning-triage:1700000040000";
+    let claim = async |revision: u64, at_ms: i64| {
+        let id = &schedule.schedule_id;
+        let claimed = store.claim_schedule_occurrence(id, revision, scheduled_for_ms, key, at_ms);
+        claimed.await.unwrap()
+    };
+    let first = claim(schedule.revision, scheduled_for_ms).await;
+    assert!(first.is_some());
+    let mut renamed = put_request();
+    renamed.expected_revision = schedule.revision;
+    renamed.idempotency_key = "schedule-put-renamed".into();
+    renamed.name = "Renamed".into();
+    let saved = store
+        .put_schedule(&renamed, scheduled_for_ms + 1)
+        .await
+        .unwrap();
+    assert_eq!(saved.revision, schedule.revision + 1);
+
+    assert_eq!(claim(saved.revision, scheduled_for_ms + 2).await, first);
+    store
+        .finish_schedule_launch(key, Some("spawn-operation-1"), None, scheduled_for_ms + 3)
+        .await
+        .unwrap();
+    assert_eq!(claim(saved.revision, scheduled_for_ms + 4).await, None);
+}
+
 #[tokio::test]
 async fn deleted_schedule_cannot_admit_a_new_occurrence() {
     let temp = TempDir::new().unwrap();
