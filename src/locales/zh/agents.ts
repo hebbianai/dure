@@ -818,7 +818,7 @@ export const agents: Record<string, string> = {
 	"agents.restart.refused": "{name} 未重启，仍在运行。",
 	"agents.restart.startFailed": "{name} 已停止，但未能重新启动。",
 	"agents.restart.openToResume": "打开它即可恢复。",
-	"agents.restart.stoppedLine": "{agent} 正在等待重启：更新在“{name}”处停止。其他代理照常继续运行。",
+	"agents.restart.stoppedLine": "{agent} 正在等待重启：更新在“{name}”处停止。打开“更新代理”，重新启动它或跳过它继续。",
 	"agents.restart.cannot": "Dure 无法重启 {name}。",
 	"agents.restart.usageLimit": "已达到使用上限。下一回合结束后重启。",
 	"agents.restart.noConversation": "它还没有消息，因此没有可重启的内容。",

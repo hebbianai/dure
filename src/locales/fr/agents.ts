@@ -818,7 +818,7 @@ export const agents: Record<string, string> = {
 	"agents.restart.refused": "{name} n’a pas été redémarré et continue de s’exécuter.",
 	"agents.restart.startFailed": "{name} s’est arrêté, mais n’a pas redémarré.",
 	"agents.restart.openToResume": "Ouvrez-le pour le reprendre.",
-	"agents.restart.stoppedLine": "{agent} attend de redémarrer : la mise à jour s’est arrêtée à « {name} ». Les autres agents continuent comme avant.",
+	"agents.restart.stoppedLine": "{agent} attend de redémarrer : la mise à jour s’est arrêtée à « {name} ». Ouvrez « Mettre à jour les agents » pour le redémarrer ou continuer sans lui.",
 	"agents.restart.cannot": "Dure ne peut pas redémarrer {name}.",
 	"agents.restart.usageLimit": "A atteint sa limite d’utilisation. Redémarre après son prochain tour.",
 	"agents.restart.noConversation": "Il n’a pas encore de message, il n’y a donc rien à redémarrer.",

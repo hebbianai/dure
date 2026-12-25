@@ -818,7 +818,7 @@ export const agents: Record<string, string> = {
 	"agents.restart.refused": "{name} 에이전트를 다시 시작하지 않았고, 계속 실행 중입니다.",
 	"agents.restart.startFailed": "{name} 에이전트가 멈췄지만 다시 시작하지 못했습니다.",
 	"agents.restart.openToResume": "에이전트를 열어 재개하세요.",
-	"agents.restart.stoppedLine": "{agent} 에이전트는 다시 시작을 기다립니다. “{name}” 에이전트에서 업데이트가 멈췄습니다. 다른 에이전트는 지금처럼 계속 실행됩니다.",
+	"agents.restart.stoppedLine": "{agent} 에이전트는 다시 시작을 기다립니다. “{name}” 에이전트에서 업데이트가 멈췄습니다. “에이전트 업데이트”를 열어 그 에이전트를 다시 시작하거나 그 에이전트 없이 계속하세요.",
 	"agents.restart.cannot": "Dure가 {name} 에이전트를 다시 시작할 수 없습니다.",
 	"agents.restart.usageLimit": "사용 한도에 도달했습니다. 다음 턴이 끝나면 다시 시작합니다.",
 	"agents.restart.noConversation": "아직 메시지가 없어 다시 시작할 것이 없습니다.",
