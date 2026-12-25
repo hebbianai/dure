@@ -330,6 +330,9 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
         })
 }
 
+/// A schedule that sends its prompt to an agent that exists.
+const AGENT_TARGETS: &str = "schedule.agent_target_v1";
+
 /// Capabilities whose newer forms the app asks for wherever the backend
 /// declares one, the newest first. A backend that predates a newer form
 /// answers an older one, which the app still reads: a conversation read
@@ -350,6 +353,18 @@ const NEWER_FORMS: &[(&str, &str)] = &[
     ("agent_conversation.read_queue", "agent_conversation.read.v10"),
     ("agent_conversation.read_queue", "agent_conversation.read.v9"),
     ("agent_conversation.read_queue", "agent_conversation.read.v8"),
+    // A backend that sends a schedule's prompt to an agent that exists is
+    // asked for such schedules and their runs with every schedule request,
+    // whatever else its body asks for (#3508): the app reads both kinds. One
+    // that predates them answers the schedules that start agents.
+    ("schedule.list", AGENT_TARGETS),
+    ("schedule.put", AGENT_TARGETS),
+    ("schedule.run_once", AGENT_TARGETS),
+    ("schedule.occurrences", AGENT_TARGETS),
+    ("schedule.inspect", AGENT_TARGETS),
+    ("schedule.runtime_observation_v1", AGENT_TARGETS),
+    ("schedule.interaction_preference_v1", AGENT_TARGETS),
+    ("schedule.worktree_project_root_v1", AGENT_TARGETS),
 ];
 
 /// The form of `capability` to ask a backend that declares `declared`.
@@ -443,6 +458,54 @@ mod tests {
             super::declared_form("agent_conversation.inspect_input", &newer),
             "agent_conversation.inspect_input"
         );
+    }
+
+    /// A backend that sends a schedule's prompt to an agent that exists is
+    /// asked for such schedules with every schedule request a window sends,
+    /// whatever its body asks for; an older one is asked as before.
+    #[test]
+    fn a_schedule_request_asks_for_agent_targets_where_the_backend_has_them() {
+        let newer = [super::AGENT_TARGETS.to_owned()];
+        let bodies = [
+            serde_json::json!({}),
+            serde_json::json!({"includeRuntime": true}),
+            serde_json::json!({"runTemplate": {"interactionPreference": "native_cli"}}),
+            serde_json::json!({"runTemplate": {"worktree": {"kind": "project_root"}}}),
+        ];
+        let schedule_operations: Vec<&String> = super::OPERATIONS
+            .screens
+            .keys()
+            .filter(|name| name.starts_with("schedule."))
+            .collect();
+        assert_eq!(schedule_operations.len(), 5);
+        for operation in schedule_operations {
+            for body in &bodies {
+                let capability = super::operation_body_capability(operation, body)
+                    .unwrap_or_else(|| panic!("{operation} has a capability"));
+                assert_eq!(
+                    super::declared_form(capability, &newer),
+                    super::AGENT_TARGETS,
+                    "{operation} {body}"
+                );
+                assert_eq!(super::declared_form(capability, &[]), capability);
+            }
+        }
+        // Every capability a schedule request can be sent under has that
+        // form, so one added later is not sent without it.
+        let of_schedules = |variant: &&super::BodyCapability| {
+            variant
+                .operations
+                .iter()
+                .any(|name| name.starts_with("schedule."))
+        };
+        for variant in super::BODY_CAPABILITIES.iter().filter(of_schedules) {
+            assert_eq!(
+                super::declared_form(variant.capability, &newer),
+                super::AGENT_TARGETS,
+                "{}",
+                variant.capability
+            );
+        }
     }
 
     /// A QA page's operation is refused in a release, as any other name is.

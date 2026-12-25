@@ -10,6 +10,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AutomationsPane } from "@/components/automations/AutomationsPane";
 import { setLang } from "@/lib/i18n";
 import { useStore } from "@/store";
+import { agentFixture } from "@/test/agentFixtures";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -166,7 +167,7 @@ it("offers no way to make an automation on a backend without a graph", async () 
 	render(<AutomationsPane />);
 	await screen.findByText("No automations yet");
 	expect(screen.getByRole("status").textContent).toContain(
-		"Schedules start an agent at set times. Ask an agent to make one, or run dure schedule create.",
+		"Schedules start an agent at set times, or send a prompt to an agent you already have. Ask an agent to make one, or run dure schedule create.",
 	);
 	expect(screen.queryByRole("button", { name: "New automation" })).toBeNull();
 });
@@ -221,4 +222,78 @@ it("says a stored graph goes in the next version and still opens it", async () =
 	expect(row.hasAttribute("disabled")).toBe(false);
 	fireEvent.click(row);
 	await screen.findByRole("dialog", { name: "Graph nightly" });
+});
+
+it("says which agent a schedule sends its prompt to, and that the agent's end paused it (#3508)", async () => {
+	const sends = (name: string, enabled: boolean, agentId: string) => ({
+		schemaVersion: 1,
+		scheduleId: name,
+		revision: 1,
+		name,
+		enabled,
+		expression: "0 * * * *",
+		timezone: "UTC",
+		createdAtMs: 1,
+		updatedAtMs: 1,
+		agentPrompt: { agentId, prompt: "How is it going?" },
+	});
+	invoke.mockImplementation(async (_command, args) => {
+		let result: Record<string, unknown>;
+		if (args?.operation === "schedule.list")
+			result = {
+				schedules: [
+					sends("Check-in", true, "agent-1"),
+					sends("Old check-in", false, "agent-gone"),
+				],
+				complete: true,
+			};
+		else if (args?.operation === "schedule.occurrences")
+			result = {
+				occurrences: [
+					{
+						schemaVersion: 2,
+						scheduleId: args.body.scheduleId,
+						scheduleRevision: 1,
+						trigger: { kind: "scheduled", scheduledForMs: 1 },
+						idempotencyKey: "run-1",
+						launchState: "failed",
+						errorCode: "schedule_agent_ended",
+						agentId: "agent-gone",
+						createdAtMs: 2,
+						updatedAtMs: 2,
+					},
+				],
+			};
+		else
+			throw {
+				code: "orchestration_method_unsupported",
+				message: "orchestration_method_unsupported",
+			};
+		return {
+			schemaVersion: 1,
+			backendId: local.backend.id,
+			backendGeneration: local.backend.generation,
+			routeAuthority: local,
+			result: { schemaVersion: 1, ...result },
+		};
+	});
+	const agents = useStore.getState().agents;
+	useStore.setState({
+		agents: [agentFixture({ id: "agent-1", displayName: "Release lead" })],
+	});
+	vi.spyOn(console, "error").mockImplementation(() => undefined);
+	try {
+		render(<AutomationsPane />);
+		const row = await screen.findByRole("button", { name: /^Check-in/ });
+		expect(row.textContent).toContain("Scheduled · Sends to Release lead");
+		// This app has no agent with that ID any more: the row keeps the ID.
+		const paused = screen.getByRole("button", { name: /^Old check-in/ });
+		await waitFor(() =>
+			expect(paused.textContent).toContain(
+				"Paused: agent-gone was ended or removed",
+			),
+		);
+	} finally {
+		useStore.setState({ agents });
+	}
 });

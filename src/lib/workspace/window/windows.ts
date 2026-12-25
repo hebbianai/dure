@@ -49,6 +49,7 @@ import { executeAgentSessionWindowCommand } from "@/lib/workspace/window/agentSe
 import {
 	type CreatedSecondaryWindow,
 	lookupSecondaryWindow,
+	pollForWindow,
 	revealSecondaryWindow,
 	SecondaryWindowOperationTimeout,
 	waitForSecondaryWindowCreation,
@@ -269,7 +270,8 @@ const uncertainSessionWindows = new Map<
 	string,
 	{ window: CreatedSecondaryWindow; expiresAt: number }
 >();
-const UNCERTAIN_SESSION_WINDOW_TTL_MS = 10_000;
+/** How long a window whose creation was given up on can still appear. */
+const LATE_WINDOW_MS = 10_000;
 
 /** Return native and WebView focus to the originating surface before exit. */
 export async function restoreWindowAfterSecondaryClose(windowLabel = "main") {
@@ -473,7 +475,7 @@ export async function openAgentSessionWindow(
 			if (error instanceof SecondaryWindowOperationTimeout) {
 				uncertainSessionWindows.set(label, {
 					window: w,
-					expiresAt: Date.now() + UNCERTAIN_SESSION_WINDOW_TTL_MS,
+					expiresAt: Date.now() + LATE_WINDOW_MS,
 				});
 			}
 			throw error;
@@ -503,6 +505,20 @@ export async function openPopoutWindow(desktopId: string, title?: string) {
     },
     failureLog: "Failed to open the popout window:",
   });
+}
+
+/** Closes the window of a popout Space once it is there. A failed move looks
+ *  for it for ten seconds: a lookup can fail or take seconds on a busy machine,
+ *  and a window whose creation was given up on can still appear. */
+export async function closePopoutWindow(desktopId: string) {
+  const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+  const label = popoutWindowLabel(desktopId);
+  const opened = await pollForWindow(
+    () => WebviewWindow.getByLabel(label).catch(() => null),
+    LATE_WINDOW_MS,
+    500,
+  );
+  await opened?.close();
 }
 
 /** 소스 제어 별도 창 — 사이드바 패널의 미러(단일 창, 이미 있으면 포커스).

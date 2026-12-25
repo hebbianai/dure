@@ -1062,13 +1062,13 @@ fn failure(code: &'static str) -> ExtensionFailureCodeV1 {
     ExtensionFailureCodeV1::new(code).expect("static provider failure code is valid")
 }
 
-/// Version interval with exact cross-project lookup and no automatic background attach.
-/// The execution adapter probes this before stopping the source.
-pub fn native_provider_project_move_version_range(
+/// The first version with exact cross-project lookup, and the first whose
+/// --resume opens a background session that still runs, which stopping the
+/// terminal doesn't stop. The execution adapter probes the version before
+/// stopping the source, and from the second one looks for such a session.
+pub fn native_provider_project_move_versions(
     provider_id: &ProviderIdV1,
 ) -> Option<([u64; 3], [u64; 3])> {
-    // Starting at 2.1.285 --resume can attach an independently owned background
-    // worker. Hmux stopping the attached terminal cannot prove that worker stopped.
     (provider_id.as_str() == "claude").then_some(([2, 1, 223], [2, 1, 285]))
 }
 

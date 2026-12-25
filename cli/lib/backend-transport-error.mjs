@@ -4,6 +4,7 @@
 
 import { normalizeBackgroundWork } from "./background-work-summary.mjs";
 import { accountFolderSentence } from "./contracts/account-preparation-check.mjs";
+import { moveBackgroundDetails } from "./contracts/move-background-details.mjs";
 import { sharingRefusalSentence } from "./contracts/conversation-sharing-refusal.mjs";
 
 const MAX_TOKEN_LENGTH = 128;
@@ -174,6 +175,8 @@ export function remoteRefusalDetails(profile, error) {
     ...(validTransportToken(reasonCheck) ? { reasonCheck } : {}),
     // The check a change the backend already admitted waits on (#2662).
     ...(validTransportToken(pendingCheck) ? { pendingCheck } : {}),
+    // What a refused project move names for `claude stop` (#3893).
+    ...moveBackgroundDetails(error.details),
     ...(provider ? { providerCode: provider.providerCode } : {}),
     ...integrationRefusalDetails(error.details),
     ...environmentRecipeRefusalDetails(error.details),

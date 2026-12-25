@@ -3961,15 +3961,32 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 .await?;
             }
             94 => {
-                // What started each Agent last (#3249).
+                // A kept transition names the login its reason is about,
+                // when that isn't the Agent's own (#2662). As at 93, the
+                // table keeps its shape and the version tells an older host,
+                // which would reject such a record on load, to refuse this
+                // store instead.
                 migrate_schema(
                     pool,
                     &mut backup,
                     metadata.migration,
                     94,
                     95,
-                    &[crate::agent_last_starts::CREATE_LAST_STARTS],
+                    &[],
                     "migrate_v94_to_v95",
+                )
+                .await?;
+            }
+            95 => {
+                // What started each Agent last (#3249).
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    95,
+                    96,
+                    &[crate::agent_last_starts::CREATE_LAST_STARTS],
+                    "migrate_v95_to_v96",
                 )
                 .await?;
             }

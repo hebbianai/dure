@@ -151,14 +151,14 @@ async fn a_finished_removal_deletes_the_agents_row_and_takes_none_after() {
 
 /// A store from before gains the table, and none of its Agents a row.
 #[tokio::test]
-async fn schema_ninety_four_gains_the_last_starts() {
+async fn schema_ninety_five_gains_the_last_starts() {
     let root = TempDir::new().unwrap();
     let path = root.path().join("store.sqlite");
     let store = store(&root).await;
     for statement in [
         "DROP TABLE agent_last_starts",
-        "UPDATE store_metadata SET schema_version = 94, min_reader_version = 94, \
-        min_writer_version = 94",
+        "UPDATE store_metadata SET schema_version = 95, min_reader_version = 95, \
+        min_writer_version = 95",
     ] {
         sqlx::query(statement).execute(&store.pool).await.unwrap();
     }

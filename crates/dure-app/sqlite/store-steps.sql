@@ -2428,6 +2428,8 @@ CREATE TABLE IF NOT EXISTS agent_start_names (
 -- step 93 -> 94 (oldest reader 53, oldest writer 53)
 
 -- step 94 -> 95 (oldest reader 53, oldest writer 53)
+
+-- step 95 -> 96 (oldest reader 53, oldest writer 53)
 CREATE TABLE IF NOT EXISTS agent_last_starts (
     agent_id TEXT PRIMARY KEY NOT NULL,
     runtime_ref TEXT NOT NULL,
