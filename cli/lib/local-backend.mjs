@@ -67,6 +67,8 @@ import {
 } from "./local-backend-profile.mjs";
 import { readOwnerFile } from "./owner-file-read.mjs";
 import {
+  ALREADY_RUNNING,
+  GENERATION_RUNNING_STATUS,
   SERVICE_ANSWER_MS,
   SERVICE_POLL_MS,
   startedProcess,
@@ -79,6 +81,7 @@ import {
   descriptorRecordsInstallation,
   descriptorRecordsPayload,
   ensureLocalBackendReplacementIntent,
+  generationState,
   replacementIntentForDescriptor,
 } from "./local-backend-replacement.mjs";
 import { predatesWaitReport, RELEASE_AND_WAIT } from "./backend-release.mjs";
@@ -621,7 +624,7 @@ export function resolveHmuxToolchainIdentity(environment) {
   };
 }
 
-async function pingObservation(descriptor) {
+async function pingObservation(descriptor, deadlineMs = SERVICE_ANSWER_MS) {
   try {
     const response = await performBackendProfileRequest(
       profileForDescriptor(descriptor, []),
@@ -629,7 +632,7 @@ async function pingObservation(descriptor) {
         body: { schemaVersion: 1 },
         operation: "backend.ping",
       },
-      { deadlineMs: SERVICE_ANSWER_MS },
+      { deadlineMs },
     );
     return response.backend;
   } catch {
@@ -781,13 +784,21 @@ function waitForCurrentService(
 
 // An owner that does not answer restarts from the installation it records, at
 // its generation, whichever bundle this CLI comes from: many releases share a
-// build, so this CLI's own may be older than the owner's (#1724). The control
-// plane refuses a generation whose process still holds its lock, so an owner
-// that is only slow is joined once it answers, never replaced.
+// build, so this CLI's own may be older than the owner's (#1724). An owner
+// whose process holds its generation's lock is only slow: a busy computer's
+// backend refuses connections while its queue is full (#3957). It is joined
+// once it answers, never replaced, and nothing is started beside it. The
+// control plane checks the lock again, for a start that this probe missed.
 async function restartRecordedService(descriptor, root, options) {
   const { claudeRuntime, controlPlaneIdentity, environment } = options;
   const recorded = observeRecordedInstallation(descriptor, environment);
-  const started = startService({
+  const runs = generationState({
+    executable: controlPlaneIdentity.executablePath,
+    root,
+    generation: descriptor.generation,
+    environment,
+  }) === "running";
+  const started = runs ? ALREADY_RUNNING : startService({
     activationSourceGeneration: descriptor.activationSourceGeneration,
     claudeRuntime: claudeRuntimeForControlPlane({
       controlPlaneIdentity: recorded.controlPlaneIdentity,
@@ -802,11 +813,11 @@ async function restartRecordedService(descriptor, root, options) {
     launchReason: "restart_unreachable",
     root,
   });
-  const restarted = await untilServiceReady(started, async () => {
+  const restarted = await untilServiceReady(started, async (remainingMs) => {
     const current = readDescriptor(root);
-    if (current?.generation !== descriptor.generation || !(await pingObservation(current))) {
-      return null;
-    }
+    if (current?.generation !== descriptor.generation) return null;
+    // A slow owner that accepted a request gets the time that is left for it.
+    if (!(await pingObservation(current, runs ? remainingMs : undefined))) return null;
     try {
       return await joinCompatibleService(current, root, environment);
     } catch (error) {
@@ -816,7 +827,12 @@ async function restartRecordedService(descriptor, root, options) {
       return null;
     }
   });
-  if (!restarted) fail("recovering");
+  if (!restarted) {
+    fail("recovering", {
+      ownerRunning: (runs || started.exitStatus() === GENERATION_RUNNING_STATUS) &&
+        readDescriptor(root)?.generation === descriptor.generation,
+    });
+  }
   return restarted;
 }
 
