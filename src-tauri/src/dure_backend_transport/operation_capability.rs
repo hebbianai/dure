@@ -490,6 +490,22 @@ mod tests {
                 assert_eq!(super::declared_form(capability, &[]), capability);
             }
         }
+        // Every capability a schedule request can be sent under has that
+        // form, so one added later is not sent without it.
+        let of_schedules = |variant: &&super::BodyCapability| {
+            variant
+                .operations
+                .iter()
+                .any(|name| name.starts_with("schedule."))
+        };
+        for variant in super::BODY_CAPABILITIES.iter().filter(of_schedules) {
+            assert_eq!(
+                super::declared_form(variant.capability, &newer),
+                super::AGENT_TARGETS,
+                "{}",
+                variant.capability
+            );
+        }
     }
 
     /// A QA page's operation is refused in a release, as any other name is.

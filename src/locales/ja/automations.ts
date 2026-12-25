@@ -221,7 +221,7 @@ export const automations: Record<string, string> = {
 	"automations.agentPrompt.flowScope":
 		"既存のエージェントに、予定時刻ごとに指示を 1 件送ります。ステップを選んで設定してください。",
 	"automations.agentPrompt.runtimeHelp":
-		"予定時刻に実行環境が起動している必要があります。一時停止すると次回以降は送信されず、待機中の指示も送信されません。",
+		"予定時刻に実行環境が起動している必要があります。一時停止すると次回以降は送信されず、待機中の予定された指示も送信されません。",
 	"automations.agentPrompt.result": "エージェントの会話",
 	"automations.agentPrompt.resultHelp":
 		"エージェントは自身の会話で応答し、ここには保存されません。各指示が送信されたかどうかは実行履歴で確認できます。",

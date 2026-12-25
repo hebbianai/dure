@@ -70,10 +70,12 @@ export function AutomationEditor({
 	const [draft, setDraft] = useState(() => scheduleDraft(schedule));
 	const [step, setStep] = useState<AutomationStep>("trigger");
 	const [tab, setTab] = useState<"flow" | "runs">(pro ? "flow" : "runs");
+	// Only the agents a schedule starts start in a project.
+	const startsAgents = schedule.runTemplate !== undefined;
 	const [projects, setProjects] = useState<ScheduleProject[]>([]);
 	const [projectError, setProjectError] = useState<string>();
 	const [projectsLimited, setProjectsLimited] = useState(false);
-	const [projectsLoading, setProjectsLoading] = useState(true);
+	const [projectsLoading, setProjectsLoading] = useState(startsAgents);
 	const [testRunKey, setTestRunKey] = useState<string>();
 	const [confirmClose, setConfirmClose] = useState(false);
 	const action = useAutomationAction();
@@ -95,6 +97,7 @@ export function AutomationEditor({
 	const locked = action.busy || action.retryable;
 	const valid = isScheduleDraftValid(draft);
 	useEffect(() => {
+		if (!startsAgents) return;
 		let current = true;
 		void client
 			.projects(authority)
@@ -112,7 +115,7 @@ export function AutomationEditor({
 		return () => {
 			current = false;
 		};
-	}, [client, authority]);
+	}, [client, authority, startsAgents]);
 
 	function persist(nextDraft = draft) {
 		const intent: SchedulePutIntent = {

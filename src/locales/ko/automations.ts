@@ -220,7 +220,7 @@ export const automations: Record<string, string> = {
 	"automations.agentPrompt.flowScope":
 		"이미 있는 에이전트에게 예약 시각마다 작업 지시 하나를 보냅니다. 단계를 눌러 설정하세요.",
 	"automations.agentPrompt.runtimeHelp":
-		"예약 시간에 선택한 실행 환경이 켜져 있어야 합니다. 일시정지하면 이후 작업 지시를 보내지 않으며, 아직 기다리는 작업 지시도 보내지 않습니다.",
+		"예약 시간에 선택한 실행 환경이 켜져 있어야 합니다. 일시정지하면 이후 작업 지시를 보내지 않으며, 아직 기다리는 예약된 작업 지시도 보내지 않습니다.",
 	"automations.agentPrompt.result": "에이전트의 대화",
 	"automations.agentPrompt.resultHelp":
 		"에이전트는 자신의 대화에서 답하며, 여기에는 저장되지 않습니다. 실행 기록에서 각 작업 지시가 전달되었는지 볼 수 있습니다.",

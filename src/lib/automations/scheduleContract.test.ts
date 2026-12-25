@@ -387,6 +387,39 @@ describe("a schedule that sends its prompt to an agent that exists (#3508)", () 
 			expect(said(chat(conversation))).toBe(
 				text(`automations.agentPrompt.waits.${reason}`),
 			);
+		// An agent in a terminal, as its session stands.
+		const terminal = (patch: object) => ({
+			...waits,
+			runtime: {
+				state: "observed",
+				observedAtMs: 3,
+				session: {
+					sessionId: "s1",
+					workspaceId: "w1",
+					providerId: "claude",
+					runnerPrincipal: "p1",
+					runnerInstance: "r1",
+					channelEpoch: "1",
+					hostInstanceId: "h1",
+					terminalEpoch: "t1",
+				},
+				lifecycle: "running",
+				activity: "waiting",
+				attention: "none",
+				...patch,
+			},
+		});
+		for (const [patch, reason] of [
+			[{ activity: "working" }, "working"],
+			[{ attention: "input_required" }, "question"],
+			[{ attention: "approval_required" }, "approval"],
+			[{ attention: "error" }, "stopped"],
+			[{ lifecycle: "starting" }, "starting"],
+			[{ lifecycle: "exited" }, "sessionEnded"],
+		] as const)
+			expect(said(terminal(patch))).toBe(
+				text(`automations.agentPrompt.waits.${reason}`),
+			);
 		const asleep = { state: "unavailable", observedAtMs: 3, errorCode: "schedule_runtime_sleeping" };
 		expect(said({ ...waits, runtime: asleep })).toBe(
 			text("automations.agentPrompt.waits.asleep"),
@@ -414,6 +447,16 @@ describe("a schedule that sends its prompt to an agent that exists (#3508)", () 
 		expect(saysWhyNotStarted(notSent("schedule_prompt_new"))).toBe(false);
 		// A run's reasons are not a prompt's, nor a prompt's a run's.
 		expect(saysWhyNotStarted(notSent("agent_spawn_folder_not_trusted"))).toBe(false);
+		expect(
+			saysWhyNotStarted(
+				parseOccurrence({
+					...occurrence,
+					launchState: "failed",
+					operationId: undefined,
+					errorCode: "schedule_prompt_merged",
+				}),
+			),
+		).toBe(false);
 	});
 
 	it("says in place of a report where the answer is, or what the prompt waits for", () => {

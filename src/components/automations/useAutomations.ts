@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
-import { scheduleErrorMessage } from "@/lib/automations/scheduleContract";
+import {
+	AGENT_ENDED,
+	AGENT_NOT_FOUND,
+	scheduleErrorMessage,
+} from "@/lib/automations/scheduleContract";
 import {
 	readScheduleNotes,
 	type ScheduleNotes,
@@ -141,6 +145,9 @@ export function useAutomationAction(errorMessage = scheduleErrorMessage) {
 							"schedule_revision_conflict",
 							"schedule_identity_conflict",
 							"schedule_idempotency_conflict",
+							// Turned on while its agent can't take a prompt.
+							AGENT_ENDED,
+							AGENT_NOT_FOUND,
 						].includes(reason.code));
 				if (rejected) attempt.current = undefined;
 				setRetryable(!rejected);

@@ -227,7 +227,7 @@ export const automations: Record<string, string> = {
 	"automations.agentPrompt.flowScope":
 		"Instruções para um agente que você já tem, enviadas a cada horário agendado. Selecione uma etapa para configurá-la.",
 	"automations.agentPrompt.runtimeHelp":
-		"O ambiente deve estar ativo no horário agendado. Pausar impede novos envios; instruções que ainda aguardam não são enviadas.",
+		"O ambiente deve estar ativo no horário agendado. Pausar impede novos envios; instruções agendadas que ainda aguardam não são enviadas.",
 	"automations.agentPrompt.result": "Na conversa do agente",
 	"automations.agentPrompt.resultHelp":
 		"O agente responde na própria conversa, e nada é salvo aqui. Abra Execuções para ver se cada envio aconteceu.",

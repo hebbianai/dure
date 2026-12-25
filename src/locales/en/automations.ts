@@ -224,7 +224,7 @@ export const automationsEnglishTranslations: Record<string, string> = {
 	"automations.agentPrompt.flowScope":
 		"One prompt for an agent you already have, sent each time the schedule is due. Select a step to configure it.",
 	"automations.agentPrompt.runtimeHelp":
-		"The selected runtime must be running when a schedule is due. Pausing stops future prompts; one that still waits is not sent.",
+		"The selected runtime must be running when a schedule is due. Pausing stops future prompts; a scheduled one that still waits is not sent.",
 	"automations.agentPrompt.result": "In its conversation",
 	"automations.agentPrompt.resultHelp":
 		"The agent answers in its own conversation, and nothing is saved here. Open Runs to see whether each prompt was sent.",

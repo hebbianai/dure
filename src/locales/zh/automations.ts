@@ -209,7 +209,7 @@ export const automations: Record<string, string> = {
 		"任务指令会作为单独的一轮发送。智能体正在工作、有未回答的问题或停在限额上时，指令会等待，之后的指令会并入等待中的那条。智能体结束或被移除后，定时任务会暂停。",
 	"automations.agentPrompt.flowScope": "每到设定时间，向已有的智能体发送一条任务指令。选择步骤进行配置。",
 	"automations.agentPrompt.runtimeHelp":
-		"运行环境须在计划时间保持运行。暂停后不再发送后续指令，仍在等待的指令也不会发送。",
+		"运行环境须在计划时间保持运行。暂停后不再发送后续指令，仍在等待的定时指令也不会发送。",
 	"automations.agentPrompt.result": "在其对话中",
 	"automations.agentPrompt.resultHelp":
 		"智能体在自己的对话中回复，这里不保存任何内容。可在运行记录中查看每条指令是否已发送。",

@@ -61,9 +61,12 @@ const providerDefault: AutomationSchedule = {
 };
 function fixture({
 	loseFirstPut = false,
+	refusePut,
 	run,
 }: {
 	loseFirstPut?: boolean;
+	/** The code the backend refuses every save with. */
+	refusePut?: string;
 	/** A run the schedule already has. */
 	run?: Record<string, unknown>;
 } = {}) {
@@ -81,6 +84,11 @@ function fixture({
 					};
 					break;
 				case "schedule.put": {
+					if (refusePut)
+						throw new DureBackendRequestError(refusePut, refusePut, {
+							kind: "operation",
+							disposition: "retry_same",
+						});
 					if (loseFirstPut && !lost) {
 						lost = true;
 						throw new DureBackendRequestError("timeout", "Response lost", {
@@ -259,6 +267,12 @@ describe("AutomationEditor", () => {
 				},
 			});
 			expect(put?.body).not.toHaveProperty("runTemplate");
+			// It starts no agent in a project, so it reads none.
+			expect(
+				invokeCommand.mock.calls.some(
+					([, args]) => args.operation === "projects.list",
+				),
+			).toBe(false);
 			fireEvent.click(screen.getByRole("button", { name: /Result/ }));
 			expect(
 				screen.getByText(t("automations.agentPrompt.resultHelp")),
@@ -373,6 +387,40 @@ describe("AutomationEditor", () => {
 					([, args]) => args.operation === "schedule.put",
 				)?.[1].body,
 			).toMatchObject({ enabled: true, agentPrompt: paused.agentPrompt });
+		});
+
+		it("says why a resume the backend refuses did nothing, and stays usable", async () => {
+			// Only the backend knows the agent ended.
+			useStore.setState({
+				agents: [agentFixture({ id: "agent-1" })],
+				agentActivity: {},
+			});
+			const { client } = fixture({ refusePut: "schedule_agent_ended" });
+			render(
+				<AutomationEditor
+					client={client}
+					authority={authority}
+					schedule={paused}
+					pro
+					onSaved={vi.fn()}
+					onClose={vi.fn()}
+				/>,
+			);
+			fireEvent.click(
+				screen.getByRole("button", { name: t("automations.resume") }),
+			);
+			expect(
+				await screen.findByText(t("automations.agentPrompt.staysPaused")),
+			).toBeTruthy();
+			// A refusal is an answer: nothing is left to send again.
+			expect(
+				screen.queryByRole("button", { name: t("common.retry") }),
+			).toBeNull();
+			await waitFor(() =>
+				expect(
+					screen.getByRole("button", { name: t("automations.resume") }),
+				).toHaveProperty("disabled", false),
+			);
 		});
 
 		it("says to replace the schedule where this app has no such agent", async () => {
