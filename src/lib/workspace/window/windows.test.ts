@@ -72,6 +72,10 @@ describe("secondary window capability", () => {
     expect(permissionIds).toContain("core:window:allow-set-title");
   });
 
+  it("grants closing a window, which a failed move to a new window does to the one it opened", () => {
+    expect(permissionIds).toContain("core:window:allow-close");
+  });
+
   it("grants the local directory context-menu actions", () => {
     expect(permissionIds).toContain("opener:default");
     expect(permissionIds).toContain("opener:allow-open-path");
