@@ -1820,7 +1820,11 @@ async fn a_message_given_again_runs_before_input_that_was_queued_behind_it() {
 
     provider_takes_a_message(&state, &binding, true).await;
     queue_input(&state, &binding, "the build is green").await;
-    provider_is_killed_and_resumed(&state, &binding, "provider-killed").await;
+    provider_is_killed(&state, &binding, "provider-killed").await;
+    // Input waits, so the conversation may come back by itself before the
+    // person's Resume, which is then refused as stale. Either one replaces
+    // the runtime.
+    let _ = dispatch(&state, &recovery_request(&state, &binding)).await;
 
     let given = eventually(async || !heard().is_empty()).await;
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
