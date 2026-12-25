@@ -964,7 +964,7 @@ describe("the name of a conversation started beside an agent", () => {
 		});
 	});
 
-	it("goes on following when the next one starts beside it", async () => {
+	it("stays in the family of the first name when the next one starts beside it", async () => {
 		const first = await startBeside();
 		mocks.inspectStructuredProjectionContext.mockResolvedValue(
 			stableStructuredProjection(first),
@@ -974,7 +974,40 @@ describe("the name of a conversation started beside an agent", () => {
 			desktopId: "desktop-1",
 		});
 
-		expect(next.displayName).toBe("Pixel-new-new");
+		expect(next).toMatchObject({
+			name: "pixel-new-2",
+			displayName: "Pixel-new-2",
+		});
+		// The Run of an earlier conversation is named as before.
+		await launchManagedConversationPane({
+			sourceAgentId: first.id,
+			desktopId: "desktop-1",
+			conversationId: "conversation-history",
+		});
+		expect(policy().agentName).toBe("pixel-new-resume");
+	});
+
+	it("numbers a Run's name within its family too", async () => {
+		useStore.setState({
+			agents: [
+				structuredSource({ name: "docs", displayName: undefined, nameSupplied: true }),
+			],
+		});
+		const first = await startBeside();
+		mocks.inspectStructuredProjectionContext.mockResolvedValue(
+			stableStructuredProjection(first),
+		);
+
+		for (const name of ["docs-new-2", "docs-new-3"]) {
+			await launchManagedConversationPane({
+				sourceAgentId: first.id,
+				desktopId: "desktop-1",
+			});
+			expect(policy()).toMatchObject({
+				agentName: name,
+				agentNameSupplied: true,
+			});
+		}
 	});
 
 	it("keeps what tells it apart when the name it follows is long", async () => {

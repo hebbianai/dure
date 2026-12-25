@@ -222,8 +222,10 @@ export function managedConversationLaunchFailureMessage(
 
 /** What the Agent of a conversation started beside the one called `followed`
  * is called: "docs-new", or "docs-resume" for an earlier conversation, with a
- * number where `taken` has that. Within `length` characters where one is
- * given: a long name gives way to what tells the two apart. */
+ * number where `taken` has that. A new one beside "docs-new" is of the same
+ * family, "docs-new-2": clearing again and again does not grow the name.
+ * Within `length` characters where one is given: a long name gives way to
+ * what tells the two apart. */
 function followingName(
 	taken: ReadonlySet<string | undefined>,
 	followed: string,
@@ -231,12 +233,13 @@ function followingName(
 	length?: number,
 ): string {
 	const kind = fresh ? "-new" : "-resume";
+	const first = fresh ? followed.replace(/-new(?:-\d+)?$/, "") : followed;
 	for (let number = 1; ; number += 1) {
 		const rest = number === 1 ? kind : `${kind}-${number}`;
 		const kept =
 			length === undefined
-				? followed
-				: cutName(followed, length - rest.length).trimEnd();
+				? first
+				: cutName(first, length - rest.length).trimEnd();
 		if (!taken.has(kept + rest)) return kept + rest;
 	}
 }
