@@ -11,6 +11,7 @@ import {
   RELEASE_FEEDS, STABLE_BLOCKER_LABEL, awaitServedFeed, stableAdmission, stableManifest, writeFeed,
 } from "./lib/release-feed.mjs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
+import { download, duration, emptyDirectory, sleep } from "./lib/release-download.mjs";
 import { draftReleaseNotes } from "./lib/release-notes.mjs";
 import { releaseSelectionReader, releaseVersionFloor } from "./lib/release-version-floor.mjs";
 import {
@@ -57,49 +58,6 @@ const run = (bin, argv, options = {}) =>
   });
 const git = (...argv) => run("git", argv).trim();
 const gh = (...argv) => run("gh", argv);
-const sleep = (milliseconds) =>
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
-// Waits are configurable only so fixtures need not spend real time on them.
-function duration(name, fallback) {
-  const source = process.env[name];
-  if (source === undefined || source === "") return fallback;
-  const value = Number(source);
-  if (!Number.isSafeInteger(value) || value < 0)
-    throw new Error(`${name} must be a nonnegative integer`);
-  return value;
-}
-
-const DOWNLOAD_ATTEMPTS = 3;
-// gh reports Go network errors and HTTP status lines; curl reports exit codes.
-const TRANSPORT_FAILURE =
-  /operation timed out|i\/o timeout|TLS handshake timeout|connection (?:reset|refused)|broken pipe|unexpected EOF|context deadline exceeded|Client\.Timeout|no such host|stream error|GOAWAY|HTTP (?:429|5\d\d)\b|returned error:? (?:429|5\d\d)\b/i;
-const CURL_TRANSPORT_EXIT = new Set([5, 6, 7, 16, 18, 28, 35, 52, 55, 56, 92]);
-
-/** Repeat a read-only download after a transport failure only. `reset`
- * restores an empty destination first, so each attempt yields complete files
- * for the unchanged comparison that follows. */
-function download(label, fetch, { reset = () => {}, curl = false } = {}) {
-  const delay = duration("DURE_RELEASE_DOWNLOAD_RETRY_MS", 5_000);
-  for (let attempt = 1; ; attempt++) {
-    reset();
-    try {
-      return fetch();
-    } catch (error) {
-      const transport =
-        (curl && CURL_TRANSPORT_EXIT.has(error.status)) ||
-        TRANSPORT_FAILURE.test(String(error.stderr ?? ""));
-      if (!transport || attempt === DOWNLOAD_ATTEMPTS) throw error;
-      console.warn(
-        `${label}: transport failure on attempt ${attempt} of ${DOWNLOAD_ATTEMPTS}; retrying`,
-      );
-      sleep(delay * 2 ** (attempt - 1));
-    }
-  }
-}
-const emptyDirectory = (directory) => () => {
-  fs.rmSync(directory, { recursive: true, force: true });
-  fs.mkdirSync(directory);
-};
 function api(route, { absent = false, input, compatibility = false } = {}) {
   try {
     const env =
@@ -595,7 +553,7 @@ function createdRelease(tag) {
   throw new Error("release_draft_not_observed");
 }
 
-function anonymous(url, file) {
+function anonymous(url, file, limit) {
   return run(
     "curl",
     [
@@ -611,7 +569,7 @@ function anonymous(url, file) {
       ...(file ? ["--output", file] : []),
       url,
     ],
-    { encoding: file ? "utf8" : null },
+    { encoding: file ? "utf8" : null, ...limit },
   );
 }
 
@@ -637,7 +595,7 @@ function updateFeed(channel, tag, { bytes, signature }) {
     duration("DURE_RELEASE_FEED_WAIT_MS", 360_000) / Math.max(interval, 1),
   );
   awaitServedFeed(channel, bytes, {
-    fetchServed: () => download(`anonymous ${channel} feed`, () => anonymous(feed.url), { curl: true }),
+    fetchServed: () => download(`anonymous ${channel} feed`, (limit) => anonymous(feed.url, undefined, limit), { curl: true }),
     interval,
     polls,
     sleep,
@@ -657,7 +615,7 @@ function comparedDraft({ tag, proof, current, linux, recovery, recovering, publi
   const copy = (name) => path.join(work, COPIES[name]);
   const artifact = (name, directory) => download(
     `${name} artifact`,
-    () => gh("run", "download", proof.runId, "--repo", RELEASE_REPOSITORY, "--name", name, "--dir", directory),
+    (limit) => run("gh", ["run", "download", proof.runId, "--repo", RELEASE_REPOSITORY, "--name", name, "--dir", directory], limit),
     { reset: emptyDirectory(directory) },
   );
   artifact(`release-assets-${tag}`, copy("macos"));
@@ -675,7 +633,7 @@ function comparedDraft({ tag, proof, current, linux, recovery, recovering, publi
   else missingReleaseAssets(expected.assets, current.assets, { complete: true });
   download(
     `${tag} release assets`,
-    () => gh("release", "download", tag, "--repo", RELEASE_REPOSITORY, "--dir", copy("draft")),
+    (limit) => run("gh", ["release", "download", tag, "--repo", RELEASE_REPOSITORY, "--dir", copy("draft")], limit),
     { reset: emptyDirectory(copy("draft")) },
   );
   assert.deepEqual(
@@ -800,10 +758,10 @@ function promote() {
   const selection = path.join(work, "selection");
   download(
     "release-selection artifact",
-    () => gh(
+    (limit) => run("gh", [
       "run", "download", proof.runId, "--repo", RELEASE_REPOSITORY,
       "--name", "release-selection", "--dir", selection,
-    ),
+    ], limit),
     { reset: emptyDirectory(selection) },
   );
   assert.deepEqual(
@@ -876,9 +834,10 @@ function promote() {
       const file = path.join(publicDirectory, asset.name);
       download(
         `anonymous ${asset.name}`,
-        () => anonymous(
+        (limit) => anonymous(
           `https://github.com/${RELEASE_REPOSITORY}/releases/download/${tag}/${asset.name}`,
           file,
+          limit,
         ),
         { reset: () => fs.rmSync(file, { force: true }), curl: true },
       );
