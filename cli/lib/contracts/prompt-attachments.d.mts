@@ -9,6 +9,9 @@ export interface PromptAttachmentReference {
 export function isShownImageFile(fileName: string): boolean;
 export function buildPromptWithAttachments(text: string, attachmentPaths: readonly string[]): string;
 export function splitPromptAttachments(text: string): { readonly body: string; readonly attachments: readonly PromptAttachmentReference[] };
+/** What `text` says to a person: the message alone, where `text` is Dure's
+ * notice of a cut turn that gives the message again. */
+export function withoutCutNotice(text: string): string;
 
 /** The quoted message a Work reply answers. */
 export interface WorkMessageReplyQuote {

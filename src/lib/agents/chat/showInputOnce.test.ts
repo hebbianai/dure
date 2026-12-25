@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { withoutCutNotice } from "@/lib/agents/attachmentPrompt";
 import { projectAgentChatTranscript } from "@/lib/agents/chat/agentChatProjection";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationTypes";
+import { presentUserMessage } from "@/lib/agents/chat/messageImages";
 import { showInputOnce } from "@/lib/agents/chat/showInputOnce";
+import { cutNoticeWith } from "@/test/cutNoticeFixture";
 import vectors from "../../../../crates/dure-app/testdata/input-shown-once-v1.json";
 
 type Body = AgentTimelineRowV1["item"]["body"];
@@ -101,27 +104,24 @@ describe("input the journal holds under two IDs", () => {
 			rows,
 			vector.queued.map((clientMessageId) => ({ clientMessageId })),
 		);
-		const shown = new Map(once.rows.map((row) => [row.item.itemId, row]));
 		expect(
-			rows.filter((row) => !shown.has(row.item.itemId)).map((row) => row.item.itemId),
+			rows.filter((row) => !once.rows.includes(row)).map((row) => row.item.itemId),
 		).toEqual(vector.leftOut);
 		expect([...once.queuedAgainRows].sort()).toEqual(vector.queuedAgain);
-		// The rows that show other words than they hold, by what they show.
-		expect(
-			Object.fromEntries(
-				rows.flatMap((row) => {
-					const body = shown.get(row.item.itemId)?.item.body;
-					return body?.type === "message" && body !== row.item.body
-						? [[row.item.itemId, body.markdown]]
-						: [];
-				}),
-			),
-		).toEqual((vector as { asWritten?: Record<string, string> }).asWritten ?? {});
+		// What each message of a person says to them: the message alone, where
+		// its row holds Dure's notice of a cut turn around it.
+		const { asWritten = {} } = vector as { asWritten?: Record<string, string> };
+		for (const { item } of rows) {
+			if (item.body.type !== "message" || item.body.role !== "user") continue;
+			expect(withoutCutNotice(item.body.markdown)).toBe(
+				asWritten[item.itemId] ?? item.body.markdown,
+			);
+		}
 	});
 });
 
 describe("a message Dure's notice of a cut turn gave again", () => {
-	const NOTICE = `Your last turn was cut off before it finished: Dure restarted this conversation's runtime. Nothing shows that you began on the message that started it, so here it is again:\n\n${QUESTION}\n\nIf you had begun on it, check what already happened before you repeat a step that changes something.`;
+	const NOTICE = cutNoticeWith(QUESTION);
 	/** A conversation whose provider Dure lost in a turn that held nothing but
 	 * "m1", as its backend records it (#3633): the turn fails as its runtime
 	 * is replaced, and the relaunched provider is given Dure's notice of the
@@ -140,24 +140,13 @@ describe("a message Dure's notice of a cut turn gave again", () => {
 		life(11, "turn_completed", "m1-queued"),
 	];
 
-	it("shows the message once, as its person wrote it, below the line", () => {
+	it("shows the message once, below the line, in the turn the notice began", () => {
 		expect(drawn(told)).toEqual([
-			"queued again",
-			{ turn: "completed", holds: [QUESTION, "Paris."] },
-		]);
-	});
-
-	it("shows what the agent was given where the page starts below the message", () => {
-		expect(drawn(told.slice(3))).toEqual([
 			"queued again",
 			{ turn: "completed", holds: [NOTICE, "Paris."] },
 		]);
-	});
-
-	it("leaves the journal's rows as they are", () => {
-		const copy = told[8]!;
-		showInputOnce(told, []);
-		expect(copy.item.body).toEqual({ type: "message", role: "user", markdown: NOTICE });
+		// The notice's words are the agent's: the bubble shows the message.
+		expect(presentUserMessage(NOTICE).text).toBe(QUESTION);
 	});
 });
 

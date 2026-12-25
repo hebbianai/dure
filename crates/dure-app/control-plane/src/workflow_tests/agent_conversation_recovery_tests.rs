@@ -2075,8 +2075,8 @@ async fn a_message_whose_provider_dure_only_lost_is_given_again_in_the_notice_of
             .is_some_and(|turn| turn.client_message_id.as_str() == "message-taken-queued"),
         "the notice runs under the second ID of the message it holds"
     );
-    // A conversation shows the message once, as its sender wrote it, in the
-    // turn the notice began: the notice's own words are the agent's.
+    // A conversation shows the message once, alone, in the turn the notice
+    // began: the notice's own words are the agent's.
     let once = dure_app::input_shown_once(
         &page.rows,
         page.queued_inputs
@@ -2094,7 +2094,7 @@ async fn a_message_whose_provider_dure_only_lost_is_given_again_in_the_notice_of
                 markdown,
             } => Some((
                 row.item.client_message_id.as_ref().map(ToString::to_string),
-                once.as_written(&row.item.item_id).unwrap_or(markdown),
+                dure_app::without_cut_notice(markdown),
             )),
             _ => None,
         })

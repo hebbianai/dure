@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
+import { cutNoticeWith } from "@/test/cutNoticeFixture";
 import workMessages from "../../../../crates/dure-app/testdata/work-message-v1.json";
 import type { MessageImageV1 } from "./agentConversationTypes";
 import {
@@ -58,6 +59,22 @@ const workMessage = (name: string) => {
 };
 
 describe("presentUserMessage", () => {
+	it("shows a message Dure gave its agent again without the words Dure wrote around it", () => {
+		const sent = buildPromptWithAttachments("Compare these.", [
+			"/home/ada/before.png",
+			"/home/ada/notes.pdf",
+		]);
+		const message = presentUserMessage(cutNoticeWith(sent));
+		expect(message.text).toBe("Compare these.");
+		expect(message.images.map(({ path }) => path)).toEqual(["/home/ada/before.png"]);
+		expect(message.files).toEqual([
+			{ fileName: "notes.pdf", path: "/home/ada/notes.pdf" },
+		]);
+		// Words that are not Dure's, word for word, stay.
+		const other = cutNoticeWith(sent).replace("here it is again", "here it is once more");
+		expect(presentUserMessage(other).text).toContain("here it is once more");
+	});
+
 	const text = (markdown: string, images: MessageImageV1[]) =>
 		presentUserMessage(markdown, images).text;
 

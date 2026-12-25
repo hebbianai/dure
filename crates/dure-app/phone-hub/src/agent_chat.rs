@@ -37,7 +37,7 @@ use dure_app::{
     AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1,
     AgentTimelinePageV1, AgentTimelineReadV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
     AgentTurnFailureCauseV1, AgentTurnFailureReasonV1, failed_turn_holds_only_its_message,
-    waiting_prompts,
+    waiting_prompts, without_cut_notice,
 };
 use dure_hub_protocol::agent_chat::{
     AgentChatAnswer, AgentChatDelivery, AgentChatItem, AgentChatItemNotice, AgentChatLatestFailure,
@@ -911,9 +911,10 @@ fn project(
     // Input the journal holds under two IDs crosses once. The phone has no
     // line for a turn whose message Dure queued again (#3633), so that turn's
     // failure stays here with its message: the phone shows the message among
-    // the queued ones, then in the turn that runs it, as its person wrote it
-    // where the copy is Dure's notice of the cut. A copy that left the queue
-    // unsent shows nowhere else, and both cross again.
+    // the queued ones, then in the turn that runs it. A copy that left the
+    // queue unsent shows nowhere else, and both cross again. Where the copy
+    // is Dure's notice of the cut with the message inside it, the notice's
+    // words are the agent's: the message crosses alone.
     //
     // A page of older rows may end before the row that says what became of a
     // copy, so a row that only says it was queued proves nothing here: the
@@ -950,16 +951,17 @@ fn project(
                         .iter()
                         .any(|input| input.client_message_id.as_str() == again)
                 });
+                let user_input = failure.user_input.as_deref().filter(|_| {
+                    !waits_again
+                        && failed_turn_holds_only_its_message(
+                            &page.rows,
+                            &page.live_text,
+                            &failure.item_id,
+                        )
+                });
                 AgentChatLatestFailure {
                     sequence: sequence(row.cursor.sequence),
-                    user_input: failure.user_input.clone().filter(|_| {
-                        !waits_again
-                            && failed_turn_holds_only_its_message(
-                                &page.rows,
-                                &page.live_text,
-                                &failure.item_id,
-                            )
-                    }),
+                    user_input: user_input.map(|input| without_cut_notice(input).to_string()),
                 }
             })
     });
@@ -1026,9 +1028,12 @@ fn project(
                 if markdown.trim().is_empty() {
                     continue;
                 }
-                let role = match role {
-                    AgentTimelineMessageRoleV1::User => AgentChatRole::User,
-                    AgentTimelineMessageRoleV1::Assistant => AgentChatRole::Agent,
+                let (role, text) = match role {
+                    AgentTimelineMessageRoleV1::User => (
+                        AgentChatRole::User,
+                        without_cut_notice(&markdown).to_string(),
+                    ),
+                    AgentTimelineMessageRoleV1::Assistant => (AgentChatRole::Agent, markdown),
                 };
                 items.push(AgentChatItem::Message {
                     sequence: at,
@@ -1040,9 +1045,7 @@ fn project(
                             .is_some_and(|id| held.contains(id)),
                     client_message_id: prompt.filter(|_| role == AgentChatRole::User),
                     role,
-                    text: once
-                        .as_written(&row.item.item_id)
-                        .map_or(markdown, str::to_string),
+                    text,
                     truncated: false,
                     notice: None,
                 });

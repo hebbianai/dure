@@ -35,11 +35,6 @@ export interface InputShownOnce {
  * its person or dropped, shows nowhere else. Either way the cut turn stays as
  * it was.
  *
- * Where Dure could not tell whether the agent had begun on the message, the
- * copy is Dure's notice of the cut with the message inside it. Those words
- * are the agent's: the turn that runs the copy shows the message as its
- * person wrote it, while the page holds the row that says so.
- *
  * The phone hub leaves the same rows out (`dure_app::input_shown_once`), held
  * with this rule to `crates/dure-app/testdata/input-shown-once-v1.json`. */
 export function showInputOnce(
@@ -53,8 +48,6 @@ export function showInputOnce(
 	// Of those messages, the ones whose copy, queued since, still waits or
 	// ran, as its newest queue row says.
 	const given = new Set<string>();
-	// What began each turn, as it was first written, by its ID.
-	const written = new Map<string, string>();
 	for (const { item } of rows) {
 		const { body, clientMessageId } = item;
 		if (!clientMessageId) continue;
@@ -71,9 +64,6 @@ export function showInputOnce(
 			if (!failed.has(first)) continue;
 			if (body.state === "canceled") given.delete(first);
 			else given.add(first);
-		} else if (body.type === "message" && body.role === "user") {
-			if (!written.has(clientMessageId))
-				written.set(clientMessageId, body.markdown);
 		}
 	}
 	// The queue holds only what a reader gives.
@@ -97,21 +87,8 @@ export function showInputOnce(
 				(body.type === "message" && body.role === "user"))
 		);
 	};
-	const asWritten = (row: AgentTimelineRowV1): AgentTimelineRowV1 => {
-		const { body, clientMessageId } = row.item;
-		if (body.type !== "message" || body.role !== "user" || !clientMessageId)
-			return row;
-		const first = firstId(clientMessageId);
-		const text =
-			first !== undefined && given.has(first) ? written.get(first) : undefined;
-		return text === undefined ||
-			text === body.markdown ||
-			!body.markdown.includes(text)
-			? row
-			: { ...row, item: { ...row.item, body: { ...body, markdown: text } } };
-	};
 	return {
-		rows: copies.size === 0 ? rows : rows.filter(shown).map(asWritten),
+		rows: copies.size === 0 ? rows : rows.filter(shown),
 		queuedAgainRows: new Set(
 			[...given].flatMap((message) => failed.get(message) ?? []),
 		),
