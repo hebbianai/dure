@@ -1,5 +1,6 @@
 import { Check } from "lucide-react";
-import { useCallback, useEffect, useId, useReducer, useRef, useState } from "react";
+import { useEffect, useId, useReducer, useState } from "react";
+import { SecretForm } from "@/components/team/SecretForm";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamKeepDecided } from "@/components/team/TeamDecisions";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
@@ -17,9 +18,7 @@ import {
 	askTakesAnswer,
 	fieldsAnswer,
 	keptFor,
-	pastesLines,
 	secretCardView,
-	secretValueProblem,
 	settledAnswer,
 	withinFieldBytes,
 } from "@/lib/team/askCard";
@@ -173,14 +172,6 @@ function Fields({
 
 type SecretResponse = Extract<TeamAskResponse, { kind: "secret" }>;
 
-/** Why the typed value can't be given, by the words that say so. */
-const VALUE_PROBLEM = {
-	lines: "team.secret.valueLines",
-	control: "team.secret.valueControl",
-	short: "team.secret.valueShort",
-	long: "team.secret.valueLong",
-} as const;
-
 /** How a value given ended, or where it stands, in words. */
 const SECRET_NOTE = {
 	used: "team.secret.used",
@@ -296,35 +287,18 @@ function Secret({
 	closed: boolean;
 	decline: Answering;
 }) {
-	const id = useId();
 	const { snapshot, actions } = useTeamChannels();
 	const secrets = actions.secrets;
 	// The computer the agent's backend runs on: a server's, as the person
 	// calls it; this computer's has no name here.
 	const { organization } = conversationOf(conversation);
 	const computer = snapshot.organizations.find((each) => each.id === organization)?.server;
-	// The value is in the box alone, never in this card's state: what is
-	// kept is whether there is one and why it can't be given. The box is
-	// emptied when it goes, as on Give.
-	const box = useRef<HTMLInputElement | null>(null);
-	const holdBox = useCallback((node: HTMLInputElement) => {
-		box.current = node;
-		return () => {
-			node.value = "";
-			box.current = null;
-		};
-	}, []);
-	const [typed, setTyped] = useState<{ filled: boolean; problem?: ReturnType<typeof secretValueProblem> }>({
-		filled: false,
-	});
-	const [joined, setJoined] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [notice, setNotice] = useState<TeamNotice>();
 	const heard = snapshot.messages.get(conversation);
 	const { held, nowMs, readAgain } = useHeldSecret(secrets, conversation, message.seq, heard);
 	const here = secrets !== undefined && message.author !== snapshot.viewer;
 	const view = secretCardView(ask, settled, held, here, nowMs, secrets?.release);
-	const { problem } = typed;
 	const off = busy || closed || decline.off;
 	const change = (request: (secrets: TeamSecretActions) => Promise<TeamOutcome>) => {
 		if (!secrets) return;
@@ -344,69 +318,13 @@ function Secret({
 			</InsetPanel>
 			<WithCode words="team.secret.in" slot="folder" code={response.folder} />
 			{view.view === "give" && (
-				<form
-					className="flex flex-col gap-1.5"
-					onSubmit={(event) => {
-						event.preventDefault();
-						const value = box.current?.value ?? "";
-						if (off || value === "" || secretValueProblem(value) !== undefined) return;
-						// Out of the box at once: the backend holds it now.
-						if (box.current) box.current.value = "";
-						setTyped({ filled: false });
-						change((secrets) => secrets.give(conversation, message.seq, value));
-					}}
-				>
-					<Label htmlFor={id} className="text-[length:inherit] leading-[inherit] font-normal text-muted-foreground">
-						{response.label}
-					</Label>
-					<Input
-						id={id}
-						type="password"
-						autoComplete="off"
-						autoCapitalize="off"
-						autoCorrect="off"
-						spellCheck={false}
-						ref={holdBox}
-						className="h-auto min-h-7 text-[length:inherit] leading-[inherit]"
-						disabled={off}
-						onPaste={(event) => {
-							// A box of one line joins pasted lines into one value.
-							if (!pastesLines(event.clipboardData.getData("text"))) return;
-							event.preventDefault();
-							setJoined(true);
-						}}
-						onChange={(event) => {
-							const value = event.target.value;
-							setJoined(false);
-							setTyped({ filled: value !== "", problem: value === "" ? undefined : secretValueProblem(value) });
-						}}
-					/>
-					{(joined || problem !== undefined) && (
-						<p className="m-0 text-muted-foreground">{t(VALUE_PROBLEM[joined ? "lines" : (problem ?? "lines")])}</p>
-					)}
-					<div className="flex flex-wrap gap-1.5">
-						<Button
-							type="submit"
-							size="xs"
-							wrap
-							className="text-[length:inherit] leading-[inherit]"
-							disabled={off || !typed.filled || problem !== undefined}
-						>
-							{t("team.secret.give")}
-						</Button>
-						<Button
-							type="button"
-							size="xs"
-							wrap
-							variant="outline"
-							className="text-[length:inherit] leading-[inherit] font-normal"
-							disabled={off}
-							onClick={() => decline.send({ kind: "secret", given: false })}
-						>
-							{t("team.secret.decline")}
-						</Button>
-					</div>
-				</form>
+				<SecretForm
+					label={response.label}
+					off={off}
+					give={(value) => change((secrets) => secrets.give(conversation, message.seq, value))}
+					cancel={() => decline.send({ kind: "secret", given: false })}
+					cancelText={t("team.secret.decline")}
+				/>
 			)}
 			{view.view === "held" && (
 				<div className="flex flex-wrap items-center gap-x-2 gap-y-1">
