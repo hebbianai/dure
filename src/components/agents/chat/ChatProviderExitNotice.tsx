@@ -7,20 +7,28 @@ import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionVie
 import { presentProviderExit } from "@/lib/agents/chat/providerExitPresentation";
 
 /** The strip that heads the composer while its provider has exited: what
- * ended and how, that the draft stays, why it ended, what became of the
- * last Resume, and Resume, which restarts the provider on the same
- * conversation. */
+ * ended and how, why it ended, what became of the last Resume, and Resume,
+ * which restarts the provider on the same conversation with nothing sent. A
+ * message sent here restarts it too; where the backend refused one, the
+ * strip says that the draft stays until a Resume. */
 export function ChatProviderExitNotice({
 	exit,
 	session,
+	sendRefused,
 	disabled,
 }: {
 	exit: ChatProviderExit;
 	session: Pick<AgentChatSessionView, "providerResume" | "resumeProvider">;
+	/** The backend refused a message for this exit. */
+	sendRefused: boolean;
 	/** Nothing can be asked of the backend right now. */
 	disabled: boolean;
 }) {
-	const notice = presentProviderExit(exit, session.providerResume);
+	const notice = presentProviderExit(
+		exit,
+		session.providerResume,
+		sendRefused,
+	);
 	// While the backend holds the session (#3099), Resume waits for the time
 	// the notice names, and comes back on its own then.
 	const [, held] = useReducer((count: number) => count + 1, 0);

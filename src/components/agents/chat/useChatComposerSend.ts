@@ -3,10 +3,15 @@ import { useAgentChatDraft } from "@/components/agents/chat/useAgentChatDraft";
 import { usePromptAttachments } from "@/components/agents/usePromptAttachments";
 import type { AgentLaunchSelectionPresentationV1 } from "@/lib/agents/agentLaunchSelectionSurface";
 import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
-import type { ActionErrorPresentation } from "@/lib/agents/chat/actionErrorPresentation";
-import { currentProviderExit } from "@/lib/agents/chat/agentChatRuntimeRecovery";
+import {
+	type ActionErrorPresentation,
+	presentActionError,
+} from "@/lib/agents/chat/actionErrorPresentation";
+import { agentChatErrorMessage } from "@/lib/agents/chat/agentChatConnectionError";
 import { EMPTY_CHAT_DRAFT } from "@/lib/agents/chat/agentChatDraftStoreSlice";
+import { currentProviderExit } from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
+import { RUNTIME_UNAVAILABLE } from "@/lib/agents/chat/agentChatSubmissionController";
 import {
 	CHAT_ATTACHMENTS_ON_THIS_COMPUTER,
 	type ChatAttachmentTarget,
@@ -32,6 +37,7 @@ import {
 import { createPromptAttachmentSave } from "@/lib/agents/promptAttachmentSave";
 import { saveChatSessionAttachments } from "@/lib/files/sessionFileTransfer";
 import { t } from "@/lib/i18n";
+import { dureBackendRefused } from "@/lib/ipc/dureBackend";
 import { track } from "@/lib/ipc/telemetry";
 
 /** How a send ended: the session took the message (`sent`); it kept a send
@@ -167,9 +173,9 @@ export function useChatComposerSend({
 		return () => savedAttachmentsRef.current?.clear();
 	}, [authority]);
 	// The conversation shows its provider exited and no Resume relaunched it,
-	// or its queued prompt waits on a Resume or its own login (#3475):
-	// nothing is running to receive input, so the composer says so, keeps
-	// what is written and offers Resume.
+	// or its queued prompt waits on a Resume or its own login (#3475). The
+	// composer says so and offers Resume. It sends all the same: the backend
+	// starts the Chat for the message, or refuses it and the draft stays.
 	const runtime = binding?.runtime;
 	const providerExit = useMemo(
 		() =>
@@ -180,6 +186,10 @@ export function useChatComposerSend({
 			}),
 		[rows, runtime, session.providerResume, session.runtimeWait],
 	);
+	const providerExitRef = useRef(providerExit);
+	providerExitRef.current = providerExit;
+	// The exit for which the backend last refused a message.
+	const [sendRefusedFor, setSendRefusedFor] = useState<string | null>(null);
 	const [returnedExitedSendFor, setReturnedExitedSendFor] = useState<
 		string | null
 	>(null);
@@ -278,9 +288,6 @@ export function useChatComposerSend({
 				return undefined;
 			}
 		}
-		// Dure's own commands run on the pane; anything for the provider stays
-		// in the draft while the provider has exited.
-		if (providerExit) return undefined;
 		setCommandNotice(null);
 		const target = attachmentTarget;
 		if (target.kind === "unavailable" && attachments.length > 0) {
@@ -350,8 +357,7 @@ export function useChatComposerSend({
 				!mayEditDraft() ||
 				!activeSession ||
 				activeSession.phase !== "ready" ||
-				activeSession.retryTurnAvailable ||
-				currentProviderExit(activeSession)
+				activeSession.retryTurnAvailable
 			) {
 				return undefined;
 			}
@@ -369,9 +375,14 @@ export function useChatComposerSend({
 				const giveBack = (returned: string, cause: unknown) => {
 					sent = "failed";
 					if (authorityRef.current !== authority) return;
-					setAttachmentError({
-						message: cause instanceof Error ? cause.message : String(cause),
-					});
+					// The notice of the exit says why, beside its Resume.
+					const exit = providerExitRef.current;
+					if (exit && dureBackendRefused(cause, RUNTIME_UNAVAILABLE))
+						setSendRefusedFor(exit.itemId);
+					else
+						setAttachmentError(
+							presentActionError(agentChatErrorMessage(cause)),
+						);
 					if (workMessage)
 						updateDraft((current) =>
 							chatDraftIsEmpty(current) ? composed : current,
@@ -451,8 +462,8 @@ export function useChatComposerSend({
 	const restoreRetryableTurn = () => returnRetryableTurn();
 	// A send still unconfirmed when the provider is known to have exited goes
 	// back to the draft, once per exit, by the same path as "Edit original
-	// message": nothing is running that could take it, so it is never left
-	// as an unconfirmed retry. Several composers can run over one session (the
+	// message", unless the conversation did take it, which the session looks
+	// up first. Several composers can run over one session (the
 	// pane's, Work's, the quick message box's sender, #3098), each opening
 	// when it will: the session keeps the once, so the words are not written
 	// into the one draft again by the next that opens.
@@ -461,6 +472,7 @@ export function useChatComposerSend({
 			!providerExit ||
 			!exitedSendPending ||
 			session.sending ||
+			session.phase !== "ready" ||
 			disabled ||
 			draftMoving ||
 			!mayEditDraft()
@@ -468,7 +480,7 @@ export function useChatComposerSend({
 			return;
 		setReturnedExitedSendFor(providerExit.itemId);
 		returnRetryableTurn(providerExit.itemId);
-	}, [providerExit, exitedSendPending, session.sending, disabled, draftMoving]);
+	}, [providerExit, exitedSendPending, session.sending, session.phase, disabled, draftMoving]);
 
 	return {
 		/** The draft's text, and its edits through the fence a move between
@@ -499,6 +511,10 @@ export function useChatComposerSend({
 		slashCommands,
 		/** The provider's exit that no Resume has answered. */
 		providerExit,
+		/** The backend refused a message for that exit: only a Resume starts
+		 * the Chat, and the draft stays until then. */
+		exitedSendRefused:
+			providerExit !== undefined && sendRefusedFor === providerExit.itemId,
 		/** A send left unconfirmed by that exit is on its way back to the
 		 * draft: the notice of it waits for a return that failed. */
 		exitedSendReturning,
@@ -521,7 +537,6 @@ export function useChatComposerSend({
 			sessionReady: session.phase === "ready",
 			sessionSending: session.sending,
 			unconfirmedSend: session.retryTurnAvailable,
-			providerExited: providerExit !== undefined,
 			hasContent,
 		}),
 		submit,

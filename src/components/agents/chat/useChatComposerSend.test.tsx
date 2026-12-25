@@ -385,7 +385,6 @@ describe("useChatComposerSend refusals", () => {
 			},
 		],
 		["the runtime is being replaced", () => ({ replacing: true })],
-		["the provider has exited", () => ({ session: exitedSession() })],
 	];
 	it.each(refused)("sends nothing and keeps the draft while %s", async (_name, options) => {
 		const mounted = mount(options());
@@ -626,6 +625,48 @@ describe("useChatComposerSend refusals", () => {
 });
 
 describe("useChatComposerSend after the provider exited", () => {
+	it("sends all the same, for the backend to start the Chat", async () => {
+		const mounted = mount({ session: exitedSession() });
+		writeDraft("hello");
+		expect(await submit(mounted)).toBe("sent");
+		expect(mounted.session.send).toHaveBeenCalledOnce();
+		expect(mounted.send.draft).toBe("");
+		expect(mounted.send.exitedSendRefused).toBe(false);
+	});
+
+	it("keeps the draft where the backend refuses, for that exit alone, and asks again on the next send", async () => {
+		const session = exitedSession();
+		session.send = vi.fn(async (input, restore) => {
+			const refused = new DureBackendRequestError(
+				"agent_conversation_runtime_unavailable",
+				"agent_conversation_runtime_unavailable",
+				{ kind: "operation", disposition: "terminal" },
+			);
+			restore?.(input, refused);
+			throw refused;
+		});
+		const mounted = mount({ session });
+		writeDraft("hello");
+		expect(await submit(mounted)).toBe("failed");
+		expect(mounted.send.draft).toBe("hello");
+		expect(mounted.send.exitedSendRefused).toBe(true);
+		expect(mounted.send.attachmentError).toBeNull();
+		expect(mounted.send.gate.send).toEqual({ kind: "ready" });
+
+		expect(await submit(mounted)).toBe("failed");
+		expect(session.send).toHaveBeenCalledTimes(2);
+
+		// It ran again meanwhile and ended anew: nothing was refused since.
+		const later = exitedSession();
+		later.page!.rows = [
+			...later.page!.rows,
+			sessionLifecycleRow(3, "session_ready", null),
+			sessionLifecycleRow(4, "session_exited", null),
+		];
+		mounted.rerender({ session: later });
+		expect(mounted.send.exitedSendRefused).toBe(false);
+	});
+
 	it("returns a send left unconfirmed to the draft, once for that exit", async () => {
 		const session = exitedSession();
 		session.retryTurnAvailable = true;

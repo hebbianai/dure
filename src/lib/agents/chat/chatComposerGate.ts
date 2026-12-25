@@ -24,8 +24,6 @@ type ChatComposerClosedReason =
 	/** The session keeps a send it could not confirm, offered as Retry or
 	 * Edit, and takes no other until that one is settled. */
 	| "unconfirmed"
-	/** The provider has exited and no Resume has relaunched it. */
-	| "providerExited"
 	/** Nothing is written and no file is attached. */
 	| "empty";
 
@@ -45,8 +43,9 @@ function firstClosed(
 /** The field and Send close for different rules. Replacing the runtime
  * closes only the field: Send closes for the switch that replaces it
  * (`switching`), and a send refuses a runtime being replaced in its own last
- * checks. A switch the runtime takes in place, a send kept unconfirmed and
- * an exited provider leave the draft open to write and close only Send. */
+ * checks. A switch the runtime takes in place and a send kept unconfirmed
+ * leave the draft open to write and close only Send. A Chat that ended closes
+ * neither: the backend starts it for what is sent, or refuses. */
 export function chatComposerGate({
 	disabled,
 	draftMoving,
@@ -56,7 +55,6 @@ export function chatComposerGate({
 	sessionReady,
 	sessionSending,
 	unconfirmedSend,
-	providerExited,
 	hasContent,
 }: {
 	disabled: boolean;
@@ -69,7 +67,6 @@ export function chatComposerGate({
 	sessionSending: boolean;
 	/** The session's `retryTurnAvailable`. */
 	unconfirmedSend: boolean;
-	providerExited: boolean;
 	/** The draft has text other than whitespace, or a file. */
 	hasContent: boolean;
 }): {
@@ -95,7 +92,6 @@ export function chatComposerGate({
 			["sessionNotReady", !sessionReady],
 			["sending", sessionSending],
 			["unconfirmed", unconfirmedSend],
-			["providerExited", providerExited],
 			["empty", !hasContent],
 		]),
 	};

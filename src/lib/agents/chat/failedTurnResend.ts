@@ -1,8 +1,5 @@
 import { agentChatErrorMessage } from "@/lib/agents/chat/agentChatConnectionError";
-import {
-	type AgentChatSessionPort,
-	currentProviderExit,
-} from "@/lib/agents/chat/agentChatRuntimeRecovery";
+import type { AgentChatSessionPort } from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type { AgentChatSettledSnapshot } from "@/lib/agents/chat/agentChatSessionView";
 import { chatComposerGate } from "@/lib/agents/chat/chatComposerGate";
 
@@ -30,7 +27,6 @@ export function canResendFailedTurn(
 			sessionReady: session.phase === "ready",
 			sessionSending: session.sending,
 			unconfirmedSend: session.retryTurnAvailable,
-			providerExited: currentProviderExit(session) !== undefined,
 			hasContent: Boolean(failure.userInput?.trim()),
 		}).send.kind === "ready"
 	);
