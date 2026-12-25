@@ -124,6 +124,9 @@ pub(crate) struct QuickMessage {
     /// macOS: what tells where the person is has been started.
     #[cfg(all(target_os = "macos", not(test)))]
     watched: AtomicBool,
+    /// Linux: the box was shown and has had no word of the focus since.
+    #[cfg(all(target_os = "linux", not(test)))]
+    comes_up: AtomicBool,
     /// One change to the box or its shortcut at a time, so a press and a new
     /// setting that come together never build two boxes.
     turn: Mutex<()>,
@@ -656,6 +659,15 @@ fn window_event<R: Runtime>(window: &tauri::Window<R>, event: &WindowEvent) {
         return;
     };
     let quick = window.label() == QUICK_MESSAGE_LABEL;
+    // Linux: only the first word of the focus after a show. The box hears of
+    // it again as Alt+Tab ends, and Xfce's window manager answers a raise with
+    // the keys, which are then the chosen window's.
+    #[cfg(all(target_os = "linux", not(test)))]
+    if let (true, WindowEvent::Focused(focused)) = (quick, event) {
+        if state.comes_up.swap(false, Ordering::SeqCst) && *focused {
+            raise(window);
+        }
+    }
     match event {
         WindowEvent::CloseRequested { api, .. } if quick && state.built.load(Ordering::SeqCst) => {
             if !alone(app.webview_windows().keys().map(String::as_str)) {
@@ -678,8 +690,6 @@ fn window_event<R: Runtime>(window: &tauri::Window<R>, event: &WindowEvent) {
         WindowEvent::Focused(true) if quick => state.person_is(app, true),
         #[cfg(all(target_os = "macos", not(test)))]
         WindowEvent::Focused(true) => person_left(app),
-        #[cfg(all(target_os = "linux", not(test)))]
-        WindowEvent::Focused(true) if quick => raise(window),
         // A box that hides loses the focus too; only one still on screen
         // lost it to something else.
         WindowEvent::Focused(false) if quick && window.is_visible().unwrap_or(false) => {
@@ -1041,6 +1051,8 @@ fn show<R: Runtime>(
     if let Err(error) = asked_for_now(app, &quick) {
         eprintln!("[quick-message] the box may show without the keys: {error}");
     }
+    #[cfg(all(target_os = "linux", not(test)))]
+    state.comes_up.store(true, Ordering::SeqCst);
     quick.show().map_err(unavailable)?;
     // macOS: a panel takes the keys as it shows, and the app stays where it
     // is. Bringing the app to the front would take the person off another
