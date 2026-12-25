@@ -3,9 +3,10 @@
 // shows: `work` (the default) shows a real live session transcript with a
 // running step; `about` shows the agent's details and actions; `team` shows a
 // lead agent's Team tab with one row per job (Waits for you, In progress, and
-// Finished folded); `files` shows the Files tab; `file-preview` shows an
-// in-side file preview; `restore` uses the window's saved state, including a
-// closed panel.
+// Finished folded), and its scenes across computers
+// (work-side.fixture-servers.ts); `files` shows the Files tab; `file-preview`
+// shows an in-side file preview; `restore` uses the window's saved state,
+// including a closed panel.
 import { useMemo, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
@@ -25,6 +26,7 @@ import { withAppAgents } from "@/lib/work/directConversationView";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { useStore } from "@/store";
 import type { Agent, Project } from "@/types";
+import { teamAcrossComputers } from "./work-side.fixture-servers";
 import "@/index.css";
 
 const scene = new URLSearchParams(location.search).get("scene") ?? "work";
@@ -370,7 +372,14 @@ bridge.invoke = (cmd, args) => {
 	return canned(cmd, args);
 };
 
-const isTeam = scene === "team";
+const isTeam = scene.startsWith("team");
+const acrossComputers = teamAcrossComputers(scene, {
+	project,
+	lead: leadAgent,
+	here: [tokenMigration, loginFix, sessionCleanup],
+	there: [benchRunner, loginTests, docsSite],
+	finished: [finishedOne, finishedTwo],
+});
 const isApproval = scene === "work-approval";
 const isNarrow = scene === "work-narrow";
 const isFiles =
@@ -506,6 +515,7 @@ useStore.setState({
 		finishedOne,
 		finishedTwo,
 	],
+	...acrossComputers,
 	accounts: [
 		{ id: "acc-work", provider: "claude", name: "Work", dir: "/Users/dev/.dure/accounts/claude-work" },
 		{ id: "acc-personal", provider: "claude", name: "Personal", dir: "/Users/dev/.dure/accounts/claude-personal" },
@@ -600,7 +610,7 @@ useAgentAttention.setState({
 	},
 });
 
-const shownAgent = isTeam ? leadAgent : loginFix;
+const shownAgent = isTeam ? (acrossComputers?.agents[0] ?? leadAgent) : loginFix;
 const conversationId = isTeam ? "dm-dure-lead" : "dm-login-fix";
 const principalId = isTeam ? "prn-dure-lead" : "prn-login-fix";
 
