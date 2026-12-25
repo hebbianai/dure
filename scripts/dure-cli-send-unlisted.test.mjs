@@ -772,6 +772,20 @@ describe("dure send to an Agent its backend found", () => {
       const { f } = await command(["agent-chat", "hello"], { f: gone(PARKED) });
       expect(widerReads(f).map(({ operation }) => operation)).toEqual(["sessions.list", "agent_conversation.read"]);
     });
+
+    it("gives those two reads one time limit, so a slow backend can't hold the receipt", async () => {
+      const f = gone(PARKED);
+      const request = f.requestBackend;
+      const limits = [];
+      f.requestBackend = async (profile, message, options) => {
+        if (widerReads({ requests: [message] }).length > 0) limits.push(options?.signal);
+        return request(profile, message, options);
+      };
+      await command(["agent-chat", "hello"], { f });
+      expect(limits).toHaveLength(2);
+      expect(limits[0]).toBeInstanceOf(AbortSignal);
+      expect(limits[1]).toBe(limits[0]);
+    });
   });
 
   it("reads the send delivery its Run chose for the Agent a name selects, and keeps to the inbox", async () => {

@@ -282,12 +282,17 @@ async function wakeForInput({ id, name, dormant }, { backend, requestBackend }) 
     `Nothing was sent. ${nextStep(id, observation, backend)}`, { cause: failure }) };
 }
 
+/** How long a receipt waits to learn what its queued message waits on. */
+const QUEUE_WAIT_READ_MS = 5_000;
+
 /** What the message `input` waits on when its backend queued it because the
  * agent's provider isn't running: the notice `dure wait --message` gives for
  * it (chat-queue-wait.mjs), which the receipt carries as its diagnostic. The
- * message is queued either way, and a read that fails says nothing. */
+ * message is queued either way: a read that fails, or that outlasts the time
+ * the two reads share, says nothing and never holds the receipt. */
 async function queueWaitOf({ agentId, sessionId: interactionSessionId }, { backend, requestBackend }, listSessions) {
-  const wait = await readQueueWait({ agentId, interactionSessionId }, { backend, requestBackend, listSessions });
+  const signal = AbortSignal.timeout(QUEUE_WAIT_READ_MS);
+  const wait = await readQueueWait({ agentId, interactionSessionId }, { backend, requestBackend, listSessions, signal });
   return queueWaitNotice(wait, { agentId, backendId: backend.profile.id });
 }
 
