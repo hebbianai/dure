@@ -836,7 +836,11 @@ describe("NativeAgentPanel mount", () => {
 				switchToStructuredChat={vi.fn()}
 			/>,
 		);
-		mocks.ensureLocal.mockResolvedValueOnce(true);
+		mocks.ensureLocal.mockResolvedValueOnce({
+			agent,
+			session: { sessionId: agent.sessionId, workspaceId: agent.projectId },
+			idempotencyKey: agent.id,
+		});
 		await act(async () => {
 			await mocks.terminalAttachRecovery?.resume();
 		});
