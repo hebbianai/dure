@@ -78,6 +78,23 @@ describe("a Work message taken back into the Chat composer", () => {
 		);
 	});
 
+	it("keeps the words above the files as typed, and files that already stand as a send writes them", () => {
+		const typed = "    def f():\n        pass";
+		// Pictures first already: the join is left as it is.
+		const queued = buildPromptWithAttachments("see", ["/in/a.png", "/in/b.log"]);
+		expect(draftWithInput({ text: typed, attachments: [] }, queued, "chat-message-2", joined)?.text).toBe(
+			`${typed}\n${queued}`,
+		);
+		// A picture below the log: only the lines are written again.
+		const withLog = `${typed}\n\n\nRead the attached file 1 before starting: /in/b.log`;
+		const picture = buildPromptWithAttachments("", ["/in/c.png"]);
+		expect(draftWithInput({ text: withLog, attachments: [] }, picture, "chat-message-2", joined)?.text).toBe(
+			`${typed}\n\n\n` +
+				"Read the attached image 1 before starting: /in/c.png\n" +
+				"Read the attached file 2 before starting: /in/b.log",
+		);
+	});
+
 	it("names the edit after the first input, also when it is edited again", () => {
 		expect(editedInputIdScope(ID)).toBe(`${ID}-edited`);
 		expect(editedInputIdScope(`${ID}-queued`)).toBe(`${ID}-edited`);

@@ -5,6 +5,7 @@
 import type { PromptAttachmentReference } from "../../../../cli/lib/contracts/prompt-attachments.mjs";
 import {
 	buildPromptWithAttachments,
+	isShownImageFile,
 	openWorkMessage,
 	splitPromptAttachments,
 	writeWorkMessage,
@@ -72,17 +73,23 @@ export function draftWithInput(
 	};
 }
 
-/** `text` with the files its last lines name written as a send writes them.
- * Two messages joined into one draft can end in lines in an order no send
- * writes, of which a reader that knows one of the two words takes a part
- * (#3634). */
+/** `text` with the files its last lines name in the order a send writes
+ * them: pictures first. Two messages joined into one draft can end in a
+ * picture's line below another file's, of which a reader that knows one of
+ * the two words takes a part (#3634). Only those lines are written again;
+ * the words above them stay as typed, and so does a text whose lines already
+ * stand that way. */
 function withFilesAsSent(text: string): string {
-	const { body, attachments } = splitPromptAttachments(text);
-	if (attachments.length === 0) return text;
-	return buildPromptWithAttachments(
-		body,
+	const { attachments } = splitPromptAttachments(text);
+	const pictures = attachments.map(({ fileName }) => isShownImageFile(fileName));
+	const firstOther = pictures.indexOf(false);
+	if (firstOther < 0 || pictures.lastIndexOf(true) < firstOther) return text;
+	const above = text.split("\n").slice(0, -attachments.length);
+	const lines = buildPromptWithAttachments(
+		"",
 		attachments.map(({ path }) => path),
 	);
+	return [...above, lines].join("\n");
 }
 
 /** The text the Agent is given for the edited Work message: `words`, the
