@@ -267,13 +267,13 @@ pub(crate) async fn start(
     // A start already planned under this key is this one only as the same
     // Agent, in the words it was planned in.
     if let Some(existing) = &existing {
+        let conflict = || BackendDispatchError::terminal("agent_spawn_idempotency_conflict");
+        if existing.plan.agent_id != agent_id {
+            return Err(conflict());
+        }
         let planned = existing.plan.request.prompt_digest.as_ref();
-        prompt = Some(prompt)
-            .filter(|_| existing.plan.agent_id == agent_id)
-            .and_then(|written| {
-                planned_prompt(written, planned, &incoming.note, &incoming.attachments)
-            })
-            .ok_or_else(|| BackendDispatchError::terminal("agent_spawn_idempotency_conflict"))?;
+        prompt = planned_prompt(prompt, planned, &incoming.note, &incoming.attachments)
+            .ok_or_else(conflict)?;
     }
     // A name that can be the handle is one. Any other names the Agent in plain
     // words, and its handle is made from them as from a task.
