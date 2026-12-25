@@ -505,7 +505,7 @@ function KeptChange({
 			)}
 			<Button
 				type="button"
-				variant="ghost"
+				variant="outline"
 				size="xs"
 				aria-label={t("agents.runtime.cancelPendingSettings")}
 				onClick={onCancel}
