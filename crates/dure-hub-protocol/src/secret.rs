@@ -258,8 +258,16 @@ fn line(s: &str) -> bool {
         .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
 }
 
+fn visible(s: &str) -> bool {
+    line(s)
+        && !s.chars().any(crate::notice::is_unseen_character)
+        && s.chars().any(|c| {
+            !c.is_whitespace() && !matches!(c, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
+        })
+}
+
 fn label_ok(s: &str) -> bool {
-    !s.trim().is_empty() && s.chars().count() <= 80 && line(s)
+    s.chars().count() <= 80 && visible(s)
 }
 
 // Do not truncate the statement of who receives the value or what runs.
@@ -275,7 +283,7 @@ fn preview_ok(reply: &Reply) -> bool {
     else {
         return true;
     };
-    let field = |s: &str, limit| s.len() <= limit && !s.trim().is_empty() && line(s);
+    let field = |s: &str, limit| s.len() <= limit && visible(s);
     // Leave room for the picker's full week within calendar year 9999.
     (0..=253_402_300_799_999 - 7 * 86_400_000).contains(now_ms)
         && field(agent, 256)

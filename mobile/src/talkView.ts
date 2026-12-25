@@ -233,7 +233,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	const frame = createChatFrame({
 		className: "talk",
 		top: older,
-		aboveComposer: secrets ? [asks, secrets.note] : [asks],
+		aboveComposer: secrets ? [asks, secrets.receipts, secrets.note] : [asks],
 		composerTray: picker.tray,
 		...(picker.attach ? { composerLeading: [picker.attach] } : {}),
 		...(closed ? { closed } : {}),
@@ -353,26 +353,26 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				const meta = caption(message, !(next?.kind === "message" && next.grouped),
 					next?.kind === "message" ? next.message : undefined);
 				const settled = questions.settled(message, pages?.messages);
+				const role = others.has(message.author) ? "agent" : "user";
+				const open = message.ask?.state === "open";
 				const secret = offered && message.ask?.response?.kind === "secretElsewhere" &&
-					(message.ask.state === "open" || message.ask.state === "answered") ? secrets : undefined;
+					((role === "agent" && open) || message.ask.state === "answered") ? secrets : undefined;
 				return {
 					key: JSON.stringify([message, meta, settled, !!secret]),
 					draw: () => {
-						const role = others.has(message.author) ? "agent" : "user";
 						const gone = message.deletedAtMs !== undefined;
 						const pictures = files.pictures(message);
 						const drawn = messageRow(
 							role,
-							gone ? t("talk.deleted") : secret && role === "agent" ? t("talk.secret.asked") : message.body,
+							gone ? t("talk.deleted") : secret ? t(open ? "talk.secret.asked" : "talk.secret.value") : message.body,
 							false,
 							options.copyText,
 							pictures.length > 0 ? images.render(row.conversation, pictures) : undefined,
 							files.others(message),
 						);
 						if (item.grouped) drawn.classList.add("talk__row--grouped");
-						const question = role === "agent" && !gone
-							? secret?.card(message.seq, message.ask?.state === "open") ?? questions.card(message, settled)
-							: undefined;
+						const question = gone ? undefined : secret?.card(message.seq, open) ??
+							(role === "agent" ? questions.card(message, settled) : undefined);
 						if (question) drawn.append(question);
 						if (meta.length === 0) return drawn;
 						const caption = element("div", "chat__meta-text");
@@ -474,6 +474,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 
 	async function refreshCard(seq?: number): Promise<void> {
 		await refresh();
+		if (stale && visible && seq !== undefined) void secrets?.read(seq);
 		// An answer can be on a page older than the newest 50. Re-read
 		// that card without replacing the newest page or its progress.
 		if (disposed || seq === undefined || !pages?.messages.slice(0, -PAGE).some((message) => message.seq === seq)) return;

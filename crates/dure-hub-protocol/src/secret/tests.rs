@@ -104,6 +104,30 @@ fn only_one_line_of_bounded_untrimmed_utf8() {
 }
 
 #[test]
+fn invisible_or_reordered_labels_are_rejected_without_filtering_the_value() {
+    let Header::Give(mut give) = answer() else {
+        unreachable!()
+    };
+    for label in ["\u{200b}", "a\u{202e}b", "\u{2800}", "\u{fe0f}"] {
+        give.action = Action::SendFirst {
+            label: label.into(),
+        };
+        let header = Header::Give(give.clone());
+        assert!(Outgoing::new(&header, &marker(8)).is_err());
+        let mut frame = SecretValue::empty();
+        frame.len = 8;
+        frame.prepare(&header, VALUE).unwrap();
+        frame.bytes[VALUE..VALUE + 8].copy_from_slice(&marker(8));
+        assert!(matches!(
+            read_request(&mut &*frame.bytes),
+            Err(ReadError::Invalid)
+        ));
+    }
+    let value = "\u{200b}".repeat(2);
+    assert!(Outgoing::new(&answer(), value.as_bytes()).is_ok());
+}
+
+#[test]
 fn every_reply_is_padded_and_receipts_have_only_identity_or_a_reason() {
     let accepted = Reply::Accepted {
         submission_id: "submission".into(),
@@ -194,6 +218,8 @@ fn both_ends_check_every_visible_field_before_showing_a_preview() {
             " ".into(),
             "bad\nline".into(),
             "bad\u{2028}line".into(),
+            "\u{200b}".into(),
+            "a\u{202e}b".into(),
             "a".repeat(limit + 1),
         ] {
             let mut fields = std::array::from_fn::<_, 6, _>(|_| "Example".to_owned());

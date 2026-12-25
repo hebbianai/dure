@@ -124,6 +124,14 @@ static void checkStorage(void) {
         NSString *name = [NSString stringWithFormat:@"%@-%@-%@.png", state, width, lang];
         require([png writeToFile:[dir stringByAppendingPathComponent:name] atomically:YES]);
         [controller clear];
+        if (offer) {
+            [controller setCaptured:YES];
+            [controller.label sendActionsForControlEvents:UIControlEventEditingChanged];
+            require(controller.value.hidden && controller.give.hidden && !controller.problem.hidden);
+            require([controller.problem.text isEqual:words[@"recording"]]);
+            [controller setCaptured:NO];
+            require(!controller.value.hidden && !controller.give.enabled && controller.problem.hidden);
+        }
     }
     [controller willMoveToParentViewController:nil];
     [controller.view removeFromSuperview];

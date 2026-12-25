@@ -209,6 +209,12 @@ static NSString *characterProblem(NSString *text) {
 }
 
 - (void)edited {
+    if (self.value.hidden) {
+        self.give.enabled = NO;
+        self.problem.text = self.sheet[@"words"][@"recording"];
+        self.problem.hidden = NO;
+        return;
+    }
     NSString *text = self.value.text;
     NSString *problem = nil;
     if (text.length) {
@@ -233,16 +239,17 @@ static NSString *characterProblem(NSString *text) {
 - (void)captureChanged:(NSNotification *)note {
     if (!self.value) return;
     UIScreen *screen = self.view.window.windowScene.screen;
-    BOOL captured = !screen || screen.isCaptured || screen.mirroredScreen != nil;
+    [self setCaptured:!screen || screen.isCaptured || screen.mirroredScreen != nil];
+}
+
+- (void)setCaptured:(BOOL)captured {
     if (captured) {
         [self clear];
         [self.value resignFirstResponder];
-        self.problem.text = self.sheet[@"words"][@"recording"];
     }
-    if (captured) self.problem.hidden = NO;
-    else [self edited];
     self.value.hidden = captured;
     self.give.hidden = captured;
+    [self edited];
 }
 
 - (void)leave:(NSNotification *)note {

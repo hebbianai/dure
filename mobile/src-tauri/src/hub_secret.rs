@@ -80,7 +80,7 @@ pub struct Words {
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Outcome {
     Held { label: String, source: Source },
-    Accepted,
+    Accepted { seq: u64 },
     TakenBack,
     Refused { reason: Refusal },
     Unknown,
@@ -163,7 +163,7 @@ fn submit(
                 && seq != 0
                 && !matches!(give.action, Action::Answer { seq: asked } if seq != asked) =>
             {
-                return Outcome::Accepted
+                return Outcome::Accepted { seq }
             }
             Ok(Reply::Refused { reason }) if attempt == 0 => return refused(reason),
             Err(Lost) if attempt == 0 => continue,

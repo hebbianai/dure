@@ -74,8 +74,27 @@ fn one_transport_retry_keeps_the_same_id_target_and_bytes() {
         stream.written.zeroize();
         outcome
     });
-    assert!(result == Outcome::Accepted);
+    assert!(result == Outcome::Accepted { seq: 7 });
     assert_eq!(attempts, 2);
+}
+
+#[test]
+fn send_first_returns_the_new_card_sequence_without_claiming_it_is_held() {
+    let mut first = submission();
+    first.action = Action::SendFirst {
+        label: "Example".into(),
+    };
+    let result = submit(first, Flight::start(marker()), |_| {
+        Ok(Reply::Accepted {
+            submission_id: "one".into(),
+            conversation: "direct".into(),
+            seq: 9,
+        })
+    });
+    assert_eq!(
+        serde_json::to_value(result).unwrap(),
+        serde_json::json!({"result":"accepted", "seq":9})
+    );
 }
 
 #[test]

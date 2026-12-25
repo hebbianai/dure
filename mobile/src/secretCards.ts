@@ -24,7 +24,8 @@ const reasons = {
 
 export type SecretResult =
 	| { result: "held"; label: string; source: { kind: "computer" } | { kind: "phone"; name: string } }
-	| { result: "accepted" | "taken_back" | "unknown" | "cancelled" }
+	| { result: "accepted"; seq: number }
+	| { result: "taken_back" | "unknown" | "cancelled" }
 	| { result: "refused"; reason: keyof typeof reasons };
 
 export interface SecretPort {
@@ -70,16 +71,44 @@ export function secretMenu(
 	return [{ id: "give", label: t("talk.secret.title"), icon: iconKey, run: () => open(talk) }];
 }
 
+interface Card {
+	root: HTMLElement;
+	open: boolean;
+	settled?: boolean;
+	held?: Extract<SecretResult, { result: "held" }>;
+	problem?: string;
+}
+
 /** Status belongs only to this open screen. No question or composer draft. */
 export function createSecretCards(port: SecretPort, computer: string, refresh: (seq?: number) => Promise<void>, changed: () => void) {
 	const note = element("p", "talk-question__note talk-secret-status");
 	note.setAttribute("role", "status");
 	note.hidden = true;
-	const cards = new Map<number, { root: HTMLElement; open: boolean; settled?: boolean; held?: Extract<SecretResult, { result: "held" }> }>();
+	const cards = new Map<number, Card>();
+	// An accepted send-first can precede its timeline row. The same card
+	// moves into the conversation when that row arrives.
+	const receipts = element("div", "talk-secret-receipts");
 	let active: Promise<void> | undefined;
 	let disposed = false;
 	let previewing = false;
 	let revision = 0;
+
+	function cardFor(seq: number, open: boolean): Card {
+		let card = cards.get(seq);
+		if (!card) {
+			card = { root: element("div", "talk-question"), open };
+			cards.set(seq, card);
+		} else if (!open) {
+			// A stale page cannot reopen an answered card.
+			card.open = false;
+		}
+		return card;
+	}
+
+	function refusal(reason: keyof typeof reasons) {
+		const key = reasons[reason];
+		return key === "team.secret.elsewhereUnnamed" && computer.trim() ? t("team.secret.elsewhere", { computer }) : t(key);
+	}
 
 	function report(line?: string) {
 		note.textContent = line ?? "";
@@ -96,9 +125,21 @@ export function createSecretCards(port: SecretPort, computer: string, refresh: (
 		}
 		if (disposed || answer.result === "cancelled") return;
 		if (answer.result === "unknown") report(t(take ? "talk.secret.takeUnknown" : "talk.secret.unknown"));
-		if (answer.result === "refused") {
-			const reason = reasons[answer.reason];
-			report(reason === "team.secret.elsewhereUnnamed" && computer.trim() ? t("team.secret.elsewhere", { computer }) : t(reason));
+		if (answer.result === "refused") report(refusal(answer.reason));
+		if (answer.result === "accepted" && Number.isSafeInteger(answer.seq) && answer.seq > 0) {
+			++revision;
+			seq = answer.seq;
+			const card = cardFor(seq, false);
+			if (!card.root.isConnected) receipts.append(card.root);
+			draw();
+		} else if (seq !== undefined && (answer.result === "taken_back" ||
+			(answer.result === "refused" && answer.reason === "settled_card"))) {
+			++revision;
+			const card = cardFor(seq, false);
+			card.held = undefined;
+			card.problem = undefined;
+			card.settled = true;
+			draw();
 		}
 		await refresh(seq);
 	}
@@ -119,6 +160,7 @@ export function createSecretCards(port: SecretPort, computer: string, refresh: (
 		for (const [seq, card] of cards) {
 			const { root, open, held } = card;
 			const parts = [];
+			if (card.problem) parts.push(element("p", "talk-question__note", card.problem));
 			if (held) {
 				const from = held.source.kind === "phone" ? held.source.name : t("talk.secret.computer");
 				parts.push(element("p", "talk-question__value", held.label),
@@ -133,6 +175,7 @@ export function createSecretCards(port: SecretPort, computer: string, refresh: (
 				parts.push(button);
 			}
 			root.replaceChildren(...parts);
+			if (card.settled && root.parentElement === receipts) root.remove();
 		}
 		changed();
 	}
@@ -144,28 +187,28 @@ export function createSecretCards(port: SecretPort, computer: string, refresh: (
 
 	return {
 		note,
+		receipts,
 		leave,
 		pending: () => active,
 		giveFirst: () => act(),
 		available: port.available,
 		card(seq: number, open: boolean) {
-			const known = cards.get(seq);
-			if (known?.open === open) return known.root;
-			const root = element("div", "talk-question");
-			cards.set(seq, { root, open });
+			const card = cardFor(seq, open);
 			draw();
-			return root;
+			return card.root;
 		},
-		async read() {
+		async read(only?: number) {
 			const current = ++revision;
 			// A limited number of phone connections can be held at once.
 			for (const [seq, card] of cards) {
 				if (disposed || revision !== current || !port.available()) return;
-				if (card.open || card.settled || !card.root.isConnected) continue;
+				if ((only !== undefined && only !== seq) || card.open || card.settled || !card.root.isConnected) continue;
 				const answer = await port.inspect(seq).catch(() => undefined);
 				if (disposed || revision !== current || cards.get(seq) !== card) return;
 				card.held = answer?.result === "held" ? answer : undefined;
 				card.settled = answer?.result === "refused" && answer.reason === "settled_card";
+				card.problem = card.held || card.settled ? undefined
+					: answer?.result === "refused" ? refusal(answer.reason) : t("talk.unreachable", { computer });
 				draw();
 			}
 		},

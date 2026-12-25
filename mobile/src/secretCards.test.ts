@@ -102,8 +102,9 @@ describe("the phone's native entry", () => {
 		invokeNative.mockImplementationOnce(async () => {
 			if (event === "backgrounded") document.dispatchEvent(new Event("visibilitychange"));
 			if (event === "failed") throw Object.assign(new Error("lost reply"), { extra: marker });
-			return { result: event === "sent" ? "accepted" : "cancelled", extra: marker } as never;
+			return { result: event === "sent" ? "accepted" : "cancelled", seq: 7, extra: marker } as never;
 		});
+		invokeNative.mockResolvedValue({ result: "refused", reason: "settled_card" });
 		await open();
 		const composer = host.querySelector<HTMLTextAreaElement>(".chat__input")!;
 		composer.value = "Keep this draft";
@@ -115,7 +116,7 @@ describe("the phone's native entry", () => {
 		if (event !== "backgrounded") expect(query.mock.calls.length).toBeGreaterThan(before);
 		if (event === "failed") expect(host.textContent).toContain(t("talk.secret.unknown"));
 		view?.dispose();
-		expect(invokeNative).toHaveBeenCalledTimes(1);
+		expect(invokeNative).toHaveBeenCalledTimes(event === "sent" ? 2 : 1);
 		expect(keptTalk(localStorage, source.id, row.conversation)).toBeDefined();
 		expect(keptDraft(localStorage, source.id, row.conversation)?.text).toBe("Keep this draft");
 		const seen = JSON.stringify([localStorage, sessionStorage, history.state, document.cookie, host.outerHTML,
@@ -125,7 +126,7 @@ describe("the phone's native entry", () => {
 	});
 
 	it.each(["accepted", "unknown"] as const)("rechecks the answered card outside the newest page after %s", async (result) => {
-		invokeNative.mockResolvedValueOnce({ result }).mockResolvedValue({
+		invokeNative.mockResolvedValueOnce({ result, seq: 7 }).mockResolvedValue({
 			result: "held", label: "Example", source: { kind: "phone", name: "Study phone" },
 		});
 		await open("open", port, true);
@@ -179,6 +180,84 @@ describe("the phone's native entry", () => {
 		await settle();
 		expect(invokeNative.mock.calls[1]).toEqual(["hub_secret", { id: source.id, input: { op: "take_back", conversation: "direct", seq: 7 } }]);
 		expect(host.textContent).not.toContain("Study phone");
+	});
+
+	it("uses the accepted sequence to find a send-first card before its row arrives", async () => {
+		const held = { result: "held", label: "Example", source: { kind: "phone", name: "Study phone" } };
+		invokeNative.mockResolvedValueOnce({ result: "accepted", seq: 9 }).mockResolvedValueOnce(held)
+			.mockResolvedValueOnce({ result: "taken_back" });
+		await open();
+		query.mockRejectedValue(new Error("offline"));
+		view?.giveFirst?.();
+		await settle();
+		expect(invokeNative.mock.calls[1]?.[1]).toMatchObject({ input: { op: "inspect", seq: 9 } });
+		const receipt = host.querySelector(".talk-secret-receipts")!;
+		expect(receipt.textContent).toContain("Study phone");
+		expect(receipt.textContent).not.toContain(t("talk.secret.asked"));
+		expect(host.textContent).toContain(t("talk.secret.review"));
+		receipt.querySelector("button")!.click();
+		await settle();
+		expect(invokeNative.mock.calls[2]?.[1]).toEqual({ id: source.id, input: { op: "take_back", conversation: "direct", seq: 9 } });
+		expect(host.textContent).not.toContain(t("team.secret.takeBack"));
+	});
+
+	it("shows a person-authored held card without claiming that only one command can use it", async () => {
+		await open();
+		invokeNative.mockResolvedValue({ result: "held", label: "Example", source: { kind: "computer" } });
+		const message = {
+			id: "m-8", conversation: row.conversation, seq: 8, author: "me", body: "Example", createdAtMs: 8,
+			ask: { response: { kind: "secret" }, state: "answered" },
+		};
+		query.mockResolvedValue({ result: { answer: { answer: "messages", with: { more: false, messages: [message] } } } });
+		view?.told();
+		await settle();
+		expect(host.textContent).toContain(t("team.secret.takeBack"));
+		expect(host.textContent).not.toContain(t("talk.secret.asked"));
+	});
+
+	it("does not reopen an accepted answer after a failed or stale timeline read", async () => {
+		await open();
+		invokeNative.mockResolvedValueOnce({ result: "accepted", seq: 7 })
+			.mockResolvedValue({ result: "held", label: "Example", source: { kind: "computer" } });
+		query.mockRejectedValueOnce(new Error("offline"));
+		press();
+		await settle();
+		expect(host.textContent).toContain(t("team.secret.takeBack"));
+		view?.told();
+		await settle();
+		expect(host.textContent).not.toContain(t("talk.secret.review"));
+	});
+
+	it("discards a late inspection when take-back succeeds and the timeline fails", async () => {
+		const held: SecretResult = { result: "held", label: "Example", source: { kind: "phone", name: "Study phone" } };
+		let finish!: () => void;
+		invokeNative.mockResolvedValueOnce(held)
+			.mockImplementationOnce(() => new Promise((resolve) => { finish = () => resolve(held as never); }))
+			.mockResolvedValueOnce({ result: "taken_back" });
+		await open("answered");
+		view?.told();
+		await settle();
+		query.mockRejectedValue(new Error("offline"));
+		press();
+		await settle();
+		finish();
+		await settle();
+		expect(host.textContent).not.toContain("Study phone");
+		expect(host.querySelector(".talk-question button")).toBeNull();
+	});
+
+	it("explains an unconfirmed inspection without treating a refusal as settlement", async () => {
+		invokeNative.mockResolvedValueOnce({ result: "refused", reason: "permission_required" })
+			.mockRejectedValueOnce(new Error("offline"))
+			.mockResolvedValue({ result: "held", label: "Example", source: { kind: "computer" } });
+		await open("answered");
+		expect(host.textContent).toContain(t("talk.secret.permission"));
+		view?.told();
+		await settle();
+		expect(host.textContent).toContain(t("talk.unreachable", { computer: source.label }));
+		view?.told();
+		await settle();
+		expect(host.textContent).toContain(t("team.secret.takeBack"));
 	});
 
 	it("opens send-first from the matching Work row and never for a different host", async () => {
