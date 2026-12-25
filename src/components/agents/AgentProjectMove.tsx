@@ -1,5 +1,6 @@
 import { FolderInput } from "lucide-react";
 import { useRef, useState } from "react";
+import { CopyableCommand } from "@/components/common/CopyableCommand";
 import { DialogActionFooter } from "@/components/common/DialogActionFooter";
 import { Button } from "@/components/ui/button";
 import {
@@ -48,6 +49,7 @@ export function AgentProjectMove({
 		message: string;
 		underWay?: true;
 		limit?: true;
+		command?: string;
 	}>();
 	const [attempted, setAttempted] = useState(false);
 	const [repairAvailable, setRepairAvailable] = useState(false);
@@ -255,7 +257,14 @@ export function AgentProjectMove({
 								: t("agents.projectMove.unconfirmed", { project: target })}
 						</p>
 					) : (
-						error && <ErrorText>{error.message}</ErrorText>
+						error && (
+							<>
+								<ErrorText>{error.message}</ErrorText>
+								{error.command && (
+									<CopyableCommand command={error.command} wrap />
+								)}
+							</>
+						)
 					)}
 					<DialogActionFooter
 						busy={busy}

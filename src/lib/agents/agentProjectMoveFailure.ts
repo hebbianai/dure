@@ -5,6 +5,8 @@ import {
 	type AgentProjectMoveRefusal,
 	agentProjectMoveRefusal,
 	endsAgentProjectMovePlan,
+	moveBackgroundClaude,
+	moveBackgroundDetails,
 } from "../../../cli/lib/contracts/agent-project-move.mjs";
 
 /** A move the backend can't make, by the move contract's closed list, which
@@ -16,6 +18,7 @@ const CANNOT_MOVE: Record<AgentProjectMoveRefusal, string> = {
 	kind_unsupported: "agents.projectMove.kindUnsupported",
 	version_unsupported: "agents.projectMove.versionRequired",
 	version_unchecked: "agents.projectMove.versionUnchecked",
+	background_session: "agents.projectMove.backgroundSession",
 	source_changing: "agents.projectMove.sourceChanging",
 };
 /** Trying again needs a fresh look at the source or the project list. Only
@@ -37,6 +40,8 @@ export interface AgentProjectMoveFailure {
 	/** No other destination or retry changes it: a limit of the Agent as it
 	 * is, not something that went wrong (#3893). */
 	readonly limit?: true;
+	/** What the message asks the person to run in a terminal (#3893). */
+	readonly command?: string;
 }
 
 /** A move step's error, from the backend or across the window bridge, by
@@ -62,6 +67,8 @@ export function agentProjectMoveFailure(
 						reasonCode?: unknown;
 						reasonCheck?: unknown;
 						pendingCheck?: unknown;
+						backgroundSessionId?: unknown;
+						accountFolder?: unknown;
 					};
 				})
 			: {};
@@ -74,6 +81,23 @@ export function agentProjectMoveFailure(
 		code === "client_project_move_source_unavailable"
 			? "source_changing"
 			: agentProjectMoveRefusal(code);
+	if (cannot === "background_session") {
+		const claude = moveBackgroundClaude(fields.details);
+		const { backgroundSessionId: session } = moveBackgroundDetails(
+			fields.details,
+		);
+		return {
+			message: t(
+				session
+					? "agents.projectMove.backgroundSessionStop"
+					: CANNOT_MOVE[cannot],
+			),
+			startOver,
+			command: session
+				? `${claude} stop ${session}`
+				: `${claude} agents --json --all`,
+		};
+	}
 	if (cannot)
 		return {
 			message: t(CANNOT_MOVE[cannot]),

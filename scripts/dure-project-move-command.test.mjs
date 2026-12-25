@@ -232,14 +232,34 @@ describe("conversation project move command", () => {
       "nothing was stopped or moved. Start a new agent there instead.",
     agent_project_move_provider_version_unsupported: "This agent's Claude Code can't move a Terminal conversation " +
       "yet, so nothing was stopped or moved. Switch it to Chat, then move it.",
-    agent_project_move_provider_version_unavailable: "Dure couldn't check this agent's Claude Code version, so " +
-      "nothing was stopped or moved. Try again in a moment.",
+    agent_project_move_provider_version_unavailable: "Dure couldn't check this agent's Claude Code, so nothing " +
+      "was stopped or moved. Try again in a moment. If it still can't, switch the agent to Chat, then move it.",
+    agent_project_move_background_session: "Claude Code still runs this conversation, or a copy of it, in the " +
+      "background, so nothing was stopped or moved. In another terminal on the agent's computer, run claude agents --json --all to " +
+      "find the one in the agent's folder and claude stop with its ID, then preview the move again.",
     agent_project_move_source_unavailable: "The agent's session is changing, stopping, waiting to be resumed, or " +
       "being removed, so nothing was stopped or moved. See where it stands with dure runs show agent-1, then " +
       "preview the move again.",
   };
   it("words every cause on the contract's closed list (#2662)", () => {
     expect(Object.keys(CANNOT_MOVE).sort()).toEqual(agentProjectMoveRefusalCodes().sort());
+  });
+  it("names the background session to stop, only by what can stand in a command (#3893)", async () => {
+    const refusal = async (backgroundSessionId, accountFolder) => {
+      const f = fixture();
+      f.requestBackend.mockRejectedValue(new BackendTransportError("backend_transport_remote_error", { details: {
+        code: "agent_project_move_background_session", backgroundSessionId, accountFolder } }));
+      return (await collectAgentProjectMove(f)).error.message;
+    };
+    expect(await refusal("1a2b3c4d")).toContain("run claude stop 1a2b3c4d, then preview the move again.");
+    for (const id of ["", "-x", "a; b", "a\nb", 7]) expect(await refusal(id)).toContain("run claude agents --json --all");
+    // Only the agent's own account folder has the session.
+    expect(await refusal("1a2b3c4d", "/home/ada/.dure/accounts/claude-ada"))
+      .toContain("run CLAUDE_CONFIG_DIR=/home/ada/.dure/accounts/claude-ada claude stop 1a2b3c4d, then");
+    expect(await refusal("1a2b3c4d", "/home/ada's $(x)"))
+      .toContain("run CLAUDE_CONFIG_DIR='/home/ada'\\''s $(x)' claude stop 1a2b3c4d, then");
+    for (const folder of ["", "relative", "/a\nb", 7])
+      expect(await refusal("1a2b3c4d", folder)).toContain("run claude stop 1a2b3c4d, then");
   });
   it.each(Object.entries(CANNOT_MOVE))("says why the backend can't move it for %s, and that nothing moved (#2662)", async (code, words) => {
     const f = fixture();
@@ -257,9 +277,9 @@ describe("conversation project move command", () => {
     expect(result.error.message).toBe(refused.error.message);
     expect(text).toContain("Preview again: ");
     expect(text).not.toContain("Apply again");
-    // Only a version that can't move leads to Chat, before and after a plan,
+    // Only a version that can't move, or can't be checked, leads to Chat, before and after a plan,
     // by the whole Agent ID that command takes (#3893).
-    const version = code === "agent_project_move_provider_version_unsupported";
+    const version = code.startsWith("agent_project_move_provider_version_");
     for (const report of [refused, result])
       expect(report.continuation?.switchToChat).toEqual(
         version ? ["runtime", "switch", "agent-1", "chat", "--backend", "remote-owner", "--json"] : undefined);

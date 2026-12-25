@@ -1,3 +1,4 @@
+import { quoteArgument } from "../dure-command-line.mjs";
 import { isDureDomainIdV1 } from "./protocol-identity.mjs";
 
 /** The backend owns admission. Desktop and CLI carry the same reviewed plan,
@@ -91,7 +92,25 @@ const MOVE_REFUSALS = new Map([
   ["conversation_project_move_unsupported", "kind_unsupported"],
   ["agent_project_move_provider_version_unsupported", "version_unsupported"],
   ["agent_project_move_provider_version_unavailable", "version_unchecked"],
+  ["agent_project_move_background_session", "background_session"],
   ["agent_project_move_source_unavailable", "source_changing"],
 ]);
 export const agentProjectMoveRefusal = (code) => MOVE_REFUSALS.get(code);
 export const agentProjectMoveRefusalCodes = () => [...MOVE_REFUSALS.keys()];
+
+/** What a move's refusal for a background session names for `claude stop`:
+ * its ID and the account's own folder, each when it can stand in a command
+ * line (#3893). */
+export const moveBackgroundDetails = (details) => {
+  const { backgroundSessionId: id, accountFolder: folder } = details ?? {};
+  return {
+    ...(typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/.test(id) ? { backgroundSessionId: id } : {}),
+    ...(typeof folder === "string" && /^\/[^\p{Cc}\u202a-\u202e\u2066-\u2069]{0,1023}$/u.test(folder)
+      ? { accountFolder: folder } : {}),
+  };
+};
+/** `claude` as a shell reaches that account's sessions with it. */
+export const moveBackgroundClaude = (details) => {
+  const { accountFolder } = moveBackgroundDetails(details);
+  return accountFolder ? `CLAUDE_CONFIG_DIR=${quoteArgument(accountFolder)} claude` : "claude";
+};

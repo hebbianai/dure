@@ -144,6 +144,7 @@
     "test:account-switch-acceptance": "node scripts/qa/account-switch-acceptance.mjs",
     "test:account-switch-records": "node scripts/qa/account-switch-records.mjs",
     "test:hmux-claude-dialog-answer": "node scripts/run-hmux-tests.mjs -- python3 scripts/qa/claude-dialog-answer-smoke.py",
+    "test:hmux-claude-project-move": "node scripts/run-hmux-tests.mjs -- node scripts/qa/claude-project-move-smoke.mjs",
     "test:hmux-claude-first-prompt": "node scripts/run-hmux-tests.mjs -- node scripts/qa/claude-first-prompt-smoke.mjs",
     "test:hmux-codex-native": "node scripts/run-hmux-tests.mjs -- python3 scripts/qa/managed-codex-native-smoke.py",
     "test:hmux-codex-resources": "node scripts/run-with-build-storage.mjs cli -- node scripts/run-hmux-tests.mjs -- python3 scripts/qa/managed-codex-resource-smoke.py",

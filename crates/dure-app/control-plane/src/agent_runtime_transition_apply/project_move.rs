@@ -1,7 +1,10 @@
 //! Project moves use the runtime transition journal, including its restart and
 //! repair boundaries. A live source requires the exact observed idle fence;
 //! checkout claims remain owned by the Agent, on the selected backend.
+pub(crate) mod background;
+
 use super::*;
+use crate::provider_executable::{MoveVersion, VERSION_UNSUPPORTED};
 use dure_app::{
     AgentRuntimeWorkspaceMoveV1, ProjectIdV1, ProjectRecordV1, WorkspaceIdV1, WorkspaceRecordV1,
 };
@@ -155,7 +158,14 @@ pub(crate) async fn apply(
             .map_err(store_error)?;
         (admitted, Some(prepared))
     };
-    let receipt = drive_outcome(drive_prepared(state, transition, prepared).await?)?;
+    let outcome = drive_prepared(state, transition, prepared).await?;
+    if let TransitionDriveOutcome::SourceRetained(Some(reason)) = &outcome
+        && background::keeps_source(reason)
+    {
+        // It changed since the preview, and a new one says how to go on.
+        return Err("agent_project_move_preview_stale".into());
+    }
+    let receipt = drive_outcome(outcome)?;
     // Read the committed relation while the Agent operation lock is still held.
     // A planned destination alone is never proof of the provider's placement.
     let agent = state
@@ -196,12 +206,16 @@ async fn plan(
         .await?
         .into_explicit_successor_source()
         .map_err(|_| "agent_project_move_source_unavailable".to_string())?;
+    let mut own_terminal = None;
     let (source_stop_policy, conversation, source_authority) = match &source.authority {
         AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
             // An unreachable generation cannot grant a new launch.
             let inspection = inspect_native_source(state, &source.selection, authority)
                 .await
                 .map_err(|error| error.code().to_string())?;
+            // Claude doesn't list a terminal that shows its agents instead of
+            // the conversation, as the left arrow leaves it.
+            own_terminal = inspection.live_provider_process();
             // The moved Agent resumes the conversation its process runs now.
             let (authority, conversation) = converge_native_provider_conversation(
                 state,
@@ -341,7 +355,9 @@ async fn plan(
         target_provider_id: None,
     };
     intent.validate().map_err(store_error)?;
-    preflight(state, &intent).await?;
+    if let Some(proof) = preflight(state, &intent).await? {
+        proof.none_runs(own_terminal).await?;
+    }
     admission::preflight_transition_target(
         state,
         &selection,
@@ -368,8 +384,8 @@ fn native_version_range(
     state: &ServiceState,
     provider_id: &dure_app::ProviderIdV1,
 ) -> Result<Option<crate::provider_executable::ProviderVersionRange>, String> {
-    let Some((minimum, maximum_exclusive)) =
-        dure_provider_adapter::native_provider_project_move_version_range(provider_id)
+    let Some((minimum, background_from)) =
+        dure_provider_adapter::native_provider_project_move_versions(provider_id)
     else {
         return Ok(None);
     };
@@ -381,20 +397,24 @@ fn native_version_range(
     Ok(Some(crate::provider_executable::ProviderVersionRange {
         executable: provider.executable,
         minimum,
-        maximum_exclusive,
+        background_from,
     }))
 }
 
 /// Recheck host-local registration and exact history before each target effect.
 /// Never transfer project files or provider history across execution hosts.
+/// Answers what the caller must still prove, when the provider can run the
+/// conversation in a background session of its own.
 pub(super) async fn preflight(
     state: &ServiceState,
     intent: &AgentRuntimeTransitionIntentV1,
-) -> Result<(), String> {
+) -> Result<Option<background::Proof>, crate::BackendDispatchError> {
     let Some(movement) = &intent.workspace_move else {
-        return Ok(());
+        return Ok(None);
     };
     verify_target_project(state, intent).await?;
+    // The program that lists its background sessions.
+    let mut background = None;
     // Verify the same provider adapter contract before stopping the source.
     // Launch and recovery will consume this shared renderer again.
     if intent.target_interaction_profile == AgentInteractionProfileV1::StructuredProtocol {
@@ -414,7 +434,7 @@ pub(super) async fn preflight(
             .provider_launch_defaults()
             .await
             .map_err(|error| error.to_string())?;
-        state
+        let plan = state
             .agent_providers
             .project_move_session_launch_plan(
                 dure_app::AgentProviderSessionLaunchRequestV1 {
@@ -433,8 +453,18 @@ pub(super) async fn preflight(
             )
             .map_err(|error| error.code.as_str().to_owned())?
             .ok_or("agent_runtime_native_profile_unavailable")?;
-        if let Some(range) = native_version_range(state, &intent.source.provider_id)? {
-            range.require().await?;
+        if let Some(range) = native_version_range(state, &intent.source.provider_id)?
+            && range.require().await? == MoveVersion::Background
+        {
+            let starts = [Some(&plan.launch.arguments), plan.resume_arguments.as_ref()];
+            if !starts
+                .into_iter()
+                .flatten()
+                .all(|one| background::never_opened_by(one))
+            {
+                return Err(VERSION_UNSUPPORTED.into());
+            }
+            background = Some(range.executable);
         }
     }
     let credential = state
@@ -442,6 +472,18 @@ pub(super) async fn preflight(
         .resolve(&intent.source.provider_id, &intent.target_execution_profile)
         .await
         .map_err(|error| error.code().to_owned())?;
+    let environment = crate::provider_credential_profile::native_provider_state_environment(
+        &intent.source.provider_id,
+        credential.as_ref(),
+    )
+    .map_err(|error| error.code().to_owned())?;
+    let folder = crate::provider_credential_profile::provider_state_directory(
+        &intent.source.provider_id,
+        credential.as_ref(),
+    );
+    if background.is_some() && folder.is_none() {
+        return Err(crate::provider_executable::VERSION_UNAVAILABLE.into());
+    }
     let home = credential.map(|profile| profile.directory().to_path_buf());
     let provider = intent.source.provider_id.clone();
     let conversation = intent
@@ -449,16 +491,25 @@ pub(super) async fn preflight(
         .as_option()
         .ok_or("agent_project_move_history_unavailable")?
         .to_owned();
+    let looked_up = conversation.clone();
     tokio::task::spawn_blocking(move || {
         dure_provider_profile::transcript::preflight_project_move_history(
             provider.as_str(),
             home,
-            &conversation,
+            &looked_up,
         )
     })
     .await
     .map_err(|_| "agent_project_move_history_unavailable")?
-    .map_err(str::to_owned)
+    .map_err(str::to_owned)?;
+    Ok(background
+        .zip(folder)
+        .map(|(executable, folder)| background::Proof {
+            executable,
+            environment,
+            folder,
+            conversation,
+        }))
 }
 
 /// Whether a move's target is still the project it was admitted for. This is

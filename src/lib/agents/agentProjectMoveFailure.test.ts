@@ -247,6 +247,10 @@ describe("agentProjectMoveFailure", () => {
 			"agents.projectMove.versionUnchecked",
 			false,
 		],
+		agent_project_move_background_session: [
+			"agents.projectMove.backgroundSession",
+			false,
+		],
 		agent_project_move_source_unavailable: [
 			"agents.projectMove.sourceChanging",
 			true,
@@ -264,25 +268,58 @@ describe("agentProjectMoveFailure", () => {
 			const limit = code === "agent_project_move_provider_version_unsupported" && {
 				limit: true,
 			};
+			const message = t(key);
+			const command = code === "agent_project_move_background_session" && {
+				command: "claude agents --json --all",
+			};
 			expect(agentProjectMoveFailure({ code }, "prepare")).toEqual({
-				message: t(key),
+				message,
 				startOver,
 				...limit,
+				...command,
 			});
-			expect(t(key)).not.toBe(key);
+			expect(message).not.toBe(key);
 			// A reviewed plan keeps its plan unless a read found nothing changed.
 			expect(agentProjectMoveFailure({ code })).toEqual({
-				message: t(key),
+				message,
 				startOver: false,
 				...limit,
+				...command,
 			});
 			expect(agentProjectMoveFailure({ code, submitted: false })).toEqual({
-				message: t(key),
+				message,
 				startOver: true,
 				...limit,
+				...command,
 			});
 		},
 	);
+
+	it("names the background session to stop when the backend is sure of it, across the window bridge too (#3893)", () => {
+		const refused = (backgroundSessionId: string) => ({
+			code: "agent_project_move_background_session",
+			details: {
+				backgroundSessionId,
+				accountFolder: "/home/ada/accounts/claude-ada",
+				name: "private words",
+			},
+		});
+		const crossed = agentSessionWindowCommandRefusal(refused("1a2b3c4d"));
+		expect(crossed.details).toEqual({
+			backgroundSessionId: "1a2b3c4d",
+			accountFolder: "/home/ada/accounts/claude-ada",
+		});
+		const claude = "CLAUDE_CONFIG_DIR=/home/ada/accounts/claude-ada claude";
+		for (const cause of [refused("1a2b3c4d"), crossed])
+			expect(agentProjectMoveFailure(cause, "prepare")).toMatchObject({
+				message: t("agents.projectMove.backgroundSessionStop"),
+				command: `${claude} stop 1a2b3c4d`,
+			});
+		expect(agentProjectMoveFailure(refused("a; b"), "prepare")).toMatchObject({
+			message: t("agents.projectMove.backgroundSession"),
+			command: `${claude} agents --json --all`,
+		});
+	});
 
 	it("words every cause the move contract lists, and only those (#2662)", () => {
 		expect(

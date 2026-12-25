@@ -1,0 +1,166 @@
+// A real Claude Code Terminal conversation moves to another project, and only
+// when Claude runs neither it nor a copy of it in its own background (#3893).
+//
+// The left arrow makes such a copy, in a process that names the original
+// conversation or in one Claude started earlier, which names nothing. The
+// smoke presses it until it has seen both. It also moves with a plan that the
+// conversation has outgrown, while Claude works, with Claude's list turned off
+// and with Claude's record of its workers gone. The stand-in login is backed
+// by no account (scripts/qa/lib/claude-login-standin.mjs).
+//
+// Run with run-hmux-tests.mjs, with `claude` 2.1.285 or later on PATH,
+// DURE_QA_HMUX_BIN, DURE_QA_HMUX_RUNTIME and DURE_QA_CONTROL_PLANE_BIN.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { claudeTerminalAgents } from "./lib/claude-terminal-agents.mjs";
+import { until } from "./lib/until.mjs";
+
+const SLOW = "QA_SLOW_PROMPT";
+const COPIES = 12;
+const LOGIN = "ada";
+const qa = await claudeTerminalAgents({
+  name: "project-move", logins: [LOGIN], projects: ["old", "new"],
+  answer({ last, reply }) {
+    if (!last.includes(SLOW)) return false;
+    setTimeout(reply, 15_000);
+    return true;
+  },
+});
+const { ask, attempt, passed, press, ready, selected } = qa;
+const account = qa.account(LOGIN);
+const daemon = path.join(account, "daemon");
+const roster = path.join(daemon, "roster.json");
+const listed = async () => JSON.parse((await qa.claudeOn(LOGIN, "agents", "--json", "--all")).stdout);
+const recordNames = (id) => fs.readFileSync(roster, "utf8").includes(id);
+const commandLine = (pid) => execFileSync("ps", ["-ww", "-o", "args=", "-p", String(pid)], { encoding: "utf8" });
+
+try {
+  await qa.start();
+  const conversation = await qa.begin();
+  const agentId = await qa.resume(conversation, LOGIN);
+  await ready(agentId, conversation, "start");
+  const move = (...args) => attempt("runs", "move", agentId, "--project", "new", ...args);
+  const planOf = ({ continuation }) => continuation.apply[continuation.apply.indexOf("--move-plan") + 1];
+  const source = await selected(agentId);
+  /** What a preview says once the session can be read and has settled. */
+  const settled = (step, done) => {
+    let read;
+    return until(async () => {
+      read = (await move()).projectMove;
+      return done(read) ? read : undefined;
+    }, step, { timeoutMs: 30_000, intervalMs: 1_000 })
+      .catch((error) => { throw new Error(`${error.message}: ${JSON.stringify(read?.error ?? read?.state)}`); });
+  };
+  const previewed = (step) => settled(`${step}: no preview`, ({ state }) => state === "preview");
+  /** The refusal of a preview, which changes nothing. */
+  async function refused(step, code) {
+    const { error } = await settled(`${step}: not ${code}`, (read) => read.error?.remoteCode === code);
+    assert.deepEqual(await selected(agentId), source, `${step}: the runtime changed`);
+    return error;
+  }
+
+  const first = await previewed("idle");
+  assert.equal(fs.existsSync(daemon), false, "the check started Claude's background service");
+  passed("previews an idle conversation, and the check starts no service");
+
+  // The conversation goes on after the preview.
+  await ask(agentId, "QA_AFTER_PREVIEW", LOGIN);
+  await ready(agentId, conversation, "after the preview");
+  await previewed("the turn ended");
+  const stale = (await move("--move-plan", planOf(first), "--confirm-restart")).projectMove;
+  assert.deepEqual([stale.state, stale.error?.remoteCode], ["refused", "agent_project_move_preview_stale"], JSON.stringify(stale));
+  assert.deepEqual(await selected(agentId), source, "a stale plan changed the runtime");
+  passed("refuses a plan the conversation outgrew");
+
+  await ask(agentId, SLOW, LOGIN);
+  await refused("busy", "agent_runtime_source_busy");
+  await ready(agentId, conversation, "after the slow answer");
+  passed("refuses a working conversation");
+
+  // Both kinds of copy: found by the process table, and by the record alone.
+  const kinds = new Map();
+  for (let copy = 0; copy < COPIES && kinds.size < 2; copy += 1) {
+    const before = new Set((await listed()).map(({ id }) => id));
+    await until(async () => {
+      await press(agentId, "Left");
+      await delay(1_500);
+      return (await listed()).some(({ id, kind }) => kind === "background" && !before.has(id));
+    }, "the left arrow made no copy", { timeoutMs: 30_000 });
+    await delay(1_000);
+    const made = (await listed()).find(({ id, kind }) => kind === "background" && !before.has(id));
+    assert.notEqual(made.sessionId, conversation);
+    const named = commandLine(made.pid).includes(conversation);
+    const error = await refused("a copy runs", "agent_project_move_background_session");
+    // The command as the refusal gives it, in another shell.
+    const [, claude, rest] = /run (\S+ claude) (stop [\w-]+|agents --json --all)/.exec(error.message) ?? assert.fail(error.message);
+    assert.equal(rest, named ? `stop ${made.id}` : "agents --json --all", error.message);
+    if (!kinds.has(named) && !named) {
+      // Its record gone, as if a later Claude Code kept it elsewhere.
+      fs.renameSync(roster, `${roster}.kept`);
+      await refused("the record is gone", "agent_project_move_provider_version_unavailable");
+      fs.renameSync(`${roster}.kept`, roster);
+    }
+    execFileSync("/bin/sh", ["-c", `${claude} stop ${made.id}`], { env: qa.environment, cwd: qa.home });
+    await until(() => !recordNames(conversation), "the record keeps a stopped copy");
+    kinds.set(named, made.id);
+    await previewed("the copy stopped");
+    passed("refuses while a copy runs, and no longer once it stopped", { named });
+    await qa.dure("runs", "resume", agentId, "--confirm-restart");
+    await ready(agentId, conversation, "after the copy stopped");
+    Object.assign(source, await selected(agentId));
+  }
+  assert.equal(kinds.size, 2, `only one kind of copy in ${COPIES}: ${JSON.stringify([...kinds.keys()])}`);
+
+  const settings = path.join(account, "settings.json");
+  const kept = fs.existsSync(settings) ? fs.readFileSync(settings, "utf8") : "{}";
+  fs.writeFileSync(settings, JSON.stringify({ ...JSON.parse(kept), disableAgentView: true }));
+  await refused("agent view is off", "agent_project_move_provider_version_unavailable");
+  fs.writeFileSync(settings, kept);
+  passed("refuses when Claude doesn't list its sessions");
+
+  // A crash leaves Claude's record of a copy behind, with no process.
+  await press(agentId, "Left");
+  const crashed = await until(async () => (await listed()).find(({ pid, state }) => pid && state !== "stopped"),
+    "the left arrow made no copy", { timeoutMs: 30_000 });
+  await refused("a copy runs again", "agent_project_move_background_session");
+  // Of this disposable account only: its service and the copy's two processes.
+  const processes = () => execFileSync("ps", ["-axww", "-o", "pid=,ppid=,stat=,args="], { encoding: "utf8" }).split("\n")
+    // One that ended and that nothing collected yet runs no more.
+    .map((line) => /^\s*(\d+)\s+(\d+)\s+([^Z\s]\S*)\s+(.*)$/.exec(line)).filter(Boolean)
+    .map(([, pid, parent, , args]) => ({ pid: Number(pid), parent: Number(parent), args }));
+  const before = processes();
+  const { parent: host } = before.find(({ pid }) => pid === crashed.pid);
+  const { parent: service } = before.find(({ pid }) => pid === host);
+  assert.ok(service > 1 && before.find(({ pid }) => pid === service).args.includes("daemon"), "the copy's host has no service");
+  for (const pid of [service, host, crashed.pid]) process.kill(pid, "SIGKILL");
+  assert.ok(recordNames(conversation), "the record lost the crashed copy at once");
+  // Claude's agents screen changes as its service goes, which outdates a plan.
+  const moved = await until(async () => {
+    const plan = await previewed("the copy's processes ended");
+    const read = (await move("--move-plan", planOf(plan), "--confirm-restart")).projectMove;
+    return read.error?.remoteCode === "agent_project_move_preview_stale" ? undefined : read;
+  }, "every plan was outdated", { timeoutMs: 60_000, intervalMs: 1_000 });
+  assert.equal(moved.state, "completed", JSON.stringify(moved));
+  await ready(agentId, conversation, "moved");
+  await ask(agentId, "QA_AFTER_MOVE", LOGIN);
+  const terminal = (await listed()).find(({ sessionId, kind }) => sessionId === conversation && kind === "interactive");
+  assert.equal(fs.realpathSync(terminal.cwd), fs.realpathSync(qa.folders.new));
+  passed("moves the same conversation to the other project, also after a crash of its copy");
+
+  // Claude's service reads that record when it comes back. Were it to start
+  // the copy again, a dead process would prove nothing.
+  await qa.claudeOn(LOGIN, "--bg", "Say hi.");
+  await until(() => !recordNames(conversation), "Claude's service kept the crashed copy", {
+    timeoutMs: 150_000, intervalMs: 1_000 });
+  assert.deepEqual(processes().filter(({ args }) => args.includes(conversation) || args.includes(crashed.sessionId))
+    .map(({ pid }) => pid), [terminal.pid], "Claude's service started the crashed copy again");
+  assert.ok((await listed()).filter(({ sessionId }) => sessionId === crashed.sessionId)
+    .every(({ pid }) => !processes().some((one) => one.pid === pid)), "the crashed copy runs again");
+  passed("Claude's service drops the crashed copy and doesn't start it again");
+} finally {
+  await qa.claudeOn(LOGIN, "daemon", "stop", "--any").catch(() => {});
+  await qa.close();
+}

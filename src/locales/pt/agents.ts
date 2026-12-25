@@ -811,7 +811,11 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.versionRequired":
 		"O Claude Code deste agente ainda não consegue mover uma conversa do Terminal. Mude-a para Chat e depois mova-a.",
 	"agents.projectMove.versionUnchecked":
-		"O Dure não conseguiu verificar a versão do Claude Code deste agente, por isso nada foi movido. Tente novamente daqui a pouco.",
+		"O Dure não conseguiu verificar o Claude Code deste agente, por isso nada foi movido. Tente novamente daqui a pouco. Se ainda não conseguir, mude o agente para Chat e depois mova-o.",
+	"agents.projectMove.backgroundSession":
+		"O Claude Code ainda executa esta conversa, ou uma cópia dela, em segundo plano, por isso nada foi movido. Execute isto em outro terminal no computador do agente para encontrar a da pasta do agente. Execute de novo com “stop” e o ID dela no lugar de “agents --json --all” e tente novamente.",
+	"agents.projectMove.backgroundSessionStop":
+		"O Claude Code ainda executa esta conversa, ou uma cópia dela, em segundo plano, por isso nada foi movido. Execute isto em outro terminal no computador do agente e tente novamente.",
 	"agents.projectMove.alreadyThere":
 		"Esta conversa já está nesse projeto, então nada foi movido.",
 	"agents.projectMove.projectNotRegistered":

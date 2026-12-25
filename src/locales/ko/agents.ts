@@ -810,7 +810,11 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.versionRequired":
 		"이 에이전트의 Claude Code로는 아직 Terminal 대화를 옮길 수 없습니다. Chat으로 전환한 뒤 옮기세요.",
 	"agents.projectMove.versionUnchecked":
-		"이 에이전트의 Claude Code 버전을 확인하지 못해 아무것도 옮기지 않았습니다. 잠시 후 다시 시도하세요.",
+		"이 에이전트의 Claude Code를 확인하지 못해 아무것도 옮기지 않았습니다. 잠시 후 다시 시도하세요. 그래도 확인하지 못하면 에이전트를 Chat으로 전환한 뒤 옮기세요.",
+	"agents.projectMove.backgroundSession":
+		"Claude Code가 이 대화나 그 복사본을 아직 백그라운드에서 실행하고 있어 아무것도 옮기지 않았습니다. 에이전트가 있는 컴퓨터의 다른 터미널에서 아래 명령을 실행해 에이전트 폴더에 있는 것을 찾으세요. ‘agents --json --all’ 자리에 ‘stop’과 그 ID를 넣어 한 번 더 실행한 뒤 다시 시도하세요.",
+	"agents.projectMove.backgroundSessionStop":
+		"Claude Code가 이 대화나 그 복사본을 아직 백그라운드에서 실행하고 있어 아무것도 옮기지 않았습니다. 에이전트가 있는 컴퓨터의 다른 터미널에서 아래 명령을 실행한 뒤 다시 시도하세요.",
 	"agents.projectMove.alreadyThere":
 		"이 대화는 이미 그 프로젝트에 있어서 아무것도 이동되지 않았습니다.",
 	"agents.projectMove.projectNotRegistered":

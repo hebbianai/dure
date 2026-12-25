@@ -811,7 +811,11 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.versionRequired":
 		"このエージェントの Claude Code では、まだ Terminal の会話を移動できません。Chat に切り替えてから移動してください。",
 	"agents.projectMove.versionUnchecked":
-		"このエージェントの Claude Code のバージョンを確認できなかったため、何も移動していません。しばらくしてからもう一度お試しください。",
+		"このエージェントの Claude Code を確認できなかったため、何も移動していません。しばらくしてからもう一度お試しください。それでも確認できない場合は、エージェントを Chat に切り替えてから移動してください。",
+	"agents.projectMove.backgroundSession":
+		"Claude Code がこの会話またはそのコピーをまだバックグラウンドで実行しているため、何も移動していません。エージェントのコンピューターの別のターミナルで次を実行し、エージェントのフォルダーのものを見つけてください。「agents --json --all」を「stop」とその ID に替えてもう一度実行してから、もう一度お試しください。",
+	"agents.projectMove.backgroundSessionStop":
+		"Claude Code がこの会話またはそのコピーをまだバックグラウンドで実行しているため、何も移動していません。エージェントのコンピューターの別のターミナルで次を実行してから、もう一度お試しください。",
 	"agents.projectMove.alreadyThere":
 		"この会話はすでにそのプロジェクトにあるため、何も移動されていません。",
 	"agents.projectMove.projectNotRegistered":

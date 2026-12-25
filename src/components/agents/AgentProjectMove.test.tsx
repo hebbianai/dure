@@ -148,8 +148,10 @@ describe("a preview refused for the Claude Code version (#3893)", () => {
 		screen.getByRole("button", {
 			name: t("agents.projectMove.preview"),
 		}) as HTMLButtonElement;
-	async function refusedPreview(code: string) {
-		f.preview.mockRejectedValue(Object.assign(new Error(code), { code }));
+	async function refusedPreview(code: string, details?: object) {
+		f.preview.mockRejectedValue(
+			Object.assign(new Error(code), { code, details }),
+		);
 		f.prepare.mockResolvedValue({
 			projects: [
 				{ id: "new", displayName: "New" },
@@ -190,6 +192,24 @@ describe("a preview refused for the Claude Code version (#3893)", () => {
 		expect(confirm().disabled).toBe(false);
 		fireEvent.click(confirm());
 		await waitFor(() => expect(f.preview).toHaveBeenCalledTimes(2));
+	});
+
+	it("puts the command that stops the background session on its own line to copy", async () => {
+		await refusedPreview("agent_project_move_background_session", {
+			backgroundSessionId: "1a2b3c4d",
+			accountFolder: "/home/ada/accounts/claude-ada",
+		});
+		expect((await screen.findByRole("alert")).textContent).toBe(
+			t("agents.projectMove.backgroundSessionStop"),
+		);
+		const command =
+			"CLAUDE_CONFIG_DIR=/home/ada/accounts/claude-ada claude stop 1a2b3c4d";
+		expect(
+			screen.getByRole("button", {
+				name: t("onboarding.checklist.copyCommand", { command }),
+			}).textContent,
+		).toBe(command);
+		expect(confirm().disabled).toBe(false);
 	});
 });
 describe("project move confirmation", () => {

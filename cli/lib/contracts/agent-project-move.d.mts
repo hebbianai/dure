@@ -24,7 +24,10 @@ export function isAgentProjectMovePlan(value: unknown, agentId: string, projectI
 export function isAgentProjectMoveReceipt(result: unknown, plan: AgentProjectMovePlan): boolean;
 export function endsAgentProjectMovePlan(code: unknown): boolean;
 export type AgentProjectMoveRefusal = "already_there" | "project_not_registered" | "history_unavailable"
-  | "kind_unsupported" | "version_unsupported" | "version_unchecked" | "source_changing";
+  | "kind_unsupported" | "version_unsupported" | "version_unchecked" | "background_session" | "source_changing";
 export function agentProjectMoveRefusal(code: unknown): AgentProjectMoveRefusal | undefined;
 export function agentProjectMoveRefusalCodes(): string[];
+export interface MoveBackgroundDetails { backgroundSessionId?: string; accountFolder?: string }
+export function moveBackgroundDetails(details?: { backgroundSessionId?: unknown; accountFolder?: unknown }): MoveBackgroundDetails;
+export function moveBackgroundClaude(details?: { backgroundSessionId?: unknown; accountFolder?: unknown }): string;
 export function agentProjectMoveChange(plan: AgentProjectMovePlan): AgentRuntimeChange;
