@@ -271,7 +271,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [checks, interface-1, interface-2, interface-3]
+        part: [checks, interface-1, interface-2, interface-3, backend-on-demand-1, backend-on-demand-2]
     runs-on: ubuntu-24.04
     # Less than 10 minutes each (#2862).
     timeout-minutes: 60

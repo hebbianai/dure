@@ -17,7 +17,8 @@
 // on after a failure and ends red, so that one night names every failure.
 //
 // A part can also run package scripts that the release does not (`nightly`,
-// keyed by the gate of the part whose build they share). They run after the
+// keyed by the gate of the part whose build they share, or by what they test in
+// a part with no gate). They run after the
 // part's release commands, each within a time limit, so that neither a hang nor
 // their builds cost those commands their results. A night they fail is red, and
 // its row says night only: no version waits for them.
@@ -42,6 +43,7 @@ const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".
 
 export const INTERFACE_SHARDS = 3;
 export const SCRIPT_SHARDS = 2;
+export const BACKEND_SHARDS = 2;
 
 function shards(count, part) {
   return Array.from({ length: count }, (_, index) => part(index + 1, count));
@@ -81,6 +83,19 @@ export const PARTS = Object.freeze(
       },
     ],
     ...shards(INTERFACE_SHARDS, (shard, of) => [`interface-${shard}`, { runner: "linux", gates: [], javascript: { interface: [shard, of] } }]),
+    // Every on-demand test of the backend but the few
+    // scripts/qa/lib/on-demand-backend-tests.mjs names (#4006). The parts share
+    // no build: each has a job of its own.
+    ...shards(BACKEND_SHARDS, (shard, of) => [
+      `backend-on-demand-${shard}`,
+      {
+        runner: "linux",
+        gates: [],
+        nightly: { "real Hmux": [`test:hmux-on-demand --part=${shard}/${of}`] },
+        // A Linux host links the product Hmux's terminal core only for this target.
+        environment: { CARGO_BUILD_TARGET: "x86_64-unknown-linux-musl" },
+      },
+    ]),
   ]),
 );
 
@@ -194,15 +209,15 @@ export function javascriptSelection(role, commands) {
 
 /**
  * What is wrong with the scripts a part runs besides the release: each shares
- * the build of one of the part's own gates, exists, and is not one the release
- * runs.
+ * the build of one of the part's own gates, if it has any, exists, and is not
+ * one the release runs. Arguments may follow a script's name.
  */
 export function nightlyProblems(name, part, plan, scripts) {
   const problems = [];
   const released = new Set(plan.flatMap(({ script }) => [...scriptsRun(script, scripts)]));
   for (const [scope, nightly] of Object.entries(part.nightly ?? {})) {
-    if (!part.gates.includes(scope)) problems.push(`part ${name} runs scripts after ${scope}, which is not one of its gates`);
-    for (const script of nightly) {
+    if (part.gates.length > 0 && !part.gates.includes(scope)) problems.push(`part ${name} runs scripts after ${scope}, which is not one of its gates`);
+    for (const [script] of nightly.map((command) => command.split(" "))) {
       if (!Object.hasOwn(scripts, script)) problems.push(`part ${name} runs ${script}, which package.json has not`);
       else if (released.has(script)) problems.push(`part ${name} runs ${script} besides the release, which the release's plan runs already`);
     }
@@ -366,8 +381,8 @@ function runPartCommands(name, results, { parts, spawn, admit, walk }) {
                 try {
                   const result = spawn(
                     process.execPath,
-                    [BOUNDED_GROUP, "run", control, "--timeout-seconds", String(NIGHT_ONLY_MINUTES * 60), "--", command, ...args.with(1, nightlyScript)],
-                    options,
+                    [BOUNDED_GROUP, "run", control, "--timeout-seconds", String(NIGHT_ONLY_MINUTES * 60), "--", command, args[0], ...nightlyScript.split(" ")],
+                    part.environment ? { ...options, env: { ...options.env, ...part.environment } } : options,
                   );
                   if (result.status === TIMED_OUT) {
                     console.error(`full verification: ${nightlyScript} ran out of its ${NIGHT_ONLY_MINUTES} minutes; its processes were stopped`);

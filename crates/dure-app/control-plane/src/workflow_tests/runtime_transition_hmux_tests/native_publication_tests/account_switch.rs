@@ -1,5 +1,4 @@
 use super::*;
-use hmux_client::{AgentRuntimeActivity, AgentRuntimeAttention};
 
 #[tokio::test]
 #[ignore = "requires isolated real Hmux; use scripts/qa/hmux-control-plane-smoke.mjs"]
@@ -60,8 +59,14 @@ async fn account_switch(provider: &str) {
             .into(),
     )
     .unwrap();
+    trust_in_claude(root.path(), repository.path());
+    trust_in_codex(root.path(), repository.path());
     let history_home = root.path().to_path_buf();
     let hmux = RealHmux::install(root, &mut state);
+    if provider == "claude" {
+        // The fixture only sleeps, and the Host types a brief after Claude's start.
+        hmux.claude_reports_its_start();
+    }
     make_fixture_mutation_authority(&mut state);
     let authority = BackendRequestAuthority {
         backend_id: state.descriptor.backend_id.clone(),
@@ -93,13 +98,8 @@ async fn account_switch(provider: &str) {
     let agent_id = AgentIdV1::new(applied["receipt"]["plan"]["agentId"].as_str().unwrap()).unwrap();
     let source = current_session(&hmux, provider);
     wait_for_provider_starts(&starts, 1).await;
-    state_reporter::report(
-        &hmux,
-        &source,
-        AgentRuntimeActivity::Working,
-        AgentRuntimeAttention::None,
-        false,
-    );
+    // After its start report, the first in order, come its turn's.
+    state_reporter::report_prompt_taken_up(&hmux, &source, 2, "turn-1");
     let state = publication_state(state);
     let _server = PublicationServer::start(Arc::clone(&state));
     let (ok, discovered) = run_cli(
@@ -171,13 +171,7 @@ async fn account_switch(provider: &str) {
         hmux.session(&source).lifecycle,
         hmux_client::SessionLifecycle::Ready
     );
-    state_reporter::report(
-        &hmux,
-        &source,
-        AgentRuntimeActivity::Waiting,
-        AgentRuntimeAttention::None,
-        true,
-    );
+    state_reporter::report_turn_ended(&hmux, &source, 3, "turn-1");
     // The run launched on the account defaults, then changed model and
     // effort in session. The provider saved that only to the source
     // account's settings and recorded it on the conversation's turns.

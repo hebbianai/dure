@@ -179,6 +179,7 @@ impl workflow_launch::CredentialAwareWorkflowSessionLauncher for ObservedLaunche
         predecessor: Option<hmux_client::PresentationCheckpointPredecessor>,
     ) -> WorkflowSessionLaunchFutureV1 {
         self.requests.lock().unwrap().push(request.clone());
+        let resumed = request.provider_conversation_ref.clone();
         if let Some(failure) = self.refusals.lock().unwrap().pop_front() {
             return Box::pin(async move { Err(failure) });
         }
@@ -193,8 +194,10 @@ impl workflow_launch::CredentialAwareWorkflowSessionLauncher for ObservedLaunche
             let launched = launch.await?;
             let start = json!({
                 "hook_event_name": "SessionStart",
-                "source": "startup",
-                "session_id": format!("conversation-{}", launched.session.session_id),
+                "source": if resumed.is_some() { "resume" } else { "startup" },
+                "session_id": resumed.unwrap_or_else(|| {
+                    format!("conversation-{}", launched.session.session_id)
+                }),
             });
             let receipt = claude_hook
                 .report(fence(&launched.session), start, 1, None)

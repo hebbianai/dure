@@ -1210,6 +1210,15 @@ fn trust_in_codex(home: &Path, folder: &Path) {
     writeln!(config, "[projects.{folder}]\ntrust_level = \"trusted\"").unwrap();
 }
 
+/// The same for Claude, whose record under `home` this writes anew.
+fn trust_in_claude(home: &Path, folder: &Path) {
+    let folder = folder.canonicalize().unwrap();
+    let record = json!({"projects": {
+        folder.to_str().unwrap(): {"hasTrustDialogAccepted": true}
+    }});
+    fs::write(home.join(".claude.json"), record.to_string()).unwrap();
+}
+
 async fn fixture(
     outcomes: Vec<LaunchOutcome>,
 ) -> (TempDir, ServiceState, FakeLauncher, FakePromptDeliverer) {
