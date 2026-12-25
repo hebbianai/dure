@@ -12,7 +12,7 @@ import { isSessionUnavailable, sessionUnavailableFailure } from "./send-target-s
 import { callerSession } from "./contracts/caller-session.mjs";
 import { callerAgent } from "./caller-agent.mjs";
 import { successorNote } from "./agent-current-session.mjs";
-import { chooseListedAgent } from "./run-agent-selection.mjs";
+import { chooseLiveAgent } from "./run-agent-selection.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { refusedForNow } from "./backend-admission.mjs";
 import { appBackendContext, backendProfileQueryContext } from "./backend-query-context.mjs";
@@ -538,12 +538,12 @@ async function followingSuccessor(agent, { first, successor }, { registry, opts,
   }
 }
 
-/** The registered Agent a send names (chooseListedAgent), or the name itself
+/** The registered Agent a send names (chooseLiveAgent), or the name itself
  * as one its backend may know, or an exact Session ID. A name Agents in
  * several projects share means the sending Agent's own; one several running
  * Agents still share selects none. */
 async function sendTargetAgent(registry, query, { environment, targetBackend, requestBackend }) {
-  const { agent, error } = await chooseListedAgent({ selector: query, registry,
+  const { agent, error } = await chooseLiveAgent({ selector: query, registry,
     callerSessionId: environment.HMUX_SESSION_ID, retry: (agentId) => ["send", agentId], backendOf: targetBackend, requestBackend });
   if (error) throw ambiguousSendTarget(error);
   return agent ?? query;

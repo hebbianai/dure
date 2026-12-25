@@ -12,7 +12,7 @@ import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { listProjects } from "./project-selector.mjs";
 import { backendPlace, formatRunCandidates } from "./run-candidates.mjs";
-import { BOUNDED_BACKEND_SESSION_CATALOG_CAPABILITY, collectSessionQuery, isUnprobed, sessionIdentity } from "./session-query.mjs";
+import { BOUNDED_BACKEND_SESSION_CATALOG_CAPABILITY, collectSessionQuery, sessionIdentity } from "./session-query.mjs";
 import { beginsWith, idBeginning, idFits, shortForm } from "./short-id.mjs";
 
 const MAX_INSPECTED_CANDIDATES = 8;
@@ -126,33 +126,35 @@ const LIVE_STATES = new Set(["stable", "transitioning"]);
 
 const existsNow = ({ observation }) => LIVE_STATES.has(observation?.state);
 
-/** The state of an Agent whose terminal Session is not alive, though its
- * runtime view still reads `stable`: that view says which Session the Agent
- * is bound to, not that its program runs. */
-const ENDED = "ended";
+/** Whether a placed Agent may run now: it exists, no change of its runtime was
+ * left undone, and its Session isn't `silent` (withSessions). */
+const runsNow = (run) => existsNow(run) && !run.silent && !agentRuntimeRepairTarget(run.observation);
 
-/** Whether a placed Agent runs now, or will without being asked: it exists,
- * its Session has not ended, and no change of its runtime was left undone. */
-const runsNow = (run) => existsNow(run) && run.state !== ENDED && !agentRuntimeRepairTarget(run.observation);
+/** What a Session's row says of a program that isn't shown running: it exited,
+ * or its Host takes no connection. Any other answer, such as none in time,
+ * leaves open that it runs. */
+const SILENT_HEALTH = new Map([["exited", "exited"], ["stale_transport", "unreachable"]]);
 
-/** `placed` Agents of one backend, each `ended` whose terminal Session that
- * backend's listing shows no longer alive, or no longer has. One read lists
- * them all, those Sessions first. A Session whose Host did not answer in time,
- * one a partial listing may have left out, and a listing that can't be read,
- * end nothing. */
-async function withEnded(placed, { backend, requestBackend }) {
+/** `placed` Agents of one backend, with `silent` and that `state` where its
+ * listing doesn't show the Session of their terminal running. A runtime view
+ * reads `stable` whether or not the program runs: it says which Session an
+ * Agent is bound to. That doesn't prove an exit; it only lets an Agent that
+ * is shown running win a name. One read lists them all, those Sessions first,
+ * and a listing that can't be read changes nothing. */
+async function withSessions(placed, { backend, requestBackend }) {
   const sessions = placed.map(({ session, observation }) => session ?? agentRuntimeTerminalSession(observation));
-  const prioritized = sessions.filter(Boolean);
-  if (prioritized.length === 0) return placed;
-  const listed = await collectSessionQuery({ action: "list", backend, requestBackend, prioritized });
+  const asked = new Map(sessions.filter(Boolean).map((session) => [sessionIdentity(session), session]));
+  if (asked.size === 0) return placed;
+  const listed = await collectSessionQuery({ action: "list", backend, requestBackend, prioritized: [...asked.values()] });
   if (listed.kind !== "dure.sessions.list") return placed;
   const rows = new Map(listed.sessions.map((row) => [sessionIdentity(row), row]));
   // Only a backend with this capability puts the asked Sessions first.
   const lists = listed.inventoryComplete || backend.profile.expected?.capabilities?.includes(BOUNDED_BACKEND_SESSION_CATALOG_CAPABILITY);
-  const stands = (row) => (row ? row.liveness.state === "alive" || isUnprobed(row) : !lists);
   return placed.map((run, index) => {
     if (!sessions[index]) return run;
-    return stands(rows.get(sessionIdentity(sessions[index]))) ? run : { ...run, state: ENDED };
+    const row = rows.get(sessionIdentity(sessions[index]));
+    const silent = row ? SILENT_HEALTH.get(row.liveness.health) : lists ? "unreachable" : undefined;
+    return silent ? { ...run, silent: true, state: silent } : run;
   });
 }
 
@@ -162,7 +164,7 @@ async function withEnded(placed, { backend, requestBackend }) {
  * be the one meant. */
 async function runningAgents(placed, scope) {
   if (placed.some(({ observation }) => !observation)) return placed;
-  const told = placed.filter(existsNow).length > 1 ? await withEnded(placed, scope) : placed;
+  const told = placed.filter(existsNow).length > 1 ? await withSessions(placed, scope) : placed;
   return [runsNow, existsNow].map((test) => told.filter(test)).find((agents) => agents.length > 0) ?? told;
 }
 
@@ -274,64 +276,105 @@ function severalAgents({ selector, placed, backend, retry, why = "" }) {
     message: `${placed.length} Agents on ${backendPlace(backend.profile.id)} match "${selector}"${why}. Retry with one of them:` };
 }
 
-/** The Agent of the app's list a `selector` means for a command that needs a
- * running one: `{ agent }`, `{}` when the list has none (or an ended one,
- * while its backend runs another of that name), or `{ error }`. Of several
- * listed Agents the one that runs now is chosen; the refusal of several that
- * run names only those. The rest is checkedChoice. */
-export async function chooseListedAgent({ selector, registry, callerSessionId, retry, strict,
-  backendOf = listedAgentBackend, requestBackend = performBackendProfileRequest }) {
-  let agents = matchingAgents(registry, selector, { callerSessionId });
-  if (agents.length === 0) return {};
-  if (agents.length > 1) agents = await runningListed(agents, { backendOf, requestBackend });
-  if (agents.length > 1) {
-    return { error: await listedAgentsAmbiguity({ selector, registry, agents, retry, backendOf, requestBackend }) };
-  }
-  return checkedChoice({ selector, agent: agents[0], live: true, strict, retry, resolveBackend: backendOf, requestBackend });
+/** The word an Agent of the app's list goes by in `selector`: the selector, or
+ * what follows its project; null when the list selected it by an ID or pane. */
+function listedWord(agent, selector) {
+  const listed = { name: agent.name, givenName: agentDisplayName(agent) };
+  const inProject = selector.startsWith(`${agent.project}/`) ? selector.slice(agent.project.length + 1) : null;
+  return [selector, inProject].find((word) => word && goesBy(listed, word)) ?? null;
 }
 
-/** The listed `agents` that run now, as the backend the list places each on
- * says, with any it can't say that of; all of them when none is left. One the
- * backend has no runtime for goes by the Session the list binds it to. */
-async function runningListed(agents, { backendOf, requestBackend }) {
-  const backends = new Map();
+/** The listed `agents` of one backend and the other Agents its Run records
+ * have by `word`, placed, with `listed` on the first. Without a word that can
+ * be a handle, or where the records can't be read (`unread`), only the listed. */
+async function liveCandidates(agents, word, scope) {
+  let runs = [];
+  let unread = false;
+  if (word && isDureDomainIdV1(word)) {
+    const records = await listRunRecords({ ...scope, selector: word }).catch((error) => ({ error }));
+    unread = Boolean(records.error);
+    runs = records.page?.runs ?? [];
+  }
+  const entries = [...agents.map((agent) => ({ ...runs.find((entry) => entry.agentId === agent.id), ...agent,
+    agentId: agent.id, givenName: agentDisplayName(agent), projectId: undefined, listed: agent })),
+  ...runs.filter((entry) => !agents.some((agent) => agent.id === entry.agentId))];
+  const placed = (await placeRuns(entries, runtimeReader(scope))).map((run) => {
+    // The app itself runs a listed Agent its backend has no runtime for.
+    const { sessionId, workspaceId } = run.entry.listed?.runtimeBinding ?? {};
+    const own = run.observation?.state === "unmanaged" && run.entry.listed;
+    return own ? { ...run, own: true, ...(sessionId && workspaceId ? { session: { sessionId, workspaceId } } : {}) } : run;
+  });
+  const here = placed.filter((run) => run.entry.listed || !isGone(run));
+  return { unread, placed: here.length > 1 ? await withSessions(here, scope) : here };
+}
+
+/** The Agent of the app's list a `selector` means for a command that needs a
+ * running one, weighed with the other Agents of that name its backend has:
+ * `{ agent }`; `{}` when the list has none, or only ones that don't run while
+ * this computer's backend runs another; or `{ error }`. Several that run are
+ * refused, naming only those, except that a listed one wins over an unlisted
+ * one of another project. What can't be read may run: it stands against no
+ * listed Agent shown running, or with `strict`, for what can't be taken back,
+ * nothing is chosen. When none runs, the list decides. */
+export async function chooseLiveAgent({ selector, registry, callerSessionId, retry, strict = false,
+  backendOf = listedAgentBackend, requestBackend = performBackendProfileRequest }) {
+  const agents = matchingAgents(registry, selector, { callerSessionId });
+  if (agents.length === 0) return {};
+  if (agents.length === 1 && [agents[0].id, agents[0].sessionId].includes(selector)) return { agent: agents[0] };
+  const word = listedWord(agents[0], selector);
+  const groups = new Map();
+  let unread = false;
   for (const agent of agents) {
     const backend = await Promise.resolve(backendOf(agent)).catch(() => null);
-    if (!backend?.profile || backend.error) continue;
-    const group = backends.get(backend.profile.id) ?? { backend, here: [] };
-    group.here.push(agent);
-    backends.set(backend.profile.id, group);
+    if (!backend?.profile || backend.error || !agentMayRunOn(agent, backend)) unread = true;
+    else groups.set(backend.profile.id, { backend, here: [...groups.get(backend.profile.id)?.here ?? [], agent] });
   }
-  const ended = new Set();
-  await Promise.all([...backends.values()].map(async ({ backend, here }) => {
-    const scope = { backend, requestBackend };
-    const inspect = runtimeReader(scope);
-    const placed = await Promise.all(here.map(async (agent) => {
-      const { observation } = await inspect(agent.id);
-      const { sessionId, workspaceId } = agent.runtimeBinding ?? {};
-      const session = observation?.state === "unmanaged" && sessionId && workspaceId ? { sessionId, workspaceId } : undefined;
-      return { agent, observation, session, state: runtimeStateLabel(observation) };
-    }));
-    for (const run of await withEnded(placed, scope)) {
-      const stands = !run.observation || (run.session ? run.state !== ENDED : runsNow(run));
-      if (!stands) ended.add(run.agent);
-    }
-  }));
-  const left = agents.filter((agent) => !ended.has(agent));
-  return left.length ? left : agents;
+  const pools = await Promise.all([...groups.values()].map(async ({ backend, here }) =>
+    ({ backend, ...await liveCandidates(here, word, { backend, requestBackend }) })));
+  unread ||= pools.some((pool) => pool.unread);
+  if (strict && unread && word && agents.length === 1) return { error: uncheckedName(agents[0], word, retry) };
+  const placed = pools.flatMap(({ backend, placed: runs }) => runs.map((run) => ({ ...run, backend })));
+  if (placed.some(({ entry }) => !entry.listed && [entry.agentId, entry.operationId].includes(selector))) return {};
+  const mayRun = placed.filter((run) => !run.observation || (run.own ? !run.silent : runsNow(run)));
+  const listed = mayRun.filter(({ entry }) => entry.listed);
+  const others = mayRun.filter(({ entry }) => !entry.listed);
+  if (listed.length === 0) {
+    const local = others.some(({ backend, observation }) => observation && backend.profile.transport?.kind !== "ssh");
+    if (local) return {};
+  }
+  const chosen = listed.length ? listed : placed.filter(({ entry }) => entry.listed);
+  const elsewhere = (run) => run.projectId && chosen.every(({ projectId }) => projectId && projectId !== run.projectId);
+  const clashes = (run) => severalMeanings([...chosen, run].map(({ entry }) => entry), word ?? "", calledNow);
+  const beside = (run) => (run.observation ? chosen.some(({ projectId }) => projectId && projectId === run.projectId) : strict);
+  const rivals = listed.length === 0 ? [] : others.filter((run) =>
+    (clashes(run) ? !(word !== selector && elsewhere(run)) : beside(run)));
+  if (rivals.length > 0) {
+    const all = [...chosen, ...rivals];
+    const clash = severalMeanings(all.map(({ entry }) => entry), word, calledNow);
+    return { error: severalAgents({ selector, placed: all, backend: rivals[0].backend, retry,
+      why: clash ? `: ${word} is the handle of one and the name of another` : "" }) };
+  }
+  const left = listed.length ? agents.filter((agent) => listed.some(({ entry }) => entry.listed === agent)) : agents;
+  if (left.length === 1) return { agent: left[0] };
+  return { error: await listedAgentsAmbiguity({ selector, registry, agents: left, retry, backendOf, requestBackend }) };
+}
+
+/** The refusal to act on `agent` by `name` where nothing says whether its
+ * backend has another Agent of that name. */
+function uncheckedName(agent, name, retry, backend) {
+  return { code: "agent_list_incomplete",
+    message: `Couldn't check ${backendPlace(backend?.profile?.id ?? agentNamedBackend(agent) ?? "its backend")} for another Agent ` +
+      `named "${name}". To be sure, use its ID: ${dureCommandLine(retry(agent.id))}` };
 }
 
 /** The Agent a `selector` chose in the app's list (`agent`), checked against
  * the records of its backend, which can have Agents the list does not:
  * `{ agent }`; `{}` when the selector is another Agent's exact ID there; or
  * `{ error }` when another Agent goes by the word the other way (clashRefusal),
- * for project/name one in the same project. With `live`, for a command that
- * needs a running Agent, only those that run now count: `{}` too when the
- * chosen one has ended and another Agent of that name runs, and `{ error }`
- * when another one runs in the same project. Only a word that can be a handle
+ * for project/name one in the same project. Only a word that can be a handle
  * is checked. Where the records can't be read the list decides, or with
  * `strict`, for what can't be taken back, nothing is chosen. */
-export async function checkedChoice({ selector, agent, retry, resolveBackend, strict = false, live = false,
+export async function checkedChoice({ selector, agent, retry, resolveBackend, strict = false,
   requestBackend = performBackendProfileRequest }) {
   if ([agent.id, agent.sessionId].includes(selector)) return { agent };
   const listed = { ...agent, agentId: agent.id, givenName: agentDisplayName(agent) };
@@ -349,24 +392,15 @@ export async function checkedChoice({ selector, agent, retry, resolveBackend, st
     if (page.runs.some((entry) => entry.agentId !== agent.id && [entry.agentId, entry.operationId].includes(selector))) return {};
     const own = page.runs.find((entry) => entry.agentId === agent.id);
     const runs = [{ ...own, ...listed }, ...page.runs.filter((entry) => entry !== own)];
-    if (!severalMeanings(runs, name, calledNow) && !(live && runs.length > 1)) return { agent };
+    if (!severalMeanings(runs, name, calledNow)) return { agent };
     const [chosen, ...others] = await placeRuns(runs, runtimeReader(scope));
-    const elsewhere = ({ projectId }) => projectId && chosen.projectId && projectId !== chosen.projectId;
-    let placed = [chosen, ...others.filter((run) => !isGone(run) && !(byProject && elsewhere(run)))];
-    // The app itself runs a listed Agent its backend has no runtime for.
-    if (live && existsNow(chosen)) {
-      placed = await runningAgents(placed, scope);
-      if (!placed.some(({ entry }) => entry.agentId === agent.id)) return {};
-      const rivals = placed.every(existsNow) ? placed.filter((run) => !elsewhere(run)) : [];
-      if (rivals.length > 1) return { error: severalAgents({ selector, backend, retry, placed: rivals }) };
-    }
-    const clash = clashRefusal({ selector, name, backend, retry, placed });
+    const elsewhere = ({ projectId }) => byProject && projectId && chosen.projectId && projectId !== chosen.projectId;
+    const clash = clashRefusal({ selector, name, backend, retry,
+      placed: [chosen, ...others.filter((run) => !isGone(run) && !elsewhere(run))] });
     return clash ? { error: clash } : { agent };
   } catch {
     if (!strict) return { agent };
-    return { error: { code: "agent_list_incomplete",
-      message: `Couldn't check ${backendPlace(backend?.profile?.id ?? agentNamedBackend(agent) ?? "its backend")} for another Agent ` +
-        `named "${name}". To be sure, use its ID: ${dureCommandLine(retry(agent.id))}` } };
+    return { error: uncheckedName(agent, name, retry, backend) };
   }
 }
 
@@ -680,8 +714,7 @@ function uniqueAgents(candidates) {
  * project reuses the same names. `retry(agentId)` is the command, as
  * arguments, that repeats the caller's request for one exact candidate. With
  * `workspaceId`, only an Agent in that workspace is selected. `live` picks
- * the Agent that runs now among those that share a name (selectRunRecord,
- * checkedChoice). The beginning of an ID
+ * the Agent that runs now among those that share a name (selectRunRecord). The beginning of an ID
  * (short-id.mjs) selects as the list's or else the records' Agent IDs fit it.
  * An Agent without a Run record comes with the runtime get report its
  * selection read, as `runtime`; the refusal of the one such Agent it
@@ -691,7 +724,7 @@ export async function resolveRunAgent({ selector, retry, registry, backend, requ
   let projected = clientAgentCandidates(registry, selector, backend, { beginnings: false });
   if (projected.length === 1) {
     const choice = await checkedChoice({ selector, agent: registry.agents.find(({ id }) => id === projected[0].agentId),
-      retry, requestBackend, resolveBackend: async () => backend, strict, live: Boolean(live) });
+      retry, requestBackend, resolveBackend: async () => backend, strict });
     if (choice.error) return { error: choice.error };
     if (!choice.agent) projected = [];
   }

@@ -70,13 +70,16 @@ export function conversationReader({ query, agent, opts, backend, loadRegistry }
  * terminal through `readSession(session)` in the Session it runs in now, a
  * Chat agent through its conversation. Anything else is an exact Session,
  * which `readSession()` reads, when `mayBeSession`. It is resolved once, so a
- * later Run with the same name cannot take over a follow. */
+ * later Run with the same name cannot take over a follow, within the read's
+ * own deadline and until it is interrupted. */
 export function unlistedReader({ query, opts, backend, loadRegistry, readSession, mayBeSession = false,
   requestBackend = performBackendProfileRequest }) {
-  const choose = async () => {
+  const choose = async (signal) => {
+    const deadline = opts.deadlineMs === undefined ? {} : { deadlineMs: Number(opts.deadlineMs) };
     if (mayBeSession && (backend.error || !backend.profile?.expected?.capabilities?.includes("agent_spawn.list"))) return readSession();
     if (backend.error) throw backend.error;
-    const { agent, session, error } = await locateAgent({ selector: query, backend, requestBackend, registry: loadRegistry(),
+    const { agent, session, error } = await locateAgent({ selector: query, backend, registry: loadRegistry(),
+      requestBackend: (profile, request, options) => requestBackend(profile, request, { ...options, ...deadline, signal }),
       retry: (agentId) => ["read", agentId, ...(opts.backendSpecified ? ["--backend", backend.profile.id] : [])] });
     if (mayBeSession && error?.code === "run_not_found") return readSession();
     if (error) {
@@ -86,7 +89,7 @@ export function unlistedReader({ query, opts, backend, loadRegistry, readSession
   };
   let read;
   return async (signal) => {
-    read ??= await choose();
+    read ??= await choose(signal);
     return read(signal);
   };
 }

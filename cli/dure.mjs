@@ -51,7 +51,7 @@ import {
   versionReport,
 } from "./lib/runtime-diagnostics.mjs";
 import { hmuxCommand } from "./lib/hmux-command.mjs";
-import { sessionPairOptions } from "./lib/session-pair.mjs";
+import { sessionCensus, sessionPairOptions, wholeSessionPair } from "./lib/session-pair.mjs";
 import { shortId } from "./lib/short-id.mjs";
 import { wholeProjectId } from "./lib/project-selector.mjs";
 import { inspectHubRuns } from "./lib/hub-run-records.mjs";
@@ -212,14 +212,14 @@ function groupSubcommand(group, args, runs, literalStart) {
 }
 
 /** The registered Agent an Agent ID, name, project/name, Session ID or pane ID
- * that this process gives selects (chooseListedAgent), if any. A name several
+ * that this process gives selects (chooseLiveAgent), if any. A name several
  * projects share means the calling Agent's own; one several running Agents
  * still share selects none, and the refusal lists each with its runtime state
  * and the `dure <command>` that selects only it. */
 async function callerScopedAgent(reg, query, command) {
   if (matchingAgents(reg, query).length === 0) return undefined;
-  const { ambiguousSelectionText, chooseListedAgent } = await import("./lib/run-agent-selection.mjs");
-  const { agent, error } = await chooseListedAgent({ selector: query, registry: reg,
+  const { ambiguousSelectionText, chooseLiveAgent } = await import("./lib/run-agent-selection.mjs");
+  const { agent, error } = await chooseLiveAgent({ selector: query, registry: reg,
     callerSessionId: process.env.HMUX_SESSION_ID, retry: (agentId) => [command, agentId] });
   if (error) fail(ambiguousSelectionText(error));
   return agent;
@@ -228,7 +228,9 @@ async function callerScopedAgent(reg, query, command) {
 /** The one registered Agent a name selects for `dure <command>`. */
 async function resolve(reg, query, command) {
   if (!query) fail("An agent name is required.");
-  const agent = await callerScopedAgent(reg, query, command);
+  // One that doesn't run keeps its logs, whatever else has its name.
+  const agent = await callerScopedAgent(reg, query, command) ??
+    matchingAgents(reg, query, { callerSessionId: process.env.HMUX_SESSION_ID })[0];
   if (!agent)
     fail(
       `Agent '${query}' was not found in channel '${APP_CHANNEL}'. List agents with: ${CLI_COMMAND} ls. ` +
@@ -1188,7 +1190,13 @@ async function cmdRead(query, opts) {
       // always stays on the fast screen path.
       if (typeof target === "string" && !opts.workspace) {
         const { unlistedReader } = await import("./lib/read-command.mjs");
-        const exactSession = readScreen;
+        // A Session as `dure ls` shows it, by its beginning, or its whole ID.
+        const exactSession = async (signal) => {
+          const pair = await wholeSessionPair({ sessionId: query, alone: true, registry: reg, list: sessionCensus });
+          if (pair.error) throw new Error(pair.error.message);
+          readLabel = pair.sessionId;
+          return capture(reg, pair.sessionId, opts.lines, signal, { ...opts, workspace: pair.workspaceId });
+        };
         readScreen = unlistedReader({ query, opts, backend: await backendProfileQueryContext(opts),
           loadRegistry: loadClientProjection, mayBeSession: true,
           readSession: (session) => session
@@ -1202,7 +1210,7 @@ async function cmdRead(query, opts) {
     try {
       writeScreenRead(screenRead(await readScreen(interruption.signal), opts.json));
     } catch (error) {
-      if (error?.kind === "aborted") {
+      if (error?.kind === "aborted" || interruption.interrupted()) {
         process.exitCode = 130;
         return;
       }

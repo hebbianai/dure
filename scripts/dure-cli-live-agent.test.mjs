@@ -6,9 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { unlistedReader } from "../cli/lib/read-command.mjs";
-import { chooseListedAgent } from "../cli/lib/run-agent-selection.mjs";
+import { chooseLiveAgent } from "../cli/lib/run-agent-selection.mjs";
 import { runSendKeysCommand } from "../cli/lib/send-keys-command.mjs";
-import { refusal, runOf, sendBackend } from "./fixtures/send-backend.mjs";
+import { refusal, runOf, runtimeOf, sendBackend } from "./fixtures/send-backend.mjs";
 import { hmuxSession } from "./lib/dure-session-test-fixture.mjs";
 
 const hex = (head) => head.padEnd(32, "0");
@@ -57,6 +57,24 @@ describe("dure read of an Agent the app's list does not have", () => {
     await expect(read("session-other", machine(), { mayBeSession: false })).rejects.toMatchObject({ code: "run_not_found" });
   });
 
+  it("reads the running one of several the app's list has on the backend asked for", async () => {
+    const agents = [listedAs(ENDED[0], endedSession(ENDED[0])), listedAs(LIVE, MOVED)];
+    const { first } = await read("worker", machine(), { mayBeSession: false, loadRegistry: () => ({ state: "available", agents }) });
+    expect(first.text).toBe(`screen of ${MOVED.sessionId}`);
+  });
+
+  it("keeps to the read's deadline and interruption while it looks", async () => {
+    const f = machine();
+    const asked = [];
+    const { signal } = new AbortController();
+    const reader = unlistedReader({ query: "worker", opts: { deadlineMs: "1000" }, backend: f.backend,
+      loadRegistry: () => undefined, readSession: () => async () => ({ text: "", notice: "" }),
+      requestBackend: (profile, request, options) => { asked.push(options); return f.requestBackend(profile, request); } });
+    await reader(signal);
+    expect(asked.length).toBeGreaterThan(3);
+    for (const options of asked) expect(options).toMatchObject({ deadlineMs: 1000, signal });
+  });
+
   it("names each Agent that runs, and the read that selects it, when several do", async () => {
     await expect(read("worker", machine({ gone: [endedSession(ENDED[0]).sessionId] }))).rejects.toThrow(
       ["2 Runs match worker. Retry with one of them:", `  worker\tqa\tstable`, `    dure read ${LIVE}`,
@@ -65,7 +83,7 @@ describe("dure read of an Agent the app's list does not have", () => {
 });
 
 describe("an Agent of the app's list, for a command that needs a running one", () => {
-  const choose = (agents, f, options = {}) => chooseListedAgent({ selector: "worker", registry: { state: "available", agents },
+  const choose = (agents, f, options = {}) => chooseLiveAgent({ selector: "worker", registry: { state: "available", agents },
     retry: (agentId) => ["read", agentId], backendOf: async () => f.backend, requestBackend: f.requestBackend, ...options });
 
   it("is the one of several listed Agents that runs", async () => {
@@ -92,6 +110,41 @@ describe("an Agent of the app's list, for a command that needs a running one", (
     expect((await choose(listed, both("web"))).agent).toBe(listed[0]);
   });
 
+  it("is none when several listed ones have ended and its backend runs another of that name", async () => {
+    expect(await choose(ENDED.map((id) => listedAs(id, endedSession(id))), machine())).toEqual({});
+  });
+
+  it("is none when the listed one was stopped and its backend runs another of that name", async () => {
+    const f = machine({ agents: { [LIVE]: terminal(MOVED), [ENDED[0]]: { state: "closed" }, [ENDED[1]]: { state: "closed" } } });
+    expect(await choose([listedAs(ENDED[0], endedSession(ENDED[0]))], f)).toEqual({});
+  });
+
+  it("stays the listed one when nothing of the name runs, or only on a server", async () => {
+    const listed = [listedAs(ENDED[0], endedSession(ENDED[0]))];
+    const none = machine({ gone: [MOVED.sessionId, ...ENDED.map((id) => endedSession(id).sessionId)] });
+    expect((await choose(listed, none)).agent).toBe(listed[0]);
+    const f = machine();
+    f.backend.profile.transport = { kind: "ssh" };
+    f.backend.profile.id = "server";
+    const onServer = [{ ...listed[0], runtimeBinding: { ...listed[0].runtimeBinding, source: "ssh", hostId: "server" } }];
+    expect((await choose(onServer, f)).agent).toBe(onServer[0]);
+  });
+
+  it("chooses nothing with strict while one of the name can't be read", async () => {
+    const agents = { [LIVE]: terminal(MOVED), [ENDED[1]]: { state: "closed" } };
+    const f = machine({ answers: { "agent_runtime.projection.inspect": ({ body: { agentId } }) =>
+      agentId === ENDED[0] ? refusal("backend_busy") : runtimeOf(agentId, agents[agentId]) } });
+    const listed = [listedAs(LIVE, MOVED)];
+    expect((await choose(listed, f)).agent).toBe(listed[0]);
+    expect((await choose(listed, f, { strict: true })).error.candidates).toHaveLength(2);
+  });
+
+  it("asks for each Session once, however many Agents are bound to it", async () => {
+    const f = machine({ agents: { [LIVE]: terminal(MOVED), ...Object.fromEntries(ENDED.map((id) => [id, terminal(endedSession(ENDED[0]))])) } });
+    expect((await choose([listedAs(LIVE, MOVED)], f)).agent.id).toBe(LIVE);
+    expect(f.requests.find(({ operation }) => operation === "sessions.list").body.prioritized).toHaveLength(2);
+  });
+
   it("is the listed one where its backend can't say", async () => {
     const listed = [listedAs(LIVE, MOVED)];
     const f = machine({ answers: { "agent_spawn.list": refusal("backend_busy") } });
@@ -107,6 +160,8 @@ describe("dure send-keys", () => {
     const calls = join(root, "calls.jsonl");
     writeFileSync(calls, "");
     const row = hmuxSession(1, { session_id: MOVED.sessionId, workspace_id: MOVED.workspaceId, provider_id: "claude" });
+    const started = hmuxSession(2, { session_id: `session-${hex("78cc9aa4")}`, workspace_id: MOVED.workspaceId, health: "exited",
+      lifecycle: "exited", manifestLifecycle: "exited", effectiveLifecycle: "exited" });
     writeFileSync(hmux, `#!${process.execPath}
 import { appendFileSync } from 'node:fs';
 const args = process.argv.slice(2);
@@ -114,7 +169,7 @@ appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
 const say = (value) => console.log(JSON.stringify(value));
 if (args.includes('capabilities')) say({ schemaVersion: 1, capabilities: ['semantic_key_input_v1', 'bounded_session_catalog_query_v1'] });
 else if (args.includes('list')) say({ schemaVersion: 1, complete: true, prioritizedItems: 0,
-  sessions: [${JSON.stringify(row)}], truncation: { items: false, omittedCount: 0 } });
+  sessions: [${JSON.stringify(row)}, ${JSON.stringify(started)}], truncation: { items: false, omittedCount: 0 } });
 else if (args.includes('show')) {
   if (args.includes(${JSON.stringify(MOVED.sessionId)})) say(${JSON.stringify(row)}); else process.exitCode = 1;
 } else say({ schemaVersion: 1, ok: true, sessionId: ${JSON.stringify(MOVED.sessionId)}, workspaceId: ${JSON.stringify(MOVED.workspaceId)},
@@ -138,6 +193,30 @@ else if (args.includes('show')) {
     expect(report, JSON.stringify(report)).toMatchObject({ ok: true, target: MOVED });
     expect(inputs).toHaveLength(1);
     expect(inputs[0]).toEqual(expect.arrayContaining(["--target", MOVED.sessionId, "--workspace", MOVED.workspaceId, "--key", "Escape"]));
+  });
+
+  // The Run's agent, first Session and workspace share their random part, and
+  // the first Session stays listed after the move.
+  it("reaches a moved Agent the app lists by its short Agent ID, not the Session its Run started in", async () => {
+    const fence = { runnerPrincipal: "runner", runnerInstance: "runner-1", channelEpoch: "7", hostInstanceId: "host-1", terminalEpoch: "terminal-1" };
+    const agent = listedAs(LIVE, MOVED);
+    agent.runtimeBinding.stopFence = fence;
+    const { report } = await sendKeys("78cc9aa4", machine(), { state: "available", agents: [agent] });
+    expect(report).toMatchObject({ ok: true, target: { agentId: LIVE, ...MOVED } });
+    expect((await sendKeys("78cc9aa4")).report).toMatchObject({ ok: true, target: { agentId: LIVE, ...MOVED } });
+  });
+
+  it("writes to a whole Session ID without asking the backend", async () => {
+    const f = machine({ answers: { "agent_spawn.list": refusal("backend_busy") } });
+    expect((await sendKeys(MOVED.sessionId, f)).report.ok).toBe(true);
+    expect(f.requests).toEqual([]);
+  });
+
+  it("says why when the backend can't say where a name runs, and it is no Session", async () => {
+    const { report, inputs } = await sendKeys("worker", machine({ answers: { "agent_spawn.list": refusal("backend_busy") } }));
+    expect(report.error).toMatchObject({ code: "target_unavailable", deliveryState: "not_written",
+      message: expect.stringContaining("Could not ask the backend where worker runs") });
+    expect(inputs).toEqual([]);
   });
 
   it("writes nothing when several Agents of the name run", async () => {

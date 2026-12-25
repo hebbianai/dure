@@ -5,11 +5,12 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { locateAgent } from "./agent-current-session.mjs";
 import { CAPABILITY_MISSING } from "./backend-request-failure.mjs";
 import { resolveLocalManagedInputBinding } from "./exact-session-input.mjs";
-import { ambiguousSelectionText, chooseListedAgent, runtimeStateLabel } from "./run-agent-selection.mjs";
+import { ambiguousSelectionText, chooseLiveAgent, runtimeStateLabel } from "./run-agent-selection.mjs";
 import { controllableHmuxBinding, managedInputFenceJson } from "./managed-input-binding.mjs";
 import { supportsHmuxCapability } from "./runtime-diagnostics.mjs";
 import { extractKeysDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.mjs";
 import { sessionCensus, wholeSessionPair } from "./session-pair.mjs";
+import { idBeginning, shortForm } from "./short-id.mjs";
 
 /** `hmux command-input` guards each submitting key of a batch, with the keys
  * before it, as one write with --draft-guard-wait-ms. */
@@ -193,18 +194,24 @@ function escapeBeforeChoice(name, keys, index, workspaceId) {
 
 /** The local terminal Session `name` means where the app's list has no running
  * Agent of that name: `{ agentId, session }` for the Agent this computer's
- * backend finds by it, wherever an account move or a restart put it, `{}` when
- * it may be an exact Session ID, or `{ failure }`. */
-async function unlistedSession(name, keys, { requestBackend = performBackendProfileRequest, resolveBackend }) {
+ * backend finds by it, wherever an account move or a restart put it, or
+ * `{ failure }`. Anything else may be a Session ID, whole or its beginning:
+ * `{ session }`, with `notAgent` where the backend couldn't say. A whole
+ * generated Session ID asks no backend. */
+async function unlistedSession(name, keys, { registry, requestBackend = performBackendProfileRequest, resolveBackend }) {
+  const asSession = async (notAgent) => {
+    const { error, ...session } = await wholeSessionPair({ sessionId: name, alone: true, registry, list: sessionCensus });
+    return error ? { failure: failure("target_not_unique", error.message) } : { session, notAgent };
+  };
+  const generated = idBeginning(name);
+  if (generated && !shortForm(name) && !["agent-", "spawn-"].includes(generated.kind)) return { session: { sessionId: name } };
   const backend = await resolveBackend(name);
-  if (!backend?.profile || backend.error) return {};
+  if (!backend?.profile || backend.error) return asSession();
   const { agent, observation, session, error } = await locateAgent({ selector: name, backend, requestBackend,
     retry: (agentId) => ["send-keys", agentId, ...keys] }).catch((failed) => ({ error: failed }));
   if (error?.candidates) return { failure: failure("target_not_unique", ambiguousSelectionText(error)) };
-  if (error?.code === "run_not_found" || CAPABILITY_MISSING.has(error?.code)) return {};
-  if (error) {
-    return { failure: failure("target_unavailable", `Could not ask the backend where ${name} runs (${error.code ?? "request_failed"}).`) };
-  }
+  if (error?.code === "run_not_found" || CAPABILITY_MISSING.has(error?.code)) return asSession();
+  if (error) return asSession(`Could not ask the backend where ${name} runs (${error.code ?? "request_failed"}).`);
   if (session) return { agentId: agent.agentId, session };
   return { failure: failure("unsupported_target",
     `${agent.name ?? agent.agentId} runs in no terminal on this backend (${runtimeStateLabel(observation)}).`) };
@@ -224,11 +231,11 @@ async function sendKeys(args, { loadRegistry, hmuxCommand, channel, resolveBacke
   }
   // A Session and workspace as `dure ls` shows them, by their beginnings.
   const registry = parsed.values.workspace === undefined ? loadRegistry() : undefined;
-  const pair = await wholeSessionPair({ sessionId: typed, workspaceId: parsed.values.workspace, alone: true, registry,
-    list: sessionCensus });
+  const pair = parsed.values.workspace === undefined ? { sessionId: typed }
+    : await wholeSessionPair({ sessionId: typed, workspaceId: parsed.values.workspace, list: sessionCensus });
   if (pair.error) return failure("target_not_unique", pair.error.message);
   const { sessionId: name, workspaceId } = pair;
-  const { agent, error } = workspaceId !== undefined ? {} : await chooseListedAgent({ selector: name, registry, strict: true,
+  const { agent, error } = workspaceId !== undefined ? {} : await chooseLiveAgent({ selector: name, registry, strict: true,
     callerSessionId: process.env.HMUX_SESSION_ID, backendOf: resolveBackend, requestBackend,
     retry: (agentId) => ["send-keys", agentId, ...keys] });
   if (error) return failure("target_not_unique", error.candidates ? ambiguousSelectionText(error) : error.message);
@@ -240,12 +247,13 @@ async function sendKeys(args, { loadRegistry, hmuxCommand, channel, resolveBacke
     if (process.env.DURE_BACKEND_PROFILE?.trim()) {
       return failure("unsupported_target", "Exact Session keys require the local Hmux runtime; a backend profile is not supported.");
     }
-    const found = workspaceId === undefined ? await unlistedSession(name, keys, { requestBackend, resolveBackend }) : {};
+    const found = workspaceId === undefined ? await unlistedSession(name, keys, { registry, requestBackend, resolveBackend })
+      : { session: { sessionId: name, workspaceId } };
     if (found.failure) return found.failure;
     agentId = found.agentId;
     try {
       binding = await resolveLocalManagedInputBinding({
-        ...(found.session ?? { sessionId: name, workspaceId }), hmuxCommand: executable, channel });
+        ...found.session, hmuxCommand: executable, channel, notAgent: found.notAgent });
     } catch (error) { return failure(error.code ?? "target_unavailable", error.message); }
   }
   const fence = managedInputFenceJson(binding);

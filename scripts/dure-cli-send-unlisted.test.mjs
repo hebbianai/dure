@@ -332,6 +332,14 @@ describe("a name that Runs in several projects share", () => {
     expect(f.operations().filter((operation) => operation === "sessions.list")).toHaveLength(1);
   });
 
+  it.each([["its Host takes no connection", (rows) => rows.map((row) => ({ ...row, ...(row.session_id === "runtime-native-moved" ? {} : { health: "stale_transport" }) }))],
+    ["it is no longer listed", (rows) => rows.filter((row) => row.session_id === "runtime-native-moved")]])(
+    "selects the Agent shown running over one of whose Session %s", async (_case, answer) => {
+      const f = moved({ gone: [], answers: { "sessions.list": ({ body: { prioritized } }) => ({ schemaVersion: 1, complete: true,
+        sessions: answer(prioritized.map(({ sessionId, workspaceId }) => sessionRow(sessionId, workspaceId))) }) } });
+      expect((await unlisted("worker", [], f)).agent.id).toBe("agent-term");
+    });
+
   it("names only the Agents that run when several do", async () => {
     const { refusal: refused, sendExactSession } = await unlisted("worker", [], moved({ gone: ["session-older"] }));
     expect(refused.split("\n")).toEqual(["2 Runs match worker. Retry with one of them:",
@@ -339,18 +347,18 @@ describe("a name that Runs in several projects share", () => {
     expect(sendExactSession).not.toHaveBeenCalled();
   });
 
-  it("says which have ended when none runs", async () => {
+  it("says how each stands when none runs", async () => {
     const { refusal: refused } = await unlisted("worker", [],
       moved({ gone: ["session-old", "session-older", "runtime-native-moved"] }));
     expect(refused).toContain("3 Runs match worker.");
-    expect(refused.match(/\tended\n/g)).toHaveLength(3);
+    expect(refused.match(/\texited\n/g)).toHaveLength(3);
   });
 
   it.each([
     ["the Sessions can't be listed", refusal("hmux_session_query_failed")],
     ["a Host did not answer in time", ({ body: { prioritized } }) => ({ schemaVersion: 1, complete: true,
       sessions: prioritized.map(({ sessionId, workspaceId }) => ({ ...sessionRow(sessionId, workspaceId), health: "unprobed" })) })],
-  ])("counts none as ended while %s", async (_case, answer) => {
+  ])("counts every one as running while %s", async (_case, answer) => {
     const { refusal: refused, sendExactSession } = await unlisted("worker", [], moved({ answers: { "sessions.list": answer } }));
     expect(refused).toContain("3 Runs match worker.");
     expect(sendExactSession).not.toHaveBeenCalled();
@@ -477,6 +485,7 @@ describe("project/name, by the name the backend's project records give the proje
     const checks = await unlisted("checks/worker", [], f);
     expect(checks.refusal).toMatch(/^9 Runs match checks\/worker\. /);
     expect(checks.refusal).not.toContain("dure send agent-term");
+    expect(checks.refusal).not.toContain("dure send agent-web");
     expect(site.sendExactSession).not.toHaveBeenCalled();
     expect(checks.sendExactSession).not.toHaveBeenCalled();
   });
