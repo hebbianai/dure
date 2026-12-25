@@ -267,9 +267,9 @@ mod platform {
 
     /// The table's sockets by inode, None for an inode that more than one
     /// line has. A line is `Num RefCount Protocol Flags Type St Inode`, then
-    /// one space and the name when the socket has one. A name is printed as
-    /// it was bound, line breaks included, so only an inode's single line
-    /// says what that socket is.
+    /// one space and the name when the socket has one. The kernel gives a
+    /// socket one line, so only an inode's single line says what that socket
+    /// is.
     fn table_sockets(table: &str) -> HashMap<&str, Option<TableSocket<'_>>> {
         const ACCEPTS_CONNECTIONS: u32 = 0x0001_0000;
         fn field<'a>(rest: &mut &'a str) -> Option<&'a str> {
