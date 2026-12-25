@@ -950,7 +950,7 @@ describe("Dure Hmux IDE CLI", () => {
   it("sends only exact IDs to the app and gives a receipt for each", async () => {
     const calls = [];
     const port = await startAppServer(withBody((_incoming, response, body) => {
-      calls.push(body);
+      calls.push(JSON.parse(body));
       respondJson(response, { ok: true, cleanup: { sourceState: "exited" } });
     }));
     const { home } = homeWithServer("dure-remove-batch-", port, "stop-token");
