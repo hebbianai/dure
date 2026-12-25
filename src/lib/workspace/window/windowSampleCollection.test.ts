@@ -218,6 +218,61 @@ describe("window sample collection", () => {
 			expect(vi.getTimerCount()).toBe(0);
 		});
 
+		it("keeps waiting for a window when asking it again fails", async () => {
+			vi.useFakeTimers();
+			const { backend } = loading(["main", "win-busy"], (respond, nth) => {
+				if (nth === 1) setTimeout(() => respond(1), 2_500);
+			});
+			const first = backend.emitRequest;
+			let sent = 0;
+			const collecting = collectWindowSamples(
+				{
+					...backend,
+					emitRequest: (windowLabel, request) => {
+						sent += 1;
+						return sent === 1
+							? first(windowLabel, request)
+							: Promise.reject(new Error("not sent"));
+					},
+				},
+				parseResponse,
+				30_000,
+				ask,
+			);
+			await vi.advanceTimersByTimeAsync(2_600);
+			const result = await collecting;
+			expect(sent).toBe(3);
+			expect(result.samples.get("win-busy")?.value).toBe(1);
+		});
+
+		it("sends nothing after the wait has ended, also when a look at the windows ends late", async () => {
+			vi.useFakeTimers();
+			const { backend, asked } = loading(["main", "win-silent"]);
+			let looks = 0;
+			const collecting = collectWindowSamples(
+				{
+					...backend,
+					// The look at one second takes half a second; the wait ends first.
+					listWindowLabels: () => {
+						looks += 1;
+						return looks === 1
+							? backend.listWindowLabels()
+							: new Promise((resolve) =>
+									setTimeout(() => resolve(["main", "win-silent"]), 500),
+								);
+					},
+				},
+				parseResponse,
+				1_300,
+				ask,
+			);
+			await vi.advanceTimersByTimeAsync(1_300);
+			await collecting;
+			await vi.advanceTimersByTimeAsync(1_000);
+			expect(looks).toBe(2);
+			expect(asked).toHaveLength(1);
+		});
+
 		it("asks once when the wait is a second or less", async () => {
 			vi.useFakeTimers();
 			const { backend, asked } = loading(["main", "win-silent"]);

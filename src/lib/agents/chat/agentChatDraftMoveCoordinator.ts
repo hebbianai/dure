@@ -30,12 +30,19 @@ import {
 	parseAgentChatDraftMoveRequest,
 } from "./agentChatDraftMoveRequest";
 
-/** How long a move waits, in all, for a window it has just opened: to load its
- * page and show its Space, and then for every window to say which panes it
- * shows. Open windows get five seconds and one question of half a second; on
- * a busy machine a new one needs longer for both, and the move failed with its
- * pane left where it was and an empty window beside it (#3635). */
+/** How long a move waits for a window it has just opened: to load its page and
+ * show its Space, then for every window to say which panes it shows, then for
+ * the new one to answer once more. Open windows get five seconds and one
+ * question of half a second; on a busy machine a new one needs longer, and the
+ * move failed with its pane left where it was and an empty window beside it
+ * (#3635). */
 const NEW_WINDOW_WAIT_MS = 30_000;
+
+/** What is left of that limit. A question gets half a second at the least, as
+ * for an open window. */
+function leftUntil(deadline: number) {
+	return Math.max(500, deadline - Date.now());
+}
 
 /** Called inside the existing pane move queue. The destination stores an inert
  * copy before the synchronous layout commit; source bytes survive until its
@@ -60,13 +67,16 @@ export async function withAgentChatDraftMoves(
 		return agent ? [{ item, target: prepareAgentChatDraftTarget(agent) }] : [];
 	});
 	if (!targets.length) return commit([]);
-	const newWindowDeadline = options.newWindowLabel
-		? Date.now() + NEW_WINDOW_WAIT_MS
+	const opened = options.newWindowLabel
+		? {
+				windowLabel: options.newWindowLabel,
+				deadline: Date.now() + NEW_WINDOW_WAIT_MS,
+			}
 		: undefined;
-	const destination = options.newWindowLabel
+	const destination = opened
 		? await waitForMountedWorkspaceWindow(
 				targetDesktopId,
-				options.newWindowLabel,
+				opened.windowLabel,
 				NEW_WINDOW_WAIT_MS,
 			)
 		: options.destination
@@ -110,9 +120,7 @@ export async function withAgentChatDraftMoves(
 				item.panelId,
 				undefined,
 				undefined,
-				newWindowDeadline === undefined
-					? undefined
-					: Math.max(500, newWindowDeadline - Date.now()),
+				opened && leftUntil(opened.deadline),
 			);
 			if (
 				source.windowLabel !== getCurrentWebviewWindow().label ||
@@ -123,11 +131,11 @@ export async function withAgentChatDraftMoves(
 				);
 			// The new window is read again last: closed while the others were
 			// asked, it would be sent a draft that nobody answers for minutes.
-			if (options.newWindowLabel && newWindowDeadline !== undefined) {
+			if (opened) {
 				const still = await waitForMountedWorkspaceWindow(
 					targetDesktopId,
-					options.newWindowLabel,
-					Math.max(500, newWindowDeadline - Date.now()),
+					opened.windowLabel,
+					leftUntil(opened.deadline),
 				);
 				if (
 					still.dockviewId !== destination.dockviewId ||
