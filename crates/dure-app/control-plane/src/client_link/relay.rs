@@ -104,7 +104,7 @@ async fn deliver_here(
         agent_id: request.agent_id.clone(),
         session: None,
     };
-    let inbox = match AgentInbox::of(state, &recipient).await {
+    let inbox = match AgentInbox::waking(state, &recipient).await {
         // A terminal without an inbox waits for one: the bounds below count
         // what waits in an inbox, and typed text leaves nothing to count.
         Ok(Some(AgentInbox::Terminal(_))) => return ClientLinkRelayOutcomeV1::Later,

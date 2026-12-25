@@ -184,8 +184,10 @@ export function sendBackend({
     },
     "projects.list": () => projectsOf(projects),
     "agent_runtime.projection.inspect": (request) => runtimeOf(request.body.agentId, running[request.body.agentId]),
-    "agent_runtime.wake": ({ body: { agentId, operationId, expectedJournalRevision } }) => {
+    "agent_runtime.wake": ({ body: { agentId, operationId, expectedJournalRevision, message } }) => {
       const agent = running[agentId];
+      // A message finds the agent that another one woke from the same stop.
+      if (message && agent && agent.state === undefined && operationId === SLEEP.operationId) return runtimeOf(agentId, agent);
       if (agent?.state !== "dormant" || operationId !== SLEEP.operationId ||
           expectedJournalRevision !== SLEEP.journalRevision) return refusal("agent_runtime_transition_conflict");
       running[agentId] = { ...agent, state: undefined };

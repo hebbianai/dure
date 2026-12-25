@@ -15,15 +15,15 @@
 //! again, and a schedule never starts one (#3249): the schedule is turned
 //! off, and the occurrence says why.
 use dure_app::{
-    ScheduleAgentPromptV1, ScheduleOccurrenceRecordV2, ScheduleRecordV1, ScheduleTargetV1,
-    ScheduleTriggerV1,
+    AgentStartCauseV1, ScheduleAgentPromptV1, ScheduleOccurrenceRecordV2, ScheduleRecordV1,
+    ScheduleTargetV1, ScheduleTriggerV1,
 };
 use sha2::{Digest, Sha256};
 
 use super::target::{AGENT_ENDED, AGENT_NOT_FOUND, takes_prompts};
 use super::{Execution, asks_the_same, turn_off};
 use crate::agent_inbox::{self, AgentInbox, Away, Handed, Hearing, InboxMessage, InboxMessageIds};
-use crate::agent_runtime_transition_apply::deferred::wake_for_scheduled_prompt;
+use crate::agent_runtime_transition_apply::deferred::wake_for_kept_message;
 use crate::child_result_delivery::ChildParent;
 use crate::{ServiceState, now_ms};
 
@@ -136,7 +136,8 @@ async fn hand(
         // ([`super::observation`]); any other is runtime recovery's to
         // finish. So the answer is not kept here as well.
         Err(away) if Away::of(&away) == Some(Away::Unavailable) => {
-            let _ = wake_for_scheduled_prompt(state, &prompt.agent_id).await;
+            let cause = AgentStartCauseV1::Schedule;
+            let _ = wake_for_kept_message(state, &prompt.agent_id, cause).await;
             return Prompt::Waits;
         }
         // Its Host is silent, or its state can't be read: the next tick asks

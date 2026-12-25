@@ -930,9 +930,8 @@ another prompt or to another agent, is not sent; one asked for with
 `dure schedule run` is sent though the schedule is off. A prompt counts as sent
 once the agent's conversation or terminal has it: a turn its provider refused
 shows in the conversation.
-A hibernated chat-runtime agent wakes for it; a hibernated terminal agent is not
-woken yet, and its prompt waits until it runs again
-(`dure runs resume --confirm-restart`). Once the agent was ended
+A hibernated agent wakes for it, except an Antigravity or Cursor terminal, whose
+prompt waits until it runs again (`dure runs resume --confirm-restart`). Once the agent was ended
 (`dure stop --keep`) or removed, the schedule turns itself off: a schedule never
 starts an ended agent. `dure schedule runs` shows where each prompt stands, and
 why one was not sent.
@@ -943,9 +942,12 @@ and `set` changes its `--cron`, `--timezone`, `--name` and `--prompt`. It needs
 before anything is saved.
 
 An agent started by a schedule hibernates after 30 minutes of confirmed idle,
-keeping its conversation for `dure runtime wake`. A `dure send` that reaches a
-hibernated chat-runtime agent through its backend, as where no app runs, wakes it
-that way first. Input queued in a hibernated chat-runtime agent's conversation,
+keeping its conversation for `dure runtime wake`. A `dure send` wakes a hibernated
+terminal agent, and a hibernated chat-runtime agent it reaches through its backend,
+as where no app runs. While the account of a hibernated terminal agent is at its
+usage limit, `dure send` sends nothing and says until when; a mention or a child's
+result is kept and wakes the agent after the reset. No message wakes an ended agent,
+or a hibernated Antigravity or Cursor terminal. Input queued in a hibernated chat-runtime agent's conversation,
 such as a `dure send` through the app, wakes it where it stopped on a current
 backend, and the input starts there. `dure runs resume --confirm-restart` wakes a
 hibernated agent of either runtime. `dure runtime idle disable` does

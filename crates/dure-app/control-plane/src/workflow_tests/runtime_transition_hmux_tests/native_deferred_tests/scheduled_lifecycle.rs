@@ -209,6 +209,7 @@ async fn idle_schedule_run_uses_real_hmux() {
             operation_id: asleep.intent.operation_id.clone(),
             expected_journal_revision: asleep.journal_revision,
             expected_provider_conversation_ref: Some(CONVERSATION.into()),
+            message: None,
         },
     )
     .await

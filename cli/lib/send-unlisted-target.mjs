@@ -20,9 +20,12 @@ import {
 } from "./run-agent-selection.mjs";
 import { refusalLabel } from "./runtime-source-busy.mjs";
 import { hasNoSendBackend, requireSendBackend } from "./send-backend-refusal.mjs";
-import { SendFailure, invalidSendArguments, requireChatInputKey, sendTargetUnavailable } from "./send-failure.mjs";
+import {
+  OUTCOME_UNKNOWN, SendFailure, invalidSendArguments, requireChatInputKey, sendTargetUnavailable,
+} from "./send-failure.mjs";
 import { FIND_LIVE } from "./send-target-session.mjs";
 import { sessionChatAgent } from "./session-chat-runtime.mjs";
+import { limitResetTime } from "./usage-pace.mjs";
 
 // `dure send` to a target the app's Agent list does not name: any target on a
 // backend that runs without the app, or an Agent the app does not list. The
@@ -38,7 +41,9 @@ import { sessionChatAgent } from "./session-chat-runtime.mjs";
 //   the conversation, so nothing is written there. One whose runtime is
 //   dormant is woken first, through the backend's runtime wake the app uses
 //   too (wakeAgentRuntime).
-// - a terminal Agent takes it in the Session the backend binds it to now.
+// - a terminal Agent takes it in the Session the backend binds it to now. One
+//   that rests is woken by its backend for the message (sendToRestingAgent),
+//   as is one the app lists whose Session ended when it began to rest.
 // - anything else is an exact managed Session, written to as before. When the
 //   backend knows no Agent by it, a failed Session lookup says so too.
 // A submitted message to a Chat agent the app lists goes the same way, through
@@ -114,7 +119,7 @@ const commandOn = (args, backend) => dureCommandLine([...args,
  * start), or look at its Run. */
 function nextStep(agentId, observation, backend) {
   const wake = agentRuntimeWakeTarget(observation);
-  if (wake) return `Wake it with ${commandOn(runtimeWakeArgs(agentId, wake), backend)}, then send again.`;
+  if (wake) return wakeStep(agentId, wake, backend);
   if (observation?.state === "transitioning") return agentRuntimeSourceUnavailableReason(observation);
   return `See it with dure runs show ${agentId}.`;
 }
@@ -131,8 +136,9 @@ function runtimeRoute(observation) {
 
 /** Where a named Agent takes input now: its conversation, or the Session
  * its terminal runs in. A Chat agent whose runtime is dormant takes it in its
- * conversation once its backend wakes it from where it stopped (`dormant`).
- * An Agent that runs neither now gets nothing. */
+ * conversation once its backend wakes it from where it stopped (`dormant`),
+ * and a terminal Agent that rests has `dormant` too, without `chat`
+ * (restingTerminal). An Agent that runs neither now gets nothing. */
 function inputTarget({ agentId, observation, ...named }, backend) {
   const agent = { id: agentId, ...named };
   if (agentRuntimeChatBinding(observation)) return { ...agent, chat: true };
@@ -142,10 +148,29 @@ function inputTarget({ agentId, observation, ...named }, backend) {
   if (dormant && observation.targetInteractionProfile === "structured_protocol") {
     return { ...agent, chat: true, dormant };
   }
+  const resting = restingTerminal(agent, observation);
+  if (resting) return resting;
   throw sendTargetUnavailable(
     `${qualifiedAgentName(agent)} has no running chat or terminal on this backend ` +
     `(${runtimeStateLabel(observation)}). Nothing was sent. ${nextStep(agentId, observation, backend)}`);
 }
+
+/** `agent` with where its terminal rests (`dormant`), by its backend's
+ * runtime view of it; null for one that doesn't rest in a terminal. */
+export function restingTerminal(agent, observation) {
+  const dormant = agentRuntimeWakeTarget(observation);
+  return dormant && runtimeRoute(observation) === "terminal" ? { ...agent, dormant } : null;
+}
+
+/** The refusal of a send that can't wake the resting `agent`: one in a form
+ * only a running terminal takes, or one whose backend or provider doesn't wake
+ * for a message. */
+export const restingRefusal = (agent, backend) => sendTargetUnavailable(
+  `${qualifiedAgentName(agent)} has no running chat or terminal on this backend (dormant). Nothing was sent. ` +
+  wakeStep(agent.id, agent.dormant, backend));
+
+const wakeStep = (agentId, dormant, backend) =>
+  `Wake it with ${commandOn(runtimeWakeArgs(agentId, dormant), backend)}, then send again.`;
 
 /**
  * What `target` is on its backend: `{ agent }`, the Agent it names as `dure
@@ -280,6 +305,56 @@ async function wakeForInput({ id, name, dormant }, { backend, requestBackend }) 
   const why = incomplete ? runtimeStateLabel(failure.observation) : refusalLabel(failure);
   return { refusal: sendTargetUnavailable(`${name} was dormant, and its backend did not wake it (${why}). ` +
     `Nothing was sent. ${nextStep(id, observation, backend)}`, { cause: failure }) };
+}
+
+/** Refusals of a wake for a message that leave it to the person: the backend is
+ * too old for one, or no message can reach the agent's provider as it starts. */
+const wakesForNoMessage = (failure) =>
+  CAPABILITY_MISSING.has(failure?.code) || failure?.remoteCode === "agent_runtime_wake_not_by_message";
+
+/** Sends `text` to a terminal Agent that rests (`agent.dormant`), which its
+ * backend wakes for it, once however many send at the same time. The backend
+ * gives it the message, or, for one its sender follows (`track`, which opens
+ * it in the Session it is given), only wakes it. Resolves to the input for the
+ * receipt, or to null when no message wakes this agent and nothing was sent.
+ * Rejects with what else kept the message from it: the agent's usage limit,
+ * a start that failed, or an answer that was lost. */
+export async function sendToRestingAgent(agent, { title, text, track }, {
+  backend, requestBackend = performBackendProfileRequest,
+}) {
+  const name = qualifiedAgentName(agent);
+  let session;
+  let failure = { code: "runtime_response_invalid" };
+  try {
+    session = agentRuntimeTerminalSession(await wakeAgentRuntime({ agentId: agent.id, ...agent.dormant,
+      message: track ? { kind: "follows" } : { kind: "given", title, text }, backend, requestBackend }));
+  } catch (error) {
+    failure = error;
+  }
+  if (session) return track ? track(session) : { ...session, receipt: { kind: "resting_agent", delivery: "sent" } };
+  if (wakesForNoMessage(failure)) return null;
+  if (failure?.remoteCode === "agent_runtime_wake_at_limit") {
+    throw sendTargetUnavailable(`${name} rests, and its account is at its usage limit until ` +
+      `${limitResetTime(failure.limitResetsAtMs)}. Nothing was sent. Send again then, or wake it now: ` +
+      `${commandOn(runtimeWakeArgs(agent.id, agent.dormant), backend)}`, { cause: failure });
+  }
+  // Only the backend's own answer says that the message went nowhere. One that
+  // ran out of time may still give it.
+  const incomplete = failure instanceof ManagedRuntimeRecoveryIncompleteError;
+  if (!incomplete && (failure?.code !== "backend_transport_remote_error" ||
+      failure.remoteCode === "backend_request_deadline_exceeded")) {
+    throw new SendFailure("dure_send_target_unavailable", `Dure could not confirm whether the backend woke ${name} ` +
+      `(${refusalLabel(failure ?? { code: "request_failed" })}). ` + (track ? "Nothing was sent. " : "It may have the message. ") +
+      `Check it with ${commandOn(["runtime", "get", agent.id], backend)}` +
+      (track ? ", then send again." : " and dure read before you send again."),
+    { cause: failure, ...(track ? {} : { deliveryState: OUTCOME_UNKNOWN }) });
+  }
+  const { observation } = await inspectAgentRuntime({ backend, requestBackend }, agent.id);
+  const why = incomplete ? runtimeStateLabel(failure.observation) : refusalLabel(failure);
+  throw sendTargetUnavailable(agentRuntimeTerminalSession(observation)
+    ? `${name} runs now, but did not take the message (${why}). Nothing was sent. Send it again.`
+    : `${name} was resting, and its backend did not wake it (${why}). Nothing was sent. ` +
+      nextStep(agent.id, observation, backend), { cause: failure });
 }
 
 /** How long a receipt waits to learn what its queued message waits on. */

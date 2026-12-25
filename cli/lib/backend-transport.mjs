@@ -880,6 +880,9 @@ export function backendTransportErrorReport(error, profile) {
       ...(typed.details?.backgroundWork
         ? { backgroundWork: typed.details.backgroundWork }
         : {}),
+      ...(typed.details?.limitResetsAtMs !== undefined
+        ? { limitResetsAtMs: typed.details.limitResetsAtMs }
+        : {}),
     },
   };
 }

@@ -23,7 +23,8 @@ import {
   extractToClient, formatToClient, sendToClient as sendToClientOutbox, sendToLinkedComputer,
 } from "./client-outbox-send.mjs";
 import {
-  ambiguousSendTarget, findListedChatAgent, findUnlistedTarget, registrationStateNow, sendThroughBackend,
+  ambiguousSendTarget, findListedChatAgent, findUnlistedTarget, registrationStateNow, restingRefusal, restingTerminal,
+  sendThroughBackend, sendToRestingAgent,
 } from "./send-unlisted-target.mjs";
 import { nameOrShortId } from "./short-id.mjs";
 import { sessionCensus, wholeSessionPair } from "./session-pair.mjs";
@@ -95,10 +96,12 @@ list entry lacks its backend or conversation is read once by its Agent ID on the
 the list places it on (the app's own when it names none), and a submitted message goes
 there only if that backend runs it in a chat; a conversation the entry names must still
 be its current one.
-A Chat agent its backend finds dormant, as after idle hibernation, is
-woken through its backend's runtime wake first, with or without --track; if the backend
-does not wake it, nothing is sent and the error names why and what to do next. A stopped
-Agent is refused. A repeated send with the same --idempotency-key is not delivered twice.
+An agent that hibernated, in a terminal or in a chat, is woken by its backend for the
+message, with or without --track, and has it once it runs. An account at its usage limit
+wakes no terminal agent: the error says until when. Neither does an older backend, an
+Antigravity or Cursor terminal, a provider command such as /compact, or --no-enter. If
+the agent is not woken, nothing is sent and the error names why and what to do next. A
+stopped Agent is refused. A repeated send with the same --idempotency-key is not delivered twice.
 A lookup that Hmux cannot finish, or whose Host does not answer in time, is tried up to
 three times; if it still fails nothing is written and the same command can be retried.
 Use --workspace to disambiguate. Remote input requires a registered Agent or --backend.
@@ -108,7 +111,7 @@ nothing written, send asks the backend for the Agent's current Session and deliv
 once; a note on stderr names both Sessions and --json reports the Session used in target.
 Without a current Session nothing is sent, and the error names the registration and the
 Session the name matched. If the backend could not be read (dure_send_target_unreadable),
-or has the Agent dormant, restarting or in a chat (dure_send_target_unavailable), it says
+or has the Agent restarting, in a chat, or dormant where no message wakes it (dure_send_target_unavailable), it says
 so and what to do next, such as the send that reaches its conversation with --backend. Otherwise (dure_send_session_exited or dure_send_session_unreachable)
 it names Agents the app's list records on the same conversation and Agents with similar
 names; it does not show whether any of them runs now.
@@ -428,6 +431,10 @@ export function formatDelivery(agent, input, opts) {
       ? `Track: dure wait --message ${JSON.stringify(input.receipt.receiptPath)} --json\n` : "";
     return `\x1b[32m✓\x1b[0m ${receiptName(agent)} chat · ${input.receipt.delivery}${woke}\n${diagnostic ? `${diagnostic.message}\n` : ""}${track}`;
   }
+  if (input?.receipt?.kind === "resting_agent") {
+    return `\x1b[32m✓\x1b[0m ${receiptName(agent)} was resting · woken with your message${
+      opts.trackable ? "; use --track to learn when it is read" : ""}\n`;
+  }
   const recordId = input?.receipt?.submit?.recordId ?? input?.receipt?.text?.recordId;
   const receipt = recordId ? ` · receipt ${recordId}` : "";
   const guarded = input?.receipt?.atomic === true ? " (one draft-guarded write)" : "";
@@ -520,15 +527,19 @@ async function successorAfterRefusal(error, agent, opts, findSuccessor) {
 
 /** The input `first()` sends, or, when the registered Session refused it as
  * unavailable, the input `successor(found)` sends to the Session the backend
- * binds the Agent to now. Either refusal names the registration it matched;
- * without a Session to follow, what the backend said of the Agent instead
- * (registrationStateNow). */
-async function followingSuccessor(agent, { first, successor }, { registry, opts, findSuccessor }) {
+ * binds the Agent to now, or that `resting(found)` gives the Agent whose
+ * terminal rests there, unless no message wakes it (null). Either refusal
+ * names the registration it matched; without a Session to follow, what the
+ * backend said of the Agent instead (registrationStateNow). */
+async function followingSuccessor(agent, { first, successor, resting }, { registry, opts, findSuccessor }) {
   try {
     return await first();
   } catch (error) {
     const lookup = await successorAfterRefusal(error, agent, opts, findSuccessor);
     const found = lookup?.current;
+    const asleep = found ? null : restingTerminal(agent, lookup?.observation);
+    const woken = asleep && await resting(asleep);
+    if (woken) return woken;
     if (!found) throw sessionUnavailableFailure(error, registry, agent, registrationStateNow(agent.id, lookup));
     try {
       return await successor(found);
@@ -788,11 +799,32 @@ async function sendCommand(args, {
   // The app's list or this computer's backend says where an Agent runs now,
   // so an Agent of a named backend follows no successor.
   const following = { registry, opts, findSuccessor: named ? undefined : findSuccessor };
+  // An Agent that rests in its terminal is woken by its backend for a message.
+  // What only a running terminal takes wakes nothing.
+  const message = text;
+  const wakes = opts.enter && !command && opts.windowLabel === undefined && opts.idempotencyKey === undefined;
+  const resting = async (asleep) => {
+    if (!wakes) return null;
+    requireInputSize(inbox ? message : `${header} ${message}`);
+    const input = await sendToRestingAgent(asleep, { title: header, text: message,
+      ...(inbox ? { track: ({ sessionId, workspaceId }) =>
+        sendTracked(sessionId, message, { ...opts, workspace: workspaceId }, backend) } : {}) }, { backend, requestBackend });
+    if (input && inbox) process.stderr.write(`${agentDisplayName(asleep)} was resting; Dure woke it for this message.\n`);
+    return input;
+  };
+  if (typeof agent !== "string" && agent.dormant && !agent.chat) {
+    const input = await resting(agent);
+    if (!input) throw restingRefusal(agent, backend);
+    await afterSending();
+    printDelivery(agent, input, opts);
+    return;
+  }
   if (inbox) {
     const input = await followingSuccessor(agent, {
       first: () => sendTracked(agent, text, opts, backend),
       // A tracked message stays a durable message with its tracking file.
       successor: (current) => sendTracked(current.sessionId, text, { ...opts, workspace: current.workspaceId }, backend),
+      resting,
     }, following);
     await afterSending();
     printDelivery(typeof agent === "string" ? { name: agent } : agent, input, opts);
@@ -801,9 +833,7 @@ async function sendCommand(args, {
   // Terminal and chat input have no title, so the header leads the text. It
   // counts toward the bound a Host enforces on one paste.
   if (!command) text = `${header} ${text}`;
-  if (Buffer.byteLength(text, "utf8") > MAX_TEXT_INPUT_BYTES) {
-    throw invalidSendArguments("Input text with its dure send header exceeds 64 KiB. Nothing was sent.");
-  }
+  requireInputSize(text);
   // A submitted Chat message always uses the conversation's input ID.
   // Switching to the app broker on a retry could deliver the message twice.
   if (found || (agent.chat && opts.enter)) {
@@ -822,9 +852,17 @@ async function sendCommand(args, {
     successor: (current) => sendExactSession(current.sessionId, text, {
       ...opts, workspace: current.workspaceId, windowLabel: undefined,
     }),
+    resting,
   }, following);
   await afterSending();
   printDelivery(agent, input, opts);
+}
+
+/** Refuses input over the bound on one input, as it goes out. */
+function requireInputSize(text) {
+  if (Buffer.byteLength(text, "utf8") > MAX_TEXT_INPUT_BYTES) {
+    throw invalidSendArguments("Input text with its dure send header exceeds 64 KiB. Nothing was sent.");
+  }
 }
 
 /** `text` ending with the line that says how to answer its sender (`route`,

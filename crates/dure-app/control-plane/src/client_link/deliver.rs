@@ -275,7 +275,7 @@ pub(crate) async fn decide(
         agent_id: recipient.clone(),
         session: None,
     };
-    let inbox = match AgentInbox::of(state, &parent).await {
+    let inbox = match AgentInbox::waking(state, &parent).await {
         // A terminal without an inbox waits for one: the bounds below count
         // what waits in an inbox, and typed text leaves nothing to count.
         Ok(Some(AgentInbox::Terminal(_))) => return retry(Some(lane), RECHECK),

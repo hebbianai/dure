@@ -26,12 +26,14 @@ use std::sync::{Mutex, PoisonError};
 
 use dure_app::{
     AgentClientMessageIdV1, AgentInteractionBindingV1, AgentRuntimeBindingAuthorityV1,
-    AgentSpawnParentV1, AgentStartTurnIntentV1, AgentTurnIdV1, ProviderIdV1,
+    AgentSpawnParentV1, AgentStartCauseV1, AgentStartTurnIntentV1, AgentTurnIdV1, ProviderIdV1,
+    RuntimeKindIdV1, WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryRequestV1,
     WorkflowSessionGenerationV1,
 };
 
 use crate::agent_conversation_api::{AgentConversationApiErrorV1, InputState};
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
+use crate::agent_runtime_transition_apply::deferred::wake_for_kept_message;
 use crate::child_result_delivery::ChildParent;
 use crate::hmux_session_inspection::HmuxSessionInspection;
 use crate::{
@@ -219,6 +221,28 @@ impl AgentInbox {
         }
     }
 
+    /// [`Self::of`], for a sender that keeps its Message until it can hand it
+    /// on, and whose Message is worth starting its agent for: an agent that
+    /// rests in its terminal is woken for it, and its new Session's inbox
+    /// takes the Message at once. One that no Message wakes, or whose start
+    /// failed, stays unavailable.
+    pub(crate) async fn waking(
+        state: &ServiceState,
+        recipient: &ChildParent,
+    ) -> Result<Option<Self>, BackendDispatchError> {
+        let inbox = Self::of(state, recipient).await;
+        // Its journal keeps why a start failed, and the sender keeps the
+        // Message either way.
+        if let (Err(error), ChildParent::Agent { agent_id, .. }) = (&inbox, recipient)
+            && Away::of(error) == Some(Away::Unavailable)
+            && let Ok(true) =
+                wake_for_kept_message(state, agent_id, AgentStartCauseV1::Message).await
+        {
+            return Self::of(state, recipient).await;
+        }
+        inbox
+    }
+
     /// Sends one Message: its title, body and sender to a Session's inbox,
     /// or its body alone as a conversation's input, heard as it says. A
     /// Session's Message is only ever in its inbox: the Session is woken
@@ -240,7 +264,7 @@ impl AgentInbox {
                 if message.hearing == Hearing::NextTurn {
                     own_turn::admits(state, &session).await?;
                 }
-                type_message(state, session, message).await
+                type_message(state, session, message, false).await
             }
             Self::Conversation(binding) => {
                 give_input(
@@ -258,6 +282,21 @@ impl AgentInbox {
 }
 
 impl AgentInbox {
+    /// [`Self::deliver`] to an agent just started for this Message. A
+    /// terminal without an inbox takes no typed Message while its provider
+    /// starts, so its Host keeps this one as the agent's first prompt until
+    /// the provider can take it.
+    pub(crate) async fn deliver_at_start(
+        self,
+        state: &ServiceState,
+        message: InboxMessage,
+    ) -> Result<(), BackendDispatchError> {
+        match self {
+            Self::Terminal(session) => type_message(state, session, message, true).await,
+            inbox => inbox.deliver(state, message).await,
+        }
+    }
+
     /// [`Self::deliver`], then where the Message stands. Only a
     /// conversation's queue keeps one waiting: a Session's inbox and a
     /// terminal have it once it is delivered. The Message's IDs are its
@@ -445,11 +484,13 @@ async fn open_message(
 /// the person's unsent input is open, so the sender tries again. A Message
 /// typed, or that the Host may have typed, is never typed again while this
 /// backend runs ([`TypedMessages`]); one being typed now is a Host that has
-/// not answered yet, to its other sender.
+/// not answered yet, to its other sender. `at_start`, its Host keeps the text
+/// until the provider can take its first prompt.
 async fn type_message(
     state: &ServiceState,
     session: WorkflowSessionGenerationV1,
     message: InboxMessage,
+    at_start: bool,
 ) -> Result<(), BackendDispatchError> {
     let key = message.ids.input_id;
     let claim = match state.typed_messages.claim(&key) {
@@ -458,10 +499,22 @@ async fn type_message(
         Claim::Held(claim) => claim,
     };
     let text = typed_text(&format!("{}\n\n{}", message.title, message.markdown));
-    let request =
-        interaction_wake::prepare_wake_request(state, &session, format!("typed:{key}"), text, None)
+    let typed_key = format!("typed:{key}");
+    let request = if at_start {
+        WorkflowPromptDeliveryRequestV1 {
+            runtime_kind_id: RuntimeKindIdV1::new("runtime.hmux")
+                .map_err(|_| BackendDispatchError::from(RECIPIENT_UNAVAILABLE))?,
+            delivery_idempotency_key: typed_key,
+            session,
+            intent: WorkflowPromptDeliveryIntentV1::FreshAgent,
+            handoff: text,
+            start_wait: None,
+        }
+    } else {
+        interaction_wake::prepare_wake_request(state, &session, typed_key, text, None)
             .await
-            .map_err(BackendDispatchError::from)?;
+            .map_err(BackendDispatchError::from)?
+    };
     match state.workflow_prompt_deliverer.deliver(request).await {
         Err(failure) if !failure.may_have_written => Err(failure.code.into()),
         _ => {

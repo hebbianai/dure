@@ -826,7 +826,7 @@ async fn deliver_outcome(
         ChildParent::Agent { agent_id, .. } => Some(agent_id.clone()),
         ChildParent::Session(_) => None,
     };
-    let inbox = match AgentInbox::of(state, &recipient).await {
+    let inbox = match AgentInbox::waking(state, &recipient).await {
         Ok(Some(inbox)) => inbox,
         // Removed, or a plain shell that exited.
         Ok(None) => {
