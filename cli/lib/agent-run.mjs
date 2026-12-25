@@ -16,6 +16,8 @@ import { readRegisteredAccountProfiles, registeredAccountUnavailableMessage, sel
 import { recoveryPinUnsupported, requestRecoveryPin } from "./recovery-pin.mjs";
 import { agentLifecycleUnsupported, requestAgentLifecycle } from "./agent-lifecycle.mjs";
 import { childResultPolicyUnsupported, requestChildResultPolicy } from "./run-child-results.mjs";
+import { withLaunchNamesakes } from "./run-namesakes.mjs";
+import { launchNamesakeLine } from "./live-agent-names.mjs";
 import { readHostWarnings } from "./run-host-check.mjs";
 import { sendDeliveryUnsupported } from "./send-delivery.mjs";
 import { appAdoptsBackgroundRuns, formatRunPresentation, runReceiptGuidance } from "./run-presentation.mjs";
@@ -263,7 +265,11 @@ function launchAccountWarning({ receipt, accountNotice }, selectedProfile, fixed
   return { code: "account_at_limit", cause, message: `${selectedProfile.reference_id ?? "The default account"} is at its ${window} limit${scope} until ${reset}. ${action}` };
 }
 
-export async function collectAgentRun({
+export function collectAgentRun(options = {}) {
+  return withLaunchNamesakes(options, startAgentRun);
+}
+
+async function startAgentRun({
   newAgent = false,
   appSelected = false,
   implicitProject = false,
@@ -484,6 +490,7 @@ export const agentRunExitCode = agentSpawnQueryExitCode;
 export function formatAgentRun(report, { presentation, registration } = {}) {
   return [
     formatRunReceipt(report),
+    report.namesakes && launchNamesakeLine(report.namesakes),
     runReceiptGuidance(report, presentation),
     presentation && formatRunPresentation(presentation),
     registration?.state === "failed" && `registration\tfailed (${registration.error.code}); inspect with ` +

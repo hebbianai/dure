@@ -1437,24 +1437,28 @@ async function sessionQueryContext(opts, loadSessionClientProjection) {
   };
 }
 
-async function emitSessionQuery(action, sessionId, opts) {
-  const { formatSessionQuery, loadSessionClientProjection, sessionQueryExitCode } =
+async function emitSessionQuery(action, opts) {
+  const { formatSessionQuery, loadSessionClientProjection, sessionQueryExitCode, sessionQueryTimingError } =
     await import("./lib/session-query.mjs");
-  const { registry, backend } = await sessionQueryContext(
-    opts,
-    loadSessionClientProjection,
-  );
+  const deadlineMs = opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs);
+  const probeBudgetMs = opts.probeBudgetMs === undefined ? undefined : Number(opts.probeBudgetMs);
+  const invalid = sessionQueryTimingError(action, deadlineMs, probeBudgetMs);
+  if (invalid) {
+    process.stdout.write((opts.json ? JSON.stringify(invalid) : invalid.error.message) + "\n");
+    process.exitCode = sessionQueryExitCode(invalid);
+    return;
+  }
+  const { registry, backend } = await sessionQueryContext(opts, loadSessionClientProjection);
+  // Expanding a short Session ID can itself read the backend census.
+  const target = await sessionPairOptions("sessions", opts, () => ({ registry, backend }), fail);
   const query = {
     action,
     hmuxCommand: hmuxCommand(),
-    sessionId,
-    workspaceId: opts.workspace,
+    sessionId: target.rest[1],
+    workspaceId: target.workspace,
     cursor: opts.cursor,
     registry,
-    deadlineMs:
-      opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs),
-    probeBudgetMs:
-      opts.probeBudgetMs === undefined ? undefined : Number(opts.probeBudgetMs),
+    deadlineMs, probeBudgetMs,
     backend,
   };
   const { sessionQueryCollector } = await import("./lib/session-query-collector.mjs");
@@ -1475,23 +1479,18 @@ async function emitSessionQuery(action, sessionId, opts) {
       })
     : await collect(query);
 
-  // Apply client-side filtering for ls command
-  if (action === "list" && report.kind === "dure.sessions.list") {
-    let filtered = report.sessions;
-
-    // Filter by --hide-provider (can be repeated)
-    if (opts.hideProvider && opts.hideProvider.length > 0) {
-      const hiddenProviders = Array.isArray(opts.hideProvider) ? opts.hideProvider : [opts.hideProvider];
-      filtered = filtered.filter((session) => !hiddenProviders.includes(session.provider.id));
-    }
-
-    report.sessions = filtered;
+  const lines = [];
+  if (report.kind === "dure.sessions.list") {
+    const { liveAgentNames, duplicateAgentLine } = await import("./lib/live-agent-names.mjs");
+    const hidden = new Set([opts.hideProvider].flat());
+    report.sessions = report.sessions.filter((session) => !hidden.has(session.provider.id));
+    report.duplicateAgentNames = liveAgentNames(report).filter((group) => group.count > 1);
+    lines.push(...report.duplicateAgentNames.map(duplicateAgentLine));
   }
-
   const text = report.backends
     ? allBackends.formatAllBackendsSessionQuery(report)
     : formatSessionQuery(report);
-  process.stdout.write((opts.json ? JSON.stringify(report) : text) + "\n");
+  process.stdout.write((opts.json ? JSON.stringify(report) : [text, ...lines].join("\n")) + "\n");
   process.exitCode = sessionQueryExitCode(report);
 }
 
@@ -1503,7 +1502,7 @@ async function cmdLs(opts) {
   ) {
     fail(`Usage: ${commandUsage(SESSIONS_COMMANDS, "list")}`);
   }
-  return emitSessionQuery("list", undefined, opts);
+  return emitSessionQuery("list", opts);
 }
 
 async function cmdSessions(opts) {
@@ -1551,7 +1550,7 @@ async function cmdSessions(opts) {
   ) {
     fail(usage);
   }
-  return emitSessionQuery(action, sessionId, opts);
+  return emitSessionQuery(action, opts);
 }
 
 async function cmdProjects(_sub, opts) {
@@ -2077,6 +2076,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     return;
   }
   const { report, presentationProject, interactionFallback } = await collectAgentRun({
+    explicitName: legacySpawn ? undefined : opts.name, registry: clientRegistry,
     newAgent: !legacySpawn, appSelected: opts.account === undefined,
     implicitProject: !opts.projectSpecified && !opts.pathSpecified,
     projectId: opts.project || undefined,
@@ -4035,6 +4035,9 @@ async function main() {
   if (cmd === "spawn" && (opts.cloud || opts.listEnvironments || opts.environmentId !== undefined)) {
     fail("Use dure run --cloud to start a Cloud agent.", 2);
   }
+  if (cmd === "ls" || cmd === "list") return await cmdLs(opts);
+  if (cmd === "sessions") return await cmdSessions(opts);
+  if (cmd === "inspect") return await cmdSessions({ ...opts, rest: ["show", ...opts.rest] });
   opts = await sessionPairOptions(cmd, opts, (load) => sessionQueryContext(opts, load), fail);
   if (
     cmd === "whoami" &&
@@ -4054,9 +4057,6 @@ async function main() {
   if (cmd === "skills") return cmdSkills(opts);
   if (cmd === "hmux") return await cmdHmux(opts.rest[0], opts);
   if (cmd === "perf") return await cmdPerf(opts.rest[0], opts);
-  if (cmd === "ls" || cmd === "list") return await cmdLs(opts);
-  if (cmd === "sessions") return await cmdSessions(opts);
-  if (cmd === "inspect") return await cmdSessions({ ...opts, rest: ["show", ...opts.rest] });
   if (cmd === "projects") return await cmdProjects(opts.rest[0], opts);
   if (cmd === "schedule" || cmd === "schedules") return await cmdSchedule(opts.rest[0], opts);
   if (cmd === "auto" || cmd === "automations") {

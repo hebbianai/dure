@@ -231,17 +231,18 @@ function clientProjection(
   return { state, ...source, agents };
 }
 
-function boundedMilliseconds(value, fallback, minimum = 1) {
-  if (!Number.isSafeInteger(value)) return fallback;
-  return Math.min(MAX_SESSION_QUERY_DEADLINE_MS, Math.max(minimum, value));
-}
-
-function validRequestedMilliseconds(value, minimum) {
-  return (
-    Number.isSafeInteger(value) &&
-    value >= minimum &&
-    value <= MAX_SESSION_QUERY_DEADLINE_MS
-  );
+/** Validate once before backend selection and fan-out, and at the same
+ * boundary for callers that submit a single query directly. */
+export function sessionQueryTimingError(action, deadlineMs, probeBudgetMs) {
+  for (const [value, flag, minimum] of [[deadlineMs, "--deadline-ms", 1], [probeBudgetMs, "--probe-budget-ms", 0]]) {
+    if (value === undefined || (Number.isSafeInteger(value) && value >= minimum && value <= MAX_SESSION_QUERY_DEADLINE_MS)) continue;
+    return errorReport(action, "dure_session_query_invalid", Date.now(), 0, {
+      deadlineMs: DEFAULT_SESSION_QUERY_DEADLINE_MS,
+      probeBudgetMs: DEFAULT_SESSION_PROBE_BUDGET_MS,
+      maxItems: MAX_SESSION_QUERY_ITEMS,
+      maxOutputBytes: MAX_SESSION_QUERY_OUTPUT_BYTES,
+    }, { message: `${flag} must be an integer from ${minimum} to ${MAX_SESSION_QUERY_DEADLINE_MS}.` });
+  }
 }
 
 function commandErrorCode(result) {
@@ -498,23 +499,10 @@ export async function collectSessionQuery({
   requestBackend = performBackendProfileRequest,
   signal,
 } = {}) {
-  if (
-    !validRequestedMilliseconds(deadlineMs, 1) ||
-    !validRequestedMilliseconds(probeBudgetMs, 0)
-  ) {
-    const limits = {
-      deadlineMs: DEFAULT_SESSION_QUERY_DEADLINE_MS,
-      probeBudgetMs: DEFAULT_SESSION_PROBE_BUDGET_MS,
-      maxItems: MAX_SESSION_QUERY_ITEMS,
-      maxOutputBytes: MAX_SESSION_QUERY_OUTPUT_BYTES,
-    };
-    return errorReport(action, "dure_session_query_invalid", Date.now(), 0, limits);
-  }
-  const deadline = boundedMilliseconds(deadlineMs, DEFAULT_SESSION_QUERY_DEADLINE_MS);
-  const probeBudget = Math.min(
-    deadline,
-    boundedMilliseconds(probeBudgetMs, DEFAULT_SESSION_PROBE_BUDGET_MS, 0),
-  );
+  const invalid = sessionQueryTimingError(action, deadlineMs, probeBudgetMs);
+  if (invalid) return invalid;
+  const deadline = deadlineMs;
+  const probeBudget = Math.min(deadline, probeBudgetMs);
   const limits = {
     deadlineMs: deadline,
     probeBudgetMs: probeBudget,
