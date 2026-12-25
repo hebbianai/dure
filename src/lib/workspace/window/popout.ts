@@ -9,9 +9,8 @@ import { enqueuePaneMove } from "@/lib/workspace/pane/paneMoveQueue";
 import { agentForChatPane, prepareAgentChatDraftTarget, revalidateAgentChatDraftTarget } from "@/lib/agents/chat/agentChatDraftInput";
 import {
   extractPanelIdsFromLayout,
+  isLayoutWithoutPanes,
   removePanelIdsFromLayout,
-  panelsFromLayout,
-  isSerializedDockviewLayout,
 } from "@/lib/workspace/layout/layoutLifecycle";
 import { composeReturnLayout } from "@/lib/workspace/window/popoutReturnLayout";
 import { publishLayoutPush } from "@/lib/workspace/layout/layoutPushChannel";
@@ -65,7 +64,7 @@ export async function popOutPanels(
     const space = state.spaces.find((candidate) => candidate.id === newDesktopId);
     const stagedLayout = state.layouts[newDesktopId];
     return space?.kind === "popout" && space.originSpaceId === fromDesktopId &&
-      isSerializedDockviewLayout(stagedLayout) && panelsFromLayout(stagedLayout).length === 0;
+      isLayoutWithoutPanes(stagedLayout);
   };
   const compensateEmptyDestination = () => {
     const pendingDraft = Object.values(useStore.getState().chatDraftMoves).some((move) =>

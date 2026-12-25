@@ -214,6 +214,34 @@ describe("popout creation acknowledgement", () => {
 	});
 });
 
+describe("a popout window and the keyboard", () => {
+	it("takes the keyboard when a person opens it", async () => {
+		expect(await openPopoutWindow("asked-popout", "chat-a")).toBe(true);
+		expect(mocks.created[0].options).toMatchObject({ focus: true });
+		expect(mocks.setFocus).toHaveBeenCalledOnce();
+	});
+	it("leaves the keyboard where it is when it comes back by itself", async () => {
+		expect(
+			await openPopoutWindow("restored-popout", "chat-a", { focus: false }),
+		).toBe(true);
+		expect(mocks.created[0].options).toMatchObject({ focus: false });
+		// Showing a window makes it the key window on macOS, so it is not shown
+		// again: it was created visible.
+		expect(mocks.show).not.toHaveBeenCalled();
+		expect(mocks.setFocus).not.toHaveBeenCalled();
+	});
+	it("leaves one that is there as it is when it is not to take the keyboard", async () => {
+		const existing = { show: mocks.show, unminimize: mocks.unminimize, setFocus: mocks.setFocus };
+		mocks.getByLabel.mockResolvedValue(existing);
+		expect(
+			await openPopoutWindow("existing-popout", "chat-a", { focus: false }),
+		).toBe(true);
+		expect(mocks.created).toHaveLength(0);
+		expect(mocks.show).not.toHaveBeenCalled();
+		expect(mocks.setFocus).not.toHaveBeenCalled();
+	});
+});
+
 describe("popout window close after a failed move", () => {
 	afterEach(() => vi.useRealTimers());
 
