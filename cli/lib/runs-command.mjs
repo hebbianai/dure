@@ -76,8 +76,9 @@ List and show add the pull requests the backend observed on each Run's own branc
 Show also prints the agent's manager when its backend keeps manager links: where a
 person put it, otherwise the parent its Run recorded (managerLink and manager in --json).
 For a Run that did not launch, show names the launch state, the stage and the error,
-and says when it waits for the person to trust its folder (launch in --json). It prints the open, switch-account and resume commands only for
-an Agent whose runtime the backend has recorded, as they are refused without one.
+and says when it waits for the person to trust its folder (launch in --json). It
+prints the open, switch-account and resume commands only for an Agent whose runtime
+the backend has recorded, as they are refused without one.
 Switch-account and resume read such an Agent's runtime once more before they refuse,
 and go on if the backend has recorded it since; otherwise they say how far its launch got.
 List shows recovery (on/off) and current liveness (alive/exited); either is unknown
