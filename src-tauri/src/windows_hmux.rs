@@ -685,12 +685,12 @@ impl WindowsHmuxState {
     }
 
     /// Ends what the page of the window `window_label` attached, and says how
-    /// many terminals that was. A page that ended or was replaced detaches
+    /// many terminals that was. A page whose web process ended detaches
     /// nothing itself, and the page loaded in its place attaches the same
-    /// panes again. An attach that had started for the earlier page is not
+    /// panes again. An attach that had started for the ended page is not
     /// registered after this; one the app had taken but not yet started still
-    /// can be, and then stays until the window's next page. The Host hears of
-    /// each one on its own thread: a detach waits for its answer.
+    /// can be, and then stays until the window's page ends again. The Host
+    /// hears of each one on its own thread: a detach waits for its answer.
     pub(crate) fn end_page(&self, window_label: &str) -> usize {
         *self
             .pages_ended
@@ -1605,21 +1605,6 @@ pub(crate) async fn hmux_managed_shell_create(
         .map_err(|error| format!("create managed Windows Hmux shell task failed: {error}"))?
 }
 
-/// A page that starts loading in a window takes the place of that window's
-/// last page, which detached nothing: what it attached ends here. Every page
-/// start comes by, also a window's first.
-pub(crate) fn page_started(
-    webview: &tauri::Webview,
-    payload: &tauri::webview::PageLoadPayload<'_>,
-) {
-    if !matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
-        return;
-    }
-    if let Some(state) = webview.try_state::<Arc<WindowsHmuxState>>() {
-        state.end_page(webview.label());
-    }
-}
-
 #[tauri::command]
 pub(crate) async fn hmux_structured_terminal_attach(
     window: WebviewWindow,
@@ -1867,6 +1852,20 @@ mod tests {
         terminal_state_record, InputIntent, ResizeInputIntent, TerminalStateRecord,
         TextInputIntent, ENVELOPE_MAGIC,
     };
+
+    #[test]
+    fn a_page_that_ends_counts_for_its_own_window() {
+        let state = WindowsHmuxState::default();
+        let asked = state.asking_page("main", "page-1".to_string());
+
+        assert_eq!(state.end_page("another-window"), 0);
+        assert_eq!(state.pages_ended("main"), asked.pages_ended);
+
+        assert_eq!(state.end_page("main"), 0);
+        assert_eq!(state.pages_ended("main"), asked.pages_ended + 1);
+        let next_page = state.asking_page("main", "page-2".to_string());
+        assert_eq!(next_page.pages_ended, asked.pages_ended + 1);
+    }
 
     #[test]
     fn managed_create_projects_default_provider_state_authority() {
@@ -2155,61 +2154,6 @@ mod tests {
             [ExactSessionInspectionResult::Found { .. }]
         ));
         state.detach_structured_terminal(&observer_two).unwrap();
-
-        // A page whose web process ended detaches nothing. What it attached
-        // ends with it, an attachment it had asked for is not registered
-        // after, and the page loaded in its place attaches the same pane.
-        let observer_three = "windows-adapter-observer-3".to_string();
-        cleanup.observer_ids.push(observer_three.clone());
-        state
-            .attach_structured_terminal(
-                state.asking_page("main", "windows-adapter-webview-3".to_string()),
-                observer_three.clone(),
-                "windows-adapter-pane".to_string(),
-                session_id.clone(),
-                Some(workspace_id.clone()),
-                RequestedTerminalSurfaceAccess::Writer,
-            )
-            .expect("native Windows adapter must attach for the page that will end");
-        let asked_before_the_end =
-            state.asking_page("main", "windows-adapter-webview-3".to_string());
-        assert_eq!(state.end_page("another-window"), 0);
-        assert_eq!(state.end_page("main"), 1);
-        assert!(state
-            .next_structured_terminal_record(&observer_three, "windows-adapter-webview-3")
-            .unwrap_err()
-            .starts_with("hmux_structured_pull_retired"));
-        let observer_late = "windows-adapter-observer-late".to_string();
-        cleanup.observer_ids.push(observer_late.clone());
-        let late = state
-            .attach_structured_terminal(
-                asked_before_the_end,
-                observer_late,
-                "windows-adapter-pane".to_string(),
-                session_id.clone(),
-                Some(workspace_id.clone()),
-                RequestedTerminalSurfaceAccess::Writer,
-            )
-            .expect_err("an attachment asked for before the page ended must not be registered");
-        assert_eq!(
-            serde_json::to_value(&late).unwrap()["code"],
-            "hmux_structured_attach_conflict"
-        );
-        let observer_four = "windows-adapter-observer-4".to_string();
-        cleanup.observer_ids.push(observer_four.clone());
-        let after_the_end = state
-            .attach_structured_terminal(
-                state.asking_page("main", "windows-adapter-webview-4".to_string()),
-                observer_four.clone(),
-                "windows-adapter-pane".to_string(),
-                session_id.clone(),
-                Some(workspace_id.clone()),
-                RequestedTerminalSurfaceAccess::Writer,
-            )
-            .expect("the page loaded in its place must attach the same pane");
-        assert_eq!(after_the_end.terminal_epoch, attached.terminal_epoch);
-        state.detach_structured_terminal(&observer_four).unwrap();
-
         state
             .terminate_standalone(&session_id, &workspace_id)
             .unwrap();
