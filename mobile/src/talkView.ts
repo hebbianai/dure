@@ -20,6 +20,7 @@ import { followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt } from "@/lib
  */
 
 import "./talkView.css";
+import { secretGiven } from "@/lib/team/askCard";
 import { readHostAnswer, readHostReply, type TeamMessagePage, type TeamRange } from "@/lib/team/client/contract";
 import { MAX_FILE_BYTES } from "@/lib/team/client/workspaceFiles";
 import { isSentSecret, type TeamMessage, type TeamRecentConversation } from "@/lib/team/teamModel";
@@ -375,7 +376,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 							files.others(message),
 						);
 						if (item.grouped) drawn.classList.add("talk__row--grouped");
-						const question = gone ? undefined : secret?.card(message.seq, open, sent) ??
+						const question = gone || secretGiven(settled) === false ? undefined : secret?.card(message.seq, open, sent) ??
 							(role === "agent" ? questions.card(message, settled) : undefined);
 						if (question) drawn.append(question);
 						if (meta.length === 0) return drawn;

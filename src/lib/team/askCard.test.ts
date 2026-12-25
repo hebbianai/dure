@@ -48,6 +48,15 @@ describe("the card under a question", () => {
 		for (const state of ["answered", "withdrawn", "unknown"] as const) expect(askTakesAnswer({ ...open, state })).toBe(false);
 	});
 
+	it("reads the phone's explicit reply only for its own answered request", () => {
+		const ask: TeamAsk = { response: { kind: "secretElsewhere" }, state: "answered" };
+		const reply = { seq: 4, answers: { seq: 3, value: { kind: "secret" as const, given: false } } };
+		expect(settledAnswer(ask, 3, [reply])).toEqual(reply.answers.value);
+		expect(settledAnswer(ask, 2, [reply])).toBeUndefined();
+		expect(settledAnswer(ask, 3, [{ ...reply, deletedAtMs: 5 }])).toBeUndefined();
+		expect(settledAnswer({ ...ask, state: "open" }, 3, [reply])).toBeUndefined();
+	});
+
 	it("knows how the question was settled once the settling message is there", () => {
 		const answered: TeamAsk = { response: choices, state: "answered", settledBy: 4 };
 		const chose = { seq: 4, answers: { seq: 3, value: { kind: "select" as const, optionIds: ["o2"] } } };

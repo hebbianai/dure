@@ -291,6 +291,23 @@ describe("the phone's native entry", () => {
 		expect(host.textContent).not.toContain(t("team.secret.takenBack"));
 	});
 
+	it("keeps a visible decline free of a release notice", async () => {
+		await open();
+		invokeNative.mockResolvedValue({ result: "refused", reason: "settled_card" });
+		const messages = [
+			{ id: "m-7", conversation: row.conversation, seq: 7, author: "worker", body: "Example", createdAtMs: 7,
+				ask: { response: { kind: "secret" }, state: "answered" } },
+			{ id: "m-8", conversation: row.conversation, seq: 8, author: "me", body: "Not given", createdAtMs: 8,
+				answers: { seq: 7, value: { kind: "secret", given: false } } },
+		];
+		query.mockResolvedValue({ result: { answer: { answer: "messages", with: { more: false, messages } } } });
+		view?.told();
+		await settle();
+		expect(host.textContent).toContain("Not given");
+		expect(host.textContent).not.toContain(t("team.secret.gone"));
+		expect(host.querySelector(".talk-question button")).toBeNull();
+	});
+
 	it("explains a settled answer without claiming the command used it", async () => {
 		invokeNative.mockResolvedValue({ result: "refused", reason: "settled_card" });
 		await open("answered");
