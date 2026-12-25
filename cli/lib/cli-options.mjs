@@ -73,7 +73,10 @@ export function parseOpts(args, { run = false } = {}) {
       opts.pathSpecified = true;
       opts.path = take();
     }
-    else if (a === "--agent" || a === "-a") opts.agent = take();
+    else if (a === "--agent" || a === "-a") {
+      opts.agentSpecified = true;
+      opts.agent = take();
+    }
     else if (a === "--agent-name") opts.agentName = take();
     else if (a === "--from-session") opts.fromSession = take();
     else if (a === "--strict-session") opts.strictSession = take(null);

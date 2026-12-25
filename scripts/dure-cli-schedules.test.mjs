@@ -29,7 +29,13 @@ afterEach(() => {
   }
 });
 
-function installRemoteFixture() {
+const SCHEDULE_CAPABILITIES = ["schedule.delete", "schedule.list", "schedule.occurrences", "schedule.put",
+  "schedule.show", "schedule.run_once", "schedule.inspect"];
+
+/** A remote backend that answers schedule requests. `capabilities` are the
+ * ones it has besides, and `runs` the Run records it lists by selector. */
+function installRemoteFixture({ capabilities: more = [], runs = [] } = {}) {
+  const capabilities = [...SCHEDULE_CAPABILITIES, ...more];
   const root = mkdtempSync(join(tmpdir(), "dure-schedules-"));
   roots.push(root);
   const bin = join(root, "bin");
@@ -50,9 +56,9 @@ const schedule = {
   enabled: request.body.enabled ?? true,
   expression: request.body.expression || "0 9 * * 1-5",
   timezone: request.body.timezone || "Asia/Seoul",
-  runTemplate: request.body.runTemplate
+  ...(request.body.agentPrompt ? { agentPrompt: request.body.agentPrompt } : { runTemplate: request.body.runTemplate
     ? { ...request.body.runTemplate, projectId: request.body.runTemplate.projectId || "dure", projectPath: undefined }
-    : { projectId: "dure", providerId: "codex", prompt: "triage ready work", permissionMode: "default" },
+    : { projectId: "dure", providerId: "codex", prompt: "triage ready work", permissionMode: "default" } }),
   createdAtMs: 1700000000000,
   updatedAtMs: 1700000000000,
 };
@@ -72,7 +78,13 @@ if (request.operation === "schedule.inspect") occurrence.run = {
   runId: "run-fixture", taskId: "task-fixture", dispatchId: "dispatch-fixture",
   generation: 1, workspaceId: "workspace-fixture", completed: true,
 };
-const result = request.operation === "schedule.list"
+const runs = ${JSON.stringify(runs)};
+const result = request.operation === "agent_spawn.list"
+  ? { schemaVersion: 1, nextCursor: null,
+    runs: runs.filter((run) => [run.name, run.agentId, run.operationId].includes(request.body.selector)) }
+  : request.operation === "agent_runtime.projection.inspect"
+  ? { schemaVersion: 1, state: "unmanaged", agentId: request.body.agentId }
+  : request.operation === "schedule.list"
   ? { schemaVersion: 1, complete: true, schedules: [schedule] }
   : request.operation === "schedule.occurrences"
     ? { schemaVersion: 1, occurrences: [occurrence] }
@@ -90,7 +102,7 @@ process.stdout.write(JSON.stringify({
     id: "remote-backend",
     generation: "remote-generation-1",
     protocol: { major: 1, minor: 0 },
-    capabilities: ["schedule.delete", "schedule.list", "schedule.occurrences", "schedule.put", "schedule.show", "schedule.run_once", "schedule.inspect"],
+    capabilities: ${JSON.stringify(capabilities)},
     observedAtMs: Date.now(),
   },
   result,
@@ -133,15 +145,7 @@ process.stdout.write(JSON.stringify({
               minimum: { major: 1, minor: 0 },
               maximum: { major: 1, minor: 0 },
             },
-            capabilities: [
-              "schedule.delete",
-              "schedule.list",
-              "schedule.occurrences",
-              "schedule.put",
-              "schedule.show",
-              "schedule.run_once",
-              "schedule.inspect",
-            ],
+            capabilities,
           },
           deadlineMs: 10_000,
         },
@@ -664,6 +668,7 @@ describe("dure schedule set", () => {
     ["both states", ["--enabled", "--disabled", "--expected-revision", "1"]],
     ["a fixed project", ["--disabled", "--project", "other", "--expected-revision", "1"]],
     ["a fixed provider", ["--disabled", "--provider", "codex", "--expected-revision", "1"]],
+    ["a fixed agent", ["--disabled", "--agent", "other", "--expected-revision", "1"]],
     ["a positional prompt", ["--expected-revision", "1", "--", "new prompt"]],
   ])("refuses %s before contacting the backend", (_label, extra) => {
     const fixture = installRemoteFixture();
@@ -675,6 +680,189 @@ describe("dure schedule set", () => {
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("dure schedule set <id>");
     expect(existsSync(fixture.requestLog)).toBe(false);
+  });
+});
+
+describe("a schedule that sends its prompt to an agent that exists", () => {
+  const AGENT_TARGETS = "schedule.agent_target_v1";
+  const worker = { agentId: "agent-work-3", operationId: "spawn-work-3", name: "work-3", providerId: "claude",
+    workspaceId: "workspace-remote", projectId: "project-remote", launchState: "succeeded", createdAtMs: 1, updatedAtMs: 2 };
+  const sends = { schemaVersion: 1, scheduleId: "check-in", revision: 2, name: "Check-in", enabled: true,
+    expression: "0 * * * *", timezone: "UTC", agentPrompt: { agentId: worker.agentId, prompt: "How is it going?" },
+    createdAtMs: 1_700_000_000_000, updatedAtMs: 1_700_000_000_000 };
+  const starts = { ...sends, scheduleId: "daily-review", agentPrompt: undefined,
+    runTemplate: { projectId: "operations", providerId: "claude", prompt: "Review recent changes." } };
+  delete starts.agentPrompt;
+  const backendWith = (...capabilities) =>
+    ({ profile: { id: "local", transport: { kind: "local" }, expected: { capabilities } }, transportOptions: {} });
+  const create = { action: "put", scheduleId: "check-in", expectedRevision: 0, idempotencyKey: "check-in-create",
+    name: "Check-in", enabled: true, expression: "0 * * * *", timezone: "UTC",
+    agentId: worker.agentId, prompt: "How is it going?" };
+  /** Answers every request with `result(request)` and records it. */
+  const answering = (requests, result) => async (_profile, request) => {
+    requests.push(request);
+    return { backend: { id: "local" }, result: { schemaVersion: 1, ...result(request) } };
+  };
+
+  it("saves the agent and the prompt in place of a template, and names the capability", async () => {
+    const requests = [];
+    const report = await collectScheduleCommand({ ...create, backend: backendWith(),
+      requestBackend: answering(requests, () => ({ schedule: { ...sends, revision: 1 } })) });
+
+    expect(requests).toMatchObject([{ operation: "schedule.put", requiredCapabilities: ["schedule.put", AGENT_TARGETS] }]);
+    expect(requests[0].body.agentPrompt).toEqual(sends.agentPrompt);
+    expect(requests[0].body).not.toHaveProperty("runTemplate");
+    expect(report.schedule.agentPrompt).toEqual(sends.agentPrompt);
+    expect(formatScheduleCommand(report)).toContain("check-in\t1\tenabled\t0 * * * *\tUTC\t-\t-\tagent agent-work-3\tCheck-in");
+  });
+
+  it.each([
+    ["a project", { projectId: "dure" }],
+    ["a folder", { projectPath: "/srv/dure" }],
+    ["a provider", { providerId: "claude" }],
+    ["a model", { model: "claude-opus-5-5" }],
+    ["permissions", { permissionMode: "skip_permissions" }],
+    ["a workspace", { worktree: { kind: "project_root" } }],
+  ])("refuses %s, which the agent has already", async (_label, option) => {
+    const requests = [];
+    const report = await collectScheduleCommand({ ...create, ...option, backend: backendWith(AGENT_TARGETS),
+      requestBackend: answering(requests, () => ({ schedule: sends })) });
+
+    expect(report.error?.code).toBe("backend_schedule_request_invalid");
+    expect(requests).toEqual([]);
+  });
+
+  it("asks only a backend that has such schedules for them, and lists them beside the others", async () => {
+    for (const [backend, asked] of [[backendWith(), []], [backendWith(AGENT_TARGETS), [AGENT_TARGETS]]]) {
+      const requests = [];
+      const requestBackend = answering(requests, ({ operation }) => operation === "schedule.list"
+        ? { complete: true, schedules: [sends, starts] }
+        : { schedule: operation === "schedule.delete" ? { ...sends, revision: 3, deletedAtMs: sends.updatedAtMs } : sends });
+      const listed = await collectScheduleCommand({ action: "list", backend, requestBackend });
+      await collectScheduleCommand({ action: "show", scheduleId: "check-in", backend, requestBackend });
+      await collectScheduleCommand({ action: "delete", scheduleId: "check-in", expectedRevision: 2,
+        idempotencyKey: "check-in-delete", backend, requestBackend });
+      await collectScheduleCommand({ action: "occurrences", scheduleId: "check-in", backend,
+        requestBackend: answering(requests, () => ({ occurrences: [] })) });
+
+      expect(requests.map((request) => request.requiredCapabilities)).toEqual([
+        ["schedule.list", ...asked], ["schedule.show", ...asked], ["schedule.delete", ...asked], ["schedule.occurrences"]]);
+      expect(formatScheduleCommand(listed).split("\n").slice(1)).toEqual([
+        "check-in\t2\tenabled\t0 * * * *\tUTC\t-\t-\tagent agent-work-3\tCheck-in",
+        "daily-review\t2\tenabled\t0 * * * *\tUTC\toperations\tclaude\tisolated worktree\tCheck-in",
+      ]);
+    }
+  });
+
+  it.each([
+    ["both targets", { ...sends, runTemplate: starts.runTemplate }],
+    ["neither target", { ...sends, agentPrompt: undefined }],
+    ["a prompt for no agent", { ...sends, agentPrompt: { prompt: "How is it going?" } }],
+    ["more than the agent and the prompt", { ...sends, agentPrompt: { ...sends.agentPrompt, model: "claude-opus-5-5" } }],
+  ])("refuses a schedule that names %s", async (_label, schedule) => {
+    const report = await collectScheduleCommand({ action: "show", scheduleId: "check-in", backend: backendWith(AGENT_TARGETS),
+      requestBackend: answering([], () => ({ schedule: JSON.parse(JSON.stringify(schedule)) })) });
+
+    expect(report.error?.code).toBe("backend_schedule_payload_invalid");
+  });
+
+  it("keeps the agent when the schedule changes, and refuses a model it never had", async () => {
+    const requests = [];
+    const update = { scheduleId: "check-in", expectedRevision: 2, backend: backendWith(AGENT_TARGETS),
+      requestBackend: answering(requests, ({ operation, body }) => ({ schedule: operation === "schedule.put"
+        ? { ...sends, revision: 3, agentPrompt: body.agentPrompt } : sends })) };
+    const report = await collectScheduleUpdate({ ...update, idempotencyKey: "reword", changes: { prompt: "What is left?" } });
+
+    expect(requests.map((request) => request.requiredCapabilities)).toEqual([
+      ["schedule.show", AGENT_TARGETS], ["schedule.put", AGENT_TARGETS]]);
+    expect(requests[1].body.agentPrompt).toEqual({ agentId: worker.agentId, prompt: "What is left?" });
+    expect(requests[1].body).not.toHaveProperty("runTemplate");
+    expect(report.schedule).toMatchObject({ revision: 3, agentPrompt: { prompt: "What is left?" } });
+
+    const refused = await collectScheduleUpdate({ ...update, idempotencyKey: "remodel", changes: { model: "claude-opus-5-5" } });
+    expect(refused.error?.code).toBe("backend_schedule_request_invalid");
+    expect(requests.map((request) => request.operation)).toEqual(["schedule.show", "schedule.put", "schedule.show"]);
+  });
+
+  const run = (fixture, args) => spawnSync(process.execPath, [cliPath, "schedule", ...args], {
+    encoding: "utf8", env: { ...process.env, HOME: fixture.root, DURE_HOME: fixture.root,
+      HMUX_DISCOVERY_ROOT: join(fixture.root, "hmux"), DURE_APP_CHANNEL: "stable",
+      DURE_SCHEDULE_REQUEST_LOG: fixture.requestLog, PATH: `${fixture.bin}:${process.env.PATH}` },
+  });
+  const requested = (fixture) => existsSync(fixture.requestLog)
+    ? readFileSync(fixture.requestLog, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : [];
+  const selecting = ["agent_spawn.list", "agent_runtime.projection.inspect"];
+  const checkIn = ["--id", "check-in", "--cron", "0 * * * *", "--backend", "remote"];
+
+  it("selects the agent as the other backend commands do and saves its whole ID", () => {
+    const fixture = installRemoteFixture({ capabilities: [...selecting, AGENT_TARGETS], runs: [worker] });
+    const result = run(fixture, ["create", "--agent", "work-3", ...checkIn, "--json", "How", "is", "it", "going?"]);
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).schedule.agentPrompt).toEqual(sends.agentPrompt);
+    const requests = requested(fixture);
+    expect(requests.map((request) => request.operation)).toEqual(["agent_spawn.list", "schedule.put"]);
+    expect(requests[1]).toMatchObject({ expected: { requiredCapabilities: [AGENT_TARGETS, "schedule.put"] },
+      body: { scheduleId: "check-in", enabled: true, agentPrompt: sends.agentPrompt } });
+    expect(requests[1].body).not.toHaveProperty("runTemplate");
+  });
+
+  it("saves nothing for an agent the backend doesn't have, and says so", () => {
+    const fixture = installRemoteFixture({ capabilities: [...selecting, AGENT_TARGETS], runs: [worker] });
+    const result = run(fixture, ["create", "--agent", "nobody", ...checkIn, "How is it going?"]);
+
+    expect(result.status).toBe(2);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("on backend remote matches nobody");
+    expect(requested(fixture).map((request) => request.operation)).not.toContain("schedule.put");
+
+    const report = JSON.parse(run(fixture, ["create", "--agent", "nobody", ...checkIn, "--json", "How is it going?"]).stdout);
+    expect(report).toMatchObject({ kind: "dure.schedules.error", error: { code: "run_not_found" } });
+  });
+
+  it("lists each agent a name fits, with the command that saves the schedule for only it", () => {
+    const twin = { ...worker, agentId: "agent-work-4", operationId: "spawn-work-4", createdAtMs: 3, updatedAtMs: 4 };
+    const fixture = installRemoteFixture({ capabilities: [...selecting, AGENT_TARGETS], runs: [worker, twin] });
+    const result = run(fixture, ["create", "--agent", "work-3", ...checkIn, "How is it going?"]);
+
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("2 Runs match work-3. Retry with one of them:\n");
+    for (const agentId of [worker.agentId, twin.agentId]) {
+      expect(result.stderr).toContain(
+        `    dure schedule create --agent ${agentId} --id check-in --cron '0 * * * *' --backend remote -- 'How is it going?'\n`);
+    }
+    expect(result.stderr.endsWith("No schedule was saved.\n")).toBe(true);
+    expect(requested(fixture).map((request) => request.operation)).not.toContain("schedule.put");
+  });
+
+  it("says a backend can't send to an agent before it looks one up", () => {
+    const fixture = installRemoteFixture({ capabilities: selecting, runs: [worker] });
+    const result = run(fixture, ["create", "--agent", "work-3", ...checkIn, "How is it going?"]);
+
+    expect(result.status).toBe(2);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("The selected backend can't send a schedule's prompt to an agent that exists. ");
+    const report = JSON.parse(run(fixture, ["create", "--agent", "work-3", ...checkIn, "--json", "How is it going?"]).stdout);
+    expect(report).toMatchObject({ kind: "dure.schedules.error", error: { code: "backend_capability_unsupported" } });
+    expect(requested(fixture)).toEqual([]);
+  });
+
+  it.each([
+    ["no agent", ["--agent", "", "check in"]],
+    ["a project", ["--agent", "work-3", "--project", "dure", "check in"]],
+    ["a folder", ["--agent", "work-3", "--path", "/srv/dure", "check in"]],
+    ["a provider", ["--agent", "work-3", "--provider", "codex", "check in"]],
+    ["a model", ["--agent", "work-3", "--model", "gpt-6-astra", "check in"]],
+    ["an effort", ["--agent", "work-3", "--effort", "high", "check in"]],
+    ["a workspace", ["--agent", "work-3", "--no-worktree", "check in"]],
+    ["permissions", ["--agent", "work-3", "--skip-permissions", "check in"]],
+  ])("refuses %s with --agent before contacting the backend", (_label, args) => {
+    const fixture = installRemoteFixture({ capabilities: [...selecting, AGENT_TARGETS], runs: [worker] });
+    const result = run(fixture, ["create", ...checkIn, ...args]);
+
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("dure schedule create");
+    expect(requested(fixture)).toEqual([]);
   });
 });
 
@@ -742,6 +930,7 @@ describe("schedule argv prompt option placement", () => {
       [["use --json here"], "use --json here"],
       [["hello", "--name", "after-text", "--json"], "hello"],
       [["--", "-dash", "--unknown"], "-dash --unknown"],
+      [["--", "run", "ls", "-a"], "run ls -a"],
     ]) {
       const result = run(["--project", "dure", "--cron", "0 9 * * *", "--backend", "remote", "--json", ...args]);
       expect(result.status, result.stderr).toBe(0);
