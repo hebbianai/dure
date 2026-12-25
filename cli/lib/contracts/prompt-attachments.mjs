@@ -1,24 +1,25 @@
-/** Shared file-reference contract for prompts with attachments: attachments
- * travel as files (both provider CLIs read them by path), and the delivered
- * text references each saved absolute path explicitly, calling it what it
- * is: an image where every view shows it as one (`isShownImageFile`), a file
- * otherwise. Quick dispatch and the chat composer assemble through this one
- * builder; splitPromptAttachments reads it back exactly, so the format has
- * one authority. */
+/** Shared file-reference contract for prompts with attachments: images travel
+ * as files (both provider CLIs read them by path), and the delivered text
+ * references each saved absolute path explicitly. Quick dispatch and the chat
+ * composer assemble through this one builder; splitPromptAttachments reads it
+ * back exactly, so the format has one authority. */
 export function buildPromptWithAttachments(text, attachmentPaths) {
 	const body = text.trim();
 	if (attachmentPaths.length === 0) return body;
 	const references = attachmentPaths
-		.map((path, index) => {
-			const kind = isShownImageFile(attachmentFileName(path)) ? "image" : "file";
-			return `Read the attached ${kind} ${index + 1} before starting: ${path}`;
-		})
+		.map(
+			(path, index) =>
+				`Read the attached image ${index + 1} before starting: ${path}`,
+		)
 		.join("\n");
 	return body ? `${body}\n\n${references}` : references;
 }
 
-/** Either word names a reference: every file was written as an image before
- * the line told the two apart (#3634), and those conversations still read. */
+/** A reference line calls its file an image or a file. The builder still
+ * writes `image` for every file: a phone or a server that reads only that
+ * word pairs a message's pictures with its lines by their place, so a file
+ * that is no picture gets its own word only once every reader in use takes
+ * both (#3634). */
 const ATTACHMENT_REFERENCE =
 	/^Read the attached (?:image|file) \d+ before starting: ((?:\/|[A-Za-z]:[\\/]|\\\\).+)$/;
 
@@ -26,19 +27,6 @@ function attachmentFileName(path) {
 	if (path.startsWith("/")) return path.slice(path.lastIndexOf("/") + 1);
 	const separator = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
 	return path.slice(separator + 1);
-}
-
-/** The image types a message shows as thumbnails, by file extension: the
- * ones the computer reads back for an attached file and every client draws.
- * Any other attached file shows by its name. */
-const SHOWN_IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp"]);
-
-/** Whether a file attached to a message shows as a thumbnail, by its name. */
-export function isShownImageFile(fileName) {
-	const dot = fileName.lastIndexOf(".");
-	return (
-		dot > 0 && SHOWN_IMAGE_EXTENSIONS.has(fileName.slice(dot + 1).toLowerCase())
-	);
 }
 
 /** Every form of the instructions Dure has written around a message the person

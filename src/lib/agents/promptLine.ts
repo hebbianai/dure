@@ -1,9 +1,7 @@
-import {
-	isShownImageFile,
-	splitPromptAttachments,
-} from "@/lib/agents/attachmentPrompt";
+import { splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
 import {
 	imageTokenNumbers,
+	isShownImageFile,
 	withoutImageTokens,
 } from "@/lib/agents/chat/imagePresentation";
 import { splitDureSendHeader } from "@/lib/agents/dureSendHeader";

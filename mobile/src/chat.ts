@@ -16,7 +16,8 @@
 import type { ChatSummary } from "./chatSummaryRow";
 import type { AgentApprovalChoice, AgentApprovalRequest } from "@/lib/agents/approvalRequest";
 import type { PendingAnswerState } from "@/lib/agents/pendingAnswer";
-import { isShownImageFile, splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
+import { splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
+import { isShownImageFile } from "@/lib/agents/chat/imagePresentation";
 import type { ProviderToolCall } from "@/lib/agents/chat/transcriptToolCalls";
 import { hostTurnRuns } from "@/lib/agents/agentStateModel";
 import { hostPromptTakesMessage } from "@/lib/agents/hostPromptAdmission";

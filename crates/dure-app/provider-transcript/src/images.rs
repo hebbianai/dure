@@ -64,6 +64,9 @@ pub struct TranscriptFileReference {
     pub path: String,
 }
 
+/// The extensions of the pictures a view can show.
+const SHOWN_PICTURE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
+
 /// The pictures among the files the reference lines of a person's message
 /// name ([`crate::prompt_attachments`]), each by its line's place among
 /// them. A line whose path is no picture by its extension is passed over,
@@ -73,7 +76,16 @@ pub(crate) fn attached_files(text: &str, record: u64) -> Vec<TranscriptFileRefer
     paths
         .into_iter()
         .enumerate()
-        .filter(|(_, path)| crate::prompt_attachments::is_shown_picture(path))
+        .filter(|(_, path)| {
+            Path::new(path)
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| {
+                    SHOWN_PICTURE_EXTENSIONS
+                        .iter()
+                        .any(|shown| shown.eq_ignore_ascii_case(extension))
+                })
+        })
         .take(MAX_MESSAGE_IMAGES)
         .filter_map(|(index, path)| {
             Some(TranscriptFileReference {

@@ -1,5 +1,5 @@
 import "./chatView.css";
-import { isShownImageFile } from "@/lib/agents/attachmentPrompt";
+import { isShownImageFile } from "@/lib/agents/chat/imagePresentation";
 import { type ContentBlock, type ContentInline, parseMessageContent } from "@/lib/team/messageContent";
 import type { ChatFile } from "./chat";
 import { codeBlock, type CopyText } from "./chatCodeBlock";

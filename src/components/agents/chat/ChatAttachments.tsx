@@ -11,7 +11,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { IconButton } from "@/components/ui/icon-button";
 import { TextShimmer } from "@/components/ui/text-shimmer";
-import { isShownImageFile } from "@/lib/agents/attachmentPrompt";
+import { isShownImageFile } from "@/lib/agents/chat/imagePresentation";
 import {
 	readLocalFileBytes,
 	revealMessageFile,

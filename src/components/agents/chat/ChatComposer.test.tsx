@@ -323,7 +323,7 @@ describe("ChatComposer attachments", () => {
 		fireEvent.keyDown(box, { key: "Enter" });
 		await vi.waitFor(() => expect(value.send).toHaveBeenCalled());
 		expect(saveChatAttachments).toHaveBeenLastCalledWith("interaction-1", [{ fileName: "report.pdf", dataB64: "AQI=" }]);
-		expect(vi.mocked(value.send).mock.calls[0]?.[0]).toBe("Read the attached file 1 before starting: /saved/report.pdf");
+		expect(vi.mocked(value.send).mock.calls[0]?.[0]).toBe("Read the attached image 1 before starting: /saved/report.pdf");
 	});
 
 	it("keeps a prepared draft when its runtime is replaced during attachment persistence", async () => {

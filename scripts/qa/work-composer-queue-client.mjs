@@ -309,7 +309,7 @@ function attachmentsFailures(captures) {
   const sent = attached[0];
   if (!sent) return ["the agent's API never received the message with files"];
   const text = sent.texts.join("\n");
-  const paths = [...text.matchAll(/Read the attached (?:image|file) \d+ before starting: (\/\S+)/gu)].map((match) => match[1]);
+  const paths = [...text.matchAll(/Read the attached image \d+ before starting: (\/\S+)/gu)].map((match) => match[1]);
   const log = paths.find((path) => path.endsWith("build.log"));
   const image = paths.find((path) => path.endsWith("pasted-image.png"));
   if (!log) failures.push(`the request named no saved log: ${text}`);

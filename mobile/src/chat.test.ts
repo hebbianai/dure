@@ -772,7 +772,7 @@ describe("chatLines", () => {
       "This is what CI shows",
       "",
       "Read the attached image 1 before starting: /tmp/drop/0-ci.png",
-      "Read the attached file 2 before starting: /tmp/drop/1-build.log",
+      "Read the attached image 2 before starting: /tmp/drop/1-build.log",
     ].join("\n");
     // The number the computer puts in front of each file of a message is not its name.
     const files = [

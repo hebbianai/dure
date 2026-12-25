@@ -5,8 +5,6 @@ export interface PromptAttachmentReference {
    * the composer did not save it. */
   readonly received?: true;
 }
-/** Whether a file attached to a message shows as a thumbnail, by its name. */
-export function isShownImageFile(fileName: string): boolean;
 export function buildPromptWithAttachments(text: string, attachmentPaths: readonly string[]): string;
 export function splitPromptAttachments(text: string): { readonly body: string; readonly attachments: readonly PromptAttachmentReference[] };
 
