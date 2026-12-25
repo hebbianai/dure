@@ -1,6 +1,11 @@
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { runCanonicalAddAgentPresenting } from "@/lib/agents/addAgentCanonicalRun";
 import {
+	cutName,
+	MAX_AGENT_DISPLAY_NAME_LENGTH,
+} from "@/lib/agents/agentDisplayName";
+import { renameAgentDisplayName } from "@/lib/agents/agentDisplayNameState";
+import {
 	conversationHistorySourceAuthority,
 	sameConversationHistorySourceAuthority,
 } from "@/lib/agents/agentConversationHistory";
@@ -42,6 +47,7 @@ import { resumeExactManagedAgentPane } from "@/lib/sessions/managed/managedExact
 import { recordManagedRecoveryFailure } from "@/lib/sessions/managed/managedRecoveryDiagnostics";
 import { openAgentPanel } from "@/lib/workspace/dock";
 import type { PanelPosition } from "@/lib/workspace/pane/panePlacement";
+import { chosenAgentTitle } from "@/lib/workspace/pane/paneTitle";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -212,23 +218,33 @@ export function managedConversationLaunchFailureMessage(
 	});
 }
 
-function nextResumeName(
-	agents: readonly Pick<Agent, "name" | "projectId">[],
-	projectId: string,
-	sourceName: string,
+/** What the Agent of a conversation started beside the one called `followed`
+ * is called: "docs-new", or "docs-resume" for an earlier conversation, with a
+ * number where `taken` has that. Within `length` characters where one is
+ * given: a long name gives way to what tells the two apart. */
+function followingName(
+	taken: ReadonlySet<string | undefined>,
+	followed: string,
 	fresh: boolean,
+	length?: number,
 ): string {
-	const names = new Set(
-		agents
-			.filter((agent) => agent.projectId === projectId)
-			.map((agent) => agent.name),
-	);
-	const base = `${sourceName}-${fresh ? "new" : "resume"}`;
-	let name = base;
-	for (let suffix = 2; names.has(name); suffix += 1) {
-		name = `${base}-${suffix}`;
+	const kind = fresh ? "-new" : "-resume";
+	for (let number = 1; ; number += 1) {
+		const rest = number === 1 ? kind : `${kind}-${number}`;
+		const kept =
+			length === undefined
+				? followed
+				: cutName(followed, length - rest.length).trimEnd();
+		if (!taken.has(kept + rest)) return kept + rest;
 	}
-	return name;
+}
+
+/** The name somebody gave `agent`, which a conversation started beside it is
+ * told from the project's other agents by (#3650). A title Dure made up from a
+ * prompt names that conversation, not the next one. */
+function givenName(agent: Agent): string | undefined {
+	const title = chosenAgentTitle(agent);
+	return title === agent.suggestedName ? undefined : title;
 }
 
 function conversationRunPermissionOverride(
@@ -377,12 +393,16 @@ export async function launchManagedConversationPane(input: {
 			"conversation source project changed during exact ownership resolution",
 		);
 	}
-	const agentName = nextResumeName(
-		state.agents,
-		project.id,
-		source.name,
-		!conversationId,
+	const fresh = !conversationId;
+	// What the project's agents are called: their Runs' names, and the names
+	// they go by.
+	const taken = new Set(
+		state.agents
+			.filter((agent) => agent.projectId === project.id)
+			.flatMap((agent) => [agent.name, chosenAgentTitle(agent)]),
 	);
+	const agentName = followingName(taken, source.name, fresh);
+	const followed = givenName(source);
 	const presentation = await runCanonicalAddAgentPresenting(
 		{
 			project,
@@ -390,6 +410,8 @@ export async function launchManagedConversationPane(input: {
 				? `managed-conversation:${exactConversationActionDigest.slice("sha256:".length)}`
 				: `managed-conversation:${project.id}:${agentName}`,
 			agentName,
+			// The source goes by its Run's name, so this Run's name follows it.
+			...(followed === source.name ? { agentNameSupplied: true as const } : {}),
 			provider: source.provider,
 			accountId: null,
 			useWorktree: false,
@@ -421,6 +443,14 @@ export async function launchManagedConversationPane(input: {
 				: {}),
 		},
 	);
+	// A name a person gave the source is not its Run's, so neither is the one
+	// that follows it. It stands as theirs: the next conversation follows it.
+	if (presentation && followed !== undefined && followed !== source.name) {
+		renameAgentDisplayName(
+			presentation.run.agentId,
+			followingName(taken, followed, fresh, MAX_AGENT_DISPLAY_NAME_LENGTH),
+		);
+	}
 	const launched = useStore
 		.getState()
 		.agents.find((candidate) => candidate.id === presentation?.run.agentId);
