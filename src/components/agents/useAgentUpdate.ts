@@ -7,8 +7,10 @@ import {
 } from "@/lib/agents/agentHostBuildRead";
 import {
 	type AgentUpdateCandidate,
+	agentRestart,
 	agentUpdateListOrder,
 	agentUpdateReleases,
+	isPending,
 	olderAgent,
 	olderAgents,
 	restingState,
@@ -27,6 +29,7 @@ import {
 	type AgentUpdateRow,
 	type AgentUpdateRunState,
 	agentUpdateRowInHand,
+	cancelAgentRestart,
 	getAgentUpdateRun,
 	startAutomaticAgentUpdate,
 	subscribeAgentUpdateRun,
@@ -35,6 +38,7 @@ import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction"
 import { t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { useStore } from "@/store";
+import type { Agent } from "@/types";
 
 /** The run as Update agents shows it: without the agents the person only
  * restarts. */
@@ -53,7 +57,7 @@ export function useAgentUpdateRun(): AgentUpdateRunState {
  * backends a restart reaches it on (`agentUpdateReleases`), as the main
  * window's backend watch last read them. The same object until one changes,
  * though each watch pass makes new lists. */
-export function useAgentUpdateReleases(): Readonly<Record<string, string>> {
+function useAgentUpdateReleases(): Readonly<Record<string, string>> {
 	const key = useBackendCompatibilityStore((state) =>
 		JSON.stringify(
 			Object.entries(
@@ -194,6 +198,31 @@ export function usePaneAgentUpdate(agentId: string | undefined): {
 	return offer && row?.state.kind === "refused"
 		? { offer, refused: row }
 		: { offer };
+}
+
+/** What `agent`'s menu offers of its own restart: `restart` hands it to the
+ * Update agents run, which restarts it between turns; `cancel` takes that
+ * back while the agent still waits. Neither for an agent that isn't running,
+ * which Resume starts, nor while another change restarts it or no restart
+ * reaches its backend. */
+export function useAgentRestart(agent: Agent): {
+	restart?: AgentUpdateCandidate;
+	cancel?: () => void;
+} {
+	const releases = useAgentUpdateReleases();
+	const project = useStore((state) =>
+		state.projects.find((one) => one.id === agent.projectId),
+	);
+	const ended = useStore((state) => state.agentActivity[agent.id] === "exited");
+	const row = useSyncExternalStore(subscribeAgentUpdateRun, () =>
+		agentUpdateRowInHand(agent.id),
+	);
+	if (row) {
+		return row.restart && isPending(row.state)
+			? { cancel: () => cancelAgentRestart(agent.id) }
+			: {};
+	}
+	return ended ? {} : { restart: agentRestart(agent, project, releases) };
 }
 
 /** The terminal agents whose Host, as their backend last listed it, runs an
