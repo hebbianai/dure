@@ -31,6 +31,7 @@ import {
 	isSwitchReplaceable,
 	isSwitchUnderWay,
 	missingLoginFailure,
+	targetSignedOutFailure,
 } from "@/lib/agents/accountSwitchFailure";
 import { accountChoiceName } from "@/lib/agents/agentAccountChoices";
 import { recoveryMovesAccounts } from "@/lib/agents/providers";
@@ -90,6 +91,9 @@ interface AgentCredentialSwitcherProps {
 	servers?: AccountServersOffer;
 	/** Adds an account to this computer; absent where those aren't offered. */
 	onManageAccounts?: () => void;
+	/** The account on this computer a failed switch was moving to, and its
+	 * sign-in, offered beside a failure that found it signed out (#2662). */
+	signInTarget?: { name: string; signIn: () => void };
 	/** Lets the owning pane open the menu, e.g. from a sign-in recovery. */
 	open?: boolean;
 	onOpenChange?: (open: boolean) => void;
@@ -125,6 +129,7 @@ export function AgentCredentialSwitcher({
 	hostActions,
 	servers,
 	onManageAccounts,
+	signInTarget,
 	open: controlledOpen,
 	onOpenChange,
 	variant = "toolbar",
@@ -147,7 +152,11 @@ export function AgentCredentialSwitcher({
 	// in the accounts, which the menu then offers under the failure in place
 	// of trying again (#2662).
 	const missingLogin = onManageAccounts && missingLoginFailure(settled);
-	const failure = missingLogin || settled;
+	// A switch kept because its account is signed out offers that account's
+	// sign-in under the failure (#2662).
+	const signedOut =
+		signInTarget && targetSignedOutFailure(settled, signInTarget.name);
+	const failure = missingLogin || signedOut || settled;
 	const named = (account: AccountChoice) => ({
 		id: account.id,
 		name: accountChoiceName(account).name,
@@ -254,6 +263,19 @@ export function AgentCredentialSwitcher({
 									<UserCog />
 									<span className="text-xs">
 										{t("agents.chat.recovery.manageAccounts")}
+									</span>
+								</DropdownMenuItem>
+								<DropdownMenuSeparator />
+							</>
+						)}
+						{signedOut && (
+							<>
+								<DropdownMenuItem onSelect={signInTarget?.signIn}>
+									<LogIn />
+									<span className="text-xs">
+										{t("agents.chat.recovery.signInTo", {
+											account: signInTarget?.name ?? "",
+										})}
 									</span>
 								</DropdownMenuItem>
 								<DropdownMenuSeparator />

@@ -142,6 +142,7 @@ import { behindKey, type ConversationBehind, conversationBehind, drawerParts, wa
 import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
 import iconRefreshCw from "./assets/icon-refresh-cw.svg";
 import iconInfo from "./assets/icon-info.svg";
+import { secretMenu } from "./secretCards";
 import iconKey from "./assets/icon-key.svg";
 import { type RowMenuItem, renderSessionRowMenu } from "./sessionRowMenu";
 import {
@@ -2103,12 +2104,9 @@ export function startApp(root: HTMLElement): () => void {
         run: () => void openAccountSheet(row.sessionId, accounts.hubId, row.title),
       });
     }
-    // Only where the computer offers it for this row's agent (#729).
+    items.push(...secretMenu(row, home.current(), (talk) => { close(); openTalk(talk, true); }));
     for (const action of agentSettingActions(Object.values(state.hubSessions), row.sessionId)) {
-      items.push(agentSettingMenuItem(action, () => {
-        close();
-        void changeAgentSetting(action);
-      }));
+      items.push(agentSettingMenuItem(action, () => { close(); void changeAgentSetting(action); }));
     }
     // Offered whatever the row's state: a session that will not open is the
     // one somebody most needs to identify (#227).
@@ -2419,8 +2417,10 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   /** A conversation from home's list, or from its alert. */
-  const openTalk = (talk: RecentListRow) =>
-    leaveForHomeAction(() => setState({ screen: { kind: "talk", talk, returnTo: { kind: "home" } } }));
+  const openTalk = (talk: RecentListRow, giveFirst = false) => leaveForHomeAction(() => {
+    setState({ screen: { kind: "talk", talk, returnTo: { kind: "home" } } });
+    if (giveFirst) chatOnly.giveFirst(talk.key);
+  });
 
   const tapAlert = createAlertTaps({
     listing: homeListing,

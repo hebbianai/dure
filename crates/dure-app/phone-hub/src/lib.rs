@@ -68,6 +68,7 @@ pub mod roundtrip;
 pub mod row_state;
 pub mod screen_link;
 pub mod seats;
+pub mod secret;
 pub mod server;
 pub mod session_account;
 pub mod session_file;

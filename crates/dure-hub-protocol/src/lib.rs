@@ -53,6 +53,7 @@ pub mod push;
 pub mod question;
 pub mod redemption;
 pub mod relay;
+pub mod secret;
 pub mod session_account;
 pub mod session_file;
 pub mod ssh_key_ask;

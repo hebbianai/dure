@@ -20,6 +20,7 @@ import {
 	isSwitchNotFailed,
 	isSwitchReplaceable,
 	isSwitchUnderWay,
+	isTargetSignedOut,
 	missingLoginFailure,
 } from "@/lib/agents/accountSwitchFailure";
 import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
@@ -45,6 +46,7 @@ import {
 	supportsAccounts,
 	supportsStructuredChat,
 } from "@/lib/agents/providers";
+import { openProviderSignIn } from "@/lib/agents/providerSignIn";
 import { t } from "@/lib/i18n";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import type { TerminalPaneBindingV1 } from "@/lib/terminal/terminalBinding";
@@ -211,8 +213,13 @@ export function useAgentAccountSwitch({
 		// A switch that didn't fail keeps its code, which the switcher reads as
 		// a waiting or unconfirmed switch rather than a failed one, and so does
 		// one kept for a login whose folder is missing, which it offers the
-		// accounts for (#2662).
-		if (isSwitchNotFailed(error) || missingLoginFailure(error)) {
+		// accounts for, or for an account signed out, which it offers that
+		// account's sign-in for (#2662).
+		if (
+			isSwitchNotFailed(error) ||
+			missingLoginFailure(error) ||
+			isTargetSignedOut(error)
+		) {
 			setAccountFailure(error instanceof Error ? error.message : String(error));
 			return;
 		}
@@ -392,6 +399,20 @@ export function useAgentAccountSwitch({
 					copy: (account: AccountProfile) => port.remote?.copyToHost(account),
 				}
 			: undefined;
+	// The account a failed switch was moving to signs in here when it is on
+	// this computer; an SSH Host's is signed in there, by its host actions.
+	const signInTarget =
+		!backend && !port.remote && remoteRecoveryAccount
+			? {
+					name: remoteRecoveryAccount.name,
+					signIn: () =>
+						openProviderSignIn(
+							agent.provider,
+							remoteRecoveryAccount.name,
+							remoteRecoveryAccount,
+						),
+				}
+			: undefined;
 
 	return {
 		confirmation: busyChat && (
@@ -444,6 +465,7 @@ export function useAgentAccountSwitch({
 					onApplyNow: applyPendingAccountSwitch,
 					onCancel: cancelPendingAccountSwitch,
 					...(hostActions ? { hostActions } : {}),
+					...(signInTarget ? { signInTarget } : {}),
 					// Accounts added here never reach a remote backend's host.
 					...(backend
 						? {}
