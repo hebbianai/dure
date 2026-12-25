@@ -9,7 +9,7 @@ pub(super) fn submission() -> Submission {
         conversation: "direct".into(),
         agent_id: "local".into(),
         action: Action::Answer { seq: 7 },
-        lifetime: Lifetime::Once,
+        lifetime: Lifetime::Once {},
     }
 }
 
@@ -50,7 +50,7 @@ fn one_transport_retry_keeps_the_same_id_target_and_bytes() {
     let result = submit(submission(), Flight::start(generated.clone()), |packet| {
         attempts += 1;
         let mut response = ack();
-        secret::write_reply(&mut response, &Reply::Ready).unwrap();
+        secret::write_reply(&mut response, &Reply::Ready {}).unwrap();
         if attempts == 2 {
             secret::write_reply(
                 &mut response,

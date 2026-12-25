@@ -7,7 +7,7 @@ fn answer() -> Header {
         conversation: "direct".into(),
         agent_id: "agent".into(),
         action: Action::Answer { seq: 9 },
-        lifetime: Lifetime::Once,
+        lifetime: Lifetime::Once {},
     })
 }
 
@@ -126,8 +126,8 @@ fn every_reply_is_padded_and_receipts_have_only_identity_or_a_reason() {
     for reply in [
         accepted,
         full,
-        Reply::Ready,
-        Reply::TakenBack,
+        Reply::Ready {},
+        Reply::TakenBack {},
         Reply::Preview {
             agent: "\\".repeat(256),
             card: Preview::Asked {
@@ -141,7 +141,7 @@ fn every_reply_is_padded_and_receipts_have_only_identity_or_a_reason() {
         },
         Reply::Preview {
             agent: "Builder".into(),
-            card: Preview::Offer,
+            card: Preview::Offer {},
             now_ms: 1,
             until: true,
         },
@@ -149,7 +149,7 @@ fn every_reply_is_padded_and_receipts_have_only_identity_or_a_reason() {
             agent: "Builder".into(),
             card: Preview::Held {
                 label: "Example".into(),
-                source: Source::Computer,
+                source: Source::Computer {},
             },
             now_ms: 1,
             until: false,
@@ -184,7 +184,7 @@ fn both_ends_check_every_visible_field_before_showing_a_preview() {
     for now_ms in [-1, i64::MAX] {
         invalid(Reply::Preview {
             agent: "Example".into(),
-            card: Preview::Offer,
+            card: Preview::Offer {},
             now_ms,
             until: true,
         });

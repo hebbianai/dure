@@ -522,13 +522,13 @@ fn a_secret_for_another_computer_stops_here_before_the_app_or_ssh() {
     assert_eq!(ssh.asked().len(), 1);
     assert!(app.1.swap(0, Ordering::SeqCst) > 0);
     let mut phone = phones.ask(HubRequest::SecretV1);
-    assert!(secret::read_reply(&mut phone).unwrap() == Reply::Ready);
+    assert!(secret::read_reply(&mut phone).unwrap() == Reply::Ready {});
     let header = Header::Give(Submission {
         submission_id: "submission".into(),
         agent_id: "remote-agent".into(),
         conversation: "remote-direct".into(),
         action: Action::Answer { seq: 9 },
-        lifetime: Lifetime::Once,
+        lifetime: Lifetime::Once {},
     });
     Outgoing::new(&header, &[b'x'; 32])
         .unwrap()

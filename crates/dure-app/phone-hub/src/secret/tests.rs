@@ -35,7 +35,7 @@ impl LocalSecrets for Holder {
         phone.at_write(|origin| match request {
             Request::Inspect { conversation, agent_id, seq } if conversation == "direct" && agent_id == "local" => {
                 let card = match seq {
-                    None => Preview::Offer,
+                    None => Preview::Offer {},
                     Some(9) if state.held => Preview::Held {
                         label: "Example".into(),
                         source: Source::Phone { name: state.last.as_ref().unwrap().2.clone() },
@@ -50,7 +50,7 @@ impl LocalSecrets for Holder {
             }
             Request::TakeBack { conversation, seq: 9 } if conversation == "direct" && state.held => {
                 state.held = false;
-                Reply::TakenBack
+                Reply::TakenBack {}
             }
             Request::Give(give, value) if give.conversation == "direct" && give.agent_id == "local" => {
                 drop(value);
@@ -83,7 +83,7 @@ fn give() -> Submission {
         conversation: "direct".into(),
         agent_id: "local".into(),
         action: Action::Answer { seq: 9 },
-        lifetime: Lifetime::Once,
+        lifetime: Lifetime::Once {},
     }
 }
 
@@ -104,7 +104,7 @@ fn start() -> (TestHub, Arc<Holder>) {
 
 fn ready(hub: &TestHub) -> PhoneStream {
     let mut stream = hub.ask(HubRequest::SecretV1);
-    assert!(secret::read_reply(&mut stream).unwrap() == Reply::Ready);
+    assert!(secret::read_reply(&mut stream).unwrap() == Reply::Ready {});
     stream
 }
 
@@ -181,7 +181,7 @@ fn card_details_and_named_source_only_on_the_session_and_same_id_only_once() {
         ..give()
     };
     assert!(call(Header::Give(second)) == refused(Refusal::SettledCard));
-    assert!(call(take()) == Reply::TakenBack);
+    assert!(call(take()) == Reply::TakenBack {});
     assert!(call(Header::Give(give())) == refused(Refusal::SettledCard));
     assert!(!holder.state.lock().unwrap().held);
 }
@@ -198,7 +198,7 @@ fn backend_time_and_capacity_decide_send_first() {
         },
     );
     assert!(
-        matches!(offer, Reply::Preview { agent, card: Preview::Offer, .. } if agent == "Builder")
+        matches!(offer, Reply::Preview { agent, card: Preview::Offer {}, .. } if agent == "Builder")
     );
     let call = |deadline_ms| {
         send(

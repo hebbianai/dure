@@ -42,7 +42,9 @@ pub enum Action {
     deny_unknown_fields
 )]
 pub enum Lifetime {
-    Once,
+    // Empty struct variants enforce deny_unknown_fields on tagged objects.
+    // Serde's unit variants discard any fields after the tag.
+    Once {},
     Until { deadline_ms: i64 },
 }
 
@@ -96,14 +98,14 @@ pub enum Refusal {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Source {
-    Computer,
+    Computer {},
     Phone { name: String },
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Preview {
-    Offer,
+    Offer {},
     Asked {
         label: String,
         name: String,
@@ -124,7 +126,7 @@ pub enum Preview {
     deny_unknown_fields
 )]
 pub enum Reply {
-    Ready,
+    Ready {},
     Preview {
         /// Display name of the agent resolved by the local holder.
         agent: String,
@@ -137,7 +139,7 @@ pub enum Reply {
         conversation: String,
         seq: u64,
     },
-    TakenBack,
+    TakenBack {},
     Refused {
         reason: Refusal,
     },
@@ -278,7 +280,7 @@ fn preview_ok(reply: &Reply) -> bool {
     (0..=253_402_300_799_999 - 7 * 86_400_000).contains(now_ms)
         && field(agent, 256)
         && match card {
-            Preview::Offer => true,
+            Preview::Offer {} => true,
             Preview::Asked {
                 label,
                 name,
@@ -288,7 +290,7 @@ fn preview_ok(reply: &Reply) -> bool {
             Preview::Held { label, source } => {
                 label_ok(label)
                     && match source {
-                        Source::Computer => true,
+                        Source::Computer {} => true,
                         Source::Phone { name } => field(name, 256),
                     }
             }

@@ -90,7 +90,7 @@ pub(super) fn serve(
         );
         return;
     }
-    if secret::write_reply(stream, &Reply::Ready).is_err() {
+    if secret::write_reply(stream, &Reply::Ready {}).is_err() {
         return;
     }
     // The connection sweeper also interrupts reads inside a partial TLS
@@ -106,8 +106,8 @@ pub(super) fn serve(
         Ok(request) => {
             // Check before handing even an inspection to the holder. At
             // commit the holder must check again, after resolving the target.
-            let permission = phone.at_write(|_| Reply::Ready);
-            if permission == Reply::Ready {
+            let permission = phone.at_write(|_| Reply::Ready {});
+            if matches!(permission, Reply::Ready {}) {
                 holder.request(&phone, request)
             } else {
                 permission

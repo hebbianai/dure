@@ -117,7 +117,7 @@ fn on_stream(stream: &mut (impl Read + Write), token: &str, packet: &Flight) -> 
         Err(_) => return Err(Lost),
     }
     match secret::read_reply(stream) {
-        Ok(Reply::Ready) => {}
+        Ok(Reply::Ready {}) => {}
         Ok(reply @ Reply::Refused { .. }) => return Ok(reply),
         // A hub predating SecretV1 acknowledges and closes.
         _ => {
@@ -205,7 +205,7 @@ fn perform(
                 return refused(Refusal::InvalidInput);
             };
             return match exchange(entry, &packet) {
-                Ok(Reply::TakenBack) => Outcome::TakenBack,
+                Ok(Reply::TakenBack {}) => Outcome::TakenBack,
                 Ok(Reply::Refused { reason }) => refused(reason),
                 _ => Outcome::Unknown,
             };
@@ -242,7 +242,7 @@ fn perform(
         )
         | (
             Reply::Preview {
-                card: Preview::Offer,
+                card: Preview::Offer {},
                 ..
             },
             None,
@@ -264,7 +264,7 @@ fn perform(
         _ => return refused(Refusal::InvalidInput),
     };
     let lifetime = match input.deadline_ms {
-        None => Lifetime::Once,
+        None => Lifetime::Once {},
         Some(deadline_ms) if matches!(preview, Reply::Preview { until: true, .. }) => {
             Lifetime::Until { deadline_ms }
         }
