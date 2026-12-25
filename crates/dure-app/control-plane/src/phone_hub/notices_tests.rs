@@ -57,7 +57,7 @@ fn the_days_count_survives_a_restart_and_holds_only_a_number_and_a_date() {
     let now = Instant::now();
     let mut first = admission(home.path(), noon());
     for _ in 0..3 {
-        assert_eq!(first.admit("agent-a", now, noon()), Ok(()));
+        assert_eq!(first.admit("agent-a", now, noon(), PLAIN), Ok(()));
     }
     assert_eq!(
         day_file(home.path()),
@@ -68,22 +68,46 @@ fn the_days_count_survives_a_restart_and_holds_only_a_number_and_a_date() {
 
     put_day_count(home.path(), PLAIN_DAY - 1);
     let mut nearly_full = admission(home.path(), noon());
-    assert_eq!(nearly_full.admit("agent-b", now, noon()), Ok(()));
+    assert_eq!(nearly_full.admit("agent-b", now, noon(), PLAIN), Ok(()));
     assert_eq!(
-        nearly_full.admit("agent-c", now, noon()),
+        nearly_full.admit("agent-c", now, noon(), PLAIN),
         Err(Refused::RateLimited(Duration::from_secs(12 * 60 * 60)))
     );
     // Another process of this home that counted meanwhile is heard too.
     assert_eq!(
-        restarted.admit("agent-d", now, noon()),
+        restarted.admit("agent-d", now, noon(), PLAIN),
         Err(Refused::RateLimited(Duration::from_secs(12 * 60 * 60)))
     );
     let tomorrow = noon() + Duration::from_secs(12 * 60 * 60);
-    assert_eq!(nearly_full.admit("agent-c", now, tomorrow), Ok(()));
+    assert_eq!(nearly_full.admit("agent-c", now, tomorrow, PLAIN), Ok(()));
     assert_eq!(
         day_file(home.path()),
         json!({ "version": 1, "date": "2026-12-15", "count": 1 })
     );
+}
+
+/// A server's relays leave more of the day than this computer's own notices
+/// do: they stop at 70 of its 100, whichever server sends them, and what this
+/// computer sends itself still goes (#1297).
+#[test]
+fn relays_from_servers_leave_a_share_of_the_day_to_this_computers_own_notices() {
+    let home = tempfile::tempdir().unwrap();
+    let now = Instant::now();
+    let relays = DAY_LIMIT - Reserve::FOR_THIS_COMPUTER.day;
+    assert_eq!((relays, PLAIN_DAY), (70, 90));
+    put_day_count(home.path(), relays - 1);
+    let mut admission = admission(home.path(), noon());
+    let mut relay = |server: &str| admission.admit(server, now, noon(), Reserve::FOR_THIS_COMPUTER);
+    assert_eq!(relay("server:build box"), Ok(()));
+    for server in ["server:build box", "server:other box"] {
+        assert_eq!(
+            relay(server),
+            Err(Refused::RateLimited(Duration::from_secs(12 * 60 * 60))),
+            "{server}"
+        );
+    }
+    assert_eq!(admission.admit("command", now, noon(), PLAIN), Ok(()));
+    assert_eq!(day_file(home.path())["count"], relays + 1);
 }
 
 /// A count that cannot be read is a full day, and the next UTC day writes a
@@ -104,13 +128,13 @@ fn an_unreadable_count_is_a_full_day_and_the_next_day_starts_anew() {
             Err(ComputerLimit::Day(_, _, None))
         ));
         assert_eq!(
-            admission.admit("agent-a", now, noon()),
+            admission.admit("agent-a", now, noon(), PLAIN),
             Err(Refused::RateLimited(Duration::from_secs(12 * 60 * 60))),
             "{}",
             String::from_utf8_lossy(unreadable)
         );
         let tomorrow = noon() + Duration::from_secs(12 * 60 * 60 + 1);
-        assert_eq!(admission.admit("agent-a", now, tomorrow), Ok(()));
+        assert_eq!(admission.admit("agent-a", now, tomorrow, PLAIN), Ok(()));
         assert_eq!(
             day_file(home.path()),
             json!({ "version": 1, "date": "2026-12-15", "count": 1 })
@@ -128,7 +152,7 @@ fn twenty_senders_cannot_pass_the_hub_and_a_refusal_charges_nothing() {
     let admitted = (0..20)
         .filter(|sender| {
             admission
-                .admit(&format!("agent-{sender}"), start, noon())
+                .admit(&format!("agent-{sender}"), start, noon(), PLAIN)
                 .is_ok()
         })
         .count();
@@ -143,17 +167,21 @@ fn twenty_senders_cannot_pass_the_hub_and_a_refusal_charges_nothing() {
     // the hub's other two go to two other senders.
     let mut fresh = self::admission(home.path(), noon());
     for _ in 0..3 {
-        assert_eq!(fresh.admit("agent-a", start, noon()), Ok(()));
+        assert_eq!(fresh.admit("agent-a", start, noon(), PLAIN), Ok(()));
     }
     assert!(matches!(
-        fresh.admit("agent-a", start, noon()),
+        fresh.admit("agent-a", start, noon(), PLAIN),
         Err(Refused::RateLimited(_))
     ));
     for sender in ["agent-b", "agent-c"] {
-        assert_eq!(fresh.admit(sender, start, noon()), Ok(()), "{sender}");
+        assert_eq!(
+            fresh.admit(sender, start, noon(), PLAIN),
+            Ok(()),
+            "{sender}"
+        );
     }
     assert!(matches!(
-        fresh.admit("agent-d", start, noon()),
+        fresh.admit("agent-d", start, noon(), PLAIN),
         Err(Refused::RateLimited(_))
     ));
 }
@@ -178,7 +206,7 @@ fn a_share_of_this_computers_limits_is_kept_for_questions() {
         Err(ComputerLimit::Pace(HUB_PACE.refill, PLAIN))
     );
     assert_eq!(
-        admission.admit("command", start, noon()),
+        admission.admit("command", start, noon(), PLAIN),
         Err(Refused::RateLimited(HUB_PACE.refill))
     );
     assert_eq!(
@@ -227,7 +255,7 @@ fn a_share_of_this_computers_limits_is_kept_for_questions() {
         Err(ComputerLimit::Day(wait, PLAIN, Some(_))) if wait == half_day
     ));
     assert_eq!(
-        day.admit("command", start, noon()),
+        day.admit("command", start, noon(), PLAIN),
         Err(Refused::RateLimited(half_day))
     );
     // One a minute, past the six at once.
@@ -346,7 +374,7 @@ fn one_summary_per_ten_minutes_and_a_fresh_utc_day_with_the_same_v1_file() {
     let mut restarted = admission(home.path(), noon());
     assert_eq!(summary(&mut restarted, start, noon()), first);
     assert!(matches!(
-        hub.admit("command", start + ten, noon() + ten),
+        hub.admit("command", start + ten, noon() + ten, PLAIN),
         Err(Refused::RateLimited(_))
     ));
 
@@ -394,20 +422,24 @@ fn a_count_that_cannot_be_written_admits_nothing() {
     };
     let now = Instant::now();
     assert_eq!(
-        admission.admit("agent-a", now, noon()),
+        admission.admit("agent-a", now, noon(), PLAIN),
         Err(Refused::Unavailable)
     );
     // Nothing was charged: once the count can be kept, the sender still has
     // its three and the hub its five for notices that ask nothing.
     std::fs::create_dir(home.path().join("missing")).unwrap();
     for _ in 0..3 {
-        assert_eq!(admission.admit("agent-a", now, noon()), Ok(()));
+        assert_eq!(admission.admit("agent-a", now, noon(), PLAIN), Ok(()));
     }
     for sender in ["agent-b", "agent-c"] {
-        assert_eq!(admission.admit(sender, now, noon()), Ok(()), "{sender}");
+        assert_eq!(
+            admission.admit(sender, now, noon(), PLAIN),
+            Ok(()),
+            "{sender}"
+        );
     }
     assert!(matches!(
-        admission.admit("agent-d", now, noon()),
+        admission.admit("agent-d", now, noon(), PLAIN),
         Err(Refused::RateLimited(_))
     ));
 }

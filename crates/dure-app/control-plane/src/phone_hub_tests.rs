@@ -2348,6 +2348,51 @@ async fn a_notice_is_queued_for_a_phone_only_when_something_can_send_it() {
             .answer("n.0", &phone, std::time::Instant::now()),
         dure_hub_protocol::notice::HubNoticeAnswer::gone()
     );
+    // A command's notice relayed from a server names no agent either. Its
+    // words are kept under that server's name, without what looks like a
+    // secret, for the phone it is pushed to alone (#1297).
+    let said = "deployed with ghp_x1Y2x3Y4x5Y6x7Y8x9Y0x1Y2";
+    let relayed = service.notice_to_phones(notices::PhoneNotice {
+        id: "n.3",
+        text: said,
+        summary_count: None,
+        limit_count: None,
+        server: Some("build box"),
+        key: None,
+        sender: None,
+        told_by_host: &[],
+        unless_read: None,
+    });
+    assert_eq!(relayed, Queued);
+    let command = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(sent) = push.take().into_iter().find(|sent| sent.event.is_some()) {
+                return sent;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the relayed command's message went out");
+    assert_eq!(
+        command.event,
+        Some(json!({ "kind": "message", "eventId": "notify:n.3", "notice": "n.3" }))
+    );
+    let shown = dure_team::redact::redact(said).text;
+    assert!(
+        shown.starts_with("deployed with ") && !shown.contains("ghp_"),
+        "{shown}"
+    );
+    let kept =
+        |device: &str| (service.notices.store).answer("n.3", device, std::time::Instant::now());
+    assert_eq!(
+        kept(&phone),
+        dure_hub_protocol::notice::HubNoticeAnswer::from_server_command(shown, "build box".into())
+    );
+    assert_eq!(
+        kept(&approvals_only),
+        dure_hub_protocol::notice::HubNoticeAnswer::gone()
+    );
     // The person muted the agent, by its seat.
     alerting.layout.set(SidebarLayout {
         placements: [(

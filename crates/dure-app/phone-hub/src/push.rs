@@ -167,10 +167,20 @@ impl PushEvent {
         if self.session_id.is_none() || self.kind != PushKind::Done || !serves {
             self.reply = None;
         }
-        // The service names a notice only beside its agent.
-        if self.session_id.is_none() || self.kind != PushKind::Message {
+        // A command's message names its notice without an agent.
+        if self.kind != PushKind::Message {
             self.notice = None;
         }
+    }
+
+    /// The same message without its notice, when it names one and no agent:
+    /// the alert as a service from before that shape takes it (#1297). None
+    /// for any other event.
+    fn without_agentless_notice(&self) -> Option<Self> {
+        (self.session_id.is_none() && self.notice.is_some()).then(|| Self {
+            notice: None,
+            ..self.clone()
+        })
     }
 }
 
@@ -437,6 +447,39 @@ impl PushService {
         self.post_to(service, certificate, route, subscription, event, grant)
     }
 
+    /// Post the alert `event` to `service`, and say what the service made of
+    /// it. A service from before a notice could go without an agent forbids
+    /// such a message, and its bare 403 says nothing of the phone. So that
+    /// message goes once more without the notice, as the service's own
+    /// sentence, and only the answer to that one tells whether the service
+    /// still takes the phone (#1297).
+    fn post_alert(
+        &self,
+        service: Resolved,
+        certificate: &identity::HubCertificate,
+        subscription: &PushSubscription,
+        event: &PushEvent,
+        grant: Option<&PushGrant>,
+    ) -> Result<Result<Answer, Unreachable>, String> {
+        let post = |service, event| {
+            self.post_to(
+                service,
+                certificate,
+                Route::Send,
+                subscription,
+                Some(event),
+                grant,
+            )
+        };
+        let posted = post(service, event)?;
+        match (&posted.answer, event.without_agentless_notice()) {
+            (Ok(Answer { status: 403, .. }), Some(plain)) => {
+                Ok(post(posted.service, &plain)?.answer)
+            }
+            _ => Ok(posted.answer),
+        }
+    }
+
     /// As [`Self::post`], to `service`: a request that follows another one
     /// goes to the same service, whatever the Dure home names meanwhile.
     fn post_to(
@@ -632,16 +675,7 @@ fn deliver_v1(
             .map_err(|error| error.to_string())?;
         return Ok(Some(Delivery::not_taken()));
     }
-    let answer = push
-        .post_to(
-            service,
-            certificate,
-            Route::Send,
-            subscription,
-            Some(event),
-            None,
-        )?
-        .answer;
+    let answer = push.post_alert(service, certificate, subscription, event, None)?;
     // It may no longer take this computer, or not this one alert: a bare 403
     // does not say. Refused as a whole, the phone is sent nothing more until
     // the service takes it again.
@@ -701,15 +735,8 @@ fn deliver_v2(
             "This phone's alert grant has ended. It renews when Dure opens on the phone".into(),
         )));
     }
-    let answer = push
-        .post(
-            certificate,
-            Route::Send,
-            subscription,
-            Some(event),
-            Some(grant),
-        )?
-        .answer;
+    let service = push.address.resolve()?;
+    let answer = push.post_alert(service, certificate, subscription, event, Some(grant))?;
     // The service no longer takes this grant from this computer, or serves
     // no v2: the phone is sent nothing more until it registers again.
     let lost = matches!(
@@ -1130,6 +1157,8 @@ mod tests {
         ] {
             assert!(signed(kind).get("notice").is_none(), "{kind:?}");
         }
+        // A command's message names its notice without an agent (#1297),
+        // and is the plain message for a service that forbids that.
         let mut without_agent = PushEvent::new(
             PushKind::Message,
             "notify:n.1".into(),
@@ -1139,7 +1168,30 @@ mod tests {
             Some(notice.clone()),
         );
         without_agent.offer_only_answerable(None);
-        assert!(without_agent.notice.is_none());
+        assert_eq!(
+            serde_json::to_value(&without_agent).unwrap(),
+            serde_json::json!({
+                "kind": "message",
+                "eventId": "notify:n.1",
+                "notice": "n.0123456789abcdef",
+            })
+        );
+        let plain = without_agent.without_agentless_notice().unwrap();
+        assert_eq!(
+            serde_json::to_value(&plain).unwrap(),
+            serde_json::json!({ "kind": "message", "eventId": "notify:n.1" })
+        );
+        // No other event has a plainer shape to fall back to.
+        assert!(plain.without_agentless_notice().is_none());
+        let with_agent = PushEvent::new(
+            PushKind::Message,
+            "notify:n.1".into(),
+            Some("managed_1".to_string().try_into().unwrap()),
+            None,
+            None,
+            Some(notice),
+        );
+        assert!(with_agent.without_agentless_notice().is_none());
     }
 
     #[test]
@@ -1341,6 +1393,188 @@ mod tests {
                 (registered, wish),
                 "{send}, {register:?}"
             );
+        }
+    }
+
+    /// A service from before a notice could go without an agent (#1297): it
+    /// forbids such a message, and `plain` is its answer to any other alert.
+    /// It keeps the path and the event of each request.
+    struct BeforeAgentlessNotices {
+        plain: u16,
+        sent: Mutex<Vec<(String, serde_json::Value)>>,
+    }
+
+    impl BeforeAgentlessNotices {
+        fn answering(plain: u16) -> Arc<Self> {
+            Arc::new(Self {
+                plain,
+                sent: Mutex::default(),
+            })
+        }
+
+        fn take(&self) -> Vec<(String, serde_json::Value)> {
+            std::mem::take(&mut self.sent.lock().unwrap())
+        }
+    }
+
+    impl PushHttp for BeforeAgentlessNotices {
+        fn post(&self, url: &Url, request: &SignedRequest) -> Result<Answer, Unreachable> {
+            let message = STANDARD.decode(&request.message).unwrap();
+            let message: serde_json::Value = serde_json::from_slice(&message).unwrap();
+            let event = message["event"].clone();
+            let path = url.path().to_owned();
+            let status = match path.as_str() {
+                "/v1/register" | "/v2/register" => 200,
+                _ if event.get("notice").is_some() && event.get("sessionId").is_none() => 403,
+                _ => self.plain,
+            };
+            self.sent.lock().unwrap().push((path, event));
+            Ok(Answer::saying(
+                status,
+                if status == 200 {
+                    "registered"
+                } else {
+                    "refused"
+                },
+            ))
+        }
+    }
+
+    /// A command's message that names its notice, as the hub sends one whose
+    /// words it keeps.
+    fn command_notice(id: &str) -> (PushEvent, [serde_json::Value; 2]) {
+        let event = PushEvent::new(
+            PushKind::Message,
+            format!("notify:n.{id}"),
+            None,
+            None,
+            None,
+            Some(format!("n.{id}").try_into().unwrap()),
+        );
+        let plain = serde_json::json!({ "kind": "message", "eventId": format!("notify:n.{id}") });
+        let mut named = plain.clone();
+        named["notice"] = serde_json::json!(format!("n.{id}"));
+        (event, [named, plain])
+    }
+
+    /// A service that forbids a notice without an agent does not cost a v1
+    /// phone its alerts: the message goes once more as the plain sentence,
+    /// and only a refusal of that one has the registration asked again.
+    #[tokio::test]
+    async fn a_v1_phone_keeps_its_alerts_when_the_service_forbids_a_notice_without_an_agent() {
+        for (plain, delivered, registered) in [(202, true, true), (403, false, false)] {
+            let root = tempfile::tempdir().unwrap();
+            identity::load_or_create_certificate(root.path()).unwrap();
+            let registry = Arc::new(DeviceRegistry::new(root.path()));
+            let phone = registry.register("Phone".into()).unwrap();
+            let old = BeforeAgentlessNotices::answering(plain);
+            let endpoint = Some("https://push.invalid/".into());
+            let service = Arc::new(PushService::reached_through(endpoint, old.clone()));
+            let wish = Some(subscription("aaaa"));
+            answer_subscription(&registry, Some(&service), &phone, wish.clone());
+            old.take();
+            let (event, [named, sentence]) = command_notice("1");
+            let result = deliver_alert(
+                Arc::clone(&registry),
+                Arc::clone(&service),
+                event,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                matches!(result[..], [(_, Delivery::Delivered)]),
+                delivered,
+                "{plain}: {result:?}"
+            );
+            let sent = old.take();
+            let sends: Vec<_> = (sent.iter())
+                .filter(|(path, _)| path == "/v1/send")
+                .map(|(_, event)| event.clone())
+                .collect();
+            assert_eq!(sends, [named, sentence], "{plain}");
+            // Asked about the phone again only when the plain alert is refused.
+            let asked = sent
+                .iter()
+                .filter(|(path, _)| path == "/v1/register")
+                .count();
+            assert_eq!(asked, usize::from(!delivered), "{plain}");
+            let stored = registry.load().unwrap().remove(0);
+            assert_eq!(
+                (stored.registered, stored.push),
+                (registered, wish),
+                "{plain}"
+            );
+        }
+    }
+
+    /// The same for a phone registered over v2, whose refusal is otherwise a
+    /// lost registration at once.
+    #[tokio::test]
+    async fn a_v2_phone_keeps_its_alerts_when_the_service_forbids_a_notice_without_an_agent() {
+        use dure_hub_protocol::push::PushRegistration;
+        for (plain, delivered) in [(202, true), (403, false)] {
+            let home = tempfile::tempdir().unwrap();
+            let root = home.path().join("phone-hub");
+            std::fs::create_dir(&root).unwrap();
+            let hub = identity::load_or_create_certificate(&root)
+                .unwrap()
+                .fingerprint();
+            let registry = Arc::new(DeviceRegistry::new(&root));
+            let phone = registry.register("Phone".into()).unwrap();
+            let old = BeforeAgentlessNotices::answering(plain);
+            let push = Arc::new(PushService::at(
+                Address::Home(home.path().to_path_buf()),
+                old.clone(),
+            ));
+            let wish = subscription("aaaa");
+            let grant = test_grant::TestPhoneKey::default().grant(&hub, &wish, 1, 1, u64::MAX / 2);
+            answer_registration(
+                &registry,
+                Some(&push),
+                &phone,
+                Some(PushRegistration {
+                    subscription: wish.clone(),
+                    grant,
+                }),
+            );
+            assert_eq!(old.take().len(), 1, "registered over v2");
+            let (event, [named, sentence]) = command_notice("1");
+            let result = deliver_alert(Arc::clone(&registry), Arc::clone(&push), event, None, None)
+                .await
+                .unwrap();
+            assert_eq!(
+                matches!(result[..], [(_, Delivery::Delivered)]),
+                delivered,
+                "{plain}: {result:?}"
+            );
+            let sent = old.take();
+            assert_eq!(
+                sent,
+                [
+                    ("/v2/send".to_owned(), named),
+                    ("/v2/send".to_owned(), sentence)
+                ],
+                "{plain}"
+            );
+            // Still registered, so the next alert goes: only a refused plain
+            // alert is a lost registration.
+            let finished = serde_json::from_value(serde_json::json!({
+                "kind": "done",
+                "eventId": "hmux:pane-1:7:turn:1",
+            }))
+            .unwrap();
+            deliver_alert(
+                Arc::clone(&registry),
+                Arc::clone(&push),
+                finished,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(old.take().len(), usize::from(delivered), "{plain}");
         }
     }
 

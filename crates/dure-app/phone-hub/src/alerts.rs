@@ -48,9 +48,11 @@ pub enum Occasion {
     TurnFinished {
         reply: Option<PushReply>,
     },
-    /// The agent sent a notice (`dure notify`), by its id. Only the hub's own
-    /// notices raise one, apart from every other alert.
-    Notice(PushId),
+    /// A notice (`dure notify`), with the id its phones read its words by
+    /// when this computer keeps them: an agent's, or a command's relayed from
+    /// a server. Only the hub's own notices raise one, apart from every
+    /// other alert.
+    Notice(Option<PushId>),
 }
 
 impl Occasion {
@@ -180,9 +182,7 @@ impl Alert {
         let (approval, reply, notice) = match &self.occasion {
             Occasion::Approval { answer } => (answer.clone(), None, None),
             Occasion::TurnFinished { reply } => (None, reply.clone(), None),
-            // Only an agent's notice is kept for its phones to read: a
-            // command's has nothing to look up.
-            Occasion::Notice(notice) => (None, None, self.about.as_ref().map(|_| notice.clone())),
+            Occasion::Notice(notice) => (None, None, notice.clone()),
             Occasion::Failure | Occasion::Question | Occasion::SignIn => (None, None, None),
         };
         PushEvent::new(

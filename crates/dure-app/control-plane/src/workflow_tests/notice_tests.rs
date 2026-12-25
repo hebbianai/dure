@@ -173,6 +173,12 @@ async fn a_text_or_request_the_rules_refuse_is_invalid() {
         (relayed("box\u{202E}", "n.1", None), "format_character"),
         (relayed(&"s".repeat(65), "n.1", None), "too_long"),
         (relayed("box", "n 1", None), "origin"),
+        // A group count belongs to an agent's notice: a command's has none.
+        (
+            json!({ "schemaVersion": 1, "text": "2 agents stopped. Studio is at its usage limit.",
+                    "origin": { "server": "box", "notice": "n.1", "limitCount": 2 } }),
+            "origin",
+        ),
         // Only an agent's notice, which is kept, asks (#2843).
         (
             json!({ "schemaVersion": 1, "text": "hi", "origin": { "server": "box", "notice": "n.1" },
@@ -282,14 +288,17 @@ async fn a_relayed_notice_is_checked_charged_to_its_server_and_told_to_no_app() 
     )
     .await;
     assert_ne!(other["result"]["status"], "rate_limited");
-    // A relayed notice that names no agent of its server is not relayed to
-    // the phones, so it charges nothing, even over a spent budget.
+    // A command's notice names no agent of its server. It is relayed all the
+    // same, within that server's budget and told to no app (#1297).
     let command = notify(&state, relayed("build box", "n.remote-5", None)).await;
+    assert_eq!(command["result"]["status"], "rate_limited");
+    let command = notify(&state, relayed("third box", "n.remote-5", None)).await;
+    assert_ne!(command["result"]["status"], "rate_limited", "{command}");
+    assert!(command["result"]["notice"].is_string(), "{command}");
     assert_eq!(
-        command["result"]["phone"],
-        json!({ "status": "not_sent", "reason": "no_agent" })
+        command["result"]["desktop"],
+        json!({ "status": "not_sent", "reason": "relayed" })
     );
-    assert_eq!(command["result"]["status"], "not_delivered");
     assert!(
         events.try_recv().is_err(),
         "no app is told a relayed notice"

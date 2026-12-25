@@ -171,12 +171,15 @@ pub enum NoticeStatus {
     Found {
         text: String,
         /// The server a relayed notice came from, by the name the person's
-        /// app gives it. The phone shows it only as "via …".
+        /// app gives it. The phone shows it only as "via …", or as where a
+        /// command ran when the notice names no sender.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         server: Option<String>,
         /// The key the phones list the notice's sender under: the agent its
         /// alert named. A phone shows the words only under that agent, so an
-        /// alert cannot put one agent's words under another's name.
+        /// alert cannot put one agent's words under another's name. None for
+        /// a command's notice relayed from a server, which nobody sent: its
+        /// words are shown only together with that server's name.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<String>,
     },
@@ -210,6 +213,22 @@ impl HubNoticeAnswer {
                 text,
                 server,
                 key: Some(key),
+            },
+        }
+    }
+
+    /// A command's notice relayed from `server`. It names no sender, so it
+    /// is never built without the server it is shown with.
+    #[must_use]
+    pub fn from_server_command(text: String, server: String) -> Self {
+        Self {
+            hub_notice_version: HUB_NOTICE_VERSION,
+            summary_count: None,
+            limit_count: None,
+            status: NoticeStatus::Found {
+                text,
+                server: Some(server),
+                key: None,
             },
         }
     }
@@ -265,6 +284,24 @@ pub fn read<R: Read>(reader: &mut R) -> Result<HubNoticeAnswer, FrameError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A command's relayed notice names its server and no sender, and reads
+    /// back as it was sent.
+    #[test]
+    fn a_server_commands_notice_names_its_server_and_no_sender() {
+        let answer = HubNoticeAnswer::from_server_command("Tests pass.".into(), "build box".into());
+        assert_eq!(
+            serde_json::to_value(&answer).unwrap(),
+            serde_json::json!({
+                "hub_notice_version": HUB_NOTICE_VERSION,
+                "status": "found",
+                "text": "Tests pass.",
+                "server": "build box",
+            })
+        );
+        let frame = encode(&answer).unwrap();
+        assert_eq!(read(&mut frame.as_slice()).unwrap(), answer);
+    }
 
     #[test]
     fn a_notice_is_named_by_a_short_push_id_a_kept_ones_place_included() {

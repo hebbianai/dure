@@ -9,7 +9,8 @@
 //!   number and the UTC date, beside the backend's own state ([`DAY_FILE`]),
 //!   before the notice is admitted. A restart refills the buckets, not the
 //!   day. A share of the hub's pace and day is kept for an agent's questions
-//!   ([`Reserve`], #3229): every other notice leaves it.
+//!   ([`Reserve`], #3229): every other notice leaves it. A notice relayed
+//!   from a server leaves more of the day, for this computer's own (#1297).
 //! - **The sender** is what the backend resolves from the caller's claim. Any
 //!   process of this user may claim any sender, so a sender grants nothing:
 //!   the hub's bound holds for all of them together, but for an agent's
@@ -45,7 +46,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use dure_app::{AgentIdV1, DomainStore, WorkspaceIdV1};
 use dure_hub_protocol::notice::{
-    NoticeTextRefusal, check_kept_notice_text, check_notice_text, check_server_name, is_notice_id,
+    HubNoticeAnswer, MAX_NOTICE_CODE_POINTS, NoticeTextRefusal, check_kept_notice_text,
+    check_notice_text, check_server_name, is_notice_id,
 };
 use dure_hub_protocol::push::{PushId, PushKind};
 use dure_phone_hub::alerts::{AgentFacts, Alert, Occasion, Subject};
@@ -473,6 +475,10 @@ pub(crate) struct Reserve {
 impl Reserve {
     /// What every notice that asks nothing leaves.
     pub(crate) const FOR_QUESTIONS: Self = Self { pace: 1, day: 10 };
+    /// What a notice relayed from a server leaves: the questions' share, and
+    /// more of the day for this computer's own notices, which no server may
+    /// use up (#1297).
+    pub(crate) const FOR_THIS_COMPUTER: Self = Self { pace: 1, day: 30 };
     /// A question leaves nothing.
     const NONE: Self = Self { pace: 0, day: 0 };
 
@@ -488,6 +494,11 @@ impl Reserve {
 // A share: every other notice still has some of each limit.
 const _: () =
     assert!(Reserve::FOR_QUESTIONS.pace < HUB_PACE.burst && Reserve::FOR_QUESTIONS.day < DAY_LIMIT);
+const _: () = assert!(
+    Reserve::FOR_THIS_COMPUTER.pace == Reserve::FOR_QUESTIONS.pace
+        && Reserve::FOR_THIS_COMPUTER.day > Reserve::FOR_QUESTIONS.day
+        && Reserve::FOR_THIS_COMPUTER.day < DAY_LIMIT
+);
 
 /// Which of this computer's limits held back a kept notice's alert, and
 /// what the notice left of it. Every sender on the computer shares them.
@@ -618,11 +629,17 @@ impl Notices {
     }
 
     /// Charge one notice from `key` to every budget at once, or to none.
-    async fn admit(&self, key: String, now: Instant, wall: SystemTime) -> Result<(), Refused> {
+    async fn admit(
+        &self,
+        key: String,
+        now: Instant,
+        wall: SystemTime,
+        left: Reserve,
+    ) -> Result<(), Refused> {
         let admission = Arc::clone(&self.admission);
         tokio::task::spawn_blocking(move || {
             let mut admission = admission.lock().unwrap_or_else(PoisonError::into_inner);
-            admission.admit(&key, now, wall)
+            admission.admit(&key, now, wall, left)
         })
         .await
         .unwrap_or(Err(Refused::Unavailable))
@@ -918,10 +935,16 @@ impl Admission {
 
     /// A notice that is not kept carries no question: a command's, a
     /// limit's, or one relayed from a server, whose question this computer
-    /// cannot tell from its other notices. Each leaves the questions' share,
-    /// like a kept one that asks nothing.
-    fn admit(&mut self, key: &str, now: Instant, wall: SystemTime) -> Result<(), Refused> {
-        let (pace, day) = self.computer_wait(now, wall, Reserve::FOR_QUESTIONS);
+    /// cannot tell from its other notices. Each leaves `left`: at least the
+    /// questions' share, like a kept one that asks nothing.
+    fn admit(
+        &mut self,
+        key: &str,
+        now: Instant,
+        wall: SystemTime,
+        left: Reserve,
+    ) -> Result<(), Refused> {
+        let (pace, day) = self.computer_wait(now, wall, left);
         let wait = self.senders.wait(key, now).max(pace).max(day);
         if !wait.is_zero() {
             return Err(Refused::RateLimited(wait));
@@ -1316,7 +1339,9 @@ pub(super) async fn from_agent(
         }
         Keeping::NotKept(..) => {
             let admit_started = Instant::now();
-            let admitted = notices.admit(key, now, SystemTime::now()).await;
+            let admitted = notices
+                .admit(key, now, SystemTime::now(), Reserve::FOR_QUESTIONS)
+                .await;
             admit_ms = elapsed_ms(admit_started.elapsed());
             match admitted {
                 Ok(()) => {
@@ -1712,8 +1737,9 @@ pub(super) async fn announce_limit(
     let Ok(id) = random_hex() else {
         return false;
     };
+    let (now, wall) = (Instant::now(), SystemTime::now());
     if notices
-        .admit(sender.key.clone(), Instant::now(), SystemTime::now())
+        .admit(sender.key.clone(), now, wall, Reserve::FOR_QUESTIONS)
         .await
         .is_err()
     {
@@ -1742,7 +1768,14 @@ async fn send(
 ) -> Result<Value, BackendDispatchError> {
     let notices = &state.phone_hub.notices;
     let agent = sender.as_ref().map_or(Value::Null, Sender::json);
-    match notices.admit(key, Instant::now(), SystemTime::now()).await {
+    let left = match relayed {
+        Some(_) => Reserve::FOR_THIS_COMPUTER,
+        None => Reserve::FOR_QUESTIONS,
+    };
+    match notices
+        .admit(key, Instant::now(), SystemTime::now(), left)
+        .await
+    {
         Ok(()) => {}
         Err(Refused::RateLimited(wait)) => return Ok(rate_limited(wait, agent)),
         Err(Refused::Unavailable) => return Err(day_unavailable()),
@@ -1900,17 +1933,31 @@ impl PhoneHubService {
                 self.notices.phone_wait(),
             )
         });
-        // A command's notice reaches the phones as the push service's own
-        // sentence, with nothing for them to read: only an agent's is kept,
-        // and only for the phones it is pushed to.
-        if let Some(subject) = &subject {
-            let mut answer = dure_hub_protocol::notice::HubNoticeAnswer::found(
-                notice.text.to_string(),
-                notice.server.map(str::to_string),
-                subject.as_str().to_string(),
-            );
-            answer.summary_count = notice.summary_count;
-            answer.limit_count = notice.limit_count;
+        // This computer's own command reaches the phones as the push
+        // service's own sentence, with nothing for them to read. An agent's
+        // notice is kept, and a command's relayed from a server, whose words
+        // are shown only together with its name: each only for the phones it
+        // is pushed to.
+        let answer = match (&subject, notice.server) {
+            (Some(subject), server) => {
+                let mut answer = HubNoticeAnswer::found(
+                    notice.text.to_string(),
+                    server.map(str::to_string),
+                    subject.as_str().to_string(),
+                );
+                answer.summary_count = notice.summary_count;
+                answer.limit_count = notice.limit_count;
+                Some(answer)
+            }
+            // Its server took no secret out of a command's words.
+            (None, Some(server)) => Some(HubNoticeAnswer::from_server_command(
+                beginning(&redact(notice.text).text, MAX_NOTICE_CODE_POINTS),
+                server.to_string(),
+            )),
+            (None, None) => None,
+        };
+        let kept = answer.is_some();
+        if let Some(answer) = answer {
             self.notices
                 .store
                 .keep_answer(notice.id, answer, phones, Instant::now());
@@ -1921,7 +1968,7 @@ impl PhoneHubService {
                 key,
                 provider: notice.sender.and_then(|sender| sender.provider.clone()),
             }),
-            occasion: Occasion::Notice(notice_id),
+            occasion: Occasion::Notice(kept.then_some(notice_id)),
         };
         let told_by_host = notice.told_by_host.to_vec();
         tokio::spawn(async move {
@@ -1939,9 +1986,6 @@ impl PhoneHubService {
     /// [`Self::notice_to_phones`] decides it, without keeping or sending
     /// anything.
     fn relay_reaches_a_phone(&self, origin: &Origin) -> Result<(), PhonePart> {
-        if origin.key.is_none() {
-            return Err(PhonePart::NotSent("no_agent"));
-        }
         #[cfg(test)]
         if self
             .notices

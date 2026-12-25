@@ -1718,6 +1718,13 @@ macOS), and the person's paired phone gets it too when its notifications are
 set to All. Run outside an agent's pane, it is titled "Message from a command"
 and is shown but not kept.
 
+On a server, the message reaches the person while the Dure app on their
+computer follows that server, and their iPhones get it through that computer,
+a command's message included. The receipt and the exit code on the server speak
+for the app and for phones paired with that server itself, not for that
+forward. A phone paired with the server as well gets a command's message from
+the server alone, as "A command sent you a message."
+
 ```sh
 dure notify "Release v1.4 is published"
 dure notify --json "I need your decision on the schema migration; the options are in my pane"

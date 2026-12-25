@@ -69,8 +69,12 @@ their notifications are set to All. Inside an agent's pane it is titled with
 that agent and project, and clicking it opens the agent's conversation in
 Work; anywhere else it is titled "Message from a command". On a
 server or SSH host it reaches the person while the Dure app on their computer
-runs an agent through that host's Dure backend, and an agent's message reaches
-their phones through that computer (the receipt there says phone not_sent).
+runs an agent through that host's Dure backend, and it reaches their iPhones
+through that computer: an agent's message, and a command's too. The receipt and
+the exit code there speak for the app and for phones paired with that host
+itself (phone not_sent when it has none), not for that forward. A phone paired
+with that host as well gets a command's message from the host alone, as "A
+command sent you a message."
 
 An agent's message is kept: it stays in the agent's conversation with the
 person in Dure until they read it, and they can answer there. It may be up to
