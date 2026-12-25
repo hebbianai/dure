@@ -1780,8 +1780,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn downgrade_latch_falls_back_to_single_lookups_for_older_worker() {
-        use std::os::unix::fs::PermissionsExt;
-
         let fixture = TempDir::new().unwrap();
         let count_dir = fixture.path().join("invocations");
         std::fs::create_dir(&count_dir).unwrap();
@@ -1810,8 +1808,7 @@ sys.stdout.buffer.flush()
             not_found_json = not_found_json,
             payload_len = payload_len,
         );
-        std::fs::write(&script, script_body).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::fixture_executable::write_fixture_executable(&script, script_body);
 
         let catalog = LocalSessionCatalog::new(fixture.path().join("missing"));
         let worker = ExactDiscoveryWorker::new(script);
@@ -1869,8 +1866,6 @@ sys.stdout.buffer.flush()
     #[cfg(unix)]
     #[test]
     fn partial_streaming_crash_preserves_delivered_results_without_latching_downgrade() {
-        use std::os::unix::fs::PermissionsExt;
-
         let fixture = TempDir::new().unwrap();
         let script = fixture.path().join("crashing-v4-worker");
         let first_frame = serde_json::to_string(&ExactDiscoveryStreamingBatchFrame::Result {
@@ -1894,8 +1889,7 @@ sys.exit(1)
 "#,
             first_frame = first_frame,
         );
-        std::fs::write(&script, script_body).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::fixture_executable::write_fixture_executable(&script, script_body);
 
         let catalog = LocalSessionCatalog::new(fixture.path().join("missing"));
         let worker = ExactDiscoveryWorker::new(script);

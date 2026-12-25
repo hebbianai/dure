@@ -276,16 +276,10 @@ async fn an_unknown_answer_is_noted_by_the_host_by_what_did_not_match() {
         std::fs::set_permissions(login.join(file), std::fs::Permissions::from_mode(0o600)).unwrap();
     }
     let executable = home.path().join("agy");
-    // Written by a short-lived child, so no sibling test thread's fork can
-    // inherit a writable descriptor and fail execve with ETXTBSY.
-    let status = std::process::Command::new("/bin/sh")
-        .args(["-c", r#"umask 077 && printf '%s' "$1" > "$2""#, "sh"])
-        .arg("#!/bin/sh\nprintf '%s\\n' 'Usage: agy usage [flags]'\n")
-        .arg(&executable)
-        .status()
-        .unwrap();
-    assert!(status.success(), "write agy fixture: {status}");
-    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    crate::fixture_executable::write_fixture_executable(
+        &executable,
+        "#!/bin/sh\nprintf '%s\\n' 'Usage: agy usage [flags]'\n",
+    );
     let agy = LaunchCommand {
         executable,
         environment: std::collections::BTreeMap::new(),
