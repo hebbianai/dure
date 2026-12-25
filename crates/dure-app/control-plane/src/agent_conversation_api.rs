@@ -551,7 +551,7 @@ impl InputState {
 
 /// Where input [`AgentConversationApi::queue_unsteered`] queued is now:
 /// under its own ID, or under the second one it was queued under after its
-/// provider refused the steer.
+/// provider refused the steer ([`AgentConversationApi::queue_again`]).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct HeldInput {
     pub(crate) client_message_id: dure_app::AgentClientMessageIdV1,
@@ -565,7 +565,8 @@ fn held(intent: &AgentStartTurnIntentV1, state: InputState) -> HeldInput {
     }
 }
 
-/// The second ID input takes into the queue after its steer was refused.
+/// The second ID input takes into the queue after its steer was refused, or
+/// its turn was cut before its provider did anything with it.
 fn refused_steer_requeue(
     intent: &AgentStartTurnIntentV1,
 ) -> Result<AgentStartTurnIntentV1, AgentConversationApiErrorV1> {
@@ -984,19 +985,40 @@ where
     where
         S: dure_app::AgentQueuedTurnStore,
     {
-        let intent = match steered {
-            InputState::Undelivered => intent.clone(),
-            InputState::SteerRefused => {
-                let queued = refused_steer_requeue(intent)?;
-                match self.intent_state(&queued).await? {
-                    InputState::Undelivered => queued,
-                    state => return Ok(held(&queued, state)),
-                }
+        match steered {
+            InputState::Undelivered => {
+                self.queue_input(intent, notice, origin).await?;
+                Ok(held(intent, self.intent_state(intent).await?))
             }
-            state => return Ok(held(intent, state)),
+            InputState::SteerRefused => self.queue_again(intent, origin, notice).await,
+            state => Ok(held(intent, state)),
+        }
+    }
+
+    /// Queues `intent`'s input under its second ID. The conversation keeps
+    /// under its own ID what became of it, a steer its provider refused or a
+    /// turn cut before its provider did anything with it (#3633), and it is
+    /// to reach the agent all the same. Input that waits under its second
+    /// ID, or that a turn took or its sender withdrew there, is not queued
+    /// again.
+    pub(crate) async fn queue_again(
+        &self,
+        intent: &AgentStartTurnIntentV1,
+        origin: Option<AgentInputOriginV1>,
+        notice: Option<&dure_app::AgentNoticeV1>,
+    ) -> Result<HeldInput, AgentConversationApiErrorV1>
+    where
+        S: dure_app::AgentQueuedTurnStore,
+    {
+        let queued = refused_steer_requeue(intent)?;
+        let state = match self.intent_state(&queued).await? {
+            InputState::Undelivered => {
+                self.queue_input(&queued, notice, origin).await?;
+                self.intent_state(&queued).await?
+            }
+            state => state,
         };
-        self.queue_input(&intent, notice, origin).await?;
-        Ok(held(&intent, self.intent_state(&intent).await?))
+        Ok(held(&queued, state))
     }
 
     /// Tells the conversation's readers that Dure's notice that waits in its

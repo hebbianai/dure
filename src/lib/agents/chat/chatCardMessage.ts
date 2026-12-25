@@ -45,7 +45,11 @@ export function chatCardMessage(
 	if (reconnecting) return { text: reconnecting };
 	if (!ended || session.phase !== "ready") return undefined;
 	return {
-		text: ended.outcome?.message ?? t("sessions.recovery.ended"),
+		// A wait that only a person's fix ends says so, as its alert does.
+		text:
+			ended.outcome?.message ??
+			(exit.wait?.kind === "person" ? ended.cause?.message : undefined) ??
+			t("sessions.recovery.ended"),
 		action: { run: "resumeProvider", label: ended.action },
 	};
 }

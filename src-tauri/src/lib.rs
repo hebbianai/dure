@@ -64,6 +64,7 @@ mod hub;
 mod hmux_diagnostics;
 mod pane_recovery_diagnostics;
 mod webview_diagnostics;
+mod webview_recovery;
 mod conversation_account;
 mod launch_answers;
 mod launch_features;
@@ -2222,7 +2223,6 @@ pub fn run() {
     let builder = builder
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(tauri_plugin_notification::init())
         .manage(telemetry_runtime)
         .manage(AppState::default())
         .manage(backend_transport)
@@ -2258,36 +2258,7 @@ pub fn run() {
     let builder = full_window::configure(builder);
     let builder = quick_message::configure(builder);
     let builder = server::launch_queries::configure(builder);
-    #[cfg(target_os = "macos")]
-    let builder = builder.on_web_content_process_terminate(|webview| {
-        mobile_simulator::live::close_window(webview.label());
-        dure_agent_transcripts::follow::end_page(webview.label(), true);
-        team::commands::end_page(webview.app_handle(), webview.label());
-        let retired_plugin_subscribers = webview
-            .app_handle()
-            .state::<plugin_issue_tracker::DureIssueTrackerState>()
-            .retire_window(webview.label());
-        let retired_hmux_observers = webview
-            .app_handle()
-            .state::<AppState>()
-            .hmux
-            .forget_observer_webview(webview.label())
-            .unwrap_or_default();
-        let retired_backend_subscriptions = webview
-            .app_handle()
-            .state::<dure_backend_transport::DureBackendTransportState>()
-            .cancel_window_subscriptions(webview.label());
-        eprintln!(
-            "[webview-recovery] WebContent terminated: label={} retired_plugin_subscribers={retired_plugin_subscribers} retired_hmux_observers={retired_hmux_observers} retired_backend_subscriptions={retired_backend_subscriptions}",
-            webview.label()
-        );
-        if let Err(error) = webview.reload() {
-            eprintln!(
-                "[webview-recovery] reload failed: label={} error={error}",
-                webview.label()
-            );
-        }
-    });
+    let builder = webview_recovery::configure(builder);
     webview_storage::apply_dev(&mut context).expect("invalid dev WebView data-store identity");
     let app = builder
         .setup(move |app| {

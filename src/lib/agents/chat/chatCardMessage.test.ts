@@ -87,11 +87,21 @@ describe("chatCardMessage", () => {
 			}),
 			action: resume,
 		});
-		// A person's wait says nothing more than its error does.
+		// A person's fix says so, as its alert does, with the Resume after it.
 		expect(
 			chatCardMessage({
 				...ready,
 				runtimeWait: { kind: "person", attentionId: "wait:person:message-1" },
+			}),
+		).toEqual({ text: t("agents.chat.waitsForFix"), action: resume });
+		// A kind this app doesn't know says nothing more than its error does.
+		expect(
+			chatCardMessage({
+				...ready,
+				runtimeWait: {
+					kind: "future_kind",
+					attentionId: "wait:future:message-1",
+				},
 			}),
 		).toBeUndefined();
 	});

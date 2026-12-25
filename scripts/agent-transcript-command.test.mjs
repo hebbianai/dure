@@ -164,6 +164,20 @@ describe("agent transcript CLI adapter", () => {
       .toBe("More than 2 Runs are named worker, too many to read which are in project site now. Retry with one of them:");
   });
 
+  it("says that a Run without a conversation has not launched, and where to see why (#3896)", async () => {
+    const refusal = (launchState) => {
+      const run = runOf({ agentId: "agent-1", name: "worker", launchState });
+      const f = sendBackend({ answers: { "agent_spawn.list": { schemaVersion: 1, runs: [run], nextCursor: null },
+        "agent_conversation.inspect": { schemaVersion: 1, binding: null } } });
+      return collectBackendAgentTranscript({ selector: "worker", registry: { state: "absent", agents: [] },
+        backend: f.backend, entryLimit: 20, requestBackend: f.requestBackend }).catch(({ message }) => message);
+    };
+    const none = "This Agent has no structured conversation transcript.";
+    expect(await refusal("retry_required")).toBe(`${none} Its launch has not succeeded (retry_required): see why with ` +
+      "dure runs show agent-1 --backend local.");
+    expect(await refusal("succeeded")).toBe(none);
+  });
+
   it("refuses a Run in another workspace than --workspace names", async () => {
     const requestBackend = vi.fn().mockResolvedValueOnce({
       result: {

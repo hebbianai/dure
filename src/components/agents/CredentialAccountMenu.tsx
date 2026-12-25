@@ -1,5 +1,5 @@
-import { Check, Clock3, Plus, RotateCw } from "lucide-react";
-import type { ReactElement, ReactNode } from "react";
+import { Check, Clock3, LogIn, Plus, RotateCw } from "lucide-react";
+import { Fragment, type ReactElement, type ReactNode } from "react";
 import { CopyableCommand } from "@/components/common/CopyableCommand";
 import { KeepWhole } from "@/components/common/KeepWhole";
 import { LoadingRow } from "@/components/common/StatusBlocks";
@@ -61,7 +61,8 @@ function loginStatus(
  * computer's collector, and a reading only says whether its login is signed
  * out. `addLogin` is the command that adds a login where the
  * rows' logins live: offered when there are none, and under them when every
- * one is signed out. */
+ * one is signed out. `signInAgain` answers with the sign-in of a row that is
+ * signed out where it lives, offered right under it. */
 export function CredentialAccountMenu({
 	submenu = false,
 	open,
@@ -80,6 +81,7 @@ export function CredentialAccountMenu({
 	checking = false,
 	loadFailure,
 	addLogin,
+	signInAgain,
 	header,
 	children,
 	onSwitch,
@@ -104,6 +106,7 @@ export function CredentialAccountMenu({
 	/** The rows could not be read; the menu offers to read them again. */
 	loadFailure?: { message: string; retry(): void };
 	addLogin?: string;
+	signInAgain?(account: AccountChoice): (() => void) | undefined;
 	header?: ReactNode;
 	children?: ReactNode;
 	onSwitch(id: string | null): void;
@@ -186,37 +189,57 @@ export function CredentialAccountMenu({
 						account.id === null
 							? { name: account.name }
 							: accountChoiceName({ ...account, id: account.id });
+					const again =
+						account.id !== null && settled
+							? signInAgain?.({ ...account, id: account.id })
+							: undefined;
 					return (
-						<DropdownMenuItem
-							key={account.id ?? "default"}
-							// The check and the tag sit on the account's name, however
-							// many usage lines follow it.
-							className="items-start"
-							disabled={disabled || loading || !!loadFailure}
-							title={disabledTitle}
-							onSelect={() => onSwitch(account.id)}
-						>
-							<span className="flex h-4 w-3 shrink-0 items-center">
-								{pendingAccountId === account.id ? (
-									<Clock3 className="text-status-warn" />
-								) : (
-									currentAccountId === account.id && (
-										<Check className="text-status-run" />
-									)
-								)}
-							</span>
-							<AccountMenuLabel
-								label={named.name}
-								secondary={named.id}
-								limit={rowLimit}
-								detail={loginStatus(account, rowLimit, checking, localUsage)}
-							/>
-							{followsGlobal && currentAccountId === account.id && (
-								<span className="shrink-0 text-[10px] leading-4 text-muted-foreground">
-									{t("agents.account.global")}
+						<Fragment key={account.id ?? "default"}>
+							<DropdownMenuItem
+								// The check and the tag sit on the account's name, however
+								// many usage lines follow it.
+								className="items-start"
+								disabled={disabled || loading || !!loadFailure}
+								title={disabledTitle}
+								onSelect={() => onSwitch(account.id)}
+							>
+								<span className="flex h-4 w-3 shrink-0 items-center">
+									{pendingAccountId === account.id ? (
+										<Clock3 className="text-status-warn" />
+									) : (
+										currentAccountId === account.id && (
+											<Check className="text-status-run" />
+										)
+									)}
 								</span>
+								<AccountMenuLabel
+									label={named.name}
+									secondary={named.id}
+									limit={rowLimit}
+									detail={loginStatus(account, rowLimit, checking, localUsage)}
+								/>
+								{followsGlobal && currentAccountId === account.id && (
+									<span className="shrink-0 text-[10px] leading-4 text-muted-foreground">
+										{t("agents.account.global")}
+									</span>
+								)}
+							</DropdownMenuItem>
+							{again && (
+								<DropdownMenuItem
+									// Under the account's name, past its check.
+									className="pl-7"
+									aria-label={t("agents.chat.recovery.signInTo", {
+										account: named.name,
+									})}
+									onSelect={again}
+								>
+									<LogIn />
+									<span className="text-xs">
+										{t("agents.chat.recovery.signIn")}
+									</span>
+								</DropdownMenuItem>
 							)}
-						</DropdownMenuItem>
+						</Fragment>
 					);
 				})}
 				{addLogin && addLoginLine && (

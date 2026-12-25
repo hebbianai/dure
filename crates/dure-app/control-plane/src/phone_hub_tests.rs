@@ -2178,6 +2178,7 @@ fn to_phones_but(
         id,
         text: "canary-phone-7d2e",
         summary_count: None,
+        limit_count: None,
         server: None,
         key,
         sender: key.map(|_| &sender),
@@ -2223,6 +2224,7 @@ async fn a_held_push_goes_after_its_wait_unless_a_desktop_read_it() {
             id: &at.notice(),
             text: "2 new messages in Work",
             summary_count,
+            limit_count: None,
             server: None,
             key: Some("managed_1"),
             sender: Some(&sender),
@@ -2485,5 +2487,13 @@ async fn the_status_lists_notices_only_while_they_are_on() {
             .iter()
             .any(|feature| feature == notices::FEATURE);
         assert_eq!(listed, on);
+        assert_eq!(
+            status["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|feature| feature == dure_hub_protocol::notice::LIMIT_COUNT_FEATURE),
+            on
+        );
     }
 }

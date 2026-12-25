@@ -202,6 +202,7 @@ async function relayToPhones(
 			const retryAfterMs = await dependencies.relay({
 				server,
 				notice: notice.id,
+				...(notice.limit && notice.limit.count > 1 ? { limitCount: notice.limit.count } : {}),
 				...sender,
 				text: notice.text,
 			});

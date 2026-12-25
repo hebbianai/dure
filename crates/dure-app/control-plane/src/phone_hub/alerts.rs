@@ -658,10 +658,10 @@ impl AlertOwner {
             .iter()
             .filter(|(_, delivery)| *delivery == Delivery::Delivered)
             .count();
-        let failure = delivered.iter().find_map(|(_, delivery)| match delivery {
-            Delivery::Refused(why) | Delivery::Later { why, .. } => Some(why.clone()),
-            Delivery::Delivered | Delivery::Retired => None,
-        });
+        let failure = delivered
+            .iter()
+            .find_map(|(_, delivery)| delivery.failure())
+            .map(str::to_owned);
         let settled_now: Vec<String> = delivered
             .iter()
             .filter(|(_, delivery)| delivery.settled())

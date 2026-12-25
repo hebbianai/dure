@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+	buildPromptWithAttachments,
 	openWorkMessage,
 	splitPromptAttachments,
 } from "@/lib/agents/attachmentPrompt";
@@ -62,6 +63,36 @@ describe("a Work message taken back into the Chat composer", () => {
 			text: "mine\ntyped",
 			attachments: [],
 		});
+	});
+
+	it("writes the files of two messages joined into one draft as a send writes them", () => {
+		const first = buildPromptWithAttachments("look", ["/in/a.png", "/in/b.log"]);
+		const second = buildPromptWithAttachments("", ["/in/c.png"]);
+		// Joined as they were, a picture's line would follow the log's, and a
+		// reader that knows one word would take that line alone.
+		expect(draftWithInput({ text: first, attachments: [] }, second, "chat-message-2", joined)?.text).toBe(
+			"look\n\n" +
+				"Read the attached image 1 before starting: /in/a.png\n" +
+				"Read the attached image 2 before starting: /in/c.png\n" +
+				"Read the attached file 3 before starting: /in/b.log",
+		);
+	});
+
+	it("keeps the words above the files as typed, and files that already stand as a send writes them", () => {
+		const typed = "    def f():\n        pass";
+		// Pictures first already: the join is left as it is.
+		const queued = buildPromptWithAttachments("see", ["/in/a.png", "/in/b.log"]);
+		expect(draftWithInput({ text: typed, attachments: [] }, queued, "chat-message-2", joined)?.text).toBe(
+			`${typed}\n${queued}`,
+		);
+		// A picture below the log: only the lines are written again.
+		const withLog = `${typed}\n\n\nRead the attached file 1 before starting: /in/b.log`;
+		const picture = buildPromptWithAttachments("", ["/in/c.png"]);
+		expect(draftWithInput({ text: withLog, attachments: [] }, picture, "chat-message-2", joined)?.text).toBe(
+			`${typed}\n\n\n` +
+				"Read the attached image 1 before starting: /in/c.png\n" +
+				"Read the attached file 2 before starting: /in/b.log",
+		);
 	});
 
 	it("names the edit after the first input, also when it is edited again", () => {

@@ -12,11 +12,12 @@ import {
 import {
 	accountCheckWords,
 	parkedCheckWords,
-	pendingLoginWords,
+	underWayWords,
 } from "@/lib/agents/ownLoginCause";
 import { listOf, t } from "@/lib/i18n";
 import {
 	createDureAgentRuntimeClient,
+	DureAgentRuntimeChangeInProgress,
 	DureAgentRuntimeChangeRefusal,
 	type DureAgentRuntimeSourceActiveError,
 } from "@/lib/ipc/dureAgentRuntime";
@@ -34,8 +35,21 @@ import {
 
 /** The agent stopped for the switch, which then could not be finished. */
 const PARKED = "agent_runtime_repair_required";
-/** A switch the backend admitted waits on a check of the new account's folder. */
+/** A switch the backend still drives after its error: at its first stage,
+ * which another pick replaces, or past it. */
 const UNDER_WAY = "account_switch_under_way";
+const FINISHING = "account_switch_finishing";
+const UNCONFIRMED = "account_switch_unconfirmed";
+/** A switch kept because a login failed, and one whose account folder is
+ * missing or whose account isn't added there, which the accounts fix: the
+ * switcher offers them in place of trying again. Another login failure has
+ * no such fix here. The backend names the same codes for the login a Codex
+ * Chat's switch checks before it stops anything, so no fix names whose login
+ * it is (#2662). */
+const LOGIN_FAILED = "account_switch_current_login_failed";
+const LOGIN_MISSING = "account_switch_current_login_missing";
+/** A switch kept on a session that the backend is still bringing back. */
+const RECOVERING = "account_switch_session_recovering";
 /** The backend predates sharing; the code `dure` uses for it too. */
 const BACKEND_OUTDATED = "account_switch_backend_outdated";
 /** Checks of the new account's folder its own entries fail: the switch's
@@ -115,12 +129,49 @@ export function isSharingNotAgreed(failure: unknown): boolean {
 	return code === SHARING_NOT_AGREED;
 }
 
-/** Whether a switch is under way and waits on a check of the new account's
- * folder: not a failure to show as one, since it finishes by itself (#2662). */
+/** Whether a switch is under way: not a failure to show as one, since it
+ * finishes by itself (#2662). */
 export function isSwitchUnderWay(failure: unknown): boolean {
+	const code = failureCode(failure);
+	return code === UNDER_WAY || code === FINISHING;
+}
+
+/** Whether a switch under way is still at the stage another pick replaces. */
+export function isSwitchReplaceable(failure: unknown): boolean {
+	return failureCode(failure) === UNDER_WAY;
+}
+
+export function isSwitchUnconfirmed(failure: unknown): boolean {
+	return failureCode(failure) === UNCONFIRMED;
+}
+
+/** Whether a switch didn't fail, being under way or unconfirmed: its sentence
+ * says which, and it is never shown as failed or asked again (#2662). */
+export function isSwitchNotFailed(failure: unknown): boolean {
+	return isSwitchUnderWay(failure) || isSwitchUnconfirmed(failure);
+}
+
+function failureCode(failure: unknown): string | undefined {
 	return failure instanceof AccountSwitchFailure
-		? failure.code === UNDER_WAY
-		: WORDED.exec(textOf(failure))?.[1] === UNDER_WAY;
+		? failure.code
+		: WORDED.exec(textOf(failure))?.[1];
+}
+
+/** A switch kept because a login's account folder is missing or its
+ * account isn't added there, as the switcher shows it beside the accounts,
+ * which fix it: the same failure, its sentence ending at that fix rather
+ * than at trying again. Undefined for any other failure (#2662). */
+export function missingLoginFailure(failure: unknown): string | undefined {
+	return failureCode(failure) === LOGIN_MISSING
+		? `${LOGIN_MISSING}: ${unchanged(t("agents.accountSwitch.loginMissing"))}`
+		: undefined;
+}
+
+/** Whether a switch was kept because Dure is still bringing the session
+ * back: its sentence says so and what to do, whole, so a surface that adds
+ * its own "couldn't switch" says the outcome twice (#2662). */
+export function isSwitchRecovering(failure: unknown): boolean {
+	return failureCode(failure) === RECOVERING;
 }
 
 /** Whether the agent stopped for a switch that then was not finished. */
@@ -195,11 +246,14 @@ function reason(code: string, { details, account, holderOf }: RefusalFacts) {
 /** Words a switch the agent's state refused, when waiting won't help: the
  * agent reported nothing since it started, as Antigravity after a restart, so
  * nothing would tell when it is idle; its own account failed, so the stop the
- * switch needed kept it on that account (#2662); or another session has its
+ * switch needed kept it on that account (#2662); Dure is still bringing the
+ * session back, when the switch to `targetCredentialId` is named, so it can
+ * be chosen again once the session runs (#2662); or another session has its
  * conversation open, which only one session may write, so the switch kept it
  * running (#2880). Another refusal is returned as it is. */
 export function unqueuedSwitchFailure(
 	error: DureAgentRuntimeSourceActiveError,
+	targetCredentialId?: string | null,
 ): Error {
 	const reasonCode = error.requestError.details?.reasonCode;
 	if (reasonCode === "agent_state_unavailable") {
@@ -214,13 +268,23 @@ export function unqueuedSwitchFailure(
 			error.message,
 		);
 	}
+	if (
+		reasonCode === "managed_provider_recovery_pending" &&
+		targetCredentialId !== undefined
+	) {
+		return new AccountSwitchFailure(
+			RECOVERING,
+			t("agents.accountSwitch.recovering", {
+				account: accountName(targetCredentialId),
+			}),
+		);
+	}
 	const login = error.loginFailure;
-	return login
-		? new AccountSwitchFailure(
-				"account_switch_current_login_failed",
-				unchanged(login),
-			)
-		: error;
+	const code =
+		reasonCode === "managed_provider_credential_unavailable"
+			? LOGIN_MISSING
+			: LOGIN_FAILED;
+	return login ? new AccountSwitchFailure(code, unchanged(login)) : error;
 }
 
 /** Who has a conversation, by the name the app shows for it. */
@@ -248,21 +312,34 @@ export async function accountSwitchFailure(
 	error: unknown,
 	client: typeof createDureAgentRuntimeClient = createDureAgentRuntimeClient,
 ): Promise<unknown> {
-	// A switch the backend already admitted names the check of the new
-	// account's folder it waits on beside the code: it is under way and
-	// finishes by itself once that passes, so it neither changed nothing nor
-	// needs another try (#2662).
+	// A switch the backend still drives after its error neither changed
+	// nothing nor needs another try (#2662).
 	const pending =
 		error instanceof DureBackendRequestError &&
 		!(error instanceof DureAgentRuntimeChangeRefusal)
-			? pendingLoginWords(error.code, error.details?.pendingCheck)
+			? underWayWords(error)
 			: undefined;
 	if (pending && error instanceof DureBackendRequestError)
 		return new AccountSwitchFailure(
-			UNDER_WAY,
+			error instanceof DureAgentRuntimeChangeInProgress &&
+				error.stage !== undefined &&
+				error.stage !== "admitted"
+				? FINISHING
+				: UNDER_WAY,
 			t("agents.accountSwitch.underWay", {
 				account: accountName(targetCredentialId),
 				pending,
+			}),
+			error,
+		);
+	if (
+		error instanceof DureAgentRuntimeChangeInProgress &&
+		error.outcome === "unconfirmed"
+	)
+		return new AccountSwitchFailure(
+			UNCONFIRMED,
+			t("agents.accountSwitch.unconfirmed", {
+				account: accountName(targetCredentialId),
 			}),
 			error,
 		);

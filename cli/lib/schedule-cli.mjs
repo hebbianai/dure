@@ -3,7 +3,7 @@ import { commandGroupHelp, commandUsage, hasCommand, unknownCommand } from "./co
 import { SCHEDULE_COMMANDS } from "./schedule-commands-help.mjs";
 
 export const SCHEDULE_MESSAGE_OPTIONS = {
-  "--id": 1, "--name": 1, "--project": 1, "-p": 1, "--path": 1, "--provider": 1,
+  "--id": 1, "--name": 1, "--project": 1, "-p": 1, "--path": 1, "--provider": 1, "--agent": 1,
   "--cron": 1, "--timezone": 1, "--model": 1, "--effort": 1, "--no-worktree": 0,
   "--base-commit": 1, "--credential-reference": 1, "--credential-generation": 1,
   "--expected-revision": 1, "--disabled": 0, "--idempotency-key": 1, "--prompt": 1,
@@ -12,7 +12,53 @@ export const SCHEDULE_MESSAGE_OPTIONS = {
 
 const subcommandUsage = (name) => `Usage: ${commandUsage(SCHEDULE_COMMANDS, name)}`;
 
-export async function runScheduleCli(_sub, opts, { backendProfileQueryContext, backendProjectPathSelector, fail, removeAgent }) {
+/** Whether an option was given that describes the agent a schedule starts,
+ * apart from its model and effort: where it works, as which provider and
+ * account, and with which permissions. */
+const startsAgentOption = (opts) =>
+  opts.projectSpecified ||
+  opts.pathSpecified ||
+  opts.provider !== undefined ||
+  opts.worktreeSpecified ||
+  Boolean(opts.baseCommit || opts.branch || opts.setupCommand) ||
+  Boolean(opts.credentialReference || opts.credentialGeneration) ||
+  Boolean(opts.skipPermissions);
+
+/** The agent `selector` names on `backend`, as `{ agentId }`, selected as the
+ * other backend commands select one (run-agent-selection.mjs); `{ error }`
+ * when it names none or several, or the backend can't be asked or can't send
+ * to an agent, which is said before any agent is looked up. `retry` is the
+ * command that selects one exact agent. */
+async function agentToSendTo(selector, { backend, loadRegistry, retry }) {
+  const { backendCapabilityUnsupported, backendRequestFailure, isBackendRequestError } =
+    await import("./backend-request-failure.mjs");
+  if (backend.error || !backend.profile) return { error: backendRequestFailure(backend.error, backend.profile) };
+  const { SCHEDULE_AGENT_TARGET_CAPABILITY } = await import("./schedule-client.mjs");
+  const unsupported = backendCapabilityUnsupported(backend, SCHEDULE_AGENT_TARGET_CAPABILITY,
+    "send a schedule's prompt to an agent that exists");
+  if (unsupported) return { error: unsupported };
+  // Before the try: the CLI's refusal to read the Agent list ends the command.
+  const registry = loadRegistry();
+  try {
+    const { performBackendProfileRequest } = await import("./backend-transport.mjs");
+    const { resolveRunAgent } = await import("./run-agent-selection.mjs");
+    const resolved = await resolveRunAgent({ selector, registry, backend, retry,
+      requestBackend: performBackendProfileRequest });
+    return resolved.error ? { error: resolved.error } : { agentId: (resolved.run ?? resolved.agent).agentId };
+  } catch (error) {
+    if (!isBackendRequestError(error)) throw error;
+    return { error: backendRequestFailure(error, backend.profile) };
+  }
+}
+
+/** Why no agent was selected, in words, with each one the selector could mean. */
+async function agentRefusalText({ code, message, candidates }) {
+  if (!candidates) return message ?? code;
+  const { ambiguousSelectionText } = await import("./run-agent-selection.mjs");
+  return ambiguousSelectionText({ message, candidates }, "No schedule was saved.");
+}
+
+export async function runScheduleCli(_sub, opts, { backendProfileQueryContext, backendProjectPathSelector, fail, loadRegistry, removeAgent }) {
   const help = commandGroupHelp(SCHEDULE_COMMANDS, opts.rest.slice(0, opts.literalStart));
   if (help !== undefined) {
     process.stdout.write(`${help}\n`);
@@ -40,6 +86,8 @@ export async function runScheduleCli(_sub, opts, { backendProfileQueryContext, b
       ? explicitScheduleId ||
         `schedule-${randomUUID().replaceAll("-", "").slice(0, 12)}`
       : action === "inspect" ? undefined : explicitScheduleId;
+  // `--agent` sends the prompt to an agent that exists instead of starting one.
+  const sendsToAgent = action === "put" && Boolean(opts.agentSpecified);
   const positionalPrompt = action === "put" ? opts.rest.slice(1).join(" ") : "";
   const prompt = opts.prompt || positionalPrompt;
   const expectedRevision =
@@ -59,6 +107,8 @@ export async function runScheduleCli(_sub, opts, { backendProfileQueryContext, b
         (opts.projectSpecified && opts.pathSpecified) ||
         (opts.projectSpecified && !opts.project) ||
         (opts.pathSpecified && !opts.path))) ||
+    (sendsToAgent &&
+      (!opts.agent || startsAgentOption(opts) || opts.model !== undefined || opts.effort !== undefined)) ||
     (action === "list" && opts.rest.length !== 1) ||
     (action === "show" && (opts.rest.length !== 2 || !scheduleId)) ||
     (["delete", "run_once"].includes(action) &&
@@ -78,7 +128,16 @@ export async function runScheduleCli(_sub, opts, { backendProfileQueryContext, b
   const backend = await backendProfileQueryContext(opts);
   // A project as people type it (project-selector.mjs); the schedule names its whole ID.
   const project = action === "put" && opts.projectSpecified ? await wholeProjectId(opts.project, { backend }) : {};
-  const report = project.error ? errorReport(action, project.error.code, Date.now(), 0, project.error) : await collectScheduleCommand({
+  // The command again, for one exact agent among several the selector fits.
+  const retry = (agentId) => ["schedule", sub, "--agent", agentId, ...(opts.id ? ["--id", opts.id] : []),
+    ...(opts.name ? ["--name", opts.name] : []), "--cron", opts.cron,
+    ...(opts.timezone ? ["--timezone", opts.timezone] : []), ...(opts.disabled ? ["--disabled"] : []),
+    ...(opts.expectedRevision === undefined ? [] : ["--expected-revision", String(opts.expectedRevision)]),
+    ...(opts.backendSpecified ? ["--backend", backend.profile.id] : []), ...(opts.json ? ["--json"] : []), "--", prompt];
+  const agent = sendsToAgent ? await agentToSendTo(opts.agent, { backend, loadRegistry, retry }) : {};
+  if (agent.error && !opts.json) fail(await agentRefusalText(agent.error), 2);
+  const refusal = project.error ?? agent.error;
+  const report = refusal ? errorReport(action, refusal.code, Date.now(), 0, refusal) : await collectScheduleCommand({
     action,
     scheduleId,
     expectedRevision,
@@ -90,12 +149,13 @@ export async function runScheduleCli(_sub, opts, { backendProfileQueryContext, b
     enabled: action === "put" ? !opts.disabled : undefined,
     expression: action === "put" ? opts.cron : undefined,
     timezone: action === "put" ? opts.timezone || "UTC" : undefined,
+    agentId: agent.agentId,
     projectId: project.projectId,
     projectPath:
-      action === "put" && !opts.projectSpecified
+      action === "put" && !sendsToAgent && !opts.projectSpecified
         ? backendProjectPathSelector(opts, backend, true)
         : undefined,
-    providerId: action === "put" ? opts.provider || "claude" : undefined,
+    providerId: action === "put" && !sendsToAgent ? opts.provider || "claude" : undefined,
     model: action === "put" ? opts.model : undefined,
     effort: action === "put" ? opts.effort : undefined,
     prompt: action === "put" ? prompt : undefined,
@@ -129,15 +189,7 @@ async function runScheduleSet(opts, { backendProfileQueryContext, fail }) {
     ...(opts.model === undefined ? {} : { model: opts.model }),
     ...(opts.effort === undefined ? {} : { effort: opts.effort }),
   };
-  const fixedFieldOption =
-    opts.id !== undefined ||
-    opts.projectSpecified ||
-    opts.pathSpecified ||
-    opts.provider !== undefined ||
-    opts.worktreeSpecified ||
-    Boolean(opts.baseCommit || opts.branch || opts.setupCommand) ||
-    Boolean(opts.credentialReference || opts.credentialGeneration) ||
-    Boolean(opts.skipPermissions);
+  const fixedFieldOption = opts.id !== undefined || Boolean(opts.agentSpecified) || startsAgentOption(opts);
   if (
     opts.rest.length !== 2 ||
     !scheduleId ||

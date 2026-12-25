@@ -7,13 +7,14 @@ import {
 	createAgentChatDraftStoreSlice,
 } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import { recoverAgentChatDraftMove } from "@/lib/agents/chat/agentChatDraftMoveRecovery";
+import { DURABLE_APP_STORE_NAME } from "@/lib/persistence/durableAppStoreName";
 import { movePanelsToDesktop } from "@/lib/workspace/dock";
 import {
 	movingPanels,
 	registerDockview,
 	unregisterDockview,
 } from "@/lib/workspace/dock/dockRegistry";
-import type { useStore } from "@/store";
+import { durableAppStorage, type useStore } from "@/store";
 import { managedAgentFixture } from "@/test/agentFixtures";
 import { subscribeAgentSessionWindowCommands } from "./agentSessionWindowCommand";
 import { executeAgentSessionWindowCommand } from "./agentSessionWindowCommandRuntime";
@@ -34,6 +35,8 @@ const context = vi.hoisted(() => ({
 	drop: "",
 	afterStage: null as null | (() => void),
 	afterRecovery: null as null | (() => void),
+	/** Reads of the store that still miss what the source saved. */
+	staleReads: 0,
 	open: vi.fn(),
 }));
 vi.mock("@/store", async (original) => {
@@ -134,6 +137,13 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 vi.mock("@/lib/persistence/currentDurableProjectionRecovery", () => ({
 	recoverCurrentDurableStoreProjection: async () => {
+		if (context.staleReads > 0) {
+			// This window read the store before the source's save showed there,
+			// so its Space is still without the pane.
+			context.staleReads -= 1;
+			context.destinationApi.clear();
+			return true;
+		}
 		const source = context.source.getState();
 		context.destination.setState({
 			layouts: source.layouts,
@@ -184,6 +194,7 @@ beforeEach(() => {
 	context.drop = "";
 	context.afterStage = null;
 	context.afterRecovery = null;
+	context.staleReads = 0;
 	movingPanels.clear();
 	context.closed.mockReset().mockResolvedValue(undefined);
 	context.source.setState({
@@ -452,6 +463,122 @@ it("keeps staged bytes inert if the destination pane was retargeted, then recove
 			new Set(context.commands.map((command) => command.transfer.id)),
 		).toEqual(new Set([transfer.id]));
 	} finally {
+		log.mockRestore();
+	}
+});
+
+/** What a look at the saved layouts answers when the stored value is `saved`. */
+const lookAt =
+	(saved: () => unknown) =>
+	(_name: string, reader: (current: never) => unknown) =>
+		Promise.resolve(reader(saved() as never));
+const savedNow = () =>
+	JSON.parse(localStorage.getItem(DURABLE_APP_STORE_NAME) ?? "null") as {
+		state: { layouts: Record<string, unknown> };
+	};
+
+it("waits for the layout the source saved when the new window's read of the store misses it", async () => {
+	const api = source();
+	const layoutBefore = context.source.getState().layouts.source;
+	// The new window took its turn at the store before the source's save
+	// showed there: its first look still sees the layouts from before the move,
+	// its second the pane in both Spaces, its third the save.
+	context.staleReads = 1;
+	const looks = vi
+		.spyOn(durableAppStorage, "query")
+		.mockImplementationOnce(
+			lookAt(() => ({ state: { layouts: { source: layoutBefore } } })),
+		)
+		.mockImplementationOnce(
+			lookAt(() => {
+				const saved = savedNow();
+				return {
+					state: { layouts: { ...saved.state.layouts, source: layoutBefore } },
+				};
+			}),
+		);
+	const before = context.source.getState().chatDrafts[identity.agentId];
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	try {
+		expect(await popOutPanels("source", [panelId])).toBe(context.destinationId);
+		expect(log).not.toHaveBeenCalled();
+		expect(looks).toHaveBeenCalledTimes(3);
+	} finally {
+		log.mockRestore();
+		looks.mockRestore();
+	}
+	expect(context.destination.getState().chatDrafts[identity.agentId]).toEqual(
+		before,
+	);
+	expect(
+		context.source.getState().chatDrafts[identity.agentId],
+	).toBeUndefined();
+	expect(api.getPanel(panelId)).toBeUndefined();
+	expect(context.destinationApi.getPanel(panelId)).toBeDefined();
+	expect(context.commands.map((command) => command.step)).toEqual([
+		"stage",
+		"commit",
+	]);
+});
+
+it("refuses a commit whose saved layout never shows, and the same transfer can still be finished", async () => {
+	source();
+	const layoutBefore = context.source.getState().layouts.source;
+	context.staleReads = Number.POSITIVE_INFINITY;
+	const looks = vi
+		.spyOn(durableAppStorage, "query")
+		.mockImplementation(
+			lookAt(() => ({ state: { layouts: { source: layoutBefore } } })),
+		);
+	const before = context.source.getState().chatDrafts[identity.agentId];
+	vi.useFakeTimers();
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	let settled = false;
+	const pending = popOutPanels("source", [panelId]).finally(() => {
+		settled = true;
+	});
+	try {
+		await vi.waitFor(() => expect(looks).toHaveBeenCalled());
+		await vi.advanceTimersByTimeAsync(9_000);
+		expect(settled).toBe(false);
+		await vi.advanceTimersByTimeAsync(1_100);
+		expect(await pending).toBeNull();
+		expect(String(log.mock.calls[0]?.[1])).toContain("recipient changed");
+		expect(context.source.getState().chatDrafts[identity.agentId]).toBe(before);
+		expect(context.destination.getState().chatDrafts).toEqual({});
+		const { transfer } =
+			context.source.getState().chatDraftMoves[identity.agentId];
+		context.staleReads = 0;
+		looks.mockRestore();
+		const receipt = await recoverAgentChatDraftMove({
+			transfer,
+			intent: "finish",
+		});
+		expect(receipt.status).toBe("committed");
+		expect(context.destination.getState().chatDrafts[identity.agentId]).toEqual(
+			before,
+		);
+	} finally {
+		await vi.advanceTimersByTimeAsync(240_001);
+		await pending;
+		looks.mockRestore();
+		log.mockRestore();
+	}
+});
+
+it("refuses at once when the saved layouts hold the moved pane in neither Space", async () => {
+	source();
+	context.staleReads = Number.POSITIVE_INFINITY;
+	const looks = vi
+		.spyOn(durableAppStorage, "query")
+		.mockImplementation(lookAt(() => ({ state: { layouts: {} } })));
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	try {
+		expect(await popOutPanels("source", [panelId])).toBeNull();
+		expect(looks).toHaveBeenCalledOnce();
+		expect(String(log.mock.calls[0]?.[1])).toContain("recipient changed");
+	} finally {
+		looks.mockRestore();
 		log.mockRestore();
 	}
 });

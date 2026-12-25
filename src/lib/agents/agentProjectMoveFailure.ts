@@ -1,4 +1,4 @@
-import { ownLoginCause, pendingLoginWords } from "@/lib/agents/ownLoginCause";
+import { ownLoginCause, underWayWords } from "@/lib/agents/ownLoginCause";
 import { t } from "@/lib/i18n";
 import { isSourceBusyRefusal } from "../../../cli/lib/contracts/agent-busy-reasons.mjs";
 import {
@@ -15,6 +15,7 @@ const CANNOT_MOVE: Record<AgentProjectMoveRefusal, string> = {
 	history_unavailable: "agents.projectMove.historyUnavailable",
 	kind_unsupported: "agents.projectMove.kindUnsupported",
 	version_unsupported: "agents.projectMove.versionRequired",
+	version_unchecked: "agents.projectMove.versionUnchecked",
 	source_changing: "agents.projectMove.sourceChanging",
 };
 /** Trying again needs a fresh look at the source or the project list. Only
@@ -33,6 +34,9 @@ export interface AgentProjectMoveFailure {
 	/** The message says the move is under way and finishes by itself, which
 	 * a reviewed plan's "unconfirmed" sentence would contradict. */
 	readonly underWay?: true;
+	/** No other destination or retry changes it: a limit of the Agent as it
+	 * is, not something that went wrong (#3893). */
+	readonly limit?: true;
 }
 
 /** A move step's error, from the backend or across the window bridge, by
@@ -53,6 +57,7 @@ export function agentProjectMoveFailure(
 			? (cause as {
 					code?: unknown;
 					submitted?: unknown;
+					outcome?: unknown;
 					details?: {
 						reasonCode?: unknown;
 						reasonCheck?: unknown;
@@ -73,18 +78,24 @@ export function agentProjectMoveFailure(
 		return {
 			message: t(CANNOT_MOVE[cannot]),
 			startOver: startOver || (step === "prepare" && FRESH_LOOK.has(cannot)),
+			...(cannot === "version_unsupported" && { limit: true as const }),
 		};
-	// The backend names the check a move it already admitted waits on: the
-	// move is under way and finishes by itself, so its plan stays.
+	// A move the backend already admitted and still drives says what it
+	// waits on, and its plan stays: it isn't applied again.
 	const pending =
 		step === "plan" && fields.submitted !== false
-			? pendingLoginWords(code, fields.details?.pendingCheck)
+			? underWayWords({ ...fields, code })
 			: undefined;
 	if (pending && project)
 		return {
 			message: t("agents.projectMove.underWay", { project, pending }),
 			startOver: false,
 			underWay: true,
+		};
+	if (step === "plan" && fields.outcome === "unconfirmed" && project)
+		return {
+			message: t("agents.projectMove.unconfirmed", { project }),
+			startOver: false,
 		};
 	if (isSourceBusyRefusal(code, reasonCode)) {
 		return { message: t("agents.projectMove.sourceBusy"), startOver };

@@ -2,19 +2,24 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useAgentsActivityAt } from "@/components/agents/useAgentActivityAt";
 import { useAgentRelations } from "@/components/agents/useAgentRelations";
-import { useAgentRowTitles } from "@/components/agents/useAgentRowFacts";
+import {
+	useAgentRowTitles,
+	useAgentsOnServers,
+} from "@/components/agents/useAgentRowFacts";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
 import { pendingQuestion } from "@/lib/agents/questionRequest";
+import { unmanagedServerAgents } from "@/lib/agents/relations/agentManagerOptions";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import {
 	readWorkClaims,
 	workClaimUnsupported,
 	type WorkClaimRecordV1,
 } from "@/lib/ipc/dureWorkClaims";
+import { projectIndexFor } from "@/lib/spaces/projectIndex";
 import { useDirectConversations } from "@/lib/team/direct/appDirectConversations";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import { waitsForPerson } from "@/lib/team/recentConversations";
@@ -41,6 +46,29 @@ function directAgentId(direct: DirectConversation): string | undefined {
 		?.agentId;
 }
 
+/** The servers' agents a Team tab that lists nobody offers to put under
+ * `leadAgentId`, in start order (`unmanagedServerAgents`). */
+export function useTeamUnmanagedServerAgents(
+	leadAgentId: string,
+): readonly string[] {
+	const agents = useStore((state) => state.agents);
+	const projects = useStore((state) => state.projects);
+	const relations = useAgentRelations();
+	const displayStates = useAgentAttention((state) => state.displayStates);
+	return useMemo(
+		() =>
+			unmanagedServerAgents(
+				leadAgentId,
+				agents,
+				relations,
+				displayStates,
+				agentManagerBackendProfileId,
+				projectIndexFor(projects).repositoryId,
+			).map((agent) => agent.id),
+		[leadAgentId, agents, projects, relations, displayStates],
+	);
+}
+
 /** Reads the lead agent's direct managed agents, their backend work claims
  * (`work_claim.list`), and cached desktop `gh` issue/PR metadata, returning
  * the Team tab's grouped job rows. */
@@ -48,6 +76,7 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 	const relations = useAgentRelations();
 	const managedIds = relations.managedBy(leadAgentId);
 	const titles = useAgentRowTitles(managedIds);
+	const places = useAgentsOnServers(managedIds);
 	const needsPerson = useNeedsPerson();
 	const displayStates = useAgentAttention((state) => state.displayStates);
 	const direct = useDirectConversations();
@@ -128,9 +157,12 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 			if (!directByAgent.has(key)) directByAgent.set(key, row);
 		}
 		const titleById = new Map<string, string>();
+		const placeById = new Map<string, string>();
 		for (let i = 0; i < managedIds.length; i += 1) {
 			const title = titles[i];
 			if (title) titleById.set(managedIds[i], title);
+			const place = places[i];
+			if (place) placeById.set(managedIds[i], place);
 		}
 
 		return managedAgents.map((agent): TeamAgentFact => {
@@ -154,6 +186,7 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 				agent.worktreePath && projectPaths.has(agent.projectId)
 					? agent.worktreePath
 					: projectPaths.get(agent.projectId);
+			const runsOn = placeById.get(agent.id);
 			return {
 				id: agent.id,
 				profile,
@@ -167,12 +200,14 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 				waits,
 				...(waitingWords ? { waitingWords } : {}),
 				...(atMs === undefined ? {} : { atMs }),
+				...(runsOn ? { runsOn } : {}),
 			};
 		});
 	}, [
 		managedAgents,
 		managedIds,
 		titles,
+		places,
 		direct.rows,
 		runtimeBySession,
 		needsPerson,

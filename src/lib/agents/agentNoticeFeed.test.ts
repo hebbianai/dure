@@ -517,6 +517,21 @@ describe("showBackendNotice", () => {
 		]);
 	});
 
+	it("relays the group count from the feed, never from the sentence", async () => {
+		withAgents([{ id: "agent-there", sessionId: "session-there", server: SERVER }]);
+		const remote = dependencies("build box");
+		const message = {
+			...notice({ agentId: "agent-there", key: "claimed-key", name: "Builder" }),
+			text: "2 agents stopped. Studio is at its usage limit.",
+		};
+		const group = { count: 2, window: "usage", account: "Studio" } as const;
+		await showBackendNotice(SERVER, message, remote);
+		await showBackendNotice(SERVER, { ...message, limit: { ...group, count: 1 } }, remote);
+		await showBackendNotice(SERVER, { ...message, limit: group }, remote);
+		expect(remote.relay.mock.calls.map(([request]) => request.limitCount)).toEqual([undefined, undefined, 2]);
+		expect(remote.relay.mock.calls[2][0]).toMatchObject({ text: message.text, key: "hmux-session-there" });
+	});
+
 	it("hands the phones only what they would take", async () => {
 		withAgents([
 			{ id: "agent-there", sessionId: "session-there", server: SERVER },
