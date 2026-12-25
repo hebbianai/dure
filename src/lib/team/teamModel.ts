@@ -387,6 +387,11 @@ export interface TeamAnswers {
 	value?: TeamAnswerValue;
 }
 
+/** Only a hint to inspect the private card. The holder decides whether it exists. */
+export function isSentSecret(message: TeamMessage): boolean {
+	return !message.answers && !message.ask && /^offer-[0-9a-f]{32}$/.test(message.clientId);
+}
+
 export interface TeamMessage {
 	id: string;
 	conversation: ConversationId;

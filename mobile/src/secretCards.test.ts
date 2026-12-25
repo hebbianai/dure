@@ -201,6 +201,20 @@ describe("the phone's native entry", () => {
 		expect(host.textContent).not.toContain(t("team.secret.takeBack"));
 	});
 
+	it("inspects a send-first row when the conversation opens without a receipt", async () => {
+		await open();
+		invokeNative.mockResolvedValue({ result: "held", label: "Example", source: { kind: "phone", name: "Pocket" } });
+		const message = {
+			id: "m-8", conversation: row.conversation, seq: 8, author: "me", body: "Example", createdAtMs: 8,
+			clientId: `offer-${"a".repeat(32)}`,
+		};
+		query.mockResolvedValue({ result: { answer: { answer: "messages", with: { more: false, messages: [message] } } } });
+		view?.told();
+		await settle();
+		expect(host.textContent).toContain("Pocket");
+		expect(host.textContent).toContain(t("team.secret.takeBack"));
+	});
+
 	it("shows a person-authored held card without claiming that only one command can use it", async () => {
 		await open();
 		invokeNative.mockResolvedValue({ result: "held", label: "Example", source: { kind: "computer" } });

@@ -169,7 +169,7 @@ impl Recipient {
             .await?;
         #[cfg(test)]
         {
-            let pause = held.test().pause_install.clone();
+            let pause = held.test().pause_install.take();
             if let Some(pause) = pause {
                 pause.wait().await;
                 pause.wait().await;

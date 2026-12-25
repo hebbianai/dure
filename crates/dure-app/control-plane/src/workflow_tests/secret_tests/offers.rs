@@ -1,6 +1,6 @@
 use super::*;
 
-async fn send(
+pub(super) async fn send(
     state: &ServiceState,
     id: &str,
     body: Value,
@@ -20,7 +20,7 @@ async fn send(
     .await
 }
 
-async fn direct(state: &ServiceState, agent: &str) -> Value {
+pub(super) async fn direct(state: &ServiceState, agent: &str) -> Value {
     let opened = personal(
         state,
         "team.personal_open",

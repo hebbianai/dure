@@ -126,6 +126,19 @@ impl BackendChats {
         execution_result(operation, started.elapsed(), outcome)
     }
 
+    /// A borrowed permission stays on the phone's serving thread. Timeout
+    /// drops the work and any pending reservation before returning.
+    pub(super) fn admitted<T>(
+        &self,
+        operation: &str,
+        within: Duration,
+        work: impl AsyncFnOnce(&ServiceState) -> T,
+    ) -> Option<T> {
+        let backend = self.backend.upgrade()?;
+        let _permit = backend.admit_request(operation, &self.slots).ok()?;
+        self.wait(within, work(&backend))
+    }
+
     /// Changes told by `follow`, which runs until it ends or nobody listens.
     pub(super) fn told<F>(&self, follow: impl FnOnce(ChangeTeller) -> F) -> ChatChanges
     where
