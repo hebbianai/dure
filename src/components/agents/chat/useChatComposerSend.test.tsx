@@ -583,10 +583,6 @@ describe("useChatComposerSend refusals", () => {
 			(session) => ({ session: { ...session, phase: "connecting" } }),
 		],
 		[
-			"its provider exited",
-			(session) => ({ session: { ...exitedSession(), send: session.send } }),
-		],
-		[
 			"the draft was changed",
 			() => {
 				writeDraft("look at that", [PICTURE]);

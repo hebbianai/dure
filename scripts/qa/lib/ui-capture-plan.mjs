@@ -59,6 +59,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 900, height: 1000 },
     about: "Settings → Backends with SSH Hosts; ?scene= opens Set up or Add Host",
   },
+  "chat-ended": {
+    page: "scripts/qa/chat-ended.fixture.html",
+    viewport: { width: 900, height: 460 },
+    scenes: ["ended", "starting", "refused", "refused-narrow", "waits"],
+    about: "A Chat that ended with a message written: before Send, starting for the message, refused by the backend, and with a queued message that waits on a Resume",
+  },
   "chat-next-turn-settings": {
     page: "scripts/qa/chat-next-turn-settings.fixture.html",
     viewport: { width: 900, height: 560 },

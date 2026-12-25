@@ -4123,7 +4123,6 @@ describe("input whose backend decides where it goes (deliver_input)", () => {
 							kind: "queued",
 							intent: request,
 							state: "queued",
-							timelineCursor: { epoch: "timeline-1", sequence: 9 },
 						}
 					: null,
 			);
