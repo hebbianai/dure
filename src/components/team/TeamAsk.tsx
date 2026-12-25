@@ -1,7 +1,7 @@
 import { Check } from "lucide-react";
 import { type ReactNode, useEffect, useId, useReducer, useState } from "react";
 import { useNowTick } from "@/components/spaces/useNowTick";
-import { SecretLifetime, untilTime } from "@/components/team/SecretLifetime";
+import { SecretLifetime, SecretTime } from "@/components/team/SecretLifetime";
 import { SecretForm } from "@/components/team/SecretForm";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamKeepDecided } from "@/components/team/TeamDecisions";
@@ -190,19 +190,6 @@ const SECRET_NOTE = {
 	given: "team.secret.given",
 	gone: "team.secret.gone",
 } as const;
-
-function ReleasedAt({ atMs, nowMs }: { atMs: number; nowMs: number }) {
-	const [before, after] = tAround("team.secret.releasedAt", "time");
-	return (
-		<>
-			{before}
-			<time className="tabular-nums" dateTime={new Date(atMs).toISOString()}>
-				{momentLabel(atMs, nowMs)}
-			</time>
-			{after}
-		</>
-	);
-}
 
 /** Where a value can't be given from here: in Work on the computer the
  * agent's backend runs on, named whole as the person calls it where this
@@ -418,10 +405,11 @@ export function SecretCard({
 			)}
 			{view.view === "held" && (
 				<div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-					<p className="m-0 text-muted-foreground">{stale ? t("team.secret.statusUnknown") : t(
-						sent?.history ? "team.secret.waitingUntil" : sent ? "team.secret.waitingOnce" : "team.secret.held",
-						{ time: held && held !== "none" && held.timed ? untilTime(view.untilMs) : clockTime(view.untilMs) },
-					)}</p>
+					<p className="m-0 text-muted-foreground">{stale ? t("team.secret.statusUnknown") : <SecretTime
+						words={sent?.history ? "team.secret.waitingUntil" : sent ? "team.secret.waitingOnce" : "team.secret.held"}
+						atMs={view.untilMs}
+						text={held && held !== "none" && held.timed ? undefined : clockTime(view.untilMs)}
+					/>}</p>
 					<Button
 						type="button"
 						size="xs"
@@ -442,14 +430,14 @@ export function SecretCard({
 			)}
 			{note && (
 				<p className="m-0 text-muted-foreground">
-					{view.view === "released" && view.atMs !== undefined ? <ReleasedAt atMs={view.atMs} nowMs={nowMs} /> : t(note)}
+					{view.view === "released" && view.atMs !== undefined ? <SecretTime words="team.secret.releasedAt" atMs={view.atMs} text={momentLabel(view.atMs, nowMs)} /> : t(note)}
 				</p>
 			)}
 			{sent?.history && sent.history.uses.length > 0 && (
 				<ol className="m-0 flex max-h-56 flex-col gap-2 overflow-y-auto p-0">
 					{sent.history.uses.map(({ atMs, command }, index) => (
 						<li key={index}>
-							<time className="tabular-nums" dateTime={new Date(atMs).toISOString()}>{untilTime(atMs)}</time>
+							<SecretTime atMs={atMs} />
 							<WithCode words="team.secret.askedBy" slot="command" code={command} />
 						</li>
 					))}

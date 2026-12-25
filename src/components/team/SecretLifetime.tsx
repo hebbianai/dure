@@ -3,12 +3,24 @@ import { useNowTick } from "@/components/spaces/useNowTick";
 import { DialogDescription } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Segmented } from "@/components/ui/segmented";
-import { t } from "@/lib/i18n";
+import { t, tAround } from "@/lib/i18n";
 import { answerTimes } from "@/lib/team/askCard";
 import { formatMoment } from "@/lib/ui/moment";
 
 export function untilTime(ms: number) {
 	return formatMoment("secretUntil", { dateStyle: "medium", timeStyle: "short" }, ms);
+}
+
+export function SecretTime({ atMs, words, agent, text }: {
+	atMs: number;
+	words?: string;
+	agent?: string;
+	text?: string;
+}) {
+	const [before, after] = words ? tAround(words, "time", agent ? { agent } : undefined) : [];
+	return <>{before}<time className="tabular-nums whitespace-nowrap" dateTime={new Date(atMs).toISOString()}>
+		{text ?? untilTime(atMs)}
+	</time>{after}</>;
 }
 
 export function SecretLifetime({ clock, agent, scope, children }: {
@@ -40,7 +52,7 @@ export function SecretLifetime({ clock, agent, scope, children }: {
 			<Input type="datetime-local" aria-label={t("team.secret.until")} min={min} max={max}
 				value={choice.local} onChange={(event) => choose({ local: event.target.value, at: backendTime(Date.now()) })} />
 			<p className="m-0 break-words" role="status">{deadline === undefined ? t("team.secret.invalidTime")
-				: t(offer ? "team.secret.untilAny" : "team.secret.untilFor", { agent, time: untilTime(deadline) })}</p>
+				: <SecretTime words={offer ? "team.secret.untilAny" : "team.secret.untilFor"} agent={agent} atMs={deadline} />}</p>
 		</>}
 		{children(choice === undefined || deadline !== undefined, deadline)}
 	</>;

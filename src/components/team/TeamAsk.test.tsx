@@ -506,7 +506,9 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		showsSecret(message(3, viewer), [], () => [], undefined, "once", {
 			sent: async () => ({ label: "publish", held: { ...held(taken ? "taken_back" : "held", until), timed: true }, history }),
 		});
-		await screen.findByText(t("team.secret.waitingUntil", { time: untilTime(until) }));
+		const words = t("team.secret.waitingUntil", { time: untilTime(until) });
+		const note = await screen.findByText((_, node) => node?.tagName === "P" && node.textContent === words);
+		expect(note.querySelector("time")?.classList.contains("whitespace-nowrap")).toBe(true);
 		expect(screen.getAllByRole("listitem")).toHaveLength(32);
 		expect(screen.getByText(t("team.secret.earlierUses", { count: 2 }))).toBeTruthy();
 		taken = true;

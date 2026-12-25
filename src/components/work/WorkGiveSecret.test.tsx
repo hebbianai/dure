@@ -88,7 +88,9 @@ describe("giving a value before the agent asks", () => {
 		expect(submit.disabled).toBe(true);
 		fireEvent.change(picker, { target: { value: "2026-01-02T11:10" } });
 		const at = new Date(2026, 0, 2, 11, 10).getTime();
-		expect(screen.getByText(t("team.secret.untilAny", { agent: "Mint", time: untilTime(at) }))).toBeTruthy();
+		const words = t("team.secret.untilAny", { agent: "Mint", time: untilTime(at) });
+		const note = screen.getByText((_, node) => node?.tagName === "P" && node.textContent === words);
+		expect(note.querySelector("time")?.classList.contains("whitespace-nowrap")).toBe(true);
 		expect(submit.textContent).toContain(t("team.secret.giveUntilThen"));
 		fireEvent.click(submit);
 		await waitFor(() => expect(give.mock.calls[0]?.[2]).toBe(at));
