@@ -19,6 +19,7 @@ import {
 	isSwitchNotFailed,
 	isSwitchReplaceable,
 	isSwitchUnderWay,
+	missingLoginFailure,
 } from "@/lib/agents/accountSwitchFailure";
 import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
@@ -207,8 +208,10 @@ export function useAgentAccountSwitch({
 	// user must resolve are different states.
 	const reportAccountFailure = (error: unknown) => {
 		// A switch that didn't fail keeps its code, which the switcher reads as
-		// a waiting or unconfirmed switch rather than a failed one (#2662).
-		if (isSwitchNotFailed(error)) {
+		// a waiting or unconfirmed switch rather than a failed one, and so does
+		// one kept for a login whose folder is missing, which it offers the
+		// accounts for (#2662).
+		if (isSwitchNotFailed(error) || missingLoginFailure(error)) {
 			setAccountFailure(error instanceof Error ? error.message : String(error));
 			return;
 		}
