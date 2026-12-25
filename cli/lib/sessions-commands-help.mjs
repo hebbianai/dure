@@ -96,8 +96,10 @@ input_required. Dure asks the person itself while its app is open there, so this
 only where it couldn't. They answer in the agent's pane in the app. The brief goes in
 after that, so don't send it again.
 ACTIVITY shows code_mode_question, and runtime.agentRuntimeState.startupGate says
-code_mode, when Claude asks once per account whether to turn on Code Mode, after a
-start, a move or a resume. Only a person answers it, in the agent's terminal.
+code_mode, when Claude asks a new agent whether to turn on Code Mode, at each start
+until the account says yes. Only a person answers it, in the agent's terminal. An
+agent that goes on after a move, a resume or an update is not asked: where the
+account has not said yes, it goes on without Code Mode.
 runtime.agentRuntimeState.inputReason says why the Host itself reports
 input_required when the provider did not ask: terminal_dialog, first_run_prompt or
 held_prompts.`,

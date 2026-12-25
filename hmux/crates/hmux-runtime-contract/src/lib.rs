@@ -31,9 +31,7 @@ pub use provider_exit_diagnostic::HMUX_PROVIDER_EXIT_DIAGNOSTIC_FILE_ENV;
 #[cfg(unix)]
 pub use provider_exit_diagnostic::leave_provider_exit_diagnostic;
 
-pub use client_session_environment::{
-    is_launching_client_session_env_key, launching_client_session_env_keys,
-};
+pub use client_session_environment::launching_client_session_env_keys;
 
 pub use standalone_create_operation::{
     AdmittedStandaloneCreateOperation, STANDALONE_CREATE_OPERATION_CAPABILITY,
@@ -1918,9 +1916,9 @@ pub struct ManagedCreateRequest {
     /// The launch's first-run prompts: launch features its provider asks
     /// about once before it turns them on. The Host reads the provider's own
     /// answer where the provider runs and raises `first_run_prompt` while the
-    /// provider is silent behind one. Advisory: it changes no launch, so it
-    /// is no create identity and no Host is required to know it; runtimes
-    /// that predate it ignore it.
+    /// provider is silent behind one. Advisory: naming one changes no launch,
+    /// so it is no create identity and no Host is required to know it;
+    /// runtimes that predate it ignore it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     first_run_prompts: Vec<String>,
 }
