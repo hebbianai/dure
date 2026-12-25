@@ -1462,11 +1462,18 @@ describe("a restart the person asks of one agent", () => {
 
 	it("can't be taken back once it is under way, and never takes an update back", async () => {
 		const backend = fakeBackend({ b: [WORKING] });
+		let answer!: (state: AgentUpdateRowState) => void;
+		backend.deps.update.mockImplementationOnce(
+			() => new Promise((resolve) => (answer = resolve)),
+		);
 		addAgentUpdate(restart("a"), backend.deps);
+		await settled();
 		expect(states()).toEqual({ a: "updating" });
 		cancelAgentRestart("a");
 		expect(states()).toEqual({ a: "updating" });
+		answer({ kind: "updated" });
 		await settled();
+		expect(states()).toEqual({});
 
 		addAgentUpdate(candidate("b"), backend.deps);
 		await settled();
