@@ -57,6 +57,19 @@ export function knownBackendLogins(profileId: string, provider: Provider) {
 	return useEntries.getState()[entryKey({ profileId, provider })]?.registry;
 }
 
+/** The same last read for a surface that follows it and starts none: a
+ * list row, a hover card. Nothing without a profile and provider. */
+export function useKnownBackendLogins(
+	profileId: string | undefined,
+	provider: Provider | undefined,
+): BackendLoginRegistry | undefined {
+	return useEntries((entries) =>
+		profileId && provider
+			? entries[entryKey({ profileId, provider })]?.registry
+			: undefined,
+	);
+}
+
 const EMPTY: Entry = { loading: false, failed: false, observing: false };
 
 function patch(key: string, next: Partial<Entry>) {

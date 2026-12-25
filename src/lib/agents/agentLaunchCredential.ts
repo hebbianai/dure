@@ -59,6 +59,22 @@ export function agentCredentialReferenceId(
 	);
 }
 
+/** The queued account switch an Agent's account control draws, if any. A
+ * launch-settings change that keeps the current account is not an account
+ * switch. */
+export function pendingAccountSwitch(
+	agent: Pick<Agent, "runtimeBinding" | "pendingCredentialSwitch">,
+) {
+	const pending = agent.pendingCredentialSwitch;
+	if (agent.runtimeBinding?.runtime !== "hmux_managed_v1" || !pending) {
+		return undefined;
+	}
+	return !pending.targetLaunchSelection ||
+		pending.targetCredentialId !== pending.sourceCredentialId
+		? pending
+		: undefined;
+}
+
 /**
  * Resolve the initial account once, before worktree or provider side effects.
  *

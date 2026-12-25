@@ -5,10 +5,12 @@ import {
 	agentAccountName,
 	agentCredentialReferenceId,
 	initialAgentLaunchAccountId,
+	pendingAccountSwitch,
 	resolveAgentLaunchCredential,
 } from "@/lib/agents/agentLaunchCredential";
 import { useStore } from "@/store";
-import type { AccountProfile, Project } from "@/types";
+import { managedBindingFixture } from "@/test/agentFixtures";
+import type { AccountProfile, Agent, Project } from "@/types";
 
 const project: Project = {
 	id: "project-local",
@@ -94,6 +96,30 @@ describe("agentAccountName", () => {
 		expect(
 			agentAccountName({ executionProfile: { kind: "provider_default" } }, accounts),
 		).toBeUndefined();
+	});
+});
+
+describe("pendingAccountSwitch", () => {
+	const queued = (patch: object, runtimeBinding: Agent["runtimeBinding"] = managedBindingFixture()) =>
+		pendingAccountSwitch({
+			runtimeBinding,
+			pendingCredentialSwitch: {
+				targetCredentialId: "acc-spare",
+				sourceCredentialId: "acc-work",
+				...patch,
+			} as Agent["pendingCredentialSwitch"],
+		});
+
+	it("is the queued switch of a managed agent, also one that brings launch settings", () => {
+		expect(queued({})?.targetCredentialId).toBe("acc-spare");
+		expect(queued({ targetLaunchSelection: {} })?.targetCredentialId).toBe("acc-spare");
+		expect(queued({ targetCredentialId: null })?.targetCredentialId).toBeNull();
+	});
+
+	it("is none for a launch-settings change that keeps the account, or off a managed session", () => {
+		expect(queued({ targetCredentialId: "acc-work", targetLaunchSelection: {} })).toBeUndefined();
+		expect(queued({}, undefined)).toBeUndefined();
+		expect(pendingAccountSwitch({ runtimeBinding: managedBindingFixture() })).toBeUndefined();
 	});
 });
 

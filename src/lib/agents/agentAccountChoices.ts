@@ -8,6 +8,8 @@ import {
 	type AccountChoice,
 	type AccountChoices,
 	accountChoices,
+	accountUsingDirectory,
+	registeredLoginChoice,
 } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
 import type { BackendLoginRegistry } from "@/lib/agents/backendLoginRegistry";
@@ -60,6 +62,33 @@ export function accountChoiceName(choice: AccountChoice): {
 export function accountChoiceLabel(choice: AccountChoice): string {
 	const { name, id } = accountChoiceName(choice);
 	return id ? `${name} · ${id}` : name;
+}
+
+/**
+ * The label of the login `referenceId` names for `provider`, as the
+ * account control names it, from what this window already holds: the last
+ * read of the remote backend the login is on (`registry`), or this
+ * computer's `accounts` without one. An account is found by its own ID or
+ * by the folder the ID names, since a login registered from the CLI goes by
+ * its folder's name. A login neither lists reads as a registered login
+ * nobody named (`registeredLoginChoice`). Never the bare ID (#3901).
+ */
+export function loginLabel(
+	provider: Provider,
+	referenceId: string,
+	accounts: readonly AccountProfile[],
+	registry?: BackendLoginRegistry,
+): string {
+	const pool = registry && registryLoginChoices(provider, registry);
+	const choice: AccountChoice | undefined = pool
+		? pool.choices.find((each) => each.id === pool.choiceOf(referenceId))
+		: (accounts.find(
+				(account) =>
+					account.provider === provider && account.id === referenceId,
+			) ?? accountUsingDirectory(accounts, { provider, dir: referenceId }));
+	return accountChoiceName(
+		choice ?? registeredLoginChoice(provider, referenceId),
+	).name;
 }
 
 /** The command that adds a login to a remote backend from any computer that

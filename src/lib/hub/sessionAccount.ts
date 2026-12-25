@@ -31,7 +31,10 @@ import {
 	appAccountChoices,
 } from "@/lib/agents/agentAccountChoices";
 import { agentSshHostId } from "@/lib/agents/agentHostReferences";
-import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
+import {
+	agentCredentialReferenceId,
+	pendingAccountSwitch,
+} from "@/lib/agents/agentLaunchCredential";
 import {
 	supportsAccounts,
 	supportsStructuredChat,
@@ -88,19 +91,6 @@ export function sessionAccountUsageObservable(
 	projects: Parameters<typeof agentSshHostId>[1],
 ): boolean {
 	return agentSshHostId(agent, projects) === undefined;
-}
-
-/** The queued switch the selector draws, if any. A launch-settings change that
- * keeps the current account is not an account switch. */
-function pendingAccountSwitch(agent: AccountAgent) {
-	const pending = agent.pendingCredentialSwitch;
-	if (agent.runtimeBinding?.runtime !== "hmux_managed_v1" || !pending) {
-		return undefined;
-	}
-	return !pending.targetLaunchSelection ||
-		pending.targetCredentialId !== pending.sourceCredentialId
-		? pending
-		: undefined;
 }
 
 /** The pool's choice an ID names, as the selector finds it. */

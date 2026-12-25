@@ -1,12 +1,12 @@
 import { Paperclip, Pin, Play, RotateCw, TriangleAlert } from "lucide-react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
-import { useAgentAccountName } from "@/components/agents/useAgentRowFacts";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { useAppAgentNow, useWorkedFor } from "@/components/team/useAgentNow";
 import { Titled } from "@/components/ui/tooltip";
 import { useScheduleNotice } from "@/lib/work/scheduleNotice";
 import { Button } from "@/components/ui/button";
 import { useOpenBesideRow } from "@/components/work/useOpenBesideRow";
+import { useWorkRowAccount, type WorkRowAccount } from "@/components/work/useWorkRowAccount";
 import { type WorkRow, useRowName } from "@/components/work/useWorkConversations";
 import { useWorkResume } from "@/components/work/useWorkResume";
 import { WorkRowHoverCard } from "@/components/work/WorkRowHoverCard";
@@ -139,12 +139,11 @@ export function WorkConversationRow({
 }) {
 	const name = useRowName(row);
 	const notice = useScheduleNotice(row.agent?.app, name);
-	const account = useAgentAccountName(row.agent?.app) ??
-		(row.agent?.app.executionProfile?.kind === "provider_default" ? t("common.default") : undefined);
 	const opens = useOpenBesideRow(row, onSelect);
 	const session = useAgentAttention((state) =>
 		row.agent ? state.displayStates[row.agent.id] : undefined,
 	);
+	const account = useWorkRowAccount(row, session);
 	const said = useAgentWords(row, markedUnread);
 	const failedStart = useFailedStart(row);
 	const folderWaits = useStartWaits(row);
@@ -205,9 +204,13 @@ export function WorkConversationRow({
 						/>
 						<span className="flex min-w-0 flex-1 flex-col gap-0.5">
 							<span className="flex min-w-0 items-center gap-1.5">
+								{/* Beside an account the name keeps its own width, and
+								    the account takes what is left (#3901). */}
 								<span
+									data-slot="work-row-name"
 									className={cn(
-										"min-w-0 flex-1 truncate text-xs",
+										"min-w-0 truncate text-xs",
+										!account && "flex-1",
 										waits || selected
 											? "font-medium text-foreground"
 											: "text-foreground/90",
@@ -215,11 +218,7 @@ export function WorkConversationRow({
 								>
 									{name}
 								</span>
-								{account && (
-									<span className="max-w-[35%] truncate text-meta text-muted-foreground" title={account}>
-										{account}
-									</span>
-								)}
+								{account && <RowAccount account={account} />}
 								{said.state && <span className="sr-only">, {said.state}</span>}
 								{pinMark && row.agent?.pinned !== undefined && (
 									<Pin
@@ -297,6 +296,33 @@ export function WorkConversationRow({
 				</div>
 			</WorkRowHoverCard>
 		</WorkRowMenu>
+	);
+}
+
+/** The account of a row whose person must act on it (#3901), in the accent
+ * of what waits for them. Its box has no width of its own and cancels the
+ * gap before it, so the name is laid out as if no account were there: the
+ * account gets only the room the name leaves, is cut first, and shows
+ * nothing in less room than a few letters take. A screen reader hears it
+ * either way. */
+function RowAccount({ account }: { account: WorkRowAccount }) {
+	return (
+		<>
+			<span
+				data-slot="work-row-account"
+				className="@container -ml-1.5 flex min-w-0 flex-1 justify-end"
+			>
+				<Titled title={account.why}>
+					<span
+						aria-hidden="true"
+						className="hidden min-w-0 truncate pl-1.5 text-meta text-status-warn @min-[3rem]:block"
+					>
+						{account.text}
+					</span>
+				</Titled>
+			</span>
+			<span className="sr-only">, {account.why}</span>
+		</>
 	);
 }
 

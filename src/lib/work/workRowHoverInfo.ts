@@ -4,6 +4,7 @@
 
 import { agentTargetBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
+import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { humanizeModelId } from "@/lib/agents/providerModels";
 import { t } from "@/lib/i18n";
 import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/ipc/dureAgentRuntime";
@@ -26,6 +27,10 @@ export interface WorkRowHoverInfo {
 		readonly label: string;
 		readonly model?: string;
 	};
+	/** The account the agent runs on, by its label; "Default" for its
+	 * provider's own login. The row itself names it only while the person
+	 * must act on it (#3901). */
+	readonly account?: string;
 }
 
 interface HoverLaunchPresentation {
@@ -85,6 +90,7 @@ export function resolveWorkRowHoverInfo({
 	sshHosts,
 	launchPresentations,
 	observedPlace,
+	accountLabel,
 }: {
 	readonly row: HoverWorkRow;
 	readonly title: string;
@@ -94,6 +100,9 @@ export function resolveWorkRowHoverInfo({
 		Record<string, HoverLaunchPresentation | undefined>
 	>;
 	readonly observedPlace?: "cloud";
+	/** Names a login by its label where the agent runs (`loginLabel`).
+	 * Without it the card names no account but the provider's own. */
+	readonly accountLabel?: (referenceId: string) => string;
 }): WorkRowHoverInfo {
 	const agent = row.agent?.app;
 	if (!agent) {
@@ -150,6 +159,14 @@ export function resolveWorkRowHoverInfo({
 			: undefined;
 	const model = rawModel ? humanizeModelId(rawModel) : undefined;
 
+	const reference = agentCredentialReferenceId(agent);
+	const account =
+		reference !== undefined
+			? accountLabel?.(reference)
+			: agent.executionProfile?.kind === "provider_default"
+				? t("common.default")
+				: undefined;
+
 	return {
 		title,
 		...(repository ? { repository } : {}),
@@ -160,5 +177,6 @@ export function resolveWorkRowHoverInfo({
 			label: PROVIDERS[agent.provider].label,
 			...(model ? { model } : {}),
 		},
+		...(account ? { account } : {}),
 	};
 }

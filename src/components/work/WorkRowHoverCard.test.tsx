@@ -134,6 +134,30 @@ describe("WorkRowHoverCard", () => {
 		expect(queryCard()).toBeNull();
 	});
 
+	it("names the agent's account by its label, where the row itself names none (#3901)", async () => {
+		useStore.setState({
+			accounts: [{ id: "acc-work", provider: "claude", name: "Work", dir: "/home/me/.dure/accounts/claude-work" }],
+		});
+		try {
+			// The agent's login goes by its folder's name, as the CLI registers it.
+			const row = makeRow({ credentialId: "claude-work" });
+			const { getByTestId } = render(
+				<WorkRowHoverCard row={row} name="Account task">
+					<div data-testid="row">
+						<button type="button">Account task</button>
+					</div>
+				</WorkRowHoverCard>,
+			);
+			pointerMove(getByTestId("row"));
+			await act(() => vi.advanceTimersByTimeAsync(WORK_ROW_HOVER_DELAY_MS));
+			expect(
+				queryCard()?.querySelector("[data-slot='work-row-hover-account']")?.textContent,
+			).toBe("Work");
+		} finally {
+			useStore.setState({ accounts: [] });
+		}
+	});
+
 	it("shows the observed Cloud environment label for cloud chat sessions", async () => {
 		publishConversationPlace("agent-hover-1", "cloud");
 		const row = makeRow({ provider: "codex" });
