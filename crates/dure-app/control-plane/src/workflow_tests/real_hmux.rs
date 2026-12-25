@@ -44,6 +44,7 @@ impl RealHmux {
             claude_hook: hmux_client::ManagedClaudeHookReporter::new(&runtime, &root)
                 .with_discovery_root(&discovery),
             claude_reports_its_start: Arc::clone(&claude_reports_its_start),
+            root: root.clone(),
         });
         state.workflow_prompt_deliverer =
             Arc::new(workflow_launch::HmuxWorkflowPromptDeliverer::new(
@@ -169,6 +170,7 @@ struct ObservedLauncher {
     refusals: Arc<StdMutex<VecDeque<WorkflowSessionLaunchFailureV1>>>,
     claude_hook: hmux_client::ManagedClaudeHookReporter,
     claude_reports_its_start: Arc<AtomicBool>,
+    root: PathBuf,
 }
 
 impl workflow_launch::CredentialAwareWorkflowSessionLauncher for ObservedLauncher {
@@ -179,6 +181,7 @@ impl workflow_launch::CredentialAwareWorkflowSessionLauncher for ObservedLaunche
         predecessor: Option<hmux_client::PresentationCheckpointPredecessor>,
     ) -> WorkflowSessionLaunchFutureV1 {
         self.requests.lock().unwrap().push(request.clone());
+        let resumed = request.provider_conversation_ref.clone();
         if let Some(failure) = self.refusals.lock().unwrap().pop_front() {
             return Box::pin(async move { Err(failure) });
         }
@@ -189,13 +192,24 @@ impl workflow_launch::CredentialAwareWorkflowSessionLauncher for ObservedLaunche
             return launch;
         }
         let claude_hook = self.claude_hook.clone();
+        let root = self.root.clone();
         Box::pin(async move {
             let launched = launch.await?;
-            let start = json!({
-                "hook_event_name": "SessionStart",
-                "source": "startup",
-                "session_id": format!("conversation-{}", launched.session.session_id),
-            });
+            let start = if let Some(conversation) = resumed {
+                // Claude resumes only a conversation it wrote down, and the
+                // Host takes its name from that transcript.
+                let transcript = root.join(format!("resumed-{conversation}.jsonl"));
+                fs::write(&transcript, "").unwrap();
+                json!({
+                    "hook_event_name": "SessionStart", "source": "resume",
+                    "session_id": conversation, "transcript_path": transcript,
+                })
+            } else {
+                json!({
+                    "hook_event_name": "SessionStart", "source": "startup",
+                    "session_id": format!("conversation-{}", launched.session.session_id),
+                })
+            };
             let receipt = claude_hook
                 .report(fence(&launched.session), start, 1, None)
                 .unwrap();
