@@ -311,7 +311,9 @@ interface SecondaryWindowConfig {
   title: string;
   frame: SecondaryWindowFrameOptions;
   /** Whether the window takes the keyboard, as one a person just opened does.
-   *  A window that opens by itself leaves the keyboard where it is. */
+   *  With `false` a new window is created without it and is not shown again,
+   *  since showing a window gives it the keyboard on macOS; one that is
+   *  already there is left as it is. */
   focus?: boolean;
 }
 
@@ -335,7 +337,7 @@ async function revealOrCreateSecondaryWindow({
     const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
     const existing = await lookupSecondaryWindow(() => WebviewWindow.getByLabel(label));
     if (existing) {
-      await revealSecondaryWindow(existing, { focus });
+      if (focus) await revealSecondaryWindow(existing);
       return "revealed";
     }
     const w = new WebviewWindow(label, {
@@ -349,7 +351,7 @@ async function revealOrCreateSecondaryWindow({
       backgroundThrottling: "disabled" as BackgroundThrottlingPolicy,
     });
     const created = await waitForSecondaryWindowCreation(w, () => WebviewWindow.getByLabel(label));
-    await revealSecondaryWindow(created, { focus });
+    if (focus) await revealSecondaryWindow(created);
     return "created";
   } finally {
     openingSecondaryWindows.delete(label);
