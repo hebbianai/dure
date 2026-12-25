@@ -312,7 +312,7 @@ export function TeamMessageRow({
 					/>
 				) : (
 					message.author === viewer && actions.secrets?.sent && /^offer-[0-9a-f]{32}$/.test(message.clientId) ? (
-						<SecretCard conversation={conversation} message={message} closed={closed}>{content}</SecretCard>
+						<SecretCard key={message.clientId} conversation={conversation} message={message} closed={closed}>{content}</SecretCard>
 					) : content
 				)}
 				{!deleted && <TeamAttachments conversation={conversation} message={message} />}

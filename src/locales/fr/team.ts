@@ -83,6 +83,7 @@ export const team: Record<string, string> = {
 	"team.question.permissionOn": "Demande une autorisation sur {server}",
 	"team.secret.fromComputer": "{label} · Envoyé depuis cet ordinateur",
 	"team.secret.askedBy": "Demandé par {command}",
+	"team.secret.statusUnknown": "Dure n’a pas pu confirmer si cette valeur est encore disponible.",
 	"team.secret.waitingOnce": "Disponible une fois jusqu’à {time}.",
 	"team.secret.invalidLabel": "Utilisez un libellé visible sans caractères masqués ni clés.",
 	"team.secret.settled": "Cette carte est fermée. Vérifiez la conversation.",

@@ -36,7 +36,6 @@ export function SecretForm({ label, off, ready = true, give, cancel, cancelText 
 	const [typed, setTyped] = useState<{ filled: boolean; problem?: ReturnType<typeof secretValueProblem> }>({
 		filled: false,
 	});
-	const [joined, setJoined] = useState(false);
 	const { problem } = typed;
 	return (
 		<form
@@ -69,16 +68,16 @@ export function SecretForm({ label, off, ready = true, give, cancel, cancelText 
 					// A box of one line joins pasted lines into one value.
 					if (!pastesLines(event.clipboardData.getData("text"))) return;
 					event.preventDefault();
-					setJoined(true);
+					event.currentTarget.value = "";
+					setTyped({ filled: false, problem: "lines" });
 				}}
 				onChange={(event) => {
 					const value = event.target.value;
-					setJoined(false);
 					setTyped({ filled: value !== "", problem: value === "" ? undefined : secretValueProblem(value) });
 				}}
 			/>
-			{(joined || problem !== undefined) && (
-				<p className="m-0 text-muted-foreground">{t(VALUE_PROBLEM[joined ? "lines" : (problem ?? "lines")])}</p>
+			{problem !== undefined && (
+				<p className="m-0 text-muted-foreground">{t(VALUE_PROBLEM[problem])}</p>
 			)}
 			<div className="flex flex-wrap gap-1.5">
 				<Button

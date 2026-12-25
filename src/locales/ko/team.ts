@@ -83,6 +83,7 @@ export const team: Record<string, string> = {
 	"team.question.permissionOn": "{server}에서 권한을 요청합니다",
 	"team.secret.fromComputer": "{label} · 이 컴퓨터에서 보냄",
 	"team.secret.askedBy": "요청한 명령어 {command}",
+	"team.secret.statusUnknown": "아직 이 값을 사용할 수 있는지 확인할 수 없습니다.",
 	"team.secret.waitingOnce": "{time}까지 한 번 쓸 수 있습니다.",
 	"team.secret.invalidLabel": "숨은 문자나 키가 없는 알아보기 쉬운 이름을 입력하세요.",
 	"team.secret.settled": "이 카드는 닫혔습니다. 대화를 확인하세요.",

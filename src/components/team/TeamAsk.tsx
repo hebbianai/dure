@@ -238,6 +238,7 @@ function useHeldSecret(
 	offered: boolean,
 ) {
 	const [sent, setSent] = useState<SentSecret>();
+	const [stale, setStale] = useState(false);
 	const [held, setHeld] = useState<TeamHeldSecret | "none">();
 	const [nowMs, setNowMs] = useState(() => Date.now());
 	const [reads, readAgain] = useReducer((count: number) => count + 1, 0);
@@ -248,8 +249,10 @@ function useHeldSecret(
 			if (offered) {
 				const offer = await secrets.sent?.(conversation, seq);
 				if (!current) return;
+				setStale(!offer);
+				if (!offer) return;
 				setSent(offer);
-				setHeld(offer?.held);
+				setHeld(offer.held);
 			} else {
 				const cards = await secrets.held(conversation, seq);
 				if (!current || cards === undefined) return;
@@ -274,7 +277,7 @@ function useHeldSecret(
 		);
 		return () => window.clearTimeout(timer);
 	}, [untilMs]);
-	return { held, sent, nowMs, readAgain };
+	return { held, sent, stale, nowMs, readAgain };
 }
 
 /** Check again when other cards change or the person retries. Keep an
@@ -337,7 +340,7 @@ export function SecretCard({
 	const [busy, setBusy] = useState(false);
 	const [notice, setNotice] = useState<TeamNotice>();
 	const heard = snapshot.messages.get(conversation);
-	const { held, sent, nowMs, readAgain } = useHeldSecret(secrets, conversation, message.seq, heard, !question);
+	const { held, sent, stale, nowMs, readAgain } = useHeldSecret(secrets, conversation, message.seq, heard, !question);
 	const here = secrets !== undefined && message.author !== snapshot.viewer;
 	if (!question && !sent) return children;
 	const view = question ? secretCardView(question.ask, question.settled, held, here, nowMs, secrets?.release)
@@ -380,7 +383,7 @@ export function SecretCard({
 			)}
 			{view.view === "held" && (
 				<div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-					<p className="m-0 text-muted-foreground">{t(sent ? "team.secret.waitingOnce" : "team.secret.held", { time: clockTime(view.untilMs) })}</p>
+					<p className="m-0 text-muted-foreground">{stale ? t("team.secret.statusUnknown") : t(sent ? "team.secret.waitingOnce" : "team.secret.held", { time: clockTime(view.untilMs) })}</p>
 					<Button
 						type="button"
 						size="xs"

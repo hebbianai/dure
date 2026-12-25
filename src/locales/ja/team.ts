@@ -83,6 +83,7 @@ export const team: Record<string, string> = {
 	"team.question.permissionOn": "{server} での許可を求めています",
 	"team.secret.fromComputer": "{label} · このコンピュータから送信",
 	"team.secret.askedBy": "要求したコマンド {command}",
+	"team.secret.statusUnknown": "この値がまだ使用できるか確認できませんでした。",
 	"team.secret.waitingOnce": "{time}まで1回だけ使えます。",
 	"team.secret.invalidLabel": "不可視文字やキーを含まない、読み取れるラベルを入力してください。",
 	"team.secret.settled": "このカードは閉じられました。会話を確認してください。",

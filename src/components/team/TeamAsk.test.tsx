@@ -452,6 +452,20 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		expect(await screen.findByLabelText("npm token")).toBeTruthy();
 	});
 
+	it("keeps the take-back action when the follow-up status is unavailable", async () => {
+		let offline = false;
+		const { secrets } = showsSecret(message(3, viewer), [], () => [], undefined, "once", {
+			sent: async () => offline ? undefined : { label: "publish", held: held("held") },
+		});
+		await screen.findByText("publish");
+		offline = true;
+		secrets?.takeBack.mockResolvedValueOnce({ taken: false, notice: { reason: "unavailable" } });
+		fireEvent.click(button(t("team.secret.takeBack")));
+		expect(await screen.findByText(t("team.secret.statusUnknown"))).toBeTruthy();
+		expect(screen.getByText(t("team.notice.unavailable"))).toBeTruthy();
+		expect(button(t("team.secret.takeBack"))).toHaveProperty("disabled", false);
+	});
+
 	it("reads the sent label from the local record and follows a take-back", async () => {
 		let taken = false;
 		const { secrets } = showsSecret(message(3, viewer), [], () => [], undefined, "once", {
@@ -524,6 +538,18 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		fireEvent.paste(box, { clipboardData: { getData: () => "-----BEGIN KEY-----\nabc\n-----END KEY-----\n" } });
 		expect(screen.getByText(t("team.secret.valueLines"))).toBeTruthy();
 		fireEvent.click(button(t("team.secret.give")));
+		expect(secrets?.give).not.toHaveBeenCalled();
+	});
+
+	it("clears the old entry when a replacement paste spans lines", async () => {
+		const { secrets } = showsSecret(asked(), [], () => []);
+		const box = screen.getByLabelText("npm token") as HTMLInputElement;
+		fireEvent.change(box, { target: { value: "fixture-alpha" } });
+		expect(button(t("team.secret.give"))).toHaveProperty("disabled", false);
+		fireEvent.paste(box, { clipboardData: { getData: () => "two\nlines" } });
+		expect(box.value).toBe("");
+		expect(button(t("team.secret.give"))).toHaveProperty("disabled", true);
+		fireEvent.submit(box.form!);
 		expect(secrets?.give).not.toHaveBeenCalled();
 	});
 

@@ -83,6 +83,7 @@ export const team: Record<string, string> = {
 	"team.question.permissionOn": "在 {server} 上请求权限",
 	"team.secret.fromComputer": "{label} · 从这台电脑发送",
 	"team.secret.askedBy": "请求命令 {command}",
+	"team.secret.statusUnknown": "Dure 无法确认此值是否仍可用。",
 	"team.secret.waitingOnce": "{time} 前可用一次。",
 	"team.secret.invalidLabel": "请使用不含隐藏字符或密钥的可见标签。",
 	"team.secret.settled": "此卡片已关闭。请查看对话。",
