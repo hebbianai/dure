@@ -500,7 +500,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.toolState.completed": "완료됨",
 	"agents.chat.toolState.failed": "실패",
 	"agents.chat.toolState.running": "실행 중",
-	"agents.chat.messageQueuedAgain": "프로바이더가 아래 메시지를 읽기 전에 종료되어 Dure가 다시 대기시켰습니다.",
+	"agents.chat.messageQueuedAgain": "프로바이더가 아래 메시지에 답하기 전에 종료되어 Dure가 다시 대기시켰습니다.",
 	"agents.account.add": "계정 추가…",
 	"agents.account.cancelScheduledSwitch": "전환 예약 취소",
 	"agents.account.copyLocalToHost": "로컬 계정을 이 호스트로 복사",

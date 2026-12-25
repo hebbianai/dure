@@ -174,6 +174,25 @@
       "queuedAgain": []
     },
     {
+      "case": "the person's follow-up ran first, and nothing gave the cut message again",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_ready","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"What is the capital of France?"},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"m1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"runtime_replaced"},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":null,"clientMessageId":"m2","providerMessageId":null,"body":{"type":"queued_input","state":"queued"},"createdAtMs":5}},
+        {"cursor":{"epoch":"timeline-1","sequence":6},"item":{"itemId":"item-6","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_ready","detail":null},"createdAtMs":6}},
+        {"cursor":{"epoch":"timeline-1","sequence":7},"item":{"itemId":"item-7","turnId":null,"clientMessageId":"m2","providerMessageId":null,"body":{"type":"queued_input","state":"dispatched"},"createdAtMs":7}},
+        {"cursor":{"epoch":"timeline-1","sequence":8},"item":{"itemId":"item-8","turnId":"turn-2","clientMessageId":"m2","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":8}},
+        {"cursor":{"epoch":"timeline-1","sequence":9},"item":{"itemId":"item-9","turnId":"turn-2","clientMessageId":"m2","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"And of Spain?"},"createdAtMs":9}},
+        {"cursor":{"epoch":"timeline-1","sequence":10},"item":{"itemId":"item-10","turnId":"turn-2","clientMessageId":null,"providerMessageId":null,"body":{"type":"message","role":"assistant","markdown":"Madrid."},"createdAtMs":10}},
+        {"cursor":{"epoch":"timeline-1","sequence":11},"item":{"itemId":"item-11","turnId":"turn-2","clientMessageId":"m2","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_completed","detail":null},"createdAtMs":11}}
+      ],
+      "queued": [],
+      "leftOut": [],
+      "queuedAgain": []
+    },
+    {
       "case": "the copy is Dure's notice of the cut, which holds the message",
       "rows": [
         {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":null,"clientMessageId":null,"providerMessageId":null,"body":{"type":"lifecycle","state":"session_ready","detail":null},"createdAtMs":1}},
