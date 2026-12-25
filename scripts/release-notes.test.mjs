@@ -19,7 +19,7 @@ const CLI_MODES_NOTE =
   "The CLI is installed without group or other write access; run `dure install --global` to repair an existing install.";
 const CLOUD_NOTE = "After you create a Cloud agent, don't go back to 0.3.4 or older.";
 const FILE_LINES_NOTE =
-  "A phone or a computer whose Dure is from before this release shows a message's files as lines of text, without thumbnails, when one of them is not a picture, until it is updated.";
+  "A computer on a Dure older than this release, and the phone app up to 0.2.1 (build 19), show the files of a message sent from now on as lines of text, without thumbnails, when one of them is not a picture.";
 // The commits that first ship each change.
 const CATALOG_WRITER = "2982c9d4f1b78e8c5eac5bd540148b1415fa14b1";
 const CLI_MODES = "b3b6c5216551f22d0db75b83999a5c77bacbe483";
