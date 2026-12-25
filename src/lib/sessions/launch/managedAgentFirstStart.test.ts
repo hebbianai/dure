@@ -254,7 +254,7 @@ describe("an SSH Agent whose session ended before a conversation", () => {
 			expect(agent.worktreePath).toBe(ended.worktreePath);
 			expect(binding).toEqual({
 				...sshBinding,
-						credentialId: "acct-work",
+				credentialId: "acct-work",
 				credentialProfileDirectory: ".dure/accounts/acct-work",
 				sessionId: binding.sessionId,
 				createIdempotencyKey: binding.sessionId,
