@@ -1,7 +1,7 @@
 use super::*;
 use dure_app::AgentSpawnJournalStore;
 mod claude;
-mod conversation;
+pub(super) mod conversation;
 mod lifecycle;
 
 #[tokio::test]

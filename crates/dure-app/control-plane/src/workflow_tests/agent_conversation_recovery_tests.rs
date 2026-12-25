@@ -1,5 +1,6 @@
 use super::*;
 
+mod ended_chat;
 mod resume_wait;
 
 struct DeterministicCodexRecoveryRuntime {
@@ -455,6 +456,8 @@ pub(super) struct RelaunchingRuntime {
     /// Whether a relaunch is refused once it wrote the conversation's new
     /// binding, as Claude's runtime refuses a host attach that failed.
     recovery_required: AtomicBool,
+    /// Whether nothing proves that a provider no longer registered has ended.
+    end_unproven: AtomicBool,
     /// Reached once a stop has stopped the provider: a test's way into the
     /// gap between a stop and the start.
     stop_gate: StepGate,
@@ -691,11 +694,36 @@ impl structured_provider_runtime::StructuredProviderRuntime for RelaunchingRunti
         Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
     }
 
+    fn source_driver<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
+        'a,
+        structured_provider_runtime::SourceDriver,
+    > {
+        use structured_provider_runtime::SourceDriver;
+        Box::pin(async move {
+            Ok(if self.registry.resolve(binding).is_ok() {
+                SourceDriver::Running
+            } else if self.end_unproven.load(Ordering::SeqCst) {
+                SourceDriver::Unknown
+            } else {
+                SourceDriver::Ended
+            })
+        })
+    }
+
+    /// Only a provider that already ended is retired here.
     fn stop_current<'a>(
         &'a self,
-        _binding: &'a AgentInteractionBindingV1,
+        binding: &'a AgentInteractionBindingV1,
     ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
-        Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
+        Box::pin(async move {
+            if self.registry.resolve(binding).is_ok() {
+                return Err(CountingStructuredRuntime::unavailable());
+            }
+            Ok(crate::structured_provider_runtime::StructuredStop::fixture())
+        })
     }
 }
 
@@ -767,6 +795,7 @@ fn use_relaunching_runtime(
         fail_next_stop: AtomicBool::new(false),
         start_needs_repair: AtomicBool::new(false),
         recovery_required: AtomicBool::new(false),
+        end_unproven: AtomicBool::new(false),
         stop_gate: StepGate::default(),
         relaunch_gate: StepGate::default(),
     });

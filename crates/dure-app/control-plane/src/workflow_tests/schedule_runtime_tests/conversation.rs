@@ -566,8 +566,8 @@ async fn a_restart_that_waits_for_scheduled_tasks_leaves_a_chat_with_its_own_cro
 
 /// A Claude Chat on its own account whose records name a recurring job it
 /// scheduled for itself, with a runtime that counts its stops.
-async fn claude_chat_with_its_own_cron_job() -> (TempDir, ServiceState, AgentIdV1, Arc<AtomicUsize>)
-{
+pub(in crate::workflow_tests) async fn claude_chat_with_its_own_cron_job()
+-> (TempDir, ServiceState, AgentIdV1, Arc<AtomicUsize>) {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     let accounts = root.path().join("accounts");
     fs::create_dir_all(accounts.join("claude-test")).unwrap();
