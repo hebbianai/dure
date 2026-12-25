@@ -50,9 +50,7 @@ fn box_number<R: Runtime>(window: &WebviewWindow<R>) -> Result<u32, String> {
 pub(super) fn target<R: Runtime>(window: &WebviewWindow<R>) -> Result<CaptureTarget, String> {
     let windows = under(box_number(window)?);
     Ok(match in_front(&windows) {
-        Some(front) => CaptureTarget::Window {
-            app: front.app.clone(),
-        },
+        Some(front) => CaptureTarget::window(&front.app),
         None => CaptureTarget::Screen,
     })
 }
@@ -139,9 +137,7 @@ pub(super) fn take<R: Runtime>(window: &WebviewWindow<R>) -> Result<QuickPicture
             if !screencapture(&what, &path)? {
                 return Err(not_taken(said).to_owned());
             }
-            let of = CaptureTarget::Window {
-                app: front.app.clone(),
-            };
+            let of = CaptureTarget::window(&front.app);
             (of, front.width.max(front.height))
         }
         // The display shows the box too: it is see-through for that
