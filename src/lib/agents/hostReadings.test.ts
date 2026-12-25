@@ -59,7 +59,7 @@ interface Shows {
 }
 
 interface Due {
-	readonly kind: "approval" | "question" | "signIn" | "turnFinished";
+	readonly kind: "approval" | "failure" | "question" | "signIn" | "turnFinished";
 	readonly id: string;
 }
 
@@ -144,6 +144,7 @@ function desktopReading(reading: HostReading): HmuxAgentRuntimeState {
 
 const DUE_KIND: Readonly<Record<AttentionEpisodeKind, Due["kind"]>> = {
 	approval: "approval",
+	failure: "failure",
 	input: "question",
 	signIn: "signIn",
 	done: "turnFinished",

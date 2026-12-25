@@ -57,6 +57,8 @@ export interface AlertActions {
 	readonly more: string;
 	/** What the phone says when an answer from an alert did not land. */
 	readonly failed: string;
+	/** A turn failed, as distinct from an answer that could not be sent. */
+	readonly turnFailed: string;
 	/** A finished turn's reply action, its send button and placeholder. */
 	readonly reply: string;
 	readonly send: string;
@@ -84,6 +86,7 @@ export function alertActions(settings: {
 		deny: t("home.needsYou.deny"),
 		more: t("notifications.push.approvalMore"),
 		failed: t("notifications.push.answer.failed"),
+		turnFailed: t("notifications.push.turnFailed"),
 		reply: t("home.needsYou.reply"),
 		send: t("chat.composer.send"),
 		placeholder: t("chat.composer.placeholder"),

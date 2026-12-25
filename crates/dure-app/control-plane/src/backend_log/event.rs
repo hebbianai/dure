@@ -707,6 +707,7 @@ log_codes! {
         /// One phone or more did not get it.
         NotEveryPhone => "not_every_phone",
         NameTooLong => "name_too_long",
+        UnsupportedKind => "unsupported_kind",
     }
 
     /// What a phone answered.

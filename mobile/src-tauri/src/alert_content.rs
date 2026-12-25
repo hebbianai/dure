@@ -99,6 +99,9 @@ pub fn read(payload: &[u8], root: &Path) -> Option<AlertText> {
         PushKind::Done if row.conversation && started.elapsed() < ANSWER_BUDGET => {
             final_response(&entry, row).as_deref().and_then(answer_line)
         }
+        PushKind::Failure => {
+            return alert_saying(&probe, row, None, None, first_line(&actions.turn_failed)?);
+        }
         PushKind::Input => question_line(row),
         PushKind::Done | PushKind::Message => None,
     };
@@ -1064,6 +1067,44 @@ mod tests {
         assert_eq!(text.title, "Fix the login · dure");
         assert_eq!((text.category, text.thread), (None, None));
         (text.subtitle, text.body)
+    }
+
+    #[test]
+    fn a_failure_names_the_agent_without_buttons_only_when_details_are_available() {
+        for (generic, body) in [
+            ("An agent's turn failed.", "Turn failed"),
+            ("에이전트의 작업이 실패했습니다.", "작업 실패"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let (relay, hub, served) = computer_behind_a_relay(
+                catalog_asking(serde_json::Value::Null),
+                HubNoticeAnswer::gone(),
+                2,
+            );
+            let payload = serde_json::to_vec(&serde_json::json!({
+                "aps": { "alert": { "title": "Dure", "body": generic }, "mutable-content": 1 },
+                "dure": { "session": "managed_1", "kind": "failure", "hub": hub },
+            }))
+            .unwrap();
+            let read_alert = || read(&payload, root.path());
+            paired_with(root.path(), &relay, &hub, false);
+            assert_eq!(read_alert(), None);
+            paired_with(root.path(), &relay, &hub, true);
+            assert_eq!(read_alert(), None, "older mirror");
+            let path = AlertActions::path_in(root.path());
+            let mut actions = AlertActions::load(&path).unwrap();
+            actions.turn_failed = body.into();
+            std::fs::write(path, serde_json::to_vec(&actions).unwrap()).unwrap();
+            let text = read_alert().unwrap();
+            assert_eq!(text.title, "Fix the login · dure");
+            assert_eq!(text.body, body);
+            assert_eq!(
+                (text.subtitle, text.category, text.thread),
+                (None, None, None)
+            );
+            assert_eq!(served.join().unwrap(), ["catalog", "catalog"]);
+            assert_eq!(read_alert(), None, "computer unavailable");
+        }
     }
 
     const ANSWER_WANTED: &str = "An agent is waiting for your answer.";

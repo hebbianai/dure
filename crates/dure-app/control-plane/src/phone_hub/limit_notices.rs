@@ -144,7 +144,7 @@ async fn current_on(
 
 fn event_id(key: &str, epoch: &str, attention: &str) -> String {
     Episode {
-        kind: EpisodeKind::Approval,
+        kind: EpisodeKind::Failure,
         id: format!("attention:{attention}"),
     }
     .event_id(&format!("hmux:{key}"), epoch)

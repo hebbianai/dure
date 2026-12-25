@@ -198,6 +198,10 @@ pub struct AlertActions {
     more: String,
     /// What the phone says when an answer from an alert did not land.
     failed: String,
+    /// The body of a failed turn's alert, distinct from an answer that did
+    /// not land (`failed`). An older mirror leaves the relay's text intact.
+    #[serde(default)]
+    pub(crate) turn_failed: String,
     /// The reply action, its send button and its field's placeholder.
     reply: String,
     send: String,
@@ -650,6 +654,7 @@ pub fn push_alert_actions(
         &actions.deny,
         &actions.more,
         &actions.failed,
+        &actions.turn_failed,
         &actions.reply,
         &actions.send,
         &actions.placeholder,
@@ -1056,6 +1061,7 @@ mod tests {
             reply_failed: "Dure could not send that reply.".into(),
             answer_failed: "Dure could not send your answer.".into(),
             via: "via {server}".into(),
+            turn_failed: "Turn failed".into(),
             summary_one: "1 new message in Work".into(),
             summary_many: "{count} new messages in Work".into(),
         });

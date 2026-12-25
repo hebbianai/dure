@@ -99,7 +99,7 @@ describe("deriveAttentionResolution", () => {
     expect(r.consumedArms).toEqual(["sess-a"]);
   });
 
-  it("bumps blocked always — including hmux attention=error", () => {
+  it.each([false, true])("opens a failure episode on a Host error (armed %s)", (armed) => {
     const r = deriveAttentionResolution(
       prev({ a: "working" }),
       [
@@ -108,9 +108,10 @@ describe("deriveAttentionResolution", () => {
           hmux: { lifecycle: "running", activity: "waiting", attention: "error" },
         }),
       ],
-      {},
+      armed ? { "sess-a": true } : {},
     );
-    expect(r.bumps).toEqual([{ agentId: "a", kind: "approval" }]);
+    expect(r.bumps).toEqual([{ agentId: "a", kind: "failure" }]);
+    expect(r.consumedArms).toEqual([]);
   });
 
   it("uses the Host attention id for replay-safe blocked delivery", () => {

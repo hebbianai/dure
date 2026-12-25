@@ -953,6 +953,7 @@ describe("answering from home", () => {
 			deny: t("home.needsYou.deny"),
 			more: t("notifications.push.approvalMore"),
 			failed: t("notifications.push.answer.failed"),
+			turnFailed: t("notifications.push.turnFailed"),
 			reply: t("home.needsYou.reply"),
 			send: t("chat.composer.send"),
 			placeholder: t("chat.composer.placeholder"),
