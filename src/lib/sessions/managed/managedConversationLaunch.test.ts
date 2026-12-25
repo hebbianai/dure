@@ -914,3 +914,98 @@ describe("managed conversation history launch", () => {
 		expect(error.message).toMatch(/Unopened agents|열리지 않은 에이전트/);
 	});
 });
+
+describe("the name of a conversation started beside an agent", () => {
+	const policy = () =>
+		mocks.runCanonicalAddAgentPresenting.mock.lastCall?.[0] as CanonicalAddAgentRunPolicy;
+	const startBeside = (conversationId?: string) =>
+		launchManagedConversationPane({
+			sourceAgentId: "agent-source",
+			desktopId: "desktop-1",
+			...(conversationId ? { conversationId } : {}),
+		});
+
+	it("is one every client shows when its source goes by the name its Run was given", async () => {
+		useStore.setState({
+			agents: [
+				structuredSource({ name: "docs", displayName: undefined, nameSupplied: true }),
+			],
+		});
+
+		const launched = await startBeside();
+
+		expect(policy()).toMatchObject({ agentName: "docs-new", agentNameSupplied: true });
+		expect(launched.displayName).toBeUndefined();
+	});
+
+	it("follows the name a person gave its source, and is told from an earlier one", async () => {
+		const first = await startBeside();
+
+		expect(policy().agentName).toBe("pixel-new");
+		expect(policy()).not.toHaveProperty("agentNameSupplied");
+		expect(first).toMatchObject({ name: "pixel-new", displayName: "Pixel-new" });
+		expect(first).not.toHaveProperty("suggestedName");
+		expect((await startBeside()).displayName).toBe("Pixel-new-2");
+		expect((await startBeside("conversation-history")).displayName).toBe(
+			"Pixel-resume",
+		);
+		// The one it follows keeps its name.
+		expect(useStore.getState().agents[0]).toMatchObject({
+			name: "pixel",
+			displayName: "Pixel",
+		});
+	});
+
+	it("goes on following when the next one starts beside it", async () => {
+		const first = await startBeside();
+		mocks.inspectStructuredProjectionContext.mockResolvedValue(
+			stableStructuredProjection(first),
+		);
+		const next = await launchManagedConversationPane({
+			sourceAgentId: first.id,
+			desktopId: "desktop-1",
+		});
+
+		expect(next.displayName).toBe("Pixel-new-new");
+	});
+
+	it("keeps what tells it apart when the name it follows is long", async () => {
+		useStore.setState({
+			agents: [structuredSource({ displayName: "가".repeat(60) })],
+		});
+
+		expect((await startBeside()).displayName).toBe(`${"가".repeat(56)}-new`);
+	});
+
+	it("has it before saying that it opened in the background", async () => {
+		mocks.runCanonicalAddAgentPresenting.mockImplementationOnce(
+			(input: CanonicalAddAgentRunPolicy) =>
+				presentCanonicalRun(input, "background"),
+		);
+
+		await expect(startBeside()).rejects.toMatchObject({
+			code: "managed_conversation_presented_in_background",
+		});
+
+		expect(useStore.getState().agents[1]?.displayName).toBe("Pixel-new");
+	});
+
+	it.each([
+		["nobody named", { displayName: undefined }],
+		[
+			"Dure titled from its prompt",
+			{ displayName: "Fix the flicker", suggestedName: "Fix the flicker" },
+		],
+	] satisfies [string, Partial<Agent>][])(
+		"leaves the conversation its own title beside an agent %s",
+		async (_, named) => {
+			useStore.setState({ agents: [structuredSource(named)] });
+
+			const launched = await startBeside();
+
+			expect(policy().agentName).toBe("pixel-new");
+			expect(policy()).not.toHaveProperty("agentNameSupplied");
+			expect(launched.displayName).toBeUndefined();
+		},
+	);
+});
