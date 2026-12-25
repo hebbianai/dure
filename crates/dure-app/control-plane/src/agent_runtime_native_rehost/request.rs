@@ -119,6 +119,23 @@ async fn credential_from_launch(
     })
 }
 
+/// What Hmux's durable records say replaced the session `authority` names,
+/// through every completed rehost and replacement of it.
+pub(super) async fn successor_lineage(
+    state: &ServiceState,
+    authority: &AgentCheckpointBindingAuthorityV1,
+) -> Result<ManagedRehostResolutionLookup, BackendDispatchError> {
+    use hmux_client::recovery_journal::resolve_managed_rehost_current;
+
+    let root = state.hmux_identity.discovery_root.clone();
+    let workspace = authority.runtime_workspace_id.clone();
+    let session = authority.binding.session_id.clone();
+    tokio::task::spawn_blocking(move || resolve_managed_rehost_current(&root, &workspace, &session))
+        .await
+        .map_err(|error| Stage::LineageResolution.unavailable(error.to_string()))?
+        .map_err(|error| Stage::LineageResolution.unavailable(error))
+}
+
 /// Publishes the current Hmux successor of the session the Agent's binding
 /// names, as the observation of a retired source does, for a supervisor that
 /// found the Agent bound to the source of a completed rehost (#2958). False
@@ -152,9 +169,6 @@ pub(crate) async fn publish_completed_successor_locked(
     authority: &AgentCheckpointBindingAuthorityV1,
 ) -> Result<bool, BackendDispatchError> {
     use dure_app::AgentRuntimeTransitionStateV1;
-    use hmux_client::recovery_journal::{
-        ManagedRehostResolutionLookup, resolve_managed_rehost_current,
-    };
 
     let source =
         source_projection::read(state, &selection.agent_id, &selection.provider_id).await?;
@@ -170,16 +184,7 @@ pub(crate) async fn publish_completed_successor_locked(
     {
         return Err(conflict());
     }
-    let root = state.hmux_identity.discovery_root.clone();
-    let workspace = authority.runtime_workspace_id.clone();
-    let session = authority.binding.session_id.clone();
-    let lookup = tokio::task::spawn_blocking(move || {
-        resolve_managed_rehost_current(&root, &workspace, &session)
-    })
-    .await
-    .map_err(|error| Stage::LineageResolution.unavailable(error.to_string()))?
-    .map_err(|error| Stage::LineageResolution.unavailable(error))?;
-    let resolution = match lookup {
+    let resolution = match successor_lineage(state, authority).await? {
         ManagedRehostResolutionLookup::NotFound => return Ok(false),
         ManagedRehostResolutionLookup::RetryRequired { .. } => {
             // A pending operation that no client finishes stays pending until

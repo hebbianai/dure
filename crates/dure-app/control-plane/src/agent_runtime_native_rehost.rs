@@ -9,8 +9,8 @@ use dure_app::{
     ProviderLaunchReferenceV1, ProviderPermissionModeV1, SessionBindingRecordV1,
 };
 use hmux_client::recovery_journal::{
-    CompletedManagedReplacementReceipt, read_completed_managed_rehost_receipt,
-    read_completed_managed_replacement_receipt,
+    CompletedManagedReplacementReceipt, ManagedRehostResolutionLookup,
+    read_completed_managed_rehost_receipt, read_completed_managed_replacement_receipt,
 };
 use hmux_client::{
     ManagedCreateReceipt, ManagedRehostGeneration, ManagedRehostReceipt,
@@ -174,18 +174,18 @@ struct VerifiedRehostLineage {
 impl VerifiedRehostLineage {
     /// Whether a session of this lineage had already ended when Hmux
     /// replaced it, as after a reboot, rather than answering the stop its
-    /// replacement asked for. A Host that never answered that stop counts as
+    /// replacement asked for: a rehost and a pane's Resume or Refresh record
+    /// that stop the same way. A Host that never answered it counts as
     /// ended: Hmux records both the same way.
     fn restores_ended_session(&self) -> bool {
         self.prefix_receipts
             .iter()
             .chain([&self.receipt])
-            .any(|edge| match edge {
-                VerifiedSuccessorEdge::Rehost(receipt) => matches!(
-                    receipt.source_stop_receipt().outcome(),
+            .any(|edge| {
+                matches!(
+                    edge.source_stop_receipt().outcome(),
                     ManagedStopOutcome::AlreadyExited
-                ),
-                VerifiedSuccessorEdge::Replacement(_) => false,
+                )
             })
     }
 }
@@ -880,10 +880,10 @@ pub(crate) async fn apply_resume(
         committed_at_ms,
     };
     let receipt = publish(state, &commit).await?;
-    // A session whose stop is on record had ended before this Resume. One
-    // with no recorded stop reads as running, also when it ended by itself:
-    // the backend's records can't tell those two apart, so neither is told.
-    if source_stopped {
+    // A session whose stop is on record had ended before this Resume. With
+    // none on record, Hmux's record of the replacement says whether the
+    // session it replaced still ran.
+    if source_stopped || replaced_ended_session(state, &commit).await {
         tell_restored(state, &commit, target_inspection.created_unix_ms()).await;
     }
     Ok(receipt)
@@ -1101,6 +1101,26 @@ async fn publish_verified_locked(
         tell_restored(state, &commit, verified.target_created_unix_ms).await;
     }
     Ok(receipt)
+}
+
+/// Whether the session `commit` replaced had already ended by Hmux's own
+/// record of the replacement that started the new one. False when Hmux
+/// holds no such record, as for a session whose own records were gone
+/// before its Resume, or when the record doesn't end at the new session.
+async fn replaced_ended_session(
+    state: &ServiceState,
+    commit: &AgentRuntimeNativeRehostCommitV1,
+) -> bool {
+    let Ok(ManagedRehostResolutionLookup::Resolved(resolution)) =
+        request::successor_lineage(state, &commit.source_authority).await
+    else {
+        return false;
+    };
+    generation_matches_authority(resolution.source_generation(), &commit.source_authority)
+        && generation_matches_authority(resolution.current_generation(), &commit.target_authority)
+        && verify_resolved_hmux(state, &resolution)
+            .await
+            .is_ok_and(|verified| verified.restores_ended_session())
 }
 
 /// Tells the session `commit` published, which started at `started_unix_ms`,

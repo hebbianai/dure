@@ -1,8 +1,9 @@
 //! The publication of a rehost or of a pane's Resume tells a Claude terminal
 //! session Dure brought back after its last one had ended what its records
 //! say it may have missed (#2954). A session stopped for its replacement is
-//! not told, nor one a Resume replaces with no stop on record, nor one whose
-//! records name no cron job and no wakeup.
+//! not told, nor one a Resume replaces while it runs, nor one whose records
+//! name no cron job and no wakeup.
+use super::recorded_rehost_fixture::record_managed_replacement;
 use super::*;
 
 const CONVERSATION: &str = "019f0000-0000-7000-8000-000000002954";
@@ -129,6 +130,17 @@ async fn claude_agent(
         .await
         .unwrap();
     (root, state, deliverer, agent_id, started)
+}
+
+/// The session the conversation ran in before.
+fn source() -> WorkflowSessionGenerationV1 {
+    serde_json::from_value(json!({
+        "sessionId": "coordinator-session", "workspaceId": "coordinator-workspace",
+        "providerId": "claude", "runnerPrincipal": "coordinator-runner",
+        "runnerInstance": "coordinator-instance", "channelEpoch": "1",
+        "hostInstanceId": "coordinator-host", "terminalEpoch": "coordinator-terminal",
+    }))
+    .unwrap()
 }
 
 /// The session the conversation comes back in.
@@ -267,16 +279,43 @@ async fn end_session(state: &ServiceState, agent_id: &AgentIdV1) {
         .unwrap();
 }
 
-/// Publishes a pane's Resume of the conversation in a new session, after
-/// the Agent's session was `stopped` or over one with no stop on record,
-/// and returns what the new session was sent.
+/// What the records hold of the session a pane's Resume replaces.
+enum Before {
+    /// The backend recorded its stop.
+    Stopped,
+    /// No stop is on record, and Hmux's replacement of it ended as said:
+    /// it had already ended, or it still ran and was stopped for the new one.
+    Replaced(hmux_client::ManagedStopOutcome),
+    /// No stop is on record and Hmux holds no record of a replacement.
+    Unrecorded,
+}
+
+/// Publishes a pane's Resume of the conversation in a new session over the
+/// session `before` describes, and returns what the new session was sent.
 async fn publish_resume(
-    stopped: bool,
+    before: Before,
     deliveries: Vec<DeliveryOutcome>,
 ) -> Vec<WorkflowPromptDeliveryRequestV1> {
-    let (_root, state, deliverer, agent_id, started) = claude_agent(true, deliveries).await;
-    if stopped {
-        end_session(&state, &agent_id).await;
+    let (root, state, deliverer, agent_id, started) = claude_agent(true, deliveries).await;
+    match before {
+        Before::Stopped => end_session(&state, &agent_id).await,
+        Before::Replaced(source_stop) => {
+            record_managed_replacement(
+                &state.hmux_identity.discovery_root,
+                ManagedReplacementEdge {
+                    source_create_key: "restore-notice-source",
+                    source: &source(),
+                    target_create_key: "restore-notice-resume",
+                    target: &target(),
+                    conversation_id: CONVERSATION,
+                    provider_cwd: root.path(),
+                    permission_mode: HmuxPermissionMode::Default,
+                    provider_state_environment: hmux_client::ProviderStateEnvironment::default(),
+                },
+                source_stop,
+            );
+        }
+        Before::Unrecorded => {}
     }
     write_ready_hmux_session_with_created_ms(&state, &target(), CONVERSATION, Some(started));
     let body = json!({
@@ -359,7 +398,44 @@ async fn a_restored_session_whose_records_name_no_job_and_no_wakeup_gets_no_prom
 
 #[tokio::test]
 async fn a_session_a_pane_resumes_after_its_stop_is_told_what_it_may_have_missed() {
-    let told = publish_resume(true, vec![DeliveryOutcome::Succeed]).await;
+    let told = publish_resume(Before::Stopped, vec![DeliveryOutcome::Succeed]).await;
+    assert_told_once(&told);
+}
+
+#[tokio::test]
+async fn a_session_a_pane_resumes_after_it_ended_by_itself_is_told_what_it_may_have_missed() {
+    // Nothing recorded the end of a session whose Host died: Hmux found it
+    // ended when the pane's Resume replaced it.
+    let told = publish_resume(
+        Before::Replaced(hmux_client::ManagedStopOutcome::AlreadyExited),
+        vec![DeliveryOutcome::Succeed],
+    )
+    .await;
+    assert_told_once(&told);
+}
+
+#[tokio::test]
+async fn a_running_session_a_pane_replaces_is_not_told_as_restored() {
+    // No outcome is queued: a prompt would fail the publication's test.
+    let told = publish_resume(
+        Before::Replaced(hmux_client::ManagedStopOutcome::Stopped),
+        Vec::new(),
+    )
+    .await;
+    assert!(told.is_empty());
+}
+
+#[tokio::test]
+async fn a_resume_with_no_record_of_what_it_replaced_tells_nobody() {
+    assert!(
+        publish_resume(Before::Unrecorded, Vec::new())
+            .await
+            .is_empty()
+    );
+}
+
+/// The new session was sent the restore notice, and nothing else.
+fn assert_told_once(told: &[WorkflowPromptDeliveryRequestV1]) {
     assert_eq!(told.len(), 1);
     assert_eq!(told[0].session.session_id, TARGET_SESSION);
     assert!(
@@ -370,10 +446,4 @@ async fn a_session_a_pane_resumes_after_its_stop_is_told_what_it_may_have_missed
         "{}",
         told[0].handoff
     );
-}
-
-#[tokio::test]
-async fn a_resume_over_a_session_with_no_stop_on_record_tells_nobody() {
-    // No outcome is queued: a prompt would fail the publication's test.
-    assert!(publish_resume(false, Vec::new()).await.is_empty());
 }
