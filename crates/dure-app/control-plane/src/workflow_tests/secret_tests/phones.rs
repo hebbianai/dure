@@ -217,29 +217,34 @@ async fn change_permission(before_commit: bool, remove: bool) {
     }
     let id = phone.field("deviceId").to_owned();
     let pending = first(&conversation, "Waiting");
-    let attempt = tokio::spawn(async move { call(&phone, pending).await });
-    gate.wait().await;
-    let parallel = first(&conversation, "Ongoing");
-    let second = tokio::spawn(async move { call(&other, parallel).await });
-    tokio::task::spawn_blocking(move || {
-        if remove {
-            assert!(registry.revoke(&id).unwrap().is_some())
-        } else {
-            assert!(registry.decide_answers(&id, false).unwrap())
-        }
+    let seq = tokio::time::timeout(Duration::from_secs(20), async {
+        let attempt = tokio::spawn(async move { call(&phone, pending).await });
+        gate.wait().await;
+        let parallel = first(&conversation, "Ongoing");
+        let second = tokio::spawn(async move { call(&other, parallel).await });
+        tokio::task::spawn_blocking(move || {
+            if remove {
+                assert!(registry.revoke(&id).unwrap().is_some())
+            } else {
+                assert!(registry.decide_answers(&id, false).unwrap())
+            }
+        })
+        .await
+        .unwrap();
+        gate.wait().await;
+        assert!(matches!(
+            attempt.await.unwrap(),
+            Reply::Refused {
+                reason: Refusal::PermissionRequired
+            }
+        ));
+        let Reply::Accepted { seq, .. } = second.await.unwrap() else {
+            panic!("other phone did not finish")
+        };
+        seq
     })
     .await
-    .unwrap();
-    gate.wait().await;
-    assert!(matches!(
-        attempt.await.unwrap(),
-        Reply::Refused {
-            reason: Refusal::PermissionRequired
-        }
-    ));
-    let Reply::Accepted { seq, .. } = second.await.unwrap() else {
-        panic!("other phone did not finish")
-    };
+    .expect("both writes and removal finish");
     let key = dure_team::id::ResourceId::new(conversation.clone()).unwrap();
     assert!(holder.holds(&key, seq));
     let page = timeline(&state, &json!(conversation)).await;
@@ -259,9 +264,7 @@ async fn change_permission(before_commit: bool, remove: bool) {
 async fn two_phones_and_removal_before_or_after_card_commit_finish_without_installing_for_the_removed_phone()
  {
     for (before, remove) in [(true, true), (false, true), (false, false)] {
-        tokio::time::timeout(Duration::from_secs(20), change_permission(before, remove))
-            .await
-            .unwrap();
+        change_permission(before, remove).await;
     }
 }
 
@@ -294,5 +297,30 @@ async fn a_second_phone_can_reinspect_a_card_seen_before_installation() {
             ..
         }
     ));
+    state.phone_hub.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_stops_during_preparation_cannot_accept_a_give() {
+    let (_root, state, phone, conversation) = paired().await;
+    let gate = Arc::new(Barrier::new(2));
+    let holder = &state.phone_hub.secrets;
+    holder.test().pause_install = Some(gate.clone());
+    let request = first(&conversation, "Pending");
+    let attempt = tokio::spawn(async move { call(&phone, request).await });
+    tokio::time::timeout(Duration::from_secs(8), gate.wait())
+        .await
+        .unwrap();
+    holder.test().roots.remove(LEAD);
+    gate.wait().await;
+    assert!(matches!(
+        attempt.await.unwrap(),
+        Reply::Refused {
+            reason: Refusal::TargetUnavailable
+        }
+    ));
+    let page = timeline(&state, &json!(conversation)).await;
+    let seq = page.last().unwrap()["seq"].as_u64().unwrap();
+    assert!(!holder.holds(&dure_team::id::ResourceId::new(conversation).unwrap(), seq));
     state.phone_hub.shutdown().await;
 }

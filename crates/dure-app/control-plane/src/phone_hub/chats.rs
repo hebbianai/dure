@@ -105,10 +105,7 @@ impl BackendChats {
     where
         W: Future<Output = Result<Value, BackendDispatchError>> + Send + 'static,
     {
-        let backend = self.backend.upgrade().ok_or_else(|| {
-            BackendDispatchError::retry_same("recovering", "This computer's backend is closing")
-        })?;
-        let permit = backend.admit_request(operation, &self.slots)?;
+        let (backend, permit) = self.admit(operation)?;
         let policy =
             request_execution::policy_for(operation, REQUEST_DEADLINE, WORKFLOW_REQUEST_DEADLINE)
                 .within(within);
@@ -126,17 +123,15 @@ impl BackendChats {
         execution_result(operation, started.elapsed(), outcome)
     }
 
-    /// A borrowed permission stays on the phone's serving thread. Timeout
-    /// drops the work and any pending reservation before returning.
-    pub(super) fn admitted<T>(
+    pub(super) fn admit(
         &self,
         operation: &str,
-        within: Duration,
-        work: impl AsyncFnOnce(&ServiceState) -> T,
-    ) -> Option<T> {
-        let backend = self.backend.upgrade()?;
-        let _permit = backend.admit_request(operation, &self.slots).ok()?;
-        self.wait(within, work(&backend))
+    ) -> Result<(Arc<ServiceState>, tokio::sync::OwnedSemaphorePermit), BackendDispatchError> {
+        let backend = self.backend.upgrade().ok_or_else(|| {
+            BackendDispatchError::retry_same("recovering", "This computer's backend is closing")
+        })?;
+        let permit = backend.admit_request(operation, &self.slots)?;
+        Ok((backend, permit))
     }
 
     /// Changes told by `follow`, which runs until it ends or nobody listens.

@@ -18,8 +18,8 @@ use serde_json::Value;
 use super::chats::{BackendChats, failure};
 use super::{personal_ops, personal_secret};
 use crate::team::PersonalWorkspace;
-use dure_hub_protocol::secret::Request;
-use dure_phone_hub::secret::{Failure, LocalSecrets, Outcome, SecretPhone};
+use dure_hub_protocol::secret::{Refusal, Request};
+use dure_phone_hub::secret::{LocalSecrets, Outcome, SecretPhone};
 
 /// What a backend offers that keeps what its agents say to the person, and
 /// lists it (#2651), by the names in `team.status`.
@@ -48,15 +48,11 @@ impl PersonalPhones {
 
 impl LocalSecrets for PersonalPhones {
     fn request(&self, phone: &SecretPhone<'_>, request: Request) -> Outcome {
-        self.phones
-            .admitted(
-                personal_secret::OPERATION,
-                phone.remaining(),
-                async |state| {
-                    personal_secret::phone::serve(state, &self.workspace, phone, request).await
-                },
-            )
-            .unwrap_or(Err(Failure::Unconfirmed))
+        let (state, _permit) = self
+            .phones
+            .admit(personal_secret::OPERATION)
+            .map_err(|_| Refusal::TargetUnavailable)?;
+        personal_secret::phone::serve(&self.phones, &state, &self.workspace, phone, request)
     }
 }
 
