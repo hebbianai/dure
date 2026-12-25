@@ -7,7 +7,10 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import { handleCliAgentInput } from "@/lib/cli/cliAgentInput";
 import type { CliRequest } from "@/lib/hmux/remote/remoteHmuxShellCliRequest";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
-import { onDesktopPrewarmRequest } from "@/lib/workspace/desktop/desktopPrewarm";
+import {
+	onDesktopPrewarmRequest,
+	requestDesktopPrewarm,
+} from "@/lib/workspace/desktop/desktopPrewarm";
 import { movePanelsToDesktop } from "@/lib/workspace/dock";
 import { movePanelToDesktopDrop } from "@/lib/workspace/pane/paneDropCoordinator";
 import {
@@ -52,7 +55,10 @@ const native = await vi.hoisted(async () => {
 		credentialEffects: [] as Array<Record<string, unknown>>,
 		beforeSourceCommand: null as null | (() => void),
 		beforeDesktopReady: null as null | (() => void),
-		missingSample: false,
+		/** Whether an answer is lost: all of them, or the ones it picks. */
+		missingSample: false as boolean | ((answer: { sample: object }) => boolean),
+		/** The window whose answers are lost while `missingSample` says so. */
+		missingFrom: "win-100-2",
 		lostAction: "",
 		failFlush: false,
 		beforeDrop: null as null | (() => void),
@@ -214,9 +220,11 @@ vi.mock("@tauri-apps/api/event", () => ({
 		if (event === "cli:request") native.cliRequests.push(payload);
 		if (event === "dure://pane-owner/response") native.afterSample?.();
 		if (
-			native.missingSample &&
 			event === "dure://pane-owner/response" &&
-			native.context.getStore() === "win-100-2"
+			native.context.getStore() === native.missingFrom &&
+			(typeof native.missingSample === "function"
+				? native.missingSample(payload)
+				: native.missingSample)
 		)
 			return;
 		if (event.endsWith("/source-command")) {
@@ -358,6 +366,7 @@ beforeEach(async () => {
 	native.beforeDesktopReady = null;
 	native.layouts = {};
 	native.missingSample = false;
+	native.missingFrom = "win-100-2";
 	native.lostAction = "";
 	native.failFlush = false;
 	native.beforeDrop = null;
@@ -1177,7 +1186,8 @@ it("does not let local prewarming bypass an unanswered peer window", async () =>
 		movePanelsToDesktop([{ panelId, fromDesktopId: "source" }], "cold"),
 	);
 	try {
-		await vi.advanceTimersByTimeAsync(1_501);
+		// The peer gets the time a loading window needs, once.
+		await vi.advanceTimersByTimeAsync(37_000);
 		expect((await pending).movedPanelIds).toEqual([]);
 		expect(admitted).toHaveBeenCalledOnce();
 		expect(source().docks.get("source")!.getPanel(panelId)).toBeDefined();
@@ -1192,6 +1202,153 @@ it("does not let local prewarming bypass an unanswered peer window", async () =>
 	}
 });
 
+/** A move started in the main window while `missingSample` says who is silent. */
+function moveWhileAWindowLoads(to: string) {
+	vi.useFakeTimers();
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	const pending = native.context.run("main", () =>
+		movePanelsToDesktop([{ panelId, fromDesktopId: "source" }], to),
+	);
+	return {
+		pending,
+		/** Its page listens two and a half seconds later (#3635). */
+		async loaded() {
+			await vi.advanceTimersByTimeAsync(2_500);
+			native.missingSample = false;
+			await vi.advanceTimersByTimeAsync(5_000);
+			return (await pending).movedPanelIds;
+		},
+		async end() {
+			await vi.advanceTimersByTimeAsync(70_000);
+			await pending;
+			log.mockRestore();
+		},
+	};
+}
+it("waits for a peer window that is still loading, and then moves", async () => {
+	const admitted = admitColdWorkspace();
+	native.missingSample = true;
+	const move = moveWhileAWindowLoads("cold");
+	try {
+		expect(await move.loaded()).toEqual([panelId]);
+		expect(admitted).toHaveBeenCalledOnce();
+		expect(source().docks.get("cold")!.getPanel(panelId)).toBeDefined();
+	} finally {
+		await move.end();
+	}
+});
+it("waits for a peer that starts to load while a cold Space is warmed", async () => {
+	const admitted = admitColdWorkspace();
+	// It answers the first question and not the one after the Space is warm.
+	stops.push(
+		onDesktopPrewarmRequest(() => {
+			native.missingSample = true;
+		}),
+	);
+	const move = moveWhileAWindowLoads("cold");
+	try {
+		expect(await move.loaded()).toEqual([panelId]);
+		expect(admitted).toHaveBeenCalledOnce();
+	} finally {
+		await move.end();
+	}
+});
+it("does not move a pane into a Space that was removed while a window was asked", async () => {
+	const admitted = admitColdWorkspace();
+	native.context.run("main", () => requestDesktopPrewarm("cold"));
+	expect(admitted).toHaveBeenCalledOnce();
+	native.missingSample = true;
+	const move = moveWhileAWindowLoads("cold");
+	try {
+		await vi.advanceTimersByTimeAsync(1_500);
+		source().store.setState((state) => ({
+			spaces: state.spaces.filter((space) => space.id !== "cold"),
+		}));
+		expect(await move.loaded()).toEqual([]);
+		expect(source().docks.get("source")!.getPanel(panelId)).toBeDefined();
+		expect(source().docks.get("cold")!.getPanel(panelId)).toBeUndefined();
+	} finally {
+		await move.end();
+	}
+});
+it("waits for the window that shows the Space when it is slow to answer, and warms no second copy", async () => {
+	const warmed = vi.fn();
+	stops.push(onDesktopPrewarmRequest(warmed));
+	native.missingSample = true;
+	const before = source().store.getState().chatDrafts[identity.agentId];
+	const move = moveWhileAWindowLoads("target");
+	try {
+		expect(await move.loaded()).toEqual([panelId]);
+		expect(warmed).not.toHaveBeenCalled();
+		expect(target().store.getState().chatDrafts[identity.agentId]).toEqual(
+			before,
+		);
+		expect(target().docks.get("target")!.getPanel(panelId)).toBeDefined();
+	} finally {
+		await move.end();
+	}
+});
+/** A third window, which shows neither the pane nor the Spaces of the move. */
+async function openThirdWindow() {
+	const third = windowFixture("win-100-3", "third");
+	await native.context.run("win-100-3", async () => {
+		third.store.setState({ layouts: source().store.getState().layouts });
+		stops.push(await installMountedPaneWindowReporter());
+	});
+}
+it("moves a draft to another window while a third window is still loading", async () => {
+	await openThirdWindow();
+	// The third window says where the Space is shown, and is slow to say which
+	// panes it shows: the move waits for it there.
+	native.missingFrom = "win-100-3";
+	native.missingSample = (answer) => "mounts" in answer.sample;
+	const before = source().store.getState().chatDrafts[identity.agentId];
+	const move = moveWhileAWindowLoads("target");
+	try {
+		expect(await move.loaded()).toEqual([panelId]);
+		expect(target().store.getState().chatDrafts[identity.agentId]).toEqual(
+			before,
+		);
+		expect(
+			source().store.getState().chatDrafts[identity.agentId],
+		).toBeUndefined();
+		expect(target().docks.get("target")!.getPanel(panelId)).toBeDefined();
+	} finally {
+		await move.end();
+	}
+});
+it("a drop gives up at once when a window does not say which panes it shows", async () => {
+	// A drop keeps the half second: where it lands was read before it asks.
+	await openThirdWindow();
+	native.beforeSourceCommand = () => {
+		native.missingFrom = "win-100-3";
+		native.missingSample = true;
+	};
+	vi.useFakeTimers();
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	let settled = false;
+	const pending = performDrop()
+		.then(
+			(receipt) => receipt.movedPanelIds,
+			(error: unknown) => String(error),
+		)
+		.finally(() => {
+			settled = true;
+		});
+	try {
+		await vi.advanceTimersByTimeAsync(2_000);
+		expect(settled).toBe(true);
+		expect(await pending).not.toEqual([panelId]);
+		expect(source().docks.get("source")!.getPanel(panelId)).toBeDefined();
+		expect(
+			source().store.getState().chatDrafts[identity.agentId][key].text,
+		).toBe("한글 드래그 초안\n ");
+	} finally {
+		await vi.advanceTimersByTimeAsync(250_000);
+		await pending;
+		log.mockRestore();
+	}
+});
 it("preserves a reference-pane placement used by recent-session moves", async () => {
 	const api = target().docks.get("target")!;
 	api.addPanel({

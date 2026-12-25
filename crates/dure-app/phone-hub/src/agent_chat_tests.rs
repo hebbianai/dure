@@ -952,13 +952,15 @@ fn tool_inputs_and_reasoning_never_cross() {
 /// A backend whose newest page holds `rows` and names `latest_failure` (an
 /// item id) as the conversation's latest failure, with no turn running.
 fn backend_with_rows(rows: Vec<Value>, latest_failure: Option<&'static str>) -> Arc<Scripted> {
-    backend_with_page(rows, json!([]), latest_failure)
+    backend_with_page(rows, json!([]), None, latest_failure)
 }
 
-/// The same, with `live_text` a failure left behind.
+/// The same, with `live_text` a failure left behind, and `waiting` one more
+/// input in the conversation's queue.
 fn backend_with_page(
     rows: Vec<Value>,
     live_text: Value,
+    waiting: Option<&'static str>,
     latest_failure: Option<&'static str>,
 ) -> Arc<Scripted> {
     Scripted::new(move |operation, _| match operation {
@@ -967,6 +969,14 @@ fn backend_with_page(
             let mut read = page(false);
             read["page"]["rows"] = Value::Array(rows.clone());
             read["page"]["liveText"] = live_text.clone();
+            if let Some(waiting) = waiting {
+                read["page"]["queuedInputs"]["inputs"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({
+                        "clientMessageId": waiting, "sequence": 4, "preview": "Fix the build",
+                    }));
+            }
             read["page"]["latestFailure"] = latest_failure.map_or(Value::Null, |item_id| {
                 json!({
                     "itemId": item_id, "createdAtMs": 1, "reason": "provider_error",
@@ -1083,7 +1093,7 @@ fn a_failed_turn_crosses_with_its_reason_and_cause() {
         (rows[1..].to_vec(), json!([])),
     ] {
         let timeline = shown(read(
-            &chats(&backend_with_page(rows, live_text, Some("item-7"))),
+            &chats(&backend_with_page(rows, live_text, None, Some("item-7"))),
             "agent-1",
             None,
             None,
@@ -1096,6 +1106,24 @@ fn a_failed_turn_crosses_with_its_reason_and_cause() {
             })
         );
     }
+
+    // The replacement of a runtime that never read the message queued it
+    // again (#3633). While it waits there, the failure is named without it
+    // too: sent again, the agent would be given the message twice.
+    let waiting = backend_with_page(
+        rows.clone(),
+        json!([]),
+        Some("message-a-queued"),
+        Some("item-7"),
+    );
+    let timeline = shown(read(&chats(&waiting), "agent-1", None, None));
+    assert_eq!(
+        timeline.latest_failure,
+        Some(AgentChatLatestFailure {
+            sequence: 7,
+            user_input: None,
+        })
+    );
 
     // A latest failure whose row is not on the page is not named.
     let timeline = shown(read(

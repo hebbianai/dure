@@ -309,7 +309,7 @@ describe("the part's summary line", () => {
     expect(reportLine({ state: { used, save: false, room: "Skipped for room: tonight's copy takes 3 MiB" } })).toBe(
       `**Build cache:** ${used}. Skipped for room: tonight's copy takes 3 MiB.`,
     );
-    expect(reportLine({ state: { used }, jobStatus: "failure" })).toBe(`**Build cache:** ${used}. No copy saved: the part did not pass.`);
+    expect(reportLine({ state: { used }, jobStatus: "cancelled" })).toBe(`**Build cache:** ${used}. No copy saved: the part did not run to its end.`);
     expect(reportLine({ state: {}, jobStatus: "success" })).toBe("**Build cache:** Not used: the cache step failed. No copy saved: the cache step failed.");
   });
 });
@@ -417,17 +417,38 @@ describe("a night of a Mac part", () => {
     );
   });
 
-  it("says a part that found no copy built clean, and that a part that failed saved nothing", async () => {
-    const { step, outputs, summary, staging } = night();
+  it("says a part that found no copy built clean, and saves the copy of a part that failed", async () => {
+    const { step, outputs, summary, target, staging, listed } = night();
     await step("plan");
+    const { key } = outputs();
     write(path.join(staging, "partial"), "half a download");
     await step("adopt", { CACHE_HIT: "false", MATCHED_KEY: "" });
     expect(fs.existsSync(staging)).toBe(false);
     // The week had no copy, so the older ones are other weeks'.
     expect(outputs().done).toBe("true");
+    // A command failed; the part went on and built its dependencies whole.
+    write(path.join(target, "debug/deps/libserde-1.rlib"), "built");
+    await step("room");
+    expect(outputs().save).toBe("true");
+    listed.push({ key, ref: "refs/heads/main", size_in_bytes: 2 * MiB });
+    await step("report", { JOB_STATUS: "failure" });
+    expect(summary()).toMatch(
+      /^\*\*Build cache:\*\* Not used: no copy yet this week for this part, toolchain and workflow, so a clean build\. Saved tonight's copy, 2 MiB; there was [\d,]+ MiB free under the 15 GB limit\.$/,
+    );
+  });
+
+  it("saves no copy that keeps no build", async () => {
+    const { step, outputs, summary, target } = night();
+    await step("plan");
+    await step("adopt", { CACHE_HIT: "false", MATCHED_KEY: "" });
+    // The part stopped before cargo built anything but the target's tag.
+    write(path.join(target, "CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55");
+    write(path.join(target, "debug/.cargo-lock"), "");
+    await step("room");
+    expect(outputs().save).toBe("false");
     await step("report", { JOB_STATUS: "failure" });
     expect(summary()).toBe(
-      "**Build cache:** Not used: no copy yet this week for this part, toolchain and workflow, so a clean build. No copy saved: the part did not pass.",
+      "**Build cache:** Not used: no copy yet this week for this part, toolchain and workflow, so a clean build. No copy saved: the part built none of its dependencies.",
     );
   });
 
@@ -439,8 +460,8 @@ describe("a night of a Mac part", () => {
     await step("plan");
     await step("adopt", { CACHE_HIT: "false", MATCHED_KEY: "" });
     expect(outputs().done).toBe("false");
-    await step("report", { JOB_STATUS: "failure" });
-    expect(summary()).toBe("**Build cache:** Not used: the week's copy could not be restored, so a clean build. No copy saved: the part did not pass.");
+    await step("report", { JOB_STATUS: "cancelled" });
+    expect(summary()).toBe("**Build cache:** Not used: the week's copy could not be restored, so a clean build. No copy saved: the part did not run to its end.");
     // Nor when the plan could not see whether the week had one.
     network.down = true;
     await step("plan");

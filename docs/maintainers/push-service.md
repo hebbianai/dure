@@ -250,6 +250,15 @@ The same holds for a new shape of a kind the service already sends, which
 before it answers such an alert a bare `403`, so the desktop change that sends
 one merges only once the official service lists the feature.
 
+A computer sends a message refused that way once more without its `notice`,
+so its phones still alert, with the service's own sentence in place of the
+words, and writes `phone_notice_sent_plain` to its backend log. A service
+from before the feature counts each refused first send as a failure of that
+computer's address (30 a minute, under Limits). A computer with many phones
+that sends several such messages at once can use those up, and its other
+alerts then wait some seconds for the `429` to pass. Someone who runs their
+own service updates it to get the words and to end those refusals.
+
 ## Smoke checks
 
 - `curl -fsS https://push.dureai.dev/health` returns the `/health` answer
