@@ -148,6 +148,12 @@ describe("SpacesRepositoryHeader quick-add rail under a Space that is in its own
 		renderUnder("held");
 		expect(terminal()).toBeTruthy();
 	});
+
+	it("is offered under a Space the list no longer holds, which nothing can judge", () => {
+		thisWindow.label = "main";
+		renderUnder("gone");
+		expect(terminal()).toBeTruthy();
+	});
 });
 
 describe("SpacesRepositoryHeader disclosure", () => {
