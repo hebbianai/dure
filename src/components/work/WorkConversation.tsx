@@ -8,6 +8,7 @@ import { AgentChatTranscript } from "@/components/agents/chat/AgentChatTranscrip
 import { AgentGoalBar } from "@/components/agents/chat/AgentGoalBar";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatComposer } from "@/components/agents/chat/ChatComposer";
+import { ChatComposerPlace } from "@/components/agents/chat/ChatComposerShell";
 import { ChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
@@ -460,14 +461,14 @@ function WorkQuietLine({
 	children: ReactNode;
 }) {
 	return (
-		<div className="px-2 pt-0.5 pb-2 @2xl/chat:px-3 @2xl/chat:pb-3">
+		<ChatComposerPlace>
 			<p
 				data-slot={slot}
 				className="mx-auto flex min-h-7 max-w-3xl items-center gap-1.5 px-1 text-[0.85em] text-muted-foreground"
 			>
 				{children}
 			</p>
-		</div>
+		</ChatComposerPlace>
 	);
 }
 

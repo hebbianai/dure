@@ -56,11 +56,34 @@ export function noticeLift(
 	return Math.min(room, clearLift(notice, composers.map(({ controls }) => controls)));
 }
 
+function takesRoom(element: HTMLElement): boolean {
+	const { width, height } = element.getBoundingClientRect();
+	return width > 0 && height > 0;
+}
+
+/** `autoUpdate`, which tells of no move of a place that took no room when it
+ * began, as in a background tab: it begins again once the place shows. */
+function followPlace(place: HTMLElement, notice: HTMLElement, moved: () => void): () => void {
+	let shown = takesRoom(place);
+	let stop = () => {};
+	const start = () => {
+		stop = autoUpdate(place, notice, () => {
+			const wasShown = shown;
+			shown = takesRoom(place);
+			if (!shown || wasShown) return moved();
+			stop();
+			start();
+		});
+	};
+	start();
+	return () => stop();
+}
+
 function shownComposers() {
 	return places.get().flatMap((element) => {
-		const place = element.getBoundingClientRect();
 		// Not displayed, or a drawing of a composer that takes no input.
-		if (!place.width || !place.height || element.closest("[inert]")) return [];
+		if (!takesRoom(element) || element.closest("[inert]")) return [];
+		const place = element.getBoundingClientRect();
 		const box = element.querySelector('[data-slot="chat-composer"]');
 		return [{ place, controls: box?.getBoundingClientRect() ?? place }];
 	});
@@ -95,7 +118,7 @@ export function clearOfComposers(notice: HTMLElement | null) {
 	};
 	const follow = () => {
 		unfollow();
-		following = places.get().map((composer) => autoUpdate(composer, notice, place));
+		following = places.get().map((composer) => followPlace(composer, notice, place));
 		place();
 	};
 	const unsubscribe = places.subscribe(follow);

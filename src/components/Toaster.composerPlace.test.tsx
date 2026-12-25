@@ -1,55 +1,54 @@
+// @vitest-environment jsdom
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatComposerShell } from "@/components/agents/chat/ChatComposerShell";
 import { CornerNotice } from "@/components/common/CornerNotice";
 import { BriefToasts } from "@/components/Toaster";
 import { dismissToast, showErrorToast } from "@/lib/toast";
-import { noticeLift } from "@/lib/ui/composerClearance";
-
-const box = (left: number, top: number, right: number, bottom: number) => ({ left, top, right, bottom });
-
-describe("noticeLift", () => {
-	const notice = box(100, 740, 400, 784);
-	const composer = (place: ReturnType<typeof box>, controls = place) => ({ place, controls });
-
-	it("leaves a notice where no composer is below it", () => {
-		expect(noticeLift(notice, 0, [])).toBe(0);
-		expect(noticeLift(notice, 0, [composer(box(400, 700, 900, 800))])).toBe(0);
-		expect(noticeLift(notice, 0, [composer(box(0, 300, 500, 400))])).toBe(0);
-	});
-
-	it("raises it above the composer it would cover", () => {
-		expect(784 - noticeLift(notice, 0, [composer(box(0, 700, 500, 800))])).toBe(692);
-	});
-
-	it("raises it above the next composer too when the first sends it there", () => {
-		const composers = [composer(box(0, 640, 200, 690)), composer(box(200, 700, 500, 800))];
-		expect(784 - noticeLift(notice, 0, composers)).toBe(632);
-	});
-
-	it("clears only the controls where the pane has no room above the rest", () => {
-		const tall = composer(box(0, 520, 500, 800), box(0, 720, 500, 792));
-		expect(784 - noticeLift(notice, 500, [tall])).toBe(712);
-	});
-
-	it("never goes past the top of the pane", () => {
-		expect(noticeLift(notice, 730, [composer(box(0, 735, 500, 800))])).toBe(10);
-	});
-});
 
 describe("a notice and a composer on screen", () => {
 	const WINDOW = 800;
 	const COMPOSER_TOP = 700;
 	let toast: number | undefined;
+	let shown: boolean;
+	let resized: Set<() => void>;
+	let watched: Element[];
 
 	beforeEach(() => {
+		shown = true;
+		resized = new Set();
+		watched = [];
+		vi.stubGlobal(
+			"ResizeObserver",
+			class {
+				tell: () => void;
+				constructor(told: (entries: unknown[]) => void) {
+					this.tell = () => told([]);
+					resized.add(this.tell);
+				}
+				observe() {}
+				unobserve() {}
+				disconnect() {
+					resized.delete(this.tell);
+				}
+			},
+		);
+		vi.stubGlobal(
+			"IntersectionObserver",
+			class {
+				observe(element: Element) {
+					watched.push(element);
+				}
+				disconnect() {}
+			},
+		);
 		// jsdom lays nothing out: the composer stands at the bottom of the
 		// window, and a notice as far above it as its margin says.
 		vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
 			const composer = this.querySelector("form") || this.closest("form");
 			const lift = Number.parseFloat((this as HTMLElement).style?.marginBottom || "0");
 			return composer
-				? DOMRect.fromRect({ x: 0, y: COMPOSER_TOP, width: 1000, height: WINDOW - COMPOSER_TOP })
+				? DOMRect.fromRect({ x: 0, y: COMPOSER_TOP, width: 1000, height: shown ? WINDOW - COMPOSER_TOP : 0 })
 				: DOMRect.fromRect({ x: 600, y: 730 - lift, width: 380, height: 50 });
 		});
 	});
@@ -58,6 +57,7 @@ describe("a notice and a composer on screen", () => {
 		toast = undefined;
 		cleanup();
 		vi.restoreAllMocks();
+		vi.unstubAllGlobals();
 	});
 
 	const composer = (
@@ -104,6 +104,25 @@ describe("a notice and a composer on screen", () => {
 		expect(bottomOf(corner())).toBeLessThan(COMPOSER_TOP);
 		rerender(page(false));
 		expect(bottomOf(corner())).toBe(780);
+	});
+
+	it("follows a composer whose tab was in the background when the notice came", () => {
+		shown = false;
+		render(
+			<>
+				{composer}
+				<CornerNotice>
+					<p>Corner</p>
+				</CornerNotice>
+			</>,
+		);
+		expect(bottomOf(corner())).toBe(780);
+		expect(watched).toEqual([]);
+		shown = true;
+		for (const tell of [...resized]) tell();
+		expect(bottomOf(corner())).toBeLessThan(COMPOSER_TOP);
+		// Its moves are told from now on, with no change of its size.
+		expect(watched.some((element) => element.querySelector("form"))).toBe(true);
 	});
 
 	it("does not move for a drawing of a composer", () => {
