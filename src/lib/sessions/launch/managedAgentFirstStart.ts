@@ -99,13 +99,15 @@ async function startShownInPane(
 	desktopId: string,
 	panelId: string,
 	start: () => Promise<boolean>,
-): Promise<void> {
+): Promise<boolean> {
+	let started = false;
 	await recoverPanesInTurn(
 		[{ desktopId, panelId }],
 		"first_start",
 		async (_pane, fail) => {
 			try {
-				return await start();
+				started = await start();
+				return started;
 			} catch (error) {
 				fail(error instanceof Error ? error.message : String(error), {
 					sessionNeverStarted: true,
@@ -114,6 +116,19 @@ async function startShownInPane(
 			}
 		},
 	);
+	return started;
+}
+
+/** Starts the Agent's never-created session as its pane shows it, so that a
+ * failure replaces what the last try left there. Work starts an Agent that may
+ * have no pane here. */
+export async function startAgentFirstSessionInPane(
+	agentId: string,
+	panelId: string,
+): Promise<boolean> {
+	const pane = await resolvePaneById(panelId).catch(() => undefined);
+	const start = () => startManagedAgentFirstSession(agentId);
+	return pane ? startShownInPane(pane.desktopId, panelId, start) : start();
 }
 
 /** Starts an SSH Agent again after its session ended: fresh when it had no
@@ -151,8 +166,6 @@ export async function startEndedRemoteAgent(
 			}
 		},
 	);
-	// Work resumes an Agent that may have no pane here. A pane only shows it.
-	const pane = await resolvePaneById(panelId).catch(() => undefined);
 	const sessionId = `session_${crypto.randomUUID().replace(/-/g, "")}`;
 	useStore.setState((state) => {
 		const current = state.agents.find((candidate) => candidate.id === agentId);
@@ -174,9 +187,7 @@ export async function startEndedRemoteAgent(
 	});
 	// The pane turns to the new session here, and drops what it said of the
 	// ended one: the start speaks through the pane's health from now on.
-	const start = () => startManagedAgentFirstSession(agentId);
-	if (pane) await startShownInPane(pane.desktopId, panelId, start);
-	else await start();
+	await startAgentFirstSessionInPane(agentId, panelId);
 }
 
 async function openRemoteSignInForAgent(

@@ -17,7 +17,8 @@ import type { Agent } from "@/types";
  * offered as its end bar offers it: not while another session holds the
  * conversation or goes on with it, or before that is known. A saved worktree
  * that is gone leaves the choice to that end bar, as Restore all does. One at
- * a time; a failure says why in a toast, in the end bar's words. */
+ * a time; a failure says why in a toast, in the end bar's words, which name
+ * the reason for an agent on another computer. */
 export function useWorkResume(agent: Agent | undefined): { resume?: () => void; resuming: boolean } {
 	const continuation = useConversationContinuation(agent);
 	// Whether another session writes its conversation: asked once.

@@ -495,13 +495,13 @@ export async function recoverExitedManagedConversationPane(
 			managedAgentAwaitsFirstStart,
 			remoteAgentStartsFreshHere,
 			startEndedRemoteAgent,
-			startManagedAgentFirstSession,
+			startAgentFirstSessionInPane,
 		} = await import("@/lib/sessions/launch/managedAgentFirstStart");
 		if (agent && managedAgentAwaitsFirstStart(agent)) {
 			// A start that never reached the Host (a failed preflight, a login
 			// it waited for) still owns its original Agent and create key.
 			lease?.checkpoint();
-			await startManagedAgentFirstSession(agent.id);
+			await startAgentFirstSessionInPane(agent.id, input.panelId);
 			return null;
 		}
 		// The journaled replacement below is for this computer's sessions.

@@ -35,7 +35,10 @@ import type {
 	AboutComputerChoice,
 	AboutLaunchField,
 } from "@/lib/work/workSideAbout";
-import { sessionStartFailureReason } from "@/lib/terminal/terminalRecoveryFailure";
+import {
+	sessionStartFailureReason,
+	terminalRecoveryFailure,
+} from "@/lib/terminal/terminalRecoveryFailure";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 import { type Agent, PROVIDERS } from "@/types";
 
@@ -206,9 +209,9 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 			setStoppedLocally(false);
 		} catch (error) {
 			setActionError(
-				error instanceof Error && error.message.trim()
-					? sessionStartFailureReason(error.message)
-					: t("work.side.about.resumeFailed"),
+				// A refused native command throws its text, not an Error.
+				sessionStartFailureReason(terminalRecoveryFailure("resume", error).detail.trim()) ||
+					t("work.side.about.resumeFailed"),
 			);
 		} finally {
 			setResuming(false);

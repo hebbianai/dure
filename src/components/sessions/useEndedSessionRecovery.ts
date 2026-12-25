@@ -4,7 +4,7 @@ import { useExitedAtSignIn } from "@/components/sessions/useExitedAtSignIn";
 import { resumeAgentChat } from "@/lib/agents/chat/agentChatSessionRuntime";
 import {
 	managedAgentAwaitsFirstStart,
-	startManagedAgentFirstSession,
+	startAgentFirstSessionInPane,
 } from "@/lib/sessions/launch/managedAgentFirstStart";
 import {
 	canResumeEndedAgent,
@@ -41,7 +41,7 @@ export function resumeEndedAgent(
 	panelId = `agent:${agent.id}`,
 ): Promise<unknown> {
 	if (managedAgentAwaitsFirstStart(agent))
-		return startManagedAgentFirstSession(agent.id);
+		return startAgentFirstSessionInPane(agent.id, panelId);
 	const chat = chatProfileOf(agent);
 	if (chat) return resumeAgentChat(agent.id, chat);
 	return recoverManagedConversationPane(
@@ -112,7 +112,7 @@ export function useEndedSessionRecovery(
 		close,
 		resume: () => resumeEndedAgent(agent, panelId),
 		...(awaitsFirstStart
-			? { startSession: () => startManagedAgentFirstSession(agent.id) }
+			? { startSession: () => startAgentFirstSessionInPane(agent.id, panelId) }
 			: {}),
 	};
 	return { recovery, signInRequired };

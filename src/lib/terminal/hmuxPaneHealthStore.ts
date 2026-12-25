@@ -191,7 +191,8 @@ export function publishHmuxPaneHealthObservation(
  * heard. */
 export interface HmuxPaneRecovery {
 	/** It gave up: the pane says so until its attachment says something newer
-	 * or another recovery starts. */
+	 * or another recovery starts. Where it never started the session, only a
+	 * frame is newer. */
 	fail(reason: string, options?: { sessionNeverStarted: boolean }): void;
 	/** It brought the pane's session back: the pane shows its attachment's own
 	 * health again, or none where no terminal is attached. */

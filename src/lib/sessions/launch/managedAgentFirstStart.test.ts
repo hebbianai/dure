@@ -49,6 +49,7 @@ import {
 	remoteAgentStartsFreshHere,
 	resumeAgentPanel,
 	startEndedRemoteAgent,
+	startAgentFirstSessionInPane,
 	startManagedAgentFirstSession,
 } from "@/lib/sessions/launch/managedAgentFirstStart";
 import { getHmuxPaneHealth } from "@/lib/terminal/hmuxPaneHealthStore";
@@ -295,6 +296,21 @@ describe("an SSH Agent whose session ended before a conversation", () => {
 		expect(agent.sessionId).not.toBe(ended.sessionId);
 		expect(mocks.begin.mock.calls[0][0]).toBe(agent);
 		expect(managedAgentAwaitsFirstStart(agent)).toBe(true);
+	});
+
+	it("shows the newest failure in the pane, and none once the start works", async () => {
+		mocks.resolveRemoteSession.mockRejectedValue(exited);
+		const health = () => getHmuxPaneHealth(hmuxPaneHealthId("desktop-1", "agent:agent-1"));
+		const refuse = (message: string) =>
+			mocks.begin.mockReturnValue({ source: "ssh", receipt: Promise.reject(new Error(message)) });
+		refuse("no CLI");
+		await expect(startEndedRemoteAgent(ended.id, "agent:agent-1", "conversation-1")).rejects.toThrow("no CLI");
+		refuse("no credential");
+		await expect(startAgentFirstSessionInPane(ended.id, "agent:agent-1")).rejects.toThrow("no credential");
+		expect(health()).toMatchObject({ state: "error", reason: "no credential" });
+		mocks.begin.mockReturnValue({ source: "ssh", receipt: Promise.resolve() });
+		await expect(startAgentFirstSessionInPane(ended.id, "agent:agent-1")).resolves.toBe(true);
+		expect(health()).toBeUndefined();
 	});
 
 	it("starts an Agent that has no pane here", async () => {
