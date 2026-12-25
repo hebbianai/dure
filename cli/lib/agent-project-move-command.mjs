@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readAgentRuntimeChangeOutcome } from "./agent-runtime-command.mjs";
+import { readAgentRuntimeChangeOutcome, underWayMessage } from "./agent-runtime-command.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { agentProjectMoveChange, agentProjectMoveRefusal, endsAgentProjectMovePlan, isAgentProjectMovePlan,
   isAgentProjectMoveReceipt } from "./contracts/agent-project-move.mjs";
@@ -61,6 +61,11 @@ function refusedApply(failure, { providerId, interactionProfile }) {
  * then finishes on its own once that login can be used. */
 async function checkedApply(prepared, failure, { backend, requestBackend }) {
   const { plan } = prepared;
+  const waiting = (message) => ({ ...prepared, ok: false, state: "waiting", execution: "admitted",
+    error: { ...failure, message } });
+  // The backend admitted it and waits for the old session's stop (#2662).
+  const stop = underWayMessage(failure, "move");
+  if (stop) return waiting(stop);
   const { outcome, observed } = await readAgentRuntimeChangeOutcome(failure, {
     agentId: plan.source.agentId, ...agentProjectMoveChange(plan), backend, requestBackend,
   });
@@ -80,10 +85,11 @@ async function checkedApply(prepared, failure, { backend, requestBackend }) {
   // that failed takes its word (#2662).
   const pending = ownLoginPending(failure);
   if ((outcome === "under_way" || (pending && !observed)) && ownLoginComesBack(failure)) {
-    return { ...prepared, ok: false, state: "waiting", execution: "admitted", error: { ...failure,
-      message: pending ? `The move to ${plan.workspaceMove.targetWorkspace.rootPath} is under way. It finishes once ${pending}`
-        : `${reason} The move is under way: Dure finishes it on its own once that is resolved.` } };
+    return waiting(pending ? `The move to ${plan.workspaceMove.targetWorkspace.rootPath} is under way. It finishes once ${pending}`
+      : `${reason} The move is under way: Dure finishes it on its own once that is resolved.`);
   }
+  const underWay = underWayMessage(failure, "move", outcome);
+  if (underWay) return waiting(underWay);
   if (outcome === "repair_required") {
     return { ...prepared, ok: false, state: "repair_required", execution: "failed", error: { ...failure,
       message: `${reason} The session stopped, but it did not start in the destination.` } };
@@ -167,7 +173,7 @@ function nextSteps(report, reference) {
   if (report.state === "refused") {
     return ownLoginComesBack(report.error) === false ? [] : [`Apply again: ${dureCommandLine(continuation.apply)}`];
   }
-  if (report.state === "waiting") return [`Status: ${runCommandLine(reference, "show")}`];
+  if (report.state === "waiting") return [`Status: ${runCommandLine(reference, "show")}`, "Running the move again is not needed."];
   if (report.state === "repair_required") {
     return [`Resume in the source folder: ${runCommandLine(reference, "resume", "--confirm-restart")}`];
   }

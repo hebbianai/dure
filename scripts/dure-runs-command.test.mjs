@@ -478,8 +478,11 @@ describe("durable Run commands", () => {
       "Hmux could not confirm that the old session stopped, so the restart waits for it. " +
       "Dure keeps trying on its own and finishes the restart once that session has stopped."],
     ["the runtime shows it under way", "hmux_descriptor_unavailable",
-      "The restart is admitted but not finished, and Dure keeps trying on its own. If it stays that way, the old " +
-      "session's provider may still run: dure ls shows its PID, and the restart goes on once that process has ended."],
+      "The restart is under way, and Dure keeps trying on its own."],
+    // Only a stop that failed can leave the old provider running.
+    ["the old session's stop failed", "managed_provider_stop_failed",
+      "The restart is under way, and Dure keeps trying on its own. If it stays that way, the old session's provider " +
+      "may still run: dure ls shows its PID, and the restart goes on once that process has ended."],
   ])("says a restart waits, and needs no retry, when %s (#3702)", async (_, code, message) => {
     const { f, report, text, restarts } = await failedRestart(code, (f) => restartAt("admitted", f));
     expect(report).toMatchObject({ ok: false, recovery: { state: "waiting", backendExecution: "admitted",
@@ -2191,6 +2194,17 @@ describe("Run account switching", () => {
     expect(report.accountSwitch).toMatchObject({ state: "unconfirmed", execution: "unconfirmed", error: { remoteCode: code } });
     expect(text).toContain("The switch may have happened.");
     expect(text).not.toContain("under way");
+  });
+
+  it("says a switch the backend still drives for no login of its own is under way, as the app does (#2662)", async () => {
+    const code = "agent_runtime_transition_store_failed";
+    const { report, text } = await switchRefused(code, switchAt("admitted"));
+    expect(report.accountSwitch).toMatchObject({ state: "waiting", execution: "admitted", error: { remoteCode: code } });
+    expect(report.accountSwitch.error.message).toBe("The switch is under way, and Dure keeps trying on its own.");
+    expect(text).toContain("Running the switch again is not needed.");
+    expect(text).not.toContain("The switch may have happened.");
+    // As a restart the backend keeps trying, not as a failure.
+    expect(runsCommandExitCode(report)).toBe(MANAGED_REHOST_RUNNING_EXIT_CODE);
   });
 
   it("names the session cron job that keeps an idle session busy and how to clear it", async () => {

@@ -651,9 +651,9 @@ const WAIT_EXIT_CODES = Object.freeze({ timed_out: 124, interrupted: 130 });
 /** Resume, and an account switch that restarts its exited target, is
  * finished only after native execution and binding publication. */
 export function runsCommandExitCode(report) {
-  const { accountSwitch, recovery } = report.conversationResume ?? report;
+  const { accountSwitch, recovery, projectMove } = report.conversationResume ?? report;
   return (!report.ok && WAIT_EXIT_CODES[accountSwitch?.waited?.outcome]) ||
-    managedRecoveryExitCode({ ok: report.ok, state: (accountSwitch ?? recovery)?.state }, 2);
+    managedRecoveryExitCode({ ok: report.ok, state: (accountSwitch ?? recovery ?? projectMove)?.state }, 2);
 }
 
 /** A listed Run's name, with the handle that selects it beside a given name.
