@@ -37,7 +37,8 @@
  * - `secret`: an agent's command asks for a password, key or code, which is
  *   given on the computer (#3487); `secret-long`, one with a long name;
  *   `secret-widest`, one whose name is wider than a small phone;
- *   `secret-given`, once it was given.
+ *   `secret-given`, once it was given. `secret-open`, `secret-refused`,
+ *   `secret-unknown` and `secret-held` use a directly paired holder.
  *
  * `&works` has the agent work now.
  */
@@ -76,7 +77,8 @@ const places: Record<string, string> = {
 	"secret-long": "design-studio-mac-mini-second-floor",
 	"secret-widest": "design-studio-mac-mini-second-floor-meeting-room-by-the-window",
 };
-const computer = places[scene] ?? "MacBook Pro";
+const paired = ["secret-open", "secret-refused", "secret-unknown", "secret-held"].includes(scene);
+const computer = paired ? "Work computer" : places[scene] ?? "MacBook Pro";
 const agentName = scene === "receipts" ? "phone-layout" : "login-fix";
 const now = Date.now();
 let seq = 0;
@@ -148,6 +150,10 @@ const secret = (state: string) => [
 ];
 const ASKED: Record<string, () => object[]> = {
 	secret: () => secret("open"),
+	"secret-open": () => secret("open"),
+	"secret-refused": () => secret("open"),
+	"secret-unknown": () => secret("open"),
+	"secret-held": () => secret("answered"),
 	"secret-long": () => secret("open"),
 	"secret-widest": () => secret("open"),
 	"secret-given": () => {
@@ -432,6 +438,12 @@ const asks =
 
 const view = createTalkView({
 	row,
+	...(paired ? { secrets: {
+		available: () => true,
+		inspect: async () => ({ result: "held", label: "Example only", source: { kind: "phone", name: "Study phone" } }),
+		give: async () => scene === "secret-unknown" ? { result: "unknown" } : { result: "refused", reason: "no_room" },
+		takeBack: async () => ({ result: "taken_back" }),
+	} } : {}),
 	...(asks ? { asks } : {}),
 	computer,
 	...(scene === "server" ? { files: false } : {}),
@@ -468,6 +480,10 @@ if (scene === "unreachable") {
 	document.querySelector<HTMLButtonElement>(".chat__send")!.click();
 }
 const soon = () => new Promise((passed) => setTimeout(passed, 10));
+if (scene === "secret-refused" || scene === "secret-unknown") {
+	while (!document.querySelector(".talk-question button")) await soon();
+	document.querySelector<HTMLButtonElement>(".talk-question button")!.click();
+}
 if (scene === "sending" || scene === "attach-refused") {
 	document.querySelector<HTMLButtonElement>(".chat__send")!.click();
 	const refused = t("talk.refused.update", { computer });

@@ -86,6 +86,12 @@ pub(super) fn serve(
             }
         }
 
+        HubRequest::SecretV1 => {
+            if let Some(connection) = hub.connection {
+                crate::secret::serve(&mut tls, registry, device, connection, hub.secrets);
+            }
+        }
+
         HubRequest::Catalog => {
             let mut catalog = hub.source.catalog();
             if let Some(key_asks) = hub.key_asks {
@@ -105,7 +111,10 @@ pub(super) fn serve(
             agent_remove::present(&mut catalog, hub.agent_removals, |box_id| {
                 hub.box_route(box_id) == conversation::BoxRoute::Local
             });
-            catalog.personal = hub.has_messages().then_some(HubPersonal::SERVED);
+            catalog.personal = hub.has_messages().then_some(HubPersonal {
+                secret_v1: hub.secrets.is_some(),
+                ..HubPersonal::SERVED
+            });
             catalog.agent_spawn = hub
                 .agent_spawn
                 .filter(|backend| backend.offered())

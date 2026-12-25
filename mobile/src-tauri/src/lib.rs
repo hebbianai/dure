@@ -35,6 +35,7 @@ pub mod hub_folder_questions;
 pub mod hub_key_asks;
 mod hub_pairing;
 pub mod hub_personal;
+mod hub_secret;
 pub mod hub_store;
 mod hub_transport;
 pub mod hub_watch;
@@ -2898,6 +2899,9 @@ fn describe(
         folder_answer: catalog.folder_answer,
         agent_spawn: catalog.agent_spawn.clone(),
         personal: catalog.personal.is_some_and(|served| served.readable()),
+        secret_v1: catalog
+            .personal
+            .is_some_and(|served| served.readable() && served.secret_v1),
         personal_answers: catalog
             .personal
             .is_some_and(|served| served.readable() && served.answers),
@@ -3053,6 +3057,8 @@ pub struct HubProbe {
     /// (`HubPersonal::answers`): the phone offers the choices only here.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub personal_answers: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub secret_v1: bool,
     /// The account the computer reached each of its boxes as, from the
     /// catalog's `boxes` (#2247): the screen tells by it which of the
     /// computer's rows a full Host's own hub brings too. None from an older
@@ -3537,6 +3543,8 @@ pub fn run() {
             hub_agent_spawn::hub_agent_spawn_offer,
             hub_agent_spawn::hub_agent_spawn_start,
             hub_agent_spawn::hub_agent_spawn_status,
+            hub_secret::hub_secret,
+            hub_secret::hub_secret_leave,
             hub_personal::hub_personal_query,
             hub_personal::hub_personal_command,
             hub_watch::hub_unwatch,
@@ -3725,6 +3733,7 @@ mod tests {
             serde_json::from_value(vector["catalog"].clone()).unwrap();
         let later = HubPersonal {
             version: HUB_PERSONAL_VERSION + 1,
+            secret_v1: false,
             answers: true,
         };
         let before: dure_hub_protocol::catalog::HubCatalog =

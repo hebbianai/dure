@@ -274,6 +274,7 @@ export interface HubSessions extends ListedBoxes {
   readonly personal?: true;
   /** It takes what the person chose or filled in for an agent's question there. */
   readonly personalAnswers?: true;
+  readonly secretV1?: true;
   /** For a full Host's own hub, the account it runs as (#2247). */
   readonly account?: HostAccount | null;
 }

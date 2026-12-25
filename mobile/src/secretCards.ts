@@ -1,0 +1,221 @@
+/** Only card identity, status and localized copy cross this boundary. The
+ * native sheet itself gets the authoritative preview and submits the value. */
+import { type RecentListRow, type RecentSource, recentAgent, recentList } from "@/lib/team/recentConversations";
+import type { HubSessions, UnifiedRow } from "./allSessions";
+import iconKey from "./assets/icon-key.svg";
+import { element } from "./dom";
+import { OWN_BOX } from "./hostListing";
+import { t } from "./i18n";
+import { invoke } from "./invokeCommand";
+import { sheetWords } from "./secretWords";
+import { isServer } from "./personalPlaces";
+import type { RowMenuItem } from "./sessionRowMenu";
+
+const reasons = {
+	permission_required: "talk.secret.permission",
+	target_unavailable: "team.secret.elsewhereUnnamed",
+	unsupported: "team.secret.elsewhereUnnamed",
+	no_room: "talk.secret.full",
+	invalid_input: "talk.secret.invalid",
+	label_unavailable: "talk.secret.labelUnavailable",
+	settled_card: "talk.secret.settled",
+	unsupported_lifetime: "talk.secret.time",
+};
+
+export type SecretResult =
+	| { result: "held"; label: string; source: { kind: "computer" } | { kind: "phone"; name: string } }
+	| { result: "accepted"; seq: number }
+	| { result: "taken_back" | "unknown" | "cancelled" }
+	| { result: "refused"; reason: keyof typeof reasons };
+
+export interface SecretPort {
+	available(): boolean;
+	leave?(): void;
+	inspect(seq: number): Promise<SecretResult>;
+	give(seq?: number): Promise<SecretResult>;
+	takeBack(seq: number): Promise<SecretResult>;
+}
+
+export function secretPort(talk: RecentListRow, hubs: () => readonly HubSessions[]): SecretPort | undefined {
+	const { source, row } = talk;
+	const party = recentAgent(row);
+	const agentId = party?.agentId;
+	if (!agentId || party.here === false || row.kind !== "dm" || isServer(source.id)) return undefined;
+	const id = source.id;
+	const conversation = row.conversation;
+	const available = () => hubs().some((hub) => hub.hubId === id && hub.reachable && hub.secretV1);
+	const send = (input: object): Promise<SecretResult> =>
+		available() ? invoke("hub_secret", { id, input }) : Promise.resolve({ result: "refused", reason: "unsupported" });
+	return {
+		available,
+		leave: () => { void invoke("hub_secret_leave").catch(() => {}); },
+		inspect: (seq) => send({ op: "inspect", conversation, agentId, seq }),
+		give: (seq) => send({ op: "give", conversation, agentId, seq, words: sheetWords(t) }),
+		takeBack: (seq) => send({ op: "take_back", conversation, seq }),
+	};
+}
+
+/** The existing long-press menu of a Work conversation. Resolve by the
+ * computer and stable agent ID together, never by the name on a row. */
+export function secretMenu(
+	row: UnifiedRow,
+	list: { hubs: readonly HubSessions[]; said: readonly RecentSource[] },
+	open: (talk: RecentListRow) => void,
+): RowMenuItem[] {
+	const { source } = row;
+	if (source.kind !== "hub" || !source.reachable || source.session.box_id !== OWN_BOX) return [];
+	const id = source.session.presentation?.agentId ?? (source.session.agent_chat ? source.session.session_id : undefined);
+	const talks = recentList(list.said).filter((talk) => talk.source.id === source.hubId && recentAgent(talk.row)?.agentId === id);
+	const talk = talks[0];
+	if (!id || !talk || talks.length !== 1 || !secretPort(talk, () => list.hubs)?.available()) return [];
+	return [{ id: "give", label: t("talk.secret.title"), icon: iconKey, run: () => open(talk) }];
+}
+
+interface Card {
+	root: HTMLElement;
+	open: boolean;
+	settled?: boolean;
+	held?: Extract<SecretResult, { result: "held" }>;
+	problem?: string;
+}
+
+/** Status belongs only to this open screen. No question or composer draft. */
+export function createSecretCards(port: SecretPort, computer: string, refresh: (seq?: number) => Promise<void>, changed: () => void) {
+	const note = element("p", "talk-question__note talk-secret-status");
+	note.setAttribute("role", "status");
+	note.hidden = true;
+	const cards = new Map<number, Card>();
+	// An accepted send-first can precede its timeline row. The same card
+	// moves into the conversation when that row arrives.
+	const receipts = element("div", "talk-secret-receipts");
+	let active: Promise<void> | undefined;
+	let disposed = false;
+	let previewing = false;
+	let revision = 0;
+
+	function cardFor(seq: number, open: boolean): Card {
+		let card = cards.get(seq);
+		if (!card) {
+			card = { root: element("div", "talk-question"), open };
+			cards.set(seq, card);
+		} else if (!open) {
+			// A stale page cannot reopen an answered card.
+			card.open = false;
+		}
+		return card;
+	}
+
+	function refusal(reason: keyof typeof reasons) {
+		const key = reasons[reason];
+		return key === "team.secret.elsewhereUnnamed" && computer.trim() ? t("team.secret.elsewhere", { computer }) : t(key);
+	}
+
+	function report(line?: string) {
+		note.textContent = line ?? "";
+		note.hidden = !line;
+	}
+
+	async function change(seq?: number, take = false) {
+		report();
+		let answer: SecretResult;
+		try {
+			answer = await (take && seq !== undefined ? port.takeBack(seq) : port.give(seq));
+		} catch {
+			answer = { result: "unknown" };
+		}
+		if (disposed || answer.result === "cancelled") return;
+		if (answer.result === "unknown") report(t(take ? "talk.secret.takeUnknown" : "talk.secret.unknown"));
+		if (answer.result === "refused") report(refusal(answer.reason));
+		if (answer.result === "accepted" && Number.isSafeInteger(answer.seq) && answer.seq > 0) {
+			++revision;
+			seq = answer.seq;
+			const card = cardFor(seq, false);
+			if (!card.root.isConnected) receipts.append(card.root);
+			draw();
+		} else if (seq !== undefined && (answer.result === "taken_back" ||
+			(answer.result === "refused" && answer.reason === "settled_card"))) {
+			++revision;
+			const card = cardFor(seq, false);
+			card.held = undefined;
+			card.problem = undefined;
+			card.settled = true;
+			draw();
+		}
+		await refresh(seq);
+	}
+
+	function act(seq?: number, take = false) {
+		if (active || disposed || !port.available()) return;
+		previewing = !take;
+		active = change(seq, take).finally(() => {
+			previewing = false;
+			active = undefined;
+			draw();
+		});
+		draw();
+	}
+
+	function draw() {
+		if (disposed) return;
+		for (const [seq, card] of cards) {
+			const { root, open, held } = card;
+			const parts = [];
+			if (card.problem) parts.push(element("p", "talk-question__note", card.problem));
+			if (held) {
+				const from = held.source.kind === "phone" ? held.source.name : t("talk.secret.computer");
+				parts.push(element("p", "talk-question__value", held.label),
+					element("p", "talk-question__note", t("talk.secret.from", { from })));
+			}
+			if (open || held) {
+				const button = element("button", "agent-chat__option talk-question__option",
+					t(held ? "team.secret.takeBack" : "talk.secret.review"));
+				button.type = "button";
+				button.disabled = !!active || !port.available();
+				button.addEventListener("click", () => act(seq, !!held));
+				parts.push(button);
+			}
+			root.replaceChildren(...parts);
+			if (card.settled && root.parentElement === receipts) root.remove();
+		}
+		changed();
+	}
+
+	function leave() {
+		if (previewing) port.leave?.();
+		previewing = false;
+	}
+
+	return {
+		note,
+		receipts,
+		leave,
+		pending: () => active,
+		giveFirst: () => act(),
+		available: port.available,
+		card(seq: number, open: boolean) {
+			const card = cardFor(seq, open);
+			draw();
+			return card.root;
+		},
+		async read(only?: number) {
+			const current = ++revision;
+			// A limited number of phone connections can be held at once.
+			for (const [seq, card] of cards) {
+				if (disposed || revision !== current || !port.available()) return;
+				if ((only !== undefined && only !== seq) || card.open || card.settled || !card.root.isConnected) continue;
+				const answer = await port.inspect(seq).catch(() => undefined);
+				if (disposed || revision !== current || cards.get(seq) !== card) return;
+				card.held = answer?.result === "held" ? answer : undefined;
+				card.settled = answer?.result === "refused" && answer.reason === "settled_card";
+				card.problem = card.held || card.settled ? undefined
+					: answer?.result === "refused" ? refusal(answer.reason) : t("talk.unreachable", { computer });
+				draw();
+			}
+		},
+		dispose() {
+			leave();
+			disposed = true;
+			cards.clear();
+		},
+	};
+}
