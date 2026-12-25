@@ -1609,16 +1609,27 @@ mod tests {
             );
         }
         // Where the system takes no picture the box hears so, and shows no
-        // button. A test's window is none a display could take one under.
+        // button. Where it takes one, the box is let through to that, and
+        // stops there: a test's window is none of the display's.
         #[cfg(target_os = "linux")]
-        if std::env::var_os("DISPLAY").is_none() {
+        {
+            let none = shortcut::this_session_holds_none();
+            let stops = "\"window_handle_failed: no X11 window\"".to_owned();
             assert_eq!(
                 answer(&quick, "quick_message_capture_target", json!({})),
-                Ok(json!(null))
+                if none {
+                    Ok(json!(null))
+                } else {
+                    Err(json!(stops.trim_matches('"')))
+                }
             );
             assert_eq!(
                 invoke(&quick, "quick_message_capture", json!({})),
-                Err("\"screencapture_failed\"".to_owned())
+                Err(if none {
+                    "\"screencapture_failed\"".to_owned()
+                } else {
+                    stops
+                })
             );
         }
         // macOS alone has a permission to ask for.

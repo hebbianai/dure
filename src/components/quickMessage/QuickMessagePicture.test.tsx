@@ -3,7 +3,12 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "@/lib/i18n";
-import { boxPictures, type QuickPicture, type QuickPictureRefusal } from "@/lib/quickMessage/quickMessagePicture";
+import {
+	boxPictures,
+	type QuickPicture,
+	type QuickPictureOf,
+	type QuickPictureRefusal,
+} from "@/lib/quickMessage/quickMessagePicture";
 import type { QuickMessageState, QuickRecipient } from "@/lib/quickMessage/quickMessageProtocol";
 import { setDesktopPlatform } from "@/test/desktopPlatform";
 import {
@@ -176,6 +181,24 @@ describe("the quick message box's picture (#3098)", () => {
 		// Nothing was taken or asked of the system for a name.
 		expect(quickWindow.picture.take).not.toHaveBeenCalled();
 		expect(quickWindow.picture.ask).not.toHaveBeenCalled();
+	});
+
+	it("keeps the newer name where an older question is answered after it", async () => {
+		quickWindow.picture.of = timetable;
+		await show();
+		const answers: ((of: QuickPictureOf) => void)[] = [];
+		quickWindow.picture.target.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+		fireEvent.pointerEnter(button());
+		fireEvent.focus(button());
+		const ofApp = (app: string) => t("app.quickMessage.picture.ofApp", { app });
+		await act(async () => answers.at(-1)?.({ kind: "window", app: "Notes" }));
+		expect(button(ofApp("Notes"))).toBeTruthy();
+		await act(async () => answers.at(-2)?.({ kind: "window", app: "Sketches" }));
+		expect(button(ofApp("Notes"))).toBeTruthy();
+		// The next question is answered as ever.
+		fireEvent.pointerEnter(button(ofApp("Notes")));
+		await act(async () => answers.at(-1)?.({ kind: "window", app: "Sketches" }));
+		expect(button(ofApp("Sketches"))).toBeTruthy();
 	});
 
 	it("puts the picture in the draft at one press, as a file named by its time, and gives the field the keys again", async () => {

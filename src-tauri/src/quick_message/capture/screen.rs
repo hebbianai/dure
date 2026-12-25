@@ -21,11 +21,14 @@ use super::{fit, out_of_the_way, CaptureTarget, QuickPicture, NOT_TAKEN};
 use crate::quick_message::lock;
 
 #[cfg(windows)]
-#[path = "screen/windows.rs"]
-mod system;
+mod windows;
 #[cfg(target_os = "linux")]
-#[path = "screen/x11.rs"]
-mod system;
+mod x11;
+
+#[cfg(windows)]
+use self::windows as system;
+#[cfg(target_os = "linux")]
+use self::x11 as system;
 
 /// A part of the screen, in physical px, from the top left of the main
 /// display: a display to its left or above it has negative places.
@@ -87,6 +90,20 @@ struct Noted {
     before: Vec<isize>,
 }
 
+impl Noted {
+    /// `front`: the window that has the front as the box comes, of the
+    /// windows `listed` then. None where it is the box's `own`: a box that is
+    /// asked for again keeps what it came over.
+    #[cfg(any(windows, target_os = "linux", test))]
+    fn now(front: isize, own: isize, listed: &[Listed]) -> Option<Self> {
+        let before = listed.iter().map(|window| window.id);
+        (front != own).then(|| Self {
+            id: front,
+            before: before.take_while(|id| *id != front).collect(),
+        })
+    }
+}
+
 /// The window a person would call the one in front: the one they were in as
 /// the box came, unless it is gone or another has come before it since, as
 /// when they go to one while the box's file picker is open. One that stays
@@ -139,19 +156,22 @@ impl Pixels {
         Self { width, height, rgb }
     }
 
-    /// The `part` of what these pixels show of `whole`, which holds it.
+    /// The `part` of what these pixels show of `whole`, or none where that
+    /// does not hold it.
     #[cfg(any(target_os = "linux", test))]
-    fn part(&self, whole: Area, part: Area) -> Self {
+    fn part(&self, whole: Area, part: Area) -> Option<Self> {
+        let size = (whole.width as usize, whole.height as usize);
+        if part.clipped(whole) != Some(part) || size != (self.width, self.height) {
+            return None;
+        }
         let (left, top) = ((part.x - whole.x) as usize, (part.y - whole.y) as usize);
         let (width, height) = (part.width as usize, part.height as usize);
-        let rgb = (top..top + height)
-            .flat_map(|y| {
-                let first = (y * self.width + left) * 3;
-                &self.rgb[first..first + width * 3]
-            })
-            .copied()
-            .collect();
-        Self { width, height, rgb }
+        let mut rgb = Vec::with_capacity(width * height * 3);
+        for y in top..top + height {
+            let first = (y * self.width + left) * 3;
+            rgb.extend(self.rgb.get(first..first + width * 3)?);
+        }
+        Some(Self { width, height, rgb })
     }
 
     /// Half as wide and as high, each pixel the mean of the four it stands
@@ -194,20 +214,15 @@ static NOTED: Mutex<Noted> = Mutex::new(Noted {
     before: Vec::new(),
 });
 
-/// Notes the window in front, as the box is about to come over it. The box
-/// itself is none: one that is asked for again keeps what it came over.
+/// Notes the window in front, as the box is about to come over it.
 #[cfg(all(any(windows, target_os = "linux"), not(test)))]
 pub(in crate::quick_message) fn note_front<R: Runtime>(window: &WebviewWindow<R>) {
     let Ok(own) = handle(window) else {
         return;
     };
-    let (id, listed) = system::front(own).unwrap_or_default();
-    if id != own {
-        let before = listed.iter().map(|window| window.id);
-        *lock(&NOTED) = Noted {
-            id,
-            before: before.take_while(|listed| *listed != id).collect(),
-        };
+    let (front, listed) = system::front(own).unwrap_or_default();
+    if let Some(noted) = Noted::now(front, own, &listed) {
+        *lock(&NOTED) = noted;
     }
 }
 
@@ -241,9 +256,7 @@ pub(super) fn target<R: Runtime>(
     let windows = system::listed(handle(window)?)?;
     let front = in_front(&windows, &lock(&NOTED));
     Ok(Some(match front {
-        Some(front) => CaptureTarget::Window {
-            app: system::app(front.id),
-        },
+        Some(front) => CaptureTarget::window(&system::app(front.id)),
         None => CaptureTarget::Screen,
     }))
 }
@@ -290,9 +303,7 @@ pub(super) fn take<R: Runtime>(window: &WebviewWindow<R>) -> Result<QuickPicture
     let front = in_front(&windows, &lock(&NOTED));
     let (of, area, scale) = match front {
         Some(front) => {
-            let of = CaptureTarget::Window {
-                app: system::app(front.id),
-            };
+            let of = CaptureTarget::window(&system::app(front.id));
             (of, front.area, scale_at(window, front.area))
         }
         None => {
@@ -301,7 +312,9 @@ pub(super) fn take<R: Runtime>(window: &WebviewWindow<R>) -> Result<QuickPicture
         }
     };
     let own = system::Own::new(own)?;
-    let pixels = out_of_the_way(|| own.away(), || system::pixels(area), || own.back())?;
+    let shown = out_of_the_way(|| own.away(), || own.shown(area), || own.back())?;
+    // Only now, with the box back: a large picture takes a while from here.
+    let pixels = shown.pixels()?;
     let long = f64::from(area.width.max(area.height));
     let pixels = match fit(area.width.into(), area.height.into(), long / scale) {
         Some(_) => pixels.halved(),
@@ -388,6 +401,23 @@ mod tests {
         let none = [taskbar, pinned, sliver, desktop];
         assert_eq!(in_front(&none, &noted(0, &[])), None);
         assert_eq!(in_front(&[], &noted(4, &[])), None);
+    }
+
+    #[test]
+    fn as_the_box_comes_the_window_in_front_is_noted_with_those_listed_before_it() {
+        let all = [listed(7), listed(2), listed(4), listed(5)];
+        let now = |front, own| Noted::now(front, own, &all).map(|it| (it.id, it.before));
+        assert_eq!(now(4, 9), Some((4, vec![7, 2])));
+        assert_eq!(now(7, 9), Some((7, vec![])));
+        // One the system does not list, such as none at all: every other one
+        // was there before.
+        assert_eq!(now(0, 9), Some((0, vec![7, 2, 4, 5])));
+        // The box asked for again while it has the front.
+        assert_eq!(now(9, 9), None);
+        // Its dialog was open over the window as the box came, so it is not
+        // where the person has gone since.
+        let noted = Noted::now(4, 9, &all).unwrap();
+        assert_eq!(in_front(&all, &noted), Some(&all[2]));
     }
 
     #[test]
@@ -486,18 +516,31 @@ mod tests {
             rgb: (0..12).flat_map(|pixel| [pixel; 3]).collect(),
         };
         let at = area(-10, 20, 4, 3);
-        assert_eq!(whole.part(at, at), whole);
+        assert_eq!(whole.part(at, at).as_ref(), Some(&whole));
         assert_eq!(
             whole.part(at, area(-9, 21, 2, 2)),
-            Pixels {
+            Some(Pixels {
                 width: 2,
                 height: 2,
                 rgb: [5, 6, 9, 10]
                     .into_iter()
                     .flat_map(|pixel| [pixel; 3])
                     .collect(),
-            }
+            })
         );
+        // It is not all in there: past a side, or below a low window.
+        for part in [
+            area(-11, 20, 2, 2),
+            area(-10, 19, 2, 2),
+            area(-7, 20, 2, 2),
+            area(-10, 22, 2, 2),
+            area(-10, 40, 2, 2),
+            area(-10, 20, 0, 2),
+        ] {
+            assert_eq!(whole.part(at, part), None, "{part:?}");
+        }
+        // The pixels are of another place.
+        assert_eq!(whole.part(area(-10, 20, 5, 3), at), None);
     }
 
     #[test]

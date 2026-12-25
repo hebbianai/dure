@@ -31,6 +31,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::{app_name, Area, Listed, Pixels};
 
+/// What the screen showed in a place, as the system hands it over.
+pub(super) struct Shown {
+    width: usize,
+    height: usize,
+    bgrx: Vec<u8>,
+}
+
+impl Shown {
+    pub(super) fn pixels(&self) -> Result<Pixels, String> {
+        Ok(Pixels::from_bgrx(self.width, self.height, &self.bgrx))
+    }
+}
+
 /// Windows 10 2004, the first that leaves a window out of what the screen
 /// shows. An older one draws a black patch in its place.
 const LEAVES_WINDOWS_OUT: u32 = 19041;
@@ -282,7 +295,7 @@ impl Own {
 
     /// Out of what the screen's pixels show, once this answers.
     pub(super) fn away(&self) -> Result<(), String> {
-        self.shown(WDA_EXCLUDEFROMCAPTURE)?;
+        self.left(WDA_EXCLUDEFROMCAPTURE)?;
         // Each waits until the system has next drawn the screen. The first
         // drawing may have been under way before the window was left out.
         for _ in 0..2 {
@@ -293,10 +306,15 @@ impl Own {
     }
 
     pub(super) fn back(&self) -> Result<(), String> {
-        self.shown(WDA_NONE)
+        self.left(WDA_NONE)
     }
 
-    fn shown(&self, how: WINDOW_DISPLAY_AFFINITY) -> Result<(), String> {
+    /// What the screen shows in `area`, which lies on it.
+    pub(super) fn shown(&self, area: Area) -> Result<Shown, String> {
+        shown(area)
+    }
+
+    fn left(&self, how: WINDOW_DISPLAY_AFFINITY) -> Result<(), String> {
         // SAFETY: a window of this app's own.
         unsafe { SetWindowDisplayAffinity(self.0, how) }
             .map_err(|error| format!("window_left_in: {error}"))
@@ -331,7 +349,7 @@ impl Drop for Bitmap {
 }
 
 /// What the screen shows in `area`, which lies on it.
-pub(super) fn pixels(area: Area) -> Result<Pixels, String> {
+fn shown(area: Area) -> Result<Shown, String> {
     let failed = |error: windows::core::Error| format!("screen_copy_failed: {error}");
     let last = || failed(windows::core::Error::from_thread());
     let (width, height) = (area.width as usize, area.height as usize);
@@ -397,5 +415,9 @@ pub(super) fn pixels(area: Area) -> Result<Pixels, String> {
     copied.map_err(failed)?;
     // SAFETY: the room the system made, filled in, while the bitmap lives.
     let bgrx = unsafe { std::slice::from_raw_parts(bits.cast::<u8>(), width * height * 4) };
-    Ok(Pixels::from_bgrx(width, height, bgrx))
+    Ok(Shown {
+        width,
+        height,
+        bgrx: bgrx.to_vec(),
+    })
 }
