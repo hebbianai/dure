@@ -1,8 +1,9 @@
-// The backend's on-demand tests: those `cargo test` leaves out, marked
-// `#[ignore]`. The nightly run of main runs all of them (#4006), so a new one is
-// covered the day it is written. Only what that run can't give a test is named
-// here, by the test's full name, with the reason.
-const BROWSER = "needs the pinned browser engine and Chromium";
+// The on-demand tests of the control plane's library: those `cargo test` leaves
+// out, marked `#[ignore]`. The ones in its `tests/` folder aren't among them.
+// The nightly run of main runs all of them (#4006), so a new one is covered the
+// day it is written. Only what that run can't give a test is named here, by the
+// test's full name, with the reason.
+const BROWSER = "Dure's browser runs only on a Mac with Apple silicon";
 const OPENCODE = "needs a pinned OpenCode and a stand-in model: pnpm test:hmux-opencode";
 const PI = "needs a pinned Pi and a stand-in model: pnpm test:hmux-pi";
 const ACCOUNT = "needs a signed-in provider account";
@@ -20,8 +21,8 @@ export const NOT_IN_THE_NIGHTLY = Object.freeze({
   "managed_structured_runtime::opencode_tests::live_opencode_opens_a_long_terminal_conversation_in_chat": OPENCODE,
   "managed_structured_runtime::opencode_tests::live_opencode_reads_a_large_file_in_the_terminal_and_in_chat": OPENCODE,
   "managed_structured_runtime::opencode_tests::live_opencode_tells_only_a_turn_it_gave_up_on_as_a_failure": OPENCODE,
-  "opencode_session_client::tests::live_opencode_exact_session_settings_and_reconnect": "needs an OpenCode server with a stand-in model",
-  "provider_model_catalog::tests::live_opencode_catalog": "needs an OpenCode with a stand-in model",
+  "opencode_session_client::tests::live_opencode_exact_session_settings_and_reconnect": "needs an OpenCode server with a stand-in model; no script runs it",
+  "provider_model_catalog::tests::live_opencode_catalog": "needs an OpenCode with a stand-in model; no script runs it",
   "managed_structured_runtime::pi_tests::live_pi_opens_a_long_terminal_conversation_in_chat": PI,
   "managed_structured_runtime::pi_tests::live_pi_opens_a_terminal_conversation_with_shell_commands_in_chat": PI,
   "managed_structured_runtime::pi_tests::live_pi_preserves_conversation_across_settings_busy_turns_and_reconnect": PI,

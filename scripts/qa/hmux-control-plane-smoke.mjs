@@ -1,5 +1,6 @@
-// Runs the backend's on-demand tests, those marked `#[ignore]`, on the product
-// Hmux, in a home of their own. Through scripts/run-hmux-tests.mjs:
+// Runs the on-demand tests of the control plane's library, those marked
+// `#[ignore]`, on the product Hmux, in a home of their own. Through
+// scripts/run-hmux-tests.mjs:
 //
 //   hmux-control-plane-smoke.mjs <part of a test name>   the tests it matches
 //   hmux-control-plane-smoke.mjs --all                   every one the nightly

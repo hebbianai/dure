@@ -143,16 +143,12 @@ describe("the parts of the full verification", () => {
     expect(test[1]).not.toContain("#[cfg");
   });
 
-  it("run every on-demand test of the backend at night, in a part of its own on Linux (#4006)", () => {
+  it("run the backend's on-demand tests at night, in a part of its own on Linux (#4006)", () => {
     const part = PARTS["backend-on-demand"];
-    expect(part).toEqual({
-      runner: "linux",
-      gates: [],
-      nightly: { "real Hmux": ["test:hmux-on-demand"] },
-      environment: { CARGO_BUILD_TARGET: "x86_64-unknown-linux-musl" },
-    });
+    expect(part).toEqual({ runner: "linux", gates: [], nightly: { "real Hmux": ["test:hmux-on-demand"] } });
+    // A Linux host links the product Hmux's terminal core only for this target.
     expect(scripts["test:hmux-on-demand"]).toBe(
-      "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs --all",
+      "CARGO_BUILD_TARGET=x86_64-unknown-linux-musl node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs --all",
     );
     const misspelt = { ...part, nightly: { "real Hmux": ["test:nothing-of-the-kind"] } };
     expect(checkParts({ ...PARTS, "backend-on-demand": misspelt })).toEqual([
@@ -247,18 +243,6 @@ describe("a part's run", () => {
     expect(last.options.env).toBe(gate.options.env);
     expect(summaries[0]).toContain(`### app-core: 1 of ${lines.length} commands failed`);
     expect(summaries[0]).toContain("| app-core, night only | `corepack pnpm test:hmux-phone-hub-native` | **failed** |");
-  });
-
-  it("runs a night-only script in its part's environment", () => {
-    const started = [];
-    const spawn = (command, args, options) => {
-      started.push({ args, options });
-      return { status: 0 };
-    };
-    expect(quietly(() => runPart("backend-on-demand", { spawn, admit, walk, summarize: () => {} }))).toBe(0);
-    expect(started).toHaveLength(1);
-    expect(started[0].args.slice(-3)).toEqual(["corepack", "pnpm", "test:hmux-on-demand"]);
-    expect(started[0].options.env).toMatchObject({ CARGO_BUILD_TARGET: "x86_64-unknown-linux-musl", CARGO_HOME: "/cargo" });
   });
 
   it("counts a script that ran out of its time as failed", () => {

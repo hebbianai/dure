@@ -82,18 +82,9 @@ export const PARTS = Object.freeze(
       },
     ],
     ...shards(INTERFACE_SHARDS, (shard, of) => [`interface-${shard}`, { runner: "linux", gates: [], javascript: { interface: [shard, of] } }]),
-    // Every on-demand test of the backend but the few
+    // Every on-demand test of the control plane's library but the few
     // scripts/qa/lib/on-demand-backend-tests.mjs names (#4006).
-    [
-      "backend-on-demand",
-      {
-        runner: "linux",
-        gates: [],
-        nightly: { "real Hmux": ["test:hmux-on-demand"] },
-        // A Linux host links the product Hmux's terminal core only for this target.
-        environment: { CARGO_BUILD_TARGET: "x86_64-unknown-linux-musl" },
-      },
-    ],
+    ["backend-on-demand", { runner: "linux", gates: [], nightly: { "real Hmux": ["test:hmux-on-demand"] } }],
   ]),
 );
 
@@ -380,7 +371,7 @@ function runPartCommands(name, results, { parts, spawn, admit, walk }) {
                   const result = spawn(
                     process.execPath,
                     [BOUNDED_GROUP, "run", control, "--timeout-seconds", String(NIGHT_ONLY_MINUTES * 60), "--", command, ...args.with(1, nightlyScript)],
-                    part.environment ? { ...options, env: { ...options.env, ...part.environment } } : options,
+                    options,
                   );
                   if (result.status === TIMED_OUT) {
                     console.error(`full verification: ${nightlyScript} ran out of its ${NIGHT_ONLY_MINUTES} minutes; its processes were stopped`);
@@ -419,7 +410,7 @@ function main([argument]) {
       for (const scope of part.gates) console.log(`- gate ${scope}`);
       for (const entry of javascriptSelection(part.javascript, commands)) console.log(`- ${describe(entry)}`);
       for (const [scope, names] of Object.entries(part.nightly ?? {})) {
-        for (const nightly of names) console.log(`- then, night only, on the build of ${scope}: pnpm ${nightly}`);
+        for (const nightly of names) console.log(`- then, night only, ${part.gates.length > 0 ? "on the build of " : ""}${scope}: pnpm ${nightly}`);
       }
     }
   }

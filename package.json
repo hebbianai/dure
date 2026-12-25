@@ -186,7 +186,7 @@
     "test:hmux-input-latency": "sh scripts/qa/hmux-input-latency-smoke.sh",
     "test:hmux-window-focus-handoff": "sh scripts/qa/hmux-window-focus-handoff-stress.sh",
     "test:hmux-window-focus-soak": "sh scripts/qa/hmux-window-focus-soak.sh",
-    "test:hmux-on-demand": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs --all",
+    "test:hmux-on-demand": "CARGO_BUILD_TARGET=x86_64-unknown-linux-musl node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs --all",
     "test:hmux-graph": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs workflow_graph_uses_real_hmux",
     "test:hmux-schedule": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs schedule_run_uses_real_hmux",
     "test:hmux-runtime-transition": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs runtime_transition_uses_real_hmux",
