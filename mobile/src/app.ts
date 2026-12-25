@@ -847,7 +847,12 @@ export function startApp(root: HTMLElement): () => void {
   let patchGeneration = 0;
   // Editing a field keeps the pending answer. Leaving the stage or
   // starting a new scan makes it stale, even if the person comes back.
-  let pairingGeneration = 0;
+  let screenGeneration = 0;
+  function trackScreen(): () => boolean {
+    const generation = screenGeneration;
+    return () => !disposed && generation === screenGeneration;
+  }
+
   let hostRetryTimer: number | undefined;
   let connectionEpoch = 0;
 
@@ -882,10 +887,11 @@ export function startApp(root: HTMLElement): () => void {
    * that runs *because* the keyboard came up: see `publishViewport`.
    */
   function writeState(next: Partial<State>): void {
-    if (next.screen && state.screen.kind === "pair"
-      && (next.screen.kind !== "pair" || next.screen.stage.kind !== state.screen.stage.kind)) {
-      pairingGeneration += 1;
-      if (state.screen.stage.kind === "scan") stopScan();
+    const prior = state.screen;
+    const nextStage = prior.kind === "pair" && next.screen?.kind === "pair" && next.screen.stage.kind !== prior.stage.kind;
+    if (next.screen && (next.screen.kind !== prior.kind || nextStage)) {
+      screenGeneration += 1;
+      if (prior.kind === "pair" && prior.stage.kind === "scan") stopScan();
     }
     state = { ...state, ...next };
     // Every write of what home lists or of the screen passes here, with or without a redraw,
@@ -2721,16 +2727,15 @@ export function startApp(root: HTMLElement): () => void {
    */
   async function startScan(): Promise<void> {
     setState({ screen: pairScreen({ kind: "scan" }), banner: undefined });
-    const generation = ++pairingGeneration;
+    screenGeneration += 1;
+    const here = trackScreen();
     let outcome: ScanOutcome;
     try {
-      outcome = await scanPairingCode(await cameraBridge(), () => generation === pairingGeneration);
+      outcome = await scanPairingCode(await cameraBridge(), here);
     } catch (error) {
       outcome = { kind: "unavailable", detail: describeError(error) };
     }
-    // An answer to a scan the person already left does not get to move the
-    // screen they are on now.
-    if (generation !== pairingGeneration) return;
+    if (!here()) return;
     switch (outcome.kind) {
       case "scanned":
         // Nothing on this screen asks for a device name, so the laptop gets
@@ -2813,14 +2818,14 @@ export function startApp(root: HTMLElement): () => void {
     deviceLabel: string,
     origin: PairOrigin,
   ): Promise<void> {
-    const generation = pairingGeneration;
+    const here = trackScreen();
     const label = deviceLabel.trim() || defaultDeviceLabel();
     let flow: "online" | "offline" | "hub" | "link";
     try {
       flow = await ipc.pairingFlowFor(scanned);
-      if (generation !== pairingGeneration) return;
+      if (!here()) return;
     } catch (error) {
-      if (generation === pairingGeneration) failPairing(error);
+      if (here()) failPairing(error);
       return;
     }
 
@@ -2855,9 +2860,9 @@ export function startApp(root: HTMLElement): () => void {
       let offer: HubOfferPreview;
       try {
         offer = await ipc.hubPreview(scanned);
-        if (generation !== pairingGeneration) return;
+        if (!here()) return;
       } catch (error) {
-        if (generation === pairingGeneration) failPairing(error);
+        if (here()) failPairing(error);
         return;
       }
       setState({
@@ -2948,13 +2953,13 @@ export function startApp(root: HTMLElement): () => void {
     pending: Promise<PairingOutcome>,
     offline?: Extract<PairStage, { kind: "code" }>,
   ): Promise<void> {
-    const generation = pairingGeneration;
+    const here = trackScreen();
     try {
       const outcome = await pending;
       await refresh();
-      if (generation === pairingGeneration) setState({ screen: pairScreen({ kind: "done", outcome }) });
+      if (here()) setState({ screen: pairScreen({ kind: "done", outcome }) });
     } catch (error) {
-      if (generation !== pairingGeneration) return;
+      if (!here()) return;
       // Keep the scanned payload on a mistyped offline code.
       if (offline) setState({ screen: pairScreen({ ...offline, notice: describePairingError(error) }) });
       else failPairing(error);
@@ -2968,12 +2973,12 @@ export function startApp(root: HTMLElement): () => void {
   ): Promise<void> {
     // Check the shape before starting the derivation. Rust checks it too, but
     // doing it here returns the answer without spending 0.2 seconds first.
-    const generation = pairingGeneration;
+    const here = trackScreen();
     const normalized = await ipc.pairingCodeNormalize(typed).catch(() => null);
-    if (generation !== pairingGeneration) return;
+    if (!here()) return;
     if (!normalized) {
       const length = await ipc.pairingCodeLength().catch(() => 6);
-      if (generation !== pairingGeneration) return;
+      if (!here()) return;
       setState({
         screen: pairScreen({
           ...stage,
@@ -3237,13 +3242,14 @@ export function startApp(root: HTMLElement): () => void {
       censusBusy: false,
       banner: undefined,
     });
+    const here = trackScreen();
     try {
       await ipc.resetDevice();
     } catch (error) {
       // A failed reset leaves the phone exactly as it was: the local stores
       // below are cleared only once the Rust side has forgotten its half.
-      setState({ screen: { kind: "settings" }, banner: describeError(error) });
-      queueMicrotask(() => settingsRow("reset")?.focus());
+      setState({ screen: here() ? { kind: "settings" } : state.screen, banner: describeError(error) });
+      if (here()) queueMicrotask(() => settingsRow("reset")?.focus());
       return;
     }
     forgetEverything();
@@ -3404,6 +3410,7 @@ export function startApp(root: HTMLElement): () => void {
     screen: Extract<Screen, { kind: "ssh-host-add" }>,
   ): HTMLElement {
     const returnTo: Screen = screen.returnTo ?? { kind: "servers" };
+    const here = trackScreen();
     return renderSshHostAddScreen(
       { form: screen.form, saving: screen.saving, failure: screen.failure },
       {
@@ -3412,7 +3419,7 @@ export function startApp(root: HTMLElement): () => void {
         // Recorded, not rendered — a render between two keystrokes replaces the
         // field being typed into. The failure goes with the same keystroke: it
         // was about the address as it stood, and that is what is changing.
-        edit: (form) => writeState({ screen: { ...screen, form, failure: undefined } }),
+        edit: (form) => { if (here()) writeState({ screen: { ...screen, form, failure: undefined } }); },
         save: (form) => void addSshHost({ ...screen, form }, returnTo),
       },
     );
@@ -3446,6 +3453,7 @@ export function startApp(root: HTMLElement): () => void {
   ): Promise<void> {
     const fields = sshHostFields(screen.form);
     if (!fields || screen.saving) return;
+    const here = trackScreen();
     setState({ screen: { ...screen, saving: true, failure: undefined } });
     try {
       const { auth, ...rest } = fields;
@@ -3459,26 +3467,19 @@ export function startApp(root: HTMLElement): () => void {
             ? { kind: "imported", privateKeyPem: auth.privateKeyPem }
             : auth,
       });
-      // 추가한 상자는 그 자리에서 목록에 선다. 저장이 끝났는데 목록이 예전
-      // 것이면, 방금 한 일이 되지 않은 것으로 보인다.
-      //
-      // A key this phone just made is one the host has never seen: the next
-      // screen is the public key, so the line can be registered before the
-      // first connect. A password installed it already; an imported key was
-      // the host's to begin with. Both go back where they came from.
+      // Keep the new host. Only its original form may open the key screen.
+      const showKey = here() && auth.kind === "device";
       setState({
-        screen:
-          auth.kind === "device"
-            ? { kind: "keys", serverId: id, drafts: EMPTY_HOST_KEYS_DRAFT, returnTo }
-            : returnTo,
+        screen: showKey
+          ? { kind: "keys", serverId: id, drafts: EMPTY_HOST_KEYS_DRAFT, returnTo }
+          : here() ? returnTo : state.screen,
         servers: sortServers(added.listing.servers),
         banner: undefined,
       });
-      if (auth.kind === "device") readPublicKey(id);
-      // 방금 추가한 상자가 무엇을 들고 있는지 바로 묻는다 — 목록에만 서고
-      // 세션이 비어 있으면, 붙었는지 아닌지를 사람이 판단할 수 없다.
+      if (showKey) readPublicKey(id);
       void census();
     } catch (error) {
+      if (!here()) return;
       setState({
         screen: {
           ...screen,
@@ -3624,11 +3625,12 @@ export function startApp(root: HTMLElement): () => void {
       checkingHost: draft.id,
       censusBusy: false,
     });
+    const here = trackScreen();
     try {
       const listing = await ipc.deleteServer(draft.id);
       if (epoch !== connectionEpoch) return;
       setState({
-        screen: { kind: "servers" },
+        screen: here() ? { kind: "servers" } : state.screen,
         servers: sortServers(listing.servers),
         checkingHost: undefined,
         reports: state.reports?.filter((report) => report.server_id !== draft.id),
@@ -3644,7 +3646,7 @@ export function startApp(root: HTMLElement): () => void {
       if (epoch !== connectionEpoch) return;
       setState({
         screen:
-          state.screen.kind === "form" && state.screen.remove
+          here() && state.screen.kind === "form" && state.screen.remove
             ? { ...state.screen, remove: undefined }
             : state.screen,
         checkingHost: undefined,
@@ -3668,14 +3670,15 @@ export function startApp(root: HTMLElement): () => void {
     }
     connectionEpoch += 1;
     setState({ screen: { kind: "computers", forget: { id, busy: true } }, censusBusy: false });
+    const here = trackScreen();
     try {
       await ipc.hubForget(id);
       const { [id]: _forgotten, ...hubSessions } = state.hubSessions;
       setState({ hubSessions });
       await refreshHubs();
-      setState({ screen: { kind: "computers" }, banner: undefined });
+      if (here()) setState({ screen: { kind: "computers" }, banner: undefined });
     } catch (error) {
-      setState({ screen: { kind: "computers" }, banner: describeError(error) });
+      setState({ screen: here() ? { kind: "computers" } : state.screen, banner: describeError(error) });
     }
   }
 
@@ -3736,11 +3739,12 @@ export function startApp(root: HTMLElement): () => void {
       checkingHost: result.entry.id,
       censusBusy: false,
     });
+    const here = trackScreen();
     try {
       const listing = await ipc.saveServer(result.entry);
       if (epoch !== connectionEpoch) return;
       setState({
-        screen: returnTo,
+        screen: here() ? returnTo : state.screen,
         servers: sortServers(listing.servers),
         checkingHost: undefined,
         reports: state.reports?.filter((report) => report.server_id !== result.entry.id),
@@ -3775,6 +3779,7 @@ export function startApp(root: HTMLElement): () => void {
     const serverId = draft.id;
     if (!serverId || state.startingServer) return;
     setState({ startingServer: serverId, banner: undefined });
+    const here = trackScreen();
     try {
       const outcome = await ipc.sshCreateSession(serverId);
       if (!outcome.started || !outcome.session) {
@@ -3785,6 +3790,7 @@ export function startApp(root: HTMLElement): () => void {
         return;
       }
       setState({ startingServer: undefined });
+      if (!here()) return;
       // The new session stands on the Work list, and back goes there, as from every terminal (#3089).
       await openSession({ kind: "ssh", id: serverId, label: draft.label || draft.host }, outcome.session, { kind: "sessions" });
     } catch (error) {
