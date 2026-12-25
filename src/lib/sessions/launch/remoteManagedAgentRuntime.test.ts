@@ -802,6 +802,27 @@ describe("remote managed create commit", () => {
 		});
 	});
 
+	it("starts on the folder of a login that goes by its folder's name, keeping its reference (#3930)", async () => {
+		const account = {
+			id: "credential-work",
+			name: "work",
+			provider: "codex" as const,
+			dir: "/local/accounts/codex-work",
+		};
+		mocks.agentAccount.mockReturnValue(account);
+		const agent = remoteAgent({ credentialId: "codex-work" });
+		useStore.setState({ agents: [agent], accounts: [account] });
+
+		await ensureRemoteManagedAgentRuntime(agent, { columns: 100, rows: 40 });
+
+		expect(mocks.create).toHaveBeenCalledWith(
+			expect.objectContaining({
+				credentialId: "codex-work",
+				credentialProfileDirectory: ".dure/accounts/codex-work",
+			}),
+		);
+	});
+
 	it("reuses the binding profile when the local account registry entry is gone", async () => {
 		const binding = {
 			...remoteAgent().runtimeBinding,

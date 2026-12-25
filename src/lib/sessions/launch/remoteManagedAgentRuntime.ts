@@ -1,3 +1,4 @@
+import { loginAccount } from "@/lib/agents/agentLaunchCredential";
 import { effectiveAgentSkipPermissions } from "@/lib/agents/agentPermissionMode";
 import { computePromptIdentity } from "@/lib/agents/promptIdentity";
 import {
@@ -113,13 +114,12 @@ export async function advanceRemoteManagedAgentRuntime(
 	const credentialId =
 		binding.credentialId ?? agent.credentialId ?? selectedAccount?.id;
 	const account = credentialId
-		? useStore
-				.getState()
-				.accounts.find(
-					(candidate) =>
-						candidate.id === credentialId &&
-						candidate.provider === agent.provider,
-				)
+		? loginAccount(
+				agent.provider,
+				credentialId,
+				useStore.getState().accounts,
+				false,
+			)
 		: undefined;
 	const accountProfileDirectory = account
 		? remoteAccountDir(account)

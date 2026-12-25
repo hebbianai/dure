@@ -82,6 +82,14 @@ describe("agentAccount", () => {
     ).toEqual(personal);
   });
 
+  it("finds the account of a login that goes by its folder's name, but not on a remote backend (#3930)", () => {
+    const folder = work.dir.split("/").pop()!;
+    const onFolder = agent({ credentialId: folder });
+    expect(folder).not.toBe(work.id);
+    expect(agentAccount(onFolder)).toEqual(work);
+    expect(agentAccount(onFolder, true)).toBeUndefined();
+  });
+
   it("committed execution profile은 stale compatibility 계정보다 우선한다", () => {
     expect(
       agentAccount(

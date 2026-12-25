@@ -10,6 +10,7 @@ export {
 	type HmuxSessionConversionSyncPayload,
 } from "./hmuxConversionProjection";
 import { emit } from "@tauri-apps/api/event";
+import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { effectiveAgentPermissionMode } from "@/lib/agents/agentPermissionMode";
 import { withAgentPanePinsMoved } from "@/lib/agents/agentPin";
 import { isHmuxProviderSessionSourceBinding } from "@/lib/hmux/identity/hmuxProviderSessionSource";
@@ -317,7 +318,7 @@ export async function inspectHmuxSessionConversion(
 				? "bypass_approvals"
 				: "default",
 		credentialId:
-			target === "managed" ? (agent?.credentialId ?? account?.id) : undefined,
+			target === "managed" ? ((agent && agentCredentialReferenceId(agent)) ?? account?.id) : undefined,
 		credentialDirectory: target === "managed" ? account?.dir : undefined,
 		credentialGeneration:
 			target === "managed" && sourceBinding.runtime === "hmux_managed_v1"
