@@ -159,6 +159,63 @@ async fn a_stop_after_a_failed_resume_leaves_no_retirement_in_the_host() {
     fixture.assert_no_longer_held(&first, &authority).await;
 }
 
+/// How far a runtime that never released its predecessor's retirement came.
+#[derive(Clone, Copy, Debug)]
+enum Unreleased {
+    /// Its relay died before it bound Claude.
+    RelayReady,
+    /// It had bound Claude, and a later attach failed.
+    FailedAfterAttach,
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires the pinned Node and Claude driver dependencies"]
+async fn a_resume_releases_the_retirement_its_runtime_can_t_hand_on() {
+    for reached in [Unreleased::RelayReady, Unreleased::FailedAfterAttach] {
+        let fixture = refused_hmux_fixture_with(install_sdk_host).await;
+        let first = earlier_runtime(&fixture.binding, "first");
+        let authority = fixture
+            .retired(&first, &fixture.identity(&fixture.binding))
+            .await;
+        let mut runtime = fixture
+            .manager
+            .create_runtime(
+                &fixture.binding,
+                fixture.workspace_id.as_str(),
+                &fixture.workspace,
+                Some(fixture.identity(&first)),
+            )
+            .unwrap();
+        let relay = dead_relay(&runtime.files, fixture.workspace_id.as_str());
+        let host_process_id = relay.host_process.process_id;
+        runtime.journal.relay_ready(relay);
+        fs::remove_file(&runtime.files.capability_file).unwrap();
+        if matches!(reached, Unreleased::FailedAfterAttach) {
+            runtime.journal.attached(host_process_id);
+            runtime
+                .journal
+                .failure_cleanup_pending(ClaudeStructuredRecordedFailureV1::RelayReadiness);
+        }
+        write_journal(&runtime.files.runtime_directory, &runtime.journal).unwrap();
+
+        fixture
+            .manager
+            .resume_existing_with_detail(&fixture.selection, &fixture.binding)
+            .await
+            .err()
+            .unwrap();
+        let resumed = fixture
+            .conversation_service
+            .binding(&fixture.binding.interaction_session_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(resumed.runtime, fixture.binding.runtime, "{reached:?}");
+        assert_eq!(fixture.journal(&resumed).provider_predecessor(), None);
+        fixture.assert_no_longer_held(&first, &authority).await;
+    }
+}
+
 fn fixture_authority(
     source: ClaudeDch1QueryIdentity,
     allowed_target: Option<ClaudeDch1QueryIdentity>,

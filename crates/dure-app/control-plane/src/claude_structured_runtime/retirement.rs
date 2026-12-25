@@ -66,20 +66,37 @@ where
         &self,
         failed: &mut PreparedClaudeRuntime,
     ) -> Result<(), ClaudeStructuredRuntimeErrorV1> {
-        let Some(target_authority) = failed.journal.retirement_authority() else {
+        match failed.journal.retirement_authority() {
             // A pre-bind failure never acquired the target Query. Its source
             // authority remains Retired and is retargeted by the next repair.
-            return Ok(());
-        };
-        if target_authority.source != failed.journal.query_identity()
-            || target_authority.allowed_target.is_some()
-            || target_authority.phase != ClaudeDch1ProviderRetirementPhase::Retired
-        {
-            return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
+            None if !failed.journal.had_attached() => return Ok(()),
+            // It had bound Claude, but its launch stopped before it released
+            // the source authority, which the host retargets no more.
+            None => {}
+            Some(authority)
+                if authority.source != failed.journal.query_identity()
+                    || authority.allowed_target.is_some()
+                    || authority.phase != ClaudeDch1ProviderRetirementPhase::Retired =>
+            {
+                return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
+            }
+            Some(_) => {}
         }
-        self.release_predecessor_authority(&failed.journal).await?;
-        failed.journal.consume_provider_predecessor();
-        write_journal(&failed.files.runtime_directory, &failed.journal)
+        self.release_and_consume_predecessor(failed).await
+    }
+
+    /// Releases the retirement of the runtime that `ended` replaced, which no
+    /// later runtime then replaces.
+    pub(super) async fn release_and_consume_predecessor(
+        &self,
+        ended: &mut PreparedClaudeRuntime,
+    ) -> Result<(), ClaudeStructuredRuntimeErrorV1> {
+        if ended.journal.provider_predecessor().is_none() {
+            return Ok(());
+        }
+        self.release_predecessor_authority(&ended.journal).await?;
+        ended.journal.consume_provider_predecessor();
+        write_journal(&ended.files.runtime_directory, &ended.journal)
     }
 
     pub(super) async fn failed_target_replacement_source(

@@ -850,6 +850,7 @@ where
                 )
                 .await?;
             }
+            self.release_and_consume_predecessor(&mut source).await?;
             source.journal.stopped();
             write_journal(&source.files.runtime_directory, &source.journal)?;
             None
