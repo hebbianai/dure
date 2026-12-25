@@ -4,6 +4,7 @@ import { collectAgentSpawnQuery, plannedStages } from "./agent-spawn-query.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { unfinishedLaunch } from "./run-children.mjs";
 import { runReceiptSummary } from "./run-presentation.mjs";
+import { folderTrustStanding } from "./run-startup-gate.mjs";
 
 /** As long as the runtime read beside it: over SSH each request dials anew. */
 const RECEIPT_DEADLINE_MS = 45_000;
@@ -18,7 +19,8 @@ export function readRunReceipt({ run, backend, requestBackend }) {
 /**
  * What `dure runs show` says about a Run that has not launched, as `launch`:
  * its `state`, the `stage` it is at, and the `error` (`code`, `detail`) that
- * stopped it, if any. A receipt that could not be read (`launchError`) costs
+ * stopped it, if any, with a `message` where the person's answer about its
+ * folder decides how it goes on. A receipt that could not be read (`launchError`) costs
  * only the last two. Nothing for a Run that launched. Read it before the
  * Agent's runtime, or a launch that finishes in between reads as having none.
  */
@@ -34,7 +36,7 @@ export async function collectRunLaunch({ run, backend, requestBackend }) {
   // workflow, which start Runs too, never ran.
   const { error } = runReceiptSummary(report);
   return { launch: { state: receipt.state, stage: plannedStages(receipt.plan)[receipt.completed.length] ?? null,
-    error: error && { code: error.code, detail: error.detail } } };
+    error: error && { code: error.code, detail: error.detail, message: folderTrustStanding(receipt) } } };
 }
 
 /**
@@ -70,5 +72,6 @@ export function formatRunLaunch({ launch, launchError }) {
     `Launch: ${state}${stage ? ` at ${stage}` : ""}`,
     ...(error ? [`Error: ${error.code}`] : []),
     ...(error?.detail ? [`Detail: ${error.detail}`] : []),
+    ...(error?.message ? [error.message] : []),
   ];
 }
