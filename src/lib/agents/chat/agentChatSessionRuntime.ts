@@ -5,11 +5,17 @@
  * held only for the send; the backend owns the turn from there. */
 
 import type { AgentInputDelivery } from "../../../../cli/lib/contracts/agent-input-delivery.mjs";
+import { presentBackendRefusal } from "@/lib/agents/chat/actionErrorPresentation";
+import {
+	type RuntimeWaitSource,
+	startStoppedChatRuntime,
+} from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import { AgentChatSessionController } from "@/lib/agents/chat/agentChatSessionController";
 import { createAgentChatSessionRegistry } from "@/lib/agents/chat/agentChatSessionRegistry";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
 import { publishConversationPlace } from "@/lib/agents/chat/conversationPresentationState";
 import { observedConversationActivity } from "@/lib/agents/chat/observedRuntimeFacts";
+import { structuredAgentWait } from "@/lib/agents/structuredAgentRuntime";
 import {
 	createDureAgentConversationClient,
 	type DureAgentConversationClient,
@@ -165,6 +171,52 @@ export async function sendAgentChatMessage({
 		const { controller } = lease;
 		await waitForReady(controller, READY_TIMEOUT_MS);
 		return { delivery: await controller.deliverFromSender(text) };
+	} finally {
+		lease.release();
+	}
+}
+
+/** What a Chat's queued prompt waits on, as this window's store reads it:
+ * it stands as the exit for a Resume whose timeline shows none (#3475). */
+export function chatRuntimeWait(
+	agentId: string,
+	profile: AgentStructuredInteractionProfileV1,
+): RuntimeWaitSource {
+	return {
+		read: () =>
+			structuredAgentWait(
+				{ id: agentId, interactionProfile: profile },
+				useStore.getState().structuredAgentRuntimeTiers,
+			),
+		subscribe: useStore.subscribe,
+	};
+}
+
+/** The Resume of an ended Chat for a surface away from its composer, such as
+ * its About and its Work row (#3631). A runtime that does not run starts as
+ * every Resume starts one (`startStoppedAgentRuntime`), whatever its
+ * conversation shows. One that runs gets the composer's own Resume, in the
+ * session the composer uses, and rejects with what that Resume was refused. */
+export async function resumeAgentChat(
+	agentId: string,
+	profile: AgentStructuredInteractionProfileV1,
+): Promise<void> {
+	if (await startStoppedChatRuntime(agentId, profile.backendProfileId)) return;
+	const lease = registry.acquire({
+		agentId,
+		backendProfileId: profile.backendProfileId,
+		interactionSessionId: profile.interactionSessionId,
+	});
+	try {
+		const { controller } = lease;
+		await waitForReady(controller, READY_TIMEOUT_MS);
+		const earlier = controller.getSnapshot().providerResume;
+		await controller.resumeProvider(chatRuntimeWait(agentId, profile));
+		const resume = controller.getSnapshot().providerResume;
+		// Only what this Resume was refused: an earlier exit's refusal that
+		// still stands is not its answer.
+		if (resume !== earlier && resume?.state === "failed")
+			throw new Error(presentBackendRefusal(resume.refusal).message);
 	} finally {
 		lease.release();
 	}

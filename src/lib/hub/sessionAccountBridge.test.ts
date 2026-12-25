@@ -451,6 +451,49 @@ describe("createHubSessionAccountAnswerer", () => {
 		expect(switchAccount).not.toHaveBeenCalled();
 	});
 
+	it("takes a press on the default as a real switch for an agent on a login no account lists (#3901)", async () => {
+		const switchAccount = vi.fn(
+			async (): Promise<AgentCredentialTransitionResult> => ({
+				kind: "completed",
+				conversationId: "conv-1",
+			}),
+		);
+		// Unknown is not the default: the sheet marks no row for it.
+		const unlisted = agent("claude-team");
+		const { answer, replies } = harness({
+			switchAccount,
+			agentForSession: () => unlisted,
+			agentById: () => unlisted,
+		});
+		await answer(read);
+		expect(replies[0].accounts?.filter((choice) => choice.current)).toEqual([]);
+		await answer(press(null));
+		expect(switchAccount).toHaveBeenCalledExactlyOnceWith("agent-1", null);
+		expect(replies[1].outcome).toBe("switched");
+	});
+
+	it("does the same for a server's login its backend's registry does not list (#3901)", async () => {
+		const registry = vi.fn(async () => registryOf(null, [ranOn("claude-work")]));
+		const switchAccount = vi.fn(
+			async (): Promise<AgentCredentialTransitionResult> => ({
+				kind: "completed",
+				conversationId: "conv-1",
+			}),
+		);
+		// On "acct-work", which that backend did not register.
+		const remote = remoteAgent("remote-box");
+		const { answer, replies } = harness({
+			registry,
+			switchAccount,
+			agentForSession: () => remote,
+			agentById: () => remote,
+		});
+		await answer(read);
+		expect(replies[0].accounts?.filter((choice) => choice.current)).toEqual([]);
+		await answer(press(null));
+		expect(switchAccount).toHaveBeenCalledExactlyOnceWith("agent-remote", null);
+	});
+
 	it("refuses a session this computer does not hold", async () => {
 		const { answer, replies } = harness();
 		await answer({ ...read, session_id: "hmux-gone" });

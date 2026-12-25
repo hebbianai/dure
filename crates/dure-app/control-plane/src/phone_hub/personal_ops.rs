@@ -268,7 +268,10 @@ pub(super) fn features() -> Vec<&'static str> {
     let mut features = PERSONAL_FEATURES.to_vec();
     features.push(KEPT_NOTICES);
     if super::personal_secret::served() {
-        features.push(super::personal_secret::CAPABILITY);
+        features.extend([
+            super::personal_secret::CAPABILITY,
+            super::personal_secret::RELEASE_ONCE,
+        ]);
     }
     features
 }

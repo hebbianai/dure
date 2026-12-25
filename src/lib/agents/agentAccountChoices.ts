@@ -8,7 +8,7 @@ import {
 	type AccountChoice,
 	type AccountChoices,
 	accountChoices,
-	accountUsingDirectory,
+	accountOfLoginId,
 	registeredLoginChoice,
 } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
@@ -36,6 +36,17 @@ export function agentLoginBackendProfileId(
 	return project?.kind === "ssh"
 		? agentRuntimeTransitionBackendProfileId(agent, project)
 		: undefined;
+}
+
+/** Whether an agent's logins are a remote backend's own
+ * (`agentLoginBackendProfileId`). Its folders are not this computer's, so
+ * this computer's accounts name one of them only by its very ID, never by a
+ * folder of that name. */
+export function agentUsesBackendLogins(
+	agent: Agent,
+	project: AgentRuntimeProjectionProjectV1 | undefined,
+): boolean {
+	return agentLoginBackendProfileId(agent, project) !== undefined;
 }
 
 /** The most of a login's ID an unnamed row shows beside its name. */
@@ -66,13 +77,12 @@ export function accountChoiceLabel(choice: AccountChoice): string {
 
 /**
  * The label of the login `referenceId` names for `provider`, for a surface
- * that only names it (a Work list row, its hover card; #3901). On a remote
- * backend (`registry`, its last read), the login as the account control
- * reads the one an agent is on. On this computer, the account with that ID,
- * or the one that uses the folder the ID names: a login registered from the
- * CLI goes by its folder's name, and is the same login. A login neither
- * lists is named as a registered login nobody named
- * (`registeredLoginChoice`), never as the default and never by its bare ID.
+ * that only names it (a Work list row, its hover card; #3901): the choice
+ * the account control marks for it, from the same pool. On a remote backend
+ * that is its `registry`, as last read; on this computer, this computer's
+ * `accounts`. A login the pool does not list is named as a registered login
+ * nobody named (`registeredLoginChoice`), never as the default and never by
+ * its bare ID.
  */
 export function loginLabel(
 	provider: Provider,
@@ -80,13 +90,12 @@ export function loginLabel(
 	accounts: readonly AccountProfile[],
 	registry?: BackendLoginRegistry,
 ): string {
-	const pool = registry && registryLoginChoices(provider, registry);
-	const choice: AccountChoice | undefined = pool
-		? pool.choices.find((each) => each.id === pool.choiceOf(referenceId))
-		: (accounts.find(
-				(account) =>
-					account.provider === provider && account.id === referenceId,
-			) ?? accountUsingDirectory(accounts, { provider, dir: referenceId }));
+	const pool = registry
+		? registryLoginChoices(provider, registry)
+		: appAccountChoices(provider, accounts);
+	const choice = pool.choices.find(
+		(each) => each.id === pool.choiceOf(referenceId),
+	);
 	return accountChoiceName(
 		choice ?? registeredLoginChoice(provider, referenceId),
 	).name;
@@ -106,7 +115,10 @@ export function backendAddLoginCommand(
 
 /** This computer's accounts of the provider, each under its own ID, with
  * what this computer's backend observed of its login when its `registry` is
- * given (`appAccountReadings`). */
+ * given (`appAccountReadings`). An ID that names an account's folder, as a
+ * login registered from the CLI goes by, is that account's choice
+ * (`accountOfLoginId`): an agent on it is on that account, not on the
+ * default. */
 export function appAccountChoices(
 	provider: Provider,
 	accounts: readonly AccountProfile[],
@@ -120,7 +132,7 @@ export function appAccountChoices(
 		const reading = readings?.get(account.id);
 		return reading ? { ...account, reading } : account;
 	});
-	return { choices, choiceOf: (id) => id };
+	return { choices, choiceOf: (id) => accountOfLoginId(own, id)?.id ?? id };
 }
 
 /** What this computer's backend observed of each of this computer's

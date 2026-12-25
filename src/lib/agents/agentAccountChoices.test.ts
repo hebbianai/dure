@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RecoveryProfile } from "@/lib/agents/accountRecoveryContract";
 import {
+	agentUsesBackendLogins,
 	appAccountChoices,
 	appAccountReadings,
 	loginLabel,
@@ -8,7 +9,8 @@ import {
 import { t } from "@/lib/i18n";
 import type { BackendLoginRegistry } from "@/lib/agents/backendLoginRegistry";
 import type { RegisteredLoginReading } from "@/lib/usage/registeredLoginUsage";
-import type { AccountProfile } from "@/types";
+import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
+import type { AccountProfile, Agent } from "@/types";
 
 const ROOT = "/home/me/.dure/accounts";
 
@@ -35,6 +37,41 @@ const registry = (
 	profiles: RecoveryProfile[],
 	logins: BackendLoginRegistry["logins"],
 ): BackendLoginRegistry => ({ profiles, policy: null, logins });
+
+describe("agentUsesBackendLogins (#3901)", () => {
+	const local = { id: "project-1", path: "/repo", kind: "local" as const };
+	const remote = {
+		id: "project-remote",
+		path: "/srv/app",
+		kind: "ssh" as const,
+		sshHostId: "host-1",
+	};
+	const onHost = (backendProfileId?: string) =>
+		managedAgentFixture({
+			provider: "claude",
+			projectId: remote.id,
+			runtimeBinding: {
+				...managedBindingFixture(),
+				source: "ssh",
+				hostId: "host-1",
+				...(backendProfileId ? { backendProfileId } : {}),
+			} as Agent["runtimeBinding"],
+		});
+
+	it("is true only for an agent a remote backend runs", () => {
+		expect(agentUsesBackendLogins(onHost("remote-box"), remote)).toBe(true);
+		// This computer's own agent.
+		expect(
+			agentUsesBackendLogins(
+				managedAgentFixture({ provider: "claude", projectId: local.id }),
+				local,
+			),
+		).toBe(false);
+		// One the app drives over a Host's Hmux: its logins are copies of
+		// this computer's accounts, under their folders' names.
+		expect(agentUsesBackendLogins(onHost(), remote)).toBe(false);
+	});
+});
 
 describe("appAccountReadings", () => {
 	it("gives each of this computer's accounts what the backend observed of its login", () => {
@@ -93,6 +130,33 @@ describe("appAccountChoices", () => {
 
 	it("offers the accounts alone without a registry", () => {
 		expect(appAccountChoices("claude", accounts).choices).toEqual(accounts);
+	});
+});
+
+describe("appAccountChoices and a login that goes by its folder's name (#3901)", () => {
+	it("takes an ID that names an account's folder for that account, and never another provider's", () => {
+		const { choiceOf } = appAccountChoices("claude", [
+			account("acc-1", "claude-work"),
+			account("acc-2", "codex-work", "codex"),
+		]);
+		expect(choiceOf("acc-1")).toBe("acc-1");
+		expect(choiceOf("claude-work")).toBe("acc-1");
+		expect(choiceOf("codex-work")).toBe("codex-work");
+		// A login no account lists stays itself: it is not the default.
+		expect(choiceOf("claude-team")).toBe("claude-team");
+	});
+
+	it("keeps the ID where two of the provider's accounts have folders of that name", () => {
+		const twice: AccountProfile[] = [
+			account("acc-1", "claude-work"),
+			{ id: "acc-3", provider: "claude", name: "acc-3", dir: "/backup/accounts/claude-work" },
+			// Another provider's folder of the same name does not make it two.
+			{ id: "acc-4", provider: "codex", name: "acc-4", dir: "/elsewhere/claude-home" },
+			account("acc-5", "claude-home"),
+		];
+		const { choiceOf } = appAccountChoices("claude", twice);
+		expect(choiceOf("claude-work")).toBe("claude-work");
+		expect(choiceOf("claude-home")).toBe("acc-5");
 	});
 });
 

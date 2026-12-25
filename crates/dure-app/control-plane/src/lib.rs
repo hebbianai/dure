@@ -4785,7 +4785,9 @@ async fn dispatch_authorized(
                 .map_err(Into::into)
         }
         operation if operation.starts_with("schedule.") => {
-            boxed_operation(|| schedule_runtime::invoke(state, operation, &request.body)).await
+            let form = schedule_runtime::ScheduleForm::of(&request.expected.required_capabilities);
+            boxed_operation(|| schedule_runtime::invoke(state, form, operation, &request.body))
+                .await
         }
         "sessions.list" => {
             let body: SessionsListBody = serde_json::from_value(request.body.clone())
@@ -5224,6 +5226,8 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
                                         &dispatch_state,
                                         peer.as_ref(),
                                         &body.0,
+                                        &request.request_id,
+                                        &request.expected.required_capabilities,
                                     )
                                     .await;
                                 }

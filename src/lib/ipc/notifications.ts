@@ -2,11 +2,6 @@
 // invoke 래퍼는 architecture fitness 규칙에 따라 ipc 경계만 소유한다.
 
 import { invoke } from "@tauri-apps/api/core";
-import {
-	isPermissionGranted,
-	requestPermission as requestPluginPermission,
-} from "@tauri-apps/plugin-notification";
-import { isMacPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 
 /** The Host an agent runs on through its own backend (`host_hub.rs`). */
 export interface AlertingHost {
@@ -246,32 +241,14 @@ export interface NotificationClickQaObservation {
 export const NOTIFICATION_ACTIVATION_AVAILABLE_EVENT =
 	"notification:activation-available";
 
-export const notificationStatus = async () => {
-	const status = await invoke<NativeNotificationStatus>("notification_status");
-	if (isMacPlatform()) return status;
-	const granted = await isPermissionGranted();
-	return {
-		...status,
-		authorization: granted ? ("authorized" as const) : status.authorization,
-	};
-};
+/** What the system says about Dure's notifications, as the app's own
+ * adapter reads it (`desktop_notification.rs`). */
+export const notificationStatus = () =>
+	invoke<NativeNotificationStatus>("notification_status");
 
-export const notificationRequestAuthorization = async () => {
-	const status = await invoke<NativeNotificationStatus>(
-		"notification_request_authorization",
-	);
-	if (isMacPlatform()) return status;
-	const permission = await requestPluginPermission();
-	return {
-		...status,
-		authorization:
-			permission === "granted"
-				? ("authorized" as const)
-				: permission === "denied"
-					? ("denied" as const)
-					: ("not-determined" as const),
-	};
-};
+/** Asks the system to let Dure notify, where it has that question. */
+export const notificationRequestAuthorization = () =>
+	invoke<NativeNotificationStatus>("notification_request_authorization");
 
 export const notificationDispatch = (
 	title: string,

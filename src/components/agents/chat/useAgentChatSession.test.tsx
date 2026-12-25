@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentChatTranscript } from "@/components/agents/chat/AgentChatTranscript";
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
 import type { AgentConversationInvalidationV1 } from "@/lib/ipc/dureAgentConversation";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { conversationTitle } from "@/lib/agents/chat/conversationPresentationState";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationContract";
@@ -20,6 +21,7 @@ const mocks = vi.hoisted(() => ({
 	answerPending: vi.fn(),
 	interruptTurn: vi.fn(),
 	recover: vi.fn(),
+	startStopped: vi.fn(),
 	close: vi.fn(),
 	createClient: vi.fn(),
 	invalidation: undefined as
@@ -29,6 +31,9 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/ipc/dureAgentConversation", () => ({
 	createDureAgentConversationClient: mocks.createClient,
+}));
+vi.mock("@/lib/agents/agentRuntimeStart", () => ({
+	startStoppedAgentRuntime: mocks.startStopped,
 }));
 
 const backend = { id: "backend", generation: "one" };
@@ -101,6 +106,8 @@ describe("useAgentChatSession", () => {
 		mocks.answerPending.mockReset().mockResolvedValue(undefined);
 		mocks.interruptTurn.mockReset().mockResolvedValue(undefined);
 		mocks.recover.mockReset();
+		// The runtime behind a conversation runs, unless a case stops it.
+		mocks.startStopped.mockReset().mockResolvedValue(false);
 		mocks.close.mockReset().mockResolvedValue(undefined);
 		mocks.createClient.mockReset().mockReturnValue({
 			inspect: mocks.inspect,
@@ -433,6 +440,91 @@ describe("useAgentChatSession", () => {
 		expect(hook.result.current.runtimeWait).toBeUndefined();
 		expect("runtimeWait" in hook.result.current).toBe(false);
 		hook.unmount();
+	});
+
+	it("starts a Chat its person stopped from the composer's Resume (#3631)", async () => {
+		const binding = {
+			...initial.page.binding,
+			agentId: "agent-stopped",
+			interactionSessionId: "interaction-stopped",
+		};
+		const exit: AgentTimelineRowV1 = {
+			cursor: { epoch: "timeline-1", sequence: 1 },
+			item: {
+				itemId: "exit-1",
+				turnId: null,
+				clientMessageId: null,
+				providerMessageId: null,
+				createdAtMs: 1,
+				body: { type: "lifecycle", state: "session_exited", detail: null },
+			},
+		};
+		const shows = (bound: typeof binding) => {
+			const read = {
+				...initial,
+				page: {
+					...initial.page,
+					binding: bound,
+					rows: [exit],
+					finalCursor: { epoch: "timeline-1", sequence: 1 },
+				},
+			};
+			mocks.inspect.mockResolvedValue({ backend, routeAuthority, binding: bound });
+			mocks.read.mockResolvedValue({ backend, routeAuthority, read });
+			mocks.subscribe.mockImplementation(async (_request, onInvalidation) => {
+				mocks.invalidation = onInvalidation;
+				return {
+					subscriptionId: "subscription-stopped",
+					backend,
+					routeAuthority,
+					initial: read,
+					close: mocks.close,
+				};
+			});
+		};
+		shows(binding);
+		// The backend's recover refuses a runtime that does not run as one
+		// that moved on.
+		mocks.recover.mockRejectedValue(
+			new DureBackendRequestError(
+				"agent_conversation_conflict",
+				"agent_conversation_conflict",
+				{ kind: "operation", disposition: "stale_generation" },
+			),
+		);
+		const restarted = {
+			...binding,
+			runtime: { runtimeGeneration: "runtime-2", providerEpoch: "provider-2" },
+			bindingRevision: 2,
+		};
+		mocks.startStopped.mockImplementation(async () => {
+			shows(restarted);
+			return true;
+		});
+		const hook = renderHook(() =>
+			useAgentChatSession("agent-stopped", {
+				schemaVersion: 1,
+				kind: "structured_protocol",
+				backendProfileId: "strict-profile",
+				interactionSessionId: "interaction-stopped",
+			}),
+		);
+		await waitFor(() => expect(hook.result.current.phase).toBe("ready"));
+
+		await act(() => hook.result.current.resumeProvider());
+		expect(mocks.recover).toHaveBeenCalledOnce();
+		expect(mocks.startStopped).toHaveBeenCalledExactlyOnceWith(
+			"agent-stopped",
+			"strict-profile",
+		);
+		// The session reads the conversation again and sends on the runtime
+		// that was started.
+		expect(hook.result.current.providerResume).toEqual({
+			exitItemId: "exit-1",
+			state: "relaunched",
+			runtime: restarted.runtime,
+		});
+		expect(hook.result.current.page?.binding).toEqual(restarted);
 	});
 
 	it("owns one StrictMode-safe runtime listener for each mounted view lease", async () => {

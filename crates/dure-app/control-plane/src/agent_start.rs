@@ -161,8 +161,9 @@ pub(crate) async fn suggest_name(
     Ok(json!({"schemaVersion":1,"name":name}))
 }
 
-/// Mirrors the existing provider prompt attachment contract. Work keeps the
-/// original text separately, with files retained by its existing uploader.
+/// The note as written, or with files the shared prompt attachment contract's
+/// text for it. Work keeps the original text separately, with files retained
+/// by its existing uploader.
 fn prompt(note: &str, attachments: &[String]) -> Result<String, BackendDispatchError> {
     if attachments.len() > dure_team::file::MAX_ATTACHMENTS
         || attachments
@@ -171,33 +172,48 @@ fn prompt(note: &str, attachments: &[String]) -> Result<String, BackendDispatchE
     {
         return Err(invalid());
     }
-    let mut prompt = if attachments.is_empty() {
+    let prompt = if attachments.is_empty() {
         note.to_owned()
     } else {
-        note.trim().to_owned()
+        dure_provider_profile::transcript::prompt_attachments::prompt_with_attachments(
+            note,
+            attachments,
+        )
     };
-    if !attachments.is_empty() {
-        if !prompt.is_empty() {
-            prompt.push_str("\n\n");
-        }
-        prompt.push_str(
-            &attachments
-                .iter()
-                .enumerate()
-                .map(|(index, path)| {
-                    format!(
-                        "Read the attached image {} before starting: {path}",
-                        index + 1
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n"),
-        );
-    }
     if !dure_app::agent_provider_launch_prompt_is_valid(&prompt) || prompt.len() > 16 * 1024 {
         return Err(invalid());
     }
     Ok(prompt)
+}
+
+/// The text a start with files was written as before its lines told a
+/// picture from another file (#3634): every file an image, in the order
+/// given. It goes in 0.4.0.
+fn earlier_prompt(note: &str, attachments: &[String]) -> String {
+    let lines =
+        dure_provider_profile::transcript::prompt_attachments::earlier_reference_lines(attachments);
+    match note.trim() {
+        "" => lines,
+        words => format!("{words}\n\n{lines}"),
+    }
+}
+
+/// The text a start already planned is delivered in: of `written` and the
+/// earlier text, the one whose digest the plan holds. A start planned before
+/// an update is then the same start after it, in the words it was planned in.
+/// None when the plan holds neither: it is another start's.
+fn planned_prompt(
+    written: String,
+    planned: Option<&AgentSpawnPromptDigestV1>,
+    note: &str,
+    attachments: &[String],
+) -> Option<String> {
+    let is_planned = |text: &str| planned == Some(&AgentSpawnPromptDigestV1::sha256(text));
+    if is_planned(&written) {
+        return Some(written);
+    }
+    let earlier = earlier_prompt(note, attachments);
+    (!attachments.is_empty() && is_planned(&earlier)).then_some(earlier)
 }
 
 /// Reserves only the name/plan under the shared lock. Launches do not hold
@@ -228,7 +244,7 @@ pub(crate) async fn start(
     if cloud && !incoming.attachments.is_empty() {
         return Err(invalid().with_message("Cloud agents accept text only."));
     }
-    let prompt = prompt(&incoming.note, &incoming.attachments)?;
+    let mut prompt = prompt(&incoming.note, &incoming.attachments)?;
     let nonce = nonce(&authority.backend_id, &incoming.idempotency_key);
     let agent_id = AgentIdV1::new(format!("agent-{nonce}")).map_err(|_| invalid())?;
     if incoming
@@ -248,14 +264,16 @@ pub(crate) async fn start(
     if existing.is_none() {
         attachments::validate(&incoming.attachments)?;
     }
-    if let Some(existing) = &existing
-        && (existing.plan.agent_id != agent_id
-            || existing.plan.request.prompt_digest
-                != Some(AgentSpawnPromptDigestV1::sha256(&prompt)))
-    {
-        return Err(BackendDispatchError::terminal(
-            "agent_spawn_idempotency_conflict",
-        ));
+    // A start already planned under this key is this one only as the same
+    // Agent, in the words it was planned in.
+    if let Some(existing) = &existing {
+        let conflict = || BackendDispatchError::terminal("agent_spawn_idempotency_conflict");
+        if existing.plan.agent_id != agent_id {
+            return Err(conflict());
+        }
+        let planned = existing.plan.request.prompt_digest.as_ref();
+        prompt = planned_prompt(prompt, planned, &incoming.note, &incoming.attachments)
+            .ok_or_else(conflict)?;
     }
     // A name that can be the handle is one. Any other names the Agent in plain
     // words, and its handle is made from them as from a task.
@@ -598,5 +616,42 @@ mod tests {
         }
         assert_eq!(title(&"a".repeat(80)), Some("a".repeat(56)));
         assert_eq!(title(" \n !!! "), None);
+    }
+
+    #[test]
+    fn a_note_with_files_is_written_as_the_shared_attachment_contract_writes_it() {
+        assert_eq!(prompt("  as typed  ", &[]).unwrap(), "  as typed  ");
+        let files = ["/p/0-notes.txt".to_owned(), "/p/1-shot.png".to_owned()];
+        assert_eq!(
+            prompt("  Summarize these  ", &files).unwrap(),
+            "Summarize these\n\n\
+             Read the attached image 1 before starting: /p/1-shot.png\n\
+             Read the attached file 2 before starting: /p/0-notes.txt"
+        );
+        assert!(prompt("Summarize", &["notes.txt".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn a_start_planned_in_the_earlier_words_is_retried_in_them() {
+        let files = ["/p/0-notes.txt".to_owned(), "/p/1-shot.png".to_owned()];
+        let written = prompt("  Summarize these  ", &files).unwrap();
+        let earlier = "Summarize these\n\n\
+             Read the attached image 1 before starting: /p/0-notes.txt\n\
+             Read the attached image 2 before starting: /p/1-shot.png";
+        let planned_as = |text: Option<&str>| {
+            let planned = text.map(AgentSpawnPromptDigestV1::sha256);
+            planned_prompt(
+                written.clone(),
+                planned.as_ref(),
+                "  Summarize these  ",
+                &files,
+            )
+        };
+        assert_eq!(planned_as(Some(earlier)).as_deref(), Some(earlier));
+        assert_eq!(planned_as(Some(written.as_str())), Some(written.clone()));
+        // A plan of any other text, or of none, is another start's: no text
+        // answers for it, and the start is refused.
+        assert_eq!(planned_as(Some("Summarize those")), None);
+        assert_eq!(planned_as(None), None);
     }
 }

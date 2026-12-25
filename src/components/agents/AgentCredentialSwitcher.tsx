@@ -162,12 +162,14 @@ export function AgentCredentialSwitcher({
 		name: accountChoiceName(account).name,
 	});
 	// The account the agent still runs on ends a switch under way at its
-	// first stage, on a backend that keeps it (#3836).
+	// first stage, on a backend that keeps it (#3836). Only an account the
+	// menu lists: a login it doesn't list has no row to pick.
 	const finishing = isSwitchUnderWay(failure) && !isSwitchReplaceable(failure);
 	const staysOn =
 		waitingKeepsCurrent !== undefined &&
 		isSwitchReplaceable(failure) &&
-		currentAccount
+		currentAccount &&
+		accounts.some(({ id }) => id === currentAccount.id)
 			? {
 					account: named(currentAccount).name,
 					...(!waitingKeepsCurrent && { outdated: true as const }),
