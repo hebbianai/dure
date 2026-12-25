@@ -205,6 +205,8 @@ pub(super) async fn stop_source(
                         return Err(cause.into());
                     }
                     tokio::time::sleep(HELD_INPUT_PAUSE).await;
+                } else {
+                    held_until = None;
                 }
                 observed = SourceObservation::Inspected(refreshed);
             }

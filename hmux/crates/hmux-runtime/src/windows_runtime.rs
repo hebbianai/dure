@@ -936,7 +936,10 @@ fn execute_managed_stop_request(
             intent
                 .refuse(request)
                 .map_err(managed_stop_intent_error)?;
-            return Err(WindowsManagedStopError::Refused(error));
+            return Err(WindowsManagedStopError::RefusedFor(
+                ManagedStopRefusalReason::GenerationChanged,
+                error,
+            ));
         }
         return Err(WindowsManagedStopError::OutcomeUnknown(error));
     }
