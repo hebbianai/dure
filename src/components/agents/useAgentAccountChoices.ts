@@ -12,6 +12,7 @@ import {
 import {
 	type AccountChoice,
 	type AccountChoices,
+	accountOfLoginId,
 	loginDirectoryAmong,
 	registeredLoginChoice,
 } from "@/lib/agents/registeredLoginAccounts";
@@ -24,9 +25,9 @@ export interface AgentAccountChoices {
 	/** The offered login an ID names: a login a backend registered may carry
 	 * several IDs. Undefined for none, or one not offered. */
 	choiceOf(id: string | null | undefined): AccountChoice | undefined;
-	/** The account an Agent on `id` reads as. On a remote backend a login it
-	 * doesn't list, or not yet, is named by its ID as the backend's own
-	 * choices would be: never as the default. */
+	/** The account an Agent on `id` reads as. A login the choices don't
+	 * list, or not yet, is named as a registered login nobody named
+	 * (`registeredLoginChoice`): never as the default. */
 	current(id: string | null | undefined): AccountChoice | undefined;
 	/** This computer's account with the ID, for the actions that need its
 	 * folder (signing in, copying to a Host). Never one on a remote backend. */
@@ -115,24 +116,29 @@ export function useAgentAccountChoices(
 			id
 				? pool.choices.find((choice) => choice.id === pool.choiceOf(id))
 				: undefined;
+		// A login the pool does not list, or not yet, is still a login: the
+		// control names it as a registered login nobody named, and its menu
+		// checks no row, so every pick is a real switch (#3901).
+		const current = (id: string | null | undefined) =>
+			choiceOf(id) ?? (id ? registeredLoginChoice(provider, id) : undefined);
 		if (!backendProfileId) {
 			return {
 				choices: pool.choices,
 				choiceOf,
-				current: choiceOf,
+				current,
 				localAccount: (id) =>
-					accounts.find(
-						(account) =>
-							account.id === id && account.provider === provider,
-					),
+					id
+						? accountOfLoginId(
+								accounts.filter((account) => account.provider === provider),
+								id,
+							)
+						: undefined,
 			};
 		}
 		return {
 			choices: pool.choices,
 			choiceOf,
-			current: (id) =>
-				choiceOf(id) ??
-				(id ? registeredLoginChoice(provider, id) : undefined),
+			current,
 			localAccount: () => undefined,
 			backend: {
 				profileId: backendProfileId,

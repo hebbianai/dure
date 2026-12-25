@@ -13,12 +13,13 @@ import type {
 	AgentUpdateRow,
 } from "@/lib/agents/agentUpdateRun";
 import { agentRuntimeTransitionRoute } from "@/lib/agents/agentRuntimeProfileSwitch";
-import { agentRuntimeRepair } from "@/lib/agents/agentRuntimeRepair";
+import {
+	followCommittedRuntime,
+	startStoppedAgentRuntime,
+} from "@/lib/agents/agentRuntimeStart";
 import { structuredAgentTierInputs } from "@/lib/agents/structuredAgentRuntime";
 import { sayRestartAnswered } from "@/lib/agents/agentRestartToast";
 import { agentUpdateRefusal } from "@/lib/agents/agentUpdateRefusal";
-import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
-import { resumeAgentRuntimeRepair } from "@/lib/agents/agentRuntimeTransitionAction";
 import { t } from "@/lib/i18n";
 import {
 	createDureAgentRuntimeClient,
@@ -37,34 +38,19 @@ import {
 	setMaintenanceLaneInterval,
 } from "@/lib/scheduling/maintenanceLaneInterval";
 import { useStore } from "@/store";
-import { wakeManagedRuntime } from "../../../cli/lib/managed-runtime-recovery.mjs";
 
-type StableRuntime = Extract<
-	DureAgentRuntimeProjectionInspectResultV1,
-	{ state: "stable" }
->;
-
-function runtimeClient(agentId: string) {
+function runtimeProfileId(agentId: string): string | undefined {
 	const { agents, projects } = useStore.getState();
 	const agent = agents.find((candidate) => candidate.id === agentId);
 	const project = projects.find(
 		(candidate) => candidate.id === agent?.projectId,
 	);
-	const route = agent && agentRuntimeTransitionRoute(agent, project);
-	return route
-		? createDureAgentRuntimeClient({ profileId: route.backendProfileId })
-		: undefined;
+	return agent && agentRuntimeTransitionRoute(agent, project)?.backendProfileId;
 }
 
-/** The store follows the backend's committed runtime, so the pane attaches
- * to the new Host. A store that moved on in between converges by itself; the
- * agent is restarted either way. */
-function follow(agentId: string, runtime: StableRuntime): void {
-	try {
-		projectAgentRuntimeTransition(agentId, runtime);
-	} catch (error) {
-		console.warn("[agent update] projection deferred", { agentId, error });
-	}
+function runtimeClient(agentId: string) {
+	const profileId = runtimeProfileId(agentId);
+	return profileId ? createDureAgentRuntimeClient({ profileId }) : undefined;
 }
 
 const CANNOT_RESTART: AgentUpdateRowState = {
@@ -89,7 +75,7 @@ async function check(
 	}
 	const row = afterRestart(observed, sourceRevision, message);
 	if (row.kind === "updated" && observed.state === "stable") {
-		follow(agentId, observed);
+		followCommittedRuntime(agentId, observed);
 	}
 	return row;
 }
@@ -139,7 +125,7 @@ async function update({
 			...(stopBackgroundWork ? { stopBackgroundWork: true } : {}),
 		});
 		if (result.state === "stable") {
-			follow(agentId, result);
+			followCommittedRuntime(agentId, result);
 			return { kind: "updated" };
 		}
 		return check(agentId, source.selectionRevision, "");
@@ -163,26 +149,14 @@ async function update({
 	}
 }
 
-/** Start an agent the run found not running: wake a stopped one, or restart
- * a parked one as the pane's Resume does. What it reads as afterwards
- * decides the row, with the cause when it still doesn't run. */
+/** Start an agent the run found not running, as every Resume of one does
+ * (`startStoppedAgentRuntime`). What it reads as afterwards decides the row,
+ * with the cause when it still doesn't run. */
 async function startAgain(agentId: string): Promise<AgentUpdateRowState> {
-	const client = runtimeClient(agentId);
-	if (!client) return CANNOT_RESTART;
-	const observed = await client.inspect(agentId).catch(() => undefined);
-	try {
-		if (observed?.state === "dormant") {
-			await wakeManagedRuntime<DureAgentRuntimeProjectionInspectResultV1>(
-				observed,
-				{ wake: (dormant) => client.wake(dormant) },
-			);
-		} else if (observed?.state === "repair_required") {
-			const repair = agentRuntimeRepair(observed);
-			if (repair) await resumeAgentRuntimeRepair(agentId, repair);
-		}
-	} catch {
-		// The runtime it leaves behind says why.
-	}
+	const profileId = runtimeProfileId(agentId);
+	if (!profileId) return CANNOT_RESTART;
+	// The runtime a failed start leaves behind says why.
+	await startStoppedAgentRuntime(agentId, profileId).catch(() => {});
 	return check(agentId, null, "");
 }
 
