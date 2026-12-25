@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { collectAgentRemoval, formatAgentRemovalReport } from "../cli/lib/agent-remove-command.mjs";
 import { collectAgentStop } from "../cli/lib/agent-stop-command.mjs";
 import { agentNameKey, matchingAgents } from "../cli/lib/client-registry.mjs";
-import { ambiguousSelectionText, checkedChoice, listRunRecords, liveAgentsInCallerProject, resolveRunAgent }
+import { ambiguousSelectionText, checkedChoice, listRunRecords, resolveRunAgent }
   from "../cli/lib/run-agent-selection.mjs";
 import { collectRunsCommand, parseRunsOptions } from "../cli/lib/runs-command.mjs";
 import { findUnlistedTarget } from "../cli/lib/send-unlisted-target.mjs";
@@ -96,20 +96,22 @@ describe("a word that is one Agent's handle and another's name", () => {
   it("stays refused where a send picks the caller's own project among Agents of one name", async () => {
     const f = clashing({ runs: [handled, { ...named, projectId: "other" }],
       agents: { ...here, "agent-named": { ...terminal("named"), projectId: "other" } } });
-    const narrow = liveAgentsInCallerProject({ backend: f.backend, requestBackend: f.requestBackend,
-      environment: { HMUX_SESSION_ID: "session-handle" } });
-    expect((await select(f, "fix-login", { narrow })).error.code).toBe("run_selector_ambiguous");
+    const live = { environment: { HMUX_SESSION_ID: "session-handle" } };
+    expect((await select(f, "fix-login", { live })).error.code).toBe("run_selector_ambiguous");
   });
 
-  it("does not count a removed Agent, and counts one that was stopped or can't be read", async () => {
+  it("does not count a removed Agent, and counts a stopped one only where no running Agent is asked for", async () => {
     const closed = (rest) => clashing({ answers: { "agent_runtime.projection.inspect": ({ body: { agentId } }) =>
       agentId === "agent-handle" ? { ...runtimeOf(agentId, { state: "closed" }), ...rest } : runtimeOf(agentId, here[agentId]) } });
     expect((await select(closed({ closedBy: "agent_removal" }), "fix-login")).run.agentId).toBe("agent-named");
-    for (const f of [closed({ closedBy: "agent_stop" }), closed({}),
-      clashing({ answers: { "agent_runtime.projection.inspect": refusal("agent_runtime_unavailable") } })]) {
-      const narrow = liveAgentsInCallerProject({ backend: f.backend, requestBackend: f.requestBackend, environment: {} });
-      expect((await select(f, "fix-login", { narrow })).error.code).toBe("run_selector_ambiguous");
+    const live = { environment: {} };
+    for (const stopped of [{ closedBy: "agent_stop" }, {}]) {
+      expect((await select(closed(stopped), "fix-login")).error.code).toBe("run_selector_ambiguous");
+      expect((await select(closed(stopped), "fix-login", { live })).run.agentId).toBe("agent-named");
     }
+    // One that can't be read may be the one meant.
+    const unreadable = clashing({ answers: { "agent_runtime.projection.inspect": refusal("agent_runtime_unavailable") } });
+    expect((await select(unreadable, "fix-login", { live })).error.code).toBe("run_selector_ambiguous");
   });
 
   it("tells them apart by project, and prints each by its ID", async () => {

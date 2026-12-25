@@ -211,24 +211,24 @@ function groupSubcommand(group, args, runs, literalStart) {
   return args[0];
 }
 
-/** The Agents an Agent ID, name, project/name, Session ID or pane ID that
- * this process gives selects. A name several projects share means the
- * calling Agent's own; one that still names several selects none, and the
- * refusal lists each with its runtime state and the `dure <command>` that
- * selects only it. */
-async function callerScopedAgents(reg, query, command) {
-  const matches = matchingAgents(reg, query, { callerSessionId: process.env.HMUX_SESSION_ID });
-  if (matches.length < 2) return matches;
-  const { ambiguousSelectionText, listedAgentsAmbiguity } = await import("./lib/run-agent-selection.mjs");
-  const ambiguity = await listedAgentsAmbiguity({ selector: query, registry: reg, agents: matches,
-    retry: (agentId) => [command, agentId] });
-  fail(ambiguousSelectionText(ambiguity));
+/** The registered Agent an Agent ID, name, project/name, Session ID or pane ID
+ * that this process gives selects (chooseListedAgent), if any. A name several
+ * projects share means the calling Agent's own; one several running Agents
+ * still share selects none, and the refusal lists each with its runtime state
+ * and the `dure <command>` that selects only it. */
+async function callerScopedAgent(reg, query, command) {
+  if (matchingAgents(reg, query).length === 0) return undefined;
+  const { ambiguousSelectionText, chooseListedAgent } = await import("./lib/run-agent-selection.mjs");
+  const { agent, error } = await chooseListedAgent({ selector: query, registry: reg,
+    callerSessionId: process.env.HMUX_SESSION_ID, retry: (agentId) => [command, agentId] });
+  if (error) fail(ambiguousSelectionText(error));
+  return agent;
 }
 
 /** The one registered Agent a name selects for `dure <command>`. */
 async function resolve(reg, query, command) {
   if (!query) fail("An agent name is required.");
-  const [agent] = await callerScopedAgents(reg, query, command);
+  const agent = await callerScopedAgent(reg, query, command);
   if (!agent)
     fail(
       `Agent '${query}' was not found in channel '${APP_CHANNEL}'. List agents with: ${CLI_COMMAND} ls. ` +
@@ -241,7 +241,7 @@ async function resolve(reg, query, command) {
  * Session ID. */
 async function resolveReadTarget(reg, query) {
   if (!query) fail("An Agent name or Hmux session identity is required.");
-  return (await callerScopedAgents(reg, query, "read"))[0] ?? query;
+  return await callerScopedAgent(reg, query, "read") ?? query;
 }
 
 function run(argv, { capture = false, timeoutMs } = {}) {
@@ -1143,8 +1143,11 @@ async function cmdRead(query, opts) {
   let readScreen;
   let readLabel;
   if (backendRequested && !opts.workspace && query) {
-    readScreen = await chatReader(query, undefined, opts);
+    const { backendScreenReader, unlistedReader } = await import("./lib/read-command.mjs");
+    const backend = await backendProfileQueryContext(opts);
     readLabel = query;
+    readScreen = unlistedReader({ query, opts, backend, loadRegistry: loadClientProjection,
+      readSession: ({ sessionId, workspaceId }) => backendScreenReader(backend, sessionId, { ...opts, workspace: workspaceId }) });
   } else if (backendRequested) {
     const sessionId = query;
     if (!sessionId || !opts.workspace) {
@@ -1184,7 +1187,13 @@ async function cmdRead(query, opts) {
       // A headless Run has no app registry entry. An exact terminal pair
       // always stays on the fast screen path.
       if (typeof target === "string" && !opts.workspace) {
-        readScreen = await chatReader(query, undefined, opts, readScreen);
+        const { unlistedReader } = await import("./lib/read-command.mjs");
+        const exactSession = readScreen;
+        readScreen = unlistedReader({ query, opts, backend: await backendProfileQueryContext(opts),
+          loadRegistry: loadClientProjection, mayBeSession: true,
+          readSession: (session) => session
+            ? (signal) => capture(reg, session.sessionId, opts.lines, signal, { ...opts, workspace: session.workspaceId })
+            : exactSession });
       }
     }
   }
@@ -1301,11 +1310,11 @@ async function writeNativeTranscript(agent, opts) {
   }
 }
 
-async function chatReader(query, agent, opts, unlistedSession) {
+async function chatReader(query, agent, opts) {
   const { conversationReader } = await import("./lib/read-command.mjs");
   const backend = await backendProfileQueryContext(agent
     ? { backendSpecified: true, backend: agent.interactionProfile.backendProfileId } : opts);
-  return conversationReader({ query, agent, opts, backend, loadRegistry: loadClientProjection, unlistedSession });
+  return conversationReader({ query, agent, opts, backend, loadRegistry: loadClientProjection });
 }
 
 async function cmdTranscript(query, opts) {

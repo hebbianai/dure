@@ -1,4 +1,7 @@
 import { collectBackendAgentTranscript, formatBackendAgentTranscript } from "./agent-transcript-command.mjs";
+import { locateAgent } from "./agent-current-session.mjs";
+import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { ambiguousSelectionText } from "./run-agent-selection.mjs";
 import { SessionCaptureError } from "./local-session-read.mjs";
 import { collectSessionRead, formatSessionRead, sessionReadExitCode } from "./session-read.mjs";
 
@@ -46,30 +49,44 @@ export function backendScreenReader(backend, sessionId, opts) {
 
 /** Read and follow one conversation. A name is resolved just once, so
  * a later Run with the same name cannot take over a follow. */
-export function conversationReader({ query, agent, opts, backend, loadRegistry, unlistedSession }) {
+export function conversationReader({ query, agent, opts, backend, loadRegistry }) {
   const profile = agent?.interactionProfile;
-  if (unlistedSession && (backend.error || !backend.profile?.expected?.capabilities?.includes("agent_spawn.list"))) {
-    return unlistedSession;
-  }
   let identity = agent
-    ? { agentId: agent.id, expectedInteractionSessionId: profile.interactionSessionId }
+    ? { agentId: agent.id, expectedInteractionSessionId: profile?.interactionSessionId }
     : { selector: query, registry: loadRegistry(), workspaceId: opts.workspace, short: !opts.json };
   return async (signal) => {
-    if (!identity) return unlistedSession(signal);
-    try {
-      const transcript = await collectBackendAgentTranscript({
-        ...identity, backend, signal,
-        deadlineMs: opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs),
-        entryLimit: opts.all ? null : opts.lines || 20,
-      });
-      identity = { agentId: transcript.binding.agentId, expectedInteractionSessionId: transcript.binding.interactionSessionId };
-      return { text: formatBackendAgentTranscript(transcript, { json: opts.json }), notice: "" };
-    } catch (error) {
-      if (unlistedSession && identity.selector && error.code === "run_not_found") {
-        identity = null;
-        return unlistedSession(signal);
-      }
-      throw error;
+    const transcript = await collectBackendAgentTranscript({
+      ...identity, backend, signal,
+      deadlineMs: opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs),
+      entryLimit: opts.all ? null : opts.lines || 20,
+    });
+    identity = { agentId: transcript.binding.agentId, expectedInteractionSessionId: transcript.binding.interactionSessionId };
+    return { text: formatBackendAgentTranscript(transcript, { json: opts.json }), notice: "" };
+  };
+}
+
+/** Read and follow what `query` names where the app's list has no running
+ * Agent of that name: the Agent its backend finds by it (locateAgent), a
+ * terminal through `readSession(session)` in the Session it runs in now, a
+ * Chat agent through its conversation. Anything else is an exact Session,
+ * which `readSession()` reads, when `mayBeSession`. It is resolved once, so a
+ * later Run with the same name cannot take over a follow. */
+export function unlistedReader({ query, opts, backend, loadRegistry, readSession, mayBeSession = false,
+  requestBackend = performBackendProfileRequest }) {
+  const choose = async () => {
+    if (mayBeSession && (backend.error || !backend.profile?.expected?.capabilities?.includes("agent_spawn.list"))) return readSession();
+    if (backend.error) throw backend.error;
+    const { agent, session, error } = await locateAgent({ selector: query, backend, requestBackend, registry: loadRegistry(),
+      retry: (agentId) => ["read", agentId, ...(opts.backendSpecified ? ["--backend", backend.profile.id] : [])] });
+    if (mayBeSession && error?.code === "run_not_found") return readSession();
+    if (error) {
+      throw Object.assign(new Error(error.candidates ? ambiguousSelectionText(error) : error.message ?? error.code), { code: error.code });
     }
+    return session ? readSession(session) : conversationReader({ agent: { id: agent.agentId }, opts, backend });
+  };
+  let read;
+  return async (signal) => {
+    read ??= await choose();
+    return read(signal);
   };
 }

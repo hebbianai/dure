@@ -1,9 +1,11 @@
 import { parseArgs } from "node:util";
 import { listedAgentBackend } from "./backend-query-context.mjs";
 import { runBoundedCommand } from "./bounded-command.mjs";
-import { matchingAgents } from "./client-registry.mjs";
+import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { locateAgent } from "./agent-current-session.mjs";
+import { CAPABILITY_MISSING } from "./backend-request-failure.mjs";
 import { resolveLocalManagedInputBinding } from "./exact-session-input.mjs";
-import { ambiguousSelectionText, checkedChoice, listedAgentsAmbiguity } from "./run-agent-selection.mjs";
+import { ambiguousSelectionText, chooseListedAgent, runtimeStateLabel } from "./run-agent-selection.mjs";
 import { controllableHmuxBinding, managedInputFenceJson } from "./managed-input-binding.mjs";
 import { supportsHmuxCapability } from "./runtime-diagnostics.mjs";
 import { extractKeysDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.mjs";
@@ -189,7 +191,26 @@ function escapeBeforeChoice(name, keys, index, workspaceId) {
     ` '${command(keys.slice(0, index + 1))}', then '${command(keys.slice(index + 1))}'.`);
 }
 
-async function sendKeys(args, { loadRegistry, hmuxCommand, channel }) {
+/** The local terminal Session `name` means where the app's list has no running
+ * Agent of that name: `{ agentId, session }` for the Agent this computer's
+ * backend finds by it, wherever an account move or a restart put it, `{}` when
+ * it may be an exact Session ID, or `{ failure }`. */
+async function unlistedSession(name, keys, { requestBackend = performBackendProfileRequest, resolveBackend }) {
+  const backend = await resolveBackend(name);
+  if (!backend?.profile || backend.error) return {};
+  const { agent, observation, session, error } = await locateAgent({ selector: name, backend, requestBackend,
+    retry: (agentId) => ["send-keys", agentId, ...keys] }).catch((failed) => ({ error: failed }));
+  if (error?.candidates) return { failure: failure("target_not_unique", ambiguousSelectionText(error)) };
+  if (error?.code === "run_not_found" || CAPABILITY_MISSING.has(error?.code)) return {};
+  if (error) {
+    return { failure: failure("target_unavailable", `Could not ask the backend where ${name} runs (${error.code ?? "request_failed"}).`) };
+  }
+  if (session) return { agentId: agent.agentId, session };
+  return { failure: failure("unsupported_target",
+    `${agent.name ?? agent.agentId} runs in no terminal on this backend (${runtimeStateLabel(observation)}).`) };
+}
+
+async function sendKeys(args, { loadRegistry, hmuxCommand, channel, resolveBackend = listedAgentBackend, requestBackend }) {
   let guard;
   let parsed;
   try {
@@ -202,35 +223,36 @@ async function sendKeys(args, { loadRegistry, hmuxCommand, channel }) {
     return failure("invalid_arguments", "Specify one recipient and 1..64 keys. See dure send-keys --help.");
   }
   // A Session and workspace as `dure ls` shows them, by their beginnings.
-  const pair = parsed.values.workspace === undefined ? { sessionId: typed }
-    : await wholeSessionPair({ sessionId: typed, workspaceId: parsed.values.workspace, list: sessionCensus });
+  const registry = parsed.values.workspace === undefined ? loadRegistry() : undefined;
+  const pair = await wholeSessionPair({ sessionId: typed, workspaceId: parsed.values.workspace, alone: true, registry,
+    list: sessionCensus });
   if (pair.error) return failure("target_not_unique", pair.error.message);
   const { sessionId: name, workspaceId } = pair;
-  const registry = workspaceId === undefined ? loadRegistry() : undefined;
-  const matches = registry ? matchingAgents(registry, name, { callerSessionId: process.env.HMUX_SESSION_ID }) : [];
-  if (matches.length > 1) {
-    return failure("target_not_unique", ambiguousSelectionText(await listedAgentsAmbiguity({ selector: name, registry,
-      agents: matches, retry: (agentId) => ["send-keys", agentId] })));
-  }
-  const { agent, error } = matches.length === 0 ? {} : await checkedChoice({ selector: name, agent: matches[0], strict: true,
-    resolveBackend: listedAgentBackend, retry: (agentId) => ["send-keys", agentId, ...keys] });
+  const { agent, error } = workspaceId !== undefined ? {} : await chooseListedAgent({ selector: name, registry, strict: true,
+    callerSessionId: process.env.HMUX_SESSION_ID, backendOf: resolveBackend, requestBackend,
+    retry: (agentId) => ["send-keys", agentId, ...keys] });
   if (error) return failure("target_not_unique", error.candidates ? ambiguousSelectionText(error) : error.message);
   const executable = hmuxCommand();
   let binding;
+  let agentId = agent?.id;
   if (agent) binding = controllableHmuxBinding(agent);
   else {
     if (process.env.DURE_BACKEND_PROFILE?.trim()) {
       return failure("unsupported_target", "Exact Session keys require the local Hmux runtime; a backend profile is not supported.");
     }
+    const found = workspaceId === undefined ? await unlistedSession(name, keys, { requestBackend, resolveBackend }) : {};
+    if (found.failure) return found.failure;
+    agentId = found.agentId;
     try {
-      binding = await resolveLocalManagedInputBinding({sessionId:name, workspaceId, hmuxCommand:executable, channel});
+      binding = await resolveLocalManagedInputBinding({
+        ...(found.session ?? { sessionId: name, workspaceId }), hmuxCommand: executable, channel });
     } catch (error) { return failure(error.code ?? "target_unavailable", error.message); }
   }
   const fence = managedInputFenceJson(binding);
   if (binding?.source !== "local" || !fence) {
     return failure("unsupported_target", "Named keys require a local managed terminal with a complete generation fence.");
   }
-  const target = { ...(agent ? {agentId:agent.id} : {}), sessionId: binding.sessionId, workspaceId: binding.workspaceId };
+  const target = { ...(agentId ? { agentId } : {}), sessionId: binding.sessionId, workspaceId: binding.workspaceId };
   const probe = await runBoundedCommand([executable, "capabilities", "--json"], { timeoutMs: 2500 });
   const manifest = probe.kind === "success" ? decode(probe.stdout) : null;
   if (!supportsHmuxCapability(manifest, "semantic_key_input_v1")) {

@@ -1,10 +1,26 @@
 import { collectAgentRuntimeCommand } from "./agent-runtime-command.mjs";
 import { agentDisplayName } from "./client-registry.mjs";
 import { agentRuntimeTerminalSession } from "./contracts/agent-runtime.mjs";
+import { inspectAgentRuntime, resolveRunAgent } from "./run-agent-selection.mjs";
 import { shortIds } from "./short-id.mjs";
 
 const AGENT_ID = /^agent-[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u;
 const SUCCESSOR_LOOKUP_DEADLINE_MS = 10_000;
+
+/** The Agent a `selector` names on `backend`, for a command that reaches it
+ * where it runs now: `{ agent, observation, session }`, with the Session its
+ * terminal runs in, which an account move or a restart changes (none for a
+ * Chat agent, or one that runs in neither), or the selection's `{ error }`.
+ * `unread` says that the Agent was chosen and its runtime could not be read. */
+export async function locateAgent({ selector, retry, backend, requestBackend, registry, workspaceId,
+  environment = process.env }) {
+  const scope = { backend, requestBackend };
+  const { run, agent = run, error, ...resolved } = await resolveRunAgent({ selector, retry, registry, workspaceId, ...scope,
+    live: { environment } });
+  if (error) return { error };
+  const { observation, error: unread } = run ? await inspectAgentRuntime(scope, run.agentId) : resolved;
+  return unread ? { error: unread, unread: true } : { agent, observation, session: agentRuntimeTerminalSession(observation) };
+}
 
 /** What the backend says of a local registry Agent whose registered Session
  * took no input. A restart or account switch replaces the Agent's Session in
