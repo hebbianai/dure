@@ -102,7 +102,7 @@ Until a request is proven to come from the bound key, every refusal is a bare
 | `429 rate_limited` (with `Retry-After`), `429 busy` | A limit below, or 16 deliveries in flight. |
 | `502 unavailable`, `503 unavailable`, `503 capacity` | APNs failed, the binding could not be written, or the store is full. |
 
-`GET /health` answers `{"status":"ready","api":[1,2],"kinds":["approval","done","input","message","failure"],"messagesPerPhonePerDay":100}`,
+`GET /health` answers `{"status":"ready","api":[1,2],"kinds":["approval","done","input","message","failure"],"features":["message.notice_without_agent"],"messagesPerPhonePerDay":100}`,
 with `api` `[2]` once the allowlist is unset. Fly's check reads only the status
 code.
 
@@ -110,8 +110,8 @@ code.
 
 An alert is fixed text in the phone's language plus identifiers in its `dure`
 object: the agent a tap opens (`session`), the `kind`, and the computer that
-raised it (`hub`). Some kinds carry one more identifier, and only with an
-agent:
+raised it (`hub`). Some kinds carry one more identifier, each only with an
+agent, but for a `message`'s `notice`:
 
 | Kind | Text (en) | Also carries | Category that identifier adds |
 | --- | --- | --- | --- |
@@ -121,12 +121,15 @@ agent:
 | `input` | An agent is waiting for your answer. | none | none |
 | `message` | An agent sent you a message. | `notice` | none |
 
-`message` is an agent's `dure notify`. Its text stays on the computer: the
-service only sees `notice`, the opaque id the computer keeps the text under,
-for the phone to ask that computer for the text. A `notice` on another kind,
-or without an agent, is refused. A `message` without an agent is a command's
-`dure notify` and reads "A command sent you a message.", with nothing for the
-phone to look up. A phone set to approvals only gets
+`message` is a `dure notify`. Its text stays on the computer: the service
+only sees `notice`, the opaque id the computer keeps the text under, for the
+phone to ask that computer for the text. A `notice` on another kind is
+refused. A `message` without an agent is a command's `dure notify` and reads
+"A command sent you a message.". With a `notice`, its `dure` object names the
+`kind`, the `hub` and the `notice` and no `session`, and the phone asks that
+computer what was said and where it came from: the service is told neither.
+Without one there is nothing for the phone to look up, and no `dure` object.
+A phone set to approvals only gets
 `200 filtered` for every kind but `approval`.
 
 An alert offers Allow once only when it shows the whole request. The service
@@ -238,6 +241,12 @@ service lists a kind in `/health` `kinds`, a v2 alert of that kind answers
 adds a kind is deployed first, and the desktop change that sends it merges only
 once `/health` lists the kind. For `message`, the service (#721 N2) is deployed
 before the desktop's phone delivery of `dure notify` (#721 N3) merges.
+
+The same holds for a new shape of a kind the service already sends, which
+`/health` lists in `features`. `message.notice_without_agent` says a
+`message` may carry a `notice` without an agent (#1297). A service from
+before it answers such an alert a bare `403`, so the desktop change that sends
+one merges only once the official service lists the feature.
 
 ## Smoke checks
 
