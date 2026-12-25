@@ -71,6 +71,7 @@ import {
 	recoverExitedManagedConversationPane,
 } from "@/lib/sessions/managed/managedConversationLaunch";
 import { ManagedConversationOwnershipUnavailableError } from "@/lib/sessions/managed/managedConversationOwnership";
+import { useContinuedConversations } from "@/lib/sessions/recovery/continuedConversations";
 import { useStore } from "@/store";
 import {
 	managedAgentFixture,
@@ -250,6 +251,7 @@ beforeEach(() => {
 	mocks.openAgentPanel.mockReturnValue(true);
 	mocks.revalidatePermit.mockResolvedValue(undefined);
 	const source = structuredSource();
+	useContinuedConversations.setState({ continued: {} });
 	useStore.setState({
 		projects: [
 			{
@@ -925,18 +927,27 @@ describe("the name of a conversation started beside an agent", () => {
 			...(conversationId ? { conversationId } : {}),
 		});
 
-	it("is one every client shows when its source goes by the name its Run was given", async () => {
-		useStore.setState({
-			agents: [
-				structuredSource({ name: "docs", displayName: undefined, nameSupplied: true }),
-			],
-		});
+	it.each([
+		["the name its Run was given", { nameSupplied: true }],
+		["its Run's name as a worker", { runParent: { agentId: "agent-lead" } }],
+	] satisfies [string, Partial<Agent>][])(
+		"tells the backend to show its Run's name when its source goes by %s",
+		async (_, named) => {
+			useStore.setState({
+				agents: [
+					structuredSource({ name: "docs", displayName: undefined, ...named }),
+				],
+			});
 
-		const launched = await startBeside();
+			const launched = await startBeside();
 
-		expect(policy()).toMatchObject({ agentName: "docs-new", agentNameSupplied: true });
-		expect(launched.displayName).toBeUndefined();
-	});
+			expect(policy()).toMatchObject({
+				agentName: "docs-new",
+				agentNameSupplied: true,
+			});
+			expect(launched.displayName).toBeUndefined();
+		},
+	);
 
 	it("follows the name a person gave its source, and is told from an earlier one", async () => {
 		const first = await startBeside();
@@ -946,9 +957,6 @@ describe("the name of a conversation started beside an agent", () => {
 		expect(first).toMatchObject({ name: "pixel-new", displayName: "Pixel-new" });
 		expect(first).not.toHaveProperty("suggestedName");
 		expect((await startBeside()).displayName).toBe("Pixel-new-2");
-		expect((await startBeside("conversation-history")).displayName).toBe(
-			"Pixel-resume",
-		);
 		// The one it follows keeps its name.
 		expect(useStore.getState().agents[0]).toMatchObject({
 			name: "pixel",
@@ -988,6 +996,38 @@ describe("the name of a conversation started beside an agent", () => {
 		});
 
 		expect(useStore.getState().agents[1]?.displayName).toBe("Pixel-new");
+	});
+
+	it.each([
+		["a person named", {}],
+		["named by its Run", { displayName: undefined, nameSupplied: true }],
+	] satisfies [string, Partial<Agent>][])(
+		"leaves an earlier conversation its own title beside an agent %s",
+		async (_, named) => {
+			useStore.setState({ agents: [structuredSource(named)] });
+
+			const launched = await startBeside("conversation-history");
+
+			expect(policy().agentName).toBe("pixel-resume");
+			expect(policy()).not.toHaveProperty("agentNameSupplied");
+			expect(launched.displayName).toBeUndefined();
+		},
+	);
+
+	it("does not follow the name an ended agent was left with", async () => {
+		useStore.setState({
+			agents: [structuredSource({ displayName: "Pixel (1)" })],
+		});
+		useContinuedConversations.setState({
+			continued: {
+				"agent-source": {
+					nextAgentId: "agent-next",
+					passedOn: { title: "Pixel", leftAs: "Pixel (1)" },
+				},
+			},
+		});
+
+		expect((await startBeside()).displayName).toBeUndefined();
 	});
 
 	it.each([

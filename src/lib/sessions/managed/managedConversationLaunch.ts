@@ -5,6 +5,7 @@ import {
 	MAX_AGENT_DISPLAY_NAME_LENGTH,
 } from "@/lib/agents/agentDisplayName";
 import { renameAgentDisplayName } from "@/lib/agents/agentDisplayNameState";
+import { agentNameGiven } from "@/lib/agents/agentNameGiven";
 import {
 	conversationHistorySourceAuthority,
 	sameConversationHistorySourceAuthority,
@@ -45,6 +46,7 @@ import {
 import { admitManagedCreateRegistration } from "@/lib/sessions/managed/managedCreateRegistrationAdmission";
 import { resumeExactManagedAgentPane } from "@/lib/sessions/managed/managedExactConversationResume";
 import { recordManagedRecoveryFailure } from "@/lib/sessions/managed/managedRecoveryDiagnostics";
+import { useContinuedConversations } from "@/lib/sessions/recovery/continuedConversations";
 import { openAgentPanel } from "@/lib/workspace/dock";
 import type { PanelPosition } from "@/lib/workspace/pane/panePlacement";
 import { chosenAgentTitle } from "@/lib/workspace/pane/paneTitle";
@@ -239,12 +241,18 @@ function followingName(
 	}
 }
 
-/** The name somebody gave `agent`, which a conversation started beside it is
- * told from the project's other agents by (#3650). A title Dure made up from a
- * prompt names that conversation, not the next one. */
-function givenName(agent: Agent): string | undefined {
+/** The name `agent` goes by that a new conversation started beside it is told
+ * from the project's other agents by (#3650): its Run's, or one a person gave
+ * it. A title Dure wrote itself names that conversation, not the next one. */
+function followedName(
+	agent: Agent,
+	agents: readonly Agent[],
+): string | undefined {
 	const title = chosenAgentTitle(agent);
-	return title === agent.suggestedName ? undefined : title;
+	const { continued } = useContinuedConversations.getState();
+	return title === agent.name || agentNameGiven(agent, agents, continued)
+		? title
+		: undefined;
 }
 
 function conversationRunPermissionOverride(
@@ -402,7 +410,9 @@ export async function launchManagedConversationPane(input: {
 			.flatMap((agent) => [agent.name, chosenAgentTitle(agent)]),
 	);
 	const agentName = followingName(taken, source.name, fresh);
-	const followed = givenName(source);
+	// An earlier conversation has a title of its own: its provider's, or the
+	// name of the ended Agent that held it.
+	const followed = fresh ? followedName(source, state.agents) : undefined;
 	const presentation = await runCanonicalAddAgentPresenting(
 		{
 			project,
@@ -444,11 +454,12 @@ export async function launchManagedConversationPane(input: {
 		},
 	);
 	// A name a person gave the source is not its Run's, so neither is the one
-	// that follows it. It stands as theirs: the next conversation follows it.
+	// that follows it. It stands as the source's does, a person's: phones show
+	// it and the next conversation follows it.
 	if (presentation && followed !== undefined && followed !== source.name) {
 		renameAgentDisplayName(
 			presentation.run.agentId,
-			followingName(taken, followed, fresh, MAX_AGENT_DISPLAY_NAME_LENGTH),
+			followingName(taken, followed, true, MAX_AGENT_DISPLAY_NAME_LENGTH),
 		);
 	}
 	const launched = useStore
