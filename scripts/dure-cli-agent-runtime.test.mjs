@@ -694,8 +694,8 @@ describe("headless runtime command", () => {
     });
     const target = await keptWith({ reasonLogin: "target" });
     expect(target).toMatchObject({ ok: false, error: { reasonLogin: "target" } });
-    expect(target.error.message).toBe("Nobody is signed in to work where the session runs. " +
-      "The session was kept as it was, on its current login. Nothing was stopped or changed.");
+    expect(target.error.message).toBe("“work” is signed out where the session runs, so the session stays on " +
+      "its current login and nothing was stopped or changed.");
     // A backend that doesn't say whose login it was means the session's own.
     const own = await keptWith({});
     expect(own.error.message).toContain("The session's provider says nobody is signed in to its account.");

@@ -2789,10 +2789,10 @@ describe("Run account switching", () => {
   // stops anything, and the backend says the codes are that login's (#2662,
   // #2816).
   it.each([
-    ["codex_app_server_credential_unavailable", "Nobody is signed in to work where the session runs.",
-      "Once work is signed in again"],
-    ["codex_app_server_credential_stale", "Where the session runs, Codex doesn't use the folder of work.",
-      undefined],
+    ["codex_app_server_credential_unavailable", "“work” is signed out where the session runs, so the session " +
+      "stays on its current login and nothing was stopped or changed.", "Once “work” is signed in again"],
+    ["codex_app_server_credential_stale", "Where the session runs, Codex doesn't use the folder of “work”, so " +
+      "nothing was stopped or changed.", undefined],
   ])("names the account it switches to when its login %s kept the session (#2662)", async (reasonCode, why, next) => {
     const f = accountFixture("codex", "local", "structured_protocol");
     const transitions = keptThenAdmitted(f, [reasonCode], { reasonLogin: "target" });
@@ -2802,7 +2802,7 @@ describe("Run account switching", () => {
     expect(transitions).toHaveLength(1);
     expect(report).toMatchObject({ ok: false, accountSwitch: { state: "refused", error: {
       remoteCode: "agent_runtime_source_retained", reasonCode, reasonLogin: "target",
-      message: `${why} The session was kept as it was, on its current login. Nothing was stopped or changed.` } } });
+      message: why } } });
     const text = formatRunsCommand(report);
     expect(text).toContain(`agent_runtime_source_retained (${reasonCode}): ${why}`);
     const again = `dure runs switch-account ${f.entry.name} --account work --confirm-restart`;

@@ -138,20 +138,21 @@ const sourceKeptMessage = ({ reasonCode, reasonLogin }) => {
 const keptForTarget = (error) => isSourceRetained(error) && error.reasonLogin === "target";
 
 /** Why a switch to `account` kept its session when the check of that login
- * failed: a Codex Chat's switch asks Codex about the login it switches to
- * before it stops anything (#2662, #2816). */
+ * failed, and what that left as it was: a Codex Chat's switch asks Codex
+ * about the login it switches to before it stops anything (#2662, #2816). */
 const SWITCH_TARGET_WORDS = {
-  codex_app_server_credential_unavailable: (account) => `Nobody is signed in to ${account} where the session runs.`,
-  codex_app_server_credential_stale: (account) => `Where the session runs, Codex doesn't use the folder of ${account}.`,
+  codex_app_server_credential_unavailable: (account) => `“${account}” is signed out where the session runs, so ` +
+    "the session stays on its current login and nothing was stopped or changed.",
+  codex_app_server_credential_stale: (account) => "Where the session runs, Codex doesn't use the folder of " +
+    `“${account}”, so nothing was stopped or changed.`,
 };
-const SWITCH_TARGET_KEPT = "The session was kept as it was, on its current login. Nothing was stopped or changed.";
 
 /** A switch to `account` kept for that login, in its words; undefined for any
  * other error, which `withSourceBusyGuidance` words (#2662). */
 export function withSwitchTargetGuidance(error, account) {
   const reason = keptForTarget(error) ? error.reasonCode ?? "" : "";
   return Object.hasOwn(SWITCH_TARGET_WORDS, reason)
-    ? { ...error, message: `${SWITCH_TARGET_WORDS[reason](account)} ${SWITCH_TARGET_KEPT}` }
+    ? { ...error, message: SWITCH_TARGET_WORDS[reason](account) }
     : undefined;
 }
 
@@ -175,7 +176,7 @@ export function keptSourceSteps(error, again, account) {
   const reason = isSourceRetained(error) ? error.reasonCode ?? "" : "";
   if (reason === "codex_app_server_credential_stale") return [];
   if (keptForTarget(error) && reason === "codex_app_server_credential_unavailable") {
-    return [`Once ${account} is signed in again: ${again}`];
+    return [`Once “${account}” is signed in again: ${again}`];
   }
   const until = !keptForTarget(error) && Object.hasOwn(KEPT_UNTIL, reason) ? KEPT_UNTIL[reason] : "Try again";
   return [`${until}: ${again}`];
