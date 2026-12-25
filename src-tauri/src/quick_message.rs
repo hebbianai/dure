@@ -1018,6 +1018,12 @@ fn show<R: Runtime>(
     };
     #[cfg(all(target_os = "macos", not(test)))]
     note_front(app, place)?;
+    // First: a box never shown has no window of the system's before this, and
+    // the window in front is noted from it.
+    #[cfg(all(target_os = "linux", not(test)))]
+    if let Err(error) = asked_for_now(app, &quick) {
+        eprintln!("[quick-message] the box may show without the keys: {error}");
+    }
     #[cfg(all(any(windows, target_os = "linux"), not(test)))]
     capture::note_front(&quick);
     if place {
@@ -1037,10 +1043,6 @@ fn show<R: Runtime>(
     }
     #[cfg(all(target_os = "macos", not(test)))]
     float(&quick);
-    #[cfg(all(target_os = "linux", not(test)))]
-    if let Err(error) = asked_for_now(app, &quick) {
-        eprintln!("[quick-message] the box may show without the keys: {error}");
-    }
     quick.show().map_err(unavailable)?;
     // macOS: a panel takes the keys as it shows, and the app stays where it
     // is. Bringing the app to the front would take the person off another
