@@ -162,6 +162,16 @@ describe("an Agent whose session was never created", () => {
 		});
 	});
 
+	it("refuses an SSH fork, whose create would drop its conversation, and keeps its command", async () => {
+		const fork = { ...neverStarted, pendingCmd: "claude --resume source --fork-session" };
+		useStore.setState({ agents: [fork] });
+		await expect(startManagedAgentFirstSession(fork.id)).rejects.toThrow(
+			"remote_fork_start_unsupported",
+		);
+		expect(mocks.begin).not.toHaveBeenCalled();
+		expect(useStore.getState().agents).toEqual([fork]);
+	});
+
 	it("reports the start's failure", async () => {
 		useStore.setState({ agents: [neverStarted] });
 		const missingCli = new Error("claude is not installed on the Host");

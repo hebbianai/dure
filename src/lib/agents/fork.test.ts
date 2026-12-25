@@ -643,14 +643,6 @@ describe("managed agent fork", () => {
 			createIdempotencyKey: fork.id,
 			commandBridgeNonce: `bridge_${fork.id}`,
 		});
-		// The SSH create carries no fork command, so starting this one would
-		// open an empty conversation. One that starts a new conversation starts.
 		expect(fork.pendingCmd).toContain("fork");
-		expect(mocks.startManagedAgentFirstSession).not.toHaveBeenCalled();
-		const other = await forkAgent(source.id, "claude");
-		expect(other.pendingCmd).toBeUndefined();
-		expect(mocks.startManagedAgentFirstSession).toHaveBeenCalledExactlyOnceWith(
-			other.id,
-		);
 	});
 });

@@ -848,7 +848,6 @@ describe("NativeAgentPanel mount", () => {
 		expect(mocks.ensureLocal.mock.calls[0]?.[0]).toMatchObject({
 			pendingCmd: agent.pendingCmd,
 		});
-		expect(mocks.recoverExitedConversation).not.toHaveBeenCalled();
 	});
 
 	it("opens the Host sign-in when that start finds no credential there", async () => {

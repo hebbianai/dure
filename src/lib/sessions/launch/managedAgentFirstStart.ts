@@ -48,6 +48,14 @@ export async function startManagedAgentFirstSession(
 		.getState()
 		.agents.find((candidate) => candidate.id === agentId);
 	if (!agent || !managedAgentAwaitsFirstStart(agent)) return false;
+	// The SSH create carries no fork command: it would start another
+	// conversation in the fork's place and drop the command that makes the
+	// fork (#4018).
+	if (agent.runtimeBinding?.source === "ssh" && agent.pendingCmd !== undefined) {
+		throw new Error(
+			"remote_fork_start_unsupported: a fork over SSH cannot start with its conversation yet",
+		);
+	}
 	const operation = beginManagedRuntimeEnsure(
 		agent,
 		MANAGED_BOOTSTRAP_GEOMETRY,
