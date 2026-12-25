@@ -723,15 +723,21 @@ it("return confirms a draft that is still arriving, then moves the pane and the 
 
 it("return moves nothing while the arriving draft cannot be confirmed", async () => {
 	const log = vi.spyOn(console, "error").mockImplementation(() => {});
-	const looks = vi.spyOn(durableAppStorage, "query");
 	try {
 		const { popout } = await arrivingDraft();
 		log.mockClear();
 		// The new window's reads miss the save again.
 		context.staleReads = Number.POSITIVE_INFINITY;
-		looks.mockImplementation(lookAt(() => ({ state: { layouts: {} } })));
-		context.label = context.destinationLabel;
-		expect(await returnPopoutPanels(popout)).toBe(false);
+		const looks = vi
+			.spyOn(durableAppStorage, "query")
+			.mockImplementation(lookAt(() => ({ state: { layouts: {} } })));
+		try {
+			context.label = context.destinationLabel;
+			expect(await returnPopoutPanels(popout)).toBe(false);
+			expect(looks).toHaveBeenCalledOnce();
+		} finally {
+			looks.mockRestore();
+		}
 		expect(String(log.mock.calls[0]?.[0])).toBe(`[pane return:${popout}]`);
 		// No second transfer began, and both copies of the draft are kept.
 		expect(context.commands.map((command) => command.step)).toEqual([
@@ -754,7 +760,26 @@ it("return moves nothing while the arriving draft cannot be confirmed", async ()
 			context.source.getState().spaces.some((space) => space.id === popout),
 		).toBe(true);
 	} finally {
-		looks.mockRestore();
+		log.mockRestore();
+	}
+});
+
+it("return leaves alone an arriving draft whose pane is not in its window", async () => {
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	try {
+		const { popout } = await arrivingDraft();
+		log.mockClear();
+		const pane = context.destinationApi.getPanel(panelId);
+		if (pane) context.destinationApi.removePanel(pane);
+		context.label = context.destinationLabel;
+		// Nothing is here to return, and the draft's move is not asked about.
+		expect(await returnPopoutPanels(popout)).toBe(false);
+		expect(log).not.toHaveBeenCalled();
+		expect(context.commands.map((command) => command.step)).toEqual([
+			"stage",
+			"commit",
+		]);
+	} finally {
 		log.mockRestore();
 	}
 });

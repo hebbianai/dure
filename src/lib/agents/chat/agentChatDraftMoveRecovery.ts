@@ -6,6 +6,7 @@ export type {
 } from "./agentChatDraftTypes";
 
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import { enqueuePaneMove } from "@/lib/workspace/pane/paneMoveQueue";
 import {
 	requestAgentSessionDraftMove,
@@ -71,18 +72,24 @@ export function recoverAgentChatDraftMove(
 	});
 }
 
-/** Confirms the drafts that are still arriving in a Space, the way "Check
- * move" does, so that their panes can move on: a move begun over an
- * unconfirmed one is refused. Rejects when a draft stays unconfirmed. It runs
+/** Confirms the drafts still arriving for the panes a Space shows, the way
+ * "Check move" does, so that those panes can move on: a move begun over an
+ * unconfirmed one is refused. A draft whose pane is not here holds nothing
+ * back and is left alone. Rejects when a draft stays unconfirmed. It runs
  * before a pane move, never inside one: the window the draft came from can be
  * waiting on this window's move queue. */
 export async function confirmArrivingAgentChatDrafts(
 	desktopId: string,
 ): Promise<void> {
+	const dock = getDockview(desktopId);
 	const arriving = pendingAgentChatDraftMoves(
 		useStore.getState().chatDraftMoves,
 		desktopId,
-	).filter((move) => move.role === "destination");
+	).filter(
+		(move) =>
+			move.role === "destination" &&
+			dock?.getPanel(move.transfer.source.paneId),
+	);
 	for (const { transfer } of arriving) {
 		const receipt = await recoverAgentChatDraftMove({
 			transfer,
