@@ -225,6 +225,17 @@ impl StructuredStop {
     }
 }
 
+/// What is known of the process behind a structured binding.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SourceDriver {
+    Running,
+    /// Proven gone: only a relaunch would run the conversation again.
+    Ended,
+    /// Neither is proven, as while a launch or a stop is unfinished, or for
+    /// a run in the provider's cloud.
+    Unknown,
+}
+
 pub(crate) type StructuredStopFuture<'a> = StructuredProviderRuntimeFuture<'a, StructuredStop>;
 
 pub(crate) fn transition_owns_structured_source(
@@ -423,13 +434,13 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
         Box::pin(async { Ok(None) })
     }
 
-    /// Whether the provider can confirm the original driver is running,
-    /// even across a backend restart. Never start or reattach a driver here.
-    fn source_driver_running<'a>(
+    /// What the provider can confirm of the original driver, even across a
+    /// backend restart. Never start or reattach a driver here.
+    fn source_driver<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> StructuredProviderRuntimeFuture<'a, bool> {
-        Box::pin(async { Ok(false) })
+    ) -> StructuredProviderRuntimeFuture<'a, SourceDriver> {
+        Box::pin(async { Ok(SourceDriver::Unknown) })
     }
 
     /// Whether `binding`'s exact live runtime, attached by this backend,
@@ -973,12 +984,15 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
         })
     }
 
-    fn source_driver_running<'a>(
+    fn source_driver<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
-    ) -> StructuredProviderRuntimeFuture<'a, bool> {
+    ) -> StructuredProviderRuntimeFuture<'a, SourceDriver> {
         Box::pin(async move {
-            self.source_query_running(binding)
+            if self.cloud_run(&binding.agent_id).await?.is_some() {
+                return Ok(SourceDriver::Unknown);
+            }
+            ClaudeStructuredRuntimeManager::source_driver(self, binding)
                 .await
                 .map_err(claude_error)
         })

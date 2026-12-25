@@ -159,6 +159,12 @@ gdkx11 = "0.18"
 # Whether the WebView draws a backdrop blur (`src/backdrop_blur.rs`); the
 # version wry links.
 webkit2gtk = "=2.0.2"
+# The quick message box's picture under X11, copied off the screen into a PNG
+# file (`src/quick_message/capture/screen/x11.rs`); the versions the
+# system-wide shortcut, the window library and the tray icon link.
+png = "0.18"
+raw-window-handle = "0.6"
+x11rb = { version = "0.13", features = ["shape"] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 # Notifications sent to the freedesktop notification server, and withdrawn
@@ -169,7 +175,7 @@ zbus = "5"
 hmux-client = { path = "../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }
 windows = { version = "0.62.2", features = ["Wdk_System_SystemServices", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 # The quick message box's picture, copied off the screen, becomes a PNG file
-# (`src/quick_message/capture/windows.rs`); the version the tray icon links on
+# (`src/quick_message/capture/screen/windows.rs`); the version the tray icon links on
 # macOS and Linux.
 png = "0.18"
 # WebView2's own interfaces: it tells of a web view's process that failed, which

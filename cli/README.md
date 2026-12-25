@@ -232,6 +232,18 @@ A schedule saved in the app while Default agent pane is Terminal records
 Recording it needs `schedule.interaction_preference_v1`; on an older backend the
 app saves the schedule without it. `dure schedule set` keeps the recorded value.
 
+`dure schedule create --agent AGENT --cron "M H D M W" <prompt>` sends the prompt
+to an agent that exists instead of starting one. The prompt takes a turn of its
+own: while the agent works, has a question or an approval open, or its last turn
+stopped at a usage limit or its sign-in, the occurrence waits, and a later one of
+the same schedule is merged into it. A prompt that still waits when its schedule
+is turned off or deleted, or comes to send another prompt or to another agent, is
+not sent. A hibernated chat-runtime agent
+wakes for it; a hibernated terminal agent is not woken yet, and its prompt waits
+until it runs again. Once the agent was ended or removed, the schedule turns
+itself off, and `dure schedule runs` says why.
+It needs `schedule.agent_target_v1` on the backend.
+
 Pause a schedule in place with `dure schedule set ID --disabled --expected-revision N`
 and resume it with `--enabled`. The same command can change `--cron`, `--timezone`,
 `--name`, `--prompt`, `--model` or `--effort`. It keeps the schedule's other fields,

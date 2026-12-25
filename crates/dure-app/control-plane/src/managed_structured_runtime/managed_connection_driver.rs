@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 
 use dure_app::AgentInteractionBindingV1;
 use hmux_client::{
-    MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION, ManagedCreateAdvanceResolution,
-    ManagedCreateChainResolution, ManagedCreateFailureDisposition, ManagedCreateIdentityResolution,
-    ManagedCreateReconcileRequest, ManagedCreateRequest, ManagedSessionCreator,
-    ManagedSessionStopper, ManagedStopOutcome, ManagedStopRequest, PermissionMode,
-    ProviderConversationIdentitySeed, ProviderStateEnvironment, SessionDescriptor,
+    LocalProcessGenerationStatus, MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION,
+    ManagedCreateAdvanceResolution, ManagedCreateChainResolution, ManagedCreateFailureDisposition,
+    ManagedCreateIdentityResolution, ManagedCreateReconcileRequest, ManagedCreateRequest,
+    ManagedSessionCreator, ManagedSessionStopper, ManagedStopOutcome, ManagedStopRequest,
+    PermissionMode, ProviderConversationIdentitySeed, ProviderStateEnvironment, SessionDescriptor,
 };
 use tokio::time::{Duration, Instant};
 
@@ -17,7 +17,8 @@ use crate::managed_launch_left::{LaunchLeft, left_by};
 use crate::managed_stop::stop_until_known;
 use crate::provider_turn_settings::ProviderTurnSettings;
 use crate::structured_provider_runtime::{
-    StructuredProviderRuntimeErrorKindV1 as ErrorKind, StructuredProviderRuntimeErrorV1 as Error,
+    SourceDriver, StructuredProviderRuntimeErrorKindV1 as ErrorKind,
+    StructuredProviderRuntimeErrorV1 as Error,
 };
 
 use super::managed_create_checkpoint::{
@@ -61,20 +62,24 @@ pub(super) enum ManagedConnectionDriverExistingOutcome {
 }
 
 impl ManagedConnectionDriverExistingOutcome {
-    pub(super) fn is_running(&self) -> bool {
-        let Self::Existing(descriptor) = self else {
-            return false;
+    pub(super) fn source_driver(&self) -> SourceDriver {
+        let descriptor = match self {
+            Self::Existing(descriptor) => descriptor,
+            Self::NotFound | Self::Terminal => return SourceDriver::Ended,
+            Self::ReplayPrepared | Self::RetrySame => return SourceDriver::Unknown,
         };
         // A crash can leave a Ready manifest behind.
-        descriptor.lifecycle == hmux_client::SessionLifecycle::Ready
-            && [&descriptor.host_process, &descriptor.provider_process]
-                .into_iter()
-                .all(|process| {
-                    matches!(
-                        hmux_client::probe_local_process_generation(process),
-                        Ok(hmux_client::LocalProcessGenerationStatus::Live)
-                    )
-                })
+        let [host, provider] = [&descriptor.host_process, &descriptor.provider_process]
+            .map(|process| hmux_client::probe_local_process_generation(process).ok());
+        if provider == Some(LocalProcessGenerationStatus::Absent) {
+            SourceDriver::Ended
+        } else if descriptor.lifecycle == hmux_client::SessionLifecycle::Ready
+            && [host, provider] == [Some(LocalProcessGenerationStatus::Live); 2]
+        {
+            SourceDriver::Running
+        } else {
+            SourceDriver::Unknown
+        }
     }
 }
 

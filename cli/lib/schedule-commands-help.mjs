@@ -13,10 +13,13 @@ export const SCHEDULE_COMMANDS = Object.freeze({
         "                     [--model MODEL] [--effort EFFORT]",
         "                     [--no-worktree | --base-commit SHA] [--credential-reference ID --credential-generation GENERATION]",
         "                     [--expected-revision N] [--disabled] [--idempotency-key KEY] <prompt>",
+        "dure schedule create --agent AGENT [--id ID] [--name NAME] --cron \"M H D M W\" [--timezone IANA]",
+        "                     [--expected-revision N] [--disabled] [--idempotency-key KEY] <prompt>",
       ],
       summary: [
         "Run durable schedules on the selected backend",
         "Project path defaults to cwd; same contract for local and SSH",
+        "--agent sends the prompt to an agent that exists instead of starting one",
       ],
     },
     {
@@ -90,6 +93,11 @@ Hibernation and worktree removal apply on both runtimes; a chat run's idle time 
 A schedule saved in the app under Default agent pane: Terminal starts terminal runs.
 --no-worktree runs in the registered project root, including non-Git directories.
 It requires backend capability schedule.worktree_project_root_v1; shared files are not isolated.
+--agent takes an agent's ID or name and none of the options that describe a new agent. Its prompt
+takes a turn of its own: while the agent works, has a question or an approval open, or its last turn
+stopped at a usage limit or its sign-in it waits, and a later one of the schedule is merged into it.
+One that still waits when its schedule is turned off or deleted, or comes to send another prompt or to
+another agent, is not sent. Once the agent was ended or removed, the schedule turns itself off. It requires backend capability schedule.agent_target_v1.
 A run whose provider doesn't trust its folder waits for the person's answer in Dure while the app
 is open on the backend's computer; runs of its schedule that come due meanwhile are skipped. Only
 the person can answer, and Don't trust pauses the schedule. Without the app, a Claude run fails with schedule_claude_project_trust_required:

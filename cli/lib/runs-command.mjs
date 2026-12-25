@@ -19,7 +19,7 @@ import { listRunRecords, resolveRunAgent, runtimeStateLabel, runtimeToActOn, wit
 import { formatRunCandidates } from "./run-candidates.mjs";
 import { collectConversationAgentResume, conversationAgentArgs, formatConversationAgentResume }
   from "./conversation-agent-resume.mjs";
-import { agentRunningConversation, conversationHolders, runningSessions } from "./conversation-holders.mjs";
+import { agentRunningConversation, conversationHolders, earlierHolders, runningSessions } from "./conversation-holders.mjs";
 import { collectRunConversationResume, formatRunConversationResume, newAgentNotice } from "./run-conversation-resume.mjs";
 import { pullRequestCell, pullRequestLines, pullRequestObservationLines } from "./run-pull-requests.mjs";
 import { CHILD_RESULT_NOTIFY_MODES, formatChildResultPolicy, formatFinalResponse, readFinalResponse,
@@ -155,7 +155,8 @@ recording its conversation, as in a reboot, it may be that one, so it is named a
 nothing starts without --new-agent; --agent says that it is that one. A backend that
 can't say which Agent has it starts a new one, and the preview and stderr say so.
 --name, or a --project, --path or --worktree that isn't the Agent's own, needs
---new-agent while an Agent has the conversation.
+--new-agent while an Agent has the conversation. The new Agent's receipt then names the
+dure stop AGENT --keep that ends the earlier one (continuation.stopEarlier in --json).
 --provider names the provider that owns the conversation. For a new Agent --project or --path
 selects the registered project; without either the current directory selects it.
 It runs as a terminal session in the project's root folder, or with --worktree in
@@ -634,6 +635,7 @@ async function collectConversationResume({ opts, base, chosenBackend, errorOutpu
       // the conversation now is named (#2883).
       runsItNow: !opts.newAgent && holders ? (except) =>
         agentRunningConversation({ ...asked, backend, requestBackend, native, except }) : undefined,
+      earlierAgents: opts.newAgent ? (except) => earlierHolders({ ...asked, backend, requestBackend, native, except }) : undefined,
       projectId: project.projectId, projectPath, worktreePath,
       agentName: opts.name, account: opts.account, idempotencyKey: opts.idempotencyKey,
       confirmRestart: opts.confirmRestart, backend, resolveAppBackend, requestBackend, register,

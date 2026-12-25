@@ -10,6 +10,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use dure_backend_client::peer::{BackendProgram, Exact, bound_at, exact_peer};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -20,35 +21,6 @@ use crate::workflow_launch::started_hosts::Carried;
 /// How long the backend being replaced has to take the connection, and to
 /// see it closed once its answer has been read.
 const PROOF_TIMEOUT: Duration = Duration::from_secs(2);
-
-/// Exactly which process is at the other end of a socket, as the kernel holds
-/// it, in a form no other process that later gets its pid can match: on Linux
-/// its pid and start, read through a pidfd of it; on macOS its audit token.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct Exact(Kernel);
-
-#[cfg(target_os = "linux")]
-type Kernel = hmux_client::ProcessDescriptor;
-#[cfg(target_os = "macos")]
-type Kernel = [u32; 8];
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-type Kernel = std::convert::Infallible;
-
-impl Exact {
-    fn process_id(&self) -> u32 {
-        #[cfg(target_os = "linux")]
-        {
-            self.0.process_id
-        }
-        // The token's sixth word is its pid (`audit_token_to_pid`).
-        #[cfg(target_os = "macos")]
-        {
-            self.0[5]
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        match self.0 {}
-    }
-}
 
 /// The backend a staged one proved it replaces: that exact process, serving
 /// at the path its generation is served at.
@@ -68,7 +40,10 @@ pub(crate) async fn prove(
     current: &ServiceDescriptor,
     own_executable: &Path,
 ) -> Option<Proven> {
+    #[cfg(target_os = "linux")]
     let backend = Backend::this_release(own_executable)?;
+    #[cfg(not(target_os = "linux"))]
+    let backend = backend_for_build(own_executable)?;
     let process = prove_as(socket, current, &backend).await?;
     Some(Proven {
         process,
@@ -81,15 +56,10 @@ async fn prove_as(socket: &Path, current: &ServiceDescriptor, backend: &Backend)
         .await
         .ok()?
         .ok()?;
-    if !bound_at(&stream, socket) {
-        return None;
-    }
-    let process = exact_peer(&stream)?;
-    if process.process_id() != current.process_id || !backend.runs(&process, current) {
-        return None;
-    }
-    // That same process still, now that it has been checked.
-    (exact_peer(&stream).as_ref() == Some(&process)).then_some(process)
+    #[cfg(target_os = "linux")]
+    let backend = &backend.program(current)?;
+    let process = backend.prove(&stream, socket)?;
+    (process.process_id() == current.process_id).then_some(process)
 }
 
 /// Sends `line` at `socket` and reads the answer, up to `most` bytes, and
@@ -153,33 +123,6 @@ pub(crate) fn hosts_in(answer: &[u8]) -> Vec<Carried> {
         .collect()
 }
 
-/// The listener at the other end of `stream` bound `path` itself: its socket
-/// wasn't moved or linked there from another path.
-fn bound_at(stream: &UnixStream, path: &Path) -> bool {
-    stream
-        .peer_addr()
-        .is_ok_and(|address| address.as_pathname() == Some(path))
-}
-
-/// On a kernel that gives no pidfd of a socket's peer, none.
-#[cfg(target_os = "linux")]
-fn exact_peer(stream: &UnixStream) -> Option<Exact> {
-    let process = crate::phone_hub::personal_secret::pidfd_peer(stream);
-    process.ok().flatten().map(Exact)
-}
-
-#[cfg(target_os = "macos")]
-fn exact_peer(stream: &UnixStream) -> Option<Exact> {
-    use std::os::fd::AsFd as _;
-    let token = hmux_local_platform::local_peer_identity::socket_peer_audit_token;
-    token(stream.as_fd()).ok().map(Exact)
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn exact_peer(_stream: &UnixStream) -> Option<Exact> {
-    None
-}
-
 /// What a Dure backend is, to this one: on Linux, a release's backend binary
 /// in the folder of releases this one's own is in, at the same place in its
 /// release: `<releases>/<release>/bin/dure-control-plane` for an install.
@@ -209,115 +152,29 @@ impl Backend {
         })
     }
 
-    /// `process` runs a release's backend from that folder, the binary
-    /// `current` records as installed for its generation, and that binary is
-    /// still the one on disk. The kernel names one removed since it started
-    /// "<path> (deleted)".
-    fn runs(&self, process: &Exact, current: &ServiceDescriptor) -> bool {
-        use std::os::unix::ffi::OsStrExt as _;
-        use std::os::unix::fs::MetadataExt as _;
-        let Some(installed) = current.control_plane_identity.as_ref() else {
-            return false;
-        };
-        let running = format!("/proc/{}/exe", process.process_id());
-        let Ok(link) = std::fs::read_link(&running) else {
-            return false;
-        };
-        let release =
-            self.is_release(&link) && !link.as_os_str().as_bytes().ends_with(b" (deleted)");
-        let installed_file = |path: &Path| {
-            std::fs::metadata(path).is_ok_and(|file| {
-                file.dev().to_string() == installed.executable_device
-                    && file.ino().to_string() == installed.executable_inode
-            })
-        };
-        release
-            && link == installed.executable_path
-            && installed_file(Path::new(&running))
-            && installed_file(&link)
+    fn program(&self, current: &ServiceDescriptor) -> Option<BackendProgram> {
+        let installed = current.control_plane_identity.as_ref()?;
+        if !self.is_release(&installed.executable_path) {
+            return None;
+        }
+        Some(BackendProgram::recorded(
+            installed.executable_path.clone(),
+            installed.file_identity()?,
+        ))
     }
 }
 
-/// What a Dure backend is, to this one: on macOS, signed as a Dure release.
-#[cfg(target_os = "macos")]
-struct Backend(security_framework::os::macos::code_signing::SecRequirement);
+#[cfg(not(target_os = "linux"))]
+type Backend = BackendProgram;
 
-#[cfg(target_os = "macos")]
-impl Backend {
-    /// A test serves itself, so it asks for its own signature.
-    fn this_release(_own_executable: &Path) -> Option<Self> {
-        #[cfg(not(test))]
-        {
-            crate::release_signature::RELEASE.parse().ok().map(Self)
-        }
-        #[cfg(test)]
-        {
-            signature::this_build().map(Self)
-        }
-    }
-
-    /// The process the audit token names, that one only, is signed so.
-    fn runs(&self, process: &Exact, _current: &ServiceDescriptor) -> bool {
-        signature::meets(&process.0, &self.0)
-    }
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-struct Backend;
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-impl Backend {
-    fn this_release(_own_executable: &Path) -> Option<Self> {
-        None
-    }
-
-    fn runs(&self, _process: &Exact, _current: &ServiceDescriptor) -> bool {
-        false
-    }
-}
-
-#[cfg(target_os = "macos")]
-mod signature {
-    use core_foundation::base::TCFType as _;
-    use core_foundation::data::CFData;
-    use security_framework::os::macos::code_signing::{
-        Flags, GuestAttributes, SecCode, SecRequirement,
-    };
-
-    /// Whether the process `token` names, and no later one with its pid,
-    /// is signed as `requirement` asks.
-    pub(super) fn meets(token: &[u32; 8], requirement: &SecRequirement) -> bool {
-        let bytes: Vec<u8> = token.iter().flat_map(|word| word.to_ne_bytes()).collect();
-        let token = CFData::from_buffer(&bytes);
-        let mut attributes = GuestAttributes::new();
-        attributes.set_audit_token(token.as_concrete_TypeRef());
-        SecCode::copy_guest_with_attribues(None, &attributes, Flags::NONE)
-            .and_then(|code| code.check_validity(Flags::NONE, requirement))
-            .is_ok()
-    }
-
-    /// This build's own designated requirement.
-    #[cfg(test)]
-    pub(super) fn this_build() -> Option<SecRequirement> {
-        use std::ffi::c_void;
-        unsafe extern "C" {
-            fn SecCodeCopyDesignatedRequirement(
-                code: *const c_void,
-                flags: u32,
-                requirement: *mut *const c_void,
-            ) -> i32;
-        }
-        let code = SecCode::for_self(Flags::NONE).ok()?;
-        let mut requirement = std::ptr::null();
-        // SAFETY: code is a live SecCode, and requirement is writable storage
-        // for the one reference the call creates.
-        let status =
-            unsafe { SecCodeCopyDesignatedRequirement(code.as_CFTypeRef(), 0, &mut requirement) };
-        (status == 0 && !requirement.is_null()).then(|| {
-            // SAFETY: the call created this reference, and nothing else owns it.
-            unsafe { SecRequirement::wrap_under_create_rule(requirement.cast_mut().cast()) }
-        })
-    }
+#[cfg(not(target_os = "linux"))]
+fn backend_for_build(_own_executable: &Path) -> Option<BackendProgram> {
+    #[cfg(all(target_os = "macos", not(test)))]
+    return Some(BackendProgram::Release);
+    #[cfg(all(target_os = "macos", test))]
+    return Some(BackendProgram::ThisBuild);
+    #[cfg(not(target_os = "macos"))]
+    None
 }
 
 #[cfg(test)]
@@ -352,35 +209,7 @@ pub(crate) mod test_support {
         .unwrap()
     }
 
-    /// Whether this kernel names a socket's peer exactly. A Linux kernel
-    /// before 6.5 gives no pidfd of it, so there a backend proves nothing.
-    pub(crate) fn exact_peers() -> bool {
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::fd::AsRawFd as _;
-            let (left, _right) = std::os::unix::net::UnixStream::pair().unwrap();
-            let mut pidfd: libc::c_int = -1;
-            let mut length = libc::socklen_t::try_from(std::mem::size_of_val(&pidfd)).unwrap();
-            // SAFETY: pidfd is writable storage of the advertised size, and
-            // left is a live socket.
-            let result = unsafe {
-                libc::getsockopt(
-                    left.as_raw_fd(),
-                    libc::SOL_SOCKET,
-                    libc::SO_PEERPIDFD,
-                    std::ptr::addr_of_mut!(pidfd).cast(),
-                    &mut length,
-                )
-            };
-            if result == 0 {
-                // SAFETY: the kernel created this descriptor for this call.
-                unsafe { libc::close(pidfd) };
-            }
-            result == 0
-        }
-        #[cfg(not(target_os = "linux"))]
-        true
-    }
+    pub(crate) use dure_backend_client::test_support::exact_peers;
 
     /// A stand-in for the backend being replaced: this process, answering
     /// each request at `socket` with `result` as a stopping backend does.
@@ -445,13 +274,7 @@ mod tests {
     /// The same pid, used by another process.
     fn another_use_of(proven: &Proven) -> Proven {
         let mut other = proven.clone();
-        #[cfg(target_os = "linux")]
-        other.process.0.start_marker.push_str("-another-start");
-        // The token's eighth word says which use of its pid it is.
-        #[cfg(target_os = "macos")]
-        {
-            other.process.0[7] = other.process.0[7].wrapping_add(1);
-        }
+        other.process = other.process.another_generation();
         other
     }
 
@@ -587,7 +410,7 @@ mod tests {
         }
         #[cfg(target_os = "macos")]
         {
-            let release = Backend(crate::release_signature::RELEASE.parse().unwrap());
+            let release = BackendProgram::Release;
             assert_eq!(prove_as(&socket, &here, &release).await, None);
         }
         assert_eq!(
@@ -747,19 +570,16 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn a_build_not_signed_as_a_dure_release_proves_nothing() {
-        use std::os::fd::AsFd as _;
+        use security_framework::os::macos::code_signing::SecRequirement;
+        dure_backend_client::peer::RELEASE
+            .parse::<SecRequirement>()
+            .unwrap();
         let root = tempfile::tempdir().unwrap();
         let socket = root.path().join("old.sock");
         let served = answering(&socket, json!({}));
         let stream = UnixStream::connect(&socket).await.unwrap();
-        let token =
-            hmux_local_platform::local_peer_identity::socket_peer_audit_token(stream.as_fd())
-                .unwrap();
-        let release: security_framework::os::macos::code_signing::SecRequirement =
-            crate::release_signature::RELEASE.parse().unwrap();
-
-        assert!(signature::meets(&token, &signature::this_build().unwrap()));
-        assert!(!signature::meets(&token, &release));
+        assert!(BackendProgram::ThisBuild.prove(&stream, &socket).is_some());
+        assert!(BackendProgram::Release.prove(&stream, &socket).is_none());
         served.abort();
     }
 }

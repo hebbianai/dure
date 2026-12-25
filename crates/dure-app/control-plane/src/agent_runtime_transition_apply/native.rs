@@ -37,6 +37,7 @@ const STOP_RECONCILE_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(super) mod handoff;
 mod stop;
+pub(crate) use stop::retired as source_retired;
 use stop::{stop_exact, stop_unreachable};
 
 pub(super) fn preflight_target(

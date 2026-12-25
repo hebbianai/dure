@@ -581,6 +581,18 @@ fn gtk_size<R: Runtime>(window: &WebviewWindow<R>, width: f64, height: f64) -> R
     Ok(())
 }
 
+/// Linux: the box has a window of the system's, also before it first shows.
+#[cfg(all(target_os = "linux", not(test)))]
+fn realized<R: Runtime>(app: &AppHandle<R>, quick: &WebviewWindow<R>) -> Result<(), String> {
+    use gtk::prelude::WidgetExt;
+    let quick = quick.clone();
+    on_main(app, move || {
+        if let Ok(gtk) = quick.gtk_window() {
+            gtk.realize();
+        }
+    })
+}
+
 /// Linux under X11: the person asks for the box now. A window comes with the
 /// time of the last key or press in the app's own windows, and the shortcut
 /// is not one of them: another program's window the person has worked in since
@@ -1028,7 +1040,11 @@ fn show<R: Runtime>(
     };
     #[cfg(all(target_os = "macos", not(test)))]
     note_front(app, place)?;
-    #[cfg(all(windows, not(test)))]
+    // A box never shown has no window of the system's before this, and the
+    // window in front is noted from it.
+    #[cfg(all(target_os = "linux", not(test)))]
+    realized(app, &quick)?;
+    #[cfg(all(any(windows, target_os = "linux"), not(test)))]
     capture::note_front(&quick);
     if place {
         let width = lock(&state.form).width();
@@ -1047,6 +1063,7 @@ fn show<R: Runtime>(
     }
     #[cfg(all(target_os = "macos", not(test)))]
     float(&quick);
+    // Last before it shows: what the person types elsewhere meanwhile is newer.
     #[cfg(all(target_os = "linux", not(test)))]
     if let Err(error) = asked_for_now(app, &quick) {
         eprintln!("[quick-message] the box may show without the keys: {error}");
@@ -1592,16 +1609,27 @@ mod tests {
             );
         }
         // Where the system takes no picture the box hears so, and shows no
-        // button. A test's window is none the system could take one under.
+        // button. Where it takes one, the box is let through to that, and
+        // stops there: a test's window is none of the display's.
         #[cfg(target_os = "linux")]
         {
+            let none = shortcut::this_session_holds_none();
+            let stops = "\"window_handle_failed: no X11 window\"".to_owned();
             assert_eq!(
                 answer(&quick, "quick_message_capture_target", json!({})),
-                Ok(json!(null))
+                if none {
+                    Ok(json!(null))
+                } else {
+                    Err(stops.clone())
+                }
             );
             assert_eq!(
                 invoke(&quick, "quick_message_capture", json!({})),
-                Err("\"unsupported_platform\"".to_owned())
+                Err(if none {
+                    "\"screencapture_failed\"".to_owned()
+                } else {
+                    stops
+                })
             );
         }
         // macOS alone has a permission to ask for.

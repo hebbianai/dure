@@ -143,8 +143,6 @@ mod provider_executable;
 mod provider_login_observation;
 mod provider_recovery_api;
 mod provider_sign_in;
-#[cfg(target_os = "macos")]
-mod release_signature;
 mod release_use;
 pub use release_use::release_use;
 mod workspace_environment;
