@@ -188,6 +188,11 @@ export function StructuredAgentPanel({
 		 * provider; false when the backend needs an update for it. */
 		keepsCurrent?: boolean;
 	}>(runtimeOwnerKey);
+	// The account a switch that failed was moving to, which the switcher
+	// offers to sign in when that switch found it signed out (#2662).
+	const [failedAccount, setFailedAccount] = useRuntimeOwnedValue<{
+		accountId: string | null;
+	}>(runtimeOwnerKey);
 	const [ownedAccountBusy, setAccountBusy] =
 		useRuntimeOwnedValue<boolean>(runtimeOwnerKey);
 	const [ownedProfileBusy, setProfileBusy] =
@@ -400,6 +405,7 @@ export function StructuredAgentPanel({
 					underWay: isSwitchReplaceable(accountFailure),
 				});
 		setAccountFailure(undefined);
+		setFailedAccount(undefined);
 		setAccountBusy(true);
         const recoveryAttempt = turnFailure
             ? usageLimitHandoffState.begin(agent.id, turnFailure.createdAtMs)
@@ -441,6 +447,9 @@ export function StructuredAgentPanel({
 					underWay
 						? { accountId, ...(keepsCurrent !== undefined && { keepsCurrent }) }
 						: undefined,
+				);
+				setFailedAccount(
+					underWay || targetProviderId ? undefined : { accountId },
 				);
 				setAccountFailure(
 					error instanceof Error ? error.message : String(error),
@@ -593,6 +602,9 @@ export function StructuredAgentPanel({
 			accountMovesLocked,
 			accountBusy,
 			accountFailure: boundedPaneText(presentedAccountFailure),
+			...(failedAccount && accountFailure !== undefined
+				? { failedAccountId: failedAccount.accountId }
+				: {}),
 			...(waitingAccount && isSwitchUnderWay(presentedAccountFailure)
 				? {
 						waitingAccountId: waitingAccount.accountId,
