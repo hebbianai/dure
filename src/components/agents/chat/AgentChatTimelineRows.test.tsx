@@ -807,11 +807,49 @@ describe("TranscriptContents", () => {
 		);
 
 		expect(view.getAllByText(question)).toHaveLength(1);
-		const line = view.getByText(t("agents.chat.messageQueuedAgain"));
-		expect(line.closest(".text-destructive")).toBeNull();
+		expect(view.getByText(t("agents.chat.messageQueuedAgain"))).toBeTruthy();
 		expect(view.container.querySelector(".text-destructive")).toBeNull();
 		expect(view.queryByText(t("agents.chat.turnFailure.runtimeReplaced"))).toBeNull();
 		expect(view.queryByText(t("agents.chat.lifecycle.turn_interrupted"))).toBeNull();
+	});
+
+	it("shows no empty hint over a first message that waits", () => {
+		const value = page();
+		value.rows = [
+			{
+				cursor: { epoch: "timeline-1", sequence: 1 },
+				item: {
+					itemId: "queued",
+					turnId: null,
+					clientMessageId: "m1",
+					providerMessageId: null,
+					body: { type: "queued_input", state: "queued" },
+					createdAtMs: 1,
+				},
+			},
+		];
+		const waiting = (inputs: NonNullable<AgentTimelinePageV1["queuedInputs"]>["inputs"]) => (
+			<TranscriptContents
+				page={{
+					...value,
+					queuedInputs: {
+						interactionSessionId: "interaction-1",
+						inputs,
+						nextAfter: null,
+					},
+				}}
+				loadingOlder={false}
+				onLoadOlder={async () => {}}
+			/>
+		);
+		const view = render(
+			waiting([{ clientMessageId: "m1", sequence: 1, preview: "Hello" }]),
+		);
+		expect(view.queryByText(t("agents.chat.empty"))).toBeNull();
+
+		// Taken back out of the queue, it leaves an empty conversation again.
+		view.rerender(waiting([]));
+		expect(view.getByText(t("agents.chat.empty"))).toBeTruthy();
 	});
 
 	it("keeps a running turn's rows together when its start is above the page", () => {

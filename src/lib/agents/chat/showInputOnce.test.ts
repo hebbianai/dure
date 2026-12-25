@@ -93,10 +93,14 @@ function drawn(
 }
 
 describe("a message Dure queued again after its provider ended unread", () => {
-	it("leaves the turn that was cut as one line while the message waits", () => {
-		expect(drawn(cut, WAITS_AGAIN)).toEqual(["session_exited", "queued again"]);
-		// The queue's own row says so too, once the message left the queue.
+	it("leaves of the cut turn one line, below the session's exit, while the message waits", () => {
+		// The queue's own row says that the message waits again…
 		expect(drawn(cut)).toEqual(["session_exited", "queued again"]);
+		// …and so does the queue, for a page that lacks that row.
+		expect(drawn(cut.slice(0, 6), WAITS_AGAIN)).toEqual([
+			"session_exited",
+			"queued again",
+		]);
 	});
 
 	it("shows the message once, in the turn that runs it", () => {
@@ -114,19 +118,50 @@ describe("a message Dure queued again after its provider ended unread", () => {
 		]);
 	});
 
-	it("keeps what else the cut turn held", () => {
-		const steered = at(4, "remote-1", {
-			type: "notice",
-			notice: {
-				kind: "remote_message",
-				revision: "remote-message",
-				sender: { label: "builder" },
-			},
-			markdown: "The build is green.",
+	it("keeps what else the cut turn held, before the line", () => {
+		const words = at(4, "m1", {
+			type: "error",
+			code: "provider_assistant_error",
+			message: "Connection closed.",
 		});
-		expect(
-			drawn([...cut.slice(0, 3), steered, ...cut.slice(4)], WAITS_AGAIN),
-		).toEqual(["notice", "session_exited", "queued again"]);
+		expect(drawn([...cut.slice(0, 3), words, ...cut.slice(4)])).toEqual([
+			"error",
+			"session_exited",
+			"queued again",
+		]);
+		// Also in a journal with no exit row between them.
+		expect(drawn([...cut.slice(0, 3), words, ...cut.slice(5)])).toEqual([
+			"error",
+			"queued again",
+		]);
+	});
+
+	it("keeps the cut turn as it was once its person took the message back out of the queue", () => {
+		const withdrawn = [
+			...cut,
+			at(8, "m1-queued", { type: "queued_input", state: "canceled" }),
+		];
+		expect(drawn(withdrawn)).toEqual([
+			{ turn: "interrupted", holds: [QUESTION] },
+			"session_exited",
+			"turn_failed",
+		]);
+	});
+
+	it("keeps the turn that ran the message as it is when that turn is cut too", () => {
+		// The store queues a message again once: a second ID has none of its own.
+		const cutAgain = [
+			...given.slice(0, 11),
+			life(12, "session_exited", null, '{"code":null,"signal":"SIGKILL"}'),
+			life(13, "turn_failed", "m1-queued", "runtime_replaced"),
+		];
+		expect(drawn(cutAgain)).toEqual([
+			"session_exited",
+			"queued again",
+			{ turn: "interrupted", holds: [QUESTION] },
+			"session_exited",
+			"turn_failed",
+		]);
 	});
 
 	it("keeps a cut turn whose message was not queued again as it was", () => {

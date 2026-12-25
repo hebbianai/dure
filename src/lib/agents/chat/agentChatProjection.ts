@@ -6,7 +6,7 @@ import {
 	sameAgentRuntimeFence,
 } from "@/lib/agents/chat/agentConversationContract";
 import { presentLifecycleRow } from "@/lib/agents/chat/lifecycleRowPresentation";
-import { showInputOnce } from "@/lib/agents/chat/messageGivenAgain";
+import { showInputOnce } from "@/lib/agents/chat/showInputOnce";
 import { currentSkippedHooksRow } from "@/lib/agents/chat/skippedHooks";
 import { summarizedPrompt } from "../../../../cli/lib/contracts/conversation-summary.mjs";
 import {
@@ -481,7 +481,7 @@ export function projectAgentChatTranscript(
 	journal: readonly AgentTimelineRowV1[],
 	queued: readonly { clientMessageId: string }[] = [],
 ): AgentChatTranscriptBlock[] {
-	const { rows, queuedAgain } = showInputOnce(journal, queued);
+	const { rows, queuedAgainRows } = showInputOnce(journal, queued);
 	const blocks: AgentChatTranscriptBlock[] = [];
 	let active: PendingTurn | undefined;
 	let sessionUp = false;
@@ -507,11 +507,9 @@ export function projectAgentChatTranscript(
 	for (const row of rows) {
 		const body = row.item.body;
 		// The turn this row failed left the page with its message, which Dure
-		// queued again: the row ends whatever came before, as that turn did.
-		if (queuedAgain.has(row.item.itemId)) {
+		// queued again: what else that turn held stands before the row.
+		if (queuedAgainRows.has(row.item.itemId)) {
 			flushPartialRows();
-			if (active) blocks.push(finishTurn(active, "active"));
-			active = undefined;
 			blocks.push(...standaloneBlocks(row, true));
 			partialAnchor = timelineRevision(row);
 			continue;
