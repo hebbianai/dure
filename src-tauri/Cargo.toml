@@ -172,6 +172,9 @@ windows = { version = "0.62.2", features = ["Wdk_System_SystemServices", "Win32_
 # (`src/quick_message/capture/windows.rs`); the version the tray icon links on
 # macOS and Linux.
 png = "0.18"
+# WebView2's own interfaces: it tells of a web view's process that failed, which
+# Tauri does not pass on (`src/webview_recovery.rs`); the version Tauri links.
+webview2-com = "0.39"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

@@ -1489,6 +1489,7 @@ dependencies = [
  "unicode-normalization",
  "unicode-security",
  "webkit2gtk",
+ "webview2-com",
  "windows",
  "zbus",
  "zeroize",
