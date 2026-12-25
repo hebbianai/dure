@@ -18,6 +18,10 @@ pub(crate) fn current() -> io::Result<AppChannel> {
     resolve_current(current_name()?)
 }
 
+/// [`current`] for an app started from the bundle `identifier`: a development
+/// bundle takes only its own channel. The Windows shell starts with
+/// [`current`].
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn current_for_bundle(identifier: &str) -> io::Result<AppChannel> {
     let name = current_name()?;
     validate_bundle_channel(identifier, &name)?;
@@ -135,9 +139,7 @@ fn ensure_isolated_control_dir(path: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{control_dir_for, parse_channel, resolve_configured_name};
-    #[cfg(unix)]
-    use super::ensure_control_dir;
+    use super::{control_dir_for, ensure_control_dir, parse_channel, resolve_configured_name};
     use std::ffi::OsStr;
     use std::path::Path;
 

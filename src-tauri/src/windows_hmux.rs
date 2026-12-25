@@ -1963,6 +1963,7 @@ mod tests {
         observer_ids: Vec<String>,
         session_id: String,
         workspace_id: String,
+        terminal_epoch: String,
     }
 
     impl Drop for NativeSessionCleanup {
@@ -1970,12 +1971,18 @@ mod tests {
             for observer_id in &self.observer_ids {
                 let _ = self.state.detach_structured_terminal(observer_id);
             }
-            let _ = self
-                .state
-                .terminate_standalone(&self.session_id, &self.workspace_id);
+            let _ = self.state.terminate_exact(
+                &self.session_id,
+                &self.workspace_id,
+                &self.terminal_epoch,
+                SessionClass::Managed,
+            );
         }
     }
 
+    /// Its session is the shell the app opens for a local terminal on Windows
+    /// (`hmux_managed_shell_create`), under the identifiers the app gives one.
+    /// The Windows runtime refuses the app's standalone create (#2517).
     #[test]
     fn native_adapter_creates_streams_inputs_resizes_and_reattaches() {
         let runtime = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1986,8 +1993,10 @@ mod tests {
         let discovery_root = fixture.path().join("discovery");
         let state = Arc::new(WindowsHmuxState::with_paths(runtime, discovery_root));
         let created = state
-            .create_standalone(WindowsStandaloneCreateRequest {
-                operation_id: None,
+            .create_managed_shell(WindowsManagedShellCreatePayload {
+                idempotency_key: "shell_term-adapter".to_string(),
+                session_id: "term-adapter".to_string(),
+                workspace_id: "dure-local-shells-v1".to_string(),
                 cwd: fixture
                     .path()
                     .canonicalize()
@@ -1997,17 +2006,18 @@ mod tests {
                 rows: 24,
                 columns: 80,
                 terminal_env: None,
-                command_line: None,
                 terminal_default_colors: TerminalDefaultColors::default(),
             })
-            .expect("native Windows adapter must create a standalone Hmux session");
-        let session_id = created.session_id.clone();
-        let workspace_id = created.workspace_id.clone();
+            .expect("native Windows adapter must create a managed Hmux shell");
+        let session_id = created.session.session_id.clone();
+        let workspace_id = created.session.workspace_id.clone();
+        let terminal_epoch = created.session.terminal_epoch.clone();
         let mut cleanup = NativeSessionCleanup {
             state: Arc::clone(&state),
             observer_ids: Vec::new(),
             session_id: session_id.clone(),
             workspace_id: workspace_id.clone(),
+            terminal_epoch: terminal_epoch.clone(),
         };
 
         let observer_one = "windows-adapter-observer-1".to_string();
@@ -2154,9 +2164,73 @@ mod tests {
             [ExactSessionInspectionResult::Found { .. }]
         ));
         state.detach_structured_terminal(&observer_two).unwrap();
+
+        // A page whose web process ended detaches nothing. What it attached
+        // ends with it, an attachment it had asked for is not registered
+        // after, and the page loaded in its place attaches the same pane.
+        let observer_three = "windows-adapter-observer-3".to_string();
+        cleanup.observer_ids.push(observer_three.clone());
         state
-            .terminate_standalone(&session_id, &workspace_id)
-            .unwrap();
+            .attach_structured_terminal(
+                state.asking_page("main", "windows-adapter-webview-3".to_string()),
+                observer_three.clone(),
+                "windows-adapter-pane".to_string(),
+                session_id.clone(),
+                Some(workspace_id.clone()),
+                RequestedTerminalSurfaceAccess::Writer,
+            )
+            .expect("native Windows adapter must attach for the page that will end");
+        let asked_before_the_end =
+            state.asking_page("main", "windows-adapter-webview-3".to_string());
+        assert_eq!(state.end_page("another-window"), 0);
+        assert_eq!(state.end_page("main"), 1);
+        assert!(state
+            .next_structured_terminal_record(&observer_three, "windows-adapter-webview-3")
+            .unwrap_err()
+            .starts_with("hmux_structured_pull_retired"));
+        let observer_late = "windows-adapter-observer-late".to_string();
+        cleanup.observer_ids.push(observer_late.clone());
+        let late = state
+            .attach_structured_terminal(
+                asked_before_the_end,
+                observer_late,
+                "windows-adapter-pane".to_string(),
+                session_id.clone(),
+                Some(workspace_id.clone()),
+                RequestedTerminalSurfaceAccess::Writer,
+            )
+            .expect_err("an attachment asked for before the page ended must not be registered");
+        assert_eq!(
+            serde_json::to_value(&late).unwrap()["code"],
+            "hmux_structured_attach_conflict"
+        );
+        let observer_four = "windows-adapter-observer-4".to_string();
+        cleanup.observer_ids.push(observer_four.clone());
+        let after_the_end = state
+            .attach_structured_terminal(
+                state.asking_page("main", "windows-adapter-webview-4".to_string()),
+                observer_four.clone(),
+                "windows-adapter-pane".to_string(),
+                session_id.clone(),
+                Some(workspace_id.clone()),
+                RequestedTerminalSurfaceAccess::Writer,
+            )
+            .expect("the page loaded in its place must attach the same pane");
+        assert_eq!(after_the_end.terminal_epoch, attached.terminal_epoch);
+        state.detach_structured_terminal(&observer_four).unwrap();
+
+        let ended = state
+            .terminate_exact(
+                &session_id,
+                &workspace_id,
+                &terminal_epoch,
+                SessionClass::Managed,
+            )
+            .expect("native Windows adapter must end the shell it created");
+        assert_eq!(
+            ended.outcome,
+            crate::hmux_exact_termination::ExactSessionTerminationOutcome::Terminated
+        );
     }
 
     fn next_binary_record(
