@@ -108,6 +108,9 @@ const HMUX_TESTED_CLI_PATHS = new Set([
 ]);
 const PUSH_SERVICE_PREFIX = "mobile/push-service/";
 const BACKEND_CLIENT_VECTORS_PREFIX = "crates/dure-app/backend-client/testdata/";
+
+// Hmux's tests compile this in too, to write the programs they run.
+const FIXTURE_EXECUTABLE_PATH = "crates/dure-app/control-plane/src/fixture_executable.rs";
 const SCRIPT_TEST_PREFIX = "scripts/";
 const SCRIPT_NATIVE_PREFIX = "scripts/native/";
 const SCRIPT_TEST_SUFFIX = ".test.mjs";
@@ -477,7 +480,10 @@ function scopesForKnownPath(path) {
   }
   if (path.startsWith("crates/dure-app/")) {
     const scopes = ["app-core", "desktop", "frontend"];
-    if (HMUX_LINKED_DURE_APP_PREFIXES.some((prefix) => path.startsWith(prefix))) {
+    if (
+      path === FIXTURE_EXECUTABLE_PATH ||
+      HMUX_LINKED_DURE_APP_PREFIXES.some((prefix) => path.startsWith(prefix))
+    ) {
       scopes.push("hmux-core");
     }
     return scopes;
@@ -657,6 +663,7 @@ const SUITE_OWNS = Object.freeze({
   "hmux-core": (path) =>
     path.startsWith("hmux/") ||
     path.startsWith(BACKEND_CLIENT_VECTORS_PREFIX) ||
+    path === FIXTURE_EXECUTABLE_PATH ||
     path === MANAGED_CLAUDE_HOOK_PATH ||
     HMUX_TESTED_CLI_PATHS.has(path),
 });
