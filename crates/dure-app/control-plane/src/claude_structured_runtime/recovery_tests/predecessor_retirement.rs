@@ -224,3 +224,41 @@ async fn a_resume_hands_a_failed_runtime_s_predecessor_to_the_next_one() {
         asked = next;
     }
 }
+
+/// A workspace move records the successor in another workspace than the
+/// runtime it replaces.
+#[tokio::test]
+async fn a_predecessor_recorded_in_another_workspace_still_admits_its_successor() {
+    let fixture = refused_hmux_fixture().await;
+    let first = earlier_runtime(&fixture.binding, "first");
+    let authority = fixture_authority(
+        fixture.identity(&first),
+        Some(fixture.identity(&fixture.binding)),
+    );
+    let elsewhere = fixture.root.path().join("elsewhere");
+    let mut source = fixture
+        .manager
+        .create_runtime(&first, "workspace-elsewhere", &elsewhere, None)
+        .unwrap();
+    source.journal.query_retired(authority.clone());
+    source.journal.stopped();
+    write_journal(&source.files.runtime_directory, &source.journal).unwrap();
+    let target = fixture
+        .manager
+        .create_runtime(
+            &fixture.binding,
+            fixture.workspace_id.as_str(),
+            &fixture.workspace,
+            Some(fixture.identity(&first)),
+        )
+        .unwrap();
+
+    assert_eq!(
+        fixture
+            .manager
+            .replacement_authority_for_target(&fixture.binding, &target.journal)
+            .await
+            .unwrap(),
+        Some(authority)
+    );
+}

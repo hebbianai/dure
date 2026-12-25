@@ -28,7 +28,9 @@ for test in \
   query_retirement_is_durable_before_an_exact_hmux_stop_refusal \
   dead_attached_query_retires_by_absence_proof \
   failed_published_target_parks_until_the_next_explicit_open \
-  failed_published_target_parks_until_the_next_resume
+  failed_published_target_parks_until_the_next_resume \
+  predecessor_retirement::a_stop_after_two_failed_launches_releases_the_first_retirement \
+  predecessor_retirement::a_stop_after_a_failed_resume_leaves_no_retirement_in_the_host
 do
   DURE_NODE_BIN="$node_bin" \
   DURE_HMUX_RUNTIME_BIN="$hmux_target_root/debug/hmux-runtime" \
