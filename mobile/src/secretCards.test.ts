@@ -212,6 +212,29 @@ describe("the phone's native entry", () => {
 		expect(host.textContent).not.toContain(t("team.secret.takeBack"));
 	});
 
+	it("acknowledges a stopped card only once it is in the viewport", async () => {
+		let seen!: (entries: { isIntersecting: boolean }[]) => void;
+		vi.stubGlobal("IntersectionObserver", class {
+			constructor(callback: typeof seen) { seen = callback; }
+			observe() {}
+			disconnect() {}
+		});
+		const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+		try {
+			const stopped = { agent: "Mint", label: "Example" };
+			invokeNative.mockResolvedValue({ result: "stopped", ...stopped });
+			await open("answered", secretPort(talk, () => [{ ...hub, secretUntilV1: true }]));
+			expect(host.textContent).toContain(t("team.secret.stopped", stopped));
+			seen([{ isIntersecting: false }]);
+			expect(invokeNative).toHaveBeenCalledOnce();
+			seen([{ isIntersecting: true }]);
+			expect(invokeNative).toHaveBeenLastCalledWith("hub_secret", { id: source.id, input: { op: "told", conversation: "direct", seq: 7 } });
+		} finally {
+			visibility.mockRestore();
+			vi.unstubAllGlobals();
+		}
+	});
+
 	it("shows the paired source and takes back with just the card identity", async () => {
 		const held: SecretResult = { result: "held", label: "Example", source: { kind: "phone", name: "Study phone" } };
 		invokeNative.mockResolvedValueOnce(held).mockResolvedValueOnce({ result: "taken_back" })

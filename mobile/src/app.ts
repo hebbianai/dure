@@ -43,6 +43,7 @@ import {
   type ServerRow,
   ipc,
 } from "./ipc";
+import { createSecretEnds } from "./secretEnds";
 import { createHomeListing } from "./homeListing";
 import type { RecentListRow } from "@/lib/team/recentConversations";
 import {
@@ -874,6 +875,7 @@ export function startApp(root: HTMLElement): () => void {
     publishHome({}, true, homeVisible()); chatOnly.told(hubId); incoming.heard();
   }, { changed: () => !disposed && setState({}), approvalGate: homeGate, readAgain: () => void (!disposed && readHubs({ fresh: true })) });
   const homeListing = home.current;
+  const secretEnds = createSecretEnds(() => homeVisible());
   /** A message from another conversation, over the one open (`incomingBanner.ts`). */
   const incoming = createIncomingBanner({ root: view, items: () => workItems(projectWork(homeListing()).list),
     open: () => conversationOf(state.screen), over: () => (listBeside() ? undefined : shownConversation(state.screen)), openTalk: (talk) => openTalk(talk) });
@@ -899,6 +901,7 @@ export function startApp(root: HTMLElement): () => void {
     // so this is where the phone notes which result the person sees.
     const listed = HOME_LISTING_KEYS.some((key) => key in next);
     if (listed) home.landed();
+    if (next.hubSessions) secretEnds.listed(Object.values(next.hubSessions));
     if (listed || "screen" in next || "opening" in next) seenResults.look(state.screen, state.opening);
     if (!("screen" in next)) return;
     // Search closes with the list, and the conversation now open is the one the app opens on next time.
@@ -1566,6 +1569,7 @@ export function startApp(root: HTMLElement): () => void {
   function bindHomeRefresh(): void {
     const pullable = view.querySelector<HTMLElement>(".home__body");
     const strip = pullable?.querySelector<HTMLElement>(".home__pull");
+    secretEnds.mount(strip);
     if (pullable && strip) attachPullToRefresh(pullable, strip, () => {
       if (!state.censusBusy) void census();
     }, () => pullable.scrollTop);
@@ -4407,6 +4411,7 @@ export function startApp(root: HTMLElement): () => void {
     window.removeEventListener("online", reconnectLostTerminal);
     connectionEpoch += 1;
     sessionCensus.dispose();
+    secretEnds.dispose();
     home.dispose();
     incoming.dispose();
     seenResults.dispose();
