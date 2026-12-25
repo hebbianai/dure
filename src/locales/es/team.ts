@@ -393,7 +393,7 @@ export const team: Record<string, string> = {
 	"team.personal.conversation.emptyHintMention": "Tus agentes publican aquí con {command}. Un agente recibe el mensaje que lo nombra con @. El resto queda aquí para que lo lea.",
 	"team.personal.addAgents": "Añadir agentes",
 	"team.personal.add": "Añadir",
-	"team.notice.secretNotSent": "Dure no pudo verificar el servicio de Dure en este equipo, así que no envió el valor.",
+	"team.notice.secretNotSent": "Dure no pudo verificar su backend en este ordenador, así que no envió el valor.",
 	"team.notice.personalOff": "Tu espacio de trabajo personal está desactivado. Puedes activarlo en Configuración → Espacios de trabajo.",
 	"team.notice.personalSwitchOff": "Tu espacio de trabajo personal está desactivado, pero este ordenador no pudo guardarlo. Puede volver a activarse tras un reinicio.",
 	"team.notice.agentUnknown": "Ese agente ya no está en este ordenador.",

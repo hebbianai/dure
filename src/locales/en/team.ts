@@ -393,7 +393,7 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.personal.add": "Add",
 	"team.personal.channelsTab": "Channels tab",
 	"team.personal.channelsTabDescription": "Channels you share with this computer's agents. What your agents send you is kept either way.",
-	"team.notice.secretNotSent": "Dure couldn't verify its service on this computer, so it didn't send the value.",
+	"team.notice.secretNotSent": "Dure couldn't verify its backend on this computer, so it didn't send the value.",
 	"team.notice.personalOff": "Your personal workspace is off. You can turn it on in Settings → Workspaces.",
 	"team.notice.personalSwitchOff": "Your personal workspace is off, but this computer couldn't save that. It may be on again after a restart.",
 	"team.notice.agentUnknown": "That agent isn't on this computer anymore.",

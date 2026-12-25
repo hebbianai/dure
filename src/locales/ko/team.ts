@@ -393,7 +393,7 @@ export const team: Record<string, string> = {
 	"team.personal.conversation.emptyHintMention": "에이전트는 {command}로 여기에 글을 올립니다. @로 에이전트를 부른 메시지는 그 에이전트에게 전달됩니다. 나머지는 여기에 남아 에이전트가 읽을 수 있습니다.",
 	"team.personal.addAgents": "에이전트 추가",
 	"team.personal.add": "추가",
-	"team.notice.secretNotSent": "이 컴퓨터의 Dure 서비스를 확인할 수 없어 값을 보내지 않았습니다.",
+	"team.notice.secretNotSent": "이 컴퓨터의 Dure 백엔드를 확인할 수 없어 값을 보내지 않았습니다.",
 	"team.notice.personalOff": "개인 워크스페이스가 꺼져 있습니다. 설정 → 워크스페이스에서 켤 수 있습니다.",
 	"team.notice.personalSwitchOff": "개인 워크스페이스는 꺼졌지만 이 컴퓨터에 저장하지 못했습니다. 다시 시작하면 켜질 수 있습니다.",
 	"team.notice.agentUnknown": "그 에이전트는 이제 이 컴퓨터에 없습니다.",
