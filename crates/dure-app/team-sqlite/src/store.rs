@@ -97,6 +97,16 @@ pub struct UsedSecret {
     pub used_at_ms: i64,
 }
 
+/// This computer's private record. Never part of a shared Message.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretOffer {
+    pub label: String,
+    pub source: String,
+    pub command: Option<String>,
+    pub used_at_ms: Option<i64>,
+}
+
 enum Work {
     Serve(Box<dyn FnOnce(&mut Organization) + Send>),
     Close(oneshot::Sender<Result<(), StoreError>>),
@@ -345,7 +355,7 @@ impl TeamStore {
     pub async fn secret_offer(
         &self,
         message: ResourceId,
-    ) -> Result<Option<serde_json::Value>, StoreError> {
+    ) -> Result<Option<SecretOffer>, StoreError> {
         self.on_connection(move |connection| {
             sql::SECRET_OFFER.one(connection, [message.as_str()], |row| {
                 row::decoded(row, "secret_offer")

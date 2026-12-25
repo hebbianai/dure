@@ -197,7 +197,7 @@ pub(super) async fn read(
         .await
         .map_err(personal_error)?
         .ok_or_else(|| refused("not_a_card"))?;
-    let status = match record["usedAtMs"].as_i64() {
+    let status = match record.used_at_ms {
         Some(at) => Some(card_status(
             card.seq,
             message.created_at_ms,
@@ -205,7 +205,9 @@ pub(super) async fn read(
         )),
         None => status,
     };
-    Ok(
-        json!({"schemaVersion":1,"offer":{"label":record["label"],"source":record["source"],"command":record["command"]},"cards":status.into_iter().collect::<Vec<_>>()}),
-    )
+    Ok(json!({
+        "schemaVersion": 1,
+        "offer": {"label": record.label, "source": record.source, "command": record.command},
+        "cards": status.into_iter().collect::<Vec<_>>()
+    }))
 }

@@ -163,7 +163,7 @@ async fn a_file_this_build_does_not_know_is_left_as_it_is() {
             newer,
             Err(StoreError::TooNew {
                 found: 99,
-                known: 16
+                known: 17
             })
         ),
         "{newer:?}"
@@ -936,10 +936,10 @@ async fn only_the_local_record_keeps_an_offer_and_its_single_release() {
             .is_err()
     );
     let record = reopened.secret_offer(id.clone()).await.unwrap().unwrap();
-    assert_eq!(
-        record,
-        serde_json::json!({"source":"computer","label":"deploy","command":"publish","usedAtMs":NOW})
-    );
+    assert_eq!(record.source, "computer");
+    assert_eq!(record.label, "deploy");
+    assert_eq!(record.command.as_deref(), Some("publish"));
+    assert_eq!(record.used_at_ms, Some(NOW));
     let key = conversation.clone();
     let after = look(&reopened, move |facts| facts.message(&key, 1).unwrap())
         .await

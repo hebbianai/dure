@@ -63,7 +63,7 @@ impl Opened {
     pub(crate) async fn secret_offer(
         &self,
         message: ResourceId,
-    ) -> Result<Option<serde_json::Value>, PersonalError> {
+    ) -> Result<Option<dure_team_sqlite::SecretOffer>, PersonalError> {
         self.store
             .secret_offer(message)
             .await

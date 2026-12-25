@@ -152,6 +152,16 @@ async fn an_offer_does_not_answer_a_question_and_shares_its_capacity() {
         );
     }
     let seq = &last["accepted"]["seq"];
+    let remove = json!({"schemaVersion":1,"command":{"do":"delete","conversation":target["conversation"],"seq":seq}});
+    let deleted = personal(&state, "team.personal_command", remove)
+        .await
+        .unwrap();
+    assert!(deleted["refused"].is_null());
+    let replacement = send(&state, "replace", offer(&target, "key-7"), None)
+        .await
+        .unwrap();
+    let seq = &replacement["accepted"]["seq"];
+    assert!(seq.is_u64());
     let back =
         json!({"schemaVersion":1,"takeBack":{"conversation":target["conversation"],"seq":seq}});
     assert!(secret(&state, None, back).await.unwrap()["takenBack"] == true);

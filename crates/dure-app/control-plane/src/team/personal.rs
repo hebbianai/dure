@@ -31,7 +31,7 @@ use dure_team::host::{
     PERSONAL_FEATURES, Query, Refusal, Reply, Route, Served, found_personal, serve_command,
     serve_query,
 };
-use dure_team::id::{AgentRef, HomeId, OrgId, PrincipalId};
+use dure_team::id::{AgentRef, HomeId, OrgId, PrincipalId, ResourceId};
 use dure_team::policy::{Attested, Context};
 use dure_team::principal::OrganizationKind;
 use dure_team_sqlite::{HomeRecords, Ports, Staged, StoreError, Stored, TeamStore};
@@ -62,8 +62,11 @@ use crate::phone_hub::HostLock;
 /// words.
 const NAME: &str = "Personal";
 
+type OnDelete = dyn Fn(&ResourceId, u64) + Send + Sync;
+
 /// The person's personal workspace, while this backend hosts.
 pub(crate) struct PersonalWorkspace {
+    on_delete: Arc<OnDelete>,
     home: TeamHome,
     clock: Clock,
     /// What wakes its watchers: it rises each time the workspace logs
@@ -163,11 +166,18 @@ pub(crate) enum Who {
 impl PersonalWorkspace {
     /// The workspace kept in `home`, while `lock` is held, with its
     /// person's switch as it was kept.
-    pub(crate) fn open(home: TeamHome, _lock: &HostLock, clock: Clock, on: bool) -> Self {
+    pub(crate) fn open(
+        home: TeamHome,
+        _lock: &HostLock,
+        clock: Clock,
+        on: bool,
+        on_delete: impl Fn(&ResourceId, u64) + Send + Sync + 'static,
+    ) -> Self {
         home.sweep_tombstones();
         Self {
             home,
             clock,
+            on_delete: Arc::new(on_delete),
             wake: Arc::default(),
             route: Arc::default(),
             on: std::sync::atomic::AtomicBool::new(on),
@@ -357,7 +367,16 @@ impl PersonalWorkspace {
             |key| CursorKey::of(&key),
         );
         let (wake, route) = (Arc::clone(&self.wake), Arc::clone(&self.route));
+        let on_delete = Arc::clone(&self.on_delete);
         let stored = move |stored: Stored| {
+            for change in &stored.changes {
+                if let Change::DeleteMessage {
+                    conversation, seq, ..
+                } = change
+                {
+                    on_delete(conversation, *seq);
+                }
+            }
             let changes = &stored.changes;
             if changes.iter().any(|change| {
                 matches!(

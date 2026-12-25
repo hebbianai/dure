@@ -452,7 +452,7 @@ impl Secrets {
         }))
     }
 
-    fn take_back(&self, conversation: &ResourceId, seq: u64) -> bool {
+    pub(super) fn take_back(&self, conversation: &ResourceId, seq: u64) -> bool {
         let (mut kept, now_ms) = self.0.kept();
         let Some(it) = kept
             .iter_mut()
@@ -749,6 +749,9 @@ pub(crate) async fn dispatch(
             ..
         } => {
             let taken = secrets(state).take_back(&card.conversation, card.seq);
+            if taken {
+                state.phone_hub.personal_progress.invalidate();
+            }
             Ok(json!({ "schemaVersion": 1, "takenBack": taken }))
         }
         Request {

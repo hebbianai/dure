@@ -220,7 +220,7 @@ function WithCode({ words, slot, code }: { words: string; slot: string; code: st
 	return (
 		<p className="m-0 text-muted-foreground">
 			{before}
-			<code className="font-mono break-all text-foreground">{code}</code>
+			<code className="font-mono break-all whitespace-pre-wrap text-foreground">{code}</code>
 			{after}
 		</p>
 	);
@@ -275,6 +275,36 @@ function useHeldSecret(
 		return () => window.clearTimeout(timer);
 	}, [untilMs]);
 	return { held, sent, nowMs, readAgain };
+}
+
+/** Check again when other cards change or the person retries. Keep an
+ * admitted form mounted across a refresh while there is still room. */
+function AnswerSecret({ check, conversation, seq, heard, decline, children }: {
+	check?: TeamSecretActions["check"];
+	conversation: ConversationKey;
+	seq: number;
+	heard?: readonly TeamMessage[];
+	decline: Answering;
+	children: ReactNode;
+}) {
+	const [room, setRoom] = useState<TeamOutcome>();
+	const [tries, retry] = useReducer((n: number) => n + 1, 0);
+	useEffect(() => {
+		if (!check) return;
+		let current = true;
+		void settle(() => check(conversation, seq)).then((result) => { if (current) setRoom(result); });
+		return () => { current = false; };
+	}, [check, conversation, seq, heard, tries]);
+	if (!check || room?.taken) return children;
+	return <>
+		{room ? <TeamInlineNotice notice={room.notice} /> : t("common.loading")}
+		<div className="flex flex-wrap gap-1.5">
+			{room && <Button type="button" size="xs" variant="outline" disabled={decline.off} onClick={retry}>{t("common.retry")}</Button>}
+			<Button type="button" size="xs" variant="outline" disabled={decline.off} onClick={() => decline.send({ kind: "secret", given: false })}>
+				{t("team.secret.decline")}
+			</Button>
+		</div>
+	</>;
 }
 
 /** The card of a value an agent's command asks for (#2843): the command
@@ -338,16 +368,15 @@ export function SecretCard({
 				<WithCode words="team.secret.in" slot="folder" code={response.folder} />
 			</>}
 			{view.view === "give" && response && decline && (
-				<SecretForm
-					label={response.label}
-					off={off}
-					check={secrets?.check}
-					conversation={conversation}
-					seq={message.seq}
-					give={(value) => change((secrets) => secrets.give(conversation, message.seq, value))}
-					cancel={() => decline.send({ kind: "secret", given: false })}
-					cancelText={t("team.secret.decline")}
-				/>
+				<AnswerSecret check={secrets?.check} conversation={conversation} seq={message.seq} heard={heard} decline={decline}>
+					<SecretForm
+						label={response.label}
+						off={off}
+						give={(value) => change((secrets) => secrets.give(conversation, message.seq, value))}
+						cancel={() => decline.send({ kind: "secret", given: false })}
+						cancelText={t("team.secret.decline")}
+					/>
+				</AnswerSecret>
 			)}
 			{view.view === "held" && (
 				<div className="flex flex-wrap items-center gap-x-2 gap-y-1">

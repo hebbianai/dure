@@ -439,13 +439,17 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 	}
 
 	it("waits for room before accepting an answer and still allows declining", async () => {
+		let full = true;
 		showsSecret(asked(), [], () => [], undefined, "once", {
-			check: async () => ({ taken: false, notice: { reason: "secret.no_room" } }),
+			check: async () => full ? { taken: false, notice: { reason: "secret.no_room" } } : { taken: true },
 		});
 		expect(screen.queryByLabelText("npm token")).toBeNull();
 		expect(await screen.findByText(t("team.secret.noRoom"))).toBeTruthy();
 		expect(screen.queryByLabelText("npm token")).toBeNull();
 		expect(button(t("team.secret.decline"))).toBeTruthy();
+		full = false;
+		fireEvent.click(button(t("common.retry")));
+		expect(await screen.findByLabelText("npm token")).toBeTruthy();
 	});
 
 	it("reads the sent label from the local record and follows a take-back", async () => {
