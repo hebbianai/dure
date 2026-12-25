@@ -764,6 +764,56 @@ describe("TranscriptContents", () => {
 		expect(view.getAllByText(words)).toHaveLength(1);
 	});
 
+	it("draws a message Dure queued again once, and the turn that was cut as one quiet line", () => {
+		const question = "What is the capital of France?";
+		const value = page();
+		const at = (
+			sequence: number,
+			clientMessageId: string | null,
+			body: AgentTimelinePageV1["rows"][number]["item"]["body"],
+		) => ({
+			cursor: { epoch: "timeline-1", sequence },
+			item: {
+				itemId: `item-${sequence}`,
+				turnId: null,
+				clientMessageId,
+				providerMessageId: null,
+				body,
+				createdAtMs: sequence,
+			},
+		});
+		value.rows = [
+			at(1, "m1", { type: "lifecycle", state: "turn_started", detail: null }),
+			at(2, "m1", { type: "message", role: "user", markdown: question }),
+			at(3, null, {
+				type: "lifecycle",
+				state: "session_exited",
+				detail: '{"code":null,"signal":"SIGKILL"}',
+			}),
+			at(4, "m1", {
+				type: "lifecycle",
+				state: "turn_failed",
+				detail: "runtime_replaced",
+			}),
+			at(5, "m1-queued", { type: "queued_input", state: "dispatched" }),
+			at(6, "m1-queued", { type: "lifecycle", state: "turn_started", detail: null }),
+			at(7, "m1-queued", { type: "message", role: "user", markdown: question }),
+			at(8, null, { type: "message", role: "assistant", markdown: "Paris." }),
+			at(9, "m1-queued", { type: "lifecycle", state: "turn_completed", detail: null }),
+		];
+		value.finalCursor = { epoch: "timeline-1", sequence: 9 };
+		const view = render(
+			<TranscriptContents page={value} loadingOlder={false} onLoadOlder={async () => {}} />,
+		);
+
+		expect(view.getAllByText(question)).toHaveLength(1);
+		const line = view.getByText(t("agents.chat.messageQueuedAgain"));
+		expect(line.closest(".text-destructive")).toBeNull();
+		expect(view.container.querySelector(".text-destructive")).toBeNull();
+		expect(view.queryByText(t("agents.chat.turnFailure.runtimeReplaced"))).toBeNull();
+		expect(view.queryByText(t("agents.chat.lifecycle.turn_interrupted"))).toBeNull();
+	});
+
 	it("keeps a running turn's rows together when its start is above the page", () => {
 		const source = page();
 		const row = (
