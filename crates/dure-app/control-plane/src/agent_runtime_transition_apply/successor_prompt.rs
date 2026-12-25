@@ -229,13 +229,13 @@ pub(super) async fn tell_committed_target(
     }
 }
 
-/// How long a restore's own request waits for the Host's answer to its
-/// notice. A restore is published while the provider starts, and the clients
-/// that restore a session wait less for that request (`dure resume --all`, a
-/// pane's recovery) than the Host otherwise waits for a start. Within this
-/// wait the Host writes the notice, keeps it for the provider's start, or
-/// refuses it, which leaves it in the inbox.
-const RESTORE_NOTICE_WAIT: Duration = Duration::from_secs(3);
+/// How long a restore's notice waits for the provider's start before the
+/// Host keeps it. A restore is published while the provider starts, and the
+/// clients that restore a session wait less for that request (`dure resume
+/// --all`, a pane's recovery) than the Host otherwise waits for a start. By
+/// the end of this wait the Host has written the notice, keeps it for the
+/// start, or refuses it, which leaves it in the inbox.
+const RESTORE_NOTICE_START_WAIT: Duration = Duration::from_secs(2);
 
 /// Tells a Claude terminal session Dure brought back after its last one had
 /// ended what its own records say it may have missed (#2954): from when on
@@ -298,7 +298,7 @@ pub(crate) async fn tell_restored_session(
         &authority.binding.runtime_kind_id,
         &session,
         &operation_id,
-        Some(RESTORE_NOTICE_WAIT),
+        Some(RESTORE_NOTICE_START_WAIT),
     )
     .await;
 }
@@ -438,15 +438,16 @@ async fn recovery_continues(state: &ServiceState, intent: &AgentRuntimeTransitio
 /// Sends `notice` to `session` as its first prompt, or leaves it in the
 /// session's inbox. The provider runs either way, so a notice that could not
 /// be sent never undoes the change. On failure return whether the Host
-/// may have written it. `answer_within` is how long the sender waits for the
-/// Host's answer, when that is less than the deliverer's own time.
+/// may have written it. `start_wait` is how long the notice waits for a
+/// provider that is still starting before the Host keeps it, when that is
+/// less than the Host allows.
 async fn send_successor_prompt(
     state: &ServiceState,
     notice: SuccessorNotice,
     runtime_kind_id: &RuntimeKindIdV1,
     session: &WorkflowSessionGenerationV1,
     operation_id: &OperationIdV1,
-    answer_within: Option<Duration>,
+    start_wait: Option<Duration>,
 ) -> Option<bool> {
     let delivery = WorkflowPromptDeliveryRequestV1 {
         runtime_kind_id: runtime_kind_id.clone(),
@@ -454,7 +455,7 @@ async fn send_successor_prompt(
         session: session.clone(),
         intent: WorkflowPromptDeliveryIntentV1::FreshAgent,
         handoff: notice.text.clone(),
-        answer_within,
+        start_wait,
     };
     let host = match state.workflow_prompt_deliverer.deliver(delivery).await {
         Ok(_) => return None,

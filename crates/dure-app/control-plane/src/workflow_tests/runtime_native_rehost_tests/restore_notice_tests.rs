@@ -1,7 +1,8 @@
 //! The publication of a rehost or of a pane's Resume tells a Claude terminal
 //! session Dure brought back after its last one had ended what its records
 //! say it may have missed (#2954). A session stopped for its replacement is
-//! not told, nor one whose records name no cron job and no wakeup.
+//! not told, nor one a Resume replaces with no stop on record, nor one whose
+//! records name no cron job and no wakeup.
 use super::*;
 
 const CONVERSATION: &str = "019f0000-0000-7000-8000-000000002954";
@@ -78,7 +79,9 @@ async fn claude_agent(
         root.path().join("codex-fixture").to_str().unwrap(),
         false,
     ));
-    let started = u64::try_from(now_ms().unwrap()).unwrap();
+    // The session starts after its account was registered: a Resume reads
+    // the account's login as of that start.
+    let started = u64::try_from(now_ms().unwrap()).unwrap() + 60_000;
     let project = root
         .path()
         .join("accounts")
@@ -265,14 +268,14 @@ async fn end_session(state: &ServiceState, agent_id: &AgentIdV1) {
 }
 
 /// Publishes a pane's Resume of the conversation in a new session, after
-/// the Agent's session had `ended` or over one that still runs, and returns
-/// what the new session was sent.
+/// the Agent's session was `stopped` or over one with no stop on record,
+/// and returns what the new session was sent.
 async fn publish_resume(
-    ended: bool,
+    stopped: bool,
     deliveries: Vec<DeliveryOutcome>,
 ) -> Vec<WorkflowPromptDeliveryRequestV1> {
     let (_root, state, deliverer, agent_id, started) = claude_agent(true, deliveries).await;
-    if ended {
+    if stopped {
         end_session(&state, &agent_id).await;
     }
     write_ready_hmux_session_with_created_ms(&state, &target(), CONVERSATION, Some(started));
@@ -316,11 +319,8 @@ async fn a_session_restored_after_it_ended_is_told_once_what_it_may_have_missed(
         told[0].intent,
         dure_app::WorkflowPromptDeliveryIntentV1::FreshAgent
     );
-    // The restore's own request waits for the Host's answer only briefly.
-    assert_eq!(
-        told[0].answer_within,
-        Some(std::time::Duration::from_secs(3))
-    );
+    // The restore's own request waits for the provider's start only briefly.
+    assert_eq!(told[0].start_wait, Some(std::time::Duration::from_secs(2)));
     let handoff = &told[0].handoff;
     let at = |before_ms: u64| iso(started - before_ms, chrono::SecondsFormat::Secs);
     let opening = format!(
@@ -358,7 +358,7 @@ async fn a_restored_session_whose_records_name_no_job_and_no_wakeup_gets_no_prom
 }
 
 #[tokio::test]
-async fn a_session_a_pane_resumes_after_it_ended_is_told_what_it_may_have_missed() {
+async fn a_session_a_pane_resumes_after_its_stop_is_told_what_it_may_have_missed() {
     let told = publish_resume(true, vec![DeliveryOutcome::Succeed]).await;
     assert_eq!(told.len(), 1);
     assert_eq!(told[0].session.session_id, TARGET_SESSION);
@@ -373,7 +373,7 @@ async fn a_session_a_pane_resumes_after_it_ended_is_told_what_it_may_have_missed
 }
 
 #[tokio::test]
-async fn a_running_session_a_resume_replaces_is_not_told_as_restored() {
+async fn a_resume_over_a_session_with_no_stop_on_record_tells_nobody() {
     // No outcome is queued: a prompt would fail the publication's test.
     assert!(publish_resume(false, Vec::new()).await.is_empty());
 }

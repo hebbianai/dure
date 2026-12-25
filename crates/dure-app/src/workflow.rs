@@ -1091,11 +1091,11 @@ pub struct WorkflowPromptDeliveryRequestV1 {
     pub session: WorkflowSessionGenerationV1,
     pub intent: WorkflowPromptDeliveryIntentV1,
     pub handoff: String,
-    /// How long the sender waits for the answer; `None` is the deliverer's
-    /// own time. A provider that is still starting is waited for within it,
-    /// and a first prompt that could not be written by then stays with the
-    /// Host, which writes it once the provider can take it.
-    pub answer_within: Option<Duration>,
+    /// How long a first prompt waits for a provider that is still starting
+    /// before the Host keeps it, to write it once the provider can take it.
+    /// `None` is as long as the Host allows. A prompt the Host cannot keep
+    /// waits as long as it does without this.
+    pub start_wait: Option<Duration>,
 }
 
 impl WorkflowPromptDeliveryRequestV1 {

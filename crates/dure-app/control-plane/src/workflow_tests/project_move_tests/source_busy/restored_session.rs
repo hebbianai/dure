@@ -61,11 +61,8 @@ async fn a_restored_session_is_told_once_what_its_records_say_it_may_have_missed
         told[0].intent,
         dure_app::WorkflowPromptDeliveryIntentV1::FreshAgent
     );
-    // The restore's own request waits for the Host's answer only briefly.
-    assert_eq!(
-        told[0].answer_within,
-        Some(std::time::Duration::from_secs(3))
-    );
+    // The restore's own request waits for the provider's start only briefly.
+    assert_eq!(told[0].start_wait, Some(std::time::Duration::from_secs(2)));
     let handoff = &told[0].handoff;
     assert!(
         handoff.starts_with(

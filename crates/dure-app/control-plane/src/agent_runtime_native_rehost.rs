@@ -880,8 +880,9 @@ pub(crate) async fn apply_resume(
         committed_at_ms,
     };
     let receipt = publish(state, &commit).await?;
-    // A Resume of a running session replaces it on request; only one whose
-    // session had ended comes back after a time without one.
+    // A session whose stop is on record had ended before this Resume. One
+    // with no recorded stop reads as running, also when it ended by itself:
+    // the backend's records can't tell those two apart, so neither is told.
     if source_stopped {
         tell_restored(state, &commit, target_inspection.created_unix_ms()).await;
     }
