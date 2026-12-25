@@ -707,11 +707,17 @@ mod tests {
             stop_outcome(Failed, Some(OperationReceiptReason::HostExiting)).unwrap(),
             ManagedStopOutcome::AlreadyExited
         );
-        assert!(
-            stop_outcome(Refused, Some(OperationReceiptReason::AgentRuntimeChanged))
-                .unwrap_err()
-                .is_definitive_managed_stop_refusal()
-        );
+        for (said, reason) in [
+            (
+                Some(OperationReceiptReason::AgentRuntimeChanged),
+                ManagedStopRefusalReason::RuntimeChanged,
+            ),
+            (None, ManagedStopRefusalReason::HostRefused),
+        ] {
+            let refused = stop_outcome(Refused, said).unwrap_err();
+            assert!(refused.is_definitive_managed_stop_refusal());
+            assert_eq!(refused.managed_stop_refusal_reason(), Some(reason));
+        }
         assert!(stop_outcome(Failed, None).is_err());
     }
 
@@ -787,7 +793,7 @@ mod tests {
             .stop(exact_request())
             .unwrap_err();
 
-        assert!(error.is_definitive_managed_stop_refusal());
+        assert!(error.is_definitive_managed_stop_refusal(), "{error}");
         assert_eq!(error.managed_stop_refusal_reason(), None);
     }
 

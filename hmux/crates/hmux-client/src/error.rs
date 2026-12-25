@@ -1,6 +1,6 @@
 use hmux_host::local_discovery::{DiscoveryError, StaleDiscoveryReason};
 use hmux_runtime_contract::ManagedStopRefusalReason;
-use hmux_session_protocol::{FenceMismatch, FrameCodecError, OperationReceiptReason};
+use hmux_session_protocol::{FenceMismatch, FrameCodecError};
 use serde::Serialize;
 use std::fmt;
 use std::io;
