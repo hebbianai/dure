@@ -552,7 +552,8 @@ pub(crate) async fn settle(
         expected_last_sequence: receipt.last_sequence,
         prompt: start.prompt,
     };
-    // The person's answer starts it, whoever planned it.
+    // The person's answer starts it, whoever planned it. The start repeats the
+    // launch that waited, so `dure runs show` has no line for it (#3249).
     let cause = dure_app::AgentStartCauseV1::Request;
     crate::apply_agent_spawn_in(state, authority, apply, UntrustedFolder::Ask, cause).await
 }

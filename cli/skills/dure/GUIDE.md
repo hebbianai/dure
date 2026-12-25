@@ -720,8 +720,9 @@ request from the app, a phone or the CLI, account recovery, a message that
 waited for it, a schedule, or Dure itself, after an update or because the process
 had stopped (`runtime.projectionContext.lastStart` in `--json`). An agent that
 last started before its backend kept this has no such line, nor does one whose
-start can't be told for sure, such as a terminal that was restarted or a start
-that was tried again. A deadline starts nothing.
+start can't be told for sure: a terminal restarted through its host
+(`dure hmux rehost`), a Chat started again with Resume, or a start that was tried
+again or waited for an answer about its folder. A deadline starts nothing.
 
 ```sh
 dure runs show worker --json
