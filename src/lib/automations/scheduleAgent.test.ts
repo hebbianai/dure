@@ -36,14 +36,16 @@ describe("the agent a schedule sends its prompt to (#3508)", () => {
 	it("can be resumed after its end while it has what Resume needs", () => {
 		expect(scheduleAgentState(chat, "exited", projects)).toBe("resumable");
 		// Its project is gone, so nothing resumes it.
-		expect(scheduleAgentState(chat, "exited", [])).toBe("gone");
+		expect(scheduleAgentState(chat, "exited", [])).toBe("ended");
 		// A terminal agent with no conversation to go back to.
 		expect(scheduleAgentState(agentFixture(), "exited", projects)).toBe(
-			"gone",
+			"ended",
 		);
 	});
 
-	it("is gone where this app has no such agent", () => {
-		expect(scheduleAgentState(undefined, undefined, projects)).toBe("gone");
+	it("is not known to have ended where this app doesn't list it", () => {
+		expect(scheduleAgentState(undefined, undefined, projects)).toBe(
+			"unlisted",
+		);
 	});
 });

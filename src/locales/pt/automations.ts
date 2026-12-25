@@ -268,6 +268,6 @@ export const automations: Record<string, string> = {
 		"Retome {name} e depois retome este agendamento.",
 	"automations.agentPrompt.replace":
 		"Peça a um agente para remover este agendamento ou criar um para outro agente.",
-	"automations.agentPrompt.staysPaused":
-		"O agendamento continua em pausa: o agente foi encerrado ou removido.",
+	"automations.agentPrompt.notChanged":
+		"Nada mudou: o agente deste agendamento foi encerrado ou removido.",
 };

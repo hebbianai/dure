@@ -12,7 +12,7 @@ import { FOLDER_TRUST_DECLINED, readFolderQuestions } from "@/lib/ipc/dureFolder
 import type { ScheduleClient, ScheduleSnapshot } from "@/lib/ipc/dureSchedule";
 
 /** What turned a schedule off. */
-type TurnedOff = "not_trusted" | "agent_gone";
+export type TurnedOff = "not_trusted" | "agent_gone";
 
 export type ScheduleNote =
 	| { readonly kind: "waits"; readonly folder: string }

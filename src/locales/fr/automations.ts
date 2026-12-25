@@ -268,6 +268,6 @@ export const automations: Record<string, string> = {
 		"Reprenez {name}, puis reprenez cette planification.",
 	"automations.agentPrompt.replace":
 		"Demandez à un agent de supprimer cette planification ou d’en créer une pour un autre agent.",
-	"automations.agentPrompt.staysPaused":
-		"La planification reste en pause : son agent a été arrêté ou supprimé.",
+	"automations.agentPrompt.notChanged":
+		"Rien n’a changé : l’agent de cette planification a été arrêté ou supprimé.",
 };

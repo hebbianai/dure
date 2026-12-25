@@ -268,6 +268,6 @@ export const automations: Record<string, string> = {
 		"Reanuda {name} y luego reanuda esta programación.",
 	"automations.agentPrompt.replace":
 		"Pide a un agente que elimine esta programación o que cree una para otro agente.",
-	"automations.agentPrompt.staysPaused":
-		"La programación sigue en pausa: su agente se finalizó o se eliminó.",
+	"automations.agentPrompt.notChanged":
+		"No cambió nada: el agente de esta programación se finalizó o se eliminó.",
 };

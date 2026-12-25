@@ -54,8 +54,8 @@ export const automations: Record<string, string> = {
 	"automations.workspace": "工作区",
 	"automations.saveFirst": "请先保存配置再运行。",
 	"automations.name": "名称",
-	"automations.pause": "暂停计划",
-	"automations.resume": "恢复计划",
+	"automations.pause": "暂停定时任务",
+	"automations.resume": "恢复定时任务",
 	"automations.testRun": "运行",
 	"automations.reportReceived": "已收到报告",
 	"automations.awaitingDecision": "等待决策",
@@ -234,5 +234,6 @@ export const automations: Record<string, string> = {
 	"automations.agentPrompt.prompt": "任务指令",
 	"automations.agentPrompt.resumeAgent": "先恢复 {name}，再恢复此定时任务。",
 	"automations.agentPrompt.replace": "请让智能体删除此定时任务，或为另一个智能体创建一个。",
-	"automations.agentPrompt.staysPaused": "定时任务保持暂停：其智能体已结束或被移除。",
+	"automations.agentPrompt.notChanged":
+		"未作更改：此定时任务的智能体已结束或被移除。",
 };

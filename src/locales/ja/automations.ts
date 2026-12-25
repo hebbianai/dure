@@ -250,5 +250,6 @@ export const automations: Record<string, string> = {
 	"automations.agentPrompt.resumeAgent": "{name} を再開してから、このスケジュールを再開してください。",
 	"automations.agentPrompt.replace":
 		"このスケジュールの削除、または別のエージェント向けのスケジュールの作成をエージェントに依頼してください。",
-	"automations.agentPrompt.staysPaused": "スケジュールは一時停止のままです: エージェントが終了または削除されました。",
+	"automations.agentPrompt.notChanged":
+		"変更されませんでした: このスケジュールのエージェントが終了または削除されました。",
 };

@@ -315,9 +315,9 @@ export function foldSkippedRuns(runs: readonly ScheduleOccurrence[]): ScheduleOc
 /** What a refused change says in words. */
 const REFUSALS: ReadonlyMap<string, string> = new Map([
 	["schedule_revision_conflict", "automations.conflict"],
-	// Turning it on again while its agent can't take a prompt.
-	[AGENT_ENDED, "automations.agentPrompt.staysPaused"],
-	[AGENT_NOT_FOUND, "automations.agentPrompt.staysPaused"],
+	// Saved as on, by a resume or an edit, while its agent can't take a prompt.
+	[AGENT_ENDED, "automations.agentPrompt.notChanged"],
+	[AGENT_NOT_FOUND, "automations.agentPrompt.notChanged"],
 ]);
 
 export function scheduleErrorMessage(error: unknown): string {

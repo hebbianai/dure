@@ -62,16 +62,16 @@ const providerDefault: AutomationSchedule = {
 function fixture({
 	loseFirstPut = false,
 	refusePut,
-	run,
+	runs = [],
 }: {
 	loseFirstPut?: boolean;
 	/** The code the backend refuses every save with. */
 	refusePut?: string;
-	/** A run the schedule already has. */
-	run?: Record<string, unknown>;
+	/** The runs the schedule already has, newest first. */
+	runs?: Record<string, unknown>[];
 } = {}) {
 	let lost = false;
-	let occurrence = run;
+	let occurrences = runs;
 	const invokeCommand = vi.fn(
 		async (_command: string, args: Record<string, unknown>) => {
 			const body = args.body as Record<string, unknown>;
@@ -107,7 +107,7 @@ function fixture({
 					break;
 				}
 				case "schedule.run_once": {
-					occurrence = {
+					const occurrence = {
 						schemaVersion: 2,
 						scheduleId: body.scheduleId,
 						scheduleRevision: body.expectedRevision,
@@ -126,13 +126,17 @@ function fixture({
 							completed: true,
 						},
 					};
+					occurrences = [occurrence, ...occurrences];
 					result = { occurrence };
 					break;
 				}
 				case "schedule.occurrences":
-					result = { occurrences: occurrence ? [occurrence] : [] };
+					result = { occurrences };
 					break;
-				case "schedule.inspect":
+				case "schedule.inspect": {
+					const occurrence = occurrences.find(
+						(each) => each.idempotencyKey === body.idempotencyKey,
+					);
 					result = {
 						occurrence,
 						// A prompt for an agent that exists keeps no report.
@@ -142,6 +146,7 @@ function fixture({
 								: null,
 					};
 					break;
+				}
 				default:
 					throw new Error(`Unexpected operation: ${args.operation}`);
 			}
@@ -301,8 +306,8 @@ describe("AutomationEditor", () => {
 			createdAtMs: 50,
 			updatedAtMs: 51,
 		});
-		const open = (run: Record<string, unknown>) => {
-			const { client, invokeCommand } = fixture({ run });
+		const open = (...runs: Record<string, unknown>[]) => {
+			const { client, invokeCommand } = fixture({ runs });
 			const onSaved = vi.fn();
 			render(
 				<AutomationEditor
@@ -337,7 +342,7 @@ describe("AutomationEditor", () => {
 			}),
 		);
 
-		it("says to resume the agent first, and offers Resume schedule once it runs", async () => {
+		it("says to resume the agent first, and offers Run and Resume schedule once it runs", async () => {
 			useStore.setState({
 				agents: [
 					agentFixture({
@@ -362,13 +367,23 @@ describe("AutomationEditor", () => {
 				],
 				agentActivity: { "agent-1": "exited" },
 			});
-			const { invokeCommand, onSaved } = open(notSent("schedule_agent_ended"));
+			const { invokeCommand, onSaved } = open(
+				// A later prompt, merged into the one that still waited.
+				{
+					...notSent("schedule_prompt_merged"),
+					idempotencyKey: "due-2",
+					createdAtMs: 60,
+					updatedAtMs: 61,
+				},
+				notSent("schedule_agent_ended"),
+			);
 			offersNothing(
 				t("automations.pausedAgentGone", { name: "Release lead" }),
 			);
 			fireEvent.click(
 				screen.getByRole("radio", { name: t("automations.runs") }),
 			);
+			// Runs opens on the run that turned the schedule off, not the newest.
 			const step = t("automations.agentPrompt.resumeAgent", {
 				name: "Release lead",
 			});
@@ -378,6 +393,9 @@ describe("AutomationEditor", () => {
 				useStore.setState({ agentActivity: { "agent-1": "working" } }),
 			);
 			expect(screen.queryByText(step)).toBeNull();
+			expect(
+				screen.getByRole("button", { name: t("automations.testRun") }),
+			).toHaveProperty("disabled", false);
 			fireEvent.click(
 				screen.getByRole("button", { name: t("automations.resume") }),
 			);
@@ -410,7 +428,7 @@ describe("AutomationEditor", () => {
 				screen.getByRole("button", { name: t("automations.resume") }),
 			);
 			expect(
-				await screen.findByText(t("automations.agentPrompt.staysPaused")),
+				await screen.findByText(t("automations.agentPrompt.notChanged")),
 			).toBeTruthy();
 			// A refusal is an answer: nothing is left to send again.
 			expect(
@@ -423,10 +441,32 @@ describe("AutomationEditor", () => {
 			);
 		});
 
-		it("says to replace the schedule where this app has no such agent", async () => {
+		it("says to replace the schedule where the agent ended with nothing to resume", async () => {
+			// A terminal agent with no conversation to go back to.
+			useStore.setState({
+				agents: [agentFixture({ id: "agent-1", displayName: "Release lead" })],
+				agentActivity: { "agent-1": "exited" },
+			});
+			open(notSent("schedule_agent_ended"));
+			offersNothing(
+				t("automations.pausedAgentGone", { name: "Release lead" }),
+			);
+			fireEvent.click(
+				screen.getByRole("radio", { name: t("automations.runs") }),
+			);
+			expect(
+				await screen.findByText(t("automations.agentPrompt.replace")),
+			).toBeTruthy();
+		});
+
+		it("keeps Run and Resume schedule offered for an agent this app doesn't list, which may still run", async () => {
 			useStore.setState({ agents: [] });
 			open(notSent("schedule_agent_not_found"));
-			offersNothing(t("automations.pausedAgentGone", { name: "agent-1" }));
+			for (const name of [t("automations.testRun"), t("automations.resume")])
+				expect(screen.getByRole("button", { name })).toHaveProperty(
+					"disabled",
+					false,
+				);
 			fireEvent.click(
 				screen.getByRole("radio", { name: t("automations.runs") }),
 			);

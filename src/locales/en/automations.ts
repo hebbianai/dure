@@ -262,6 +262,6 @@ export const automationsEnglishTranslations: Record<string, string> = {
 		"Resume {name}, then resume this schedule.",
 	"automations.agentPrompt.replace":
 		"Ask an agent to remove this schedule, or to make one for another agent.",
-	"automations.agentPrompt.staysPaused":
-		"The schedule stays paused: its agent was ended or removed.",
+	"automations.agentPrompt.notChanged":
+		"Nothing changed: this schedule's agent was ended or removed.",
 };

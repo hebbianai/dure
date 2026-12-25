@@ -21,17 +21,19 @@ export function scheduleAgent(
 	return found.kind === "match" ? found.agent : undefined;
 }
 
-/** How that agent stands for a schedule its end turned off: it runs, the
- * person can resume it here, or this app has nothing of it to resume. Only an
- * end this app saw is one: an agent whose state it does not know may run. */
-export type ScheduleAgentState = "runs" | "resumable" | "gone";
+/** How that agent stands in this app for a schedule its end turned off: it
+ * runs, the person can resume it here, it ended with nothing here to resume,
+ * or this app doesn't list it. Only an end this app saw is one: an agent
+ * whose state it does not know may run, and so may one it doesn't list
+ * (`unlistedAgentListing.ts`), of which only its backend says. */
+export type ScheduleAgentState = "runs" | "resumable" | "ended" | "unlisted";
 
 export function scheduleAgentState(
 	agent: Agent | undefined,
 	activity: AgentActivity | undefined,
 	projects: readonly Pick<Project, "id">[],
 ): ScheduleAgentState {
-	if (!agent) return "gone";
+	if (!agent) return "unlisted";
 	if (activity !== "exited") return "runs";
-	return canResumeEndedAgent(agent, projects) ? "resumable" : "gone";
+	return canResumeEndedAgent(agent, projects) ? "resumable" : "ended";
 }

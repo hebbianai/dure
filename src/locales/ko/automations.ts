@@ -249,6 +249,6 @@ export const automations: Record<string, string> = {
 	"automations.agentPrompt.resumeAgent": "{name} 에이전트를 재개한 다음 이 예약을 재개하세요.",
 	"automations.agentPrompt.replace":
 		"에이전트에게 이 예약을 삭제하거나 다른 에이전트용 예약을 만들어 달라고 요청하세요.",
-	"automations.agentPrompt.staysPaused":
-		"예약이 일시정지 상태로 유지됩니다. 에이전트가 종료되었거나 삭제되었습니다.",
+	"automations.agentPrompt.notChanged":
+		"변경되지 않았습니다. 이 예약의 에이전트가 종료되었거나 삭제되었습니다.",
 };

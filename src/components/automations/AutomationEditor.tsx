@@ -42,10 +42,11 @@ import type {
 } from "@/lib/ipc/dureSchedule";
 
 /** What the person does about a schedule its agent's end turned off, by how
- * that agent stands in this window. */
+ * that agent stands in this app. One that runs again needs no step. */
 const AGENT_GONE_STEP = {
 	resumable: "automations.agentPrompt.resumeAgent",
-	gone: "automations.agentPrompt.replace",
+	ended: "automations.agentPrompt.replace",
+	unlisted: "automations.agentPrompt.replace",
 } as const;
 
 export function AutomationEditor({
@@ -84,15 +85,19 @@ export function AutomationEditor({
 		authority.profileId,
 	);
 	// The note is of the schedule as the list read it.
-	const current = saved.revision === schedule.revision ? note : undefined;
-	// A schedule its agent's end turned off sends nothing until that agent
-	// runs again, so nothing here offers to run or resume it before that.
+	const standing = saved.revision === schedule.revision ? note : undefined;
+	// How its agent stands while the schedule is off for that agent's end.
 	const gone =
-		current?.kind === "agent_gone" && agent.state !== "runs"
+		standing?.kind === "agent_gone" && agent.state !== "runs"
 			? agent.state
 			: undefined;
+	// An agent this app saw end takes no prompt until it runs again, so Run
+	// and Resume schedule wait for that. One this app doesn't list may run on
+	// its backend: those stay offered, and a refusal says why.
 	const goneReason =
-		gone && t("automations.pausedAgentGone", { name: agent.name ?? "" });
+		gone && gone !== "unlisted"
+			? t("automations.pausedAgentGone", { name: agent.name ?? "" })
+			: undefined;
 	const dirty = JSON.stringify(draft) !== JSON.stringify(scheduleDraft(saved));
 	const locked = action.busy || action.retryable;
 	const valid = isScheduleDraftValid(draft);
@@ -197,7 +202,7 @@ export function AutomationEditor({
 						<ScheduleStatus
 							schedule={saved}
 							profileId={authority.profileId}
-							note={current}
+							note={standing}
 						/>
 					</span>
 				</div>
@@ -249,6 +254,9 @@ export function AutomationEditor({
 							agentGoneStep={
 								gone && t(AGENT_GONE_STEP[gone], { name: agent.name ?? "" })
 							}
+							turnedOff={
+								standing?.kind === "waits" ? undefined : standing?.kind
+							}
 						/>
 					)}
 				</div>
@@ -293,7 +301,7 @@ export function AutomationEditor({
 							<Button
 								size="sm"
 								variant="outline"
-								disabled={locked || dirty || gone !== undefined}
+								disabled={locked || dirty || goneReason !== undefined}
 								title={goneReason}
 								onClick={() =>
 									persist({ ...scheduleDraft(saved), enabled: !saved.enabled })
@@ -307,7 +315,7 @@ export function AutomationEditor({
 									<Button
 										size="sm"
 										variant="outline"
-										disabled={dirty || locked || gone !== undefined}
+										disabled={dirty || locked || goneReason !== undefined}
 										title={goneReason ?? t("automations.saveFirst")}
 										onClick={run}
 									>

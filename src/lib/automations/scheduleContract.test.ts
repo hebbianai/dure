@@ -472,7 +472,7 @@ describe("a schedule that sends its prompt to an agent that exists (#3508)", () 
 			new DureBackendRequestError(code, code, { kind: "contract" });
 		for (const code of ["schedule_agent_ended", "schedule_agent_not_found"])
 			expect(scheduleErrorMessage(refused(code))).toBe(
-				t("automations.agentPrompt.staysPaused"),
+				t("automations.agentPrompt.notChanged"),
 			);
 		expect(scheduleErrorMessage(refused("schedule_revision_conflict"))).toBe(
 			t("automations.conflict"),
