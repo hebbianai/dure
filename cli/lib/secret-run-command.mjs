@@ -19,6 +19,7 @@ import { secretFilter } from "./secret-filter.mjs";
 const OPERATION = "team.personal_secret";
 const CAPABILITY = "team.personal_secret.v1";
 const SEND_FIRST = "agent_secret.send_first.v1";
+const SEND_FIRST_UNTIL = "agent_secret.send_first_until.v1";
 const RELEASE_ONCE = "agent_secret.release_once.v1";
 /** The exit of a run that asked, or waits for the person: run it again. */
 export const ASKED_EXIT = 75;
@@ -36,10 +37,12 @@ environment variable NAME. Only the command gets it.
   Dure's Work screen on this computer, and the run ends at once. Run the
   same command in the same folder again when their answer comes.
 
-  Dure releases the value once. If the command fails or the reply is lost,
-  run it again to ask for a new approval. Older backends allow retries until
-  success. Unused values go after one hour, when the person takes them back,
-  when the agent is removed or when the backend stops.
+  Answers are for one release. When the person sends first, they can
+  choose Once or allow repeated use in any command until a chosen time.
+  Running again can execute the command again. Check its result first.
+  The default time limit is one hour. A take-back, removal of the agent
+  or a backend restart ends it sooner. Older backends allow retries
+  until success.
 
   What the command prints comes back with the value as [NAME]. Only the
   value as it is: encoded, or printed in pieces, it passes.
@@ -68,7 +71,8 @@ const NOT_ASKED = {
 
 /** What the backend refusing the run means, by its reason. */
 const REFUSED = {
-  settled: "Another run has claimed this approval. Run again to ask for a new one.",
+  settled: "This approval is no longer available. Running this again asks the person, so do that only if you still need it.",
+  dure_cli_too_old_update_dure: "This dure command is too old for timed sends. Update Dure on this computer, then run it again.",
   not_the_agent: "Only the agent's own shell or a process still in its tree can run this command. A detached process that left the tree cannot use it.",
   started_before: "Dure couldn't confirm this agent's session. Restart the agent (Resume in Dure, or restart its terminal), then try again.",
   not_an_agent: "This process runs as no agent of this host's Dure backend.",
@@ -136,7 +140,10 @@ export async function runSecretCommand(args, {
   }
   const once = backend.profile.expected.capabilities.includes(RELEASE_ONCE);
   const requiredCapabilities = once ? [CAPABILITY, RELEASE_ONCE] : [CAPABILITY];
-  if (once && backend.profile.expected.capabilities.includes(SEND_FIRST)) requiredCapabilities.push(SEND_FIRST);
+  if (once && backend.profile.expected.capabilities.includes(SEND_FIRST)) {
+    requiredCapabilities.push(SEND_FIRST);
+    if (backend.profile.expected.capabilities.includes(SEND_FIRST_UNTIL)) requiredCapabilities.push(SEND_FIRST_UNTIL);
+  }
   const request = (body) => requestPastAdmission(() => requestOnce(backend.profile, {
     operation: OPERATION, body: { schemaVersion: 1, ...body }, requiredCapabilities,
   }, {
@@ -162,7 +169,10 @@ export async function runSecretCommand(args, {
     } finally {
       value.fill(0);
     }
-    if (once) {
+    const until = answer.card?.untilMs;
+    if (requiredCapabilities.includes(SEND_FIRST_UNTIL) && Number.isSafeInteger(until) && until > 0 && until <= 8.64e15) {
+      stderr(`dure secret run: The person allowed repeated use of ${name} until ${new Date(until).toISOString()}, and it can end sooner.\n`);
+    } else if (once) {
       stderr(`dure secret run: ${name} was released once. Run again to ask for a new approval.\n`);
     } else if (exit === 0) {
       try {

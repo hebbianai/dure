@@ -1,12 +1,14 @@
 import { ArrowUp } from "lucide-react";
-import { type ComponentProps, type KeyboardEvent, type ReactNode, useEffect, useState } from "react";
+import { type ComponentProps, Fragment, type KeyboardEvent, type ReactNode, useCallback, useEffect, useState } from "react";
 import type { ChatColumnLayout } from "@/components/agents/chat/AgentChatVirtualTimeline";
 import { Button } from "@/components/ui/button";
 import { TextShimmer } from "@/components/ui/text-shimmer";
 import { Textarea } from "@/components/ui/textarea";
+import { useWorkspaceRuntimeActive } from "@/components/workspace/WorkspaceRuntimeContext";
 import { t } from "@/lib/i18n";
 import { noteUserInput } from "@/lib/scheduling/interactionSignals";
 import { CHAT_GLASS_SURFACE } from "@/lib/ui/chatGlassSurface";
+import { claimComposerPlace } from "@/lib/ui/composerClearance";
 import { composingKey } from "@/lib/ui/imeComposition";
 import { FLOATING_DARK_EDGE_CLASS, OPAQUE_SURFACE_CLASS } from "@/lib/ui/menuSurface";
 import { cn } from "@/lib/utils";
@@ -26,20 +28,39 @@ type ChatComposerInputProps = Omit<
 	onKeyDown?(event: KeyboardEvent<HTMLTextAreaElement>): void;
 };
 
-/** The floating glass composer every agent chat shares: notices above the
- * box, optional rows inside it (queue, attachments), a single-line
- * auto-growing input and a control row with the primary action on the
- * right. Enter submits; Shift+Enter and IME composition insert a newline.
- * Callers own the draft, the submission and what each control does. */
-/** Where the composer sits in the chat, and its glass box: what takes the
- * composer's place wears them too. */
-export const CHAT_COMPOSER_INSET = "px-2 pt-0.5 pb-2 @2xl/chat:px-3 @2xl/chat:pb-3";
+/** What no notice of the app covers while its Space is on screen: the
+ * composer, and the bars with controls that sit right above it. A Space
+ * behind another keeps its size, but nobody sees it. */
+export function KeptClear({ className, children }: { className?: string; children: ReactNode }) {
+	const onScreen = useWorkspaceRuntimeActive();
+	const ref = useCallback(
+		(element: HTMLElement | null) => (element && onScreen ? claimComposerPlace(element) : undefined),
+		[onScreen],
+	);
+	return (
+		<div ref={ref} className={className}>
+			{children}
+		</div>
+	);
+}
+
+/** Where the composer sits in the chat: what takes its place sits here too. */
+export function ChatComposerPlace({ children }: { children: ReactNode }) {
+	return <KeptClear className="px-2 pt-0.5 pb-2 @2xl/chat:px-3 @2xl/chat:pb-3">{children}</KeptClear>;
+}
+
+/** The composer's glass box, worn too by what takes its place. */
 export const CHAT_COMPOSER_BOX = `flex flex-col gap-0.5 rounded-xl px-2 py-1.5 backdrop-blur-xl @2xl/chat:rounded-2xl @2xl/chat:px-2.5 ${CHAT_GLASS_SURFACE}`;
 /** The same box on its own over any app (the quick message box, #3098):
  * nothing of the app is behind it to show through, so it is the pane's
  * opaque surface, lifted as a menu is, with a lighter edge in dark. */
 const CHAT_COMPOSER_FLOATING_BOX = `flex flex-col gap-0.5 rounded-2xl border border-glass-hairline px-2.5 py-1.5 shadow-menu ${FLOATING_DARK_EDGE_CLASS} ${OPAQUE_SURFACE_CLASS}`;
 
+/** The floating glass composer every agent chat shares: notices above the
+ * box, optional rows inside it (queue, attachments), a single-line
+ * auto-growing input and a control row with the primary action on the
+ * right. Enter submits; Shift+Enter and IME composition insert a newline.
+ * Callers own the draft, the submission and what each control does. */
 export function ChatComposerShell({
 	onSubmit,
 	notices,
@@ -69,8 +90,9 @@ export function ChatComposerShell({
 	floating?: boolean;
 }) {
 	const { value, onValueChange, onKeyDown, ...textarea } = input;
+	const Place = floating ? Fragment : ChatComposerPlace;
 	return (
-		<div className={floating ? undefined : CHAT_COMPOSER_INSET}>
+		<Place>
 			<div className={layout === "centered" ? "mx-auto max-w-3xl" : undefined}>
 				{/* Above the form: a notice may hold a form of its own, such as a
 				    question card's answers. */}
@@ -84,9 +106,7 @@ export function ChatComposerShell({
 					}}
 				>
 					{popover && (
-						<div className="absolute inset-x-0 bottom-full z-20 mb-1.5">
-							{popover}
-						</div>
+						<KeptClear className="absolute inset-x-0 bottom-full z-20 mb-1.5">{popover}</KeptClear>
 					)}
 					<div
 						className={
@@ -141,7 +161,7 @@ export function ChatComposerShell({
 					</div>
 				</form>
 			</div>
-		</div>
+		</Place>
 	);
 }
 

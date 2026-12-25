@@ -1,6 +1,7 @@
 import { Check } from "lucide-react";
 import { type ReactNode, useEffect, useId, useReducer, useState } from "react";
 import { useNowTick } from "@/components/spaces/useNowTick";
+import { SecretLifetime, SecretTime } from "@/components/team/SecretLifetime";
 import { SecretForm } from "@/components/team/SecretForm";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamKeepDecided } from "@/components/team/TeamDecisions";
@@ -9,13 +10,11 @@ import { usePlaceNotice } from "@/components/team/useChannelsSelection";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { InsetPanel } from "@/components/ui/inset-panel";
-import { Segmented } from "@/components/ui/segmented";
 import { Label } from "@/components/ui/label";
 import { WholeWords } from "@/components/ui/whole-words";
 import { t, tAround } from "@/lib/i18n";
 import { answerFitsResponse } from "@/lib/interactions/interactionProjection";
 import {
-	answerTimes,
 	askNoteKey,
 	askOtherwise,
 	askTakesAnswer,
@@ -30,6 +29,7 @@ import {
 import {
 	type ConversationKey,
 	conversationOf,
+	dmPartner,
 	type TeamAnswerGiven,
 	type TeamAnswerValue,
 	type TeamAsk as TeamAskState,
@@ -44,7 +44,7 @@ import {
 } from "@/lib/team/teamModel";
 import { settle } from "@/lib/team/teamNotices";
 import { whenShown } from "@/lib/team/direct/secretEnds";
-import { clockTime, formatMoment, momentLabel } from "@/lib/ui/moment";
+import { clockTime, momentLabel } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 
 type Select = Extract<TeamAskResponse, { kind: "select" }>;
@@ -191,19 +191,6 @@ const SECRET_NOTE = {
 	gone: "team.secret.gone",
 } as const;
 
-function ReleasedAt({ atMs, nowMs }: { atMs: number; nowMs: number }) {
-	const [before, after] = tAround("team.secret.releasedAt", "time");
-	return (
-		<>
-			{before}
-			<time className="tabular-nums" dateTime={new Date(atMs).toISOString()}>
-				{momentLabel(atMs, nowMs)}
-			</time>
-			{after}
-		</>
-	);
-}
-
 /** Where a value can't be given from here: in Work on the computer the
  * agent's backend runs on, named whole as the person calls it where this
  * app knows the name. */
@@ -251,6 +238,11 @@ function useHeldSecret(
 	offered: boolean,
 ) {
 	const [sent, setSent] = useState<SentSecret>();
+	// Uses add no message to the conversation. Refresh a waiting offer
+	// on the shared clock so the open card follows its history too.
+	const waiting = !!sent?.history && sent.held !== "none" && sent.held.state === "held";
+	const tick = useNowTick(waiting);
+	const refresh = waiting ? tick : undefined;
 	const [stale, setStale] = useState(false);
 	const [held, setHeld] = useState<TeamHeldSecret | "none">();
 	const [nowMs, setNowMs] = useState(() => Date.now());
@@ -279,7 +271,7 @@ function useHeldSecret(
 		return () => {
 			current = false;
 		};
-	}, [secrets, conversation, seq, heard, reads, offered]);
+	}, [secrets, conversation, seq, heard, reads, offered, refresh]);
 	const untilMs = held !== undefined && held !== "none" && held.state === "held" ? held.untilMs : undefined;
 	useEffect(() => {
 		if (untilMs === undefined) return;
@@ -297,10 +289,6 @@ function useHeldSecret(
 	return { held, sent, stale, nowMs, readAgain };
 }
 
-function untilTime(ms: number) {
-	return formatMoment("secretUntil", { dateStyle: "medium", timeStyle: "short" }, ms);
-}
-
 /** Keep an admitted form mounted across a refresh while there is still room. */
 function AnswerSecret({ check, conversation, seq, heard, decline, agent, children }: {
 	agent: string;
@@ -312,8 +300,6 @@ function AnswerSecret({ check, conversation, seq, heard, decline, agent, childre
 	children: (ready: boolean, deadline?: number) => ReactNode;
 }) {
 	const [room, setRoom] = useState<TeamOutcome<{ nowMs?: number; received: number }>>();
-	const [choice, choose] = useState<{ local: string; at: number }>();
-	const tick = useNowTick(choice !== undefined);
 	const [tries, retry] = useReducer((n: number) => n + 1, 0);
 	useEffect(() => {
 		if (!check) return;
@@ -322,30 +308,10 @@ function AnswerSecret({ check, conversation, seq, heard, decline, agent, childre
 		return () => { current = false; };
 	}, [check, conversation, seq, heard, tries]);
 	if (!check || room?.taken) {
-		if (!room?.taken || room.nowMs === undefined) return children(choice === undefined);
-		const preview = room.nowMs;
-		const backendTime = (at: number) => preview + Math.max(0, at - room.received);
-		const { min, max, deadline } = answerTimes(backendTime(tick), choice?.local, choice?.at);
-		return <>
-			<p className="m-0 text-muted-foreground">{t("team.secret.restart")}</p>
-			<Segmented
-				variant="pills" size="sm"
-				aria-label={t("team.secret.give")}
-				value={choice === undefined ? "once" : "until"}
-				options={[{ value: "once", label: t("team.secret.once") }, { value: "until", label: t("team.secret.until") }]}
-				onChange={(value) => {
-					const at = backendTime(Date.now());
-					choose(value === "until" ? choice ?? { local: answerTimes(at).initial, at } : undefined);
-				}}
-			/>
-			{choice !== undefined && <>
-				<Input type="datetime-local" aria-label={t("team.secret.until")} min={min} max={max}
-					value={choice.local} onChange={(event) => choose({ local: event.target.value, at: backendTime(Date.now()) })} />
-				<p className="m-0" role="status">{deadline === undefined ? t("team.secret.invalidTime")
-					: t("team.secret.untilFor", { agent, time: untilTime(deadline) })}</p>
-			</>}
-			{children(choice === undefined || deadline !== undefined, deadline)}
-		</>;
+		if (!room?.taken || room.nowMs === undefined) return children(true);
+		return <SecretLifetime clock={{ nowMs: room.nowMs, received: room.received }} agent={agent} scope="answer">
+			{children}
+		</SecretLifetime>;
 	}
 	return <>
 		{room ? <TeamInlineNotice notice={room.notice} /> : t("common.loading")}
@@ -389,7 +355,9 @@ export function SecretCard({
 	const [notice, setNotice] = useState<TeamNotice>();
 	const heard = snapshot.messages.get(conversation);
 	const { held, sent, stale, nowMs, readAgain } = useHeldSecret(secrets, conversation, message.seq, heard, !question);
-	const agent = snapshot.directory.get(message.author)?.name || message.author;
+	const direct = sent?.history && snapshot.conversations.get(organization)?.find((entry) => entry.key === conversation);
+	const agent = question ? snapshot.directory.get(message.author)?.name || message.author
+		: (direct && dmPartner(snapshot, direct.conversation)?.name) || t("team.agent.yours");
 	const here = secrets !== undefined && message.author !== snapshot.viewer;
 	if (!question && !sent) return children;
 	const view = question ? secretCardView(question.ask, question.settled, held, here, nowMs, secrets?.release)
@@ -404,6 +372,7 @@ export function SecretCard({
 			readAgain();
 		});
 	};
+	const label = response?.label ?? sent?.label;
 	const note = view.view in SECRET_NOTE ? SECRET_NOTE[view.view as keyof typeof SECRET_NOTE] : undefined;
 	return (
 		<div className="flex max-w-md flex-col gap-1.5">
@@ -436,7 +405,11 @@ export function SecretCard({
 			)}
 			{view.view === "held" && (
 				<div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-					<p className="m-0 text-muted-foreground">{stale ? t("team.secret.statusUnknown") : t(sent ? "team.secret.waitingOnce" : "team.secret.held", { time: held && held !== "none" && held.timed ? untilTime(view.untilMs) : clockTime(view.untilMs) })}</p>
+					<p className="m-0 text-muted-foreground">{stale ? t("team.secret.statusUnknown") : <SecretTime
+						words={sent?.history ? "team.secret.waitingUntil" : sent ? "team.secret.waitingOnce" : "team.secret.held"}
+						atMs={view.untilMs}
+						text={held && held !== "none" && held.timed ? undefined : clockTime(view.untilMs)}
+					/>}</p>
 					<Button
 						type="button"
 						size="xs"
@@ -450,15 +423,29 @@ export function SecretCard({
 					</Button>
 				</div>
 			)}
-			{view.view === "stopped" && response && (
+			{view.view === "stopped" && label !== undefined && (
 				<p className="m-0 text-muted-foreground" ref={whenShown(() => secrets?.told?.(conversation, message.seq))}>
-					{t("team.secret.stopped", { agent, label: response.label })}
+					{t("team.secret.stopped", { agent, label })}
 				</p>
 			)}
 			{note && (
 				<p className="m-0 text-muted-foreground">
-					{view.view === "released" && view.atMs !== undefined ? <ReleasedAt atMs={view.atMs} nowMs={nowMs} /> : t(note)}
+					{view.view === "released" && view.atMs !== undefined ? <SecretTime words="team.secret.releasedAt" atMs={view.atMs} text={momentLabel(view.atMs, nowMs)} /> : t(note)}
 				</p>
+			)}
+			{sent?.history && sent.history.uses.length > 0 && (
+				<ol className="m-0 flex max-h-56 flex-col gap-2 overflow-y-auto p-0">
+					{sent.history.uses.map(({ atMs, command }, index) => (
+						<li key={index}>
+							<SecretTime atMs={atMs} />
+							<WithCode words="team.secret.askedBy" slot="command" code={command} />
+						</li>
+					))}
+				</ol>
+			)}
+			{sent?.history && sent.history.earlier > 0 && (
+				<p className="m-0 text-muted-foreground">{sent.history.earlier === 1
+					? t("team.secret.earlierUses.one") : t("team.secret.earlierUses", { count: sent.history.earlier })}</p>
 			)}
 			{/* Why it can't be given here comes first, then what can be done. */}
 			{view.view === "elsewhere" && <GiveItOn computer={computer} />}

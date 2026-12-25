@@ -1,17 +1,16 @@
 import { parseArgs } from "node:util";
 import { listedAgentBackend } from "./backend-query-context.mjs";
 import { runBoundedCommand } from "./bounded-command.mjs";
-import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { locateAgent } from "./agent-current-session.mjs";
-import { CAPABILITY_MISSING } from "./backend-request-failure.mjs";
+import { currentAgentSessionSuccessor, successorNote } from "./agent-current-session.mjs";
+import { unlistedTerminal } from "./agent-terminal.mjs";
 import { resolveLocalManagedInputBinding } from "./exact-session-input.mjs";
 import { chooseLiveAgent } from "./live-agent-choice.mjs";
-import { ambiguousSelectionText, runtimeStateLabel } from "./run-agent-selection.mjs";
+import { ambiguousSelectionText } from "./run-agent-selection.mjs";
 import { controllableHmuxBinding, managedInputFenceJson } from "./managed-input-binding.mjs";
 import { supportsHmuxCapability } from "./runtime-diagnostics.mjs";
 import { extractKeysDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.mjs";
 import { sessionCensus, wholeSessionPair } from "./session-pair.mjs";
-import { wholeSessionId } from "./short-id.mjs";
+import { hmuxSessionUnavailable } from "./send-target-session.mjs";
 
 /** `hmux command-input` guards each submitting key of a batch, with the keys
  * before it, as one write with --draft-guard-wait-ms. */
@@ -193,30 +192,6 @@ function escapeBeforeChoice(name, keys, index, workspaceId) {
     ` '${command(keys.slice(0, index + 1))}', then '${command(keys.slice(index + 1))}'.`);
 }
 
-/** The local terminal Session `name` means where the app's list has no running
- * Agent of that name: `{ agentId, session }` for the Agent this computer's
- * backend finds by it, wherever an account move or a restart put it, or
- * `{ failure }`. Anything else may be a Session ID, whole or its beginning:
- * `{ session }`, with `notAgent` where the backend couldn't say. A whole
- * generated Session ID asks no backend. */
-async function unlistedSession(name, keys, { registry, requestBackend = performBackendProfileRequest, resolveBackend }) {
-  const asSession = async (notAgent) => {
-    const { error, ...session } = await wholeSessionPair({ sessionId: name, alone: true, registry, list: sessionCensus });
-    return error ? { failure: failure("target_not_unique", error.message) } : { session, notAgent };
-  };
-  if (wholeSessionId(name)) return { session: { sessionId: name } };
-  const backend = await resolveBackend(name);
-  if (!backend?.profile || backend.error) return asSession();
-  const { agent, observation, session, error } = await locateAgent({ selector: name, backend, requestBackend,
-    retry: (agentId) => ["send-keys", agentId, ...keys] }).catch((failed) => ({ error: failed }));
-  if (error?.candidates) return { failure: failure("target_not_unique", ambiguousSelectionText(error)) };
-  if (error?.code === "run_not_found" || CAPABILITY_MISSING.has(error?.code)) return asSession();
-  if (error) return asSession(`Could not ask the backend where ${name} runs (${error.code ?? "request_failed"}).`);
-  if (session) return { agentId: agent.agentId, session };
-  return { failure: failure("unsupported_target",
-    `${agent.name ?? agent.agentId} runs in no terminal on this backend (${runtimeStateLabel(observation)}).`) };
-}
-
 async function sendKeys(args, { loadRegistry, hmuxCommand, channel, resolveBackend = listedAgentBackend, requestBackend }) {
   let guard;
   let parsed;
@@ -247,15 +222,30 @@ async function sendKeys(args, { loadRegistry, hmuxCommand, channel, resolveBacke
     if (process.env.DURE_BACKEND_PROFILE?.trim()) {
       return failure("unsupported_target", "Exact Session keys require the local Hmux runtime; a backend profile is not supported.");
     }
-    const found = workspaceId === undefined ? await unlistedSession(name, keys, { registry, requestBackend, resolveBackend })
-      : { session: { sessionId: name, workspaceId } };
-    if (found.failure) return found.failure;
+    const found = workspaceId === undefined ? await unlistedTerminal(name, { registry, requestBackend, resolveBackend,
+      retry: (id) => ["send-keys", id, ...keys] }) : { session: { sessionId: name, workspaceId } };
+    if (found.failure) return failure(found.failure.code, found.failure.message);
     agentId = found.agentId;
     try {
       binding = await resolveLocalManagedInputBinding({
         ...found.session, hmuxCommand: executable, channel, notAgent: found.notAgent });
     } catch (error) { return failure(error.code ?? "target_unavailable", error.message); }
   }
+  const write = (to) => writeKeys(to, { agentId, name, keys, guard, workspaceId, executable });
+  const report = await write(binding);
+  // The app's list follows an account move or a restart only while the app runs.
+  if (!agent || !hmuxSessionUnavailable(binding.sessionId, report.error)) return report;
+  const moved = await currentAgentSessionSuccessor({ agent, resolveBackend: () => resolveBackend(agent), requestBackend }).catch(() => null);
+  if (!moved?.current) return report;
+  try {
+    binding = await resolveLocalManagedInputBinding({ ...moved.current, hmuxCommand: executable, channel });
+  } catch (error) { return failure(error.code ?? "target_unavailable", error.message); }
+  process.stderr.write(successorNote(agent, moved.current, "Sending the keys to the current Session."));
+  return write(binding);
+}
+
+/** Writes `keys` to the terminal Session of `binding` as one batch. */
+async function writeKeys(binding, { agentId, name, keys, guard, workspaceId, executable }) {
   const fence = managedInputFenceJson(binding);
   if (binding?.source !== "local" || !fence) {
     return failure("unsupported_target", "Named keys require a local managed terminal with a complete generation fence.");

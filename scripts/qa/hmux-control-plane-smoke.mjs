@@ -1,19 +1,31 @@
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, statSync } from "node:fs";
+// Runs the on-demand tests of the control plane's library, those marked
+// `#[ignore]`, on the product Hmux, in a home of their own. Through
+// scripts/run-hmux-tests.mjs:
+//
+//   hmux-control-plane-smoke.mjs <part of a test name>   the tests it matches
+//   hmux-control-plane-smoke.mjs --all                   every one the nightly
+//     can run (lib/on-demand-backend-tests.mjs). Linux only: on a Mac one of
+//     them opens the system's own prompt.
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runWithBuildStorage } from "../run-with-build-storage.mjs";
-import { hmuxTestBinaries } from "../run-hmux-tests.mjs";
+import { hmuxTestBinaries, linuxTestRunnerVariable } from "../run-hmux-tests.mjs";
+import { listedTests, selectOnDemandTests } from "./lib/on-demand-backend-tests.mjs";
 
 const test = process.argv[2];
 if (!test || !process.env.DURE_HMUX_TEST_STATE_ROOT) {
   throw new Error("Select a control-plane smoke through scripts/run-hmux-tests.mjs");
 }
+const all = test === "--all";
+if (all && process.platform !== "linux") throw new Error("--all runs on Linux only");
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const toolchain = spawnSync("rustc", ["-vV"], { encoding: "utf8" });
 if (toolchain.status !== 0) throw new Error("Rust toolchain is unavailable");
-const triple = process.env.CARGO_BUILD_TARGET ?? toolchain.stdout.match(/^host: (.+)$/m)?.[1];
+const host = toolchain.stdout.match(/^host: (.+)$/m)?.[1];
+const triple = process.env.CARGO_BUILD_TARGET ?? host;
 if (!triple) throw new Error("Rust target is unavailable");
 const suppliedCli = process.env.DURE_QA_HMUX_BIN;
 const suppliedRuntime = process.env.DURE_QA_HMUX_RUNTIME;
@@ -26,6 +38,8 @@ if (Boolean(suppliedCli) !== Boolean(suppliedRuntime)) {
 }
 const { hmuxCli, hmuxRuntime } = hmuxTestBinaries(process.env);
 const fixtureHome = mkdtempSync(join(tmpdir(), "dure-control-plane-qa-home-"));
+const discoveryRoot = join(fixtureHome, "discovery");
+mkdirSync(discoveryRoot, { mode: 0o700 });
 
 function run(kind, args, environment = process.env) {
   const status = runWithBuildStorage([kind, "--", ...args], {
@@ -39,18 +53,52 @@ if (!suppliedCli) {
   run("qa", ["sh", "scripts/build-hmux-product-runtime.sh", triple, "--", "cargo", "build", "--locked",
     "--manifest-path", "hmux/Cargo.toml", "--package", "hmux-cli", "--package", "hmux-runtime"]);
 }
-const invocation = suppliedTest
-  ? [suppliedTest, test, "--ignored", "--nocapture"]
-  : [process.execPath, join(root, "scripts/lib/native-build-slot.mjs"), "--",
-    "cargo", "test", "--locked", "--manifest-path", "crates/dure-app/Cargo.toml",
-    "--package", "dure-control-plane", "--lib", test, "--", "--ignored", "--nocapture"];
-run("cli", invocation, {
+const buildSlot = [process.execPath, join(root, "scripts/lib/native-build-slot.mjs"), "--"];
+const backend = ["--locked", "--manifest-path", "crates/dure-app/Cargo.toml", "--package", "dure-control-plane"];
+const testCommand = suppliedTest
+  ? [suppliedTest]
+  : [...buildSlot, "cargo", "test", ...backend, "--lib"];
+const environment = {
   ...process.env,
   CARGO_HOME: process.env.CARGO_HOME ?? join(homedir(), ".cargo"),
   RUSTUP_HOME: process.env.RUSTUP_HOME ?? join(homedir(), ".rustup"),
   HOME: fixtureHome,
   DURE_HOME: join(fixtureHome, "dure"),
-  HMUX_DISCOVERY_ROOT: join(fixtureHome, "discovery"),
+  HMUX_DISCOVERY_ROOT: discoveryRoot,
   DURE_QA_HMUX_BIN: hmuxCli,
   DURE_QA_HMUX_RUNTIME: hmuxRuntime,
-});
+};
+
+if (all) runAll();
+else run("cli", [...testCommand, test, ...(suppliedTest ? [] : ["--"]), "--ignored", "--nocapture"], environment);
+
+/** Everything any of the tests starts, built, then the tests. */
+function runAll() {
+  // On Linux only the static target links the terminal core. The backend is
+  // built and tested for the machine itself, as every other test of it is.
+  const native = { ...environment };
+  delete native.CARGO_BUILD_TARGET;
+  const guarded = linuxTestRunnerVariable({ buildTarget: process.env.CARGO_BUILD_TARGET });
+  native[linuxTestRunnerVariable()] = process.env[guarded];
+  const claudeDriver = "crates/dure-app/control-plane/provider-drivers/claude";
+  run("cli", ["corepack", "pnpm", "--dir", claudeDriver, "install", "--frozen-lockfile", "--ignore-scripts"]);
+  run("cli", [...buildSlot, "cargo", "build", ...backend, "--bin", "dure-control-plane",
+    "--bin", "dure-claude-process-relay", "--example", "codex_app_server_fixture"], native);
+  const programs = resolve(root, process.env.CARGO_TARGET_DIR ?? "crates/dure-app/target", "debug");
+  Object.assign(native, {
+    DURE_NODE_BIN: process.execPath,
+    DURE_HMUX_RUNTIME_BIN: hmuxRuntime,
+    DURE_CLAUDE_PROCESS_RELAY_BIN: join(programs, "dure-claude-process-relay"),
+    DURE_QA_CONTROL_PLANE_BIN: join(programs, "dure-control-plane"),
+    DURE_CODEX_APP_SERVER_FIXTURE_BIN: join(programs, "examples/codex_app_server_fixture"),
+  });
+  const separator = suppliedTest ? [] : ["--"];
+  if (!suppliedTest) run("cli", [...testCommand, "--no-run"], native);
+  const [program, ...args] = [...testCommand, ...separator, "--ignored", "--list", "--format", "terse"];
+  const listed = listedTests(execFileSync(program, args, {
+    cwd: root, encoding: "utf8", env: native, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "inherit"],
+  }));
+  const selected = selectOnDemandTests(listed);
+  console.log(`on-demand backend tests: ${selected.length} of ${listed.length}`);
+  run("cli", [...testCommand, ...separator, "--ignored", "--exact", "--test-threads=3", ...selected], native);
+}

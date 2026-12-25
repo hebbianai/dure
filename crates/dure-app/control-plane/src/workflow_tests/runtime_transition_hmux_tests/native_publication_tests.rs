@@ -198,6 +198,22 @@ async fn exact_resume_during_admitted_transition_uses_real_hmux() {
     hmux.stop(&target_gen);
 }
 
+/// Claude as `executable`, with the settings file a launch on another account
+/// adds to.
+fn claude_with_settings(root: &Path, executable: &Path) -> Arc<dure_app::AgentProviderRegistry> {
+    let settings_file = root.join("managed-claude-settings.json");
+    fs::write(&settings_file, b"{}\n").unwrap();
+    fs::set_permissions(&settings_file, fs::Permissions::from_mode(0o600)).unwrap();
+    Arc::new(provider_extension::test_integrated_provider_registry(
+        "claude",
+        executable.to_str().unwrap(),
+        dure_app::ProviderRuntimeIntegrationV1::SettingsFile {
+            path: settings_file.to_str().unwrap().into(),
+        },
+        None,
+    ))
+}
+
 #[tokio::test]
 #[ignore = "requires isolated real Hmux; verifies stuck writer-conflict account switch recovery (#2381)"]
 async fn stuck_writer_conflict_account_switch_recovers_on_real_hmux() {
@@ -218,17 +234,7 @@ async fn stuck_writer_conflict_account_switch_recovers_on_real_hmux() {
             starts.display(),
         ),
     );
-    let settings_file = root.path().join("managed-claude-settings.json");
-    fs::write(&settings_file, b"{}\n").unwrap();
-    fs::set_permissions(&settings_file, fs::Permissions::from_mode(0o600)).unwrap();
-    state.agent_providers = Arc::new(provider_extension::test_integrated_provider_registry(
-        "claude",
-        provider.to_str().unwrap(),
-        dure_app::ProviderRuntimeIntegrationV1::SettingsFile {
-            path: settings_file.to_str().unwrap().into(),
-        },
-        None,
-    ));
+    state.agent_providers = claude_with_settings(root.path(), &provider);
     state.credential_profiles = Arc::new(
         provider_credential_profile::ProviderCredentialProfileRegistry::with_platform_home(
             root.path().to_path_buf(),

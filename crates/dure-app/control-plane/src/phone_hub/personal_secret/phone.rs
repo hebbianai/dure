@@ -145,6 +145,7 @@ impl Recipient {
                     conversation,
                     id,
                     label: label.clone(),
+                    deadline_ms: None,
                     source,
                 };
                 offer::stage(secrets(state), &self.opened, self.home.clone(), post)
@@ -216,6 +217,7 @@ impl Recipient {
                     seq,
                     self.agent.as_str(),
                     label,
+                    None,
                     value.text(),
                 ) {
                     Repeat::Same => seq,

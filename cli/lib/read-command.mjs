@@ -1,6 +1,6 @@
 import { collectBackendAgentTranscript, formatBackendAgentTranscript } from "./agent-transcript-command.mjs";
 import { locateAgent } from "./agent-current-session.mjs";
-import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { requestWithin } from "./backend-query-context.mjs";
 import { agentRuntimeChatBinding } from "./contracts/agent-runtime.mjs";
 import { ambiguousSelectionText } from "./run-agent-selection.mjs";
 import { SessionCaptureError } from "./local-session-read.mjs";
@@ -68,14 +68,6 @@ export function conversationReader({ query, agent, opts, backend, loadRegistry, 
   };
 }
 
-/** `requestBackend` within a read's own deadline, else `deadlineMs` when
- * given, and until `signal`. */
-export const readRequest = (opts, { signal, deadlineMs, requestBackend = performBackendProfileRequest } = {}) => {
-  const limit = opts.deadlineMs === undefined ? deadlineMs : Number(opts.deadlineMs);
-  return (profile, request, options) => requestBackend(profile, request,
-    { ...options, ...(limit === undefined ? {} : { deadlineMs: limit }), ...(signal ? { signal } : {}) });
-};
-
 /** Read and follow what `query` names where the app's list has no running
  * Agent of that name: the Agent its backend finds by it (locateAgent), a
  * terminal through `readSession(session)` in the Session it runs in now, any
@@ -97,7 +89,7 @@ export function unlistedReader({ query, opts, backend, loadRegistry, readSession
     const lists = !backend.error && backend.profile?.expected?.capabilities?.includes("agent_spawn.list");
     const { agent, observation, session, error } = lists
       ? await locateAgent({ selector: query, backend, registry: loadRegistry(),
-        requestBackend: readRequest(opts, { signal, requestBackend }),
+        requestBackend: requestWithin({ deadlineMs: opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs), signal }, requestBackend),
         retry: (agentId) => ["read", agentId, ...(opts.backendSpecified ? ["--backend", backend.profile.id] : [])],
       }).catch((failed) => ({ error: failed }))
       : { error: backend.error ?? { code: "run_not_found", message: `No Agent or Session named ${query} was found.` } };

@@ -46,15 +46,7 @@ async fn prepare(root: &TempDir, state: &mut ServiceState) {
 async fn claude_schedule_run_uses_real_hmux() {
     let (root, mut state, _, _) = fixture(vec![]).await;
     prepare(&root, &mut state).await;
-    let project = root.path().canonicalize().unwrap();
-    fs::write(
-        root.path().join(".claude.json"),
-        serde_json::to_vec(&json!({"projects": {
-            project.to_str().unwrap(): {"hasTrustDialogAccepted": true}
-        }}))
-        .unwrap(),
-    )
-    .unwrap();
+    trust_in_claude(root.path(), root.path());
     let original_trust = fs::read(root.path().join(".claude.json")).unwrap();
     let hmux = real_hmux::RealHmux::install(root, &mut state);
     write_fixture_executable(

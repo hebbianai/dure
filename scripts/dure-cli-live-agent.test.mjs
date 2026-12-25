@@ -7,8 +7,14 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { unlistedReader } from "../cli/lib/read-command.mjs";
 import { chooseLiveAgent } from "../cli/lib/live-agent-choice.mjs";
+import { sessionQueryTarget } from "../cli/lib/agent-terminal.mjs";
+import { findUnlistedTarget } from "../cli/lib/send-unlisted-target.mjs";
+import { shortId } from "../cli/lib/short-id.mjs";
+import { runEnterCommand } from "../cli/lib/enter-command.mjs";
 import { runSendKeysCommand } from "../cli/lib/send-keys-command.mjs";
-import { refusal, runOf, runtimeOf, sendBackend } from "./fixtures/send-backend.mjs";
+import { collectWait, parseWaitArguments } from "../cli/lib/wait-command.mjs";
+import { AGENT_SPAWN_CONVERSATION_OBSERVATION_CAPABILITY } from "../cli/lib/agent-spawn-query.mjs";
+import { refusal, runOf, runtimeOf, sendBackend, sessionRow } from "./fixtures/send-backend.mjs";
 import { hmuxSession } from "./lib/dure-session-test-fixture.mjs";
 
 const hex = (head) => head.padEnd(32, "0");
@@ -260,6 +266,9 @@ else if (args.includes('list')) say({ schemaVersion: 1, complete: true, prioriti
   sessions: [${JSON.stringify(row)}, ${JSON.stringify(started)}], truncation: { items: false, omittedCount: 0 } });
 else if (args.includes('show')) {
   if (args.includes(${JSON.stringify(MOVED.sessionId)})) say(${JSON.stringify(row)}); else process.exitCode = 1;
+} else if (!args.includes(${JSON.stringify(MOVED.sessionId)})) {
+  say({ schemaVersion: 1, ok: false, error: { code: 'hmux_session_exited', message: 'exited', deliveryState: 'not_written' } });
+  process.exitCode = 1;
 } else say({ schemaVersion: 1, ok: true, sessionId: ${JSON.stringify(MOVED.sessionId)}, workspaceId: ${JSON.stringify(MOVED.workspaceId)},
   receipt: { terminalEpoch: 'terminal-1', keys: [{ recordId: '11', state: 'written_to_pty' }] } });
 `, { mode: 0o700 });
@@ -294,6 +303,15 @@ else if (args.includes('show')) {
     expect((await sendKeys("78cc9aa4")).report).toMatchObject({ ok: true, target: { agentId: LIVE, ...MOVED } });
   });
 
+  it("follows a listed Agent whose entry still names the Session it was moved from", async () => {
+    const agent = listedAs(LIVE, endedSession(LIVE));
+    agent.runtimeBinding.stopFence = { runnerPrincipal: "runner", runnerInstance: "runner-1", channelEpoch: "7", hostInstanceId: "host-1", terminalEpoch: "terminal-1" };
+    const { report, inputs } = await sendKeys("worker", machine(), { state: "available", agents: [agent] });
+    expect(report, JSON.stringify(report)).toMatchObject({ ok: true, target: { agentId: LIVE, ...MOVED } });
+    // The Session that had exited took nothing.
+    expect(inputs.map((args) => args[args.indexOf("--target") + 1])).toEqual([endedSession(LIVE).sessionId, MOVED.sessionId]);
+  });
+
   it("writes to a whole Session ID without asking the backend", async () => {
     const f = machine({ answers: { "agent_spawn.list": refusal("backend_busy") } });
     expect((await sendKeys(MOVED.sessionId, f)).report.ok).toBe(true);
@@ -319,5 +337,199 @@ else if (args.includes('show')) {
     const { report, inputs } = await sendKeys("chatty", f);
     expect(report.error.code).toBe("unsupported_target");
     expect(inputs).toEqual([]);
+  });
+});
+
+const PLAIN = [["its name", "worker"], ["project/name", "fixture/worker"], ["its Agent ID", LIVE], ["its short Agent ID", "78cc9aa4"]];
+/** A backend's answer to a listing: `sessions`, all of them. */
+const listing = (...sessions) => () => ({ schemaVersion: 1, complete: true,
+  sessions: sessions.map(({ sessionId, workspaceId }) => sessionRow(sessionId, workspaceId)) });
+
+const named = (options = {}) => machine({ projects: { qa: "fixture" }, ...options });
+
+describe("dure send to a Session as dure ls prints it", () => {
+  const find = (word, f, opts = {}) => findUnlistedTarget(word, opts, { backend: f.backend, requestBackend: f.requestBackend, environment: {} });
+
+  it("reaches the Agent an account move put in it, as that Agent takes input", async () => {
+    const f = named({ answers: { "sessions.list": listing(MOVED) }, owners: { [MOVED.sessionId]: [LIVE] } });
+    expect(await find(shortId(MOVED.sessionId), f)).toMatchObject({ agent: { id: LIVE, runtimeBinding: MOVED } });
+  });
+
+  it("writes to the whole Session where no Agent runs in it", async () => {
+    const other = { sessionId: `session-${hex("5d1c0a7e")}`, workspaceId: MOVED.workspaceId };
+    const f = named({ answers: { "sessions.list": listing(MOVED, other) } });
+    // Without `notAgent`, which would let the message go to an agent of that ID on a linked computer.
+    expect(await find(shortId(other.sessionId), f)).toEqual({ agent: other.sessionId });
+    expect(await find("0badcafe", f)).toMatchObject({ agent: "0badcafe", notAgent: expect.any(String) });
+  });
+
+  it("sends nothing while the Sessions can't be listed", async () => {
+    const f = named({ answers: { "sessions.list": () => refusal("backend_busy") } });
+    const { refusal: refused } = await find("5d1c0a7e", f);
+    expect(refused).toMatchObject({ code: "dure_send_target_unreadable", message: expect.stringContaining("Nothing was sent.") });
+  });
+
+  it("refuses a beginning several Sessions have", async () => {
+    const twin = { sessionId: `session-${"a2ef7206".padEnd(32, "1")}`, workspaceId: MOVED.workspaceId };
+    const f = named({ answers: { "sessions.list": listing(MOVED, twin) } });
+    const { refusal: refused } = await find("a2ef7206", f);
+    expect(refused).toMatchObject({ code: "dure_send_target_ambiguous", message: expect.stringContaining(twin.sessionId) });
+    expect(refused.message).toMatch(/Nothing was sent\.$/u);
+  });
+});
+
+describe("dure enter", () => {
+  async function enter(target, f = named(), agents = []) {
+    vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const failures = [];
+    const sendExactSession = vi.fn(async () => ({ receipt: {} }));
+    const send = vi.fn(async () => ({ receipt: {} }));
+    await runEnterCommand([target], { parseOptions: (args) => ({ rest: args }), loadRegistry: () => ({ state: "available", agents }),
+      send, sendExactSession, targetBackend: async () => f.backend, requestBackend: f.requestBackend, environment: {},
+      findSuccessor: async () => null, fail: (message) => { failures.push(message); } });
+    return { failures, send, wrote: sendExactSession.mock.calls.map(([sessionId, text, { workspace, enter: enters }]) => [sessionId, text, workspace, enters]) };
+  }
+
+  it.each(PLAIN)("reaches a moved Agent the app does not list by %s", async (_case, target) => {
+    const { failures, wrote } = await enter(target);
+    expect(failures).toEqual([]);
+    expect(wrote).toEqual([[MOVED.sessionId, "", MOVED.workspaceId, true]]);
+  });
+
+  it("goes to a whole Session ID as it is", async () => {
+    expect((await enter(MOVED.sessionId)).wrote).toEqual([[MOVED.sessionId, "", undefined, true]]);
+  });
+
+  it("goes to the one Agent of the name the app lists while its backend can't be asked", async () => {
+    const unread = named();
+    unread.backend = { error: new Error("no profile") };
+    const { failures, send } = await enter("worker", unread, [listedAs(LIVE, MOVED)]);
+    expect(failures).toEqual([]);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("goes to the running one of several the app lists", async () => {
+    const agents = [listedAs(ENDED[0], endedSession(ENDED[0])), listedAs(LIVE, MOVED)];
+    const { send, wrote } = await enter("worker", named(), agents);
+    expect(send.mock.calls.map(([, agent]) => agent.id)).toEqual([LIVE]);
+    expect(wrote).toEqual([]);
+  });
+
+  it("writes nothing when several Agents of the name run", async () => {
+    const { failures, wrote } = await enter("worker", named({ gone: [] }));
+    expect(failures[0]).toContain(`dure enter ${LIVE}`);
+    expect(wrote).toEqual([]);
+  });
+});
+
+describe("dure inspect", () => {
+  const target = (word, f = named(), { agents = [], backend = null } = {}) => sessionQueryTarget({ rest: ["show", word], ...(backend ? { backendSpecified: true } : {}) },
+    { registry: { state: "available", agents }, backend, resolveBackend: async () => f.backend, requestBackend: f.requestBackend,
+      fail: (message) => { throw new Error(message); } });
+  const shown = { rest: ["show", MOVED.sessionId], workspace: MOVED.workspaceId };
+
+  it.each(PLAIN)("shows the Session a moved Agent runs in now, by %s", async (_case, word) => {
+    expect(await target(word)).toMatchObject(shown);
+    const f = named();
+    expect(await target(word, f, { backend: f.backend })).toMatchObject(shown);
+  });
+
+  it("follows a listed Agent whose entry still names the Session it was moved from", async () => {
+    const agents = [listedAs(LIVE, endedSession(LIVE))];
+    expect(await target("worker", named(), { agents })).toMatchObject(shown);
+    // Also one no Run started, on a backend named for the read.
+    const f = named({ runs: [] });
+    expect(await target("worker", f, { agents, backend: f.backend })).toMatchObject(shown);
+  });
+
+  it("shows the Session of an Agent that ended by its ID, as dure ls prints it", async () => {
+    const ended = endedSession(ENDED[0]);
+    const agents = { [ENDED[0]]: { state: "closed" } };
+    const f = named({ agents, answers: { "sessions.list": listing(MOVED, ended) } });
+    expect(await target(shortId(ended.sessionId), f, { backend: f.backend }))
+      .toMatchObject({ rest: ["show", ended.sessionId], workspace: ended.workspaceId });
+    // One whose Session is gone is said to have ended.
+    const gone = named({ agents, answers: { "sessions.list": listing(MOVED) } });
+    await expect(target(shortId(ended.sessionId), gone, { backend: gone.backend })).rejects.toThrow("runs in no terminal");
+  });
+
+  it("asks within the read's own deadline, and refuses in JSON when asked for JSON", async () => {
+    const f = named({ gone: [] });
+    const asked = [];
+    let printed = "";
+    vi.spyOn(process.stdout, "write").mockImplementation((text) => { printed += text; return true; });
+    await expect(sessionQueryTarget({ rest: ["show", "worker"], json: true }, { registry: { state: "available", agents: [] }, backend: null,
+      deadlineMs: 700, resolveBackend: async () => f.backend, fail: () => { throw new Error("printed as text"); },
+      requestBackend: (profile, request, options) => { asked.push(options.deadlineMs); return f.requestBackend(profile, request); },
+    })).rejects.toMatchObject({ exitCode: 2 });
+    expect(JSON.parse(printed)).toMatchObject({ kind: "dure.sessions.error", error: { code: "target_not_unique", message: expect.stringContaining(LIVE) } });
+    expect(new Set(asked)).toEqual(new Set([700]));
+  });
+
+  it("says which backend shows an Agent listed on a server", async () => {
+    const agent = listedAs("agent-far", MOVED);
+    agent.runtimeBinding = { ...agent.runtimeBinding, source: "ssh", hostId: "host-1", backendProfileId: "server" };
+    await expect(target("agent-far", named(), { agents: [agent] })).rejects.toThrow("dure inspect agent-far --backend server");
+  });
+
+  it("refuses a name several running Agents share, and an Agent in no terminal", async () => {
+    await expect(target("worker", named({ gone: [] }))).rejects.toThrow(`dure inspect ${LIVE}`);
+    await expect(target(LIVE, named({ agents: { [LIVE]: { interactionProfile: "structured_protocol" } } }))).rejects.toThrow("runs in no terminal");
+  });
+});
+
+describe("dure wait", () => {
+  const wait = async (word, f = named(), agents = undefined, { args = [], ...adapters } = {}) => {
+    f.backend.profile.expected.capabilities.push(AGENT_SPAWN_CONVERSATION_OBSERVATION_CAPABILITY);
+    const asked = [];
+    const report = await collectWait(parseWaitArguments([word, "--timeout", "0", ...args]), {
+      registry: agents ? { state: "available", agents } : undefined, runBackend: async () => f.backend, agentBackend: async () => f.backend,
+      requestBackend: f.requestBackend, environment: {}, observeRun: async () => null, findChatAgent: async () => ({ agentId: null }),
+      listRuns: async ({ selector, cursor }) => ({ page: (await f.requestBackend(null, { operation: "agent_spawn.list",
+        body: { ...(selector ? { selector } : {}), ...(cursor ? { after: cursor } : {}) } })).result }),
+      querySession: async (query) => {
+        asked.push(query);
+        return query.action === "list" ? { kind: "dure.sessions.list", inventoryComplete: true, truncation: {}, sessions: [MOVED] }
+          : { error: { code: "fixture_stops_here" } };
+      }, ...adapters });
+    return { report, asked };
+  };
+
+  it.each(PLAIN)("waits for the Session a moved Agent runs in now, by %s", async (_case, word) => {
+    expect((await wait(word)).report.target).toMatchObject(MOVED);
+  });
+
+  it("waits for a Session by the beginning of its ID alone", async () => {
+    expect((await wait("a2ef7206")).report.target).toMatchObject(MOVED);
+  });
+
+  it("follows a listed Agent whose entry still names the Session it was moved from", async () => {
+    expect((await wait("worker", named(), [listedAs(LIVE, endedSession(LIVE))])).report.target).toMatchObject(MOVED);
+  });
+
+  it("looks a name up within its own deadline and until it is interrupted", async () => {
+    const f = named();
+    const asked = [];
+    const { signal } = new AbortController();
+    await wait("worker", f, [listedAs(LIVE, MOVED)], { args: ["--deadline-ms", "300"], signal,
+      requestBackend: (profile, request, options) => { asked.push(options); return f.requestBackend(profile, request); } });
+    expect(asked.length).toBeGreaterThan(2);
+    for (const options of asked) expect(options).toMatchObject({ deadlineMs: 300, signal });
+  });
+
+  it("--children reads those of the running Agent of a name, listed or not", async () => {
+    const parents = async (agents) => {
+      const { report } = await wait("worker", named(), agents, { args: ["--children", "any"],
+        readChildren: async () => ({ error: { code: "fixture_stops_here" } }) });
+      return report.target.parent;
+    };
+    expect(await parents()).toMatchObject(MOVED);
+    expect(await parents([listedAs(ENDED[0], endedSession(ENDED[0])), listedAs(LIVE, MOVED)])).toMatchObject(MOVED);
+  });
+
+  it("refuses a name several running Agents share", async () => {
+    expect((await wait("worker", named({ gone: [] }))).report.error).toMatchObject({ code: "wait_arguments_invalid",
+      message: expect.stringContaining(`dure wait ${LIVE}`) });
   });
 });

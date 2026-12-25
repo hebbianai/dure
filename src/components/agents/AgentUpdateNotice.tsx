@@ -8,6 +8,7 @@ import {
 	useServerName,
 } from "@/components/agents/useAgentUpdate";
 import { ServerSentence } from "@/components/agents/AgentUpdateServers";
+import { CornerNotice } from "@/components/common/CornerNotice";
 import { FLOATING_CARD } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -183,7 +184,7 @@ export function AgentUpdateNotice({ hidden = false }: { hidden?: boolean }) {
 		);
 	}
 	return (
-		<div className="fixed right-5 bottom-5 z-[100] w-[min(24rem,calc(100vw-2.5rem))]">
+		<CornerNotice>
 			<section
 				aria-labelledby="agent-update-title"
 				className={`pointer-events-auto p-4 text-foreground ${FLOATING_CARD}`}
@@ -211,7 +212,7 @@ export function AgentUpdateNotice({ hidden = false }: { hidden?: boolean }) {
 					</Button>
 				</div>
 			</section>
-		</div>
+		</CornerNotice>
 	);
 }
 
@@ -228,7 +229,7 @@ function AgentUpdateProgressBar({
 	stopped: boolean;
 }) {
 	return (
-		<div className="fixed right-5 bottom-5 z-[100] w-[min(22rem,calc(100vw-2.5rem))]">
+		<CornerNotice className="w-[min(22rem,calc(100vw-2.5rem))]">
 			<section
 				aria-label={title}
 				className={`pointer-events-auto flex items-center gap-2 px-3 py-2.5 text-foreground ${FLOATING_CARD}`}
@@ -270,7 +271,7 @@ function AgentUpdateProgressBar({
 					<X className="h-3.5 w-3.5" />
 				</Button>
 			</section>
-		</div>
+		</CornerNotice>
 	);
 }
 
@@ -285,7 +286,7 @@ function AutomaticAgentUpdateCard({
 	line: string;
 }) {
 	return (
-		<div className="fixed right-5 bottom-5 z-[100] w-[min(24rem,calc(100vw-2.5rem))]">
+		<CornerNotice>
 			<section
 				aria-labelledby="agent-update-title"
 				className={`pointer-events-auto p-4 text-foreground ${FLOATING_CARD}`}
@@ -310,6 +311,6 @@ function AutomaticAgentUpdateCard({
 					</Button>
 				</div>
 			</section>
-		</div>
+		</CornerNotice>
 	);
 }

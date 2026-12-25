@@ -87,7 +87,7 @@ function SelectContent({
       <SelectPrimitive.Content
         data-slot="select-content"
         // Open at the final geometry, without scaling or sliding over pane output.
-        className={cn("relative z-50 max-h-(--radix-select-content-available-height) overflow-x-hidden overflow-y-auto",
+        className={cn("relative z-[110] max-h-(--radix-select-content-available-height) overflow-x-hidden overflow-y-auto",
           // 메뉴 폭은 트리거(인풋)와 같게 둔다. item-aligned로 여는 쪽은 트리거
           // 폭을 알 수 없어 예전 최소폭을 그대로 쓴다.
           position === "popper" ? "w-(--radix-select-trigger-width)" : "min-w-36",
