@@ -25,7 +25,10 @@ vi.mock("@/lib/sessions/credentials/deferredCredentialSwitchRuntime", () => ({
 	scheduleBusyAgentCredentialSwitch: mocks.scheduleBusy,
 }));
 
-import { accountSwitchFailureSentence } from "@/lib/agents/accountSwitchFailure";
+import {
+	accountSwitchFailureSentence,
+	missingLoginFailure,
+} from "@/lib/agents/accountSwitchFailure";
 import { requestAgentCredentialTransition } from "@/lib/agents/agentCredentialTransition";
 import { t } from "@/lib/i18n";
 import {
@@ -379,7 +382,7 @@ describe("busy source without queue authority", () => {
 		},
 	);
 
-	it("waits out a session the stop kept busy, and says why one kept for another cause is unchanged", async () => {
+	it("waits out a session the stop kept busy, and says why one Dure is still bringing back is unchanged (#2662)", async () => {
 		const kept = (reasonCode: string) =>
 			new DureAgentRuntimeSourceActiveError(
 				new DureBackendRequestError(
@@ -401,9 +404,16 @@ describe("busy source without queue authority", () => {
 		await expect(request()).resolves.toMatchObject({ kind: "scheduled" });
 		expect(mocks.scheduleBusy).toHaveBeenCalledTimes(1);
 
-		const other = kept("managed_provider_recovery_pending");
-		mocks.switchRuntime.mockRejectedValueOnce(other);
-		await expect(request()).rejects.toBe(other);
+		mocks.switchRuntime.mockRejectedValueOnce(
+			kept("managed_provider_recovery_pending"),
+		);
+		const recovering = await request().catch((error: unknown) => error);
+		// It names the account to choose again once the session runs, and
+		// never says to try again now.
+		expect(accountSwitchFailureSentence(recovering)).toBe(
+			t("agents.accountSwitch.recovering", { account: "account-2" }),
+		);
+		expect(String(recovering)).toMatch(/account_switch_session_recovering: /);
 		expect(mocks.scheduleBusy).toHaveBeenCalledTimes(1);
 		expect(mocks.switchManaged).not.toHaveBeenCalled();
 	});
@@ -430,6 +440,44 @@ describe("busy source without queue authority", () => {
 				reason: t("agents.runtime.keptLogin.signedOut"),
 			}),
 		);
+		// A Codex Chat's switch names this code for its new login too, so the
+		// switcher offers no sign-in for either login (#2662).
+		expect(missingLoginFailure(failure)).toBeUndefined();
+		expect(mocks.scheduleBusy).not.toHaveBeenCalled();
+	});
+
+	it("words a login whose folder is missing for the shared surfaces, and for the switcher beside the accounts (#2662)", async () => {
+		mocks.switchRuntime.mockRejectedValueOnce(
+			new DureAgentRuntimeSourceActiveError(
+				new DureBackendRequestError(
+					"agent_runtime_source_retained",
+					"kept",
+					{ kind: "operation", disposition: "terminal" },
+					{ reasonCode: "managed_provider_credential_unavailable" },
+				),
+				7,
+			),
+		);
+		const failure = await requestAgentCredentialTransition({
+			agentId: agent.id,
+			targetCredentialId: "account-2",
+			sourcePanelId: `agent:${agent.id}`,
+		}).catch((error: unknown) => error);
+		// The phone, a toast and the move dialog keep the sentence with its
+		// step, as they offer no action beside it.
+		expect(accountSwitchFailureSentence(failure)).toBe(
+			t("agents.accountSwitch.unchanged", {
+				reason: t("agents.runtime.keptLogin.unavailable"),
+			}),
+		);
+		const shown = missingLoginFailure(failure);
+		expect(accountSwitchFailureSentence(shown)).toBe(
+			t("agents.accountSwitch.unchanged", {
+				reason: t("agents.accountSwitch.loginMissing"),
+			}),
+		);
+		expect(shown).not.toContain(t("agents.runtime.keptLogin.unavailable"));
+		expect(missingLoginFailure(shown)).toBe(shown);
 		expect(mocks.scheduleBusy).not.toHaveBeenCalled();
 	});
 

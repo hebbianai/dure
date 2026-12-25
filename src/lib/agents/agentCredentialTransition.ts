@@ -116,7 +116,7 @@ export function requestAgentCredentialTransition({
 					if (scheduled) return scheduled;
 				}
 				// Selecting an account never authorizes interrupting active work.
-				throw unqueuedSwitchFailure(error);
+				throw unqueuedSwitchFailure(error, targetCredentialId);
 			}
 			return {
 				kind: "completed",

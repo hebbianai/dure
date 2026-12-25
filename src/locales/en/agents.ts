@@ -528,6 +528,10 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.accountSharing.failed.missing": "The conversation's files weren't found on the computer that runs this agent.",
 	"agents.accountSharing.failed.other": "The conversations couldn't be shared ({code}).",
 	"agents.accountSwitch.unfinished": "The account switch couldn't be finished.",
+	"agents.accountSwitch.loginMissing":
+		"An account this switch needs can't be used where the agent runs: its folder is missing, or the account isn't added there. Put the folder back or add the account again.",
+	"agents.accountSwitch.recovering":
+		"Dure is still bringing this session back, so the account didn't change. Choose “{account}” again once it runs.",
 	"agents.accountSwitch.stateUnknown": "Dure can't tell yet whether the agent is idle, because it has reported nothing since it started. Send it a message, and switch once it has answered.",
 	"agents.accountSwitch.accountFolder":
 		"The new account's folder has its own {entries} where Dure links the shared ones. Move them out of the folder, then switch again.",

@@ -1,4 +1,13 @@
-import { ChevronDown, Clock3, KeyRound, LogIn, Upload, X, Zap } from "lucide-react";
+import {
+	ChevronDown,
+	Clock3,
+	KeyRound,
+	LogIn,
+	Upload,
+	UserCog,
+	X,
+	Zap,
+} from "lucide-react";
 import { useState } from "react";
 import { AccountServersMenu } from "@/components/agents/AccountServersMenu";
 import { CredentialAccountMenu } from "@/components/agents/CredentialAccountMenu";
@@ -20,6 +29,7 @@ import {
 	isSwitchNotFailed,
 	isSwitchReplaceable,
 	isSwitchUnderWay,
+	missingLoginFailure,
 } from "@/lib/agents/accountSwitchFailure";
 import { accountChoiceName } from "@/lib/agents/agentAccountChoices";
 import { recoveryMovesAccounts } from "@/lib/agents/providers";
@@ -128,10 +138,15 @@ export function AgentCredentialSwitcher({
 	const selectedAccountId = currentAccount?.id ?? null;
 	// A switch under way that has since finished on the account it waited
 	// for has nothing more to say.
-	const failure =
+	const settled =
 		isSwitchUnderWay(reportedFailure) && waitingAccountId === selectedAccountId
 			? undefined
 			: reportedFailure;
+	// A login whose folder is missing, or whose account isn't added, is fixed
+	// in the accounts, which the menu then offers under the failure in place
+	// of trying again (#2662).
+	const missingLogin = onManageAccounts && missingLoginFailure(settled);
+	const failure = missingLogin || settled;
 	const named = (account: AccountChoice) => ({
 		id: account.id,
 		name: accountChoiceName(account).name,
@@ -226,9 +241,22 @@ export function AgentCredentialSwitcher({
 			onManageAccounts={onManageAccounts}
 			header={
 				label.state !== "ready" ? (
-					<DropdownMenuLabel className="whitespace-normal text-xs text-muted-foreground">
-						{label.header}
-					</DropdownMenuLabel>
+					<>
+						<DropdownMenuLabel className="whitespace-normal text-xs text-muted-foreground">
+							{label.header}
+						</DropdownMenuLabel>
+						{missingLogin && (
+							<>
+								<DropdownMenuItem onSelect={onManageAccounts}>
+									<UserCog />
+									<span className="text-xs">
+										{t("agents.chat.recovery.manageAccounts")}
+									</span>
+								</DropdownMenuItem>
+								<DropdownMenuSeparator />
+							</>
+						)}
+					</>
 				) : (
 					// Why the accounts below can't be chosen, before anyone tries.
 					disabled &&
