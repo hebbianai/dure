@@ -19,6 +19,10 @@ export type RestoreRetainedInput = (
 	clientMessageId: string,
 ) => unknown;
 
+/** Puts input the session did not deliver back into a draft, with why. False
+ * says the draft did not take it. */
+export type RestoreUnsentInput = (input: string, error: unknown) => unknown;
+
 type AgentChatSessionPhase = "detached" | "connecting" | "ready" | "error";
 
 /** A refusal from the backend, as it said it: its code and its message. */
@@ -59,6 +63,13 @@ export interface AgentChatSessionSnapshot {
 	 * A read from before that send still names the failure, and must not
 	 * invite a second one. */
 	resentFailureItemId?: string;
+	/** The runtime for which the backend last refused the composer's input, as
+	 * it does for a Chat its person stopped. A Resume starts another one. */
+	inputRefusedFor?: AgentProviderRuntimeFenceV1;
+	/** The backend said lately that it starts the conversation's provider again
+	 * for input it queued (`relaunching`). Whether it still does:
+	 * `exitResume`. */
+	startingForInput?: boolean;
 	answeringRequestId?: string;
 	interrupting: boolean;
 	loadingOlder: boolean;
@@ -162,11 +173,12 @@ interface AgentChatSessionActions {
 	/** Into the running turn while one runs, a new turn otherwise, and the
 	 * conversation's queue at a turn boundary. A send the session cannot
 	 * confirm is retained, offered as Retry or Edit; input it neither
-	 * delivered nor retained goes back through `restore` with the error.
+	 * delivered nor retained goes back through `restore` with the error, and
+	 * so does input the backend refused, retained where the draft can't take it.
 	 * `editOf` is the input ID of the Work message this one edits. */
 	send(
 		input: string,
-		restore?: (input: string, error: unknown) => void,
+		restore?: RestoreUnsentInput,
 		editOf?: string,
 	): Promise<void>;
 	/** Sends the latest failed turn's own message again, at most once for

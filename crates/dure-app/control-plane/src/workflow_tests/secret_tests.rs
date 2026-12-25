@@ -1099,3 +1099,110 @@ async fn a_replaced_backend_holds_its_answer_with_hosts_until_it_is_read() {
         .await
         .unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn secret_alert_names_the_card_but_its_notice_has_no_words() {
+    let (_root, mut state) = backend().await;
+    let alert = state.phone_hub.message_reader().await;
+    seed_native_owner(&state, LEAD, "lead-session", "lead-workspace").await;
+    computer(&state);
+    let card = asked(&state).await;
+    let (event, answer) = alert().await;
+    assert_eq!(event["kind"], "message");
+    assert_eq!(event["sessionId"], "lead-session");
+    assert_eq!(
+        event["notice"],
+        format!("{}:{}", card["conversation"].as_str().unwrap(), card["seq"])
+    );
+    assert_eq!(answer, dure_hub_protocol::notice::HubNoticeAnswer::gone());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn secret_alert_reply_is_refused_without_writing_its_words() {
+    use dure_app::AgentQueuedTurnStore as _;
+    use dure_hub_protocol::personal::{PersonalCommand, PersonalFailure, PersonalOutcome};
+    use dure_phone_hub::permission::PhonePermission;
+    use dure_phone_hub::personal::answer_command;
+
+    fn check_files(path: &Path, marker: &[u8]) {
+        for entry in fs::read_dir(path).unwrap() {
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                check_files(&entry.path(), marker);
+            } else if kind.is_file() {
+                let bytes = fs::read(entry.path()).unwrap();
+                assert!(!bytes.windows(marker.len()).any(|part| part == marker));
+            }
+        }
+    }
+
+    let (root, state) = setup().await;
+    let card = asked(&state).await;
+    let seq = card["seq"].as_u64().unwrap();
+    let mut random = [0; 8];
+    getrandom::fill(&mut random).unwrap();
+    let marker = format!("marker-{}", u64::from_ne_bytes(random));
+    let send = async |target: u64, read_through: u64, body: String| {
+        let post = PersonalCommand::Post {
+            conversation: card["conversation"].as_str().unwrap().to_string(),
+            body,
+            client_id: format!("alert-{target}-123"),
+            read_through: Some(read_through),
+            attachments: vec![],
+            answers: None,
+        };
+        let phones = personal_phones(&state).await;
+        let (answer, logs) = tokio::task::spawn_blocking(move || {
+            let _ = crate::backend_log::take_recorded();
+            let answer = answer_command(Ok(&phones), Ok(post), &PhonePermission::always());
+            (answer.outcome, crate::backend_log::take_recorded())
+        })
+        .await
+        .unwrap();
+        assert!(!format!("{logs:?}").contains(&marker));
+        answer
+    };
+    let refused = async |through| {
+        let before = timeline(&state, &card["conversation"]).await;
+        let answer = send(seq, through, marker.clone()).await;
+        assert!(timeline(&state, &card["conversation"]).await == before);
+        assert!(
+            state
+                .store
+                .agents_with_queued_turns()
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        check_files(root.path(), marker.as_bytes());
+        assert!(matches!(
+            answer,
+            PersonalOutcome::Failed(PersonalFailure::InvalidRequest)
+        ));
+    };
+    refused(seq).await;
+
+    // A retry still names the card after it is settled and the read cursor has moved.
+    let decline = json!({ "schemaVersion": 1, "command": {
+        "do": "post", "conversation": card["conversation"], "body": "", "clientId": "c-decline",
+        "answers": { "seq": seq, "value": { "kind": "secret", "given": false }},
+    }});
+    let declined = personal(&state, "team.personal_command", decline)
+        .await
+        .unwrap();
+    refused(declined["reply"]["seq"].as_u64().unwrap()).await;
+
+    // The same phone can still answer another alert in the same conversation.
+    let ordinary = json!({ "schemaVersion": 1, "agent": { "agentId": LEAD }, "command": {
+        "do": "post", "conversation": card["conversation"], "body": "Which day?", "clientId": "c-day",
+    }});
+    let posted = personal(&state, "team.personal_command", ordinary)
+        .await
+        .unwrap();
+    let day = posted["reply"]["seq"].as_u64().unwrap();
+    let reply = send(day, day, "Monday".into()).await;
+    assert!(
+        matches!(reply, PersonalOutcome::Result(result) if result["reply"]["reply"] == "posted")
+    );
+}

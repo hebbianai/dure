@@ -5,7 +5,7 @@ export const automations: Record<string, string> = {
 	"automations.title": "Automatisations",
 	"automations.new": "Nouvelle automatisation",
 	"automations.intro":
-		"Les planifications lancent un agent à heures fixes. Demandez à un agent d’en créer une ou exécutez {command}.",
+		"Les planifications lancent un agent à heures fixes ou envoient des instructions à un agent que vous avez déjà. Demandez à un agent d’en créer une ou exécutez {command}.",
 	"automations.runtime": "Environnement : {name}",
 	"automations.empty": "Aucune automatisation",
 	"automations.active": "Planifiée",
@@ -56,6 +56,7 @@ export const automations: Record<string, string> = {
 	"automations.saveFirst": "Enregistrez la configuration avant de l’exécuter.",
 	"automations.name": "Nom",
 	"automations.pause": "Mettre en pause",
+	"automations.resume": "Reprendre",
 	"automations.testRun": "Exécuter",
 	"automations.reportReceived": "Rapport reçu",
 	"automations.awaitingDecision": "En attente de décision",
@@ -220,4 +221,53 @@ export const automations: Record<string, string> = {
 	"automations.folderSkipped": "Ignorée : une exécution précédente attendait votre réponse au sujet de son dossier",
 	"automations.skippedRuns": "{count} exécutions",
 	"automations.pausedNotTrusted": "En pause : vous n'avez pas fait confiance à son dossier",
+	"automations.sendsTo": "Envoie à {name}",
+	"automations.pausedAgentGone": "En pause : {name} a été arrêté ou supprimé",
+	"automations.agentPrompt.agent": "Envoie à",
+	"automations.agentPrompt.help":
+		"Les instructions prennent un tour à elles. Tant que l’agent travaille, a une question ouverte ou est arrêté à une limite, elles attendent, et les suivantes y sont fusionnées. Si l’agent est arrêté ou supprimé, la planification se met en pause.",
+	"automations.agentPrompt.flowScope":
+		"Des instructions pour un agent que vous avez déjà, envoyées à chaque échéance. Sélectionnez une étape pour la configurer.",
+	"automations.agentPrompt.runtimeHelp":
+		"L’environnement doit fonctionner à l’heure prévue. La pause empêche les prochains envois ; des instructions planifiées encore en attente ne sont pas envoyées.",
+	"automations.agentPrompt.result": "Dans sa conversation",
+	"automations.agentPrompt.resultHelp":
+		"L’agent répond dans sa propre conversation et rien n’est conservé ici. Ouvrez Exécutions pour voir si chaque envoi a eu lieu.",
+	"automations.agentPrompt.sent": "Envoyé",
+	"automations.agentPrompt.notSent": "Non envoyé",
+	"automations.agentPrompt.merged":
+		"Fusionné avec un envoi précédent encore en attente",
+	"automations.agentPrompt.withdrawn":
+		"Non envoyé : retiré de la file d’attente de l’agent",
+	"automations.agentPrompt.outdated":
+		"Non envoyé : pendant l’attente, la planification a été mise en pause, supprimée ou modifiée",
+	"automations.agentPrompt.agentEnded":
+		"Non envoyé : l’agent a été arrêté ou supprimé, la planification est donc en pause",
+	"automations.agentPrompt.agentNotFound":
+		"Non envoyé : l’environnement n’a pas cet agent, la planification est donc en pause",
+	"automations.agentPrompt.waiting": "En attente de l’agent",
+	"automations.agentPrompt.waits.working": "En attente : l’agent travaille",
+	"automations.agentPrompt.waits.question":
+		"En attente : l’agent a une question ouverte",
+	"automations.agentPrompt.waits.approval":
+		"En attente : l’agent attend une approbation",
+	"automations.agentPrompt.waits.signedOut":
+		"En attente : l’agent est déconnecté",
+	"automations.agentPrompt.waits.stopped":
+		"En attente : l’agent est arrêté sur une erreur ou une limite",
+	"automations.agentPrompt.waits.asleep": "En attente : l’agent est en veille",
+	"automations.agentPrompt.waits.starting": "En attente : l’agent démarre",
+	"automations.agentPrompt.waits.sessionEnded":
+		"En attente : la session de terminal de l’agent est terminée",
+	"automations.agentPrompt.answersThere":
+		"L’agent répond dans sa propre conversation.",
+	"automations.agentPrompt.waitsHelp":
+		"Envoyé comme un tour à part dès que l’agent peut le recevoir. Les envois suivants de cette planification y sont fusionnés.",
+	"automations.agentPrompt.prompt": "Instructions",
+	"automations.agentPrompt.resumeAgent":
+		"Reprenez {name}, puis reprenez cette planification.",
+	"automations.agentPrompt.replace":
+		"Demandez à un agent de supprimer cette planification ou d’en créer une pour un autre agent.",
+	"automations.agentPrompt.notChanged":
+		"Rien n’a changé : l’agent de cette planification a été arrêté ou supprimé.",
 };
