@@ -66,9 +66,13 @@ async fn release(state: &ServiceState, command: &str) -> bool {
 async fn concurrent_uses_share_one_history_and_keep_the_latest_32() {
     let (_root, state) = setup().await;
     let (read, _) = timed(&state).await;
-    let old = send(&state, "old-cli", lead_run(), Some(300)).await;
-    assert!(old.is_err());
-    assert_eq!(reason(old).1, "dure_cli_too_old_update_dure");
+    for old in [
+        secret(&state, Some(300), lead_run()).await,
+        send(&state, "old-cli", lead_run(), Some(300)).await,
+    ] {
+        assert!(old.is_err());
+        assert_eq!(reason(old).1, "dure_cli_too_old_update_dure");
+    }
     assert!(!release(&state, MARKER).await);
     assert_eq!(desktop(&state, &read).await["offer"]["uses"], json!([]));
     let (a, b) = tokio::join!(release(&state, "first"), release(&state, "second"));

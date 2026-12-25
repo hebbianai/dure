@@ -80,7 +80,7 @@ const MOST_PER_AGENT: usize = 8;
 const ASKS: &str = "Asks for a password, key or code for one command. \
 Give it in Dure's Work screen on this computer.";
 
-/// A value held for one command. Nothing shows it: it has no `Debug`,
+/// A value received for a card. Nothing shows it: it has no `Debug`,
 /// `Display` or `Serialize`, and its bytes are zeroed when it goes.
 pub(crate) struct Secret(Vec<u8>);
 
@@ -539,7 +539,12 @@ impl Secrets {
 
     /// Once takes ownership here. A timed offer stays in place until
     /// delivery so each request is checked against the same live card.
-    fn claim(&self, run: &Run, agent: &AgentRef, send_first: bool) -> Result<Claim, &'static str> {
+    fn claim(
+        &self,
+        run: &Run,
+        agent: &AgentRef,
+        required: &[String],
+    ) -> Result<Claim, &'static str> {
         let (mut kept, at_ms) = self.0.kept();
         let mut matching = kept.iter_mut().filter(|it| {
             !matches!(it.state, Holding::Ended(..))
@@ -561,7 +566,12 @@ impl Secrets {
         }
         let offered = matches!(it.purpose, Purpose::Offered);
         if offered {
-            if !send_first {
+            // Older CLIs print the reason code verbatim and assume any
+            // release is the last. Refuse before recording a use.
+            if it.deadline.is_some() && !required.iter().any(|it| it == SEND_FIRST_UNTIL) {
+                return Err("dure_cli_too_old_update_dure");
+            }
+            if !required.iter().any(|it| it == SEND_FIRST) {
                 return Err("unsupported");
             }
             if !protocol::command_ok(&run.name, &run.command, &run.folder)
@@ -946,9 +956,7 @@ pub(crate) async fn dispatch(
         Request {
             offer: Some(card), ..
         } if timed_offer || (send_first && !card.until) => offer::read(state, card).await,
-        Request { run: Some(run), .. } => {
-            run_command(state, peer, run, send_first, timed_offer).await
-        }
+        Request { run: Some(run), .. } => run_command(state, peer, run, required).await,
         Request {
             used: Some(used), ..
         } => {
@@ -1109,8 +1117,7 @@ async fn run_command(
     state: &ServiceState,
     peer: Option<&Peer>,
     run: Run,
-    send_first: bool,
-    timed_offer: bool,
+    required: &[String],
 ) -> Result<Value, BackendDispatchError> {
     let started = Instant::now();
     let (agent, root) = the_agent(state, peer, &run.agent).await?;
@@ -1118,14 +1125,9 @@ async fn run_command(
     let agent_ref = agent_ref(&agent)?;
     let (opened, home) = opened(state, None).await?;
     match secrets(state)
-        .claim(&run, &agent_ref, send_first)
+        .claim(&run, &agent_ref, required)
         .map_err(refused)?
     {
-        // Older CLIs print the reason code verbatim and assume any
-        // release is the last. Refuse before recording a use.
-        Claim::TimedOffer { .. } if !timed_offer => {
-            return Err(refused("dure_cli_too_old_update_dure"));
-        }
         Claim::TimedOffer { message, at_ms } => {
             opened
                 .use_secret(message.clone(), at_ms, Some(run.command))
@@ -1358,7 +1360,7 @@ mod tests {
         ));
         holder.test().elapsed = Some(Duration::from_secs(35));
         assert!(matches!(
-            holder.claim(&its_run(), &agent, false),
+            holder.claim(&its_run(), &agent, &[]),
             Ok(Claim::Ask)
         ));
     }
@@ -1373,7 +1375,7 @@ mod tests {
         card.deadline = Some(waiting::Deadline::new(&holder.0, 31000).unwrap());
         let slot = holder.reserve(card).unwrap();
         holder.accept(slot, Secret::new("example")).unwrap();
-        let Ok(Claim::Release(release)) = holder.claim(&its_run(), &agent, false) else {
+        let Ok(Claim::Release(release)) = holder.claim(&its_run(), &agent, &[]) else {
             panic!("expected release");
         };
         let deadline = release.deadline.unwrap();
@@ -1467,18 +1469,18 @@ mod tests {
         let agent = AgentRef::new("bot").unwrap();
         let slot = secrets.reserve(given(4)).unwrap();
         assert!(
-            matches!(secrets.claim(&its_run(), &agent,false), Ok(Claim::Waiting(card)) if card["seq"] == 4)
+            matches!(secrets.claim(&its_run(), &agent, &[]), Ok(Claim::Waiting(card)) if card["seq"] == 4)
         );
         secrets
             .accept(slot, Secret::new("tok-3141-marker"))
             .unwrap();
-        let Claim::Release(release) = secrets.claim(&its_run(), &agent, false).unwrap() else {
+        let Claim::Release(release) = secrets.claim(&its_run(), &agent, &[]).unwrap() else {
             panic!("not released")
         };
         assert!(release.value.text() == "tok-3141-marker");
         assert_eq!(release.slot.seq, 4);
         assert!(matches!(
-            secrets.claim(&its_run(), &agent, false),
+            secrets.claim(&its_run(), &agent, &[]),
             Err("settled")
         ));
         assert!(secrets.take_back(&release.slot.conversation, 4).is_none());
@@ -1516,7 +1518,7 @@ mod tests {
         }
         let agent = AgentRef::new("bot").unwrap();
         assert!(matches!(
-            secrets.claim(&its_run(), &agent, false),
+            secrets.claim(&its_run(), &agent, &[]),
             Ok(Claim::Ask)
         ));
 
@@ -1577,7 +1579,7 @@ mod tests {
         assert!(timer_runs(&secrets), "a value is still held");
 
         assert!(matches!(
-            secrets.claim(&its_run(), &AgentRef::new("bot").unwrap(), false),
+            secrets.claim(&its_run(), &AgentRef::new("bot").unwrap(), &[]),
             Ok(Claim::Release(_))
         ));
         tokio::time::sleep(TIME_UP_STEP + Duration::from_secs(1)).await;
