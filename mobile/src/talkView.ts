@@ -363,16 +363,17 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 					draw: () => {
 						const gone = message.deletedAtMs !== undefined;
 						const pictures = files.pictures(message);
+						const body = secret && sent && message.editedAtMs === undefined ? "" : message.body;
 						const drawn = messageRow(
 							role,
-							gone ? t("talk.deleted") : secret && asked ? t(open ? "talk.secret.asked" : "talk.secret.value") : message.body,
+							gone ? t("talk.deleted") : secret && asked ? t(open ? "talk.secret.asked" : "talk.secret.value") : body,
 							false,
 							options.copyText,
 							pictures.length > 0 ? images.render(row.conversation, pictures) : undefined,
 							files.others(message),
 						);
 						if (item.grouped) drawn.classList.add("talk__row--grouped");
-						const question = gone ? undefined : secret?.card(message.seq, open) ??
+						const question = gone ? undefined : secret?.card(message.seq, open, sent) ??
 							(role === "agent" ? questions.card(message, settled) : undefined);
 						if (question) drawn.append(question);
 						if (meta.length === 0) return drawn;

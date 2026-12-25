@@ -9,6 +9,10 @@
   margin-top: 10px;
 }
 
+.talk .chat__row--user > .chat__bubble:empty {
+  display: none;
+}
+
 .chat__row--user > .talk-question {
   align-items: flex-end;
   text-align: end;
