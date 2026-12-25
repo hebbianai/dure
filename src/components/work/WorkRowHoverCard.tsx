@@ -1,4 +1,4 @@
-import { Cloud, Folder, GitBranch, Laptop, Server } from "lucide-react";
+import { Cloud, Folder, GitBranch, Laptop, Server, UserRound } from "lucide-react";
 import { HoverCard as HoverCardPrimitive } from "radix-ui";
 import {
 	type PointerEvent,
@@ -166,7 +166,11 @@ function WorkRowHoverCardBody({ row, name }: { row: WorkRow; name: string }) {
 	const info = useWorkRowHoverInfo(row, name);
 
 	const hasDetails = Boolean(
-		info.repository || info.branch || info.environment || info.provider,
+		info.repository ||
+			info.branch ||
+			info.environment ||
+			info.provider ||
+			info.account,
 	);
 
 	return (
@@ -240,6 +244,20 @@ function WorkRowHoverCardBody({ row, name }: { row: WorkRow; name: string }) {
 										{info.provider.model}
 									</span>
 								)}
+							</span>
+						</div>
+					)}
+					{info.account && (
+						<div
+							data-slot="work-row-hover-account"
+							className="flex items-start gap-2"
+						>
+							<UserRound
+								aria-hidden="true"
+								className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+							/>
+							<span className="min-w-0 break-words text-muted-foreground">
+								{info.account}
 							</span>
 						</div>
 					)}

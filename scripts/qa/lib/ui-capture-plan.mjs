@@ -163,8 +163,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-side": {
     page: "scripts/qa/work-side.fixture.html",
     viewport: { width: 1200, height: 760 },
-    scenes: ["work", "work-narrow", "work-approval", "work-terminal", "team", "files", "file-preview", "file-preview-log", "file-preview-html", "about", "about-kept", "about-kept-all", "about-kept-failed", "about-kept-all-failed"],
-    about: "A Work conversation with its right-side tabs open (Work, narrow Work, Work approval card, Work terminal, Team, Files, File previews, About, and About with a change kept for the working agent: its model, all of model, effort and account, and either one not applied)",
+    scenes: ["work", "work-narrow", "work-approval", "work-terminal", "team", "team-servers", "team-unmanaged", "team-unmanaged-one", "files", "file-preview", "file-preview-log", "file-preview-html", "about", "about-kept", "about-kept-all", "about-kept-failed", "about-kept-all-failed"],
+    about: "A Work conversation with its right-side tabs open (Work, narrow Work, Work approval card, Work terminal, Team, Team with agents on a server, Team while a server's agents have no manager, Files, File previews, About, and About with a change kept for the working agent: its model, all of model, effort and account, and either one not applied)",
   },
 });
 

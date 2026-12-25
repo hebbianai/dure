@@ -1589,6 +1589,10 @@ leaves one candidate, nothing is sent and the agents that run now are listed fir
 in now. A Chat agent has no terminal to write to: it takes the text (also when
 you name the Session its chat runtime runs in) through its conversation, and
 the receipt says sent, steered or queued only once its backend confirms it.
+A message queued for an agent that couldn't restart, or that waits for its
+account to be signed in again, says so under the receipt (`diagnostic` with
+`--json`), and one that couldn't restart names the command that resumes it: it
+stays queued, so do not resend it.
 With `--track` that input keeps a tracking file: the receipt names the input
 (`inputId`) and `receiptPath`, and `dure wait --message <receiptPath>` waits
 until a turn takes it up, or fails with `wait_message_dropped` when the
@@ -1807,13 +1811,19 @@ refused with exit 2. Each sender may send 3 at once, then 1 every 20 seconds,
 and at most 30 an hour, and while 256 senders have each sent within the hour, a
 new sender waits; past that the message is neither kept nor shown, and its
 receipt carries `retryAfterMs`. A computer shows at most 6 at once, then 1 a
-minute, and 100 a UTC day, for all its senders together. Past either limit,
-your message is still kept. A burst over the pace limit stays quiet. After
+minute, and 100 a UTC day, for all its senders together. Of those, 1 at once
+and 10 a day are kept for questions (`--option` or `--field`): a message that
+asks nothing leaves them, so a question still notifies when reports have used
+the rest. On a server, a question's phone part counts as any other message on
+the person's computer. Never turn a report into a question to get past a
+limit. Past either limit, your message is still kept. A burst over the pace
+limit stays quiet. After
 the daily limit, Dure sends a count of new messages in Work at most once
 every 10 minutes. The receipt's `summary` gives the count, time (`atMs` in
 Unix milliseconds) and whether the summary is still `pending`. The receipt's
-`computerLimit` names the limit (`pace` or `day`), its `most` and `againInMs`
-until individual notifications resume. Do not send it again. Your first 3
+`computerLimit` names the limit (`pace` or `day`), the `most` of it a message
+like yours may use, `forQuestions` when the rest is kept for questions, and
+`againInMs` until individual notifications resume. Do not send it again. Your first 3
 messages after the person wrote to you answer them, and the limits of the
 computer that runs you do not hold back their notifications; on a server, the
 phone part still counts against the person's computer's limits. A message from a muted agent, or while

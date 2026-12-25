@@ -155,6 +155,23 @@ describe("resolveWorkRowHoverInfo", () => {
 		expect(cloudInfo.environment).toEqual({ kind: "cloud", label: "Codex Cloud" });
 	});
 
+	it("names the agent's account by its label, the provider's own login as Default, and none it can't name (#3901)", () => {
+		const account = (patch: Parameters<typeof agentFixture>[0]) =>
+			resolveWorkRowHoverInfo({
+				row: { agent: { app: agentFixture({ id: "agent-1", provider: "claude", projectId: localProject.id, ...patch }) } },
+				title: "Agent",
+				projects: [localProject],
+				sshHosts: [],
+				launchPresentations: {},
+				accountLabel: (referenceId) => (referenceId === "claude-work" ? "Work" : referenceId),
+			}).account;
+		// The label of the login the agent runs on, never the ID that names its folder.
+		expect(account({ credentialId: "claude-work" })).toBe("Work");
+		expect(account({ executionProfile: { kind: "provider_default" } })).toBe(t("common.default"));
+		// An agent that recorded neither says nothing: unknown is not Default.
+		expect(account({})).toBeUndefined();
+	});
+
 	it("omits branch for non-git folders and resolves remote direct-only rows", () => {
 		const folderAgent = agentFixture({
 			id: "agent-folder",
