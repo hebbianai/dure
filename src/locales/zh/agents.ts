@@ -777,9 +777,9 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.status": "检查状态",
 	"agents.projectMove.repair": "在原文件夹中恢复",
 	"agents.projectMove.versionRequired":
-		"此代理运行环境中的 Claude Code 尚不能移动 Terminal 对话。请先切换到 Chat，再移动。",
+		"此代理的 Claude Code 尚不能移动 Terminal 对话。请先切换到 Chat，再移动。",
 	"agents.projectMove.versionUnchecked":
-		"无法确认此代理运行环境中的 Claude Code 版本，因此未移动任何内容。请稍后重试。",
+		"无法确认此代理的 Claude Code 版本，因此未移动任何内容。请稍后重试。",
 	"agents.projectMove.alreadyThere":
 		"此对话已在该项目中，因此未移动任何内容。",
 	"agents.projectMove.projectNotRegistered":

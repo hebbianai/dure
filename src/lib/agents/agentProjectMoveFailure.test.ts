@@ -260,19 +260,26 @@ describe("agentProjectMoveFailure", () => {
 	it.each(Object.entries(CANNOT_MOVE))(
 		"says why the backend can't move it for %s (#2662)",
 		(code, [key, startOver]) => {
+			// Only the version is a limit no destination or retry changes (#3893).
+			const limit = code === "agent_project_move_provider_version_unsupported" && {
+				limit: true,
+			};
 			expect(agentProjectMoveFailure({ code }, "prepare")).toEqual({
 				message: t(key),
 				startOver,
+				...limit,
 			});
 			expect(t(key)).not.toBe(key);
 			// A reviewed plan keeps its plan unless a read found nothing changed.
 			expect(agentProjectMoveFailure({ code })).toEqual({
 				message: t(key),
 				startOver: false,
+				...limit,
 			});
 			expect(agentProjectMoveFailure({ code, submitted: false })).toEqual({
 				message: t(key),
 				startOver: true,
+				...limit,
 			});
 		},
 	);

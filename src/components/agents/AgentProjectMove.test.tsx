@@ -143,6 +143,55 @@ describe("a move that can't work whatever its destination (#3893)", () => {
 		expect(entry().title).toBe("source pane missing");
 	});
 });
+describe("a preview refused for the Claude Code version (#3893)", () => {
+	const confirm = () =>
+		screen.getByRole("button", {
+			name: t("agents.projectMove.preview"),
+		}) as HTMLButtonElement;
+	async function refusedPreview(code: string) {
+		f.preview.mockRejectedValue(Object.assign(new Error(code), { code }));
+		f.prepare.mockResolvedValue({
+			projects: [
+				{ id: "new", displayName: "New" },
+				{ id: "other", displayName: "Other" },
+			],
+			complete: true,
+			preview: f.preview,
+		});
+		render(<AgentProjectMove port={port} />);
+		fireEvent.click(
+			screen.getByRole("button", { name: t("agents.projectMove.title") }),
+		);
+		await screen.findByRole("option", { name: "New" });
+		fireEvent.change(screen.getByRole("combobox"), {
+			target: { value: "new" },
+		});
+		fireEvent.click(confirm());
+	}
+
+	it("states an unsupported version as a limit, with no preview to try, whatever the destination", async () => {
+		await refusedPreview("agent_project_move_provider_version_unsupported");
+		const words = t("agents.projectMove.versionRequired");
+		expect((await screen.findByRole("status")).textContent).toBe(words);
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect(confirm().disabled).toBe(true);
+		fireEvent.change(screen.getByRole("combobox"), {
+			target: { value: "other" },
+		});
+		expect(screen.getByRole("status").textContent).toBe(words);
+		expect(confirm().disabled).toBe(true);
+	});
+
+	it("says a version it couldn't check as an error, and lets the preview be tried again", async () => {
+		await refusedPreview("agent_project_move_provider_version_unavailable");
+		expect((await screen.findByRole("alert")).textContent).toBe(
+			t("agents.projectMove.versionUnchecked"),
+		);
+		expect(confirm().disabled).toBe(false);
+		fireEvent.click(confirm());
+		await waitFor(() => expect(f.preview).toHaveBeenCalledTimes(2));
+	});
+});
 describe("project move confirmation", () => {
 	it("requires a separate confirmation after displaying the exact folders", async () => {
 		await preview();

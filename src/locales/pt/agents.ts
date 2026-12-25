@@ -778,9 +778,9 @@ export const agents: Record<string, string> = {
 	"agents.projectMove.status": "Verificar estado",
 	"agents.projectMove.repair": "Retomar na pasta original",
 	"agents.projectMove.versionRequired":
-		"O Claude Code do computador onde este agente é executado ainda não consegue mover uma conversa do Terminal. Mude-a para Chat e depois mova-a.",
+		"O Claude Code deste agente ainda não consegue mover uma conversa do Terminal. Mude-a para Chat e depois mova-a.",
 	"agents.projectMove.versionUnchecked":
-		"O Dure não conseguiu verificar a versão do Claude Code do computador onde este agente é executado, por isso nada foi movido. Tente novamente daqui a pouco.",
+		"O Dure não conseguiu verificar a versão do Claude Code deste agente, por isso nada foi movido. Tente novamente daqui a pouco.",
 	"agents.projectMove.alreadyThere":
 		"Esta conversa já está nesse projeto, então nada foi movido.",
 	"agents.projectMove.projectNotRegistered":

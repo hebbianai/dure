@@ -47,6 +47,7 @@ export function AgentProjectMove({
 	const [error, setError] = useState<{
 		message: string;
 		underWay?: true;
+		limit?: true;
 	}>();
 	const [attempted, setAttempted] = useState(false);
 	const [repairAvailable, setRepairAvailable] = useState(false);
@@ -112,6 +113,8 @@ export function AgentProjectMove({
 		}
 	};
 	const reason = attempted ? undefined : refused;
+	// A move already attempted keeps its own next steps.
+	const limited = !attempted && error?.limit === true;
 	return (
 		<>
 			{/* A refused entry stays focusable, so the keyboard reaches its
@@ -165,7 +168,8 @@ export function AgentProjectMove({
 						onValueChange={(value) => {
 							setProjectId(value);
 							setPlan(undefined);
-							setError(undefined);
+							// Another destination doesn't lift a limit.
+							if (!limited) setError(undefined);
 						}}
 					>
 						{projects.map((project) => (
@@ -243,10 +247,10 @@ export function AgentProjectMove({
 					)}
 					{/* A move the backend still drives waits, as a waiting account
 					    switch does, and one Dure couldn't learn of may have gone
-					    ahead: neither is an error (#2662). */}
-					{error && (error.underWay || attempted) ? (
+					    ahead: neither is an error (#2662), nor is a limit (#3893). */}
+					{error && (error.underWay || attempted || limited) ? (
 						<p role="status" className="text-xs text-status-warn">
-							{error.underWay
+							{error.underWay || limited
 								? error.message
 								: t("agents.projectMove.unconfirmed", { project: target })}
 						</p>
@@ -258,7 +262,8 @@ export function AgentProjectMove({
 						disabled={
 							repairAvailable ||
 							(!!prepared && !projectId) ||
-							error?.underWay === true
+							error?.underWay === true ||
+							limited
 						}
 						onCancel={() => setOpen(false)}
 						confirmLabel={t(

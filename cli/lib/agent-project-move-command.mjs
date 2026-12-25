@@ -29,10 +29,10 @@ const CANNOT_MOVE = {
     "moved. If it's new, move it once it has answered.",
   kind_unsupported: () => "This kind of conversation can't move to another project yet, so nothing was stopped " +
     "or moved. Start a new agent there instead.",
-  version_unsupported: () => "The Claude Code where this agent runs can't move a Terminal conversation yet, so " +
-    "nothing was stopped or moved. Switch it to Chat in the app, then move it.",
-  version_unchecked: () => "Dure couldn't check the Claude Code version where this agent runs, so nothing was " +
-    "stopped or moved. Try again in a moment.",
+  version_unsupported: () => "This agent's Claude Code can't move a Terminal conversation yet, so nothing was " +
+    "stopped or moved. Switch it to Chat, then move it.",
+  version_unchecked: () => "Dure couldn't check this agent's Claude Code version, so nothing was stopped or " +
+    "moved. Try again in a moment.",
   source_changing: ({ agentId }) => "The agent's session is changing, stopping, waiting to be resumed, or " +
     "being removed, so nothing was stopped or moved. See where it stands with dure runs show " +
     `${agentId}, then preview the move again.`,
@@ -44,6 +44,13 @@ const cannotMoveReason = (failure, move) =>
  * its plan or names why it can't be made. */
 const previewAgain = ({ agentId, projectId }, backend) =>
   ["runs", "move", agentId, "--project", projectId, "--backend", backend.profile.id, "--json"];
+
+/** What follows a cause the move can't be made for: a new preview, after the
+ * switch to Chat when only its Terminal conversation can't move (#3893). */
+const afterCannotMove = (failure, move, backend) => ({
+  ...(agentProjectMoveRefusal(failure.remoteCode ?? failure.code) === "version_unsupported" ? {
+    switchToChat: ["runtime", "switch", move.agentId, "chat", "--backend", backend.profile.id, "--json"] } : {}),
+  preview: previewAgain(move, backend) });
 
 /** An apply the backend refused before anything stopped with an answer that
  * ended its plan, in words; undefined for any other failure, whose outcome
@@ -78,7 +85,7 @@ async function checkedApply(prepared, failure, { backend, requestBackend }) {
     return { ...prepared, ok: false, state: "refused", execution: "refused",
       error: { ...failure, message: ownLoginReason(failure)
         ? withOwnLoginGuidance(failure, NOTHING_MOVED).message : cannot ?? `${reason} ${NOTHING_MOVED}` },
-      ...(cannot ? { continuation: { preview: previewAgain(prepared, backend) } } : {}) };
+      ...(cannot ? { continuation: afterCannotMove(failure, prepared, backend) } : {}) };
   }
   // Only a login that comes back lets an admitted move finish by itself,
   // once the check its account's folder failed passes, when the backend
@@ -151,7 +158,8 @@ export async function collectAgentProjectMove({ agentId, projectId, projectSelec
     // Refused before any plan was sent.
     if (!prepared) {
       const reason = cannotMoveReason(failure, { ...base, backend });
-      return { ...base, ok: false, state: "refused",
+      const continuation = afterCannotMove(failure, base, backend);
+      return { ...base, ok: false, state: "refused", ...(continuation.switchToChat ? { continuation } : {}),
         error: reason ? { ...failure, message: reason }
           : withOwnLoginGuidance(withSourceBusyGuidance(failure, undefined, undefined, "retry", NOTHING_MOVED),
             NOTHING_MOVED) };
@@ -170,7 +178,11 @@ export async function collectAgentProjectMove({ agentId, projectId, projectSelec
 function nextSteps(report, reference) {
   const { continuation } = report;
   // The Agent as the person selects it again, and its project as text names it.
-  if (continuation.preview) return [`Preview again: ${runCommandLine(reference, "move", "--project", report.projectSelector)}`];
+  // The switch takes only a whole Agent ID.
+  if (continuation.preview) return [
+    ...(continuation.switchToChat
+      ? [`Switch to Chat: ${dureCommandLine(continuation.switchToChat.filter((word) => word !== "--json"))}`] : []),
+    `Preview again: ${runCommandLine(reference, "move", "--project", report.projectSelector)}`];
   if (report.state === "refused") {
     return ownLoginComesBack(report.error) === false ? [] : [`Apply again: ${dureCommandLine(continuation.apply)}`];
   }

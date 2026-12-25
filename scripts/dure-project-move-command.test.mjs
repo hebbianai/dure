@@ -230,10 +230,10 @@ describe("conversation project move command", () => {
       "nothing was stopped or moved. Start a new agent there instead.",
     conversation_project_move_unsupported: "This kind of conversation can't move to another project yet, so " +
       "nothing was stopped or moved. Start a new agent there instead.",
-    agent_project_move_provider_version_unsupported: "The Claude Code where this agent runs can't move a Terminal " +
-      "conversation yet, so nothing was stopped or moved. Switch it to Chat in the app, then move it.",
-    agent_project_move_provider_version_unavailable: "Dure couldn't check the Claude Code version where this " +
-      "agent runs, so nothing was stopped or moved. Try again in a moment.",
+    agent_project_move_provider_version_unsupported: "This agent's Claude Code can't move a Terminal conversation " +
+      "yet, so nothing was stopped or moved. Switch it to Chat, then move it.",
+    agent_project_move_provider_version_unavailable: "Dure couldn't check this agent's Claude Code version, so " +
+      "nothing was stopped or moved. Try again in a moment.",
     agent_project_move_source_unavailable: "The agent's session is changing, stopping, waiting to be resumed, or " +
       "being removed, so nothing was stopped or moved. See where it stands with dure runs show agent-1, then " +
       "preview the move again.",
@@ -257,6 +257,14 @@ describe("conversation project move command", () => {
     expect(result.error.message).toBe(refused.error.message);
     expect(text).toContain("Preview again: ");
     expect(text).not.toContain("Apply again");
+    // Only a version that can't move leads to Chat, before and after a plan,
+    // by the whole Agent ID that command takes (#3893).
+    const version = code === "agent_project_move_provider_version_unsupported";
+    for (const report of [refused, result])
+      expect(report.continuation?.switchToChat).toEqual(
+        version ? ["runtime", "switch", "agent-1", "chat", "--backend", "remote-owner", "--json"] : undefined);
+    if (version) expect(text).toContain("Switch to Chat: dure runtime switch agent-1 chat --backend remote-owner\nPreview again: ");
+    else expect(text).not.toContain("Switch to Chat");
     // A command in the words names the agent as the person selected it.
     if (code === "agent_project_move_source_unavailable") expect(text).toContain("with dure runs show worker, then");
   });

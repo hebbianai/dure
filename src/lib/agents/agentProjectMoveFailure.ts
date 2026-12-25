@@ -34,6 +34,9 @@ export interface AgentProjectMoveFailure {
 	/** The message says the move is under way and finishes by itself, which
 	 * a reviewed plan's "unconfirmed" sentence would contradict. */
 	readonly underWay?: true;
+	/** No other destination or retry changes it: a limit of the Agent as it
+	 * is, not something that went wrong (#3893). */
+	readonly limit?: true;
 }
 
 /** A move step's error, from the backend or across the window bridge, by
@@ -75,6 +78,7 @@ export function agentProjectMoveFailure(
 		return {
 			message: t(CANNOT_MOVE[cannot]),
 			startOver: startOver || (step === "prepare" && FRESH_LOOK.has(cannot)),
+			...(cannot === "version_unsupported" && { limit: true as const }),
 		};
 	// A move the backend already admitted and still drives says what it
 	// waits on, and its plan stays: it isn't applied again.
