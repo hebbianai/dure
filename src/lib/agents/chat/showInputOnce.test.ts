@@ -148,6 +148,17 @@ describe("a message Dure queued again after its provider ended unread", () => {
 		]);
 	});
 
+	it("keeps the cut turn as it was when the second ID was queued before the cut", () => {
+		// An older backend's retry of input its provider may have taken: no
+		// reader gives it, so the turn's message is the only place it shows.
+		const retried = [...cut.slice(0, 3), cut[6]!, ...cut.slice(4, 6)];
+		expect(drawn(retried)).toEqual([
+			{ turn: "interrupted", holds: [QUESTION] },
+			"session_exited",
+			"turn_failed",
+		]);
+	});
+
 	it("keeps the turn that ran the message as it is when that turn is cut too", () => {
 		// The store queues a message again once: a second ID has none of its own.
 		const cutAgain = [

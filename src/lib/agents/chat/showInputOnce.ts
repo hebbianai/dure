@@ -29,54 +29,64 @@ export interface InputShownOnce {
  * and the message of the turn that was cut: of that turn only its failure row
  * shows, below the row of the session's exit. What else the turn held stays.
  *
- * A message its person took back out of the queue shows nowhere else, so its
- * cut turn stays as it was. */
+ * Dure queues that message as the turn fails, so only a copy queued after
+ * the failure counts: an older backend's earlier retry under the same ID is
+ * given by no reader. And a message its person took back out of the queue
+ * shows nowhere else. Either way the cut turn stays as it was. */
 export function showInputOnce(
 	rows: readonly AgentTimelineRowV1[],
 	queued: readonly { clientMessageId: string }[],
 ): InputShownOnce {
-	// Each first ID with whether its copy still waits or ran, as its newest
-	// queue row says.
-	const copies = new Map<string, boolean>();
+	// First IDs of all input that waits, or waited, again.
+	const copies = new Set<string>();
+	// The failure row of each turn its runtime's replacement cut, by message.
+	const failed = new Map<string, string>();
+	// Of those messages, the ones whose copy, queued since, still waits or
+	// ran, as its newest queue row says.
+	const given = new Set<string>();
 	for (const { item } of rows) {
-		if (item.body.type !== "queued_input" || !item.clientMessageId) continue;
-		const first = firstId(item.clientMessageId);
-		if (first !== undefined) copies.set(first, item.body.state !== "canceled");
-	}
-	for (const input of queued) {
-		const first = firstId(input.clientMessageId);
-		if (first !== undefined) copies.set(first, true);
-	}
-	const queuedAgainRows = new Set<string>();
-	if (copies.size === 0) return { rows, queuedAgainRows };
-	const cut = new Set<string>();
-	for (const { item } of rows) {
+		const { body, clientMessageId } = item;
+		if (!clientMessageId) continue;
 		if (
-			item.body.type === "lifecycle" &&
-			item.body.state === "turn_failed" &&
-			item.body.detail === "runtime_replaced" &&
-			item.clientMessageId &&
-			copies.get(item.clientMessageId)
+			body.type === "lifecycle" &&
+			body.state === "turn_failed" &&
+			body.detail === "runtime_replaced"
 		) {
-			cut.add(item.clientMessageId);
-			queuedAgainRows.add(item.itemId);
+			failed.set(clientMessageId, item.itemId);
+		} else if (body.type === "queued_input") {
+			const first = firstId(clientMessageId);
+			if (first === undefined) continue;
+			copies.add(first);
+			if (!failed.has(first)) continue;
+			if (body.state === "canceled") given.delete(first);
+			else given.add(first);
 		}
 	}
-	return {
-		rows: rows.filter(({ item: { body, clientMessageId } }) => {
-			if (!clientMessageId || !copies.has(clientMessageId)) return true;
-			if (body.type === "notice")
-				return (
-					body.notice.kind !== "remote_message" &&
-					body.notice.kind !== "child_results" &&
-					body.notice.kind !== "account_move"
-				);
-			return !(
-				cut.has(clientMessageId) &&
-				((body.type === "lifecycle" && body.state === "turn_started") ||
-					(body.type === "message" && body.role === "user"))
+	// The queue holds only what a reader gives.
+	for (const input of queued) {
+		const first = firstId(input.clientMessageId);
+		if (first === undefined) continue;
+		copies.add(first);
+		if (failed.has(first)) given.add(first);
+	}
+	const shown = ({ item: { body, clientMessageId } }: AgentTimelineRowV1) => {
+		if (!clientMessageId || !copies.has(clientMessageId)) return true;
+		if (body.type === "notice")
+			return (
+				body.notice.kind !== "remote_message" &&
+				body.notice.kind !== "child_results" &&
+				body.notice.kind !== "account_move"
 			);
-		}),
-		queuedAgainRows,
+		return !(
+			given.has(clientMessageId) &&
+			((body.type === "lifecycle" && body.state === "turn_started") ||
+				(body.type === "message" && body.role === "user"))
+		);
+	};
+	return {
+		rows: copies.size === 0 ? rows : rows.filter(shown),
+		queuedAgainRows: new Set(
+			[...given].flatMap((message) => failed.get(message) ?? []),
+		),
 	};
 }
