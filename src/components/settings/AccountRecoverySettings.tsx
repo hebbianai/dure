@@ -1,4 +1,5 @@
-import { ArrowDown, ArrowUp } from "lucide-react";
+import { ArrowDown, ArrowUp, Plus } from "lucide-react";
+import { useBackendSignIn } from "@/components/agents/useBackendSignIn";
 import { BackendServerSelect } from "@/components/common/BackendServerSelect";
 import { SettingRow } from "@/components/settings/SettingsSection";
 import {
@@ -115,6 +116,13 @@ export function AccountRecoverySettings({
 			: undefined;
 	const state = useAccountRecoverySettings(initial);
 	const busy = state.loading || state.saving;
+	const signIn = useBackendSignIn({
+		provider: state.provider,
+		backend: state.remote,
+		server: state.remote?.name,
+		accounts: state.options,
+		onSignedIn: () => void state.reloadAccounts(),
+	});
 	const nowSec = Date.now() / 1000;
 	const observations = [...state.observations].sort((a, b) => {
 		const position = (id: string) =>
@@ -214,16 +222,29 @@ export function AccountRecoverySettings({
 						<p className="text-xs text-muted-foreground">
 							{t("settings.recovery.accounts")}
 						</p>
-						{hasUnselected && observations.length > 1 && (
-							<Button
-								size="xs"
-								variant="ghost"
-								disabled={busy}
-								onClick={state.allowAll}
-							>
-								{t("settings.recovery.allowAll")}
-							</Button>
-						)}
+						<div className="flex shrink-0 items-center gap-1">
+							{hasUnselected && observations.length > 1 && (
+								<Button
+									size="xs"
+									variant="ghost"
+									disabled={busy}
+									onClick={state.allowAll}
+								>
+									{t("settings.recovery.allowAll")}
+								</Button>
+							)}
+							{signIn.actions && (
+								<Button
+									size="xs"
+									variant="outline"
+									disabled={busy}
+									onClick={signIn.actions.add}
+								>
+									<Plus />
+									{t("agents.account.add")}
+								</Button>
+							)}
+						</div>
 					</div>
 					{observations.length === 0 && (
 						<p className="text-xs text-muted-foreground">
@@ -232,6 +253,7 @@ export function AccountRecoverySettings({
 					)}
 					{observations.map((observation) => {
 						const { choice, runningAgents } = observation;
+						const signInAgain = signIn.actions?.again(choice);
 						const named = accountChoiceName(choice);
 						// Unnamed logins differ by their IDs, also to a screen reader.
 						const account = {
@@ -267,10 +289,25 @@ export function AccountRecoverySettings({
 												</span>
 											)}
 										</label>
-										<RecoveryUsageBadge
-											observation={observation}
-											nowSec={nowSec}
-										/>
+										<span className="flex shrink-0 items-center gap-2">
+											<RecoveryUsageBadge
+												observation={observation}
+												nowSec={nowSec}
+											/>
+											{signInAgain && (
+												<Button
+													size="xs"
+													variant="outline"
+													disabled={busy}
+													aria-label={t("agents.chat.recovery.signInTo", {
+														account: account.label,
+													})}
+													onClick={signInAgain}
+												>
+													{t("agents.chat.recovery.signIn")}
+												</Button>
+											)}
+										</span>
 									</div>
 									{runningAgents.length > 0 && (
 										<span
@@ -342,6 +379,7 @@ export function AccountRecoverySettings({
 					{t("common.refresh")}
 				</Button>
 			</div>
+			{signIn.dialog}
 		</div>
 	);
 }

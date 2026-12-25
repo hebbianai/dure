@@ -113,6 +113,13 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     about:
       "Settings → Shortcuts → Quick message: no key, recording, held, held by another app, no system-wide keys, refused, not answered yet, and a conflict",
   },
+  "remote-account-sign-in": {
+    page: "scripts/qa/remote-account-sign-in.fixture.html",
+    viewport: { width: 760, height: 620 },
+    scenes: ["menu-empty", "menu-few", "menu-many", "settings", "name", "code", "paste", "failed", "finishing", "done",
+      "menu-few-ko", "settings-ko", "name-ko", "code-ko", "paste-ko", "failed-ko"],
+    about: "Adding an account on a remote backend and signing one in again: the account menu, Settings → Accounts, and the dialog in each state",
+  },
   "schedule-workspace": {
     page: "scripts/qa/schedule-workspace.fixture.html",
     viewport: { width: 1000, height: 900 },

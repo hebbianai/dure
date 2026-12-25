@@ -101,6 +101,17 @@ function readBackendLogins(place: Place, observe: boolean): Promise<void> {
 	return done;
 }
 
+/** Reads one backend's logins anew after they changed there: a read already
+ * out may have been answered before the change. */
+export async function refreshBackendLogins(
+	profileId: string,
+	provider: Provider,
+): Promise<void> {
+	const place = { profileId, provider };
+	await inFlight.get(`${entryKey(place)}\u0000true`);
+	await readBackendLogins(place, true);
+}
+
 export interface BackendLogins {
 	/** The latest registry read; undefined until the first read answers. */
 	readonly registry?: BackendLoginRegistry;
