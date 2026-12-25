@@ -33,15 +33,15 @@ const WAIT_TEXT: Record<AgentUpdateWaitReason, string> = {
 const sentence = (message: string) =>
 	/[.!?。！？]$/u.test(message) ? message : `${message}.`;
 
-/** Why a stopped agent isn't running, in the words its pane uses. */
+/** Why a stopped agent isn't running, in the words its pane uses, after
+ * `stopped`, which says that it stopped. */
 function stoppedText(
 	cause: AgentUpdateStopCause,
-	to: string,
+	stopped: string,
 	check?: string,
 	account?: string | null,
 ): string {
 	if (cause === "cannot_restart") return t("agents.update.cannotRestart");
-	const stopped = t("agents.update.state.startFailed", { version: to });
 	const named =
 		account === undefined
 			? undefined
@@ -88,10 +88,35 @@ export function agentUpdateRowText(
 					})
 				: t("agents.update.state.notUpdated", { version: versions.from });
 		case "start_failed":
-			return stoppedText(state.cause, versions.to, state.check, state.account);
+			return stoppedText(
+				state.cause,
+				t("agents.update.state.startFailed", { version: versions.to }),
+				state.check,
+				state.account,
+			);
 		case "checking":
 			return t("agents.update.state.checking");
 	}
+}
+
+/** How the restart a person asked of one agent ended. */
+export function agentRestartText(
+	{ name }: Pick<AgentUpdateCandidate, "name">,
+	outcome: AgentUpdateRowState,
+): string {
+	if (outcome.kind === "updated") return t("agents.restart.done", { name });
+	if (outcome.kind === "start_failed") {
+		return stoppedText(
+			outcome.cause,
+			t("agents.restart.startFailed", { name }),
+			outcome.check,
+			outcome.account,
+		);
+	}
+	const kept = t("agents.restart.refused", { name });
+	return outcome.kind === "refused" && outcome.message
+		? `${kept} ${sentence(outcome.message)}`
+		: kept;
 }
 
 /** What an agent's pane says of its row in the Update agents run, in the

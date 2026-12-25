@@ -10,10 +10,12 @@ import type { AgentUpdateAsk } from "@/lib/agents/agentUpdateAsk";
 import type {
 	AgentUpdateDependencies,
 	AgentUpdateMessageOutcome,
+	AgentUpdateRow,
 } from "@/lib/agents/agentUpdateRun";
 import { agentRuntimeTransitionRoute } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { agentRuntimeRepair } from "@/lib/agents/agentRuntimeRepair";
 import { agentUpdateRefusal } from "@/lib/agents/agentUpdateRefusal";
+import { agentRestartText } from "@/lib/agents/agentUpdateText";
 import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
 import { resumeAgentRuntimeRepair } from "@/lib/agents/agentRuntimeTransitionAction";
 import { t } from "@/lib/i18n";
@@ -33,6 +35,7 @@ import {
 	clearMaintenanceLaneInterval,
 	setMaintenanceLaneInterval,
 } from "@/lib/scheduling/maintenanceLaneInterval";
+import { showErrorToast, showToast } from "@/lib/toast";
 import { useStore } from "@/store";
 import { wakeManagedRuntime } from "../../../cli/lib/managed-runtime-recovery.mjs";
 
@@ -100,6 +103,7 @@ async function update({
 	sessionId,
 	scheduledWorkHolds = false,
 	stopBackgroundWork = false,
+	restart,
 }: AgentUpdateCandidate): Promise<AgentUpdateRowState> {
 	// Moved to a new session since it was counted, as by Resume in its pane:
 	// that one started on the installed build.
@@ -119,7 +123,11 @@ async function update({
 	}
 	if (source.state !== "stable") return afterRestart(source, null, "");
 	if (source.interactionProfile !== "native_cli") {
-		return { kind: "refused", message: t("agents.update.cannotRestart") };
+		// A Chat moves to a newer Dure by itself; only the person restarts one.
+		if (!restart)
+			return { kind: "refused", message: t("agents.update.cannotRestart") };
+		if (source.providerConversationRef === null)
+			return { kind: "refused", message: t("agents.restart.noConversation") };
 	}
 	try {
 		const result = await client.hibernate({
@@ -229,6 +237,12 @@ async function message(
 	}
 }
 
+function restartEnded(row: AgentUpdateRow, outcome: AgentUpdateRowState): void {
+	const text = agentRestartText(row, outcome);
+	if (outcome.kind === "updated") showToast(text);
+	else showErrorToast(text);
+}
+
 /** Agents shown in the active pane of a Space this window has mounted. */
 function focused(): ReadonlySet<string> {
 	const mounted = mountedDockviewEntries();
@@ -268,6 +282,7 @@ export const agentUpdateBackend: AgentUpdateDependencies = {
 	asks,
 	setAsk,
 	message,
+	restartEnded,
 	focused,
 	watchHosts,
 	tick,

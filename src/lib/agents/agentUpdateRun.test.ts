@@ -15,6 +15,7 @@ import {
 	AGENT_UPDATE_RETRY_MS,
 	type AgentUpdateDependencies,
 	addAgentUpdate,
+	cancelAgentRestart,
 	askAgentsToFinish,
 	getAgentUpdateRun,
 	goOnWithoutAgent,
@@ -112,6 +113,7 @@ function fakeBackend(
 			messages.push([agentId, session, text]);
 			return "sent";
 		},
+		restartEnded: vi.fn(),
 		focused: () => new Set(["focused"]),
 		watchHosts: (wake) => {
 			wakeHosts = wake;
@@ -1416,5 +1418,94 @@ describe("Ask to finish", () => {
 		openAgentUpdate();
 		expect(getAgentUpdateRun().progressHidden).toBe(false);
 		expect(getAgentUpdateRun().dialogOpen).toBe(true);
+	});
+});
+
+describe("a restart the person asks of one agent", () => {
+	const restart = (agentId: string) => ({
+		...candidate(agentId),
+		restart: true as const,
+	});
+
+	it("waits until the agent rests, then leaves the run and says how it ended", async () => {
+		const backend = fakeBackend({ a: [WORKING, { kind: "updated" }] });
+		addAgentUpdate(restart("a"), backend.deps);
+		await settled();
+		expect(states()).toEqual({ a: "waiting" });
+		expect(backend.deps.restartEnded).not.toHaveBeenCalled();
+
+		backend.hosts.a = { revision: "2", resting: READY };
+		backend.hostReport();
+		await settled();
+		expect(states()).toEqual({});
+		expect(backend.deps.restartEnded).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ agentId: "a" }),
+			{ kind: "updated" },
+		);
+		expect(backend.watching()).toBe(false);
+		expect(backend.ticking()).toBe(false);
+	});
+
+	it("is taken back while the agent waits, and nothing is asked of it again", async () => {
+		const backend = fakeBackend({ a: [WORKING] });
+		addAgentUpdate(restart("a"), backend.deps);
+		await settled();
+		cancelAgentRestart("a");
+		await settled();
+		expect(states()).toEqual({});
+		expect(backend.ticking()).toBe(false);
+		backend.advance(AGENT_UPDATE_RETRY_MS);
+		backend.tick();
+		await settled();
+		expect(backend.calls).toEqual(["a"]);
+	});
+
+	it("can't be taken back once it is under way, and never takes an update back", async () => {
+		const backend = fakeBackend({ b: [WORKING] });
+		addAgentUpdate(restart("a"), backend.deps);
+		expect(states()).toEqual({ a: "updating" });
+		cancelAgentRestart("a");
+		expect(states()).toEqual({ a: "updating" });
+		await settled();
+
+		addAgentUpdate(candidate("b"), backend.deps);
+		await settled();
+		cancelAgentRestart("b");
+		expect(states()).toEqual({ b: "waiting" });
+	});
+
+	it("never stops the run, whether it failed or isn't known yet", async () => {
+		const backend = fakeBackend(
+			{
+				a: [NOT_STARTED],
+				b: [{ kind: "checking", sourceRevision: 4, message: "" }],
+			},
+			{ b: [{ kind: "updated" }] },
+		);
+		addAgentUpdate(restart("a"), backend.deps);
+		addAgentUpdate(restart("b"), backend.deps);
+		addAgentUpdate(candidate("c"), backend.deps);
+		await settled();
+		expect(getAgentUpdateRun().stoppedAt).toBeNull();
+		expect(states()).toEqual({ b: "checking", c: "updated" });
+		expect(backend.deps.restartEnded).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ agentId: "a" }),
+			NOT_STARTED,
+		);
+
+		backend.advance(AGENT_UPDATE_CHECK_MS);
+		backend.tick();
+		await settled();
+		expect(states()).toEqual({ c: "updated" });
+	});
+
+	it("becomes the update when Update agents asks for the same agent", async () => {
+		const backend = fakeBackend({ a: [WORKING] });
+		addAgentUpdate(restart("a"), backend.deps);
+		await settled();
+		startAgentUpdate([candidate("a")], backend.deps);
+		expect(getAgentUpdateRun().rows).toEqual([
+			{ ...candidate("a"), state: WORKING },
+		]);
 	});
 });

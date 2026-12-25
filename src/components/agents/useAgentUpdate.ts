@@ -36,15 +36,24 @@ import { t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { useStore } from "@/store";
 
+/** The run as Update agents shows it: without the agents the person only
+ * restarts. */
 export function useAgentUpdateRun(): AgentUpdateRunState {
-	return useSyncExternalStore(subscribeAgentUpdateRun, getAgentUpdateRun);
+	const run = useSyncExternalStore(subscribeAgentUpdateRun, getAgentUpdateRun);
+	return useMemo(
+		() =>
+			run.rows.some((row) => row.restart)
+				? { ...run, rows: run.rows.filter((row) => !row.restart) }
+				: run,
+		[run],
+	);
 }
 
 /** The release each backend starts Hosts on, by backend profile, for the
  * backends a restart reaches it on (`agentUpdateReleases`), as the main
  * window's backend watch last read them. The same object until one changes,
  * though each watch pass makes new lists. */
-function useAgentUpdateReleases(): Readonly<Record<string, string>> {
+export function useAgentUpdateReleases(): Readonly<Record<string, string>> {
 	const key = useBackendCompatibilityStore((state) =>
 		JSON.stringify(
 			Object.entries(
@@ -118,6 +127,7 @@ export function useAgentHostBuildReads(): void {
  *   restart is answered, in place of saying that it ended. Before the backend
  *   stops it the agent runs as it was, and one the backend refuses never
  *   ends, so neither shows it.
+ * - The person restarts it: the same span, in its own words.
  * - Its pane's Refresh replaces the Host of an agent on an older Dure: while
  *   that request is out.
  * Null otherwise; the pane's own rehost then says what it does. */
@@ -129,8 +139,17 @@ export function useAgentUpdatingLine(
 		subscribeAgentUpdateRun,
 		() =>
 			getAgentUpdateRun().rows.find(
-				(row) => row.agentId === agentId && row.state.kind === "updating",
+				(row) =>
+					row.agentId === agentId &&
+					row.state.kind === "updating" &&
+					!row.restart,
 			)?.toVersion ?? null,
+	);
+	const restarting = useSyncExternalStore(subscribeAgentUpdateRun, () =>
+		getAgentUpdateRun().rows.some(
+			(row) =>
+				row.agentId === agentId && row.state.kind === "updating" && row.restart,
+		),
 	);
 	const ended = useStore((state) => state.agentActivity[agentId] === "exited");
 	const rehosting = usePaneActionPending(paneId, "rehost");
@@ -139,6 +158,7 @@ export function useAgentUpdatingLine(
 	// once the new Host is recorded, a moment before the request settles.
 	const paneTo = useRef<string | null>(null);
 	paneTo.current = rehosting ? (offer?.toVersion ?? paneTo.current) : null;
+	if (restarting && ended) return t("agents.restart.restarting");
 	const version = runTo !== null && ended ? runTo : paneTo.current;
 	return version === null ? null : t("agents.update.paneUpdating", { version });
 }

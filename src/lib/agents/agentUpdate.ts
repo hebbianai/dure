@@ -133,6 +133,10 @@ export interface AgentUpdateCandidate {
 	/** One-shot override requested by the person to restart an agent whose
 	 * foreground turn ended and only background work remains. */
 	stopBackgroundWork?: boolean;
+	/** The person restarts this agent by itself, a Chat too, on whatever
+	 * release its backend runs. It is no update: Update agents doesn't list
+	 * or count it, and the run lets go of it once its restart is answered. */
+	restart?: true;
 }
 
 /** One agent's session, as its backend is asked about it, with the Host
@@ -238,6 +242,29 @@ export function olderAgent(
 		...(owner.hostId === undefined ? {} : { hostId: owner.hostId }),
 		fromVersion: read.build.release,
 		toVersion,
+	};
+}
+
+/** `agent`'s own restart, a terminal or a Chat, while a restart reaches the
+ * backend that owns it (`releases`, by backend profile). None while a change
+ * the person queued restarts the agent anyway. */
+export function agentRestart(
+	agent: Agent,
+	project: AgentRuntimeProjectionProjectV1 | undefined,
+	releases: Readonly<Record<string, string>>,
+): AgentUpdateCandidate | undefined {
+	const profileId = agentRuntimeTransitionRoute(agent, project)?.backendProfileId;
+	const release = profileId === undefined ? undefined : releases[profileId];
+	if (profileId === undefined || release === undefined || queuedChange(agent))
+		return undefined;
+	return {
+		agentId: agent.id,
+		sessionId: agent.sessionId,
+		name: agent.name.trim() || agent.id,
+		profileId,
+		fromVersion: release,
+		toVersion: release,
+		restart: true,
 	};
 }
 

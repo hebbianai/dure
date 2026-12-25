@@ -525,3 +525,55 @@ describe("a message to an agent", () => {
 		expect(asks()).toEqual({});
 	});
 });
+
+describe("a Chat's restart", () => {
+	const chat = (providerConversationRef: string | null) =>
+		observed({
+			state: "stable",
+			selectionRevision: 4,
+			interactionProfile: "structured_protocol",
+			providerConversationRef,
+		});
+
+	it("sends the same guarded request when the person asks, and never for an update", async () => {
+		mocks.inspect.mockResolvedValue(chat("thread-1"));
+		mocks.hibernate.mockResolvedValueOnce(stable(5, "structured_protocol"));
+		await expect(update(candidate)).resolves.toEqual({
+			kind: "refused",
+			message: t("agents.update.cannotRestart"),
+		});
+		expect(mocks.hibernate).not.toHaveBeenCalled();
+
+		await expect(update({ ...candidate, restart: true })).resolves.toEqual({
+			kind: "updated",
+		});
+		expect(mocks.hibernate).toHaveBeenCalledExactlyOnceWith({
+			agentId: AGENT,
+			expectedSourceRevision: 4,
+			routeAuthority,
+			wakeAfterStop: true,
+			scheduledWorkHolds: false,
+		});
+	});
+
+	it("says why a Chat without a message, or in the cloud, isn't restarted", async () => {
+		mocks.inspect.mockResolvedValueOnce(chat(null));
+		await expect(update({ ...candidate, restart: true })).resolves.toEqual({
+			kind: "refused",
+			message: t("agents.restart.noConversation"),
+		});
+		expect(mocks.hibernate).not.toHaveBeenCalled();
+
+		mocks.inspect.mockResolvedValue(chat("thread-1"));
+		mocks.hibernate.mockRejectedValueOnce(
+			new DureBackendRequestError("cloud_runtime_unsupported", "cloud", {
+				kind: "operation",
+				disposition: "terminal",
+			}),
+		);
+		await expect(update({ ...candidate, restart: true })).resolves.toEqual({
+			kind: "refused",
+			message: t("agents.restart.cloud"),
+		});
+	});
+});

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { AgentUpdateWaitReason } from "@/lib/agents/agentUpdate";
 import type { AgentUpdateRow } from "@/lib/agents/agentUpdateRun";
 import {
+	agentRestartText,
 	agentUpdatePaneText,
 	agentUpdateProgressText,
 	agentUpdateRowText,
@@ -340,6 +341,25 @@ describe("Update agents texts", () => {
 		).toBe(t("agents.update.lineReleases"));
 		expect(agentUpdateStatusText(run, false, [])).toBe(
 			t("agents.update.doneLineReleases"),
+		);
+	});
+});
+
+describe("agentRestartText", () => {
+	const docs = { name: "Docs" };
+	it("says that it restarted, still runs and why, or stopped and why", () => {
+		expect(agentRestartText(docs, { kind: "updated" })).toBe(
+			t("agents.restart.done", docs),
+		);
+		const kept = t("agents.restart.refused", docs);
+		expect(agentRestartText(docs, { kind: "refused", message: "" })).toBe(kept);
+		expect(
+			agentRestartText(docs, { kind: "refused", message: "It is away" }),
+		).toBe(`${kept} It is away.`);
+		expect(
+			agentRestartText(docs, { kind: "start_failed", cause: "start" }),
+		).toBe(
+			`${t("agents.restart.startFailed", docs)} ${t("agents.chat.runtimeRepair.startCause")}`,
 		);
 	});
 });

@@ -1,0 +1,118 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AgentRestartItem } from "@/components/agents/AgentRestartItem";
+import { useAgentUpdateRun } from "@/components/agents/useAgentUpdate";
+import type { AgentUpdateRowState } from "@/lib/agents/agentUpdate";
+import { resetAgentUpdateRunForTest } from "@/lib/agents/agentUpdateRun";
+import { t } from "@/lib/i18n";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { useStore } from "@/store";
+import { managedAgentFixture } from "@/test/agentFixtures";
+
+const mocks = vi.hoisted(() => ({ update: vi.fn(), toast: vi.fn() }));
+vi.mock("@/lib/agents/agentUpdateBackend", () => ({
+	agentUpdateBackend: {
+		update: mocks.update,
+		host: () => ({ resting: { kind: "ready", scheduled: false } }),
+		asks: () => ({}),
+		setAsk: () => {},
+		restartEnded: () => {},
+		focused: () => new Set(),
+		watchHosts: () => () => {},
+		tick: () => () => {},
+		now: () => 0,
+	},
+}));
+vi.mock("@/lib/toast", async (original) => ({
+	...(await original<object>()),
+	showToast: mocks.toast,
+}));
+
+const agent = managedAgentFixture({ id: "agent-1" });
+const Item = ({
+	onSelect,
+	children,
+}: {
+	onSelect: () => void;
+	children: ReactNode;
+}) => (
+	<button type="button" onClick={onSelect}>
+		{children}
+	</button>
+);
+/** What Update agents lists beside the entry. */
+const Listed = () => <output>{useAgentUpdateRun().rows.length}</output>;
+const show = () =>
+	render(
+		<>
+			<AgentRestartItem agent={agent} Item={Item} />
+			<Listed />
+		</>,
+	);
+const entry = () => screen.queryByRole("button")?.textContent?.trim();
+
+beforeEach(() => {
+	useStore.setState({
+		agents: [agent],
+		projects: [
+			{ id: "project-1", name: "repo", path: "/repo", kind: "local" } as never,
+		],
+		agentActivity: {},
+	});
+	useBackendCompatibilityStore.setState({
+		localBackend: {
+			kind: "current",
+			profileId: "local",
+			version: "0.2.150",
+		} as never,
+	});
+});
+afterEach(() => {
+	cleanup();
+	vi.clearAllMocks();
+	resetAgentUpdateRunForTest();
+	useBackendCompatibilityStore.setState({ localBackend: null });
+});
+
+describe("an agent menu's Restart", () => {
+	it("hands the agent to the run, can be taken back while it waits, and isn't listed as an update", async () => {
+		const waiting: AgentUpdateRowState = {
+			kind: "waiting",
+			reason: "agent_working",
+			message: "",
+		};
+		mocks.update.mockResolvedValue(waiting);
+		show();
+		expect(entry()).toBe(t("agents.restart.action"));
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button"));
+		});
+		expect(mocks.update).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ agentId: "agent-1", restart: true }),
+		);
+		expect(mocks.toast).toHaveBeenCalledExactlyOnceWith(
+			t("agents.update.betweenTurns"),
+		);
+		expect(entry()).toBe(t("agents.restart.cancel"));
+		expect(screen.getByRole("status").textContent).toBe("0");
+
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button"));
+		});
+		expect(entry()).toBe(t("agents.restart.action"));
+	});
+
+	it("isn't there for an agent that isn't running, or whose backend no restart reaches", () => {
+		useStore.setState({ agentActivity: { "agent-1": "exited" } });
+		show();
+		expect(entry()).toBeUndefined();
+		act(() => {
+			useStore.setState({ agentActivity: {} });
+			useBackendCompatibilityStore.setState({ localBackend: null });
+		});
+		expect(entry()).toBeUndefined();
+	});
+});

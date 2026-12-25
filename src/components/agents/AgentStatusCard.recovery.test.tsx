@@ -167,6 +167,7 @@ async function updating() {
 			asks: () => ({}),
 			setAsk: () => {},
 			message: async () => "sent",
+			restartEnded: () => {},
 			focused: () => new Set(),
 			watchHosts: () => () => {},
 			tick: () => () => {},
