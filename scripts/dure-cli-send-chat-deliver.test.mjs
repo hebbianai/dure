@@ -76,9 +76,12 @@ describe("chat input to a backend that delivers it", () => {
     expect(f.inputs.size).toBe(1);
   });
 
-  it("calls input that waits for its provider's relaunch queued", async () => {
+  it("calls input that waits for its provider's relaunch queued, and says that the provider is gone", async () => {
     const f = delivering({ answers: { [DELIVER]: answering("relaunching", { kind: "queued", state: "queued" }) } });
-    expect((await sender(f).send()).receipt.delivery).toBe("queued");
+    const input = await sender(f).send();
+    expect(input).toMatchObject({ providerGone: true, receipt: { delivery: "queued" } });
+    // The receipt a sender prints stays the conversation's own.
+    expect(input.receipt).toEqual({ kind: "structured_chat", delivery: "queued", inputId: f.writes()[0].body.clientMessageId });
   });
 
   it("gives every send without a key an ID of its own, and looks for no earlier one", async () => {
