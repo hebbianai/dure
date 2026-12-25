@@ -81,8 +81,8 @@ pub struct Heard {
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum EpisodeKind {
-    /// An approval, or a failed turn.
     Approval,
+    Failure,
     Question,
     SignIn,
     TurnFinished,
@@ -139,9 +139,8 @@ pub fn due(reading: &Reading, heard: Option<&Heard>) -> (Option<Episode>, Heard)
         .and_then(|id| {
             let kind = match reading.attention {
                 AgentRuntimeAttention::None => return None,
-                AgentRuntimeAttention::ApprovalRequired | AgentRuntimeAttention::Error => {
-                    EpisodeKind::Approval
-                }
+                AgentRuntimeAttention::ApprovalRequired => EpisodeKind::Approval,
+                AgentRuntimeAttention::Error => EpisodeKind::Failure,
                 AgentRuntimeAttention::InputRequired
                     if reading.startup_gate == Some(AgentStartupGate::Login) =>
                 {

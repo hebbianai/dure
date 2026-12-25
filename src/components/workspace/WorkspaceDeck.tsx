@@ -1,7 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Workspace } from "@/components/workspace/Workspace";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
-import { onDesktopPrewarmRequest } from "@/lib/workspace/desktop/desktopPrewarm";
+import {
+  neighborDesktopIds,
+  onDesktopPrewarmRequest,
+} from "@/lib/workspace/desktop/desktopPrewarm";
 import {
   consumeDesktopTransitionIntent,
   markDesktopTransitionIntent,
@@ -399,14 +402,7 @@ function useDesktopTiers(spaces: Space[], activeSpaceId: string | undefined) {
   // 이웃 웜: 종전의 별도 idle 타이머(250/800ms) 대신 레인이 실행 프레임을
   // 고른다 — 전환 상호작용이 끝난 뒤에 자연히 실행된다.
   useEffect(() => {
-    if (!activeSpaceId || spaces.length < 2) return;
-    const activeIndex = spaces.findIndex((space) => space.id === activeSpaceId);
-    if (activeIndex < 0) return;
-
-    const candidates = [
-      spaces[activeIndex + 1]?.id,
-      spaces[activeIndex - 1]?.id,
-    ].filter((id): id is string => Boolean(id));
+    const candidates = neighborDesktopIds(spaces, activeSpaceId);
     if (candidates.length === 0) return;
 
     requestReconcile({

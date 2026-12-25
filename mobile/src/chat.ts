@@ -16,8 +16,7 @@
 import type { ChatSummary } from "./chatSummaryRow";
 import type { AgentApprovalChoice, AgentApprovalRequest } from "@/lib/agents/approvalRequest";
 import type { PendingAnswerState } from "@/lib/agents/pendingAnswer";
-import { splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
-import { isShownImageFile } from "@/lib/agents/chat/imagePresentation";
+import { isShownImageFile, splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
 import type { ProviderToolCall } from "@/lib/agents/chat/transcriptToolCalls";
 import { hostTurnRuns } from "@/lib/agents/agentStateModel";
 import { hostPromptTakesMessage } from "@/lib/agents/hostPromptAdmission";
@@ -581,21 +580,24 @@ export interface ChatFile {
 const PASTED_PICTURE = /^image\.(?:png|jpe?g|gif|webp)$/i;
 
 /**
- * The computer numbers a message's files in order (`<index>-<name>`); the
- * number is not part of their name, so it never reaches the screen. A file
- * sent in Work (`received`) keeps the name it was sent by. A file the
- * computer names as a picture (`named`, by its line's place) carries it.
+ * The computer numbers a message's files as they were attached
+ * (`<number>-<name>`) and writes the pictures' lines first; the number is not
+ * part of their name, so it never reaches the screen. A file sent in Work
+ * (`received`) keeps the name it was sent by. A file the computer names as a
+ * picture (`named`, by its line's place) carries it.
  */
 export function attachedFiles(
   attachments: readonly PromptAttachmentReference[],
   named: readonly Pick<ConversationImage, "record" | "index">[] = [],
 ): ChatFile[] {
-  const numbered = attachments.every(
-    ({ fileName, received }, index) => !received && fileName.startsWith(`${index}-`),
-  );
+  // The computer's numbers: each file has its own, and they count the message's files.
+  const numbers = attachments.map(({ fileName, received }) => (received ? undefined : /^(?:0|[1-9]\d*)-/.exec(fileName)?.[0]));
+  const numbered =
+    new Set(numbers).size === attachments.length &&
+    numbers.every((number) => number !== undefined && Number.parseInt(number, 10) < attachments.length);
   let pictures = 0;
   return attachments.map(({ path, fileName }, index) => {
-    const name = numbered ? fileName.slice(`${index}-`.length) : fileName;
+    const name = numbered ? fileName.slice(numbers[index]?.length) : fileName;
     if (isShownImageFile(name)) pictures += 1;
     const label = isShownImageFile(name) && PASTED_PICTURE.test(name) ? t("chat.pictures.picture", { n: pictures }) : name;
     const record = named.find((picture) => picture.index === index)?.record;

@@ -22,7 +22,7 @@ import {
 } from "@tauri-apps/plugin-dialog";
 import {
   accountSwitchFailureSentence,
-  isSwitchUnderWay,
+  isSwitchNotFailed,
 } from "@/lib/agents/accountSwitchFailure";
 import { movePanelsToDesktop, openAgentPanel } from "@/lib/workspace/dock";
 import { openSessionDiffPanel } from "@/lib/workspace/dock/openScmPanel";
@@ -330,14 +330,16 @@ export function useSpacesSelection({
           void switchProviderRowAccount(space, accountId, rowActionDeps).catch(
             (error) => {
               const sentence = accountSwitchFailureSentence(error);
-              // A switch under way finishes by itself: it didn't fail (#2662).
-              if (sentence && isSwitchUnderWay(error)) {
+              // A switch under way finishes by itself, and one Dure couldn't
+              // learn of in time may have gone ahead: neither failed (#2662).
+              if (sentence && isSwitchNotFailed(error)) {
                 showToast(sentence);
                 return;
               }
-              showErrorToast(
-                `${t("agents.account.switchFailed")}: ${sentence ?? String(error)}`,
-              );
+              const detail =
+                sentence ??
+                (error instanceof Error ? error.message : String(error));
+              showErrorToast(`${t("agents.account.switchFailed")}: ${detail}`);
             },
           );
         }

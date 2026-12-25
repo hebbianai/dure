@@ -12,7 +12,7 @@ import {
 } from "@/lib/team/client/personalTeamClient";
 import { record } from "@/lib/team/client/wireReaders";
 import type { FileCalls } from "@/lib/team/client/workspaceFiles";
-import type { ConversationId, PrincipalId } from "@/lib/team/teamModel";
+import type { ConversationId, PrincipalId, TeamSecretActions } from "@/lib/team/teamModel";
 
 /** What a backend lists once it keeps what its agents say to the person and
  * lists it: before that, none of it is asked for. */
@@ -31,6 +31,7 @@ const KEEPS_DECISIONS = "conversations.decisions.v1";
 /** What this computer's backend lists while it holds a value the person
  * gives one command of an agent's (#2843). A server's is never given one. */
 const HOLDS_SECRETS = "team.personal_secret.v1";
+const RELEASE_ONCE = "agent_secret.release_once.v1";
 /** What a backend from before the request itself comes to: this computer's,
  * and a server's. */
 const FROM_BEFORE: ReadonlySet<string> = new Set(["hosting.update", "hosting.server_update"]);
@@ -52,7 +53,7 @@ export type WorkspaceStatus =
 			decisions?: true;
 			/** A value the person gives one command of an agent's can be
 			 * given there: this computer's backend only. */
-			secrets?: true;
+			secrets?: TeamSecretActions["release"];
 	  }
 	| { says: "empty" }
 	| { says: "old" }
@@ -70,6 +71,7 @@ export async function backendWorkspace(profile: string): Promise<WorkspaceStatus
 	if (!KEEPS_WHAT_AGENTS_SAY.every((feature) => offered.includes(feature))) return { says: "old" };
 	const { organizationId, person } = personal ?? {};
 	const here = profile === LOCAL_BACKEND_PROFILE;
+	const release: TeamSecretActions["release"] = offered.includes(RELEASE_ONCE) ? "once" : "onSuccess";
 	if (typeof organizationId === "string" && typeof person === "string")
 		return {
 			says: "open",
@@ -77,7 +79,7 @@ export async function backendWorkspace(profile: string): Promise<WorkspaceStatus
 			files: offered.includes(KEEPS_FILES),
 			...(offered.includes(KEEPS_ANSWERS) ? { answers: true as const } : {}),
 			...(here && offered.includes(KEEPS_DECISIONS) ? { decisions: true as const } : {}),
-			...(here && offered.includes(HOLDS_SECRETS) ? { secrets: true as const } : {}),
+			...(here && offered.includes(HOLDS_SECRETS) ? { secrets: release } : {}),
 		};
 	return { says: personal?.unavailable ? "unreachable" : "empty" };
 }

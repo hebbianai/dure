@@ -2,13 +2,13 @@
 //! writing in the quick message box (#3098). One press in the box takes the
 //! window in front under it, or the box's display when no window is in front,
 //! with the box left out. It is taken only when the box asks, handed to the
-//! box's page as a PNG and kept nowhere: the file the system's tool writes is
-//! gone before this answers. The system is asked for its permission only by
-//! [`quick_message_capture_ask`], which only the box may call: until it has
-//! been, no picture is tried, since a first try would make the system ask.
+//! box's page as a PNG and kept nowhere: on macOS, the file the system's tool
+//! writes is gone before this answers. macOS alone has a permission for this.
+//! It is asked for only by [`quick_message_capture_ask`], which only the box
+//! may call: until it has been, no picture is tried, since a first try would
+//! make the system ask.
 //!
-//! macOS alone for now. Elsewhere there is nothing to take, and the box shows
-//! no button.
+//! On Linux only under X11: under Wayland the box shows no button.
 
 use serde::Serialize;
 use tauri::{Runtime, WebviewWindow};
@@ -17,12 +17,15 @@ use super::is_box;
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(windows, target_os = "linux", test))]
+mod screen;
 
 #[cfg(all(target_os = "macos", not(test)))]
 pub(super) use macos::window_owner;
+#[cfg(all(any(windows, target_os = "linux"), not(test)))]
+pub(super) use screen::note_front;
 
-/// What a press would take now. Only macOS names one for now.
-#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+/// What a press would take now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub(crate) enum CaptureTarget {
@@ -33,9 +36,55 @@ pub(crate) enum CaptureTarget {
     Screen,
 }
 
+impl CaptureTarget {
+    /// The window in front. `app`: its app's name as the system has it, which
+    /// that app chose.
+    fn window(app: &str) -> Self {
+        Self::Window {
+            app: name_of_one_line(app),
+        }
+    }
+}
+
+/// In characters: an app's name fits, and the button's name stays one.
+const LONGEST_NAME: usize = 48;
+
+/// Another program's name for itself, as the box may say it: one line, no
+/// longer than a name, and without the characters nobody sees, of which some
+/// turn round the words beside them.
+fn name_of_one_line(name: &str) -> String {
+    let unseen = |character: &char| {
+        matches!(
+            character,
+            '\u{ad}'
+                | '\u{61c}'
+                | '\u{180e}'
+                | '\u{200b}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}'
+                | '\u{e0000}'..='\u{e007f}'
+        )
+    };
+    let seen: String = name.chars().filter(|it| !unseen(it)).collect();
+    let words = seen.split(|it: char| it.is_whitespace() || it.is_control());
+    let line = words
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    match line.char_indices().nth(LONGEST_NAME) {
+        None => line,
+        Some(_) => {
+            let first: String = line.chars().take(LONGEST_NAME - 1).collect();
+            format!("{}…", first.trim_end())
+        }
+    }
+}
+
 /// The picture as a base64 PNG, its size in physical px, and what it is of.
-/// Only macOS takes one for now.
-#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct QuickPicture {
@@ -55,9 +104,8 @@ const NOT_ALLOWED: &str = "screen_recording_permission";
 const NOT_ASKED: &str = "screen_recording_not_asked";
 /// Allowed, and still no picture: the window went away meanwhile, or the
 /// system's tool failed.
-#[cfg(any(target_os = "macos", test))]
 const NOT_TAKEN: &str = "screencapture_failed";
-/// This system takes no picture.
+/// This system has no permission to ask for.
 #[cfg(not(target_os = "macos"))]
 const NOT_HERE: &str = "unsupported_platform";
 const BOX_ONLY: &str = "quick_message_window_required";
@@ -124,17 +172,30 @@ fn in_front(listed: &[Listed]) -> Option<&Listed> {
         .or(Some(first))
 }
 
-/// Takes with the box out of the way, and brings it back whatever happened:
-/// a box left out of the way is one the person no longer sees. What the
-/// taking said comes first, then what bringing it back did.
-#[cfg(any(target_os = "macos", test))]
+/// Takes with the box out of the way, and brings it back whatever happened, a
+/// panic included: a box left out of the way is one the person no longer
+/// sees, or, on Windows, one their other captures of the screen do not show.
+/// What the taking said comes first, then what bringing it back did.
 fn out_of_the_way<T>(
     away: impl FnOnce() -> Result<(), String>,
     take: impl FnOnce() -> Result<T, String>,
     back: impl FnOnce() -> Result<(), String>,
 ) -> Result<T, String> {
+    struct Back<F: FnOnce() -> Result<(), String>>(Option<F>);
+    impl<F: FnOnce() -> Result<(), String>> Back<F> {
+        fn now(&mut self) -> Result<(), String> {
+            self.0.take().map_or(Ok(()), |back| back())
+        }
+    }
+    impl<F: FnOnce() -> Result<(), String>> Drop for Back<F> {
+        fn drop(&mut self) {
+            // Nobody is left to hear how it went.
+            let _ = self.now();
+        }
+    }
+    let mut back = Back(Some(back));
     let taken = away().and_then(|()| take());
-    let back = back();
+    let back = back.now();
     let taken = taken?;
     back?;
     Ok(taken)
@@ -174,24 +235,26 @@ fn not_taken(said: bool) -> &'static str {
 /// A 2x display's picture longer than this on its long edge (physical px)
 /// is halved: at 1x it is still sharp, and small enough to travel to the
 /// main window and to an agent.
-#[cfg(any(target_os = "macos", test))]
 const HALVED_ABOVE_PX: i64 = 2560;
 
 /// The long edge to shrink a picture of this size to, or none to keep it.
 /// `points`: the long edge of what it shows, in points. A picture with
-/// about one pixel a point comes from a 1x display and is kept whatever its
-/// size: halved, its text could not be read.
-#[cfg(any(target_os = "macos", test))]
+/// fewer than about two pixels a point is kept whatever its size: from a 1x
+/// display, or one at the 150% Windows gives many, halved text could not be
+/// read.
 fn fit(width: i64, height: i64, points: f64) -> Option<i64> {
     let long = width.max(height);
-    let dense = long as f64 >= points * 1.5;
+    let dense = long as f64 >= points * 1.9;
     (dense && long > HALVED_ABOVE_PX).then_some(long / 2)
 }
 
 /// What a press of the box's picture button would take now, for the button
 /// to say: `None` where this system takes no picture, and the box then shows
-/// no button. It asks the system for nothing. Only the box itself may ask.
-#[tauri::command]
+/// no button. It asks the system for nothing. Only the box itself may ask. On
+/// the main thread, where macOS reads the box's window; on Linux not: the X
+/// server that lists the windows may be far away.
+#[cfg_attr(not(target_os = "linux"), tauri::command)]
+#[cfg_attr(target_os = "linux", tauri::command(async))]
 pub(crate) fn quick_message_capture_target<R: Runtime>(
     window: WebviewWindow<R>,
 ) -> Result<Option<CaptureTarget>, String> {
@@ -204,7 +267,7 @@ pub(crate) fn quick_message_capture_target<R: Runtime>(
     }
     #[cfg(not(target_os = "macos"))]
     {
-        Ok(None)
+        screen::target(&window)
     }
 }
 
@@ -225,7 +288,7 @@ pub(crate) async fn quick_message_capture<R: Runtime>(
     }
     #[cfg(not(target_os = "macos"))]
     {
-        Err(NOT_HERE.to_owned())
+        screen::take(&window)
     }
 }
 
@@ -234,7 +297,7 @@ pub(crate) async fn quick_message_capture<R: Runtime>(
 /// settings. Whether the system said, before asking, that the app may take
 /// pictures; where it did not, the next press of the button finds out. Only
 /// the box itself may ask, so the system asks when the person presses the
-/// box's button and at no other time.
+/// box's button and at no other time. macOS alone has one to ask for.
 #[tauri::command]
 pub(crate) fn quick_message_capture_ask<R: Runtime>(
     window: WebviewWindow<R>,
@@ -412,6 +475,67 @@ mod tests {
             || step("back", no("stuck")),
         );
         assert_eq!(taken, no("stuck"));
+        assert_eq!(ran(), ["away", "take", "back"]);
+        // A panic, at either step, passes by only once the box is back.
+        let taken = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            out_of_the_way(
+                || step("away", Ok(())),
+                || -> Result<(), String> { panic!("the picture's own fault") },
+                || step("back", Ok(())),
+            )
+        }));
+        assert!(taken.is_err());
+        assert_eq!(ran(), ["away", "back"]);
+        let taken = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            out_of_the_way(
+                || panic!("the window's own fault"),
+                || step("take", Ok(())),
+                || step("back", Ok(())),
+            )
+        }));
+        assert!(taken.is_err());
+        assert_eq!(ran(), ["back"]);
+    }
+
+    #[test]
+    fn an_apps_name_is_one_short_line_that_turns_nothing_round() {
+        let said = |name: &str| match CaptureTarget::window(name) {
+            CaptureTarget::Window { app } => app,
+            CaptureTarget::Screen => unreachable!(),
+        };
+        for name in [
+            "Timetable",
+            "Visual Tables 2",
+            "시간표",
+            "Zeitplan für Büros",
+            "",
+        ] {
+            assert_eq!(said(name), name);
+        }
+        assert_eq!(
+            said("  Time\ttable\r\n\u{0}of \u{2028} today "),
+            "Time table of today"
+        );
+        assert_eq!(
+            said("\u{202e}elbatemiT\u{202c}\u{2066}!\u{2069}"),
+            "elbatemiT!"
+        );
+        assert_eq!(said("Time\u{200b}table\u{feff}\u{200f}"), "Timetable");
+        assert_eq!(said("\u{1b}[31mTimetable\u{9b}0m"), "[31mTimetable 0m");
+        assert_eq!(said("\u{202e}\n \u{200b}"), "");
+        // Joined letters and signs stay whole.
+        assert_eq!(
+            said("👩\u{200d}💻 می\u{200c}خواهم"),
+            "👩\u{200d}💻 می\u{200c}خواهم"
+        );
+
+        let long = "Tables ".repeat(4000);
+        let short = said(&long);
+        assert_eq!(short.chars().count(), LONGEST_NAME);
+        assert!(short.starts_with("Tables Tables ") && short.ends_with('…'));
+        let fits = "ㅁ".repeat(LONGEST_NAME);
+        assert_eq!(said(&fits), fits);
+        assert_eq!(said(&format!("{fits}ㅁ")).chars().count(), LONGEST_NAME);
     }
 
     #[test]
@@ -446,6 +570,9 @@ mod tests {
         // A wide display at 1x has no pixels to spare: kept, however long.
         assert_eq!(fit(3440, 1440, 3440.0), None);
         assert_eq!(fit(3840, 2160, 3840.0), None);
+        // Nor has one at 150% or 175%.
+        assert_eq!(fit(3840, 2160, 2560.0), None);
+        assert_eq!(fit(3840, 2160, 3840.0 / 1.75), None);
     }
 
     #[test]

@@ -47,9 +47,9 @@ use crate::provider_credential_profile::{
     AccountLookup, ProviderCredentialProfileErrorV1, ProviderCredentialProfileRegistry,
 };
 use crate::structured_provider_runtime::{
-    StructuredProviderTargetQuiescenceV1, StructuredStop, replacement_provider_conversation_ref,
-    replacement_target_conversation_matches, runs_session_generation,
-    transition_owns_structured_source,
+    SourceDriver, StructuredProviderTargetQuiescenceV1, StructuredStop,
+    replacement_provider_conversation_ref, replacement_target_conversation_matches,
+    runs_session_generation, transition_owns_structured_source,
 };
 use crate::workflow_launch::started_hosts::{Generation, StartedHosts};
 
@@ -683,23 +683,40 @@ where
         self.attached_query_is_live(&prepared.journal).await
     }
 
-    /// A replacement may interrupt only the exact query still running. The
-    /// host may have kept it alive after the last backend disconnected.
-    pub(crate) async fn source_query_running(
+    /// Whether `binding`'s exact query still runs. The host may have kept it
+    /// alive after the last backend disconnected. An unfinished launch, stop
+    /// or cleanup proves nothing.
+    pub(crate) async fn source_driver(
         &self,
         binding: &AgentInteractionBindingV1,
-    ) -> Result<bool, ClaudeStructuredRuntimeErrorV1> {
+    ) -> Result<SourceDriver, ClaudeStructuredRuntimeErrorV1> {
         let files = runtime_files(&self.configuration, binding)?;
         if !runtime_directory_exists(&files.runtime_directory)? {
-            return Ok(false);
+            return Ok(SourceDriver::Unknown);
         }
         let journal = read_journal(&files.runtime_directory)?;
-        if journal.state() != ClaudeRuntimeLaunchStateV1::Attached
-            || journal.query_identity() != runtime_query_identity(&self.configuration, binding)?
-        {
-            return Ok(false);
+        if journal.query_identity() != runtime_query_identity(&self.configuration, binding)? {
+            return Ok(SourceDriver::Unknown);
         }
-        self.attached_query_is_live(&journal).await
+        Ok(match journal.state() {
+            ClaudeRuntimeLaunchStateV1::Stopped => SourceDriver::Ended,
+            ClaudeRuntimeLaunchStateV1::Attached => {
+                if self.attached_query_is_live(&journal).await? {
+                    SourceDriver::Running
+                } else if relay_is_ready(&files.endpoint) {
+                    // No host has connected to this relay yet.
+                    SourceDriver::Unknown
+                } else {
+                    SourceDriver::Ended
+                }
+            }
+            ClaudeRuntimeLaunchStateV1::Prepared
+            | ClaudeRuntimeLaunchStateV1::RelayReady
+            | ClaudeRuntimeLaunchStateV1::QueryRetired
+            | ClaudeRuntimeLaunchStateV1::StopCleanupPending
+            | ClaudeRuntimeLaunchStateV1::FailureCleanupPending
+            | ClaudeRuntimeLaunchStateV1::Failed => SourceDriver::Unknown,
+        })
     }
 
     async fn attached_query_is_live(
@@ -832,37 +849,52 @@ where
                 return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
             }
         }
-        if !matches!(
-            source.journal.state(),
-            ClaudeRuntimeLaunchStateV1::Failed | ClaudeRuntimeLaunchStateV1::Stopped
-        ) && let Some(descriptor) = source.journal.descriptor()
-        {
-            stop_exact_or_confirm_absent(
-                &self.configuration,
-                cwd,
-                descriptor,
-                "claude-chat-recovery-stop",
-            )
-            .await?;
-        }
-        source.journal.stopped();
-        write_journal(&source.files.runtime_directory, &source.journal)?;
-        let target = match self.read_runtime(&expected, workspace_id, cwd)? {
-            Some(target)
-                if source.journal.accepts_existing_target_predecessor(
-                    &target_identity,
-                    target.journal.provider_predecessor(),
-                ) && target.journal.state() == ClaudeRuntimeLaunchStateV1::Prepared =>
+        // A failed source stays on record as failed: only then may the
+        // retirement of the runtime it replaced move on to the next target.
+        let failed = source.journal.state() == ClaudeRuntimeLaunchStateV1::Failed;
+        let handed_on = if failed {
+            self.failed_target_replacement_source(&binding, &mut source)
+                .await?
+        } else {
+            if source.journal.state() != ClaudeRuntimeLaunchStateV1::Stopped
+                && let Some(descriptor) = source.journal.descriptor()
             {
+                stop_exact_or_confirm_absent(
+                    &self.configuration,
+                    cwd,
+                    descriptor,
+                    "claude-chat-recovery-stop",
+                )
+                .await?;
+            }
+            self.release_and_consume_predecessor(&mut source).await?;
+            source.journal.stopped();
+            write_journal(&source.files.runtime_directory, &source.journal)?;
+            None
+        };
+        let target = match self.read_runtime(&expected, workspace_id, cwd)? {
+            Some(target) => {
+                let predecessor = target.journal.provider_predecessor();
+                let accepted = if failed {
+                    predecessor == handed_on.as_ref()
+                } else {
+                    source
+                        .journal
+                        .accepts_existing_target_predecessor(&target_identity, predecessor)
+                };
+                if !accepted || target.journal.state() != ClaudeRuntimeLaunchStateV1::Prepared {
+                    return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
+                }
                 target
             }
-            Some(_) => return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict),
-            None => self.create_runtime(
-                &expected,
-                workspace_id,
-                cwd,
-                source.journal.provider_predecessor_for_new_target()?,
-            )?,
+            None => {
+                let predecessor = if failed {
+                    handed_on
+                } else {
+                    source.journal.provider_predecessor_for_new_target()?
+                };
+                self.create_runtime(&expected, workspace_id, cwd, predecessor)?
+            }
         };
         let replacement = AgentRuntimeReplacementV1 {
             schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
@@ -1394,7 +1426,7 @@ where
         let replacement_authority = if reattaching {
             None
         } else {
-            self.replacement_authority_for_target(&binding, &workspace_id, &cwd, &prepared.journal)
+            self.replacement_authority_for_target(&binding, &prepared.journal)
                 .await?
         };
 
@@ -1456,7 +1488,7 @@ where
             .await;
             return Err(ClaudeStructuredRuntimeErrorV1::JournalFailed.into());
         }
-        self.finalize_replacement_authority(&binding, &workspace_id, &cwd, &mut prepared)
+        self.finalize_replacement_authority(&binding, &mut prepared)
             .await?;
         self.launch_failures.ready(&binding.interaction_session_id);
         self.started_hosts
@@ -1699,13 +1731,8 @@ where
             runtime_generation: attached_binding.runtime.runtime_generation.clone(),
             query_epoch: attached_binding.runtime.provider_epoch.clone(),
         };
-        self.finalize_replacement_authority(
-            &attached_binding,
-            &context.workspace_id,
-            &context.cwd,
-            &mut prepared,
-        )
-        .await?;
+        self.finalize_replacement_authority(&attached_binding, &mut prepared)
+            .await?;
         *active = Some(ActiveClaudeRuntime {
             binding: attached_binding.clone(),
             cwd: context.cwd,
@@ -2506,12 +2533,7 @@ where
             return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
         }
         let replacement_source = self
-            .failed_target_replacement_source(
-                failed,
-                &context.workspace_id,
-                &context.cwd,
-                &mut failed_runtime,
-            )
+            .failed_target_replacement_source(failed, &mut failed_runtime)
             .await?;
 
         if is_exact_replacement_target(

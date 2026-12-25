@@ -11,6 +11,11 @@ import { isScheduleChatRuntime, isScheduleRuntime, scheduleRuntimeStatus, SCHEDU
 
 // A schedule that records the interface its runs start on (`native_cli`).
 const SCHEDULE_INTERACTION_PREFERENCE_CAPABILITY = "schedule.interaction_preference_v1";
+// A schedule that sends its prompt to an agent that exists (#3508). A request
+// names it to save one, and to be answered with those a backend holds and
+// with their occurrences.
+export const SCHEDULE_AGENT_TARGET_CAPABILITY = "schedule.agent_target_v1";
+const READS_A_SCHEDULE = new Set(["list", "show", "delete", "occurrences", "run_once", "inspect"]);
 
 const SCHEDULE_CLIENT_SCHEMA_VERSION = 1;
 const DEFAULT_SCHEDULE_COMMAND_DEADLINE_MS = 2_500;
@@ -56,6 +61,22 @@ function validRunTemplate(value, { allowProjectPath = false } = {}) {
   );
 }
 
+function validAgentPrompt(value) {
+  return exactKeys(value, ["agentId", "prompt"]) && isDureDomainIdV1(value.agentId) &&
+    boundedText(value.prompt, 16 * 1024, SCHEDULE_PROMPT);
+}
+
+/** The key a schedule names its target under: `runTemplate`, the agent it
+ * starts, or `agentPrompt`, the prompt it sends to one that exists. It has
+ * exactly one of them. */
+const targetKey = (value) => (value?.agentPrompt === undefined ? "runTemplate" : "agentPrompt");
+
+function validTarget(value, templateOptions) {
+  return targetKey(value) === "runTemplate"
+    ? validRunTemplate(value.runTemplate, templateOptions)
+    : validAgentPrompt(value.agentPrompt);
+}
+
 function validSchedule(value, scheduleId) {
   const deletedKeys = value?.deletedAtMs === undefined ? [] : ["deletedAtMs"];
   return (
@@ -67,7 +88,7 @@ function validSchedule(value, scheduleId) {
       "enabled",
       "expression",
       "timezone",
-      "runTemplate",
+      targetKey(value),
       "createdAtMs",
       "updatedAtMs",
       ...deletedKeys,
@@ -81,7 +102,7 @@ function validSchedule(value, scheduleId) {
     typeof value.enabled === "boolean" &&
     boundedText(value.expression, 256, SCHEDULE_TEXT) &&
     boundedText(value.timezone, 128, SCHEDULE_TEXT) &&
-    validRunTemplate(value.runTemplate) &&
+    validTarget(value) &&
     nonNegativeInteger(value.createdAtMs) &&
     nonNegativeInteger(value.updatedAtMs) &&
     value.updatedAtMs >= value.createdAtMs &&
@@ -112,6 +133,7 @@ function validRun(value) {
 function validOccurrence(value, scheduleId) {
   return (
     exactKeys(value, ["schemaVersion", "scheduleId", "scheduleRevision", "trigger", "idempotencyKey", "launchState",
+      ...(value?.agentId === undefined ? [] : ["agentId"]),
       ...(value?.operationId === undefined ? [] : ["operationId"]),
       ...(value?.errorCode === undefined ? [] : ["errorCode"]),
       ...(value?.run === undefined ? [] : ["run"]),
@@ -123,6 +145,7 @@ function validOccurrence(value, scheduleId) {
       exactKeys(value.trigger, ["kind", "scheduledForMs"]) && value.trigger.kind === "scheduled" &&
       nonNegativeInteger(value.trigger.scheduledForMs) && value.trigger.scheduledForMs % 60_000 === 0) &&
     isDureDomainIdV1(value.idempotencyKey) && LAUNCH_STATES.has(value.launchState) &&
+    (value.agentId === undefined || isDureDomainIdV1(value.agentId)) &&
     (value.operationId === undefined || isDureDomainIdV1(value.operationId)) &&
     (value.errorCode === undefined || isDureDomainIdV1(value.errorCode)) &&
     (value.launchState === "pending" ? value.errorCode === undefined : value.launchState === "started"
@@ -195,6 +218,23 @@ const { errorReport, backendErrorReport } = backendCommandErrorReports({
 });
 export { errorReport };
 
+// The options of a put that describe the agent a schedule starts: with the
+// prompt, that agent's template.
+const NEW_AGENT_OPTIONS = ["projectId", "projectPath", "providerId", "permissionMode", "model", "effort",
+  "executionProfile", "worktree", "interactionPreference"];
+
+/** Those of `names` that `options` gives a value. */
+const given = (options, names) =>
+  Object.fromEntries(names.filter((name) => options[name] !== undefined).map((name) => [name, options[name]]));
+
+/** The target a put's options name, under its key: with `agentId` the prompt
+ * goes to that agent, and otherwise the options are a new agent's template. */
+function targetOf(options) {
+  return options.agentId === undefined
+    ? { runTemplate: given(options, [...NEW_AGENT_OPTIONS, "prompt"]) }
+    : { agentPrompt: given(options, ["agentId", "prompt"]) };
+}
+
 function validCommand(options) {
   const {
     action,
@@ -204,11 +244,6 @@ function validCommand(options) {
     expression,
     idempotencyKey,
     name,
-    permissionMode,
-    projectId,
-    projectPath,
-    prompt,
-    providerId,
     scheduleId,
     timezone,
   } = options;
@@ -241,22 +276,11 @@ function validCommand(options) {
     typeof enabled === "boolean" &&
     boundedText(expression, 256, SCHEDULE_TEXT) &&
     boundedText(timezone, 128, SCHEDULE_TEXT) &&
-    (projectId === undefined) !== (projectPath === undefined) &&
-    validRunTemplate(
-      {
-        ...(projectId === undefined ? { projectPath } : { projectId }),
-        providerId,
-        prompt,
-        ...(permissionMode === undefined ? {} : { permissionMode }),
-        ...(options.model === undefined ? {} : { model: options.model }),
-        ...(options.effort === undefined ? {} : { effort: options.effort }),
-        ...(options.executionProfile === undefined ? {} : { executionProfile: options.executionProfile }),
-        ...(options.worktree === undefined ? {} : { worktree: options.worktree }),
-        ...(options.interactionPreference === undefined
-          ? {} : { interactionPreference: options.interactionPreference }),
-      },
-      { allowProjectPath: true },
-    )
+    // An agent that exists has its project, provider and model already.
+    (options.agentId === undefined
+      ? (options.projectId === undefined) !== (options.projectPath === undefined)
+      : Object.keys(given(options, NEW_AGENT_OPTIONS)).length === 0) &&
+    validTarget(targetOf(options), { allowProjectPath: true })
   );
 }
 
@@ -292,20 +316,7 @@ function requestBody(options) {
         enabled: options.enabled,
         expression: options.expression,
         timezone: options.timezone,
-        runTemplate: {
-          ...(options.projectId === undefined
-            ? { projectPath: options.projectPath }
-            : { projectId: options.projectId }),
-          providerId: options.providerId,
-          prompt: options.prompt,
-          ...(options.permissionMode === undefined ? {} : { permissionMode: options.permissionMode }),
-          ...(options.model === undefined ? {} : { model: options.model }),
-          ...(options.effort === undefined ? {} : { effort: options.effort }),
-          ...(options.executionProfile === undefined ? {} : { executionProfile: options.executionProfile }),
-          ...(options.worktree === undefined ? {} : { worktree: options.worktree }),
-          ...(options.interactionPreference === undefined
-            ? {} : { interactionPreference: options.interactionPreference }),
-        },
+        ...targetOf(options),
       };
   }
 }
@@ -337,6 +348,9 @@ export async function collectScheduleCommand(options = {}) {
   let response;
   const includeRuntime = ["occurrences", "inspect"].includes(normalized.action) &&
     profile.expected?.capabilities?.includes(SCHEDULE_RUNTIME_CAPABILITY);
+  // Saving one always names it, so a backend that can't send refuses.
+  const agentTargets = normalized.action === "put" ? normalized.agentId !== undefined
+    : READS_A_SCHEDULE.has(normalized.action) && profile.expected?.capabilities?.includes(SCHEDULE_AGENT_TARGET_CAPABILITY);
   try {
     response = await (normalized.requestBackend ?? performBackendProfileRequest)(
       profile,
@@ -345,6 +359,7 @@ export async function collectScheduleCommand(options = {}) {
         operation: `schedule.${normalized.action}`,
         requiredCapabilities: [`schedule.${normalized.action}`,
           ...(includeRuntime ? [SCHEDULE_RUNTIME_CAPABILITY] : []),
+          ...(agentTargets ? [SCHEDULE_AGENT_TARGET_CAPABILITY] : []),
           ...(normalized.action === "put" && normalized.worktree?.kind === "project_root"
             ? ["schedule.worktree_project_root_v1"] : []),
           ...(normalized.action === "put" && normalized.interactionPreference !== undefined
@@ -427,17 +442,24 @@ export async function collectScheduleCommand(options = {}) {
 /**
  * A put that keeps every field of `schedule` except the given changes. The
  * project, provider, permission, credential, workspace policy and recorded
- * interface stay as recorded; `set` cannot change them.
+ * interface stay as recorded, and so does the agent of a schedule that sends
+ * to one; `set` cannot change them.
  */
 function scheduleUpdateCommand(schedule, changes = {}) {
-  const template = schedule.runTemplate;
-  return {
+  const kept = {
     action: "put",
     scheduleId: schedule.scheduleId,
     name: changes.name ?? schedule.name,
     enabled: changes.enabled ?? schedule.enabled,
     expression: changes.expression ?? schedule.expression,
     timezone: changes.timezone ?? schedule.timezone,
+  };
+  const sent = schedule.agentPrompt;
+  // A model or effort asked of it goes along, for validCommand to refuse.
+  if (sent) return { ...kept, agentId: sent.agentId, prompt: changes.prompt ?? sent.prompt, model: changes.model, effort: changes.effort };
+  const template = schedule.runTemplate;
+  return {
+    ...kept,
     projectId: template.projectId,
     providerId: template.providerId,
     prompt: changes.prompt ?? template.prompt,
@@ -508,7 +530,7 @@ export function formatScheduleCommand(report) {
   const schedules = report.kind === "dure.schedules.list" ? report.schedules : [report.schedule];
   if (schedules.length === 0) return "No Dure schedules.";
   // Project IDs as text shows them, told apart from each other (short-id.mjs).
-  const project = shortIds(schedules.map((item) => item.runTemplate.projectId));
+  const project = shortIds(schedules.flatMap((item) => (item.runTemplate ? [item.runTemplate.projectId] : [])));
   return [
     "SCHEDULE\tREVISION\tSTATE\tCRON\tTIMEZONE\tPROJECT\tPROVIDER\tWORKSPACE\tNAME",
     ...schedules.map((item) =>
@@ -518,13 +540,20 @@ export function formatScheduleCommand(report) {
         item.deletedAtMs === undefined ? (item.enabled ? "enabled" : "disabled") : "deleted",
         item.expression,
         item.timezone,
-        project(item.runTemplate.projectId),
-        item.runTemplate.providerId,
-        item.runTemplate.worktree?.kind === "project_root" ? "project-root (no worktree)" : "isolated worktree",
+        ...targetCells(item, project),
         item.name,
       ].join("\t"),
     ),
   ].join("\n");
+}
+
+/** A schedule's PROJECT, PROVIDER and WORKSPACE cells. One that sends to an
+ * agent that exists has none of its own, and names that agent instead. */
+function targetCells(schedule, project) {
+  if (schedule.agentPrompt) return ["-", "-", `agent ${schedule.agentPrompt.agentId}`];
+  const template = schedule.runTemplate;
+  return [project(template.projectId), template.providerId,
+    template.worktree?.kind === "project_root" ? "project-root (no worktree)" : "isolated worktree"];
 }
 
 // A chat runtime refuses to start a provider that has no login on its host.
@@ -533,8 +562,43 @@ const PROVIDER_LOGIN_UNAVAILABLE = new Set([
   "claude_conversation_credential_unavailable",
 ]);
 
+/** Why a prompt for an agent that exists waits, as that agent stands now. */
+const PROMPT_WAITS = {
+  providerWorking: "it is working",
+  inputRequired: "it has a question open",
+  approvalRequired: "it has an approval open",
+  signedOut: "it is signed out",
+  providerError: "it is stopped at an error or a limit",
+  turnFailed: "it is stopped at an error or a limit",
+  asleep: "it is asleep",
+  providerStarting: "it is starting",
+  exitedWithoutReport: "its terminal session has ended",
+  runtimeUnavailable: "its runtime is changing or does not answer",
+};
+
+/** Why a prompt for an agent that exists was not sent. */
+const PROMPT_NOT_SENT = {
+  schedule_prompt_merged: (agent) => `Merged into an earlier prompt of this schedule that still waited for ${agent}`,
+  schedule_prompt_withdrawn: (agent) => `Not sent: it was withdrawn from the queue of ${agent} before a turn took it`,
+  schedule_prompt_outdated: (agent) => `Not sent: while it waited for ${agent}, its schedule was turned off or deleted, or came to send something else`,
+  schedule_agent_ended: (agent) => `Not sent: ${agent} was ended or removed, so its schedule is off`,
+  schedule_agent_not_found: (agent) => `Not sent: the backend has no ${agent} to send to, so its schedule is off`,
+};
+
+/** Where a prompt for an agent that exists stands: it starts no Run. */
+function promptStatus(occurrence) {
+  const agent = `agent ${occurrence.agentId}`;
+  if (occurrence.launchState === "started") return `Sent to ${agent}`;
+  if (occurrence.launchState === "failed") {
+    return PROMPT_NOT_SENT[occurrence.errorCode]?.(agent) ?? `Not sent to ${agent}: ${occurrence.errorCode}`;
+  }
+  const why = PROMPT_WAITS[scheduleRuntimeStatus(occurrence.runtime)];
+  return `Waiting for a turn of ${agent}${why ? `: ${why}` : ""}`;
+}
+
 /** One line on where an occurrence's launch, runtime and report stand. */
 export function occurrenceStatus(occurrence) {
+  if (occurrence.agentId !== undefined) return promptStatus(occurrence);
   if (occurrence.run?.completed) return "Report received";
   if (occurrence.run?.blockedBy) return "Awaiting decision";
   if (occurrence.launchState === "failed") {

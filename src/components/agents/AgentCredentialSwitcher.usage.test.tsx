@@ -204,35 +204,34 @@ describe("pane account usage", () => {
 			...props,
 			hostName: "build-box",
 			currentAccount: undefined,
-			addLogin: "dure accounts add codex --backend build-box",
+			onManageAccounts: undefined,
+			signIn: { add: vi.fn(), again: vi.fn() },
 		};
 		const signedOut = { signedIn: false, usage: null };
-		const command = "dure accounts add codex --backend build-box";
 
-		it("names the next step when the backend has no login, as copyable text", async () => {
-			render(<AgentCredentialSwitcher {...remote} accounts={[]} />);
-			openMenu();
-			const menu = await screen.findByRole("menu");
-			expect(menu.textContent).toContain(
-				t("agents.account.addHostLogin", { host: "build-box" }),
-			);
-			expect(
-				within(menu).getByRole("button", {
-					name: t("onboarding.checklist.copyCommand", { command }),
-				}),
-			).toBeTruthy();
+		beforeEach(() => {
+			remote.signIn.add.mockReset();
+			remote.signIn.again.mockReset();
 		});
 
-		it("repeats it under the logins only while every one is signed out", async () => {
-			const view = render(
-				<AgentCredentialSwitcher
-					{...remote}
-					accounts={[{ id: "work", name: "work", reading: signedOut }]}
-				/>,
+		it.each([[[]], [[{ id: "work", name: "work", reading: signedOut }]]])(
+			"adds an account there, whatever it already has: %j (#2298)",
+			async (accounts) => {
+				render(<AgentCredentialSwitcher {...remote} accounts={accounts} />);
+				openMenu();
+				fireEvent.click(
+					await screen.findByRole("menuitem", { name: t("agents.account.add") }),
+				);
+				expect(remote.signIn.add).toHaveBeenCalledOnce();
+			},
+		);
+
+		it("signs in again only the login its backend offers that for (#2298)", async () => {
+			const again = vi.fn();
+			remote.signIn.again.mockImplementation((account) =>
+				account.reading?.signedIn === false ? again : undefined,
 			);
-			openMenu();
-			expect((await screen.findByRole("menu")).textContent).toContain(command);
-			view.rerender(
+			render(
 				<AgentCredentialSwitcher
 					{...remote}
 					accounts={[
@@ -241,7 +240,16 @@ describe("pane account usage", () => {
 					]}
 				/>,
 			);
-			expect(screen.getByRole("menu").textContent).not.toContain(command);
+			openMenu();
+			await screen.findByRole("menu");
+			const offered = (account: string) =>
+				screen.queryByRole("menuitem", {
+					name: t("agents.chat.recovery.signInTo", { account }),
+				});
+			expect(offered("home")).toBeNull();
+			fireEvent.click(offered("work") as HTMLElement);
+			expect(again).toHaveBeenCalledOnce();
+			expect(props.onSwitch).not.toHaveBeenCalled();
 		});
 
 		it("gives every row a status line and never shows a bare ID as a name", async () => {
@@ -282,8 +290,11 @@ describe("pane account usage", () => {
 				selector: ".whitespace-nowrap",
 			});
 			expect(host).toBeTruthy();
-			// The add-login line waits until the logins are read.
-			expect(menu.textContent).not.toContain(command);
+			// Adding an account doesn't wait for the list: the backend refuses a
+			// name it already has.
+			expect(
+				within(menu).getByRole("menuitem", { name: t("agents.account.add") }),
+			).toBeTruthy();
 			fireEvent.click(
 				within(menu).getByRole("menuitem", { name: t("common.retry") }),
 			);

@@ -1328,7 +1328,8 @@ async fn read_settlement(
 /// an active goal reports nothing. Input that waits on a person after a
 /// refusal outranks an exit before it, such as the failed restart a failed
 /// relaunch's park records: what the child needs is that person, and sending
-/// more won't run. An exit outranks a login's wait.
+/// more won't run. An exit outranks a login's wait. A Chat a backend start
+/// left ended reports what it did before, which its parent may have heard.
 fn chat_outcome(
     interaction_session_id: &AgentInteractionSessionIdV1,
     reading: &ConversationOutcome,
@@ -1336,7 +1337,7 @@ fn chat_outcome(
     let attention = (reading.activity.attention, &reading.attention_id);
     let wait = reading.activity.person_wait.as_ref();
     let resume_wait = wait.is_some_and(|wait| wait.waits_for != WaitsFor::Login);
-    let exit = reading.provider_exit.as_ref().filter(|_| !resume_wait);
+    let exit = reading.exit_to_report().filter(|_| !resume_wait);
     let (outcome, id, result) = match (exit, attention) {
         (Some(exit), _) => (
             ChildOutcomeV1::SessionEnded,
@@ -1727,13 +1728,16 @@ fn resume_wait_state(code: &str) -> String {
     )
 }
 
-/// What starts the child again: a Resume, with its command, or first a person
-/// who fixes the cause. Both hold also while recovery still tries it on a
-/// timer.
+/// What starts the child again: a Resume, with its command, after a person
+/// fixes the cause when only a person can (#3475). The app says the same.
+/// Both hold also while recovery still tries it on a timer.
 fn resume_wait_next(agent: &str, waits_for: WaitsFor) -> String {
+    let resume = format!("`dure runs resume {agent} --confirm-restart`");
     match waits_for {
-        WaitsFor::Person => "It waits for a person to fix what keeps it from starting.".to_owned(),
-        _ => format!("Start it again with `dure runs resume {agent} --confirm-restart`."),
+        WaitsFor::Person => format!(
+            "It waits for a person to fix what keeps it from starting, then to start it again with {resume}."
+        ),
+        _ => format!("Start it again with {resume}."),
     }
 }
 
@@ -1751,7 +1755,7 @@ fn person_wait_summary(agent_id: &AgentIdV1, wait: &PersonWait) -> String {
 }
 
 /// The Message a parent hears of a chat child whose queued input waits for a
-/// person, with the command that starts it again when there is one.
+/// person, with the command that starts it again.
 fn resume_wait_message(
     name: &str,
     agent_id: &AgentIdV1,
@@ -2640,6 +2644,7 @@ mod tests {
                 }),
                 latest_failure: Some(AgentTimelineItemIdV1::new("failed-2").unwrap()),
                 provider_exit: None,
+                left_ended: false,
             };
         let observed = |reading: &ConversationOutcome| {
             chat_outcome(&session, reading).map(|observed| (observed.outcome, observed.marker))
@@ -2767,6 +2772,18 @@ mod tests {
             assert_eq!(outcome.marker, "exited:interaction-1:exited-4");
             assert_eq!(outcome.result.is_some(), answered);
         }
+        // A Chat a backend start left ended still reports its finished turn,
+        // by the marker its parent already heard (#3248).
+        let mut left = reading(ConversationAttention::None, true, None);
+        left.provider_exit = Some(AgentTimelineItemIdV1::new("exited-4").unwrap());
+        left.left_ended = true;
+        assert_eq!(
+            observed(&left),
+            Some((
+                ChildOutcomeV1::TurnCompleted,
+                "turn_completed:interaction-1:completed-3".into()
+            ))
+        );
         // Clients read it as an exit, but it does not end the Run: a resume
         // starts the provider again.
         assert_eq!(ChildOutcomeV1::SessionEnded.code(), "exited");
@@ -2806,8 +2823,8 @@ mod tests {
             ),
             "It is waiting for a person: Dure couldn't start its runtime again (`claude_conversation_host_attach_failed`), and it has a prompt queued that it has not started. Sending it more won't run: what you send waits behind that prompt. Start it again with `dure runs resume agent-1 --confirm-restart`."
         );
-        // With no step known to start it again, it says only that it waits
-        // for a person, and names no command that wouldn't work.
+        // What only a person can fix waits on that fix, and then on the same
+        // Resume, as the app's composer says (#3475).
         let (_, body) = resume_wait_message(
             "fix-12",
             &agent,
@@ -2815,10 +2832,11 @@ mod tests {
             &parked("managed_provider_request_invalid", WaitsFor::Person),
         );
         assert!(
-            body.contains("It waits for a person to fix what keeps it from starting.\n"),
+            body.contains(
+                "It waits for a person to fix what keeps it from starting, then to start it again with `dure runs resume agent-1 --confirm-restart`.\n"
+            ),
             "{body}"
         );
-        assert!(!body.contains("dure runs resume"), "{body}");
     }
 
     #[test]

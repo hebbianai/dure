@@ -300,9 +300,11 @@ cron jobs still pending (id, schedule and `recurring`). Wait for that work,
 then run the same retry command; never force-stop a source to change accounts.
 Cron jobs and wakeups alone do not hold a Terminal session's switch, so do not
 delete them first. Claude Code usually brings cron jobs back when it resumes,
-but drops a pending ScheduleWakeup. The resumed conversation is told the jobs'
-ids and schedules, to check CronList and create only what is missing, and is
-given the ScheduleWakeup call that sets its wakeup again, with the time left.
+but drops a pending ScheduleWakeup. The resumed conversation is told when its
+restart was asked for and when its new session started (UTC), since a job due
+in between may not have fired, and the jobs' ids and schedules, to check
+CronList and create only what is missing, and is given the ScheduleWakeup
+call that sets its wakeup again, with the time left.
 Where a refusal lists only cron jobs (a Chat session, or an older session Host),
 delete them inside the session (CronDelete with the id) and create them again after.
 In a Terminal session, exiting Claude Code stops background tasks, and "Move to
@@ -398,7 +400,10 @@ keeps its name, folder, manager, children, inbox and goal. A session that still
 runs is refused and left running. When no Agent has it, for example after the
 Agent was removed, a new one starts. Run the returned Apply command: it names
 what the preview found and is refused if that changed. `--new-agent` starts
-another Agent although one has the conversation. Several Agents on one
+another Agent although one has the conversation; its receipt then prints the
+`dure stop AGENT --keep` that ends the earlier one (`continuation.stopEarlier` in
+`--json`), where Hmux on this computer confirms that it still has the
+conversation, or it has no terminal session, as a Chat Agent. Nothing ends it by itself. Several Agents on one
 conversation are refused and listed. So is an Agent of the same folder that
 ended without anyone recording its conversation, because it may be this one.
 Each comes with the command that continues exactly that Agent.
@@ -658,7 +663,10 @@ with `dure wait --message <receiptPath> --timeout 0 --json` and do not resend.
 A Chat agent, whether the app lists it or only its backend names it, has no
 inbox, so `--replaces` and a Run's inbox delivery refuse it, with or without
 `--track`. A plain send's receipt says sent, steered or queued; read the reply with
-`dure transcript AGENT_ID`. `--track` sends it the same conversation input through
+`dure transcript AGENT_ID`. A message queued for an agent that couldn't restart, or
+that waits for its account to be signed in again, says so under the receipt
+(`diagnostic` with `--json`), and one that couldn't restart names the command that
+resumes it: it stays queued, so do not resend it. `--track` sends it the same conversation input through
 the backend it runs on (for one the app lists, the backend its list names; nothing
 is sent when that backend cannot be reached or holds another conversation), and the
 receipt adds the input's `inputId` and `receiptPath`. `dure wait --message` on it

@@ -123,7 +123,8 @@ fn local_liveness_failure(
     matches!(&selected.profile.transport, ProfileTransport::Local { .. })
         && matches!(
             error.code.as_str(),
-            "backend_transport_timeout"
+            BACKEND_NOT_CONNECTED
+                | "backend_transport_timeout"
                 | "backend_transport_unavailable"
                 | "backend_transport_eof"
         )
@@ -405,7 +406,9 @@ impl DureBackendTransportState {
             .await
             .map_err(coordinator_error)?;
         let mut selected = route_authority::select(root, &self.config, route)?;
-        let mut recovered = false;
+        // A single-use submission retains its identity across local recovery.
+        let alone_id = served_alone(operation.name).then(request_id).transpose()?;
+        let mut prior_failure = None;
         let follows_selected_generation =
             operation.durable_observation && matches!(route, DureBackendRouteV1::Selected { .. });
         loop {
@@ -416,8 +419,11 @@ impl DureBackendTransportState {
                     .map_err(coordinator_error)?;
             }
             selected = route_authority::select(root, &self.config, route)?;
-            match self
-                .request_selected(
+            let answer = if let Some(id) = &alone_id {
+                self.request_alone(root, route, &selected, operation, &body, id)
+                    .await
+            } else {
+                self.request_selected(
                     root,
                     route,
                     &selected,
@@ -426,9 +432,12 @@ impl DureBackendTransportState {
                     follows_selected_generation,
                 )
                 .await
-            {
+            };
+            match answer {
                 Ok(result) => return Ok(result),
-                Err(error) if !recovered && local_liveness_failure(&selected, &error) => {
+                Err(error)
+                    if prior_failure.is_none() && local_liveness_failure(&selected, &error) =>
+                {
                     let Some(ticket) = self.recovery.begin_recovery(&selected.profile) else {
                         return Err(error);
                     };
@@ -437,7 +446,10 @@ impl DureBackendTransportState {
                         .await
                         .map_err(coordinator_error)?;
                     selected = route_authority::select(root, &self.config, route)?;
-                    recovered = true;
+                    prior_failure = Some(error);
+                }
+                Err(error) if alone_id.is_some() => {
+                    return Err(error.isolated_failure(prior_failure));
                 }
                 Err(error) => return Err(error),
             }
@@ -453,11 +465,6 @@ impl DureBackendTransportState {
         body: &Value,
         follows_selected_generation: bool,
     ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
-        if served_alone(operation.name) {
-            return self
-                .request_alone(root, route, selected, operation, body)
-                .await;
-        }
         let input_origin = declared_input_origin(selected, operation.input_origin);
         let mut required_capabilities = operation.required(selected, body)?;
         if input_origin.is_some() {

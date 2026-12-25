@@ -1,4 +1,5 @@
 import { withAgentChatDraftMoves } from "@/lib/agents/chat/agentChatDraftMoveCoordinator";
+import { confirmArrivingAgentChatDrafts } from "@/lib/agents/chat/agentChatDraftMoveRecovery";
 import { popoutWindowLabel } from "./windowLabel";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import { planDesktopPaneMove } from "@/lib/workspace/desktop/desktopPaneMove";
@@ -12,7 +13,7 @@ import {
 } from "@/lib/workspace/layout/layoutLifecycle";
 import { composeReturnLayout } from "@/lib/workspace/window/popoutReturnLayout";
 import { publishLayoutPush } from "@/lib/workspace/layout/layoutPushChannel";
-import { openPopoutWindow } from "@/lib/workspace/window/windows";
+import { closePopoutWindow, openPopoutWindow } from "@/lib/workspace/window/windows";
 import { useStore } from "@/store";
 
 /** popout 데스크탑 이름 — pane 제목을 그대로 쓰되 데스크탑 바에 들어갈 길이로 자른다 */
@@ -66,7 +67,12 @@ export async function popOutPanels(
   const compensateEmptyDestination = () => {
     const pendingDraft = Object.values(useStore.getState().chatDraftMoves).some((move) =>
       move.role === "source" && move.transfer.destination.desktopId === newDesktopId);
-    if (stagedDestinationIsEmpty() && !pendingDraft) useStore.getState().removeSpace(newDesktopId);
+    if (stagedDestinationIsEmpty() && !pendingDraft) {
+      useStore.getState().removeSpace(newDesktopId);
+      // The window opened for this move has nothing left to show.
+      void closePopoutWindow(newDesktopId).catch((error) =>
+        console.error(`[pane popout:${fromDesktopId}] the empty window stayed open`, error));
+    }
     return null;
   };
   try {
@@ -112,6 +118,15 @@ export async function popOutPanels(
  *  popout 창이면 창도 닫는다. 이동은 persisted-layout 경유라 대상 데스크탑이
  *  다른 창(메인)에 있어도 창 간 동기화로 반영된다. */
 export async function returnPopoutPanels(popoutDesktopId: string): Promise<boolean> {
+  // A draft still arriving in this Space is confirmed first. Begun over it, the
+  // move back is refused, and a window that closes then leaves its pane in a
+  // Space no window shows (#3635).
+  try {
+    await confirmArrivingAgentChatDrafts(popoutDesktopId);
+  } catch (error) {
+    console.error(`[pane return:${popoutDesktopId}]`, error);
+    return false;
+  }
   const state = useStore.getState();
   const desktop = state.spaces.find((d) => d.id === popoutDesktopId);
   if (desktop?.kind !== "popout") return false;

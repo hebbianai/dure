@@ -91,7 +91,7 @@ const PERSON_WAIT_EPISODE_KIND: Readonly<
   Partial<Record<AgentDisplayState, Exclude<AttentionBump["kind"], "done">>>
 > = {
   blocked: "approval",
-  error: "approval",
+  error: "failure",
   input: "input",
   signedOut: "signIn",
 };
@@ -105,8 +105,7 @@ const PERSON_WAIT_EPISODE_KIND: Readonly<
  *    episode; within one, a re-entry while the same signal (서명) is pending
  *    (휴리스틱 working 플랩) bumps once. 사용자가 입력하면(armed) 서명이
  *    리셋돼 다음 대기는 다시 알린다. The kind comes from
- *    PERSON_WAIT_EPISODE_KIND: approval for blocked and error, input for a
- *    question, signIn for a sign-out.
+ *    PERSON_WAIT_EPISODE_KIND, which distinguishes a failure from an approval.
  *  - host 완료 카운터(turnCompletedCount) 증가: 항상 bump (kind done) + armed
  *    소비. 표시 삼중항이 그대로인 no-op 완료(waiting→waiting)도 카운터
  *    증가로 잡힌다. blocked 전이는 별개 사건이라 그대로 bump된다. 카운터
@@ -179,8 +178,8 @@ export function deriveAttentionResolution(
       const endsAtMs = sighting.sinceMs + SIGN_OUT_RECOVERY_GRACE_MS;
       recheckAtMs = Math.min(recheckAtMs ?? endsAtMs, endsAtMs);
     }
-    // 에피소드/서명/알림 로직은 error를 blocked와 동일 취급한다 — 표시(dot)만
-    // 다르고 사건 의미는 같아, 정책 분기가 두 배로 갈라지는 것을 막는다.
+    // A failure and an approval share the wait's lifetime. The original
+    // display state above still decides what the notification says.
     const episode = attentionEquivalentState(next);
     const prev = previousDisplay.get(source.agentId);
     // An episode happens "now" only when this window watched the agent live
@@ -281,7 +280,7 @@ export function deriveAttentionResolution(
       if (staleSignature) continue;
       approvalSignatures.set(source.agentId, signature);
       beginWait();
-      if (kind !== "approval") dropArm();
+      if (kind === "input" || kind === "signIn") dropArm();
       bumps.push({
         agentId: source.agentId,
         kind,

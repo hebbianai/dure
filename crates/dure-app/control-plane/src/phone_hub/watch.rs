@@ -184,6 +184,7 @@ fn occasion(episode: &Episode, shown: &Shown) -> Option<Occasion> {
         EpisodeKind::Approval => Some(Occasion::Approval {
             answer: shown.answer.clone(),
         }),
+        EpisodeKind::Failure => Some(Occasion::Failure),
         EpisodeKind::Question => Some(Occasion::Question),
         EpisodeKind::SignIn => Some(Occasion::SignIn),
         EpisodeKind::TurnFinished => None,

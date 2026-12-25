@@ -49,8 +49,16 @@ export function useQuickMessagePicture({
 	now.current = { to, attach, onTaking };
 	const busy = useRef(false);
 
+	const asked = useRef(0);
 	const askOf = useCallback(() => {
-		if (port) void port.target().then(setOf);
+		if (!port) return;
+		asked.current += 1;
+		const mine = asked.current;
+		// An older answer that comes after a newer one names what was in front
+		// before.
+		void port.target().then((next) => {
+			if (mine === asked.current) setOf(next);
+		});
 	}, [port]);
 	useEffect(() => {
 		if (shown > 0 && offered) askOf();

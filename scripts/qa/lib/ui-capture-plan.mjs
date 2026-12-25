@@ -59,6 +59,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 900, height: 1000 },
     about: "Settings → Backends with SSH Hosts; ?scene= opens Set up or Add Host",
   },
+  "chat-ended": {
+    page: "scripts/qa/chat-ended.fixture.html",
+    viewport: { width: 900, height: 460 },
+    scenes: ["ended", "starting", "refused", "refused-narrow", "waits"],
+    about: "A Chat that ended with a message written: before Send, starting for the message, refused by the backend, and with a queued message that waits on a Resume",
+  },
   "chat-next-turn-settings": {
     page: "scripts/qa/chat-next-turn-settings.fixture.html",
     viewport: { width: 900, height: 560 },
@@ -113,6 +119,13 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     about:
       "Settings → Shortcuts → Quick message: no key, recording, held, held by another app, no system-wide keys, refused, not answered yet, and a conflict",
   },
+  "remote-account-sign-in": {
+    page: "scripts/qa/remote-account-sign-in.fixture.html",
+    viewport: { width: 760, height: 620 },
+    scenes: ["menu-empty", "menu-few", "menu-many", "settings", "name", "code", "paste", "failed", "finishing", "done",
+      "menu-few-ko", "settings-ko", "name-ko", "code-ko", "paste-ko", "failed-ko"],
+    about: "Adding an account on a remote backend and signing one in again: the account menu, Settings → Accounts, and the dialog in each state",
+  },
   "schedule-workspace": {
     page: "scripts/qa/schedule-workspace.fixture.html",
     viewport: { width: 1000, height: 900 },
@@ -150,14 +163,14 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-secret": {
     page: "scripts/qa/work-secret.fixture.html",
     viewport: { width: 900, height: 640 },
-    scenes: ["give", "short", "held", "used", "elsewhere", "unnamed", "declined"],
+    scenes: ["give", "short", "held", "used", "gone", "elsewhere", "unnamed", "declined"],
     about: "The card of a password, key or code an agent's command asks for: given once, held, used, declined, and where it can't be given",
   },
   "work-side": {
     page: "scripts/qa/work-side.fixture.html",
     viewport: { width: 1200, height: 760 },
-    scenes: ["work", "work-narrow", "work-approval", "work-terminal", "team", "files", "file-preview", "file-preview-log", "file-preview-html", "about"],
-    about: "A Work conversation with its right-side tabs open (Work, narrow Work, Work approval card, Work terminal, Team, Files, File previews, and About)",
+    scenes: ["work", "work-narrow", "work-approval", "work-terminal", "team", "team-servers", "team-unmanaged", "team-unmanaged-one", "files", "file-preview", "file-preview-log", "file-preview-html", "about", "about-kept", "about-kept-all", "about-kept-failed", "about-kept-all-failed"],
+    about: "A Work conversation with its right-side tabs open (Work, narrow Work, Work approval card, Work terminal, Team, Team with agents on a server, Team while a server's agents have no manager, Files, File previews, About, and About with a change kept for the working agent: its model, all of model, effort and account, and either one not applied)",
   },
 });
 

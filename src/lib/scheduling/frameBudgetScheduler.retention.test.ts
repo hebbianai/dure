@@ -3,6 +3,13 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { expect, it } from "vitest";
+import {
+	allowProcessTestTime,
+	PROCESS_TEST_CHILD_TIMEOUT_MS,
+} from "@/test/processTests";
+
+// The case runs in a node process of its own.
+allowProcessTestTime();
 
 function compiledModuleUrl(
 	name: string,
@@ -35,7 +42,7 @@ it("releases retired callbacks without another wake, even when callers retain ca
 		["--expose-gc", "--input-type=module"],
 		{
 			encoding: "utf8",
-			timeout: 10_000,
+			timeout: PROCESS_TEST_CHILD_TIMEOUT_MS,
 			input: `
 import { setImmediate } from "node:timers/promises";
 const { FrameBudgetScheduler } = await import(${JSON.stringify(scheduler)});

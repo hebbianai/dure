@@ -428,6 +428,36 @@ describe("prepared canonical Add Agent action", () => {
 		});
 	});
 
+	it("says that the Run's name is one to show only where its caller does", async () => {
+		const input = {
+			project: {
+				id: "p1",
+				name: "P",
+				path: "/tmp/p",
+				kind: "local" as const,
+				isRepo: true,
+			},
+			actionId: "managed-conversation:p1:docs-new",
+			agentName: "docs-new",
+			provider: "claude" as const,
+			accountId: null,
+			useWorktree: false,
+			setupCommand: null,
+		};
+
+		const named = await prepareCanonicalAddAgentRun({
+			...input,
+			agentNameSupplied: true,
+		});
+		const madeUp = await prepareCanonicalAddAgentRun(input);
+
+		expect(named.request).toMatchObject({
+			agentName: "docs-new",
+			agentNameSupplied: true,
+		});
+		expect(madeUp.request).not.toHaveProperty("agentNameSupplied");
+	});
+
 	it("replays the frozen request through the same backend successor", async () => {
 		run.mockClear();
 		const prepared = await prepareCanonicalAddAgentRun({

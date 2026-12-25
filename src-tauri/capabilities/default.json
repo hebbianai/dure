@@ -40,7 +40,6 @@
     "core:window:allow-set-title",
     "core:window:allow-set-badge-count",
     "core:webview:allow-set-webview-focus",
-    "window-focus-qa:default",
-    "notification:default"
+    "window-focus-qa:default"
   ]
 }

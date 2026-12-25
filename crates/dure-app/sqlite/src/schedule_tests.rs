@@ -1,7 +1,7 @@
 use dure_app::{
     DomainStoreErrorV1, ProjectIdV1, ProviderIdV1, ProviderPermissionModeV1,
     SCHEDULE_SCHEMA_VERSION_V1, ScheduleDeleteRequestV1, ScheduleIdV1, ScheduleLaunchStateV1,
-    SchedulePutRequestV1, ScheduleRunTemplateV1,
+    SchedulePutRequestV1, ScheduleRunTemplateV1, ScheduleTargetV1,
 };
 use sqlx::Connection;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
@@ -9,6 +9,20 @@ use tempfile::TempDir;
 
 use super::SqliteDomainStore;
 use super::schema::downgrade_workflow_launch_fixture_to_v31;
+
+fn template() -> ScheduleRunTemplateV1 {
+    ScheduleRunTemplateV1 {
+        project_id: ProjectIdV1::new("dure").unwrap(),
+        provider_id: ProviderIdV1::new("codex").unwrap(),
+        prompt: "triage ready work".into(),
+        model: None,
+        effort: None,
+        permission_mode: Some(ProviderPermissionModeV1::Default),
+        execution_profile: dure_app::AgentExecutionProfileV1::ProviderDefault,
+        worktree: dure_app::ScheduleWorkspacePolicyV1::default(),
+        interaction_preference: None,
+    }
+}
 
 fn put_request() -> SchedulePutRequestV1 {
     SchedulePutRequestV1 {
@@ -20,18 +34,106 @@ fn put_request() -> SchedulePutRequestV1 {
         enabled: true,
         expression: "0 9 * * 1-5".into(),
         timezone: "Asia/Seoul".into(),
-        run_template: ScheduleRunTemplateV1 {
-            project_id: ProjectIdV1::new("dure").unwrap(),
-            provider_id: ProviderIdV1::new("codex").unwrap(),
-            prompt: "triage ready work".into(),
-            model: None,
-            effort: None,
-            permission_mode: Some(ProviderPermissionModeV1::Default),
-            execution_profile: dure_app::AgentExecutionProfileV1::ProviderDefault,
-            worktree: dure_app::ScheduleWorkspacePolicyV1::default(),
-            interaction_preference: None,
-        },
+        target: ScheduleTargetV1::RunTemplate(template()),
     }
+}
+
+/// The target as its column holds it.
+async fn stored_target(store: &SqliteDomainStore, schedule: &ScheduleIdV1) -> String {
+    sqlx::query_scalar("SELECT run_template_json FROM schedules WHERE schedule_id = ?1")
+        .bind(schedule.as_str())
+        .fetch_one(&store.pool)
+        .await
+        .unwrap()
+}
+
+/// A schedule that sends to an existing agent is stored under its target's
+/// name beside the others, whose rows hold what they always held. It has no
+/// occurrences until it can send.
+#[tokio::test]
+async fn a_schedule_for_an_existing_agent_is_stored_beside_those_that_start_one() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("state.sqlite");
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    let starts = store.put_schedule(&put_request(), 60_000).await.unwrap();
+    let mut request = put_request();
+    request.schedule_id = ScheduleIdV1::new("check-in").unwrap();
+    request.idempotency_key = "schedule-put-2".into();
+    request.target = ScheduleTargetV1::AgentPrompt(dure_app::ScheduleAgentPromptV1 {
+        agent_id: dure_app::AgentIdV1::new("agent-1").unwrap(),
+        prompt: "How is it going?".into(),
+    });
+    let sends = store.put_schedule(&request, 60_000).await.unwrap();
+    assert_eq!(sends.target, request.target);
+    assert_eq!(
+        store.put_schedule(&request, 60_001).await.unwrap(),
+        sends,
+        "the same request again answers what it stored"
+    );
+
+    assert_eq!(
+        stored_target(&store, &starts.schedule_id).await,
+        serde_json::to_string(&template()).unwrap()
+    );
+    assert_eq!(
+        stored_target(&store, &sends.schedule_id).await,
+        r#"{"agentPrompt":{"agentId":"agent-1","prompt":"How is it going?"}}"#
+    );
+
+    store.close().await;
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    let (schedules, complete) = store.schedules(10).await.unwrap();
+    assert!(complete);
+    assert_eq!(schedules, [sends.clone(), starts.clone()]);
+    assert_eq!(
+        store.schedule(&sends.schedule_id).await.unwrap(),
+        Some(sends.clone())
+    );
+
+    // Each occurrence keeps the target it was admitted with and names the
+    // agent its prompt goes to.
+    let agent = Some(dure_app::AgentIdV1::new("agent-1").unwrap());
+    let (due, target) = store
+        .claim_schedule_occurrence(&sends.schedule_id, 1, 120_000, "due-check-in-1", 120_123)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(target, sends.target);
+    assert_eq!(due.agent_id, agent);
+    let asked_for = store
+        .run_schedule_once(&sends.schedule_id, 1, "manual-check-in-1", 120_124)
+        .await
+        .unwrap();
+    assert_eq!(asked_for.agent_id, agent);
+    let stored: String = sqlx::query_scalar(
+        "SELECT run_template_json FROM schedule_occurrences WHERE idempotency_key = ?1",
+    )
+    .bind("due-check-in-1")
+    .fetch_one(&store.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        stored,
+        r#"{"agentPrompt":{"agentId":"agent-1","prompt":"How is it going?"}}"#
+    );
+
+    // A prompt its agent took ends the occurrence under the prompt's ID.
+    let sent = store
+        .finish_schedule_launch("due-check-in-1", Some("schedule-prompt-1"), None, 120_125)
+        .await
+        .unwrap();
+    assert_eq!(sent.launch_state, ScheduleLaunchStateV1::Started);
+    assert_eq!(sent.operation_id.as_deref(), Some("schedule-prompt-1"));
+    assert_eq!(sent.agent_id, agent);
+    let waiting = store.pending_schedule_occurrences(10).await.unwrap();
+    assert_eq!(waiting, [(asked_for, sends.target.clone())]);
+
+    // One of a schedule that starts an agent names none.
+    let started = store
+        .run_schedule_once(&starts.schedule_id, 1, "manual-review-1", 120_126)
+        .await
+        .unwrap();
+    assert_eq!(started.agent_id, None);
 }
 
 #[tokio::test]
@@ -74,10 +176,11 @@ async fn manual_run_preserves_cron_admission_and_its_original_template_after_res
     let path = temp.path().join("state.sqlite");
     let store = SqliteDomainStore::open(&path).await.unwrap();
     let mut request = put_request();
-    request.run_template.model =
-        Some(dure_app::AgentSpawnModelSelectionV1::parse("gpt-6-astra").unwrap());
-    request.run_template.effort =
-        Some(dure_app::AgentSpawnEffortSelectionV1::parse("xhigh").unwrap());
+    request.target = ScheduleTargetV1::RunTemplate(ScheduleRunTemplateV1 {
+        model: Some(dure_app::AgentSpawnModelSelectionV1::parse("gpt-6-astra").unwrap()),
+        effort: Some(dure_app::AgentSpawnEffortSelectionV1::parse("xhigh").unwrap()),
+        ..template()
+    });
     let schedule = store.put_schedule(&request, 60_000).await.unwrap();
     let manual = store
         .run_schedule_once(&schedule.schedule_id, 1, "manual-review-1", 120_123)
@@ -107,9 +210,10 @@ async fn manual_run_preserves_cron_admission_and_its_original_template_after_res
 
     request.expected_revision = 1;
     request.idempotency_key = "edit-review-template".into();
-    request.run_template.prompt = "Edited for the next run".into();
-    request.run_template.model = None;
-    request.run_template.effort = None;
+    request.target = ScheduleTargetV1::RunTemplate(ScheduleRunTemplateV1 {
+        prompt: "Edited for the next run".into(),
+        ..template()
+    });
     store.put_schedule(&request, 120_124).await.unwrap();
     store.close().await;
     let store = SqliteDomainStore::open(&path).await.unwrap();
@@ -122,11 +226,7 @@ async fn manual_run_preserves_cron_admission_and_its_original_template_after_res
     );
     let pending = store.pending_schedule_occurrences(10).await.unwrap();
     assert_eq!(pending.len(), 2);
-    assert!(
-        pending
-            .iter()
-            .all(|(_, template)| template == &schedule.run_template)
-    );
+    assert!(pending.iter().all(|(_, target)| *target == schedule.target));
     assert!(
         store
             .run_schedule_once(&schedule.schedule_id, 2, "manual-review-1", 180_001)
@@ -284,6 +384,46 @@ async fn occurrence_claim_survives_reopen_and_converges_on_one_terminal_receipt(
         reopened.schedule_occurrences(None, 16).await.unwrap(),
         vec![completed]
     );
+}
+
+/// A minute is admitted once, whatever its schedule was saved as since: the
+/// next claim of that minute answers the occurrence as it was while it is
+/// pending, and none once it is over.
+#[tokio::test]
+async fn a_minute_is_claimed_as_it_was_after_its_schedule_is_saved_again() {
+    let temp = TempDir::new().unwrap();
+    let store = SqliteDomainStore::open(temp.path().join("state.sqlite"))
+        .await
+        .unwrap();
+    let schedule = store
+        .put_schedule(&put_request(), 1_700_000_000_000)
+        .await
+        .unwrap();
+    let scheduled_for_ms = 1_700_000_040_000;
+    let key = "schedule:morning-triage:1700000040000";
+    let claim = async |revision: u64, at_ms: i64| {
+        let id = &schedule.schedule_id;
+        let claimed = store.claim_schedule_occurrence(id, revision, scheduled_for_ms, key, at_ms);
+        claimed.await.unwrap()
+    };
+    let first = claim(schedule.revision, scheduled_for_ms).await;
+    assert!(first.is_some());
+    let mut renamed = put_request();
+    renamed.expected_revision = schedule.revision;
+    renamed.idempotency_key = "schedule-put-renamed".into();
+    renamed.name = "Renamed".into();
+    let saved = store
+        .put_schedule(&renamed, scheduled_for_ms + 1)
+        .await
+        .unwrap();
+    assert_eq!(saved.revision, schedule.revision + 1);
+
+    assert_eq!(claim(saved.revision, scheduled_for_ms + 2).await, first);
+    store
+        .finish_schedule_launch(key, Some("spawn-operation-1"), None, scheduled_for_ms + 3)
+        .await
+        .unwrap();
+    assert_eq!(claim(saved.revision, scheduled_for_ms + 4).await, None);
 }
 
 #[tokio::test]
@@ -501,6 +641,75 @@ async fn failed_occurrences_compact_without_reopening_old_admission() {
     );
 }
 
+/// How many occurrences the schedule keeps.
+async fn occurrences_kept(store: &SqliteDomainStore, schedule: &ScheduleIdV1) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM schedule_occurrences WHERE schedule_id = ?1")
+        .bind(schedule.as_str())
+        .fetch_one(&store.pool)
+        .await
+        .unwrap()
+}
+
+/// A prompt that was sent starts no Run and has no report to come: its
+/// occurrence is over, and compacts as a failed one does. A started Run
+/// whose report is missing is kept, as before.
+#[tokio::test]
+async fn sent_prompts_compact_while_started_runs_wait_for_their_reports() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("state.sqlite");
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    let starts = store
+        .put_schedule(&put_request(), 1_700_000_000_000)
+        .await
+        .unwrap();
+    let mut request = put_request();
+    request.schedule_id = ScheduleIdV1::new("check-in").unwrap();
+    request.idempotency_key = "schedule-put-2".into();
+    request.target = ScheduleTargetV1::AgentPrompt(dure_app::ScheduleAgentPromptV1 {
+        agent_id: dure_app::AgentIdV1::new("agent-1").unwrap(),
+        prompt: "How is it going?".into(),
+    });
+    let sends = store
+        .put_schedule(&request, 1_700_000_000_000)
+        .await
+        .unwrap();
+
+    let first_minute = 1_700_000_040_000;
+    for schedule in [&starts, &sends] {
+        for index in 0..258_i64 {
+            let scheduled_for_ms = first_minute + index * 60_000;
+            let key = format!("{}-{index}", schedule.schedule_id.as_str());
+            store
+                .claim_schedule_occurrence(
+                    &schedule.schedule_id,
+                    schedule.revision,
+                    scheduled_for_ms,
+                    &key,
+                    scheduled_for_ms,
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            let started = format!("started-{key}");
+            store
+                .finish_schedule_launch(&key, Some(&started), None, scheduled_for_ms + 1)
+                .await
+                .unwrap();
+        }
+    }
+
+    assert_eq!(occurrences_kept(&store, &sends.schedule_id).await, 256);
+    assert_eq!(occurrences_kept(&store, &starts.schedule_id).await, 258);
+    let newest = store
+        .schedule_occurrences(Some(&sends.schedule_id), 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        newest[0].trigger.scheduled_for_ms(),
+        Some(first_minute + 257 * 60_000)
+    );
+}
+
 #[tokio::test]
 async fn schema_twenty_backfills_admission_before_compacting_terminal_rows() {
     let temp = TempDir::new().unwrap();
@@ -544,7 +753,7 @@ async fn schema_twenty_backfills_admission_before_compacting_terminal_rows() {
         .execute(&mut legacy)
         .await
         .unwrap();
-    let template = serde_json::to_string(&put_request().run_template).unwrap();
+    let template = serde_json::to_string(&template()).unwrap();
     let first_minute = 1_700_000_040_000;
     for index in 1..=258_i64 {
         let scheduled_for_ms = first_minute + index * 60_000;

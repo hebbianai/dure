@@ -312,16 +312,17 @@ pub fn claude_uses_login(
 }
 
 /// Whether a process runs Claude Code: its native program, named `claude`
-/// or kept by version under a `claude/versions` directory (the native
+/// (`claude.exe` in its npm package, on every system) or kept by version under a `claude/versions` directory (the native
 /// installer's, which a resolved launch runs by that path), or the package's
 /// script under a runtime.
-fn is_claude_program(name: &OsStr, exe: Option<&Path>, cmd: &[OsString]) -> bool {
+pub fn is_claude_program(name: &OsStr, exe: Option<&Path>, cmd: &[OsString]) -> bool {
     fn named(path: Option<&Path>, name: &str) -> bool {
         path.and_then(Path::file_name)
             .is_some_and(|file| file == name)
     }
     let claude_program = |path: &Path| {
         named(Some(path), "claude")
+            || named(Some(path), "claude.exe")
             || (named(path.parent(), "versions")
                 && named(path.parent().and_then(Path::parent), "claude"))
             || path.to_string_lossy().contains("claude-code")

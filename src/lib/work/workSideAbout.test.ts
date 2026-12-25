@@ -5,7 +5,10 @@ import {
 } from "@/lib/agents/agentBackendProfile";
 import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
 import { t } from "@/lib/i18n";
+import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import {
+	aboutKeptChange,
 	inspectAgentLaunchSelection,
 	resolveAboutActionTarget,
 	resolveAboutLaunchFacts,
@@ -20,7 +23,12 @@ import {
 	stopFenceFixture,
 } from "@/test/agentFixtures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
-import type { Agent, AgentRuntimeBindingV1, Project } from "@/types";
+import type {
+	Agent,
+	AgentRuntimeBindingV1,
+	DeferredCredentialSwitchIntentV1,
+	Project,
+} from "@/types";
 
 type ManagedSshBinding = Extract<
 	AgentRuntimeBindingV1,
@@ -60,6 +68,36 @@ const REMOTE_AUTHORITY = testDureBackendRouteAuthority(
 	"gen-remote",
 	"ssh-dev",
 );
+
+/** A change the app's queue keeps for a working agent on this computer. */
+function keptIntent(
+	patch: Partial<DeferredCredentialSwitchIntentV1> = {},
+): DeferredCredentialSwitchIntentV1 {
+	return {
+		schemaVersion: 1,
+		requestId: "kept-1",
+		sourceSessionId: "sess-a",
+		sourceWorkspaceId: "workspace-1",
+		sourceConversationId: "conversation-1",
+		sourceCredentialId: null,
+		sourceCreateIdempotencyKey: "create-1",
+		sourceCredentialGeneration: null,
+		sourceTerminalEpoch: "terminal-1",
+		sourceSelectionRevision: 7,
+		baselineRuntimeRevision: "2",
+		baselineTurnCompletedCount: "0",
+		panelId: "agent:agent-a",
+		requestedAtMs: 1,
+		targetCredentialId: null,
+		targetCredentialDirectory: null,
+		targetLaunchSelection: {
+			model: "claude-sonnet-4-6",
+			effort: "high",
+			permissionMode: "default",
+		},
+		...patch,
+	};
+}
 
 afterEach(() => {
 	useStore.setState({
@@ -218,8 +256,40 @@ describe("inspectAgentLaunchSelection & updateAgentLaunchSelection", () => {
 		});
 	});
 
-	it("passes backendProfileId, expectedRouteAuthority, and preserve profile to transitionAgentRuntime", async () => {
-		const transition = vi.fn().mockResolvedValue(undefined);
+	const remoteProject: Project = {
+		id: "proj-remote",
+		name: "dure-remote",
+		kind: "ssh",
+		sshHostId: "ssh-dev",
+		path: "/srv/repo",
+		isRepo: true,
+	};
+	const remoteAgent: Agent = {
+		...AGENT,
+		projectId: remoteProject.id,
+		runtimeBinding: sshBindingFixture({
+			backendProfileId: "ssh-dev",
+			sessionId: AGENT.sessionId,
+		}),
+	};
+	const localProject: Project = {
+		id: AGENT.projectId,
+		name: "dure",
+		kind: "local",
+		path: "/repo",
+		isRepo: true,
+	};
+	const localAgent: Agent = {
+		...AGENT,
+		runtimeBinding: managedBindingFixture({
+			backendProfileId: "local",
+			sessionId: AGENT.sessionId,
+		}),
+	};
+
+	it("asks the launch selection change every surface shares, with the agent's backend, route and pane, and changes only the picked field", async () => {
+		useStore.setState({ projects: [remoteProject], agents: [remoteAgent] });
+		const request = vi.fn().mockResolvedValue({ outcome: "applied" });
 		const outcome = await updateAgentLaunchSelection(
 			"agent-a",
 			"model",
@@ -228,17 +298,19 @@ describe("inspectAgentLaunchSelection & updateAgentLaunchSelection", () => {
 				backendProfileId: "ssh-dev",
 				expectedRouteAuthority: REMOTE_AUTHORITY,
 			},
-			transition as never,
+			request as never,
 		);
 		expect(outcome).toEqual({});
-		expect(transition).toHaveBeenCalledTimes(1);
-		const request = transition.mock.calls[0][0];
-		expect(request.agentId).toBe("agent-a");
-		expect(request.backendProfileId).toBe("ssh-dev");
-		expect(request.expectedRouteAuthority).toEqual(REMOTE_AUTHORITY);
-		expect(request.targetInteractionProfile).toBe("preserve");
+		expect(request).toHaveBeenCalledTimes(1);
+		const asked = request.mock.calls[0][0];
+		expect(asked).toMatchObject({
+			agentId: "agent-a",
+			backendProfileId: "ssh-dev",
+			expectedRouteAuthority: REMOTE_AUTHORITY,
+			panelId: "agent:agent-a",
+		});
 		expect(
-			request.targetLaunchSelectionUpdate({
+			asked.update({
 				model: "claude-opus-4-6",
 				effort: "high",
 				permissionMode: "default",
@@ -250,21 +322,184 @@ describe("inspectAgentLaunchSelection & updateAgentLaunchSelection", () => {
 		});
 	});
 
-	it("surfaces a clear message when transitionAgentRuntime declines an ambiguous target", async () => {
-		const transition = vi
-			.fn()
-			.mockRejectedValue(new AmbiguousAgentRuntimeTargetError());
+	it("reports no failure when a working agent's change is kept for later", async () => {
+		useStore.setState({ projects: [localProject], agents: [localAgent] });
+		const request = vi.fn().mockResolvedValue({ outcome: "pending" });
+		expect(
+			await updateAgentLaunchSelection(
+				"agent-a",
+				"effort",
+				"low",
+				{ backendProfileId: "local" },
+				request as never,
+			),
+		).toEqual({});
+	});
+
+	it("says the session is active only when the change could be neither applied nor kept", async () => {
+		useStore.setState({ projects: [remoteProject], agents: [remoteAgent] });
+		const busy = new DureAgentRuntimeSourceActiveError(
+			new DureBackendRequestError("agent_runtime_source_busy", "busy", {
+				kind: "operation",
+				disposition: "terminal",
+			}),
+			4,
+		);
 		const outcome = await updateAgentLaunchSelection(
 			"agent-a",
 			"model",
 			"claude-sonnet-4-6",
 			{ backendProfileId: "ssh-dev" },
-			transition as never,
+			vi.fn().mockRejectedValue(busy) as never,
+		);
+		expect(outcome.error).toBe(t("agents.runtime.sourceActive"));
+	});
+
+	it.each([undefined, "source_terminal_epoch_changed"])(
+		"never drops a kept change itself, waiting or not applied (%s): the shared change builds on it",
+		async (lastError) => {
+			const waiting = keptIntent({
+				targetCredentialId: "account-b",
+				targetCredentialDirectory: "/account-b",
+				...(lastError ? { lastError } : {}),
+			});
+			useStore.setState({
+				projects: [localProject],
+				agents: [{ ...localAgent, pendingCredentialSwitch: waiting }],
+			});
+			const request = vi.fn(async () => {
+				// Its model and its account are still there for the change to build on.
+				expect(useStore.getState().agents[0].pendingCredentialSwitch).toBe(
+					waiting,
+				);
+				return { outcome: "pending" as const };
+			});
+			expect(
+				await updateAgentLaunchSelection(
+					"agent-a",
+					"effort",
+					"low",
+					{ backendProfileId: "local" },
+					request as never,
+				),
+			).toEqual({});
+			expect(request).toHaveBeenCalledTimes(1);
+			expect(useStore.getState().agents[0].pendingCredentialSwitch).toBe(
+				waiting,
+			);
+		},
+	);
+
+	it("surfaces a clear message when the change declines an ambiguous target", async () => {
+		useStore.setState({ projects: [remoteProject], agents: [remoteAgent] });
+		const outcome = await updateAgentLaunchSelection(
+			"agent-a",
+			"model",
+			"claude-sonnet-4-6",
+			{ backendProfileId: "ssh-dev" },
+			vi.fn().mockRejectedValue(new AmbiguousAgentRuntimeTargetError()) as never,
 		);
 		expect(outcome).toEqual({
 			error: t("work.side.about.duplicateTarget"),
 			errorTitle: "client_agent_runtime_transition_conflict",
 		});
+	});
+
+	it("surfaces a clear message when two entries match the agent on one computer", async () => {
+		useStore.setState({
+			projects: [remoteProject],
+			agents: [remoteAgent, { ...remoteAgent, sessionId: "sess-a-2" }],
+		});
+		const request = vi.fn();
+		const outcome = await updateAgentLaunchSelection(
+			"agent-a",
+			"model",
+			"claude-sonnet-4-6",
+			{ backendProfileId: "ssh-dev" },
+			request as never,
+		);
+		expect(outcome).toEqual({
+			error: t("work.side.about.duplicateTarget"),
+			errorTitle: "client_agent_runtime_transition_conflict",
+		});
+		expect(request).not.toHaveBeenCalled();
+	});
+});
+
+describe("a change kept for a working agent", () => {
+	it("is the settings change the pane's pills show, with its failure", () => {
+		expect(aboutKeptChange({})).toBeUndefined();
+		expect(aboutKeptChange({ pendingCredentialSwitch: keptIntent() })).toEqual(
+			{
+				requestId: "kept-1",
+				selection: {
+					model: "claude-sonnet-4-6",
+					effort: "high",
+					permissionMode: "default",
+				},
+				error: undefined,
+			},
+		);
+		expect(
+			aboutKeptChange({
+				pendingCredentialSwitch: keptIntent({
+					lastError: "source_terminal_epoch_changed",
+				}),
+			})?.error,
+		).toBe("source_terminal_epoch_changed");
+	});
+
+	it("leaves an account switch alone to the account row", () => {
+		expect(
+			aboutKeptChange({
+				pendingCredentialSwitch: keptIntent({
+					targetLaunchSelection: undefined,
+					targetCredentialId: "account-1",
+					targetCredentialDirectory: "/account-1",
+				}),
+			}),
+		).toBeUndefined();
+	});
+
+	it("leaves a change the backend already admitted to the account row", () => {
+		expect(
+			aboutKeptChange({
+				pendingCredentialSwitch: keptIntent({
+					lastError: "account_switch_under_way: It finishes once signed in.",
+				}),
+			}),
+		).toBeUndefined();
+	});
+
+	it("shows the kept choice on the rows it changes, and only on those", () => {
+		const facts = resolveAboutLaunchFacts({
+			provider: "claude",
+			selection: { model: "claude-opus-4-6", effort: "high" },
+			kept: { model: "claude-sonnet-4-6", effort: "high" },
+			editable: true,
+		});
+		expect(facts.model).toMatchObject({
+			display: t("agents.account.switchTarget", { name: "Sonnet 4.6" }),
+			checkedValue: "claude-sonnet-4-6",
+			kept: true,
+		});
+		expect(facts.effort).toMatchObject({ display: "High" });
+		expect(facts.effort?.kept).toBeUndefined();
+		// Without a kept change no row is marked.
+		expect(
+			resolveAboutLaunchFacts({
+				provider: "claude",
+				selection: { model: "claude-opus-4-6", effort: "high" },
+				editable: true,
+			}).model?.kept,
+		).toBeUndefined();
+	});
+
+	it("marks no row while what the agent runs on is unknown", () => {
+		const kept = { model: "claude-sonnet-4-6", effort: "high" };
+		expect(
+			resolveAboutLaunchFacts({ provider: "claude", kept, editable: true }),
+		).toEqual(resolveAboutLaunchFacts({ provider: "claude", editable: true }));
 	});
 });
 

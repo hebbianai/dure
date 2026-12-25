@@ -99,6 +99,9 @@ pub fn read(payload: &[u8], root: &Path) -> Option<AlertText> {
         PushKind::Done if row.conversation && started.elapsed() < ANSWER_BUDGET => {
             final_response(&entry, row).as_deref().and_then(answer_line)
         }
+        PushKind::Failure => {
+            return alert_saying(&probe, row, None, None, first_line(&actions.turn_failed)?);
+        }
         PushKind::Input => question_line(row),
         PushKind::Done | PushKind::Message => None,
     };
@@ -120,15 +123,52 @@ fn ask_notice(
     crate::hub_client::read_notice(relay, &entry.fingerprint, &entry.token, notice, deadline).ok()
 }
 
-/// The subtitle and body of a message alert: the words of the notice it
+#[derive(Debug, PartialEq, Eq)]
+struct MessageText {
+    group_title: Option<String>,
+    subtitle: Option<String>,
+    body: String,
+}
+
+/// The text of a message alert: the words of the notice it
 /// names, as `ask` gets them by that exact id. None keeps the relay's sentence.
 fn message_said(
     context: &PushAlertContext,
     actions: &AlertActions,
     ask: impl FnOnce(&str) -> Option<HubNoticeAnswer>,
-) -> Option<(Option<String>, String)> {
+) -> Option<MessageText> {
     let (notice, session) = context.notice.as_ref().zip(context.session.as_ref())?;
-    shown_notice(ask(notice.as_str())?, actions, session.as_str())
+    let mut answer = ask(notice.as_str())?;
+    let group_title = if context.opens_work() {
+        split_group_title(&mut answer, actions)
+    } else {
+        None
+    };
+    let (subtitle, body) = shown_notice(answer, actions, session.as_str())?;
+    Some(MessageText {
+        group_title,
+        subtitle,
+        body,
+    })
+}
+
+/// Move the first sentence into the title only when the computer's count
+/// agrees with its exact words. Otherwise show the complete original text.
+fn split_group_title(answer: &mut HubNoticeAnswer, actions: &AlertActions) -> Option<String> {
+    let count = answer.limit_count?;
+    let NoticeStatus::Found { text, .. } = &mut answer.status else {
+        return None;
+    };
+    let rest = dure_hub_protocol::notice::group_detail(text, count)?;
+    let title = actions
+        .stopped_agents
+        .replace("{count}", &count.to_string());
+    if title == actions.stopped_agents {
+        return None;
+    }
+    let title = first_line(&title)?;
+    *text = rest.to_owned();
+    Some(title)
 }
 
 /// The alert of a message: its words, or the relay's sentence. One that shows
@@ -138,11 +178,24 @@ fn message_alert(
     row: &HubProbeSession,
     context: &PushAlertContext,
     generic: String,
-    said: Option<(Option<String>, String)>,
+    said: Option<MessageText>,
 ) -> Option<AlertText> {
+    if context.opens_work() {
+        let words = said?;
+        return match words.group_title {
+            Some(title) => Some(AlertText {
+                title,
+                subtitle: words.subtitle,
+                body: words.body,
+                category: None,
+                thread: None,
+            }),
+            None => alert_saying(probe, row, None, words.subtitle, words.body),
+        };
+    }
     let talk = context.message().filter(|_| probe.personal);
     let category = said.as_ref().and(talk).map(|_| PUSH_REPLY_CATEGORY);
-    let (subtitle, body) = said.unwrap_or((None, generic));
+    let (subtitle, body) = said.map_or((None, generic), |words| (words.subtitle, words.body));
     Some(AlertText {
         category,
         thread: talk.map(|(conversation, _)| conversation.to_string()),
@@ -688,6 +741,7 @@ mod tests {
         let unnamed = HubNoticeAnswer {
             hub_notice_version: dure_hub_protocol::notice::HUB_NOTICE_VERSION,
             summary_count: None,
+            limit_count: None,
             status: NoticeStatus::Found {
                 text: "Tests pass.".into(),
                 server: None,
@@ -749,7 +803,11 @@ mod tests {
         };
         assert_eq!(
             message_said(&context(r#","notice":"n.7f3a""#), &message_actions(""), ask),
-            Some((None, "Tests pass.".into()))
+            Some(MessageText {
+                group_title: None,
+                subtitle: None,
+                body: "Tests pass.".into()
+            })
         );
         assert_eq!(asked.borrow().as_slice(), ["n.7f3a".to_string()]);
         assert_eq!(
@@ -787,7 +845,11 @@ mod tests {
             );
             let context = PushAlertContext::from_payload(payload.as_bytes());
             let generic = "An agent sent you a message.".to_string();
-            let said = said.map(|words| (None, words.to_string()));
+            let said = said.map(|words| MessageText {
+                group_title: None,
+                subtitle: None,
+                body: words.to_string(),
+            });
             let text = message_alert(&probe, &probe.sessions[0], &context, generic, said).unwrap();
             assert_eq!(text.title, "Fix the login");
             (text.body, text.category, text.thread)
@@ -812,6 +874,52 @@ mod tests {
                 "{notice} {personal}"
             );
         }
+    }
+
+    /// A secret card keeps its place and answers Gone on the notice read.
+    /// An ordinary message in the same conversation still takes a reply.
+    #[test]
+    fn secret_alert_opens_the_conversation_without_offering_reply() {
+        let presentation = SessionPresentation {
+            project_name: Some("dure".into()),
+            ..SessionPresentation::default()
+        };
+        let mut probe = probe(vec![entry(
+            "managed_1",
+            Some("Fix the login"),
+            presentation,
+        )]);
+        probe.personal = true;
+        let generic = "An agent sent you a message.";
+        let hub = dure_hub_protocol::fingerprint::of_der(b"hub");
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "aps": { "alert": { "title": "Dure", "body": generic }, "mutable-content": 1 },
+            "dure": { "session": "managed_1", "kind": "message", "notice": "cnv-0b:7", "hub": hub },
+        }))
+        .unwrap();
+        let context = PushAlertContext::from_payload(&payload);
+        for (answer, body, category) in [
+            (HubNoticeAnswer::gone(), generic, None),
+            (found("A or B?", None), "A or B?", Some(PUSH_REPLY_CATEGORY)),
+        ] {
+            let said = message_said(&context, &message_actions(""), |id| {
+                assert_eq!(id, "cnv-0b:7");
+                let frame = dure_hub_protocol::notice::encode(&answer).unwrap();
+                Some(dure_hub_protocol::notice::read(&mut frame.as_slice()).unwrap())
+            });
+            let sentence = generic_body(&payload).unwrap();
+            assert_eq!(
+                message_alert(&probe, &probe.sessions[0], &context, sentence, said),
+                Some(AlertText {
+                    title: "Fix the login · dure".into(),
+                    subtitle: None,
+                    body: body.into(),
+                    category,
+                    thread: Some("cnv-0b".into()),
+                })
+            );
+        }
+        crate::push::tests::assert_opens_conversation(&payload, &hub, "cnv-0b");
     }
 
     #[test]
@@ -1066,6 +1174,44 @@ mod tests {
         (text.subtitle, text.body)
     }
 
+    #[test]
+    fn a_failure_names_the_agent_without_buttons_only_when_details_are_available() {
+        for (generic, body) in [
+            ("An agent's turn failed.", "Turn failed"),
+            ("에이전트의 작업이 실패했습니다.", "작업 실패"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let (relay, hub, served) = computer_behind_a_relay(
+                catalog_asking(serde_json::Value::Null),
+                HubNoticeAnswer::gone(),
+                2,
+            );
+            let payload = serde_json::to_vec(&serde_json::json!({
+                "aps": { "alert": { "title": "Dure", "body": generic }, "mutable-content": 1 },
+                "dure": { "session": "managed_1", "kind": "failure", "hub": hub },
+            }))
+            .unwrap();
+            let read_alert = || read(&payload, root.path());
+            paired_with(root.path(), &relay, &hub, false);
+            assert_eq!(read_alert(), None);
+            paired_with(root.path(), &relay, &hub, true);
+            assert_eq!(read_alert(), None, "older mirror");
+            let path = AlertActions::path_in(root.path());
+            let mut actions = AlertActions::load(&path).unwrap();
+            actions.turn_failed = body.into();
+            std::fs::write(path, serde_json::to_vec(&actions).unwrap()).unwrap();
+            let text = read_alert().unwrap();
+            assert_eq!(text.title, "Fix the login · dure");
+            assert_eq!(text.body, body);
+            assert_eq!(
+                (text.subtitle, text.category, text.thread),
+                (None, None, None)
+            );
+            assert_eq!(served.join().unwrap(), ["catalog", "catalog"]);
+            assert_eq!(read_alert(), None, "computer unavailable");
+        }
+    }
+
     const ANSWER_WANTED: &str = "An agent is waiting for your answer.";
 
     /// The alert of a question says its first line, under the sentence that
@@ -1122,6 +1268,77 @@ mod tests {
         catalog["folder_questions"] = vector["catalog"]["folder_questions"].clone();
         catalog["folder_answer"] = true.into();
         assert_eq!(input_alert(catalog), (None, ANSWER_WANTED.into()));
+    }
+
+    #[test]
+    fn group_titles_use_the_phones_language_and_only_a_matching_private_count() {
+        let body = "Studio is at its weekly limit for Fable. It resets in 4 days. They wait until you give them work.";
+        let full = format!("2 agents stopped. {body}");
+        for (count, template, server, title, shown) in [
+            (
+                Some(2),
+                "{count} agents stopped",
+                None,
+                "2 agents stopped",
+                body,
+            ),
+            (
+                Some(2),
+                "에이전트 {count}개가 멈췄습니다",
+                Some("Build box"),
+                "에이전트 2개가 멈췄습니다",
+                body,
+            ),
+            (
+                Some(3),
+                "{count} agents stopped",
+                None,
+                "Fix the login · dure",
+                full.as_str(),
+            ),
+            (
+                None,
+                "{count} agents stopped",
+                None,
+                "Fix the login · dure",
+                full.as_str(),
+            ),
+            (Some(2), "", None, "Fix the login · dure", full.as_str()),
+        ] {
+            let mut answer = found(&full, server);
+            answer.limit_count = count;
+            let (relay, hub, served) =
+                computer_behind_a_relay(catalog_asking(serde_json::Value::Null), answer, 2);
+            let root = tempfile::tempdir().unwrap();
+            let id = format!("w.{}", "f".repeat(32));
+            let payload = serde_json::to_vec(&serde_json::json!({
+                "aps": { "alert": { "title": "Dure", "body": "An agent sent you a message." }, "mutable-content": 1 },
+                "dure": { "session": "managed_1", "kind": "message", "notice": id, "hub": hub },
+            })).unwrap();
+            let read_alert = || read(&payload, root.path());
+            paired_with(root.path(), &relay, &hub, false);
+            assert_eq!(read_alert(), None);
+            paired_with(root.path(), &relay, &hub, true);
+            let path = AlertActions::path_in(root.path());
+            let mut actions = AlertActions::load(&path).unwrap();
+            actions.stopped_agents = template.into();
+            std::fs::write(path, serde_json::to_vec(&actions).unwrap()).unwrap();
+            assert_eq!(
+                read_alert(),
+                Some(AlertText {
+                    title: title.into(),
+                    subtitle: server.map(|name| format!("via {name}")),
+                    body: shown.into(),
+                    category: None,
+                    thread: None,
+                })
+            );
+            assert_eq!(
+                served.join().unwrap(),
+                ["catalog".to_owned(), format!("notice {id}")]
+            );
+            assert_eq!(read_alert(), None, "computer unavailable");
+        }
     }
 
     /// The extension writes nothing while it reads a notice: not the words,

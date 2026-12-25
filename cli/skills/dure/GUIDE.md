@@ -140,9 +140,14 @@ dure remove project/worker --yes --json     # stop it and remove it for good
 `dure stop --keep` ends the Agent's session and keeps the Agent: its name,
 manager, children, unread Messages and goal. It is listed under Ended until
 someone removes it, and `dure runs resume AGENT --confirm-restart` starts it
-again on the same conversation. Its children go on, and their results wait in
+again on the same conversation. Nothing else starts it: not account recovery, a
+message, a deadline or a schedule. Its children go on, and their results wait in
 its inbox. Its worktree stays registered to it, so reclaiming the worktree needs
 `dure remove` first; `dure storage` says which Agent holds it.
+
+When a new agent takes over another's work, end the old one with
+`dure stop OLD --keep`. Until then it can start again beside the new one, for
+example when account recovery moves it to another account.
 
 `dure remove` also takes an Agent whose start failed: its Run ends as `failed`, and
 its worktree and branch are kept.
@@ -650,9 +655,11 @@ cron jobs still pending (id, schedule and `recurring`). Wait for that work,
 then run the same retry command; never force-stop a source to change accounts.
 Cron jobs and wakeups alone do not hold a Terminal session's switch, so do not
 delete them first. Claude Code usually brings cron jobs back when it resumes,
-but drops a pending ScheduleWakeup. The resumed conversation is told the jobs'
-ids and schedules, to check CronList and create only what is missing, and is
-given the ScheduleWakeup call that sets its wakeup again, with the time left.
+but drops a pending ScheduleWakeup. The resumed conversation is told when its
+restart was asked for and when its new session started (UTC), since a job due
+in between may not have fired, and the jobs' ids and schedules, to check
+CronList and create only what is missing, and is given the ScheduleWakeup
+call that sets its wakeup again, with the time left.
 Where a refusal lists only cron jobs (a Chat session, or an older session Host),
 delete them inside the session (CronDelete with the id) and create them again after.
 In a Terminal session, exiting Claude Code stops background tasks, and "Move to
@@ -747,7 +754,10 @@ keeps its name, folder, manager, children, inbox and goal. A session that still
 runs is refused and left running. When no Agent has it, for example after the
 Agent was removed, a new one starts. Run the returned Apply command: it names
 what the preview found and is refused if that changed. `--new-agent` starts
-another Agent although one has the conversation. Several Agents on one
+another Agent although one has the conversation; its receipt then prints the
+`dure stop AGENT --keep` that ends the earlier one (`continuation.stopEarlier` in
+`--json`), where Hmux on this computer confirms that it still has the
+conversation, or it has no terminal session, as a Chat Agent. Nothing ends it by itself. Several Agents on one
 conversation are refused and listed. So is an Agent of the same folder that
 ended without anyone recording its conversation, because it may be this one.
 Each comes with the command that continues exactly that Agent.
@@ -789,16 +799,25 @@ Any activity after preview refuses the move; preview again only after the source
 is retained and idle. The Agent keeps its original checkout claim across the move,
 including reconnects and rollback. No worktree is deleted or copied.
 
-Claude Terminal moves require CLI 2.1.223–2.1.284: its documented exact
+Claude Terminal moves require CLI 2.1.223 or later: its documented exact
 `--resume UUID` lookup searches all project directories. Dure checks the installed version and selected
 account's history before stopping; missing or ambiguous transcripts are refused.
 It neither copies that history nor forks a new conversation. See the
 [Claude CLI reference](https://code.claude.com/docs/en/cli-reference#cli-flags).
 
-Claude Terminal moves on CLI 2.1.285 and later are currently refused: `--resume`
-may attach a running background worker in its original folder. The terminal stop fence does not own
-that worker. The same official resume contract documents this change. Dure never
-stops that independent worker or forks the conversation to work around it.
+From CLI 2.1.285, `--resume` can open a background session that still runs, in its
+original folder, and stopping the terminal doesn't stop that session. So on macOS and Linux
+Dure first checks that none runs this conversation, before the stop and again before the start:
+in `claude agents --json --all`, the process table and Claude Code's own record of its workers.
+If one does, the move is refused with `agent_project_move_background_session`: stop it with
+the `claude stop <id>` command the refusal gives, from another shell on the agent's computer, then
+preview again. What is typed in the agent's own terminal while Claude Code shows its agents counts as
+unsent input, which also holds the move back. Dure never stops the session itself. The list and
+the record are those of the account the agent uses now, so after an account switch, stop a background
+session of the earlier account first. When
+Claude Code can't be checked, for example with its agent view turned off, the move is refused
+too, and Chat is the way. On Windows these versions can't move a Terminal conversation yet: switch the Agent to Chat
+with `dure runtime switch <agent-id> chat` or in the app, then move it.
 
 The desktop Agent toolbar's Move conversation action uses this same preview and
 restart confirmation, followed by the backend's committed workspace projection.
@@ -882,6 +901,35 @@ dure projects register operations --path /workspace/operations --backend local
 dure schedule create --project operations --backend local --no-worktree \
   --cron "0 9 * * *" --timezone UTC -- "review operational status"
 ```
+
+A schedule can send its prompt to an agent that exists instead of starting a
+new one each time:
+
+```sh
+dure schedule create --agent <agent> --cron "0 * * * *" -- "report where the work stands"
+```
+
+`--agent` takes an agent's ID or name as other commands do, and the schedule
+keeps the whole ID. The prompt takes a turn of its own and is never sent on top
+of a running one. While the agent works, has a question or an approval open, or
+its last turn stopped at a usage limit or its sign-in, the occurrence waits, and a
+later occurrence of the same schedule is merged into the one that waits. A prompt
+that still waits when its schedule is turned off or deleted, or comes to send
+another prompt or to another agent, is not sent; one asked for with
+`dure schedule run` is sent though the schedule is off. A prompt counts as sent
+once the agent's conversation or terminal has it: a turn its provider refused
+shows in the conversation.
+A hibernated chat-runtime agent wakes for it; a hibernated terminal agent is not
+woken yet, and its prompt waits until it runs again
+(`dure runs resume --confirm-restart`). Once the agent was ended
+(`dure stop --keep`) or removed, the schedule turns itself off: a schedule never
+starts an ended agent. `dure schedule runs` shows where each prompt stands, and
+why one was not sent.
+Such a schedule takes none of the options that describe a new agent
+(`--project`, `--path`, `--provider`, `--model`, `--effort`, `--no-worktree`),
+and `set` changes its `--cron`, `--timezone`, `--name` and `--prompt`. It needs
+`schedule.agent_target_v1` on the selected backend; an older backend is refused
+before anything is saved.
 
 An agent started by a schedule hibernates after 30 minutes of confirmed idle,
 keeping its conversation for `dure runtime wake`. A `dure send` that reaches a
@@ -1587,6 +1635,10 @@ leaves one candidate, nothing is sent and the agents that run now are listed fir
 in now. A Chat agent has no terminal to write to: it takes the text (also when
 you name the Session its chat runtime runs in) through its conversation, and
 the receipt says sent, steered or queued only once its backend confirms it.
+A message queued for an agent that couldn't restart, or that waits for its
+account to be signed in again, says so under the receipt (`diagnostic` with
+`--json`), and one that couldn't restart names the command that resumes it: it
+stays queued, so do not resend it.
 With `--track` that input keeps a tracking file: the receipt names the input
 (`inputId`) and `receiptPath`, and `dure wait --message <receiptPath>` waits
 until a turn takes it up, or fails with `wait_message_dropped` when the
@@ -1779,10 +1831,11 @@ when their answer comes. The command then gets the value in `NAME`, and what it
 prints comes back with `[NAME]` in its place. The command runs as written,
 without a shell: use a variable the program reads itself, such as `NPM_TOKEN` or
 `PGPASSWORD`, or a script that reads `NAME`. Never put the value, or `"$NAME"`,
-in its arguments: your own shell expands `"$NAME"` first. It is used once: it
-goes when the command succeeds or one hour after the person gave it, whichever
-comes first. Run it in your terminal pane or local Chat tool shell on macOS
-or Linux. Keep the command in the agent's process tree.
+in its arguments: your own shell expands `"$NAME"` first. Dure releases it once.
+If the command fails or the reply is lost, run it again to ask for a new
+approval. Older backends allow retries until success. Unused values expire
+after one hour. Run it in your terminal pane or the shell a Chat agent runs
+its commands in (macOS and Linux). Keep the command in the agent's process tree.
 
 ```sh
 dure secret run NPM_TOKEN="npm token" -- npm publish
@@ -1805,19 +1858,26 @@ refused with exit 2. Each sender may send 3 at once, then 1 every 20 seconds,
 and at most 30 an hour, and while 256 senders have each sent within the hour, a
 new sender waits; past that the message is neither kept nor shown, and its
 receipt carries `retryAfterMs`. A computer shows at most 6 at once, then 1 a
-minute, and 100 a UTC day, for all its senders together. Past either limit,
-your message is still kept. A burst over the pace limit stays quiet. After
+minute, and 100 a UTC day, for all its senders together. Of those, 1 at once
+and 10 a day are kept for questions (`--option` or `--field`): a message that
+asks nothing leaves them, so a question still notifies when reports have used
+the rest. On a server, a question's phone part counts as any other message on
+the person's computer. Never turn a report into a question to get past a
+limit. Past either limit, your message is still kept. A burst over the pace
+limit stays quiet. After
 the daily limit, Dure sends a count of new messages in Work at most once
 every 10 minutes. The receipt's `summary` gives the count, time (`atMs` in
 Unix milliseconds) and whether the summary is still `pending`. The receipt's
-`computerLimit` names the limit (`pace` or `day`), its `most` and `againInMs`
-until individual notifications resume. Do not send it again. Your first 3
+`computerLimit` names the limit (`pace` or `day`), the `most` of it a message
+like yours may use, `forQuestions` when the rest is kept for questions, and
+`againInMs` until individual notifications resume. Do not send it again. Your first 3
 messages after the person wrote to you answer them, and the limits of the
 computer that runs you do not hold back their notifications; on a server, the
 phone part still counts against the person's computer's limits. A message from a muted agent, or while
 notifications are off, is kept without one too: do not retry or route around a
 mute. The command exits 0 when the message was kept
-or shown, and 1 when neither. `--json` prints the receipt: `status`
+or shown, and 1 when neither. It says in words what the desktop and the phone
+part came to, and why. `--json` prints the receipt: `status`
 (`delivered`, `kept` for kept with no notification known of, `not_delivered` or
 `rate_limited`), `alerted`, `kept` (where the message is kept, or `null` with
 the reason in `notKept`), `agent`, `desktop.status` and `phone.status`. A message
@@ -1836,8 +1896,9 @@ user can claim a pane's Session, so a notification does not prove who sent it.
 On a server or SSH host, that host's Dure backend keeps an agent's message
 even when no app is connected. It is shown while the Dure app on the person's
 computer runs an agent through that backend, and an agent's message reaches
-their phone through that computer, though the receipt there says
-`phone: not_sent (no_phone)`.
+their phone through that computer. The receipt there speaks only for phones
+paired with that host, and says so: with none, its phone part is `not_sent`
+with reason `no_phone`, which is not a failure to reach the person's phone.
 
 ## Post in the person's channels
 

@@ -198,6 +198,35 @@ async fn a_turn_a_runtime_transition_cut_is_not_told() {
     assert_eq!(cut_turn_told(&fixture).await, None);
 }
 
+/// A create that Hmux refuses started no runtime, so a Resume pressed before
+/// a person's fix doesn't count toward the start hold, which would refuse
+/// the Resume after it (#3475).
+#[tokio::test]
+async fn a_refused_create_does_not_count_toward_the_start_hold() {
+    let fixture = fixture(None, "completed").await;
+    fixture.answer_creates(&hmux_client::ManagedCreateAdvanceBrokerResponse::refused(
+        "hmux_managed_create_request_digest_conflict",
+        "fixture create refused",
+    ));
+    let session = &fixture.binding.interaction_session_id;
+    for _ in 0..4 {
+        let binding = fixture
+            .manager
+            .conversation_service
+            .binding(session)
+            .await
+            .unwrap()
+            .unwrap();
+        let refused = fixture
+            .manager
+            .attach_existing_runtime(&fixture.selection, &binding)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, CREATE_REJECTED, "{refused:?}");
+    }
+    assert!(!fixture.manager.launch_failures.held(session));
+}
+
 /// A Chat whose new runtimes keep failing to start, as one whose history no
 /// new runtime could read, got another every few minutes for good while its
 /// header said Working (#3099). The third in a row ends its session instead,

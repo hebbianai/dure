@@ -26,12 +26,13 @@
 
 import { agentRanAccountIds } from "@/lib/agents/accountAgentRuns";
 import type { RecoveryProfile } from "@/lib/agents/accountRecoveryContract";
-import {
-	accountChoiceLabel,
-	appAccountChoices,
-} from "@/lib/agents/agentAccountChoices";
+import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
 import { agentSshHostId } from "@/lib/agents/agentHostReferences";
-import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
+import {
+	agentCredentialReferenceId,
+	loginPlainName,
+	pendingAccountSwitch,
+} from "@/lib/agents/agentLaunchCredential";
 import {
 	supportsAccounts,
 	supportsStructuredChat,
@@ -90,19 +91,6 @@ export function sessionAccountUsageObservable(
 	return agentSshHostId(agent, projects) === undefined;
 }
 
-/** The queued switch the selector draws, if any. A launch-settings change that
- * keeps the current account is not an account switch. */
-function pendingAccountSwitch(agent: AccountAgent) {
-	const pending = agent.pendingCredentialSwitch;
-	if (agent.runtimeBinding?.runtime !== "hmux_managed_v1" || !pending) {
-		return undefined;
-	}
-	return !pending.targetLaunchSelection ||
-		pending.targetCredentialId !== pending.sourceCredentialId
-		? pending
-		: undefined;
-}
-
 /** The pool's choice an ID names, as the selector finds it. */
 function choiceIn(pool: AccountChoices, id: string | null | undefined) {
 	return id
@@ -110,30 +98,26 @@ function choiceIn(pool: AccountChoices, id: string | null | undefined) {
 		: undefined;
 }
 
-/** The account line a catalog entry carries, or nothing when the phone may not switch it. */
+/** The account line a catalog entry carries, or nothing when the phone may
+ * not switch it. Its names are plain text (`loginPlainName`): the phone
+ * shows a label as sent, in this computer's language, so an unnamed login
+ * keeps its ID rather than a screen's words for it. `serverLogins`: the
+ * session's logins are a remote backend's own (`agentUsesBackendLogins`). */
 export function sessionAccountSummary(
 	agent: AccountAgent,
 	accounts: readonly AccountProfile[],
+	serverLogins = false,
 ): SessionAccountSummary | undefined {
 	if (!sessionAccountSwitchable(agent)) return undefined;
-	const pool = appAccountChoices(agent.provider, accounts);
-	// A server login need not be in the desktop's pool. Keep its non-secret
-	// reference visible as on desktop rather than naming the default login.
+	const nameOf = (id: string) =>
+		loginPlainName(agent.provider, id, accounts, serverLogins);
 	const id = agentCredentialReferenceId(agent);
-	const current = choiceIn(pool, id)?.name ?? id;
 	const pending = pendingAccountSwitch(agent);
 	const pendingTarget = pending?.targetCredentialId ?? null;
 	return {
-		...(current ? { label: current } : {}),
+		...(id ? { label: nameOf(id) } : {}),
 		...(pending
-			? {
-					pending:
-						pendingTarget === null
-							? {}
-							: {
-									label: choiceIn(pool, pendingTarget)?.name ?? pendingTarget,
-								},
-				}
+			? { pending: pendingTarget === null ? {} : { label: nameOf(pendingTarget) } }
 			: {}),
 	};
 }
@@ -204,8 +188,14 @@ export function sessionAccountChoices(
 	readings: SessionAccountReadings = UNREAD,
 ): SessionAccountChoiceReply[] {
 	const { usage: report, nowSec } = readings;
+	// The provider's own login is the default's row. A login the pool does
+	// not list marks no row: unknown is not the default, so a press on the
+	// default is a real switch, never "already current" (#3901).
+	const reference = agentCredentialReferenceId(agent);
 	const currentId =
-		choiceIn(pool, agentCredentialReferenceId(agent))?.id ?? null;
+		reference === undefined
+			? null
+			: (choiceIn(pool, reference)?.id ?? reference);
 	const pendingTarget = pendingAccountSwitch(agent)?.targetCredentialId;
 	const pendingId =
 		pendingTarget === undefined

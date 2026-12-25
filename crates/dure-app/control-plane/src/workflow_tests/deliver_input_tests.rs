@@ -23,6 +23,9 @@ mod work_delivery_recovery;
 #[path = "unconfirmed_input_tests.rs"]
 mod unconfirmed_input;
 
+#[path = "schedule_prompt_tests.rs"]
+mod schedule_prompt;
+
 const DELIVER: &str = "agent_conversation.deliver_input";
 const CAPABILITY: &str = "agent_conversation.deliver_input.v1";
 const TEXT: &str = "Then run lint";

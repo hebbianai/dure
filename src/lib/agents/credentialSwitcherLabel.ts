@@ -1,4 +1,8 @@
-import { isSwitchUnderWay } from "@/lib/agents/accountSwitchFailure";
+import {
+	isSwitchReplaceable,
+	isSwitchUnconfirmed,
+	isSwitchUnderWay,
+} from "@/lib/agents/accountSwitchFailure";
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
 import { t } from "@/lib/i18n";
 import type { AccountProfile, DeferredCredentialSwitchIntentV1 } from "@/types";
@@ -7,6 +11,8 @@ type CredentialSwitcherState =
 	| "switching"
 	| "error"
 	| "pending"
+	/** Dure couldn't learn in time whether the switch went ahead. */
+	| "unconfirmed"
 	| "ready";
 
 /** What a pane's account trigger says about its switch, in one place. */
@@ -59,20 +65,30 @@ export function credentialSwitcherLabel({
 	const failureDescription = credentialSwitchFailureDescription(failure);
 	const pendingError = credentialSwitchFailureDescription(pending?.lastError);
 	const target = pending && accountName(pending.targetCredentialId, accounts);
-	// A switch the backend admitted waits on a check of the new account's
-	// folder: it says so, as a waiting switch, and finishes by itself, also
-	// when a switch that waited for the turn met it (#2662).
+	// A switch the backend still drives says so, as a waiting switch, and
+	// finishes by itself, also when a switch that waited for the turn met it
+	// (#2662).
 	const underWay =
 		!switching &&
 		(isSwitchUnderWay(failure) ||
 			(!failureDescription && isSwitchUnderWay(pending?.lastError)));
+	const replaceable =
+		underWay &&
+		(isSwitchReplaceable(failure) ||
+			(!failureDescription && isSwitchReplaceable(pending?.lastError)));
+	const unsure =
+		!switching &&
+		(isSwitchUnconfirmed(failure) ||
+			(!failureDescription && isSwitchUnconfirmed(pending?.lastError)));
 	const state: CredentialSwitcherState = switching
 		? "switching"
 		: underWay
 			? "pending"
-			: failureDescription || pendingError
-				? "error"
-				: pending
+			: unsure
+				? "unconfirmed"
+				: failureDescription || pendingError
+					? "error"
+					: pending
 					? "pending"
 					: "ready";
 	const status = switching
@@ -82,25 +98,28 @@ export function credentialSwitcherLabel({
 			: undefined;
 	const description = switching
 		? t("agents.account.switchInProgress")
-		: underWay && failureDescription
+		: (underWay || unsure) && failureDescription
 			? failureDescription
 			: failureDescription
 				? `${t("agents.account.switchFailed")}: ${failureDescription}`
-			: underWay && pendingError
+			: (underWay || unsure) && pendingError
 				? pendingError
 			: pendingError
 				? t("agents.account.scheduleSwitchFailed", { error: pendingError })
 				: target
 					? t("agents.account.switchAfterTurn", { name: target })
 					: restingDescription;
-	// Another pick replaces the switch that waits (#3827), and the account
-	// the agent still runs on can end it (#3836): the menu says so.
+	// At its first stage another pick replaces the switch that waits (#3827),
+	// and the account the agent still runs on can end it (#3836): the menu
+	// says so. Past it, the sentence alone.
 	const waitsOn = underWay ? (failureDescription ?? pendingError) : undefined;
 	return {
 		state,
 		description,
 		header: waitsOn
-			? staysOn !== undefined
+			? !replaceable
+				? waitsOn
+				: staysOn !== undefined
 				? t(
 						staysOn.outdated
 							? "agents.accountSwitch.underWayStayNeedsUpdate"

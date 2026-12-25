@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareAgentProjectMove } from "@/lib/agents/agentProjectMove";
+import { DureAgentRuntimeChangeInProgress } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { inspectChangeOver } from "@/test/dureAgentRuntimeFixtures";
 
@@ -484,8 +485,29 @@ describe("an apply the backend refused, read after (#2662)", () => {
 		expect(f.inspectChange).toHaveBeenCalledOnce();
 		expect(f.project).not.toHaveBeenCalled();
 	});
+	it("says a move the backend still drives is under way, with its stage, and keeps the backend's answer", async () => {
+		const answer = refused("provider_credential_profile_unavailable");
+		f.apply.mockRejectedValue(answer);
+		f.inspect.mockResolvedValue({
+			routeAuthority: authority,
+			state: "transitioning",
+			stage: "admitted",
+			operationId: "move-1",
+		});
+		const move = await prepareAgentProjectMove("agent-1");
+		const error = await move
+			.apply(await move.preview("new"))
+			.catch((failure: unknown) => failure);
+		expect(error).toBeInstanceOf(DureAgentRuntimeChangeInProgress);
+		expect(error).toMatchObject({
+			code: answer.code,
+			message: answer.message,
+			outcome: "under_way",
+			stage: "admitted",
+		});
+		expect(f.project).not.toHaveBeenCalled();
+	});
 	it.each([
-		["under way", { state: "transitioning", stage: "admitted", operationId: "move-1" }],
 		["parked", { state: "repair_required", operationId: "move-1" }],
 		["changed since", { ...committed(), selectionRevision: 9 }],
 	])("stays the backend's answer when the move is %s", async (_case, observed) => {

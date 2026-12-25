@@ -9,7 +9,7 @@ use super::{ExactStopFailure, ServiceState, SourceStopFailure, stop_managed_requ
 /// A crash can leave a stop checkpointed before retirement is final.
 /// Only that stop may finish the retirement. Its idle reading may already
 /// be gone, so recover its identity from the permanent ledger.
-pub(super) async fn retired(
+pub(crate) async fn retired(
     state: &ServiceState,
     authority: &AgentCheckpointBindingAuthorityV1,
 ) -> Result<bool, SourceStopFailure> {

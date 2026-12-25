@@ -19,7 +19,7 @@ import { listRunRecords, resolveRunAgent, runtimeStateLabel, runtimeToActOn, wit
 import { formatRunCandidates } from "./run-candidates.mjs";
 import { collectConversationAgentResume, conversationAgentArgs, formatConversationAgentResume }
   from "./conversation-agent-resume.mjs";
-import { agentRunningConversation, conversationHolders, runningSessions } from "./conversation-holders.mjs";
+import { agentRunningConversation, conversationHolders, earlierHolders, runningSessions } from "./conversation-holders.mjs";
 import { collectRunConversationResume, formatRunConversationResume, newAgentNotice } from "./run-conversation-resume.mjs";
 import { pullRequestCell, pullRequestLines, pullRequestObservationLines } from "./run-pull-requests.mjs";
 import { CHILD_RESULT_NOTIFY_MODES, formatChildResultPolicy, formatFinalResponse, readFinalResponse,
@@ -75,9 +75,10 @@ List and show add the pull requests the backend observed on each Run's own branc
 (opened, merged; pullRequests in --json) and name any repository it cannot ask.
 Show also prints the agent's manager when its backend keeps manager links: where a
 person put it, otherwise the parent its Run recorded (managerLink and manager in --json).
-For a Run that did not launch, show names the launch state, the stage and the error
-(launch in --json). It prints the open, switch-account and resume commands only for
-an Agent whose runtime the backend has recorded, as they are refused without one.
+For a Run that did not launch, show names the launch state, the stage and the error,
+and says when it waits for the person to trust its folder (launch in --json). It
+prints the open, switch-account and resume commands only for an Agent whose runtime
+the backend has recorded, as they are refused without one.
 Switch-account and resume read such an Agent's runtime once more before they refuse,
 and go on if the backend has recorded it since; otherwise they say how far its launch got.
 List shows recovery (on/off) and current liveness (alive/exited); either is unknown
@@ -114,7 +115,7 @@ Resuming an Agent retains its original project and working folder, and refuses
 conversation on the same backend. Move previews first and returns an exact Apply
 command requiring --confirm-restart. Live sources require the exact observed idle
 revision and output position; new activity invalidates the preview. Claude Terminal moves require
-CLI 2.1.223–2.1.284 and unambiguous exact history. Original checkout claims are retained.
+CLI 2.1.223 or later and unambiguous exact history. Original checkout claims are retained.
 Chat and Terminal moves preserve their mode. Unobservable sources remain unsupported.
 No project files are copied or deleted. The selected backend owns both projects.
 A retained record alone cannot recover a source whose conversation or native
@@ -154,7 +155,8 @@ recording its conversation, as in a reboot, it may be that one, so it is named a
 nothing starts without --new-agent; --agent says that it is that one. A backend that
 can't say which Agent has it starts a new one, and the preview and stderr say so.
 --name, or a --project, --path or --worktree that isn't the Agent's own, needs
---new-agent while an Agent has the conversation.
+--new-agent while an Agent has the conversation. The new Agent's receipt then names the
+dure stop AGENT --keep that ends the earlier one (continuation.stopEarlier in --json).
 --provider names the provider that owns the conversation. For a new Agent --project or --path
 selects the registered project; without either the current directory selects it.
 It runs as a terminal session in the project's root folder, or with --worktree in
@@ -633,6 +635,7 @@ async function collectConversationResume({ opts, base, chosenBackend, errorOutpu
       // the conversation now is named (#2883).
       runsItNow: !opts.newAgent && holders ? (except) =>
         agentRunningConversation({ ...asked, backend, requestBackend, native, except }) : undefined,
+      earlierAgents: opts.newAgent ? (except) => earlierHolders({ ...asked, backend, requestBackend, native, except }) : undefined,
       projectId: project.projectId, projectPath, worktreePath,
       agentName: opts.name, account: opts.account, idempotencyKey: opts.idempotencyKey,
       confirmRestart: opts.confirmRestart, backend, resolveAppBackend, requestBackend, register,
@@ -651,9 +654,9 @@ const WAIT_EXIT_CODES = Object.freeze({ timed_out: 124, interrupted: 130 });
 /** Resume, and an account switch that restarts its exited target, is
  * finished only after native execution and binding publication. */
 export function runsCommandExitCode(report) {
-  const { accountSwitch, recovery } = report.conversationResume ?? report;
+  const { accountSwitch, recovery, projectMove } = report.conversationResume ?? report;
   return (!report.ok && WAIT_EXIT_CODES[accountSwitch?.waited?.outcome]) ||
-    managedRecoveryExitCode({ ok: report.ok, state: (accountSwitch ?? recovery)?.state }, 2);
+    managedRecoveryExitCode({ ok: report.ok, state: (accountSwitch ?? recovery ?? projectMove)?.state }, 2);
 }
 
 /** A listed Run's name, with the handle that selects it beside a given name.

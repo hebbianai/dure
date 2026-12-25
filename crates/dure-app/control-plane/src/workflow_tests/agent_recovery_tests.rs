@@ -5,7 +5,7 @@ use crate::agent_conversation::{
 use crate::agent_conversation_api::{AgentConversationApi, AgentConversationRuntimeRegistry};
 use crate::limit_stop::{LimitRecovery, LimitStop, limit_stop};
 use crate::structured_provider_runtime::{
-    StructuredProviderOpenRequestV1, StructuredProviderRuntime,
+    SourceDriver, StructuredProviderOpenRequestV1, StructuredProviderRuntime,
     StructuredProviderRuntimeErrorKindV1, StructuredProviderRuntimeErrorV1,
     StructuredProviderRuntimeFuture,
 };
@@ -57,10 +57,13 @@ struct RecoveryRuntime {
     commands: Arc<RecoveryCommands>,
     stops: AtomicUsize,
     opens: AtomicUsize,
+    attaches: AtomicUsize,
     /// Every target start fails with a retryable runtime error.
     fail: bool,
     /// Accounts whose target start is refused, with the refusal.
     refusals: StdMutex<Vec<(String, StructuredProviderRuntimeErrorV1)>>,
+    /// Accounts whose switch keeps the source, with the stop's refusal.
+    kept: StdMutex<Vec<(String, StructuredProviderRuntimeErrorV1)>>,
     /// Every pick of model and effort the live runtime took from its next
     /// turn, as a Codex Chat takes one (#2718).
     taken: StdMutex<Vec<crate::provider_turn_settings::ProviderTurnSettings>>,
@@ -102,6 +105,7 @@ impl StructuredProviderRuntime for RecoveryRuntime {
         _: &'a AgentRuntimeSelectionV1,
         binding: &'a AgentInteractionBindingV1,
     ) -> StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1> {
+        self.attaches.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move { Ok(binding.clone()) })
     }
     fn open_replacement<'a>(
@@ -160,6 +164,19 @@ impl StructuredProviderRuntime for RecoveryRuntime {
         transition: &'a AgentRuntimeTransitionRecordV1,
     ) -> StructuredProviderRuntimeFuture<'a, ()> {
         self.stops.fetch_add(1, Ordering::SeqCst);
+        let kept = self
+            .kept
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|(account, kept)| {
+                (transition.intent.target_execution_profile.reference_id()
+                    == Some(account.as_str()))
+                .then(|| kept.clone())
+            });
+        if let Some(kept) = kept {
+            return Box::pin(async move { Err(kept) });
+        }
         if let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } =
             &transition.intent.source_authority
         {
@@ -181,11 +198,16 @@ impl StructuredProviderRuntime for RecoveryRuntime {
     ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
         Box::pin(async { Ok(crate::structured_provider_runtime::StructuredStop::fixture()) })
     }
-    fn source_driver_running<'a>(
+    fn source_driver<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
-    ) -> StructuredProviderRuntimeFuture<'a, bool> {
-        Box::pin(async move { Ok(self.registry.resolve(binding).is_ok()) })
+    ) -> StructuredProviderRuntimeFuture<'a, SourceDriver> {
+        Box::pin(async move {
+            Ok(match self.registry.resolve(binding) {
+                Ok(_) => SourceDriver::Running,
+                Err(_) => SourceDriver::Ended,
+            })
+        })
     }
     fn takes_turn_settings<'a>(
         &'a self,
@@ -354,8 +376,10 @@ async fn recovery_pool_fixture_on(
         commands: Arc::new(RecoveryCommands::default()),
         stops: AtomicUsize::new(0),
         opens: AtomicUsize::new(0),
+        attaches: AtomicUsize::new(0),
         fail,
         refusals: StdMutex::default(),
+        kept: StdMutex::default(),
         taken: StdMutex::default(),
     });
     for account in credential_unavailable {
@@ -2264,16 +2288,24 @@ async fn a_target_that_fails_to_start_moves_the_conversation_to_the_next_account
 /// crash between the journal's write and the attempt's stop), records why
 /// the source stayed, as its first pass does, and never starts a target
 /// (#2662). So does one whose target waited for the next start: the kept
-/// source left none to start.
+/// source left none to start. One kept for the login it switches to sets
+/// that account aside and takes the next, as its first pass does.
 #[tokio::test]
 async fn a_kept_source_read_again_records_why_it_was_kept() {
-    for (deferred, reason, code) in [
-        (false, Some("agent_working"), "agent_working"),
-        (false, None, "agent_runtime_source_retained"),
-        (true, Some("agent_working"), "agent_working"),
+    const SIGNED_OUT: &str = "codex_app_server_credential_unavailable";
+    for (deferred, reason, login, code) in [
+        (false, Some("agent_working"), None, "agent_working"),
+        (false, None, None, "agent_runtime_source_retained"),
+        (true, Some("agent_working"), None, "agent_working"),
+        (
+            false,
+            Some(SIGNED_OUT),
+            Some(dure_app::AgentRuntimeRetainedLoginV1::Target),
+            SIGNED_OUT,
+        ),
     ] {
         let (_root, state, runtime, agent_id) =
-            recovery_pool_fixture(&["work"], &[], |_, _| false).await;
+            recovery_pool_fixture(&["work", "next"], &[], |_, _| false).await;
         let record = state
             .store
             .prepare_agent_recovery(&agent_id, now_ms().unwrap(), None)
@@ -2342,17 +2374,27 @@ async fn a_kept_source_read_again_records_why_it_was_kept() {
                 expected_journal_revision: admitted.journal_revision,
                 advance: AgentRuntimeTransitionAdvanceV1::SourceRetained {
                     reason: reason.map(str::to_owned),
+                    login,
                 },
                 advanced_at_ms: now_ms().unwrap(),
             })
             .await
             .unwrap();
 
-        assert_eq!(
-            crate::agent_recovery::advance(&state, &agent_id).await,
-            Err("agent_recovery_failed")
-        );
+        let advanced = crate::agent_recovery::advance(&state, &agent_id).await;
         let record = recovery_record(&state, &agent_id).await;
+        if login.is_some() {
+            assert_eq!(
+                advanced,
+                Ok(crate::agent_recovery::AgentRecoveryHoldV1::Owned),
+                "{record:?}"
+            );
+            assert_eq!(reference_ids(&record.unusable_targets), ["work"]);
+            assert_eq!(selected_reference(&state, &agent_id).await, "next");
+            assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
+            continue;
+        }
+        assert_eq!(advanced, Err("agent_recovery_failed"));
         assert_eq!(
             record.stopped,
             Some(AgentRecoveryStopV1::Failed { code: code.into() }),
@@ -2361,6 +2403,57 @@ async fn a_kept_source_read_again_records_why_it_was_kept() {
         assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
         assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
         assert!(runtime.commands.inputs.lock().unwrap().is_empty());
+    }
+}
+
+/// A switch kept because the account recovery chose can't be used where the
+/// Chat runs, as Codex's check of that login finds when the stop begins,
+/// sets that account aside and takes the next, as a target that failed to
+/// start does. Kept for the Chat's own login, it stops recovery with why and
+/// sets nothing aside, as before (#2662).
+#[tokio::test]
+async fn a_switch_kept_for_the_chosen_login_takes_the_next_account() {
+    for target_login in [true, false] {
+        let (_root, state, runtime, agent_id) =
+            recovery_pool_fixture(&["signed-out", "working"], &[], |_, _| false).await;
+        let kept = StructuredProviderRuntimeErrorV1::new(
+            StructuredProviderRuntimeErrorKindV1::CredentialUnavailable,
+            "codex_app_server_credential_unavailable",
+        )
+        .retaining_source();
+        runtime.kept.lock().unwrap().push((
+            "signed-out".into(),
+            if target_login {
+                kept.of_target_login()
+            } else {
+                kept
+            },
+        ));
+
+        let advanced = crate::agent_recovery::advance(&state, &agent_id).await;
+        let record = recovery_record(&state, &agent_id).await;
+        if target_login {
+            assert_eq!(
+                advanced,
+                Ok(crate::agent_recovery::AgentRecoveryHoldV1::Owned),
+                "{record:?}"
+            );
+            assert_eq!(reference_ids(&record.unusable_targets), ["signed-out"]);
+            assert_eq!(selected_reference(&state, &agent_id).await, "working");
+            assert_eq!(runtime.stops.load(Ordering::SeqCst), 2);
+            assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
+        } else {
+            assert_eq!(advanced, Err("agent_recovery_failed"));
+            assert!(record.unusable_targets.is_empty());
+            assert_eq!(
+                record.stopped,
+                Some(AgentRecoveryStopV1::Failed {
+                    code: "codex_app_server_credential_unavailable".into()
+                })
+            );
+            assert_eq!(runtime.stops.load(Ordering::SeqCst), 1);
+            assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
+        }
     }
 }
 
@@ -3097,6 +3190,58 @@ async fn a_limited_turn_waits_for_its_reported_reset_without_sending() {
         refused["error"]["details"]["disposition"], "retry_same",
         "{refused}"
     );
+}
+
+/// Ends the Chat's provider and checks that a backend start brings it back for
+/// its failed turn (#3248): with its exit recorded, nothing would resend it.
+async fn assert_backend_start_restores(
+    state: &Arc<ServiceState>,
+    runtime: &RecoveryRuntime,
+    agent_id: &AgentIdV1,
+) {
+    let binding = state
+        .store
+        .agent_interaction_for_agent(agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    runtime
+        .registry
+        .retire(&binding.interaction_session_id, &binding.runtime)
+        .unwrap();
+
+    let recovery = tokio::spawn(crate::agent_runtime_recovery::run(Arc::clone(state)));
+    eventually(async || runtime.attaches.load(Ordering::SeqCst) > 0)
+        .await
+        .expect("the backend start left the waiting Chat ended");
+    recovery.abort();
+}
+
+#[tokio::test]
+async fn a_backend_start_restores_an_ended_chat_whose_turn_waits_for_the_reset() {
+    let reset_at_ms = now_ms().unwrap() + 60 * 60 * 1000;
+    let (_root, state, runtime, agent_id) =
+        recovery_pool_fixture_with(&[], &[], |_, _| false, Some(reset_at_ms)).await;
+    crate::agent_recovery::advance(&state, &agent_id)
+        .await
+        .unwrap();
+
+    assert_backend_start_restores(&state, &runtime, &agent_id).await;
+}
+
+/// The last backend chose the other account and ended before the switch.
+#[tokio::test]
+async fn a_backend_start_restores_an_ended_chat_whose_turn_moves_to_another_account() {
+    let (_root, state, runtime, agent_id) = recovery_fixture(false).await;
+    let attempt = state
+        .store
+        .prepare_agent_recovery(&agent_id, now_ms().unwrap(), None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(attempt.target().is_some());
+
+    assert_backend_start_restores(&state, &runtime, &agent_id).await;
 }
 
 #[tokio::test]

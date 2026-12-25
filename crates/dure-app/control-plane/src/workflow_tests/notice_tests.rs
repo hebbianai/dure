@@ -190,34 +190,42 @@ async fn a_text_or_request_the_rules_refuse_is_invalid() {
 /// does not bind, or a session no binding names, sends as a command.
 #[tokio::test]
 async fn the_sender_is_the_agent_this_backend_binds() {
-    let (_root, state) = backend().await;
-    seed_native_owner(&state, LEAD, LEAD_SESSION, WORKSPACE).await;
-    seed_native_owner(&state, "other-agent", "other-session", WORKSPACE).await;
-    seed_agent(&state, "unbound-agent").await;
     let session = |id: &str| json!({ "sessionId": id, "workspaceId": WORKSPACE });
-    for (claim, agent) in [
+    let bound = [
         (json!({ "agentId": LEAD }), Some(LEAD)),
         (json!({ "session": session(LEAD_SESSION) }), Some(LEAD)),
         (
             json!({ "agentId": LEAD, "session": session("other-session") }),
             Some(LEAD),
         ),
+    ];
+    let unbound = [
         (json!({ "agentId": "nobody-here" }), None),
         (json!({ "agentId": "unbound-agent" }), None),
         (json!({ "session": session("no-such-session") }), None),
-    ] {
-        let answer = notify(&state, claimed(claim.clone())).await;
-        let result = &answer["result"];
-        match agent {
-            Some(agent) => {
-                assert_eq!(result["agent"]["id"], agent, "{claim}");
-                assert_eq!(result["agent"]["name"], agent, "{claim}");
+    ];
+    // A backend for each half: the six together are more than a computer
+    // alerts at once for notices that ask nothing.
+    for claims in [bound, unbound] {
+        let (_root, state) = backend().await;
+        seed_native_owner(&state, LEAD, LEAD_SESSION, WORKSPACE).await;
+        seed_native_owner(&state, "other-agent", "other-session", WORKSPACE).await;
+        seed_agent(&state, "unbound-agent").await;
+        for (claim, agent) in claims {
+            let answer = notify(&state, claimed(claim.clone())).await;
+            let result = &answer["result"];
+            match agent {
+                Some(agent) => {
+                    assert_eq!(result["agent"]["id"], agent, "{claim}");
+                    assert_eq!(result["agent"]["name"], agent, "{claim}");
+                }
+                None => assert_eq!(result["agent"], Value::Null, "{claim}"),
             }
-            None => assert_eq!(result["agent"], Value::Null, "{claim}"),
+            // No hub here: no notice reaches a phone, an agent's or a command's.
+            assert_eq!(result["phone"]["reason"], "no_phone", "{claim}");
         }
-        // No hub here: no notice reaches a phone, an agent's or a command's.
-        assert_eq!(result["phone"]["reason"], "no_phone", "{claim}");
     }
+    let (_root, state) = backend().await;
     let refused = notify(
         &state,
         claimed(json!({ "session": { "sessionId": "x y" } })),

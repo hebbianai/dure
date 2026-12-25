@@ -112,6 +112,8 @@ mod team;
 #[cfg(windows)]
 mod traffic_lights;
 #[cfg(windows)]
+mod webview_recovery;
+#[cfg(windows)]
 #[allow(
     dead_code,
     reason = "the quick message box keeps the main window's storage; the Windows shell sets no development storage"

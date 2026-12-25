@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+	act,
 	cleanup,
 	fireEvent,
 	render,
@@ -90,6 +91,137 @@ async function preview() {
 	);
 	await screen.findByText("/new");
 }
+describe("a move that can't work whatever its destination (#3893)", () => {
+	const VERSION = "agent_project_move_provider_version_unsupported";
+	const entry = () =>
+		screen.getByRole("button", {
+			name: t("agents.projectMove.title"),
+		}) as HTMLButtonElement;
+	const refused = () => entry().getAttribute("aria-disabled") === "true";
+
+	it("asks as the pointer reaches the entry, then says why and opens nothing", async () => {
+		const readRefusal = vi.fn().mockResolvedValue(VERSION);
+		render(<AgentProjectMove port={port} readRefusal={readRefusal} />);
+		expect(readRefusal).not.toHaveBeenCalled();
+		fireEvent.pointerEnter(entry());
+		await waitFor(() => expect(refused()).toBe(true));
+		fireEvent.pointerMove(entry());
+		expect((await screen.findByRole("tooltip")).textContent).toBe(
+			t("agents.projectMove.versionRequired"),
+		);
+		fireEvent.click(entry());
+		expect(f.prepare).not.toHaveBeenCalled();
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it("keeps the keyboard's focus, and offers the move again once the backend gives no reason", async () => {
+		const readRefusal = vi
+			.fn()
+			.mockResolvedValueOnce(VERSION)
+			.mockResolvedValue(null);
+		render(<AgentProjectMove port={port} readRefusal={readRefusal} />);
+		act(() => entry().focus());
+		await waitFor(() => expect(refused()).toBe(true));
+		expect(document.activeElement).toBe(entry());
+		act(() => entry().blur());
+		act(() => entry().focus());
+		await waitFor(() => expect(refused()).toBe(false));
+	});
+
+	it("keeps the caller's own reason and doesn't ask while it is disabled", () => {
+		const readRefusal = vi.fn();
+		render(
+			<AgentProjectMove
+				port={port}
+				disabled
+				disabledTitle="source pane missing"
+				readRefusal={readRefusal}
+			/>,
+		);
+		fireEvent.pointerEnter(entry());
+		expect(readRefusal).not.toHaveBeenCalled();
+		expect(entry().title).toBe("source pane missing");
+	});
+});
+describe("a preview refused for the Claude Code version (#3893)", () => {
+	const confirm = () =>
+		screen.getByRole("button", {
+			name: t("agents.projectMove.preview"),
+		}) as HTMLButtonElement;
+	async function refusedPreview(code: string, details?: object) {
+		f.preview.mockRejectedValue(
+			Object.assign(new Error(code), { code, details }),
+		);
+		f.prepare.mockResolvedValue({
+			projects: [
+				{ id: "new", displayName: "New" },
+				{ id: "other", displayName: "Other" },
+			],
+			complete: true,
+			preview: f.preview,
+		});
+		render(<AgentProjectMove port={port} />);
+		fireEvent.click(
+			screen.getByRole("button", { name: t("agents.projectMove.title") }),
+		);
+		await screen.findByRole("option", { name: "New" });
+		fireEvent.change(screen.getByRole("combobox"), {
+			target: { value: "new" },
+		});
+		fireEvent.click(confirm());
+	}
+
+	it("states an unsupported version as a limit, with no preview to try, whatever the destination", async () => {
+		await refusedPreview("agent_project_move_provider_version_unsupported");
+		const words = t("agents.projectMove.versionRequired");
+		expect((await screen.findByRole("status")).textContent).toBe(words);
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect(confirm().disabled).toBe(true);
+		fireEvent.change(screen.getByRole("combobox"), {
+			target: { value: "other" },
+		});
+		expect(screen.getByRole("status").textContent).toBe(words);
+		expect(confirm().disabled).toBe(true);
+	});
+
+	it("says a version it couldn't check as an error, and lets the preview be tried again", async () => {
+		await refusedPreview("agent_project_move_provider_version_unavailable");
+		expect((await screen.findByRole("alert")).textContent).toBe(
+			t("agents.projectMove.versionUnchecked"),
+		);
+		expect(confirm().disabled).toBe(false);
+		fireEvent.click(confirm());
+		await waitFor(() => expect(f.preview).toHaveBeenCalledTimes(2));
+	});
+
+	it.each([
+		["1a2b3c4d", "agents.projectMove.backgroundSessionStop", ["stop 1a2b3c4d"]],
+		[
+			undefined,
+			"agents.projectMove.backgroundSession",
+			["agents --json --all", "stop <ID>"],
+		],
+	])("states a background session (%s) as something to end, with its commands to copy", async (backgroundSessionId, words, commands) => {
+		await refusedPreview("agent_project_move_background_session", {
+			backgroundSessionId,
+			accountFolder: "/home/ada/accounts/claude-ada",
+			agentFolder: "my-project",
+		});
+		expect((await screen.findByRole("status")).textContent).toBe(
+			t(words, { folder: "my-project" }),
+		);
+		expect(screen.queryByRole("alert")).toBeNull();
+		for (const rest of commands) {
+			const command = `CLAUDE_CONFIG_DIR=/home/ada/accounts/claude-ada claude ${rest}`;
+			expect(
+				screen.getByRole("button", {
+					name: t("onboarding.checklist.copyCommand", { command }),
+				}).textContent,
+			).toBe(command);
+		}
+		expect(confirm().disabled).toBe(false);
+	});
+});
 describe("project move confirmation", () => {
 	it("requires a separate confirmation after displaying the exact folders", async () => {
 		await preview();
@@ -116,7 +248,11 @@ describe("project move confirmation", () => {
 				pending: t("agents.accountPending.loginExposed"),
 			}),
 		);
-		expect(screen.queryByText(t("agents.projectMove.unconfirmed"))).toBeNull();
+		expect(
+			screen.queryByText(
+				t("agents.projectMove.unconfirmed", { project: "New" }),
+			),
+		).toBeNull();
 		expect(screen.queryByRole("alert")).toBeNull();
 		// It isn't applied again; the plan stays, with its status check.
 		expect(
@@ -143,7 +279,39 @@ describe("project move confirmation", () => {
 				pending: t("agents.accountPending.loginExposed"),
 			}),
 		);
-		expect(screen.queryByText(t("agents.projectMove.unconfirmed"))).toBeNull();
+		expect(
+			screen.queryByText(
+				t("agents.projectMove.unconfirmed", { project: "New" }),
+			),
+		).toBeNull();
+	});
+	it("says a move a status check finds still driven is under way, and doesn't apply it again (#2662)", async () => {
+		f.apply.mockRejectedValue(new Error("response lost"));
+		f.status.mockResolvedValue("under_way");
+		await preview();
+		fireEvent.click(
+			screen.getByRole("button", { name: t("agents.projectMove.confirm") }),
+		);
+		await screen.findByText(
+			t("agents.projectMove.unconfirmed", { project: "New" }),
+		);
+		fireEvent.click(
+			screen.getByRole("button", { name: t("agents.projectMove.status") }),
+		);
+		await screen.findByText(
+			t("agents.projectMove.underWay", {
+				project: "New",
+				pending: t("agents.changeUnderWay.keepsTrying"),
+			}),
+		);
+		expect(
+			(
+				screen.getByRole("button", {
+					name: t("agents.projectMove.confirm"),
+				}) as HTMLButtonElement
+			).disabled,
+		).toBe(true);
+		expect(f.apply).toHaveBeenCalledOnce();
 	});
 	it("retains an uncertain plan and offers repair only after an exact status check", async () => {
 		f.apply.mockRejectedValue(new Error("response lost"));
@@ -152,7 +320,9 @@ describe("project move confirmation", () => {
 		fireEvent.click(
 			screen.getByRole("button", { name: t("agents.projectMove.confirm") }),
 		);
-		await screen.findByText(t("agents.projectMove.unconfirmed"));
+		await screen.findByText(
+			t("agents.projectMove.unconfirmed", { project: "New" }),
+		);
 		expect(f.preview).toHaveBeenCalledOnce();
 		expect(
 			screen.queryByRole("button", { name: t("agents.projectMove.repair") }),
@@ -281,7 +451,11 @@ it.each([
 		);
 		expect((await screen.findByRole("alert")).textContent).toBe(message());
 		// Nothing moved, so the dialog starts over instead of offering a repair.
-		expect(screen.queryByText(t("agents.projectMove.unconfirmed"))).toBeNull();
+		expect(
+			screen.queryByText(
+				t("agents.projectMove.unconfirmed", { project: "New" }),
+			),
+		).toBeNull();
 		// The chosen project still reads, held until the move is prepared again.
 		const select = screen.getByRole("combobox") as HTMLSelectElement;
 		expect(select.disabled).toBe(true);
@@ -374,7 +548,9 @@ it("keeps the exact plan when an apply's refusal has no confirmed outcome (#2662
 		screen.getByRole("button", { name: t("agents.projectMove.confirm") }),
 	);
 	expect(
-		await screen.findByText(t("agents.projectMove.unconfirmed")),
+		await screen.findByText(
+			t("agents.projectMove.unconfirmed", { project: "New" }),
+		),
 	).toBeTruthy();
 	expect(screen.getByText("/new")).toBeTruthy();
 	expect(
@@ -455,7 +631,9 @@ it.each(["apply", "status", "repair"])(
 			screen.getByRole("button", { name: t("agents.projectMove.confirm") }),
 		);
 		if (completion !== "apply") {
-			await screen.findByText(t("agents.projectMove.unconfirmed"));
+			await screen.findByText(
+				t("agents.projectMove.unconfirmed", { project: "New" }),
+			);
 			fireEvent.click(
 				screen.getByRole("button", { name: t("agents.projectMove.status") }),
 			);

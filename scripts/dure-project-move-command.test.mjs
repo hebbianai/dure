@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it, expect, vi } from "vitest";
 import { collectAgentProjectMove, formatAgentProjectMove } from "../cli/lib/agent-project-move-command.mjs";
-import { collectRunsCommand, parseRunsOptions } from "../cli/lib/runs-command.mjs";
+import { collectRunsCommand, parseRunsOptions, runsCommandExitCode } from "../cli/lib/runs-command.mjs";
 import { collectAgentRuntimeCommand, RUNTIME_HELP } from "../cli/lib/agent-runtime-command.mjs";
 import { agentRuntimeBackendEnvelope, agentRuntimeProjectionContext, nativeRuntimeReceipt } from "../src/test/dureAgentRuntimeFixtures.ts";
 import { installRemoteBackendFixture } from "./lib/dure-cli-ssh-fixture.mjs";
@@ -13,6 +13,7 @@ import { assertNoConversationProjectOptions } from "../cli/lib/conversation-proj
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { dureCommandLine } from "../cli/lib/dure-command-line.mjs";
 import { agentProjectMoveRefusalCodes } from "../cli/lib/contracts/agent-project-move.mjs";
+import { MANAGED_REHOST_RUNNING_EXIT_CODE } from "../cli/lib/managed-rehost-named.mjs";
 
 function fixture(profile = "native_cli") {
   const plan = { schemaVersion: 1, operationId: "move-1", idempotencyKey: "request-1",
@@ -214,6 +215,9 @@ describe("conversation project move command", () => {
   const answered = (code, reasonCode) => new BackendTransportError("backend_transport_remote_error",
     { details: { code, ...(reasonCode ? { reasonCode } : {}) } });
 
+  const MOVE_KEEPS_TRYING = "The move is under way, and Dure keeps trying on its own.";
+  /** The exit code of `dure runs move` with `result`, as runs-command reports it. */
+  const exitCode = (result) => runsCommandExitCode({ ok: result.ok, projectMove: result });
   /** The words a refusal on the contract's closed list starts with. */
   const CANNOT_MOVE = {
     agent_project_move_already_in_project: "The agent is already in that project, so nothing was stopped or moved.",
@@ -226,16 +230,41 @@ describe("conversation project move command", () => {
       "nothing was stopped or moved. Start a new agent there instead.",
     conversation_project_move_unsupported: "This kind of conversation can't move to another project yet, so " +
       "nothing was stopped or moved. Start a new agent there instead.",
-    agent_project_move_provider_version_unsupported: "Dure could not verify a safe provider version, so nothing was " +
-      "stopped or moved. Claude Terminal project moves currently require Claude Code 2.1.223–2.1.284;",
-    agent_project_move_provider_version_unavailable: "Dure could not verify a safe provider version, so nothing was " +
-      "stopped or moved. Claude Terminal project moves currently require Claude Code 2.1.223–2.1.284;",
+    agent_project_move_provider_version_unsupported: "This agent's Claude Code can't move a Terminal conversation " +
+      "yet, so nothing was stopped or moved. Switch it to Chat, then move it.",
+    agent_project_move_provider_version_unavailable: "Dure couldn't check this agent's Claude Code, so nothing " +
+      "was stopped or moved. Try again in a moment. If it still can't, switch the agent to Chat, then move it.",
+    agent_project_move_background_session: "Claude Code still runs this conversation, or a copy of it, in the " +
+      "background, so nothing was stopped or moved. In another terminal on the agent's computer, list its background " +
+      "sessions with claude agents --json --all, stop the one in the agent's folder with claude stop <ID>, then preview the move again.",
     agent_project_move_source_unavailable: "The agent's session is changing, stopping, waiting to be resumed, or " +
       "being removed, so nothing was stopped or moved. See where it stands with dure runs show agent-1, then " +
       "preview the move again.",
   };
   it("words every cause on the contract's closed list (#2662)", () => {
     expect(Object.keys(CANNOT_MOVE).sort()).toEqual(agentProjectMoveRefusalCodes().sort());
+  });
+  it("names the background session to stop, only by what can stand in a command (#3893)", async () => {
+    const refusal = async (backgroundSessionId, accountFolder, agentFolder) => {
+      const f = fixture();
+      f.requestBackend.mockRejectedValue(new BackendTransportError("backend_transport_remote_error", { details: {
+        code: "agent_project_move_background_session", backgroundSessionId, accountFolder, agentFolder } }));
+      return (await collectAgentProjectMove(f)).error.message;
+    };
+    expect(await refusal("1a2b3c4d")).toContain("run claude stop 1a2b3c4d, then preview the move again.");
+    for (const id of ["", "-x", "a; b", "a\nb", 7]) expect(await refusal(id)).toContain("with claude agents --json --all, stop");
+    // Its folder tells it apart in that list.
+    expect(await refusal(undefined, "/home/ada/a", "my project")).toContain("with CLAUDE_CONFIG_DIR=/home/ada/a claude agents " +
+      '--json --all, stop the one in "my project" with CLAUDE_CONFIG_DIR=/home/ada/a claude stop <ID>, then');
+    for (const folder of ["", "/a", "a\nb", 7])
+      expect(await refusal(undefined, undefined, folder)).toContain("stop the one in the agent's folder with");
+    // Only the agent's own account folder has the session.
+    expect(await refusal("1a2b3c4d", "/home/ada/.dure/accounts/claude-ada"))
+      .toContain("run CLAUDE_CONFIG_DIR=/home/ada/.dure/accounts/claude-ada claude stop 1a2b3c4d, then");
+    expect(await refusal("1a2b3c4d", "/home/ada's $(x)"))
+      .toContain("run CLAUDE_CONFIG_DIR='/home/ada'\\''s $(x)' claude stop 1a2b3c4d, then");
+    for (const folder of ["", "relative", "/a\nb", 7])
+      expect(await refusal("1a2b3c4d", folder)).toContain("run claude stop 1a2b3c4d, then");
   });
   it.each(Object.entries(CANNOT_MOVE))("says why the backend can't move it for %s, and that nothing moved (#2662)", async (code, words) => {
     const f = fixture();
@@ -253,17 +282,30 @@ describe("conversation project move command", () => {
     expect(result.error.message).toBe(refused.error.message);
     expect(text).toContain("Preview again: ");
     expect(text).not.toContain("Apply again");
+    // Only a version that can't move, or can't be checked, leads to Chat, before and after a plan,
+    // by the whole Agent ID that command takes (#3893).
+    const version = code.startsWith("agent_project_move_provider_version_");
+    for (const report of [refused, result])
+      expect(report.continuation?.switchToChat).toEqual(
+        version ? ["runtime", "switch", "agent-1", "chat", "--backend", "remote-owner", "--json"] : undefined);
+    if (version) expect(text).toContain("Switch to Chat: dure runtime switch agent-1 chat --backend remote-owner\nPreview again: ");
+    else expect(text).not.toContain("Switch to Chat");
     // A command in the words names the agent as the person selected it.
     if (code === "agent_project_move_source_unavailable") expect(text).toContain("with dure runs show worker, then");
   });
-  it.each([["under way", transitioning("move-1", "admitted")], ["unknown", undefined]])(
-    "keeps the exact plan for a cause on the list when the move may be %s (#2662)", async (_, observed) => {
-      const { preview, result, text } = await applyAnswered(answered("agent_project_move_history_unavailable"), observed);
-      expect(result).toMatchObject({ ok: false, state: "unconfirmed", execution: "unconfirmed" });
-      expect(result.continuation).toEqual(preview.continuation);
-      expect(text).not.toContain("Nothing was stopped or moved.");
-      expect(text).toContain("After response loss, inspect status and retain this exact plan; do not create another move.");
-    });
+  it("keeps the exact plan for a cause on the list when the read after it fails (#2662)", async () => {
+    const { preview, result, text } = await applyAnswered(answered("agent_project_move_history_unavailable"), undefined);
+    expect(result).toMatchObject({ ok: false, state: "unconfirmed", execution: "unconfirmed" });
+    expect(result.continuation).toEqual(preview.continuation);
+    expect(text).not.toContain("Nothing was stopped or moved.");
+    expect(text).toContain("After response loss, inspect status and retain this exact plan; do not create another move.");
+  });
+  it("says a move admitted before a cause on the list is under way, which the backend drives on (#2662)", async () => {
+    const { result } = await applyAnswered(answered("agent_project_move_history_unavailable"),
+      transitioning("move-1", "admitted"));
+    expect(result).toMatchObject({ ok: false, state: "waiting", execution: "admitted" });
+    expect(result.error.message).toBe(MOVE_KEEPS_TRYING);
+  });
   it("names only causes the backend sends outside its tests (#2662)", () => {
     const crates = fileURLToPath(new URL("../crates", import.meta.url));
     const sent = new Set(readdirSync(crates, { recursive: true })
@@ -306,6 +348,7 @@ describe("conversation project move command", () => {
     const { result, text } = await applyAnswered(answered("provider_credential_profile_unavailable"),
       transitioning("move-1", "admitted"));
     expect(result).toMatchObject({ ok: false, state: "waiting", execution: "admitted" });
+    expect(exitCode(result)).toBe(MANAGED_REHOST_RUNNING_EXIT_CODE);
     expect(result.error.message).toContain("folder is missing");
     expect(result.error.message).toContain("The move is under way: Dure finishes it on its own once that is resolved.");
     expect(result.error.message).not.toContain("run the same command again");
@@ -355,15 +398,36 @@ describe("conversation project move command", () => {
     expect(text).not.toContain("Apply again");
     expect(text).not.toContain("--move-plan");
   });
-  it.each([
-    ["registered again", "provider_credential_profile_stale_generation"],
-    ["refused for another reason", "agent_runtime_transition_store_failed"],
-  ])("leaves a move unconfirmed that is under way with a login %s, which promises no end (#2662)", async (_, code) => {
+  it("leaves a move unconfirmed that is under way with a login registered again, which promises no end (#2662)", async () => {
+    const code = "provider_credential_profile_stale_generation";
     const { preview, result, text } = await applyAnswered(answered(code), transitioning("move-1", "admitted"));
     expect(result).toMatchObject({ ok: false, state: "unconfirmed", execution: "unconfirmed", error: { remoteCode: code } });
+    expect(exitCode(result)).toBe(2);
     expect(result.continuation).toEqual(preview.continuation);
     expect(text).not.toContain("under way");
     expect(text).toContain("After response loss, inspect status and retain this exact plan; do not create another move.");
+  });
+  it("says a move the backend still drives for no login of its own is under way, as the app does (#2662)", async () => {
+    const code = "agent_runtime_transition_store_failed";
+    const { result, text } = await applyAnswered(answered(code), transitioning("move-1", "admitted"));
+    expect(result).toMatchObject({ ok: false, state: "waiting", execution: "admitted", error: { remoteCode: code } });
+    expect(result.error.message).toBe(MOVE_KEEPS_TRYING);
+    // Waiting exits as it does for the switch and the restart.
+    expect(exitCode(result)).toBe(MANAGED_REHOST_RUNNING_EXIT_CODE);
+    // A stop of the old session that failed names how to find its provider.
+    const stop = await applyAnswered(answered("agent_runtime_stop_failed"), transitioning("move-1", "admitted"));
+    expect(stop.result.error.message).toBe(`${MOVE_KEEPS_TRYING} If it stays that way, the old session's provider may ` +
+      "still run: dure ls shows its PID, and the move goes on once that process has ended.");
+    expect(text).toContain("Status: dure runs show worker");
+    expect(text).toContain("Running the move again is not needed.");
+    expect(text).not.toContain("--move-plan");
+  });
+  it("says a move waits for the old session's stop that Hmux couldn't confirm, without reading again (#2662)", async () => {
+    const { result } = await applyAnswered(answered("agent_runtime_stop_outcome_unknown"), stable(7), { read: false });
+    expect(exitCode(result)).toBe(MANAGED_REHOST_RUNNING_EXIT_CODE);
+    expect(result).toMatchObject({ ok: false, state: "waiting", execution: "admitted" });
+    expect(result.error.message).toBe("Hmux could not confirm that the old session stopped, so the move waits for it. " +
+      "Dure keeps trying on its own and finishes the move once that session has stopped.");
   });
   it.each([
     ["the read fails", undefined],

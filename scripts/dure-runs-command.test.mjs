@@ -478,8 +478,11 @@ describe("durable Run commands", () => {
       "Hmux could not confirm that the old session stopped, so the restart waits for it. " +
       "Dure keeps trying on its own and finishes the restart once that session has stopped."],
     ["the runtime shows it under way", "hmux_descriptor_unavailable",
-      "The restart is admitted but not finished, and Dure keeps trying on its own. If it stays that way, the old " +
-      "session's provider may still run: dure ls shows its PID, and the restart goes on once that process has ended."],
+      "The restart is under way, and Dure keeps trying on its own."],
+    // Only a stop that failed can leave the old provider running.
+    ["the old session's stop failed", "managed_provider_stop_failed",
+      "The restart is under way, and Dure keeps trying on its own. If it stays that way, the old session's provider " +
+      "may still run: dure ls shows its PID, and the restart goes on once that process has ended."],
   ])("says a restart waits, and needs no retry, when %s (#3702)", async (_, code, message) => {
     const { f, report, text, restarts } = await failedRestart(code, (f) => restartAt("admitted", f));
     expect(report).toMatchObject({ ok: false, recovery: { state: "waiting", backendExecution: "admitted",
@@ -2193,6 +2196,17 @@ describe("Run account switching", () => {
     expect(text).not.toContain("under way");
   });
 
+  it("says a switch the backend still drives for no login of its own is under way, as the app does (#2662)", async () => {
+    const code = "agent_runtime_transition_store_failed";
+    const { report, text } = await switchRefused(code, switchAt("admitted"));
+    expect(report.accountSwitch).toMatchObject({ state: "waiting", execution: "admitted", error: { remoteCode: code } });
+    expect(report.accountSwitch.error.message).toBe("The switch is under way, and Dure keeps trying on its own.");
+    expect(text).toContain("Running the switch again is not needed.");
+    expect(text).not.toContain("The switch may have happened.");
+    // As a restart the backend keeps trying, not as a failure.
+    expect(runsCommandExitCode(report)).toBe(MANAGED_REHOST_RUNNING_EXIT_CODE);
+  });
+
   it("names the session cron job that keeps an idle session busy and how to clear it", async () => {
     const f = accountFixture("claude");
     const request = f.requestBackend.getMockImplementation();
@@ -2732,15 +2746,20 @@ describe("Run account switching", () => {
     expect(operations(f)).not.toContain(CONVERSATION_RESOLVE_CAPABILITY);
   });
 
+  // What follows: the same switch once the login is fixed, at once for a
+  // login added again, which the switch itself reads anew, and nothing for a
+  // Codex session on another account's folder, which neither a Resume nor a
+  // stop on its login moves (#2662).
   it.each([
     ["managed_provider_credential_unavailable", "The session's account can't be used on this backend: its folder is " +
-      "missing from the accounts in this backend's Dure home, or the account isn't registered here."],
+      "missing from the accounts in this backend's Dure home, or the account isn't registered here.", "Once that is fixed"],
     ["managed_provider_credential_stale", "The session's account was registered again since the session started, " +
-      "so the session no longer runs on the login it names."],
-    ["codex_app_server_credential_unavailable", "The session's provider says nobody is signed in to its account."],
+      "so the session no longer runs on the login it names.", "Try again"],
+    ["codex_app_server_credential_unavailable", "The session's provider says nobody is signed in to its account.",
+      "Once that is fixed"],
     ["codex_app_server_credential_stale", "The session's provider runs on another account folder than the one " +
-      "the session names."],
-  ])("says in words that the session's own login failed when %s kept it (#2662)", async (reasonCode, why) => {
+      "the session names.", undefined],
+  ])("says in words that the session's own login failed when %s kept it (#2662)", async (reasonCode, why, next) => {
     const f = accountFixture("codex", "local", "structured_protocol");
     const transitions = keptThenAdmitted(f, [reasonCode]);
     const clock = fakeClock();
@@ -2752,7 +2771,32 @@ describe("Run account switching", () => {
       message: `${why} The session was kept as it was, still running on that login. Nothing was stopped or ` +
         "changed. Once that account can be used again, make the change again as a new request: repeating this " +
         "one only repeats this answer." } } });
-    expect(formatRunsCommand(report)).toContain(`agent_runtime_source_retained (${reasonCode}): ${why}`);
+    const text = formatRunsCommand(report);
+    expect(text).toContain(`agent_runtime_source_retained (${reasonCode}): ${why}`);
+    const again = `dure runs switch-account ${f.entry.name} --account work --confirm-restart`;
+    if (next) expect(text).toContain(`${next}: ${again}`);
+    else expect(text).not.toContain(again);
+    expect(text).not.toContain("resume");
+    if (next !== "Try again") expect(text).not.toContain("Try again");
+  });
+
+  it("names a session Dure is still bringing back, and switches once it runs (#2662)", async () => {
+    const f = accountFixture("codex", "local", "structured_protocol");
+    const transitions = keptThenAdmitted(f, ["managed_provider_recovery_pending"]);
+    const clock = fakeClock();
+    const report = await collectRunsCommand({ ...f, now: clock.now, pause: clock.sleep, errorOutput: vi.fn(),
+      environment: {}, opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
+    // A recovery isn't a busy reason, so --when-idle doesn't wait it out.
+    expect(transitions).toHaveLength(1);
+    expect(report).toMatchObject({ ok: false, accountSwitch: { state: "refused", error: {
+      remoteCode: "agent_runtime_source_retained", reasonCode: "managed_provider_recovery_pending",
+      message: "Dure is still bringing this session back, so it was kept as it was. Nothing was stopped or " +
+        "changed. Once it runs again, make the change again as a new request: repeating this one only repeats " +
+        "this answer." } } });
+    const text = formatRunsCommand(report);
+    expect(text).toContain("Once Dure has brought the session back: dure runs switch-account " +
+      `${f.entry.name} --account work --confirm-restart`);
+    expect(text).not.toContain("Try again");
   });
 
   it("--when-idle prints each reason it waits on as a JSON line under --json", async () => {
@@ -4679,6 +4723,70 @@ describe("Resume from a provider conversation ID", () => {
     expect(preview.conversationResume.continuation.apply).toContain("--new-agent");
     expect(await collectRunsCommand({ ...f, opts: { ...opts, confirmRestart: true } })).toMatchObject({ ok: true,
       conversationResume: { state: "completed", agentId: f.planned.plan.agentId } });
+  });
+
+  it("names the command that ends each Agent a new one took over from, and ends none itself (#3249)", async () => {
+    const own = heldFixture([]).planned.plan.agentId;
+    const next = async (records, { states = {}, ...options } = {}) => {
+      const f = heldFixture([], options);
+      const answer = f.requestBackend.getMockImplementation();
+      f.requestBackend.mockImplementation(async (profile, request, limits) => {
+        if (request.operation === CONVERSATION_RESOLVE_CAPABILITY) {
+          expect(limits.deadlineMs).toBe(5_000);
+          return { result: { schemaVersion: 1, complete: true, agents: Object.entries(records).map(([agentId, record]) =>
+            ({ agentId, session: null, ended: false, ...record })) } };
+        }
+        if (request.operation === "agent_runtime.projection.inspect") {
+          const { agentId } = request.body;
+          return { result: states[agentId] ?? { schemaVersion: 1, state: "unmanaged", agentId } };
+        }
+        return answer(profile, request);
+      });
+      const report = await collectRunsCommand({ ...f, opts: { ...f.opts, newAgent: true, confirmRestart: true } });
+      expect(report).toMatchObject({ ok: true, conversationResume: { state: "completed" } });
+      expect(f.operations().filter((operation) => /stop|close|remove/u.test(operation))).toEqual([]);
+      return { stops: report.conversationResume.continuation.stopEarlier,
+        lines: formatRunsCommand(report).split("\n").filter((line) => line.startsWith("Next: ")) };
+    };
+    // By what Hmux here says of each session: only an ended one on this conversation counts.
+    const said = { "agent-lead": ["exited", "this"], "agent-moved": ["exited", "another"], "agent-silent": ["exited", "unknown"],
+      "agent-unknown": undefined };
+    const terminal = (agentId) => ({ session: { sessionId: `session-of-${agentId}`, workspaceId: "workspace-1" } });
+    const records = { ...Object.fromEntries(Object.keys(said).map((agentId) => [agentId, terminal(agentId)])),
+      "agent-retired": { ended: true }, "agent-unmanaged": {}, [own]: terminal(own) };
+    const stop = ["stop", "agent-lead", "--keep", "--backend", "local"];
+    expect(await next(records, { unrecorded: said })).toEqual({ stops: [stop], lines: ["Next: agent-lead still has this conversation " +
+      "and is not ended. To end it and keep it for reading: dure stop agent-lead --keep --backend local"] });
+    // Hmux here doesn't answer, so the record may be older than what the Agent works on now.
+    expect(await next(records, { unrecorded: said, answers: false })).toEqual({ stops: undefined, lines: [] });
+    // A Chat keeps its conversation in the backend's own record.
+    const chat = { ...fixture().runtime, receipt: { ...fixture().runtime.receipt, agentId: "agent-chat" } };
+    chat.projectionContext = { ...chat.projectionContext, agent: { ...chat.projectionContext.agent, agentId: "agent-chat" } };
+    const stopChat = ["stop", "agent-chat", "--keep", "--backend", "local"];
+    expect((await next({ "agent-chat": {} }, { states: { "agent-chat": chat } })).stops).toEqual([stopChat]);
+    // A change that failed can be stopped; one under way refuses that.
+    const changing = (stage) => ({ schemaVersion: 1, state: "transitioning", agentId: "agent-chat", operationId: "change-1", stage,
+      journalRevision: 2, projectionContext: chat.projectionContext, targetInteractionProfile: "structured_protocol",
+      targetExecutionProfile: { kind: "provider_default" } });
+    expect((await next({ "agent-chat": {} }, { states: { "agent-chat": changing("repair_required") } })).stops).toEqual([stopChat]);
+    expect((await next({ "agent-chat": {} }, { states: { "agent-chat": changing("admitted") } })).stops).toBeUndefined();
+    // One Agent's failed read hides no other.
+    expect((await next({ "agent-chat": {}, "agent-broken": {} }, { states: { "agent-chat": chat, "agent-broken": {} } })).stops)
+      .toEqual([stopChat]);
+    // Repeated after it succeeded: the Chat may be the one that works on it now.
+    expect((await next({ "agent-chat": {} }, { states: { "agent-chat": chat }, previewState: "succeeded" })).stops).toBeUndefined();
+  });
+
+  it("starts the new Agent all the same when the look for the earlier one fails", async () => {
+    const f = heldFixture(["agent-lead"]);
+    const answer = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (profile, request) => {
+      if (request.operation === "agent_runtime.projection.inspect") throw new BackendTransportError("backend_transport_unavailable");
+      return answer(profile, request);
+    });
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, newAgent: true, confirmRestart: true } });
+    expect(report).toMatchObject({ ok: true, conversationResume: { state: "completed" } });
+    expect(report.conversationResume.continuation).not.toHaveProperty("stopEarlier");
   });
 
   it("never starts a second session beside one that runs the conversation, unless it is its own", async () => {

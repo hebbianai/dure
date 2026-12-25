@@ -71,7 +71,8 @@ export const secretCalls = {
 		askWorkspace(HERE, "secret", { schemaVersion: 1, give: { conversation, seq, value } }),
 	takeBack: (conversation: string, seq: number) =>
 		askWorkspace(HERE, "secret", { schemaVersion: 1, takeBack: { conversation, seq } }),
-	held: (conversation: string) => askWorkspace(HERE, "secret", { schemaVersion: 1, held: { conversation } }),
+	held: (conversation: string, seq?: number) =>
+		askWorkspace(HERE, "secret", { schemaVersion: 1, held: seq === undefined ? { conversation } : { conversation, seq } }),
 } satisfies SecretCalls;
 
 /** The status in a `team.status` answer, when it reads as one. */

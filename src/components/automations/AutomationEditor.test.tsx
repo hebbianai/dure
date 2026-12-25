@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import {
+	act,
 	cleanup,
 	fireEvent,
 	render,
@@ -15,6 +16,7 @@ import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { createScheduleClient } from "@/lib/ipc/dureSchedule";
 import { useStore } from "@/store";
+import { agentFixture } from "@/test/agentFixtures";
 import { chooseSelectValue } from "@/test/select";
 
 const authority: DureBackendRouteAuthorityV1 = {
@@ -57,9 +59,19 @@ const providerDefault: AutomationSchedule = {
 		executionProfile: { kind: "provider_default" },
 	},
 };
-function fixture({ loseFirstPut = false }: { loseFirstPut?: boolean } = {}) {
+function fixture({
+	loseFirstPut = false,
+	refusePut,
+	runs = [],
+}: {
+	loseFirstPut?: boolean;
+	/** The code the backend refuses every save with. */
+	refusePut?: string;
+	/** The runs the schedule already has, newest first. */
+	runs?: Record<string, unknown>[];
+} = {}) {
 	let lost = false;
-	let occurrence: Record<string, unknown> | undefined;
+	let occurrences = runs;
 	const invokeCommand = vi.fn(
 		async (_command: string, args: Record<string, unknown>) => {
 			const body = args.body as Record<string, unknown>;
@@ -72,6 +84,11 @@ function fixture({ loseFirstPut = false }: { loseFirstPut?: boolean } = {}) {
 					};
 					break;
 				case "schedule.put": {
+					if (refusePut)
+						throw new DureBackendRequestError(refusePut, refusePut, {
+							kind: "operation",
+							disposition: "retry_same",
+						});
 					if (loseFirstPut && !lost) {
 						lost = true;
 						throw new DureBackendRequestError("timeout", "Response lost", {
@@ -90,7 +107,7 @@ function fixture({ loseFirstPut = false }: { loseFirstPut?: boolean } = {}) {
 					break;
 				}
 				case "schedule.run_once": {
-					occurrence = {
+					const occurrence = {
 						schemaVersion: 2,
 						scheduleId: body.scheduleId,
 						scheduleRevision: body.expectedRevision,
@@ -109,18 +126,27 @@ function fixture({ loseFirstPut = false }: { loseFirstPut?: boolean } = {}) {
 							completed: true,
 						},
 					};
+					occurrences = [occurrence, ...occurrences];
 					result = { occurrence };
 					break;
 				}
 				case "schedule.occurrences":
-					result = { occurrences: occurrence ? [occurrence] : [] };
+					result = { occurrences };
 					break;
-				case "schedule.inspect":
+				case "schedule.inspect": {
+					const occurrence = occurrences.find(
+						(each) => each.idempotencyKey === body.idempotencyKey,
+					);
 					result = {
 						occurrence,
-						resultMarkdown: "Reviewed the latest changes.",
+						// A prompt for an agent that exists keeps no report.
+						resultMarkdown:
+							occurrence?.agentId === undefined
+								? "Reviewed the latest changes."
+								: null,
 					};
 					break;
+				}
 				default:
 					throw new Error(`Unexpected operation: ${args.operation}`);
 			}
@@ -190,6 +216,295 @@ describe("AutomationEditor", () => {
 		} finally {
 			setPane(pane);
 		}
+	});
+
+	it("names the agent a schedule sends its prompt to and saves a changed prompt for it (#3508)", async () => {
+		const { runTemplate: _starts, ...facts } = existing;
+		const sends: AutomationSchedule = {
+			...facts,
+			agentPrompt: { agentId: "agent-1", prompt: "How is it going?" },
+		};
+		const agents = useStore.getState().agents;
+		useStore.setState({
+			agents: [agentFixture({ id: "agent-1", displayName: "Release lead" })],
+		});
+		try {
+			const { client, invokeCommand } = fixture();
+			const onSaved = vi.fn();
+			render(
+				<AutomationEditor
+					client={client}
+					authority={authority}
+					schedule={sends}
+					pro
+					onSaved={onSaved}
+					onClose={vi.fn()}
+				/>,
+			);
+			const sendsTo = t("automations.sendsTo", { name: "Release lead" });
+			expect(
+				screen.getByText(`${t("automations.active")} · ${sendsTo}`),
+			).toBeTruthy();
+			fireEvent.click(screen.getByRole("button", { name: /Release lead/ }));
+			// A fact of the schedule, not a field to change.
+			expect(
+				screen.getByText(t("automations.agentPrompt.agent")).nextElementSibling
+					?.textContent,
+			).toBe("Release lead");
+			// It starts no agent: nothing of a new agent's is asked.
+			expect(screen.queryByLabelText(t("automations.project"))).toBeNull();
+			expect(screen.queryByLabelText(t("automations.provider"))).toBeNull();
+			// Everything around the field calls it a prompt.
+			expect(screen.queryByLabelText(t("automations.prompt"))).toBeNull();
+			fireEvent.change(
+				screen.getByLabelText(t("automations.agentPrompt.prompt")),
+				{ target: { value: "Report the open pull requests" } },
+			);
+			fireEvent.click(screen.getByRole("button", { name: "Save" }));
+			await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+			const put = invokeCommand.mock.calls.find(
+				([, args]) => args.operation === "schedule.put",
+			)?.[1];
+			expect(put?.body).toMatchObject({
+				agentPrompt: {
+					agentId: "agent-1",
+					prompt: "Report the open pull requests",
+				},
+			});
+			expect(put?.body).not.toHaveProperty("runTemplate");
+			// It starts no agent in a project, so it reads none.
+			expect(
+				invokeCommand.mock.calls.some(
+					([, args]) => args.operation === "projects.list",
+				),
+			).toBe(false);
+			fireEvent.click(screen.getByRole("button", { name: /Result/ }));
+			expect(
+				screen.getByText(t("automations.agentPrompt.resultHelp")),
+			).toBeTruthy();
+		} finally {
+			useStore.setState({ agents });
+		}
+	});
+
+	describe("a schedule its agent's end turned off (#3508)", () => {
+		const { runTemplate: _starts, ...facts } = existing;
+		const paused: AutomationSchedule = {
+			...facts,
+			enabled: false,
+			agentPrompt: { agentId: "agent-1", prompt: "How is it going?" },
+		};
+		const notSent = (errorCode: string) => ({
+			schemaVersion: 2,
+			scheduleId: paused.scheduleId,
+			scheduleRevision: paused.revision,
+			trigger: { kind: "scheduled", scheduledForMs: 50 },
+			idempotencyKey: "due-1",
+			agentId: "agent-1",
+			launchState: "failed",
+			errorCode,
+			createdAtMs: 50,
+			updatedAtMs: 51,
+		});
+		const open = (...runs: Record<string, unknown>[]) => {
+			const { client, invokeCommand } = fixture({ runs });
+			const onSaved = vi.fn();
+			render(
+				<AutomationEditor
+					client={client}
+					authority={authority}
+					schedule={paused}
+					note={{ kind: "agent_gone" }}
+					pro
+					onSaved={onSaved}
+					onClose={vi.fn()}
+				/>,
+			);
+			return { invokeCommand, onSaved };
+		};
+		/** Neither Run nor Resume schedule is offered, and each says why. */
+		const offersNothing = (reason: string) => {
+			for (const name of [
+				t("automations.testRun"),
+				t("automations.resume"),
+			]) {
+				const button = screen.getByRole("button", { name });
+				expect(button).toHaveProperty("disabled", true);
+				expect(button.getAttribute("title")).toBe(reason);
+			}
+		};
+		const kept = useStore.getState();
+		afterEach(() =>
+			useStore.setState({
+				agents: kept.agents,
+				projects: kept.projects,
+				agentActivity: kept.agentActivity,
+			}),
+		);
+
+		it("says to resume the agent first, and offers Run and Resume schedule once it runs", async () => {
+			useStore.setState({
+				agents: [
+					agentFixture({
+						id: "agent-1",
+						displayName: "Release lead",
+						interactionProfile: {
+							schemaVersion: 1,
+							kind: "structured_protocol",
+							backendProfileId: "local",
+							interactionSessionId: "interaction-1",
+						},
+					}),
+				],
+				projects: [
+					{
+						id: "project-1",
+						name: "Project",
+						path: "/repo",
+						kind: "local",
+						isRepo: true,
+					},
+				],
+				agentActivity: { "agent-1": "exited" },
+			});
+			const { invokeCommand, onSaved } = open(
+				// A later prompt, merged into the one that still waited.
+				{
+					...notSent("schedule_prompt_merged"),
+					idempotencyKey: "due-2",
+					createdAtMs: 60,
+					updatedAtMs: 61,
+				},
+				notSent("schedule_agent_ended"),
+			);
+			offersNothing(
+				t("automations.pausedAgentGone", { name: "Release lead" }),
+			);
+			fireEvent.click(
+				screen.getByRole("radio", { name: t("automations.runs") }),
+			);
+			// Runs opens on the run that turned the schedule off, not the newest.
+			const step = t("automations.agentPrompt.resumeAgent", {
+				name: "Release lead",
+			});
+			expect(await screen.findByText(step)).toBeTruthy();
+			// The person resumed the agent.
+			act(() =>
+				useStore.setState({ agentActivity: { "agent-1": "working" } }),
+			);
+			expect(screen.queryByText(step)).toBeNull();
+			expect(
+				screen.getByRole("button", { name: t("automations.testRun") }),
+			).toHaveProperty("disabled", false);
+			fireEvent.click(
+				screen.getByRole("button", { name: t("automations.resume") }),
+			);
+			await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+			expect(
+				invokeCommand.mock.calls.find(
+					([, args]) => args.operation === "schedule.put",
+				)?.[1].body,
+			).toMatchObject({ enabled: true, agentPrompt: paused.agentPrompt });
+		});
+
+		it("says why a resume the backend refuses did nothing, and stays usable", async () => {
+			// Only the backend knows the agent ended.
+			useStore.setState({
+				agents: [agentFixture({ id: "agent-1" })],
+				agentActivity: {},
+			});
+			const { client } = fixture({ refusePut: "schedule_agent_ended" });
+			render(
+				<AutomationEditor
+					client={client}
+					authority={authority}
+					schedule={paused}
+					pro
+					onSaved={vi.fn()}
+					onClose={vi.fn()}
+				/>,
+			);
+			fireEvent.click(
+				screen.getByRole("button", { name: t("automations.resume") }),
+			);
+			expect(
+				await screen.findByText(t("automations.agentPrompt.notChanged")),
+			).toBeTruthy();
+			// A refusal is an answer: nothing is left to send again.
+			expect(
+				screen.queryByRole("button", { name: t("common.retry") }),
+			).toBeNull();
+			await waitFor(() =>
+				expect(
+					screen.getByRole("button", { name: t("automations.resume") }),
+				).toHaveProperty("disabled", false),
+			);
+		});
+
+		it("says to replace the schedule where the agent ended with nothing to resume", async () => {
+			// A terminal agent with no conversation to go back to.
+			useStore.setState({
+				agents: [agentFixture({ id: "agent-1", displayName: "Release lead" })],
+				agentActivity: { "agent-1": "exited" },
+			});
+			open(notSent("schedule_agent_ended"));
+			offersNothing(
+				t("automations.pausedAgentGone", { name: "Release lead" }),
+			);
+			fireEvent.click(
+				screen.getByRole("radio", { name: t("automations.runs") }),
+			);
+			expect(
+				await screen.findByText(t("automations.agentPrompt.replace")),
+			).toBeTruthy();
+		});
+
+		it("keeps Run and Resume schedule offered for an agent this app doesn't list, which may still run", async () => {
+			useStore.setState({ agents: [] });
+			open(notSent("schedule_agent_not_found"));
+			for (const name of [t("automations.testRun"), t("automations.resume")])
+				expect(screen.getByRole("button", { name })).toHaveProperty(
+					"disabled",
+					false,
+				);
+			fireEvent.click(
+				screen.getByRole("radio", { name: t("automations.runs") }),
+			);
+			expect(
+				await screen.findByText(t("automations.agentPrompt.replace")),
+			).toBeTruthy();
+		});
+	});
+
+	it("resumes a schedule the person paused", async () => {
+		const { client, invokeCommand } = fixture();
+		const onSaved = vi.fn();
+		render(
+			<AutomationEditor
+				client={client}
+				authority={authority}
+				schedule={{ ...existing, enabled: false }}
+				pro={false}
+				onSaved={onSaved}
+				onClose={vi.fn()}
+			/>,
+		);
+		expect(
+			screen.queryByRole("button", { name: t("automations.pause") }),
+		).toBeNull();
+		fireEvent.click(
+			screen.getByRole("button", { name: t("automations.resume") }),
+		);
+		await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+		expect(
+			invokeCommand.mock.calls.find(
+				([, args]) => args.operation === "schedule.put",
+			)?.[1].body,
+		).toMatchObject({ enabled: true, runTemplate: existing.runTemplate });
+		// Now it is on, so it offers the pause again.
+		expect(
+			await screen.findByRole("button", { name: t("automations.pause") }),
+		).toBeTruthy();
 	});
 
 	it("saves an explicit no-worktree choice and preserves it on later edits", async () => {

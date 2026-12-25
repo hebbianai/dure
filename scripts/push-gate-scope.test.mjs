@@ -537,6 +537,10 @@ describe("push-gate-scope", () => {
   it("maps mobile web and Rust trees independently", () => {
     expect(classifyChangedPaths(["mobile/src/App.tsx"])).toEqual(["mobile-web"]);
     expect(classifyChangedPaths(["mobile/src-tauri/src/lib.rs"])).toEqual(["mobile-rust"]);
+    expect(classifyChangedPaths(["mobile/testdata/alert-reply-taps.json"])).toEqual([
+      "mobile-rust",
+      "mobile-web",
+    ]);
     expect(
       classifyChangedPaths(["mobile/src/App.tsx", "mobile/src-tauri/src/lib.rs"]),
     ).toEqual(["mobile-rust", "mobile-web"]);

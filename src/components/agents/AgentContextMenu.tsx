@@ -23,6 +23,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { AgentRenameDialog } from "@/components/agents/AgentRenameDialog";
+import { AgentRestartItem } from "@/components/agents/AgentRestartItem";
 import {
   agentDisplayName,
 } from "@/lib/agents/agentDisplayName";
@@ -106,6 +107,7 @@ export function AgentContextMenu({
           >
             <PencilLine /> {t("common.agentRename.menu")}
           </Item>
+          <AgentRestartItem agent={agent} Item={Item} />
           {more}
           {dropdown && availableProviders.length > 0 && <DropdownMenuSeparator />}
           {availableProviders.length > 0 && (

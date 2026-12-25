@@ -558,6 +558,8 @@ function scopesForKnownPath(path) {
   if (path.startsWith("src-tauri/")) return ["desktop"];
 
   if (path.startsWith("mobile/src-tauri/")) return ["mobile-rust"];
+  // The native and WebView tests share notification tap fixtures.
+  if (path.startsWith("mobile/testdata/")) return ["mobile-rust", "mobile-web"];
   // The service's Node suite runs with mobile tests. The phone hub, which the
   // desktop links, sends real signed requests through it in its own tests.
   if (path.startsWith(PUSH_SERVICE_PREFIX)) return ["app-core", "desktop", "mobile-web"];

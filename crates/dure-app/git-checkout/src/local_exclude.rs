@@ -8,6 +8,9 @@ pub fn exclude_worktree_directory(
     directory: &Path,
 ) -> Result<(), GitCheckoutInstanceError> {
     let location = locate_checkout(repository)?;
+    // A location names its checkout without the verbatim prefix Windows gives
+    // every resolved path, so it is resolved again to compare with one.
+    let checkout = canonical(Path::new(&location.canonical_path), "checkout top level")?;
     let directory = if directory.exists() {
         canonical(directory, "worktree directory")?
     } else {
@@ -20,7 +23,7 @@ pub fn exclude_worktree_directory(
                 .ok_or_else(|| failure("missing directory name"))?,
         )
     };
-    let Ok(relative) = directory.strip_prefix(&location.canonical_path) else {
+    let Ok(relative) = directory.strip_prefix(&checkout) else {
         return Ok(());
     };
     if relative.as_os_str().is_empty() {

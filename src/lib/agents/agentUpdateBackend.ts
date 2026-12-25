@@ -10,12 +10,16 @@ import type { AgentUpdateAsk } from "@/lib/agents/agentUpdateAsk";
 import type {
 	AgentUpdateDependencies,
 	AgentUpdateMessageOutcome,
+	AgentUpdateRow,
 } from "@/lib/agents/agentUpdateRun";
 import { agentRuntimeTransitionRoute } from "@/lib/agents/agentRuntimeProfileSwitch";
-import { agentRuntimeRepair } from "@/lib/agents/agentRuntimeRepair";
+import {
+	followCommittedRuntime,
+	startStoppedAgentRuntime,
+} from "@/lib/agents/agentRuntimeStart";
+import { structuredAgentTierInputs } from "@/lib/agents/structuredAgentRuntime";
+import { sayRestartAnswered } from "@/lib/agents/agentRestartToast";
 import { agentUpdateRefusal } from "@/lib/agents/agentUpdateRefusal";
-import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
-import { resumeAgentRuntimeRepair } from "@/lib/agents/agentRuntimeTransitionAction";
 import { t } from "@/lib/i18n";
 import {
 	createDureAgentRuntimeClient,
@@ -34,34 +38,19 @@ import {
 	setMaintenanceLaneInterval,
 } from "@/lib/scheduling/maintenanceLaneInterval";
 import { useStore } from "@/store";
-import { wakeManagedRuntime } from "../../../cli/lib/managed-runtime-recovery.mjs";
 
-type StableRuntime = Extract<
-	DureAgentRuntimeProjectionInspectResultV1,
-	{ state: "stable" }
->;
-
-function runtimeClient(agentId: string) {
+function runtimeProfileId(agentId: string): string | undefined {
 	const { agents, projects } = useStore.getState();
 	const agent = agents.find((candidate) => candidate.id === agentId);
 	const project = projects.find(
 		(candidate) => candidate.id === agent?.projectId,
 	);
-	const route = agent && agentRuntimeTransitionRoute(agent, project);
-	return route
-		? createDureAgentRuntimeClient({ profileId: route.backendProfileId })
-		: undefined;
+	return agent && agentRuntimeTransitionRoute(agent, project)?.backendProfileId;
 }
 
-/** The store follows the backend's committed runtime, so the pane attaches
- * to the new Host. A store that moved on in between converges by itself; the
- * agent is restarted either way. */
-function follow(agentId: string, runtime: StableRuntime): void {
-	try {
-		projectAgentRuntimeTransition(agentId, runtime);
-	} catch (error) {
-		console.warn("[agent update] projection deferred", { agentId, error });
-	}
+function runtimeClient(agentId: string) {
+	const profileId = runtimeProfileId(agentId);
+	return profileId ? createDureAgentRuntimeClient({ profileId }) : undefined;
 }
 
 const CANNOT_RESTART: AgentUpdateRowState = {
@@ -86,7 +75,7 @@ async function check(
 	}
 	const row = afterRestart(observed, sourceRevision, message);
 	if (row.kind === "updated" && observed.state === "stable") {
-		follow(agentId, observed);
+		followCommittedRuntime(agentId, observed);
 	}
 	return row;
 }
@@ -100,6 +89,7 @@ async function update({
 	sessionId,
 	scheduledWorkHolds = false,
 	stopBackgroundWork = false,
+	restart,
 }: AgentUpdateCandidate): Promise<AgentUpdateRowState> {
 	// Moved to a new session since it was counted, as by Resume in its pane:
 	// that one started on the installed build.
@@ -119,7 +109,11 @@ async function update({
 	}
 	if (source.state !== "stable") return afterRestart(source, null, "");
 	if (source.interactionProfile !== "native_cli") {
-		return { kind: "refused", message: t("agents.update.cannotRestart") };
+		// A Chat moves to a newer Dure by itself; only the person restarts one.
+		if (!restart)
+			return { kind: "refused", message: t("agents.update.cannotRestart") };
+		if (source.providerConversationRef === null)
+			return { kind: "refused", message: t("agents.restart.noConversation") };
 	}
 	try {
 		const result = await client.hibernate({
@@ -131,7 +125,7 @@ async function update({
 			...(stopBackgroundWork ? { stopBackgroundWork: true } : {}),
 		});
 		if (result.state === "stable") {
-			follow(agentId, result);
+			followCommittedRuntime(agentId, result);
 			return { kind: "updated" };
 		}
 		return check(agentId, source.selectionRevision, "");
@@ -155,38 +149,38 @@ async function update({
 	}
 }
 
-/** Start an agent the run found not running: wake a stopped one, or restart
- * a parked one as the pane's Resume does. What it reads as afterwards
- * decides the row, with the cause when it still doesn't run. */
+/** Start an agent the run found not running, as every Resume of one does
+ * (`startStoppedAgentRuntime`). What it reads as afterwards decides the row,
+ * with the cause when it still doesn't run. */
 async function startAgain(agentId: string): Promise<AgentUpdateRowState> {
-	const client = runtimeClient(agentId);
-	if (!client) return CANNOT_RESTART;
-	const observed = await client.inspect(agentId).catch(() => undefined);
-	try {
-		if (observed?.state === "dormant") {
-			await wakeManagedRuntime<DureAgentRuntimeProjectionInspectResultV1>(
-				observed,
-				{ wake: (dormant) => client.wake(dormant) },
-			);
-		} else if (observed?.state === "repair_required") {
-			const repair = agentRuntimeRepair(observed);
-			if (repair) await resumeAgentRuntimeRepair(agentId, repair);
-		}
-	} catch {
-		// The runtime it leaves behind says why.
-	}
+	const profileId = runtimeProfileId(agentId);
+	if (!profileId) return CANNOT_RESTART;
+	// The runtime a failed start leaves behind says why.
+	await startStoppedAgentRuntime(agentId, profileId).catch(() => {});
 	return check(agentId, null, "");
 }
 
 function host(agentId: string) {
 	const state = useStore.getState();
 	const agent = state.agents.find((one) => one.id === agentId);
+	if (agent?.interactionProfile) {
+		// A Chat has no Host: its backend's reading stands in for one.
+		const chat = structuredAgentTierInputs(
+			agent,
+			state.structuredAgentRuntimeTiers,
+			undefined,
+		)?.hmux;
+		return {
+			revision: chat && JSON.stringify(chat),
+			resting: restingState(chat, agent),
+		};
+	}
 	const runtime =
 		agent === undefined
 			? undefined
 			: state.sessionAgentRuntimeState[agent.sessionId];
 	return {
-		session: agent?.interactionProfile ? undefined : agent?.sessionId,
+		session: agent?.sessionId,
 		revision: runtime?.revision,
 		// Its hooks' start report can be lost, as under load; the program then
 		// still says itself, in its status line, that it rests at its prompt.
@@ -229,6 +223,15 @@ async function message(
 	}
 }
 
+function restartAnswered(
+	row: AgentUpdateRow,
+	answer: AgentUpdateRowState,
+): void {
+	// Deleted while it waited: there is nothing left to say it of.
+	if (!useStore.getState().agents.some((one) => one.id === row.agentId)) return;
+	sayRestartAnswered(row, answer);
+}
+
 /** Agents shown in the active pane of a Space this window has mounted. */
 function focused(): ReadonlySet<string> {
 	const mounted = mountedDockviewEntries();
@@ -246,7 +249,10 @@ function focused(): ReadonlySet<string> {
 
 function watchHosts(wake: () => void): () => void {
 	return useStore.subscribe((next, previous) => {
-		if (next.sessionAgentRuntimeState !== previous.sessionAgentRuntimeState) {
+		if (
+			next.sessionAgentRuntimeState !== previous.sessionAgentRuntimeState ||
+			next.structuredAgentRuntimeTiers !== previous.structuredAgentRuntimeTiers
+		) {
 			wake();
 		}
 	});
@@ -268,6 +274,7 @@ export const agentUpdateBackend: AgentUpdateDependencies = {
 	asks,
 	setAsk,
 	message,
+	restartAnswered,
 	focused,
 	watchHosts,
 	tick,

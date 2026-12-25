@@ -2176,8 +2176,9 @@ fn to_phones_but(
     let sender = notice_sender();
     service.notice_to_phones(notices::PhoneNotice {
         id,
-        text: "canary-phone-7d2e",
+        text: Some("canary-phone-7d2e"),
         summary_count: None,
+        limit_count: None,
         server: None,
         key,
         sender: key.map(|_| &sender),
@@ -2215,14 +2216,16 @@ async fn a_held_push_goes_after_its_wait_unless_a_desktop_read_it() {
         conversation: dure_team::id::ResourceId::new(conversation).unwrap(),
         seq: 1,
         answers_the_person: false,
+        secret: false,
     };
     let (read, unread) = (kept("cnv-read"), kept("cnv-unread"));
     let sender = notice_sender();
     let held = |at: &KeptAt, summary_count| {
         service.notice_to_phones(notices::PhoneNotice {
             id: &at.notice(),
-            text: "2 new messages in Work",
+            text: Some("2 new messages in Work"),
             summary_count,
+            limit_count: None,
             server: None,
             key: Some("managed_1"),
             sender: Some(&sender),
@@ -2485,5 +2488,50 @@ async fn the_status_lists_notices_only_while_they_are_on() {
             .iter()
             .any(|feature| feature == notices::FEATURE);
         assert_eq!(listed, on);
+        assert_eq!(
+            status["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|feature| feature == dure_hub_protocol::notice::LIMIT_COUNT_FEATURE),
+            on
+        );
+    }
+}
+
+impl PhoneHubService {
+    /// Pair a phone and read the next message push and the notice it names.
+    pub(crate) async fn message_reader(
+        &mut self,
+    ) -> impl AsyncFn() -> (Value, dure_hub_protocol::notice::HubNoticeAnswer) + use<> {
+        let (push, recorded) = RecordedPush::answering(|| Ok(202));
+        self.push = Arc::new(recorded);
+        self.host(Weak::new()).await.unwrap();
+        turn_on(self, &relay()).await;
+        messages_on(self);
+        let phone = phone_with_alerts(self, "aa", PushPreference::All).await;
+        until("registered for push", async || {
+            self.alerting()
+                .unwrap()
+                .registry
+                .load()
+                .unwrap()
+                .iter()
+                .any(|device| device.device_id == phone && device.registered)
+        })
+        .await;
+        let store = Arc::clone(&self.notices.store);
+        async move || {
+            let mut message = None;
+            until("message push", async || {
+                message = push.take().into_iter().find_map(|sent| sent.event);
+                message.is_some()
+            })
+            .await;
+            let event = message.unwrap();
+            let notice = event["notice"].as_str().unwrap();
+            let answer = store.answer(notice, &phone, std::time::Instant::now());
+            (event, answer)
+        }
     }
 }

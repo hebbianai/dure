@@ -92,6 +92,68 @@ describe("AgentCredentialSwitcher", () => {
 		expect(marked("Work")).toBeNull();
 	});
 
+	it("offers the accounts under a switch kept for a login whose folder is missing, in place of trying again (#2662)", () => {
+		const work = { id: "work", name: "Work" };
+		const props = {
+			provider: "claude" as const,
+			accounts: [work],
+			currentAccount: work,
+			followsGlobal: false,
+			accountBusy: false,
+			disabled: false,
+			disabledTitle: "Pane account",
+			onSwitch: vi.fn(),
+			onApplyNow: vi.fn(),
+			onCancel: vi.fn(),
+			open: true,
+			onOpenChange: vi.fn(),
+		};
+		const kept = (reason: string) =>
+			t("agents.accountSwitch.unchanged", { reason });
+		const missing = `account_switch_current_login_missing: ${kept(t("agents.runtime.keptLogin.unavailable"))}`;
+		const manage = () =>
+			screen
+				.queryAllByRole("menuitem")
+				.find(
+					(item) =>
+						item.textContent === t("agents.chat.recovery.manageAccounts"),
+				);
+		const onManageAccounts = vi.fn();
+		const view = render(
+			<AgentCredentialSwitcher
+				{...props}
+				failure={missing}
+				onManageAccounts={onManageAccounts}
+			/>,
+		);
+		expect(
+			screen.getByText(kept(t("agents.accountSwitch.loginMissing"))),
+		).toBeTruthy();
+		expect(
+			screen.queryByText(kept(t("agents.runtime.keptLogin.unavailable"))),
+		).toBeNull();
+		fireEvent.click(manage()!);
+		expect(onManageAccounts).toHaveBeenCalledOnce();
+		// Where no accounts are offered, as for a remote backend, the sentence
+		// keeps its step.
+		view.rerender(<AgentCredentialSwitcher {...props} failure={missing} />);
+		expect(manage()).toBeUndefined();
+		expect(
+			screen.getByText(kept(t("agents.runtime.keptLogin.unavailable"))),
+		).toBeTruthy();
+		// Another login failure keeps its sentence, with no action for it.
+		const signedOut = kept(t("agents.runtime.keptLogin.signedOut"));
+		view.rerender(
+			<AgentCredentialSwitcher
+				{...props}
+				failure={`account_switch_current_login_failed: ${signedOut}`}
+				onManageAccounts={onManageAccounts}
+			/>,
+		);
+		expect(screen.getByText(signedOut)).toBeTruthy();
+		expect(manage()).toBeUndefined();
+	});
+
 	it("lets the account the agent still runs on end a switch under way, only on a backend that keeps it (#3836)", () => {
 		const work = { id: "work", name: "Work" };
 		const home = { id: "home", name: "Home" };
@@ -158,6 +220,48 @@ describe("AgentCredentialSwitcher", () => {
 		);
 		pick("Home");
 		expect(props.onSwitch).not.toHaveBeenCalled();
+	});
+
+	it("offers no stay on a login the menu doesn't list: it has no row to pick (#3901)", () => {
+		const work = { id: "work", name: "Work" };
+		const sentence = t("agents.accountSwitch.underWay", {
+			account: work.name,
+			pending: t("agents.accountPending.loginExposed"),
+		});
+		const unlisted = { id: "codex-team", name: "team" };
+		render(
+			<AgentCredentialSwitcher
+				provider="codex"
+				accounts={[work]}
+				currentAccount={unlisted}
+				followsGlobal={false}
+				accountBusy={false}
+				disabled={false}
+				disabledTitle="Pane account"
+				onSwitch={vi.fn()}
+				onApplyNow={vi.fn()}
+				onCancel={vi.fn()}
+				open
+				onOpenChange={vi.fn()}
+				waitingAccountId={work.id}
+				waitingKeepsCurrent
+				failure={`account_switch_under_way: ${sentence}`}
+			/>,
+		);
+		expect(
+			screen.queryByText(
+				t("agents.accountSwitch.underWayOrStay", {
+					sentence,
+					account: unlisted.name,
+				}),
+			),
+		).toBeNull();
+		// The menu says another account can be chosen, and no more.
+		expect(
+			screen.getByText(
+				t("agents.accountSwitch.underWayOrChoose", { sentence }),
+			),
+		).toBeTruthy();
 	});
 
 	it("announces both an immediate request and an automatic replacement without waiting for a hover", () => {

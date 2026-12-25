@@ -23,6 +23,7 @@ import {
   sameAgentExecutionProfile,
 } from "./contracts/agent-runtime.mjs";
 import { agentDisplayName } from "./client-registry.mjs";
+import { ownLoginFailure } from "./contracts/agent-login-failures.mjs";
 import { withAgentId } from "./run-reference.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { wakeManagedRuntime } from "./managed-runtime-recovery.mjs";
@@ -83,7 +84,7 @@ replaced through the same backend transition as the app.
 Switch and wake retain the original project and working folder. --project,
 --path and --cwd are refused before backend access. Use dure runs move AGENT
 --project PROJECT --json to preview an idle or stopped Claude or Codex
-conversation on the same backend. Claude Terminal moves require CLI 2.1.223–2.1.284 and exact history.
+conversation on the same backend. Claude Terminal moves require CLI 2.1.223 or later and exact history.
 Original checkout ownership is retained. Keep the exact Apply command for retries;
 Chat and Terminal moves preserve their mode; unobservable sources remain unsupported.
 Switch --expected-revision fences the observed source without changing its
@@ -120,7 +121,7 @@ started, cannot hibernate; retire it with dure remove AGENT --yes instead.
 Hibernate --wake-after-stop starts the same conversation again once its stop is
 recorded, on the Host the backend starts now, such as after an update. A
 terminal session whose only pending work is scheduled prompts (cron jobs) is
-taken too; its new session is told which carried over.
+taken too; its new session is told which carried over and how long the restart took.
 Wake --conversation-id checks the saved conversation before launch; it never selects another.
 Use get to obtain the selection revision for hibernate, or the operation ID and
 journal revision for wake. These commands do not enable automatic cleanup.
@@ -389,13 +390,27 @@ export async function collectAgentRuntimeCommand({
   }
 }
 
-/** What a `change` (a switch, a restart) says when the backend admitted it but
- * Hmux could not confirm in time that the old session stopped; undefined for
- * any other failure. The backend retries on its own; nothing else needs to run. */
-export const stopUnconfirmedMessage = (error, change) => error?.remoteCode === "agent_runtime_stop_outcome_unknown"
+/** The backend's codes for a stop of the old session that failed, whose
+ * provider may then still run: Hmux's, a managed provider's and Claude's. */
+const OLD_SESSION_STOP_FAILED = new Set(["agent_runtime_stop_failed", "managed_provider_stop_failed",
+  "claude_conversation_stop_failed"]);
+
+/** What a `change` the backend still drives after `error` says. Only a stop
+ * that failed can need the person to end the old provider, so only then do
+ * the words name how to find it. */
+export const keepsTryingMessage = (change, error) => `The ${change} is under way, and Dure keeps trying on its own.` +
+  (OLD_SESSION_STOP_FAILED.has(error?.remoteCode) ? " If it stays that way, the old session's provider may still " +
+    `run: dure ls shows its PID, and the ${change} goes on once that process has ended.` : "");
+
+/** What a `change` (a switch, a move, a restart) the backend still drives
+ * after `error` says, as the app says it (#2662); undefined otherwise. Hmux
+ * couldn't confirm in time that the old session stopped: the change waits for
+ * that stop. Else, when the read after the error found it `under_way` for no
+ * login of its own, Dure's own next try. */
+export const underWayMessage = (error, change, outcome) => error?.remoteCode === "agent_runtime_stop_outcome_unknown"
   ? `Hmux could not confirm that the old session stopped, so the ${change} waits for it. Dure keeps trying on its own ` +
     `and finishes the ${change} once that session has stopped.`
-  : undefined;
+  : outcome === "under_way" && !ownLoginFailure(error?.remoteCode) ? keepsTryingMessage(change, error) : undefined;
 
 /** What `agentId`'s runtime says about a change the backend refused with an
  * answer that leaves open whether it admitted the change, read and

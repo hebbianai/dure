@@ -1,4 +1,7 @@
-import { currentProviderExit } from "@/lib/agents/chat/agentChatRuntimeRecovery";
+import {
+	currentProviderExit,
+	exitResume,
+} from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type {
 	AgentChatSessionView,
 	AgentChatSettledSnapshot,
@@ -24,10 +27,13 @@ export function chatCardMessage(
 		AgentChatSettledSnapshot,
 		"phase" | "page" | "reconnecting" | "providerResume"
 	> &
+		Partial<
+			Pick<AgentChatSettledSnapshot, "queuedMessages" | "startingForInput">
+		> &
 		Pick<AgentChatSessionView, "runtimeWait">,
 ): ChatCardMessage | undefined {
 	const exit = currentProviderExit(session);
-	const ended = exit && presentProviderExit(exit, session.providerResume);
+	const ended = exit && presentProviderExit(exit, exitResume(session, exit));
 	// Resume reads the conversation again as it goes; that is not another event
 	// until it fails.
 	if (ended?.pending && session.phase !== "error") {
@@ -45,7 +51,11 @@ export function chatCardMessage(
 	if (reconnecting) return { text: reconnecting };
 	if (!ended || session.phase !== "ready") return undefined;
 	return {
-		text: ended.outcome?.message ?? t("sessions.recovery.ended"),
+		// A wait that only a person's fix ends says so, as its alert does.
+		text:
+			ended.outcome?.message ??
+			(exit.wait?.kind === "person" ? ended.cause?.message : undefined) ??
+			t("sessions.recovery.ended"),
 		action: { run: "resumeProvider", label: ended.action },
 	};
 }

@@ -240,6 +240,15 @@ fn write_session_inspections(state: &ServiceState, source: &Value, target: &Valu
 async fn preview(state: &ServiceState, key: &str) -> Result<Value, BackendDispatchError> {
     project_move::preview(state, serde_json::from_value(json!({"schemaVersion": 1, "agentId": "coordinator-1", "projectId": "destination", "idempotencyKey": key})).unwrap()).await
 }
+async fn availability(state: &ServiceState) -> Value {
+    project_move::availability(
+        state,
+        serde_json::from_value(json!({"schemaVersion": 1, "agentId": "coordinator-1"})).unwrap(),
+    )
+    .await
+    .unwrap()["refusal"]
+        .clone()
+}
 async fn apply(state: &ServiceState, plan: Value) -> Result<Value, BackendDispatchError> {
     project_move::apply(
         state,
@@ -768,26 +777,254 @@ async fn claude_project_move_refuses_old_cli_before_any_stop_or_launch() {
     assert!(launcher.requests().is_empty());
 }
 
-#[tokio::test]
-async fn claude_project_move_refuses_background_auto_attach_versions_before_stop() {
-    let (root, _destination, state, launcher) = setup_provider(Vec::new(), "claude").await;
+/// Claude Code 2.1.285 with `list` as what `claude agents` runs. The launch
+/// carries the managed settings, as every installed one does.
+fn background_claude(root: &Path, state: &mut ServiceState, list: &str) {
+    let fixture = root.join("codex-fixture");
     write_fixture_executable(
-        root.path().join("codex-fixture"),
-        "#!/bin/sh\nprintf '2.1.285 (Claude Code)\\n'\n",
+        &fixture,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.285 (Claude Code)'; exit; fi\n\
+             [ \"$*\" = 'agents --json --all' ] || exit 9\n\
+             printf '%s|' \"$PWD\" \"$CLAUDE_CONFIG_DIR\" \"$DURE_HOME\" >> '{calls}'\n\
+             printf x >> '{calls}.count'\n{list}\n",
+            calls = root.join("lists").display()
+        ),
     );
-    assert_eq!(
-        preview(&state, "background-claude").await.unwrap_err().code,
-        "agent_project_move_provider_version_unsupported"
+    state.agent_providers = Arc::new(provider_extension::test_installed_provider_registry(
+        "claude",
+        fixture.to_str().unwrap(),
+        dure_app::ProviderRuntimeIntegrationV1::SettingsFile {
+            path: "/fixture/managed-claude-settings.json".into(),
+        },
+    ));
+}
+
+fn background_entry(state: &str) -> String {
+    json!([{"kind": "background", "sessionId": CONVERSATION, "id": &CONVERSATION[..8], "state": state,
+        "cwd": "/private/folder", "name": "private words", "startedAt": 1}])
+    .to_string()
+}
+
+/// From 2.1.285 `--resume` can open Claude's own background session in its old
+/// folder, so a move needs proof that none runs (#3893).
+#[tokio::test]
+async fn a_claude_terminal_moves_only_when_no_background_session_runs_its_conversation() {
+    let running = background_entry("working");
+    for (list, refusal) in [
+        ("echo '[]'".to_owned(), None),
+        (format!("echo '{}'", background_entry("stopped")), None),
+        (
+            format!("echo '{running}'"),
+            Some(("agent_project_move_background_session", Some(json!({})))),
+        ),
+        // Agent view turned off, a changed answer and no answer prove nothing.
+        (
+            "echo disabled; exit 1".to_owned(),
+            Some(("agent_project_move_provider_version_unavailable", None)),
+        ),
+        (
+            r#"echo '[{"kind":"background"}]'"#.to_owned(),
+            Some(("agent_project_move_provider_version_unavailable", None)),
+        ),
+        (
+            "sleep 30".to_owned(),
+            Some(("agent_project_move_provider_version_unavailable", None)),
+        ),
+    ] {
+        let (root, _destination, mut state, launcher) = setup_provider(Vec::new(), "claude").await;
+        background_claude(root.path(), &mut state, &list);
+        let answer = preview(&state, "background-claude").await;
+        match refusal {
+            None => drop(answer.unwrap()),
+            Some((code, details)) => {
+                let refused = answer.unwrap_err();
+                // `claude stop` finds the session only in the account's folder.
+                let folder = root.path().join("accounts/claude-move");
+                let agent = state
+                    .store
+                    .agent(&AgentIdV1::new("coordinator-1").unwrap())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let source = state.store.workspace(&agent.workspace_id).await.unwrap();
+                let works_in = source.unwrap().root_path;
+                let details = details.map(|mut details: serde_json::Value| {
+                    details["accountFolder"] = json!(folder);
+                    details["agentFolder"] = json!(works_in.rsplit('/').next());
+                    details
+                });
+                assert_eq!(
+                    (refused.code.as_str(), refused.details),
+                    (code, details),
+                    "{list}"
+                );
+            }
+        }
+        let account = root.path().join("accounts/claude-move");
+        let called = fs::read_to_string(root.path().join("lists")).unwrap();
+        assert_eq!(
+            called,
+            format!("/|{}||", account.canonicalize().unwrap().display()),
+            "the list runs in the agent's account folder, without the backend's environment"
+        );
+        // It changes when the person stops that session, so no client hides
+        // the move for it.
+        assert_eq!(availability(&state).await, Value::Null, "{list}");
+        assert!(launcher.requests().is_empty());
+        assert!(
+            state
+                .store
+                .active_agent_runtime_transition(&AgentIdV1::new("coordinator-1").unwrap())
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
+/// The person can send the conversation to the background between the preview
+/// and the stop, which then keeps the running source.
+#[tokio::test]
+async fn a_background_session_that_starts_before_the_stop_keeps_the_source() {
+    let (root, _destination, mut state, launcher) = setup_provider(Vec::new(), "claude").await;
+    let count = root.path().join("lists.count");
+    background_claude(
+        root.path(),
+        &mut state,
+        &format!(
+            "if [ \"$(wc -c < '{}')\" -gt 2 ]; then echo '{}'; else echo '[]'; fi",
+            count.display(),
+            background_entry("working")
+        ),
     );
-    assert!(launcher.requests().is_empty());
+    // It runs, at rest.
+    source_busy::write_restart_inspection(&mut state, "claude", json!({}), false, None);
+    let plan = preview(&state, "early-background-claude").await.unwrap()["plan"].clone();
+    // A replay of the kept move answers the same, and stops nothing either.
+    for _ in 0..2 {
+        assert_eq!(
+            apply(&state, plan.clone()).await.unwrap_err().code,
+            "agent_project_move_preview_stale"
+        );
+        assert_eq!(
+            fs::read_to_string(&count).unwrap(),
+            "xxx",
+            "preview, apply and stop"
+        );
+    }
+    let agent = AgentIdV1::new("coordinator-1").unwrap();
     assert!(
         state
             .store
-            .active_agent_runtime_transition(&AgentIdV1::new("coordinator-1").unwrap())
+            .active_agent_runtime_transition(&agent)
             .await
             .unwrap()
             .is_none()
     );
+    let selection = state.store.agent_runtime_selection(&agent).await.unwrap();
+    assert_eq!(json!(selection), plan["source"]);
+    assert!(launcher.requests().is_empty());
+}
+
+/// Or while it is stopped, before the launch.
+#[tokio::test]
+async fn a_background_session_that_starts_after_the_stop_keeps_the_target_from_starting() {
+    // A refusal is looked at again, as it may be the launch's own target.
+    for (clear_lists, launches, lists) in [(9, 1, "xxx"), (2, 0, "xxxxx")] {
+        let (root, _destination, mut state, launcher) =
+            setup_provider(vec![LaunchOutcome::Succeed], "claude").await;
+        let count = root.path().join("lists.count");
+        background_claude(
+            root.path(),
+            &mut state,
+            &format!(
+                "if [ \"$(wc -c < '{}')\" -gt {clear_lists} ]; then echo '{}'; else echo '[]'; fi",
+                count.display(),
+                background_entry("working")
+            ),
+        );
+        let plan = preview(&state, "late-background-claude").await.unwrap()["plan"].clone();
+        write_provider_inspection(&state, "claude", "exited", Some(&plan), None);
+        state.hmux_identity = resolve_hmux_toolchain_identity(
+            &state.hmux_identity.executable_path,
+            &state.hmux_identity.runtime_executable_path,
+            &state.hmux_identity.discovery_root,
+        )
+        .unwrap();
+        let applied = apply(&state, plan).await;
+        assert_eq!(applied.is_ok(), launches == 1, "{:?}", applied.err());
+        assert_eq!(
+            fs::read_to_string(&count).unwrap(),
+            lists,
+            "preview, apply and launch"
+        );
+        assert_eq!(launcher.requests().len(), launches);
+    }
+}
+
+/// A client asks before it offers a move, and hears the preview's own refusal
+/// (#3893). A version that can't be read is no reason to withhold the move.
+#[tokio::test]
+async fn a_claude_terminal_says_before_a_preview_that_its_version_cannot_move() {
+    for (script, refusal) in [
+        ("printf '2.1.223 (Claude Code)\\n'", Value::Null),
+        ("printf '2.1.285 (Claude Code)\\n'", Value::Null),
+        (
+            "printf '2.1.222 (Claude Code)\\n'",
+            json!("agent_project_move_provider_version_unsupported"),
+        ),
+        ("sleep 10", Value::Null),
+        ("exit 1", Value::Null),
+        ("echo unknown", Value::Null),
+    ] {
+        let (root, _destination, state, launcher) = setup_provider(Vec::new(), "claude").await;
+        write_fixture_executable(
+            root.path().join("codex-fixture"),
+            format!("#!/bin/sh\n{script}\n"),
+        );
+        assert_eq!(availability(&state).await, refusal, "{script}");
+        assert!(launcher.requests().is_empty());
+    }
+    let (root, _destination, state, _) = setup_provider(Vec::new(), "claude").await;
+    write_fixture_executable(
+        root.path().join("codex-fixture"),
+        "#!/bin/sh\nprintf '2.1.222 (Claude Code)\\n'\n",
+    );
+    let changing = state
+        .agent_operations
+        .acquire(&AgentIdV1::new("coordinator-1").unwrap())
+        .await;
+    assert_eq!(availability(&state).await, Value::Null, "it is changing");
+    drop(changing);
+    let (root, _destination, state, _) = setup_provider(Vec::new(), "codex").await;
+    write_fixture_executable(root.path().join("codex-fixture"), "#!/bin/sh\nexit 1\n");
+    assert_eq!(
+        availability(&state).await,
+        Value::Null,
+        "codex has no range"
+    );
+}
+
+#[tokio::test]
+async fn concurrent_asks_whether_an_agent_can_move_share_one_version_probe() {
+    let (root, _destination, state, _) = setup_provider(Vec::new(), "claude").await;
+    let probes = root.path().join("probes");
+    write_fixture_executable(
+        root.path().join("codex-fixture"),
+        format!(
+            "#!/bin/sh\nprintf x >> '{}'\nprintf '2.1.222 (Claude Code)\\n'\n",
+            probes.display()
+        ),
+    );
+    let refusal = json!("agent_project_move_provider_version_unsupported");
+    let answers = tokio::join!(
+        availability(&state),
+        availability(&state),
+        availability(&state)
+    );
+    assert_eq!(answers, (refusal.clone(), refusal.clone(), refusal));
+    assert_eq!(fs::read_to_string(probes).unwrap(), "x");
 }
 
 #[tokio::test]

@@ -103,9 +103,13 @@ mod tests {
             assert!(is_failed_start(error, true), "{error:?}");
             assert!(is_failed_start(error, false), "{error:?}");
         }
+        // An invalid request waits on a person's fix too, and the Resume
+        // after it then starts it (#3475).
         for error in [
             Claude::RuntimeNoRoom,
             Claude::RuntimeChanged,
+            Claude::RequestInvalid,
+            Claude::WorkspaceUnavailable,
             Claude::CredentialUnavailable,
             Claude::CredentialStale,
             Claude::HostAttachUncertain,

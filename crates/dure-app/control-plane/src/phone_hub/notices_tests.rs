@@ -21,6 +21,16 @@ fn day_file(home: &Path) -> Value {
     serde_json::from_slice(&std::fs::read(home.join(DAY_FILE)).unwrap()).unwrap()
 }
 
+/// What notices that ask nothing may spend of the day, and of the pace.
+const PLAIN: Reserve = Reserve::FOR_QUESTIONS;
+const PLAIN_DAY: u32 = DAY_LIMIT - PLAIN.day;
+const PLAIN_AT_ONCE: u32 = HUB_PACE.burst - PLAIN.pace;
+
+fn put_day_count(home: &Path, count: u32) {
+    let day = format!(r#"{{"version":1,"date":"2026-12-14","count":{count}}}"#);
+    put_day_file(home, day.as_bytes());
+}
+
 fn put_day_file(home: &Path, bytes: &[u8]) {
     std::fs::OpenOptions::new()
         .write(true)
@@ -56,10 +66,7 @@ fn the_days_count_survives_a_restart_and_holds_only_a_number_and_a_date() {
     let mut restarted = admission(home.path(), noon());
     assert_eq!(restarted.day.count, Some(3));
 
-    put_day_file(
-        home.path(),
-        br#"{"version":1,"date":"2026-12-14","count":99}"#,
-    );
+    put_day_count(home.path(), PLAIN_DAY - 1);
     let mut nearly_full = admission(home.path(), noon());
     assert_eq!(nearly_full.admit("agent-b", now, noon()), Ok(()));
     assert_eq!(
@@ -93,8 +100,8 @@ fn an_unreadable_count_is_a_full_day_and_the_next_day_starts_anew() {
         let now = Instant::now();
         let mut admission = admission(home.path(), noon());
         assert!(matches!(
-            admission.admit_computer(now, noon(), false),
-            Err(ComputerLimit::Day(_, None))
+            admission.admit_computer(now, noon(), false, PLAIN),
+            Err(ComputerLimit::Day(_, _, None))
         ));
         assert_eq!(
             admission.admit("agent-a", now, noon()),
@@ -125,15 +132,15 @@ fn twenty_senders_cannot_pass_the_hub_and_a_refusal_charges_nothing() {
                 .is_ok()
         })
         .count();
-    assert_eq!(admitted, 6);
-    assert_eq!(day_file(home.path())["count"], 6);
+    assert_eq!(admitted, 5);
+    assert_eq!(day_file(home.path())["count"], 5);
     // The senders the hub refused were charged nothing: they have no budget.
     let table = format!("{:?}", admission.senders);
-    assert!(table.contains("\"agent-5\""), "{table}");
-    assert!(!table.contains("\"agent-6\""), "{table}");
+    assert!(table.contains("\"agent-4\""), "{table}");
+    assert!(!table.contains("\"agent-5\""), "{table}");
 
     // A notice its sender's budget refuses charges the hub nothing either:
-    // the hub's other three go to three other senders.
+    // the hub's other two go to two other senders.
     let mut fresh = self::admission(home.path(), noon());
     for _ in 0..3 {
         assert_eq!(fresh.admit("agent-a", start, noon()), Ok(()));
@@ -142,13 +149,104 @@ fn twenty_senders_cannot_pass_the_hub_and_a_refusal_charges_nothing() {
         fresh.admit("agent-a", start, noon()),
         Err(Refused::RateLimited(_))
     ));
-    for sender in ["agent-b", "agent-c", "agent-d"] {
+    for sender in ["agent-b", "agent-c"] {
         assert_eq!(fresh.admit(sender, start, noon()), Ok(()), "{sender}");
     }
     assert!(matches!(
-        fresh.admit("agent-e", start, noon()),
+        fresh.admit("agent-d", start, noon()),
         Err(Refused::RateLimited(_))
     ));
+}
+
+/// A share of this computer's pace and day is kept for questions (#3229):
+/// a notice that asks nothing leaves it, kept or not, and a question may
+/// spend it. All of them together stay within the same pace and day.
+#[test]
+fn a_share_of_this_computers_limits_is_kept_for_questions() {
+    let home = tempfile::tempdir().unwrap();
+    let start = Instant::now();
+    let question = Reserve::NONE;
+    let mut admission = admission(home.path(), noon());
+    for _ in 0..PLAIN_AT_ONCE {
+        assert_eq!(
+            admission.admit_computer(start, noon(), false, PLAIN),
+            Ok(())
+        );
+    }
+    assert_eq!(
+        admission.admit_computer(start, noon(), false, PLAIN),
+        Err(ComputerLimit::Pace(HUB_PACE.refill, PLAIN))
+    );
+    assert_eq!(
+        admission.admit("command", start, noon()),
+        Err(Refused::RateLimited(HUB_PACE.refill))
+    );
+    assert_eq!(
+        admission.admit_computer(start, noon(), false, question),
+        Ok(())
+    );
+    // The whole pace is spent now, for a question too.
+    let spent = admission.admit_computer(start, noon(), false, question);
+    assert_eq!(spent, Err(ComputerLimit::Pace(HUB_PACE.refill, question)));
+    assert_eq!(
+        spent.unwrap_err().json(),
+        json!({ "limit": "pace", "most": 6, "againInMs": 60_000 })
+    );
+    // What comes back first is the question's again.
+    assert_eq!(
+        admission.admit_computer(start, noon(), false, PLAIN),
+        Err(ComputerLimit::Pace(HUB_PACE.refill * 2, PLAIN))
+    );
+    let minute = start + HUB_PACE.refill;
+    assert_eq!(
+        admission.admit_computer(minute, noon(), false, PLAIN),
+        Err(ComputerLimit::Pace(HUB_PACE.refill, PLAIN))
+    );
+    assert_eq!(
+        admission.admit_computer(minute, noon(), false, question),
+        Ok(())
+    );
+
+    // A muted agent's question alerts nobody: it leaves the questions' share
+    // as a notice that asks nothing does, and the next question has it.
+    let mut quiet = self::admission(home.path(), noon());
+    for _ in 0..PLAIN_AT_ONCE {
+        assert_eq!(quiet.admit_computer(start, noon(), true, question), Ok(()));
+    }
+    assert_eq!(
+        quiet.admit_computer(start, noon(), true, question),
+        Err(ComputerLimit::Pace(HUB_PACE.refill, PLAIN))
+    );
+    assert_eq!(quiet.admit_computer(start, noon(), false, question), Ok(()));
+
+    put_day_count(home.path(), PLAIN_DAY);
+    let mut day = self::admission(home.path(), noon());
+    let half_day = Duration::from_secs(12 * 60 * 60);
+    assert!(matches!(
+        day.admit_computer(start, noon(), false, PLAIN),
+        Err(ComputerLimit::Day(wait, PLAIN, Some(_))) if wait == half_day
+    ));
+    assert_eq!(
+        day.admit("command", start, noon()),
+        Err(Refused::RateLimited(half_day))
+    );
+    // One a minute, past the six at once.
+    for asked in 0..PLAIN.day {
+        let at = start + HUB_PACE.refill * asked;
+        assert_eq!(
+            day.admit_computer(at, noon(), false, question),
+            Ok(()),
+            "{asked}"
+        );
+    }
+    assert_eq!(day_file(home.path())["count"], DAY_LIMIT);
+    let later = start + HUB_PACE.refill * PLAIN.day;
+    let full = day.admit_computer(later, noon(), false, question);
+    assert!(matches!(full, Err(ComputerLimit::Day(_, Reserve::NONE, _))));
+    assert_eq!(
+        full.unwrap_err().json(),
+        json!({ "limit": "day", "most": 100, "againInMs": 43_200_000 })
+    );
 }
 
 /// A kept notice names the limit on individual alerts and how long it
@@ -158,22 +256,22 @@ fn this_computers_limit_is_named_with_how_long_it_holds() {
     let home = tempfile::tempdir().unwrap();
     let start = Instant::now();
     let mut admission = admission(home.path(), noon());
-    for _ in 0..HUB_PACE.burst {
-        assert_eq!(admission.admit_computer(start, noon(), false), Ok(()));
+    for _ in 0..PLAIN_AT_ONCE {
+        assert_eq!(
+            admission.admit_computer(start, noon(), false, PLAIN),
+            Ok(())
+        );
     }
-    let paced = admission.admit_computer(start, noon(), false);
-    assert_eq!(paced, Err(ComputerLimit::Pace(HUB_PACE.refill)));
+    let paced = admission.admit_computer(start, noon(), false, PLAIN);
+    assert_eq!(paced, Err(ComputerLimit::Pace(HUB_PACE.refill, PLAIN)));
     assert_eq!(
         paced.unwrap_err().json(),
-        json!({ "limit": "pace", "most": 6, "againInMs": 60_000 })
+        json!({ "limit": "pace", "most": 5, "againInMs": 60_000, "forQuestions": 1 })
     );
 
-    put_day_file(
-        home.path(),
-        br#"{"version":1,"date":"2026-12-14","count":100}"#,
-    );
+    put_day_count(home.path(), DAY_LIMIT);
     let mut full = self::admission(home.path(), noon());
-    let day = full.admit_computer(start, noon(), false);
+    let day = full.admit_computer(start, noon(), false, PLAIN);
     let first = Summary {
         count: 1,
         at: noon(),
@@ -183,18 +281,20 @@ fn this_computers_limit_is_named_with_how_long_it_holds() {
         day,
         Err(ComputerLimit::Day(
             Duration::from_secs(12 * 60 * 60),
+            PLAIN,
             Some(first)
         ))
     );
     assert_eq!(
         day.unwrap_err().json(),
-        json!({ "limit": "day", "most": 100, "againInMs": 43_200_000 })
+        json!({ "limit": "day", "most": 90, "againInMs": 43_200_000, "forQuestions": 10 })
     );
     // Its pace, spent as well, holds for less than the day.
     assert_eq!(
-        admission.admit_computer(start, noon(), false),
+        admission.admit_computer(start, noon(), false, PLAIN),
         Err(ComputerLimit::Day(
             Duration::from_secs(12 * 60 * 60),
+            PLAIN,
             Some(first)
         ))
     );
@@ -202,7 +302,8 @@ fn this_computers_limit_is_named_with_how_long_it_holds() {
 }
 
 fn summary(admission: &mut Admission, now: Instant, wall: SystemTime) -> Summary {
-    let Err(ComputerLimit::Day(_, Some(summary))) = admission.admit_computer(now, wall, false)
+    let Err(ComputerLimit::Day(_, _, Some(summary))) =
+        admission.admit_computer(now, wall, false, PLAIN)
     else {
         panic!("expected a summary past the daily limit");
     };
@@ -213,15 +314,12 @@ fn summary(admission: &mut Admission, now: Instant, wall: SystemTime) -> Summary
 fn one_summary_per_ten_minutes_and_a_fresh_utc_day_with_the_same_v1_file() {
     let home = tempfile::tempdir().unwrap();
     let start = Instant::now();
-    put_day_file(
-        home.path(),
-        br#"{"version":1,"date":"2026-12-14","count":99}"#,
-    );
+    put_day_count(home.path(), PLAIN_DAY - 1);
     let mut hub = admission(home.path(), noon());
-    assert_eq!(hub.admit_computer(start, noon(), false), Ok(()));
+    assert_eq!(hub.admit_computer(start, noon(), false, PLAIN), Ok(()));
     assert!(matches!(
-        hub.admit_computer(start, noon(), true),
-        Err(ComputerLimit::Day(_, None))
+        hub.admit_computer(start, noon(), true, PLAIN),
+        Err(ComputerLimit::Day(_, _, None))
     ));
     let first = summary(&mut hub, start, noon());
     assert_eq!(first.text(), "1 new message in Work");
@@ -230,8 +328,8 @@ fn one_summary_per_ten_minutes_and_a_fresh_utc_day_with_the_same_v1_file() {
     let ten = Duration::from_secs(600);
     let before = ten - Duration::from_millis(1);
     assert!(matches!(
-        hub.admit_computer(start, noon(), true),
-        Err(ComputerLimit::Day(_, None))
+        hub.admit_computer(start, noon(), true, PLAIN),
+        Err(ComputerLimit::Day(_, _, None))
     ));
     let second = summary(&mut hub, start + before, noon() + before);
     assert_eq!(second.pending_until, Some(start + ten));
@@ -241,8 +339,9 @@ fn one_summary_per_ten_minutes_and_a_fresh_utc_day_with_the_same_v1_file() {
     assert_eq!(next.pending_until, None);
     assert_eq!(next.text(), "2 new messages in Work");
     assert_eq!(hub.day.flush(start + ten, start + ten, noon() + ten), None);
-    // A new backend sees the same full v1 day, with no pending count.
-    let full = json!({ "version": 1, "date": "2026-12-14", "count": 100 });
+    // A new backend sees the same v1 day, spent but for the questions'
+    // share, with no pending count.
+    let full = json!({ "version": 1, "date": "2026-12-14", "count": PLAIN_DAY });
     assert_eq!(day_file(home.path()), full);
     let mut restarted = admission(home.path(), noon());
     assert_eq!(summary(&mut restarted, start, noon()), first);
@@ -252,7 +351,10 @@ fn one_summary_per_ten_minutes_and_a_fresh_utc_day_with_the_same_v1_file() {
     ));
 
     let tomorrow = noon() + until_tomorrow(noon());
-    assert_eq!(hub.admit_computer(start + ten, tomorrow, false), Ok(()));
+    assert_eq!(
+        hub.admit_computer(start + ten, tomorrow, false, PLAIN),
+        Ok(())
+    );
     assert!(hub.day.summary.is_none());
     assert_eq!(
         day_file(home.path()),
@@ -264,10 +366,7 @@ fn one_summary_per_ten_minutes_and_a_fresh_utc_day_with_the_same_v1_file() {
 fn the_timer_flushes_the_last_messages_once_and_starts_the_next_window() {
     let home = tempfile::tempdir().unwrap();
     let start = Instant::now();
-    put_day_file(
-        home.path(),
-        br#"{"version":1,"date":"2026-12-14","count":100}"#,
-    );
+    put_day_count(home.path(), DAY_LIMIT);
     let mut hub = admission(home.path(), noon());
     summary(&mut hub, start, noon());
     let due = start + SUMMARY_INTERVAL;
@@ -299,16 +398,16 @@ fn a_count_that_cannot_be_written_admits_nothing() {
         Err(Refused::Unavailable)
     );
     // Nothing was charged: once the count can be kept, the sender still has
-    // its three and the hub its six.
+    // its three and the hub its five for notices that ask nothing.
     std::fs::create_dir(home.path().join("missing")).unwrap();
     for _ in 0..3 {
         assert_eq!(admission.admit("agent-a", now, noon()), Ok(()));
     }
-    for sender in ["agent-b", "agent-c", "agent-d"] {
+    for sender in ["agent-b", "agent-c"] {
         assert_eq!(admission.admit(sender, now, noon()), Ok(()), "{sender}");
     }
     assert!(matches!(
-        admission.admit("agent-e", now, noon()),
+        admission.admit("agent-d", now, noon()),
         Err(Refused::RateLimited(_))
     ));
 }

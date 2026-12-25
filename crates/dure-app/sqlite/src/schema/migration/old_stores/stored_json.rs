@@ -30,9 +30,9 @@ use dure_app::{
     PluginNativeOwnershipLedgerEventBodyV2, PluginNativeOwnershipReceiptV2, ProviderIdV1,
     ProviderLaunchDefaultV1, ProviderLaunchDefaultsPutReceiptV1,
     ProviderLaunchDefaultsPutRequestV1, ProviderLaunchFeatureIdV1, ProviderRecoveryPolicyV1,
-    PullRequestEventV1, ScheduleRecordV1, ScheduleRunTemplateV1, SessionCheckoutBindingV1,
-    SessionCheckoutIdentityV1, WorkClaimRecordV1, WorkflowPromptDeliveryEvidenceV1,
-    WorkflowSessionGenerationV1, WorkflowSessionLaunchRequestV1,
+    PullRequestEventV1, ScheduleRecordV1, SessionCheckoutBindingV1, SessionCheckoutIdentityV1,
+    WorkClaimRecordV1, WorkflowPromptDeliveryEvidenceV1, WorkflowSessionGenerationV1,
+    WorkflowSessionLaunchRequestV1,
 };
 use serde_json::Value;
 
@@ -51,6 +51,14 @@ fn definition_receipt(text: &str) -> Result<(), String> {
 /// A queued input's notice: the notice, or a remote message's sender.
 fn waiting_notice(text: &str) -> Result<(), String> {
     crate::remote_message_notices::notice(text)
+        .map(drop)
+        .map_err(|error| error.to_string())
+}
+
+/// A schedule's target: a new agent's template, bare as every older store
+/// holds it, or another target under its name.
+fn schedule_target(text: &str) -> Result<(), String> {
+    crate::schedules::target_from_stored(text)
         .map(drop)
         .map_err(|error| error.to_string())
 }
@@ -252,11 +260,8 @@ const READS: &[(&str, Read)] = &[
         "schedule_mutation_receipts.result_json",
         read::<ScheduleRecordV1>,
     ),
-    (
-        "schedule_occurrences.run_template_json",
-        read::<ScheduleRunTemplateV1>,
-    ),
-    ("schedules.run_template_json", read::<ScheduleRunTemplateV1>),
+    ("schedule_occurrences.run_template_json", schedule_target),
+    ("schedules.run_template_json", schedule_target),
     (
         "session_checkout_bindings.binding_json",
         read::<SessionCheckoutBindingV1>,
