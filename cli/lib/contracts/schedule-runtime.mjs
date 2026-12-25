@@ -69,6 +69,21 @@ export function scheduleRuntimeStatus(runtime) {
   return runtime.activity === "working" ? "providerWorking" : "providerWaiting";
 }
 
+/** Why a schedule's prompt for an agent that exists waits, as that agent
+ * stands now: what `scheduleRuntimeStatus` says of its runtime, after two
+ * reasons only such a prompt has. A current backend names each beside a code
+ * that an older client reads as before. An agent asleep in a terminal whose
+ * login is at a usage limit is woken once that limit resets (#4000). One
+ * whose start failed waits for its repair: on its own login, which reads as
+ * a sign-in, or on anything else (#4001). */
+export function schedulePromptWait(runtime) {
+  if (runtime?.state === "unavailable") {
+    if (runtime.errorCode === "schedule_runtime_sleeping" && Number.isSafeInteger(runtime.limitResetsAtMs)) return "loginAtLimit";
+    if (runtime.errorCode === "schedule_runtime_repair_required") return runtime.signedOut === true ? "signedOut" : "couldNotStart";
+  }
+  return scheduleRuntimeStatus(runtime);
+}
+
 // Statuses of a Run that holds its runtime but runs no turn: done without a
 // report, stuck at a provider prompt or limit, or waiting on a person. A
 // working, sleeping, stopped or unobserved Run is not idle.

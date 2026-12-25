@@ -12,6 +12,7 @@ import {
 } from "../../../cli/lib/contracts/provider-launch-selection.mjs";
 import {
 	isScheduleRuntime,
+	schedulePromptWait,
 	scheduleRuntimeStatus,
 	type ScheduleRuntime,
 } from "../../../cli/lib/contracts/schedule-runtime.mjs";
@@ -255,6 +256,8 @@ const PROMPT_WAITS: Record<string, string> = {
 	providerError: "automations.agentPrompt.waits.stopped",
 	turnFailed: "automations.agentPrompt.waits.stopped",
 	asleep: "automations.agentPrompt.waits.asleep",
+	loginAtLimit: "automations.agentPrompt.waits.loginAtLimit",
+	couldNotStart: "automations.agentPrompt.waits.couldNotStart",
 	providerStarting: "automations.agentPrompt.waits.starting",
 	exitedWithoutReport: "automations.agentPrompt.waits.sessionEnded",
 };
@@ -264,7 +267,7 @@ function promptStatus({ launchState, errorCode, runtime }: ScheduleOccurrence): 
 	if (launchState === "started") return t("automations.agentPrompt.sent");
 	if (launchState === "failed")
 		return t(PROMPT_NOT_SENT[errorCode ?? ""] ?? "automations.agentPrompt.notSent");
-	return t(PROMPT_WAITS[scheduleRuntimeStatus(runtime) ?? ""] ?? "automations.agentPrompt.waiting");
+	return t(PROMPT_WAITS[schedulePromptWait(runtime) ?? ""] ?? "automations.agentPrompt.waiting");
 }
 
 /** Whether the run's status already says in words why it didn't start, or
