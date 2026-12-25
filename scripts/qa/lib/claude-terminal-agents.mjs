@@ -176,9 +176,12 @@ export async function claudeTerminalAgents({ name, logins, projects, features, a
         seen = await observe(agentId);
         if (refused && seen.screen.includes(refused)) throw new Error(`${step}: Claude asks "${refused}"`);
         // Claude reports its session start before it draws a dialog over it, so
-        // its own status says whether it rests at the prompt.
-        return seen.state?.activity === "waiting" && seen.state.attention === "none" && seen.conversation &&
-          ["idle", "done"].includes(seen.state.program_status?.state);
+        // its own status says whether it rests at the prompt. Claude now and
+        // then sends none after a slow start: then the prompt's last line does.
+        const { state } = seen;
+        return state?.activity === "waiting" && state.attention === "none" && seen.conversation &&
+          (state.program_status ? ["idle", "done"].includes(state.program_status.state)
+            : seen.screen.slice(-200).includes("? for shortcuts"));
       }, `${step}: Claude did not reach its prompt`, { timeoutMs: 60_000, intervalMs: 500 })
         .catch((error) => { throw new Error(`${error.message}\n${JSON.stringify(seen?.state)}\n${seen?.screen.slice(-1500)}`); });
       if (seen.conversation !== conversation) throw new Error(`${step}: the conversation changed`);
