@@ -339,9 +339,8 @@ mod platform {
                 Err(error) => return Err(error),
             }
         }
-        if open.is_empty() {
-            return Ok((found, whole));
-        }
+        // Read also for a process without sockets: one that is just ending
+        // lists no files, and only its table says that it cannot be read.
         let table = socket_table(process_id)?;
         let sockets = table_sockets(&table);
         for (file, inode) in open {
