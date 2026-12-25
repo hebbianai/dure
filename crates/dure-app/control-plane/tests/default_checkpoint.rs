@@ -557,7 +557,7 @@ fn shorten_takeover_wait(root: &Path) {
     // Leave time for a full service answer while the successor starts waiting.
     shorten_cli_wait(
         root,
-        "local-backend.mjs",
+        "local-backend-take-over.mjs",
         "const TAKE_OVER_TIMEOUT_MS = 15_000;",
         3000,
     );
