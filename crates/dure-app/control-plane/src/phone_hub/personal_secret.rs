@@ -1,5 +1,5 @@
 //! `team.personal_secret` (#2843): a password, key or code the person gives
-//! one of this backend's agents for one command. The command gets it; the
+//! one of this backend's agents. The command gets it; the
 //! agent never reads it.
 //!
 //! - `run`, from the agent: with a value held for that agent, name, command
@@ -24,7 +24,7 @@
 //! as it may `team.personal_command`; the SSH gateway relays bytes to it
 //! too, so the app sends no give to a server's backend (#2843 PR 2b).
 //!
-//! A value goes on the first authorized release, when the person takes it back,
+//! Only a timed offer permits repeated releases. Every value goes on take-back,
 //! at its deadline, or when this backend stops. One timer, running
 //! while any value is held, ends each at its time; nothing fetches a value
 //! past its time meanwhile.
@@ -64,6 +64,7 @@ pub(crate) const OPERATION: &str = "team.personal_secret";
 /// What a backend that serves [`OPERATION`] advertises.
 pub(crate) const CAPABILITY: &str = "team.personal_secret.v1";
 pub(crate) const UNTIL: &str = "agent_secret.until.v1";
+pub(crate) const SEND_FIRST_UNTIL: &str = "agent_secret.send_first_until.v1";
 pub(crate) const SEND_FIRST: &str = "agent_secret.send_first.v1";
 pub(crate) const RELEASE_ONCE: &str = "agent_secret.release_once.v1";
 
@@ -249,6 +250,7 @@ pub(crate) struct TestComputer {
     pub(crate) phone_limit: Option<Duration>,
     pub(crate) pause_lookup: Option<Arc<tokio::sync::Barrier>>,
     pub(crate) pause_install: Option<Arc<tokio::sync::Barrier>>,
+    pub(crate) pause_use: Option<Arc<tokio::sync::Barrier>>,
     pub(crate) pause_give: Option<Arc<tokio::sync::Barrier>>,
     pub(crate) roots: HashMap<String, ProcessDescriptor>,
     pub(crate) parents: Option<HashMap<u32, u32>>,
@@ -382,6 +384,7 @@ enum Claim {
     Ask,
     Waiting(Value),
     Release(Release),
+    TimedOffer { message: ResourceId, at_ms: i64 },
 }
 
 impl Secrets {
@@ -391,8 +394,11 @@ impl Secrets {
     }
 
     #[cfg(test)]
-    async fn pause_give(&self) {
-        let pause = self.test().pause_give.take();
+    async fn pause(
+        &self,
+        point: impl FnOnce(&mut TestComputer) -> Option<Arc<tokio::sync::Barrier>>,
+    ) {
+        let pause = point(&mut self.test());
         if let Some(pause) = pause {
             pause.wait().await;
             pause.wait().await;
@@ -474,6 +480,7 @@ impl Secrets {
         seq: u64,
         agent: &str,
         label: Option<&str>,
+        deadline_ms: Option<i64>,
         value: &str,
     ) -> Repeat {
         let (kept, _) = self.0.kept();
@@ -489,7 +496,11 @@ impl Secrets {
             Purpose::Asked { .. } => label.is_none(),
             Purpose::Offered => label == Some(it.label.as_str()),
         };
-        if purpose && it.agent.as_str() == agent && held.text() == value {
+        if purpose
+            && it.deadline.map(|d| d.at_ms) == deadline_ms
+            && it.agent.as_str() == agent
+            && held.text() == value
+        {
             Repeat::Same
         } else {
             Repeat::Different
@@ -517,7 +528,7 @@ impl Secrets {
             return SecretState::Ended(how, at);
         }
         if card.active() {
-            card.record_end = Some(waiting::record(opened, message.clone()));
+            card.record_end = Some(waiting::recorder(opened)(message.clone()));
         }
         SecretState::Held
     }
@@ -526,8 +537,8 @@ impl Secrets {
         self.0.kept().0.iter().any(|it| it.is(conversation, seq))
     }
 
-    /// Take ownership under the holder lock. A second run during the
-    /// commit cannot take the value or start another request for it.
+    /// Once takes ownership here. A timed offer stays in place until
+    /// delivery so each request is checked against the same live card.
     fn claim(&self, run: &Run, agent: &AgentRef, send_first: bool) -> Result<Claim, &'static str> {
         let (mut kept, at_ms) = self.0.kept();
         let mut matching = kept.iter_mut().filter(|it| {
@@ -568,6 +579,12 @@ impl Secrets {
                 json!({ "conversation": it.conversation, "seq": it.seq, "same": true }),
             ));
         }
+        if offered_command.is_some() && it.deadline.is_some() {
+            return Ok(Claim::TimedOffer {
+                message: it.message.clone(),
+                at_ms,
+            });
+        }
         let Holding::Ready(value) = std::mem::replace(&mut it.state, Holding::Releasing) else {
             return Err("settled");
         };
@@ -583,6 +600,24 @@ impl Secrets {
             value,
             at_ms,
         }))
+    }
+
+    fn deliver_offer(
+        &self,
+        message: ResourceId,
+        agent: &AgentRef,
+    ) -> Result<Value, BackendDispatchError> {
+        let (kept, _) = self.0.kept();
+        let item = kept
+            .iter()
+            .find(|it| it.message == message && &it.agent == agent)
+            .ok_or_else(|| refused("settled"))?;
+        let Holding::Ready(value) = &item.state else {
+            return Err(refused("settled"));
+        };
+        Ok(
+            json!({"schemaVersion":1,"value":value.text(),"card":{"conversation":item.conversation,"seq":item.seq}}),
+        )
     }
 
     pub(super) fn take_back(
@@ -633,7 +668,7 @@ impl Secrets {
         state: &ServiceState,
         agent: &Sender,
         peer: Option<&Peer>,
-    ) -> Result<(), &'static str> {
+    ) -> Result<ProcessDescriptor, &'static str> {
         let peer = peer.ok_or("not_the_agent")?.0.clone();
         let root = session_root(state, agent).await?;
         #[cfg(test)]
@@ -641,12 +676,14 @@ impl Secrets {
         #[cfg(test)]
         if let Some(parents) = parents {
             let descended = descends(peer.process_id, root.process_id, &parents);
-            return descended.then_some(()).ok_or("not_the_agent");
+            return descended.then_some(root).ok_or("not_the_agent");
         }
-        let descended = tokio::task::spawn_blocking(move || descends_exactly(&peer, &root))
-            .await
-            .map_err(|_| "processes_unreadable")??;
-        descended.then_some(()).ok_or("not_the_agent")
+        let (descended, root) = tokio::task::spawn_blocking(move || {
+            descends_exactly(&peer, &root).map(|yes| (yes, root))
+        })
+        .await
+        .map_err(|_| "processes_unreadable")??;
+        descended.then_some(root).ok_or("not_the_agent")
     }
 }
 
@@ -783,7 +820,7 @@ struct Request {
     held: Option<HeldIn>,
     preview: Option<offer::Preview>,
     send_first: Option<offer::SendFirst>,
-    offer: Option<CardRef>,
+    offer: Option<offer::Read>,
     notices: Option<bool>,
     told: Option<CardRef>,
 }
@@ -841,6 +878,7 @@ pub(crate) async fn dispatch(
     required: &[String],
 ) -> Result<Value, BackendDispatchError> {
     let request = Request::deserialize(body).map_err(|_| invalid("request"))?;
+    let timed_offer = required.iter().any(|it| it == SEND_FIRST_UNTIL);
     let send_first = required.iter().any(|it| it == SEND_FIRST);
     let timed = required.iter().any(|it| it == UNTIL);
     let actions = [
@@ -904,15 +942,17 @@ pub(crate) async fn dispatch(
         Request {
             send_first: Some(give),
             ..
-        } if send_first => offer::give(state, give, request_id).await,
+        } if timed_offer || (send_first && give.deadline_ms.is_none()) => {
+            offer::give(state, give, request_id).await
+        }
         Request {
             offer: Some(card), ..
-        } if send_first => offer::read(state, card).await,
+        } if timed_offer || (send_first && !card.until) => offer::read(state, card).await,
         Request { run: Some(run), .. } => run_command(state, peer, run, send_first).await,
         Request {
             used: Some(used), ..
         } => {
-            let agent = the_agent(state, peer, &used.agent).await?;
+            let (agent, _) = the_agent(state, peer, &used.agent).await?;
             let agent = agent_ref(&agent)?;
             let (opened, home) = opened(state, None).await?;
             let card = opened
@@ -1040,18 +1080,18 @@ async fn the_agent(
     state: &ServiceState,
     peer: Option<&Peer>,
     claim: &CallerAgentClaimV1,
-) -> Result<Sender, BackendDispatchError> {
+) -> Result<(Sender, ProcessDescriptor), BackendDispatchError> {
     if !claim.is_valid() {
         return Err(invalid("agent"));
     }
     let agent = notices::resolve(state, claim)
         .await
         .ok_or_else(|| refused("not_an_agent"))?;
-    secrets(state)
+    let root = secrets(state)
         .of_the_agent(state, &agent, peer)
         .await
         .map_err(refused)?;
-    Ok(agent)
+    Ok((agent, root))
 }
 
 /// The agent's run: the value held for it, or its card asked for.
@@ -1062,7 +1102,7 @@ async fn run_command(
     send_first: bool,
 ) -> Result<Value, BackendDispatchError> {
     let started = Instant::now();
-    let agent = the_agent(state, peer, &run.agent).await?;
+    let (agent, root) = the_agent(state, peer, &run.agent).await?;
     let resolve_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let agent_ref = agent_ref(&agent)?;
     let (opened, home) = opened(state, None).await?;
@@ -1070,6 +1110,20 @@ async fn run_command(
         .claim(&run, &agent_ref, send_first)
         .map_err(refused)?
     {
+        Claim::TimedOffer { message, at_ms } => {
+            opened
+                .use_secret(message.clone(), at_ms, Some(run.command))
+                .await
+                .map_err(personal_error)?;
+            state.phone_hub.personal_progress.invalidate();
+            #[cfg(test)]
+            secrets(state).pause(|test| test.pause_use.take()).await;
+            let (current, current_root) = the_agent(state, peer, &run.agent).await?;
+            if current.agent_id != agent.agent_id || current_root != root {
+                return Err(refused("not_the_agent"));
+            }
+            return secrets(state).deliver_offer(message, &agent_ref);
+        }
         Claim::Release(release) => {
             let result = opened
                 .use_secret(

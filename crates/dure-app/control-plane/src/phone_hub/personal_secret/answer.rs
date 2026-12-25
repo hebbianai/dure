@@ -122,7 +122,7 @@ pub(super) async fn stage(
         return Err(refused("settled"));
     }
     #[cfg(test)]
-    secrets.pause_give().await;
+    secrets.pause(|test| test.pause_give.take()).await;
     let deadline = match deadline_ms
         .map(|at| waiting::Deadline::new(&secrets.0, at))
         .transpose()
@@ -145,7 +145,7 @@ pub(super) async fn stage(
         },
         given_at_ms: 0,
         deadline,
-        record_end: deadline.map(|_| waiting::record(opened, card.message.clone())),
+        record_end: deadline.map(|_| waiting::recorder(opened)(card.message.clone())),
         state: Holding::Pending(client_id.clone()),
     };
     let slot = match secrets.reserve(given) {
