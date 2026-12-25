@@ -586,8 +586,9 @@ fn unsent_notice(
         Answered::Kept => return None,
         // A secret card can be opened, but its alert takes no words.
         Answered::InvalidRequest => {
-            // Mirrors written by earlier phones append a second sentence
-            // suggesting a retry in the conversation. Keep only the failure.
+            // Drop this cut once upgrades can no longer read a mirror from
+            // 0.2.1 build 19 or earlier. Its second sentence suggests a retry
+            // in the conversation. Keep only the failure.
             let mut failure = notice;
             if let Some(end) = failure.body.find(". ") {
                 failure.body.truncate(end + 1);
