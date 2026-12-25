@@ -25,7 +25,14 @@ export function settledAnswer(
 	seq: number,
 	messages: readonly Pick<TeamMessage, "seq" | "answers" | "deletedAtMs">[] | undefined,
 ): TeamAnswerValue | "words" | undefined {
-	if (ask.state !== "answered" || ask.settledBy === undefined) return undefined;
+	if (ask.state !== "answered") return undefined;
+	if (ask.settledBy === undefined) {
+		// The phone gets only the question's state. An explicit reply still names it.
+		if (ask.response?.kind !== "secretElsewhere") return undefined;
+		return messages?.find(({ answers, deletedAtMs }) =>
+			deletedAtMs === undefined && answers?.seq === seq && answers.value?.kind === "secret",
+		)?.answers?.value;
+	}
 	const settling = messages?.find((message) => message.seq === ask.settledBy);
 	if (!settling || settling.deletedAtMs !== undefined) return undefined;
 	return (settling.answers?.seq === seq && settling.answers.value) || "words";
@@ -142,6 +149,17 @@ export type SecretCardView =
 	| { view: "released"; atMs?: number }
 	| { view: "used" | "takenBack" | "timeUp" | "declined" | "given" | "gone" | "closed" };
 
+/** Both clients get "Phone" from the holder for a device without a visible name. */
+export function secretSourceText(phone: string | undefined, t: (key: string, vars?: Record<string, string>) => string): string {
+	if (!phone) return t("team.secret.fromComputer");
+	if (phone === "Phone") return t("team.secret.fromUnnamedPhone");
+	return t("team.secret.givenFrom", { phone });
+}
+
+export function secretGiven(settled: TeamAnswerValue | "words" | undefined): boolean | undefined {
+	return settled !== "words" && settled?.kind === "secret" ? settled.given : undefined;
+}
+
 /** The view of a secret's card, from the question, how it was settled, and
  * what this computer's backend holds of it. `held` is undefined where no
  * backend is asked or it has not answered yet, and an empty list where it
@@ -157,8 +175,9 @@ export function secretCardView(
 ): SecretCardView {
 	const status = heldView(held, nowMs, release);
 	if (status) return status;
-	if (settled !== undefined && settled !== "words" && settled.kind === "secret") {
-		if (!settled.given) return { view: "declined" };
+	const given = secretGiven(settled);
+	if (given !== undefined) {
+		if (!given) return { view: "declined" };
 		return held === "none" ? { view: "gone" } : { view: "given" };
 	}
 	if (ask.state === "open") return here ? { view: "give" } : { view: "elsewhere" };

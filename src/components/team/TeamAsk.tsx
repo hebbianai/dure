@@ -20,6 +20,7 @@ import {
 	heldView,
 	keptFor,
 	secretCardView,
+	secretSourceText,
 	settledAnswer,
 	withinFieldBytes,
 } from "@/lib/team/askCard";
@@ -215,8 +216,8 @@ function GiveItOn({ computer }: { computer: string | undefined }) {
 
 /** A line whose words hold `code` at `slot`, drawn as code and kept whole
  * where it can be: the words around it are the reader's language. */
-function WithCode({ words, slot, code }: { words: string; slot: string; code: string }) {
-	const [before, after] = tAround(words, slot);
+function WithCode({ words, slot, code, vars }: { words: string; slot: string; code: string; vars?: Record<string, string> }) {
+	const [before, after] = tAround(words, slot, vars);
 	return (
 		<p className="m-0 text-muted-foreground">
 			{before}
@@ -224,6 +225,13 @@ function WithCode({ words, slot, code }: { words: string; slot: string; code: st
 			{after}
 		</p>
 	);
+}
+
+function SecretSource({ phone, label }: { phone?: string; label?: string }) {
+	const source = secretSourceText(phone, t);
+	return label === undefined
+		? <p className="m-0 text-muted-foreground break-all">{source}</p>
+		: <WithCode words="team.secret.labeledSource" slot="label" code={label} vars={{ source }} />;
 }
 
 /** What this computer's backend holds of the card at `seq`: read as the
@@ -360,10 +368,11 @@ export function SecretCard({
 		<div className="flex max-w-md flex-col gap-1.5">
 			{sent && <>
 				{message.editedAtMs !== undefined && children}
-				<WithCode words="team.secret.fromComputer" slot="label" code={sent.label} />
+				<SecretSource phone={sent.phoneName} label={sent.label} />
 				{sent.command && <WithCode words="team.secret.askedBy" slot="command" code={sent.command} />}
 			</>}
 			{response && <>
+				{view.view === "held" && held && held !== "none" && <SecretSource phone={held.phoneName} />}
 				<WithCode words="team.secret.as" slot="name" code={response.name} />
 				<InsetPanel className="px-2 py-1">
 					<code className="font-mono break-all whitespace-pre-wrap">{response.command}</code>

@@ -160,7 +160,7 @@ impl crate::secret::LocalSecrets for Sides {
         &self,
         phone: &crate::secret::SecretPhone<'_>,
         request: secret::Request,
-    ) -> secret::Reply {
+    ) -> crate::secret::Outcome {
         let secret::Request::TakeBack { conversation, .. } = request else {
             unreachable!("only the take-back example reaches the holder")
         };

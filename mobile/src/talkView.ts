@@ -20,12 +20,12 @@ import { followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt } from "@/lib
  */
 
 import "./talkView.css";
+import { secretGiven } from "@/lib/team/askCard";
 import { readHostAnswer, readHostReply, type TeamMessagePage, type TeamRange } from "@/lib/team/client/contract";
 import { MAX_FILE_BYTES } from "@/lib/team/client/workspaceFiles";
-import type { TeamRecentConversation } from "@/lib/team/teamModel";
+import { isSentSecret, type TeamMessage, type TeamRecentConversation } from "@/lib/team/teamModel";
 import { type MessageWindow, withNewest, withPage } from "@/lib/team/client/workspaceState";
 import { recentAgent } from "@/lib/team/recentConversations";
-import type { TeamMessage } from "@/lib/team/teamModel";
 import { type TimelineRow, timelineRows } from "@/lib/team/timelineRows";
 import { CLOCK, dayLabelIn, formatMomentIn, momentLabelIn } from "@/lib/ui/clockMoment";
 import type { CopyText } from "./chatCodeBlock";
@@ -355,23 +355,28 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				const settled = questions.settled(message, pages?.messages);
 				const role = others.has(message.author) ? "agent" : "user";
 				const open = message.ask?.state === "open";
-				const secret = offered && message.ask?.response?.kind === "secretElsewhere" &&
-					((role === "agent" && open) || message.ask.state === "answered") ? secrets : undefined;
+				const asked = message.ask?.response?.kind === "secretElsewhere" &&
+					((role === "agent" && open) || message.ask.state === "answered");
+				const sent = role === "user" && isSentSecret(message);
+				const secret = offered && (asked || sent) ? secrets : undefined;
 				return {
 					key: JSON.stringify([message, meta, settled, !!secret]),
 					draw: () => {
 						const gone = message.deletedAtMs !== undefined;
 						const pictures = files.pictures(message);
+						const body = sent && message.editedAtMs === undefined
+							? (secret ? "" : t("talk.secret.value"))
+							: message.body;
 						const drawn = messageRow(
 							role,
-							gone ? t("talk.deleted") : secret ? t(open ? "talk.secret.asked" : "talk.secret.value") : message.body,
+							gone ? t("talk.deleted") : secret && asked ? t(open ? "talk.secret.asked" : "talk.secret.value") : body,
 							false,
 							options.copyText,
 							pictures.length > 0 ? images.render(row.conversation, pictures) : undefined,
 							files.others(message),
 						);
 						if (item.grouped) drawn.classList.add("talk__row--grouped");
-						const question = gone ? undefined : secret?.card(message.seq, open) ??
+						const question = gone || secretGiven(settled) === false ? undefined : secret?.card(message.seq, open, sent) ??
 							(role === "agent" ? questions.card(message, settled) : undefined);
 						if (question) drawn.append(question);
 						if (meta.length === 0) return drawn;

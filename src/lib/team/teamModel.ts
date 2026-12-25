@@ -315,6 +315,7 @@ export type TeamAnswerGiven =
  * it (#2843). Only the release time survives a restart.
  * `unknown`: a state this build has no word for. */
 export interface TeamHeldSecret {
+	phoneName?: string;
 	seq: number;
 	givenAtMs: number;
 	untilMs: number;
@@ -331,6 +332,7 @@ export interface SecretOffer {
 export type SecretSupport = TeamSecretActions["release"] | "sendFirst";
 
 export interface SentSecret {
+	phoneName?: string;
 	label: string;
 	command?: string;
 	held: TeamHeldSecret | "none";
@@ -383,6 +385,11 @@ export interface TeamAnswers {
 	/** What was chosen or filled in for a question; absent for an answer in
 	 * words alone. */
 	value?: TeamAnswerValue;
+}
+
+/** Only a hint to inspect the private card. The holder decides whether it exists. */
+export function isSentSecret(message: TeamMessage): boolean {
+	return !message.answers?.value && !message.ask && /^offer-[0-9a-f]{32}$/.test(message.clientId);
 }
 
 export interface TeamMessage {

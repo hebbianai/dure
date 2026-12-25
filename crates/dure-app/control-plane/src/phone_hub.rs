@@ -1735,6 +1735,11 @@ impl PhoneHubService {
         };
         // Dark until this backend keeps what its agents say to the person.
         let services = if personal_phones::kept() {
+            let services = if personal_secret::served() {
+                services.serving_local_secrets(personal.clone())
+            } else {
+                services
+            };
             services
                 .serving_personal(personal)
                 .serving_server_messages(&screen.link)

@@ -468,12 +468,12 @@ fn a_secret_for_another_computer_stops_here_before_the_app_or_ssh() {
     };
     struct LocalOnly;
     impl LocalSecrets for LocalOnly {
-        fn request(&self, _: &SecretPhone<'_>, request: Request) -> Reply {
+        fn request(&self, _: &SecretPhone<'_>, request: Request) -> crate::secret::Outcome {
             assert!(matches!(&request, Request::Give(give, _) if give.agent_id == "remote-agent"));
             drop(request);
-            Reply::Refused {
+            Ok(Reply::Refused {
                 reason: Refusal::TargetUnavailable,
-            }
+            })
         }
     }
     struct ObservedDesktop(Desktop, AtomicUsize);

@@ -13,8 +13,8 @@ pub(super) enum Preview {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Target {
-    conversation: ResourceId,
-    agent_id: AgentIdV1,
+    pub(super) conversation: ResourceId,
+    pub(super) agent_id: AgentIdV1,
 }
 
 #[derive(Deserialize)]
@@ -31,7 +31,7 @@ pub(super) fn declined(reason: SecretRefusal) -> Value {
     json!({"schemaVersion":1,"refused":{"refused":format!("secret.{reason}")}})
 }
 
-async fn resolve(state: &ServiceState, target: &Target) -> Option<(AgentRef, String)> {
+pub(super) async fn resolve(state: &ServiceState, target: &Target) -> Option<(AgentRef, String)> {
     let claim = CallerAgentClaimV1 {
         agent_id: Some(target.agent_id.clone()),
         session: None,
@@ -54,6 +54,26 @@ async fn resolve(state: &ServiceState, target: &Target) -> Option<(AgentRef, Str
     live.then_some((agent, sender.name))
 }
 
+pub(super) async fn direct(
+    state: &ServiceState,
+    opened: &crate::team::Opened,
+    home: &dure_team::id::HomeId,
+    target: &Target,
+) -> Result<Option<(AgentRef, String)>, BackendDispatchError> {
+    let Some(resolved) = resolve(state, target).await else {
+        return Ok(None);
+    };
+    Ok(opened
+        .direct_with(
+            home.clone(),
+            resolved.0.clone(),
+            target.conversation.clone(),
+        )
+        .await
+        .map_err(personal_error)?
+        .then_some(resolved))
+}
+
 pub(super) async fn preview(
     state: &ServiceState,
     check: Preview,
@@ -61,16 +81,9 @@ pub(super) async fn preview(
     let (opened, home) = opened(state, None).await?;
     let (agent, name) = match check {
         Preview::Offer(target) => {
-            let Some((agent, name)) = resolve(state, &target).await else {
+            let Some((agent, name)) = direct(state, &opened, &home, &target).await? else {
                 return Ok(declined(SecretRefusal::TargetUnavailable));
             };
-            if !opened
-                .direct_with(home, agent.clone(), target.conversation)
-                .await
-                .map_err(personal_error)?
-            {
-                return Ok(declined(SecretRefusal::TargetUnavailable));
-            }
             (agent, Some(name))
         }
         Preview::Answer(card) => {
@@ -91,6 +104,14 @@ pub(super) async fn preview(
     Ok(json!({"schemaVersion":1,"ready":true,"agent":name}))
 }
 
+pub(super) fn valid(label: &str, value: &str) -> bool {
+    protocol::value_ok(value.as_bytes())
+        && label.trim() == label
+        && protocol::label_ok(label)
+        && value != label
+        && !dure_team::redact::holds_known_key(label)
+}
+
 pub(super) async fn give(
     state: &ServiceState,
     give: SendFirst,
@@ -101,12 +122,7 @@ pub(super) async fn give(
         label,
         value,
     } = give;
-    if !protocol::value_ok(value.text().as_bytes())
-        || label.trim() != label
-        || !protocol::label_ok(&label)
-        || value.text() == label
-        || dure_team::redact::holds_known_key(&label)
-    {
+    if !valid(&label, value.text()) {
         return Ok(declined(SecretRefusal::InvalidInput));
     }
     let (opened, home) = opened(state, None).await?;
@@ -124,51 +140,34 @@ pub(super) async fn give(
         })
     };
     let holder = secrets(state);
-    #[cfg(test)]
-    holder.pause_give().await;
-    let reserve = holder.clone();
-    let slot = opened
-        .offer_secret(
-            home,
+    let slot = stage(
+        holder,
+        &opened,
+        home,
+        Post {
             agent,
-            conversation.clone(),
-            submission_id("offer", request_id)?,
-            label.clone(),
-            move |message, agent, label| {
-                reserve.reserve(Given {
-                    message: message.id.clone(),
-                    conversation: message.conversation.clone(),
-                    seq: message.seq,
-                    agent,
-                    label: label.to_owned(),
-                    purpose: Purpose::Offered,
-                    given_at_ms: 0,
-                    until_ms: 0,
-                    state: Holding::Pending,
-                })
-            },
-        )
-        .await
-        .map_err(personal_error)?;
+            conversation: conversation.clone(),
+            id: submission_id("offer", request_id)?,
+            label: label.clone(),
+            source: protocol::Source::Computer {},
+        },
+    )
+    .await?;
     let slot = match slot {
         Offered::New(slot) => slot,
         Offered::Refused(reason) => return Ok(declined(reason)),
         Offered::Known(seq) => {
-            let (kept, _) = holder.0.kept();
-            let Some(it) = kept.iter().find(|it| it.is(&conversation, seq)) else {
-                return Ok(unknown(seq));
-            };
-            let Holding::Ready(held) = &it.state else {
-                return Ok(unknown(seq));
-            };
             return Ok(
-                if it.agent.as_str() == target.agent_id.as_str()
-                    && it.label == label
-                    && held.text() == value.text()
-                {
-                    accepted(seq)
-                } else {
-                    declined(SecretRefusal::SettledCard)
+                match holder.repeat(
+                    &conversation,
+                    seq,
+                    target.agent_id.as_str(),
+                    Some(&label),
+                    value.text(),
+                ) {
+                    Repeat::Pending | Repeat::Gone => unknown(seq),
+                    Repeat::Same => accepted(seq),
+                    Repeat::Different => declined(SecretRefusal::SettledCard),
                 },
             );
         }
@@ -186,6 +185,60 @@ pub(super) async fn give(
     } else {
         unknown(seq)
     })
+}
+
+pub(super) struct Post {
+    pub(super) agent: Option<AgentRef>,
+    pub(super) conversation: ResourceId,
+    pub(super) id: ClientId,
+    pub(super) label: String,
+    pub(super) source: protocol::Source,
+}
+
+pub(super) async fn stage(
+    holder: &Secrets,
+    opened: &crate::team::Opened,
+    home: dure_team::id::HomeId,
+    Post {
+        agent,
+        conversation,
+        id,
+        label,
+        source,
+    }: Post,
+) -> Result<Offered<Slot>, BackendDispatchError> {
+    #[cfg(test)]
+    holder.pause_give().await;
+    let reserve = holder.clone();
+    opened
+        .offer_secret(
+            home,
+            agent,
+            conversation,
+            id.clone(),
+            label,
+            move |message, agent, label| {
+                let phone_name = match &source {
+                    protocol::Source::Computer {} => None,
+                    protocol::Source::Phone { name } => Some(name.clone()),
+                };
+                let slot = reserve.reserve(Given {
+                    message: message.id.clone(),
+                    conversation: message.conversation.clone(),
+                    seq: message.seq,
+                    agent,
+                    label: label.to_owned(),
+                    source,
+                    purpose: Purpose::Offered,
+                    given_at_ms: 0,
+                    until_ms: 0,
+                    state: Holding::Pending(id),
+                })?;
+                Ok((slot, phone_name))
+            },
+        )
+        .await
+        .map_err(personal_error)
 }
 
 pub(super) async fn read(
@@ -218,9 +271,14 @@ pub(super) async fn read(
         )),
         None => status,
     };
+    let mut offer =
+        json!({"label": record.label, "source": record.source, "command": record.command});
+    if let Some(name) = record.phone_name {
+        offer["phoneName"] = json!(name);
+    }
     Ok(json!({
         "schemaVersion": 1,
-        "offer": {"label": record.label, "source": record.source, "command": record.command},
+        "offer": offer,
         "cards": status.into_iter().collect::<Vec<_>>()
     }))
 }
