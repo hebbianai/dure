@@ -1829,7 +1829,8 @@ computer that runs you do not hold back their notifications; on a server, the
 phone part still counts against the person's computer's limits. A message from a muted agent, or while
 notifications are off, is kept without one too: do not retry or route around a
 mute. The command exits 0 when the message was kept
-or shown, and 1 when neither. `--json` prints the receipt: `status`
+or shown, and 1 when neither. It says in words what the desktop and the phone
+part came to, and why. `--json` prints the receipt: `status`
 (`delivered`, `kept` for kept with no notification known of, `not_delivered` or
 `rate_limited`), `alerted`, `kept` (where the message is kept, or `null` with
 the reason in `notKept`), `agent`, `desktop.status` and `phone.status`. A message
@@ -1848,8 +1849,9 @@ user can claim a pane's Session, so a notification does not prove who sent it.
 On a server or SSH host, that host's Dure backend keeps an agent's message
 even when no app is connected. It is shown while the Dure app on the person's
 computer runs an agent through that backend, and an agent's message reaches
-their phone through that computer, though the receipt there says
-`phone: not_sent (no_phone)`.
+their phone through that computer. The receipt there speaks only for phones
+paired with that host, and says so: with none, its phone part is `not_sent`
+with reason `no_phone`, which is not a failure to reach the person's phone.
 
 ## Post in the person's channels
 
