@@ -738,7 +738,7 @@ it("return moves nothing while the arriving draft cannot be confirmed", async ()
 		} finally {
 			looks.mockRestore();
 		}
-		expect(String(log.mock.calls[0]?.[0])).toBe(`[pane return:${popout}]`);
+		expect(String(log.mock.calls[0]?.[0])).toBe(`[draft arriving:${popout}]`);
 		// No second transfer began, and both copies of the draft are kept.
 		expect(context.commands.map((command) => command.step)).toEqual([
 			"stage",
@@ -764,18 +764,70 @@ it("return moves nothing while the arriving draft cannot be confirmed", async ()
 	}
 });
 
-it("return leaves alone an arriving draft whose pane is not in its window", async () => {
+it("return asks for a draft whose pane its window has not shown yet", async () => {
 	const log = vi.spyOn(console, "error").mockImplementation(() => {});
 	try {
-		const { popout } = await arrivingDraft();
+		const { api, popout } = await arrivingDraft();
 		log.mockClear();
-		const pane = context.destinationApi.getPanel(panelId);
-		if (pane) context.destinationApi.removePanel(pane);
+		// The save has not shown in the new window: its Space is still empty.
+		context.destinationApi.clear();
 		context.label = context.destinationLabel;
-		// Nothing is here to return, and the draft's move is not asked about.
-		expect(await returnPopoutPanels(popout)).toBe(false);
+		expect(await returnPopoutPanels(popout)).toBe(true);
 		expect(log).not.toHaveBeenCalled();
+		expect(api.getPanel(panelId)).toBeDefined();
+		expect(
+			context.source.getState().chatDrafts[identity.agentId][key].text,
+		).toBe("한글 초안\n ");
+	} finally {
+		log.mockRestore();
+	}
+});
+
+it("return is not held back by a draft whose pane never left the other window", async () => {
+	source();
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	try {
+		const popout = await popOutPanels("source", [panelId]);
+		expect(popout).toBe(context.destinationId);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		cleanups.push(
+			subscribeAgentSessionWindowCommands(executeAgentSessionWindowCommand),
+		);
+		// Another chat's draft was staged here, and its pane stayed where it was.
+		const moved = context.commands[0].transfer as unknown as Parameters<
+			State["applyChatDraftMove"]
+		>[0]["transfer"];
+		const transfer = {
+			...moved,
+			id: crypto.randomUUID(),
+			target: {
+				...moved.target,
+				identity: { ...moved.target.identity, agentId: "other-chat" },
+			},
+			source: { ...moved.source, paneId: "agent:other-chat" },
+		};
+		const packet = { transfer, drafts: {} };
+		context.source
+			.getState()
+			.applyChatDraftMove({ action: "begin", packet, expected: undefined });
+		context.destination
+			.getState()
+			.applyChatDraftMove({ action: "stage", packet });
+		context.label = context.destinationLabel;
+		expect(await returnPopoutPanels(popout as string)).toBe(true);
+		expect(log).not.toHaveBeenCalled();
+		expect(
+			context.source.getState().chatDrafts[identity.agentId][key].text,
+		).toBe("한글 초안\n ");
+		expect(
+			context.destination.getState().chatDraftMoves["other-chat"].role,
+		).toBe("destination");
+		// Its move is asked about once, answers "staged", and is left alone.
 		expect(context.commands.map((command) => command.step)).toEqual([
+			"stage",
+			"commit",
+			undefined,
+			"status",
 			"stage",
 			"commit",
 		]);

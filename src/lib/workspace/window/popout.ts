@@ -116,12 +116,7 @@ export async function returnPopoutPanels(popoutDesktopId: string): Promise<boole
   // A draft still arriving in this Space is confirmed first. Begun over it, the
   // move back is refused, and a window that closes then leaves its pane in a
   // Space no window shows (#3635).
-  try {
-    await confirmArrivingAgentChatDrafts(popoutDesktopId);
-  } catch (error) {
-    console.error(`[pane return:${popoutDesktopId}]`, error);
-    return false;
-  }
+  await confirmArrivingAgentChatDrafts(popoutDesktopId);
   const state = useStore.getState();
   const desktop = state.spaces.find((d) => d.id === popoutDesktopId);
   if (desktop?.kind !== "popout") return false;
