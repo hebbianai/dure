@@ -241,6 +241,8 @@ export const automations: Record<string, string> = {
 	"automations.agentPrompt.waits.signedOut": "待機中: エージェントがサインアウトしています",
 	"automations.agentPrompt.waits.stopped": "待機中: エージェントがエラーまたは上限で停止しています",
 	"automations.agentPrompt.waits.asleep": "待機中: エージェントがスリープ中です",
+	"automations.agentPrompt.waits.loginAtLimit": "待機中: エージェントのアカウントが使用上限に達しています",
+	"automations.agentPrompt.waits.couldNotStart": "待機中: エージェントを開始できませんでした",
 	"automations.agentPrompt.waits.starting": "待機中: エージェントが起動中です",
 	"automations.agentPrompt.waits.sessionEnded": "待機中: エージェントのターミナルセッションが終了しています",
 	"automations.agentPrompt.answersThere": "エージェントは自身の会話で応答します。",

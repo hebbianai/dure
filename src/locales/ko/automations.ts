@@ -240,6 +240,8 @@ export const automations: Record<string, string> = {
 	"automations.agentPrompt.waits.signedOut": "대기 중: 에이전트가 로그아웃되어 있습니다",
 	"automations.agentPrompt.waits.stopped": "대기 중: 에이전트가 오류나 한도에서 멈췄습니다",
 	"automations.agentPrompt.waits.asleep": "대기 중: 에이전트가 절전 중입니다",
+	"automations.agentPrompt.waits.loginAtLimit": "대기 중: 에이전트의 계정이 사용 한도에 도달했습니다",
+	"automations.agentPrompt.waits.couldNotStart": "대기 중: 에이전트를 시작하지 못했습니다",
 	"automations.agentPrompt.waits.starting": "대기 중: 에이전트가 시작하는 중입니다",
 	"automations.agentPrompt.waits.sessionEnded": "대기 중: 에이전트의 터미널 세션이 끝났습니다",
 	"automations.agentPrompt.answersThere": "에이전트는 자신의 대화에서 답합니다.",

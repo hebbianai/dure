@@ -250,6 +250,10 @@ export const automationsEnglishTranslations: Record<string, string> = {
 	"automations.agentPrompt.waits.stopped":
 		"Waiting: the agent is stopped at an error or a limit",
 	"automations.agentPrompt.waits.asleep": "Waiting: the agent is asleep",
+	"automations.agentPrompt.waits.loginAtLimit":
+		"Waiting: the agent's login is at its usage limit",
+	"automations.agentPrompt.waits.couldNotStart":
+		"Waiting: the agent couldn't be started",
 	"automations.agentPrompt.waits.starting": "Waiting: the agent is starting",
 	"automations.agentPrompt.waits.sessionEnded":
 		"Waiting: the agent's terminal session has ended",
