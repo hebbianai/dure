@@ -184,10 +184,15 @@ pub(super) fn takes_pictures() -> bool {
     !crate::quick_message::shortcut::this_session_holds_none()
 }
 
-/// The window that has the front, or 0, and the windows a person sees.
+/// The window that has the front, or 0, and the windows a person sees, as the
+/// box, `own`, is about to come over them. The box loses a shape that a picture
+/// left on it.
 #[cfg(not(test))]
 pub(super) fn front(own: isize) -> Result<(isize, Vec<Listed>), String> {
     let session = Session::open()?;
+    if let Err(error) = own::before_it_comes(&session, own as Window) {
+        eprintln!("[quick-message] the box may keep a shape of its own: {error}");
+    }
     let front = session.ask(session.root, session.atoms._NET_ACTIVE_WINDOW);
     let front = numbers(front).first().map_or(0, |id| *id as isize);
     Ok((front, listing::listed(&session, own)?))

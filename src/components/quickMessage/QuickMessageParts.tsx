@@ -22,6 +22,12 @@ const QUICK_MESSAGE_ROOM_SIDE = 28;
  * between the box and its list it would show as a grey band. The card and
  * the list take theirs from `shadow-menu`, which reads this token. */
 const QUICK_MESSAGE_NO_SHADOW = "[--glass-shadow-menu:0_0_transparent]";
+/** Nor does the box where WebKitGTK draws without the graphics card
+ * (`markMissingBackdropBlur`): it draws a see-through part again over what was
+ * there, so the shadow grew darker each time, to black. The box keeps its
+ * line. */
+const QUICK_MESSAGE_NO_SHADOW_REDRAWN =
+	"in-data-[backdrop-blur=none]:[--glass-shadow-menu:0_0_transparent]";
 
 /** The quick message box's page: the box at its whole height, which
  * `content` measures for the window, in a page that scrolls when the window
@@ -53,6 +59,7 @@ export function QuickMessageFrame({
 			data-slot="quick-message-frame"
 			className={cn(
 				"h-full overflow-y-auto overscroll-none",
+				QUICK_MESSAGE_NO_SHADOW_REDRAWN,
 				opaque && OPAQUE_SURFACE_CLASS,
 				opaque && QUICK_MESSAGE_NO_SHADOW,
 			)}
