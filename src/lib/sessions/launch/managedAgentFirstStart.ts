@@ -134,21 +134,21 @@ export async function startEndedRemoteAgent(
 	if (binding?.runtime !== "hmux_managed_v1" || binding.source !== "ssh") {
 		throw new Error("agent is not bound to a remote managed Hmux runtime");
 	}
-	const ended = await resolveRemoteHmuxStandaloneController(
+	await resolveRemoteHmuxStandaloneController(
 		sshHosts,
 		binding,
 	).then(
-		() => false,
+		() => {
+			throw new Error("managed_exited_conversation_recovery_required");
+		},
 		(cause: unknown) => {
 			if (
-				hmuxStructuredTerminalAttachError(cause)?.code === "hmux_session_exited"
+				hmuxStructuredTerminalAttachError(cause)?.code !== "hmux_session_exited"
 			) {
-				return true;
+				throw cause;
 			}
-			throw cause;
 		},
 	);
-	if (!ended) throw new Error("managed_exited_conversation_recovery_required");
 	// Work resumes an Agent that may have no pane here. A pane only shows it.
 	const pane = await resolvePaneById(panelId).catch(() => undefined);
 	const sessionId = `session_${crypto.randomUUID().replace(/-/g, "")}`;

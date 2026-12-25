@@ -317,15 +317,26 @@ describe("an SSH Agent whose session ended before a conversation", () => {
 	});
 
 	it.each([
-		["the Host says it still runs", () => Promise.resolve({})],
-		["the Host can't be reached", () => Promise.reject(new Error("ssh: timed out"))],
+		[
+			"the Host says it still runs",
+			() => Promise.resolve({}),
+			"managed_exited_conversation_recovery_required",
+		],
+		[
+			"the Host can't be reached",
+			() => Promise.reject(new Error("ssh: timed out")),
+			"ssh: timed out",
+		],
 		[
 			"the Host's listing leaves it out",
 			() => Promise.reject(new Error("remote_hmux_session_not_found")),
+			"remote_hmux_session_not_found",
 		],
-	])("keeps the session when %s", async (_name, answer) => {
+	])("keeps the session when %s", async (_name, answer, reason) => {
 		mocks.resolveRemoteSession.mockImplementation(answer);
-		await expect(startEndedRemoteAgent(ended.id, "agent:agent-1")).rejects.toThrow();
+		await expect(startEndedRemoteAgent(ended.id, "agent:agent-1")).rejects.toThrow(
+			reason,
+		);
 		expect(mocks.begin).not.toHaveBeenCalled();
 		expect(useStore.getState().agents).toEqual([ended]);
 	});

@@ -35,6 +35,7 @@ import type {
 	AboutComputerChoice,
 	AboutLaunchField,
 } from "@/lib/work/workSideAbout";
+import { sessionStartFailureReason } from "@/lib/terminal/terminalRecoveryFailure";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 import { type Agent, PROVIDERS } from "@/types";
 
@@ -206,7 +207,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 		} catch (error) {
 			setActionError(
 				error instanceof Error && error.message.trim()
-					? error.message
+					? sessionStartFailureReason(error.message)
 					: t("work.side.about.resumeFailed"),
 			);
 		} finally {

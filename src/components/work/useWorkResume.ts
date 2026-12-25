@@ -4,7 +4,11 @@ import { resumeEndedAgent } from "@/components/sessions/useEndedSessionRecovery"
 import { t } from "@/lib/i18n";
 import { checkConversationWriter } from "@/lib/sessions/recovery/conversationWriterCheck";
 import { inspectAgentWorktree } from "@/lib/sessions/managed/managedRestoreAll";
-import { terminalRecoveryFailure, terminalRecoveryFailureMessageId } from "@/lib/terminal/terminalRecoveryFailure";
+import {
+	sessionStartFailureReason,
+	terminalRecoveryFailure,
+	terminalRecoveryFailureMessageId,
+} from "@/lib/terminal/terminalRecoveryFailure";
 import { showErrorToast } from "@/lib/toast";
 import type { Agent } from "@/types";
 
@@ -34,7 +38,13 @@ export function useWorkResume(agent: Agent | undefined): { resume?: () => void; 
 				}
 				await resumeEndedAgent(agent);
 			} catch (cause) {
-				showErrorToast(t(terminalRecoveryFailureMessageId(terminalRecoveryFailure("resume", cause), false)));
+				const failure = terminalRecoveryFailure("resume", cause);
+				const remote = agent.runtimeBinding?.source === "ssh";
+				showErrorToast(
+					remote && !failure.busy && !failure.heldElsewhere
+						? `${t("terminal.recovery.startFailed")} ${sessionStartFailureReason(failure.detail)}`
+						: t(terminalRecoveryFailureMessageId(failure, false)),
+				);
 			} finally {
 				setResuming(false);
 			}

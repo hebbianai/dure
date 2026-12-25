@@ -1,4 +1,5 @@
 import {
+	CONVERSATION_WRITER_CONFLICT_CODE,
 	isConversationHeldElsewhere,
 	isManagedCreateStoreBusy,
 } from "@/lib/hmux/managed/managedCreateResolution";
@@ -29,14 +30,19 @@ export function terminalRecoveryFailure(
 	};
 }
 
-/** What the pane says a start failed for: a sentence for the refusals that say
- * how the session on the Host stands, else the cause itself. */
+/** What a person reads a start failed for: a sentence for the refusals about
+ * the session or its conversation, else the cause itself. */
 export function sessionStartFailureReason(detail: string): string {
+	// The pane keeps a start's cause as text, not as the error it was.
+	if (detail.startsWith(CONVERSATION_WRITER_CONFLICT_CODE)) {
+		return t("terminal.recovery.heldElsewhere");
+	}
 	switch (detail) {
-		case "remote_hmux_session_not_found":
-			return t("terminal.recovery.sessionNotListed");
+		// Not "still runs": a Host process that died, as in a reboot, leaves its
+		// session listed as ready.
 		case "managed_exited_conversation_recovery_required":
-			return t("terminal.recovery.sessionStillRuns");
+		case "remote_hmux_session_not_found":
+			return t("terminal.recovery.sessionEndUnconfirmed");
 		default:
 			return detail;
 	}

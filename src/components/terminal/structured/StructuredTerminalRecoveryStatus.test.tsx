@@ -583,8 +583,9 @@ it("offers Close without Resume when an ended session cannot be resumed (#2181)"
 });
 
 it.each([
-	["remote_hmux_session_not_found", "terminal.recovery.sessionNotListed"],
-	["managed_exited_conversation_recovery_required", "terminal.recovery.sessionStillRuns"],
+	["remote_hmux_session_not_found", "terminal.recovery.sessionEndUnconfirmed"],
+	["hmux_managed_conversation_writer_conflict: owner", "terminal.recovery.heldElsewhere"],
+	["managed_exited_conversation_recovery_required", "terminal.recovery.sessionEndUnconfirmed"],
 	["ssh: connection refused", undefined],
 ])("says why an SSH Agent's Resume failed: %s", async (cause, sentence) => {
 	const recovery = {
