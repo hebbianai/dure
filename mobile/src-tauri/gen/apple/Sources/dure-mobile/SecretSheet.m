@@ -1,0 +1,264 @@
+// One transient native sheet. Only its non-secret description comes from JSON.
+#import <UIKit/UIKit.h>
+
+extern void dure_secret_finished(uint64_t, const char *, int64_t, const uint8_t *, size_t);
+
+@interface DureSecureField : UITextField
+@end
+@implementation DureSecureField
+- (NSUndoManager *)undoManager { return nil; }
+- (BOOL)canPerformAction:(SEL)action withSender:(id)sender {
+    return action == @selector(paste:) && [super canPerformAction:action withSender:sender];
+}
+@end
+
+@interface DureSecretSheet : UIViewController <UITextFieldDelegate>
+@property(nonatomic) uint64_t request;
+@property(nonatomic, copy) NSDictionary *sheet;
+@property(nonatomic, strong) UIStackView *stack;
+@property(nonatomic, strong) UITextField *value;
+@property(nonatomic, strong) UITextField *label;
+@property(nonatomic, strong) UISegmentedControl *life;
+@property(nonatomic, strong) UIDatePicker *date;
+@property(nonatomic, strong) UILabel *repeated;
+@property(nonatomic, strong) UILabel *problem;
+@property(nonatomic, strong) UIButton *give;
+@property(nonatomic, strong) UIView *cover;
+@end
+
+@implementation DureSecretSheet
+- (UILabel *)line:(NSString *)text {
+    UILabel *line = [UILabel new];
+    line.text = text;
+    line.numberOfLines = 0;
+    line.lineBreakMode = NSLineBreakByCharWrapping;
+    line.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+    line.adjustsFontForContentSizeCategory = YES;
+    line.textColor = UIColor.secondaryLabelColor;
+    [self.stack addArrangedSubview:line];
+    return line;
+}
+
+- (UITextField *)field:(NSString *)hint secure:(BOOL)secure {
+    UITextField *field = secure ? [DureSecureField new] : [UITextField new];
+    field.secureTextEntry = secure;
+    // A single-use input never asks the system to save a login.
+    field.textContentType = UITextContentTypeOneTimeCode;
+    field.autocorrectionType = UITextAutocorrectionTypeNo;
+    field.spellCheckingType = UITextSpellCheckingTypeNo;
+    field.smartQuotesType = UITextSmartQuotesTypeNo;
+    field.smartDashesType = UITextSmartDashesTypeNo;
+    field.smartInsertDeleteType = UITextSmartInsertDeleteTypeNo;
+    field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    field.delegate = self;
+    field.placeholder = hint;
+    field.accessibilityLabel = hint;
+    field.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    field.adjustsFontForContentSizeCategory = YES;
+    field.borderStyle = UITextBorderStyleRoundedRect;
+    [field.heightAnchor constraintGreaterThanOrEqualToConstant:46].active = YES;
+    [self.stack addArrangedSubview:field];
+    return field;
+}
+
+- (UIButton *)button:(NSString *)title action:(SEL)action {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    [button setTitle:title forState:UIControlStateNormal];
+    button.tintColor = UIColor.labelColor;
+    button.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+    button.titleLabel.adjustsFontForContentSizeCategory = YES;
+    button.titleLabel.numberOfLines = 0;
+    [button.heightAnchor constraintGreaterThanOrEqualToConstant:46].active = YES;
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    [self.stack addArrangedSubview:button];
+    return button;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor colorWithWhite:0.09 alpha:1];
+    UIScrollView *scroll = [UIScrollView new];
+    scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    scroll.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive;
+    [self.view addSubview:scroll];
+    self.stack = [UIStackView new];
+    self.stack.axis = UILayoutConstraintAxisVertical;
+    self.stack.spacing = 12;
+    self.stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [scroll addSubview:self.stack];
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    UILayoutGuide *content = scroll.contentLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [scroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
+        [scroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
+        [scroll.topAnchor constraintEqualToAnchor:safe.topAnchor],
+        [scroll.bottomAnchor constraintEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor],
+        [self.stack.topAnchor constraintEqualToAnchor:content.topAnchor constant:24],
+        [self.stack.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-16],
+        [self.stack.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:20],
+        [self.stack.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-20],
+        [self.stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-40]
+    ]];
+    NSDictionary *words = self.sheet[@"words"], *preview = self.sheet[@"preview"], *card = preview[@"card"];
+    UILabel *title = [self line:card[@"label"] ?: words[@"title"]];
+    title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleTitle2];
+    title.textColor = UIColor.labelColor;
+    [self line:[NSString stringWithFormat:@"%@ · %@", self.sheet[@"agent"], self.sheet[@"computer"]]];
+    NSNotificationCenter *notifications = NSNotificationCenter.defaultCenter;
+    for (NSString *event in @[UIApplicationWillResignActiveNotification, UISceneWillDeactivateNotification]) {
+        [notifications addObserver:self selector:@selector(leave:) name:event object:nil];
+    }
+    [notifications addObserver:self selector:@selector(returned:) name:UISceneDidActivateNotification object:nil];
+    [notifications addObserver:self selector:@selector(returned:) name:UIApplicationDidBecomeActiveNotification object:nil];
+    if (!card) {
+        NSDictionary *reasons = @{@"permission_required":@"permission", @"no_room":@"full", @"settled_card":@"settled"};
+        [self line:words[reasons[preview[@"reason"]] ?: @"unavailable"]];
+        [self button:words[@"close"] action:@selector(cancel)];
+        return;
+    }
+    if (card[@"command"]) {
+        UILabel *command = [self line:card[@"command"]];
+        command.font = [[UIFontMetrics defaultMetrics] scaledFontForFont:
+            [UIFont monospacedSystemFontOfSize:14 weight:UIFontWeightRegular]];
+        command.textColor = UIColor.labelColor;
+        [self line:[words[@"folder"] stringByReplacingOccurrencesOfString:@"{folder}" withString:card[@"folder"]]];
+        [self line:[words[@"command"] stringByReplacingOccurrencesOfString:@"{name}" withString:card[@"name"]]];
+    } else {
+        self.label = [self field:words[@"label"] secure:NO];
+        [self line:words[@"visible"]];
+        [self line:words[@"any"]];
+    }
+    if ([preview[@"until"] boolValue]) {
+        self.life = [[UISegmentedControl alloc] initWithItems:@[words[@"once"], words[@"until"]]];
+        self.life.selectedSegmentIndex = 0;
+        [self.life addTarget:self action:@selector(lifetime) forControlEvents:UIControlEventValueChanged];
+        [self.stack addArrangedSubview:self.life];
+        self.date = [UIDatePicker new];
+        self.date.datePickerMode = UIDatePickerModeDateAndTime;
+        self.date.preferredDatePickerStyle = UIDatePickerStyleCompact;
+        self.date.date = [NSDate dateWithTimeIntervalSince1970:[preview[@"nowMs"] doubleValue] / 1000 + 3600];
+        [self.stack addArrangedSubview:self.date];
+        if (self.label) self.repeated = [self line:words[@"repeated"]];
+    }
+    self.problem = [self line:@""];
+    self.problem.hidden = YES;
+    self.value = [self field:words[@"placeholder"] secure:YES];
+    self.give = [self button:words[@"giveOnce"] action:@selector(submit)];
+    self.give.backgroundColor = [UIColor colorWithWhite:0.9 alpha:1];
+    self.give.layer.cornerRadius = 10;
+    [self.give setTitleColor:self.view.backgroundColor forState:UIControlStateNormal];
+    [self button:words[@"cancel"] action:@selector(cancel)];
+    [self lifetime];
+    [notifications addObserver:self selector:@selector(captureChanged:) name:UIScreenCapturedDidChangeNotification object:nil];
+    [self captureChanged:nil];
+}
+
+- (void)lifetime {
+    BOOL timed = self.life.selectedSegmentIndex == 1;
+    self.date.hidden = !timed;
+    self.repeated.hidden = !timed;
+    NSString *action = timed && self.label ? @"give" : @"giveOnce";
+    [self.give setTitle:self.sheet[@"words"][action] forState:UIControlStateNormal];
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    [self captureChanged:nil];
+}
+
+- (void)clear {
+    self.value.text = @"";
+}
+
+- (void)captureChanged:(NSNotification *)note {
+    if (!self.value) return;
+    UIScreen *screen = self.view.window.windowScene.screen;
+    BOOL captured = !screen || screen.isCaptured || screen.mirroredScreen != nil;
+    if (captured) {
+        [self clear];
+        [self.value resignFirstResponder];
+        self.problem.text = self.sheet[@"words"][@"recording"];
+    }
+    self.problem.hidden = !captured;
+    self.value.hidden = captured;
+    self.give.hidden = captured;
+}
+
+- (void)leave:(NSNotification *)note {
+    if (self.cover) return;
+    [self clear];
+    [self.view endEditing:YES];
+    self.cover = [[UIView alloc] initWithFrame:self.view.bounds];
+    self.cover.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.cover.backgroundColor = self.view.backgroundColor;
+    [self.view addSubview:self.cover];
+}
+
+- (void)returned:(NSNotification *)note {
+    if (self.cover) [self cancel];
+}
+
+- (void)cancel {
+    if (!self.request) return;
+    dure_secret_finished(self.request, NULL, 0, NULL, 0);
+    [self close];
+}
+
+- (void)close {
+    self.request = 0;
+    [self clear];
+    [self dismissViewControllerAnimated:NO completion:nil];
+}
+
+- (void)dealloc {
+    if (_request) dure_secret_finished(_request, NULL, 0, NULL, 0);
+}
+
+- (BOOL)textField:(UITextField *)field shouldChangeCharactersInRange:(NSRange)range replacementString:(NSString *)text {
+    if (field == self.value && [text rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound) {
+        [self clear];
+        self.problem.text = self.sheet[@"words"][@"invalid"];
+        self.problem.hidden = NO;
+        return NO;
+    }
+    return YES;
+}
+
+- (void)submit {
+    [self captureChanged:nil];
+    if (self.cover || self.value.hidden || !self.request) return;
+    uint8_t bytes[4096];
+    CFStringRef text = (__bridge CFStringRef)(self.value.text ?: @"");
+    CFIndex count = CFStringGetLength(text), length = 0;
+    CFIndex converted = CFStringGetBytes(text, CFRangeMake(0, count), kCFStringEncodingUTF8,
+        0, false, bytes, sizeof(bytes), &length);
+    [self clear];
+    if (converted != count || length < 4 || (self.label && self.label.text.length == 0)) {
+        memset_s(bytes, sizeof(bytes), 0, sizeof(bytes));
+        self.problem.text = self.sheet[@"words"][@"invalid"];
+        self.problem.hidden = NO;
+        return;
+    }
+    int64_t until = self.life.selectedSegmentIndex == 1 ? llround(self.date.date.timeIntervalSince1970 * 1000) : 0;
+    dure_secret_finished(self.request, self.label.text.UTF8String, until, bytes, length);
+    memset_s(bytes, sizeof(bytes), 0, sizeof(bytes));
+    [self close];
+}
+@end
+
+void dure_present_secret(UIViewController *over, uint64_t request, const uint8_t *json, size_t length) {
+    NSDictionary *sheet = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:json length:length]
+        options:0 error:nil];
+    if (!sheet || over.presentedViewController || !over.view.window ||
+        over.view.window.windowScene.activationState != UISceneActivationStateForegroundActive) {
+        dure_secret_finished(request, NULL, 0, NULL, 0);
+        return;
+    }
+    DureSecretSheet *controller = [DureSecretSheet new];
+    controller.sheet = sheet;
+    controller.request = request;
+    controller.modalPresentationStyle = UIModalPresentationPageSheet;
+    controller.modalInPresentation = YES;
+    controller.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    [over presentViewController:controller animated:YES completion:nil];
+}

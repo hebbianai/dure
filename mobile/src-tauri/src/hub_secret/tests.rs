@@ -1,0 +1,106 @@
+use super::*;
+use crate::hub_conversation::tests::{ack, Duplex, End};
+use dure_hub_protocol::secret::Request;
+use zeroize::Zeroize;
+
+fn submission() -> Submission {
+    Submission {
+        submission_id: "one".into(),
+        conversation: "direct".into(),
+        agent_id: "local".into(),
+        action: Action::Answer { seq: 7 },
+        lifetime: Lifetime::Once,
+    }
+}
+
+fn marker() -> Zeroizing<Vec<u8>> {
+    let mut bytes = Zeroizing::new(vec![0; 42]);
+    SystemRandom::new().fill(&mut bytes).unwrap();
+    for b in bytes.iter_mut() {
+        *b = b'A' + *b % 26;
+    }
+    bytes
+}
+
+#[test]
+fn a_hub_without_ready_never_receives_a_body() {
+    let mut stream = Duplex::new(ack(), End::Closed);
+    let packet = Outgoing::new(&Header::Give(submission()), &marker()).unwrap();
+    assert!(matches!(
+        on_stream(&mut stream, "", &packet),
+        Ok(Reply::Refused {
+            reason: Refusal::Unsupported
+        })
+    ));
+    let mut sent = stream.written.as_slice();
+    assert!(matches!(
+        dure_hub_protocol::hello::read_hello(&mut sent)
+            .unwrap()
+            .request,
+        HubRequest::SecretV1
+    ));
+    assert!(sent.is_empty());
+}
+
+#[test]
+fn one_transport_retry_keeps_the_same_id_target_and_bytes() {
+    let mut attempts = 0;
+    let generated = marker();
+    let result = submit(submission(), generated.clone(), |packet| {
+        attempts += 1;
+        let mut response = ack();
+        secret::write_reply(&mut response, &Reply::Ready).unwrap();
+        if attempts == 2 {
+            secret::write_reply(
+                &mut response,
+                &Reply::Accepted {
+                    submission_id: "one".into(),
+                    conversation: "direct".into(),
+                    seq: 7,
+                },
+            )
+            .unwrap();
+        }
+        let mut stream = Duplex::new(response, End::Dropped);
+        let outcome = on_stream(&mut stream, "", packet);
+        let mut sent = stream.written.as_slice();
+        dure_hub_protocol::hello::read_hello(&mut sent).unwrap();
+        let Request::Give(give, value) = secret::read_request(&mut sent).unwrap() else {
+            panic!()
+        };
+        assert!(give == submission() && value.text().as_bytes() == generated.as_slice());
+        assert!(sent.is_empty());
+        stream.written.zeroize();
+        outcome
+    });
+    assert!(result == Outcome::Accepted);
+    assert_eq!(attempts, 2);
+}
+
+#[test]
+fn no_retry_of_a_refusal_and_no_false_certainty_after_a_lost_receipt() {
+    let mut attempts = 0;
+    let result = submit(submission(), marker(), |_| {
+        attempts += 1;
+        Ok(Reply::Refused {
+            reason: Refusal::NoRoom,
+        })
+    });
+    assert_eq!(attempts, 1);
+    assert!(result == refused(Refusal::NoRoom));
+    for retry in [
+        Err(Lost),
+        Ok(Reply::Refused {
+            reason: Refusal::PermissionRequired,
+        }),
+        Ok(Reply::Accepted {
+            submission_id: "other".into(),
+            conversation: "direct".into(),
+            seq: 7,
+        }),
+    ] {
+        let mut replies = [Err(Lost), retry].into_iter();
+        assert!(submit(submission(), marker(), |_| replies.next().unwrap()) == Outcome::Unknown);
+        assert!(replies.next().is_none());
+    }
+}

@@ -24,3 +24,9 @@
 -keep class androidx.core.content.FileProvider {
     public static android.net.Uri getUriForFile(android.content.Context, java.lang.String, java.io.File);
 }
+
+# Invoked directly over JNI. No value crosses the WebView bridge.
+-keep class dev.hebbian.ide.mobile.MainActivity {
+    public void showSecret(long, java.lang.String);
+    private native void secretFinished(long, java.lang.String, long, byte[]);
+}
