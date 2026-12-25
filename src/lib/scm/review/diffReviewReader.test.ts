@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withoutLocalGitOverrides } from "../../../../scripts/lib/git-environment.mjs";
 import { setLang } from "@/lib/i18n";
 import type { ReviewTargetRecordV1 } from "@/lib/ipc";
+import { allowProcessTestTime } from "@/test/processTests";
 import {
 	diffReviewFailureView,
 	probeDiffReviewSource,
@@ -39,6 +40,9 @@ vi.mock("@/store", () => ({
 vi.mock("@/lib/scm/review/diffReviewRetention", () => ({
 	syncCurrentDiffReviewTargets: mocks.sync,
 }));
+
+// Each review is read from a real git repository.
+allowProcessTestTime();
 
 const environment = withoutLocalGitOverrides();
 const roots: string[] = [];

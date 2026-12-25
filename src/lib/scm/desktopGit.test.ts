@@ -1,17 +1,28 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import {
+	cpSync,
 	mkdirSync,
 	mkdtempSync,
+	readFileSync,
 	realpathSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+	afterAll,
+	afterEach,
+	beforeAll,
+	describe,
+	expect,
+	it,
+	vi,
+} from "vitest";
 import { withoutLocalGitOverrides } from "../../../scripts/lib/git-environment.mjs";
 import { t } from "@/lib/i18n";
 import type { ExecResult } from "@/lib/ipc";
+import { allowProcessTestTime } from "@/test/processTests";
 import type { Project } from "@/types";
 import {
 	actionError,
@@ -38,6 +49,9 @@ vi.mock("@/lib/ipc", () => ({
 vi.mock("@/store", () => ({
 	useStore: { getState: () => ({ sshHosts: [{ id: "host-a", name: "Build box" }] }) },
 }));
+
+// The repository tests run real git.
+allowProcessTestTime();
 
 // The app runs git with no terminal, no editor and none of the user's config.
 const environment: NodeJS.ProcessEnv = {
@@ -91,11 +105,13 @@ function scratch(): string {
 	return realpathSync(root);
 }
 
-/** A repository with one commit of `a.txt`, published to a bare `origin`. */
-function repository(): { root: string; origin: string } {
-	const base = scratch();
-	const origin = join(base, "origin.git");
-	const root = join(base, "work");
+// What `repository` hands out, built once: building it takes ten git commands,
+// and every repository test below starts from one.
+let template = "";
+beforeAll(() => {
+	template = realpathSync(mkdtempSync(join(tmpdir(), "dure-desktop-git-")));
+	const origin = join(template, "origin.git");
+	const root = join(template, "work");
 	execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin], {
 		env: environment,
 	});
@@ -106,7 +122,22 @@ function repository(): { root: string; origin: string } {
 	git(root, "commit", "-qm", "base");
 	git(root, "remote", "add", "origin", origin);
 	git(root, "push", "-q", "-u", "origin", "main");
-	return { root, origin };
+});
+afterAll(() => {
+	if (template) rmSync(template, { recursive: true, force: true });
+});
+
+/** A repository with one commit of `a.txt`, published to a bare `origin`. */
+function repository(): { root: string; origin: string } {
+	const base = scratch();
+	cpSync(template, base, { recursive: true });
+	// The copy's remote and hooks path still name the folder it was copied from.
+	const config = join(base, "work", ".git", "config");
+	writeFileSync(
+		config,
+		readFileSync(config, "utf8").split(template).join(base),
+	);
+	return { root: join(base, "work"), origin: join(base, "origin.git") };
 }
 
 /** Another clone of `origin` that publishes one commit. */
