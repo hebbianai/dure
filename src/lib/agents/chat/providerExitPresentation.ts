@@ -2,9 +2,12 @@ import {
 	type ActionErrorPresentation,
 	presentBackendRefusal,
 } from "@/lib/agents/chat/actionErrorPresentation";
+import {
+	type ChatProviderExit,
+	waitingRestart,
+} from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type { AgentChatProviderResume } from "@/lib/agents/chat/agentChatSessionView";
 import { sessionExitDetail } from "@/lib/agents/chat/lifecycleRowPresentation";
-import type { ObservedProviderExit } from "@/lib/agents/chat/observedRuntimeFacts";
 import { t } from "@/lib/i18n";
 
 /** How the composer presents an exited provider and its Resume. */
@@ -13,8 +16,12 @@ export interface ProviderExitNotice {
 	 * detail. */
 	readonly ended: ActionErrorPresentation;
 	/** What became of the last Resume, when it did not bring the session
-	 * back. */
+	 * back. Before a Resume answers a wait on the session's own login, that
+	 * login, as a Resume refused for it reads (#3475). */
 	readonly outcome?: ActionErrorPresentation;
+	/** Why it ended, when the queued prompt waits on a Resume and no Resume
+	 * has answered that yet (#3475). */
+	readonly cause?: ActionErrorPresentation;
 	readonly action: string;
 	/** A Resume is running; the action waits for it. */
 	readonly pending: boolean;
@@ -45,13 +52,18 @@ const RESUME_PRESENTATION = {
 >;
 
 export function presentProviderExit(
-	exit: ObservedProviderExit,
+	exit: ChatProviderExit,
 	resume: AgentChatProviderResume | undefined,
 	nowMs: number = Date.now(),
 ): ProviderExitNotice {
 	// A Resume answers only the exit it was asked for.
 	const answered = resume?.exitItemId === exit.itemId ? resume : undefined;
 	const presentation = RESUME_PRESENTATION[answered?.state ?? "idle"];
+	// What the queued prompt waits on says why it ended until a Resume's
+	// answer, which carries the backend's own words, says more. Its code is
+	// never shown.
+	const waiting =
+		"outcome" in presentation ? undefined : waitingRestart(exit.wait);
 	// A refusal that names the failed check of the account's folder says
 	// what to do in full, so its code isn't shown under it (#2662).
 	const refusal =
@@ -76,6 +88,14 @@ export function presentProviderExit(
 				message: t(presentation.outcome, { reason: refusal?.message ?? "" }),
 				...(refusal?.detail && { detail: refusal.detail }),
 			},
+		}),
+		...(waiting?.kind === "login" && {
+			outcome: {
+				message: t("agents.chat.resumeFailed", { reason: waiting.message }),
+			},
+		}),
+		...(waiting?.kind === "resume" && {
+			cause: { message: t("agents.chat.runtimeRepair.startCause") },
 		}),
 	};
 }

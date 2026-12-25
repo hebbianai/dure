@@ -63,6 +63,39 @@ describe("chatCardMessage", () => {
 		).toEqual({ text: t("agents.chat.resumeNotRestarted"), action: resume });
 	});
 
+	it("reads a queued prompt that waits on a Resume or its own login as an ended session (#3475)", () => {
+		const resumeWait = {
+			...ready,
+			runtimeWait: { kind: "resume", attentionId: "wait:resume:message-1" },
+		};
+		expect(chatCardMessage(resumeWait)).toEqual({
+			text: t("sessions.recovery.ended"),
+			action: resume,
+		});
+		const loginWait = {
+			...ready,
+			runtimeWait: {
+				kind: "login",
+				code: "codex_app_server_credential_unavailable",
+				attentionId: "wait:codex_app_server_credential_unavailable:message-1",
+			},
+		};
+		// As a Resume refused for that login reads.
+		expect(chatCardMessage(loginWait)).toEqual({
+			text: t("agents.chat.resumeFailed", {
+				reason: t("agents.runtime.keptLogin.signedOut"),
+			}),
+			action: resume,
+		});
+		// A person's wait says nothing more than its error does.
+		expect(
+			chatCardMessage({
+				...ready,
+				runtimeWait: { kind: "person", attentionId: "wait:person:message-1" },
+			}),
+		).toBeUndefined();
+	});
+
 	it("says the session is being reopened for as long as a Resume runs", () => {
 		const reopening = { text: t("terminal.recovery.resuming") };
 		const resuming = session(exitedRows, {

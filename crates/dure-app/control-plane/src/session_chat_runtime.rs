@@ -117,7 +117,8 @@ async fn chat_runtime(
     activity
         .add_background_work(&state.structured_runtimes, &binding, deadline)
         .await;
-    // An error that is the runtime's own login is no failed turn's.
+    // An error that is the runtime's own login, or a park for a Resume, is
+    // no failed turn's. Only a login's code goes on the wire.
     let failed = if activity.attention == ConversationAttention::Error.as_str()
         && activity.reason_code.is_none()
     {

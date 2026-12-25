@@ -12,6 +12,8 @@ import {
 } from "@/lib/agents/agentAttentionStore";
 import { isDispatchedAgent } from "@/lib/agents/agentDispatchOrigin";
 import { agentRecoveryBackendProfileId } from "@/lib/agents/agentRecoveryWaitRuntime";
+import { waitingRestart } from "@/lib/agents/chat/agentChatRuntimeRecovery";
+import { structuredAgentWait } from "@/lib/agents/structuredAgentRuntime";
 import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
@@ -19,6 +21,7 @@ import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
 import { agentOnHost } from "@/lib/hub/agentOnHost";
 import { agentSeatKey } from "@/lib/hub/sidebarLayout";
 import { t } from "@/lib/i18n";
+import type { DureAgentActivityWaitV1 } from "@/lib/ipc/dureAgentActivity";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import {
   type NotificationDispatchReceipt,
@@ -181,9 +184,26 @@ const EPISODE_NOTIFICATION_BODY: Readonly<Record<Exclude<AttentionEpisodeKind, "
   input: "agents.chat.questionRequired",
 };
 
+/** What a Chat's error alert says when its queued prompt waits on its own
+ *  login or a Resume (#3475): the login as its composer words it, or that
+ *  the session ended, as its status card says. */
+function waitNotificationBody(
+  wait: DureAgentActivityWaitV1 | undefined,
+): string | undefined {
+  const waiting = waitingRestart(wait);
+  if (waiting?.kind === "login") return waiting.message;
+  return waiting && t("sessions.recovery.ended");
+}
+
 export function episodeNotificationBody(
   kind: Exclude<AttentionEpisodeKind, "done">,
+  /** What a Chat's queued prompt waits on, as its backend reads it. */
+  wait?: DureAgentActivityWaitV1,
 ): string {
+  if (kind === "failure") {
+    const reason = waitNotificationBody(wait);
+    if (reason) return reason;
+  }
   return t(EPISODE_NOTIFICATION_BODY[kind]);
 }
 
@@ -362,13 +382,17 @@ async function announceEpisode(
   kind: Exclude<AttentionEpisodeKind, "done">,
   eventId?: string,
 ): Promise<void> {
+  const { agents, projects, structuredAgentRuntimeTiers } = useStore.getState();
+  const agent = agents.find((item) => item.id === agentId);
+  // Read as the episode is announced: by the time the limit lookup
+  // answers, the tier may hold a later reading.
+  const wait = agent && structuredAgentWait(agent, structuredAgentRuntimeTiers);
+  const body = episodeNotificationBody(kind, wait);
   if (kind === "failure" && eventId) {
-    const { agents, projects } = useStore.getState();
-    const agent = agents.find((item) => item.id === agentId);
     const profile = agent && agentRecoveryBackendProfileId(agent, projects);
     if (profile && await createAccountRecoveryClient(profile).ownsLimit(agentId, eventId).catch(() => false)) return;
   }
-  await notifyAgentEvent(agentId, kind, episodeNotificationBody(kind), { eventId });
+  await notifyAgentEvent(agentId, kind, body, { eventId });
 }
 
 /** 에피소드 → 알림 구독 설치. The window that shows the app's alerts runs it

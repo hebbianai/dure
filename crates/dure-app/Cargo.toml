@@ -63,9 +63,10 @@ lto = "off"
 
 # `cargo test` leaves the control plane itself unoptimized: optimized, its own
 # test binary takes about 9 GB of memory and four times as long to compile, as it
-# does with `cargo build --tests`. So the backend that `cargo test` builds and
-# starts is larger than the one of `cargo build`, and it is the one the size test
-# measures.
+# does with `cargo build --tests`. That is for its library tests (`--lib`), which
+# start no backend. The gate runs the tests that start or measure one with
+# `--profile dev` (`pnpm app:test`), so theirs, the size test's too, is optimized
+# as `cargo build` does.
 [profile.test.package.dure-control-plane]
 opt-level = 0
 

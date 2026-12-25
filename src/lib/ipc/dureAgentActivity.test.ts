@@ -64,6 +64,62 @@ describe("parseDureAgentActivityV1", () => {
 			expect(parseDureAgentActivityV1(invalid)).toBeUndefined();
 		}
 	});
+
+	it("reads what a prompt waiting on a person waits on (#3475)", () => {
+		const login = {
+			kind: "login",
+			code: "managed_provider_credential_unavailable",
+			check: "credential_overlay_unwritable",
+		};
+		expect(parseDureAgentActivityV1(wire({ wait: login }))).toEqual(
+			wire({ wait: login }),
+		);
+		// A kind this app doesn't know yet is still a wait; its readers
+		// decide what it says.
+		expect(
+			parseDureAgentActivityV1(wire({ wait: { kind: "future_kind" } })),
+		).toEqual(wire({ wait: { kind: "future_kind" } }));
+	});
+
+	it("drops a wait it can't read and keeps the record", () => {
+		const record = wire();
+		for (const wait of [
+			null,
+			"login",
+			["login"],
+			{},
+			{ kind: "Login" },
+			{ kind: "log-in" },
+			{ kind: "" },
+			{ kind: "a".repeat(129) },
+			{ kind: 7 },
+			{ code: "managed_provider_credential_stale" },
+		]) {
+			expect(
+				parseDureAgentActivityV1(wire({ wait })),
+				JSON.stringify(wait),
+			).toEqual(record);
+		}
+		// A code or check that isn't a plain token is left out, and so is
+		// anything else inside the wait; the kind stays.
+		expect(
+			parseDureAgentActivityV1(
+				wire({
+					wait: {
+						kind: "login",
+						code: "Managed Provider",
+						check: 7,
+						detail: "/Users/someone/.codex",
+					},
+				}),
+			),
+		).toEqual(wire({ wait: { kind: "login" } }));
+		expect(
+			parseDureAgentActivityV1(
+				wire({ wait: { kind: "resume", code: "a".repeat(129) } }),
+			),
+		).toEqual(wire({ wait: { kind: "resume" } }));
+	});
 });
 
 describe("subscribeDureAgentActivity", () => {
@@ -123,6 +179,31 @@ describe("subscribeDureAgentActivity", () => {
 		});
 		channel.onmessage(event({ agents: [] }));
 		expect(events).toHaveLength(6);
+	});
+
+	it("keeps a snapshot and its changes whose wait it can't read (#3475)", async () => {
+		const channel = { onmessage: (_message: unknown) => {} };
+		const invokeCommand = vi.fn(async (command: string) =>
+			command === "dure_backend_subscribe"
+				? envelope([wire({ attention: "error", wait: { kind: 7 } })])
+				: true,
+		);
+		const events: DureAgentActivityEventV1[] = [];
+		await subscribeDureAgentActivity("local", (next) => events.push(next), {
+			invokeCommand,
+			channelFactory: () => channel,
+			subscriptionId: () => "agent-activity-1",
+		});
+		channel.onmessage(
+			event({
+				changes: [wire({ attention: "error", wait: "resume" })],
+				removed: [],
+			}),
+		);
+		expect(events).toEqual([
+			{ kind: "snapshot", agents: [wire({ attention: "error" })] },
+			{ kind: "changes", changes: [wire({ attention: "error" })], removed: [] },
+		]);
 	});
 
 	it("answers null for a backend that predates the tier", async () => {

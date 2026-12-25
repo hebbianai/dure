@@ -89,6 +89,9 @@ fn runtime_lifecycle_is_fully_advertised() {
         // The login an Agent still runs on, chosen while a switch to another
         // waits, keeps it and ends that switch (#3836).
         "agent_runtime.transition.keep_current_login.v1",
+        // The activity feed's records say what a prompt waiting on a person
+        // waits on, for a subscriber that asks (#3475).
+        "agent_conversation.activity.wait.v1",
         // `dure runs resume` relaunches a Chat Agent whose provider ended.
         "agent_conversation.recover",
         "agent_conversation.recover.provider_exit.v1",

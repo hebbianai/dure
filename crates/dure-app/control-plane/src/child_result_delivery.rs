@@ -87,7 +87,7 @@ use crate::child_result_notices::{NoticeOutcome, NoticeUpdate};
 use crate::hmux_session_inspection::{AgentRuntimeAttention, HmuxSessionInspection};
 use crate::limit_stop::{LimitRecovery, LimitStop, limit_stop};
 use crate::run_links::{ChildRuntime, LinkedParent, child_runtime, terminal_exited};
-use crate::runtime_login_failures::LoginWait;
+use crate::runtime_login_failures::{PersonWait, WaitsFor};
 use crate::structured_provider_runtime::{BACKGROUND_WORK_READ, ProviderWork};
 use crate::{BackendDispatchError, ServiceState, now_ms};
 
@@ -692,11 +692,12 @@ struct ObservedOutcome {
     marker: String,
     /// Where a finished turn's answer is kept.
     result: Option<AnswerSource>,
-    /// The own login a chat child's queued input waits on, as its runtime
-    /// could not be reattached on it (#2662): the runtime's code for it, and
-    /// the check of its account's folder that failed, if one did. The error
-    /// is that login. No turn failed, so no limit stopped it.
-    login: Option<LoginWait>,
+    /// The person a chat child's queued input waits on (#2662): to sign its
+    /// own login in again, as its runtime could not be reattached on it,
+    /// with the runtime's code for it and the check of its account's folder
+    /// that failed, if one did; or to resume it, as recovery stopped trying
+    /// it. The error is that wait. No turn failed, so no limit stopped it.
+    wait: Option<PersonWait>,
 }
 
 /// What a child reports now.
@@ -770,7 +771,7 @@ async fn deliver_outcome(
         && host.and_then(HmuxSessionInspection::host_input_reason)
             == Some(AgentInputReason::FirstRunPrompt);
     let limit = match observed.outcome {
-        ChildOutcomeV1::Error if observed.login.is_some() => None,
+        ChildOutcomeV1::Error if observed.wait.is_some() => None,
         ChildOutcomeV1::Error => {
             // Recovery may continue a chat child while the next try waits for
             // its runtime, so an error not yet told is read again each time.
@@ -795,9 +796,9 @@ async fn deliver_outcome(
         LinkedParent::Client(parent) => {
             // The computer names the outcome in its own words, and quotes
             // what this backend knows of the limit, the login or the question.
-            let said = match (&limit, &observed.login) {
+            let said = match (&limit, &observed.wait) {
                 (Some(stop), _) => Some(stop.summary()),
-                (None, Some(wait)) => Some(login_wait_summary(&wait.reason_code, wait.check)),
+                (None, Some(wait)) => Some(person_wait_summary(&child.agent_id, wait)),
                 (None, None) if at_first_run_prompt => Some(format!("It {AT_FIRST_RUN_PROMPT}.")),
                 (None, None) => answer.await,
             };
@@ -842,7 +843,10 @@ async fn deliver_outcome(
         }
     };
     let final_response = answer.await;
-    let (title, markdown) = match &observed.login {
+    let (title, markdown) = match &observed.wait {
+        Some(wait) if wait.waits_for != WaitsFor::Login => {
+            resume_wait_message(&child.name, &child.agent_id, operation_id, wait)
+        }
         Some(wait) => login_wait_message(
             &child.name,
             &child.agent_id,
@@ -1032,7 +1036,7 @@ async fn observe_child(
                 interface,
                 marker: stopped_marker(&operation_id),
                 result: None,
-                login: None,
+                wait: None,
             }));
         }
         // Nothing to report: one that never ran here is nobody's to hear
@@ -1052,7 +1056,7 @@ async fn observe_child(
             interface: AgentInterface::Terminal,
             marker: format!("exited:{}", authority.terminal_epoch),
             result,
-            login: None,
+            wait: None,
         }));
     }
     let inspection = match held.filter(|held| held.authority == authority) {
@@ -1100,7 +1104,7 @@ async fn observe_child(
         interface: AgentInterface::Terminal,
         marker,
         result,
-        login: None,
+        wait: None,
     }))
 }
 
@@ -1164,9 +1168,10 @@ async fn read_chat(
     else {
         return Ok(None);
     };
-    // Input behind a login the child's runtime could not be reattached on
-    // waits on that error: the child needs attention, and nothing about it
-    // is settled, as its input stays queued (#2662).
+    // Input behind a login the child's runtime could not be reattached on,
+    // or behind a runtime only a person can start again, waits on that
+    // error: the child needs attention, and nothing about it is settled, as
+    // its input stays queued (#2662).
     let mut reading = ConversationOutcome::read(&page, &state.agent_conversation_runtimes);
     // An idle child settles on its newest finished turn, and an ended one
     // carries its answer, however far behind the tail that turn is.
@@ -1320,14 +1325,19 @@ async fn read_settlement(
 /// must answer, so two in one turn are two outcomes; a failure by its failed
 /// turn, or by how its own login failed and the input queued first; a
 /// result by the turn's `TurnCompleted` row. A running turn, queued input or
-/// an active goal reports nothing.
+/// an active goal reports nothing. Input that waits on a person after a
+/// refusal outranks an exit before it, such as the failed restart a failed
+/// relaunch's park records: what the child needs is that person, and sending
+/// more won't run. An exit outranks a login's wait.
 fn chat_outcome(
     interaction_session_id: &AgentInteractionSessionIdV1,
     reading: &ConversationOutcome,
 ) -> Option<ObservedOutcome> {
     let attention = (reading.activity.attention, &reading.attention_id);
-    let login = reading.activity.login_wait.as_ref();
-    let (outcome, id, result) = match (&reading.provider_exit, attention) {
+    let wait = reading.activity.person_wait.as_ref();
+    let resume_wait = wait.is_some_and(|wait| wait.waits_for != WaitsFor::Login);
+    let exit = reading.provider_exit.as_ref().filter(|_| !resume_wait);
+    let (outcome, id, result) = match (exit, attention) {
         (Some(exit), _) => (
             ChildOutcomeV1::SessionEnded,
             exit.as_str().to_owned(),
@@ -1341,7 +1351,7 @@ fn chat_outcome(
         (None, (ConversationAttention::InputRequired, Some(id))) => {
             (ChildOutcomeV1::InputRequired, id.as_str().to_owned(), None)
         }
-        (None, (ConversationAttention::Error, _)) => match login {
+        (None, (ConversationAttention::Error, _)) => match wait {
             Some(wait) => (ChildOutcomeV1::Error, wait.attention_id.clone(), None),
             None => (
                 ChildOutcomeV1::Error,
@@ -1368,7 +1378,7 @@ fn chat_outcome(
             interaction_session_id.as_str()
         ),
         result,
-        login: login.filter(|_| reading.provider_exit.is_none()).cloned(),
+        wait: wait.filter(|_| exit.is_none()).cloned(),
     })
 }
 
@@ -1708,10 +1718,60 @@ fn login_wait_state(code: &str, check: Option<&str>) -> String {
     state
 }
 
-/// What a computer's parent hears of [`login_wait_state`]: its backend's
-/// words, which the computer quotes.
-fn login_wait_summary(code: &str, check: Option<&str>) -> String {
-    format!("It {}", login_wait_state(code, check))
+/// A chat child's queued input waits for a person, as only a person can
+/// start its runtime again after its refusal, `code` (#2662), and sending it
+/// more won't run. Nothing of the refusal is in its conversation.
+fn resume_wait_state(code: &str) -> String {
+    format!(
+        "is waiting for a person: Dure couldn't start its runtime again (`{code}`), and it has a prompt queued that it has not started. Sending it more won't run: what you send waits behind that prompt."
+    )
+}
+
+/// What starts the child again: a Resume, with its command, or first a person
+/// who fixes the cause. Both hold also while recovery still tries it on a
+/// timer.
+fn resume_wait_next(agent: &str, waits_for: WaitsFor) -> String {
+    match waits_for {
+        WaitsFor::Person => "It waits for a person to fix what keeps it from starting.".to_owned(),
+        _ => format!("Start it again with `dure runs resume {agent} --confirm-restart`."),
+    }
+}
+
+/// What a computer's parent hears of a person wait: its backend's words,
+/// which the computer quotes.
+fn person_wait_summary(agent_id: &AgentIdV1, wait: &PersonWait) -> String {
+    match wait.waits_for {
+        WaitsFor::Login => format!("It {}", login_wait_state(&wait.reason_code, wait.check)),
+        waits_for => format!(
+            "It {} {}",
+            resume_wait_state(&wait.reason_code),
+            resume_wait_next(agent_id.as_str(), waits_for)
+        ),
+    }
+}
+
+/// The Message a parent hears of a chat child whose queued input waits for a
+/// person, with the command that starts it again when there is one.
+fn resume_wait_message(
+    name: &str,
+    agent_id: &AgentIdV1,
+    operation_id: &OperationIdV1,
+    wait: &PersonWait,
+) -> (String, String) {
+    let agent = agent_id.as_str();
+    let title = format!("{name} is waiting for a person");
+    let body = format!(
+        "Your child Run **{name}** {}
+
+Read its conversation with `dure transcript {agent}`. {}
+Agent `{agent}` · Run `{}` · outcome `{}`.
+",
+        resume_wait_state(&wait.reason_code),
+        resume_wait_next(agent, wait.waits_for),
+        operation_id.as_str(),
+        ChildOutcomeV1::Error.code()
+    );
+    (title, body)
 }
 
 /// The Message a parent hears of a chat child whose queued input waits on
@@ -2243,7 +2303,15 @@ mod tests {
         assert!(unknown.contains("waits behind that prompt.\n"), "{unknown}");
         assert!(!unknown.contains("provider_login_v9"));
         assert_eq!(
-            login_wait_summary("codex_app_server_credential_unavailable", None),
+            person_wait_summary(
+                &agent,
+                &crate::runtime_login_failures::PersonWait {
+                    reason_code: "codex_app_server_credential_unavailable".into(),
+                    check: None,
+                    waits_for: WaitsFor::Login,
+                    attention_id: String::new(),
+                }
+            ),
             "It is waiting for its account to be signed in again, with a prompt queued that it has not started. Sending it more won't run: what you send waits behind that prompt. The session's provider says nobody is signed in to its account."
         );
         // A login refused by a check of its account's folder names that
@@ -2563,7 +2631,7 @@ mod tests {
                     attention,
                     quiescent,
                     last_activity_ms: 1,
-                    login_wait: None,
+                    person_wait: None,
                 },
                 attention_id: attention_id.map(|id| AgentInteractionRequestIdV1::new(id).unwrap()),
                 turn_completed: Some(CompletedTurn {
@@ -2623,9 +2691,10 @@ mod tests {
         // is known by the input queued first, not by an earlier failed turn. It needs
         // attention and ends nothing, and no limit stopped it (#2662).
         let mut login = reading(ConversationAttention::Error, false, None);
-        login.activity.login_wait = Some(crate::runtime_login_failures::LoginWait {
+        login.activity.person_wait = Some(crate::runtime_login_failures::PersonWait {
             reason_code: "managed_provider_credential_stale".into(),
             check: None,
+            waits_for: WaitsFor::Login,
             attention_id: "login:managed_provider_credential_stale:message-3".into(),
         });
         let waits = chat_outcome(&session, &login).unwrap();
@@ -2633,7 +2702,7 @@ mod tests {
             (
                 waits.outcome,
                 waits.marker.as_str(),
-                waits.login.as_ref().map(|wait| wait.reason_code.as_str())
+                waits.wait.as_ref().map(|wait| wait.reason_code.as_str())
             ),
             (
                 ChildOutcomeV1::Error,
@@ -2645,8 +2714,37 @@ mod tests {
         assert_eq!(
             chat_outcome(&session, &reading(ConversationAttention::Error, true, None))
                 .unwrap()
-                .login,
+                .wait,
             None
+        );
+        // Input that waits for a Resume outranks the exit its park recorded,
+        // which a login's wait does not.
+        let mut parked = reading(ConversationAttention::Error, false, None);
+        parked.provider_exit = Some(AgentTimelineItemIdV1::new("exited-4").unwrap());
+        parked.activity.person_wait = Some(crate::runtime_login_failures::PersonWait {
+            reason_code: "managed_provider_stop_failed".into(),
+            check: None,
+            waits_for: WaitsFor::Resume,
+            attention_id: "resume:managed_provider_stop_failed:message-3".into(),
+        });
+        let waits = chat_outcome(&session, &parked).unwrap();
+        assert_eq!(
+            (
+                waits.outcome,
+                waits.marker.as_str(),
+                waits.wait.map(|wait| wait.waits_for)
+            ),
+            (
+                ChildOutcomeV1::Error,
+                "error:interaction-1:resume:managed_provider_stop_failed:message-3",
+                Some(WaitsFor::Resume)
+            )
+        );
+        login.provider_exit = parked.provider_exit.clone();
+        let ended = chat_outcome(&session, &login).unwrap();
+        assert_eq!(
+            (ended.outcome, ended.wait),
+            (ChildOutcomeV1::SessionEnded, None)
         );
         // A conversation that never finished a turn has no result yet.
         let mut fresh = reading(ConversationAttention::None, true, None);
@@ -2674,6 +2772,53 @@ mod tests {
         assert_eq!(ChildOutcomeV1::SessionEnded.code(), "exited");
         assert!(!ChildOutcomeV1::SessionEnded.ends_run());
         assert!(ChildOutcomeV1::SessionEnded.reported_under(ChildResultNotifyV1::Attention));
+    }
+
+    #[test]
+    fn a_parked_child_names_the_step_that_starts_it_again_only_when_one_does() {
+        let agent = AgentIdV1::new("agent-1").unwrap();
+        let operation = OperationIdV1::new("operation-1").unwrap();
+        let parked = |code: &str, waits_for| crate::runtime_login_failures::PersonWait {
+            reason_code: code.into(),
+            check: None,
+            waits_for,
+            attention_id: format!("park:{code}:message-1"),
+        };
+        let (title, body) = resume_wait_message(
+            "fix-12",
+            &agent,
+            &operation,
+            &parked("managed_provider_stop_failed", WaitsFor::Resume),
+        );
+        assert_eq!(title, "fix-12 is waiting for a person");
+        assert_eq!(
+            body,
+            "Your child Run **fix-12** is waiting for a person: Dure couldn't start its runtime again (`managed_provider_stop_failed`), and it has a prompt queued that it has not started. Sending it more won't run: what you send waits behind that prompt.\n\
+             \nRead its conversation with `dure transcript agent-1`. Start it again with `dure runs resume agent-1 --confirm-restart`.\n\
+             Agent `agent-1` · Run `operation-1` · outcome `error`.\n"
+        );
+        // A computer's parent hears the same step, also for a recorded
+        // failure, which a Resume starts again (#3870).
+        assert_eq!(
+            person_wait_summary(
+                &agent,
+                &parked("claude_conversation_host_attach_failed", WaitsFor::Resume)
+            ),
+            "It is waiting for a person: Dure couldn't start its runtime again (`claude_conversation_host_attach_failed`), and it has a prompt queued that it has not started. Sending it more won't run: what you send waits behind that prompt. Start it again with `dure runs resume agent-1 --confirm-restart`."
+        );
+        // With no step known to start it again, it says only that it waits
+        // for a person, and names no command that wouldn't work.
+        let (_, body) = resume_wait_message(
+            "fix-12",
+            &agent,
+            &operation,
+            &parked("managed_provider_request_invalid", WaitsFor::Person),
+        );
+        assert!(
+            body.contains("It waits for a person to fix what keeps it from starting.\n"),
+            "{body}"
+        );
+        assert!(!body.contains("dure runs resume"), "{body}");
     }
 
     #[test]

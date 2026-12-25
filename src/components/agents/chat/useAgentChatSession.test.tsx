@@ -116,7 +116,12 @@ describe("useAgentChatSession", () => {
 	afterEach(() => {
 		cleanup();
 		vi.restoreAllMocks();
-		useStore.setState({ agents: [], layouts: {}, sessionActivity: {} });
+		useStore.setState({
+			agents: [],
+			layouts: {},
+			sessionActivity: {},
+			structuredAgentRuntimeTiers: {},
+		});
 	});
 
 	async function coveredPane(key: string) {
@@ -346,6 +351,88 @@ describe("useAgentChatSession", () => {
 		await waitFor(() => expect(draws.panel).toBeGreaterThan(0));
 		expect(view.container.textContent).not.toContain("I read");
 		vi.restoreAllMocks();
+	});
+
+	it("puts what its backend says the queued prompt waits on on the view, and resumes that (#3475)", async () => {
+		// Its own Agent: a released session stays for a grace period, and the
+		// next test reads agent-strict's.
+		const binding = {
+			...initial.page.binding,
+			agentId: "agent-waiting",
+			interactionSessionId: "interaction-waiting",
+		};
+		const first = { ...initial, page: { ...initial.page, binding } };
+		mocks.inspect.mockResolvedValue({ backend, routeAuthority, binding });
+		mocks.read.mockResolvedValue({ backend, routeAuthority, read: first });
+		mocks.subscribe.mockImplementation(async (_request, onInvalidation) => {
+			mocks.invalidation = onInvalidation;
+			return {
+				subscriptionId: "subscription-waiting",
+				backend,
+				routeAuthority,
+				initial: first,
+				close: mocks.close,
+			};
+		});
+		const profile = {
+			schemaVersion: 1 as const,
+			kind: "structured_protocol" as const,
+			backendProfileId: "waiting-profile",
+			interactionSessionId: "interaction-waiting",
+		};
+		const reading = {
+			agentId: "agent-waiting",
+			interactionSessionId: "interaction-waiting",
+			lifecycle: "running" as const,
+			activity: "waiting" as const,
+			attention: "error" as const,
+			attentionId: "wait:resume:message-1",
+			timelineEpoch: "timeline-1",
+			turnCompletedSequence: "0",
+		};
+		const parked = (wait?: { kind: string }) =>
+			useStore.setState({
+				structuredAgentRuntimeTiers: {
+					"waiting-profile": {
+						"agent-waiting": { ...reading, ...(wait && { wait }) },
+					},
+				},
+			});
+		parked({ kind: "resume" });
+		const hook = renderHook(() => useAgentChatSession("agent-waiting", profile));
+		await waitFor(() => expect(hook.result.current.phase).toBe("ready"));
+		const shown = hook.result.current.runtimeWait;
+		expect(shown).toEqual({
+			kind: "resume",
+			attentionId: "wait:resume:message-1",
+		});
+		// The same wait read again is the same object, so nothing draws again.
+		act(() => parked({ kind: "resume" }));
+		expect(hook.result.current.runtimeWait).toBe(shown);
+
+		mocks.recover.mockResolvedValue({
+			...binding,
+			runtime: { runtimeGeneration: "runtime-2", providerEpoch: "provider-2" },
+			bindingRevision: 2,
+		});
+		let resumed: Promise<void> | undefined;
+		act(() => {
+			resumed = hook.result.current.resumeProvider();
+		});
+		// The feed announces the wait's end after the Resume's answer: until
+		// then the relaunch stands.
+		await waitFor(() =>
+			expect(hook.result.current.providerResume?.state).toBe("relaunched"),
+		);
+		expect(mocks.recover).toHaveBeenCalledOnce();
+
+		// The next reading has no wait: it waits on nobody, and the Resume ends.
+		act(() => parked());
+		await act(() => resumed);
+		expect(hook.result.current.providerResume).toBeUndefined();
+		expect(hook.result.current.runtimeWait).toBeUndefined();
+		expect("runtimeWait" in hook.result.current).toBe(false);
+		hook.unmount();
 	});
 
 	it("owns one StrictMode-safe runtime listener for each mounted view lease", async () => {

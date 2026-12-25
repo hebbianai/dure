@@ -30,6 +30,7 @@ use crate::backend_log::{
     },
 };
 use crate::hmux_session_inspection::AgentActivityEvidence;
+use crate::launch_failures::{LaunchFailures, STARTS_FAILED};
 use crate::provider_credential_profile::{
     AccountLookup, ProviderCredentialProfileErrorV1, ProviderCredentialProfileRegistry,
 };
@@ -57,7 +58,6 @@ pub(crate) use configuration::ManagedStructuredRuntimeConfiguration;
 pub(crate) use provider::{ManagedProviderExecutable, ManagedProviderKind};
 
 mod binding;
-mod launch_failures;
 mod managed_connection_driver;
 #[cfg(test)]
 mod managed_connection_driver_tests;
@@ -161,7 +161,7 @@ where
     conversation_service: Arc<AgentConversationService<S>>,
     runtime_registry: Arc<AgentConversationRuntimeRegistry>,
     store: Arc<S>,
-    launch_failures: Arc<launch_failures::LaunchFailures>,
+    launch_failures: Arc<LaunchFailures>,
 }
 
 impl<S> ManagedStructuredRuntimeManager<S>
@@ -206,21 +206,9 @@ where
         if kind.is_login_failure() {
             return false;
         }
-        if !self
-            .launch_failures
-            .start_failed(&binding.interaction_session_id)
-        {
-            return false;
-        }
-        let _ = self
-            .conversation_service
-            .record_session_ended(
-                &binding.interaction_session_id,
-                &binding.runtime,
-                launch_failures::STARTS_FAILED_REASON,
-            )
-            .await;
-        true
+        self.launch_failures
+            .record_failed_start(&self.conversation_service, binding)
+            .await
     }
 
     async fn open_runtime(
@@ -1939,15 +1927,15 @@ fn attach_pending() -> Error {
 }
 
 /// The conversation's new runtimes stopped starting
-/// ([`launch_failures::LaunchFailures`]): none starts for a while.
+/// ([`LaunchFailures`]): none starts for a while.
 fn starts_failed() -> Error {
-    error(
-        ErrorKind::ExplicitRecoveryRequired,
-        "managed_provider_starts_failed",
-    )
+    error(ErrorKind::ExplicitRecoveryRequired, STARTS_FAILED)
 }
 
 pub(crate) const RECOVERY_REQUIRED: &str = "managed_provider_recovery_required";
+
+/// Hmux refused the runtime's creation, whose exact request is repeated.
+pub(crate) const CREATE_REJECTED: &str = "managed_provider_managed_create_rejected";
 
 fn recovery_required() -> Error {
     error(ErrorKind::ExplicitRecoveryRequired, RECOVERY_REQUIRED)

@@ -2,24 +2,26 @@ import { useEffect, useReducer } from "react";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { Button } from "@/components/ui/button";
+import type { ChatProviderExit } from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
-import type { ObservedProviderExit } from "@/lib/agents/chat/observedRuntimeFacts";
 import { presentProviderExit } from "@/lib/agents/chat/providerExitPresentation";
 
 /** The strip that heads the composer while its provider has exited: what
- * ended and how, that the draft stays, what became of the last Resume, and
- * Resume, which restarts the provider on the same conversation. */
+ * ended and how, that the draft stays, what became of the last Resume or
+ * else why it ended, and Resume, which restarts the provider on the same
+ * conversation. */
 export function ChatProviderExitNotice({
 	exit,
 	session,
 	disabled,
 }: {
-	exit: ObservedProviderExit;
+	exit: ChatProviderExit;
 	session: Pick<AgentChatSessionView, "providerResume" | "resumeProvider">;
 	/** Nothing can be asked of the backend right now. */
 	disabled: boolean;
 }) {
 	const notice = presentProviderExit(exit, session.providerResume);
+	const outcome = notice.outcome ?? notice.cause;
 	// While the backend holds the session (#3099), Resume waits for the time
 	// the notice names, and comes back on its own then.
 	const [, held] = useReducer((count: number) => count + 1, 0);
@@ -47,10 +49,10 @@ export function ChatProviderExitNotice({
 			}
 		>
 			<ActionErrorText className="block" presentation={notice.ended} />
-			{notice.outcome && (
+			{outcome && (
 				<ActionErrorText
 					className="block text-muted-foreground"
-					presentation={notice.outcome}
+					presentation={outcome}
 				/>
 			)}
 		</ChatAlert>

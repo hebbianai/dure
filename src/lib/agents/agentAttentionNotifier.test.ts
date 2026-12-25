@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
     projects: [{ id: "project-a", name: "Workspace" }],
     sessionAgentRuntimeState: {} as Record<string, unknown>,
     sessionAgent: {} as Record<string, string | null>,
+    structuredAgentRuntimeTiers: {} as Record<string, Record<string, unknown>>,
   },
 }));
 
@@ -100,6 +101,7 @@ beforeEach(() => {
   mocks.storeState.layouts = {};
   mocks.storeState.sessionAgentRuntimeState = {};
   mocks.storeState.sessionAgent = {};
+  mocks.storeState.structuredAgentRuntimeTiers = {};
   mocks.storeState.agents = [{ id: "agent-a", name: "Codex", projectId: "project-a" }];
   mocks.notifyPrefs.mockReturnValue({
     enabled: true,
@@ -262,6 +264,69 @@ describe("episodeNotificationBody", () => {
     const signIn = episodeNotificationBody("signIn");
     expect(signIn).not.toBe(episodeNotificationBody("approval"));
     expect(signIn).not.toBe(episodeNotificationBody("input"));
+  });
+
+  it("names what a Chat's queued prompt waits on, as its composer does (#3475)", () => {
+    const body = (wait: { kind: string; code?: string; check?: string }) =>
+      episodeNotificationBody("failure", wait);
+    // The session's own login, never by its code.
+    expect(body({ kind: "login", code: "codex_app_server_credential_unavailable" })).toBe(
+      "agents.runtime.keptLogin.signedOut",
+    );
+    expect(body({ kind: "login", code: "managed_provider_credential_stale" })).toBe(
+      'agents.chat.resumeLoginChanged {"reason":"agents.runtime.keptLogin.stale"}',
+    );
+    expect(body({ kind: "resume", code: "claude_conversation_attach_failed" })).toBe("sessions.recovery.ended");
+    // A person's wait, a kind this app doesn't know and a login it doesn't
+    // word read as today, and so does a backend that sends no wait.
+    for (const wait of [{ kind: "person" }, { kind: "future_kind" }, { kind: "login", code: "future_reason" }, { kind: "login" }]) {
+      expect(body(wait)).toBe("agents.chat.lifecycle.turn_failed");
+    }
+    expect(episodeNotificationBody("failure", undefined)).toBe("agents.chat.lifecycle.turn_failed");
+    // Only an error says it: an approval the same Chat waits on reads as one.
+    expect(episodeNotificationBody("approval", { kind: "resume" })).toBe("agents.attention.approvalNeeded");
+  });
+
+  it("announces a Chat's error with what its queued prompt waits on, read with the episode", async () => {
+    let subscription:
+      | ((state: Record<string, Record<string, unknown>>) => void)
+      | undefined;
+    mocks.attentionSubscribe.mockImplementation((callback) => {
+      subscription = callback;
+      return () => undefined;
+    });
+    mocks.ownsLimit.mockResolvedValue(false);
+    const interactionProfile = {
+      schemaVersion: 1,
+      kind: "structured_protocol",
+      backendProfileId: "local",
+      interactionSessionId: "interaction-a",
+    };
+    mocks.storeState.agents = [{ id: "agent-a", name: "Codex", projectId: "project-a", interactionProfile }];
+    const reading = {
+      agentId: "agent-a",
+      interactionSessionId: "interaction-a",
+      lifecycle: "running",
+      activity: "waiting",
+      attention: "error",
+      attentionId: "wait:resume:message-1",
+      timelineEpoch: "timeline-1",
+      turnCompletedSequence: "0",
+      wait: { kind: "resume" },
+    };
+    mocks.storeState.structuredAgentRuntimeTiers = { local: { "agent-a": reading } };
+    installAgentAttentionNotifier();
+    const eventId = "hmux:interaction-a:timeline-1:error:wait:resume:message-1";
+    subscription?.({
+      episodes: { "agent-a": 1 },
+      episodeKinds: { "agent-a": "failure" },
+      displayStates: { "agent-a": "error" },
+      episodeIds: { "agent-a": eventId },
+    });
+    // A later reading while the limit lookup answers says nothing of this episode.
+    mocks.storeState.structuredAgentRuntimeTiers = { local: { "agent-a": { ...reading, wait: undefined } } };
+    await vi.waitFor(() => expect(mocks.systemNotify).toHaveBeenCalledOnce());
+    expect(mocks.systemNotify).toHaveBeenCalledWith("Codex · Workspace", "sessions.recovery.ended", expect.objectContaining({ eventId }));
   });
 });
 

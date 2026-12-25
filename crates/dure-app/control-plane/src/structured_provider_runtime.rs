@@ -12,6 +12,7 @@ use dure_app::{
 
 use crate::claude_structured_runtime::{
     ClaudeStructuredOpenRequestV1, ClaudeStructuredRuntimeErrorV1, ClaudeStructuredRuntimeManager,
+    RecordedFailure,
 };
 use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::provider_extension::StructuredSessionSource;
@@ -388,6 +389,16 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
         selection: &'a AgentRuntimeSelectionV1,
         binding: &'a AgentInteractionBindingV1,
     ) -> StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1>;
+
+    /// `attach_existing` for an explicit Resume, which also starts a runtime
+    /// automatic recovery leaves alone because its last start failed.
+    fn resume_existing<'a>(
+        &'a self,
+        selection: &'a AgentRuntimeSelectionV1,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1> {
+        self.attach_existing(selection, binding)
+    }
 
     fn open_replacement<'a>(
         &'a self,
@@ -930,19 +941,25 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
         selection: &'a AgentRuntimeSelectionV1,
         binding: &'a AgentInteractionBindingV1,
     ) -> StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1> {
-        Box::pin(async move {
-            if let Some(run) = self.cloud_run(&selection.agent_id).await? {
-                AgentRuntimeBindingAuthorityV1::StructuredProtocol {
-                    binding: binding.clone(),
-                }
-                .validate_for_selection(selection)
-                .map_err(|_| claude_error(ClaudeStructuredRuntimeErrorV1::RuntimeConflict))?;
-                return self.attach_cloud(binding.clone(), run).await;
-            }
-            ClaudeStructuredRuntimeManager::attach_existing_with_detail(self, selection, binding)
-                .await
-                .map_err(|failure| claude_error(failure.error).with_detail(failure.detail))
-        })
+        Box::pin(reattach_claude(
+            self,
+            selection,
+            binding,
+            RecordedFailure::Park,
+        ))
+    }
+
+    fn resume_existing<'a>(
+        &'a self,
+        selection: &'a AgentRuntimeSelectionV1,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1> {
+        Box::pin(reattach_claude(
+            self,
+            selection,
+            binding,
+            RecordedFailure::Relaunch,
+        ))
     }
 
     fn stop_replacement_source<'a>(
@@ -1043,6 +1060,32 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
     }
 }
 
+async fn reattach_claude(
+    manager: &ClaudeStructuredRuntimeManager<SqliteDomainStore>,
+    selection: &AgentRuntimeSelectionV1,
+    binding: &AgentInteractionBindingV1,
+    recorded_failure: RecordedFailure,
+) -> Result<AgentInteractionBindingV1, StructuredProviderRuntimeErrorV1> {
+    if let Some(run) = manager.cloud_run(&selection.agent_id).await? {
+        AgentRuntimeBindingAuthorityV1::StructuredProtocol {
+            binding: binding.clone(),
+        }
+        .validate_for_selection(selection)
+        .map_err(|_| claude_error(ClaudeStructuredRuntimeErrorV1::RuntimeConflict))?;
+        return manager.attach_cloud(binding.clone(), run).await;
+    }
+    if recorded_failure == RecordedFailure::Relaunch {
+        manager
+            .resume_existing_with_detail(selection, binding)
+            .await
+    } else {
+        manager
+            .attach_existing_with_detail(selection, binding)
+            .await
+    }
+    .map_err(|failure| claude_error(failure.error).with_detail(failure.detail))
+}
+
 fn claude_request(request: StructuredProviderOpenRequestV1) -> ClaudeStructuredOpenRequestV1 {
     ClaudeStructuredOpenRequestV1 {
         agent_id: request.agent_id,
@@ -1074,6 +1117,7 @@ pub(crate) fn claude_error(
         | Claude::RelayReadinessFailed
         | Claude::HostAttachRecoveryRequired
         | Claude::RelayReadinessRecoveryRequired
+        | Claude::StartsFailed
         | Claude::ManagedCreateRecoveryRequired => Kind::ExplicitRecoveryRequired,
         Claude::RuntimeUnavailable
         | Claude::RelayLaunchFailed

@@ -1,5 +1,7 @@
 use super::*;
 
+mod resume_wait;
+
 struct DeterministicCodexRecoveryRuntime {
     store: Arc<SqliteDomainStore>,
     attach_count: Arc<AtomicUsize>,
@@ -14,7 +16,17 @@ impl structured_provider_runtime::StructuredProviderRuntime for DeterministicCod
         Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
     }
 
+    /// Only automatic recovery's: a recover asks for `resume_existing`.
     fn attach_existing<'a>(
+        &'a self,
+        _selection: &'a AgentRuntimeSelectionV1,
+        _binding: &'a AgentInteractionBindingV1,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1>
+    {
+        Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
+    }
+
+    fn resume_existing<'a>(
         &'a self,
         _selection: &'a AgentRuntimeSelectionV1,
         binding: &'a AgentInteractionBindingV1,
@@ -440,6 +452,9 @@ pub(super) struct RelaunchingRuntime {
     /// Whether a relaunch fails with nothing started, as the Claude runtime
     /// reports a sign-in that is gone: the start then needs repair.
     start_needs_repair: AtomicBool,
+    /// Whether a relaunch is refused once it wrote the conversation's new
+    /// binding, as Claude's runtime refuses a host attach that failed.
+    recovery_required: AtomicBool,
     /// Holds the next stop once it has stopped the provider, until it is let
     /// go, after saying so on `stopping`: a test's way into the gap between
     /// a stop and the start.
@@ -503,6 +518,15 @@ impl RelaunchingRuntime {
             .map_err(|_| CountingStructuredRuntime::unavailable())?;
         if signed_out {
             return Err(login_refused());
+        }
+        if self.recovery_required.load(Ordering::SeqCst) {
+            return Err(
+                structured_provider_runtime::StructuredProviderRuntimeErrorV1::new(
+                    structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::ExplicitRecoveryRequired,
+                    "relaunching_runtime_host_attach_failed",
+                )
+                .with_detail(Some("host attach failed".into())),
+            );
         }
         if attempt <= self.failed_launches.load(Ordering::SeqCst) {
             return Err(crate::managed_structured_runtime::launch_failed()
@@ -713,6 +737,7 @@ fn use_relaunching_runtime(
         refuse_next_stop: AtomicBool::new(false),
         fail_next_stop: AtomicBool::new(false),
         start_needs_repair: AtomicBool::new(false),
+        recovery_required: AtomicBool::new(false),
         stop_gate: std::sync::Mutex::new(None),
         stopping: tokio::sync::Notify::new(),
     });
