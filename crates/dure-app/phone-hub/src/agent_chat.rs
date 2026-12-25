@@ -911,8 +911,9 @@ fn project(
     // Input the journal holds under two IDs crosses once. The phone has no
     // line for a turn whose message Dure queued again (#3633), so that turn's
     // failure stays here with its message: the phone shows the message among
-    // the queued ones, then in the turn that runs it. A copy that left the
-    // queue unsent shows nowhere else, and both cross again.
+    // the queued ones, then in the turn that runs it, as its person wrote it
+    // where the copy is Dure's notice of the cut. A copy that left the queue
+    // unsent shows nowhere else, and both cross again.
     //
     // A page of older rows may end before the row that says what became of a
     // copy, so a row that only says it was queued proves nothing here: the
@@ -1039,7 +1040,9 @@ fn project(
                             .is_some_and(|id| held.contains(id)),
                     client_message_id: prompt.filter(|_| role == AgentChatRole::User),
                     role,
-                    text: markdown,
+                    text: once
+                        .as_written(&row.item.item_id)
+                        .map_or(markdown, str::to_string),
                     truncated: false,
                     notice: None,
                 });

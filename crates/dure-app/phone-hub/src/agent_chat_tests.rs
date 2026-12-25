@@ -1263,6 +1263,65 @@ fn a_message_queued_again_crosses_once() {
     }
 }
 
+/// Where Dure could not tell whether the agent had begun on a cut turn's
+/// message, the copy is Dure's notice of the cut with the message inside it
+/// (#3633). The notice's words are the agent's: the turn that runs the copy
+/// crosses with the message as its person wrote it. A page that starts below
+/// the message has only what the copy's row holds.
+#[test]
+fn a_message_given_again_in_the_notice_of_its_cut_crosses_as_it_was_written() {
+    let chat_binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
+    let life =
+        |state: &str, detail: Value| json!({"type": "lifecycle", "state": state, "detail": detail});
+    let copy = |sequence, state: &str| {
+        of_prompt(
+            sequence,
+            "message-a-queued",
+            json!({"type": "queued_input", "state": state}),
+        )
+    };
+    let notice = "Your last turn was cut off before it finished: Dure restarted this \
+        conversation's runtime. Nothing shows that you began on the message that started it, so \
+        here it is again:\n\nFix the build\n\nIf you had begun on it, check what already \
+        happened before you repeat a step that changes something.";
+    let rows = vec![
+        of_prompt(2, "message-a", life("turn_started", Value::Null)),
+        of_prompt(3, "message-a", said("user", "Fix the build")),
+        of_prompt(
+            4,
+            "message-a",
+            life("turn_failed", json!("runtime_replaced")),
+        ),
+        copy(5, "queued"),
+        copy(6, "dispatched"),
+        of_prompt(7, "message-a-queued", life("turn_started", Value::Null)),
+        of_prompt(8, "message-a-queued", said("user", notice)),
+        of_prompt(9, "message-a-queued", life("turn_completed", Value::Null)),
+    ];
+    let crossed = |rows: Vec<Value>| {
+        let mut read = page(false);
+        read["page"]["rows"] = Value::Array(rows);
+        read["page"]["liveText"] = json!([]);
+        read["page"]["queuedInputs"]["inputs"] = json!([]);
+        let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
+            panic!("a page")
+        };
+        project(&chat_binding, *page, &BTreeSet::new()).items
+    };
+    let message = |text: &str| AgentChatItem::Message {
+        sequence: 8,
+        role: AgentChatRole::User,
+        text: text.to_string(),
+        truncated: false,
+        held: false,
+        client_message_id: Some("message-a-queued".to_string()),
+        notice: None,
+    };
+
+    assert_eq!(crossed(rows.clone()), [message("Fix the build")]);
+    assert_eq!(crossed(rows[2..].to_vec()), [message(notice)]);
+}
+
 /// A provider's words that could carry a credential or a path, such as
 /// another account's profile directory, stay on the computer: the phone gets
 /// the closed reason and words Dure's own sentence for it. The provider's

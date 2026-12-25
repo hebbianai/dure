@@ -101,10 +101,63 @@ describe("input the journal holds under two IDs", () => {
 			rows,
 			vector.queued.map((clientMessageId) => ({ clientMessageId })),
 		);
+		const shown = new Map(once.rows.map((row) => [row.item.itemId, row]));
 		expect(
-			rows.filter((row) => !once.rows.includes(row)).map((row) => row.item.itemId),
+			rows.filter((row) => !shown.has(row.item.itemId)).map((row) => row.item.itemId),
 		).toEqual(vector.leftOut);
 		expect([...once.queuedAgainRows].sort()).toEqual(vector.queuedAgain);
+		// The rows that show other words than they hold, by what they show.
+		expect(
+			Object.fromEntries(
+				rows.flatMap((row) => {
+					const body = shown.get(row.item.itemId)?.item.body;
+					return body?.type === "message" && body !== row.item.body
+						? [[row.item.itemId, body.markdown]]
+						: [];
+				}),
+			),
+		).toEqual((vector as { asWritten?: Record<string, string> }).asWritten ?? {});
+	});
+});
+
+describe("a message Dure's notice of a cut turn gave again", () => {
+	const NOTICE = `Your last turn was cut off before it finished: Dure restarted this conversation's runtime. Nothing shows that you began on the message that started it, so here it is again:\n\n${QUESTION}\n\nIf you had begun on it, check what already happened before you repeat a step that changes something.`;
+	/** A conversation whose provider Dure lost in a turn that held nothing but
+	 * "m1", as its backend records it (#3633): the turn fails as its runtime
+	 * is replaced, and the relaunched provider is given Dure's notice of the
+	 * cut, which holds the message, under the message's second ID. */
+	const told = [
+		life(1, "session_ready"),
+		life(2, "turn_started", "m1"),
+		said(3, "m1", QUESTION),
+		life(4, "turn_failed", "m1", "runtime_replaced"),
+		life(5, "session_ready"),
+		at(6, "m1-queued", { type: "queued_input", state: "queued" }),
+		at(7, "m1-queued", { type: "queued_input", state: "dispatched" }),
+		life(8, "turn_started", "m1-queued"),
+		said(9, "m1-queued", NOTICE),
+		said(10, null, "Paris.", "assistant"),
+		life(11, "turn_completed", "m1-queued"),
+	];
+
+	it("shows the message once, as its person wrote it, below the line", () => {
+		expect(drawn(told)).toEqual([
+			"queued again",
+			{ turn: "completed", holds: [QUESTION, "Paris."] },
+		]);
+	});
+
+	it("shows what the agent was given where the page starts below the message", () => {
+		expect(drawn(told.slice(3))).toEqual([
+			"queued again",
+			{ turn: "completed", holds: [NOTICE, "Paris."] },
+		]);
+	});
+
+	it("leaves the journal's rows as they are", () => {
+		const copy = told[8]!;
+		showInputOnce(told, []);
+		expect(copy.item.body).toEqual({ type: "message", role: "user", markdown: NOTICE });
 	});
 });
 

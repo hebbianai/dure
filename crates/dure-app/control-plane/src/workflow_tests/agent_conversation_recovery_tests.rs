@@ -1980,9 +1980,6 @@ async fn a_cut_notice_its_provider_was_killed_before_reading_is_given_again_once
 enum NotUnread {
     /// Its provider had begun its answer when it was killed.
     Answered,
-    /// Dure only lost its provider, which may have worked where Dure could
-    /// not read it.
-    ProviderLost,
     /// Its provider was killed before it acknowledged the message: its
     /// sender was never told that it was delivered.
     Unacknowledged,
@@ -2006,11 +2003,7 @@ async fn a_cut_message_is_not_given_again(cut: NotUnread) {
         )
         .await;
     }
-    if matches!(cut, NotUnread::ProviderLost) {
-        provider_ends(&state, &binding, false).await;
-    } else {
-        provider_is_killed_and_resumed(&state, &binding, "provider-killed").await;
-    }
+    provider_is_killed_and_resumed(&state, &binding, "provider-killed").await;
 
     let told = eventually(async || !runtime.commands.inputs.lock().unwrap().is_empty()).await;
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -2035,9 +2028,85 @@ async fn a_message_its_provider_had_begun_to_answer_is_not_given_again() {
     a_cut_message_is_not_given_again(NotUnread::Answered).await;
 }
 
+/// Dure only lost the provider of a turn that held nothing but the message
+/// that began it, a message that provider had taken: no exit status says that
+/// it went unread, and nothing shows that the agent began on it. The agent was
+/// told only that its turn was cut off, so the message read as sent and was
+/// never answered. The notice of the cut now holds the message, whole, and
+/// is given under the message's second ID.
 #[tokio::test]
-async fn a_message_whose_provider_dure_only_lost_is_not_given_again() {
-    a_cut_message_is_not_given_again(NotUnread::ProviderLost).await;
+async fn a_message_whose_provider_dure_only_lost_is_given_again_in_the_notice_of_its_cut() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+
+    provider_takes_a_message(&state, &binding, true).await;
+    provider_ends(&state, &binding, false).await;
+
+    let told = eventually(async || !runtime.commands.inputs.lock().unwrap().is_empty()).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let heard = runtime.commands.inputs.lock().unwrap().clone();
+    let current = state
+        .store
+        .agent_interaction_for_agent(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let page = crate::timeline_bridge_test_support::newest_page(
+        state.agent_conversations.service(),
+        &current,
+    )
+    .await;
+    for task in loops {
+        task.abort();
+    }
+
+    told.expect("the relaunched provider was never told its turn was cut off");
+    assert_eq!(
+        heard,
+        [
+            "Your last turn was cut off before it finished: Dure restarted this conversation's \
+             runtime. Nothing shows that you began on the message that started it, so here it \
+             is again:\n\nwhat is left to do?\n\nIf you had begun on it, check what already \
+             happened before you repeat a step that changes something."
+        ]
+    );
+    assert!(
+        page.active_turn
+            .as_ref()
+            .is_some_and(|turn| turn.client_message_id.as_str() == "message-taken-queued"),
+        "the notice runs under the second ID of the message it holds"
+    );
+    // A conversation shows the message once, as its sender wrote it, in the
+    // turn the notice began: the notice's own words are the agent's.
+    let once = dure_app::input_shown_once(
+        &page.rows,
+        page.queued_inputs
+            .inputs
+            .iter()
+            .map(|input| &input.client_message_id),
+    );
+    let shown: Vec<_> = page
+        .rows
+        .iter()
+        .filter(|row| !once.leaves_out(row))
+        .filter_map(|row| match &row.item.body {
+            dure_app::AgentTimelineItemBodyV1::Message {
+                role: dure_app::AgentTimelineMessageRoleV1::User,
+                markdown,
+            } => Some((
+                row.item.client_message_id.as_ref().map(ToString::to_string),
+                once.as_written(&row.item.item_id).unwrap_or(markdown),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [(
+            Some("message-taken-queued".to_string()),
+            "what is left to do?"
+        )]
+    );
+    assert_eq!(once.queued_again.len(), 1);
 }
 
 #[tokio::test]

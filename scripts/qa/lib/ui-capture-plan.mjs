@@ -68,8 +68,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "chat-queued-again": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 620 },
-    scenes: ["unread", "given"],
-    about: "A Chat whose provider ended before it read a message: the message waiting again, and the Chat once it ran it",
+    scenes: ["unread", "given", "told"],
+    about: "A Chat whose provider ended before it read a message: the message waiting again, the Chat once it ran it, and a Chat that ran Dure's notice of the cut, which holds the message",
   },
   "chat-next-turn-settings": {
     page: "scripts/qa/chat-next-turn-settings.fixture.html",
