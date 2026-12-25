@@ -12,6 +12,7 @@ import {
 } from "@/lib/workspace/layout/layoutLifecycle";
 import { useStore } from "@/store";
 import { managedAgentFixture } from "@/test/agentFixtures";
+import { dismissShownToasts, shownToasts } from "@/test/shownToasts";
 import { popOutPanels } from "./popout";
 
 vi.mock("@/lib/agents/chat/agentChatDraftMoveCoordinator", () => ({
@@ -76,8 +77,11 @@ beforeEach(() => {
 			attachments: [image],
 		}));
 });
+const failuresSaid = () =>
+	shownToasts().filter((toast) => toast.severity === "error");
 afterEach(() => {
 	for (const stop of cleanup.splice(0).reverse()) stop();
+	dismissShownToasts();
 });
 function source() {
 	const api = dock();
@@ -125,6 +129,8 @@ it("keeps the source editable and compensates only its empty staged Space after 
 		sourceId,
 	]);
 	expect(native.close.mock.calls).toEqual([[native.open.mock.calls[0][0]]]);
+	// The person is told once, at the pane that stayed.
+	expect(failuresSaid().map((toast) => toast.paneId)).toEqual([panelId]);
 	useStore
 		.getState()
 		.updateChatDraft(identity, (current) => ({
@@ -132,6 +138,19 @@ it("keeps the source editable and compensates only its empty staged Space after 
 			text: "계속 작성",
 		}));
 	expect(draft()).toEqual({ text: "계속 작성", attachments: [image] });
+});
+
+it("tells the person when opening the new window fails with an error", async () => {
+	const api = source();
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	try {
+		native.open.mockRejectedValue(new Error("secondary window lookup timed out"));
+		expect(await popOutPanels(sourceId, [panelId])).toBeNull();
+	} finally {
+		log.mockRestore();
+	}
+	expect(api.getPanel(panelId)).toBeDefined();
+	expect(failuresSaid().map((toast) => toast.paneId)).toEqual([panelId]);
 });
 
 it("refuses to retire a source Dockview replaced during native creation", async () => {
@@ -149,6 +168,8 @@ it("refuses to retire a source Dockview replaced during native creation", async 
 		expect(native.close.mock.calls).toEqual([[native.open.mock.calls[0][0]]]);
 		expect(replacement.getPanel(panelId)).toBeDefined();
 		expect(draft()).toEqual({ text: "작성 중인 초안", attachments: [image] });
+		// The pane is told about where it is now.
+		expect(failuresSaid().map((toast) => toast.paneId)).toEqual([panelId]);
 	} finally {
 		settle(false);
 		await pending;

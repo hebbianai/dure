@@ -132,6 +132,7 @@ export const workspaceEnglishTranslations = {
 	"workspace.agentWindow.forkPresentationFailed": "The fork was created, but the source window could not open its Agent pane",
 	"workspace.popout.returnAction": "Return",
 	"workspace.popout.returnToOrigin": "Return to original position",
+	"workspace.paneMove.failed": "Couldn't move the pane, so it stays where it is. Try again.",
 	"workspace.paneDrop.splitUp": "Split Up",
 	"workspace.health.notResponding": "Not responding",
 	"workspace.paneRename.description": "This applies only to this pane. The session, working directory, and agent name stay unchanged.",
