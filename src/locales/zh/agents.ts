@@ -526,6 +526,7 @@ export const agents: Record<string, string> = {
 	"agents.signIn.openAndEnterCode": "在任意设备上打开此页面并输入代码。",
 	"agents.signIn.openAndSignIn": "在任意设备上打开此页面并登录。",
 	"agents.signIn.page": "登录页面",
+	"agents.signIn.openPage": "打开页面",
 	"agents.signIn.code": "代码",
 	"agents.signIn.pasteCode": "登录后页面显示的代码",
 	"agents.signIn.sendCode": "发送代码",

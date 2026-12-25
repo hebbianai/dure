@@ -44,16 +44,26 @@ const FAILURE_COPY: Readonly<Record<BackendSignInFailure, string>> = {
 	refused: "agents.signIn.failed.refused",
 };
 
-/** Something the backend showed, whole, with its copy button. */
+/** A sign-in page as a person checks it: its host and path. The rest of the
+ * address is only for the provider. */
+function shownPage(url: string): string {
+	const { origin, pathname } = new URL(url);
+	return url.startsWith(origin + pathname) ? origin + pathname : origin;
+}
+
+/** Something the backend showed, with the button that copies all of it. */
 function CopyableValue({
 	label,
 	copyLabel,
 	value,
+	shown = value,
 	className,
 }: {
 	label: string;
 	copyLabel: string;
 	value: string;
+	/** What of `value` a person reads. */
+	shown?: string;
 	className: string;
 }) {
 	const { status, copy } = useCopyFeedback();
@@ -65,7 +75,7 @@ function CopyableValue({
 					data-selectable
 					className={cn("min-w-0 flex-1 font-mono select-text", className)}
 				>
-					{value}
+					{shown}
 				</span>
 				<IconButton title={copyLabel} onClick={() => void copy(value)}>
 					{status === "copied" ? <Check /> : <Copy />}
@@ -293,8 +303,8 @@ export function BackendSignInDialog({
 							label={t("agents.signIn.page")}
 							copyLabel={t("common.copyLink")}
 							value={waiting.url}
-							// Ends inside a line, so a longer page shows that it goes on.
-							className="max-h-22 overflow-y-auto text-xs leading-5 break-all"
+							shown={shownPage(waiting.url)}
+							className="text-xs leading-5 break-all"
 						/>
 						{waiting.code && (
 							<CopyableValue
@@ -361,7 +371,7 @@ export function BackendSignInDialog({
 									autoFocus
 									onClick={() => void openExternalUrl(waiting.url)}
 								>
-									{t("common.openLink")}
+									{t("agents.signIn.openPage")}
 								</ConfirmationButton>
 							)}
 							{failure && failure.reason !== "outdated" && (

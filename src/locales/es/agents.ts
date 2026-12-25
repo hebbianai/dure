@@ -525,6 +525,7 @@ export const agents: Record<string, string> = {
 	"agents.signIn.openAndEnterCode": "Abre esta página en cualquier dispositivo e introduce el código.",
 	"agents.signIn.openAndSignIn": "Abre esta página en cualquier dispositivo e inicia sesión.",
 	"agents.signIn.page": "Página de inicio de sesión",
+	"agents.signIn.openPage": "Abrir página",
 	"agents.signIn.code": "Código",
 	"agents.signIn.pasteCode": "Código que muestra la página tras iniciar sesión",
 	"agents.signIn.sendCode": "Enviar código",

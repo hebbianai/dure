@@ -15,6 +15,10 @@ import { setLang, t } from "@/lib/i18n";
 const mocks = vi.hoisted(() => ({
 	run: vi.fn(),
 	openUrl: vi.fn(async () => {}),
+	copy: vi.fn(async () => {}),
+}));
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
+	writeText: mocks.copy,
 }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: mocks.openUrl }));
 vi.mock("@/lib/agents/backendSignIn", async (original) => ({
@@ -90,9 +94,20 @@ it("names a new account, then shows its page and code", async () => {
 	expect(button(t("common.copyLink"))).toBeTruthy();
 	expect(button(t("common.copyCode"))).toBeTruthy();
 	expect(screen.getByText(t("agents.signIn.caution"))).toBeTruthy();
-	expect(document.activeElement).toBe(button(t("common.openLink")));
-	fireEvent.click(button(t("common.openLink")));
+	expect(document.activeElement).toBe(button(t("agents.signIn.openPage")));
+	fireEvent.click(button(t("agents.signIn.openPage")));
 	expect(mocks.openUrl).toHaveBeenCalledExactlyOnceWith(PAGE);
+});
+
+it("shows a long page by its host and path, and copies and opens all of it", () => {
+	open(again);
+	const url = "https://claude.ai/oauth/authorize?client_id=1&state=abc";
+	act(() => say({ kind: "waiting", url, asksForCode: true }));
+	expect(screen.getByText("https://claude.ai/oauth/authorize")).toBeTruthy();
+	fireEvent.click(button(t("common.copyLink")));
+	expect(mocks.copy).toHaveBeenCalledExactlyOnceWith(url);
+	fireEvent.click(button(t("agents.signIn.openPage")));
+	expect(mocks.openUrl).toHaveBeenCalledExactlyOnceWith(url);
 });
 
 it("needs no name for a new account", () => {
