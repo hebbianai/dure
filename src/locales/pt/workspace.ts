@@ -129,7 +129,7 @@ export const workspace: Record<string, string> = {
 	"workspace.agentWindow.forkPresentationFailed": "O fork foi criado, mas a janela de origem não conseguiu abrir o painel do Agent",
 	"workspace.popout.returnAction": "Retornar",
 	"workspace.popout.returnToOrigin": "Voltar à posição original",
-	"workspace.paneMove.failed": "Não foi possível mover o painel. Ele continua onde está. Tente novamente.",
+	"workspace.paneMove.failed": "Não foi possível mover o painel, por isso ele continua onde está. Tente novamente.",
 	"workspace.paneDrop.splitUp": "Dividir acima",
 	"workspace.health.notResponding": "Sem resposta",
 	"workspace.paneRename.description": "Isso se aplica somente a este painel. A sessão, a pasta de trabalho e o nome do agente não mudam.",

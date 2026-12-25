@@ -129,7 +129,7 @@ export const workspace: Record<string, string> = {
 	"workspace.agentWindow.forkPresentationFailed": "分叉已创建，但源窗口无法打开其 Agent 窗格",
 	"workspace.popout.returnAction": "还原到原位置",
 	"workspace.popout.returnToOrigin": "还原到原始位置",
-	"workspace.paneMove.failed": "无法移动窗格。它仍在当前位置。请重试。",
+	"workspace.paneMove.failed": "无法移动窗格，因此它仍在当前位置。请重试。",
 	"workspace.paneDrop.splitUp": "向上拆分",
 	"workspace.health.notResponding": "无响应",
 	"workspace.paneRename.description": "这仅应用于当前窗格。会话、工作目录和代理名称不会改变。",
