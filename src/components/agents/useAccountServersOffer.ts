@@ -9,7 +9,10 @@ import {
 	useAccountServersLeft,
 } from "@/lib/agents/accountServersLeft";
 import { t } from "@/lib/i18n";
-import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
+import {
+	type AccountChoice,
+	accountOfLoginId,
+} from "@/lib/agents/registeredLoginAccounts";
 import {
 	type AccountServer,
 	listAccountServers,
@@ -92,7 +95,7 @@ export function useAccountServersOffer({
 		};
 	}, [enabled, open, provider, from, to, key]);
 
-	const account = (id: string) => accounts.find((account) => account.id === id);
+	const account = (id: string) => accountOfLoginId(accounts, id);
 	const name = (id: string) => account(id)?.name ?? id;
 	const selected = useMemo(
 		() =>

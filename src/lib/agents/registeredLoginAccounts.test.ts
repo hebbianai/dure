@@ -91,6 +91,11 @@ describe("accountOfLoginId (#3901)", () => {
 		expect(accountOfLoginId([work, elsewhere], "acc-3")).toBe(elsewhere);
 	});
 
+	it("reads the folder's name from a Windows path (#3930)", () => {
+		const windows = { id: "acc-4", dir: "C:\\Users\\me\\.dure\\accounts\\claude-work" };
+		expect(accountOfLoginId([windows], "claude-work")).toBe(windows);
+	});
+
 	it("finds none by folder among accounts given without theirs", () => {
 		expect(accountOfLoginId([{ id: "acc-1", name: "Work" }], "claude-work")).toBeUndefined();
 	});

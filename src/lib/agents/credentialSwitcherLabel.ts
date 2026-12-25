@@ -4,6 +4,7 @@ import {
 	isSwitchUnderWay,
 } from "@/lib/agents/accountSwitchFailure";
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
+import { accountOfLoginId } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
 import type { AccountProfile, DeferredCredentialSwitchIntentV1 } from "@/types";
 
@@ -41,7 +42,8 @@ interface CredentialSwitcherLabelInput {
 		DeferredCredentialSwitchIntentV1,
 		"targetCredentialId" | "lastError"
 	>;
-	accounts: readonly Pick<AccountProfile, "id" | "name">[];
+	accounts: readonly (Pick<AccountProfile, "id" | "name"> &
+		Partial<Pick<AccountProfile, "dir">>)[];
 	currentAccount?: Pick<AccountProfile, "name">;
 	/** The sentence when no switch is running, waiting or failed. */
 	restingDescription: string;
@@ -145,5 +147,5 @@ function accountName(
 	accounts: CredentialSwitcherLabelInput["accounts"],
 ): string {
 	if (id === null) return t("common.default");
-	return accounts.find((account) => account.id === id)?.name ?? id;
+	return accountOfLoginId(accounts, id)?.name ?? id;
 }

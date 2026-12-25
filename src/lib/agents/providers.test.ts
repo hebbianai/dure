@@ -73,13 +73,24 @@ describe("agentAccount", () => {
   });
 
 	it("Codex 전역 활성 계정을 에이전트가 따른다 (overlay adapter)", () => {
-		expect(agentAccount(agent())).toEqual(work);
+		expect(agentAccount(agent(), false)).toEqual(work);
   });
 
   it("Codex pane 계정 선택은 전역 활성 계정을 이긴다", () => {
     expect(
-      agentAccount(agent({ accountId: personal.id, credentialId: personal.id })),
+      agentAccount(
+        agent({ accountId: personal.id, credentialId: personal.id }),
+        false,
+      ),
     ).toEqual(personal);
+  });
+
+  it("finds the account of a login that goes by its folder's name, but not on a remote backend (#3930)", () => {
+    const folder = work.dir.split("/").pop()!;
+    const onFolder = agent({ credentialId: folder });
+    expect(folder).not.toBe(work.id);
+    expect(agentAccount(onFolder, false)).toEqual(work);
+    expect(agentAccount(onFolder, true)).toBeUndefined();
   });
 
   it("committed execution profile은 stale compatibility 계정보다 우선한다", () => {
@@ -94,6 +105,7 @@ describe("agentAccount", () => {
             credential_generation: "generation-2",
           },
         }),
+        false,
       ),
     ).toEqual(personal);
   });
@@ -106,17 +118,18 @@ describe("agentAccount", () => {
           credentialId: personal.id,
           executionProfile: { kind: "provider_default" },
         }),
+        false,
       ),
     ).toBeUndefined();
   });
 
   it("null은 '기본 계정' 고정 — 전역이 프로필을 가리켜도 따르지 않는다", () => {
-    expect(agentAccount(agent({ accountId: null }))).toBeUndefined();
+    expect(agentAccount(agent({ accountId: null }), false)).toBeUndefined();
   });
 
   it("지워진 계정을 가리키면 기본 계정으로 떨어진다", () => {
     expect(
-      agentAccount(agent({ provider: "claude", accountId: "acc-gone" })),
+      agentAccount(agent({ provider: "claude", accountId: "acc-gone" }), false),
     ).toBeUndefined();
   });
 });

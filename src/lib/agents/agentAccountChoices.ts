@@ -1,4 +1,8 @@
 import {
+	agentCredentialReferenceId,
+	loginAccount,
+} from "@/lib/agents/agentLaunchCredential";
+import {
 	type AgentRuntimeProjectionProjectV1,
 	agentRuntimeTransitionBackendProfileId,
 } from "@/lib/agents/agentRuntimeProfileSwitch";
@@ -47,6 +51,24 @@ export function agentUsesBackendLogins(
 	project: AgentRuntimeProjectionProjectV1 | undefined,
 ): boolean {
 	return agentLoginBackendProfileId(agent, project) !== undefined;
+}
+
+/** This computer's account an agent's login is (`loginAccount`); undefined
+ * for its provider's own login, and for one no account lists. */
+export function agentLoginAccount(
+	agent: Agent,
+	project: AgentRuntimeProjectionProjectV1 | undefined,
+	accounts: readonly AccountProfile[],
+): AccountProfile | undefined {
+	const referenceId = agentCredentialReferenceId(agent);
+	return referenceId === undefined
+		? undefined
+		: loginAccount(
+				agent.provider,
+				referenceId,
+				accounts,
+				agentUsesBackendLogins(agent, project),
+			);
 }
 
 /** The most of a login's ID an unnamed row shows beside its name. */

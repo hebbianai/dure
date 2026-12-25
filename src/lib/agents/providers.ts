@@ -3,7 +3,11 @@ import {
 	providerCredentialCapability,
 	providerSupportsAccountProfiles,
 } from "@/lib/agents/providerCredentials";
-import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
+import {
+	agentCredentialReferenceId,
+	loginAccount,
+} from "@/lib/agents/agentLaunchCredential";
+import { directoryName } from "@/lib/agents/registeredLoginAccounts";
 import {
 	PROVIDER_IDS,
 	PROVIDERS,
@@ -74,7 +78,8 @@ export function activeAccount(provider: Provider): AccountProfile | undefined {
 
 /** Resolve the account committed to an Agent runtime. Runtime-owned profile or
  * binding facts never fall back to a later global selection; only unlaunched
- * legacy records without runtime authority inherit the provider default. */
+ * legacy records without runtime authority inherit the provider default.
+ * `serverLogins`: as in `loginAccount`. */
 export function agentAccount(
   agent: Pick<
     Agent,
@@ -85,6 +90,7 @@ export function agentAccount(
     | "accountId"
     | "credentialId"
   >,
+	serverLogins: boolean,
 ): AccountProfile | undefined {
   if (!supportsAccounts(agent.provider)) {
     if (agentCredentialReferenceId(agent)) {
@@ -94,12 +100,12 @@ export function agentAccount(
   }
 	const referenceId = agentCredentialReferenceId(agent);
 	if (referenceId) {
-		return useStore
-			.getState()
-			.accounts.find(
-				(account) =>
-					account.id === referenceId && account.provider === agent.provider,
-			);
+		return loginAccount(
+			agent.provider,
+			referenceId,
+			useStore.getState().accounts,
+			serverLogins,
+		);
 	}
   if (
     agent.executionProfile !== undefined ||
@@ -121,7 +127,7 @@ export function agentAccount(
 export function providerAccountDirectoryName(
   account: Pick<AccountProfile, "provider" | "dir">,
 ): string {
-  const slug = account.dir.split("/").filter(Boolean).pop() ?? account.provider;
+  const slug = directoryName(account) ?? account.provider;
   if (
     !slug.startsWith(`${account.provider}-`) ||
     !/^[A-Za-z0-9_-]+$/.test(slug)

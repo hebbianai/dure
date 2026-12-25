@@ -111,3 +111,12 @@ it("never falls back from another computer or missing named login to the local d
 	expect(startSignIn({ ...named, authority: here }, "local", [], [])).toBeUndefined();
 	expect(startSignIn({ ...start, authority: here }, "local", [], [])?.action.kind).toBe("command");
 });
+
+it("signs in the account whose folder a Run's login is named for (#3930)", () => {
+	const here = { ...start.authority, profileId: "local", target: { source: "local", hostId: "local" } } as const;
+	const named: FailedStart = { ...start, authority: here, login: { provider: "codex", referenceId: "codex-team" } };
+	const team = { id: "acc-team", provider: "codex" as const, name: "Team", dir: "/accounts/codex-team" };
+	const target = startSignIn(named, "local", [team], []);
+	expect(target?.action).toMatchObject({ kind: "command", command: expect.stringContaining("/accounts/codex-team") });
+	expect(target?.label).toContain("Team");
+});
