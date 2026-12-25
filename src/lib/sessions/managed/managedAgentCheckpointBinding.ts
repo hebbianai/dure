@@ -1,3 +1,4 @@
+import { loginAccount } from "@/lib/agents/agentLaunchCredential";
 import { agentRuntimeTransitionRoute } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { providerAccountDirectoryName } from "@/lib/agents/providers";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
@@ -95,11 +96,15 @@ export async function commitManagedAgentCheckpointBinding(
 		throw new Error("managed_agent_checkpoint_binding_route_profile_mismatch");
 	}
 	if (binding.credentialId) {
-		const account = state.accounts.find(
-			(candidate) =>
-				candidate.id === binding.credentialId &&
-				candidate.provider === agent.provider,
-		);
+		const account =
+			binding.source === "local"
+				? loginAccount(
+						agent.provider,
+						binding.credentialId,
+						state.accounts,
+						false,
+					)
+				: undefined;
 		const profileDirectoryName =
 			binding.source === "ssh"
 				? binding.credentialProfileDirectory?.split("/").pop()
