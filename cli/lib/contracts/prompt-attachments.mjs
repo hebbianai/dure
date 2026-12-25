@@ -2,17 +2,28 @@
  * travel as files (both provider CLIs read them by path), and the delivered
  * text references each saved absolute path explicitly, calling it what it
  * is: an image where every view shows it as one (`isShownImageFile`), a file
- * otherwise. Quick dispatch and the chat composer assemble through this one
- * builder; splitPromptAttachments reads it back exactly, so the format has
- * one authority. */
+ * otherwise. The images' lines come first, each kind in the order given. A
+ * reader from before the line told the two apart (#3634) knows only `image`
+ * and reads the lines from the last one up, so it takes all of a message's
+ * lines or none, and never gives a picture another file's place. Quick
+ * dispatch and the chat composer assemble through this one builder;
+ * splitPromptAttachments reads it back exactly, so the format has one
+ * authority. */
 export function buildPromptWithAttachments(text, attachmentPaths) {
 	const body = text.trim();
 	if (attachmentPaths.length === 0) return body;
-	const references = attachmentPaths
-		.map((path, index) => {
-			const kind = isShownImageFile(attachmentFileName(path)) ? "image" : "file";
-			return `Read the attached ${kind} ${index + 1} before starting: ${path}`;
-		})
+	const kindOf = (path) =>
+		isShownImageFile(attachmentFileName(path)) ? "image" : "file";
+	const references = ["image", "file"]
+		.flatMap((kind) =>
+			attachmentPaths
+				.filter((path) => kindOf(path) === kind)
+				.map((path) => [kind, path]),
+		)
+		.map(
+			([kind, path], index) =>
+				`Read the attached ${kind} ${index + 1} before starting: ${path}`,
+		)
 		.join("\n");
 	return body ? `${body}\n\n${references}` : references;
 }

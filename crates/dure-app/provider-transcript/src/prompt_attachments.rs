@@ -1,10 +1,11 @@
 //! The text a prompt with attached files is delivered as (#1749): the
 //! person's words, a blank line, then one reference line per saved file, by
 //! its absolute path. A line calls its file what it is: an image where every
-//! view shows it as one (`is_shown_picture`), a file otherwise. Agents
-//! read a file by path, and every reader of a conversation recognizes the
-//! trailing reference lines: the desktop shows the pictures, the phone and
-//! the CLI list the files (`splitPromptAttachments`).
+//! view shows it as one (`is_shown_picture`), a file otherwise, and the
+//! pictures' lines come first. Agents read a file by path, and every reader
+//! of a conversation recognizes the trailing reference lines: the desktop
+//! shows the pictures, the phone and the CLI list the files
+//! (`splitPromptAttachments`).
 //!
 //! The format's authority is `buildPromptWithAttachments` and
 //! `splitPromptAttachments` in `cli/lib/contracts/prompt-attachments.mjs`,
@@ -14,23 +15,30 @@
 //! held to `crates/dure-app/testdata/prompt-attachments-v1.json`, so they
 //! cannot drift.
 
-/// The prompt that delivers `text` with the files saved at `paths`, in order.
+/// The prompt that delivers `text` with the files saved at `paths`: the
+/// pictures' lines first, then the other files', each kind in the order
+/// given. A reader from before the line told the two apart (#3634) knows
+/// only `image` and reads the lines from the last one up, so it takes all of
+/// a message's lines or none, and never gives a picture another file's
+/// place.
 #[must_use]
 pub fn prompt_with_attachments(text: &str, paths: &[impl AsRef<str>]) -> String {
     let body = text.trim_matches(is_script_whitespace);
     if paths.is_empty() {
         return body.to_string();
     }
-    let references = paths
-        .iter()
+    let of_kind = |picture: bool| {
+        let kind = if picture { PICTURE } else { OTHER_FILE };
+        paths
+            .iter()
+            .map(AsRef::as_ref)
+            .filter(move |path| is_shown_picture(path) == picture)
+            .map(move |path| (kind, path))
+    };
+    let references = of_kind(true)
+        .chain(of_kind(false))
         .enumerate()
-        .map(|(index, path)| {
-            let path = path.as_ref();
-            let kind = if is_shown_picture(path) {
-                PICTURE
-            } else {
-                OTHER_FILE
-            };
+        .map(|(index, (kind, path))| {
             format!(
                 "{REFERENCE_START}{kind} {} before starting: {path}",
                 index + 1
@@ -157,12 +165,43 @@ mod tests {
     }
 
     #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Case {
         case: String,
         text: String,
         paths: Vec<String>,
         prompt: String,
+        /// The paths in the order of their lines, where the writer moved a
+        /// picture before another file.
+        written: Option<Vec<String>>,
+        earlier_reader: EarlierReader,
+    }
+
+    /// How many of a prompt's lines a reader from before #3910 takes.
+    #[derive(Deserialize, PartialEq, Debug)]
+    #[serde(rename_all = "lowercase")]
+    enum EarlierReader {
+        All,
+        None,
+    }
+
+    /// The reader every phone and server ran before it took both words
+    /// (#3910), as it was written then: one word, the lines from the last one
+    /// up.
+    fn earlier_reader(prompt: &str) -> Vec<&str> {
+        let terminator = |character| matches!(character, '\r' | '\u{2028}' | '\u{2029}');
+        let mut paths: Vec<&str> = prompt
+            .rsplit('\n')
+            .map_while(|line| {
+                let rest = line.strip_prefix("Read the attached image ")?;
+                let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+                let path = rest[digits..].strip_prefix(" before starting: ")?;
+                (digits > 0 && is_absolute_attachment_path(path) && !path.contains(terminator))
+                    .then_some(path)
+            })
+            .collect();
+        paths.reverse();
+        paths
     }
 
     #[derive(Deserialize)]
@@ -191,14 +230,23 @@ mod tests {
                 "{}",
                 case.case
             );
+            let written = case.written.as_ref().unwrap_or(&case.paths);
             let (body, paths) = split_prompt_attachments(&case.prompt);
-            assert_eq!(paths, case.paths, "{}", case.case);
+            assert_eq!(&paths, written, "{}", case.case);
             let words = if case.paths.is_empty() {
                 case.prompt.as_str()
             } else {
                 case.text.trim_matches(is_script_whitespace)
             };
             assert_eq!(body, words, "{}", case.case);
+            // A reader that has not updated takes every line of a message
+            // or none.
+            let none = Vec::new();
+            let taken = match case.earlier_reader {
+                EarlierReader::All => written,
+                EarlierReader::None => &none,
+            };
+            assert_eq!(&earlier_reader(&case.prompt), taken, "{}", case.case);
         }
     }
 

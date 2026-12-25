@@ -13,6 +13,7 @@ import {
 import type { DureAgentRuntimeProjectionContextV1 } from "@/lib/ipc/dureAgentRuntime";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { useStore } from "@/store";
+import type { Agent } from "@/types";
 
 export function resolveTargetAgent(agentId: string, backendProfileId?: string) {
 	const state = useStore.getState();
@@ -29,6 +30,17 @@ export function resolveTargetAgent(agentId: string, backendProfileId?: string) {
 		throw new AmbiguousAgentRuntimeTargetError();
 	}
 	return resolved.agent;
+}
+
+/** Whether this computer's deferred queue may hold a change for `agent`. The
+ * queue is keyed by agent ID and belongs to a local terminal, so it takes
+ * neither another computer's agent nor an ID two computers' agents share. */
+export function deferredQueueTakes(agent: Agent): boolean {
+	if (agent.runtimeBinding?.source !== "local") return false;
+	const sameId = useStore
+		.getState()
+		.agents.filter((candidate) => candidate.id === agent.id);
+	return sameId.length === 1 && sameId[0].sessionId === agent.sessionId;
 }
 
 export function getAgentRuntimeRouteKey(

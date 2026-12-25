@@ -1,102 +1,136 @@
 {
   "schemaVersion": 1,
-  "about": "The text a prompt with attached files is delivered as: the person's words, then one reference line per saved file, which calls a picture every view shows (png, jpg, jpeg, gif, webp) an image and any other file a file. A reader takes either word, for every file was written as an image before #3634. Read by the Rust copy (dure-provider-transcript's prompt_attachments), which the backend's phone hub writes a phone's pictures with (#1749), and by buildPromptWithAttachments / splitPromptAttachments in cli/lib/contracts/prompt-attachments.mjs, the format's authority, which the desktop composers, the CLI and the phone read. Each case is the person's text, the saved absolute paths in order, and the prompt delivered; each split is a delivered prompt and the words and paths a reader takes from it.",
+  "about": "The text a prompt with attached files is delivered as: the person's words, then one reference line per saved file, which calls a picture every view shows (png, jpg, jpeg, gif, webp) an image and any other file a file. The pictures' lines come first, each kind in the order given, numbered as written. A reader takes either word, in any order, for every file was written as an image before #3634. A reader from before #3910 knows only the word image and reads the lines from the last one up, so of a message's lines it takes all (pictures alone) or none (a file's line is last), never a part: it can leave a picture unshown, never show it in another file's place. Read by the Rust copy (dure-provider-transcript's prompt_attachments), which the backend writes the files of a start and a phone's pictures with (#1749), and by buildPromptWithAttachments / splitPromptAttachments in cli/lib/contracts/prompt-attachments.mjs, the format's authority, which the desktop composers, the CLI and the phone read. Each case is the person's text, the saved absolute paths as given, the prompt delivered, the paths in the order of their lines where that is another order (written), and how many of the lines the earlier reader takes (earlierReader: all or none); each split is a delivered prompt and the words and paths a reader takes from it.",
   "cases": [
     {
       "case": "words and one picture",
       "text": "What is wrong here?",
       "paths": ["/home/a/.dure/chat-attachments/phone-1/0-image.jpg"],
-      "prompt": "What is wrong here?\n\nRead the attached image 1 before starting: /home/a/.dure/chat-attachments/phone-1/0-image.jpg"
+      "prompt": "What is wrong here?\n\nRead the attached image 1 before starting: /home/a/.dure/chat-attachments/phone-1/0-image.jpg",
+      "earlierReader": "all"
     },
     {
       "case": "words and several pictures, in order",
       "text": "Compare these two",
       "paths": ["/r/phone-2/0-image.png", "/r/phone-2/1-image.png"],
-      "prompt": "Compare these two\n\nRead the attached image 1 before starting: /r/phone-2/0-image.png\nRead the attached image 2 before starting: /r/phone-2/1-image.png"
+      "prompt": "Compare these two\n\nRead the attached image 1 before starting: /r/phone-2/0-image.png\nRead the attached image 2 before starting: /r/phone-2/1-image.png",
+      "earlierReader": "all"
     },
     {
       "case": "pictures alone",
       "text": "",
       "paths": ["/r/phone-3/0-image.webp"],
-      "prompt": "Read the attached image 1 before starting: /r/phone-3/0-image.webp"
+      "prompt": "Read the attached image 1 before starting: /r/phone-3/0-image.webp",
+      "earlierReader": "all"
     },
     {
       "case": "words of whitespace count as none",
       "text": " \n\t ",
       "paths": ["/r/phone-4/0-image.gif"],
-      "prompt": "Read the attached image 1 before starting: /r/phone-4/0-image.gif"
+      "prompt": "Read the attached image 1 before starting: /r/phone-4/0-image.gif",
+      "earlierReader": "all"
     },
     {
       "case": "the words are trimmed, their inside kept",
       "text": "\n  First line\n\n  second line  \n",
       "paths": ["/r/phone-5/0-image.jpg"],
-      "prompt": "First line\n\n  second line\n\nRead the attached image 1 before starting: /r/phone-5/0-image.jpg"
+      "prompt": "First line\n\n  second line\n\nRead the attached image 1 before starting: /r/phone-5/0-image.jpg",
+      "earlierReader": "all"
     },
     {
       "case": "a byte order mark is trimmed as whitespace",
       "text": "﻿Look　",
       "paths": ["/r/phone-6/0-image.jpg"],
-      "prompt": "Look\n\nRead the attached image 1 before starting: /r/phone-6/0-image.jpg"
+      "prompt": "Look\n\nRead the attached image 1 before starting: /r/phone-6/0-image.jpg",
+      "earlierReader": "all"
     },
     {
       "case": "no files leaves the trimmed words",
       "text": "  Just words  ",
       "paths": [],
-      "prompt": "Just words"
+      "prompt": "Just words",
+      "earlierReader": "all"
     },
     {
       "case": "a path with spaces and Korean stays as saved",
       "text": "봐줘",
       "paths": ["/Users/a b/.dure/chat-attachments/phone-7/0-스크린샷.png"],
-      "prompt": "봐줘\n\nRead the attached image 1 before starting: /Users/a b/.dure/chat-attachments/phone-7/0-스크린샷.png"
+      "prompt": "봐줘\n\nRead the attached image 1 before starting: /Users/a b/.dure/chat-attachments/phone-7/0-스크린샷.png",
+      "earlierReader": "all"
     },
     {
       "case": "a Windows drive path round-trips",
       "text": "Check this screenshot",
       "paths": ["C:\\Users\\a b\\.dure\\chat-attachments\\phone-8\\0-shot.png"],
-      "prompt": "Check this screenshot\n\nRead the attached image 1 before starting: C:\\Users\\a b\\.dure\\chat-attachments\\phone-8\\0-shot.png"
+      "prompt": "Check this screenshot\n\nRead the attached image 1 before starting: C:\\Users\\a b\\.dure\\chat-attachments\\phone-8\\0-shot.png",
+      "earlierReader": "all"
     },
     {
       "case": "a Windows UNC path round-trips",
       "text": "Look",
       "paths": ["\\\\server\\share\\.dure\\chat-attachments\\phone-9\\0-shot.png"],
-      "prompt": "Look\n\nRead the attached image 1 before starting: \\\\server\\share\\.dure\\chat-attachments\\phone-9\\0-shot.png"
+      "prompt": "Look\n\nRead the attached image 1 before starting: \\\\server\\share\\.dure\\chat-attachments\\phone-9\\0-shot.png",
+      "earlierReader": "all"
     },
     {
       "case": "a file that is no picture is called a file",
       "text": "Why does this fail?",
       "paths": ["/home/a/.dure/chat-attachments/s1/0-build.log"],
-      "prompt": "Why does this fail?\n\nRead the attached file 1 before starting: /home/a/.dure/chat-attachments/s1/0-build.log"
+      "prompt": "Why does this fail?\n\nRead the attached file 1 before starting: /home/a/.dure/chat-attachments/s1/0-build.log",
+      "earlierReader": "none"
     },
     {
-      "case": "pictures and other files, each by its word and numbered together",
+      "case": "pictures first, then the other files, each kind in the order given",
       "text": "Compare",
       "paths": ["/r/s2/0-shot.png", "/r/s2/1-notes.txt", "/r/s2/2-chart.webp", "/r/s2/3-report.pdf"],
-      "prompt": "Compare\n\nRead the attached image 1 before starting: /r/s2/0-shot.png\nRead the attached file 2 before starting: /r/s2/1-notes.txt\nRead the attached image 3 before starting: /r/s2/2-chart.webp\nRead the attached file 4 before starting: /r/s2/3-report.pdf"
+      "prompt": "Compare\n\nRead the attached image 1 before starting: /r/s2/0-shot.png\nRead the attached image 2 before starting: /r/s2/2-chart.webp\nRead the attached file 3 before starting: /r/s2/1-notes.txt\nRead the attached file 4 before starting: /r/s2/3-report.pdf",
+      "written": ["/r/s2/0-shot.png", "/r/s2/2-chart.webp", "/r/s2/1-notes.txt", "/r/s2/3-report.pdf"],
+      "earlierReader": "none"
+    },
+    {
+      "case": "a picture attached after another file is written before it",
+      "text": "Why does this fail?",
+      "paths": ["/r/s5/0-build.log", "/r/s5/1-shot.png"],
+      "prompt": "Why does this fail?\n\nRead the attached image 1 before starting: /r/s5/1-shot.png\nRead the attached file 2 before starting: /r/s5/0-build.log",
+      "written": ["/r/s5/1-shot.png", "/r/s5/0-build.log"],
+      "earlierReader": "none"
+    },
+    {
+      "case": "pictures around another file: an earlier reader takes none of the lines",
+      "text": "Look",
+      "paths": ["/r/s6/0-a.png", "/r/s6/1-notes.txt", "/r/s6/2-b.png"],
+      "prompt": "Look\n\nRead the attached image 1 before starting: /r/s6/0-a.png\nRead the attached image 2 before starting: /r/s6/2-b.png\nRead the attached file 3 before starting: /r/s6/1-notes.txt",
+      "written": ["/r/s6/0-a.png", "/r/s6/2-b.png", "/r/s6/1-notes.txt"],
+      "earlierReader": "none"
     },
     {
       "case": "a picture is told by its extension in any case",
       "text": "",
       "paths": ["/r/s3/PHOTO.JPG", "/r/s3/loop.Gif", "/r/s3/scan.jpeg"],
-      "prompt": "Read the attached image 1 before starting: /r/s3/PHOTO.JPG\nRead the attached image 2 before starting: /r/s3/loop.Gif\nRead the attached image 3 before starting: /r/s3/scan.jpeg"
+      "prompt": "Read the attached image 1 before starting: /r/s3/PHOTO.JPG\nRead the attached image 2 before starting: /r/s3/loop.Gif\nRead the attached image 3 before starting: /r/s3/scan.jpeg",
+      "earlierReader": "all"
     },
     {
       "case": "a name without a shown picture's extension is a file",
       "text": "",
       "paths": ["/r/s4/notes", "/r/s4/.png", "/r/s4/png", "/r/s4/diagram.svg", "/r/s4/scan.heic", "/r/shots.png/readme"],
-      "prompt": "Read the attached file 1 before starting: /r/s4/notes\nRead the attached file 2 before starting: /r/s4/.png\nRead the attached file 3 before starting: /r/s4/png\nRead the attached file 4 before starting: /r/s4/diagram.svg\nRead the attached file 5 before starting: /r/s4/scan.heic\nRead the attached file 6 before starting: /r/shots.png/readme"
+      "prompt": "Read the attached file 1 before starting: /r/s4/notes\nRead the attached file 2 before starting: /r/s4/.png\nRead the attached file 3 before starting: /r/s4/png\nRead the attached file 4 before starting: /r/s4/diagram.svg\nRead the attached file 5 before starting: /r/s4/scan.heic\nRead the attached file 6 before starting: /r/shots.png/readme",
+      "earlierReader": "none"
     },
     {
       "case": "a Windows path is told by its file's name",
       "text": "",
       "paths": ["C:\\Users\\a\\shot.png", "C:\\Users\\a\\.png", "C:\\shots.png\\notes.txt", "\\\\server\\share\\scan.PNG", "C:/Users/a/trace.json"],
-      "prompt": "Read the attached image 1 before starting: C:\\Users\\a\\shot.png\nRead the attached file 2 before starting: C:\\Users\\a\\.png\nRead the attached file 3 before starting: C:\\shots.png\\notes.txt\nRead the attached image 4 before starting: \\\\server\\share\\scan.PNG\nRead the attached file 5 before starting: C:/Users/a/trace.json"
+      "prompt": "Read the attached image 1 before starting: C:\\Users\\a\\shot.png\nRead the attached image 2 before starting: \\\\server\\share\\scan.PNG\nRead the attached file 3 before starting: C:\\Users\\a\\.png\nRead the attached file 4 before starting: C:\\shots.png\\notes.txt\nRead the attached file 5 before starting: C:/Users/a/trace.json",
+      "written": ["C:\\Users\\a\\shot.png", "\\\\server\\share\\scan.PNG", "C:\\Users\\a\\.png", "C:\\shots.png\\notes.txt", "C:/Users/a/trace.json"],
+      "earlierReader": "none"
     },
     {
       "case": "a backslash in a Unix file's name is part of the name",
       "text": "",
       "paths": ["/home/a/my\\.png"],
-      "prompt": "Read the attached image 1 before starting: /home/a/my\\.png"
+      "prompt": "Read the attached image 1 before starting: /home/a/my\\.png",
+      "earlierReader": "all"
     }
   ],
   "splits": [
@@ -191,10 +225,16 @@
       "paths": []
     },
     {
-      "case": "a file's line reads as a picture's does",
-      "prompt": "look\n\nRead the attached image 1 before starting: /r/0-shot.png\nRead the attached file 2 before starting: /r/1-build.log",
+      "case": "a line that calls its file a file",
+      "prompt": "look\n\nRead the attached file 1 before starting: /r/0-build.log",
       "body": "look",
-      "paths": ["/r/0-shot.png", "/r/1-build.log"]
+      "paths": ["/r/0-build.log"]
+    },
+    {
+      "case": "lines of both words, in their order",
+      "prompt": "look\n\nRead the attached image 1 before starting: /r/0-shot.png\nRead the attached file 2 before starting: /r/1-notes.txt\nRead the attached image 3 before starting: /r/2-chart.webp",
+      "body": "look",
+      "paths": ["/r/0-shot.png", "/r/1-notes.txt", "/r/2-chart.webp"]
     },
     {
       "case": "files written as images before the line told the two apart",

@@ -50,9 +50,8 @@ export interface FolderTrustGrant extends FolderTrustScope {
 	readonly atMs: number;
 }
 
-/** A new one for each request: an answer launches an Agent, and the questions
- * are read again before it returns. With one shared, that later read would make
- * the answer's reply count as outdated. */
+/** A new one for each request: each names its own server, and none is ordered
+ * against another. */
 const requester = (server?: string) =>
 	createDureBackendRequester({
 		profileId: server ?? "local",
