@@ -103,6 +103,24 @@ impl Rested {
         }
     }
 
+    /// Hands on a Message that the backend keeps for the Agent.
+    async fn keep(&self, id: &str, text: &str) -> Result<(), BackendDispatchError> {
+        let inbox = AgentInbox::waking(&self.state, &self.recipient()).await?;
+        let message = InboxMessage {
+            ids: InboxMessageIds {
+                interaction_id: format!("message.{id}"),
+                input_id: id.into(),
+            },
+            title: "A child finished".into(),
+            markdown: text.into(),
+            from: None,
+            hearing: Hearing::NextStep,
+            chat_notice: None,
+        };
+        let inbox = inbox.expect("an Agent that rests takes a Message");
+        inbox.deliver(&self.state, message).await
+    }
+
     /// Every Message the Agent's inbox holds.
     async fn inbox(&self) -> Vec<String> {
         let options = sqlx::sqlite::SqliteConnectOptions::new()
@@ -185,13 +203,9 @@ async fn a_sender_is_told_at_once_what_keeps_an_agent_asleep() {
     assert!(AgentInbox::waking(&rested.state, &recipient).await.is_err());
     rested.assert_sleeps_on().await;
     fill_window(&rested, (now_ms().unwrap() / 1000 - 60) * 1000);
-    assert!(
-        AgentInbox::waking(&rested.state, &recipient)
-            .await
-            .unwrap()
-            .is_some()
-    );
+    rested.keep("kept-1", "after the reset").await.unwrap();
     assert_eq!(rested.launcher.requests().len(), 1);
+    assert_eq!(rested.holds("after the reset").await, 1);
 }
 
 /// A sender that follows its Message asks for the start alone: a second one
@@ -268,32 +282,61 @@ async fn no_message_wakes_an_agent_that_was_ended() {
 
 /// What the backend keeps for an Agent, such as a child's result or a
 /// message from another computer, wakes it and is in its inbox at once. A
-/// sender that only looks wakes nothing.
+/// sender that only looks wakes nothing, whichever way it looks.
 #[tokio::test]
 async fn a_kept_message_wakes_a_resting_agent_and_is_given_to_it() {
     let rested = rested("codex").await;
     let recipient = rested.recipient();
     assert!(AgentInbox::of(&rested.state, &recipient).await.is_err());
+    let looked = AgentInbox::waking(&rested.state, &recipient).await;
+    let Ok(Some(AgentInbox::Resting(resting))) = looked else {
+        panic!("it rests");
+    };
+    assert!(resting.has_inbox);
     rested.assert_sleeps_on().await;
 
     for _ in 0..2 {
-        let inbox = AgentInbox::waking(&rested.state, &recipient).await;
-        let message = InboxMessage {
-            ids: InboxMessageIds {
-                interaction_id: "message.kept-1".into(),
-                input_id: "kept-1".into(),
-            },
-            title: "A child finished".into(),
-            markdown: "the child's result".into(),
-            from: None,
-            hearing: Hearing::NextStep,
-            chat_notice: None,
-        };
-        let inbox = inbox.unwrap().expect("the Agent it woke has an inbox");
-        inbox.deliver(&rested.state, message).await.unwrap();
+        rested.keep("kept-1", "the child's result").await.unwrap();
     }
     assert_eq!(rested.launcher.requests().len(), 1);
     assert_eq!(rested.holds("the child's result").await, 1);
+}
+
+/// A child's result waits while its lead rests at a usage limit, and wakes the
+/// lead once the limit resets, without a restart of the backend.
+#[tokio::test]
+async fn a_childs_result_wakes_its_resting_lead_after_the_limit_resets() {
+    use super::super::super::child_result_delivery_tests::{report_child, spawn_child_linked_to};
+    use crate::child_result_delivery::{ChildResultDeliveries, tick};
+
+    let rested = rested("codex").await;
+    let state = &rested.state;
+    *rested.launcher.outcomes.lock().unwrap() =
+        [LaunchOutcome::Succeed, LaunchOutcome::Succeed].into();
+    let lead = json!({ "parentAgent": { "agentId": rested.agent.as_str() } });
+    let (child, _repository) = spawn_child_linked_to(state, lead).await;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    report_child(state, &authority, "ready", "waiting", ("none", None), "1");
+    let resets_at_ms = (now_ms().unwrap() / 1000 + 5) * 1000;
+    fill_window(&rested, resets_at_ms);
+
+    let mut deliveries = ChildResultDeliveries::new(state);
+    tick(state, &mut deliveries).await.unwrap();
+    assert_eq!(rested.launcher.requests().len(), 1, "only the child ran");
+    assert_eq!(rested.journal().await, rested.asleep);
+
+    let left = resets_at_ms - now_ms().unwrap() + 1_000;
+    tokio::time::sleep(std::time::Duration::from_millis(left.max(0) as u64)).await;
+    for _ in 0..2 {
+        tick(state, &mut deliveries).await.unwrap();
+    }
+    assert_eq!(rested.launcher.requests().len(), 2, "one start of the lead");
+    assert_eq!(rested.holds("fix-12 finished a turn").await, 1);
 }
 
 /// What the person writes in Work, from any app or phone however old, only

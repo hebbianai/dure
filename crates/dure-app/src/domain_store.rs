@@ -233,6 +233,24 @@ pub struct AgentCheckpointBindingAuthorityV1 {
 }
 
 impl AgentCheckpointBindingAuthorityV1 {
+    /// The exact Session generation this authority binds, of `provider_id`.
+    #[must_use]
+    pub fn session_generation(
+        &self,
+        provider_id: ProviderIdV1,
+    ) -> crate::WorkflowSessionGenerationV1 {
+        crate::WorkflowSessionGenerationV1 {
+            session_id: self.binding.session_id.clone(),
+            workspace_id: self.runtime_workspace_id.clone(),
+            provider_id,
+            runner_principal: self.runner_principal.clone(),
+            runner_instance: self.runner_instance.clone(),
+            channel_epoch: self.channel_epoch.clone(),
+            host_instance_id: self.host_instance_id.clone(),
+            terminal_epoch: self.terminal_epoch.clone(),
+        }
+    }
+
     pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
         if self.schema_version != AGENT_CHECKPOINT_SCHEMA_VERSION_V1 {
             return Err(DomainStoreErrorV1::InvalidRecord {

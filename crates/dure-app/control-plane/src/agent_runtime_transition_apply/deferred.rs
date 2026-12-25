@@ -1,6 +1,6 @@
 //! Headless entry points reuse transition admission, fenced stop, and recovery.
 use super::*;
-use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
+use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds, Resting};
 use crate::child_result_delivery::ChildParent;
 use dure_app::{AgentQueuedTurnStore, AgentRuntimeTransitionWakeRequestV1, AgentStartCauseV1};
 
@@ -381,10 +381,20 @@ pub(crate) async fn wake(
         return Err("agent_runtime_transition_conflict".into());
     }
     if let Some(message) = body.message.clone() {
+        let given = matches!(message, WakeMessageV1::Given { .. });
         wake_with_message_locked(state, attempt_id, &body, message).await?;
         return inspect_projection_locked(state, body.agent_id)
             .await
-            .map_err(Into::into);
+            .map_err(|error| {
+                // Any other refusal says that the Message went nowhere.
+                if given {
+                    crate::BackendDispatchError::terminal(GIVEN_UNREAD).with_message(
+                        "the agent has the message, but its runtime could not be read",
+                    )
+                } else {
+                    error.into()
+                }
+            });
     }
     // Bind replay to the exact journal cycle and revision, as repair does. An
     // earlier input cannot authorize a later hibernation of this same Agent.
@@ -483,6 +493,13 @@ async fn wake_with_message_locked(
             {
                 return Err("agent_runtime_transition_conflict".into());
             }
+            // Nothing could follow a Message there.
+            if matches!(message, WakeMessageV1::Follows)
+                && !rested_with_an_inbox(state, &transition).await
+            {
+                return Err(crate::BackendDispatchError::terminal(WITHOUT_INBOX)
+                    .with_message("the agent rests and has no inbox to follow a message in"));
+            }
             start_for_message_locked(state, *transition, AgentStartCauseV1::Message).await?;
             true
         }
@@ -499,26 +516,43 @@ async fn wake_with_message_locked(
         agent_id: body.agent_id.clone(),
         session: None,
     };
-    let inbox = AgentInbox::of(state, &recipient)
-        .await?
-        .ok_or("agent_runtime_transition_conflict")?;
-    let message = InboxMessage {
-        ids: InboxMessageIds {
-            interaction_id: format!("message.wake.{}", operation_id.as_str()),
-            input_id: format!("wake-{}", operation_id.as_str()),
-        },
-        title,
-        markdown: text,
-        from: None,
-        hearing: Hearing::OwnTurn,
-        chat_notice: None,
+    let ids = || InboxMessageIds {
+        interaction_id: format!("message.wake.{}", operation_id.as_str()),
+        input_id: format!("wake-{}", operation_id.as_str()),
     };
-    if started {
-        inbox.deliver_at_start(state, message).await
-    } else {
-        inbox.deliver(state, message).await
+    let mut tries = 0;
+    loop {
+        let inbox = AgentInbox::of(state, &recipient)
+            .await?
+            .ok_or("agent_runtime_transition_conflict")?;
+        // The terminal the first Message just started takes no typed one until
+        // its provider is up, and nothing else keeps this one.
+        let typed = matches!(inbox, AgentInbox::Terminal(_));
+        let message = InboxMessage {
+            ids: ids(),
+            title: title.clone(),
+            markdown: text.clone(),
+            from: None,
+            hearing: Hearing::OwnTurn,
+            chat_notice: None,
+        };
+        let given = if started {
+            inbox.deliver_at_start(state, message).await
+        } else {
+            inbox.deliver(state, message).await
+        };
+        tries += 1;
+        if given.is_ok() || started || !typed || tries == TYPED_TRIES {
+            return given;
+        }
+        tokio::time::sleep(TYPED_RETRY).await;
     }
 }
+
+/// How often, and how far apart, a Message is typed into a terminal that
+/// another one just started, before its sender is told that it wasn't.
+const TYPED_TRIES: u32 = 40;
+const TYPED_RETRY: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Starts the terminal Agent in `transition` for a Message, or finishes the
 /// start an earlier one asked for.
@@ -553,8 +587,54 @@ async fn start_for_message_locked(
 
 /// The Agent's account is at its usage limit, so a Message leaves it asleep.
 const AT_LIMIT: &str = "agent_runtime_wake_at_limit";
+/// A followed Message has no inbox to be opened in.
+const WITHOUT_INBOX: &str = "agent_runtime_wake_without_inbox";
+/// The Message was given, but the answer that says so could not be read.
+const GIVEN_UNREAD: &str = "agent_runtime_wake_outcome_unknown";
 /// No Message wakes this Agent.
 const NOT_BY_MESSAGE: &str = "agent_runtime_wake_not_by_message";
+
+/// `agent_id` when it rests in its terminal and a Message wakes it now, by the
+/// records alone.
+pub(crate) async fn rests_for_a_message(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+) -> Option<Resting> {
+    use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
+
+    let Ok(AgentRuntimeObservedV1::Transitioning {
+        transition,
+        source_close: None,
+    }) = read_from(&state.store, agent_id).await
+    else {
+        return None;
+    };
+    let MessageWake::Wakes = message_wake(state, &transition).await else {
+        return None;
+    };
+    Some(Resting {
+        agent_id: agent_id.clone(),
+        provider_id: transition.intent.target_provider_id().clone(),
+        has_inbox: rested_with_an_inbox(state, &transition).await,
+    })
+}
+
+/// Whether a Dispatch binds the Session `transition` rests from, whose inbox
+/// its next Session takes over. A store that can't say leaves it to the
+/// delivery.
+async fn rested_with_an_inbox(
+    state: &ServiceState,
+    transition: &AgentRuntimeTransitionRecordV1,
+) -> bool {
+    let AgentRuntimeBindingAuthorityV1::NativeCli { authority } =
+        &transition.intent.source_authority
+    else {
+        return false;
+    };
+    let session = authority.session_generation(transition.intent.source.provider_id.clone());
+    let bound = state.store.inspect_orchestration_dispatch_session(&session);
+    bound.await.map_or(true, |bound| bound.target.is_some())
+}
 
 /// Wakes a terminal Agent that hibernated, where it stopped, for a Message
 /// its sender keeps for it: a schedule's prompt (#3508), a child's result, a

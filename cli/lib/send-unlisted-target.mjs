@@ -312,6 +312,12 @@ async function wakeForInput({ id, name, dormant }, { backend, requestBackend }) 
 const wakesForNoMessage = (failure) =>
   CAPABILITY_MISSING.has(failure?.code) || failure?.remoteCode === "agent_runtime_wake_not_by_message";
 
+/** Answers of a backend that may have given the message: it ran out of time,
+ * its worker broke off, or it gave the message and could not say how the agent
+ * runs. Its other refusals of a wake come before the message is given. */
+const MAY_HAVE_GIVEN = new Set(["backend_request_deadline_exceeded", "backend_request_worker_failed",
+  "agent_runtime_wake_response_invalid", "agent_runtime_wake_outcome_unknown"]);
+
 /** Sends `text` to a terminal Agent that rests (`agent.dormant`), which its
  * backend wakes for it, once however many send at the same time. The backend
  * gives it the message, or, for one its sender follows (`track`, which opens
@@ -344,12 +350,16 @@ export async function sendToRestingAgent(agent, { title, text, track }, {
   const incomplete = failure instanceof ManagedRuntimeRecoveryIncompleteError;
   const why = incomplete ? runtimeStateLabel(failure.observation) : refusalLabel(failure ?? { code: "request_failed" });
   if (incomplete ? !track : failure?.code !== "backend_transport_remote_error" ||
-      failure.remoteCode === "backend_request_deadline_exceeded") {
+      MAY_HAVE_GIVEN.has(failure.remoteCode)) {
     throw new SendFailure("dure_send_target_unavailable", `Dure could not confirm whether the backend woke ${name} ` +
       `(${why}). ` + (track ? "Nothing was sent. " : "It may have the message. ") +
       `Check it with ${commandOn(["runtime", "get", agent.id], backend)}` +
       (track ? ", then send again." : " and dure read before you send again."),
     { cause: failure, ...(track ? {} : { deliveryState: OUTCOME_UNKNOWN }) });
+  }
+  if (failure.remoteCode === "agent_runtime_wake_without_inbox") {
+    throw sendTargetUnavailable(`${name} rests, and it has no inbox for a message to follow. Nothing was sent. ` +
+      "Send without --track, which wakes it.", { cause: failure });
   }
   const { observation } = await inspectAgentRuntime({ backend, requestBackend }, agent.id);
   throw sendTargetUnavailable(agentRuntimeTerminalSession(observation)

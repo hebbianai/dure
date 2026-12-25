@@ -207,16 +207,7 @@ async fn stands(
             }));
         }
     };
-    let session = dure_app::WorkflowSessionGenerationV1 {
-        session_id: authority.binding.session_id.clone(),
-        workspace_id: authority.runtime_workspace_id.clone(),
-        provider_id: selection.provider_id.clone(),
-        runner_principal: authority.runner_principal.clone(),
-        runner_instance: authority.runner_instance.clone(),
-        channel_epoch: authority.channel_epoch.clone(),
-        host_instance_id: authority.host_instance_id.clone(),
-        terminal_epoch: authority.terminal_epoch.clone(),
-    };
+    let session = authority.session_generation(selection.provider_id.clone());
     let result = crate::query_hmux_for_runtime_transition(
         &state.hmux_identity,
         &session.session_id,

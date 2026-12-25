@@ -45,7 +45,7 @@ use super::deliver::{
 };
 use super::link::{Boxed, Gate, LinkFailure, ProfileLink, relay_gate_key, this_client};
 use super::message::{EntryKey, Kind, frame_relay, relay_source, relayed_sender, waiting_patterns};
-use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, remote_notice};
+use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, Resting, remote_notice};
 use crate::capability_wire::clock;
 use crate::child_result_delivery::ChildParent;
 use crate::{BackendDispatchError, ServiceState};
@@ -107,7 +107,12 @@ async fn deliver_here(
     let inbox = match AgentInbox::waking(state, &recipient).await {
         // A terminal without an inbox waits for one: the bounds below count
         // what waits in an inbox, and typed text leaves nothing to count.
-        Ok(Some(AgentInbox::Terminal(_))) => return ClientLinkRelayOutcomeV1::Later,
+        Ok(Some(
+            AgentInbox::Terminal(_)
+            | AgentInbox::Resting(Resting {
+                has_inbox: false, ..
+            }),
+        )) => return ClientLinkRelayOutcomeV1::Later,
         Ok(Some(inbox)) => inbox,
         // No such agent here, or one that can never receive again.
         Ok(None) => return ClientLinkRelayOutcomeV1::NotHere,

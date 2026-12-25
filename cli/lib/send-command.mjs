@@ -8,10 +8,10 @@ import { MAX_TEXT_INPUT_BYTES, readUtf8Input, readUtf8Stdin } from "./text-input
 import { deferredWake } from "./deferred-wake.mjs";
 import { extractDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.mjs";
 import { SendFailure, invalidSendArguments, reportSendFailure, sendTargetUnavailable } from "./send-failure.mjs";
-import { isSessionUnavailable, sessionUnavailableFailure } from "./send-target-session.mjs";
+import { followingSuccessor } from "./send-successor.mjs";
+import { sessionUnavailableFailure } from "./send-target-session.mjs";
 import { callerSession } from "./contracts/caller-session.mjs";
 import { callerAgent } from "./caller-agent.mjs";
-import { successorNote } from "./agent-current-session.mjs";
 import { checkedChoice, listedAgentsAmbiguity } from "./run-agent-selection.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { refusedForNow } from "./backend-admission.mjs";
@@ -23,8 +23,7 @@ import {
   extractToClient, formatToClient, sendToClient as sendToClientOutbox, sendToLinkedComputer,
 } from "./client-outbox-send.mjs";
 import {
-  ambiguousSendTarget, findListedChatAgent, findUnlistedTarget, registrationStateNow, restingRefusal, restingTerminal,
-  sendThroughBackend, sendToRestingAgent,
+  ambiguousSendTarget, findListedChatAgent, findUnlistedTarget, restingRefusal, sendThroughBackend, sendToRestingAgent,
 } from "./send-unlisted-target.mjs";
 import { nameOrShortId } from "./short-id.mjs";
 import { sessionCensus, wholeSessionPair } from "./session-pair.mjs";
@@ -99,9 +98,10 @@ be its current one.
 An agent that hibernated, in a terminal or in a chat, is woken by its backend for the
 message, with or without --track, and has it once it runs. An account at its usage limit
 wakes no terminal agent: the error says until when. Neither does an older backend, an
-Antigravity or Cursor terminal, a provider command such as /compact, or --no-enter. If
-the agent is not woken, nothing is sent and the error names why and what to do next. A
-stopped Agent is refused. A repeated send with the same --idempotency-key is not delivered twice.
+Antigravity or Cursor terminal, a provider command such as /compact, or a message with
+--no-enter, --window-label or --idempotency-key. If the agent is not woken, nothing is
+sent and the error names why and what to do next. A stopped Agent is refused. A repeated
+send with the same --idempotency-key is not delivered twice.
 A lookup that Hmux cannot finish, or whose Host does not answer in time, is tried up to
 three times; if it still fails nothing is written and the same command can be retried.
 Use --workspace to disambiguate. Remote input requires a registered Agent or --backend.
@@ -501,54 +501,6 @@ async function listedSendTarget(listed, { enter, findListed }) {
     : { refusal: sendTargetUnavailable(`${INVALID_STRUCTURED_PROJECTION} Nothing was sent.`) };
 }
 
-/** After a restart or account switch the app-written registry can still name
- * the predecessor until a running app re-projects it. Only a send that the
- * registered Session refused, with nothing written, because it exited or its
- * Hmux Host can't be reached, asks the backend once, by the Agent's ID, where
- * it runs now (currentAgentSessionSuccessor): the backend's binding, not the
- * refusal, says the Agent moved. Unregistered Session targets, remote
- * bindings and idempotent broker input never follow. Returns what the backend
- * said, `{ current }` once the Session to send to is named, or null. */
-async function successorAfterRefusal(error, agent, opts, findSuccessor) {
-  if (!isSessionUnavailable(error) || typeof agent === "string" ||
-    opts.idempotencyKey !== undefined || !findSuccessor) {
-    return null;
-  }
-  let lookup = null;
-  try {
-    lookup = await findSuccessor(agent);
-  } catch {
-    // The registered Session's own failure stays the answer.
-  }
-  if (!lookup?.current) return lookup;
-  process.stderr.write(successorNote(agent, lookup.current, "Sending to the current Session."));
-  return lookup;
-}
-
-/** The input `first()` sends, or, when the registered Session refused it as
- * unavailable, the input `successor(found)` sends to the Session the backend
- * binds the Agent to now, or that `resting(found, backend)` gives the Agent whose
- * terminal rests there, unless no message wakes it (null). Either refusal
- * names the registration it matched; without a Session to follow, what the
- * backend said of the Agent instead (registrationStateNow). */
-async function followingSuccessor(agent, { first, successor, resting }, { registry, opts, findSuccessor }) {
-  try {
-    return await first();
-  } catch (error) {
-    const lookup = await successorAfterRefusal(error, agent, opts, findSuccessor);
-    const found = lookup?.current;
-    const asleep = lookup?.backend ? restingTerminal(agent, lookup.observation) : null;
-    const woken = asleep && await resting(asleep, lookup.backend);
-    if (woken) return woken;
-    if (!found) throw sessionUnavailableFailure(error, registry, agent, registrationStateNow(agent.id, lookup));
-    try {
-      return await successor(found);
-    } catch (successorError) {
-      throw sessionUnavailableFailure(successorError, registry, found.sessionId);
-    }
-  }
-}
-
 /** The registered Agent a send names, or the name itself as an exact Session
  * ID. A name Agents in several projects share means the sending Agent's own;
  * one that still matches several selects none, and the refusal says which of
@@ -725,9 +677,9 @@ async function sendCommand(args, {
   const { agent } = selected;
   // What a failed Session lookup says of a target that names no Agent.
   opts.notAgent = found?.notAgent;
-  // A Chat agent its backend found was looked up with --workspace, if given;
-  // any other Agent must run its Session there.
-  if (typeof agent !== "string" && !found?.agent.chat && opts.workspace &&
+  // A Chat agent its backend found was looked up with --workspace, if given,
+  // and one that rests has no Session; any other must run its Session there.
+  if (typeof agent !== "string" && !found?.agent.chat && !agent.dormant && opts.workspace &&
       opts.workspace !== agent.runtimeBinding?.workspaceId) {
     throw invalidSendArguments("--workspace does not match the selected Agent session");
   }

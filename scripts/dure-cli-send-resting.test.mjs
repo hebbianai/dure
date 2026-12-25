@@ -155,6 +155,28 @@ describe("dure send to a resting terminal agent that ends right after its start"
     });
 });
 
+describe("dure send when the backend refused after a start", () => {
+  it.each(["agent_runtime_wake_outcome_unknown", "backend_request_worker_failed", "backend_request_deadline_exceeded"])(
+    "does not say that nothing was sent for %s", async (code) => {
+      const c = await command(["worker", "--json", "hello"], { f: restingBackend({ [WAKE]: refusal(code) }) });
+      expect(c.failures[0]).toContain(`(${code}). It may have the message.`);
+      expect(JSON.parse(c.printed).error.deliveryState).toBe("outcome_unknown");
+    });
+
+  it("names the send without --track for an agent without an inbox", async () => {
+    const f = restingBackend({ [WAKE]: refusal("agent_runtime_wake_without_inbox") });
+    const c = await command(["worker", "--track", "hello"], { f });
+    expect(c.failures).toEqual(["worker rests, and it has no inbox for a message to follow. Nothing was sent. " +
+      "Send without --track, which wakes it."]);
+  });
+
+  it("wakes one named with its workspace", async () => {
+    const c = await command(["worker", "--workspace", "workspace-new", "hello"]);
+    expect(c.failures).toEqual([]);
+    expect(c.wakes).toHaveLength(1);
+  });
+});
+
 describe("dure send to a terminal agent that no message wakes", () => {
   it.each([["ended", { state: "closed" }], ["restarting by itself", { ...resting, state: "restarting" }]])(
     "asks for no wake of one that is %s", async (_how, state) => {

@@ -25,7 +25,7 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::{Mutex, PoisonError};
 
 use dure_app::{
-    AgentClientMessageIdV1, AgentInteractionBindingV1, AgentRuntimeBindingAuthorityV1,
+    AgentClientMessageIdV1, AgentIdV1, AgentInteractionBindingV1, AgentRuntimeBindingAuthorityV1,
     AgentSpawnParentV1, AgentStartCauseV1, AgentStartTurnIntentV1, AgentTurnIdV1, ProviderIdV1,
     RuntimeKindIdV1, WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryRequestV1,
     WorkflowSessionGenerationV1,
@@ -33,7 +33,7 @@ use dure_app::{
 
 use crate::agent_conversation_api::{AgentConversationApiErrorV1, InputState};
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
-use crate::agent_runtime_transition_apply::deferred::wake_for_kept_message;
+use crate::agent_runtime_transition_apply::deferred;
 use crate::child_result_delivery::ChildParent;
 use crate::hmux_session_inspection::HmuxSessionInspection;
 use crate::{
@@ -165,6 +165,18 @@ pub(crate) enum AgentInbox {
     Terminal(WorkflowSessionGenerationV1),
     /// A Chat conversation, which takes the Message as its agent's input.
     Conversation(AgentInteractionBindingV1),
+    /// An Agent that rests in its terminal. [`AgentInbox::deliver`] starts it
+    /// for the Message, so its sender first settles whether to send at all.
+    Resting(Resting),
+}
+
+/// An Agent that a Message wakes in its terminal (#3928).
+pub(crate) struct Resting {
+    pub(crate) agent_id: AgentIdV1,
+    pub(crate) provider_id: ProviderIdV1,
+    /// Whether its Session had an inbox, which its next one takes over. One
+    /// without is typed to ([`AgentInbox::Terminal`]).
+    pub(crate) has_inbox: bool,
 }
 
 impl AgentInbox {
@@ -223,22 +235,18 @@ impl AgentInbox {
 
     /// [`Self::of`], for a sender that keeps its Message until it can hand it
     /// on, and whose Message is worth starting its agent for: an agent that
-    /// rests in its terminal is woken for it, and its new Session's inbox
-    /// takes the Message at once. One that no Message wakes, or whose start
-    /// failed, stays unavailable.
+    /// rests in its terminal takes it too ([`Self::Resting`]). Nothing is
+    /// started before the Message is delivered.
     pub(crate) async fn waking(
         state: &ServiceState,
         recipient: &ChildParent,
     ) -> Result<Option<Self>, BackendDispatchError> {
         let inbox = Self::of(state, recipient).await;
-        // Its journal keeps why a start failed, and the sender keeps the
-        // Message either way.
         if let (Err(error), ChildParent::Agent { agent_id, .. }) = (&inbox, recipient)
             && Away::of(error) == Some(Away::Unavailable)
-            && let Ok(true) =
-                wake_for_kept_message(state, agent_id, AgentStartCauseV1::Message).await
+            && let Some(resting) = deferred::rests_for_a_message(state, agent_id).await
         {
-            return Self::of(state, recipient).await;
+            return Ok(Some(Self::Resting(resting)));
         }
         inbox
     }
@@ -277,11 +285,10 @@ impl AgentInbox {
                 )
                 .await
             }
+            Self::Resting(resting) => wake_and_deliver(state, resting, message).await,
         }
     }
-}
 
-impl AgentInbox {
     /// [`Self::deliver`] to an agent just started for this Message. A
     /// terminal without an inbox takes no typed Message while its provider
     /// starts, so its Host keeps this one as the agent's first prompt until
@@ -293,7 +300,7 @@ impl AgentInbox {
     ) -> Result<(), BackendDispatchError> {
         match self {
             Self::Terminal(session) => type_message(state, session, message, true).await,
-            inbox => inbox.deliver(state, message).await,
+            inbox => Box::pin(inbox.deliver(state, message)).await,
         }
     }
 
@@ -312,7 +319,7 @@ impl AgentInbox {
                 AgentClientMessageIdV1::new(message.ids.input_id.clone())
                     .map_err(|_| BackendDispatchError::from("agent_inbox_input_invalid"))?,
             )),
-            Self::Session(_) | Self::Terminal(_) => None,
+            Self::Session(_) | Self::Terminal(_) | Self::Resting(_) => None,
         };
         self.deliver(state, message).await?;
         let Some((conversation, input)) = queued_in else {
@@ -325,6 +332,39 @@ impl AgentInbox {
         // The conversation kept nothing of it: its sender hands it on again.
         Handed::kept(stands).ok_or_else(|| RECIPIENT_UNAVAILABLE.into())
     }
+}
+
+/// Starts `resting` for a Message its sender keeps, and gives it the Message.
+/// One its inbox has had before starts nothing: a sender may ask again after a
+/// restart of this backend. A start that failed leaves the reason in its
+/// journal and the Message with its sender.
+async fn wake_and_deliver(
+    state: &ServiceState,
+    resting: Resting,
+    message: InboxMessage,
+) -> Result<(), BackendDispatchError> {
+    let given = state
+        .store
+        .orchestration_message_progress(&message.ids.interaction_id)
+        .await
+        .map_err(|_| BackendDispatchError::from(RECIPIENT_UNAVAILABLE))?;
+    if !given.is_empty() {
+        return Ok(());
+    }
+    let agent_id = resting.agent_id;
+    let cause = AgentStartCauseV1::Message;
+    let Ok(true) = deferred::wake_for_kept_message(state, &agent_id, cause).await else {
+        return Err(RECIPIENT_UNAVAILABLE.into());
+    };
+    let recipient = ChildParent::Agent {
+        agent_id,
+        session: None,
+    };
+    AgentInbox::of(state, &recipient)
+        .await?
+        .ok_or(RECIPIENT_UNAVAILABLE)?
+        .deliver_at_start(state, message)
+        .await
 }
 
 /// Takes back a Message its sender has given up, where it still waits in the

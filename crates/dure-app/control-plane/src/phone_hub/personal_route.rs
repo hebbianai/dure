@@ -836,6 +836,11 @@ pub(super) fn supports_automatic_reply(inbox: &AgentInbox) -> bool {
                 session.provider_id.as_str(),
             )
         }
+        AgentInbox::Resting(resting) => {
+            crate::agent_final_response::turn::native_provider_supports_auto_reply(
+                resting.provider_id.as_str(),
+            )
+        }
     }
 }
 
@@ -860,7 +865,11 @@ async fn give(
         None => Author::Other(mention.item.sender.author.as_str().to_owned()),
     };
     // Only a Session's inbox keeps the sender for its agent to read.
-    let sender_read = matches!(inbox, AgentInbox::Session(_));
+    let sender_read = match &inbox {
+        AgentInbox::Session(_) => true,
+        AgentInbox::Resting(resting) => resting.has_inbox,
+        AgentInbox::Terminal(_) | AgentInbox::Conversation(_) => false,
+    };
     let auto_reply = supports_automatic_reply(&inbox);
     let files = received(opened, mention).await.map_err(|error| {
         BackendDispatchError::from(format!("team_route_files_not_received: {error}"))
