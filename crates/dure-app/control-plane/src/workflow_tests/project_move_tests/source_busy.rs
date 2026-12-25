@@ -374,6 +374,197 @@ async fn at_the_limit_a_switch_goes_at_once_and_a_restart_waits_only_for_work_be
     }
 }
 
+/// This host's latest reading of the source's login, as the app's usage
+/// check records it: weekly `windows` that reset in an hour.
+fn read_login(state: &ServiceState, windows: &[(&str, Option<&str>, f64)]) {
+    read_login_of(state, "move-account", 3_600, windows);
+}
+
+/// A reading of `credential` whose `windows` reset `resets_in_s` from now.
+fn read_login_of(
+    state: &ServiceState,
+    credential: &str,
+    resets_in_s: i64,
+    windows: &[(&str, Option<&str>, f64)],
+) {
+    let now_s = i64::try_from(now_ms().unwrap() / 1_000).unwrap();
+    let windows = windows
+        .iter()
+        .map(|(kind, model, used)| {
+            json!({"id": "w", "kind": kind, "model": model, "usedPercent": used,
+                "resetsAt": now_s + resets_in_s})
+        })
+        .collect::<Vec<_>>();
+    fs::write(
+        state.home.join("claude-usage-snapshots.json"),
+        json!({"schemaVersion": 1, "snapshots": [{"credentialId": credential,
+            "capturedAt": now_s - 60, "attemptedAt": now_s - 60, "error": null,
+            "windows": windows}]})
+        .to_string(),
+    )
+    .unwrap();
+}
+
+/// A Host types no limit for a session at Claude's own limit dialog, nor
+/// when only a subagent's turn failed, and shells the session left keep it
+/// working. This host's reading of its login says the account is used up
+/// all the same, and then a switch goes at once: when the window that keeps
+/// the agent's model waiting is full, that model's own or the one over every
+/// model, never another model's, nor once it has reset, nor another login's.
+/// What ran stopped on the limit, so the new session goes on with it, as
+/// after a typed limit. Prompts scheduled for later carry over as at any
+/// switch, and a hibernation keeps its rule (#2662).
+#[tokio::test]
+async fn a_switch_goes_at_once_when_the_reading_says_its_model_is_used_up() {
+    let dialog = json!({"attention": "input_required", "attention_id": "dialog-1",
+        "input_reason": "terminal_dialog"});
+    let shells = json!({"activity": "working", "background_work": true});
+    let running = json!({"activity": "working"});
+    let every_model_full = [("weekly", None, 100.0)];
+    let fable_full = [
+        ("weekly", None, 72.0),
+        ("modelWeekly", Some("Fable 5.1"), 100.0),
+    ];
+    let room_left = [("weekly", None, 72.0)];
+    let busy = |runtime: &Value| match runtime["attention"].as_str() {
+        Some(_) => "agent_attention_required",
+        None if runtime["background_work"] == true => "agent_background_work",
+        None => "agent_working",
+    };
+    for (label, model, windows, runtime, goes) in [
+        (
+            "every model, dialog",
+            None,
+            &every_model_full[..],
+            &dialog,
+            true,
+        ),
+        (
+            "every model, shells",
+            None,
+            &every_model_full[..],
+            &shells,
+            true,
+        ),
+        (
+            "its model",
+            Some("claude-fable-5-2"),
+            &fable_full[..],
+            &dialog,
+            true,
+        ),
+        (
+            "its model, shells",
+            Some("fable"),
+            &fable_full[..],
+            &shells,
+            true,
+        ),
+        (
+            "its model, a running turn",
+            Some("fable"),
+            &fable_full[..],
+            &running,
+            true,
+        ),
+        (
+            "another model",
+            Some("claude-opus-5-6"),
+            &fable_full[..],
+            &dialog,
+            false,
+        ),
+        ("no model selected", None, &fable_full[..], &dialog, false),
+        ("room left", Some("fable"), &room_left[..], &dialog, false),
+    ] {
+        let (_root, _destination, mut state, launcher) = setup_provider_running(
+            Vec::new(),
+            "claude",
+            AgentInteractionProfileV1::NativeCli,
+            model,
+        )
+        .await;
+        make_fixture_mutation_authority(&mut state);
+        write_restart_inspection(&mut state, "claude", runtime.clone(), false, None);
+        read_login(&state, windows);
+        let answer = agent_runtime_transition_apply::apply(
+            &state,
+            "used-up-switch",
+            switch_to(AgentInteractionProfileV1::NativeCli),
+        )
+        .await;
+        assert!(launcher.requests().is_empty(), "{label}");
+        if !goes {
+            let error = answer.unwrap_err();
+            assert_eq!(error.code, "agent_runtime_source_busy", "{label}");
+            assert_eq!(reason(&error), Some(busy(runtime)), "{label}");
+            assert_eq!(active_switch(&state).await, None, "{label}");
+            continue;
+        }
+        // The fake Host stops nothing, so the switch goes no further.
+        let admitted = active_switch(&state)
+            .await
+            .unwrap_or_else(|| panic!("{label}: {answer:?}"));
+        assert_eq!(admitted.deferred_target, None, "{label}");
+        assert_eq!(
+            admitted.intent.continues_turn_stopped_by,
+            Some(dure_app::AgentTurnFailureReasonV1::UsageLimit),
+            "{label}"
+        );
+        assert_eq!(admitted.intent.pending_scheduled_prompts, None, "{label}");
+    }
+
+    for (label, credential, resets_in_s) in [
+        ("a window that has reset", "move-account", -60),
+        ("another login's reading", "other-account", 3_600),
+    ] {
+        let (_root, _destination, mut state, _launcher) =
+            setup_provider(Vec::new(), "claude").await;
+        make_fixture_mutation_authority(&mut state);
+        write_restart_inspection(&mut state, "claude", dialog.clone(), false, None);
+        read_login_of(&state, credential, resets_in_s, &every_model_full);
+        let error = agent_runtime_transition_apply::apply(
+            &state,
+            "used-up-switch",
+            switch_to(AgentInteractionProfileV1::NativeCli),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "agent_runtime_source_busy", "{label}");
+        assert_eq!(reason(&error), Some("agent_attention_required"), "{label}");
+    }
+
+    // Prompts it scheduled for later carry over, as at any switch, and
+    // nothing ran to go on with.
+    let (_root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
+    make_fixture_mutation_authority(&mut state);
+    write_restart_inspection(&mut state, "claude", only_scheduled(), false, None);
+    read_login(&state, &every_model_full);
+    let _ = agent_runtime_transition_apply::apply(
+        &state,
+        "used-up-scheduled",
+        switch_to(AgentInteractionProfileV1::NativeCli),
+    )
+    .await;
+    let admitted = active_switch(&state).await.unwrap();
+    assert_eq!(admitted.intent.pending_scheduled_prompts, Some(Vec::new()));
+    assert_eq!(admitted.intent.continues_turn_stopped_by, None);
+
+    let (_root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
+    make_fixture_mutation_authority(&mut state);
+    write_restart_inspection(&mut state, "claude", dialog.clone(), false, None);
+    read_login(&state, &every_model_full);
+    let mut hibernate = orchestration_backend_request(&state, "used-up-rest", "", Value::Null);
+    hibernate.operation = "agent_runtime.hibernate".into();
+    hibernate.expected.required_capabilities.clear();
+    hibernate.body = json!({ "schemaVersion": 1, "agentId": "coordinator-1",
+        "expectedSourceRevision": 1, "wakeAfterStop": false });
+    let error = dispatch(&state, &hibernate).await.unwrap_err();
+    assert_eq!(error.code, "agent_runtime_source_busy");
+    assert_eq!(reason(&error), Some("agent_attention_required"));
+    assert_eq!(active_switch(&state).await, None);
+}
+
 /// An update's restart, asked to wait for scheduled tasks or not.
 fn update_request(
     state: &ServiceState,

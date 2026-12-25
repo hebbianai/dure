@@ -85,13 +85,20 @@ pub(super) async fn stop_source(
     let mut observed = observe_source(state, &transition.intent.source, authority).await?;
     // At the limit, the exact stop a discarding change takes: fenced to the
     // conversation, which the target resumes. A legacy move keeps its plan.
-    let at_limit = transition.intent.workspace_move.is_none()
-        && matches!(&observed, SourceObservation::Inspected(inspection)
-            if limit_change_goes_over(
-                &transition.intent.source_stop_policy,
-                transition.deferred_target.is_none(),
-                inspection,
-            ).is_some());
+    // A change that continues a turn asks the login's reading again, as
+    // admission did where nothing typed the limit.
+    let at_limit = match &observed {
+        SourceObservation::Inspected(inspection) if transition.intent.workspace_move.is_none() => {
+            let policy = &transition.intent.source_stop_policy;
+            let starts_now = transition.deferred_target.is_none();
+            limit_change_goes_over(policy, starts_now, inspection).is_some()
+                || (transition.intent.continues_turn_stopped_by.is_some()
+                    && limit_read_goes_over(state, policy, starts_now, &transition.intent.source)
+                        .await
+                        .is_some())
+        }
+        _ => false,
+    };
     if !transition.intent.source_stop_policy.requires_idle() || at_limit {
         match observed {
             SourceObservation::Inspected(inspection) => {
@@ -206,6 +213,32 @@ pub(super) fn limit_change_goes_over(
     (*policy == dure_app::AgentRuntimeSourceStopPolicyV1::Preserve && starts_now)
         .then(|| inspection.limit_failure())
         .flatten()
+}
+
+/// The same limit where nothing typed it (#2662): this host's latest reading
+/// of the source's login says a window that keeps the agent's model waiting
+/// is used up and hasn't reset, that model's own or the one over every
+/// model. Claude names no limit while its own limit dialog is open, nor when
+/// only a subagent's turn failed. Admission asks it only where the session
+/// would otherwise keep the change waiting: what runs there stops on the
+/// limit, and the new session goes on with it, as after a typed one.
+pub(super) async fn limit_read_goes_over(
+    state: &ServiceState,
+    policy: &dure_app::AgentRuntimeSourceStopPolicyV1,
+    starts_now: bool,
+    source: &AgentRuntimeSelectionV1,
+) -> Option<dure_app::AgentTurnFailureReasonV1> {
+    if *policy != dure_app::AgentRuntimeSourceStopPolicyV1::Preserve || !starts_now {
+        return None;
+    }
+    let now = clock_at_least(0).ok()?;
+    let model = source.model.as_ref().map(|model| model.as_str());
+    state
+        .credential_profiles
+        .observe_profile_login(&source.provider_id, &source.execution_profile, now)
+        .await?
+        .launch_limit(model, now)
+        .map(|_| dure_app::AgentTurnFailureReasonV1::UsageLimit)
 }
 
 /// The native source a transition stops, while its Agent is still bound to
