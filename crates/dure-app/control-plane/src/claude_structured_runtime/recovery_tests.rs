@@ -30,6 +30,9 @@ use tokio::time::{Duration, Instant};
 
 use super::*;
 use crate::agent_conversation_api::AgentConversationRuntimeRegistry;
+use crate::claude_sdk_host_client::{
+    ClaudeDch1ProviderRetirementAuthority, ClaudeDch1ProviderRetirementPhase,
+};
 use crate::claude_sdk_host_supervisor::ClaudeSdkHostSupervisorConfiguration;
 
 #[tokio::test]
@@ -527,6 +530,36 @@ fn dead_relay(files: &ClaudeRuntimeFiles, workspace_id: &str) -> SessionDescript
     }
 }
 
+/// The pinned Node and the SDK host's entrypoint, with a stand-in Claude
+/// installed under `runtime_root`.
+fn install_sdk_host(runtime_root: &Path) -> (PathBuf, PathBuf) {
+    let node = PathBuf::from(std::env::var_os("DURE_NODE_BIN").unwrap())
+        .canonicalize()
+        .unwrap();
+    let manifest_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let driver = manifest_root.join("provider-drivers/claude");
+    let fixtures = manifest_root.join("tests/fixtures");
+    let install = Command::new(&node)
+        .arg(fixtures.join("claude-runtime-install.mjs"))
+        .arg("--runtime-root")
+        .arg(runtime_root)
+        .arg("--source")
+        .arg(fixtures.join("fake-claude-agent-sdk-cli.mjs"))
+        .current_dir(&driver)
+        .output()
+        .unwrap();
+    assert!(
+        install.status.success(),
+        "runtime adoption failed: {}",
+        String::from_utf8_lossy(&install.stderr)
+    );
+    let entrypoint = driver
+        .join("shared-sdk-host-entrypoint.mjs")
+        .canonicalize()
+        .unwrap();
+    (node, entrypoint)
+}
+
 /// A manager on an empty store whose Hmux refuses every request.
 struct RefusedHmuxFixture {
     root: tempfile::TempDir,
@@ -539,6 +572,19 @@ struct RefusedHmuxFixture {
 }
 
 async fn refused_hmux_fixture() -> RefusedHmuxFixture {
+    refused_hmux_fixture_with(|_| {
+        // No SDK host starts from this program.
+        let executable = std::env::current_exe().unwrap();
+        (executable.clone(), executable)
+    })
+    .await
+}
+
+/// The fixture whose SDK host runs the program and entrypoint that
+/// `sdk_host` gives for the host's runtime directory.
+async fn refused_hmux_fixture_with(
+    sdk_host: impl FnOnce(&Path) -> (PathBuf, PathBuf),
+) -> RefusedHmuxFixture {
     let root = tempfile::Builder::new()
         .prefix("dcrt-")
         .tempdir_in("/tmp")
@@ -667,11 +713,12 @@ async fn refused_hmux_fixture() -> RefusedHmuxFixture {
         write_managed_create_response(&mut frame, &response).unwrap();
         fs::write(fake_runtime_file(suffix), frame).unwrap();
     }
+    let (host_program, host_entrypoint) = sdk_host(&host_runtime_root);
     let host = Arc::new(
         ClaudeConversationHost::new(
             ClaudeSdkHostSupervisorConfiguration::new(
-                &executable,
-                &executable,
+                &host_program,
+                &host_entrypoint,
                 &host_state_root,
                 &host_runtime_root,
                 "host-retired-exact",
@@ -1033,30 +1080,12 @@ async fn failed_published_target_parks_until_the_next_resume() {
 }
 
 async fn failed_published_target_parks_until(start: ExplicitStart) {
-    let node = PathBuf::from(std::env::var_os("DURE_NODE_BIN").unwrap())
-        .canonicalize()
-        .unwrap();
     let hmux_runtime = PathBuf::from(std::env::var_os("DURE_HMUX_RUNTIME_BIN").unwrap())
         .canonicalize()
         .unwrap();
     let relay = PathBuf::from(std::env::var_os("DURE_CLAUDE_PROCESS_RELAY_BIN").unwrap())
         .canonicalize()
         .unwrap();
-    let manifest_root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let driver = manifest_root.join("provider-drivers/claude");
-    let entrypoint = driver
-        .join("shared-sdk-host-entrypoint.mjs")
-        .canonicalize()
-        .unwrap();
-    let installer = manifest_root
-        .join("tests/fixtures/claude-runtime-install.mjs")
-        .canonicalize()
-        .unwrap();
-    let fake_claude = manifest_root
-        .join("tests/fixtures/fake-claude-agent-sdk-cli.mjs")
-        .canonicalize()
-        .unwrap();
-
     let root = tempfile::Builder::new()
         .prefix("dcfr-")
         .tempdir_in("/tmp")
@@ -1081,22 +1110,7 @@ async fn failed_published_target_parks_until(start: ExplicitStart) {
         fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
     }
     let workspace = workspace.canonicalize().unwrap();
-    let install = Command::new(&node)
-        .args([
-            installer.as_os_str(),
-            "--runtime-root".as_ref(),
-            runtime_root.as_os_str(),
-            "--source".as_ref(),
-            fake_claude.as_os_str(),
-        ])
-        .current_dir(&driver)
-        .output()
-        .unwrap();
-    assert!(
-        install.status.success(),
-        "runtime adoption failed: {}",
-        String::from_utf8_lossy(&install.stderr)
-    );
+    let (node, entrypoint) = install_sdk_host(&runtime_root);
 
     let store = Arc::new(
         SqliteDomainStore::open(root.path().join("domain.sqlite3"))
@@ -1602,6 +1616,16 @@ async fn failed_published_target_parks_until(start: ExplicitStart) {
     assert_ne!(provider_processes[0], provider_processes[1]);
     assert!(!provider_process_is_live(provider_processes[0]));
     assert!(provider_process_is_live(provider_processes[1]));
+    // The failed runtime had bound Claude, so it holds a retirement of its
+    // own, which the runtime that replaced it releases.
+    assert_eq!(
+        read_journal(&failed_runtime.files.runtime_directory)
+            .unwrap()
+            .retirement_authority()
+            .unwrap()
+            .phase,
+        ClaudeDch1ProviderRetirementPhase::Released
+    );
 
     let reopened = manager
         .open(ClaudeStructuredOpenRequestV1 {
@@ -1639,6 +1663,7 @@ async fn failed_published_target_parks_until(start: ExplicitStart) {
     assert!(!provider_process_is_live(provider_processes[1]));
 }
 
+mod predecessor_retirement;
 mod query_retirement;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1656,24 +1681,6 @@ async fn query_retirement_is_durable_before_an_exact_hmux_stop_refusal() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires the pinned Node and Claude driver dependencies"]
 async fn dead_attached_query_retires_by_absence_proof() {
-    let node = PathBuf::from(std::env::var_os("DURE_NODE_BIN").unwrap())
-        .canonicalize()
-        .unwrap();
-    let manifest_root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let driver = manifest_root.join("provider-drivers/claude");
-    let entrypoint = driver
-        .join("shared-sdk-host-entrypoint.mjs")
-        .canonicalize()
-        .unwrap();
-    let installer = manifest_root
-        .join("tests/fixtures/claude-runtime-install.mjs")
-        .canonicalize()
-        .unwrap();
-    let fake_claude = manifest_root
-        .join("tests/fixtures/fake-claude-agent-sdk-cli.mjs")
-        .canonicalize()
-        .unwrap();
-
     let root = tempfile::Builder::new()
         .prefix("dcds-")
         .tempdir_in("/tmp")
@@ -1694,22 +1701,7 @@ async fn dead_attached_query_retires_by_absence_proof() {
         fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
     }
     let workspace = workspace.canonicalize().unwrap();
-    let install = Command::new(&node)
-        .args([
-            installer.as_os_str(),
-            "--runtime-root".as_ref(),
-            runtime_root.as_os_str(),
-            "--source".as_ref(),
-            fake_claude.as_os_str(),
-        ])
-        .current_dir(&driver)
-        .output()
-        .unwrap();
-    assert!(
-        install.status.success(),
-        "runtime adoption failed: {}",
-        String::from_utf8_lossy(&install.stderr)
-    );
+    let (node, entrypoint) = install_sdk_host(&runtime_root);
 
     let store = Arc::new(
         SqliteDomainStore::open(root.path().join("domain.sqlite3"))
@@ -1869,10 +1861,6 @@ async fn dead_attached_query_retires_by_absence_proof() {
 
 #[tokio::test]
 async fn terminal_stop_converges_when_retired_sources_allowed_target_was_never_created() {
-    use crate::claude_sdk_host_client::{
-        ClaudeDch1ProviderRetirementAuthority, ClaudeDch1ProviderRetirementPhase,
-    };
-
     let root = tempfile::Builder::new()
         .prefix("dcrt-abandoned-target-")
         .tempdir_in("/tmp")
