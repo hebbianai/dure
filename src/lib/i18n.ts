@@ -103,11 +103,15 @@ export function sentences(items: readonly string[]): string {
 }
 
 export function t(key: string, vars?: Record<string, string | number>): string {
-  let s = catalogMessage(key, dictionaries[current], en);
-  if (vars) {
-    for (const [k, v] of Object.entries(vars)) s = s.split(`{${k}}`).join(String(v));
-  }
-  return s;
+  return fill(catalogMessage(key, dictionaries[current], en), vars);
+}
+
+/** Fill the catalog once so a value is never read as part of its sentence. */
+function fill(template: string, vars?: Record<string, string | number>): string {
+  if (!vars) return template;
+  return template.replace(/\{(\w+)\}/g, (whole, name: string) =>
+    Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : whole,
+  );
 }
 
 /** The message's text before and after its `{slot}`, so a view can draw an
@@ -118,8 +122,8 @@ export function tAround(
 	slot: string,
 	vars?: Record<string, string | number>,
 ): readonly [before: string, after: string] {
-	const [before, after = ""] = t(key, { ...vars, [slot]: "\u0000" }).split("\u0000");
-	return [before, after];
+	const [before, after = ""] = t(key).split(`{${slot}}`);
+	return [fill(before, vars), fill(after, vars)];
 }
 
 /** A catalog message held for a later draw: what `t()` takes, not what it

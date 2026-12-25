@@ -96,6 +96,15 @@ describe("giving a value before the agent asks", () => {
 		await waitFor(() => expect(give.mock.calls[0]?.[2]).toBe(at));
 	});
 
+	it.each(["{time}", "{time} {time}", "{agent}"])("shows the full permission sentence for name %s", async (agent) => {
+		const nowMs = new Date(2026, 0, 1, 9, 30).getTime();
+		show(async () => ({ taken: true, agent, clock: { nowMs, received: Date.now() }, give: vi.fn() }));
+		fireEvent.click(await screen.findByRole("radio", { name: t("team.secret.until") }));
+		const time = untilTime(nowMs + 3_600_000);
+		const words = t("team.secret.untilAny", { agent: "Mint", time }).replace("Mint", agent);
+		expect(screen.getByRole("status").textContent).toBe(words);
+	});
+
 	it("clears equal entries and a lost reply refreshes without a second send", async () => {
 		const give = vi.fn().mockRejectedValue(new Error("lost reply"));
 		const { refresh } = show(async () => ({ taken: true, agent: "Mint", give }));
