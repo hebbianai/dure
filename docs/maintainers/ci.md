@@ -201,7 +201,9 @@ off](ci-switches.md) without a merge.
 ## The Windows installer
 
 The [Windows installer workflow](../../.github/workflows/windows-desktop.yml) builds
-the installer and starts the packaged app. It is not part of
+the installer, starts the packaged app, and then runs the Windows shell's own Rust
+tests and lint: the two commands `pnpm app:windows:verify` ends with, which no
+other check runs. It is not part of
 `Public repository checks`, and the merge queue does not run it. It
 builds `main` every night, opening an issue when that fails. It builds a pull
 request, except Dependabot's ([below](#dependabot-pull-requests)), only when a
@@ -213,7 +215,8 @@ the branch: `gh workflow run windows-desktop.yml --ref <branch>`. From a fork,
 ask for it in a comment: a maintainer sets the label `ci: macos`, then reruns
 all jobs of the pull request's `Windows desktop installer` run. Without the
 label, a change to the desktop's code still gets the Windows compile check
-([above](#the-required-result)); the installer adds the packaging and a launch.
+([above](#the-required-result)); the installer workflow adds the packaging, a
+launch, and those tests and lint.
 
 ## Dependency advisories
 

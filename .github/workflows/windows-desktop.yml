@@ -1,8 +1,9 @@
 name: Windows desktop installer
 
 # A pull request builds it only with the label "ci: macos" (the plan job). Nothing
-# else checks the Windows app, the merge queue included, so a scheduled run builds
-# main every night and opens an issue when that fails.
+# else builds the Windows app, starts it, or runs its own Rust tests and lint, the
+# merge queue included, so a scheduled run does all of it for main every night and
+# opens an issue when that fails.
 on:
   schedule:
     # 03:17 in Seoul, off the hour.
@@ -261,8 +262,26 @@ jobs:
         run: >-
           cargo test --locked --manifest-path hmux/Cargo.toml --package hmux-runtime
           --features terminal-state-stream --test windows_native_runtime session_files
+      # The two commands `pnpm app:windows:verify` ends with. No other check runs
+      # them, and once neither passed with nobody told (#3951). A dispatch that
+      # names another commit may build one from before they passed.
+      - name: Test the Windows shell
+        if: ${{ inputs.ref == '' }}
+        timeout-minutes: 30
+        env:
+          DURE_CHECKOUT_HELPER_ARTIFACT_ROOT: ${{ runner.temp }}/windows-desktop-supply/checkout-helper
+          HMUX_GHOSTTY_VT_PROOF_PREFIX: ${{ runner.temp }}/windows-desktop-supply/ghostty-proof
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --bin dure
+      - name: Lint the Windows shell
+        if: ${{ inputs.ref == '' }}
+        timeout-minutes: 20
+        env:
+          DURE_CHECKOUT_HELPER_ARTIFACT_ROOT: ${{ runner.temp }}/windows-desktop-supply/checkout-helper
+          HMUX_GHOSTTY_VT_PROOF_PREFIX: ${{ runner.temp }}/windows-desktop-supply/ghostty-proof
+        run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --bin dure -- -D warnings
 
-  # Nothing else builds the Windows app on main, so a failed night opens an issue.
+  # Nothing else builds or tests the Windows app on main, so a failed night opens
+  # an issue.
   report:
     name: Report a failed night
     needs: [plan, macos-turn, supply, build]
@@ -279,5 +298,6 @@ jobs:
       title: The nightly Windows installer build of main failed
       body: >-
         The [nightly build](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
-        of ${{ github.sha }} did not finish with a working Windows installer. Pull requests build it only with the
-        label "ci: macos", so any change since the last good night can be the cause.
+        of ${{ github.sha }} did not finish: the Windows installer, its start and terminal in the installed app, or
+        the Windows shell's own Rust tests or lint failed. Pull requests run it only with the label "ci: macos", so
+        any change since the last good night can be the cause.
