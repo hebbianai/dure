@@ -206,9 +206,10 @@ describe("images in the person's messages", () => {
         {
           role: "user",
           text,
+          // The pictures' lines come first: the computer names them by those places.
           attachments: [
             { record: 8_192, index: 0 },
-            { record: 8_192, index: 2 },
+            { record: 8_192, index: 1 },
           ],
         },
         TRANSCRIPT.entries[1],
@@ -227,7 +228,7 @@ describe("images in the person's messages", () => {
     });
     expect(readImage).toHaveBeenCalledWith("conversation-1", {
       record: 8_192,
-      index: 2,
+      index: 1,
       attached: true,
       label: "after.png",
     });

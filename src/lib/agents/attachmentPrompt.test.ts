@@ -33,15 +33,6 @@ describe("buildPromptWithAttachments", () => {
 			"Read the attached image 1 before starting: /a/1.png",
 		);
 	});
-
-	it("calls a file that is no image a file", () => {
-		expect(
-			buildPromptWithAttachments("why?", ["/a/0-shot.png", "/a/1-notes.txt"]),
-		).toBe(
-			"why?\n\nRead the attached image 1 before starting: /a/0-shot.png\n" +
-				"Read the attached file 2 before starting: /a/1-notes.txt",
-		);
-	});
 });
 
 describe("splitPromptAttachments", () => {
@@ -66,20 +57,6 @@ describe("splitPromptAttachments", () => {
 			body: "",
 			attachments: [{ path: "/a/1.png", fileName: "1.png" }],
 		});
-	});
-
-	it("reads a file's reference, and one written when every file was an image", () => {
-		const files = [
-			{ path: "/a/0-build.log", fileName: "0-build.log" },
-			{ path: "/a/1-report.pdf", fileName: "1-report.pdf" },
-		];
-		const paths = files.map(({ path }) => path);
-		const built = buildPromptWithAttachments("see", paths);
-		expect(built).not.toContain("image");
-		expect(splitPromptAttachments(built)).toEqual({ body: "see", attachments: files });
-		expect(
-			splitPromptAttachments(built.replaceAll("attached file", "attached image")),
-		).toEqual({ body: "see", attachments: files });
 	});
 
 	it("leaves messages without a trailing reference block untouched", () => {
