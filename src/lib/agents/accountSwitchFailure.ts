@@ -40,14 +40,29 @@ const PARKED = "agent_runtime_repair_required";
 const UNDER_WAY = "account_switch_under_way";
 const FINISHING = "account_switch_finishing";
 const UNCONFIRMED = "account_switch_unconfirmed";
-/** A switch kept because a login failed, and one whose account folder is
- * missing or whose account isn't added there, which the accounts fix: the
- * switcher offers them in place of trying again. Another login failure has
- * no such fix here. The backend names the same codes for the login a Codex
- * Chat's switch checks before it stops anything, so no fix names whose login
- * it is (#2662). */
+/** A switch kept because the agent's own login failed, and one whose account
+ * folder is missing or whose account isn't added there, which the accounts
+ * fix: the switcher offers them in place of trying again. Another login
+ * failure has no such fix here (#2662). */
 const LOGIN_FAILED = "account_switch_current_login_failed";
 const LOGIN_MISSING = "account_switch_current_login_missing";
+/** A switch kept because Codex found the login it switches to signed out,
+ * or runs that login on another folder. A Codex Chat's switch asks Codex
+ * about the new login before it stops anything (#2816); the agent's own
+ * login fails with the same codes when the stop needs it, as Codex's own
+ * login does, so only the backend's `reasonLogin` says which (#2662). The
+ * switcher offers signing in beside the first. */
+const TARGET_SIGNED_OUT = "account_switch_target_signed_out";
+const TARGET_LOGIN = {
+	codex_app_server_credential_unavailable: [
+		TARGET_SIGNED_OUT,
+		"agents.accountSwitch.targetSignedOut",
+	],
+	codex_app_server_credential_stale: [
+		"account_switch_target_other_folder",
+		"agents.accountSwitch.targetOtherFolder",
+	],
+} as const;
 /** A switch kept on a session that the backend is still bringing back. */
 const RECOVERING = "account_switch_session_recovering";
 /** The backend predates sharing; the code `dure` uses for it too. */
@@ -167,6 +182,25 @@ export function missingLoginFailure(failure: unknown): string | undefined {
 		: undefined;
 }
 
+/** A switch kept because the login it switches to, `account`'s, is signed
+ * out, as the switcher shows it beside signing in to that account again: the
+ * same failure, its sentence ending at the cause. Undefined for any other
+ * failure (#2662). */
+export function targetSignedOutFailure(
+	failure: unknown,
+	account: string,
+): string | undefined {
+	return isTargetSignedOut(failure)
+		? `${TARGET_SIGNED_OUT}: ${t("agents.accountSwitch.targetSignedOutCause", { account })}`
+		: undefined;
+}
+
+/** Whether a switch was kept because the login it switches to is signed
+ * out (#2662). */
+export function isTargetSignedOut(failure: unknown): boolean {
+	return failureCode(failure) === TARGET_SIGNED_OUT;
+}
+
 /** Whether a switch was kept because Dure is still bringing the session
  * back: its sentence says so and what to do, whole, so a surface that adds
  * its own "couldn't switch" says the outcome twice (#2662). */
@@ -246,9 +280,11 @@ function reason(code: string, { details, account, holderOf }: RefusalFacts) {
 /** Words a switch the agent's state refused, when waiting won't help: the
  * agent reported nothing since it started, as Antigravity after a restart, so
  * nothing would tell when it is idle; its own account failed, so the stop the
- * switch needed kept it on that account (#2662); Dure is still bringing the
- * session back, when the switch to `targetCredentialId` is named, so it can
- * be chosen again once the session runs (#2662); or another session has its
+ * switch needed kept it on that account (#2662); when the switch to
+ * `targetCredentialId` is named, Codex found that login signed out or on
+ * another folder, as the backend says, or Dure is still bringing the session
+ * back, so it can be chosen again once the session runs (#2662); or another
+ * session has its
  * conversation open, which only one session may write, so the switch kept it
  * running (#2880). Another refusal is returned as it is. */
 export function unqueuedSwitchFailure(
@@ -277,6 +313,18 @@ export function unqueuedSwitchFailure(
 			t("agents.accountSwitch.recovering", {
 				account: accountName(targetCredentialId),
 			}),
+		);
+	}
+	const target =
+		targetCredentialId !== undefined && error.keptForTargetLogin
+			? Object.entries(TARGET_LOGIN).find(([code]) => code === reasonCode)?.[1]
+			: undefined;
+	if (target) {
+		// What was left unchanged joins the cause, so the fix comes last.
+		const [code, key] = target;
+		return new AccountSwitchFailure(
+			code,
+			t(key, { account: accountName(targetCredentialId ?? null) }),
 		);
 	}
 	const login = error.loginFailure;

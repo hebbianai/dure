@@ -208,12 +208,15 @@ export function parkedCheckWords(
 
 /** Why a stop kept the session, when it was the session's own login: the
  * stop needed it and could not use it, so the session runs on as it was.
- * Undefined for any other refusal or reason, a busy one included. */
+ * Undefined for any other refusal or reason, a busy one included, and for a
+ * reason the backend says is another login's (`reasonLogin`), such as the
+ * one a switch goes to, which fails with the same codes (#2662). */
 export function keptLoginCause(
 	code: unknown,
 	reasonCode: unknown,
+	reasonLogin?: unknown,
 ): string | undefined {
-	return code === "agent_runtime_source_retained"
+	return code === "agent_runtime_source_retained" && reasonLogin === undefined
 		? causeOf(reasonCode)
 		: undefined;
 }
@@ -223,8 +226,9 @@ export function keptLoginCause(
 export function keptLoginMessage(
 	code: unknown,
 	reasonCode: unknown,
+	reasonLogin?: unknown,
 ): string | undefined {
-	const reason = keptLoginCause(code, reasonCode);
+	const reason = keptLoginCause(code, reasonCode, reasonLogin);
 	return reason && t("agents.runtime.sourceKeptLogin", { reason });
 }
 
