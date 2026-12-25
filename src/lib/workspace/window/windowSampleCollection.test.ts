@@ -96,11 +96,14 @@ describe("window sample collection", () => {
 			replyWindowLabel,
 			kind: "sample",
 		});
-		/** One other window; `answer` decides what each request to it does. */
+		/** The other windows; `answer` decides what each request to one does. */
 		function loading(
 			windows: string[],
-			answer: (respond: (value: number) => void, nth: number) => void = () =>
-				undefined,
+			answer: (
+				respond: (value: number) => void,
+				nth: number,
+				windowLabel: string,
+			) => void = () => undefined,
 		) {
 			let respond: (payload: unknown) => void = () => undefined;
 			const asked: string[] = [];
@@ -123,6 +126,7 @@ describe("window sample collection", () => {
 								sample: { windowLabel, value },
 							}),
 						asked.length,
+						windowLabel,
 					);
 				},
 			};
@@ -169,7 +173,7 @@ describe("window sample collection", () => {
 			expect(result.samples.get("win-busy")?.value).toBe(1);
 		});
 
-		it("ends at once when a silent window is gone, and leaves it absent", async () => {
+		it("no longer expects a silent window that was closed", async () => {
 			vi.useFakeTimers();
 			const windows = ["main", "win-closing"];
 			const { backend, asked } = loading(windows);
@@ -181,11 +185,36 @@ describe("window sample collection", () => {
 			);
 			await vi.advanceTimersByTimeAsync(1_500);
 			windows.pop();
+			// The next look, not the 28 seconds that were left.
 			await vi.advanceTimersByTimeAsync(600);
 			const result = await collecting;
-			expect(result.expectedWindowLabels).toEqual(["main", "win-closing"]);
+			expect(result.expectedWindowLabels).toEqual(["main"]);
 			expect([...result.samples.keys()]).toEqual(["main"]);
 			expect(asked).toHaveLength(2);
+			expect(vi.getTimerCount()).toBe(0);
+		});
+
+		it("goes on waiting for the other windows after one was closed", async () => {
+			vi.useFakeTimers();
+			const windows = ["main", "win-busy", "win-closing"];
+			let answering = false;
+			const { backend } = loading(windows, (respond, _nth, windowLabel) => {
+				if (windowLabel !== "win-busy" || answering) return;
+				answering = true;
+				setTimeout(() => respond(7), 3_000);
+			});
+			const collecting = collectWindowSamples(
+				backend,
+				parseResponse,
+				30_000,
+				ask,
+			);
+			await vi.advanceTimersByTimeAsync(1_500);
+			windows.pop();
+			await vi.advanceTimersByTimeAsync(1_600);
+			const result = await collecting;
+			expect(result.expectedWindowLabels).toEqual(["main", "win-busy"]);
+			expect(result.samples.get("win-busy")?.value).toBe(7);
 			expect(vi.getTimerCount()).toBe(0);
 		});
 

@@ -121,6 +121,20 @@ export async function withAgentChatDraftMoves(
 				throw new Error(
 					"The draft must be moved by the window containing its source pane.",
 				);
+			// The new window is read again last: closed while the others were
+			// asked, it would be sent a draft that nobody answers for minutes.
+			if (options.newWindowLabel && newWindowDeadline !== undefined) {
+				const still = await waitForMountedWorkspaceWindow(
+					targetDesktopId,
+					options.newWindowLabel,
+					Math.max(500, newWindowDeadline - Date.now()),
+				);
+				if (
+					still.dockviewId !== destination.dockviewId ||
+					still.windowGeneration !== destination.windowGeneration
+				)
+					throw new Error("The draft destination changed before transfer.");
+			}
 			const expected = useStore.getState().chatDrafts[target.identity.agentId];
 			const request = parseAgentChatDraftMoveRequest({
 				step: "stage",

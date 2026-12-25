@@ -508,8 +508,8 @@ export async function openPopoutWindow(desktopId: string, title?: string) {
 }
 
 /** Closes the window of a popout Space once it is there. A failed move looks
- *  for it this long: a lookup can fail or take seconds on a busy machine, and
- *  a window whose creation was given up on can still appear. */
+ *  for it for ten seconds: a lookup can fail or take seconds on a busy machine,
+ *  and a window whose creation was given up on can still appear. */
 export async function closePopoutWindow(desktopId: string) {
   const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
   const label = popoutWindowLabel(desktopId);

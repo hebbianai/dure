@@ -186,23 +186,20 @@ it("asks again, in a long wait, until a window that was still loading answers", 
 	await expect(owner).resolves.toMatchObject({ windowLabel: "main" });
 	expect(asked).toBe(3);
 });
-it("ends a long wait at once when a silent window was closed", async () => {
+it("passes over, in a long wait, a silent window that was closed", async () => {
 	vi.useFakeTimers();
 	const windows = [sample("main"), { ...sample("win-100-2"), mounts: [] }];
-	const refused = expect(
-		resolveMountedPaneWindow(
-			paneId,
-			undefined,
-			collector(windows, true),
-			30_000,
-		),
-	).rejects.toThrow("did not report");
+	const owner = resolveMountedPaneWindow(
+		paneId,
+		undefined,
+		collector(windows, true),
+		30_000,
+	);
 	await vi.advanceTimersByTimeAsync(1_500);
 	windows.pop();
-	// The next look, not the 28 seconds that were left. The window is not
-	// passed over: a draft sent to it would wait for minutes.
+	// The next look, not the 28 seconds that were left.
 	await vi.advanceTimersByTimeAsync(600);
-	await refused;
+	await expect(owner).resolves.toMatchObject({ windowLabel: "main" });
 });
 it("refuses a pane while a move is in progress", async () => {
 	await expect(
