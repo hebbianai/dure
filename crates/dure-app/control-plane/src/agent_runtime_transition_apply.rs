@@ -758,8 +758,8 @@ async fn start_structured_target(
     let launch = transition.intent.effective_launch_selection();
     project_move::preflight(state, &transition.intent)
         .await
-        .map_err(|code| {
-            TargetStartFailure::repair(AgentRuntimeTargetFailureKindV1::TargetInvalid, code)
+        .map_err(|refused| {
+            TargetStartFailure::repair(AgentRuntimeTargetFailureKindV1::TargetInvalid, refused.code)
         })?;
     if transition.intent.workspace_move.is_none() {
         // A chat agent a schedule started may have lost its checkout while it

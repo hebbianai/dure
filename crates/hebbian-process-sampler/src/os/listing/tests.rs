@@ -148,6 +148,7 @@ fn an_unreaped_child_is_listed_as_a_zombie() {
         .spawn()
         .unwrap();
     let pid = child.id();
+    assert!(!process_has_ended(std::process::id()));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     let process = loop {
         if let Some(process) = listed(pid).filter(|process| process.zombie) {
@@ -167,8 +168,12 @@ fn an_unreaped_child_is_listed_as_a_zombie() {
     #[cfg(target_os = "linux")]
     assert_eq!(ps("stat=", pid).first().map(|state| &state[..1]), Some("Z"));
     assert_eq!(command_line(pid), None);
+    assert!(process_has_ended(pid), "it waits to be collected");
     child.wait().unwrap();
     assert!(listed(process.pid).is_none());
+    assert!(process_has_ended(pid), "none has the ID");
+    assert!(!process_has_ended(1), "another user's");
+    assert!(!process_has_ended(0) && !process_has_ended(u32::MAX));
 }
 
 #[test]

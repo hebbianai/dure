@@ -75,11 +75,14 @@ pub(super) async fn drive_prepared(
                         .await
                         .map_err(|failure| DriveError::Login(Box::new(failure)))?,
                 };
-                let stopped =
-                    match native::hand_off_before_stop(state, &transition, &prepared).await {
-                        Ok(()) => stop_source(state, &transition).await,
-                        Err(kept) => Err(kept),
-                    };
+                let ready = match native::keep_from_background(state, &transition).await {
+                    Ok(()) => native::hand_off_before_stop(state, &transition, &prepared).await,
+                    Err(kept) => Err(kept),
+                };
+                let stopped = match ready {
+                    Ok(()) => stop_source(state, &transition).await,
+                    Err(kept) => Err(kept),
+                };
                 prepared_profile = Some(prepared);
                 let retain = match stopped {
                     Ok(stopped) => Ok(stopped),

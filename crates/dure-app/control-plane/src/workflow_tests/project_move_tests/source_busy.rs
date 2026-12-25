@@ -10,7 +10,7 @@ fn write_runtime_inspection(state: &mut ServiceState, runtime: Value, pending: b
 /// The fake Host shows the `provider`'s source as `runtime` says and, once
 /// `target` names the operation that starts it, that operation's Terminal
 /// session, ready on the same conversation.
-fn write_restart_inspection(
+pub(super) fn write_restart_inspection(
     state: &mut ServiceState,
     provider: &str,
     runtime: Value,

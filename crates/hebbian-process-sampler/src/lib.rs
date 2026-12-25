@@ -28,6 +28,8 @@ mod wire;
 
 pub use client::{DEFAULT_FRESHNESS, SharedProcessSampler};
 pub use hebbian_agent_provider::AgentProvider;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use os::listing::process_has_ended;
 pub use os::naming::processes_naming;
 pub use os::programs::{RunningProgram, running_programs};
 pub use os::{
