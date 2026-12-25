@@ -245,13 +245,47 @@ function followWait(
 	});
 }
 
+/** Starts the runtime behind a Chat when its backend reads it as not running:
+ * stopped by its person, hibernated, or parked for repair (#3631). Every
+ * Resume of a Chat asks it here. Loaded on use, so that a Chat surface does
+ * not carry the runtime transition machinery; one that cannot be loaded
+ * starts nothing. */
+export async function startStoppedChatRuntime(
+	agentId: string,
+	backendProfileId: string,
+): Promise<boolean> {
+	const owner = await import("@/lib/agents/agentRuntimeStart").catch(
+		() => undefined,
+	);
+	return owner
+		? owner.startStoppedAgentRuntime(agentId, backendProfileId)
+		: false;
+}
+
+/** The binding a conversation runs on once its runtime was started. One that
+ * cannot be read yet keeps the binding it had until the next reading. */
+async function bindingAfterStart(
+	port: AgentChatSessionPort,
+	before: AgentInteractionBindingV1,
+): Promise<AgentInteractionBindingV1> {
+	try {
+		await port.reobserve();
+		return port.authority().binding;
+	} catch {
+		return before;
+	}
+}
+
 /** Restarts the provider behind an exited conversation through the backend's
  * recover and classifies the outcome from its receipt, as `dure runs resume`
  * does: a new runtime fence was relaunched, the same fence was not
- * restarted, and a refusal is shown as the backend said it. A relaunch is
- * read again, because sends are fenced to the runtime the page is bound to;
- * once its start is on the timeline the exit is over and the Resume clears.
- * Each closing write answers only the exit this Resume was asked for. */
+ * restarted, and a refusal is shown as the backend said it. Recover starts
+ * no runtime that does not run; it refuses one as moved on. That runtime is
+ * then started as its state calls for, and the start stands as the relaunch,
+ * on the binding the conversation reads after it (#3631). A relaunch is read
+ * again, because sends are fenced to the runtime the page is bound to; once
+ * its start is on the timeline the exit is over and the Resume clears. Each
+ * closing write answers only the exit this Resume was asked for. */
 export async function resumeExitedProvider(
 	port: AgentChatSessionPort,
 	/** What the conversation's queued prompt waits on, which stands as the
@@ -283,12 +317,16 @@ export async function resumeExitedProvider(
 		providerResume: { exitItemId: exit.itemId, state: "resuming" },
 	});
 	let outcome: RecoverOutcome;
+	let started = false;
 	try {
 		outcome = await recoverConversationRuntime(
 			port.client,
 			binding,
 			routeAuthority,
 		);
+		started =
+			outcome.kind === "moved_on" &&
+			(await startStoppedChatRuntime(binding.agentId, routeAuthority.profileId));
 	} catch (error) {
 		settle({
 			exitItemId: exit.itemId,
@@ -297,6 +335,11 @@ export async function resumeExitedProvider(
 		});
 		throw error;
 	}
+	if (started)
+		outcome = {
+			kind: "recovered",
+			binding: await bindingAfterStart(port, binding),
+		};
 	if (outcome.kind === "moved_on") {
 		settle({
 			exitItemId: exit.itemId,
@@ -306,17 +349,17 @@ export async function resumeExitedProvider(
 		await port.reobserve();
 		return;
 	}
-	const relaunched = !sameAgentRuntimeFence(
-		outcome.binding.runtime,
-		binding.runtime,
-	);
+	const relaunched =
+		started ||
+		!sameAgentRuntimeFence(outcome.binding.runtime, binding.runtime);
 	if (relaunched) {
 		settle({
 			exitItemId: exit.itemId,
 			state: "relaunched",
 			runtime: outcome.binding.runtime,
 		});
-		await port.reobserve();
+		// A start already read the conversation it runs on.
+		if (!started) await port.reobserve();
 	}
 	// A wait ends with the reading that drops it, which the feed may announce
 	// after this answer, also when the Resume needed no relaunch: until then
