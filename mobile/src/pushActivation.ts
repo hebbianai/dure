@@ -74,6 +74,9 @@ export interface AlertActions {
 	readonly summaryOne: string;
 	readonly summaryMany: string;
 	readonly stoppedAgents: string;
+	/** The title of a message from a command on a server, `{server}` where
+	 * its name goes: the extension puts it in. */
+	readonly serverCommandTitle: string;
 }
 
 interface AlertSettings {
@@ -109,6 +112,7 @@ function alertActions(settings: AlertSettings): AlertActions {
 		summaryOne: t("notifications.push.summaryOne"),
 		summaryMany: t("notifications.push.summaryMany"),
 		stoppedAgents: t("notifications.push.stoppedAgents"),
+		serverCommandTitle: t("notifications.push.serverCommandTitle"),
 	};
 }
 

@@ -9,6 +9,10 @@
 //! pending approval or question, and its transcript carries a finished turn's answer.
 //! Anything missing, refused or late keeps the alert as the relay sent it.
 //!
+//! A message from a command on a server names its computer and its notice,
+//! and no agent. Nothing lists a command, so that alert asks the computer for
+//! the notice alone ([`command_alert`]).
+//!
 //! An alert offers Allow once only when it shows the whole request. The relay
 //! sends every approval alert with Deny alone. This module moves one to the
 //! category with Allow once when its text is the whole request
@@ -26,8 +30,8 @@ use dure_hub_protocol::{
     hello::HubRequest,
     notice::{HubNoticeAnswer, NoticeStatus},
     push::{
-        PushAlertContext, PushApproval, PushKind, PUSH_APPROVAL_CATEGORY, PUSH_REPLY_CATEGORY,
-        PUSH_WHOLE_APPROVAL_CATEGORY,
+        PushAlertContext, PushApproval, PushId, PushKind, PUSH_APPROVAL_CATEGORY,
+        PUSH_REPLY_CATEGORY, PUSH_WHOLE_APPROVAL_CATEGORY,
     },
 };
 use serde::Serialize;
@@ -69,7 +73,11 @@ const ANSWER_BUDGET: Duration = Duration::from_secs(12);
 pub fn read(payload: &[u8], root: &Path) -> Option<AlertText> {
     let started = Instant::now();
     let context = PushAlertContext::from_payload(payload);
-    let (hub, session, kind) = context.subject()?;
+    let command = command_notice(&context);
+    let hub = match command {
+        Some((hub, _)) => hub,
+        None => context.subject()?.0,
+    };
     let generic = generic_body(payload)?;
     // A mirror never written by this version counts as generic, so a phone
     // that has not opened the app since the update shows nothing new.
@@ -82,13 +90,18 @@ pub fn read(payload: &[u8], root: &Path) -> Option<AlertText> {
         .hubs
         .into_iter()
         .find(|entry| entry.id == hub)?;
+    let deadline = started + ANSWER_BUDGET;
+    if let Some((_, notice)) = command {
+        let answer = ask_notice(&entry, notice.as_str(), deadline)?;
+        return command_alert(answer, &actions);
+    }
+    let (_, session, kind) = context.subject()?;
     let probe = crate::connect_to(&entry).ok()?;
     let row = probe
         .sessions
         .iter()
         .find(|row| row.session.session_id == session.as_str())?;
     if kind == PushKind::Message {
-        let deadline = started + ANSWER_BUDGET;
         let said = message_said(&context, &actions, |notice| {
             ask_notice(&entry, notice, deadline)
         });
@@ -121,6 +134,42 @@ fn ask_notice(
         .as_deref()
         .zip(entry.server_id.as_deref());
     crate::hub_client::read_notice(relay, &entry.fingerprint, &entry.token, notice, deadline).ok()
+}
+
+/// The computer and the notice of a message that names no agent: a command
+/// on a server sent it, and that computer relayed it (#1297).
+fn command_notice(context: &PushAlertContext) -> Option<(&str, &PushId)> {
+    if context.kind != Some(PushKind::Message) || context.session.is_some() {
+        return None;
+    }
+    context.hub.as_deref().zip(context.notice.as_ref())
+}
+
+/// The alert of a message from a command on a server: the line that says so
+/// and names the server, over the notice's words, with nothing to press and
+/// no agent to open. None keeps the relay's sentence: the notice is gone, is
+/// an agent's, names no server, has no words left to show, or the mirror has
+/// no line to put the server's name in.
+fn command_alert(answer: HubNoticeAnswer, actions: &AlertActions) -> Option<AlertText> {
+    let NoticeStatus::Found {
+        text,
+        server: Some(server),
+        key: None,
+    } = answer.status
+    else {
+        return None;
+    };
+    let line = actions.server_command_title();
+    if !line.contains(SERVER_SLOT) {
+        return None;
+    }
+    Some(AlertText {
+        title: line.replacen(SERVER_SLOT, &first_line(&server)?, 1),
+        subtitle: None,
+        body: notice_body(&text)?,
+        category: None,
+        thread: None,
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -234,7 +283,7 @@ fn shown_notice(
     Some((subtitle, body))
 }
 
-/// Where the mirror's "via" line takes the server's name.
+/// Where a line of the mirror takes the server's name.
 const SERVER_SLOT: &str = "{server}";
 
 /// The relay's text, which says what happened in the phone's language.
@@ -783,6 +832,76 @@ mod tests {
         );
     }
 
+    /// The mirror with `title` as the line that titles a message from a
+    /// command on a server, or one from before that line.
+    fn command_actions(title: Option<&str>) -> AlertActions {
+        let mut mirror = serde_json::json!({
+            "ownerCheck": false, "details": true, "approve": "Allow once", "deny": "Deny",
+            "failed": "Failed", "reply": "Reply", "send": "Send", "placeholder": "Message",
+            "replyFailed": "Failed", "via": "via {server}",
+        });
+        if let Some(title) = title {
+            mirror["serverCommandTitle"] = title.into();
+        }
+        serde_json::from_value(mirror).unwrap()
+    }
+
+    /// A message from a command on a server is titled with the fixed line
+    /// that says so and names the server, over its words, with no subtitle
+    /// and nothing to press (the leads' decisions on #1297). Any miss keeps
+    /// the relay's sentence: the words are never shown under the bare name,
+    /// or under none.
+    #[test]
+    fn a_server_commands_message_is_titled_with_the_command_and_its_server() {
+        let words = "Tests pass.\n\nShip it?";
+        let said = || HubNoticeAnswer::from_server_command(words.into(), "build box".into());
+        for (line, title) in [
+            ("Command on {server}", "Command on build box"),
+            ("{server}의 명령", "build box의 명령"),
+        ] {
+            assert_eq!(
+                command_alert(said(), &command_actions(Some(line))),
+                Some(AlertText {
+                    title: title.into(),
+                    subtitle: None,
+                    body: words.into(),
+                    category: None,
+                    thread: None,
+                })
+            );
+        }
+        // A mirror from before the line, an empty line, and a line with
+        // nowhere to put the name.
+        for line in [None, Some(""), Some("Command on a server")] {
+            assert_eq!(
+                command_alert(said(), &command_actions(line)),
+                None,
+                "{line:?}"
+            );
+        }
+        // Gone, an agent's notice, one that names neither a sender nor a
+        // server, and one with no words left to show.
+        let unnamed = HubNoticeAnswer {
+            hub_notice_version: dure_hub_protocol::notice::HUB_NOTICE_VERSION,
+            summary_count: None,
+            limit_count: None,
+            status: NoticeStatus::Found {
+                text: "Tests pass.".into(),
+                server: None,
+                key: None,
+            },
+        };
+        let actions = command_actions(Some("Command on {server}"));
+        for answer in [
+            HubNoticeAnswer::gone(),
+            found("Tests pass.", Some("build box")),
+            unnamed,
+            HubNoticeAnswer::from_server_command("\u{200B}".into(), "build box".into()),
+        ] {
+            assert_eq!(command_alert(answer, &actions), None);
+        }
+    }
+
     /// A message alert asks for exactly the notice it names, and keeps the
     /// relay's sentence when it names none or the computer does not answer.
     #[test]
@@ -1081,10 +1200,55 @@ mod tests {
                 "placeholder": "Message the agent",
                 "replyFailed": "Dure could not send that reply.",
                 "via": "via {server}",
+                "serverCommandTitle": "Command on {server}",
             }))
             .unwrap(),
         )
         .unwrap();
+    }
+
+    /// The alert of a message from a command on a server asks its computer
+    /// for that notice alone: nothing lists a command, so no session list is
+    /// read. With details off the computer is not asked at all.
+    #[test]
+    fn a_server_commands_alert_asks_its_computer_for_the_notice_alone() {
+        let payload = |hub: &str| {
+            serde_json::to_vec(&serde_json::json!({
+                "aps": {
+                    "alert": { "title": "Dure", "body": "A command sent you a message." },
+                    "mutable-content": 1,
+                },
+                "dure": { "kind": "message", "hub": hub, "notice": "n.7f3a" },
+            }))
+            .unwrap()
+        };
+        let relayed =
+            HubNoticeAnswer::from_server_command("Tests pass.".into(), "build box".into());
+        for (answer, shown) in [(relayed, true), (HubNoticeAnswer::gone(), false)] {
+            let (relay_endpoint, fingerprint, served) =
+                computer_behind_a_relay(serde_json::Value::Null, answer, 1);
+            let root = tempfile::tempdir().unwrap();
+            paired_with(root.path(), &relay_endpoint, &fingerprint, true);
+            assert_eq!(
+                read(&payload(&fingerprint), root.path()),
+                shown.then(|| AlertText {
+                    title: "Command on build box".into(),
+                    subtitle: None,
+                    body: "Tests pass.".into(),
+                    category: None,
+                    thread: None,
+                })
+            );
+            assert_eq!(served.join().unwrap(), ["notice n.7f3a".to_string()]);
+        }
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let relay_endpoint = listener.local_addr().unwrap().to_string();
+        let fingerprint = dure_hub_protocol::fingerprint::of_der(b"hub");
+        let root = tempfile::tempdir().unwrap();
+        paired_with(root.path(), &relay_endpoint, &fingerprint, false);
+        assert_eq!(read(&payload(&fingerprint), root.path()), None);
+        assert!(listener.accept().is_err(), "the computer was asked");
     }
 
     /// The list of a computer whose one agent waits on `question`, as it is on

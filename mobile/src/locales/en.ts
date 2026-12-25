@@ -93,6 +93,7 @@ export const en: Record<string, string> = {
   "notifications.push.inputBody": "An agent is waiting for your answer.",
   "notifications.push.messageBody": "An agent sent you a message.",
   "notifications.push.commandMessageBody": "A command sent you a message.",
+  "notifications.push.serverCommandTitle": "Command on {server}",
   "notifications.push.messageVia": "via {server}",
   "notifications.push.summaryOne": "1 new message in Work",
   "notifications.push.stoppedAgents": "{count} agents stopped",
