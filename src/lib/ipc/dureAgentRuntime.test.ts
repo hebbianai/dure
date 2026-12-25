@@ -1234,6 +1234,26 @@ describe("Dure Agent runtime client", () => {
 		);
 	});
 
+	it("says nothing of the session's own login for a reason the backend says is the target's (#2662)", () => {
+		const kept = (more: Record<string, unknown>) =>
+			new DureAgentRuntimeSourceActiveError(
+				new DureBackendRequestError(
+					"agent_runtime_source_retained",
+					"kept",
+					{ kind: "operation", disposition: "terminal" } as never,
+					{ reasonCode: "codex_app_server_credential_unavailable", ...more },
+				),
+			);
+		const target = kept({ reasonLogin: "target" });
+		expect(target.keptForTargetLogin).toBe(true);
+		expect(target.loginFailure).toBeUndefined();
+		expect(target.message).toBe(t("agents.runtime.sourceRetained"));
+		// Without it, as from an older backend, the code is the session's own.
+		const own = kept({});
+		expect(own.keptForTargetLogin).toBe(false);
+		expect(own.loginFailure).toBe(t("agents.runtime.keptLogin.signedOut"));
+	});
+
 	it("presents structured runtime unavailability without exposing the protocol code", async () => {
 		const source = envelope();
 		const client = createDureAgentRuntimeClient({
