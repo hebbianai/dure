@@ -92,6 +92,10 @@ jobs:
       - name: Leave out the tests that do not compile on Windows
         if: inputs.patch == 'yes'
         run: node probe-rig/probe-3951/let-tests-compile.mjs
+      - name: List the account's application folder before the tests
+        shell: bash
+        run: |
+          { find "$USERPROFILE/.dure" 2>&1 | sort || true; } > "$RUNNER_TEMP/checks/home-before-tests.txt"
       - name: Test the Windows shell
         id: tests
         shell: bash
@@ -104,6 +108,12 @@ jobs:
         run: |
           # shellcheck disable=SC2086
           cargo test --locked --manifest-path src-tauri/Cargo.toml --bin dure -- $TEST_ARGS 2>&1 | tee "$RUNNER_TEMP/checks/tests.txt"
+      - name: List the account's application folder after the tests
+        if: always()
+        shell: bash
+        run: |
+          { find "$USERPROFILE/.dure" 2>&1 | sort || true; } > "$RUNNER_TEMP/checks/home-after-tests.txt"
+          cat "$RUNNER_TEMP/checks/home-after-tests.txt" | head -60
       - name: Lint the Windows shell
         id: lint
         shell: bash
