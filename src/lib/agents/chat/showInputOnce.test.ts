@@ -104,7 +104,7 @@ describe("input the journal holds under two IDs", () => {
 		expect(
 			rows.filter((row) => !once.rows.includes(row)).map((row) => row.item.itemId),
 		).toEqual(vector.leftOut);
-		expect([...once.queuedAgainRows]).toEqual(vector.queuedAgain);
+		expect([...once.queuedAgainRows].sort()).toEqual(vector.queuedAgain);
 	});
 });
 

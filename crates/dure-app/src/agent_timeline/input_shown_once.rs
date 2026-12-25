@@ -29,8 +29,8 @@ pub struct InputShownOnce {
     /// took it. The desktop draws each as one line that says so.
     ///
     /// A copy queued before the failure is an older backend's retry, which no
-    /// reader gives, and one its person took back out of the queue shows
-    /// nowhere else: either leaves its turn as it was.
+    /// reader gives, and one that left the queue unsent shows nowhere else:
+    /// either leaves its turn as it was.
     pub queued_again: BTreeSet<AgentTimelineItemIdV1>,
 }
 
@@ -70,7 +70,7 @@ impl InputShownOnce {
 /// conversation's queue, for a page that lacks that input's own row.
 #[must_use]
 pub fn input_shown_once<'a>(
-    rows: &[AgentTimelineRowV1],
+    rows: impl IntoIterator<Item = &'a AgentTimelineRowV1>,
     queued: impl IntoIterator<Item = &'a AgentClientMessageIdV1>,
 ) -> InputShownOnce {
     let mut copies = BTreeSet::new();

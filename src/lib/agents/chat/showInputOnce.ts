@@ -31,8 +31,9 @@ export interface InputShownOnce {
  *
  * Dure queues that message as the turn fails, so only a copy queued after
  * the failure counts: an older backend's earlier retry under the same ID is
- * given by no reader. And a message its person took back out of the queue
- * shows nowhere else. Either way the cut turn stays as it was.
+ * given by no reader. And a copy that left the queue unsent, taken back by
+ * its person or dropped, shows nowhere else. Either way the cut turn stays as
+ * it was.
  *
  * The phone hub leaves the same rows out (`dure_app::input_shown_once`), held
  * with this rule to `crates/dure-app/testdata/input-shown-once-v1.json`. */
