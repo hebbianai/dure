@@ -6,9 +6,9 @@ use std::time::Duration;
 use dure_app::{
     AgentDispatchStopRecordV1, AgentDispatchStopStateV1, AgentDispatchStopStore, AgentIdV1,
     AgentInteractionBindingV1, AgentInteractionProfileV1, AgentProviderRuntimeFenceV1,
-    AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseStateV1, AgentRuntimeDeferredTargetV1,
-    AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore, AgentStartCauseV1,
-    AgentTimelineStore, OperationIdV1,
+    AgentQueuedTurnStore, AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseStateV1,
+    AgentRuntimeDeferredTargetV1, AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore,
+    AgentStartCauseV1, AgentTimelineStore, OperationIdV1,
 };
 use futures_util::FutureExt;
 use tokio::sync::watch;
@@ -16,6 +16,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::ServiceState;
+use crate::agent_conversation::continuation::turn_left_without_provider;
 use crate::agent_runtime_close_apply::CloseDriveOutcome;
 use crate::agent_runtime_projection::{self, AgentRuntimeObservedV1};
 use crate::agent_runtime_transition_apply::TransitionDriveOutcome;
@@ -916,6 +917,8 @@ async fn drive_observed(
                 {
                     return Ok(RecoveryStep::Complete);
                 }
+                // Read first: a relaunch closes the turn its provider left.
+                let cause = relaunch_cause(state, &binding).await;
                 let attached = match runtime.attach_existing(&selection, &binding).await {
                     Ok(attached) => {
                         state.stable_runtime_requests.resumed(agent_id);
@@ -956,12 +959,14 @@ async fn drive_observed(
                             } if current_binding == &attached
                         ) =>
                     {
-                        crate::agent_last_start::note_relaunch(
-                            &state.store,
-                            &binding,
-                            &attached,
-                            AgentStartCauseV1::UnexpectedStop,
-                        );
+                        if let Some(cause) = cause {
+                            crate::agent_last_start::note_relaunch(
+                                &state.store,
+                                &binding,
+                                &attached,
+                                cause,
+                            );
+                        }
                         Ok(RecoveryStep::Complete)
                     }
                     _ => Err(()),
@@ -974,6 +979,28 @@ async fn drive_observed(
             _ => Err(()),
         },
     }
+}
+
+/// What starts a Chat whose provider is gone, if this attach has to (#3249).
+/// One that ended at rest stays ended until something waits for it, so input in
+/// its queue starts it. A turn its provider left is started again without any.
+async fn relaunch_cause(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+) -> Option<AgentStartCauseV1> {
+    if turn_left_without_provider(state, binding).await.ok()? {
+        return Some(AgentStartCauseV1::UnexpectedStop);
+    }
+    let queued = state
+        .store
+        .has_queued_agent_turns(&binding.interaction_session_id)
+        .await
+        .ok()?;
+    Some(if queued {
+        AgentStartCauseV1::Message
+    } else {
+        AgentStartCauseV1::UnexpectedStop
+    })
 }
 
 #[cfg(test)]

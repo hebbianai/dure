@@ -1036,10 +1036,8 @@ async fn queued_input_relaunches_a_headless_chat_whose_provider_ended() {
         current.provider_conversation_ref,
         binding.provider_conversation_ref
     );
-    assert_eq!(
-        last_start(&state, &binding.agent_id).await.0,
-        "unexpected_stop"
-    );
+    // It ended at rest, so the message is what started it.
+    assert_eq!(last_start(&state, &binding.agent_id).await.0, "message");
     for task in loops {
         task.abort();
     }
@@ -1605,6 +1603,10 @@ async fn a_turn_whose_provider_ended_is_cut_off_and_relaunched_without_a_message
         .expect("the turn its provider left was never relaunched");
     let current = stored().await;
     assert_eq!(current.runtime.runtime_generation, "runtime-relaunched-1");
+    assert_eq!(
+        last_start(&state, &binding.agent_id).await.0,
+        "unexpected_stop"
+    );
     let page = crate::timeline_bridge_test_support::newest_page(
         state.agent_conversations.service(),
         &current,
