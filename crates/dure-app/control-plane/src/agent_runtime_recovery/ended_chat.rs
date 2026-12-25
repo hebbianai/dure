@@ -1,18 +1,23 @@
 //! What a backend start does with a Chat whose process ended while no backend
 //! ran: it is restored only if work waits for it (#3248).
-use dure_app::{AgentInteractionBindingV1, AgentRecoveryStore, AgentRuntimeSelectionV1};
+use dure_app::{AgentInteractionBindingV1, AgentRuntimeSelectionV1};
 use tokio::time::Instant;
 
-use crate::ServiceState;
-use crate::agent_conversation_outcome::{ConversationOutcome, OUTCOME_TAIL_ROWS, read_tail};
+use crate::agent_conversation::continuation::cut_turn::cut_to_tell;
+use crate::agent_conversation_outcome::{
+    ConversationOutcome, LEFT_ENDED, OUTCOME_TAIL_ROWS, read_tail,
+};
+use crate::agent_recovery::owns_unfinished_attempt;
 use crate::agent_runtime_transition_apply::source_background_work::pending_scheduled_prompts;
 use crate::chat_host_move::close_ended_session;
 use crate::structured_provider_runtime::{SourceDriver, StructuredProviderRuntime};
+use crate::{ServiceState, now_ms};
 
 /// Leaves an ended Chat that nothing waits for ended, and says so in its
 /// conversation. False when it is to be attached: it still runs, work waits
-/// for it, or its end is not proven. For a caller that holds the Agent's
-/// operation lock.
+/// for it, or its end is not proven. An error is for recovery to try again:
+/// nothing waits for the Chat meanwhile, and what comes to wait attaches it.
+/// For a caller that holds the Agent's operation lock.
 pub(super) async fn stays_ended(
     state: &ServiceState,
     runtime: &dyn StructuredProviderRuntime,
@@ -29,7 +34,7 @@ pub(super) async fn stays_ended(
     // The provider's own stop first commits what the ended process still
     // said, its exit among it. A row written before that would take its place.
     runtime.stop_current(binding).await.map_err(|_| ())?;
-    close_ended_session(state, &binding.agent_id, "ended_while_backend_was_down")
+    close_ended_session(state, &binding.agent_id, LEFT_ENDED)
         .await
         .map_err(|_| ())?;
     Ok(true)
@@ -37,8 +42,8 @@ pub(super) async fn stays_ended(
 
 /// Whether anything would continue the conversation once it runs: what its
 /// timeline holds (a turn, queued input, an open question or an active goal),
-/// an input the conversation loop asked for, a turn that waits for its usage
-/// limit to reset, or a prompt the conversation scheduled for itself, which
+/// an input the conversation loop asked for, a cut-off turn it is still to be
+/// told of, a failed turn account recovery is to continue, or a prompt the conversation scheduled for itself, which
 /// only its own process can run (#2576).
 async fn work_waits(
     state: &ServiceState,
@@ -63,13 +68,17 @@ async fn work_waits(
     // Account recovery does not restart a Chat whose exit is recorded: its
     // failed turn waits for the next start.
     if outcome.provider_exit.is_none()
-        && state
-            .store
-            .agent_recovery_waits()
+        && owns_unfinished_attempt(state, agent_id)
             .await
             .map_err(|_| ())?
-            .iter()
-            .any(|wait| wait.agent_id == *agent_id)
+    {
+        return Ok(true);
+    }
+    let now = now_ms().map_err(|_| ())?;
+    if cut_to_tell(&state.store, binding, now)
+        .await
+        .map_err(|_| ())?
+        .is_some()
     {
         return Ok(true);
     }

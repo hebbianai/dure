@@ -3107,19 +3107,16 @@ async fn a_limited_turn_waits_for_its_reported_reset_without_sending() {
     );
 }
 
-/// A backend start brings an ended Chat back for the turn that waits for its
-/// limit to reset (#3248): with its exit recorded, nothing would resend it.
-#[tokio::test]
-async fn a_backend_start_restores_an_ended_chat_whose_turn_waits_for_the_reset() {
-    let reset_at_ms = now_ms().unwrap() + 60 * 60 * 1000;
-    let (_root, state, runtime, agent_id) =
-        recovery_pool_fixture_with(&[], &[], |_, _| false, Some(reset_at_ms)).await;
-    crate::agent_recovery::advance(&state, &agent_id)
-        .await
-        .unwrap();
+/// Ends the Chat's provider and checks that a backend start brings it back for
+/// its failed turn (#3248): with its exit recorded, nothing would resend it.
+async fn assert_backend_start_restores(
+    state: &Arc<ServiceState>,
+    runtime: &RecoveryRuntime,
+    agent_id: &AgentIdV1,
+) {
     let binding = state
         .store
-        .agent_interaction_for_agent(&agent_id)
+        .agent_interaction_for_agent(agent_id)
         .await
         .unwrap()
         .unwrap();
@@ -3128,11 +3125,38 @@ async fn a_backend_start_restores_an_ended_chat_whose_turn_waits_for_the_reset()
         .retire(&binding.interaction_session_id, &binding.runtime)
         .unwrap();
 
-    let recovery = tokio::spawn(crate::agent_runtime_recovery::run(Arc::clone(&state)));
+    let recovery = tokio::spawn(crate::agent_runtime_recovery::run(Arc::clone(state)));
     eventually(async || runtime.attaches.load(Ordering::SeqCst) > 0)
         .await
         .expect("the backend start left the waiting Chat ended");
     recovery.abort();
+}
+
+#[tokio::test]
+async fn a_backend_start_restores_an_ended_chat_whose_turn_waits_for_the_reset() {
+    let reset_at_ms = now_ms().unwrap() + 60 * 60 * 1000;
+    let (_root, state, runtime, agent_id) =
+        recovery_pool_fixture_with(&[], &[], |_, _| false, Some(reset_at_ms)).await;
+    crate::agent_recovery::advance(&state, &agent_id)
+        .await
+        .unwrap();
+
+    assert_backend_start_restores(&state, &runtime, &agent_id).await;
+}
+
+/// The last backend chose the other account and ended before the switch.
+#[tokio::test]
+async fn a_backend_start_restores_an_ended_chat_whose_turn_moves_to_another_account() {
+    let (_root, state, runtime, agent_id) = recovery_fixture(false).await;
+    let attempt = state
+        .store
+        .prepare_agent_recovery(&agent_id, now_ms().unwrap(), None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(attempt.target().is_some());
+
+    assert_backend_start_restores(&state, &runtime, &agent_id).await;
 }
 
 #[tokio::test]

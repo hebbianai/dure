@@ -1,7 +1,11 @@
 //! A backend start restores a Chat whose process ended only if work waits for
 //! it (#3248).
+use super::super::child_result_delivery_tests::ChatConversation;
 use super::*;
-use dure_app::{AgentGoalPutRequestV1, AgentGoalStatusV1, AgentGoalStore, AgentGoalWriter};
+use dure_app::{
+    AgentGoalPutRequestV1, AgentGoalStatusV1, AgentGoalStore, AgentGoalWriter,
+    AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1,
+};
 
 /// Starts the backend's runtime recovery, waits until it is done with the
 /// Agent and ends it. True when it started the provider again.
@@ -36,6 +40,32 @@ async fn ended_chat() -> (
     (root, state, binding, runtime)
 }
 
+/// Writes a turn to the Chat's conversation now, which ends as `end` says.
+async fn turn_ends(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    end: AgentTimelineItemBodyV1,
+) {
+    let cursor = state
+        .agent_conversations
+        .service()
+        .provider_cursor(&binding.interaction_session_id, &binding.runtime)
+        .await
+        .unwrap();
+    let mut written = binding.clone();
+    written.created_at_ms = crate::now_ms().unwrap();
+    let mut conversation = ChatConversation {
+        binding: written,
+        sequence: cursor.committed_through_sequence,
+    };
+    let rows = vec![
+        conversation.message("asked", AgentTimelineMessageRoleV1::User, "Fix it"),
+        conversation.lifecycle("started", AgentTimelineLifecycleStateV1::TurnStarted),
+        conversation.row("ended", end),
+    ];
+    conversation.commit(state, rows).await;
+}
+
 async fn session_exits(state: &ServiceState, binding: &AgentInteractionBindingV1) -> usize {
     let page = crate::agent_conversation_outcome::read_tail(&state.store, binding, 128)
         .await
@@ -46,8 +76,8 @@ async fn session_exits(state: &ServiceState, binding: &AgentInteractionBindingV1
         .filter(|row| {
             matches!(
                 row.item.body,
-                dure_app::AgentTimelineItemBodyV1::Lifecycle {
-                    state: dure_app::AgentTimelineLifecycleStateV1::SessionExited,
+                AgentTimelineItemBodyV1::Lifecycle {
+                    state: AgentTimelineLifecycleStateV1::SessionExited,
                     ..
                 }
             )
@@ -59,6 +89,22 @@ async fn session_exits(state: &ServiceState, binding: &AgentInteractionBindingV1
 async fn an_ended_chat_with_nothing_waiting_stays_ended_until_input_arrives() {
     let (_root, state, binding, runtime) = ended_chat().await;
     let state = Arc::new(state);
+    turn_ends(
+        &state,
+        &binding,
+        AgentTimelineItemBodyV1::Lifecycle {
+            state: AgentTimelineLifecycleStateV1::TurnCompleted,
+            detail: None,
+        },
+    )
+    .await;
+    let settled = async || {
+        crate::child_result_delivery::settlement(&state, &binding.agent_id)
+            .await
+            .outcome_id
+            .expect("a finished turn is an outcome")
+    };
+    let heard = settled().await;
 
     // Its conversation says once that it ended, however often a backend starts.
     for _ in 0..2 {
@@ -68,10 +114,12 @@ async fn an_ended_chat_with_nothing_waiting_stays_ended_until_input_arrives() {
     assert_eq!(
         newest_session_row(&state, &binding).await,
         Some((
-            dure_app::AgentTimelineLifecycleStateV1::SessionExited,
+            AgentTimelineLifecycleStateV1::SessionExited,
             Some(json!({ "reason": "ended_while_backend_was_down" }).to_string())
         ))
     );
+    // Whoever started it already heard of its turn, and hears nothing more.
+    assert_eq!(settled().await, heard);
 
     // A message still starts it on the same conversation.
     let loops = spawn_conversation_loops(&state);
@@ -115,6 +163,23 @@ async fn an_ended_chat_comes_back_for_the_turn_its_end_cut_off() {
         )
         .await
         .unwrap();
+
+    assert!(backend_start_restores(&Arc::new(state), &binding, &runtime).await);
+}
+
+/// The start that closed the cut turn may end before it told the agent.
+#[tokio::test]
+async fn an_ended_chat_comes_back_to_be_told_of_its_cut_off_turn() {
+    let (_root, state, binding, runtime) = ended_chat().await;
+    turn_ends(
+        &state,
+        &binding,
+        AgentTimelineItemBodyV1::Lifecycle {
+            state: AgentTimelineLifecycleStateV1::TurnFailed,
+            detail: Some("runtime_replaced".into()),
+        },
+    )
+    .await;
 
     assert!(backend_start_restores(&Arc::new(state), &binding, &runtime).await);
 }
@@ -166,4 +231,13 @@ async fn a_chat_whose_end_is_not_proven_is_restored() {
     runtime.end_unproven.store(true, Ordering::SeqCst);
 
     assert!(backend_start_restores(&Arc::new(state), &binding, &runtime).await);
+}
+
+#[tokio::test]
+async fn an_ended_chat_whose_stop_fails_once_still_stays_ended() {
+    let (_root, state, binding, runtime) = ended_chat().await;
+    runtime.fail_next_stop.store(true, Ordering::SeqCst);
+
+    assert!(!backend_start_restores(&Arc::new(state), &binding, &runtime).await);
+    assert!(!runtime.fail_next_stop.load(Ordering::SeqCst));
 }

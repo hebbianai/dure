@@ -719,7 +719,9 @@ impl structured_provider_runtime::StructuredProviderRuntime for RelaunchingRunti
         binding: &'a AgentInteractionBindingV1,
     ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
         Box::pin(async move {
-            if self.registry.resolve(binding).is_ok() {
+            if self.registry.resolve(binding).is_ok()
+                || self.fail_next_stop.swap(false, Ordering::SeqCst)
+            {
                 return Err(CountingStructuredRuntime::unavailable());
             }
             Ok(crate::structured_provider_runtime::StructuredStop::fixture())
