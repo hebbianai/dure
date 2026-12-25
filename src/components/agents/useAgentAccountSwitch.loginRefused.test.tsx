@@ -39,6 +39,9 @@ vi.mock("@/lib/agents/keepCurrentLogin", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/agents/keepCurrentLogin")>()),
 	backendKeepsCurrentLogin: keeps,
 }));
+// Signing in opens a pane, which the opener's own tests cover.
+const openProviderSignIn = vi.hoisted(() => vi.fn(() => true));
+vi.mock("@/lib/agents/providerSignIn", () => ({ openProviderSignIn }));
 // Automatic recovery's switch in the same menu has its own tests.
 vi.mock("@/components/agents/RecoveryPinMenuItem", () => ({
 	RecoveryPinMenuItem: () => null,
@@ -196,6 +199,46 @@ describe("a switch whose new account's login the backend refused (#2662)", () =>
 			}),
 		);
 		expect(await screen.findByRole("dialog")).toBeTruthy();
+	});
+
+	it("offers signing in to the account a switch found signed out, here on this computer (#2662)", async () => {
+		switchRuntime.mockRejectedValueOnce(
+			new DureAgentRuntimeSourceActiveError(
+				new DureBackendRequestError(
+					"agent_runtime_source_retained",
+					"kept",
+					{ kind: "operation", disposition: "terminal" },
+					{
+						reasonCode: "codex_app_server_credential_unavailable",
+						reasonLogin: "target",
+					},
+				),
+				7,
+			),
+		);
+		render(<Control />);
+		openMenu();
+		fireEvent.click(await screen.findByRole("menuitem", { name: /Work/ }));
+		const shown = t("agents.accountSwitch.targetSignedOutCause", {
+			account: "Work",
+		});
+		await waitFor(() =>
+			expect(screen.getByRole("button").getAttribute("aria-label")).toBe(
+				`${t("agents.account.switchFailed")}: ${shown}`,
+			),
+		);
+		openMenu();
+		expect(await screen.findByText(shown)).toBeTruthy();
+		fireEvent.click(
+			screen.getByRole("menuitem", {
+				name: t("agents.chat.recovery.signInTo", { account: "Work" }),
+			}),
+		);
+		expect(openProviderSignIn).toHaveBeenCalledWith(
+			"codex",
+			"Work",
+			accounts[1],
+		);
 	});
 
 	it("offers no stay after Stop and switch comes back under way (#3836)", async () => {

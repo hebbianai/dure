@@ -106,6 +106,16 @@ describe("structured Agent pane presentation", () => {
 				parseStructuredAgentPanePresentation(JSON.parse(JSON.stringify(keeps))),
 			).toEqual(keeps);
 		}
+		// And the account a failed switch was moving to, which the switcher
+		// offers to sign in (#2662).
+		for (const failedAccountId of ["work", null]) {
+			const failed = { ...presentation, failedAccountId };
+			expect(
+				parseStructuredAgentPanePresentation(
+					JSON.parse(JSON.stringify(failed)),
+				),
+			).toEqual(failed);
+		}
 	});
 
 	it("refuses a presentation it cannot trust", () => {
@@ -220,6 +230,7 @@ describe("structured Agent pane presentation", () => {
 			},
 			{ ...presentation, waitingAccountId: 7 },
 			{ ...presentation, waitingKeepsCurrent: "yes" },
+			{ ...presentation, failedAccountId: 7 },
 		]) {
 			expect(parseStructuredAgentPanePresentation(candidate)).toBeUndefined();
 		}

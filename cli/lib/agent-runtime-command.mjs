@@ -27,7 +27,8 @@ import { ownLoginFailure } from "./contracts/agent-login-failures.mjs";
 import { withAgentId } from "./run-reference.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { wakeManagedRuntime } from "./managed-runtime-recovery.mjs";
-import { ownLoginPending, parkedCheckWords, refusalLabel, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
+import { ownLoginPending, parkedCheckWords, refusalLabel, withSourceBusyGuidance,
+  withSwitchTargetGuidance } from "./runtime-source-busy.mjs";
 import { agentMayRunOn } from "./client-registry.mjs";
 import { formatRunCandidates } from "./run-candidates.mjs";
 import { shortForm } from "./short-id.mjs";
@@ -353,8 +354,11 @@ export async function collectAgentRuntimeCommand({
     }
     return { ...base, ok: true, backend: response.backend, result };
   } catch (error) {
-    const refusal = withSourceBusyGuidance(backendRequestFailure(error, backend.profile), undefined, undefined,
-      "retry", action === "hibernate" ? "Nothing was stopped." : undefined);
+    const failed = backendRequestFailure(error, backend.profile);
+    // A switch kept for the account it goes to names that account (#2662).
+    const refusal = (accountSwitch ? withSwitchTargetGuidance(failed, account) : undefined) ??
+      withSourceBusyGuidance(failed, undefined, undefined, "retry",
+        action === "hibernate" ? "Nothing was stopped." : undefined);
     // A restart after the stop that the backend refused leaves the agent asleep.
     if (action === "hibernate" && (refusal.remoteCode ?? refusal.code) === "agent_runtime_target_deferred") {
       const asleep = await collectAgentRuntimeCommand({ args: ["get", agentId],
