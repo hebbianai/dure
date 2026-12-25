@@ -5152,14 +5152,18 @@ async fn first_line(stream: &mut UnixStream, line: &mut Vec<u8>) -> io::Result<u
 #[tokio::test]
 async fn the_first_line_leaves_the_following_request_on_the_stream() {
     let (mut writer, mut reader) = UnixStream::pair().unwrap();
-    let line = "x".repeat(8192);
-    writer
-        .write_all(format!("{line}\nnext\n").as_bytes())
-        .await
-        .unwrap();
-    writer.shutdown().await.unwrap();
+    // The first line alone can exceed the socket's send buffer on macOS.
+    let send = async {
+        let line = "x".repeat(8192);
+        writer
+            .write_all(format!("{line}\nnext\n").as_bytes())
+            .await
+            .unwrap();
+        writer.shutdown().await.unwrap();
+    };
     let mut first = Vec::with_capacity(MAX_REQUEST_BYTES as usize + 1);
-    assert_eq!(first_line(&mut reader, &mut first).await.unwrap(), 8193);
+    let ((), received) = tokio::join!(send, first_line(&mut reader, &mut first));
+    assert_eq!(received.unwrap(), 8193);
     let mut next = String::new();
     BufReader::new(reader).read_line(&mut next).await.unwrap();
     assert_eq!(next, "next\n");
