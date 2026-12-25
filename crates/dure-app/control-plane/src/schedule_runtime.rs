@@ -4,13 +4,10 @@ use std::sync::Arc;
 use chrono::{Datelike, TimeZone, Timelike, Utc};
 use chrono_tz::Tz;
 use dure_app::{
-    AGENT_SPAWN_SCHEMA_VERSION_V1, AgentExecutionProfileV1, AgentSpawnEffortSelectionV1,
-    AgentSpawnInteractionPreferenceV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1,
-    AgentSpawnModelSelectionV1, AgentSpawnPermissionModeV1, AgentSpawnPromptDigestV1,
-    AgentSpawnStageV1, OperationIdV1, ProjectIdV1, ProviderIdV1,
-    ProviderLaunchPermissionOverrideV1, SCHEDULE_SCHEMA_VERSION_V1, ScheduleDeleteRequestV1,
-    ScheduleIdV1, ScheduleOccurrenceRecordV2, SchedulePutRequestV1, ScheduleRecordV1,
-    ScheduleRunTemplateV1, ScheduleWorkspacePolicyV1,
+    AGENT_SPAWN_SCHEMA_VERSION_V1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1,
+    AgentSpawnPromptDigestV1, AgentSpawnStageV1, OperationIdV1, ProviderLaunchPermissionOverrideV1,
+    SCHEDULE_SCHEMA_VERSION_V1, ScheduleDeleteRequestV1, ScheduleIdV1, ScheduleOccurrenceRecordV2,
+    SchedulePutRequestV1, ScheduleRecordV1, ScheduleRunTemplateV1, ScheduleWorkspacePolicyV1,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -20,8 +17,7 @@ use tokio::time::{Duration, MissedTickBehavior};
 use crate::folder_questions::{self, FolderHold, Standing, UntrustedFolder};
 use crate::{
     BackendDispatchError, BackendRequestAuthority, ServiceState, agent_spawn_apply,
-    apply_agent_spawn_in, now_ms, preview_agent_spawn, projects_catalog, valid_project_id,
-    valid_project_path,
+    apply_agent_spawn_in, now_ms, preview_agent_spawn, projects_catalog,
 };
 
 const MAX_SCHEDULE_ITEMS: usize = 128;
@@ -30,6 +26,9 @@ const SCHEDULE_TICK_INTERVAL: Duration = Duration::from_secs(30);
 pub(crate) mod conversation;
 pub(crate) mod lifecycle;
 pub(crate) mod observation;
+mod target;
+pub(crate) use target::ScheduleForm;
+use target::readable;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -42,30 +41,8 @@ pub(crate) struct SchedulePutBody {
     enabled: bool,
     expression: String,
     timezone: String,
-    run_template: IncomingRunTemplate,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct IncomingRunTemplate {
-    #[serde(default)]
-    project_id: Option<ProjectIdV1>,
-    #[serde(default)]
-    project_path: Option<String>,
-    provider_id: ProviderIdV1,
-    prompt: String,
-    #[serde(default)]
-    model: Option<AgentSpawnModelSelectionV1>,
-    #[serde(default)]
-    effort: Option<AgentSpawnEffortSelectionV1>,
-    #[serde(default)]
-    permission_mode: Option<AgentSpawnPermissionModeV1>,
-    #[serde(default = "crate::default_agent_execution_profile")]
-    execution_profile: AgentExecutionProfileV1,
-    #[serde(default)]
-    worktree: ScheduleWorkspacePolicyV1,
-    #[serde(default)]
-    interaction_preference: Option<AgentSpawnInteractionPreferenceV1>,
+    #[serde(flatten)]
+    target: target::IncomingTarget,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -104,6 +81,7 @@ pub(crate) struct ScheduleOccurrencesBody {
 
 pub(crate) async fn invoke(
     state: &ServiceState,
+    form: ScheduleForm,
     operation: &str,
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
@@ -111,10 +89,10 @@ pub(crate) async fn invoke(
         serde_json::from_value(body.clone()).map_err(|_| "schedule_request_invalid".into())
     }
     match operation {
-        "schedule.put" => put(state, parse(body)?).await,
-        "schedule.list" => list(state, parse(body)?).await,
-        "schedule.show" => show(state, parse(body)?).await,
-        "schedule.delete" => delete(state, parse(body)?).await,
+        "schedule.put" => put(state, form, parse(body)?).await,
+        "schedule.list" => list(state, form, parse(body)?).await,
+        "schedule.show" => show(state, form, parse(body)?).await,
+        "schedule.delete" => delete(state, form, parse(body)?).await,
         "schedule.occurrences" => occurrences(state, parse(body)?).await,
         "schedule.run_once" => run_once(state, parse(body)?).await,
         "schedule.inspect" => inspect(state, parse(body)?).await,
@@ -124,41 +102,14 @@ pub(crate) async fn invoke(
 
 pub(crate) async fn put(
     state: &ServiceState,
+    form: ScheduleForm,
     body: SchedulePutBody,
 ) -> Result<Value, BackendDispatchError> {
     validate_expression(&body.expression, &body.timezone)?;
-    if body.schema_version != SCHEDULE_SCHEMA_VERSION_V1
-        || body.run_template.project_id.is_some() == body.run_template.project_path.is_some()
-        || body
-            .run_template
-            .project_id
-            .as_ref()
-            .is_some_and(|project_id| !valid_project_id(project_id.as_str()))
-        || body
-            .run_template
-            .project_path
-            .as_deref()
-            .is_some_and(|path| !valid_project_path(path))
-    {
+    if body.schema_version != SCHEDULE_SCHEMA_VERSION_V1 {
         return Err("schedule_request_invalid".into());
     }
-    let catalog = projects_catalog(state)
-        .await
-        .map_err(BackendDispatchError::from)?;
-    let project = body
-        .run_template
-        .project_path
-        .as_deref()
-        .map_or_else(
-            || {
-                body.run_template
-                    .project_id
-                    .as_ref()
-                    .and_then(|project_id| catalog.project(project_id.as_str()))
-            },
-            |path| catalog.project_for_path(path),
-        )
-        .ok_or_else(|| BackendDispatchError::from("schedule_project_not_found"))?;
+    let target = body.target.resolve(state, form, body.enabled).await?;
     let request = SchedulePutRequestV1 {
         schema_version: body.schema_version,
         schedule_id: body.schedule_id,
@@ -168,18 +119,7 @@ pub(crate) async fn put(
         enabled: body.enabled,
         expression: body.expression,
         timezone: body.timezone,
-        run_template: ScheduleRunTemplateV1 {
-            project_id: ProjectIdV1::new(project.projection().id.clone())
-                .map_err(|_| BackendDispatchError::from("schedule_request_invalid"))?,
-            provider_id: body.run_template.provider_id,
-            prompt: body.run_template.prompt,
-            model: body.run_template.model,
-            effort: body.run_template.effort,
-            permission_mode: body.run_template.permission_mode,
-            execution_profile: body.run_template.execution_profile,
-            worktree: body.run_template.worktree,
-            interaction_preference: body.run_template.interaction_preference,
-        },
+        target,
     };
     let observed_at_ms =
         now_ms().map_err(|_| BackendDispatchError::from("schedule_clock_unavailable"))?;
@@ -193,6 +133,7 @@ pub(crate) async fn put(
 
 pub(crate) async fn list(
     state: &ServiceState,
+    form: ScheduleForm,
     body: ScheduleListBody,
 ) -> Result<Value, BackendDispatchError> {
     if body.schema_version != SCHEDULE_SCHEMA_VERSION_V1
@@ -200,11 +141,12 @@ pub(crate) async fn list(
     {
         return Err("schedule_request_invalid".into());
     }
-    let (schedules, complete) = state
+    let (mut schedules, complete) = state
         .store
         .schedules(body.max_items)
         .await
         .map_err(schedule_store_error)?;
+    schedules.retain(|schedule| form.reads(&schedule.target));
     Ok(json!({
         "schemaVersion": 1,
         "complete": complete,
@@ -214,6 +156,7 @@ pub(crate) async fn list(
 
 pub(crate) async fn show(
     state: &ServiceState,
+    form: ScheduleForm,
     body: ScheduleShowBody,
 ) -> Result<Value, BackendDispatchError> {
     if body.schema_version != SCHEDULE_SCHEMA_VERSION_V1 {
@@ -225,13 +168,15 @@ pub(crate) async fn show(
         .await
         .map_err(schedule_store_error)?
         .ok_or_else(|| BackendDispatchError::from("schedule_not_found"))?;
-    Ok(json!({ "schemaVersion": 1, "schedule": schedule }))
+    Ok(json!({ "schemaVersion": 1, "schedule": form.read(schedule)? }))
 }
 
 pub(crate) async fn delete(
     state: &ServiceState,
+    form: ScheduleForm,
     body: ScheduleDeleteBody,
 ) -> Result<Value, BackendDispatchError> {
+    readable(state, form, &body.schedule_id).await?;
     let observed_at_ms =
         now_ms().map_err(|_| BackendDispatchError::from("schedule_clock_unavailable"))?;
     let schedule = state
@@ -509,7 +454,10 @@ pub(crate) async fn asking_schedule(
     };
     let schedule = state.store.schedule(&run.schedule_id).await;
     let schedule = schedule.map_err(|_| "schedule_store_unavailable".to_string())?;
-    Ok(schedule.filter(|schedule| asks_the_same(&schedule.run_template, &template)))
+    Ok(schedule.filter(|schedule| {
+        let starts = schedule.target.run_template();
+        starts.is_some_and(|starts| asks_the_same(starts, &template))
+    }))
 }
 
 /// Records the end of a run at once whose start the person ended. The next tick
@@ -544,7 +492,7 @@ async fn pause(state: &ServiceState, operation_id: &OperationIdV1) -> Result<(),
         enabled: false,
         expression: schedule.expression,
         timezone: schedule.timezone,
-        run_template: schedule.run_template,
+        target: schedule.target,
     };
     let at_ms = now_ms().map_err(|_| "schedule_clock_unavailable".to_string())?;
     let paused = state.store.put_schedule(&request, at_ms).await;
@@ -936,6 +884,11 @@ fn schedule_store_error(error: dure_app::DomainStoreErrorV1) -> BackendDispatchE
 
 #[cfg(test)]
 mod tests {
+    use dure_app::{
+        AgentExecutionProfileV1, AgentSpawnPermissionModeV1, ProjectIdV1, ProviderIdV1,
+        ScheduleTargetV1,
+    };
+
     use super::*;
 
     fn schedule(expression: &str, timezone: &str) -> ScheduleRecordV1 {
@@ -947,7 +900,7 @@ mod tests {
             enabled: true,
             expression: expression.into(),
             timezone: timezone.into(),
-            run_template: ScheduleRunTemplateV1 {
+            target: ScheduleTargetV1::RunTemplate(ScheduleRunTemplateV1 {
                 project_id: ProjectIdV1::new("dure").unwrap(),
                 provider_id: ProviderIdV1::new("codex").unwrap(),
                 prompt: "triage".into(),
@@ -957,7 +910,7 @@ mod tests {
                 execution_profile: AgentExecutionProfileV1::ProviderDefault,
                 worktree: ScheduleWorkspacePolicyV1::default(),
                 interaction_preference: None,
-            },
+            }),
             created_at_ms: 1,
             updated_at_ms: 1,
             deleted_at_ms: None,
