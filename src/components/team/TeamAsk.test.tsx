@@ -516,7 +516,12 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		expect(screen.queryByText(t("team.secret.takeBack"))).toBeNull();
 	});
 
-	it("names the other party on a stopped offer", async () => {
+	it("names the other party on a stopped offer", async ({ onTestFinished }) => {
+		vi.stubGlobal("IntersectionObserver", class {
+			observe() {}
+			disconnect() {}
+		});
+		onTestFinished(() => { vi.unstubAllGlobals(); });
 		showsSecret(message(3, viewer), [], () => [], undefined, "once", {
 			sent: async () => ({ label: "publish", held: { ...held("stopped"), timed: true }, history: { uses: [{ atMs: 900, command: "deploy" }], earlier: 1 } }),
 		});

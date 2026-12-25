@@ -71,7 +71,7 @@ const NOT_ASKED = {
 
 /** What the backend refusing the run means, by its reason. */
 const REFUSED = {
-  settled: "This approval is no longer available. Check the card before trying again.",
+  settled: "This approval is no longer available. Running this again asks the person, so do that only if you still need it.",
   dure_cli_too_old_update_dure: "This dure command is too old for timed sends. Update Dure on this computer, then run it again.",
   not_the_agent: "Only the agent's own shell or a process still in its tree can run this command. A detached process that left the tree cannot use it.",
   started_before: "Dure couldn't confirm this agent's session. Restart the agent (Resume in Dure, or restart its terminal), then try again.",

@@ -186,7 +186,7 @@ async fn a_restart_ends_a_reusable_offer_with_one_agent_notice() {
     assert_eq!(view["offer"]["uses"][0]["command"], "publish");
     let list = notices(&state).await;
     assert_eq!(list.as_array().unwrap().len(), 1);
-    assert!(list[0]["agent"].is_string());
+    assert_eq!(list[0]["agent"], LEAD);
     assert!(!list.to_string().contains("npm token") && !list.to_string().contains(MARKER));
     let told = json!({"schemaVersion":1,"told":card});
     personal_secret::dispatch(
