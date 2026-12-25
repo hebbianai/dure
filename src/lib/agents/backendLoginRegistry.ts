@@ -116,11 +116,11 @@ export interface BackendLogins {
 /**
  * The registry of the backend `profileId` for `provider`, read once it is
  * named and again each time `open` turns on, observed when `observe`.
- * Nothing is read without a profile and a provider.
+ * Nothing is read without a profile.
  */
 export function useBackendLogins(
 	profileId: string | undefined,
-	provider: Provider | undefined,
+	provider: Provider,
 	{
 		routeAuthority,
 		open,
@@ -131,10 +131,7 @@ export function useBackendLogins(
 		observe: boolean;
 	},
 ): BackendLogins {
-	const place =
-		profileId && provider
-			? { profileId, provider, routeAuthority }
-			: undefined;
+	const place = profileId ? { profileId, provider, routeAuthority } : undefined;
 	const key = place && entryKey(place);
 	const entry = useEntries((entries) => (key ? entries[key] : undefined));
 	useEffect(() => {
@@ -154,6 +151,33 @@ export function useBackendLogins(
 		observing: known && (entry?.observing ?? false),
 		retry,
 	};
+}
+
+/**
+ * The same registry for a surface that only names logins (a list row, a
+ * hover card; #3901): what the window last read, and one read of its own
+ * where nothing has asked this backend for the provider yet. That read is
+ * the one every reader shares and is never observed. A read that failed is
+ * not asked again from here, so the name stays as it was; a menu that opens
+ * asks again. Nothing is read without a profile and a provider.
+ */
+export function useBackendLoginNames(
+	profileId: string | undefined,
+	provider: Provider | undefined,
+): BackendLoginRegistry | undefined {
+	const place = profileId && provider ? { profileId, provider } : undefined;
+	const key = place && entryKey(place);
+	const registry = useEntries((entries) =>
+		key ? entries[key]?.registry : undefined,
+	);
+	useEffect(() => {
+		if (!place || !key) return;
+		// An entry is there from the first read on, also while it is out and
+		// after it failed.
+		if (!useEntries.getState()[key]) void readBackendLogins(place, false);
+		// The place is in `key`.
+	}, [key]);
+	return registry;
 }
 
 /**
