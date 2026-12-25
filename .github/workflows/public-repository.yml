@@ -21,6 +21,10 @@ on:
         description: "Arguments for the test binary, after --"
         required: false
         default: ""
+      lint:
+        description: "no: skip the lint"
+        required: false
+        default: "yes"
 
 permissions:
   contents: read
@@ -106,8 +110,24 @@ jobs:
           TEST_ARGS: ${{ inputs.test_args }}
         continue-on-error: true
         run: |
+          # When the account's application folder appears, to the microsecond, beside each test line's time.
+          trace="$RUNNER_TEMP/checks/home-trace.txt"
+          : > "$trace"
+          (
+            b=; s=
+            until [ -n "$b" ] && [ -n "$s" ]; do
+              if [ -z "$b" ] && [ -e "$USERPROFILE/.dure/backend" ]; then b=1; echo "$EPOCHREALTIME backend appeared" >> "$trace"; fi
+              if [ -z "$s" ] && [ -e "$USERPROFILE/.dure/state" ]; then s=1; echo "$EPOCHREALTIME state appeared" >> "$trace"; fi
+            done
+          ) &
+          watcher=$!
+          set +e
           # shellcheck disable=SC2086
-          cargo test --locked --manifest-path src-tauri/Cargo.toml --bin dure -- $TEST_ARGS 2>&1 | tee "$RUNNER_TEMP/checks/tests.txt"
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --bin dure -- $TEST_ARGS 2>&1 | tee "$RUNNER_TEMP/checks/tests.txt" | while IFS= read -r line; do printf '%s %s\n' "$EPOCHREALTIME" "$line"; done > "$RUNNER_TEMP/checks/tests-timed.txt"
+          rc=${PIPESTATUS[0]}
+          kill "$watcher" 2>/dev/null
+          cat "$trace"
+          exit "$rc"
       - name: List the account's application folder after the tests
         if: always()
         shell: bash
@@ -116,6 +136,7 @@ jobs:
           cat "$RUNNER_TEMP/checks/home-after-tests.txt" | head -60
       - name: Lint the Windows shell
         id: lint
+        if: inputs.lint != 'no'
         shell: bash
         timeout-minutes: 40
         env:
