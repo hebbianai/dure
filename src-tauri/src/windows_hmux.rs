@@ -1961,9 +1961,11 @@ mod tests {
     struct NativeSessionCleanup {
         state: Arc<WindowsHmuxState>,
         observer_ids: Vec<String>,
+        idempotency_key: String,
         session_id: String,
         workspace_id: String,
         terminal_epoch: String,
+        ended: bool,
     }
 
     impl Drop for NativeSessionCleanup {
@@ -1971,38 +1973,80 @@ mod tests {
             for observer_id in &self.observer_ids {
                 let _ = self.state.detach_structured_terminal(observer_id);
             }
-            let _ = self.state.terminate_exact(
+            if self.ended {
+                return;
+            }
+            // The test failed. A shell that is not live yet has no exact end,
+            // so its create is stopped, as the app stops one it could not use.
+            let exact = self.state.terminate_exact(
                 &self.session_id,
                 &self.workspace_id,
                 &self.terminal_epoch,
                 SessionClass::Managed,
             );
+            if exact.is_err() {
+                let _ = self.state.stop_managed_create_chain_v2(
+                    self.idempotency_key.clone(),
+                    self.session_id.clone(),
+                    self.workspace_id.clone(),
+                );
+            }
         }
+    }
+
+    /// Runs [`native_adapter_process`] in a process of its own, with a home
+    /// and an application home that end with the test: a shell is recorded in
+    /// the application database, which a process opens once, where its
+    /// environment says.
+    #[test]
+    fn native_adapter_creates_streams_inputs_resizes_and_reattaches() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "windows_hmux::tests::native_adapter_process",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("DURE_QA_WINDOWS_ADAPTER_ROOT", root)
+            .env("HOME", root)
+            .env("USERPROFILE", root)
+            .env("DURE_HOME", root.join("application"))
+            .env("HMUX_DISCOVERY_ROOT", root.join("discovery"))
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr),
+        );
+        assert!(root
+            .join("application/backend/application-state.sqlite3")
+            .is_file());
     }
 
     /// Its session is the shell the app opens for a local terminal on Windows
     /// (`hmux_managed_shell_create`), under the identifiers the app gives one.
     /// The Windows runtime refuses the app's standalone create (#2517).
     #[test]
-    fn native_adapter_creates_streams_inputs_resizes_and_reattaches() {
+    #[ignore = "child process entry point for the isolated adapter test"]
+    fn native_adapter_process() {
+        let root = PathBuf::from(std::env::var_os("DURE_QA_WINDOWS_ADAPTER_ROOT").unwrap());
         let runtime = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("binaries/hmux-runtime-x86_64-pc-windows-msvc.exe")
             .canonicalize()
             .expect("Windows release Hmux runtime must be staged before adapter tests");
-        let fixture = tempfile::tempdir().unwrap();
-        let discovery_root = fixture.path().join("discovery");
+        let discovery_root = root.join("discovery");
         let state = Arc::new(WindowsHmuxState::with_paths(runtime, discovery_root));
+        let idempotency_key = "shell_term-adapter".to_string();
         let created = state
             .create_managed_shell(WindowsManagedShellCreatePayload {
-                idempotency_key: "shell_term-adapter".to_string(),
+                idempotency_key: idempotency_key.clone(),
                 session_id: "term-adapter".to_string(),
                 workspace_id: "dure-local-shells-v1".to_string(),
-                cwd: fixture
-                    .path()
-                    .canonicalize()
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned(),
+                cwd: root.canonicalize().unwrap().to_string_lossy().into_owned(),
                 rows: 24,
                 columns: 80,
                 terminal_env: None,
@@ -2015,9 +2059,11 @@ mod tests {
         let mut cleanup = NativeSessionCleanup {
             state: Arc::clone(&state),
             observer_ids: Vec::new(),
+            idempotency_key,
             session_id: session_id.clone(),
             workspace_id: workspace_id.clone(),
             terminal_epoch: terminal_epoch.clone(),
+            ended: false,
         };
 
         let observer_one = "windows-adapter-observer-1".to_string();
@@ -2231,6 +2277,7 @@ mod tests {
             ended.outcome,
             crate::hmux_exact_termination::ExactSessionTerminationOutcome::Terminated
         );
+        cleanup.ended = true;
     }
 
     fn next_binary_record(
