@@ -17,6 +17,14 @@ pub enum AgentRuntimeRequestOutcomeV1 {
         selection: Box<AgentRuntimeSelectionV1>,
         authority: Box<AgentRuntimeBindingAuthorityV1>,
     },
+    /// The request waits for its Agent to rest (#3902): the change it wrote,
+    /// as it was then. Kept under the change's ID, not the request's key,
+    /// which may also name the journal of the stop that kept the source.
+    AtRest {
+        change: Box<crate::AgentRuntimeAtRestChangeV1>,
+        /// What kept the Agent busy when the request was answered.
+        reason_code: String,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

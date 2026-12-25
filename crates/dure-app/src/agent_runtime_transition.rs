@@ -987,6 +987,13 @@ pub struct AgentRuntimeTransitionRecordV1 {
     /// Stores before version 95 have none (#2662).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retained_login: Option<AgentRuntimeRetainedLoginV1>,
+    /// The waiting change this transition ends when it commits (#3902): the
+    /// one it applies, or the one a person's newer change replaces. The
+    /// commit removes that row in its own transaction, and the stop reads
+    /// from here alone that a change applying itself never ends work.
+    /// Stores before version 96 have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_at_rest: Option<crate::AgentRuntimeAtRestEndV1>,
     /// The repair that started the target again in this same journal. Backends
     /// up to v135 wrote it (`agent_runtime.repair`); their journals still read,
     /// and a target such a repair started keeps the identity it launched with.
@@ -1019,6 +1026,31 @@ impl AgentRuntimeTransitionRecordV1 {
             && self.intent.changes_only_login()
     }
 
+    /// Whether this is a waiting change applying itself (#3902), which may
+    /// only take a source that still runs.
+    #[must_use]
+    pub fn applies_at_rest(&self) -> bool {
+        self.ends_at_rest
+            .as_ref()
+            .is_some_and(crate::AgentRuntimeAtRestEndV1::takes_only_a_running_source)
+    }
+
+    /// Whether the transition was asked to wait for its Agent's rest (#3902),
+    /// so that its stop ends no work.
+    #[must_use]
+    pub fn never_ends_work(&self) -> bool {
+        self.ends_at_rest
+            .as_ref()
+            .is_some_and(crate::AgentRuntimeAtRestEndV1::never_ends_work)
+    }
+
+    /// This record, ending the waiting change `end` names when it commits.
+    #[must_use]
+    pub fn ending_at_rest(mut self, end: Option<&crate::AgentRuntimeAtRestEndV1>) -> Self {
+        self.ends_at_rest = end.cloned();
+        self
+    }
+
     pub fn admitted(intent: AgentRuntimeTransitionIntentV1) -> Result<Self, DomainStoreErrorV1> {
         Self::admitted_with_activation(intent, None)
     }
@@ -1047,6 +1079,7 @@ impl AgentRuntimeTransitionRecordV1 {
             superseded_by_operation_id: None,
             retained_reason: None,
             retained_login: None,
+            ends_at_rest: None,
             journal_revision: 1,
             post_start_rejections: 0,
             created_at_ms: requested_at_ms,
@@ -1083,6 +1116,7 @@ impl AgentRuntimeTransitionRecordV1 {
             superseded_by_operation_id: None,
             retained_reason: None,
             retained_login: None,
+            ends_at_rest: None,
             journal_revision: COMPLETED_JOURNAL_REVISION,
             post_start_rejections: 0,
             created_at_ms: requested_at_ms,
@@ -1154,6 +1188,7 @@ impl AgentRuntimeTransitionRecordV1 {
             superseded_by_operation_id: None,
             retained_reason: None,
             retained_login: None,
+            ends_at_rest: None,
             journal_revision: 1,
             post_start_rejections: 0,
             created_at_ms: requested_at_ms,
@@ -1304,6 +1339,9 @@ impl AgentRuntimeTransitionRecordV1 {
         }
         if self.retained_login.is_some() && self.retained_reason.is_none() {
             return Err(invalid("retainedLogin", "names the login of a reason"));
+        }
+        if let Some(end) = &self.ends_at_rest {
+            end.validate()?;
         }
         match (&self.state, &self.target_authority, &self.target_failure) {
             (
@@ -1664,6 +1702,9 @@ pub fn supersede_agent_runtime_transition_v1(
             current.replacement_workspace.clone(),
         )?
     };
+    // The successor stands to its Agent's waiting change as the transition it
+    // replaces did (#3902).
+    let successor_record = successor_record.ending_at_rest(current.ends_at_rest.as_ref());
     let mut superseded = current.clone();
     superseded.state = AgentRuntimeTransitionStateV1::Superseded;
     // The atomic supersede transaction moves the one live replacement fence
