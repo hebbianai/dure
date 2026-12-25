@@ -578,6 +578,14 @@ test("v2: the challenge and alerts reach APNs as fixed text and identifiers, nev
       const event = { ...failure("misplaced"), ...extra };
       assert.equal((await post("/v2/send", v2(now, "send", grantFor(phone, now), { event }))).status, 403);
     }
+    // An approval's and a finished turn's identifiers need their agent here
+    // too: only a message's notice goes without one.
+    for (const event of [
+      { kind: "approval", eventId: "approval-without-agent", approval: approval().approval },
+      { kind: "done", eventId: "done-without-agent", reply: { terminalEpoch: "7" } },
+    ]) {
+      assert.equal((await post("/v2/send", v2(now, "send", grantFor(phone, now), { event }))).status, 403, event.kind);
+    }
     assert.equal(delivered.length, 7);
   } finally {
     apnsSender.close();
@@ -891,13 +899,16 @@ test("v2: messages spend a bucket of their own, 100 a day per phone, and never w
   const done = (eventId) => ({ kind: "done", eventId, sessionId: "managed_1" });
   const sentBefore = sender.sends.length;
   // A hundred a day, from every computer of the phone, an agent's or a
-  // command's alike, past any computer's burst of other alerts.
+  // command's alike, with or without the notice a command's names, past any
+  // computer's burst of other alerts.
+  const named = (index) => ({ ...command(index), notice: `n.${index}` });
   for (let index = 0; index < 100; index++) {
-    const event = index % 3 === 0 ? command(index) : notice(index);
+    const event = [command, named, notice][index % 3](index);
     assert.equal((await send(event, index % 2 ? hubB : hubA)).status, 202, `message ${index}`);
   }
   assert.deepEqual(await send(notice(100), hubB), { status: 429, body: { status: "rate_limited" }, retryAfter: "864" });
   assert.equal((await send(command(101))).status, 429);
+  assert.equal((await send(named(102))).status, 429);
   // Approvals and finished turns kept every send they had.
   assert.equal((await send(done("d0"))).status, 202);
   assert.equal((await send(done("d1"))).status, 202);
@@ -985,6 +996,9 @@ test("v2: a phone that asked for approvals only is sent neither messages nor fai
   await bind(post, sender, phone, now, { subscription });
   const message = { kind: "message", eventId: "notify:n.1", sessionId: "managed_1", notice: "n.1" };
   assert.deepEqual(await post("/v2/send", v2(now, "send", grantFor(phone, now, { subscription }), { subscription, event: message })), { status: 200, body: { status: "filtered" }, retryAfter: null });
+  // A command's notice names no agent, and is a message all the same.
+  const fromCommand = { kind: "message", eventId: "notify:n.2", notice: "n.2" };
+  assert.deepEqual(await post("/v2/send", v2(now, "send", grantFor(phone, now, { subscription }), { subscription, event: fromCommand })), { status: 200, body: { status: "filtered" }, retryAfter: null });
   const failed = v2(now, "send", grantFor(phone, now, { subscription }), { subscription, event: failure("failed") });
   assert.deepEqual(await post("/v2/send", failed), { status: 200, body: { status: "filtered" }, retryAfter: null });
   assert.equal(sender.sends.length, 0);

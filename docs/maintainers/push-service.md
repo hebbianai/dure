@@ -269,7 +269,9 @@ one merges only once the official service lists the feature.
 `fly releases -a dure-push --image` lists the earlier images. Redeploy one
 with `fly deploy -c mobile/push-service/fly.toml . --image <image-ref>`, then
 check `fly status` and `/health`. The volume stays attached; an image from
-before v2 ignores it, and needs `DURE_PUSH_HUB_FINGERPRINTS` set.
+before v2 ignores it, and needs `DURE_PUSH_HUB_FINGERPRINTS` set. Once a
+computer sends a `message` whose `notice` has no agent (#1297), an image from
+before that change answers that message `403`.
 
 ## Ending v1
 
