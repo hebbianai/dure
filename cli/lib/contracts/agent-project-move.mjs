@@ -90,7 +90,7 @@ const MOVE_REFUSALS = new Map([
   // A Terminal agent of a provider without project moves (provider-adapter).
   ["conversation_project_move_unsupported", "kind_unsupported"],
   ["agent_project_move_provider_version_unsupported", "version_unsupported"],
-  ["agent_project_move_provider_version_unavailable", "version_unsupported"],
+  ["agent_project_move_provider_version_unavailable", "version_unchecked"],
   ["agent_project_move_source_unavailable", "source_changing"],
 ]);
 export const agentProjectMoveRefusal = (code) => MOVE_REFUSALS.get(code);

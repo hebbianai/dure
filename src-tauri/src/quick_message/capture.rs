@@ -2,13 +2,14 @@
 //! writing in the quick message box (#3098). One press in the box takes the
 //! window in front under it, or the box's display when no window is in front,
 //! with the box left out. It is taken only when the box asks, handed to the
-//! box's page as a PNG and kept nowhere: the file the system's tool writes is
-//! gone before this answers. The system is asked for its permission only by
-//! [`quick_message_capture_ask`], which only the box may call: until it has
-//! been, no picture is tried, since a first try would make the system ask.
+//! box's page as a PNG and kept nowhere: on macOS, the file the system's tool
+//! writes is gone before this answers. macOS alone has a permission for this.
+//! It is asked for only by [`quick_message_capture_ask`], which only the box
+//! may call: until it has been, no picture is tried, since a first try would
+//! make the system ask.
 //!
-//! macOS alone for now. Elsewhere there is nothing to take, and the box shows
-//! no button.
+//! macOS and Windows for now. On Linux nothing is taken, and the box shows no
+//! button.
 
 use serde::Serialize;
 use tauri::{Runtime, WebviewWindow};
@@ -17,12 +18,16 @@ use super::is_box;
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(windows, test))]
+mod windows;
 
 #[cfg(all(target_os = "macos", not(test)))]
 pub(super) use macos::window_owner;
+#[cfg(all(windows, not(test)))]
+pub(super) use windows::note_front;
 
-/// What a press would take now. Only macOS names one for now.
-#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+/// What a press would take now. Linux names none for now.
+#[cfg_attr(not(any(target_os = "macos", windows, test)), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub(crate) enum CaptureTarget {
@@ -34,8 +39,8 @@ pub(crate) enum CaptureTarget {
 }
 
 /// The picture as a base64 PNG, its size in physical px, and what it is of.
-/// Only macOS takes one for now.
-#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+/// Linux takes none for now.
+#[cfg_attr(not(any(target_os = "macos", windows, test)), allow(dead_code))]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct QuickPicture {
@@ -55,9 +60,9 @@ const NOT_ALLOWED: &str = "screen_recording_permission";
 const NOT_ASKED: &str = "screen_recording_not_asked";
 /// Allowed, and still no picture: the window went away meanwhile, or the
 /// system's tool failed.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 const NOT_TAKEN: &str = "screencapture_failed";
-/// This system takes no picture.
+/// This system takes no picture, or has no permission to ask for.
 #[cfg(not(target_os = "macos"))]
 const NOT_HERE: &str = "unsupported_platform";
 const BOX_ONLY: &str = "quick_message_window_required";
@@ -125,9 +130,10 @@ fn in_front(listed: &[Listed]) -> Option<&Listed> {
 }
 
 /// Takes with the box out of the way, and brings it back whatever happened:
-/// a box left out of the way is one the person no longer sees. What the
+/// a box left out of the way is one the person no longer sees, or, on
+/// Windows, one their other captures of the screen do not show. What the
 /// taking said comes first, then what bringing it back did.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 fn out_of_the_way<T>(
     away: impl FnOnce() -> Result<(), String>,
     take: impl FnOnce() -> Result<T, String>,
@@ -174,17 +180,18 @@ fn not_taken(said: bool) -> &'static str {
 /// A 2x display's picture longer than this on its long edge (physical px)
 /// is halved: at 1x it is still sharp, and small enough to travel to the
 /// main window and to an agent.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 const HALVED_ABOVE_PX: i64 = 2560;
 
 /// The long edge to shrink a picture of this size to, or none to keep it.
 /// `points`: the long edge of what it shows, in points. A picture with
-/// about one pixel a point comes from a 1x display and is kept whatever its
-/// size: halved, its text could not be read.
-#[cfg(any(target_os = "macos", test))]
+/// fewer than about two pixels a point is kept whatever its size: from a 1x
+/// display, or one at the 150% Windows gives many, halved text could not be
+/// read.
+#[cfg(any(target_os = "macos", windows, test))]
 fn fit(width: i64, height: i64, points: f64) -> Option<i64> {
     let long = width.max(height);
-    let dense = long as f64 >= points * 1.5;
+    let dense = long as f64 >= points * 1.9;
     (dense && long > HALVED_ABOVE_PX).then_some(long / 2)
 }
 
@@ -202,7 +209,11 @@ pub(crate) fn quick_message_capture_target<R: Runtime>(
     {
         macos::target(&window).map(Some)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        windows::target(&window)
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         Ok(None)
     }
@@ -223,7 +234,11 @@ pub(crate) async fn quick_message_capture<R: Runtime>(
     {
         macos::take(&window)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        windows::take(&window)
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         Err(NOT_HERE.to_owned())
     }
@@ -234,7 +249,7 @@ pub(crate) async fn quick_message_capture<R: Runtime>(
 /// settings. Whether the system said, before asking, that the app may take
 /// pictures; where it did not, the next press of the button finds out. Only
 /// the box itself may ask, so the system asks when the person presses the
-/// box's button and at no other time.
+/// box's button and at no other time. macOS alone has one to ask for.
 #[tauri::command]
 pub(crate) fn quick_message_capture_ask<R: Runtime>(
     window: WebviewWindow<R>,
@@ -446,6 +461,9 @@ mod tests {
         // A wide display at 1x has no pixels to spare: kept, however long.
         assert_eq!(fit(3440, 1440, 3440.0), None);
         assert_eq!(fit(3840, 2160, 3840.0), None);
+        // Nor has one at 150% or 175%.
+        assert_eq!(fit(3840, 2160, 2560.0), None);
+        assert_eq!(fit(3840, 2160, 3840.0 / 1.75), None);
     }
 
     #[test]

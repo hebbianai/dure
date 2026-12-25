@@ -19,7 +19,10 @@ import {
 	useAgentRuntimeRepair,
 } from "@/components/agents/chat/useAgentRuntimeRepair";
 import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
-import { isSwitchUnderWay } from "@/lib/agents/accountSwitchFailure";
+import {
+	isSwitchReplaceable,
+	isSwitchUnderWay,
+} from "@/lib/agents/accountSwitchFailure";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { structuredAgentPaneMoves } from "@/lib/agents/chat/structuredAgentPaneSurface";
 import { useAgentPaneAttentionAck } from "@/components/agents/useAgentPaneAttentionAck";
@@ -394,7 +397,7 @@ export function StructuredAgentPanel({
 					referenceId: credentialReferenceId,
 					current: currentAccount,
 					waiting: waitingAccount,
-					underWay: isSwitchUnderWay(accountFailure),
+					underWay: isSwitchReplaceable(accountFailure),
 				});
 		setAccountFailure(undefined);
 		setAccountBusy(true);
@@ -628,6 +631,7 @@ export function StructuredAgentPanel({
 											providerMoveFailure.error,
 										) || t("agents.account.switchFailed")
 									).slice(0, 4_096),
+									failed: providerMoveFailure.failed,
 								}
 							: null,
 					}

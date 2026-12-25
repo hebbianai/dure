@@ -110,7 +110,10 @@ Words are joined with spaces. A message that is not kept is 1 to 280
 characters; line breaks are kept, and other control characters, invisible
 characters and characters that reorder text are refused. Each sender may send 3 at once, then 1 every 20 seconds,
 and at most 30 an hour; a computer, for all its senders together, at most 6 at
-once, then 1 a minute, and 100 a UTC day. While 256 senders have each sent
+once, then 1 a minute, and 100 a UTC day. Of those, 1 at once and 10 a day are
+kept for an agent's questions (--option or --field): a message that asks
+nothing leaves them. On a server, a question's phone part counts as any other
+message on the person's computer. While 256 senders have each sent
 within the hour, a new sender waits. A
 phone takes about 100 messages a day, and 10 at once from one computer, then 1
 a minute. Settings > Notifications > Messages from agents turns them off, on the

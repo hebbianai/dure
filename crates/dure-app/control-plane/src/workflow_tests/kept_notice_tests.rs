@@ -41,6 +41,35 @@ fn from(agent: &str, text: &str) -> Value {
     json!({ "schemaVersion": 1, "text": text, "sender": { "agentId": agent } })
 }
 
+/// What a question asks, with two choices.
+fn choice() -> Value {
+    json!({
+        "response": {
+            "kind": "select",
+            "options": [{ "id": "1", "label": "Start fresh" }, { "id": "2", "label": "Keep going" }],
+            "minSelections": 1,
+            "maxSelections": 1,
+        },
+    })
+}
+
+/// `text` as a question from `agent`, on a card with [`choice`].
+fn asking(agent: &str, text: &str) -> Value {
+    let mut asking = from(agent, text);
+    asking["ask"] = choice();
+    asking
+}
+
+/// Today's count of this computer's notices, as another process of this
+/// home would have written it.
+fn put_day_count(root: &Path, count: u32) {
+    let today = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
+        .date_naive()
+        .to_string();
+    let day = json!({ "version": 1, "date": today, "count": count });
+    crate::private_record::write(&root.join(notices::DAY_FILE), &day).unwrap();
+}
+
 /// One of the personal workspace's operations, as a client sends it.
 pub(super) async fn personal(
     state: &ServiceState,
@@ -177,10 +206,11 @@ async fn a_server_with_no_phone_and_no_app_keeps_what_its_agent_says() {
 async fn past_this_computers_limits_an_agents_notice_is_kept_without_an_alert() {
     let (root, state) = hosting().await;
     let agents = ["agent-one", "agent-two", "agent-three"];
-    for agent in agents {
+    for agent in agents.into_iter().chain(["agent-four"]) {
         seed_native_owner(&state, agent, &format!("{agent}-session"), WORKSPACE).await;
     }
-    // Three each, nine in all: past the six this computer alerts at once.
+    // Three each, nine in all: past the five of this computer's six at once
+    // that notices which ask nothing may be.
     let mut answers = Vec::new();
     for round in 0..3 {
         for agent in agents {
@@ -192,7 +222,7 @@ async fn past_this_computers_limits_an_agents_notice_is_kept_without_an_alert() 
         assert_eq!(result["status"], "kept", "{index}: {result}");
         assert_eq!(result["alerted"], false, "{index}: {result}");
         assert!(result["kept"]["seq"].is_u64(), "{index}: {result}");
-        let reason = if index < 6 {
+        let reason = if index < 5 {
             "no_app"
         } else {
             "computer_limit"
@@ -206,9 +236,25 @@ async fn past_this_computers_limits_an_agents_notice_is_kept_without_an_alert() 
     // Which limit, shared by every sender here, and for how long (#3151).
     let limit = &answers[8]["computerLimit"];
     assert_eq!(limit["limit"], "pace", "{limit}");
-    assert_eq!(limit["most"], 6, "{limit}");
+    assert_eq!(limit["most"], 5, "{limit}");
+    assert_eq!(limit["forQuestions"], 1, "{limit}");
     assert!(limit["againInMs"].as_u64().unwrap() > 0, "{limit}");
-    assert_eq!(answers[5].get("computerLimit"), None, "{}", answers[5]);
+    assert_eq!(answers[4].get("computerLimit"), None, "{}", answers[4]);
+    let day = std::fs::read_to_string(root.path().join(notices::DAY_FILE)).unwrap();
+    assert!(day.contains("\"count\":5"), "{day}");
+
+    // The sixth is kept for a question (#3229): one alerts, and the next
+    // finds the whole six spent.
+    let asked = notify(&state, asking("agent-four", "Which way?")).await;
+    let result = &asked["result"];
+    assert_eq!(result["status"], "kept", "{asked}");
+    assert_eq!(result["desktop"]["reason"], "no_app", "{asked}");
+    assert_eq!(result.get("computerLimit"), None, "{asked}");
+    let again = notify(&state, asking("agent-four", "And then?")).await;
+    let limit = &again["result"]["computerLimit"];
+    assert_eq!(limit["limit"], "pace", "{again}");
+    assert_eq!(limit["most"], 6, "{again}");
+    assert_eq!(limit.get("forQuestions"), None, "{again}");
     let day = std::fs::read_to_string(root.path().join(notices::DAY_FILE)).unwrap();
     assert!(day.contains("\"count\":6"), "{day}");
 
@@ -220,26 +266,24 @@ async fn past_this_computers_limits_an_agents_notice_is_kept_without_an_alert() 
     assert!(result["retryAfterMs"].as_u64().unwrap() > 0);
     let page = recent(&state).await;
     let items = page["items"].as_array().unwrap();
-    assert_eq!(items.len(), 3, "{page}");
-    for item in items {
-        assert_eq!(item["unread"], 3, "{page}");
-    }
+    assert_eq!(items.len(), 4, "{page}");
+    let mut unread: Vec<_> = items.iter().map(|item| item["unread"].as_u64()).collect();
+    unread.sort_unstable();
+    assert_eq!(unread, [Some(2), Some(3), Some(3), Some(3)], "{page}");
 }
 
 #[tokio::test]
-async fn the_101st_notice_alerts_once_for_work_and_the_next_sender_joins_the_summary() {
+async fn the_first_notice_past_the_day_alerts_once_for_work_and_the_next_sender_joins_the_summary()
+{
     let (root, state) = backend().await;
     let state = Arc::new(state);
     state.phone_hub.host(Arc::downgrade(&state)).await.unwrap();
     for agent in [LEAD, "agent-two"] {
         seed_native_owner(&state, agent, &format!("{agent}-session"), WORKSPACE).await;
     }
-    let today = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
-        .date_naive()
-        .to_string();
-    let day = root.path().join(notices::DAY_FILE);
-    let almost = json!({ "version": 1, "date": today, "count": notices::DAY_LIMIT - 1 });
-    crate::private_record::write(&day, &almost).unwrap();
+    // One short of the day's share for notices that ask nothing.
+    let plain_day = notices::DAY_LIMIT - notices::Reserve::FOR_QUESTIONS.day;
+    put_day_count(root.path(), plain_day - 1);
     let last = notify(&state, from(LEAD, "Starting")).await;
     assert_eq!(last["result"].get("summary"), None);
     let (subscriber, mut events) = state.phone_hub.notices.join().unwrap();
@@ -315,11 +359,7 @@ async fn an_answer_to_the_person_alerts_past_this_computers_day() {
     let first = notify(&state, from(LEAD, "Starting on the release notes.")).await;
     let conversation: dure_team::id::ResourceId =
         serde_json::from_value(first["result"]["kept"]["conversation"].clone()).unwrap();
-    let today = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
-        .date_naive()
-        .to_string();
-    let full = json!({ "version": 1, "date": today, "count": notices::DAY_LIMIT });
-    crate::private_record::write(&root.path().join(notices::DAY_FILE), &full).unwrap();
+    put_day_count(root.path(), notices::DAY_LIMIT);
 
     let unasked = notify(&state, from("agent-two", "Done with the tests.")).await;
     let held = &unasked["result"];
@@ -327,7 +367,7 @@ async fn an_answer_to_the_person_alerts_past_this_computers_day() {
     assert_eq!(held["desktop"]["reason"], "no_app", "{unasked}");
     assert_eq!(held["summary"]["count"], 1);
     assert_eq!(held["computerLimit"]["limit"], "day", "{unasked}");
-    assert_eq!(held["computerLimit"]["most"], 100, "{unasked}");
+    assert_eq!(held["computerLimit"]["most"], 90, "{unasked}");
     let until_midnight = held["computerLimit"]["againInMs"].as_u64().unwrap();
     assert!(
         (1..=24 * 60 * 60 * 1000).contains(&until_midnight),
@@ -357,6 +397,49 @@ async fn an_answer_to_the_person_alerts_past_this_computers_day() {
     assert!(day.contains("\"count\":100"), "{day}");
     let messages = timeline(&state, &json!(conversation)).await;
     assert_eq!(messages.len(), 6, "{messages:?}");
+}
+
+/// A share of this computer's day is kept for questions (#3229). Once
+/// the rest is spent, a notice that asks nothing joins the Work summary,
+/// and its answer says how much is kept for questions. A question still
+/// alerts by itself, until the whole day is spent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_alerts_from_the_share_of_the_day_kept_for_it() {
+    let (root, state) = hosting().await;
+    for agent in [LEAD, "agent-two"] {
+        seed_native_owner(&state, agent, &format!("{agent}-session"), WORKSPACE).await;
+    }
+    let kept = notices::Reserve::FOR_QUESTIONS.day;
+    put_day_count(root.path(), notices::DAY_LIMIT - kept);
+
+    let report = notify(&state, from("agent-two", "Done with the tests.")).await;
+    let held = &report["result"];
+    assert_eq!(held["status"], "kept", "{report}");
+    assert_eq!(held["summary"]["count"], 1, "{report}");
+    let limit = &held["computerLimit"];
+    assert_eq!(limit["limit"], "day", "{report}");
+    assert_eq!(limit["most"], 90, "{report}");
+    assert_eq!(limit["forQuestions"], 10, "{report}");
+
+    let asked = notify(&state, asking(LEAD, "Which way?")).await;
+    let result = &asked["result"];
+    assert_eq!(result["status"], "kept", "{asked}");
+    assert_eq!(result["desktop"]["reason"], "no_app", "{asked}");
+    assert_eq!(result.get("computerLimit"), None, "{asked}");
+    assert_eq!(result.get("summary"), None, "{asked}");
+    let day = std::fs::read_to_string(root.path().join(notices::DAY_FILE)).unwrap();
+    assert!(day.contains("\"count\":91"), "{day}");
+
+    put_day_count(root.path(), notices::DAY_LIMIT);
+    let late = notify(&state, asking(LEAD, "And then?")).await;
+    let result = &late["result"];
+    assert_eq!(result["status"], "kept", "{late}");
+    assert_eq!(result["desktop"]["reason"], "computer_limit", "{late}");
+    assert_eq!(result["summary"]["pending"], true, "{late}");
+    let limit = &result["computerLimit"];
+    assert_eq!(limit["limit"], "day", "{late}");
+    assert_eq!(limit["most"], 100, "{late}");
+    assert_eq!(limit.get("forQuestions"), None, "{late}");
 }
 
 /// A command's notice is shown as before and kept nowhere, so nothing of
@@ -668,17 +751,8 @@ async fn an_agents_notice_carries_the_files_it_uploaded() {
 async fn an_agents_notice_asks_and_a_question_it_cannot_ask_shows_nothing() {
     let (_root, state) = hosting().await;
     seed_native_owner(&state, LEAD, "lead-session", WORKSPACE).await;
-    let choice = json!({
-        "response": {
-            "kind": "select",
-            "options": [{ "id": "1", "label": "Start fresh" }, { "id": "2", "label": "Keep going" }],
-            "minSelections": 1,
-            "maxSelections": 1,
-        },
-    });
-    let mut asking = from(LEAD, "Which way?");
-    asking["ask"] = choice.clone();
-    let answer = notify(&state, asking).await;
+    let choice = choice();
+    let answer = notify(&state, asking(LEAD, "Which way?")).await;
     let kept = &answer["result"]["kept"];
     assert_ne!(*kept, Value::Null, "{answer}");
     let messages = timeline(&state, &kept["conversation"]).await;

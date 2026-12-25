@@ -2,6 +2,8 @@ import { useState } from "react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { DisclosureChevron } from "@/components/ui/disclosure-chevron";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { WholeWords } from "@/components/ui/whole-words";
+import { WorkSideTeamEmpty } from "@/components/work/WorkSideTeamEmpty";
 import { useWorkSideTeam } from "@/components/work/useWorkSideTeam";
 import { listOf, t } from "@/lib/i18n";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
@@ -46,19 +48,15 @@ export function WorkSideTeam({ agent }: { agent: Agent }) {
 	const empty =
 		waiting.length === 0 && inProgress.length === 0 && finished.length === 0;
 
-	if (empty) {
-		return (
-			<div
-				data-slot="work-side-team"
-				className="flex min-h-0 flex-1 items-center justify-center p-6 text-xs text-muted-foreground"
-			>
-				{t("work.side.team.empty")}
-			</div>
-		);
-	}
+	if (empty) return <WorkSideTeamEmpty leadAgentId={agent.id} />;
 
 	return (
-		<ScrollArea className="min-h-0 flex-1">
+		<ScrollArea
+			className="min-h-0 flex-1"
+			// Block, not Radix's display:table: a long title or computer name
+			// would widen the list past a narrow pane and cut every row's end.
+			viewportClassName="[&>div]:block! [&>div]:min-w-0"
+		>
 			<div
 				data-slot="work-side-team"
 				className="flex flex-col gap-5 px-3 py-3"
@@ -149,7 +147,10 @@ function TeamRow({
 	const showIssueNumber =
 		row.issueNumber !== undefined && row.title !== `#${row.issueNumber}`;
 	const hasMeta =
-		agentsLabel !== undefined || showIssueNumber || row.pullRequests.length > 0;
+		agentsLabel !== undefined ||
+		row.runsOn.length > 0 ||
+		showIssueNumber ||
+		row.pullRequests.length > 0;
 
 	return (
 		<li className="relative rounded-md transition-colors hover:bg-glass-tint-hover">
@@ -197,6 +198,19 @@ function TeamRow({
 					{hasMeta && (
 						<div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-1.5 text-meta text-muted-foreground">
 							{agentsLabel && <span className="truncate">{agentsLabel}</span>}
+							{/* Never cut: a computer's name goes whole to the next line.
+							    A job with agents elsewhere too names who is there. */}
+							{row.runsOn.map((place) => (
+								<span key={place.words} className="max-w-full break-words">
+									<WholeWords
+										text={
+											place.agentTitles.length > 0
+												? `${listOf(place.agentTitles)} ${place.words}`
+												: place.words
+										}
+									/>
+								</span>
+							))}
 							{showIssueNumber &&
 								(row.issueUrl ? (
 									<button

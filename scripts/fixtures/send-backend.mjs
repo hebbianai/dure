@@ -133,10 +133,12 @@ export const STEER_REFUSED = recordedRefusal("agent_conversation_steer_unsupport
  * With `delivers` it has `agent_conversation.deliver_input`, which steers or
  * starts a turn, queues while `queues` names the ID's suffix ("" or
  * "-queued"), and looks up input it has; without, it is an older backend.
+ * With `providerGone` it answers queued input as `relaunching`, as a backend
+ * whose Chat provider isn't running does.
  */
 export function sendBackend({
   agents = {}, runs = [], projects = {}, owners = {}, answers = {}, timeline = { rows: [], activeTurn: null },
-  delivers = false, queues,
+  delivers = false, queues, providerGone = false,
 } = {}) {
   const running = { "agent-chat": { interactionProfile: "structured_protocol" }, ...agents };
   const requests = [];
@@ -165,7 +167,7 @@ export function sendBackend({
     }
     const input = kept();
     if (input.receipt.intent.input !== body.input) return refusal("agent_conversation_conflict");
-    return { schemaVersion: 1, input, delivery: input.kind === "queued" ? "queued"
+    return { schemaVersion: 1, input, delivery: input.kind === "queued" ? (providerGone ? "relaunching" : "queued")
       : input.receipt.intent.turnId === body.turnId ? "started" : "steered" };
   };
   const defaults = {

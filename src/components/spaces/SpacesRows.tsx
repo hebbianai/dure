@@ -18,7 +18,10 @@ import { ProgramStatusNoticeBadge } from "@/components/agents/ProgramStatusBadge
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { agentRecoveryText } from "@/components/agents/AgentRow";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
-import { useAgentAccountName } from "@/components/agents/useAgentRowFacts";
+import {
+  useAgentAccountName,
+  useAgentRecovery,
+} from "@/components/agents/useAgentRowFacts";
 import { AgentNotificationsMutedMarker } from "@/components/agents/AgentNotificationsMutedMarker";
 import { OverflowRevealText } from "@/components/ui/overflow-reveal-text";
 import { UnopenedAgentDetails } from "@/components/spaces/UnopenedAgentDetails";
@@ -49,7 +52,6 @@ import {
   useOpenSpaceRowState,
   useUnopenedAgentRowState,
 } from "@/components/spaces/useSpacesRowsState";
-import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
 import { agentRecoveryNote } from "@/lib/agents/agentRowModel";
 import {
@@ -571,15 +573,9 @@ export const UnopenedAgentRow = memo(function UnopenedAgentRow({
     : undefined;
   // The same rule and words as the open rows: an unopened Agent is often a
   // headless Run, the likeliest to wait out a limit overnight.
-  const continuesAtMs = useAgentAttention((state) => state.recoveryWaits[agent.id]);
-  const heldReason = useAgentAttention((state) => state.recoveryHeld[agent.id]);
+  const { continuesAtMs, heldReason, limitResetsAtMs, switchingAccount } =
+    useAgentRecovery(agent.id);
   const heldAccount = useAgentAccountName(agent);
-  const switchingAccount = useAgentAttention(
-    (state) => state.switchingAccount[agent.id],
-  );
-  const limitResetsAtMs = useAgentAttention(
-    (state) => state.recoveryLimits[agent.id],
-  );
   const listed = useNeedsPerson().has(agent.id);
   const recoveryText =
     agentRecoveryText(

@@ -81,11 +81,20 @@ const PHONE = {
  *  of those. */
 const OTHER_PHONES = "Whether a phone paired with the person's computer alerts is decided on that computer, not on this host.";
 
+/** What a message that asks nothing left of that limit for questions
+ *  (`forQuestions`, #3229); nothing for a question, which may spend it. */
+function keptForQuestions(count) {
+  if (!Number.isSafeInteger(count) || count < 1) return "";
+  return `, and ${count} more ${count === 1 ? "is" : "are"} kept for questions (--option or --field)`;
+}
+
 /** Which of this computer's limits held a kept message's notification back
  *  and when notifications go again; none for a backend that does not say. */
 function heldByComputer(limit) {
   const spent = COMPUTER_LIMITS[limit?.limit];
-  return spent && `${spent(limit.most)}; notifications go again in ${formatDuration(Math.max(1_000, limit.againInMs))}`;
+  if (!spent) return undefined;
+  const again = `notifications go again in ${formatDuration(Math.max(1_000, limit.againInMs))}`;
+  return `${spent(limit.most)}${keptForQuestions(limit.forQuestions)}; ${again}`;
 }
 
 /** One part of a receipt in words: what it came to, and why. */

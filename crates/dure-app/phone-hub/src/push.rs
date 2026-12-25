@@ -251,6 +251,8 @@ pub enum Delivery {
     /// Refused for good: sending the same alert again changes nothing. No
     /// push service on this computer, or the service's 403 or 422.
     Refused(String),
+    /// The relay does not serve this kind. Keep the registration for other alerts.
+    UnsupportedKind,
     /// Not now. Try again, not before `retry_after` when the service said.
     Later {
         retry_after: Option<Duration>,
@@ -275,12 +277,38 @@ impl Delivery {
         !matches!(self, Self::Later { .. })
     }
 
+    /// A permanent refusal for this event, if any.
+    #[must_use]
+    pub fn refusal(&self) -> Option<&str> {
+        match self {
+            Self::Refused(why) => Some(why),
+            Self::UnsupportedKind => {
+                Some("Phone notification service does not support this alert kind (422)")
+            }
+            _ => None,
+        }
+    }
+
+    /// Why this send failed, whether permanently or for now.
+    #[must_use]
+    pub fn failure(&self) -> Option<&str> {
+        match self {
+            Self::Later { why, .. } => Some(why),
+            _ => self.refusal(),
+        }
+    }
+
     fn of(answer: Result<Answer, Unreachable>) -> Self {
         match answer {
             Ok(Answer {
                 status: 200 | 202, ..
             }) => Self::Delivered,
             Ok(Answer { status: 410, .. }) => Self::Retired,
+            Ok(Answer {
+                status: 422,
+                said: Some(kind),
+                ..
+            }) if kind == "unsupported_kind" => Self::UnsupportedKind,
             Ok(Answer {
                 status: status @ (408 | 429 | 500..),
                 retry_after,
@@ -466,10 +494,7 @@ pub async fn send_agent_notification(
     deliver_alert(registry, push, event, provider, Some(only))
         .await?
         .into_iter()
-        .find_map(|(_, delivery)| match delivery {
-            Delivery::Refused(why) | Delivery::Later { why, .. } => Some(why),
-            Delivery::Delivered | Delivery::Retired => None,
-        })
+        .find_map(|(_, delivery)| delivery.failure().map(str::to_owned))
         .map_or(Ok(()), Err)
 }
 
@@ -1068,7 +1093,7 @@ mod tests {
             }))
         };
         assert!(read("message").is_err());
-        for kind in ["approval", "done", "input"] {
+        for kind in ["approval", "done", "input", "failure"] {
             assert!(read(kind).is_ok(), "{kind}");
         }
     }
@@ -1097,7 +1122,12 @@ mod tests {
                 "notice": "n.0123456789abcdef",
             })
         );
-        for kind in [PushKind::Approval, PushKind::Done, PushKind::Input] {
+        for kind in [
+            PushKind::Approval,
+            PushKind::Done,
+            PushKind::Input,
+            PushKind::Failure,
+        ] {
             assert!(signed(kind).get("notice").is_none(), "{kind:?}");
         }
         let mut without_agent = PushEvent::new(
@@ -1598,6 +1628,21 @@ mod tests {
         assert_eq!(sent[0].0, "/v2/send");
         assert_eq!(sent[0].1["grant"], serde_json::to_value(&grant).unwrap());
         assert_eq!(sent[0].1["audience"], "https://push.dureai.dev/");
+
+        // An older relay drops this event. It gets no second request under
+        // another kind, and the same registration still serves the next turn.
+        service.answer("/v2/send", Ok(Answer::saying(422, "unsupported_kind")));
+        let failure = serde_json::json!({
+            "kind": "failure", "sessionId": "managed_1", "eventId": "hmux:pane-1:7:attention:f-1"
+        });
+        let event = serde_json::from_value(failure.clone()).unwrap();
+        let result = deliver_alert(Arc::clone(&registry), Arc::clone(&push), event, None, None)
+            .await
+            .unwrap();
+        assert!(matches!(result[..], [(_, Delivery::UnsupportedKind)]));
+        let sent = service.take();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].1["event"], failure);
 
         // A refusal ends it, and nothing asks the service again.
         service.answer("/v2/send", Ok(Answer::saying(403, "refused")));
