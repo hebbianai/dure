@@ -27,6 +27,7 @@ import { type RemoteSession, sessionTitle } from "./sessions";
 import { type TalkAskApp, talkAskCard } from "./talkAsk";
 import { seenPictures } from "./talkFiles";
 import type { QuestionDraft } from "./talkQuestion";
+import { secretPort } from "./secretCards";
 import { createTalkView } from "./talkView";
 
 /** The computer's row a chat-only screen opened from. */
@@ -43,6 +44,7 @@ interface TalkChat {
 type ChatOnlyScreen = SessionChat | TalkChat;
 
 interface ChatOnlyController {
+  giveFirst?(): void;
   mount(container: HTMLElement): void;
   setVisible(visible: boolean): void;
   /** Its computer told of a change in what agents said to the person. */
@@ -69,6 +71,7 @@ function talkOf(talk: RecentListRow, deps: ChatOnlyDeps): ChatOnlyController {
     row,
     computer: source.label,
     files: !isServer(source.id),
+    secrets: secretPort(talk, () => asks?.listing().hubs ?? []),
     // This computer's app passes no answer to a server's question on yet
     // (`server_workspace.rs`, #2825). A computer is answered once its listing
     // says it takes them, and not before it listed.
@@ -238,6 +241,9 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
         },
         { back, chat: mount, ...(agent?.open ? { work: agent.open } : {}) },
       );
+    },
+    giveFirst(key: string): void {
+      if (kept?.key === key) kept.chat.giveFirst?.();
     },
     /** An answer typed on an alert was not sent: it goes into the conversation's
      * field. One that is open is made again, to show it. */

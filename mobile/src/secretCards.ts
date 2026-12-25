@@ -1,0 +1,162 @@
+/** Only card identity, status and localized copy cross this boundary. The
+ * native sheet itself gets the authoritative preview and submits the value. */
+import { type RecentListRow, type RecentSource, recentAgent, recentList } from "@/lib/team/recentConversations";
+import type { HubSessions, UnifiedRow } from "./allSessions";
+import iconKey from "./assets/icon-key.svg";
+import { element } from "./dom";
+import { OWN_BOX } from "./hostListing";
+import { t } from "./i18n";
+import { invoke } from "./invokeCommand";
+import { sheetWords } from "./secretWords";
+import { isServer } from "./personalPlaces";
+import type { RowMenuItem } from "./sessionRowMenu";
+
+const reasons = {
+	permission_required: "talk.secret.permission",
+	target_unavailable: "talk.secret.unavailable",
+	unsupported: "talk.secret.unavailable",
+	no_room: "talk.secret.full",
+	invalid_input: "talk.secret.invalid",
+	label_unavailable: "talk.secret.labelUnavailable",
+	settled_card: "talk.secret.settled",
+	unsupported_lifetime: "talk.secret.time",
+};
+
+export type SecretResult =
+	| { result: "held"; label: string; source: { kind: "computer" } | { kind: "phone"; name: string } }
+	| { result: "accepted" | "taken_back" | "unknown" | "cancelled" }
+	| { result: "refused"; reason: keyof typeof reasons };
+
+export interface SecretPort {
+	available(): boolean;
+	inspect(seq: number): Promise<SecretResult>;
+	give(seq?: number): Promise<SecretResult>;
+	takeBack(seq: number): Promise<SecretResult>;
+}
+
+export function secretPort(talk: RecentListRow, hubs: () => readonly HubSessions[]): SecretPort | undefined {
+	const { source, row } = talk;
+	const party = recentAgent(row);
+	const agentId = party?.agentId;
+	if (!agentId || party.here === false || row.kind !== "dm" || isServer(source.id)) return undefined;
+	const id = source.id;
+	const conversation = row.conversation;
+	const available = () => hubs().some((hub) => hub.hubId === id && hub.reachable && hub.secretV1);
+	const send = (input: object): Promise<SecretResult> =>
+		available() ? invoke("hub_secret", { id, input }) : Promise.resolve({ result: "refused", reason: "unsupported" });
+	return {
+		available,
+		inspect: (seq) => send({ op: "inspect", conversation, agentId, seq }),
+		give: (seq) => send({ op: "give", conversation, agentId, seq, agent: party.name, words: sheetWords(t) }),
+		takeBack: (seq) => send({ op: "take_back", conversation, seq }),
+	};
+}
+
+/** The existing long-press menu of a Work conversation. Resolve by the
+ * computer and stable agent ID together, never by the name on a row. */
+export function secretMenu(
+	row: UnifiedRow,
+	list: { hubs: readonly HubSessions[]; said: readonly RecentSource[] },
+	open: (talk: RecentListRow) => void,
+): RowMenuItem[] {
+	const { source } = row;
+	if (source.kind !== "hub" || !source.reachable || source.session.box_id !== OWN_BOX) return [];
+	const id = source.session.presentation?.agentId ?? (source.session.agent_chat ? source.session.session_id : undefined);
+	const talks = recentList(list.said).filter((talk) => talk.source.id === source.hubId && recentAgent(talk.row)?.agentId === id);
+	const talk = talks[0];
+	if (!id || !talk || talks.length !== 1 || !secretPort(talk, () => list.hubs)?.available()) return [];
+	return [{ id: "give", label: t("talk.secret.title"), icon: iconKey, run: () => open(talk) }];
+}
+
+/** Status belongs only to this open screen. No question or composer draft. */
+export function createSecretCards(port: SecretPort, refresh: () => Promise<void>, changed: () => void) {
+	const note = element("p", "talk-question__note talk-secret-status");
+	note.setAttribute("role", "status");
+	note.hidden = true;
+	const cards = new Map<number, { root: HTMLElement; open: boolean; held?: Extract<SecretResult, { result: "held" }> }>();
+	let active: Promise<void> | undefined;
+	let disposed = false;
+	let revision = 0;
+
+	function report(line?: string) {
+		note.textContent = line ?? "";
+		note.hidden = !line;
+	}
+
+	async function change(seq?: number, take = false) {
+		report();
+		let answer: SecretResult;
+		try {
+			answer = await (take && seq !== undefined ? port.takeBack(seq) : port.give(seq));
+		} catch {
+			answer = { result: "unknown" };
+		}
+		if (disposed || answer.result === "cancelled") return;
+		if (answer.result === "unknown") report(t(take ? "talk.secret.takeUnknown" : "talk.secret.unknown"));
+		if (answer.result === "refused") report(t(reasons[answer.reason]));
+		await refresh();
+	}
+
+	function act(seq?: number, take = false) {
+		if (active || disposed || !port.available()) return;
+		active = change(seq, take).finally(() => {
+			active = undefined;
+			draw();
+		});
+		draw();
+	}
+
+	function draw() {
+		if (disposed) return;
+		for (const [seq, card] of cards) {
+			const { root, open, held } = card;
+			const parts = [];
+			if (held) {
+				const from = held.source.kind === "phone" ? held.source.name : t("talk.secret.computer");
+				parts.push(element("p", "talk-question__value", held.label),
+					element("p", "talk-question__note", t("talk.secret.from", { from })));
+			}
+			if (open || held) {
+				const button = element("button", "agent-chat__option talk-question__option",
+					t(held ? "team.secret.takeBack" : "talk.secret.review"));
+				button.type = "button";
+				button.disabled = !!active || !port.available();
+				button.addEventListener("click", () => act(seq, !!held));
+				parts.push(button);
+			}
+			root.replaceChildren(...parts);
+		}
+		changed();
+	}
+
+	return {
+		note,
+		pending: () => active,
+		giveFirst: () => act(),
+		available: port.available,
+		card(seq: number, open: boolean) {
+			const known = cards.get(seq);
+			if (known?.open === open) return known.root;
+			const root = element("div", "talk-question");
+			cards.set(seq, { root, open });
+			draw();
+			return root;
+		},
+		async read() {
+			const current = ++revision;
+			// A limited number of phone connections can be held at once.
+			for (const [seq, card] of cards) {
+				if (disposed || revision !== current || !port.available()) return;
+				if (card.open || !card.root.isConnected) continue;
+				const answer = await port.inspect(seq).catch(() => undefined);
+				if (disposed || revision !== current || cards.get(seq) !== card) return;
+				card.held = answer?.result === "held" ? answer : undefined;
+				draw();
+			}
+		},
+		dispose() {
+			disposed = true;
+			cards.clear();
+		},
+	};
+}
