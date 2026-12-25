@@ -139,7 +139,11 @@ export async function runSecretCommand(args, {
   if (once && backend.profile.expected.capabilities.includes(SEND_FIRST)) requiredCapabilities.push(SEND_FIRST);
   const request = (body) => requestPastAdmission(() => requestOnce(backend.profile, {
     operation: OPERATION, body: { schemaVersion: 1, ...body }, requiredCapabilities,
-  }, { ...backend.transportOptions, deadlineMs: BACKEND_DEADLINE_MS }), { pause });
+  }, {
+    ...backend.transportOptions,
+    deadlineMs: BACKEND_DEADLINE_MS,
+    clearResponse: body.run !== undefined,
+  }), { pause });
   const { name, label } = asked;
   const line = commandLine(command);
   let answer;
