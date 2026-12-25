@@ -2536,6 +2536,25 @@ async fn a_remote_message_reaches_and_wakes_a_hibernated_chat() {
     .await;
 }
 
+/// A schedule's prompt (#3508) takes a turn of its own. Nothing runs a
+/// hibernated Chat Agent's conversation, so the prompt waits in the queue
+/// that starts its runtime, and wakes the Agent the same way.
+#[tokio::test]
+async fn a_schedules_prompt_reaches_and_wakes_a_hibernated_chat() {
+    a_message_reaches_and_wakes_a_hibernated_chat(crate::agent_inbox::InboxMessage {
+        ids: crate::agent_inbox::InboxMessageIds {
+            interaction_id: "message-scheduled".into(),
+            input_id: "message-scheduled".into(),
+        },
+        title: "Scheduled: Check-in".into(),
+        markdown: "How is it going?".into(),
+        from: None,
+        hearing: crate::agent_inbox::Hearing::NextTurn,
+        chat_notice: None,
+    })
+    .await;
+}
+
 async fn a_message_reaches_and_wakes_a_hibernated_chat(message: crate::agent_inbox::InboxMessage) {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
     let hibernation = hibernate_and_stay_asleep(&state, &binding, &runtime).await;

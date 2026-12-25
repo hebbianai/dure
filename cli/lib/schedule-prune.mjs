@@ -41,7 +41,10 @@ export async function collectSchedulePrune({
   const runs = [];
   const skipped = {};
   // Only a started Run that has not reported carries a runtime observation.
-  for (const occurrence of occurrences.filter((item) => item.launchState === "started" && item.runtime)) {
+  // A prompt for an agent that exists started none: its agent is not the
+  // schedule's to remove.
+  const started = (item) => item.launchState === "started" && item.runtime && item.agentId === undefined;
+  for (const occurrence of occurrences.filter(started)) {
     const runtimeStatus = scheduleRuntimeStatus(occurrence.runtime);
     if (isScheduleRuntimeIdle(occurrence.runtime)) {
       runs.push({ idempotencyKey: occurrence.idempotencyKey, operationId: occurrence.operationId, runtimeStatus,
