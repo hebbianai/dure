@@ -852,6 +852,64 @@ async fn a_held_prompt_waits_for_the_change_its_agent_keeps() {
 
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-at-rest"]
+async fn a_row_that_cannot_be_read_does_not_stop_another_agents_change() {
+    let Terminal {
+        hmux,
+        mut state,
+        agent_id,
+        source,
+    } = working_terminal("at-rest-bad-row", SLEEPS).await;
+    let body = change(&agent_id, Some(model(MODEL)));
+    ask(&state, "bad-row-kept", &body, json!({})).await.unwrap();
+    // Another Agent's row is one this build can't read: its change ID is
+    // not one.
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(hmux.root.join("domain.sqlite")),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO agent_runtime_at_rest_changes (agent_id, change_id, asked_revision, \
+         changes_account, changes_model, model, changes_effort, shares_conversations, \
+         asked_at_ms, deadline_ms) \
+         VALUES ('agent-unreadable', 'not a change ID', 1, 0, 1, 'sonnet', 0, 0, 1000, 61000)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+    let rows = state.store.agent_runtime_at_rest_changes().await.unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(
+        rows.iter().filter(|row| row.is_err()).count(),
+        1,
+        "{rows:?}"
+    );
+
+    // Another backend opens the store. Its watch starts empty, and its
+    // first tick finds the change that waits beside the unreadable row.
+    state.at_rest = Default::default();
+    crate::agent_runtime_at_rest::round(&state, true).await;
+    // The Agent comes to rest, a Host pass reads that, and the loop's next
+    // round applies its change.
+    rests(&hmux, &source);
+    let mut reader = state.at_rest.reader();
+    crate::host_pass::HostPass::default()
+        .read(
+            &state,
+            &mut [&mut reader as &mut dyn crate::host_pass::HostReader],
+        )
+        .await
+        .expect("the Host pass reads the Agent's Host");
+    crate::agent_runtime_at_rest::round(&state, false).await;
+    assert_eq!(selection(&state, &agent_id).await.model, model(MODEL).model);
+    assert_eq!(held(&state, &agent_id).await, None);
+    assert_eq!(hmux.requests().len(), 2);
+    stop(&state, &agent_id, "bad-row-close").await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-at-rest"]
 async fn at_its_limit_a_change_on_the_same_account_ends_no_work() {
     let claude = claude_at_a_limit("at-rest-limit", 60 * 60 * 1000).await;
     let (state, agent_id) = (&claude.state, &claude.agent_id);

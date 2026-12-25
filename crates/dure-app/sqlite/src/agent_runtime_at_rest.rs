@@ -1,8 +1,8 @@
 //! The change each Agent keeps until it rests (#3902), one row per Agent
 //! (`dure_app::AgentRuntimeAtRestChangeV1`). The commit that applies or
 //! replaces a change removes its row in the same transaction, and so does
-//! the admission of a stop. A removal that finishes deletes it explicitly:
-//! the Agent's own row stays, so nothing cascades.
+//! the commit that records a stop. A removal that finishes deletes it
+//! explicitly: the Agent's own row stays, so nothing cascades.
 
 use dure_app::{
     AgentIdV1, AgentRuntimeAtRestChangeV1, AgentRuntimeAtRestChoiceV1, AgentRuntimeAtRestEndV1,
@@ -97,6 +97,16 @@ fn change_from_row(row: &SqliteRow) -> Result<AgentRuntimeAtRestChangeV1, Domain
     };
     change.validate()?;
     Ok(change)
+}
+
+/// A row the listing can't read, named by its Agent: the listing reads each
+/// row by itself, and its caller says which one it passed over.
+fn unread_row(row: &SqliteRow, error: &DomainStoreErrorV1) -> DomainStoreErrorV1 {
+    let agent_id = row.try_get::<String, _>("agent_id").unwrap_or_default();
+    storage(
+        "corrupt_agent_runtime_at_rest_change",
+        format!("the change Agent {agent_id:?} keeps can't be read: {error}"),
+    )
 }
 
 pub(crate) async fn read_on(
@@ -343,15 +353,16 @@ impl AgentRuntimeAtRestStore for SqliteDomainStore {
 
     fn agent_runtime_at_rest_changes(
         &self,
-    ) -> DomainStoreFuture<'_, Vec<AgentRuntimeAtRestChangeV1>> {
+    ) -> DomainStoreFuture<'_, Vec<Result<AgentRuntimeAtRestChangeV1, DomainStoreErrorV1>>> {
         Box::pin(async move {
-            sqlx::query(select_changes!("ORDER BY agent_id"))
+            let rows = sqlx::query(select_changes!("ORDER BY agent_id"))
                 .fetch_all(&self.pool)
                 .await
-                .map_err(|error| map_sqlx("read_agent_runtime_at_rest_changes", error))?
+                .map_err(|error| map_sqlx("read_agent_runtime_at_rest_changes", error))?;
+            Ok(rows
                 .iter()
-                .map(change_from_row)
-                .collect()
+                .map(|row| change_from_row(row).map_err(|error| unread_row(row, &error)))
+                .collect())
         })
     }
 

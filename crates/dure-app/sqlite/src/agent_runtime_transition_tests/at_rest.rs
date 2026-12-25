@@ -126,10 +126,40 @@ async fn a_change_reads_back_as_it_was_written() {
     assert_eq!(held(&store).await, Some(change("first")));
     assert_eq!(
         store.agent_runtime_at_rest_changes().await.unwrap(),
-        vec![change("first")]
+        vec![Ok(change("first"))]
     );
     let reopened = SqliteDomainStore::open(database_path(&root)).await.unwrap();
     assert_eq!(held(&reopened).await, Some(change("first")));
+}
+
+#[tokio::test]
+async fn a_row_that_cannot_be_read_hides_no_other() {
+    let root = TempDir::new().unwrap();
+    let store = store_keeping(&root, "first").await;
+    // A row this build can't read: its change ID is not one.
+    sqlx::query(
+        "INSERT INTO agent_runtime_at_rest_changes (agent_id, change_id, asked_revision, \
+         changes_account, changes_model, model, changes_effort, shares_conversations, \
+         asked_at_ms, deadline_ms) \
+         VALUES ('agent-0', 'not a change ID', 1, 0, 1, 'sonnet', 0, 0, 1000, 61000)",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+
+    // By Agent: the unreadable row comes first, as its own error that names
+    // its Agent, and the other row reads as it was written.
+    let rows = store.agent_runtime_at_rest_changes().await.unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(
+        matches!(
+            &rows[0],
+            Err(dure_app::DomainStoreErrorV1::Storage { detail, .. }) if detail.contains("agent-0")
+        ),
+        "{rows:?}"
+    );
+    assert_eq!(rows[1], Ok(change("first")));
+    assert_eq!(held(&store).await, Some(change("first")));
 }
 
 #[tokio::test]

@@ -44,6 +44,8 @@ struct Watched {
 struct WatchState {
     agents: BTreeMap<AgentIdV1, Watched>,
     due: BTreeSet<AgentIdV1>,
+    /// What the last tick could not read, so each is said once.
+    unread: Vec<String>,
 }
 
 /// The Agents that keep a change for their rest, shared by the loop and its
@@ -97,6 +99,18 @@ impl AtRestWatch {
             .collect();
         state.due.extend(resting);
         dropped
+    }
+
+    /// Says what a tick could not read, each once: a row that stays
+    /// unreadable is one log line, not one at every tick.
+    fn says_unread(&self, unread: Vec<String>) {
+        let mut state = self.lock();
+        for error in &unread {
+            if !state.unread.contains(error) {
+                tracing::warn!(error = %error, "a change kept for an Agent's rest was not read and is passed over");
+            }
+        }
+        state.unread = unread;
     }
 
     fn take_due(&self) -> BTreeSet<AgentIdV1> {
@@ -211,10 +225,27 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
 pub(crate) async fn round(state: &ServiceState, tick: bool) {
     let mut settle = BTreeSet::new();
     if tick {
-        let (Ok(held), Ok(now)) = (state.store.agent_runtime_at_rest_changes().await, now_ms())
-        else {
+        let rows = match state.store.agent_runtime_at_rest_changes().await {
+            Ok(rows) => rows,
+            Err(error) => {
+                state.at_rest.says_unread(vec![error.to_string()]);
+                return;
+            }
+        };
+        let Ok(now) = now_ms() else {
             return;
         };
+        // Each row is read by itself. One that can't be read is said once
+        // and passed over: the other Agents' changes go on.
+        let mut held = Vec::with_capacity(rows.len());
+        let mut unread = Vec::new();
+        for row in rows {
+            match row {
+                Ok(change) => held.push(change),
+                Err(error) => unread.push(error.to_string()),
+            }
+        }
+        state.at_rest.says_unread(unread);
         let waiting: BTreeSet<AgentIdV1> = held
             .iter()
             .filter(|change| change.waits_at(now))

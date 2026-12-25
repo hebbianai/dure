@@ -291,10 +291,11 @@ pub trait AgentRuntimeAtRestStore: Send + Sync {
         agent_id: &'a AgentIdV1,
     ) -> DomainStoreFuture<'a, Option<AgentRuntimeAtRestChangeV1>>;
 
-    /// Every Agent's change, by Agent.
+    /// Every Agent's change, by Agent. Each row is read by itself: one that
+    /// can't be read is its own error, names its Agent and hides no other.
     fn agent_runtime_at_rest_changes(
         &self,
-    ) -> DomainStoreFuture<'_, Vec<AgentRuntimeAtRestChangeV1>>;
+    ) -> DomainStoreFuture<'_, Vec<Result<AgentRuntimeAtRestChangeV1, DomainStoreErrorV1>>>;
 
     /// Writes `put.change` as its Agent's one change, with the request's
     /// stored answer, in one transaction. The same request reads the change
