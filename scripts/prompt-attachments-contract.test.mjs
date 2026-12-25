@@ -5,6 +5,7 @@ import {
   openWorkMessage,
   splitPromptAttachments,
   WORK_MESSAGE_FORMS,
+  withoutCutNotice,
   writeWorkMessage,
 } from "../cli/lib/contracts/prompt-attachments.mjs";
 
@@ -125,5 +126,51 @@ describe("a message the person wrote in Work", () => {
 
   it.each(work.whole)("stays whole: $case", ({ prompt }) => {
     expect(splitPromptAttachments(prompt)).toEqual({ body: prompt, attachments: [] });
+  });
+});
+
+// Dure's notice of a cut turn that gives the turn's message again (#3633): its
+// words are the agent's. The backend's reader of it
+// (`dure_app::without_cut_notice`) is held with this one to the table of input
+// shown once, which `src/lib/agents/chat/showInputOnce.test.ts` reads.
+describe("a message Dure's notice of a cut turn gives again", () => {
+  const notice = (message) =>
+    `Your last turn was cut off before it finished: Dure restarted this conversation's runtime. Nothing shows that you began on the message that started it, so here it is again:\n\n${message}\n\nIf you had begun on it, check what already happened before you repeat a step that changes something.`;
+
+  it("reads as the message alone, with the files it names", () => {
+    expect(withoutCutNotice(notice("Run the tests."))).toBe("Run the tests.");
+    const paths = ["/home/ada/before.png", "/home/ada/notes.pdf"];
+    const split = splitPromptAttachments(notice(buildPromptWithAttachments("Compare these.", paths)));
+    expect(split.body).toBe("Compare these.");
+    expect(split.attachments.map(({ path }) => path)).toEqual(paths);
+  });
+
+  it("reads a message the person wrote in Work as that message", () => {
+    const { prompt } = work.messages[0];
+    expect(splitPromptAttachments(notice(prompt))).toEqual(splitPromptAttachments(prompt));
+    expect(openWorkMessage(notice(prompt))).toEqual(openWorkMessage(prompt));
+  });
+
+  it("reads a preview cut after the words before the message as far as it goes", () => {
+    const whole = notice("Run the tests on every platform.");
+    const cut = whole.slice(0, whole.indexOf("Run the tests") + "Run the tests".length);
+    expect(withoutCutNotice(cut)).toBe("Run the tests");
+  });
+
+  it("takes away only the words Dure writes", () => {
+    const whole = notice("Run the tests.");
+    const others = [
+      "Run the tests.",
+      // Not at the start.
+      ` ${whole}`,
+      // Another word in the words before.
+      whole.replace("here it is again", "here it is once more"),
+      // The words after alone.
+      whole.slice(whole.indexOf("Run the tests.")),
+    ];
+    for (const other of others) {
+      expect(withoutCutNotice(other)).toBe(other);
+      expect(splitPromptAttachments(other).body).toBe(other);
+    }
   });
 });

@@ -683,9 +683,12 @@ pub(super) fn named(facts: &dyn HostFacts, name: &str) -> Option<ResourceId> {
 
 /// What step 13 (#2651) and the steps after it made, taken away again:
 /// first in what takes a file back to any version before it. Step 14's
-/// indexes go with the table they are on, after step 17's local offers, step 16's
+/// indexes go with the table they are on, after the local deadlines, offers and
 /// local use time and step 15's decisions are removed.
 pub(super) const UNDO_13: &str = "
+    DROP INDEX untold_secret_cards;
+    DROP INDEX waiting_secret_cards;
+    ALTER TABLE message DROP COLUMN secret_wait;
     ALTER TABLE message DROP COLUMN secret_offer;
     DROP INDEX used_secret_cards;
     ALTER TABLE message DROP COLUMN secret_used_at_ms;

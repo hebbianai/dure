@@ -1,6 +1,7 @@
 import {
 	isShownImageFile,
 	splitPromptAttachments,
+	withoutCutNotice,
 } from "@/lib/agents/attachmentPrompt";
 import {
 	imageTokenNumbers,
@@ -22,10 +23,12 @@ const MAX_LINE_LENGTH = 200;
  * tokens). A line has no image record to check a token against, and Claude
  * Code writes one only for an image it attached, so every token leaves. A
  * prompt that was only images says how many; one of only other files names
- * them. */
+ * them. A message Dure gave its agent again inside its notice of a cut turn
+ * reads as it did at first. */
 export function promptWords(prompt: string): string {
+	const written = withoutCutNotice(prompt);
 	const { body, attachments } = splitPromptAttachments(
-		splitDureSendHeader(prompt)?.body ?? prompt,
+		splitDureSendHeader(written)?.body ?? written,
 	);
 	const pasted = imageTokenNumbers(body);
 	const text = withoutImageTokens(body, pasted).trim();

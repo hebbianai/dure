@@ -4286,6 +4286,40 @@ with open(lock_path, "a+") as lock:
     expect(operations[4]).toEqual(operations[2]);
   });
 
+  const refusal = (details) => new BackendTransportError("backend_transport_remote_error", { details });
+  const unassigned = () => refusal({ code: "orchestration_generation_conflict",
+    reasonCode: "session_dispatch_unassigned", disposition: "unassigned" });
+
+  it("opens the inbox a resumed Session was given while its start hook enrolled", async () => {
+    const { environment, receiptPath, context } = currentMcpContextFixture(fixture());
+    // The answers a real backend gave during a pane's Resume (#4034).
+    const request = vi.fn()
+      .mockRejectedValueOnce(unassigned())
+      .mockRejectedValueOnce(refusal({ code: "orchestration_generation_conflict",
+        reasonCode: "session_agent_binding_missing", disposition: "stale_generation" }))
+      .mockRejectedValueOnce(refusal({ code: "orchestration_generation_conflict", disposition: "retry_same" }))
+      .mockResolvedValueOnce({ receipt: context });
+    const pause = vi.fn();
+    const payload = await resolveLifecycleHookPayload(environment, "session_start", { receiptPath, request, pause });
+    expect(payload.hookSpecificOutput.additionalContext).toContain(context.endpointFence.endpointRef);
+    expect(pause).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls.map(([, { method }]) => method)).toEqual([
+      "dispatch.context.get", "run.create", "run.create", "dispatch.context.get",
+    ]);
+  });
+
+  it("looks for an inbox that already exists only once and keeps the enrollment's refusal", async () => {
+    const { environment, receiptPath } = currentMcpContextFixture(fixture());
+    const conflict = refusal({ code: "orchestration_generation_conflict", disposition: "retry_same" });
+    const request = vi.fn(async (_endpoint, { method }) => {
+      throw method === "run.create" ? conflict : unassigned();
+    });
+    await expect(resolveCurrentDispatchContext(environment, { receiptPath, request })).rejects.toBe(conflict);
+    expect(request.mock.calls.map(([, { method }]) => method)).toEqual([
+      "dispatch.context.get", "run.create", "dispatch.context.get",
+    ]);
+  });
+
   it("stops waiting for the Host at startup without enrolling an unobserved Session", async () => {
     const { environment, receiptPath } = currentMcpContextFixture(fixture());
     const error = new BackendTransportError("backend_transport_remote_error", {

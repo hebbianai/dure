@@ -105,7 +105,9 @@ impl MemoryHome {
                     self.seen.insert(item);
                 }
                 // A name is the backend's to show: no home rule reads it.
-                HomeChange::Named { .. } | HomeChange::SecretOffer { .. } => {}
+                HomeChange::Named { .. }
+                | HomeChange::SecretOffer { .. }
+                | HomeChange::SecretDeadline { .. } => {}
             }
         }
     }

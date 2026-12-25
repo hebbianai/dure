@@ -147,7 +147,7 @@ export type SecretCardView =
 	| { view: "elsewhere" }
 	| { view: "held"; untilMs: number }
 	| { view: "released"; atMs?: number }
-	| { view: "used" | "takenBack" | "timeUp" | "declined" | "given" | "gone" | "closed" };
+	| { view: "used" | "takenBack" | "timeUp" | "expired" | "stopped" | "declined" | "given" | "gone" | "closed" };
 
 /** Both clients get "Phone" from the holder for a device without a visible name. */
 export function secretSourceText(phone: string | undefined, t: (key: string, vars?: Record<string, string>) => string): string {
@@ -188,12 +188,39 @@ export function heldView(
 	held: TeamHeldSecret | "none" | undefined, nowMs: number, release: TeamSecretActions["release"] | undefined,
 ): SecretCardView | undefined {
 	if (held !== undefined && held !== "none") {
+		if (held.state === "stopped") return { view: "stopped" };
+		if (held.state === "held" && held.timed) return { view: "held", untilMs: held.untilMs };
 		if (held.state === "held") return held.untilMs > nowMs ? { view: "held", untilMs: held.untilMs } : { view: "timeUp" };
 		if (held.state === "used")
 			return release === "once" ? { view: "released", atMs: held.endedAtMs } : { view: "used" };
 		if (held.state === "taken_back") return { view: "takenBack" };
-		if (held.state === "time_up") return { view: "timeUp" };
+		if (held.state === "time_up") return { view: held.timed ? "expired" : "timeUp" };
 		return { view: "given" };
 	}
 	return undefined;
+}
+
+/** The local minute a datetime-local input shows, with the offset at that
+ * minute (the week can straddle a change of clocks). */
+export function localMinute(ms: number): string {
+	return new Date(ms - new Date(ms).getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
+export function answerTimes(nowMs: number, choice?: string, pickedAt = nowMs) {
+	const hour = 3_600_000;
+	const last = nowMs + 7 * 24 * hour;
+	const initial = localMinute(nowMs + hour);
+	let deadline = Date.parse(choice ?? "");
+	// The clock can show the same minute twice. Use its second occurrence
+	// only if the first was already past when the person picked it.
+	if (deadline <= pickedAt) {
+		const offset = (ms: number) => new Date(ms).getTimezoneOffset();
+		const repeated = deadline + (offset(deadline + 24 * hour) - offset(deadline)) * 60_000;
+		if (repeated > deadline && localMinute(repeated) === choice) deadline = repeated;
+	}
+	return {
+		initial, min: localMinute(nowMs + 60_000), max: localMinute(last),
+		// Reject a skipped hour: Date otherwise silently moves it ahead.
+		deadline: deadline > nowMs && deadline <= last && localMinute(deadline) === choice ? deadline : undefined,
+	};
 }

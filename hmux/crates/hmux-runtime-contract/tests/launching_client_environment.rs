@@ -32,6 +32,18 @@ fn launching_client_environment_preserves_auth_and_provider_configuration() {
     assert!(launching_client_session_env_keys(configuration).is_empty());
 }
 
+/// A Claude Code session hands its Code Mode choice to every command it runs;
+/// a person's shell sets the same variable for the sessions they start.
+#[test]
+fn a_claude_sessions_code_mode_choice_stays_with_it() {
+    const CODE_MODE: &str = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE";
+    assert_eq!(
+        launching_client_session_env_keys(["PATH", CODE_MODE, "CLAUDECODE"]),
+        [CODE_MODE, "CLAUDECODE"]
+    );
+    assert!(launching_client_session_env_keys(["PATH", CODE_MODE, "CODEX_THREAD_ID_X"]).is_empty());
+}
+
 #[test]
 fn launching_client_environment_uses_platform_case_rules_without_rewriting_keys() {
     let mixed = ["codex_thread_id", "Claude_Code_Messaging_Token"];

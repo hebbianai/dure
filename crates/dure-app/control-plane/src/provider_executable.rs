@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
@@ -127,13 +127,20 @@ fn resolve_on_path(
     Err(reason.error())
 }
 
-/// Whether this backend keeps a variable of its own environment from the
-/// providers it runs: its session's and Hmux's.
-fn withheld_from_providers(name: &str) -> bool {
-    name == "HMUX"
-        || name.starts_with("HMUX_")
-        || name.starts_with("DURE_")
-        || crate::claude_structured_runtime::outer_claude_session_environment(name)
+/// The variables of its own environment this backend keeps from the providers
+/// it runs: its session's and Hmux's.
+fn withheld_from_providers(names: &[String]) -> BTreeSet<String> {
+    let mut withheld =
+        crate::claude_structured_runtime::outer_claude_session_environment(names.iter());
+    withheld.extend(
+        names
+            .iter()
+            .filter(|name| {
+                *name == "HMUX" || name.starts_with("HMUX_") || name.starts_with("DURE_")
+            })
+            .cloned(),
+    );
+    withheld
 }
 
 /// This backend's environment as a provider it runs gets it, before any
@@ -145,10 +152,14 @@ pub(crate) fn provider_environment() -> BTreeMap<String, String> {
 fn provider_environment_of(
     variables: impl Iterator<Item = (OsString, OsString)>,
 ) -> BTreeMap<String, String> {
-    variables
+    let mut environment: BTreeMap<String, String> = variables
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
-        .filter(|(name, _)| !withheld_from_providers(name))
-        .collect()
+        .collect();
+    let names: Vec<String> = environment.keys().cloned().collect();
+    for name in withheld_from_providers(&names) {
+        environment.remove(&name);
+    }
+    environment
 }
 
 /// Gives a provider process this backend's environment without its own
@@ -157,10 +168,11 @@ pub(crate) fn apply_provider_environment(
     command: &mut tokio::process::Command,
     environment: &hmux_client::ProviderStateEnvironment,
 ) {
-    for (key, _) in std::env::vars_os() {
-        if withheld_from_providers(&key.to_string_lossy()) {
-            command.env_remove(key);
-        }
+    let names: Vec<String> = std::env::vars_os()
+        .filter_map(|(name, _)| name.into_string().ok())
+        .collect();
+    for name in withheld_from_providers(&names) {
+        command.env_remove(name);
     }
     for key in environment.removals() {
         command.env_remove(key);
@@ -288,6 +300,8 @@ mod tests {
             ("HMUX_SESSION", "s"),
             ("DURE_HOME", "/home/person/.dure"),
             ("CLAUDE_PID", "42"),
+            ("CLAUDECODE", "1"),
+            ("CLAUDE_CODE_EXPERIMENTAL_CODE_MODE", "0"),
             ("DISABLE_AUTOUPDATER", "1"),
         ]
         .map(|(name, value)| (OsString::from(name), OsString::from(value)));

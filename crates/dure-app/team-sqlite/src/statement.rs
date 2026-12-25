@@ -294,16 +294,39 @@ statements! {
          WHERE conversation = ?1 AND seq = ?2";
     DELETE_MESSAGE =
         "UPDATE message SET body = '', mentions = '[]', reactions = '[]', deleted_at_ms = ?3,
-                            sent_at_ms = NULL, ask = NULL, answers = NULL, secret_used_at_ms = NULL, secret_offer = NULL,
+                            sent_at_ms = NULL, ask = NULL, answers = NULL, secret_used_at_ms = NULL, secret_offer = NULL, secret_wait = NULL,
                             signed = ?4
          WHERE conversation = ?1 AND seq = ?2";
     /// Only the approval on this exact card, and only once. A removed
     /// message or a failed update cannot authorize delivery.
     USE_SECRET =
-        "UPDATE message SET secret_used_at_ms = ?2
+        "UPDATE message SET secret_used_at_ms = ?2,
+            secret_wait = json_set(secret_wait, '$.end', 'used', '$.endedAtMs', ?2)
          WHERE id = ?1 AND secret_used_at_ms IS NULL AND deleted_at_ms IS NULL
+         AND json_extract(secret_wait, '$.end') IS NULL
          AND json_extract(ask, '$.response.kind') = 'secret'
          AND json_extract(ask, '$.state') = 'answered'";
+    WAITING_SECRETS =
+        "SELECT id, json_extract(secret_wait, '$.deadlineMs') FROM message
+         WHERE secret_wait IS NOT NULL AND json_extract(secret_wait, '$.end') IS NULL";
+    SECRET_WAIT =
+        "SELECT secret_wait, json_extract(ask, '$.settledAtMs') FROM message
+         WHERE conversation = ?1 AND seq = ?2 AND secret_wait IS NOT NULL";
+    END_WAIT =
+        "UPDATE message SET secret_wait = json_set(secret_wait, '$.end', ?2, '$.endedAtMs', ?3, '$.told', ?4)
+         WHERE id = ?1 AND secret_wait IS NOT NULL AND json_extract(secret_wait, '$.end') IS NULL";
+    UNTOLD =
+        "SELECT m.conversation, m.seq, coalesce(n.name, a.agent)
+         FROM message m JOIN agent a ON a.principal = m.author
+         LEFT JOIN home_agent_name n ON n.agent = a.agent
+         WHERE json_extract(m.secret_wait, '$.told') = 0
+         ORDER BY m.conversation, m.seq LIMIT ?1";
+    SEEN_END =
+        "UPDATE message SET secret_wait = json_set(secret_wait, '$.told', 1)
+         WHERE conversation = ?1 AND seq = ?2 AND json_extract(secret_wait, '$.told') = 0";
+    AGE_ENDS =
+        "UPDATE message SET secret_wait = json_set(secret_wait, '$.told', 1)
+         WHERE json_extract(secret_wait, '$.told') = 0 AND json_extract(secret_wait, '$.endedAtMs') < ?1";
     RELEASE_OFFER =
         "UPDATE message SET secret_offer = json_set(secret_offer, '$.command', ?3, '$.usedAtMs', ?2)
          WHERE id = ?1 AND deleted_at_ms IS NULL AND secret_offer IS NOT NULL

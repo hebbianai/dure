@@ -8,6 +8,7 @@ import {
 	isShownImageFile,
 	openWorkMessage,
 	splitPromptAttachments,
+	withoutCutNotice,
 	writeWorkMessage,
 } from "@/lib/agents/attachmentPrompt";
 import type { AgentChatDraft, ChatDraftWorkMessage } from "./agentChatDraftTypes";
@@ -50,13 +51,16 @@ export function chatDraftHasContent(draft: AgentChatDraft): boolean {
 
 /** `draft` with a queued or unconfirmed input taken back into it. A Work
  * message goes back to its own conversation, so it shares a draft with nothing
- * else: undefined when that would mix them. */
+ * else: undefined when that would mix them. A message Dure had queued again
+ * inside its notice of a cut turn comes back alone: the notice's words were
+ * the Agent's. */
 export function draftWithInput(
 	draft: AgentChatDraft,
-	input: string,
+	queued: string,
 	clientMessageId: string,
 	joined: (current: string, input: string) => string,
 ): AgentChatDraft | undefined {
+	const input = withoutCutNotice(queued);
 	const work = openWorkMessage(input);
 	if (work)
 		return chatDraftIsEmpty(draft)

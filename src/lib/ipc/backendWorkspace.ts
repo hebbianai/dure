@@ -72,7 +72,8 @@ export async function backendWorkspace(profile: string): Promise<WorkspaceStatus
 	const { organizationId, person } = personal ?? {};
 	const here = profile === LOCAL_BACKEND_PROFILE;
 	const release: SecretSupport = !offered.includes(RELEASE_ONCE) ? "onSuccess"
-		: offered.includes("agent_secret.send_first.v1") ? "sendFirst" : "once";
+		: !offered.includes("agent_secret.send_first.v1") ? "once"
+		: offered.includes("agent_secret.until.v1") ? "until" : "sendFirst";
 	if (typeof organizationId === "string" && typeof person === "string")
 		return {
 			says: "open",

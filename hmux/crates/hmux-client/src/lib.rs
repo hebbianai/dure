@@ -18,6 +18,10 @@ mod error;
 mod exact_discovery;
 #[cfg(feature = "local-runtime")]
 mod exited_retirement;
+// The control plane's tests write their fixtures the same way.
+#[cfg(all(test, unix))]
+#[path = "../../../../crates/dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
 // Shared by the side that writes the forced command and the side that sends an
 // SSH command, which live in crates that cannot depend on each other.
 pub mod gateway_invocation;

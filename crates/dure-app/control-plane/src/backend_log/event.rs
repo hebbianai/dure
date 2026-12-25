@@ -67,6 +67,16 @@ impl LogField for Duration {
     }
 }
 
+/// Time left for each interrupted wait, in milliseconds.
+pub struct WaitTimes(pub Vec<Duration>);
+impl sealed::Sealed for WaitTimes {}
+impl LogField for WaitTimes {
+    const MEASURE: bool = true;
+    fn value(&self) -> Value {
+        Value::Array(self.0.iter().map(LogField::value).collect())
+    }
+}
+
 /// A number the operating system gave: an exit code, a signal, an `errno`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SystemCode(pub i32);
@@ -1159,6 +1169,12 @@ log_events! {
 
     /// What Dure adds to the providers' settings stays as it was.
     integrations_kept(requirement: Option<Reason>);
+
+    /// Cards still awaiting recovery at the next workspace opening.
+    secret_wait_recovery_failed(count: Count);
+
+    /// A waiting answer ended on a backend stop, with this much time left.
+    secret_wait_interrupted(count: Count, remaining_ms: WaitTimes);
 
     /// Temporary SSH folders that earlier runs left were removed.
     ssh_folders_removed(count: Count);

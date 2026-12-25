@@ -10,8 +10,8 @@
 //! process instead. It owns the only writable descriptor and closes it when it
 //! exits, so no fork of the test process can inherit one.
 //!
-//! The library's unit tests and the integration tests under `tests/` share
-//! this file, so every test binary of this crate writes fixtures one way.
+//! This crate's unit and integration tests share this file, and other crates'
+//! tests (Hmux's too) include it by path, so fixtures are written one way.
 
 use std::ffi::OsStr;
 use std::fs;
