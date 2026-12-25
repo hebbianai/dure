@@ -1,6 +1,6 @@
+import { useAgentAccountName } from "@/components/agents/useAgentRowFacts";
 import { useConversationContinuation } from "@/components/sessions/useConversationContinuation";
 import { useExitedAtSignIn } from "@/components/sessions/useExitedAtSignIn";
-import { agentAccountName } from "@/lib/agents/agentLaunchCredential";
 import { resumeAgentChat } from "@/lib/agents/chat/agentChatSessionRuntime";
 import {
 	managedAgentAwaitsFirstStart,
@@ -59,9 +59,7 @@ export function useEndedSessionRecovery(
 	{ paneId, showAgent, signIn, close }: EndedSessionSurface,
 ): { readonly recovery: TerminalAttachRecovery; readonly signInRequired: boolean } {
 	const signInRequired = useExitedAtSignIn(agent);
-	const accountName = useStore((state) =>
-		agentAccountName(agent, state.accounts),
-	);
+	const accountName = useAgentAccountName(agent);
 	const continuation = useConversationContinuation(agent);
 	const projects = useStore((state) => state.projects);
 	const project = projects.find(({ id }) => id === agent.projectId);
