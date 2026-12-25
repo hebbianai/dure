@@ -466,6 +466,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.runtimeRepair.checkCause": "该账户在代理运行的位置无法使用。{check}",
 	"agents.chat.runtimeRepair.checkCauseNamed": "“{account}”在代理运行的位置无法使用。{check}",
 	"agents.chat.runtimeRepair.startCause": "其提供方未能启动。",
+	"agents.chat.waitsForFix": "它在等你解决阻止它启动的问题，然后恢复它。",
 	"agents.chat.runtimeRepair.restores": "恢复会按更改前的状态重新启动它。",
 	"agents.chat.runtimeRepair.restoresOn": "恢复会在“{account}”上重新启动它。",
 	"agents.chat.runtimeRepair.resumeFailed": "恢复未能重新启动它。",
