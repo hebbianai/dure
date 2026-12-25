@@ -133,6 +133,10 @@ describe("push-gate-scope", () => {
     expect(classifyChangedPaths(["crates/dure-hub-protocol/src/push.rs"])).not.toContain(
       "script-tests",
     );
+    // Hmux's tests compile the fixture writer in, and the phone links hmux-client.
+    expect(
+      classifyChangedPaths(["crates/dure-app/control-plane/src/fixture_executable.rs"]),
+    ).toEqual(["app-core", "desktop", "frontend", "hmux-core", "mobile-rust"]);
     // `hmux mobile-gateway` and the runtime's state-report broker read with
     // these, so Hmux is a consumer too.
     for (const path of [
