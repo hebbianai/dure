@@ -74,13 +74,21 @@ export async function startManagedAgentFirstSession(
 /** An SSH Agent only this app keeps the session of. One a backend placed is
  * also in that backend's records: it would bring the ended session back over a
  * new one, and stop the ended one when the Agent is removed. */
-export function remoteAgentStartsFreshHere(agent: Agent): boolean {
+export function appKeepsRemoteSession(agent: Agent): boolean {
 	const binding = agent.runtimeBinding;
 	return (
 		binding?.runtime === "hmux_managed_v1" &&
 		binding.source === "ssh" &&
 		!binding.backendProfileId &&
-		!agent.canonicalSpawn &&
+		!agent.canonicalSpawn
+	);
+}
+
+/** Whether Start fresh of an ended SSH Agent is this app's to do. One with a
+ * conversation resumes it instead. */
+export function remoteAgentStartsFreshHere(agent: Agent): boolean {
+	return (
+		appKeepsRemoteSession(agent) &&
 		!managedConversationId(agent) &&
 		!agent.conversationId?.trim()
 	);
@@ -106,15 +114,18 @@ async function startShownInPane(
 	);
 }
 
-/** Starts an SSH Agent again after its session ended before it had a
- * conversation (#4032). It gets a session of its own, and the first start
- * creates it: the ended one's create key can't be used again, since Hmux
- * continues a chain of sessions only from its first create. Only the Host's
- * word that the session ended counts, so none is left running unseen. A start
- * that fails is one that never happened, which the pane offers again. */
-export async function startEndedRemoteAgentFresh(
+/** Starts an SSH Agent again after its session ended: fresh when it had no
+ * conversation (#4032), else with `conversationId` (#4047). It gets a session
+ * of its own, and the first start creates it: the ended one's create key can't
+ * be used again, since Hmux continues a chain of sessions only from its first
+ * create. Only the Host's word that the session ended counts, so none is left
+ * running unseen. A session its listing leaves out is not known to have ended:
+ * the listing skips a record it can't read, and doesn't say so. A start that
+ * fails is one that never happened, which the pane offers again. */
+export async function startEndedRemoteAgent(
 	agentId: string,
 	panelId: string,
+	conversationId?: string,
 ): Promise<void> {
 	const { agents, sshHosts } = useStore.getState();
 	const binding = agents.find(
@@ -138,7 +149,8 @@ export async function startEndedRemoteAgentFresh(
 		},
 	);
 	if (!ended) throw new Error("managed_exited_conversation_recovery_required");
-	const { desktopId } = await resolvePaneById(panelId);
+	// Work resumes an Agent that may have no pane here. A pane only shows it.
+	const pane = await resolvePaneById(panelId).catch(() => undefined);
 	const sessionId = `session_${crypto.randomUUID().replace(/-/g, "")}`;
 	useStore.setState((state) => {
 		const current = state.agents.find((candidate) => candidate.id === agentId);
@@ -150,7 +162,8 @@ export async function startEndedRemoteAgentFresh(
 			conversationIdentity: _conversationIdentity,
 			...kept
 		} = binding;
-		return managedCreateSuccessorProjection(state, current, {
+		const next = conversationId ? { ...current, conversationId } : current;
+		return managedCreateSuccessorProjection(state, next, {
 			...kept,
 			sessionId,
 			createIdempotencyKey: sessionId,
@@ -159,9 +172,9 @@ export async function startEndedRemoteAgentFresh(
 	});
 	// The pane turns to the new session here, and drops what it said of the
 	// ended one: the start speaks through the pane's health from now on.
-	await startShownInPane(desktopId, panelId, () =>
-		startManagedAgentFirstSession(agentId),
-	);
+	const start = () => startManagedAgentFirstSession(agentId);
+	if (pane) await startShownInPane(pane.desktopId, panelId, start);
+	else await start();
 }
 
 async function openRemoteSignInForAgent(

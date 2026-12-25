@@ -2,6 +2,7 @@ import {
 	isConversationHeldElsewhere,
 	isManagedCreateStoreBusy,
 } from "@/lib/hmux/managed/managedCreateResolution";
+import { t } from "@/lib/i18n";
 
 export type TerminalRecoveryOperation = "resume" | "recreate";
 
@@ -26,6 +27,19 @@ export function terminalRecoveryFailure(
 		busy: isManagedCreateStoreBusy(cause),
 		heldElsewhere: isConversationHeldElsewhere(cause),
 	};
+}
+
+/** What the pane says a start failed for: a sentence for the refusals that say
+ * how the session on the Host stands, else the cause itself. */
+export function sessionStartFailureReason(detail: string): string {
+	switch (detail) {
+		case "remote_hmux_session_not_found":
+			return t("terminal.recovery.sessionNotListed");
+		case "managed_exited_conversation_recovery_required":
+			return t("terminal.recovery.sessionStillRuns");
+		default:
+			return detail;
+	}
 }
 
 export function terminalRecoveryFailureMessageId(

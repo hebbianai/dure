@@ -8,6 +8,10 @@ const mocks = vi.hoisted(() => ({
 	openTerminal: vi.fn(),
 	prepareRemoteAccountLogin: vi.fn(),
 	resolveRemoteSession: vi.fn(),
+	resolvePane: vi.fn(async (panelId: string) => ({
+		desktopId: "desktop-1",
+		panelId,
+	})),
 }));
 
 vi.mock("@/lib/hmux/remote/remoteHmuxControllerResolution", () => ({
@@ -22,10 +26,7 @@ vi.mock("@/lib/sessions/managed/managedAgentRuntime", () => ({
 }));
 vi.mock("@/lib/workspace/dock", () => ({
 	openAgentPanel: mocks.openAgentPanel,
-	resolvePaneById: async (panelId: string) => ({
-		desktopId: "desktop-1",
-		panelId,
-	}),
+	resolvePaneById: mocks.resolvePane,
 }));
 vi.mock("@/lib/workspace/dock/dockRegistry", () => ({
 	getDockview: mocks.getDockview,
@@ -47,7 +48,7 @@ import {
 	managedAgentAwaitsFirstStart,
 	remoteAgentStartsFreshHere,
 	resumeAgentPanel,
-	startEndedRemoteAgentFresh,
+	startEndedRemoteAgent,
 	startManagedAgentFirstSession,
 } from "@/lib/sessions/launch/managedAgentFirstStart";
 import { getHmuxPaneHealth } from "@/lib/terminal/hmuxPaneHealthStore";
@@ -243,7 +244,7 @@ describe("an SSH Agent whose session ended before a conversation", () => {
 		mocks.begin.mockReturnValue({ source: "ssh", receipt: Promise.resolve() });
 		const seen = new Set<string>(["agent-1"]);
 		for (let press = 0; press < 2; press++) {
-			await startEndedRemoteAgentFresh(ended.id, "agent:agent-1");
+			await startEndedRemoteAgent(ended.id, "agent:agent-1");
 			const [agent] = useStore.getState().agents;
 			const binding = agent.runtimeBinding;
 			if (binding?.runtime !== "hmux_managed_v1" || binding.source !== "ssh")
@@ -277,12 +278,39 @@ describe("an SSH Agent whose session ended before a conversation", () => {
 		expect(mocks.begin).toHaveBeenCalledTimes(2);
 	});
 
+	it("resumes the conversation it is given in the new session, and keeps it for the next try", async () => {
+		mocks.resolveRemoteSession.mockRejectedValue(exited);
+		mocks.begin.mockReturnValue({
+			source: "ssh",
+			receipt: Promise.reject(new Error("ssh: timed out")),
+		});
+		await expect(
+			startEndedRemoteAgent(ended.id, "agent:agent-1", "conversation-1"),
+		).rejects.toThrow("timed out");
+		const [agent] = useStore.getState().agents;
+		expect(agent).toMatchObject({
+			conversationId: "conversation-1",
+			worktreePath: ended.worktreePath,
+		});
+		expect(agent.sessionId).not.toBe(ended.sessionId);
+		expect(mocks.begin.mock.calls[0][0]).toBe(agent);
+		expect(managedAgentAwaitsFirstStart(agent)).toBe(true);
+	});
+
+	it("starts an Agent that has no pane here", async () => {
+		mocks.resolveRemoteSession.mockRejectedValue(exited);
+		mocks.resolvePane.mockRejectedValueOnce(new Error("pane_not_found"));
+		mocks.begin.mockReturnValue({ source: "ssh", receipt: Promise.resolve() });
+		await startEndedRemoteAgent(ended.id, "agent:agent-1", "conversation-1");
+		expect(mocks.begin).toHaveBeenCalledOnce();
+	});
+
 	it("starts one session for two presses", async () => {
 		mocks.resolveRemoteSession.mockRejectedValue(exited);
 		mocks.begin.mockReturnValue({ source: "ssh", receipt: Promise.resolve() });
 		await Promise.all([
-			startEndedRemoteAgentFresh(ended.id, "agent:agent-1"),
-			startEndedRemoteAgentFresh(ended.id, "agent:agent-1"),
+			startEndedRemoteAgent(ended.id, "agent:agent-1"),
+			startEndedRemoteAgent(ended.id, "agent:agent-1"),
 		]);
 		const sessions = mocks.begin.mock.calls.map(([agent]) => agent.sessionId);
 		expect(new Set(sessions).size).toBe(1);
@@ -291,9 +319,13 @@ describe("an SSH Agent whose session ended before a conversation", () => {
 	it.each([
 		["the Host says it still runs", () => Promise.resolve({})],
 		["the Host can't be reached", () => Promise.reject(new Error("ssh: timed out"))],
+		[
+			"the Host's listing leaves it out",
+			() => Promise.reject(new Error("remote_hmux_session_not_found")),
+		],
 	])("keeps the session when %s", async (_name, answer) => {
 		mocks.resolveRemoteSession.mockImplementation(answer);
-		await expect(startEndedRemoteAgentFresh(ended.id, "agent:agent-1")).rejects.toThrow();
+		await expect(startEndedRemoteAgent(ended.id, "agent:agent-1")).rejects.toThrow();
 		expect(mocks.begin).not.toHaveBeenCalled();
 		expect(useStore.getState().agents).toEqual([ended]);
 	});
@@ -304,7 +336,7 @@ describe("an SSH Agent whose session ended before a conversation", () => {
 			source: "ssh",
 			receipt: Promise.reject(new Error("claude is not installed on the Host")),
 		});
-		await expect(startEndedRemoteAgentFresh(ended.id, "agent:agent-1")).rejects.toThrow(
+		await expect(startEndedRemoteAgent(ended.id, "agent:agent-1")).rejects.toThrow(
 			"not installed",
 		);
 		expect(managedAgentAwaitsFirstStart(useStore.getState().agents[0])).toBe(

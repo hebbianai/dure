@@ -71,6 +71,7 @@ export function useEndedSessionRecovery(
 		ownerKey: JSON.stringify([agent.id, agent.sessionId, conversationId]),
 		intent: "resume",
 		...(resumable ? {} : { unresumable: true }),
+		remote: agent.runtimeBinding?.source === "ssh",
 		worktree: managedAgentWorktreeRecovery(agent, project),
 		...(signIn
 			? { signIn: { ...(accountName ? { accountName } : {}), signIn } }

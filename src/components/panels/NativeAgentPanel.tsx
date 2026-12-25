@@ -408,6 +408,7 @@ export function NativeAgentPanel({
     ownerKey: JSON.stringify([runtimeOwnerKey, recoveryConversationId]),
     transitioning: runtimeTransitioning,
     intent: recoveryConversationId ? "resume" : "start_fresh",
+    remote: binding?.source === "ssh",
     worktree: managedAgentWorktreeRecovery(agent, project),
     ...(signInRecovery ? { signIn: signInRecovery } : {}),
     checkingContinuation: continuation.state === "checking",
