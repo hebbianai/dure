@@ -21,11 +21,15 @@ async fn account_switch(provider: &str) {
             environment.display(),
         ),
     );
-    state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
-        provider,
-        executable.to_str().unwrap(),
-        false,
-    ));
+    state.agent_providers = if provider == "claude" {
+        claude_with_settings(root.path(), &executable)
+    } else {
+        Arc::new(provider_extension::test_bundled_provider_registry(
+            provider,
+            executable.to_str().unwrap(),
+            false,
+        ))
+    };
     let accounts = root.path().join("accounts");
     fs::create_dir(&accounts).unwrap();
     fs::set_permissions(&accounts, fs::Permissions::from_mode(0o700)).unwrap();

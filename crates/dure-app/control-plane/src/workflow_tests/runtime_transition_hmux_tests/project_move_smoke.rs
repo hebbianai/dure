@@ -151,7 +151,10 @@ async fn project_move_case(reject_after_start: bool, live: bool) {
             started.state,
             dure_app::AgentRuntimeTransitionStateV1::TargetStarted
         );
-        fs::remove_file(&history).unwrap();
+        // Once its target runs, a move is held only to its project (#2667).
+        let catalog = state.projects_catalog_path.clone();
+        let unregistered = catalog.with_extension("away");
+        fs::rename(&catalog, &unregistered).unwrap();
         for _ in 0..2 {
             assert_eq!(
                 project_move::apply(&state, serde_json::from_value(body.clone()).unwrap())
@@ -205,8 +208,8 @@ async fn project_move_case(reject_after_start: bool, live: bool) {
                 .workspace_id
         );
         assert_eq!(fs::read_to_string(&preserved_file).unwrap(), "unchanged");
-        // Restore this fixture's history and use the existing runtime repair owner.
-        fs::write(&history, &original_history).unwrap();
+        // Register the project again and use the existing runtime repair owner.
+        fs::rename(&unregistered, &catalog).unwrap();
         let rollback = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 let result = agent_runtime_transition_apply::apply(
