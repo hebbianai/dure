@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RecoveryProfile } from "@/lib/agents/accountRecoveryContract";
 import {
+	agentUsesBackendLogins,
 	appAccountChoices,
 	appAccountReadings,
 	loginLabel,
@@ -8,7 +9,8 @@ import {
 import { t } from "@/lib/i18n";
 import type { BackendLoginRegistry } from "@/lib/agents/backendLoginRegistry";
 import type { RegisteredLoginReading } from "@/lib/usage/registeredLoginUsage";
-import type { AccountProfile } from "@/types";
+import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
+import type { AccountProfile, Agent } from "@/types";
 
 const ROOT = "/home/me/.dure/accounts";
 
@@ -35,6 +37,41 @@ const registry = (
 	profiles: RecoveryProfile[],
 	logins: BackendLoginRegistry["logins"],
 ): BackendLoginRegistry => ({ profiles, policy: null, logins });
+
+describe("agentUsesBackendLogins (#3901)", () => {
+	const local = { id: "project-1", path: "/repo", kind: "local" as const };
+	const remote = {
+		id: "project-remote",
+		path: "/srv/app",
+		kind: "ssh" as const,
+		sshHostId: "host-1",
+	};
+	const onHost = (backendProfileId?: string) =>
+		managedAgentFixture({
+			provider: "claude",
+			projectId: remote.id,
+			runtimeBinding: {
+				...managedBindingFixture(),
+				source: "ssh",
+				hostId: "host-1",
+				...(backendProfileId ? { backendProfileId } : {}),
+			} as Agent["runtimeBinding"],
+		});
+
+	it("is true only for an agent a remote backend runs", () => {
+		expect(agentUsesBackendLogins(onHost("remote-box"), remote)).toBe(true);
+		// This computer's own agent.
+		expect(
+			agentUsesBackendLogins(
+				managedAgentFixture({ provider: "claude", projectId: local.id }),
+				local,
+			),
+		).toBe(false);
+		// One the app drives over a Host's Hmux: its logins are copies of
+		// this computer's accounts, under their folders' names.
+		expect(agentUsesBackendLogins(onHost(), remote)).toBe(false);
+	});
+});
 
 describe("appAccountReadings", () => {
 	it("gives each of this computer's accounts what the backend observed of its login", () => {

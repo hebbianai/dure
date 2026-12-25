@@ -62,7 +62,7 @@ import {
 	resolveAgentPaneTitle,
 } from "@/lib/workspace/pane/paneTitle";
 import { excludeHiddenAgentPanes } from "@/lib/workspace/pane/paneVisibility";
-import { agentLoginBackendProfileId } from "@/lib/agents/agentAccountChoices";
+import { agentUsesBackendLogins } from "@/lib/agents/agentAccountChoices";
 import { agentAccountName } from "@/lib/agents/agentLaunchCredential";
 import { useStore } from "@/store";
 import type { Provider } from "@/types";
@@ -472,10 +472,10 @@ export function useSpaces() {
 								heldAccount: agentAccountName(
 									agent,
 									accounts,
-									agentLoginBackendProfileId(
+									agentUsesBackendLogins(
 										agent,
 										projectIndex.byId.get(agent.projectId),
-									) !== undefined,
+									),
 								),
 								switchingAccount: switchingAccount[agent.id],
 								limitResetsAtMs: recoveryLimits[agent.id],

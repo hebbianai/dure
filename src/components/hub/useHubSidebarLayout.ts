@@ -43,7 +43,7 @@ import { pendingApproval } from "@/lib/agents/approvalRequest";
 import { pendingQuestion } from "@/lib/agents/questionRequest";
 import { hostWaitOf } from "@/lib/agents/inputReason";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
-import { agentLoginBackendProfileId } from "@/lib/agents/agentAccountChoices";
+import { agentUsesBackendLogins } from "@/lib/agents/agentAccountChoices";
 import { agentAccountName } from "@/lib/agents/agentLaunchCredential";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentResultRead } from "@/lib/agents/agentReadMarks";
@@ -181,14 +181,12 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 	}, [agents]);
 	const lastSent = useRef<string>("");
 
-	/** Whether the agent's logins are a remote backend's own: this computer's
-	 * accounts then name one only by its ID, never by a folder's name. */
 	const serverLoginsOf = useMemo(
 		() => (agent: Agent) =>
-			agentLoginBackendProfileId(
+			agentUsesBackendLogins(
 				agent,
 				projectIndexFor(projects).byId.get(agent.projectId),
-			) !== undefined,
+			),
 		[projects],
 	);
 

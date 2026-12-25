@@ -14,7 +14,7 @@ import {
 	useAgentRelations,
 } from "@/components/agents/useAgentRelations";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import { agentLoginBackendProfileId } from "@/lib/agents/agentAccountChoices";
+import { agentUsesBackendLogins } from "@/lib/agents/agentAccountChoices";
 import { agentAccountName } from "@/lib/agents/agentLaunchCredential";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
 import type {
@@ -116,10 +116,10 @@ export function useAgentAccountName(
 			? agentAccountName(
 					agent,
 					state.accounts,
-					agentLoginBackendProfileId(
+					agentUsesBackendLogins(
 						agent,
 						projectIndexFor(state.projects).byId.get(agent.projectId),
-					) !== undefined,
+					),
 				)
 			: undefined,
 	);

@@ -2,7 +2,10 @@ import {
 	ProviderCredentialUnsupportedError,
 	providerSupportsAccountProfiles,
 } from "@/lib/agents/providerCredentials";
-import { accountOfLoginId } from "@/lib/agents/registeredLoginAccounts";
+import {
+	accountOfLoginId,
+	registeredLoginChoice,
+} from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
 import type {
 	AccountProfile,
@@ -236,10 +239,12 @@ export function buildInitialAgentRegistration(input: {
 	};
 }
 
-/** The accounts a name is looked up in: with their folders where the caller
- * has them, so a login that goes by its folder's name is found. */
-type NamedAccounts = readonly (Pick<AccountProfile, "id" | "name"> &
-	Partial<Pick<AccountProfile, "dir">>)[];
+/** The accounts a login is named among: this computer's, with their
+ * folders, so a login that goes by its folder's name is found. */
+type NamedAccounts = readonly Pick<
+	AccountProfile,
+	"id" | "name" | "provider" | "dir"
+>[];
 
 /** The name of the account a credential reference names, as menus show it:
  * the provider's own login for `null`. An account this app does not list
@@ -253,25 +258,48 @@ export function credentialAccountName(
 	return accounts.find(({ id }) => id === reference)?.name ?? reference;
 }
 
-/** The name of the account an Agent runs on, as its rows and menus show it;
- * undefined for the provider's own login. A reference that names an
- * account's folder is that account (`accountOfLoginId`), except where the
- * agent's logins are a remote backend's (`serverLogins`, by
- * `agentLoginBackendProfileId`): that backend's folders are its own, and
- * one of them is no account of this computer's for having its folder's
- * name. An account this app does not list goes by its ID. */
+/** A login's name as plain text, for a sentence or for a phone, which shows
+ * it as sent: never a screen's words for an unnamed login (`loginLabel` has
+ * those). It is the provider's account with that ID or, for a login that
+ * goes by its folder's name, the one account that uses that folder
+ * (`accountOfLoginId`). A login no account lists is still nobody else's: it
+ * goes by its registration's name where its ID names a folder ("team" for
+ * `claude-team`), else by its ID.
+ *
+ * `serverLogins`: the logins are a remote backend's own
+ * (`agentUsesBackendLogins`). Its folders are not this computer's, so only
+ * the account with that very ID names one, and any other keeps its ID. */
+export function loginPlainName(
+	provider: Provider,
+	referenceId: string,
+	accounts: NamedAccounts,
+	serverLogins: boolean,
+): string {
+	const own = accounts.filter((account) => account.provider === provider);
+	if (serverLogins)
+		return own.find(({ id }) => id === referenceId)?.name ?? referenceId;
+	const account = accountOfLoginId(own, referenceId);
+	if (account) return account.name;
+	const registered = registeredLoginChoice(provider, referenceId);
+	return registered.unnamed ? referenceId : registered.name;
+}
+
+/** The name of the account an Agent runs on, as its notes say it
+ * (`loginPlainName`); undefined for the provider's own login. */
 export function agentAccountName(
 	agent: Pick<
 		Agent,
-		"executionProfile" | "runtimeBinding" | "credentialId" | "accountId"
+		| "provider"
+		| "executionProfile"
+		| "runtimeBinding"
+		| "credentialId"
+		| "accountId"
 	>,
 	accounts: NamedAccounts,
 	serverLogins: boolean,
 ): string | undefined {
 	const referenceId = agentCredentialReferenceId(agent);
-	if (referenceId === undefined) return undefined;
-	const account = serverLogins
-		? accounts.find(({ id }) => id === referenceId)
-		: accountOfLoginId(accounts, referenceId);
-	return account?.name ?? referenceId;
+	return referenceId === undefined
+		? undefined
+		: loginPlainName(agent.provider, referenceId, accounts, serverLogins);
 }

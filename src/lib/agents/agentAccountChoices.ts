@@ -38,6 +38,17 @@ export function agentLoginBackendProfileId(
 		: undefined;
 }
 
+/** Whether an agent's logins are a remote backend's own
+ * (`agentLoginBackendProfileId`). Its folders are not this computer's, so
+ * this computer's accounts name one of them only by its very ID, never by a
+ * folder of that name. */
+export function agentUsesBackendLogins(
+	agent: Agent,
+	project: AgentRuntimeProjectionProjectV1 | undefined,
+): boolean {
+	return agentLoginBackendProfileId(agent, project) !== undefined;
+}
+
 /** The most of a login's ID an unnamed row shows beside its name. */
 const SHORT_ID_CHARACTERS = 12;
 

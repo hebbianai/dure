@@ -26,13 +26,11 @@
 
 import { agentRanAccountIds } from "@/lib/agents/accountAgentRuns";
 import type { RecoveryProfile } from "@/lib/agents/accountRecoveryContract";
-import {
-	accountChoiceLabel,
-	appAccountChoices,
-} from "@/lib/agents/agentAccountChoices";
+import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
 import { agentSshHostId } from "@/lib/agents/agentHostReferences";
 import {
 	agentCredentialReferenceId,
+	loginPlainName,
 	pendingAccountSwitch,
 } from "@/lib/agents/agentLaunchCredential";
 import {
@@ -52,10 +50,9 @@ import {
 	tightestSeparateLimit,
 } from "@/lib/usage/accountUsageMeter";
 import { separateLimitReading } from "@/lib/usage/usageMeter";
-import {
-	type AccountChoice,
-	type AccountChoices,
-	registeredLoginChoice,
+import type {
+	AccountChoice,
+	AccountChoices,
 } from "@/lib/agents/registeredLoginAccounts";
 import type { AccountProfile, Agent } from "@/types";
 
@@ -102,30 +99,18 @@ function choiceIn(pool: AccountChoices, id: string | null | undefined) {
 }
 
 /** The account line a catalog entry carries, or nothing when the phone may
- * not switch it. `serverLogins`: the session's logins are a remote
- * backend's (`agentLoginBackendProfileId`). Its folders are its own, so
- * only the account with that very ID names one of them, as before; any
- * other keeps its ID on the line. */
+ * not switch it. Its names are plain text (`loginPlainName`): the phone
+ * shows a label as sent, in this computer's language, so an unnamed login
+ * keeps its ID rather than a screen's words for it. `serverLogins`: the
+ * session's logins are a remote backend's own (`agentUsesBackendLogins`). */
 export function sessionAccountSummary(
 	agent: AccountAgent,
 	accounts: readonly AccountProfile[],
 	serverLogins = false,
 ): SessionAccountSummary | undefined {
 	if (!sessionAccountSwitchable(agent)) return undefined;
-	const pool = appAccountChoices(agent.provider, accounts);
-	// A login this computer lists goes by its account's name. One it does not
-	// list is still never the default: it goes by its registration's name
-	// where its ID names a folder (#3901), else by its ID, as a server's
-	// login does. Never by the desktop's words for an unnamed login: the
-	// phone shows this label as sent, in this computer's language.
-	const nameOf = (id: string) => {
-		if (serverLogins)
-			return pool.choices.find((choice) => choice.id === id)?.name ?? id;
-		const listed = choiceIn(pool, id);
-		if (listed) return listed.name;
-		const registered = registeredLoginChoice(agent.provider, id);
-		return registered.unnamed ? id : registered.name;
-	};
+	const nameOf = (id: string) =>
+		loginPlainName(agent.provider, id, accounts, serverLogins);
 	const id = agentCredentialReferenceId(agent);
 	const pending = pendingAccountSwitch(agent);
 	const pendingTarget = pending?.targetCredentialId ?? null;
