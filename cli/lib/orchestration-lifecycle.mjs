@@ -7,7 +7,7 @@ import { APP_ROOT_REFUSALS, appRootDirectory, ensureAppRoot } from "./app-contro
 import { askingAgain } from "./backend-admission.mjs";
 import { DEFAULT_BACKEND_PROFILE_DEADLINE_MS } from "./backend-profiles.mjs";
 import { BackendTransportError } from "./backend-transport.mjs";
-import { sessionStartPending } from "./orchestration-failure.mjs";
+import { sessionInboxMayExist, sessionStartPending } from "./orchestration-failure.mjs";
 import { runEntryPoint } from "./process-exit.mjs";
 import {
   checkpointCursor,
@@ -261,16 +261,20 @@ export async function resolveCurrentDispatchContext(
       },
       integrationReceipt,
     );
+  const read = () => readCurrentSessionContext(enrollment, { request, authorization, environment });
   let context;
   try {
-    context = await readCurrentSessionContext(enrollment, {
-      request,
-      authorization,
-      environment,
-    });
+    context = await read();
   } catch (error) {
     if (!canCreateCurrentSessionRun(error)) throw error;
-    context = await enroll();
+    try {
+      context = await enroll();
+    } catch (refusal) {
+      if (!sessionInboxMayExist(refusal)) throw refusal;
+      // The inbox arrived after the first look. One more look finds it; when
+      // it doesn't, the refusal stands.
+      context = await read().catch(() => { throw refusal; });
+    }
   }
   if (context?.successorRequired === true) {
     context = await enroll(context.target, context.integrationReceipt);
