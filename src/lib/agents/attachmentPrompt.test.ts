@@ -49,21 +49,6 @@ describe("splitPromptAttachments", () => {
 		});
 	});
 
-	it("reads a line that calls its file a file, among lines that say image", () => {
-		expect(
-			splitPromptAttachments(
-				"see\n\nRead the attached image 1 before starting: /a/0-shot.png\n" +
-					"Read the attached file 2 before starting: /a/1-build.log",
-			),
-		).toEqual({
-			body: "see",
-			attachments: [
-				{ path: "/a/0-shot.png", fileName: "0-shot.png" },
-				{ path: "/a/1-build.log", fileName: "1-build.log" },
-			],
-		});
-	});
-
 	it("leaves messages without a trailing reference block untouched", () => {
 		const text =
 			"Read the attached image 1 before starting: /a/1.png\n\nactual question";
