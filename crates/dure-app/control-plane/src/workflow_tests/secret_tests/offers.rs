@@ -31,7 +31,7 @@ pub(super) async fn direct(state: &ServiceState, agent: &str) -> Value {
     json!({"conversation":opened["conversation"],"agentId":agent})
 }
 
-fn offer(target: &Value, label: &str) -> Value {
+pub(super) fn offer(target: &Value, label: &str) -> Value {
     json!({"schemaVersion":1,"sendFirst":{"target":target,"label":label,"value":MARKER}})
 }
 

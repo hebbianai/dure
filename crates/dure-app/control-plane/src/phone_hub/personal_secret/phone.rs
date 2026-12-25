@@ -172,9 +172,10 @@ impl Recipient {
         };
         let (device, name) =
             phone.authorized(|origin| (origin.device_id.to_owned(), origin.card_name()))?;
+        // The initial NUL keeps this digest input distinct from every desktop request ID.
         let id = submission_id(
             "offer",
-            &format!("phone:{}:{device}:{raw_id}", device.len()),
+            &format!("\0phone:{}:{device}:{raw_id}", device.len()),
         )
         .map_err(|_| Refusal::InvalidInput)?;
         let held = secrets(state);

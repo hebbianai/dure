@@ -538,3 +538,90 @@ async fn phone_names_are_one_visible_line_on_both_preview_and_card() {
     }
     state.phone_hub.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_and_the_desktop_keep_their_own_receipts_in_either_order() {
+    let (_root, state, phone, conversation) = paired().await;
+    let target = offers::direct(&state, LEAD).await;
+    let device = phone.field("deviceId");
+    for (id, phone_first, desktop_id) in [
+        (
+            "from-phone",
+            true,
+            format!("phone:{}:{device}:from-phone", device.len()),
+        ),
+        (
+            "from-desktop",
+            false,
+            format!("phone:{}:{device}:from-desktop", device.len()),
+        ),
+        ("mobile", true, "mobile".to_owned()),
+        ("desktop", false, "desktop".to_owned()),
+    ] {
+        let desktop =
+            |label: &str| offers::send(&state, &desktop_id, offers::offer(&target, label), None);
+        let mobile = |label: &str| {
+            call(
+                &phone,
+                submit(
+                    &conversation,
+                    id,
+                    Action::SendFirst {
+                        label: label.into(),
+                    },
+                ),
+            )
+        };
+        let other = format!("{id} second");
+        let (on_phone, on_desktop) = if phone_first {
+            let receipt = mobile(id).await;
+            assert!(desktop(id).await.unwrap()["refused"].is_object());
+            (receipt, desktop(&other).await.unwrap())
+        } else {
+            let receipt = desktop(id).await.unwrap();
+            assert!(matches!(
+                mobile(id).await,
+                Reply::Refused {
+                    reason: Refusal::LabelUnavailable
+                }
+            ));
+            (mobile(&other).await, receipt)
+        };
+        let Reply::Accepted { seq, .. } = on_phone else {
+            panic!("missing phone receipt")
+        };
+        let desktop_seq = on_desktop["accepted"]["seq"].as_u64().unwrap();
+        assert_ne!(seq, desktop_seq);
+        assert!(mobile(if phone_first { id } else { &other }).await == on_phone);
+        assert!(
+            desktop(if phone_first { &other } else { id })
+                .await
+                .unwrap()
+                == on_desktop
+        );
+    }
+    assert_eq!(state.phone_hub.secrets.slot_count(), 8);
+    state.phone_hub.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_sees_its_own_receipt_when_a_repeat_finishes_first() {
+    let (_root, state, phone, conversation) = paired().await;
+    let seq = asked(&state).await["seq"].as_u64().unwrap();
+    let gate = Arc::new(Barrier::new(2));
+    let holder = &state.phone_hub.secrets;
+    holder.test().pause_give = Some(gate.clone());
+    let answer = submit(&conversation, "answer", Action::Answer { seq });
+    let original = answer.clone();
+    let from = phone.clone();
+    let attempt = tokio::spawn(async move { call(&from, original).await });
+    tokio::time::timeout(Duration::from_secs(8), gate.wait())
+        .await
+        .unwrap();
+    let accepted = call(&phone, answer).await;
+    assert!(matches!(accepted, Reply::Accepted{seq:given,..} if given==seq));
+    gate.wait().await;
+    assert!(attempt.await.unwrap() == accepted);
+    assert_eq!(holder.slot_count(), 1);
+    state.phone_hub.shutdown().await;
+}

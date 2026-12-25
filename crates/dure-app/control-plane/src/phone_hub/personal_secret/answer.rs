@@ -77,12 +77,15 @@ pub(super) async fn stage(
     client_id: ClientId,
     source: protocol::Source,
 ) -> Result<Answer, BackendDispatchError> {
-    let card = opened
-        .secret_card(home, conversation.clone(), seq)
-        .await
-        .map_err(personal_error)?
-        .filter(|card| expected.is_none_or(|agent| agent == &card.agent))
-        .ok_or_else(|| refused("not_a_card"))?;
+    let read_card = async || {
+        opened
+            .secret_card(home, conversation.clone(), seq)
+            .await
+            .map_err(personal_error)?
+            .filter(|card| expected.is_none_or(|agent| agent == &card.agent))
+            .ok_or_else(|| refused("not_a_card"))
+    };
+    let card = read_card().await?;
     let secrets = secrets(state);
     if card.given_by.as_ref() == Some(&client_id) {
         return Ok(Answer::Known);
@@ -127,6 +130,10 @@ pub(super) async fn stage(
                     && matches!(&it.state, Holding::Pending(id) if id == &client_id)
             }) {
                 return Ok(Answer::Pending);
+            }
+            // The other attempt may already have finished since the open read.
+            if expected.is_some() && read_card().await?.given_by.as_ref() == Some(&client_id) {
+                return Ok(Answer::Known);
             }
             return Err(refused("given_already"));
         }
