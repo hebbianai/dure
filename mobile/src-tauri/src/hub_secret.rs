@@ -59,6 +59,7 @@ pub struct Words {
     close: String,
     placeholder: String,
     recording: String,
+    unprotected: String,
     unavailable: String,
     permission: String,
     full: String,

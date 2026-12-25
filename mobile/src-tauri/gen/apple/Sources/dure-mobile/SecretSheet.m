@@ -228,10 +228,11 @@ extern void dure_secret_finished(uint64_t, const char *, int64_t, const uint8_t 
     [self captureChanged:nil];
     if (self.cover || self.value.hidden || !self.request) return;
     uint8_t bytes[4096];
-    CFStringRef text = (__bridge CFStringRef)(self.value.text ?: @"");
+    CFStringRef text = CFBridgingRetain(self.value.text ?: @"");
     CFIndex count = CFStringGetLength(text), length = 0;
     CFIndex converted = CFStringGetBytes(text, CFRangeMake(0, count), kCFStringEncodingUTF8,
         0, false, bytes, sizeof(bytes), &length);
+    CFRelease(text);
     [self clear];
     if (converted != count || length < 4 || (self.label && self.label.text.length == 0)) {
         memset_s(bytes, sizeof(bytes), 0, sizeof(bytes));

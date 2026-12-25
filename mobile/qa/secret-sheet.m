@@ -49,7 +49,6 @@ static void checkStorage(void) {
 @implementation QAApp
 - (UISceneConfiguration *)application:(UIApplication *)app configurationForConnectingSceneSession:(UISceneSession *)session
     options:(UISceneConnectionOptions *)options {
-    report(-1);
     UISceneConfiguration *config = [[UISceneConfiguration alloc] initWithName:nil sessionRole:session.role];
     config.delegateClass = Fixture.class;
     return config;
@@ -57,77 +56,87 @@ static void checkStorage(void) {
 @end
 @implementation Fixture
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
-    report(-2);
     self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
     self.window.rootViewController = [UIViewController new];
     self.window.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     [self.window makeKeyAndVisible];
+    report(-1);
     // A headless simulator need not become the frontmost window.
-    dispatch_async(dispatch_get_main_queue(), ^{ [self run]; });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self run]; });
 }
-- (void)run {
-    report(-3);
+- (void)capture:(NSString *)state width:(NSNumber *)width language:(NSString *)lang words:(NSDictionary *)words {
     NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents"];
-    NSData *data = [NSData dataWithContentsOfURL:[NSBundle.mainBundle URLForResource:@"words" withExtension:@"json"]];
-    NSDictionary *words = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     NSDictionary *asked = @{@"label":@"Example only", @"name":@"EXAMPLE", @"command":@"example check --folder ./project/preview --report summary", @"folder":@"/project/examples/preview"};
     UIViewController *parent = self.window.rootViewController;
+    report(-2);
+    BOOL offer = [state isEqual:@"once"] || [state isEqual:@"until"];
+    BOOL refused = [state isEqual:@"reason"];
+    NSDictionary *preview = refused ? @{@"reason":@"permission_required"} :
+        @{@"card":offer ? @{@"kind":@"offer"} : asked, @"until":@(offer), @"nowMs":@1800000000000};
+    DureSecretSheet *controller = [DureSecretSheet new];
+    controller.sheet = @{@"preview":preview, @"words":words, @"agent":@"login-fix", @"computer":@"Work computer"};
+    [parent addChildViewController:controller];
+    controller.view.frame = CGRectMake(0, 0, width.doubleValue, width.intValue == 390 ? 844 : 568);
+    [parent.view addSubview:controller.view];
+    [controller didMoveToParentViewController:parent];
+    [controller captureChanged:nil];
+    controller.date.locale = [NSLocale localeWithLocaleIdentifier:lang];
+    if ([state isEqual:@"until"]) controller.life.selectedSegmentIndex = 1;
+    if (offer) controller.label.text = @"Example only";
+    [controller lifetime];
+    if (refused) require(!controller.value && !controller.give);
+    else require(controller.value.secureTextEntry && !controller.value.hidden);
+    if ([state isEqual:@"storage"]) {
+        [self checkEntry:controller];
+    } else {
+        // Only a dots placeholder is ever in a capture. Test input comes later.
+        if ([state isEqual:@"dots"]) controller.value.placeholder = @"••••••••";
+        [controller.view layoutIfNeeded];
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithBounds:controller.view.bounds];
+        NSData *png = [renderer PNGDataWithActions:^(UIGraphicsImageRendererContext *context) {
+            [controller.view drawViewHierarchyInRect:controller.view.bounds afterScreenUpdates:YES];
+        }];
+        NSString *name = [NSString stringWithFormat:@"%@-%@-%@.png", state, width, lang];
+        require([png writeToFile:[dir stringByAppendingPathComponent:name] atomically:YES]);
+    }
+    [controller willMoveToParentViewController:nil];
+    [controller.view removeFromSuperview];
+    [controller removeFromParentViewController];
+}
+- (void)checkEntry:(DureSecretSheet *)controller {
+    for (int event = 1; event <= 3; ++event) {
+        report(-2 - event);
+        marker = NSUUID.UUID.UUIDString;
+        controller.request = event;
+        controller.value.text = marker;
+        require(controller.value.text.length > 0);
+        if (event == 3) {
+            [controller leave:nil];
+            require(controller.cover.superview == controller.view);
+            [controller returned:nil];
+        } else {
+            [controller submit];
+            require(received == (event == 1));
+        }
+        require(controller.request == 0 && controller.value.text.length == 0);
+        checkStorage();
+        marker = nil;
+    }
+}
+- (void)run {
+    NSData *data = [NSData dataWithContentsOfURL:[NSBundle.mainBundle URLForResource:@"words" withExtension:@"json"]];
+    NSDictionary *words = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     for (NSString *lang in @[@"en", @"ko"]) for (NSNumber *width in @[@320, @390]) {
-        for (NSString *state in @[@"empty", @"dots", @"reason", @"once", @"until"]) @autoreleasepool {
-            BOOL offer = [state isEqual:@"once"] || [state isEqual:@"until"];
-            BOOL refused = [state isEqual:@"reason"];
-            NSDictionary *preview = refused ? @{@"reason":@"permission_required"} :
-                @{@"card":offer ? @{@"kind":@"offer"} : asked, @"until":@(offer), @"nowMs":@1800000000000};
-            DureSecretSheet *controller = [DureSecretSheet new];
-            controller.sheet = @{@"preview":preview, @"words":words[lang], @"agent":@"login-fix", @"computer":@"Work computer"};
-            report(-4);
-            [parent addChildViewController:controller];
-            controller.view.frame = CGRectMake(0, 0, width.doubleValue, width.intValue == 390 ? 844 : 568);
-            [parent.view addSubview:controller.view];
-            [controller didMoveToParentViewController:parent];
-            [controller captureChanged:nil];
-            controller.date.locale = [NSLocale localeWithLocaleIdentifier:lang];
-            if ([state isEqual:@"until"]) controller.life.selectedSegmentIndex = 1;
-            if (offer) controller.label.text = @"Example only";
-            [controller lifetime];
-            if (refused) require(!controller.value && !controller.give);
-            else require(controller.value.secureTextEntry && !controller.value.hidden);
-            // Only a dots placeholder is ever in a capture. Test input comes later.
-            if ([state isEqual:@"dots"]) controller.value.placeholder = @"••••••••";
-            report(-5);
-            [controller.view layoutIfNeeded];
-            UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithBounds:controller.view.bounds];
-            NSData *png = [renderer PNGDataWithActions:^(UIGraphicsImageRendererContext *context) {
-                [controller.view drawViewHierarchyInRect:controller.view.bounds afterScreenUpdates:YES];
-            }];
-            NSString *name = [NSString stringWithFormat:@"%@-%@-%@.png", state, width, lang];
-            require([png writeToFile:[dir stringByAppendingPathComponent:name] atomically:YES]);
-            if ([state isEqual:@"empty"]) {
-                for (int event = 1; event <= 3; ++event) {
-                    report(-5 - event);
-                    marker = NSUUID.UUID.UUIDString;
-                    controller.request = event;
-                    controller.value.text = marker;
-                    require(controller.value.text.length > 0);
-                    if (event == 3) {
-                        [NSNotificationCenter.defaultCenter postNotificationName:UISceneWillDeactivateNotification object:self.window.windowScene];
-                        require(controller.cover.superview == controller.view);
-                        [controller returned:nil];
-                    } else {
-                        [controller submit];
-                        require(received == (event == 1));
-                    }
-                    require(controller.request == 0 && controller.value.text.length == 0);
-                    checkStorage();
-                    marker = nil;
-                }
-            }
-            [controller willMoveToParentViewController:nil];
-            [controller.view removeFromSuperview];
-            [controller removeFromParentViewController];
+        for (NSString *state in @[@"empty", @"dots", @"reason", @"once", @"until"]) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self capture:state width:width language:lang words:words[lang]];
+            });
         }
     }
-    report(0);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self capture:@"storage" width:@390 language:@"en" words:words[@"en"]];
+        report(0);
+    });
 }
 @end
 

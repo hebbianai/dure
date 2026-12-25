@@ -500,6 +500,7 @@ export const ko: Record<string, string> = {
   "talk.secret.repeated": "그때까지 에이전트가 횟수 제한 없이 쓸 수 있습니다.",
   "talk.secret.from": "{from}에서 줬습니다",
   "talk.secret.computer": "이 컴퓨터",
+  "talk.secret.unprotected": "이 휴대폰에서는 입력란을 보호할 수 없습니다. 컴퓨터의 작업 화면을 이용하세요.",
   "talk.secret.recording": "값을 입력하려면 화면 녹화나 미러링을 중지하세요.",
   "talk.secret.permission": "컴퓨터의 설정 → 휴대폰에서 이 휴대폰의 답변을 허용하세요.",
   "talk.secret.unavailable": "여기에서는 값을 줄 수 없습니다. 이 에이전트가 실행 중인 컴퓨터의 작업 화면에서 확인하세요.",

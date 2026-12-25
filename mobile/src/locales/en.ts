@@ -805,6 +805,7 @@ export const en: Record<string, string> = {
   "talk.secret.repeated": "The agent can use it any number of times until then.",
   "talk.secret.from": "Given from {from}",
   "talk.secret.computer": "this computer",
+  "talk.secret.unprotected": "This phone can’t protect the field. Use Work on the computer.",
   "talk.secret.recording": "Stop screen recording or mirroring to enter a value.",
   "talk.secret.permission": "Allow this phone to answer in Settings → Phone on the computer.",
   "talk.secret.unavailable": "You can’t give a value here. Check Work on the computer running this agent.",

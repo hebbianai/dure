@@ -24,6 +24,7 @@ import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import org.json.JSONObject
+import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.util.Calendar
 
@@ -105,7 +106,7 @@ class SecretSheet(
     // Android 11 and older cannot reliably enforce secure windows across devices.
     val protected = Build.VERSION.SDK_INT >= 31 && window != null && window.attributes.flags and FLAG_SECURE != 0
     if (card == null || !protected) {
-      line(word(when (preview.optString("reason")) {
+      line(word(if (!protected) "unprotected" else when (preview.optString("reason")) {
         "permission_required" -> "permission"
         "settled_card" -> "settled"
         "no_room" -> "full"
@@ -182,16 +183,20 @@ class SecretSheet(
   private fun submit(problem: View) {
     val text = value?.text ?: return
     if (done) return
-    val encoded = Charsets.UTF_8.encode(CharBuffer.wrap(text))
-    text.clear()
+    // Do not let an encoder grow its output and leave previous copies
+    // behind. A too-long or malformed input is refused, never truncated.
+    val encoded = ByteBuffer.allocate(4096)
     try {
-      if (encoded.remaining() !in 4..4096 || label?.text?.isBlank() == true) {
+      val result = Charsets.UTF_8.newEncoder().encode(CharBuffer.wrap(text), encoded, true)
+      encoded.flip()
+      if (!result.isUnderflow || encoded.remaining() < 4 || label?.text?.isBlank() == true) {
         problem.visibility = View.VISIBLE
         return
       }
       val bytes = ByteArray(encoded.remaining())
       try {
         encoded.get(bytes)
+        text.clear()
         done = true
         finish(label?.text?.toString(), deadline?.timeInMillis ?: 0, bytes)
       } finally {
@@ -199,8 +204,8 @@ class SecretSheet(
         dialog.dismiss()
       }
     } finally {
-      encoded.clear()
-      while (encoded.hasRemaining()) encoded.put(0)
+      text.clear()
+      encoded.array().fill(0)
     }
   }
 

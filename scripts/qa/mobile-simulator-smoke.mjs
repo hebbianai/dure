@@ -75,7 +75,7 @@ try {
   sim("launch", id, bundle);
   const data = sim("get_app_container", id, bundle, "data");
   const from = join(data, "Documents");
-  const until = Date.now() + 90_000;
+  const until = Date.now() + 120_000;
   const check = join(from, "check");
   const status = () => existsSync(check) ? Number(readFileSync(check, "utf8")) : -100;
   while (status() < 0 && Date.now() < until) await wait(300);
