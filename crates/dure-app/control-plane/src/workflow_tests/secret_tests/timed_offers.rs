@@ -42,7 +42,7 @@ async fn timed(state: &ServiceState) -> (Value, Value) {
     (read, card)
 }
 
-async fn release(state: &ServiceState, command: &str) -> bool {
+async fn attempt(state: &ServiceState, command: &str) -> Result<Value, BackendDispatchError> {
     let request = run(LEAD, "NPM_TOKEN", command, "/work/site");
     personal_secret::dispatch(
         state,
@@ -56,9 +56,13 @@ async fn release(state: &ServiceState, command: &str) -> bool {
         ],
     )
     .await
-    .is_ok_and(|answer| {
+}
+
+async fn release(state: &ServiceState, command: &str) -> bool {
+    attempt(state, command).await.is_ok_and(|answer| {
         assert!(answer["card"]["untilMs"].is_i64());
-        answer["value"] == MARKER
+        assert!(answer["value"] == MARKER);
+        true
     })
 }
 
@@ -170,7 +174,9 @@ async fn a_failed_history_write_leaves_the_offer_available() {
     assert!(release(&state, "publish").await);
     state.phone_hub.secrets.test().now_ms = Some(system_now() - 3600000);
     state.phone_hub.secrets.test().elapsed = Some(Duration::from_secs(3610));
-    assert!(!release(&state, "publish").await);
+    let expired = attempt(&state, "publish").await.unwrap();
+    assert!(expired.get("value").is_none());
+    assert!(expired["asked"]["seq"].is_u64());
     assert_eq!(desktop(&state, &read).await["cards"][0]["state"], "time_up");
     state.phone_hub.shutdown().await;
 }
