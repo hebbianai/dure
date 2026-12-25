@@ -139,7 +139,7 @@ pub(crate) async fn publish_successor_of(
     {
         return Ok(false);
     }
-    publish_completed_successor_locked(state, &source.selection, &source.authority).await
+    publish_swept_successor_locked(state, &source.selection, &source.authority).await
 }
 
 /// The caller holds the Agent operation lock and has observed a retired or
@@ -147,11 +147,50 @@ pub(crate) async fn publish_successor_of(
 /// whose native source was replaced in Hmux. Publication consumes completed
 /// receipts (`managed_rehost_exact_fence_v1` and `managed_replace_current_v1`);
 /// it must never execute a native operation or retire another repair target.
+///
+/// The session it publishes is told nothing here. The change that asks for
+/// this goes on with that session, and must not find it busy with a notice
+/// of Dure's own; the session that change starts is told by the change.
 pub(crate) async fn publish_completed_successor_locked(
     state: &ServiceState,
     selection: &AgentRuntimeSelectionV1,
     authority: &AgentCheckpointBindingAuthorityV1,
 ) -> Result<bool, BackendDispatchError> {
+    Ok(completed_successor_locked(state, selection, authority)
+        .await?
+        .is_some())
+}
+
+/// [`publish_completed_successor_locked`] for a sweep, which leaves the
+/// session it publishes running: one that brought back a conversation whose
+/// session before had ended is told what it may have missed (#2954).
+pub(crate) async fn publish_swept_successor_locked(
+    state: &ServiceState,
+    selection: &AgentRuntimeSelectionV1,
+    authority: &AgentCheckpointBindingAuthorityV1,
+) -> Result<bool, BackendDispatchError> {
+    let Some(published) = completed_successor_locked(state, selection, authority).await? else {
+        return Ok(false);
+    };
+    if let Some(restored) = published.restored {
+        restored.tell(state).await;
+    }
+    Ok(true)
+}
+
+/// The successor a publication made the Agent's session: a restored one
+/// when the conversation's session before had ended.
+struct PublishedSuccessor {
+    restored: Option<RestoredSession>,
+}
+
+/// Publishes the completed successor of the Agent's source, when Hmux
+/// resolves one.
+async fn completed_successor_locked(
+    state: &ServiceState,
+    selection: &AgentRuntimeSelectionV1,
+    authority: &AgentCheckpointBindingAuthorityV1,
+) -> Result<Option<PublishedSuccessor>, BackendDispatchError> {
     let source =
         source_projection::read(state, &selection.agent_id, &selection.provider_id).await?;
     if source.selection != *selection || source.authority != *authority || source.source_stopped {
@@ -159,12 +198,9 @@ pub(crate) async fn publish_completed_successor_locked(
     }
     ensure_no_other_target(&source)?;
     let Some(resolution) = resolve_successor(state, authority).await? else {
-        return Ok(false);
+        return Ok(None);
     };
-    if let Some(restored) = publish_successor(state, source, resolution).await? {
-        restored.tell(state).await;
-    }
-    Ok(true)
+    publish_successor(state, source, resolution).await.map(Some)
 }
 
 /// The Agent's native source as it is recorded now, for a caller that holds
@@ -259,13 +295,12 @@ pub(super) async fn resolve_successor(
     }
 }
 
-/// Publishes `resolution`'s current session as the Agent's, and names it
-/// when it brought back a conversation whose session before had ended.
+/// Publishes `resolution`'s current session as the Agent's.
 async fn publish_successor(
     state: &ServiceState,
     source: source_projection::NativeSourceProjection,
     resolution: Box<ManagedRehostResolution>,
-) -> Result<Option<RestoredSession>, BackendDispatchError> {
+) -> Result<PublishedSuccessor, BackendDispatchError> {
     let selection = source.selection.clone();
     let authority = &source.authority;
     if !generation_matches_authority(resolution.source_generation(), authority)
@@ -323,5 +358,5 @@ async fn publish_successor(
         verified,
     )
     .await
-    .map(|(_, restored)| restored)
+    .map(|(_, restored)| PublishedSuccessor { restored })
 }

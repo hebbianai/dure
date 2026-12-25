@@ -9,6 +9,7 @@ use super::*;
 const CONVERSATION: &str = "019f0000-0000-7000-8000-000000002954";
 const ACCOUNT_DIRECTORY: &str = "claude-restored";
 const TARGET_SESSION: &str = "restore-notice-target";
+const NEXT_SESSION: &str = "restore-notice-next";
 
 fn iso(ms: u64, format: chrono::SecondsFormat) -> String {
     chrono::DateTime::<chrono::Utc>::from_timestamp_millis(i64::try_from(ms).unwrap())
@@ -174,23 +175,29 @@ fn record_replacement(
     );
 }
 
-/// Records in Hmux a completed rehost of the Agent's session into the new
-/// one, with its stop of the old session ended as `stop`, shows the new
-/// session running, and returns the rehost's request.
-fn record_rehost(
+/// Records in Hmux a completed rehost of the session `from` into the new
+/// session `into`, with its stop of `from` ended as `stop`, and returns
+/// its request with the two receipts a lineage names it by.
+fn record_rehost_edge(
     state: &ServiceState,
+    operation: &str,
+    from: &WorkflowSessionGenerationV1,
+    into: &WorkflowSessionGenerationV1,
     stop: hmux_client::ManagedStopOutcome,
-    started: u64,
-) -> hmux_client::ManagedRehostRequest {
+) -> (
+    hmux_client::ManagedRehostRequest,
+    hmux_client::ManagedStopReceipt,
+    hmux_client::ManagedCreateReceipt,
+) {
     let request = hmux_client::ManagedRehostRequest::new(
-        "restore-notice-operation",
-        "coordinator-session",
-        "coordinator-workspace",
-        "coordinator-runner",
-        "coordinator-instance",
-        1,
-        "coordinator-host",
-        "coordinator-terminal",
+        operation,
+        from.session_id.as_str(),
+        from.workspace_id.as_str(),
+        from.runner_principal.as_str(),
+        from.runner_instance.as_str(),
+        from.channel_epoch.parse().unwrap(),
+        from.host_instance_id.as_str(),
+        from.terminal_epoch.as_str(),
         true,
     )
     .unwrap();
@@ -198,9 +205,9 @@ fn record_rehost(
         hmux_client::ManagedStopReceipt::from_request(request.source(), stop, "fixture source")
             .unwrap();
     let replacement = hmux_client::ManagedCreateReceipt::new(
-        "restore-notice-create",
-        TARGET_SESSION,
-        "coordinator-workspace",
+        format!("{operation}-create"),
+        into.session_id.as_str(),
+        into.workspace_id.as_str(),
         "claude",
         hmux_client::PermissionMode::Default,
         &state.hmux_identity.discovery_root,
@@ -209,41 +216,73 @@ fn record_rehost(
     .unwrap()
     .with_generation_fence(
         hmux_client::ManagedCreateGenerationFence::new(
-            "target-runner",
-            "target-instance",
-            2,
-            "target-host",
-            "target-terminal",
+            into.runner_principal.as_str(),
+            into.runner_instance.as_str(),
+            into.channel_epoch.parse().unwrap(),
+            into.host_instance_id.as_str(),
+            into.terminal_epoch.as_str(),
         )
         .unwrap(),
     )
     .unwrap();
     let receipt = hmux_client::ManagedRehostReceipt::new(
         &request,
-        stopped,
-        replacement,
+        stopped.clone(),
+        replacement.clone(),
         CONVERSATION,
         Some(ACCOUNT_DIRECTORY.to_owned()),
         false,
     )
     .unwrap();
     record_completion(&state.hmux_identity.discovery_root, &request, &receipt);
-    let resolution = hmux_client::ManagedRehostResolution::from_receipts(
-        request.operation_id(),
-        receipt.source_stop_receipt(),
-        receipt.replacement_receipt(),
-    )
-    .unwrap();
+    (request, stopped, replacement)
+}
+
+/// Shows `lineage` as what Hmux resolves, and its last session, `current`,
+/// running since `created`.
+fn show_lineage(
+    state: &ServiceState,
+    lineage: &hmux_client::ManagedRehostResolution,
+    current: &WorkflowSessionGenerationV1,
+    created: u64,
+) {
     fs::write(
         state
             .hmux_identity
             .discovery_root
             .join("rehost-resolution.json"),
-        serde_json::to_vec(&resolution).unwrap(),
+        serde_json::to_vec(lineage).unwrap(),
     )
     .unwrap();
-    write_ready_hmux_session_with_created_ms(state, &target(), CONVERSATION, Some(started));
-    request
+    write_ready_hmux_session_with_created_ms(state, current, CONVERSATION, Some(created));
+}
+
+/// Records in Hmux a completed rehost of the Agent's session into the new
+/// one, with its stop of the old session ended as `stop`, shows the new
+/// session running, and returns the rehost's request with its lineage.
+fn record_rehost(
+    state: &ServiceState,
+    stop: hmux_client::ManagedStopOutcome,
+    started: u64,
+) -> (
+    hmux_client::ManagedRehostRequest,
+    hmux_client::ManagedRehostResolution,
+) {
+    let (request, stopped, replacement) = record_rehost_edge(
+        state,
+        "restore-notice-operation",
+        &source(),
+        &target(),
+        stop,
+    );
+    let lineage = hmux_client::ManagedRehostResolution::from_receipts(
+        request.operation_id(),
+        &stopped,
+        &replacement,
+    )
+    .unwrap();
+    show_lineage(state, &lineage, &target(), started);
+    (request, lineage)
 }
 
 /// A Claude Agent whose session ended and was rehosted, with nobody having
@@ -285,6 +324,18 @@ fn target() -> WorkflowSessionGenerationV1 {
     .unwrap()
 }
 
+/// What a client sends to publish the completed rehost `request` asked for.
+fn completed_rehost_body(
+    agent_id: &AgentIdV1,
+    request: &hmux_client::ManagedRehostRequest,
+) -> Value {
+    json!({
+        "schemaVersion": 1, "agentId": agent_id, "operationId": request.operation_id(),
+        "sourceSessionId": request.source().session_id(),
+        "sourceWorkspaceId": request.source().workspace_id(),
+    })
+}
+
 /// Publishes a completed rehost of a Claude session whose source Hmux
 /// stopped as `stop` says, and returns what the new session was sent, with
 /// when it started.
@@ -300,12 +351,8 @@ async fn publish_restore(
         agent_id,
         started,
     } = claude_agent(scheduled, deliveries).await;
-    let request = record_rehost(&state, stop, started);
-    let body = json!({
-        "schemaVersion": 1, "agentId": agent_id, "operationId": request.operation_id(),
-        "sourceSessionId": request.source().session_id(),
-        "sourceWorkspaceId": request.source().workspace_id(),
-    });
+    let (request, _) = record_rehost(&state, stop, started);
+    let body = completed_rehost_body(&agent_id, &request);
     let first = dispatch(&state, &native_rehost_request(&state, body.clone()))
         .await
         .unwrap();
@@ -370,6 +417,16 @@ enum Before {
     ReplacedOfAnotherRunner,
     /// No stop is on record and Hmux holds no record of a replacement.
     Unrecorded,
+}
+
+/// The session a rehost of the restored one starts.
+fn next() -> WorkflowSessionGenerationV1 {
+    serde_json::from_value(json!({
+        "sessionId": NEXT_SESSION, "workspaceId": "coordinator-workspace",
+        "providerId": "claude", "runnerPrincipal": "next-runner", "runnerInstance": "next-instance",
+        "channelEpoch": "3", "hostInstanceId": "next-host", "terminalEpoch": "next-terminal",
+    }))
+    .unwrap()
 }
 
 /// Publishes a pane's Resume of the conversation in a new session over the
@@ -561,15 +618,129 @@ async fn a_restored_session_a_stop_publishes_to_end_it_is_told_nothing() {
         .await
         .unwrap();
     }
-    let bound = agent
+    assert_eq!(
+        bound(&agent.state, &agent.agent_id)
+            .await
+            .binding
+            .session_id,
+        TARGET_SESSION
+    );
+    assert!(agent.deliverer.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_restored_session_a_change_publishes_on_its_way_is_told_nothing() {
+    // A change that finds the Agent bound to the ended session publishes
+    // the new one and goes on with it. No outcome is queued: a prompt would
+    // fail the publication's test.
+    let (agent, _) = unpublished_restore(Vec::new()).await;
+    let selection = agent
         .state
         .store
-        .agent_checkpoint_binding_authority(&agent.agent_id)
+        .agent_runtime_selection(&agent.agent_id)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(bound.binding.session_id, TARGET_SESSION);
+    let ended = bound(&agent.state, &agent.agent_id).await;
+    {
+        let _agent_guard = agent.state.agent_operations.acquire(&agent.agent_id).await;
+        assert!(
+            agent_runtime_native_rehost::request::publish_completed_successor_locked(
+                &agent.state,
+                &selection,
+                &ended,
+            )
+            .await
+            .unwrap()
+        );
+    }
+    assert_eq!(
+        bound(&agent.state, &agent.agent_id)
+            .await
+            .binding
+            .session_id,
+        TARGET_SESSION
+    );
     assert!(agent.deliverer.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_session_that_replaced_a_running_one_is_not_told_for_an_end_before_it() {
+    // The one outcome is for the restore's notice. None is queued for the
+    // publication after it: a prompt would fail that publication's test.
+    let ClaudeAgent {
+        root: _root,
+        state,
+        deliverer,
+        agent_id,
+        started,
+    } = claude_agent(true, vec![DeliveryOutcome::Succeed]).await;
+    let (restore, mut lineage) = record_rehost(
+        &state,
+        hmux_client::ManagedStopOutcome::AlreadyExited,
+        started,
+    );
+    dispatch(
+        &state,
+        &native_rehost_request(&state, completed_rehost_body(&agent_id, &restore)),
+    )
+    .await
+    .unwrap();
+    assert_told_once(&deliverer.requests());
+
+    // The restored session still runs when a rehost replaces it, and the
+    // client that publishes the new one names the session the lineage began
+    // with, as a pane that asked for the first rehost does.
+    let (rehost, stopped, replacement) = record_rehost_edge(
+        &state,
+        "restore-notice-operation-2",
+        &target(),
+        &next(),
+        hmux_client::ManagedStopOutcome::Stopped,
+    );
+    lineage
+        .append(rehost.operation_id(), &stopped, &replacement)
+        .unwrap();
+    show_lineage(&state, &lineage, &next(), started + 60_000);
+    let body = json!({
+        "schemaVersion": 1, "agentId": agent_id, "operationId": rehost.operation_id(),
+        "providerId": "claude",
+        "targetCredential": { "kind": "credential_reference", "referenceId": "restored-account" },
+        "source": generation_json(
+            "coordinator-session",
+            "coordinator-runner",
+            "coordinator-instance",
+            "1",
+            "coordinator-host",
+            "coordinator-terminal",
+        ),
+        "target": generation_json(
+            NEXT_SESSION,
+            "next-runner",
+            "next-instance",
+            "3",
+            "next-host",
+            "next-terminal",
+        ),
+    });
+    dispatch(&state, &native_rehost_request(&state, body))
+        .await
+        .unwrap();
+    assert_eq!(
+        bound(&state, &agent_id).await.binding.session_id,
+        NEXT_SESSION
+    );
+    assert_eq!(deliverer.requests().len(), 1);
+}
+
+/// The session the Agent is bound to.
+async fn bound(state: &ServiceState, agent_id: &AgentIdV1) -> AgentCheckpointBindingAuthorityV1 {
+    state
+        .store
+        .agent_checkpoint_binding_authority(agent_id)
+        .await
+        .unwrap()
+        .unwrap()
 }
 
 /// The new session was sent the restore notice, and nothing else.

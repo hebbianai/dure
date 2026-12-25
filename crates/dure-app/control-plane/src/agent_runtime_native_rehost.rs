@@ -172,16 +172,23 @@ struct VerifiedRehostLineage {
 }
 
 impl VerifiedRehostLineage {
-    /// Whether a session of this lineage had already ended when Hmux
-    /// replaced it, as after a reboot, rather than answering the stop its
-    /// replacement asked for: a rehost and a pane's Resume or Refresh record
-    /// that stop the same way. A session whose stop Hmux could not confirm
-    /// counts as ended too, since Hmux records one outcome for both: a Host
-    /// that did not answer in time and was ended by force, or one whose
-    /// answer was lost. Every session of the lineage counts: one the backend
-    /// never published was never told.
-    fn restores_ended_session(&self) -> bool {
-        self.prefix_receipts
+    /// Whether a session this lineage replaced since `bound`, the session
+    /// the backend has published, had already ended when Hmux replaced it,
+    /// as after a reboot, rather than answering the stop its replacement
+    /// asked for: a rehost and a pane's Resume or Refresh record that stop
+    /// the same way. A session whose stop Hmux could not confirm counts as
+    /// ended too, since Hmux records one outcome for both: a Host that did
+    /// not answer in time and was ended by force, or one whose answer was
+    /// lost. What the lineage replaced before `bound` started does not
+    /// count: the publication of `bound` told that. A session the backend
+    /// never published does: it was never told.
+    fn restores_ended_session(&self, bound: &AgentCheckpointBindingAuthorityV1) -> bool {
+        let since_bound = self
+            .prefix_receipts
+            .iter()
+            .rposition(|edge| create_matches_authority(edge.replacement_receipt(), bound))
+            .map_or(0, |started_bound| started_bound + 1);
+        self.prefix_receipts[since_bound..]
             .iter()
             .chain([&self.receipt])
             .any(|edge| {
@@ -964,7 +971,8 @@ async fn apply_locked(
 
 /// Publishes a verified lineage, and names the session it published when
 /// that session brought back a conversation whose session before had ended:
-/// the caller tells it, unless it published the session only to stop it.
+/// the caller tells it, unless what it published the session for goes on to
+/// stop or replace it.
 async fn publish_verified_locked(
     state: &ServiceState,
     body: AgentRuntimeNativeRehostBodyV1,
@@ -1124,7 +1132,7 @@ async fn publish_verified_locked(
     };
     let receipt = publish(state, &commit).await?;
     let restored = verified
-        .restores_ended_session()
+        .restores_ended_session(&commit.source_authority)
         .then_some(RestoredSession {
             commit,
             started_unix_ms: verified.target_created_unix_ms,
@@ -1148,7 +1156,7 @@ async fn replaced_ended_session(
         && generation_matches_authority(resolution.current_generation(), &commit.target_authority)
         && verify_resolved_hmux(state, &resolution)
             .await
-            .is_ok_and(|verified| verified.restores_ended_session())
+            .is_ok_and(|verified| verified.restores_ended_session(&commit.source_authority))
 }
 
 /// The session `commit` published, which started at `started_unix_ms`, for
