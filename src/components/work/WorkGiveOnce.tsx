@@ -1,0 +1,96 @@
+import { KeyRound } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { FormField } from "@/components/common/FormField";
+import { SecretForm } from "@/components/team/SecretForm";
+import { TeamInlineNotice, TeamNoticeText } from "@/components/team/TeamNotice";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { IconButton } from "@/components/ui/icon-button";
+import { Input } from "@/components/ui/input";
+import { t } from "@/lib/i18n";
+import { secretLabelProblem } from "@/lib/team/askCard";
+import type { SecretOffer, TeamNotice, TeamOutcome } from "@/lib/team/teamModel";
+import { settle } from "@/lib/team/teamNotices";
+
+type Preview = TeamOutcome<SecretOffer>;
+
+/** A check belongs to one opening. Closing or switching conversation discards it. */
+export function WorkGiveOnce({ prepare, refresh }: {
+	prepare: () => Promise<Preview>;
+	refresh: () => void;
+}) {
+	const [check, setCheck] = useState<Promise<Preview>>();
+	return (
+		<>
+			<IconButton title={t("team.secret.sendFirst")} onClick={() => setCheck(settle(prepare))}>
+				<KeyRound aria-hidden="true" />
+			</IconButton>
+			{check && <GiveOnceDialog check={check} close={() => setCheck(undefined)} refresh={refresh} />}
+		</>
+	);
+}
+
+function GiveOnceDialog({ check, close, refresh }: {
+	check: Promise<Preview>;
+	close: () => void;
+	refresh: () => void;
+}) {
+	const [preview, setPreview] = useState<Preview>();
+	const [busy, setBusy] = useState(false);
+	const [notice, setNotice] = useState<TeamNotice>();
+	const label = useRef<HTMLInputElement>(null);
+	const [problem, setProblem] = useState<ReturnType<typeof secretLabelProblem>>("empty");
+	useEffect(() => {
+		let current = true;
+		void check.then((answer) => { if (current) setPreview(answer); });
+		return () => { current = false; };
+	}, [check]);
+	const give = async (value: string) => {
+		const name = label.current?.value.trim() ?? "";
+		if (!preview?.taken || busy || secretLabelProblem(name)) return;
+		if (name === value) {
+			if (label.current) label.current.value = "";
+			setProblem("empty");
+			setNotice({ reason: "secret.label_matches" });
+			return;
+		}
+		setBusy(true);
+		const outcome = await settle(() => preview.give(name, value));
+		refresh();
+		setBusy(false);
+		if (outcome.taken) close();
+		else if (outcome.notice.reason === "unavailable") setPreview({ taken: false, notice: { reason: "secret.unknown" } });
+		else setPreview(outcome);
+	};
+	return (
+		<Dialog open onOpenChange={(open) => { if (!open && !busy) close(); }}>
+			<DialogContent className="sm:max-w-sm" showCloseButton={!busy} dismiss={busy ? "none" : "all"}>
+				<DialogHeader>
+					<DialogTitle>{t("team.secret.sendFirst")}</DialogTitle>
+					<DialogDescription className="break-words">
+						{preview?.taken ? t("team.secret.onceFor", { agent: preview.agent }) : preview ? (
+							<TeamNoticeText notice={preview.notice} />
+						) : t("common.loading")}
+					</DialogDescription>
+				</DialogHeader>
+				{preview?.taken && (
+					<>
+						<FormField label={t("team.secret.visibleLabel")} error={problem === "long" ? t("team.secret.labelLong") : undefined}>
+							<Input
+								ref={label}
+								disabled={busy}
+								autoComplete="off"
+								onChange={(event) => {
+									setNotice(undefined);
+									setProblem(secretLabelProblem(event.target.value));
+								}}
+							/>
+						</FormField>
+						<SecretForm label={t("team.secret.value")} off={busy} ready={!problem}
+							give={give} cancel={close} cancelText={t("common.cancel")} />
+						{notice && <TeamInlineNotice notice={notice} />}
+					</>
+				)}
+			</DialogContent>
+		</Dialog>
+	);
+}

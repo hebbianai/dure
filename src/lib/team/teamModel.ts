@@ -322,10 +322,18 @@ export interface TeamHeldSecret {
 	endedAtMs?: number;
 }
 
+/** The resolved recipient and the action for this recipient alone. */
+export interface SecretOffer {
+	agent: string;
+	give(label: string, value: string): Promise<TeamOutcome>;
+}
+
 /** The person's part in a value an agent's command asks for (#2843), on
  * this computer's backend, which holds it. */
 export interface TeamSecretActions {
 	release: "once" | "onSuccess";
+	/** Check the exact direct conversation before showing either input. */
+	offer?(conversation: ConversationKey, agentId: string): Promise<TeamOutcome<SecretOffer>>;
 	/** Gives the value once: the backend holds it, and it says on the card
 	 * that it was given, never the value. */
 	give(conversation: ConversationKey, seq: number, value: string): Promise<TeamOutcome>;

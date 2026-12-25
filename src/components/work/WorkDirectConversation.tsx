@@ -43,6 +43,8 @@ import { useTellChatView } from "@/components/team/useTellChatView";
 import { IconButton } from "@/components/ui/icon-button";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
 import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
+import { WorkGiveOnce } from "@/components/work/WorkGiveOnce";
+import { partyAgentId } from "@/lib/work/conversationList";
 import { WorkAgentAsks } from "@/components/work/WorkAgentAsks";
 import { useWorkAgentStepsRow } from "@/components/work/WorkAgentSteps";
 import { WorkBackgroundWork } from "@/components/work/WorkBackgroundWork";
@@ -636,6 +638,8 @@ function DirectTimeline({
 	const readAgain = useContext(ReadAgain);
 	const { fontSize, lineHeight } = useChatContentTypography();
 	const { key } = listed;
+	const recipient = row.direct && partyAgentId(row.direct);
+	const offer = actions.secrets?.offer;
 	const compose = useWorkConversationStore((state) => state.compose);
 	const place = conversationOf(key);
 	const focusRequested = compose?.organization === place.organization && compose.conversation === place.conversation;
@@ -742,6 +746,13 @@ function DirectTimeline({
 							key={String(key)}
 							conversation={key}
 							granted={granted}
+							extraControl={offer && recipient && (
+								<WorkGiveOnce
+									key={recipient}
+									prepare={() => offer(key, recipient)}
+									refresh={() => void actions.refreshMessages?.(key)}
+								/>
+							)}
 							placeholder={name ? t("team.composer.placeholder", { name }) : t("team.composer.placeholderUnnamed")}
 							focusRequested={focusRequested}
 							onFocusRequestHandled={focusHandled}

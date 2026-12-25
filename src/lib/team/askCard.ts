@@ -96,6 +96,13 @@ export function keptFor(ask: TeamAsk, settled: TeamAnswerValue | "words" | undef
 	return settled.kind === "unknown" || settled.kind === "secret" ? undefined : ask.project;
 }
 
+/** Count characters as the host does for a visible card label. */
+export function secretLabelProblem(label: string): "empty" | "long" | undefined {
+	const name = label.trim();
+	if (!name) return "empty";
+	return Array.from(name).length > 80 ? "long" : undefined;
+}
+
 /** The fewest and the most bytes a value may be (`personal_secret.rs`). */
 const SECRET_VALUE_BYTES = { fewest: 4, most: 4096 } as const;
 
