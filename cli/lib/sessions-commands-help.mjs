@@ -23,13 +23,13 @@ export const SESSIONS_COMMANDS = Object.freeze({
     },
     {
       name: "show",
-      usage: ["dure sessions show <session-id> [--workspace ID] [--backend ID] [--json]"],
+      usage: ["dure sessions show <agent-or-session> [--workspace ID] [--backend ID] [--json]"],
       summary: ["Inspect the exact session runtime and its Agent/pane projection"],
     },
     {
       name: "show",
-      usage: ["dure inspect <session-id> [--workspace ID] [--backend ID] [--json]"],
-      summary: ["Alias for sessions show; same read-only receipt"],
+      usage: ["dure inspect <agent-or-session> [--workspace ID] [--backend ID] [--json]"],
+      summary: ["Same as sessions show; an Agent's name or ID shows the Session it runs in now"],
     },
     {
       name: "recent",

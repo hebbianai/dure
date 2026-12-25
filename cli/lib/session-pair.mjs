@@ -11,9 +11,9 @@ import { idFits as fits, shortForm } from "./short-id.mjs";
 /** The census rows `keep` selects, read without probing a Session, since only
  * their IDs are asked for. A backend gets the usual budget: released ones fail
  * a listing with none. `collect` reads one page (collectSessionQuery). */
-export async function sessionCensus(keep, { backend = null, signal, collect } = {}) {
+export async function sessionCensus(keep, { backend = null, requestBackend, signal, collect } = {}) {
   const { collectFilteredSessionQuery } = await import("./session-census.mjs");
-  return collectFilteredSessionQuery({ action: "list", hmuxCommand: hmuxCommand(), backend, signal,
+  return collectFilteredSessionQuery({ action: "list", hmuxCommand: hmuxCommand(), backend, requestBackend, signal,
     ...(backend ? {} : { probeBudgetMs: 0 }) },
     keep, collect);
 }

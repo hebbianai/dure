@@ -54,3 +54,12 @@ export function listedAgentBackend(agent) {
   const placed = agent && typeof agent === "object" ? agentPlacement(agent) : undefined;
   return backendProfileQueryContext({ backendSpecified: true, backend: placed ?? APP_BACKEND_ID });
 }
+
+const performRequest = async (...request) => (await import("./backend-transport.mjs")).performBackendProfileRequest(...request);
+
+/** `requestBackend` with a command's own `deadlineMs` for each request, when
+ * it has one, and until `signal`: a lookup before the command's own work must
+ * end when that would. */
+export const requestWithin = ({ deadlineMs, signal } = {}, requestBackend = performRequest) =>
+  (profile, request, options) => requestBackend(profile, request,
+    { ...options, ...(deadlineMs === undefined ? {} : { deadlineMs }), ...(signal ? { signal } : {}) });
