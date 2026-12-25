@@ -609,13 +609,23 @@ pub enum NativeProviderConversationReference<'a> {
     Fresh,
     Exact(&'a str),
     TemplatePlaceholder(&'a str),
+    /// A new conversation that starts with the history of `source`. Some
+    /// providers take the new conversation's ID; the others make their own.
+    Fork {
+        source: &'a str,
+        conversation: Option<&'a str>,
+    },
 }
 
 impl<'a> NativeProviderConversationReference<'a> {
     fn as_option(self) -> Option<&'a str> {
         match self {
             Self::Fresh => None,
-            Self::Exact(reference) | Self::TemplatePlaceholder(reference) => Some(reference),
+            Self::Exact(reference)
+            | Self::TemplatePlaceholder(reference)
+            | Self::Fork {
+                source: reference, ..
+            } => Some(reference),
         }
     }
 }
@@ -869,6 +879,13 @@ pub fn native_provider_launch_plan_with_initial_prompt(
         NativeProviderConversationReference::TemplatePlaceholder(reference) => {
             Some((reference, false))
         }
+        NativeProviderConversationReference::Fork {
+            source,
+            conversation,
+        } => {
+            arguments.extend(fork_arguments(adapter, source, conversation)?);
+            None
+        }
     } {
         if !safe_cli_identity(reference)
             || (exact && adapter.exact_identity_is_uuid && !exact_uuid_identity(reference))
@@ -904,6 +921,31 @@ pub fn native_provider_launch_plan_with_initial_prompt(
         plan.arguments = command.collect();
     }
     Ok(Some(plan))
+}
+
+/// The reviewed ways to start a new conversation with another one's history,
+/// the same ones as `conversationFork` in the CLI's provider catalog.
+fn fork_arguments(
+    adapter: &NativeProviderAdapter,
+    source: &str,
+    conversation: Option<&str>,
+) -> Result<Vec<String>, ExtensionFailureCodeV1> {
+    let valid = |identity: &str| {
+        safe_cli_identity(identity)
+            && (!adapter.exact_identity_is_uuid || exact_uuid_identity(identity))
+    };
+    if !valid(source) || conversation.is_some_and(|identity| !valid(identity)) {
+        return Err(failure("conversation_resume_identity_invalid"));
+    }
+    let arguments = match (adapter.provider_id, conversation) {
+        ("claude", None) => vec!["--resume", source, "--fork-session"],
+        // `-C .` keeps the fork in its own worktree, not the source's.
+        ("codex", None) => vec!["-C", ".", "fork", source],
+        ("grok", Some(new)) => vec!["--resume", source, "--fork-session", "--session-id", new],
+        ("pi", Some(new)) => vec!["--fork", source, "--session-id", new],
+        _ => return Err(failure("conversation_fork_unsupported")),
+    };
+    Ok(arguments.into_iter().map(str::to_owned).collect())
 }
 
 fn effort_mode(
@@ -1229,6 +1271,53 @@ mod tests {
                 .map(str::to_string)
                 .into(),
             }
+        );
+    }
+
+    #[test]
+    fn a_fork_names_its_source_and_its_own_conversation_where_the_provider_takes_one() {
+        const SOURCE: &str = "019f0000-0000-7000-8000-000000000001";
+        const NEW: &str = "019f0000-0000-7000-8000-000000000002";
+        let fork = |id: &str, source, conversation| {
+            native_provider_launch_plan(
+                &provider(id),
+                &ProviderPermissionModeV1::Default,
+                None,
+                None,
+                NativeProviderConversationReference::Fork {
+                    source,
+                    conversation,
+                },
+            )
+            .map(|plan| plan.unwrap().arguments)
+        };
+        let ends_with = |id, conversation, expected: &[&str]| {
+            let arguments = fork(id, SOURCE, conversation).unwrap();
+            assert!(
+                arguments.ends_with(&expected.iter().map(ToString::to_string).collect::<Vec<_>>()),
+                "{id}: {arguments:?}"
+            );
+        };
+        ends_with("claude", None, &["--resume", SOURCE, "--fork-session"]);
+        ends_with("codex", None, &["-C", ".", "fork", SOURCE]);
+        ends_with(
+            "grok",
+            Some(NEW),
+            &["--resume", SOURCE, "--fork-session", "--session-id", NEW],
+        );
+        ends_with("pi", Some(NEW), &["--fork", SOURCE, "--session-id", NEW]);
+
+        // Never a launch that would drop the history or share the source's ID.
+        for (id, conversation) in [("grok", None), ("claude", Some(NEW)), ("kimi", None)] {
+            assert_eq!(
+                fork(id, SOURCE, conversation).unwrap_err().as_str(),
+                "conversation_fork_unsupported",
+                "{id}"
+            );
+        }
+        assert_eq!(
+            fork("claude", "--continue", None).unwrap_err().as_str(),
+            "conversation_resume_identity_invalid"
         );
     }
 

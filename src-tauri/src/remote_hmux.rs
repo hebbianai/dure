@@ -463,6 +463,10 @@ pub(crate) struct RemoteHmuxManagedCreateCommand {
     workspace_id: String,
     provider_id: String,
     conversation_id: Option<String>,
+    /// The conversation a fork starts from. Its own, when the provider takes
+    /// one, is `conversation_id`.
+    #[serde(default)]
+    fork_source_conversation_id: Option<String>,
     permission_mode: PermissionMode,
     bridge_nonce: String,
     cwd: String,
@@ -1324,7 +1328,24 @@ fn prepare_remote_managed_create(
 ) -> Result<PreparedRemoteManagedCreate, String> {
     let account_ssh = request.target.checkout_options()?;
     let catalog_target = request.target.clone();
-    let (launch_plan, initial_prompt_accepted) = if let Some(options) = &request.launch_options {
+    let (launch_plan, initial_prompt_accepted) = if let Some(source) =
+        &request.fork_source_conversation_id
+    {
+        let plan = crate::managed_provider_launch::fork_plan(
+            &request.provider_id,
+            request.permission_mode,
+            source,
+            request.conversation_id.as_deref(),
+        )
+        .ok_or_else(|| {
+            format!(
+                "remote_hmux_fork_unsupported: {} cannot fork this conversation",
+                request.provider_id
+            )
+        })?;
+        // A first prompt is typed once the fork is ready.
+        (plan, false)
+    } else if let Some(options) = &request.launch_options {
         use dure_provider_adapter::NativeProviderConversationReference;
         let conversation = request
             .conversation_id
@@ -2441,6 +2462,31 @@ mod tests {
             serde_json::from_value::<RemoteHmuxManagedCreateCommand>(value).is_err(),
             "a malformed feature name is refused at the boundary"
         );
+    }
+
+    #[test]
+    fn an_ssh_fork_starts_from_its_source_conversation() {
+        let mut value = managed_create_json();
+        value["providerId"] = serde_json::json!("claude");
+        value["forkSourceConversationId"] = serde_json::json!("source-1");
+        let prepare = |value: serde_json::Value| {
+            prepare_remote_managed_create(serde_json::from_value(value).unwrap())
+        };
+        let prepared = prepare(value.clone()).unwrap();
+        assert_eq!(prepared.launch_plan.executable, "claude");
+        assert_eq!(
+            prepared.launch_plan.arguments,
+            ["--resume", "source-1", "--fork-session"]
+        );
+        // The provider makes the fork's own ID: the Host is told none.
+        let create = remote_managed_create_request(&prepared.request, vec!["claude".into()]);
+        assert!(create.unwrap().conversation_identity().is_none());
+
+        let mut prompted = value.clone();
+        prompted["initialPrompt"] = serde_json::json!("Go on");
+        assert!(!prepare(prompted).unwrap().expected.initial_prompt_accepted);
+        value["providerId"] = serde_json::json!("kimi");
+        assert!(prepare(value).is_err());
     }
 
     #[test]
