@@ -6,6 +6,11 @@
 //! The journal keeps the first row as well. The desktop chat reads the same
 //! rule (`showInputOnce` in `src/lib/agents/chat/showInputOnce.ts`), held with
 //! this one to `testdata/input-shown-once-v1.json`.
+//!
+//! Where Dure could not tell whether the agent had begun on a cut turn's
+//! message, the copy is Dure's notice of the cut with the message inside it
+//! ([`crate::cut_notice_with_message`]). It is a copy like any other here;
+//! its row says to a person what [`crate::without_cut_notice`] reads.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -37,7 +42,9 @@ pub struct InputShownOnce {
 impl InputShownOnce {
     /// Whether `row` shows what a later row or the queue shows: a notice whose
     /// steer was refused, and the start and the message of a turn of
-    /// [`Self::queued_again`].
+    /// [`Self::queued_again`]. So does the row by which a provider that
+    /// came back says again that the turn ended, as stopped: nobody stopped
+    /// it, and its failure row already says what became of it.
     #[must_use]
     pub fn leaves_out(&self, row: &AgentTimelineRowV1) -> bool {
         let Some(id) = row.item.client_message_id.as_ref() else {
@@ -54,7 +61,9 @@ impl InputShownOnce {
                     )
             }
             AgentTimelineItemBodyV1::Lifecycle {
-                state: AgentTimelineLifecycleStateV1::TurnStarted,
+                state:
+                    AgentTimelineLifecycleStateV1::TurnStarted
+                    | AgentTimelineLifecycleStateV1::TurnCanceled,
                 ..
             }
             | AgentTimelineItemBodyV1::Message {
@@ -153,6 +162,10 @@ mod tests {
         queued: Vec<AgentClientMessageIdV1>,
         left_out: Vec<AgentTimelineItemIdV1>,
         queued_again: BTreeSet<AgentTimelineItemIdV1>,
+        /// What a person's message says to them where that is not all its
+        /// row holds ([`crate::without_cut_notice`]).
+        #[serde(default)]
+        as_written: BTreeMap<AgentTimelineItemIdV1, String>,
     }
 
     #[test]
@@ -172,6 +185,21 @@ mod tests {
                 .collect();
             assert_eq!(left_out, case.left_out, "{}", case.case);
             assert_eq!(once.queued_again, case.queued_again, "{}", case.case);
+            for row in &case.rows {
+                let AgentTimelineItemBodyV1::Message {
+                    role: AgentTimelineMessageRoleV1::User,
+                    markdown,
+                } = &row.item.body
+                else {
+                    continue;
+                };
+                assert_eq!(
+                    crate::without_cut_notice(markdown),
+                    case.as_written.get(&row.item.item_id).unwrap_or(markdown),
+                    "{}",
+                    case.case
+                );
+            }
         }
     }
 }

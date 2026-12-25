@@ -163,7 +163,7 @@ async fn a_file_this_build_does_not_know_is_left_as_it_is() {
             newer,
             Err(StoreError::TooNew {
                 found: 99,
-                known: 17
+                known: 18
             })
         ),
         "{newer:?}"
@@ -996,4 +996,55 @@ async fn only_the_local_record_keeps_an_offer_and_its_single_release() {
             assert_eq!(count, 0);
         })
         .await;
+}
+
+#[tokio::test]
+async fn the_private_deadline_survives_reopening_and_goes_with_its_message() {
+    use crate::SecretEnd;
+    let directory = tempfile::tempdir().unwrap();
+    let (store, conversation) = harbor_saying(&directory, &["card", "later"]).await;
+    let key = conversation.clone();
+    let id = look(&store, move |facts| facts.message(&key, 1).unwrap().id)
+        .await
+        .unwrap();
+    let message = id.clone();
+    store.with(move |org| {
+        let ask = r#"{"response":{"kind":"secret","label":"deploy","name":"KEY","command":"publish","folder":"/work"},"state":"answered","settledAtMs":1,"settledBy":2}"#;
+        org.connection.execute("UPDATE message SET ask = ?1 WHERE seq = 1", [ask]).unwrap();
+        crate::home::write(&org.connection, &dure_team::home::HomeChange::SecretDeadline {
+            message, deadline_ms: NOW+1,
+        }).unwrap();
+    }).await;
+    assert_eq!(
+        store.waiting_secrets().await.unwrap(),
+        [Some((id.clone(), NOW + 1))]
+    );
+    assert!(
+        store
+            .end_wait(id.clone(), SecretEnd::Stopped, NOW)
+            .await
+            .unwrap()
+    );
+    store.close().await.unwrap();
+    let store = open(&directory, HARBOR).await.unwrap();
+    assert!(store.waiting_secrets().await.unwrap().is_empty());
+    assert!(
+        !store
+            .end_wait(id.clone(), SecretEnd::TimeUp, NOW + 1)
+            .await
+            .unwrap()
+    );
+    assert!(store.use_secret(id, NOW).await.is_err());
+    let (wait, _) = store
+        .secret_wait(conversation.clone(), 1)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(wait.end, Some(SecretEnd::Stopped));
+    assert_eq!(wait.ended_at_ms, Some(NOW));
+    run(&store, mina(), delete(&conversation, 1))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(store.secret_wait(conversation, 1).await.unwrap().is_none());
 }

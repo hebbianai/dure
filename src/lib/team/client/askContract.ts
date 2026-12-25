@@ -13,7 +13,7 @@ import type {
 } from "@/lib/team/teamModel";
 
 const ASK_STATES: ReadonlySet<string> = new Set(["open", "answered", "withdrawn", "passed"]);
-const HELD_STATES: ReadonlySet<string> = new Set(["held", "used", "taken_back", "time_up"]);
+const HELD_STATES: ReadonlySet<string> = new Set(["held", "used", "taken_back", "time_up", "stopped"]);
 /** The most fields one question asks (`dure_team::ask`). */
 const MOST_FIELDS = 4;
 
@@ -114,6 +114,7 @@ function readHeldSecret(value: unknown): TeamHeldSecret | undefined {
 		seq: doc.seq,
 		givenAtMs: doc.givenAtMs,
 		untilMs: doc.untilMs,
+		...(doc.timed === true ? { timed: true as const } : {}),
 		...(doc.state === "held" && text(doc.phoneName) && doc.phoneName.trim() ? { phoneName: doc.phoneName } : {}),
 		state: text(doc.state) && HELD_STATES.has(doc.state) ? (doc.state as TeamHeldSecret["state"]) : "unknown",
 		...(moment(doc.endedAtMs) ? { endedAtMs: doc.endedAtMs } : {}),

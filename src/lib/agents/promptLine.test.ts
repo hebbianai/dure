@@ -3,6 +3,7 @@ import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
 import { formatDureSendHeader } from "@/lib/agents/dureSendHeader";
 import { lastPrompt, promptLine } from "@/lib/agents/promptLine";
 import { t } from "@/lib/i18n";
+import { cutNoticeWith } from "@/test/cutNoticeFixture";
 import workMessages from "../../../crates/dure-app/testdata/work-message-v1.json";
 
 describe("promptLine", () => {
@@ -21,6 +22,16 @@ describe("promptLine", () => {
 				"## Review the plan",
 			);
 		}
+	});
+
+	it("shows a message Dure gave its agent again by the message's own words", () => {
+		const header = formatDureSendHeader({ agentName: "lead" });
+		expect(promptLine(cutNoticeWith("Check the changelog links."))).toBe(
+			"Check the changelog links.",
+		);
+		expect(promptLine(cutNoticeWith(`${header} Check the changelog links.`))).toBe(
+			"Check the changelog links.",
+		);
 	});
 
 	it("shows a message sent in Work by the person's words", () => {

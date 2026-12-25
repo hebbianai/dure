@@ -39,7 +39,106 @@ pub(crate) enum Offered<T> {
     Refused(SecretRefusal),
 }
 
+pub(crate) enum SecretState {
+    Held,
+    Ended(dure_team_sqlite::SecretEnd, i64),
+    Unknown,
+}
+
+impl super::PersonalWorkspace {
+    /// Recovery is per card. A failed read or write leaves that record
+    /// pending for the next opening without blocking the workspace.
+    pub(super) async fn finish_waits(&self, opened: &Opened) {
+        use crate::backend_log::{self, event};
+        use dure_team_sqlite::SecretEnd;
+        let store = &opened.store;
+        let mut remaining = Vec::new();
+        let mut failed = 0;
+        let Ok(waits) = store.waiting_secrets().await else {
+            backend_log::record(event::secret_wait_recovery_failed(event::Count(1)));
+            return;
+        };
+        for wait in waits {
+            let Some((message, deadline)) = wait else {
+                failed += 1;
+                continue;
+            };
+            let now = (self.clock)();
+            let (how, at) = match (self.waiting)(&message, opened) {
+                SecretState::Held => continue,
+                SecretState::Ended(reason, at) => (reason, at),
+                SecretState::Unknown if deadline <= now => (SecretEnd::TimeUp, deadline),
+                SecretState::Unknown => (SecretEnd::Stopped, now),
+            };
+            match store.end_wait(message, how, at).await {
+                Err(_) => failed += 1,
+                Ok(true) if how == SecretEnd::Stopped => {
+                    remaining.push(std::time::Duration::from_millis(
+                        deadline.saturating_sub(now).unsigned_abs(),
+                    ));
+                }
+                Ok(_) => {}
+            }
+        }
+        if failed > 0 {
+            backend_log::record(event::secret_wait_recovery_failed(event::Count::of(failed)));
+        }
+        if !remaining.is_empty() {
+            backend_log::record(event::secret_wait_interrupted(
+                event::Count::of(remaining.len()),
+                event::WaitTimes(remaining),
+            ));
+        }
+    }
+}
+
 impl Opened {
+    pub(crate) async fn end_wait(
+        &self,
+        message: ResourceId,
+        how: dure_team_sqlite::SecretEnd,
+        at_ms: i64,
+    ) -> Result<(), PersonalError> {
+        self.store
+            .end_wait(message, how, at_ms)
+            .await
+            .map(drop)
+            .map_err(PersonalError::Store)
+    }
+
+    pub(crate) async fn secret_wait(
+        &self,
+        conversation: ResourceId,
+        seq: u64,
+    ) -> Result<Option<(dure_team_sqlite::SecretWait, i64)>, PersonalError> {
+        self.store
+            .secret_wait(conversation, seq)
+            .await
+            .map_err(PersonalError::Store)
+    }
+
+    pub(crate) async fn secret_notices(
+        &self,
+        since: i64,
+        limit: usize,
+    ) -> Result<Vec<dure_team_sqlite::SecretNotice>, PersonalError> {
+        self.store
+            .secret_notices(since, limit)
+            .await
+            .map_err(PersonalError::Store)
+    }
+
+    pub(crate) async fn told_secret_end(
+        &self,
+        conversation: ResourceId,
+        seq: u64,
+    ) -> Result<(), PersonalError> {
+        self.store
+            .told_secret_end(conversation, seq)
+            .await
+            .map_err(PersonalError::Store)
+    }
+
     pub(crate) async fn use_secret(
         &self,
         message: ResourceId,
@@ -249,6 +348,7 @@ impl Opened {
         seq: u64,
         agent: AgentRef,
         client_id: ClientId,
+        wait: Option<(ResourceId, i64)>,
     ) -> Result<Decided<u64>, PersonalError> {
         let given = Answers {
             seq,
@@ -293,7 +393,12 @@ impl Opened {
                     }
                     serve_held_command(host, ids, caller, &post)
                 },
-                Vec::new(),
+                wait.map(|(message, deadline_ms)| HomeChange::SecretDeadline {
+                    message,
+                    deadline_ms,
+                })
+                .into_iter()
+                .collect(),
             )
             .await?;
         Ok(match ran {

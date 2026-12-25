@@ -52,6 +52,31 @@ async fn a_queued_work_message_is_previewed_by_the_persons_words() {
     assert_eq!(canceled.intent.input, input.input);
 }
 
+/// Dure's words around a message it gives an agent again are the agent's
+/// (#3633): the queue shows the message, however long. The agent is still
+/// given all of it.
+#[tokio::test]
+async fn a_queued_notice_that_gives_a_message_again_is_previewed_by_the_message() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("queue-cut-notice.sqlite")).await;
+    let long = "long ".repeat(2000);
+    for (index, message) in ["Run the tests on Windows too.", &long]
+        .into_iter()
+        .enumerate()
+    {
+        let mut input = queued_input(index);
+        input.input = dure_app::cut_notice_with_message(message);
+        store.enqueue_agent_turn(&input, None).await.unwrap();
+        let shown: String = message.chars().take(512).collect();
+        assert_eq!(tail(&store).await.queued_inputs.inputs[0].preview, shown);
+        let canceled = store
+            .cancel_queued_agent_turn(&cancel(&input), 130)
+            .await
+            .unwrap();
+        assert_eq!(canceled.intent.input, input.input);
+    }
+}
+
 #[tokio::test]
 async fn many_valid_queued_inputs_do_not_overflow_a_conversation_response() {
     let root = TempDir::new().unwrap();
