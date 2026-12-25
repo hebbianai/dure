@@ -72,9 +72,12 @@ in the smoke. The wait for a Mac and build time vary.
 3. On that branch only, adapt the [manual workflow](https://github.com/hebbianai/dure/blob/200e23edf15e72ce592abd911b596af59a784f15/.github/workflows/public-repository.yml)
    at the same path. Keep the hosted Mac turn, read-only permissions, pinned
    toolchain setup, runtime staging under storage admission and
-   `node scripts/stage-mobile-runtime.mjs`. The example allows 30 minutes
-   for a cold app build. Match the smoke path check, result script and
-   artifact name to your smoke. Commit and push that branch without a PR.
+   `node scripts/stage-mobile-runtime.mjs`. For a cold app build, carry over
+   the harness change to `wait_for_app_ready` in `lib/tauri-app-runner.sh`
+   on that branch. It raises the limit from 6,000 to 18,000 waits of 0.1 s
+   (about 30 minutes). The job timeout is separate. Match the smoke path
+   check, result script and artifact name to your smoke. Commit and push
+   that branch without a PR.
 4. With dispatch access, run the following from the pushed checkout. These
    names match the example. The workflow checks out the full `commit` input.
 
