@@ -1,6 +1,6 @@
 import { classifyMessageArgs, flagTakenAsMessage, isHelpFlag, misplacedMessageOption } from "./message-arguments.mjs";
 import {
-  INVALID_STRUCTURED_PROJECTION, agentDisplayName, listedChatConversation, matchingAgents, qualifiedAgentName,
+  INVALID_STRUCTURED_PROJECTION, agentDisplayName, listedChatConversation, qualifiedAgentName,
 } from "./client-registry.mjs";
 import { formatDureSendHeader } from "./contracts/dure-send-header.mjs";
 import { parseSlashCommandDraft } from "./contracts/slash-command.mjs";
@@ -12,7 +12,7 @@ import { isSessionUnavailable, sessionUnavailableFailure } from "./send-target-s
 import { callerSession } from "./contracts/caller-session.mjs";
 import { callerAgent } from "./caller-agent.mjs";
 import { successorNote } from "./agent-current-session.mjs";
-import { checkedChoice, listedAgentsAmbiguity } from "./run-agent-selection.mjs";
+import { chooseLiveAgent } from "./live-agent-choice.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { refusedForNow } from "./backend-admission.mjs";
 import { appBackendContext, backendProfileQueryContext } from "./backend-query-context.mjs";
@@ -538,21 +538,15 @@ async function followingSuccessor(agent, { first, successor }, { registry, opts,
   }
 }
 
-/** The registered Agent a send names, or the name itself as an exact Session
- * ID. A name Agents in several projects share means the sending Agent's own;
- * one that still matches several selects none, and the refusal says which of
- * them runs now (listedAgentsAmbiguity). */
+/** The registered Agent a send names (chooseLiveAgent), or the name itself
+ * as one its backend may know, or an exact Session ID. A name Agents in
+ * several projects share means the sending Agent's own; one several running
+ * Agents still share selects none. */
 async function sendTargetAgent(registry, query, { environment, targetBackend, requestBackend }) {
-  const matches = matchingAgents(registry, query, { callerSessionId: environment.HMUX_SESSION_ID });
-  if (matches.length === 0) return query;
-  if (matches.length === 1) {
-    const { agent, error } = await checkedChoice({ selector: query, agent: matches[0], resolveBackend: targetBackend,
-      requestBackend, retry: (agentId) => ["send", agentId] });
-    if (error) throw ambiguousSendTarget(error);
-    return agent ?? query;
-  }
-  throw ambiguousSendTarget(await listedAgentsAmbiguity({ selector: query, registry, agents: matches,
-    retry: (agentId) => ["send", agentId], backendOf: targetBackend, requestBackend }));
+  const { agent, error } = await chooseLiveAgent({ selector: query, registry,
+    callerSessionId: environment.HMUX_SESSION_ID, retry: (agentId) => ["send", agentId], backendOf: targetBackend, requestBackend });
+  if (error) throw ambiguousSendTarget(error);
+  return agent ?? query;
 }
 
 /** The value `read()` returns; what it throws is the caller's input at fault. */
