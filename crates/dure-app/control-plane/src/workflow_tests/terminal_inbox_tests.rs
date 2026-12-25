@@ -3,9 +3,11 @@
 
 use super::child_result_delivery_tests::{report_child, spawn_linked_child};
 use super::runtime_transition_deferred_tests::hibernated_native;
+use super::runtime_transition_hmux_tests::native_account_recovery_tests::record_full_window_for;
 use super::*;
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
 use crate::child_result_delivery::ChildParent;
+use dure_app::{AgentRecoveryStore, ProviderRecoveryStore};
 
 /// What the fixture Host reports of the agent's Session, with the provider's
 /// conversation, which the Host knows once the provider reported it.
@@ -44,10 +46,29 @@ pub(super) async fn check_in(state: &ServiceState, agent: &AgentIdV1) {
         "expression": "* * * * *", "timezone": "UTC",
         "agentPrompt": { "agentId": agent, "prompt": "How is it going?" },
     });
-    let knows = schedule_runtime::ScheduleForm::of(&["schedule.agent_target_v1".to_owned()]);
-    schedule_runtime::invoke(state, knows, "schedule.put", &body)
+    schedule_runtime::invoke(state, knows(), "schedule.put", &body)
         .await
         .unwrap();
+}
+
+/// A client that reads a schedule with a prompt for an agent.
+fn knows() -> schedule_runtime::ScheduleForm {
+    schedule_runtime::ScheduleForm::of(&["schedule.agent_target_v1".to_owned()])
+}
+
+/// Why the one occurrence's prompt waits, as such a client reads it.
+async fn waits_on(state: &ServiceState) -> Value {
+    let all = json!({ "schemaVersion": 1, "maxItems": 10, "includeRuntime": true });
+    let read = schedule_runtime::invoke(state, knows(), "schedule.occurrences", &all)
+        .await
+        .unwrap();
+    assert_eq!(read["occurrences"].as_array().unwrap().len(), 1, "{read}");
+    let mut runtime = read["occurrences"][0]["runtime"].clone();
+    runtime
+        .as_object_mut()
+        .unwrap_or_else(|| panic!("a prompt that waits says how its agent stands: {read}"))
+        .remove("observedAtMs");
+    runtime
 }
 
 /// The one occurrence the schedule has had.
@@ -263,5 +284,183 @@ async fn a_schedules_prompt_leaves_asleep_an_agent_it_could_not_prompt_at_once()
     assert_eq!(
         occurrence(&state).await.launch_state,
         dure_app::ScheduleLaunchStateV1::Pending
+    );
+}
+
+/// An agent asleep in its terminal whose login is at its usage limit sleeps
+/// on (#4000): started now, its turn would only stop at that limit. The
+/// occurrence says when the limit resets, beside the code a client that
+/// predates it reads as asleep, and the first tick after the reset wakes the
+/// agent.
+#[tokio::test]
+async fn a_schedules_prompt_wakes_a_sleeping_agent_only_once_its_logins_limit_resets() {
+    let (_root, mut state, launcher, asleep, _worktree) =
+        hibernated_native("check-in-at-limit", "codex").await;
+    make_fixture_mutation_authority(&mut state);
+    check_in(&state, &asleep.intent.source.agent_id).await;
+    let journal = async || {
+        let journal = state
+            .store
+            .agent_runtime_transition(&asleep.intent.operation_id);
+        journal.await.unwrap().unwrap()
+    };
+    let sleeping = json!({"state": "unavailable", "errorCode": "schedule_runtime_sleeping"});
+    let resets_at_ms = (now_ms().unwrap() / 1000 + 60 * 60) * 1000;
+    record_full_window_for(&state, None, resets_at_ms);
+    schedule_runtime::tick(&state, 120_000).await.unwrap();
+    schedule_runtime::tick(&state, 120_001).await.unwrap();
+    assert_eq!(journal().await, asleep, "it sleeps on at its limit");
+    assert!(launcher.requests().is_empty(), "nothing starts it");
+    assert_eq!(
+        occurrence(&state).await.launch_state,
+        dure_app::ScheduleLaunchStateV1::Pending
+    );
+    let mut at_its_limit = sleeping.clone();
+    at_its_limit["limitResetsAtMs"] = json!(resets_at_ms);
+    assert_eq!(waits_on(&state).await, at_its_limit);
+
+    // The window reset since: the same reading keeps nothing waiting.
+    record_full_window_for(&state, None, (now_ms().unwrap() / 1000 - 60) * 1000);
+    assert_eq!(waits_on(&state).await, sleeping);
+    schedule_runtime::tick(&state, 120_002).await.unwrap();
+    assert_ne!(journal().await, asleep, "the prompt wakes it");
+    assert_eq!(launcher.requests().len(), 1, "the schedule starts it");
+}
+
+/// Where account recovery would move the agent to another login at that
+/// limit, its schedule's prompt wakes it all the same (#4000): recovery takes
+/// it from the limit its turn stops at. Recovery that only continues after a
+/// reset moves nothing, and none moves an agent a person kept on its account:
+/// both sleep on until the reset.
+#[tokio::test]
+async fn a_schedules_prompt_wakes_an_agent_at_its_limit_that_recovery_may_move() {
+    let (_root, mut state, launcher, asleep, _worktree) =
+        hibernated_native("check-in-recovers", "codex").await;
+    make_fixture_mutation_authority(&mut state);
+    let agent = &asleep.intent.source.agent_id;
+    check_in(&state, agent).await;
+    let journal = async || {
+        let journal = state
+            .store
+            .agent_runtime_transition(&asleep.intent.operation_id);
+        journal.await.unwrap().unwrap()
+    };
+    let codex = ProviderIdV1::new("codex").unwrap();
+    let other_account = dure_app::ProviderRecoveryAccountV1 {
+        profile: dure_app::ProviderCredentialProfileV1 {
+            schema_version: 1,
+            provider_id: codex.clone(),
+            reference_id: "account-b".into(),
+            credential_generation: "account-b-generation".into(),
+        },
+        name: "account-b".into(),
+    };
+    // The provider's recovery, on for an hour: it switches accounts, or only
+    // continues after a reset.
+    let recovery = async |expected_revision: u64, switches: bool| {
+        let policy = dure_app::ProviderRecoveryPolicyPutV1 {
+            schema_version: 1,
+            provider_id: codex.clone(),
+            expected_revision,
+            idempotency_key: format!("check-in-recovers-{expected_revision}"),
+            enabled: switches,
+            accounts: Vec::from_iter(switches.then(|| other_account.clone())),
+            continue_after_reset: !switches,
+            groups: Vec::new(),
+        };
+        let since = now_ms().unwrap() - 60 * 60 * 1000;
+        let put = state.store.put_provider_recovery_policy(&policy, since);
+        put.await.unwrap();
+    };
+    let resets_at_ms = (now_ms().unwrap() / 1000 + 60 * 60) * 1000;
+    record_full_window_for(&state, None, resets_at_ms);
+    let limit = json!(resets_at_ms);
+
+    recovery(0, false).await;
+    schedule_runtime::tick(&state, 120_000).await.unwrap();
+    assert_eq!(journal().await, asleep, "no account is switched");
+    assert_eq!(waits_on(&state).await["limitResetsAtMs"], limit);
+
+    recovery(1, true).await;
+    let kept = state
+        .store
+        .put_agent_recovery_pin(agent, true, now_ms().unwrap());
+    kept.await.unwrap();
+    schedule_runtime::tick(&state, 120_001).await.unwrap();
+    assert_eq!(journal().await, asleep, "a person kept it on its account");
+    assert_eq!(waits_on(&state).await["limitResetsAtMs"], limit);
+    assert!(launcher.requests().is_empty(), "nothing starts it");
+
+    let freed = state
+        .store
+        .put_agent_recovery_pin(agent, false, now_ms().unwrap());
+    freed.await.unwrap();
+    assert_eq!(waits_on(&state).await.get("limitResetsAtMs"), None);
+    schedule_runtime::tick(&state, 120_002).await.unwrap();
+    assert_ne!(journal().await, asleep, "recovery may move it: it wakes");
+    assert_eq!(launcher.requests().len(), 1, "the schedule starts it");
+}
+
+/// A start that fails for a reason someone must fix is kept in the agent's
+/// journal, and the occurrence reads there why its prompt waits (#4001). The
+/// schedule asked for that one start: later ticks ask for no other, and
+/// recovery retries none, until the agent is repaired. A start that failed on
+/// the agent's own login reads as a sign-in.
+#[tokio::test]
+async fn a_prompt_for_an_agent_that_could_not_be_started_says_so_and_starts_it_once() {
+    let (_root, mut state, launcher, asleep, _worktree) =
+        hibernated_native("check-in-refused", "codex").await;
+    make_fixture_mutation_authority(&mut state);
+    let agent = &asleep.intent.source.agent_id;
+    check_in(&state, agent).await;
+    *launcher.outcomes.lock().unwrap() = [LaunchOutcome::Reject("fixture_start_failed")].into();
+    let journal = async || {
+        let journal = state
+            .store
+            .agent_runtime_transition(&asleep.intent.operation_id);
+        journal.await.unwrap().unwrap()
+    };
+
+    schedule_runtime::tick(&state, 120_000).await.unwrap();
+    let parked = journal().await;
+    assert_eq!(
+        parked.state,
+        AgentRuntimeTransitionStateV1::RepairRequired,
+        "{parked:?}"
+    );
+    // A second launch would find the fixture's launcher out of answers.
+    for at_ms in 120_001..120_004 {
+        schedule_runtime::tick(&state, at_ms).await.unwrap();
+    }
+    assert_eq!(journal().await, parked, "no tick starts it again");
+    assert_eq!(launcher.requests().len(), 1, "one start for the sleep");
+    let recovers = state.store.agent_runtime_incomplete_recovery_candidates();
+    assert!(
+        !recovers.await.unwrap().contains(agent),
+        "recovery retries no start that waits for repair"
+    );
+    assert_eq!(
+        occurrence(&state).await.launch_state,
+        dure_app::ScheduleLaunchStateV1::Pending
+    );
+    let could_not_start = json!({
+        "state": "unavailable",
+        "errorCode": "schedule_runtime_repair_required",
+    });
+    assert_eq!(waits_on(&state).await, could_not_start);
+
+    let mut on_its_login = parked;
+    on_its_login.target_failure = Some(
+        AgentRuntimeTargetFailureV1::new(
+            AgentRuntimeTargetFailureKindV1::CredentialUnavailable,
+            "provider_credential_profile_unavailable",
+        )
+        .unwrap(),
+    );
+    let mut signed_out = could_not_start;
+    signed_out["signedOut"] = json!(true);
+    assert_eq!(
+        schedule_runtime::observation::waits_for_repair(&on_its_login),
+        signed_out
     );
 }

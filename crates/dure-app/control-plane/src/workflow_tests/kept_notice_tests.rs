@@ -33,7 +33,7 @@ pub(super) async fn hosting() -> (TempDir, Arc<ServiceState>) {
     (root, Arc::new(state))
 }
 
-async fn notify(state: &Arc<ServiceState>, body: Value) -> Value {
+pub(super) async fn notify(state: &Arc<ServiceState>, body: Value) -> Value {
     request_over_test_connection(Arc::clone(state), notices::NOTIFY, "phone_hub.v1", body).await
 }
 
@@ -54,7 +54,7 @@ fn choice() -> Value {
 }
 
 /// `text` as a question from `agent`, on a card with [`choice`].
-fn asking(agent: &str, text: &str) -> Value {
+pub(super) fn asking(agent: &str, text: &str) -> Value {
     let mut asking = from(agent, text);
     asking["ask"] = choice();
     asking

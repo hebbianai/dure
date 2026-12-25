@@ -1094,10 +1094,12 @@ describe("managed agent create contract", () => {
 		expect(mocks.resolveRouteAuthority).not.toHaveBeenCalled();
 	});
 
-	it("passes a Codex credential reference and directory separately from the bare Host command", async () => {
-		const credentialId = "credential-work";
+	it.each([
+		["its own ID", "credential-work"],
+		["its folder's name", "codex-work"],
+	])("passes a Codex credential reference (%s) and directory separately from the bare Host command", async (_, credentialId) => {
 		const account = {
-			id: credentialId,
+			id: "credential-work",
 			provider: "codex" as const,
 			name: "Work",
 			dir: "/Users/test/.hebbian/accounts/codex-work",

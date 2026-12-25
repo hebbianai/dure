@@ -1,3 +1,4 @@
+import { loginAccount } from "@/lib/agents/agentLaunchCredential";
 import { effectiveAgentSkipPermissions } from "@/lib/agents/agentPermissionMode";
 import {
 	assertNeverManagedCreateAdvanceResolution,
@@ -44,10 +45,8 @@ function exactResumeLaunchSelection(
 		? pending.targetCredentialId
 		: (binding.credentialId ?? agent.credentialId);
 	if (!credentialId) return {};
-	const account = accounts.find(
-		(candidate) =>
-			candidate.id === credentialId && candidate.provider === agent.provider,
-	);
+	// Only a session of this computer resumes here, so its logins are its own.
+	const account = loginAccount(agent.provider, credentialId, accounts, false);
 	// A stale non-secret reference is replaceable bookkeeping, not launch
 	// authority. Provider default is the only safe fallback: never trust a
 	// persisted path after its account registry entry disappeared.
