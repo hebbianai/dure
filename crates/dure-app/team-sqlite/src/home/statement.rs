@@ -17,7 +17,8 @@ statements! {
     DEADLINE =
         "UPDATE message SET secret_wait = json_object('deadlineMs', ?2)
          WHERE id = ?1 AND deleted_at_ms IS NULL AND secret_wait IS NULL AND secret_used_at_ms IS NULL
-         AND json_extract(ask, '$.response.kind') = 'secret' AND json_extract(ask, '$.state') = 'answered'";
+         AND (secret_offer IS NOT NULL OR
+              (json_extract(ask, '$.response.kind') = 'secret' AND json_extract(ask, '$.state') = 'answered'))";
     OFFER =
         "UPDATE message SET secret_offer = CASE WHEN ?3 IS NULL
              THEN json_object('label', ?2, 'source', 'computer')

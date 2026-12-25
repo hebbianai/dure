@@ -280,16 +280,25 @@ pub(super) async fn read(state: &ServiceState, card: Read) -> Result<Value, Back
         .await
         .map_err(personal_error)?
         .ok_or_else(|| refused("not_a_card"))?;
-    let status = match record.used_at_ms {
-        Some(at) => Some(card_status(
-            card.seq,
-            message.created_at_ms,
-            Some((Ended::Used, at)),
-        )),
-        None => status,
+    let mut offer = json!({"label": record.label, "source": record.source});
+    let status = if let Some(wait) = record.wait {
+        if !card.until {
+            return Ok(json!({"schemaVersion":1,"cards":[]}));
+        }
+        offer["uses"] = json!(record.uses);
+        offer["earlier"] = json!(record.earlier);
+        timed_status(card.seq, message.created_at_ms, wait, status)
+    } else {
+        offer["command"] = json!(record.command);
+        match record.used_at_ms {
+            Some(at) => Some(card_status(
+                card.seq,
+                message.created_at_ms,
+                Some((Ended::Used, at)),
+            )),
+            None => status,
+        }
     };
-    let mut offer =
-        json!({"label": record.label, "source": record.source, "command": record.command});
     if let Some(name) = record.phone_name {
         offer["phoneName"] = json!(name);
     }

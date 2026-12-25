@@ -1003,6 +1003,21 @@ pub(crate) async fn dispatch(
     }
 }
 
+fn timed_status(
+    seq: u64,
+    given: i64,
+    wait: dure_team_sqlite::SecretWait,
+    held: Option<Value>,
+) -> Option<Value> {
+    let mut card = match wait.end.zip(wait.ended_at_ms) {
+        Some(end) => card_status(seq, given, Some(end)),
+        None => held?,
+    };
+    card["untilMs"] = json!(wait.deadline_ms);
+    card["timed"] = json!(true);
+    Some(card)
+}
+
 /// Read the holder first. If a release committed between the two
 /// snapshots, the durable time supersedes the earlier held state.
 async fn card_states(
@@ -1029,14 +1044,9 @@ async fn card_states(
             .await
             .map_err(personal_error)?
     {
-        if let Some(end) = wait.end.zip(wait.ended_at_ms) {
-            cards = vec![card_status(seq, given, Some(end))];
-        }
-        for card in &mut cards {
-            card["untilMs"] = json!(wait.deadline_ms);
-            card["timed"] = json!(true);
-        }
-        return Ok(cards);
+        return Ok(timed_status(seq, given, wait, cards.pop())
+            .into_iter()
+            .collect());
     }
     let used = opened
         .used_secrets(conversation, seq, MOST_KEPT)
