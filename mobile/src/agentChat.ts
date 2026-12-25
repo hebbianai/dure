@@ -362,6 +362,13 @@ export function agentChatResponding(timeline: AgentChatTimeline): boolean {
   return !!timeline.turn && timeline.turn.held !== true;
 }
 
+/** The phone gets exits but not session_ready. Only an exit at the latest
+ * timeline position is known not to have been superseded. */
+export function agentChatProviderExited(timeline: AgentChatTimeline): boolean {
+  const last = timeline.items[timeline.items.length - 1];
+  return !timeline.turn && last?.kind === "status" && last.state === "session_exited" && last.sequence === timeline.latest;
+}
+
 /** The agent is busy or waiting for the person: ask more often. */
 export function agentChatActive(timeline: AgentChatTimeline | undefined): boolean {
   return !!timeline && (!!timeline.turn || timeline.pending.length > 0 || timeline.queued.length > 0);

@@ -160,6 +160,7 @@ export function AgentCredentialSwitcher({
 	const named = (account: AccountChoice) => ({
 		id: account.id,
 		name: accountChoiceName(account).name,
+		dir: account.dir,
 	});
 	// The account the agent still runs on ends a switch under way at its
 	// first stage, on a backend that keeps it (#3836). Only an account the

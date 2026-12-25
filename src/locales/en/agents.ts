@@ -500,6 +500,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.chat.toolState.completed": "completed",
 	"agents.chat.toolState.failed": "failed",
 	"agents.chat.toolState.running": "running",
+	"agents.chat.messageQueuedAgain": "Its provider ended before reading the message below, so Dure queued it again.",
 	"agents.account.add": "Add account…",
 	"agents.account.cancelScheduledSwitch": "Cancel scheduled switch",
 	"agents.account.copyLocalToHost": "Copy local account to this host",

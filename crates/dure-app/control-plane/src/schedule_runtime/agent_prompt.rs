@@ -1,15 +1,19 @@
 //! A schedule's prompt for an agent that exists (#3508). Each occurrence
 //! hands the prompt to the agent's inbox ([`crate::agent_inbox`]), which owns
 //! how a Message reaches a conversation or a terminal: a hibernated
-//! conversation wakes for it, and nothing answers an open question. The
-//! prompt takes a turn of its own ([`Hearing::NextTurn`]) and is never sent
-//! on top of a running one. While the agent works, waits on its person or is
-//! stopped at its account, a usage limit or a sign-in, the occurrence keeps
-//! the prompt and stays pending, and a later one of its schedule is merged
-//! into it ([`MERGED`]) rather than left to wait beside it. It waits only
-//! while its schedule asks for it ([`OUTDATED`]). An agent that was ended or
-//! removed takes no prompt again, and a schedule never starts one (#3249):
-//! the schedule is turned off, and the occurrence says why.
+//! conversation wakes for it, and nothing answers an open question. An agent
+//! that hibernated in a terminal has no inbox until it runs, so the prompt
+//! wakes it first, unless its login is at a usage limit that no account
+//! recovery moves it from: then it sleeps on until the limit resets (#4000).
+//! The prompt takes a turn of its own
+//! ([`Hearing::NextTurn`]) and is never sent on top of a running one. While
+//! the agent works, waits on its person or is stopped at its account, a
+//! usage limit or a sign-in, the occurrence keeps the prompt and stays
+//! pending, and a later one of its schedule is merged into it ([`MERGED`])
+//! rather than left to wait beside it. It waits only while its schedule asks
+//! for it ([`OUTDATED`]). An agent that was ended or removed takes no prompt
+//! again, and a schedule never starts one (#3249): the schedule is turned
+//! off, and the occurrence says why.
 use dure_app::{
     ScheduleAgentPromptV1, ScheduleOccurrenceRecordV2, ScheduleRecordV1, ScheduleTargetV1,
     ScheduleTriggerV1,
@@ -18,7 +22,8 @@ use sha2::{Digest, Sha256};
 
 use super::target::{AGENT_ENDED, AGENT_NOT_FOUND, takes_prompts};
 use super::{Execution, asks_the_same, turn_off};
-use crate::agent_inbox::{self, AgentInbox, Handed, Hearing, InboxMessage, InboxMessageIds};
+use crate::agent_inbox::{self, AgentInbox, Away, Handed, Hearing, InboxMessage, InboxMessageIds};
+use crate::agent_runtime_transition_apply::deferred::wake_for_scheduled_prompt;
 use crate::child_result_delivery::ChildParent;
 use crate::{ServiceState, now_ms};
 
@@ -122,10 +127,21 @@ async fn hand(
         agent_id: prompt.agent_id.clone(),
         session: None,
     };
-    // Changing runtime, or its Host is silent: the next tick asks again, and
-    // says so if it ended meanwhile.
-    let Ok(Some(inbox)) = AgentInbox::of(state, &recipient).await else {
-        return Prompt::Waits;
+    let inbox = match AgentInbox::of(state, &recipient).await {
+        Ok(Some(inbox)) => inbox,
+        // No runtime of its own takes a Message now. Asleep in its terminal,
+        // it is woken for this prompt; one that sleeps on is asked again.
+        // A start that fails for a reason someone must fix is kept in the
+        // agent's journal, where the occurrence reads why it waits
+        // ([`super::observation`]); any other is runtime recovery's to
+        // finish. So the answer is not kept here as well.
+        Err(away) if Away::of(&away) == Some(Away::Unavailable) => {
+            let _ = wake_for_scheduled_prompt(state, &prompt.agent_id).await;
+            return Prompt::Waits;
+        }
+        // Its Host is silent, or its state can't be read: the next tick asks
+        // again, and says so if it ended meanwhile.
+        _ => return Prompt::Waits,
     };
     let message = InboxMessage {
         ids,

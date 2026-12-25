@@ -589,7 +589,6 @@ export const en: Record<string, string> = {
   "새로 만들기": "New",
   "짝지은 컴퓨터가 없습니다": "No paired computer",
 
-
   "폴더": "Folder",
   "다른 폴더 열기": "Open another folder",
   "새 폴더": "New folder",
@@ -934,6 +933,7 @@ export const en: Record<string, string> = {
   "chat.problem.tooLong": "The prompt is {bytes} bytes; prompts from the phone can be up to {limit}. Paste longer text in the terminal.",
   "agentChat.older": "Show earlier messages",
   "agentChat.queued": "Sends when the current turn ends",
+  "agentChat.queuedUntilRunning": "Sends once this session runs again",
   "agentChat.held": "Queued",
   "agentChat.notice.turn_completed.one": "{names} finished a turn",
   "agentChat.notice.turn_completed.other": "{names} finished a turn",

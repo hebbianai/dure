@@ -214,9 +214,13 @@ describe("dure schedule", () => {
     expect(inspected).not.toContain("Session:");
     expect(formatScheduleCommand({ kind: "dure.schedules.occurrences", occurrences: [{ ...occurrence, scheduleId: "daily",
       trigger: { kind: "manual" }, createdAtMs: 1 }] })).toContain("dure runs show spawn-1");
-    // Any other unavailable observation keeps the generic status.
-    expect(formatScheduleCommand({ kind: "dure.schedules.inspect", occurrence: { ...occurrence,
-      runtime: { ...occurrence.runtime, errorCode: "schedule_runtime_not_stable" } } })).toContain("Runtime status unavailable");
+    // Any other unavailable observation keeps the generic status: a failed
+    // start, on the agent's login or not, is named only for a prompt that waits.
+    for (const other of [{ errorCode: "schedule_runtime_not_stable" }, { errorCode: "schedule_runtime_repair_required" },
+      { errorCode: "schedule_runtime_repair_required", signedOut: true }]) {
+      expect(formatScheduleCommand({ kind: "dure.schedules.inspect", occurrence: { ...occurrence,
+        runtime: { ...occurrence.runtime, ...other } } })).toContain("Runtime status unavailable");
+    }
     expect(formatScheduleCommand({ kind: "dure.schedules.inspect", occurrence: { ...occurrence, run: { completed: true } } }))
       .toContain("Report received");
   });
@@ -780,6 +784,10 @@ describe("a schedule that sends its prompt to an agent that exists", () => {
       prompt("asks", chat("waiting", "input_required")),
       prompt("limited", chat("waiting", "error")),
       prompt("sleeps", { runtime: { state: "unavailable", errorCode: "schedule_runtime_sleeping", observedAtMs: at } }),
+      prompt("limit", { runtime: { state: "unavailable", errorCode: "schedule_runtime_sleeping", limitResetsAtMs: at + 60_000, observedAtMs: at } }),
+      prompt("unread-limit", { runtime: { state: "unavailable", errorCode: "schedule_runtime_sleeping", limitResetsAtMs: "soon", observedAtMs: at } }),
+      prompt("refused", { runtime: { state: "unavailable", errorCode: "schedule_runtime_repair_required", observedAtMs: at } }),
+      prompt("login", { runtime: { state: "unavailable", errorCode: "schedule_runtime_repair_required", signedOut: true, observedAtMs: at } }),
       prompt("exited", { runtime: { state: "observed", lifecycle: "exited", activity: "waiting", attention: "none", observedAtMs: at,
         session: { sessionId: "session-1", workspaceId: "workspace-1", providerId: "codex", runnerPrincipal: "runner-1",
           runnerInstance: "instance-1", channelEpoch: "1", hostInstanceId: "host-1", terminalEpoch: "epoch-1" } } }),
@@ -805,6 +813,10 @@ describe("a schedule that sends its prompt to an agent that exists", () => {
       "Waiting for a turn of agent agent-work-3: it has a question open",
       "Waiting for a turn of agent agent-work-3: it is stopped at an error or a limit",
       "Waiting for a turn of agent agent-work-3: it is asleep",
+      "Waiting for a turn of agent agent-work-3: its login is at its usage limit",
+      "Waiting for a turn of agent agent-work-3: it is asleep",
+      "Waiting for a turn of agent agent-work-3: it couldn't be started; dure runtime get agent-work-3 says why",
+      "Waiting for a turn of agent agent-work-3: it is signed out",
       "Waiting for a turn of agent agent-work-3: its terminal session has ended",
       "Waiting for a turn of agent agent-work-3: its runtime is changing or does not answer",
       "Waiting for a turn of agent agent-work-3",

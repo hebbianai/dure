@@ -593,6 +593,7 @@ export const ko: Record<string, string> = {
   "chat.problem.tooLong": "프롬프트가 {bytes}바이트입니다. 폰에서 보내는 프롬프트는 {limit}바이트까지입니다. 더 긴 내용은 터미널에 붙여넣으세요.",
   "agentChat.older": "이전 메시지 보기",
   "agentChat.queued": "지금 턴이 끝나면 보냅니다",
+  "agentChat.queuedUntilRunning": "이 세션이 다시 실행되면 전송됩니다",
   "agentChat.held": "대기 중",
   "agentChat.notice.turn_completed.one": "{names} 작업 완료",
   "agentChat.notice.turn_completed.other": "{names} 작업 완료",

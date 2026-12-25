@@ -60,6 +60,13 @@ describe("agentUsesBackendLogins (#3901)", () => {
 
 	it("is true only for an agent a remote backend runs", () => {
 		expect(agentUsesBackendLogins(onHost("remote-box"), remote)).toBe(true);
+		// Its project names another Host, so no route to its backend is known.
+		expect(
+			agentUsesBackendLogins(onHost("remote-box"), {
+				...remote,
+				sshHostId: "host-2",
+			}),
+		).toBe(true);
 		// This computer's own agent.
 		expect(
 			agentUsesBackendLogins(

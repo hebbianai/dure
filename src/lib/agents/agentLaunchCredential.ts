@@ -258,28 +258,43 @@ export function credentialAccountName(
 	return accounts.find(({ id }) => id === reference)?.name ?? reference;
 }
 
-/** A login's name as plain text, for a sentence or for a phone, which shows
- * it as sent: never a screen's words for an unnamed login (`loginLabel` has
- * those). It is the provider's account with that ID or, for a login that
- * goes by its folder's name, the one account that uses that folder
- * (`accountOfLoginId`). A login no account lists is still nobody else's: it
- * goes by its registration's name where its ID names a folder ("team" for
- * `claude-team`), else by its ID.
+/** The one of `accounts` a login of the provider is: the account with that ID
+ * or, for a login that goes by its folder's name, the one account that uses
+ * that folder (`accountOfLoginId`). What acts on the login goes on naming it
+ * by `referenceId`: its backend reads the account's own ID as another login.
  *
  * `serverLogins`: the logins are a remote backend's own
  * (`agentUsesBackendLogins`). Its folders are not this computer's, so only
- * the account with that very ID names one, and any other keeps its ID. */
+ * the account with that very ID is one. */
+export function loginAccount<
+	Account extends Pick<AccountProfile, "id" | "provider" | "dir">,
+>(
+	provider: Provider,
+	referenceId: string,
+	accounts: readonly Account[],
+	serverLogins: boolean,
+): Account | undefined {
+	const own = accounts.filter((account) => account.provider === provider);
+	return serverLogins
+		? own.find(({ id }) => id === referenceId)
+		: accountOfLoginId(own, referenceId);
+}
+
+/** A login's name as plain text, for a sentence or for a phone, which shows
+ * it as sent: never a screen's words for an unnamed login (`loginLabel` has
+ * those). It is its account's (`loginAccount`). A login no account lists is
+ * still nobody else's: it goes by its registration's name where its ID names
+ * a folder ("team" for `claude-team`), else, or on a remote backend, by its
+ * ID. */
 export function loginPlainName(
 	provider: Provider,
 	referenceId: string,
 	accounts: NamedAccounts,
 	serverLogins: boolean,
 ): string {
-	const own = accounts.filter((account) => account.provider === provider);
-	if (serverLogins)
-		return own.find(({ id }) => id === referenceId)?.name ?? referenceId;
-	const account = accountOfLoginId(own, referenceId);
+	const account = loginAccount(provider, referenceId, accounts, serverLogins);
 	if (account) return account.name;
+	if (serverLogins) return referenceId;
 	const registered = registeredLoginChoice(provider, referenceId);
 	return registered.unnamed ? referenceId : registered.name;
 }

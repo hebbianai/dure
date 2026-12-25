@@ -20,10 +20,15 @@ import {
 import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
 import { durableAppStorage, type useStore } from "@/store";
 import { managedAgentFixture } from "@/test/agentFixtures";
+import { dismissShownToasts, shownToasts } from "@/test/shownToasts";
 import { subscribeAgentSessionWindowCommands } from "./agentSessionWindowCommand";
 import { executeAgentSessionWindowCommand } from "./agentSessionWindowCommandRuntime";
 import { mountedWindowGeneration } from "./mountedWindowIdentity";
-import { popOutPanels, returnPopoutPanels } from "./popout";
+import {
+	popOutPanels,
+	returnPopoutPanels,
+	returnPopoutWindow,
+} from "./popout";
 
 type State = ReturnType<typeof useStore.getState>;
 const context = vi.hoisted(() => ({
@@ -69,6 +74,8 @@ vi.mock("@/store", async (original) => {
 				getState: () => current().getState(),
 				setState: (...args: Parameters<typeof useStore.setState>) =>
 					current().setState(...args),
+				subscribe: (...args: Parameters<typeof useStore.subscribe>) =>
+					current().subscribe(...args),
 			},
 		),
 	};
@@ -305,11 +312,14 @@ beforeEach(() => {
 		return true;
 	});
 });
+const failuresSaid = () =>
+	shownToasts().filter((toast) => toast.severity === "error");
 afterEach(() => {
 	context.label = "main";
 	for (const stop of cleanups.splice(0).reverse()) stop();
 	movingPanels.clear();
 	vi.useRealTimers();
+	dismissShownToasts();
 });
 function source(
 	id = panelId,
@@ -407,6 +417,7 @@ it("a new window closed before the draft is sent ends the move with nothing left
 			.spaces.some((space) => space.id === context.destinationId),
 	).toBe(false);
 	expect(context.closeWindow.mock.calls).toEqual([[context.destinationId]]);
+	expect(failuresSaid().map((toast) => toast.paneId)).toEqual([panelId]);
 });
 
 it.each(["pane:opaque", "launcher:slot", "agent:old-owner"])(
@@ -806,6 +817,125 @@ it("return popout awaits the destination draft receipt before removing its Space
 	).toBe(false);
 });
 
+it("return says so at the pane, and keeps its Space and pane, when the move back cannot be made", async () => {
+	const api = source();
+	context.source.setState({
+		spaces: [
+			{ id: "source", name: "Popout", kind: "popout", originSpaceId: "origin" },
+			{ id: "origin", name: "Origin" },
+		],
+	});
+	await context.open("origin");
+	const before = context.source.getState().chatDrafts[identity.agentId];
+	// The window that shows the origin is gone before the draft is sent.
+	context.closedBeforeDraft = true;
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	try {
+		expect(await returnPopoutPanels("source")).toBe(false);
+	} finally {
+		log.mockRestore();
+	}
+	expect(context.closed).not.toHaveBeenCalled();
+	expect(
+		context.source.getState().spaces.some((space) => space.id === "source"),
+	).toBe(true);
+	expect(api.getPanel(panelId)).toBeDefined();
+	expect(context.source.getState().chatDrafts[identity.agentId]).toEqual(
+		before,
+	);
+	expect(context.commands).toEqual([]);
+	expect(failuresSaid().map((toast) => toast.paneId)).toEqual([panelId]);
+});
+
+it("\"Return\" keeps its window open, and says so at the pane, when the move back is refused", async () => {
+	const api = source("term:x", { sessionId: "x" }, "terminal");
+	context.source.setState((state) => ({
+		spaces: [
+			{ id: "source", name: "Popout", kind: "popout", originSpaceId: "origin" },
+			{ id: "origin", name: "Origin" },
+		],
+		layouts: { ...state.layouts, origin: "not a layout" },
+	}));
+	await returnPopoutWindow("source");
+	expect(context.closed).not.toHaveBeenCalled();
+	expect(api.getPanel("term:x")).toBeDefined();
+	expect(
+		context.source.getState().spaces.some((space) => space.id === "source"),
+	).toBe(true);
+	expect(failuresSaid().map((toast) => toast.paneId)).toEqual(["term:x"]);
+});
+
+it("\"Return\" closes a window that has no panes to return", async () => {
+	dock("source");
+	context.source.setState({
+		spaces: [
+			{ id: "source", name: "Popout", kind: "popout", originSpaceId: "origin" },
+			{ id: "origin", name: "Origin" },
+		],
+	});
+	await returnPopoutWindow("source");
+	expect(context.closed).toHaveBeenCalledOnce();
+	expect(failuresSaid()).toEqual([]);
+});
+
+it("\"Return\" closes a window whose Space is gone", async () => {
+	await returnPopoutWindow("gone");
+	expect(context.closed).toHaveBeenCalledOnce();
+});
+
+it("\"Return\" closes its window once, with the panes that went back", async () => {
+	source("term:x", { sessionId: "x" }, "terminal");
+	context.source.setState({
+		spaces: [
+			{ id: "source", name: "Popout", kind: "popout", originSpaceId: "origin" },
+			{ id: "origin", name: "Origin" },
+		],
+	});
+	await returnPopoutWindow("source");
+	expect(context.closed).toHaveBeenCalledOnce();
+	expect(
+		context.source.getState().spaces.some((space) => space.id === "source"),
+	).toBe(false);
+});
+
+it("a return asked for again while the panes are on their way joins the first", async () => {
+	source("term:x", { sessionId: "x" }, "terminal");
+	context.source.setState({
+		spaces: [
+			{ id: "source", name: "Popout", kind: "popout", originSpaceId: "origin" },
+			{ id: "origin", name: "Origin" },
+		],
+	});
+	// The "Return" button, then the window's close button.
+	const asked = [returnPopoutWindow("source"), returnPopoutPanels("source")];
+	expect(await asked[1]).toBe(true);
+	await asked[0];
+	expect(context.closed).toHaveBeenCalledOnce();
+	// The next return starts anew, and finds nothing left.
+	expect(await returnPopoutPanels("source")).toBe(false);
+});
+
+it("\"Return\" keeps a window that still has a draft move to settle", async () => {
+	dock("source");
+	context.source.setState({
+		spaces: [
+			{ id: "source", name: "Popout", kind: "popout", originSpaceId: "origin" },
+			{ id: "origin", name: "Origin" },
+		],
+		chatDraftMoves: {
+			[identity.agentId]: {
+				role: "source",
+				transfer: {
+					source: { desktopId: "source", paneId: panelId },
+					destination: { desktopId: "origin" },
+				},
+			} as never,
+		},
+	});
+	await returnPopoutWindow("source");
+	expect(context.closed).not.toHaveBeenCalled();
+});
+
 /** A pane in the new window whose draft is still arriving: the window refused
  * the commit because its read missed the save, and the save showed afterwards. */
 async function arrivingDraft() {
@@ -819,6 +949,8 @@ async function arrivingDraft() {
 	} finally {
 		looks.mockRestore();
 	}
+	// The pane went to the new window: nothing says that it stayed.
+	expect(failuresSaid()).toEqual([]);
 	await new Promise((resolve) => setTimeout(resolve, 0));
 	context.staleReads = 0;
 	context.label = context.destinationLabel;

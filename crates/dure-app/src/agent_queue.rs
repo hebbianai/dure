@@ -151,7 +151,8 @@ pub fn refused_steer_original_id(client_message_id: &str) -> Option<&str> {
 }
 
 /// What a second ID ends in. The store's queries and the desktop chat
-/// (`agentChatProjection.ts`) write it out.
+/// (`showInputOnce.ts`) write it out; the rule that chat shares with the
+/// phone hub is [`crate::input_shown_once`].
 const REFUSED_STEER_QUEUE_SUFFIX: &str = "-queued";
 
 /// The common prefix of all resends of one edited Work message.

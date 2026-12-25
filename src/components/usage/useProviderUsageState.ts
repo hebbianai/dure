@@ -3,6 +3,8 @@
 // need lives here; the components consume these hooks and keep rendering only.
 // Each selector stays its own useStore subscription so rerender semantics
 // match the previous inline wiring exactly.
+import { agentUsesBackendLogins } from "@/lib/agents/agentAccountChoices";
+import { activeAccount, agentAccount } from "@/lib/agents/providers";
 import { currentLang } from "@/lib/i18n";
 import {
 	type ProviderUsageView,
@@ -74,7 +76,7 @@ const AGENT_PANEL_PREFIX = "agent:";
 /** The focused pane's agent when it belongs to this provider, plus the
  *  active-account/accounts subscriptions the getState-based account
  *  resolution in UsageAccountRow depends on for rerenders. */
-export function useUsageAccountPaneAgent(provider: Provider) {
+export function useUsageAccount(provider: Provider) {
 	const paneAgent = useStore((s) => {
 		const key = s.focusCtx?.key;
 		const agent = key?.startsWith(AGENT_PANEL_PREFIX)
@@ -85,5 +87,13 @@ export function useUsageAccountPaneAgent(provider: Provider) {
 	// 활성 계정 변화에도 반응해야 하므로 구독한다 (agentAccount는 getState 기반)
 	useStore((s) => s.activeAccounts[provider]);
 	useStore((s) => s.accounts);
-	return paneAgent;
+	const project = useStore((s) =>
+		s.projects.find(({ id }) => id === paneAgent?.projectId),
+	);
+	return {
+		ofPane: paneAgent !== undefined,
+		account: paneAgent
+			? agentAccount(paneAgent, agentUsesBackendLogins(paneAgent, project))
+			: activeAccount(provider),
+	};
 }

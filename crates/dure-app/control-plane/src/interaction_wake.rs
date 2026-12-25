@@ -378,13 +378,15 @@ pub(crate) async fn recorded_limit_reset(
         .agent_runtime_selection(&owner.binding.agent_id)
         .await
         .ok()??;
-    let now = now_ms().ok()?;
     state
         .credential_profiles
-        .observe_profile_login(&selection.provider_id, &selection.execution_profile, now)
-        .await?
-        .launch_limit(selection.model.as_ref().map(|m| m.as_str()), now)
-        .map(|window| window.resets_at_ms)
+        .observe_launch_limit_reset(
+            &selection.provider_id,
+            &selection.execution_profile,
+            selection.model.as_ref().map(|model| model.as_str()),
+            now_ms().ok()?,
+        )
+        .await
 }
 
 /// A partial list cannot say which agents have nothing waiting.
@@ -555,6 +557,13 @@ const FIRST_TURN_WAKE_REASON: &str = "provider_wake_awaits_first_turn";
 /// past any startup question.
 fn awaits_first_turn(provider_id: &str, provider_reported: bool) -> bool {
     matches!(provider_id, "antigravity" | "cursor") && !provider_reported
+}
+
+/// Whether a wake can reach a `provider_id` process that has only just
+/// started and reported nothing yet: not one that waits for its first turn
+/// ([`awaits_first_turn`]).
+pub(crate) fn reaches_a_fresh_process(provider_id: &str) -> bool {
+    !awaits_first_turn(provider_id, false)
 }
 
 /// The Host held the wake: the provider is stopped at a usage or rate limit
@@ -876,10 +885,12 @@ mod tests {
             // A session-start identity alone does not prove prompt readiness.
             assert!(awaits_first_turn(provider, false));
             assert!(!awaits_first_turn(provider, true));
+            assert!(!reaches_a_fresh_process(provider));
         }
         // Other providers report their prompt themselves.
         assert!(!awaits_first_turn("claude", false));
         assert!(!awaits_first_turn("codex", false));
+        assert!(reaches_a_fresh_process("claude") && reaches_a_fresh_process("codex"));
         assert!(RETRYABLE_WAKE_REASONS.contains(&FIRST_TURN_WAKE_REASON));
     }
 

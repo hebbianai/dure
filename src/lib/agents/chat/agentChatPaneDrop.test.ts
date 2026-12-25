@@ -113,6 +113,8 @@ vi.mock("@/store", async (original) => {
 			getState: () => current().getState(),
 			setState: (...args: Parameters<typeof useStore.setState>) =>
 				current().setState(...args),
+			subscribe: (...args: Parameters<typeof useStore.subscribe>) =>
+				current().subscribe(...args),
 		},
 		durableAppStorage: {
 			...actual.durableAppStorage,

@@ -1,4 +1,4 @@
-import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
+import { agentLoginAccount } from "@/lib/agents/agentAccountChoices";
 import {
 	isRemoteCredentialUnavailable,
 	prepareRemoteAccountLogin,
@@ -60,12 +60,7 @@ async function openRemoteSignInForAgent(
 	const state = useStore.getState();
 	const project = state.projects.find((entry) => entry.id === agent.projectId);
 	const host = state.sshHosts.find((entry) => entry.id === project?.sshHostId);
-	const accountId = agentCredentialReferenceId(agent);
-	const account = accountId
-		? state.accounts.find(
-				(entry) => entry.provider === agent.provider && entry.id === accountId,
-			)
-		: undefined;
+	const account = agentLoginAccount(agent, project, state.accounts);
 	const dockview = getDockview(desktopId);
 	if (!host || !account || !dockview) return;
 	const commandLine = await prepareRemoteAccountLogin(
