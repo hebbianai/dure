@@ -670,6 +670,16 @@ pub(crate) fn save_temp_file(data_b64: String, file_name: String) -> Result<Stri
         .ok_or_else(|| "dropped_files_empty_result: no path was created".to_string())
 }
 
+/// [`save_temp_file`] for a file a conversation carries, for the share sheet
+/// to hand on: the copy is marked as downloaded, as every received file the
+/// app writes is.
+#[tauri::command(async)]
+pub(crate) fn save_received_copy(file: DroppedFilePayload) -> Result<String, String> {
+    let path = save_temp_file(file.data_b64, file.file_name)?;
+    mark_as_downloaded(Path::new(&path));
+    Ok(path)
+}
+
 #[tauri::command(async)]
 pub(crate) fn ssh_upload_files_to_directory(
     opts: super::ssh::SshOptions,
@@ -1166,6 +1176,24 @@ mod tests {
             save(b"replaced a read-only file");
             let mode = fs::metadata(&picked).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o444);
+        }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn a_received_copy_is_marked_as_downloaded_and_a_file_the_person_drops_in_is_not() {
+        let received = save_received_copy(payload("tool.command", b"received")).unwrap();
+        let dropped = save_temp_files(vec![payload("tool.command", b"dropped")]).unwrap();
+
+        for (path, bytes, marked) in [
+            (&received, b"received".as_slice(), true),
+            (&dropped[0], b"dropped", false),
+        ] {
+            let path = Path::new(path);
+            assert_eq!(fs::read(path).unwrap(), bytes);
+            assert_eq!(downloaded_mark(path).is_some(), marked);
+            fs::remove_file(path).unwrap();
+            fs::remove_dir(path.parent().unwrap()).unwrap();
         }
     }
 
