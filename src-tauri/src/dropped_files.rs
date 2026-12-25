@@ -1544,7 +1544,18 @@ mod tests {
         let retention = Duration::from_secs(30 * 24 * 60 * 60);
 
         let set_mtime = |path: &Path, time: SystemTime| {
-            let file = OpenOptions::new().read(true).open(path).unwrap();
+            let mut how = OpenOptions::new();
+            // Windows changes a time only through a handle that may write, and
+            // opens a folder only with backup semantics.
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+                how.write(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+            }
+            #[cfg(not(windows))]
+            how.read(true);
+            let file = how.open(path).unwrap();
             file.set_modified(time).unwrap();
         };
 
