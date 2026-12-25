@@ -286,7 +286,7 @@ async fn park_failed_replacement(
     // The protocol fixture rejects resume. Production must retire that exact
     // failed driver and retain the stopped source in RepairRequired.
     assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(&fixture.state, admitted)
+        agent_runtime_transition_apply::drive_locked(&fixture.state, admitted, None)
             .await
             .unwrap(),
         agent_runtime_transition_apply::TransitionDriveOutcome::RepairRequired,

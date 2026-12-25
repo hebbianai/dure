@@ -287,6 +287,7 @@ async fn restart_locked(
             scheduled_work_holds: false,
             stop_background_work: false,
         },
+        dure_app::AgentStartCauseV1::Update,
     )
     .await
     .map(|_| ())

@@ -714,7 +714,15 @@ stays at the limit until recovery or someone sends it input after the reset.
 including headless Runs after an app restart. Follow `nextCursor` with `--cursor`
 until null, keeping the same backend. `launchState` records the original launch;
 it does not prove that a process is still running. For a Run that did not launch,
-`dure runs show` names the stage and the error (`launch` in `--json`).
+`dure runs show` names the stage and the error (`launch` in `--json`). For one
+that has a runtime, `Last started` says when it was started and by what: a
+request from the app, a phone or the CLI, account recovery, a message that
+waited for it, a schedule, or Dure itself, after an update or because the process
+had stopped (`runtime.projectionContext.lastStart` in `--json`). An agent that
+last started before its backend kept this has no such line, nor does one whose
+start can't be told for sure: a terminal restarted through its host
+(`dure hmux rehost`), a Chat started again with Resume, or a start that was tried
+again or waited for an answer about its folder. A deadline starts nothing.
 
 ```sh
 dure runs show worker --json
