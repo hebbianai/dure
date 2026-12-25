@@ -308,12 +308,20 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
         .screens
         .values()
         .map(String::as_str)
-        .chain(BODY_CAPABILITIES.iter().map(|variant| variant.capability))
+        .chain(
+            BODY_CAPABILITIES
+                .iter()
+                .filter(|variant| {
+                    variant
+                        .operations
+                        .iter()
+                        .any(|name| OPERATIONS.screens.contains_key(*name))
+                })
+                .map(|variant| variant.capability),
+        )
         .filter(|capability| {
-            !matches!(
-                *capability,
-                ONLY_HERE | CLOUD | CLOUD_ENVIRONMENTS | FOLDER_QUESTIONS
-            ) && enabled_in_build(capability)
+            !matches!(*capability, ONLY_HERE | CLOUD | FOLDER_QUESTIONS)
+                && enabled_in_build(capability)
         })
 }
 
@@ -481,6 +489,7 @@ mod tests {
         let asked: std::collections::BTreeSet<&str> = super::requestable_capabilities().collect();
         for capability in [
             super::ONLY_HERE,
+            "agent_secret.release_once.v1",
             super::CLOUD,
             super::CLOUD_ENVIRONMENTS,
             super::REMOTE_CLOUD,
