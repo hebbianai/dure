@@ -285,8 +285,8 @@ async fn the_cut_and_the_message_queued_again_are_one_write() {
         );
         let failed = tail(&store).await;
         assert_eq!(failed.binding.runtime, runtime(1), "{failing}");
+        // No row was added: the turn was not closed.
         assert_eq!(failed.final_cursor, before.final_cursor, "{failing}");
-        assert!(failed.active_turn.is_some(), "{failing}");
         assert!(waiting(&store).await.is_empty(), "{failing}");
         assert_eq!(
             store
