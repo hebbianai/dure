@@ -1,3 +1,4 @@
+import { loginAccount } from "@/lib/agents/agentLaunchCredential";
 import { chatSignIn, chatSignInLabel, type ChatSignIn } from "@/lib/agents/chat/chatSignIn";
 import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import { registeredLoginChoice, registeredLoginDirectory } from "@/lib/agents/registeredLoginAccounts";
@@ -23,7 +24,7 @@ export function startSignIn(
 	const remote = start.authority.target.source === "ssh";
 	if (remote && !isDureBackendProfileIdV1(profile)) return;
 	const account = !remote && referenceId
-		? accounts.find((item) => item.provider === provider && item.id === referenceId)
+		? loginAccount(provider, referenceId, accounts, false)
 		: undefined;
 	let host: SshHostConfig | undefined;
 	if (remote) {

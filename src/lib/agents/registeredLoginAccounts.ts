@@ -36,11 +36,12 @@ function registeredLogins(
 
 const DIRECTORY_NAME = /^[A-Za-z0-9_-]+$/;
 
-/** The account's profile directory: the last segment of its path. Every
- * profile directory sits in one accounts folder, so its name identifies it
- * whichever root the path was written under. */
-function directoryName(account: Pick<AccountProfile, "dir">) {
-	return account.dir.split("/").filter(Boolean).pop();
+/** The account's profile directory: the last segment of its path, which on
+ * Windows is written with backslashes. Every profile directory sits in one
+ * accounts folder, so its name identifies it whichever root the path was
+ * written under. */
+export function directoryName(account: Pick<AccountProfile, "dir">) {
+	return account.dir.split(/[\\/]/).filter(Boolean).pop();
 }
 
 /** The listed account that uses the same profile directory, which is the

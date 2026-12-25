@@ -5,6 +5,7 @@ import {
 	appAccountChoices,
 	registryLoginChoices,
 } from "@/lib/agents/agentAccountChoices";
+import { loginAccount } from "@/lib/agents/agentLaunchCredential";
 import {
 	type BackendLoginRegistry,
 	useBackendLogins,
@@ -12,7 +13,6 @@ import {
 import {
 	type AccountChoice,
 	type AccountChoices,
-	accountOfLoginId,
 	loginDirectoryAmong,
 	registeredLoginChoice,
 } from "@/lib/agents/registeredLoginAccounts";
@@ -128,10 +128,7 @@ export function useAgentAccountChoices(
 				current,
 				localAccount: (id) =>
 					id
-						? accountOfLoginId(
-								accounts.filter((account) => account.provider === provider),
-								id,
-							)
+						? loginAccount(provider, id, accounts, false)
 						: undefined,
 			};
 		}
