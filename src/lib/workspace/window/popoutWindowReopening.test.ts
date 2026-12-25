@@ -41,6 +41,8 @@ function layout(...panelIds: string[]) {
 const windowsAre = (...labels: string[]) =>
 	native.list.mockResolvedValue(labels.map((label) => ({ label })));
 const spaceIds = () => useStore.getState().spaces.map((space) => space.id);
+/** A window that comes back takes no keyboard: the person did not ask for it. */
+const unfocused = { focus: false };
 
 /** A Space with panes moved out of "home", and one a failed move left empty. */
 const saved = () => ({
@@ -68,11 +70,11 @@ afterEach(() => {
 	useStore.setState({ spaces: [], layouts: {} });
 });
 
-it("opens the window of a popout Space that holds panes", async () => {
+it("opens the window of a popout Space that holds panes, without the keyboard", async () => {
 	// A session, diff or source control window shows no Space.
 	windowsAre("main", "win-session-chat", "win-diff-chat", "win-source-control");
 	await reopenPopoutWindows();
-	expect(native.open.mock.calls).toEqual([["held", "chat-a"]]);
+	expect(native.open.mock.calls).toEqual([["held", "chat-a", unfocused]]);
 	// Its panes stay where they are: the window shows them.
 	expect(useStore.getState().layouts.held).toEqual(layout("agent:chat"));
 });
@@ -118,7 +120,7 @@ it("keeps a popout Space whose layout is missing or cannot be read", async () =>
 	}));
 	await reopenPopoutWindows();
 	expect(spaceIds()).toEqual(["home", "held", "unread", "lost"]);
-	expect(native.open.mock.calls).toEqual([["held", "chat-a"]]);
+	expect(native.open.mock.calls).toEqual([["held", "chat-a", unfocused]]);
 });
 
 it("asks for no windows when there is no popout Space", async () => {
@@ -148,8 +150,8 @@ it("goes on to the next Space when one window cannot be opened", async () => {
 	native.open.mockRejectedValueOnce(new Error("no window"));
 	await reopenPopoutWindows();
 	expect(native.open.mock.calls).toEqual([
-		["held", "chat-a"],
-		["second", "chat-b"],
+		["held", "chat-a", unfocused],
+		["second", "chat-b", unfocused],
 	]);
 	expect(logged).toHaveBeenCalledOnce();
 });

@@ -47,6 +47,18 @@ describe("secondary window operations", () => {
 		expect(window.setFocus).not.toHaveBeenCalled();
 	});
 
+	it("shows a window without giving it the keyboard", async () => {
+		const window = {
+			show: vi.fn(async () => {}),
+			unminimize: vi.fn(async () => {}),
+			setFocus: vi.fn(async () => {}),
+		};
+		await revealSecondaryWindow(window, { focus: false });
+		expect(window.show).toHaveBeenCalledOnce();
+		expect(window.unminimize).toHaveBeenCalledOnce();
+		expect(window.setFocus).not.toHaveBeenCalled();
+	});
+
 	it("bounds the initial stable-label lookup", async () => {
 		vi.useFakeTimers();
 		const pending = expect(
