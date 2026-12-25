@@ -200,7 +200,11 @@ fn a_summary_time_reads_from_the_providers_rfc_3339() {
 /// given, as a conversation from before #3634 holds them.
 fn attached(words: &str, paths: &[&str]) -> ProviderTranscriptEntry {
     let lines = crate::prompt_attachments::earlier_reference_lines(paths);
-    let text = format!("{words}\n\n{lines}");
+    message(format!("{words}\n\n{lines}"))
+}
+
+/// A person's message as a transcript reads it: its pictures named by line.
+fn message(text: String) -> ProviderTranscriptEntry {
     let mut entry =
         ProviderTranscriptEntry::new(ConversationTurnRole::User, text.clone(), Vec::new());
     entry.attached_files = crate::images::attached_files(&text, 4_096);
@@ -247,6 +251,46 @@ fn names_the_pictures_attached_as_files_only_inside_the_folder_it_is_given() {
             .attachments
             .is_empty()
     );
+}
+
+#[test]
+fn names_a_picture_attached_after_another_file_by_the_line_it_is_written_on() {
+    let root = Path::new("/home/a/.dure/chat-attachments");
+    // As the writer puts them: the picture's line first.
+    let written = crate::prompt_attachments::prompt_with_attachments(
+        "Look",
+        &[
+            "/home/a/.dure/chat-attachments/phone-1/0-notes.txt",
+            "/home/a/.dure/chat-attachments/phone-1/1-image.jpg",
+        ],
+    );
+    let named = conversation_entry(
+        message(written),
+        EntryReads {
+            attachments_under: Some(root),
+            ..EntryReads::default()
+        },
+    );
+    assert_eq!(
+        named.attachments,
+        [ConversationAttachment {
+            record: 4_096,
+            index: 0
+        }]
+    );
+}
+
+/// A phone pairs the pictures it sent with a message's first lines, so each
+/// type it sends has to be written among the pictures.
+#[test]
+fn every_picture_type_a_phone_sends_is_written_as_a_picture() {
+    for kind in dure_hub_protocol::prompt_image::PromptImageType::ALL {
+        let saved = format!("/a/chat-attachments/phone-1/0-image.{}", kind.extension());
+        assert!(
+            crate::prompt_attachments::is_shown_picture(&saved),
+            "{kind:?}"
+        );
+    }
 }
 
 #[test]

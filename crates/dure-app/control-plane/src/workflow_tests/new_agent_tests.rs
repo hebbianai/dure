@@ -688,7 +688,7 @@ async fn work_keeps_the_original_note_and_uses_the_existing_file_uploader_once()
     request["note"] = json!("  Write release notes  ");
     request["attachments"] = json!([file]);
     let sent = start(&state, request.clone()).await.unwrap();
-    let again = start(&state, request).await.unwrap();
+    let again = start(&state, request.clone()).await.unwrap();
     assert_eq!(again["conversation"], sent["conversation"]);
     let kept = messages(&state, sent["conversation"]["conversation"].clone()).await;
     assert_eq!(kept.len(), 1);
@@ -702,6 +702,13 @@ async fn work_keeps_the_original_note_and_uses_the_existing_file_uploader_once()
             .unwrap()
             .contains(file.to_str().unwrap())
     );
+    // The same key with other words is another start: refused, nothing launched.
+    request["note"] = json!("Write other notes");
+    assert_eq!(
+        start(&state, request).await.unwrap_err().code,
+        "agent_spawn_idempotency_conflict"
+    );
+    assert_eq!(launcher.requests().len(), 1);
 }
 
 #[tokio::test]

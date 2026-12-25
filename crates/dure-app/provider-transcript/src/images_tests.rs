@@ -273,6 +273,30 @@ fn decoded_sizes_follow_the_padding() {
 }
 
 #[test]
+fn a_picture_attached_after_another_file_is_named_by_the_line_it_is_written_on() {
+    // As the writer puts them: the pictures' lines first.
+    let words = crate::prompt_attachments::prompt_with_attachments(
+        "Look at these",
+        &[
+            "/a/chat-attachments/phone-1/0.png",
+            "/a/notes.txt",
+            "/a/shot.JPG",
+        ],
+    );
+    let named: Vec<(u32, String)> = attached_files(&words, 7)
+        .into_iter()
+        .map(|file| (file.index, file.path))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            (0, "/a/chat-attachments/phone-1/0.png".to_owned()),
+            (1, "/a/shot.JPG".to_owned()),
+        ]
+    );
+}
+
+#[test]
 fn the_files_a_message_attached_are_named_and_its_words_read_back_by_record() {
     // As a conversation from before #3634 holds them: a file between two
     // pictures.

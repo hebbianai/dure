@@ -831,9 +831,10 @@ describe("chatLines", () => {
   });
 });
 
-describe("a message with a picture and another file, on a phone from before #3910", () => {
-  // The rule such a phone reads a message's lines by: one word, from the last
-  // line up. Its computer may be newer and name the pictures by their lines.
+describe("a message with a picture and another file, split by the rule from before #3910", () => {
+  // The rule a phone from before #3910 splits a message's lines by: one word,
+  // from the last line up. Its computer may be newer and name the pictures by
+  // their lines. The pairing is today's, which pairs by line as that phone did.
   function earlierRule(text: string): { path: string; fileName: string }[] {
     const taken = [];
     for (const line of text.split("\n").reverse()) {

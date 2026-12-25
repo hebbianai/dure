@@ -317,6 +317,7 @@ function attachmentsFailures(captures) {
   if (!log) failures.push(`the request named no saved log: ${text}`);
   else if (readFileSync(log, "utf8") !== fixture.attachments.log) failures.push(`the saved log ${log} does not hold what was dropped`);
   if (!image && sent.images === 0) failures.push(`the request carried no screenshot: ${text}`);
+  if (named("file", "pasted-image.png")) failures.push(`the request called the screenshot a file: ${text}`);
   if (image && !readFileSync(image).subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
     failures.push(`the saved screenshot ${image} is no PNG`);
   }

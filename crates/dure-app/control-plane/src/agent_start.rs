@@ -198,25 +198,22 @@ fn earlier_prompt(note: &str, attachments: &[String]) -> String {
     }
 }
 
-/// The text a start that was already planned is delivered in: `written`, or
-/// the earlier text where the plan holds that text's digest. A start planned
-/// before an update is then the same start after it, in the words it was
-/// planned in.
+/// The text a start already planned is delivered in: of `written` and the
+/// earlier text, the one whose digest the plan holds. A start planned before
+/// an update is then the same start after it, in the words it was planned in.
+/// None when the plan holds neither: it is another start's.
 fn planned_prompt(
     written: String,
-    planned: &AgentSpawnPromptDigestV1,
+    planned: Option<&AgentSpawnPromptDigestV1>,
     note: &str,
     attachments: &[String],
-) -> String {
-    if attachments.is_empty() {
-        return written;
+) -> Option<String> {
+    let is_planned = |text: &str| planned == Some(&AgentSpawnPromptDigestV1::sha256(text));
+    if is_planned(&written) {
+        return Some(written);
     }
     let earlier = earlier_prompt(note, attachments);
-    if *planned == AgentSpawnPromptDigestV1::sha256(&earlier) {
-        earlier
-    } else {
-        written
-    }
+    (!attachments.is_empty() && is_planned(&earlier)).then_some(earlier)
 }
 
 /// Reserves only the name/plan under the shared lock. Launches do not hold
@@ -267,20 +264,16 @@ pub(crate) async fn start(
     if existing.is_none() {
         attachments::validate(&incoming.attachments)?;
     }
-    if let Some(planned) = existing
-        .as_ref()
-        .and_then(|existing| existing.plan.request.prompt_digest.as_ref())
-    {
-        prompt = planned_prompt(prompt, planned, &incoming.note, &incoming.attachments);
-    }
-    if let Some(existing) = &existing
-        && (existing.plan.agent_id != agent_id
-            || existing.plan.request.prompt_digest
-                != Some(AgentSpawnPromptDigestV1::sha256(&prompt)))
-    {
-        return Err(BackendDispatchError::terminal(
-            "agent_spawn_idempotency_conflict",
-        ));
+    // A start already planned under this key is this one only as the same
+    // Agent, in the words it was planned in.
+    if let Some(existing) = &existing {
+        let planned = existing.plan.request.prompt_digest.as_ref();
+        prompt = Some(prompt)
+            .filter(|_| existing.plan.agent_id == agent_id)
+            .and_then(|written| {
+                planned_prompt(written, planned, &incoming.note, &incoming.attachments)
+            })
+            .ok_or_else(|| BackendDispatchError::terminal("agent_spawn_idempotency_conflict"))?;
     }
     // A name that can be the handle is one. Any other names the Agent in plain
     // words, and its handle is made from them as from a task.
@@ -645,17 +638,20 @@ mod tests {
         let earlier = "Summarize these\n\n\
              Read the attached image 1 before starting: /p/0-notes.txt\n\
              Read the attached image 2 before starting: /p/1-shot.png";
-        let planned_as = |text: &str| {
+        let planned_as = |text: Option<&str>| {
+            let planned = text.map(AgentSpawnPromptDigestV1::sha256);
             planned_prompt(
                 written.clone(),
-                &AgentSpawnPromptDigestV1::sha256(text),
+                planned.as_ref(),
                 "  Summarize these  ",
                 &files,
             )
         };
-        assert_eq!(planned_as(earlier), earlier);
-        assert_eq!(planned_as(&written), written);
-        // A plan of any other text is another start: its digest refuses this one.
-        assert_eq!(planned_as("Summarize those"), written);
+        assert_eq!(planned_as(Some(earlier)).as_deref(), Some(earlier));
+        assert_eq!(planned_as(Some(written.as_str())), Some(written.clone()));
+        // A plan of any other text, or of none, is another start's: no text
+        // answers for it, and the start is refused.
+        assert_eq!(planned_as(Some("Summarize those")), None);
+        assert_eq!(planned_as(None), None);
     }
 }

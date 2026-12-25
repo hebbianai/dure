@@ -205,9 +205,8 @@ mod tests {
         None,
     }
 
-    /// The reader every phone and server ran before it took both words
-    /// (#3910), as it was written then: one word, the lines from the last one
-    /// up.
+    /// The rule every phone and server read by before it took both words
+    /// (#3910), written again here: one word, the lines from the last one up.
     fn earlier_reader(prompt: &str) -> Vec<&str> {
         let terminator = |character| matches!(character, '\r' | '\u{2028}' | '\u{2029}');
         let mut paths: Vec<&str> = prompt

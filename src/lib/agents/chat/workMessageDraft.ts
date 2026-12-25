@@ -6,6 +6,7 @@ import type { PromptAttachmentReference } from "../../../../cli/lib/contracts/pr
 import {
 	buildPromptWithAttachments,
 	openWorkMessage,
+	splitPromptAttachments,
 	writeWorkMessage,
 } from "@/lib/agents/attachmentPrompt";
 import type { AgentChatDraft, ChatDraftWorkMessage } from "./agentChatDraftTypes";
@@ -65,7 +66,23 @@ export function draftWithInput(
 				}
 			: undefined;
 	if (draft.workMessage) return undefined;
-	return { ...draft, text: draft.text ? joined(draft.text, input) : input };
+	return {
+		...draft,
+		text: draft.text ? withFilesAsSent(joined(draft.text, input)) : input,
+	};
+}
+
+/** `text` with the files its last lines name written as a send writes them.
+ * Two messages joined into one draft can end in lines in an order no send
+ * writes, of which a reader that knows one of the two words takes a part
+ * (#3634). */
+function withFilesAsSent(text: string): string {
+	const { body, attachments } = splitPromptAttachments(text);
+	if (attachments.length === 0) return text;
+	return buildPromptWithAttachments(
+		body,
+		attachments.map(({ path }) => path),
+	);
 }
 
 /** The text the Agent is given for the edited Work message: `words`, the

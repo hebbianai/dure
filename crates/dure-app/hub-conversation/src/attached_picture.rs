@@ -177,6 +177,21 @@ mod tests {
             ]
         );
         assert_eq!(answers[1].answer.media_type.as_deref(), Some("image/gif"));
+        // As the writer puts them, the pictures' lines stand first: the one
+        // attached after the notes is answered at the second line.
+        let paths = ["0.png", "1-notes.txt", "2.gif"]
+            .map(|name| root.join("phone-1").join(name).display().to_string());
+        let written =
+            dure_provider_transcript::prompt_attachments::prompt_with_attachments("Look", &paths);
+        let answers = attached_pictures_answer(&written, &root, ATTACHED_PICTURES_BUDGET, u64::MAX);
+        assert_eq!(
+            outcomes(&answers),
+            [
+                (Some(0), ImageOutcome::Image),
+                (Some(1), ImageOutcome::Image)
+            ]
+        );
+        assert_eq!(answers[1].answer.media_type.as_deref(), Some("image/gif"));
     }
 
     #[test]
