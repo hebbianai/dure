@@ -271,8 +271,8 @@ export async function resolveCurrentDispatchContext(
       context = await enroll();
     } catch (refusal) {
       if (!sessionInboxMayExist(refusal)) throw refusal;
-      // The inbox arrived after the first look. One more look finds it; when
-      // it doesn't, the refusal stands.
+      // The inbox may have arrived after the first look. One more look tells;
+      // when it finds none, the refusal stands.
       context = await read().catch(() => { throw refusal; });
     }
   }
