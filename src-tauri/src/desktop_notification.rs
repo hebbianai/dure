@@ -70,7 +70,11 @@ impl NativeNotificationSettings {
         presentation: NotificationPresentation::Unknown,
     };
 
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    /// A desktop with no notification permission to ask for: its notification
+    /// server shows what any program sends it, so Dure may notify.
+    #[cfg(not(target_os = "macos"))]
+    const NOTHING_TO_ASK: Self = Self::with_authorization(NotificationAuthorization::Authorized);
+
     const fn with_authorization(authorization: NotificationAuthorization) -> Self {
         Self {
             authorization,
@@ -457,7 +461,7 @@ pub async fn notification_status(app: tauri::AppHandle) -> NotificationStatus {
     #[cfg(not(target_os = "macos"))]
     {
         let _ = app;
-        status(NativeNotificationSettings::UNKNOWN, sender, None)
+        status(NativeNotificationSettings::NOTHING_TO_ASK, sender, None)
     }
 }
 
@@ -494,7 +498,7 @@ pub async fn notification_request_authorization(app: tauri::AppHandle) -> Notifi
     #[cfg(not(target_os = "macos"))]
     {
         let _ = app;
-        status(NativeNotificationSettings::UNKNOWN, sender, None)
+        status(NativeNotificationSettings::NOTHING_TO_ASK, sender, None)
     }
 }
 
@@ -679,6 +683,27 @@ mod tests {
         assert_eq!(current.bundle_identifier, DURE_BUNDLE_IDENTIFIER);
         assert_eq!(receipt.bundle_identifier, DURE_BUNDLE_IDENTIFIER);
         assert_eq!(receipt.reason, Some("permission-denied"));
+    }
+
+    /// What the page reads off macOS, where it asks nothing else (#3549).
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_desktop_with_no_permission_to_ask_says_dure_may_notify() {
+        let current = status(
+            NativeNotificationSettings::NOTHING_TO_ASK,
+            NotificationSender::DureApp,
+            None,
+        );
+        assert_eq!(
+            serde_json::to_value(current).expect("json"),
+            serde_json::json!({
+                "authorization": "authorized",
+                "sender": "dure-app",
+                "bundleIdentifier": DURE_BUNDLE_IDENTIFIER,
+                "presentation": "unknown",
+                "detail": null,
+            })
+        );
     }
 
     #[cfg(target_os = "macos")]
