@@ -1,5 +1,4 @@
 [
-  "agents.chat.messageQueuedAgain",
   "common.backend.updatingData",
   "team.notDelivered.agentApproval",
   "team.notDelivered.agentQuestion",
