@@ -1,0 +1,610 @@
+use super::*;
+use dure_app::{
+    AGENT_RUNTIME_AT_REST_DEADLINE_PASSED, AgentRuntimeAtRestChangeV1, AgentRuntimeAtRestChoiceV1,
+    AgentRuntimeAtRestEndKindV1, AgentRuntimeAtRestEndV1, AgentRuntimeAtRestPickV1,
+    AgentRuntimeAtRestPutV1, AgentRuntimeAtRestStore, AgentRuntimeCloseAdvanceRequestV1,
+    AgentRuntimeCloseAdvanceV1, AgentRuntimeCloseIntentV1, AgentRuntimeCloseStore,
+    AgentRuntimeRequestOutcomeV1, agent_runtime_at_rest_change_id,
+};
+
+/// The change a request named `request` asks for: another model.
+fn change(request: &str) -> AgentRuntimeAtRestChangeV1 {
+    AgentRuntimeAtRestChangeV1 {
+        agent_id: AgentIdV1::new("agent-1").unwrap(),
+        change_id: agent_runtime_at_rest_change_id(request),
+        asked_revision: 1,
+        choice: AgentRuntimeAtRestChoiceV1 {
+            account: Some(AgentRuntimeAtRestPickV1 {
+                id: Some("account-home".into()),
+            }),
+            model: Some(AgentRuntimeAtRestPickV1 {
+                id: Some(AgentSpawnModelSelectionV1::parse("sonnet").unwrap()),
+            }),
+            // The provider's own default, chosen: not the same as no choice.
+            effort: Some(AgentRuntimeAtRestPickV1 { id: None }),
+        },
+        shares_conversations: true,
+        asked_at_ms: 1_000,
+        deadline_ms: 61_000,
+        cause: None,
+        tries: 0,
+    }
+}
+
+fn put(request: &str, replaces: Option<&AgentRuntimeAtRestChangeV1>) -> AgentRuntimeAtRestPutV1 {
+    AgentRuntimeAtRestPutV1 {
+        change: change(request),
+        replaces: replaces.map(|held| held.change_id.clone()),
+        fingerprint: format!("fingerprint-{request}"),
+        reason_code: "agent_working".into(),
+    }
+}
+
+/// The mark of a transition that ends the change `request` asked for.
+fn ends(request: &str, kind: AgentRuntimeAtRestEndKindV1) -> AgentRuntimeAtRestEndV1 {
+    AgentRuntimeAtRestEndV1 {
+        change_id: Some(change(request).change_id),
+        kind,
+    }
+}
+
+async fn held(store: &SqliteDomainStore) -> Option<AgentRuntimeAtRestChangeV1> {
+    store
+        .agent_runtime_at_rest_change(&AgentIdV1::new("agent-1").unwrap())
+        .await
+        .unwrap()
+}
+
+/// A store whose one Agent runs in a terminal and keeps the change `first`.
+async fn store_keeping(root: &TempDir, first: &str) -> SqliteDomainStore {
+    let store = initialized_store(&database_path(root)).await;
+    store
+        .initialize_agent_runtime_selection(&native_selection())
+        .await
+        .unwrap();
+    store
+        .put_agent_runtime_at_rest_change(&put(first, None))
+        .await
+        .unwrap();
+    store
+}
+
+/// Drives `plan`, already admitted, through its stop and its start to its
+/// commit.
+async fn commit(store: &SqliteDomainStore, plan: &AgentRuntimeTransitionIntentV1) {
+    store
+        .advance_agent_runtime_transition(&advance(
+            &plan.operation_id,
+            1,
+            AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            120,
+        ))
+        .await
+        .unwrap();
+    start_and_commit(store, &plan.operation_id, 2, 130).await;
+}
+
+/// Starts the target of `operation`, whose source stopped and whose journal
+/// is at `revision`, and commits it.
+async fn start_and_commit(
+    store: &SqliteDomainStore,
+    operation: &OperationIdV1,
+    revision: i64,
+    at_ms: i64,
+) {
+    let target_authority = structured_authority();
+    publish_runtime_authority(store, &target_authority).await;
+    store
+        .advance_agent_runtime_transition(&advance(
+            operation,
+            revision,
+            AgentRuntimeTransitionAdvanceV1::TargetStarted {
+                workspace: None,
+                launch_idempotency_key: None,
+                authority: Box::new(target_authority),
+            },
+            at_ms,
+        ))
+        .await
+        .unwrap();
+    let committed = store
+        .advance_agent_runtime_transition(&advance(
+            operation,
+            revision + 1,
+            AgentRuntimeTransitionAdvanceV1::Committed,
+            at_ms + 10,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(committed.state, AgentRuntimeTransitionStateV1::Committed);
+}
+
+#[tokio::test]
+async fn a_change_reads_back_as_it_was_written() {
+    let root = TempDir::new().unwrap();
+    let store = store_keeping(&root, "first").await;
+    assert_eq!(held(&store).await, Some(change("first")));
+    assert_eq!(
+        store.agent_runtime_at_rest_changes().await.unwrap(),
+        vec![change("first")]
+    );
+    let reopened = SqliteDomainStore::open(database_path(&root)).await.unwrap();
+    assert_eq!(held(&reopened).await, Some(change("first")));
+}
+
+#[tokio::test]
+async fn a_newer_request_replaces_the_change_only_when_it_was_built_on_it() {
+    let root = TempDir::new().unwrap();
+    let store = store_keeping(&root, "first").await;
+    let first = change("first");
+
+    // Built on nothing, or on a change the Agent no longer keeps.
+    for stale in [put("second", None), put("second", Some(&change("other")))] {
+        assert!(matches!(
+            store.put_agent_runtime_at_rest_change(&stale).await,
+            Err(DomainStoreErrorV1::IdentityConflict { .. })
+        ));
+        assert_eq!(held(&store).await, Some(first.clone()));
+    }
+
+    let second = store
+        .put_agent_runtime_at_rest_change(&put("second", Some(&first)))
+        .await
+        .unwrap();
+    assert_eq!(second, change("second"));
+    assert_eq!(held(&store).await, Some(second));
+}
+
+#[tokio::test]
+async fn the_same_request_reads_the_answer_it_got_whatever_became_of_the_row() {
+    let root = TempDir::new().unwrap();
+    let store = store_keeping(&root, "first").await;
+    let first = change("first");
+    store
+        .put_agent_runtime_at_rest_change(&put("second", Some(&first)))
+        .await
+        .unwrap();
+
+    // The first request again: its stored answer, and the row stays the second's.
+    assert_eq!(
+        store
+            .put_agent_runtime_at_rest_change(&put("first", None))
+            .await
+            .unwrap(),
+        first
+    );
+    assert_eq!(held(&store).await, Some(change("second")));
+    assert_eq!(
+        store
+            .agent_runtime_request_receipt(&first.change_id)
+            .await
+            .unwrap()
+            .map(|receipt| receipt.outcome),
+        Some(AgentRuntimeRequestOutcomeV1::AtRest {
+            change: Box::new(first.clone()),
+            reason_code: "agent_working".into(),
+        })
+    );
+
+    let mut other_body = put("first", None);
+    other_body.fingerprint = "another-body".into();
+    assert!(matches!(
+        store.put_agent_runtime_at_rest_change(&other_body).await,
+        Err(DomainStoreErrorV1::IdempotencyConflict { .. })
+    ));
+}
+
+#[tokio::test]
+async fn the_commit_that_names_the_change_removes_it_in_its_own_transaction() {
+    use AgentRuntimeAtRestEndKindV1::{Applies, Asked, Immediate};
+    for kind in [Applies, Asked, Immediate] {
+        let root = TempDir::new().unwrap();
+        let store = store_keeping(&root, "first").await;
+        let plan = intent("transition-1", "switch-agent-1-to-chat");
+        let admitted = store
+            .admit_agent_runtime_transition_ending_at_rest(&plan, &ends("first", kind))
+            .await
+            .unwrap();
+        assert_eq!(admitted.applies_at_rest(), kind == Applies);
+        assert_eq!(admitted.never_ends_work(), kind != Immediate);
+        // Admitted is not committed: the change still waits.
+        assert_eq!(held(&store).await, Some(change("first")));
+        commit(&store, &plan).await;
+        assert_eq!(held(&store).await, None, "{kind:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_commit_that_names_no_change_or_another_one_keeps_it() {
+    let root = TempDir::new().unwrap();
+    let store = store_keeping(&root, "first").await;
+    // As the backend's own changes are admitted: recovery, a wake, a rehost.
+    let plan = intent("transition-1", "switch-agent-1-to-chat");
+    store.admit_agent_runtime_transition(&plan).await.unwrap();
+    commit(&store, &plan).await;
+    assert_eq!(held(&store).await, Some(change("first")));
+
+    // A try of a change a newer request has replaced since.
+    let root = TempDir::new().unwrap();
+    let store = store_keeping(&root, "first").await;
+    store
+        .put_agent_runtime_at_rest_change(&put("second", Some(&change("first"))))
+        .await
+        .unwrap();
+    store
+        .admit_agent_runtime_transition_ending_at_rest(
+            &plan,
+            &ends("first", AgentRuntimeAtRestEndKindV1::Applies),
+        )
+        .await
+        .unwrap();
+    commit(&store, &plan).await;
+    assert_eq!(held(&store).await, Some(change("second")));
+
+    // A request that asked to wait and found nothing waiting.
+    let root = TempDir::new().unwrap();
+    let store = store_keeping(&root, "first").await;
+    store
+        .admit_agent_runtime_transition_ending_at_rest(
+            &plan,
+            &AgentRuntimeAtRestEndV1 {
+                change_id: None,
+                kind: AgentRuntimeAtRestEndKindV1::Asked,
+            },
+        )
+        .await
+        .unwrap();
+    commit(&store, &plan).await;
+    assert_eq!(held(&store).await, Some(change("first")));
+}
+
+/// The way back after a target that failed commits under the mark of the
+/// change that applied itself. Its cause stays to be read. A person's own
+/// change removes it, cause and all.
+#[tokio::test]
+async fn an_ended_change_outlives_its_own_way_back_but_not_a_persons_change() {
+    use AgentRuntimeAtRestEndKindV1::{Applies, Asked, Immediate};
+    for (kind, stays) in [(Applies, true), (Asked, false), (Immediate, false)] {
+        let root = TempDir::new().unwrap();
+        let store = store_keeping(&root, "first").await;
+        let first = change("first");
+        let plan = intent("transition-1", "switch-agent-1-to-chat");
+        store
+            .admit_agent_runtime_transition_ending_at_rest(&plan, &ends("first", kind))
+            .await
+            .unwrap();
+        store
+            .end_agent_runtime_at_rest_change(&first.agent_id, &first.change_id, "launch_failed")
+            .await
+            .unwrap();
+        commit(&store, &plan).await;
+        assert_eq!(held(&store).await.is_some(), stays, "{kind:?}");
+    }
+}
+
+/// A change that applied itself and whose target did not start is replaced
+/// by a successor. The backend's own way back stands to the ended change as
+/// the try did, so its cause stays to be read. A person's change that
+/// replaces the try ends the change their Agent keeps, cause and all.
+#[tokio::test]
+async fn a_successor_ends_the_change_a_person_names_or_stands_as_the_try_it_replaces() {
+    use AgentRuntimeAtRestEndKindV1::{Applies, Immediate};
+    for by_a_person in [false, true] {
+        let root = TempDir::new().unwrap();
+        let store = store_keeping(&root, "first").await;
+        let first = change("first");
+        let plan = intent("transition-1", "switch-agent-1-to-chat");
+        store
+            .admit_agent_runtime_transition_ending_at_rest(&plan, &ends("first", Applies))
+            .await
+            .unwrap();
+        store
+            .advance_agent_runtime_transition(&advance(
+                &plan.operation_id,
+                1,
+                AgentRuntimeTransitionAdvanceV1::SourceStopped,
+                120,
+            ))
+            .await
+            .unwrap();
+        let parked = store
+            .advance_agent_runtime_transition(&advance(
+                &plan.operation_id,
+                2,
+                AgentRuntimeTransitionAdvanceV1::RepairRequired {
+                    replacement_workspace: None,
+                    failure: AgentRuntimeTargetFailureV1::new(
+                        AgentRuntimeTargetFailureKindV1::LaunchFailed,
+                        "claude_launch_failed",
+                    )
+                    .unwrap(),
+                    replacement_authority:
+                        AgentRuntimeReplacementAuthorityUpdateV1::PreserveExisting,
+                },
+                130,
+            ))
+            .await
+            .unwrap();
+        store
+            .end_agent_runtime_at_rest_change(&first.agent_id, &first.change_id, "launch_failed")
+            .await
+            .unwrap();
+
+        let mut successor_intent = plan.clone();
+        successor_intent.operation_id = OperationIdV1::new("transition-successor").unwrap();
+        successor_intent.idempotency_key = "switch-successor".into();
+        successor_intent.requested_at_ms = 140;
+        let request = AgentRuntimeTransitionSupersedeRequestV1 {
+            schema_version: 1,
+            operation_id: plan.operation_id.clone(),
+            expected_journal_revision: parked.journal_revision,
+            successor_intent,
+            superseded_at_ms: 140,
+        };
+        let outcome = if by_a_person {
+            store
+                .supersede_agent_runtime_transition_ending_at_rest(
+                    &request,
+                    &ends("first", Immediate),
+                )
+                .await
+        } else {
+            store.supersede_agent_runtime_transition(&request).await
+        };
+        let AgentRuntimeTransitionEffectAuthorizationV1::Authorized(successor) = outcome.unwrap()
+        else {
+            panic!("the supersede creates its successor")
+        };
+        assert_eq!(
+            successor.ends_at_rest,
+            Some(ends("first", if by_a_person { Immediate } else { Applies }))
+        );
+        start_and_commit(&store, &successor.intent.operation_id, 1, 150).await;
+        assert_eq!(held(&store).await.is_some(), !by_a_person);
+    }
+}
+
+/// A Chat takes a pick in place and commits it at once: the change its mark
+/// names goes in that same commit.
+#[tokio::test]
+async fn a_pick_in_place_removes_the_change_its_mark_names() {
+    use super::in_place::{chat_selection, chat_store, pick};
+    for named in [true, false] {
+        let root = TempDir::new().unwrap();
+        let store = chat_store(&root).await;
+        store
+            .put_agent_runtime_at_rest_change(&put("first", None))
+            .await
+            .unwrap();
+        let chosen = pick("pick-1", chat_selection(), "gpt-5.4", None, 140);
+        let committed = if named {
+            store
+                .commit_agent_runtime_transition_in_place_ending_at_rest(
+                    &chosen,
+                    &ends("first", AgentRuntimeAtRestEndKindV1::Immediate),
+                )
+                .await
+        } else {
+            store
+                .commit_agent_runtime_transition_in_place(&chosen)
+                .await
+        }
+        .unwrap();
+        assert!(committed.is_committed_in_place());
+        assert_eq!(held(&store).await.is_some(), !named);
+    }
+}
+
+#[tokio::test]
+async fn a_kept_source_keeps_the_change_and_the_next_try_has_its_own_identity() {
+    let root = TempDir::new().unwrap();
+    let store = store_keeping(&root, "first").await;
+    let first = change("first");
+    let plan = intent("transition-1", "switch-agent-1-to-chat");
+    store
+        .admit_agent_runtime_transition_ending_at_rest(
+            &plan,
+            &ends("first", AgentRuntimeAtRestEndKindV1::Applies),
+        )
+        .await
+        .unwrap();
+    store
+        .advance_agent_runtime_transition(&advance(
+            &plan.operation_id,
+            1,
+            AgentRuntimeTransitionAdvanceV1::source_retained(Some("agent_working")),
+            120,
+        ))
+        .await
+        .unwrap();
+    store
+        .count_agent_runtime_at_rest_try(&first.agent_id, &first.change_id)
+        .await
+        .unwrap();
+    let waiting = held(&store).await.unwrap();
+    assert_eq!(waiting.tries, 1);
+    assert_ne!(
+        waiting.try_identity().unwrap(),
+        first.try_identity().unwrap()
+    );
+    assert!(waiting.waits_at(2_000));
+}
+
+#[tokio::test]
+async fn an_ended_change_stays_with_its_first_cause_until_replaced() {
+    let root = TempDir::new().unwrap();
+    let store = store_keeping(&root, "first").await;
+    let first = change("first");
+    for cause in ["credential_profile_not_found", "another_cause"] {
+        store
+            .end_agent_runtime_at_rest_change(&first.agent_id, &first.change_id, cause)
+            .await
+            .unwrap();
+    }
+    let ended = held(&store).await.unwrap();
+    assert_eq!(ended.cause_at(2_000), Some("credential_profile_not_found"));
+    // Its deadline is a cause too, with nothing written.
+    assert_eq!(
+        first.cause_at(first.deadline_ms),
+        Some(AGENT_RUNTIME_AT_REST_DEADLINE_PASSED)
+    );
+
+    let second = store
+        .put_agent_runtime_at_rest_change(&put("second", Some(&ended)))
+        .await
+        .unwrap();
+    assert!(second.waits_at(2_000));
+    assert!(
+        store
+            .remove_agent_runtime_at_rest_change(&second.agent_id, &second.change_id)
+            .await
+            .unwrap()
+    );
+    assert_eq!(held(&store).await, None);
+}
+
+#[tokio::test]
+async fn a_stop_deletes_the_change_once_it_stopped_the_agent_and_not_before() {
+    for stops in [true, false] {
+        let root = TempDir::new().unwrap();
+        let store = store_keeping(&root, "first").await;
+        let first = change("first");
+        let admitted = store
+            .admit_agent_runtime_close(&AgentRuntimeCloseIntentV1 {
+                schema_version: 1,
+                operation_id: OperationIdV1::new("runtime-close-1").unwrap(),
+                idempotency_key: "runtime-close-agent-1".into(),
+                source: native_selection(),
+                source_authority: native_authority(),
+                stopped_transition: None,
+                requested_at_ms: 110,
+            })
+            .await
+            .unwrap();
+        // Under way: the Agent takes no new change, and keeps the one it has.
+        assert!(matches!(
+            store
+                .put_agent_runtime_at_rest_change(&put("second", Some(&first)))
+                .await,
+            Err(DomainStoreErrorV1::IdentityConflict { .. })
+        ));
+        assert_eq!(held(&store).await, Some(first.clone()));
+
+        store
+            .advance_agent_runtime_close(&AgentRuntimeCloseAdvanceRequestV1 {
+                schema_version: 1,
+                operation_id: admitted.intent.operation_id.clone(),
+                expected_journal_revision: admitted.journal_revision,
+                advance: if stops {
+                    AgentRuntimeCloseAdvanceV1::Stopped
+                } else {
+                    AgentRuntimeCloseAdvanceV1::SourceRetained
+                },
+                advanced_at_ms: 120,
+            })
+            .await
+            .unwrap();
+        // A stop that was refused left the Agent running, with its change.
+        assert_eq!(held(&store).await, (!stops).then_some(first.clone()));
+        assert_eq!(
+            store
+                .put_agent_runtime_at_rest_change(&put("second", Some(&first)))
+                .await
+                .is_ok(),
+            !stops
+        );
+        if stops {
+            // A request that asked to wait and found its Agent stopped starts
+            // it, as any request does. Its journal still says what the
+            // request was, so the same request sent again reads as the same.
+            let asked = AgentRuntimeAtRestEndV1 {
+                change_id: None,
+                kind: AgentRuntimeAtRestEndKindV1::Asked,
+            };
+            let mut plan = intent("transition-1", "switch-agent-1-to-chat");
+            plan.requested_at_ms = 130;
+            let started = store
+                .admit_agent_runtime_transition_ending_at_rest(&plan, &asked)
+                .await
+                .unwrap();
+            assert_eq!(started.state, AgentRuntimeTransitionStateV1::SourceStopped);
+            assert_eq!(started.ends_at_rest, Some(asked));
+        }
+    }
+}
+
+#[tokio::test]
+async fn keeping_the_login_a_try_was_moving_from_ends_its_change() {
+    use AgentRuntimeAtRestEndKindV1::{Applies, Immediate};
+    for kind in [Applies, Immediate] {
+        let root = TempDir::new().unwrap();
+        let store = store_keeping(&root, "first").await;
+        let source = store
+            .agent_runtime_selection(&AgentIdV1::new("agent-1").unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut plan = intent("to-home", "switch-home");
+        plan.target_interaction_profile = source.interaction_profile;
+        plan.target_execution_profile = AgentExecutionProfileV1::CredentialReference {
+            reference_id: "home".into(),
+            credential_generation: Some("generation-home".into()),
+        };
+        store
+            .admit_agent_runtime_transition_ending_at_rest(&plan, &ends("first", kind))
+            .await
+            .unwrap();
+        store
+            .record_agent_runtime_unchanged_request(
+                "stay",
+                "fingerprint",
+                &source,
+                &plan.source_authority,
+                Some(&advance(
+                    &plan.operation_id,
+                    1,
+                    AgentRuntimeTransitionAdvanceV1::SourceRetained {
+                        reason: None,
+                        login: None,
+                    },
+                    120,
+                )),
+            )
+            .await
+            .unwrap();
+        // The waiting change's own try: its person said no to it. Their own
+        // switch, declined, replaced nothing.
+        assert_eq!(
+            held(&store).await,
+            (kind == Immediate).then(|| change("first")),
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn the_sample_stored_answer_is_one_this_build_reads() {
+    let sample = include_str!("../../store-rows.sql")
+        .lines()
+        .find_map(|line| {
+            line.split('\'')
+                .find(|part| part.starts_with(r#"{"kind":"at_rest""#))
+        })
+        .expect("store-rows.sql holds the answer of a request that waits");
+    assert!(matches!(
+        serde_json::from_str(sample).unwrap(),
+        AgentRuntimeRequestOutcomeV1::AtRest { .. }
+    ));
+}
+
+#[tokio::test]
+async fn an_agent_the_store_does_not_know_takes_no_change() {
+    let root = TempDir::new().unwrap();
+    let store = initialized_store(&database_path(&root)).await;
+    let mut unknown = put("first", None);
+    unknown.change.agent_id = AgentIdV1::new("agent-unknown").unwrap();
+    assert!(matches!(
+        store.put_agent_runtime_at_rest_change(&unknown).await,
+        Err(DomainStoreErrorV1::NotFound { .. })
+    ));
+}

@@ -2125,6 +2125,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_mutes::CREATE_MUTES,
     crate::held_agent_starts::CREATE_HELD_STARTS,
     crate::agent_start_names::CREATE_START_NAMES,
+    crate::agent_runtime_at_rest::CREATE_AT_REST_CHANGES,
     CREATE_SESSION_BINDINGS,
     crate::session_checkout::CREATE_BINDINGS,
     crate::agent_runtime_checkout::roots::CREATE_ROOTS,
@@ -3973,6 +3974,22 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     95,
                     &[],
                     "migrate_v94_to_v95",
+                )
+                .await?;
+            }
+            95 => {
+                // The change an Agent keeps until it rests (#3902). A
+                // transition names the one its commit ends and a request's
+                // stored answer may be that it waits, either of which an
+                // older host would reject on load: it refuses this store.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    95,
+                    96,
+                    &[crate::agent_runtime_at_rest::CREATE_AT_REST_CHANGES],
+                    "migrate_v95_to_v96",
                 )
                 .await?;
             }

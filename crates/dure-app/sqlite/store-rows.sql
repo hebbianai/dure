@@ -411,3 +411,9 @@ VALUES ('agent_lifecycles.agent_id', 'ephemeral', 1800000, 1699999980000);
 -- step 92 -> 93
 INSERT INTO agent_start_names (agent_id, name, named_by)
 VALUES ('agent_start_names.agent_id', 'agent_start_names.name', 'person');
+
+-- step 95 -> 96
+INSERT INTO agent_runtime_at_rest_changes (agent_id, change_id, asked_revision, changes_account, account_id, changes_model, model, changes_effort, effort, shares_conversations, asked_at_ms, deadline_ms, cause, tries)
+VALUES ('agent_runtime_at_rest_changes.agent_id', 'at-rest-5f2d0c1b9a7e4d3c8b6a5f4e3d2c1b0a9f8e7d6c5b4a39281706f5e4d3c2b1a0', 7, 1, 'account-home', 1, 'sonnet', 1, 'high', 1, 1699999980000, 1700003580000, 'deadline_passed', 2);
+INSERT INTO agent_runtime_transition_requests (idempotency_key, agent_id, fingerprint, outcome_json)
+VALUES ('at-rest-5f2d0c1b9a7e4d3c8b6a5f4e3d2c1b0a9f8e7d6c5b4a39281706f5e4d3c2b1a0', 'agents.agent_id', 'at-rest-fingerprint', '{"kind":"at_rest","change":{"agentId":"agents.agent_id","changeId":"at-rest-5f2d0c1b9a7e4d3c8b6a5f4e3d2c1b0a9f8e7d6c5b4a39281706f5e4d3c2b1a0","askedRevision":7,"choice":{"account":{"id":"account-home"},"model":{"id":"sonnet"},"effort":{"id":"high"}},"sharesConversations":true,"askedAtMs":1699999980000,"deadlineMs":1700003580000},"reasonCode":"agent_background_work"}');

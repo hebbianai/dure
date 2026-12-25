@@ -2,7 +2,7 @@ use dure_app::{AgentRuntimeLaunchSelectionV1, AgentSpawnEffortSelectionV1};
 
 use super::*;
 
-fn chat_selection() -> AgentRuntimeSelectionV1 {
+pub(super) fn chat_selection() -> AgentRuntimeSelectionV1 {
     AgentRuntimeSelectionV1 {
         interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
         ..native_selection()
@@ -10,7 +10,7 @@ fn chat_selection() -> AgentRuntimeSelectionV1 {
 }
 
 /// A Chat's pick of `model` at `effort`, from `source`.
-fn pick(
+pub(super) fn pick(
     operation: &str,
     source: AgentRuntimeSelectionV1,
     model: &str,
@@ -30,7 +30,7 @@ fn pick(
     }
 }
 
-async fn chat_store(temp_dir: &TempDir) -> SqliteDomainStore {
+pub(super) async fn chat_store(temp_dir: &TempDir) -> SqliteDomainStore {
     let store = initialized_store(&database_path(temp_dir)).await;
     publish_runtime_authority(&store, &structured_authority()).await;
     store
