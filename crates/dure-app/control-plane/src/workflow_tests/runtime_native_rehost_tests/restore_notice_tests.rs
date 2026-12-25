@@ -1,0 +1,265 @@
+//! A rehost's publication tells a Claude terminal session Dure brought back
+//! after its last one had ended what its records say it may have missed
+//! (#2954). A session stopped for its replacement is not told, nor one whose
+//! records name no cron job and no wakeup.
+use super::*;
+
+const CONVERSATION: &str = "019f0000-0000-7000-8000-000000002954";
+const ACCOUNT_DIRECTORY: &str = "claude-restored";
+const TARGET_SESSION: &str = "restore-notice-target";
+
+fn iso(ms: u64, format: chrono::SecondsFormat) -> String {
+    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(i64::try_from(ms).unwrap())
+        .unwrap()
+        .to_rfc3339_opts(format, true)
+}
+
+/// Claude's own records of the conversation, whose last message is from an
+/// hour and 29 seconds before `started`: with `scheduled`, a recurring cron
+/// job, and a wakeup that came due while the conversation had no session.
+fn records(started: u64, scheduled: bool) -> String {
+    let at = |before_ms: u64| iso(started - before_ms, chrono::SecondsFormat::Millis);
+    let mut lines = vec![json!({"type": "user", "timestamp": at(3_629_000 + 120_000),
+        "message": {"role": "user", "content": "Watch the deploy"}})];
+    if scheduled {
+        lines.extend([
+            json!({"type": "assistant", "timestamp": at(3_629_000 + 31_000), "message": {
+                "id": "message-job", "role": "assistant", "content": [{
+                    "type": "tool_use", "id": "tool-job", "name": "CronCreate",
+                    "input": {"cron": "*/5 * * * *", "prompt": "Check the inbox", "recurring": true}}]}}),
+            json!({"type": "user", "timestamp": at(3_629_000 + 30_000), "message": {"role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "tool-job", "content": "ok"}]},
+                "toolUseResult": {"id": "job-1", "humanSchedule": "*/5 * * * *", "recurring": true,
+                    "durable": false, "nextFireAt": started - 3_600_000}}),
+            json!({"type": "assistant", "timestamp": at(3_629_000 + 1_000), "message": {
+                "id": "message-wakeup", "role": "assistant", "content": [{
+                    "type": "tool_use", "id": "tool-wakeup", "name": "ScheduleWakeup",
+                    "input": {"delaySeconds": 900, "reason": "Watch the deploy",
+                        "prompt": "Check the deploy"}}]}}),
+        ]);
+    }
+    let last = if scheduled {
+        json!({"type": "user", "timestamp": at(3_629_000), "message": {"role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "tool-wakeup", "content": "ok"}]},
+            "toolUseResult": {"scheduledFor": started - 2_700_000, "clampedDelaySeconds": 900,
+                "wasClamped": false, "endsTurnWhenAlone": false}})
+    } else {
+        json!({"type": "assistant", "timestamp": at(3_629_000), "message": {"role": "assistant",
+            "stop_reason": "end_turn", "content": [{"type": "text", "text": "Done"}]}})
+    };
+    lines.push(last);
+    lines.iter().map(|line| format!("{line}\n")).collect()
+}
+
+/// Publishes a completed rehost of a Claude session whose source Hmux
+/// stopped as `stop` says, and returns what the new session was sent, with
+/// when it started.
+async fn publish_restore(
+    stop: hmux_client::ManagedStopOutcome,
+    scheduled: bool,
+    deliveries: Vec<DeliveryOutcome>,
+) -> (Vec<WorkflowPromptDeliveryRequestV1>, u64) {
+    let agent_id = AgentIdV1::new("restore-notice-agent").unwrap();
+    let (root, mut state, _launcher, deliverer, _) = fixture_with_source_launch_authority(
+        Vec::new(),
+        deliveries,
+        Vec::new(),
+        HmuxPermissionMode::Default,
+        "coordinator-terminal",
+        SourceLaunchAuthorityFixture {
+            agent_id: agent_id.clone(),
+            conversation_id: Some(CONVERSATION.into()),
+            agent_provider_id: ProviderIdV1::new("claude").unwrap(),
+            source_provider_id: "claude",
+            ..SourceLaunchAuthorityFixture::default()
+        },
+    )
+    .await;
+    state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
+        "claude",
+        root.path().join("codex-fixture").to_str().unwrap(),
+        false,
+    ));
+    let started = u64::try_from(now_ms().unwrap()).unwrap();
+    let project = root
+        .path()
+        .join("accounts")
+        .join(ACCOUNT_DIRECTORY)
+        .join("projects/project-1");
+    fs::create_dir_all(&project).unwrap();
+    for directory in [
+        root.path().join("accounts"),
+        root.path().join("accounts").join(ACCOUNT_DIRECTORY),
+    ] {
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    fs::write(
+        project.join(format!("{CONVERSATION}.jsonl")),
+        records(started, scheduled),
+    )
+    .unwrap();
+    state
+        .credential_profiles
+        .register(
+            provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+                schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
+                provider_id: "claude".into(),
+                reference_id: "restored-account".into(),
+                profile_directory_name: ACCOUNT_DIRECTORY.into(),
+            },
+        )
+        .await
+        .unwrap();
+    state
+        .store
+        .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
+            schema_version: 1,
+            agent_id: agent_id.clone(),
+            provider_id: ProviderIdV1::new("claude").unwrap(),
+            interaction_profile: AgentInteractionProfileV1::NativeCli,
+            execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            permission_mode: ProviderPermissionModeV1::Default,
+            model: None,
+            effort: None,
+            revision: 1,
+            selected_by_operation_id: None,
+            updated_at_ms: 10,
+        })
+        .await
+        .unwrap();
+    let request = hmux_client::ManagedRehostRequest::new(
+        "restore-notice-operation",
+        "coordinator-session",
+        "coordinator-workspace",
+        "coordinator-runner",
+        "coordinator-instance",
+        1,
+        "coordinator-host",
+        "coordinator-terminal",
+        true,
+    )
+    .unwrap();
+    let stopped =
+        hmux_client::ManagedStopReceipt::from_request(request.source(), stop, "fixture source")
+            .unwrap();
+    let replacement = hmux_client::ManagedCreateReceipt::new(
+        "restore-notice-create",
+        TARGET_SESSION,
+        "coordinator-workspace",
+        "claude",
+        hmux_client::PermissionMode::Default,
+        &state.hmux_identity.discovery_root,
+        hmux_client::ManagedCreateOutcome::Created,
+    )
+    .unwrap()
+    .with_generation_fence(
+        hmux_client::ManagedCreateGenerationFence::new(
+            "target-runner",
+            "target-instance",
+            2,
+            "target-host",
+            "target-terminal",
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let receipt = hmux_client::ManagedRehostReceipt::new(
+        &request,
+        stopped,
+        replacement,
+        CONVERSATION,
+        Some(ACCOUNT_DIRECTORY.to_owned()),
+        false,
+    )
+    .unwrap();
+    record_completion(&state.hmux_identity.discovery_root, &request, &receipt);
+    let resolution = hmux_client::ManagedRehostResolution::from_receipts(
+        request.operation_id(),
+        receipt.source_stop_receipt(),
+        receipt.replacement_receipt(),
+    )
+    .unwrap();
+    fs::write(
+        state
+            .hmux_identity
+            .discovery_root
+            .join("rehost-resolution.json"),
+        serde_json::to_vec(&resolution).unwrap(),
+    )
+    .unwrap();
+    let target: WorkflowSessionGenerationV1 = serde_json::from_value(json!({
+        "sessionId": TARGET_SESSION, "workspaceId": "coordinator-workspace",
+        "providerId": "claude", "runnerPrincipal": "target-runner", "runnerInstance": "target-instance",
+        "channelEpoch": "2", "hostInstanceId": "target-host", "terminalEpoch": "target-terminal",
+    }))
+    .unwrap();
+    write_ready_hmux_session_with_created_ms(&state, &target, CONVERSATION, Some(started));
+    let body = json!({
+        "schemaVersion": 1, "agentId": agent_id, "operationId": request.operation_id(),
+        "sourceSessionId": request.source().session_id(),
+        "sourceWorkspaceId": request.source().workspace_id(),
+    });
+    let first = dispatch(&state, &native_rehost_request(&state, body.clone()))
+        .await
+        .unwrap();
+    assert_eq!(
+        first["receipt"]["executionProfile"]["reference_id"],
+        "restored-account"
+    );
+    // Asked again, the publication answers the same and tells nobody.
+    let replay = dispatch(&state, &native_rehost_request(&state, body))
+        .await
+        .unwrap();
+    assert_eq!(first, replay);
+    (deliverer.requests(), started)
+}
+
+#[tokio::test]
+async fn a_session_restored_after_it_ended_is_told_once_what_it_may_have_missed() {
+    let (told, started) = publish_restore(
+        hmux_client::ManagedStopOutcome::AlreadyExited,
+        true,
+        vec![DeliveryOutcome::Succeed],
+    )
+    .await;
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].session.session_id, TARGET_SESSION);
+    assert_eq!(
+        told[0].intent,
+        dure_app::WorkflowPromptDeliveryIntentV1::FreshAgent
+    );
+    let handoff = &told[0].handoff;
+    let at = |before_ms: u64| iso(started - before_ms, chrono::SecondsFormat::Secs);
+    let opening = format!(
+        "Dure brought this conversation back in a new session after the one before had ended. \
+        The last record here is from {} and this session started at {}, 1 hour 29 seconds later: \
+        a cron job due in between may not have fired. These cron jobs you had scheduled carried \
+        over: job-1 (*/5 * * * *, recurring). Do not create one again unless CronList shows that \
+        it is missing. The wakeup you had set with ScheduleWakeup did not carry over. Its time, \
+        {}, has passed, so it is due now: if you still need it, set it again with the shortest \
+        delay with ScheduleWakeup {{\"delaySeconds\":60,",
+        at(3_629_000),
+        at(0),
+        at(2_700_000),
+    );
+    assert!(handoff.starts_with(&opening), "{handoff}");
+}
+
+#[tokio::test]
+async fn a_session_stopped_for_its_replacement_is_not_told_as_restored() {
+    // No outcome is queued: a prompt would fail the publication's test.
+    let (told, _) =
+        publish_restore(hmux_client::ManagedStopOutcome::Stopped, true, Vec::new()).await;
+    assert!(told.is_empty());
+}
+
+#[tokio::test]
+async fn a_restored_session_whose_records_name_no_job_and_no_wakeup_gets_no_prompt() {
+    let (told, _) = publish_restore(
+        hmux_client::ManagedStopOutcome::AlreadyExited,
+        false,
+        Vec::new(),
+    )
+    .await;
+    assert!(told.is_empty());
+}

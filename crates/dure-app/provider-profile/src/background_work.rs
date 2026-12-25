@@ -273,6 +273,38 @@ pub fn last_claude_turn_finished_at(conversation_file: &Path) -> Option<u64> {
     .flatten()
 }
 
+/// How much of a conversation file's end is read for its last message.
+const LAST_MESSAGE_SUFFIX_BYTES: u64 = 1024 * 1024;
+
+/// When the last message `conversation_file` holds from before
+/// `before_unix_ms` was recorded: a prompt, an answer or a tool's result, by
+/// its own time. A session that ended without being asked records no end, so
+/// this is the last time its records show the conversation going on. What a
+/// later process wrote from `before_unix_ms` on does not count, nor does a
+/// record that is no message, which a process can write as it starts. `None`
+/// when the file's last [`LAST_MESSAGE_SUFFIX_BYTES`] hold none, or it can't
+/// be read.
+pub fn last_claude_message_before(conversation_file: &Path, before_unix_ms: u64) -> Option<u64> {
+    let text = bounded_suffix(conversation_file, LAST_MESSAGE_SUFFIX_BYTES)?;
+    text.lines()
+        .rev()
+        .filter(|line| line.contains("\"timestamp\""))
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|record| {
+            matches!(
+                record.get("type").and_then(Value::as_str),
+                Some("user" | "assistant")
+            )
+        })
+        .filter_map(|record| {
+            record
+                .get("timestamp")
+                .and_then(Value::as_str)
+                .and_then(parse_unix_ms)
+        })
+        .find(|at| *at < before_unix_ms)
+}
+
 fn now_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

@@ -14,7 +14,7 @@ use hmux_client::recovery_journal::{
 };
 use hmux_client::{
     ManagedCreateReceipt, ManagedRehostGeneration, ManagedRehostReceipt,
-    ManagedRehostReconcileRequest, ManagedRehostResolution, ManagedStopReceipt,
+    ManagedRehostReconcileRequest, ManagedRehostResolution, ManagedStopOutcome, ManagedStopReceipt,
     ProviderStateEnvironment,
 };
 use serde::Deserialize;
@@ -169,6 +169,24 @@ struct VerifiedRehostLineage {
     provider_conversation_id: Option<String>,
     permission_mode: ProviderPermissionModeV1,
     target_created_unix_ms: Option<u64>,
+}
+
+impl VerifiedRehostLineage {
+    /// Whether a session of this lineage had already ended when Hmux
+    /// replaced it, as after a reboot, rather than being stopped for its
+    /// replacement.
+    fn restores_ended_session(&self) -> bool {
+        self.prefix_receipts
+            .iter()
+            .chain([&self.receipt])
+            .any(|edge| match edge {
+                VerifiedSuccessorEdge::Rehost(receipt) => matches!(
+                    receipt.source_stop_receipt().outcome(),
+                    ManagedStopOutcome::AlreadyExited
+                ),
+                VerifiedSuccessorEdge::Replacement(_) => false,
+            })
+    }
 }
 
 async fn retire_failed_replacement(
@@ -1043,40 +1061,55 @@ async fn publish_verified_locked(
         terminal_epoch: body.target.terminal_epoch().into(),
         updated_at_ms: committed_at_ms,
     };
-    publish(
-        state,
-        &AgentRuntimeNativeRehostCommitV1 {
-            schema_version: AGENT_RUNTIME_NATIVE_REHOST_SCHEMA_VERSION_V1,
-            operation_id: body.operation_id.clone(),
-            request_source: AgentRuntimeNativeRehostSourceV1 {
-                session_id: body.source.session_id().into(),
-                workspace_id: body.source.workspace_id().into(),
-                runner_principal: body.source.runner_principal().into(),
-                runner_instance: body.source.runner_instance().into(),
-                channel_epoch: body.source.channel_epoch().into(),
-                host_instance_id: body.source.host_instance_id().into(),
-                terminal_epoch: body.source.terminal_epoch().into(),
-            },
-            source_selection: selection,
-            source_authority: authority,
-            repair_transition,
-            target_authority,
-            target_execution_profile,
-            target_permission_mode: verified.permission_mode.clone(),
-            target_launch_idempotency_key: OperationIdV1::new(
-                verified.receipt.replacement_receipt().idempotency_key(),
-            )
-            .map_err(|_| conflict())?,
-            target_provider_launch_reference: verified
-                .receipt
-                .launch_reference()
-                .map(ProviderLaunchReferenceV1::new)
-                .transpose()
-                .map_err(|error| Stage::Publication.store_error(error))?,
-            committed_at_ms,
+    let commit = AgentRuntimeNativeRehostCommitV1 {
+        schema_version: AGENT_RUNTIME_NATIVE_REHOST_SCHEMA_VERSION_V1,
+        operation_id: body.operation_id.clone(),
+        request_source: AgentRuntimeNativeRehostSourceV1 {
+            session_id: body.source.session_id().into(),
+            workspace_id: body.source.workspace_id().into(),
+            runner_principal: body.source.runner_principal().into(),
+            runner_instance: body.source.runner_instance().into(),
+            channel_epoch: body.source.channel_epoch().into(),
+            host_instance_id: body.source.host_instance_id().into(),
+            terminal_epoch: body.source.terminal_epoch().into(),
         },
-    )
-    .await
+        source_selection: selection,
+        source_authority: authority,
+        repair_transition,
+        target_authority,
+        target_execution_profile,
+        target_permission_mode: verified.permission_mode.clone(),
+        target_launch_idempotency_key: OperationIdV1::new(
+            verified.receipt.replacement_receipt().idempotency_key(),
+        )
+        .map_err(|_| conflict())?,
+        target_provider_launch_reference: verified
+            .receipt
+            .launch_reference()
+            .map(ProviderLaunchReferenceV1::new)
+            .transpose()
+            .map_err(|error| Stage::Publication.store_error(error))?,
+        committed_at_ms,
+    };
+    let receipt = publish(state, &commit).await?;
+    // The publication stands whatever becomes of the notice.
+    if let Some(started_unix_ms) = verified
+        .target_created_unix_ms
+        .filter(|_| verified.restores_ended_session())
+    {
+        let restored = AgentRuntimeSelectionV1 {
+            execution_profile: commit.target_execution_profile.clone(),
+            ..commit.source_selection.clone()
+        };
+        super::agent_runtime_transition_apply::tell_restored_session(
+            state,
+            &restored,
+            &commit.target_authority,
+            started_unix_ms,
+        )
+        .await;
+    }
+    Ok(receipt)
 }
 
 /// Commits one native rehost or Resume publication, announces the Agent's new

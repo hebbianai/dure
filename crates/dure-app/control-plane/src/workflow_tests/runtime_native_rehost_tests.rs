@@ -4,6 +4,7 @@ mod commit_refusal_tests;
 mod limit_stop_tests;
 mod publication_observation_tests;
 mod recorded_rehost_fixture;
+mod restore_notice_tests;
 mod resume_publication_failure_tests;
 mod target_registration_fold_tests;
 

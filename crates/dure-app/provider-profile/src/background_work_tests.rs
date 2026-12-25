@@ -1447,3 +1447,32 @@ fn a_part_of_the_file_that_was_skipped_may_hold_any_prompt() {
     };
     assert!(!only_scheduled(&s, &limits));
 }
+
+/// A session that ended without being asked records no end: its last message
+/// is the last time its records show the conversation going on. What a later
+/// process wrote, and a record that is no message, don't count (#2954).
+#[test]
+fn the_last_message_before_a_time_is_the_newest_prompt_answer_or_result() {
+    let mut s = Session::new();
+    let last = |s: &Session, before: u64| {
+        s.write();
+        last_claude_message_before(&s.file, before)
+    };
+    assert_eq!(last_claude_message_before(&s.file, T0), None);
+    assert_eq!(last(&s, T0), None);
+    person(&mut s, T0, "start");
+    answer(&mut s, T0 + 1_000, "end_turn", json!({}));
+    s.push(json!({"type":"system","subtype":"turn_duration","timestamp":iso(T0 + 2_000)}));
+    assert_eq!(last(&s, T0 + 60_000), Some(T0 + 1_000));
+    s.tool_result(T0 + 3_000, "tool-1", json!({}));
+    assert_eq!(last(&s, T0 + 60_000), Some(T0 + 3_000));
+    // The process that came back writes from its start on.
+    person(&mut s, T0 + 60_000, "after the restore");
+    assert_eq!(last(&s, T0 + 60_000), Some(T0 + 3_000));
+    assert_eq!(last(&s, T0 + 60_001), Some(T0 + 60_000));
+    assert_eq!(last(&s, T0), None);
+    // A message without a time, and a line that is cut off, are passed over.
+    s.push(json!({"type":"user","message":{"role":"user","content":"no time"}}));
+    s.lines.push("{\"type\":\"user\",\"timestamp\":\"".into());
+    assert_eq!(last(&s, T0 + 120_000), Some(T0 + 60_000));
+}
