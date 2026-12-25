@@ -639,7 +639,7 @@ pub(crate) fn save_file_as(path: String, data_b64: String) -> Result<(), String>
     }])?
     .pop()
     .ok_or_else(|| "dropped_files_empty: at least one file is required".to_string())?;
-    crate::files::write_local_bytes_prepared(&path, &file.data, mark_as_downloaded).map(|_| ())
+    crate::files::write_local_bytes(&path, &file.data, mark_as_downloaded).map(|_| ())
 }
 
 #[tauri::command(async)]
