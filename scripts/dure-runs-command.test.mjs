@@ -2746,15 +2746,20 @@ describe("Run account switching", () => {
     expect(operations(f)).not.toContain(CONVERSATION_RESOLVE_CAPABILITY);
   });
 
+  // What follows: the same switch once the login is fixed, at once for a
+  // login added again, which the switch itself reads anew, and nothing for a
+  // Codex session on another account's folder, which neither a Resume nor a
+  // stop on its login moves (#2662).
   it.each([
     ["managed_provider_credential_unavailable", "The session's account can't be used on this backend: its folder is " +
-      "missing from the accounts in this backend's Dure home, or the account isn't registered here."],
+      "missing from the accounts in this backend's Dure home, or the account isn't registered here.", "Once that is fixed"],
     ["managed_provider_credential_stale", "The session's account was registered again since the session started, " +
-      "so the session no longer runs on the login it names."],
-    ["codex_app_server_credential_unavailable", "The session's provider says nobody is signed in to its account."],
+      "so the session no longer runs on the login it names.", "Try again"],
+    ["codex_app_server_credential_unavailable", "The session's provider says nobody is signed in to its account.",
+      "Once that is fixed"],
     ["codex_app_server_credential_stale", "The session's provider runs on another account folder than the one " +
-      "the session names."],
-  ])("says in words that the session's own login failed when %s kept it (#2662)", async (reasonCode, why) => {
+      "the session names.", undefined],
+  ])("says in words that the session's own login failed when %s kept it (#2662)", async (reasonCode, why, next) => {
     const f = accountFixture("codex", "local", "structured_protocol");
     const transitions = keptThenAdmitted(f, [reasonCode]);
     const clock = fakeClock();
@@ -2766,7 +2771,32 @@ describe("Run account switching", () => {
       message: `${why} The session was kept as it was, still running on that login. Nothing was stopped or ` +
         "changed. Once that account can be used again, make the change again as a new request: repeating this " +
         "one only repeats this answer." } } });
-    expect(formatRunsCommand(report)).toContain(`agent_runtime_source_retained (${reasonCode}): ${why}`);
+    const text = formatRunsCommand(report);
+    expect(text).toContain(`agent_runtime_source_retained (${reasonCode}): ${why}`);
+    const again = `dure runs switch-account ${f.entry.name} --account work --confirm-restart`;
+    if (next) expect(text).toContain(`${next}: ${again}`);
+    else expect(text).not.toContain(again);
+    expect(text).not.toContain("resume");
+    if (next !== "Try again") expect(text).not.toContain("Try again");
+  });
+
+  it("names a session Dure is still bringing back, and switches once it runs (#2662)", async () => {
+    const f = accountFixture("codex", "local", "structured_protocol");
+    const transitions = keptThenAdmitted(f, ["managed_provider_recovery_pending"]);
+    const clock = fakeClock();
+    const report = await collectRunsCommand({ ...f, now: clock.now, pause: clock.sleep, errorOutput: vi.fn(),
+      environment: {}, opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
+    // A recovery isn't a busy reason, so --when-idle doesn't wait it out.
+    expect(transitions).toHaveLength(1);
+    expect(report).toMatchObject({ ok: false, accountSwitch: { state: "refused", error: {
+      remoteCode: "agent_runtime_source_retained", reasonCode: "managed_provider_recovery_pending",
+      message: "Dure is still bringing this session back, so it was kept as it was. Nothing was stopped or " +
+        "changed. Once it runs again, make the change again as a new request: repeating this one only repeats " +
+        "this answer." } } });
+    const text = formatRunsCommand(report);
+    expect(text).toContain("Once Dure has brought the session back: dure runs switch-account " +
+      `${f.entry.name} --account work --confirm-restart`);
+    expect(text).not.toContain("Try again");
   });
 
   it("--when-idle prints each reason it waits on as a JSON line under --json", async () => {

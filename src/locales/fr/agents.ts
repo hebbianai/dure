@@ -528,6 +528,10 @@ export const agents: Record<string, string> = {
 	"agents.accountSharing.failed.missing": "Les fichiers de la conversation sont introuvables sur l'ordinateur qui exécute cet agent.",
 	"agents.accountSharing.failed.other": "Les conversations n'ont pas pu être partagées ({code}).",
 	"agents.accountSwitch.unfinished": "Le changement de compte n'a pas pu être terminé.",
+	"agents.accountSwitch.loginMissing":
+		"Un compte dont ce changement a besoin ne peut pas être utilisé là où l’agent s’exécute\u00a0: son dossier est absent, ou le compte n’y est pas ajouté. Remettez le dossier en place ou ajoutez de nouveau le compte.",
+	"agents.accountSwitch.recovering":
+		"Dure est encore en train de rétablir cette session, donc le compte n’a pas changé. Choisissez à nouveau le compte «\u00a0{account}\u00a0» une fois qu’elle tourne.",
 	"agents.accountSwitch.stateUnknown": "Dure ne peut pas encore savoir si l'agent est inactif, car il n'a rien signalé depuis son démarrage. Envoyez-lui un message, puis changez de compte quand il aura répondu.",
 	"agents.accountSwitch.accountFolder":
 		"Le dossier du nouveau compte contient déjà {entries}, là où Dure relie les éléments partagés. Sortez ces éléments du dossier, puis changez de compte à nouveau.",
