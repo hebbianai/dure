@@ -682,16 +682,54 @@ fn a_relayed_notice_is_sent_once_also_when_its_copies_overlap() {
     let home = tempfile::tempdir().unwrap();
     let notices = notices(home.path());
     let now = Instant::now();
-    let first = notices.claim_relayed("box", "n.r1", now).unwrap();
-    let copy = notices.claim_relayed("box", "n.r1", now).err().unwrap();
+    let first = notices.claim_relayed(Some("box"), "n.r1", now).unwrap();
+    let copy = notices
+        .claim_relayed(Some("box"), "n.r1", now)
+        .err()
+        .unwrap();
     assert_eq!(copy["status"], "rate_limited");
     assert_eq!(copy["retryAfterMs"], 1000);
     drop(first);
-    let again = notices.claim_relayed("box", "n.r1", now).unwrap();
+    let again = notices.claim_relayed(Some("box"), "n.r1", now).unwrap();
     again.answered(&json!({ "status": "delivered" }));
     assert_eq!(
-        notices.claim_relayed("box", "n.r1", now).err().unwrap(),
+        notices
+            .claim_relayed(Some("box"), "n.r1", now)
+            .err()
+            .unwrap(),
         json!({ "status": "delivered" })
     );
-    assert!(notices.claim_relayed("other box", "n.r1", now).is_ok());
+    assert!(
+        notices
+            .claim_relayed(Some("other box"), "n.r1", now)
+            .is_ok()
+    );
+}
+
+/// A command's relayed notice names no server of its own: whatever names an
+/// app hands it on under, it is one notice. An agent's of the same id is its
+/// server's, and this computer's own command's is never sent again (#1297).
+#[test]
+fn a_commands_relayed_notice_is_claimed_by_its_id_alone() {
+    let home = tempfile::tempdir().unwrap();
+    let notices = notices(home.path());
+    let now = Instant::now();
+    let first = notices.claim_relayed(None, "n.c1", now).unwrap();
+    let copy = notices.claim_relayed(None, "n.c1", now).err().unwrap();
+    assert_eq!(copy["status"], "rate_limited");
+    first.answered(&json!({ "status": "delivered" }));
+    assert_eq!(
+        notices.claim_relayed(None, "n.c1", now).err().unwrap(),
+        json!({ "status": "delivered" })
+    );
+    assert!(notices.claim_relayed(Some("box"), "n.c1", now).is_ok());
+
+    notices.sent_here("n.own", now);
+    let back = notices.claim_relayed(None, "n.own", now).err().unwrap();
+    assert_eq!(back["status"], "not_delivered");
+    assert_eq!(
+        back["phone"],
+        json!({ "status": "not_sent", "reason": "told_by_host" })
+    );
+    assert!(back.get("notice").is_none(), "nothing was minted");
 }

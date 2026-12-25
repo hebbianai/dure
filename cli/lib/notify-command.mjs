@@ -116,7 +116,8 @@ and at most 30 an hour; a computer, for all its senders together, at most 6 at
 once, then 1 a minute, and 100 a UTC day. Of those, 1 at once and 10 a day are
 kept for an agent's questions (--option or --field): a message that asks
 nothing leaves them. On a server, a question's phone part counts as any other
-message on the person's computer. While 256 senders have each sent
+message on the person's computer, which forwards its servers' messages only
+up to 70 of its 100 a day. While 256 senders have each sent
 within the hour, a new sender waits. A
 phone takes about 100 messages a day, and 10 at once from one computer, then 1
 a minute. Settings > Notifications > Messages from agents turns them off, on the

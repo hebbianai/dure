@@ -595,8 +595,10 @@ describe("showBackendNotice", () => {
 			eventId: "notify:n.7",
 			server: "build box",
 		});
-		// A limit's or a summary's is an agent's, whatever its sender reads as.
+		// A kept notice, a limit's or a summary's is an agent's, whatever its
+		// sender reads as.
 		for (const more of [
+			{ kept: { organization: "org-1", conversation: `cnv-${"a".repeat(32)}` } },
 			{ limit: { count: 2, window: "usage", account: "Studio" } as const },
 			{ summaryCount: 2 },
 		]) {
@@ -623,36 +625,26 @@ describe("showBackendNotice", () => {
 		expect(off.relay).not.toHaveBeenCalled();
 	});
 
-	it("hands on a command's notice once for a server saved as two Hosts", async () => {
-		// An agent on each profile: this window follows both feeds of the one
-		// backend, and each tells the same notice under its own Host's name.
+	it("hands on a command's notice from each feed of a server saved as two Hosts", async () => {
+		// This window follows both feeds of the one backend, and each tells the
+		// same notice under its own Host's name. Either may be the only one
+		// that is open, so each hands it on: this computer's backend takes a
+		// command's notice once, by its id.
 		const OTHER = "ssh-build-alt";
-		withAgents([
-			{ id: "agent-a", sessionId: "session-a", server: SERVER },
-			{ id: "agent-b", sessionId: "session-b", server: OTHER },
-		]);
-		const both = async () => new Set([SERVER, OTHER]);
 		const relays: RelayedAgentNotice[] = [];
 		for (const [profileId, name] of [
 			[OTHER, "build box (alt)"],
 			[SERVER, "build box"],
 		] as const) {
 			const feed = dependencies(name);
-			feed.profiles.mockImplementation(both);
+			feed.profiles.mockImplementation(async () => new Set([SERVER, OTHER]));
 			await showBackendNotice(profileId, notice(null), feed);
 			relays.push(...feed.relay.mock.calls.map(([relayed]) => relayed));
-			// Each feed still shows it and answers its backend.
-			expect(feed.notify).toHaveBeenCalledTimes(1);
-			expect(feed.answer).toHaveBeenCalledTimes(1);
 		}
-		expect(relays.map((relayed) => relayed.server)).toEqual(["build box"]);
-		// A profile this window does not follow hands nothing on for the
-		// other: the one whose feed told the notice does.
-		withAgents([{ id: "agent-b", sessionId: "session-b", server: OTHER }]);
-		const only = dependencies("build box (alt)");
-		only.profiles.mockImplementation(both);
-		await showBackendNotice(OTHER, notice(null), only);
-		expect(only.relay).toHaveBeenCalledTimes(1);
+		expect(relays).toEqual([
+			{ server: "build box (alt)", notice: "n.7", text: "Tests pass", onHost: HOST },
+			{ server: "build box", notice: "n.7", text: "Tests pass", onHost: HOST },
+		]);
 	});
 
 	it("tries a rate-limited relay again after the wait the backend asks, a few times at most", async () => {
@@ -770,7 +762,7 @@ describe("showBackendNotice", () => {
 		await showBackendNotice(SERVER, notice(from), refused);
 		const unmapped = {
 			...dependencies(),
-			serverName: vi.fn(async (): Promise<string | null> => {
+			server: vi.fn(async (): Promise<null> => {
 				throw new Error("client_backend_host_unmapped");
 			}),
 		};

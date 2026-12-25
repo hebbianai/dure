@@ -2349,12 +2349,16 @@ async fn a_notice_is_queued_for_a_phone_only_when_something_can_send_it() {
         dure_hub_protocol::notice::HubNoticeAnswer::gone()
     );
     // A command's notice relayed from a server names no agent either. Its
-    // words are kept under that server's name, without what looks like a
-    // secret, for the phone it is pushed to alone (#1297).
-    let said = "deployed with ghp_x1Y2x3Y4x5Y6x7Y8x9Y0x1Y2";
+    // words are kept under that server's name for the phone it is pushed to
+    // alone, without what looks like a secret. Taking one out can lengthen
+    // them, so they are cut to what a phone's reader takes (#1297).
+    let said = format!("{}{}", "password=abcdefgh ".repeat(4), "x".repeat(208));
+    let most = dure_hub_protocol::notice::MAX_NOTICE_CODE_POINTS;
+    assert_eq!(said.chars().count(), most);
+    assert!(dure_team::redact::redact(&said).text.chars().count() > most);
     let relayed = service.notice_to_phones(notices::PhoneNotice {
         id: "n.3",
-        text: said,
+        text: &said,
         summary_count: None,
         limit_count: None,
         server: Some("build box"),
@@ -2378,16 +2382,25 @@ async fn a_notice_is_queued_for_a_phone_only_when_something_can_send_it() {
         command.event,
         Some(json!({ "kind": "message", "eventId": "notify:n.3", "notice": "n.3" }))
     );
-    let shown = dure_team::redact::redact(said).text;
-    assert!(
-        shown.starts_with("deployed with ") && !shown.contains("ghp_"),
-        "{shown}"
-    );
     let kept =
         |device: &str| (service.notices.store).answer("n.3", device, std::time::Instant::now());
+    let answer = kept(&phone);
+    let dure_hub_protocol::notice::NoticeStatus::Found { text, server, key } = &answer.status
+    else {
+        panic!("{answer:?}");
+    };
     assert_eq!(
-        kept(&phone),
-        dure_hub_protocol::notice::HubNoticeAnswer::from_server_command(shown, "build box".into())
+        (server.as_deref(), key.as_deref()),
+        (Some("build box"), None)
+    );
+    assert!(
+        text.starts_with("password=[redacted] ") && !text.contains("abcdefgh"),
+        "{text}"
+    );
+    let frame = dure_hub_protocol::notice::encode(&answer).unwrap();
+    assert_eq!(
+        dure_hub_protocol::notice::read(&mut frame.as_slice()).unwrap(),
+        answer
     );
     assert_eq!(
         kept(&approvals_only),

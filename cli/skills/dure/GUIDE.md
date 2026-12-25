@@ -1815,7 +1815,8 @@ minute, and 100 a UTC day, for all its senders together. Of those, 1 at once
 and 10 a day are kept for questions (`--option` or `--field`): a message that
 asks nothing leaves them, so a question still notifies when reports have used
 the rest. On a server, a question's phone part counts as any other message on
-the person's computer. Never turn a report into a question to get past a
+the person's computer, which forwards its servers' messages only up to 70 of
+its 100 a day. Never turn a report into a question to get past a
 limit. Past either limit, your message is still kept. A burst over the pace
 limit stays quiet. After
 the daily limit, Dure sends a count of new messages in Work at most once

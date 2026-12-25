@@ -171,8 +171,9 @@ pub enum NoticeStatus {
     Found {
         text: String,
         /// The server a relayed notice came from, by the name the person's
-        /// app gives it. The phone shows it only as "via …", or as where a
-        /// command ran when the notice names no sender.
+        /// app gives it: "via …" beside an agent's notice, and what the
+        /// words of a command's notice, which names no sender, are shown
+        /// under.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         server: Option<String>,
         /// The key the phones list the notice's sender under: the agent its

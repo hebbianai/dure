@@ -139,7 +139,8 @@ pub(crate) struct Notices {
     feed: Mutex<Feed>,
     /// What a paired phone reads by the id its alert named.
     pub(super) store: Arc<NoticeStore>,
-    /// The relayed notices answered lately, by their server and its id.
+    /// The relayed notices answered lately: an agent's by its server and
+    /// its id, a command's by its id alone.
     relayed: Mutex<VecDeque<Relayed>>,
     desktop_reads: Arc<DesktopReads>,
     /// Tests that charge relays without hosting a phone say one would take
@@ -224,7 +225,8 @@ struct ReceiptWait {
 }
 
 struct Relayed {
-    server: String,
+    /// The server an agent's notice is one of. None for a command's.
+    server: Option<String>,
     notice: String,
     /// None while it is being sent.
     answer: Option<Value>,
@@ -785,11 +787,14 @@ impl Notices {
         }
     }
 
-    /// Claim the relayed notice `(server, notice)`, or say what became of the
-    /// same one: its answer, or that it is being sent now.
+    /// Claim the relayed notice `notice`, or say what became of the same
+    /// one: its answer, or that it is being sent now. An agent's is one of
+    /// its `server`'s. A command's names none: its id is random, and an app
+    /// that follows one server under two names hands it on under each, so it
+    /// is claimed by its id alone and sent once (#1297).
     fn claim_relayed(
         &self,
-        server: &str,
+        server: Option<&str>,
         notice: &str,
         now: Instant,
     ) -> Result<RelayClaim<'_>, Value> {
@@ -802,12 +807,12 @@ impl Notices {
         }
         if let Some(old) = relayed
             .iter()
-            .find(|old| old.server == server && old.notice == notice)
+            .find(|old| old.server.as_deref() == server && old.notice == notice)
         {
             return Err(old.answer.clone().unwrap_or_else(busy));
         }
         relayed.push_back(Relayed {
-            server: server.to_string(),
+            server: server.map(str::to_string),
             notice: notice.to_string(),
             answer: None,
             at: now,
@@ -817,10 +822,20 @@ impl Notices {
         }
         Ok(RelayClaim {
             notices: self,
-            server: server.to_string(),
+            server: server.map(str::to_string),
             notice: notice.to_string(),
             answered: false,
         })
+    }
+
+    /// This computer's own command sent `notice`, and its phones have their
+    /// part. A copy that comes back as a relay, from an app that follows
+    /// this computer as a server too, is answered so and sent to no phone
+    /// again.
+    fn sent_here(&self, notice: &str, now: Instant) {
+        if let Ok(claim) = self.claim_relayed(None, notice, now) {
+            claim.answered(&not_relayed(&PhonePart::NotSent("told_by_host")));
+        }
     }
 
     fn relayed(&self) -> MutexGuard<'_, VecDeque<Relayed>> {
@@ -846,7 +861,7 @@ impl Drop for Told<'_> {
 /// forgotten if the request ends without one, so a retry sends it.
 struct RelayClaim<'a> {
     notices: &'a Notices,
-    server: String,
+    server: Option<String>,
     notice: String,
     answered: bool,
 }
@@ -1550,7 +1565,8 @@ async fn relay(
     if let Err(not_sent) = state.phone_hub.relay_reaches_a_phone(&origin) {
         return Ok(not_relayed(&not_sent));
     }
-    let claim = match notices.claim_relayed(&origin.server, &origin.notice, Instant::now()) {
+    let of_server = origin.key.as_ref().map(|_| origin.server.as_str());
+    let claim = match notices.claim_relayed(of_server, &origin.notice, Instant::now()) {
         Ok(claim) => claim,
         Err(answer) => return Ok(answer),
     };
@@ -1781,6 +1797,9 @@ async fn send(
         Err(Refused::Unavailable) => return Err(day_unavailable()),
     }
     let id = notice_id(random_hex()?, relayed.and_then(|origin| origin.limit_count));
+    if relayed.is_none() {
+        notices.sent_here(&id, Instant::now());
+    }
     let (desktop, phone) = alert(state, &id, &text, sender.as_ref(), relayed).await;
     Ok(alerted(&id, agent, &desktop, &phone))
 }

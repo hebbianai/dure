@@ -314,6 +314,50 @@ async fn a_relayed_notice_is_checked_charged_to_its_server_and_told_to_no_app() 
     }
 }
 
+/// A command's relayed notice is one notice under whatever names an app
+/// hands it on: a server saved under two is sent and charged once. This
+/// computer's own command's notice, handed back by an app that follows this
+/// computer as a server too, reaches no phone again (#1297).
+#[tokio::test]
+async fn a_commands_relayed_notice_is_sent_and_charged_once_under_any_name() {
+    let (root, state) = backend().await;
+    state.phone_hub.notices.let_a_phone_take_relays();
+    let day = || std::fs::read_to_string(root.path().join(notices::DAY_FILE)).unwrap();
+    let first = notify(&state, relayed("build box", "n.remote-1", None)).await;
+    assert!(first["result"]["notice"].is_string(), "{first}");
+    let copy = notify(&state, relayed("the same box", "n.remote-1", None)).await;
+    assert_eq!(copy["result"], first["result"]);
+    assert!(day().contains("\"count\":1"), "{}", day());
+
+    let own = notify(&state, text("from this computer")).await;
+    let id = own["result"]["notice"].as_str().expect("its own notice");
+    let back = notify(&state, relayed("this computer", id, None)).await;
+    assert_eq!(
+        back["result"]["phone"],
+        json!({ "status": "not_sent", "reason": "told_by_host" })
+    );
+    assert!(back["result"].get("notice").is_none(), "nothing was minted");
+    assert!(day().contains("\"count\":2"), "{}", day());
+}
+
+/// Relays from servers stop at 70 of the day's 100 notices, an agent's and
+/// a command's alike, and this computer's own command still goes (#1297).
+#[tokio::test]
+async fn relays_stop_at_their_share_of_the_day_and_this_computers_own_go_on() {
+    let (root, state) = backend().await;
+    state.phone_hub.notices.let_a_phone_take_relays();
+    let relays = notices::DAY_LIMIT - notices::Reserve::FOR_THIS_COMPUTER.day;
+    super::kept_notice_tests::put_day_count(root.path(), relays - 1);
+    let last = notify(&state, relayed("build box", "n.remote-1", None)).await;
+    assert!(last["result"]["notice"].is_string(), "{last}");
+    for (server, key) in [("build box", None), ("other box", Some("managed_r1"))] {
+        let held = notify(&state, relayed(server, "n.remote-2", key)).await;
+        assert_eq!(held["result"]["status"], "rate_limited", "{held}");
+    }
+    let own = notify(&state, text("from this computer")).await;
+    assert!(own["result"]["notice"].is_string(), "{own}");
+}
+
 /// A relay no phone would take spends nothing of this computer's: however
 /// many a server sends, this computer's own notices still get through, and
 /// only they are counted for the day (the lead's gate on #2140).

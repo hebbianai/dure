@@ -9,9 +9,10 @@
 // paired with this computer are not a server's, so this window hands a
 // server's notice to this computer's backend as well, under the person's name
 // for the server: an agent's (PR 8c), and a command's (#1297). That backend
-// tells no app of a relayed notice, so none is shown or relayed twice. A
-// phone that is paired with the server too, and has the notice from there, is
-// left out (#2247).
+// tells no app of a relayed notice, so none is shown or relayed twice, and it
+// takes a command's notice once, whatever names it comes under. A phone that
+// is paired with the server too, and has the notice from there, is left out
+// (#2247).
 // The notifier is told where an agent's notice is kept, and sends the desktop
 // none while a window shows that conversation's newest message (#2968).
 
@@ -167,51 +168,31 @@ function warnRelay(error: unknown): void {
 }
 
 /** Whether nobody sent `notice`: a command's (`dure notify` outside an
- * agent). A limit's and a summary's are an agent's, whatever their sender
- * reads as. */
+ * agent). A kept notice, a limit's and a summary's are an agent's, whatever
+ * their sender reads as. */
 function fromCommand(notice: DureAgentNoticeV1): boolean {
 	return (
-		notice.sender === null && !notice.limit && notice.summaryCount === undefined
+		notice.sender === null &&
+		notice.kept === null &&
+		!notice.limit &&
+		notice.summaryCount === undefined
 	);
-}
-
-/** Whether `profileId` is the one that forwards the commands' notices of its
- * backend, which `profileIds` reach: the first of those this window follows.
- * A server saved as two Hosts is followed twice, and each feed tells the same
- * notice under another name, so only one may hand it on. */
-function forwardsCommands(
-	profileId: string,
-	profileIds: ReadonlySet<string>,
-): boolean {
-	const followed = noticeProfiles(
-		useStore.getState(),
-		directConversations().getState().sources,
-	);
-	const first = [...profileIds]
-		.filter((id) => id === profileId || followed.has(id))
-		.sort()[0];
-	return first === profileId;
 }
 
 /** What a relay of `notice` from the backend `profileId` goes under, while
  * one may go: messages from agents are on, and
  * - an agent's goes under the key the phones list it by, with the Host it
  *   runs on, while it is still on that backend and not muted;
- * - a command's goes under its server alone, from one profile of its backend.
+ * - a command's goes under its server alone.
  * Null otherwise: so for an agent this app does not list. */
 function relayedAs(
 	profileId: string,
 	server: NoticeServer,
-	profileIds: ReadonlySet<string>,
 	agentId: string | null,
 	notice: DureAgentNoticeV1,
 ): Pick<RelayedAgentNotice, "key" | "onHost"> | null {
 	if (!currentHubAlertRules().agentMessages) return null;
-	if (fromCommand(notice)) {
-		return forwardsCommands(profileId, profileIds)
-			? { onHost: server.onHost }
-			: null;
-	}
+	if (fromCommand(notice)) return { onHost: server.onHost };
 	const { agents, projects } = useStore.getState();
 	const agent = agents.find(
 		(each) => each.id === agentId && agentBackendProfileId(each) === profileId,
@@ -224,24 +205,25 @@ function relayedAs(
 /** Hands a server's notice to this computer's backend for its phones: a
  * server's words are shown only together with its name. An agent's goes
  * under the key the phone lists that agent by, as this app knows it, and is
- * shown under that agent "via" the server. A command's names no agent, and
- * is shown as a command on that server. Only what the phones would take
- * goes, since each relay spends the server's budget and this computer's: not
- * a muted agent's, not one of an agent this app does not list, and none
- * while messages from agents are off. All of that is read again before each
- * try, so a wait never outlives a mute or a removal. One that cannot be
- * handed over is left: the desktop showed it, and its sender was answered. */
+ * shown under that agent "via" the server. A command's names no agent: that
+ * backend keeps its words under the server's name. A server saved under two
+ * names is followed twice, and a command's notice is handed on under each:
+ * the backend takes it once. Only what the phones would take goes, since
+ * each relay spends the server's budget and this computer's: not a muted
+ * agent's, not one of an agent this app does not list, and none while
+ * messages from agents are off. All of that is read again before each try,
+ * so a wait never outlives a mute or a removal. One that cannot be handed
+ * over is left: the desktop showed it, and its sender was answered. */
 async function relayToPhones(
 	profileId: string,
 	server: NoticeServer,
-	profileIds: ReadonlySet<string>,
 	agentId: string | null,
 	notice: DureAgentNoticeV1,
 	dependencies: ShowNoticeDependencies,
 ): Promise<void> {
 	try {
 		for (let tried = 1; ; tried += 1) {
-			const sender = relayedAs(profileId, server, profileIds, agentId, notice);
+			const sender = relayedAs(profileId, server, agentId, notice);
 			if (sender === null) return;
 			const retryAfterMs = await dependencies.relay({
 				server: server.name,
@@ -323,20 +305,15 @@ export async function showBackendNotice(
 					warnRelay(error);
 					return null;
 				});
-	const profileIds = await dependencies.profiles(profileId);
-	const agentId = noticeSenderAgentId(profileIds, notice);
+	const agentId = noticeSenderAgentId(
+		await dependencies.profiles(profileId),
+		notice,
+	);
 	// Not awaited before the receipt: the backend waits for it 3 s at most.
 	const relayed =
 		server === null
 			? Promise.resolve()
-			: relayToPhones(
-					profileId,
-					server,
-					profileIds,
-					agentId,
-					notice,
-					dependencies,
-				);
+			: relayToPhones(profileId, server, agentId, notice, dependencies);
 	// The app's `message` policy sends nothing to a phone
 	// (`NOTIFICATION_POLICY.message.phone`): a backend raises the phones' part.
 	const count = notice.summaryCount;
