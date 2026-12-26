@@ -720,10 +720,11 @@ impl Hosting {
         .await;
     }
 
-    /// A prompt that finishes during the grace must still be recorded. After
-    /// close, let an outstanding delivery finish under the host lock: aborting
-    /// would drop the typing claim while the blocking Host call still runs,
-    /// or leave a Chat steer Prepared before a refusal can be queued.
+    /// Keep the workspace open during the grace to record the whole decision.
+    /// Let outstanding work finish under the host lock so a blocking Host call
+    /// keeps its typing claim and a Chat steer can still record a refusal.
+    /// A delivery that outlasts the grace cannot be recorded in the closed
+    /// workspace, so a new process with empty `TypedMessages` types it again.
     async fn stop_personal(&mut self) {
         self.stop_sweep.notify_one();
         let drain = async { while self.personal_tasks.join_next().await.is_some() {} };

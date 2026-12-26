@@ -821,8 +821,9 @@ async fn hand_on(
     if planned.is_empty() {
         return Ok(false);
     }
+    // A turn can release several messages. Only the whole decision is recorded.
+    let _decision = opened.begin_work()?;
     for mention in &planned.inbox {
-        let _delivery = opened.begin_work()?;
         if let Err(error) = give(state, opened, mention).await {
             if Away::of(&error).is_none() {
                 let agent = AgentIdV1::new(mention.item.agent.as_str()).ok();
