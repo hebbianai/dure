@@ -62,6 +62,9 @@ pub enum StartStage {
     Worktree,
     RuntimeLaunch,
     StructuredLaunch,
+    /// A step a newer computer names. The start still failed.
+    #[serde(other)]
+    Other,
 }
 
 /// Only codes the desktop can word without evidence from the Run.
@@ -519,6 +522,11 @@ mod tests {
         struct OldItem {
             conversation: String,
         }
+        let mut newer = good.clone();
+        newer["stage"] = json!("a_step_of_tomorrow");
+        let newer: FailedStart = serde_json::from_value(newer).unwrap();
+        assert_eq!(newer.stage, StartStage::Other);
+        assert_eq!(newer.start_failed_at_ms, 123);
         let older: OldItem = serde_json::from_value(items[0].clone()).unwrap();
         assert_eq!(older.conversation, "one");
         for bad in [

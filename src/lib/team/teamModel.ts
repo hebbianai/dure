@@ -455,7 +455,7 @@ export interface TeamParty {
 
 export interface RecentFailedStart {
 	startFailedAtMs: number;
-	stage: "runtime_launch" | "structured_launch" | "worktree" | "interrupted";
+	stage: "runtime_launch" | "structured_launch" | "worktree" | "interrupted" | "other";
 	reason?: string;
 }
 

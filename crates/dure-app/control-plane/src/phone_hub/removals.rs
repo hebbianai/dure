@@ -12,7 +12,7 @@ use crate::agent_runtime_stop_boundary::SOURCE_RETAINED_CODE;
 use crate::{BackendDispatchError, agent_spawn_discard};
 use dure_app::AgentSpawnJournalStore as _;
 use dure_app::{AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1, AgentIdV1, AgentRuntimeRemovalRequesterV1};
-use dure_hub_protocol::agent_remove::{AgentRemoveRefusal, HubAgentRemoveResult};
+use dure_hub_protocol::agent_remove::{AgentRemoveRefusal, HubAgentRemoveResult, RemovePress};
 use dure_phone_hub::agent_remove::{AgentRemoval, AgentRemovals};
 use dure_phone_hub::permission::{Asks, PhonePermission};
 use serde_json::Value;
@@ -44,13 +44,11 @@ impl AgentRemovals for BackendChats {
         };
         // A failed-start press stays a discard even if a desktop retry has
         // since succeeded. Never fall through to stopping that new runtime.
-        if let Some(press) = removal.action_id.strip_prefix("start:") {
-            let Some(at) = press
-                .split_once(':')
-                .and_then(|(at, _)| at.parse::<i64>().ok())
-            else {
-                return answer(Err(NOT_REMOVABLE));
-            };
+        let press = RemovePress::read(removal.action_id);
+        if press == RemovePress::Unreadable {
+            return answer(Err(NOT_REMOVABLE));
+        }
+        if let RemovePress::FailedStart { at_ms: at } = press {
             let allowed = permission.clone();
             let removed = self.run_full(
                 agent_spawn_discard::OPERATION,
@@ -166,6 +164,12 @@ fn answer(removed: Result<(), &str>) -> HubAgentRemoveResult {
             "The agent's process did not stop",
             AgentRemoveRefusal::SourceRetained,
         ),
+        // A launch left a session that the start did not record. Asking again
+        // meets it again.
+        Err(agent_spawn_discard::HAS_RUNTIME) => (
+            "The agent may be running",
+            AgentRemoveRefusal::SourceRetained,
+        ),
         Err("backend_request_deadline_exceeded") => (
             "The agent is still being removed",
             AgentRemoveRefusal::ScreenSilent,
@@ -187,10 +191,9 @@ mod tests {
         let code = |failure| answer(Err(failure)).code.unwrap();
         assert_eq!(code(UNKNOWN_AGENT), AgentRemoveRefusal::AgentUnknown);
         assert_eq!(code(NOT_REMOVABLE), AgentRemoveRefusal::NotRemovable);
-        assert_eq!(
-            code(SOURCE_RETAINED_CODE),
-            AgentRemoveRefusal::SourceRetained
-        );
+        for kept in [SOURCE_RETAINED_CODE, agent_spawn_discard::HAS_RUNTIME] {
+            assert_eq!(code(kept), AgentRemoveRefusal::SourceRetained);
+        }
         assert_eq!(
             code("backend_request_deadline_exceeded"),
             AgentRemoveRefusal::ScreenSilent

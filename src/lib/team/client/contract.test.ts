@@ -18,10 +18,15 @@ it("reads only the failed start of its own recent conversation, even beside an u
 	const start = { startFailedAtMs: 15, stage: "runtime_launch" };
 	const good = { ...start, reason: "agent_runtime_workspace_unavailable" };
 	const read = (items: unknown[]) => readHostAnswer({ answer: "recent", with: { items } }, () => "agent");
-	for (const odd of [false, { ...start, stage: "future" }, { ...start, startFailedAtMs: 0 },
+	for (const odd of [false, { ...start, startFailedAtMs: 0 },
 		{ ...start, startFailedAtMs: 9e15 }, { ...start, startFailedAtMs: "1" }]) {
 		expect(read([{ ...row, failedStart: odd }, { ...row, failedStart: good }, row])).toEqual({
 			answer: "recent", items: [row, { ...row, failedStart: good }, row],
+		});
+	}
+	for (const stage of ["future", 7, undefined]) {
+		expect(read([{ ...row, failedStart: { ...start, stage } }])).toEqual({
+			answer: "recent", items: [{ ...row, failedStart: { ...start, stage: "other" } }],
 		});
 	}
 	expect(read([{ ...row, failedStart: { ...start, reason: "made up /home/private --secret" } }])).toEqual({

@@ -71,13 +71,15 @@ export function renderFailedStart(
 	const close = element("button", "pair-button pair-button--ghost pair-button--block", t("common.close"));
 	close.type = "button";
 	close.addEventListener("click", dismiss);
-	// This computer can't remove a start that failed on a server it brings.
-	if (start.removable) panel.append(remove);
-	if (start.removable && !start.reachable) {
-		const why = element("p", "failed-start__away", t("talk.unreachable", { computer: start.computer }));
-		why.id = "failed-start-away";
-		remove.setAttribute("aria-describedby", why.id);
-		panel.append(why);
+	if (!start.removable) panel.append(element("p", "failed-start__away", t("work.failedStart.removeOnComputer")));
+	else {
+		panel.append(remove);
+		if (!start.reachable) {
+			const why = element("p", "failed-start__away", t("talk.unreachable", { computer: start.computer }));
+			why.id = "failed-start-away";
+			remove.setAttribute("aria-describedby", why.id);
+			panel.append(why);
+		}
 	}
 	panel.append(close);
 	return host;

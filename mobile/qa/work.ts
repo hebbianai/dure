@@ -46,7 +46,7 @@ applyQaLanguage(query);
 watchTextSize();
 const ko = document.documentElement.lang === "ko";
 const scene = query.get("scene") ?? "list";
-const failed = scene === "failed" || scene === "failed-open" || scene === "failed-remove" || scene === "failed-away";
+const failed = scene === "failed" || scene === "failed-open" || scene === "failed-remove" || scene === "failed-away" || scene === "failed-server";
 /** The conversation alone, with no list: open, or with a card over it (a question, or a plain message). */
 const alone = scene === "open" || scene === "incoming" || scene === "incoming-plain";
 const now = Date.now();
@@ -261,7 +261,8 @@ function draw(): void {
 	if (failed && scene !== "failed") {
 		const start = projectWork(model).list.top.find((row) => row.failedStart)?.failedStart;
 		if (!start) throw new Error("Missing failed start");
-		const sheet = renderFailedStart(start, () => {}, (target) => {
+		const shown = scene === "failed-server" ? { ...start, computer: "build box", removable: false } : start;
+		const sheet = renderFailedStart(shown, () => {}, (target) => {
 			sheet.replaceWith(renderRemoveAgentConfirm(target, { cancel: () => {}, confirm: () => {} }));
 		});
 		view.append(sheet);

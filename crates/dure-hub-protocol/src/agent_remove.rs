@@ -13,6 +13,34 @@ use std::io::Read;
 /// The version this build speaks.
 pub const HUB_AGENT_REMOVE_VERSION: u16 = 1;
 
+/// What a press on Remove is for, by its `action_id`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemovePress {
+    /// Stop and remove the agent.
+    Agent,
+    /// `start:<startFailedAtMs>:<press>`: remove an agent whose start failed
+    /// at that time ([`FailedStart`](crate::personal::FailedStart)), and only
+    /// while that is still its last failure. It never stops a running agent.
+    FailedStart { at_ms: i64 },
+    /// It names a failed start, but no time. Nothing may be removed for it.
+    Unreadable,
+}
+
+impl RemovePress {
+    /// The time is part of the press's key, so that a repeat after a lost
+    /// answer stays bound to the failure the person saw.
+    #[must_use]
+    pub fn read(action_id: &str) -> Self {
+        let Some(press) = action_id.strip_prefix("start:") else {
+            return Self::Agent;
+        };
+        press
+            .split_once(':')
+            .and_then(|(at, _)| at.parse().ok())
+            .map_or(Self::Unreadable, |at_ms| Self::FailedStart { at_ms })
+    }
+}
+
 /// Why the computer did not remove the agent. The phone words each one itself;
 /// a reason a newer computer adds reads as [`AgentRemoveRefusal::Unknown`].
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -112,6 +140,23 @@ mod tests {
         ] {
             let framed = encode(&sent).expect("encode");
             assert_eq!(read(&mut framed.as_slice()).expect("read"), sent);
+        }
+    }
+
+    #[test]
+    fn a_press_names_the_failed_start_it_removes() {
+        for (action_id, press) in [
+            ("press-1", RemovePress::Agent),
+            ("restart:1:press-1", RemovePress::Agent),
+            ("start:123:press-1", RemovePress::FailedStart { at_ms: 123 }),
+            ("start:123:a:b", RemovePress::FailedStart { at_ms: 123 }),
+            ("start:", RemovePress::Unreadable),
+            ("start:123", RemovePress::Unreadable),
+            ("start::press-1", RemovePress::Unreadable),
+            ("start:soon:press-1", RemovePress::Unreadable),
+            ("start:99999999999999999999:p", RemovePress::Unreadable),
+        ] {
+            assert_eq!(RemovePress::read(action_id), press, "{action_id}");
         }
     }
 

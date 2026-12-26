@@ -22,9 +22,10 @@ function failedStart(value: unknown): TeamRecentConversation["failedStart"] {
 	const doc = record(value);
 	if (!doc || !moment(doc.startFailedAtMs) || !doc.startFailedAtMs) return undefined;
 	const { stage, reason } = doc;
-	if (stage !== "worktree" && stage !== "runtime_launch" && stage !== "structured_launch" && stage !== "interrupted") return undefined;
 	return {
-		startFailedAtMs: doc.startFailedAtMs, stage,
+		startFailedAtMs: doc.startFailedAtMs,
+		// A step this build doesn't know is still a start that failed.
+		stage: stage === "worktree" || stage === "runtime_launch" || stage === "structured_launch" || stage === "interrupted" ? stage : "other",
 		...(text(reason) && /^[a-z][a-z0-9_]{0,99}$/.test(reason) ? { reason } : {}),
 	};
 }

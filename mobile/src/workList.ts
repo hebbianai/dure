@@ -90,7 +90,7 @@ export interface FailedStart extends RecentFailedStart {
 	readonly hubId: string;
 	readonly computer: string;
 	readonly reachable: boolean;
-	/** Its computer can remove it itself: not an agent on a server. */
+	/** The phone can remove it: not one on a server, which the desktop does. */
 	readonly removable: boolean;
 }
 

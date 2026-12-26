@@ -149,15 +149,16 @@ const REFUSALS: { readonly [Code in HubAgentRemoveRefusal]: string } = {
   unknown: "agentRemove.refused.unknown",
 };
 
-/** Why the computer did not remove the agent, in this phone's words. */
-/** A start that was tried again since the person looked: it got its agent
- * running, or it failed anew and is another failure than the one shown. */
+/** What a failed start's own refusals say: its agent may be running, since a
+ * later try or a launch left it a session, or it failed anew since the person
+ * looked. */
 function failedStartRefusal(code: HubAgentRemoveRefusal | null): string | undefined {
   if (code === "source_retained") return t("agentRemove.refused.started");
   if (code === "not_removable") return t("agentRemove.refused.startChanged");
   return undefined;
 }
 
+/** Why the computer did not remove the agent, in this phone's words. */
 export function agentRemoveRefusalText(code: HubAgentRemoveRefusal | null): string {
   return t(REFUSALS[code ?? "unknown"]);
 }
