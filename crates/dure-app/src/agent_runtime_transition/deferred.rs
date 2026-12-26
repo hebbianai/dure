@@ -22,6 +22,15 @@ pub enum AgentRuntimeDeferredTargetV1 {
     },
 }
 
+/// The failure an Agent's last turn stopped on before it rested (#3928).
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentRestAfterFailureV1 {
+    /// `None` when nothing this build knows says why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<AgentTurnFailureReasonV1>,
+}
+
 /// What came of an Agent's rest ([`AgentRuntimeTransitionRecordV1::rest_outcome`]).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AgentRestOutcomeV1 {
@@ -39,6 +48,19 @@ impl AgentRuntimeTransitionRecordV1 {
         intent: AgentRuntimeTransitionIntentV1,
     ) -> Result<Self, DomainStoreErrorV1> {
         Self::admitted_with_activation(intent, Some(AgentRuntimeDeferredTargetV1::Waiting))
+    }
+
+    /// This rest of an Agent whose last turn failed.
+    #[must_use]
+    pub fn resting_after(mut self, failure: Option<AgentRestAfterFailureV1>) -> Self {
+        self.rests_after_failure = failure;
+        self
+    }
+
+    /// The failure the Agent's last turn stopped on, for as long as it rests.
+    #[must_use]
+    pub fn resting_failure(&self) -> Option<AgentRestAfterFailureV1> {
+        self.rests_after_failure.filter(|_| self.is_resting())
     }
 
     #[must_use]
@@ -155,6 +177,9 @@ impl AgentRuntimeTransitionRecordV1 {
 
 pub(super) fn validate(record: &AgentRuntimeTransitionRecordV1) -> Result<(), DomainStoreErrorV1> {
     let Some(activation) = &record.deferred_target else {
+        if record.rests_after_failure.is_some() {
+            return Err(invalid("restsAfterFailure", "is only valid for a rest"));
+        }
         return Ok(());
     };
     let intent = &record.intent;
