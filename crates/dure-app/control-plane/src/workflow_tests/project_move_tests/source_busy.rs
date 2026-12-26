@@ -1121,12 +1121,12 @@ async fn an_idle_hibernation_takes_no_agent_that_would_miss_its_childs_result() 
     for (inbox, child_ended) in [(false, false), (false, true), (true, false)] {
         let label = format!("inbox {inbox}, child ended {child_ended}");
         let (_root, _destination, mut state, _launcher) =
-            setup_provider(vec![LaunchOutcome::Succeed], "claude").await;
+            setup_provider(vec![LaunchOutcome::Succeed], "codex").await;
         make_fixture_mutation_authority(&mut state);
-        write_restart_inspection(&mut state, "claude", json!({}), false, None);
+        write_restart_inspection(&mut state, "codex", json!({}), false, None);
         if inbox {
             let mut run = existing_session_run_body();
-            run["session"]["providerId"] = json!("claude");
+            run["session"]["providerId"] = json!("codex");
             invoke_orchestration(&state, "lead-inbox", "run.create", run).await;
         }
         let lead = json!({ "parentAgent": { "agentId": "coordinator-1" } });
