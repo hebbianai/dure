@@ -2075,6 +2075,31 @@ where
             .map(str::to_owned)
     }
 
+    /// Whether this backend's live Query for `binding` takes a pick of its
+    /// model and effort without a restart (#3902).
+    pub(crate) async fn takes_turn_settings(
+        &self,
+        binding: &AgentInteractionBindingV1,
+    ) -> Result<bool, ClaudeStructuredRuntimeErrorV1> {
+        let identity = runtime_query_identity(&self.configuration, binding)?;
+        Ok(self.host.takes_turn_settings(&identity).await)
+    }
+
+    /// Has this backend's live Query for `binding` run `settings`' model and
+    /// effort from Claude's next call to its model. `false` when the Query no
+    /// longer runs here or did not take them.
+    pub(crate) async fn take_turn_settings(
+        &self,
+        binding: &AgentInteractionBindingV1,
+        settings: &crate::provider_turn_settings::ProviderTurnSettings,
+    ) -> Result<bool, ClaudeStructuredRuntimeErrorV1> {
+        let identity = runtime_query_identity(&self.configuration, binding)?;
+        Ok(self
+            .host
+            .take_turn_settings(&identity, &settings.model, &settings.effort)
+            .await)
+    }
+
     /// What the connected SDK host reports this exact source's Query doing.
     /// Advisory before admission: the idle-only retirement rechecks it.
     pub(crate) async fn source_activity(

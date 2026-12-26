@@ -1475,6 +1475,60 @@ test("ultracode spawns at xhigh and applies the session setting", async () => {
 	await controller.close();
 });
 
+test("a pick of the model or effort reaches the running session as settings", async () => {
+	const prepared = Object.freeze({ ...binding(), effort: "high", model: "claude-sonnet-4-6" });
+	const observed = observations(prepared);
+	const controller = await createController(prepared, observed, scriptedQuery(observed));
+	assert.equal(controller.takesTurnSettings(), true);
+
+	// What the Query runs already is not sent again.
+	await controller.takeTurnSettings({ effort: "high", model: "claude-sonnet-4-6" });
+	assert.deepEqual(observed.flagSettings ?? [], []);
+	await controller.takeTurnSettings({ effort: "high", model: "claude-opus-4-6" });
+	await controller.takeTurnSettings({ effort: "max", model: "claude-opus-4-6" });
+	// ultracode is xhigh with the standing mode on, and leaving it turns the
+	// mode off again.
+	await controller.takeTurnSettings({ effort: "ultracode", model: "claude-opus-4-6" });
+	await controller.takeTurnSettings({ effort: "low", model: "claude-opus-4-6" });
+	// A key the pick does not name is not cleared.
+	await controller.takeTurnSettings({ effort: null, model: null });
+	assert.deepEqual(observed.flagSettings, [
+		{ model: "claude-opus-4-6" },
+		{ effortLevel: "max" },
+		{ effortLevel: "xhigh", ultracode: true },
+		{ effortLevel: "low", ultracode: false },
+	]);
+
+	await controller.close();
+	assert.equal(controller.takesTurnSettings(), false);
+	await assert.rejects(
+		controller.takeTurnSettings({ effort: "max", model: "claude-opus-4-6" }),
+		/query_closed/u,
+	);
+});
+
+test("a session that never answers a pick does not hold it, and is asked again", async () => {
+	const prepared = Object.freeze({ ...binding(), model: "claude-sonnet-4-6" });
+	const observed = observations(prepared);
+	const scripted = scriptedQuery(observed);
+	let asked = 0;
+	const silent = (input) => ({
+		...scripted(input),
+		applyFlagSettings() {
+			asked += 1;
+			return new Promise(() => {});
+		},
+	});
+	const controller = await createController(prepared, observed, silent, {
+		turnSettingsTimeoutMs: 20,
+	});
+	const pick = { effort: null, model: "claude-opus-4-6" };
+	await assert.rejects(controller.takeTurnSettings(pick), /turn_settings_timeout/u);
+	await assert.rejects(controller.takeTurnSettings(pick), /turn_settings_timeout/u);
+	assert.equal(asked, 2);
+	await controller.close();
+});
+
 test("auto_edit maps to acceptEdits while keeping the approval channel", async () => {
 	const prepared = Object.freeze({
 		...binding(),

@@ -197,6 +197,12 @@ export async function startSharedClaudeSdkHostServer(configuration) {
 							await connection.interruptTurn(payload.identity, payload.request),
 						);
 						break;
+					case "take_turn_settings":
+						respond(
+							requestSequence,
+							await connection.takeTurnSettings(payload.identity, payload.settings),
+						);
+						break;
 					case "answer_interaction":
 						respond(
 							requestSequence,

@@ -688,7 +688,7 @@ pub(super) async fn load_or_admit_with_activation(
                 if let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = &authority {
                     if !source_already_stopped {
                         // A Chat that takes a pick of its model and effort
-                        // with its next turn keeps running through it, busy
+                        // without a restart keeps running through it, busy
                         // or not.
                         in_place = !activation.defers_target()
                             && target_provider.is_none()
@@ -944,10 +944,11 @@ async fn takes_turn_settings(
     runtime.takes_turn_settings(binding).await.unwrap_or(false)
 }
 
-/// Commits a Chat's pick of its model and effort in place, then starts its
-/// live runtime's later turns with it (#2718). Nothing stops: a turn that
-/// runs keeps what it started with, and the next one runs the pick. A
-/// runtime that ended meanwhile runs the committed selection when it starts.
+/// Commits a Chat's pick of its model and effort in place, then has its live
+/// runtime run it (#2718). Nothing stops: the next turn runs the pick, and a
+/// turn that runs now keeps what it started with or changes over at its
+/// provider's next step, as the provider has it. A runtime that ended
+/// meanwhile runs the committed selection when it starts.
 async fn commit_in_place(
     state: &ServiceState,
     intent: &AgentRuntimeTransitionIntentV1,
@@ -983,9 +984,9 @@ async fn commit_in_place(
             target.model.clone(),
             target.effort.clone(),
         );
-        // A runtime that ended meanwhile starts with the committed selection,
-        // and one that runs on without the pick answers its next attach with
-        // a conflict. Neither is expected, as Codex takes every pick.
+        // A runtime that ended meanwhile starts with the committed selection.
+        // One that runs on without the pick is given it again at its next
+        // attach, and answers with a conflict if it refuses it again.
         if !runtime
             .take_turn_settings(binding, &settings)
             .await

@@ -587,6 +587,25 @@ function controllerPendingInteractionCount(controller) {
 	return count;
 }
 
+/** Whether a live Query takes a pick of its model and effort without a
+ * restart (#3902). A controller that predates the pick has no word for it. */
+function controllerTakesTurnSettings(record) {
+	const controller = record.controller;
+	if (
+		!record.active ||
+		record.retiring ||
+		typeof controller?.takeTurnSettings !== "function" ||
+		typeof controller.takesTurnSettings !== "function"
+	) {
+		return false;
+	}
+	try {
+		return controller.takesTurnSettings() === true;
+	} catch {
+		return false;
+	}
+}
+
 /** Background tasks (shells, subagents, workflows, monitors) the provider
  * reports live after its turn. They end with the provider process, so a Query
  * running them is not idle even while it waits for input. */
@@ -813,6 +832,11 @@ class HostConnection {
 	interruptTurn(identity, request) {
 		this.#requireAttached();
 		return this.#host.interruptTurn(identity, request);
+	}
+
+	takeTurnSettings(identity, settings) {
+		this.#requireAttached();
+		return this.#host.takeTurnSettings(identity, settings);
 	}
 
 	answerInteraction(identity, answer) {
@@ -1190,6 +1214,8 @@ class SharedClaudeSdkHost {
 			// the last turn's, is recorded.
 			turn: undefined,
 			turnEnded: undefined,
+			// The last pick of its model and effort, taken or refused.
+			turnSettings: undefined,
 		};
 		this.#queries.set(binding.identity.runtimeGeneration, record);
 		const emit = (kind, payload) => {
@@ -1552,6 +1578,55 @@ class SharedClaudeSdkHost {
 		return promise;
 	}
 
+	/** Has a live Query run a pick of its model and effort without a restart
+	 * (#3902), and keeps the pick as its binding's: a later bind or
+	 * replacement of this Query is compared with what it runs. A pick that
+	 * leaves a model or effort for the provider's default is refused, since
+	 * clearing the key gives Claude's own default and not what a Query started
+	 * without it runs. Picks of one Query are taken one after the other. */
+	async takeTurnSettings(identity, value) {
+		if (this.#state === "failed") throw hostContractError("failed");
+		const record = this.#record(identity);
+		if (!value || typeof value !== "object" || Array.isArray(value)) {
+			throw hostContractError("turn_settings_invalid");
+		}
+		const pick = Object.freeze({
+			effort: effortSelection(value.effort),
+			model: optionalLaunchSelection(value.model, "model"),
+		});
+		const taken = (record.turnSettings ?? Promise.resolve()).then(async () => {
+			if (!record.active) throw hostContractError("query_exited");
+			if (record.retiring) throw hostContractError("query_busy");
+			const asked = record.binding;
+			if (asked.effort === pick.effort && asked.model === pick.model) return pick;
+			if (
+				(asked.effort !== null && pick.effort === null) ||
+				(asked.model !== null && pick.model === null) ||
+				!controllerTakesTurnSettings(record)
+			) {
+				throw hostContractError("turn_settings_unsupported");
+			}
+			try {
+				await record.controller.takeTurnSettings(pick);
+			} catch (error) {
+				throw controllerActionError(error);
+			}
+			// Claude may have reported its session meanwhile.
+			const previous = record.binding;
+			record.binding = Object.freeze({ ...previous, ...pick });
+			const fence =
+				record.replacementAuthority === null
+					? undefined
+					: this.#retired.get(record.replacementAuthority.source.runtimeGeneration);
+			if (fence && fence.targetBinding !== null && sameBinding(fence.targetBinding, previous)) {
+				fence.targetBinding = record.binding;
+			}
+			return pick;
+		});
+		record.turnSettings = taken.catch(() => {});
+		return taken;
+	}
+
 	async answerInteraction(identity, answer) {
 		if (this.#state === "failed") throw hostContractError("failed");
 		const record = this.#record(identity);
@@ -1595,6 +1670,7 @@ class SharedClaudeSdkHost {
 					pendingInteractionCount,
 					providerSessionId: record.binding.providerSessionId,
 					state: record.state,
+					takesTurnSettings: controllerTakesTurnSettings(record),
 					replay: record.replay.status(afterSequence),
 				});
 			})

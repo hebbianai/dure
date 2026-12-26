@@ -265,6 +265,43 @@ test("DCH1 carries a fresh Query replay base without reseeding an existing Query
 	}
 });
 
+test("DCH1 carries a pick of a Query's model and effort and lists who takes one", async () => {
+	const taken = [];
+	const boundary = createBoundary();
+	const server = await startSharedClaudeSdkHostServer({
+		...boundary,
+		createQuery: async (options) => ({
+			...(await createQueryFactory()(options)),
+			async takeTurnSettings(pick) {
+				taken.push(pick);
+			},
+			takesTurnSettings: () => true,
+		}),
+		hostGeneration,
+	});
+	try {
+		const { client } = await connection(boundary.endpoint, "client-server-turn-settings-1");
+		await client.bind({
+			identity: queryIdentity,
+			cwd: "/workspace/server-turn-settings",
+			env: { CLAUDE_CONFIG_DIR: "/credentials/server-turn-settings" },
+			model: "claude-sonnet-4-6",
+		});
+		assert.equal((await client.snapshot()).queries[0].takesTurnSettings, true);
+		const picked = { effort: "high", model: "claude-opus-4-6" };
+		assert.deepEqual(await client.takeTurnSettings(queryIdentity, picked), picked);
+		assert.deepEqual(taken, [picked]);
+		await assert.rejects(
+			client.takeTurnSettings(queryIdentity, { effort: "high" }),
+			/turn_settings_unsupported/u,
+		);
+		await client.detach();
+	} finally {
+		await server.close();
+		fs.rmSync(boundary.root, { force: true, recursive: true });
+	}
+});
+
 test("DCH1 routes bounded interaction snapshots, answers, and idempotent interrupts", async () => {
 	const boundary = createBoundary();
 	let activeClientMessageId;

@@ -31,6 +31,10 @@ const MAX_BACKGROUND_TASKS = 1_024;
 // How long a background task's report that reaches Claude at rest counts as
 // work before Claude begins its turn on it, which takes milliseconds.
 const DEFAULT_REPORTED_TASK_GRACE_MS = 2_000;
+// How long a running session has to take a pick of its model or effort,
+// which takes milliseconds. One that never answers must not hold the change
+// of its Agent.
+const DEFAULT_TURN_SETTINGS_TIMEOUT_MS = 10_000;
 const MAX_CANONICAL_STREAM_TEXT_BYTES = 256 * 1024;
 const MAX_STREAM_DELTA_BYTES = 2 * 1024 * 1024;
 const MAX_TRACE_CONTEXT_BYTES = 4 * 1024;
@@ -739,6 +743,7 @@ export function createClaudeAgentSdkQueryFactory({
 	runtimeArtifact,
 	sdkVersion,
 	startup,
+	turnSettingsTimeoutMs,
 	usageLimitErrorPrefixes = [],
 } = {}) {
 	const usageLimitPrefixes = usageLimitResultPrefixes(usageLimitErrorPrefixes);
@@ -766,6 +771,11 @@ export function createClaudeAgentSdkQueryFactory({
 		reportedTaskGraceMs,
 		DEFAULT_REPORTED_TASK_GRACE_MS,
 		"reported_task_grace_invalid",
+	);
+	turnSettingsTimeoutMs = timeout(
+		turnSettingsTimeoutMs,
+		DEFAULT_TURN_SETTINGS_TIMEOUT_MS,
+		"turn_settings_timeout_invalid",
 	);
 	if (typeof startup !== "function") throw adapterError("startup_export_required");
 	if (typeof createRelaySpawner !== "function") throw adapterError("relay_spawner_required");
@@ -1039,6 +1049,10 @@ export function createClaudeAgentSdkQueryFactory({
 		// listed them. The level is per process: this query's process starts
 		// with none, and every membership change replaces the whole set.
 		let backgroundTaskCount = 0;
+		// The model and effort this Query runs: what it started with, or the
+		// pick it took since.
+		let turnEffort = binding.effort ?? null;
+		let turnModel = binding.model ?? null;
 		// A background task reported back to Claude, and Claude has not begun
 		// a turn on the report yet: until it does, the task still counts as
 		// running, so the agent never reads waiting in between (#2836). Claude
@@ -1679,6 +1693,37 @@ export function createClaudeAgentSdkQueryFactory({
 				emitUserMessage(clientMessageId, sdkUserMessageId);
 				return turn.promise;
 			},
+			// A pick of the model or effort reaches the running session through
+			// its settings (#3902): the model from Claude's next call to it, the
+			// effort from its next turn at the latest. Only what the pick names
+			// is sent, since a cleared key is Claude's own default and not what
+			// this Query started with.
+			async takeTurnSettings({ effort, model }) {
+				if (closing || terminalDelivered) throw adapterError("query_closed");
+				if (typeof sdkQuery?.applyFlagSettings !== "function") {
+					throw adapterError("turn_settings_unsupported");
+				}
+				const settings = {};
+				if (model !== null && model !== turnModel) settings.model = model;
+				if (effort !== null && effort !== turnEffort) {
+					// ultracode is xhigh with the standing orchestration mode on.
+					settings.effortLevel = effort === "ultracode" ? "xhigh" : effort;
+					if (effort === "ultracode" || turnEffort === "ultracode") {
+						settings.ultracode = effort === "ultracode";
+					}
+				}
+				if (Object.keys(settings).length > 0) {
+					await withTimeout(
+						sdkQuery.applyFlagSettings(settings),
+						turnSettingsTimeoutMs,
+						"turn_settings_timeout",
+					);
+				}
+				turnModel = model ?? turnModel;
+				turnEffort = effort ?? turnEffort;
+			},
+			takesTurnSettings: () =>
+				!closing && !terminalDelivered && typeof sdkQuery?.applyFlagSettings === "function",
 		});
 	};
 }
