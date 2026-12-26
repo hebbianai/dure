@@ -165,9 +165,6 @@ export function createRestartParticipant(runtime: {
 						throw new Error("app_restart_cancelled");
 					}
 					current.resumeWork = resume;
-					// Unsaved edits of an open file: only this window's memory has them.
-					if (request.unattended && resume.drafts?.length)
-						throw new Error(RESTART_WOULD_INTERRUPT);
 					await runtime.settle();
 					if (held !== current) throw new Error("app_restart_cancelled");
 					current.ready = true;

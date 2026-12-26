@@ -45,6 +45,7 @@ mod error_report;
 mod existing_worktree;
 mod external_workspace;
 mod feedback_capture;
+mod file_drafts;
 mod files;
 // The control plane's tests write their fixtures the same way.
 #[cfg(all(test, unix))]
@@ -1305,7 +1306,11 @@ fn ssh_write_file(
     content: String,
 ) -> Result<u64, String> {
     if let Some(opts) = opts {
-        remote_save::write_remote(|cmd| ssh::exec_once(&opts, cmd).map(|r| r.stdout), &path, &content)
+        remote_save::write_remote(
+            |cmd, input| ssh::exec_with_input(&opts, cmd, input).map(|r| r.stdout),
+            &path,
+            &content,
+        )
     } else {
         Err("An SSH session or connection options are required".into())
     }
@@ -2384,6 +2389,10 @@ pub fn run() {
             app_update::app_update_download,
             app_update::app_update_cancel,
             app_update::app_update_install,
+            file_drafts::file_draft_read,
+            file_drafts::file_draft_write,
+            file_drafts::file_draft_remove,
+            file_drafts::file_drafts_remove_under,
             webview_storage::webview_storage_options,
             durable_writes::durable_write_take,
             durable_writes::durable_write_newest,

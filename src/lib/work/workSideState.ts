@@ -36,6 +36,12 @@ export function workSideTabs({
 	);
 }
 
+/** What a person switches between all day has a tab. The others are opened
+ * from the menu at the end of the row (#4129). */
+export function isWorkSideRowTab(tab: WorkSideHeaderTab): boolean {
+	return tab !== "terminal" && tab !== "about";
+}
+
 /** Resolves a remembered tab against what this agent offers, falling back to
  * the first available tab when the remembered tab does not apply. */
 export function resolveWorkSideTab(

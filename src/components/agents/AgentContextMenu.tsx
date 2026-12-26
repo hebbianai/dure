@@ -23,6 +23,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { AgentRenameDialog } from "@/components/agents/AgentRenameDialog";
+import { AgentKeepAwakeItem } from "@/components/agents/AgentKeepAwakeItem";
 import { AgentRestartItem } from "@/components/agents/AgentRestartItem";
 import {
   agentDisplayName,
@@ -62,6 +63,84 @@ function useAgentFork(agent: Agent, presentFork: AgentForkPresenter) {
   return { fork, busy };
 }
 
+export interface AgentContextMenuStandardSlots {
+  readonly label: ReactNode;
+  readonly renameAndRestart: ReactNode;
+  readonly forkItems: ReactNode;
+}
+
+function AgentContextMenuBody({
+  agent,
+  dropdown,
+  busy,
+  onFork,
+  onRename,
+  lead,
+  more,
+  footer,
+  renderBody,
+}: {
+  agent: Agent;
+  dropdown: boolean;
+  busy: boolean;
+  onFork: (provider: Provider) => void;
+  onRename: () => void;
+  lead?: ReactNode;
+  more?: ReactNode;
+  footer?: ReactNode;
+  renderBody?: (slots: AgentContextMenuStandardSlots) => ReactNode;
+}) {
+  const Label = dropdown ? DropdownMenuLabel : ContextMenuLabel;
+  const Item = dropdown ? DropdownMenuItem : ContextMenuItem;
+  const availableProviders = useAvailableProviders();
+
+  const label = !dropdown ? <Label>{agentDisplayName(agent)}</Label> : null;
+  const renameAndRestart = (
+    <>
+      <Item onSelect={onRename}>
+        <PencilLine /> {t("common.agentRename.menu")}
+      </Item>
+      <AgentRestartItem agent={agent} Item={Item} />
+    </>
+  );
+  const forkItems = (
+    <>
+      {dropdown && availableProviders.length > 0 && <DropdownMenuSeparator />}
+      {availableProviders.length > 0 && (
+        <Label>{t("common.sessionForkNewWorktree")}</Label>
+      )}
+      {availableProviders.map((p) => (
+        <Item key={p} disabled={busy} onClick={() => onFork(p)}>
+          <ProviderGlyph provider={p} />
+          <span className="text-xs">
+            {t("agents.fork.toLabel", { label: PROVIDERS[p].label })}
+            <span className="text-muted-foreground">
+              {providerForkInheritsConversation(agent.provider, p)
+                ? ` · ${t("common.conversationFork")}`
+                : ` · ${t("common.newConversation")}`}
+            </span>
+          </span>
+        </Item>
+      ))}
+    </>
+  );
+
+  if (renderBody) {
+    return <>{renderBody({ label, renameAndRestart, forkItems })}</>;
+  }
+
+  return (
+    <>
+      {label}
+      {lead}
+      {renameAndRestart}
+      {more ?? <AgentKeepAwakeItem agent={agent} Item={Item} />}
+      {forkItems}
+      {footer}
+    </>
+  );
+}
+
 /** 에이전트 우클릭 메뉴 — 새 worktree를 만들고, 검증된 provider-native
  *  fork adapter가 있을 때만 최신 대화를 독립적으로 분기한다. */
 export function AgentContextMenu({
@@ -71,6 +150,7 @@ export function AgentContextMenu({
   lead,
   more,
   footer,
+  renderBody,
   dropdown = false,
 }: {
   agent: Agent;
@@ -80,56 +160,45 @@ export function AgentContextMenu({
   dropdown?: boolean;
   /** The one action the surface leads with, before Rename. */
   lead?: ReactNode;
-  /** Matching menu items after Rename, before the fork entries. */
+  /** Matching menu items after Rename, before the fork entries. They place
+   * "Keep awake" among their own toggles. */
   more?: ReactNode;
   /** Actions kept separate from the fork providers at the bottom. */
   footer?: ReactNode;
+  /** Lazily rendered only while the menu is open, avoiding idle hooks on closed rows. */
+  renderBody?: (slots: AgentContextMenuStandardSlots) => ReactNode;
 }) {
   const Menu = dropdown ? DropdownMenu : ContextMenu;
   const Trigger = dropdown ? DropdownMenuTrigger : ContextMenuTrigger;
   const Content = dropdown ? DropdownMenuContent : ContextMenuContent;
-  const Label = dropdown ? DropdownMenuLabel : ContextMenuLabel;
-  const Item = dropdown ? DropdownMenuItem : ContextMenuItem;
   const { fork, busy } = useAgentFork(agent, presentFork);
-  const availableProviders = useAvailableProviders();
+  const [open, setOpen] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
 
   return (
     <>
-      <Menu>
+      <Menu onOpenChange={setOpen}>
         <Trigger asChild>{children}</Trigger>
         {/* As wide as its longest entry: what a fork takes with it is never cut. */}
         <Content className={dropdown ? "w-max min-w-60 max-w-[calc(100vw-1rem)]" : "min-w-60"}>
-          {!dropdown && <Label>{agentDisplayName(agent)}</Label>}
-          {lead}
-          <Item
-            onSelect={() => window.setTimeout(() => setRenameOpen(true), 0)}
-          >
-            <PencilLine /> {t("common.agentRename.menu")}
-          </Item>
-          <AgentRestartItem agent={agent} Item={Item} />
-          {more}
-          {dropdown && availableProviders.length > 0 && <DropdownMenuSeparator />}
-          {availableProviders.length > 0 && (
-            <Label>{t("common.sessionForkNewWorktree")}</Label>
+          {open && (
+            <AgentContextMenuBody
+              agent={agent}
+              dropdown={dropdown}
+              busy={busy}
+              onFork={fork}
+              onRename={() => window.setTimeout(() => setRenameOpen(true), 0)}
+              lead={lead}
+              more={more}
+              footer={footer}
+              renderBody={renderBody}
+            />
           )}
-          {availableProviders.map((p) => (
-            <Item key={p} disabled={busy} onClick={() => fork(p)}>
-              <ProviderGlyph provider={p} />
-              <span className="text-xs">
-                {t("agents.fork.toLabel", { label: PROVIDERS[p].label })}
-                <span className="text-muted-foreground">
-                  {providerForkInheritsConversation(agent.provider, p)
-                    ? ` · ${t("common.conversationFork")}`
-                    : ` · ${t("common.newConversation")}`}
-                </span>
-              </span>
-            </Item>
-          ))}
-          {footer}
         </Content>
       </Menu>
-      <AgentRenameDialog agent={agent} open={renameOpen} onOpenChange={setRenameOpen} />
+      {renameOpen && (
+        <AgentRenameDialog agent={agent} open={renameOpen} onOpenChange={setRenameOpen} />
+      )}
     </>
   );
 }

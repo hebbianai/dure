@@ -32,7 +32,7 @@ import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/lib/i18n";
-import { DELIVERY_WAITING } from "@/lib/team/deliveryWait";
+import { AGENT_STEP, DELIVERY_WAITING } from "@/lib/team/deliveryWait";
 import type { MessageControls } from "@/lib/team/grantedControls";
 import { nameInWords, principalNames } from "@/lib/team/principalLine";
 import { type PrincipalId, principalName, type TeamMessage } from "@/lib/team/teamModel";
@@ -384,7 +384,7 @@ export function NotDeliveredLines({ message }: { message: TeamMessage }) {
 							{t("team.notDelivered.until", { time: momentLabel(each.untilMs, Date.now()) })}
 						</span>
 					)}
-					{each.reason === DELIVERY_WAITING && openTerminal && (
+					{(each.reason === DELIVERY_WAITING || each.reason === AGENT_STEP) && openTerminal && (
 						<Button type="button" variant="link" size="xs" className="h-auto shrink-0 px-0 text-meta leading-[inherit]" onClick={openTerminal}>
 							{t("work.conversation.openTerminal")}
 						</Button>

@@ -14,8 +14,8 @@ use crate::SqliteDomainStore;
 use crate::agent_runtime_transition::{active_transition_on, selection_on};
 use crate::agent_timeline::{
     active_turn_for_session, append_item_on, binding_for_agent_on, binding_on, pending_for_runtime,
-    record_turn_intent_on, record_turn_intent_with_body_on, required_binding, timeline_cursor_on,
-    turn_effect_on, validate_current_runtime,
+    provider_process_ended_on, record_turn_intent_on, record_turn_intent_with_body_on,
+    required_binding, timeline_cursor_on, turn_effect_on, validate_current_runtime,
 };
 use crate::error::{corrupt_identifier, map_sqlx, serialization};
 
@@ -743,6 +743,7 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 || !pending_for_runtime(&mut tx, session, runtime)
                     .await?
                     .is_empty()
+                || provider_process_ended_on(&mut tx, &binding).await?
             {
                 return Ok(None);
             }

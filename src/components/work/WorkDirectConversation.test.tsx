@@ -75,6 +75,7 @@ import { WorkDirectConversation } from "@/components/work/WorkDirectConversation
 import { WorkMain } from "@/components/work/WorkMain";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { conversationKey, type TeamMessage } from "@/lib/team/teamModel";
+import { chooseFromSideMore, sideMore } from "@/test/workSideMore";
 
 function agent(id: string, patch: Partial<Agent> = {}) {
 	return managedAgentFixture({
@@ -324,7 +325,7 @@ describe("the terminal the agent runs in (#4106)", () => {
 		render(<WorkDirectConversation row={row} />);
 		const button = screen.getByRole("button", openTerminal);
 		const side = () => screen.queryByRole("complementary", { name: t("work.side.label") });
-		const about = () => within(side()!).getByRole("tab", { name: t("work.side.tab.about") });
+		const about = t("work.side.tab.about");
 		expect(button.getAttribute("aria-pressed")).toBe("false");
 		fireEvent.click(button);
 		expect(button.getAttribute("aria-pressed")).toBe("true");
@@ -336,12 +337,12 @@ describe("the terminal the agent runs in (#4106)", () => {
 		fireEvent.click(button);
 		expect(screen.getByTestId("terminal")).toBeTruthy();
 		// Behind another tab it doesn't show, so the button opens it again.
-		fireEvent.click(about());
+		chooseFromSideMore(side()!, about);
 		expect(button.getAttribute("aria-pressed")).toBe("false");
 		fireEvent.click(button);
 		expect(button.getAttribute("aria-pressed")).toBe("true");
 		fireEvent.click(button);
-		expect(about().getAttribute("aria-selected")).toBe("true");
+		expect(sideMore(side()!).textContent).toBe(about);
 		expect(screen.queryByTestId("terminal")).toBeNull();
 	});
 
@@ -377,19 +378,33 @@ describe("the terminal the agent runs in (#4106)", () => {
 		expect(screen.queryByRole("menuitem", openTerminal)).toBeNull();
 	});
 
-	it("is offered beside a message the resting agent hasn't taken", async () => {
+	it("is offered beside a message the resting agent hasn't taken or one waiting on a step", async () => {
 		const app = agent("solo", { worktreePath: "/app" });
 		const source = directSource(app, "dm", {
 			author: "prn-me",
 			notDelivered: [{ agent: "prn-d", reason: "delivery.waiting" }],
 		});
-		render(
+		const { unmount } = render(
 			<TeamChannelsProvider source={source}>
 				<WorkDirectConversation row={directRow(app)} />
 			</TeamChannelsProvider>,
 		);
 		const line = (await screen.findByText(t("team.notDelivered.waiting", { agent: "Agent solo" }))).closest("li")!;
 		fireEvent.click(within(line).getByRole("button", openTerminal));
+		expect(screen.getByTestId("terminal").textContent).toBe("s-solo");
+		unmount();
+
+		const stepSource = directSource(app, "dm", {
+			author: "prn-me",
+			notDelivered: [{ agent: "prn-d", reason: "agent.step" }],
+		});
+		render(
+			<TeamChannelsProvider source={stepSource}>
+				<WorkDirectConversation row={directRow(app)} />
+			</TeamChannelsProvider>,
+		);
+		const stepLine = (await screen.findByText(t("team.notDelivered.agentStep", { agent: "Agent solo" }))).closest("li")!;
+		fireEvent.click(within(stepLine).getByRole("button", openTerminal));
 		expect(screen.getByTestId("terminal").textContent).toBe("s-solo");
 	});
 
@@ -400,9 +415,10 @@ describe("the terminal the agent runs in (#4106)", () => {
 		fireEvent.click(screen.getByRole("button", openTerminal));
 		const input = () => screen.getByRole("textbox", { name: "terminal input" });
 		expect(document.activeElement).toBe(input());
-		const about = screen.getByRole("tab", { name: t("work.side.tab.about") });
-		about.focus();
-		fireEvent.click(about);
+		chooseFromSideMore(
+			screen.getByRole("complementary", { name: t("work.side.label") }),
+			t("work.side.tab.about"),
+		);
 		const work = screen.getByRole("tab", { name: t("work.side.tab.work") });
 		work.focus();
 		fireEvent.click(work);
@@ -511,8 +527,8 @@ describe("the terminal the agent runs in (#4106)", () => {
 		rerender(<div />);
 		await act(async () => {});
 		rerender(<WorkDirectConversation key="local" row={row} />);
-		const about = screen.getByRole("tab", { name: t("work.side.tab.about") });
-		expect(about.getAttribute("aria-selected")).toBe("true");
+		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
+		expect(sideMore(aside).textContent).toBe(t("work.side.tab.about"));
 		expect(document.activeElement).toBe(document.body);
 		fireEvent.click(screen.getByRole("tab", { name: t("work.side.tab.work") }));
 		expect(screen.getByTestId("terminal").textContent).toBe("s-d");

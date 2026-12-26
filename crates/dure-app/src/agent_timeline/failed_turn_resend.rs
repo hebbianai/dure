@@ -152,7 +152,7 @@ fn unread_messages<'a>(
             AgentTimelineItemBodyV1::Lifecycle {
                 state: AgentTimelineLifecycleStateV1::SessionExited,
                 detail,
-            } if process_exit(detail.as_deref()) => ended = true,
+            } if provider_process_exited(detail.as_deref()) => ended = true,
             AgentTimelineItemBodyV1::ProviderEvidence { kind, value, .. }
                 if kind == AGENT_PROMPT_STATE_EVIDENCE_KIND_V1 =>
             {
@@ -180,7 +180,8 @@ fn unread_messages<'a>(
 /// provider's process, a code or a signal, as its host read it. A row with a
 /// reason in its place says that Dure lost the provider, stopped it or could
 /// not start it, and a planned close has no detail.
-fn process_exit(detail: Option<&str>) -> bool {
+#[must_use]
+pub fn provider_process_exited(detail: Option<&str>) -> bool {
     detail
         .and_then(|detail| serde_json::from_str::<serde_json::Value>(detail).ok())
         .is_some_and(|detail| {
