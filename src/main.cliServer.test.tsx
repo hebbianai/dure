@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
 	createRoot: vi.fn(() => ({ render: vi.fn() })),
 	startCliServer: vi.fn(() => Promise.resolve(vi.fn())),
 	installAppRestartParticipant: vi.fn(() => Promise.resolve(vi.fn())),
+	startSpaceWindowActions: vi.fn(() => Promise.resolve(vi.fn())),
 }));
 
 vi.mock("@/lib/platform/reactDomClient", () => ({
@@ -49,6 +50,12 @@ vi.mock("./components/quickMessage/QuickMessageRoot", () => ({
 vi.mock("@/lib/workspace/window/appRestart", () => ({
 	installAppRestartParticipant: mocks.installAppRestartParticipant,
 }));
+vi.mock("@/lib/workspace/window/spaceWindowActions", () => ({
+	startSpaceWindowActions: mocks.startSpaceWindowActions,
+}));
+vi.mock("./components/workspace/PopoutWindow", () => ({
+	PopoutWindowRoot: () => null,
+}));
 
 describe("WebView entry services", () => {
 	beforeEach(() => {
@@ -70,6 +77,16 @@ describe("WebView entry services", () => {
 
 		await import("./main");
 
+		expect(mocks.startCliServer).toHaveBeenCalledOnce();
+		expect(mocks.startSpaceWindowActions).not.toHaveBeenCalled();
+	});
+
+	it("listens for what other windows ask only in the window of a Space that is in its own window", async () => {
+		window.history.replaceState(null, "", "/?popout=held");
+
+		await import("./main");
+
+		expect(mocks.startSpaceWindowActions).toHaveBeenCalledExactlyOnceWith("held");
 		expect(mocks.startCliServer).toHaveBeenCalledOnce();
 	});
 

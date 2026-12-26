@@ -565,6 +565,134 @@ async fn a_switch_goes_at_once_when_the_reading_says_its_model_is_used_up() {
     assert_eq!(active_switch(&state).await, None);
 }
 
+/// An agent runs the model its conversation's latest turn records, as its
+/// successor would launch with it, else the one its selection names: a full
+/// window of that model counts, and the switch goes at once, its stop too.
+/// Claude's own limit message records none, and a model the agent moved
+/// off, a `/model` since its latest turn, or no model at all, keep the
+/// switch waiting, as another model's full window does (#2662).
+#[tokio::test]
+async fn a_switch_counts_the_model_its_conversation_runs() {
+    let dialog = json!({"attention": "input_required", "attention_id": "dialog-1",
+        "input_reason": "terminal_dialog"});
+    let fable_full = [
+        ("weekly", None, 72.0),
+        ("modelWeekly", Some("Fable 5.1"), 100.0),
+    ];
+    let fable = Turn::Reply("claude-fable-5-2");
+    let opus = Turn::Reply("claude-opus-5-6");
+    for (label, selected, turns, goes) in [
+        ("its turns ran Fable", None, &[fable][..], true),
+        (
+            "Claude's limit message since",
+            None,
+            &[fable, Turn::LimitMessage][..],
+            true,
+        ),
+        (
+            "its turns ran Fable, its selection names Opus",
+            Some("opus"),
+            &[fable][..],
+            true,
+        ),
+        ("its selection names Fable", Some("fable"), &[][..], true),
+        ("its turns ran Opus", None, &[opus][..], false),
+        ("it moved to Opus since", None, &[fable, opus][..], false),
+        (
+            "a /model since its latest turn",
+            Some("fable"),
+            &[fable, Turn::ModelCommand][..],
+            false,
+        ),
+        ("no turn and no selection", None, &[][..], false),
+    ] {
+        let (root, _destination, mut state, launcher) = setup_provider_running(
+            Vec::new(),
+            "claude",
+            AgentInteractionProfileV1::NativeCli,
+            selected,
+        )
+        .await;
+        make_fixture_mutation_authority(&mut state);
+        write_restart_inspection(&mut state, "claude", dialog.clone(), false, None);
+        read_login(&state, &fable_full);
+        record_turns(root.path(), turns);
+        let answer = agent_runtime_transition_apply::apply(
+            &state,
+            "running-model-switch",
+            switch_to(AgentInteractionProfileV1::NativeCli),
+        )
+        .await;
+        assert!(launcher.requests().is_empty(), "{label}");
+        if !goes {
+            let error = answer.unwrap_err();
+            assert_eq!(error.code, "agent_runtime_source_busy", "{label}");
+            assert_eq!(reason(&error), Some("agent_attention_required"), "{label}");
+            assert_eq!(active_switch(&state).await, None, "{label}");
+            continue;
+        }
+        let admitted = active_switch(&state)
+            .await
+            .unwrap_or_else(|| panic!("{label}: {answer:?}"));
+        assert_eq!(
+            admitted.intent.continues_turn_stopped_by,
+            Some(dure_app::AgentTurnFailureReasonV1::UsageLimit),
+            "{label}"
+        );
+        assert!(
+            agent_runtime_transition_apply::native::stop_reads_limit(&state, &admitted).await,
+            "{label}: the stop reads the same conversation"
+        );
+        // It reads it again: a turn on another model since keeps the source.
+        record_turns(root.path(), &[opus]);
+        assert!(
+            !agent_runtime_transition_apply::native::stop_reads_limit(&state, &admitted).await,
+            "{label}: the stop reads the turns since"
+        );
+    }
+}
+
+/// What Claude records of the conversation, in order.
+#[derive(Clone, Copy)]
+enum Turn {
+    /// A reply of the model it ran.
+    Reply(&'static str),
+    /// Its own limit message, which no model wrote.
+    LimitMessage,
+    /// The person running `/model`.
+    ModelCommand,
+}
+
+/// Claude's records of `turns`, a second apart, the last a minute ago.
+fn record_turns(root: &std::path::Path, turns: &[Turn]) {
+    let now = now_ms().unwrap();
+    let iso = |ms: i64| {
+        chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
+            .unwrap()
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    };
+    let count = i64::try_from(turns.len()).unwrap();
+    let lines = (0..count)
+        .zip(turns)
+        .map(|(index, turn)| {
+            let at = iso(now - 60_000 - (count - 1 - index) * 1_000);
+            match turn {
+                Turn::Reply(model) => json!({"type": "assistant", "timestamp": at,
+                    "requestedModel": model, "message": {"role": "assistant", "model": model,
+                        "content": [{"type": "text", "text": "Done"}]}}),
+                Turn::LimitMessage => json!({"type": "assistant", "timestamp": at,
+                    "isApiErrorMessage": true, "message": {"role": "assistant",
+                        "model": "<synthetic>", "content": [{"type": "text",
+                            "text": "You've hit your Fable limit"}]}}),
+                Turn::ModelCommand => json!({"type": "user", "timestamp": at,
+                    "message": {"role": "user", "content": "<command-name>/model</command-name>\n\
+                        <command-message>model</command-message>\n<command-args></command-args>"}}),
+            }
+        })
+        .collect::<Vec<_>>();
+    append_records(root, &lines);
+}
+
 /// A change asked to wait for rest ends no work (#3902). Another model on
 /// the account the Agent runs on is no way past that account's limit, so it
 /// waits at the dialog whatever the reading says. A change to another

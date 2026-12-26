@@ -41,7 +41,7 @@ import {
 import { repositoryQuickAgentPolicy } from "@/lib/spaces/repositoryQuickAgentLaunch";
 import { showSshFailureToast } from "@/lib/ssh/sshFailureToast";
 import { openAgentPanel, withDesktopDockview } from "@/lib/workspace/dock";
-import { openTerminal } from "@/lib/workspace/dock/terminalOpen";
+import { openTerminalOnDesktop } from "@/lib/workspace/dock/terminalOpen";
 import { agentSpawnInteractionPreference } from "@/lib/workspace/pane/interfaceMode";
 import type { PanelPosition } from "@/lib/workspace/pane/panePlacement";
 import { presentingWindowLabel } from "@/lib/workspace/window/windowLabel";
@@ -99,17 +99,15 @@ export function useRepositoryQuickAdd(
 	);
 	const onAddRepositoryTerminal = useCallback(
 		(desktopId: string, target: RepositoryQuickAddTarget) => {
-			withDesktopDockview(desktopId, (api) => {
-				// A remote repository opens on its own host — a local terminal
-				// pointed at a remote path lands in a directory that is not there.
-				const host = targetHost(target);
-				void openTerminal(
-					api,
-					host
-						? { kind: "ssh", hostId: host.id, hostName: host.name, cwd: target.path }
-						: { kind: "local", cwd: target.path },
-				);
-			});
+			// A remote repository opens on its own host — a local terminal
+			// pointed at a remote path lands in a directory that is not there.
+			const host = targetHost(target);
+			openTerminalOnDesktop(
+				desktopId,
+				host
+					? { kind: "ssh", hostId: host.id, hostName: host.name, cwd: target.path }
+					: { kind: "local", cwd: target.path },
+			);
 		},
 		[],
 	);
@@ -203,8 +201,10 @@ export function useRepositoryQuickAdd(
 								if (runtime?.source !== "ssh")
 									throw new Error("remote_managed_runtime_binding_missing");
 								const receipt = await runtime.receipt;
-								withDesktopDockview(desktopId, () =>
-									openAgentPanel(desktopId, receipt.agent, position),
+								withDesktopDockview(
+									desktopId,
+									() => openAgentPanel(desktopId, receipt.agent, position),
+									{ kind: "open-agent", agentId: receipt.agent.id },
 								);
 							})()
 						: runPreparedCanonicalAddAgentPresenting(

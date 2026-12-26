@@ -48,7 +48,7 @@ import {
 import { recoverExitedManagedConversationPane } from "@/lib/sessions/managed/managedConversationLaunch";
 import {
   managedAgentAwaitsFirstStart,
-  startManagedAgentFirstSession,
+  startAgentFirstSessionInPane,
 } from "@/lib/sessions/launch/managedAgentFirstStart";
 import { convergeManagedAgentRehost } from "@/lib/sessions/managed/managedAgentRehostConvergence";
 import { recoverManagedConversationPane } from "@/lib/sessions/managed/managedConversationRecovery";
@@ -408,6 +408,7 @@ export function NativeAgentPanel({
     ownerKey: JSON.stringify([runtimeOwnerKey, recoveryConversationId]),
     transitioning: runtimeTransitioning,
     intent: recoveryConversationId ? "resume" : "start_fresh",
+    remote: binding?.source === "ssh",
     worktree: managedAgentWorktreeRecovery(agent, project),
     ...(signInRecovery ? { signIn: signInRecovery } : {}),
     checkingContinuation: continuation.state === "checking",
@@ -448,7 +449,7 @@ export function NativeAgentPanel({
           // A fork whose provider takes the new conversation's ID has that ID
           // before its session: there is nothing to resume until it starts.
           if (managedAgentAwaitsFirstStart(agent)) {
-            return await startManagedAgentFirstSession(agent.id);
+            return await startAgentFirstSessionInPane(agent.id, props.api.id);
           }
           return await recoverManagedConversationPane(
             agent.id,
@@ -479,7 +480,7 @@ export function NativeAgentPanel({
     ...(managedAgentAwaitsFirstStart(agent)
       ? {
           startSession: () =>
-            startManagedAgentFirstSession(agent.id).catch(
+            startAgentFirstSessionInPane(agent.id, props.api.id).catch(
               signInOnMissingCredential,
             ),
         }

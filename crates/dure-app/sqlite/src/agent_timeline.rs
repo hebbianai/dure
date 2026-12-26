@@ -619,8 +619,8 @@ async fn replace_runtime_on(
     .await?;
     keep_streamed_text_on(connection, &current, replacement.replaced_at_ms).await?;
     let cut = converge_open_turns_on(connection, &current, replacement.replaced_at_ms).await?;
-    // A conversation that goes on is given back a message its provider never
-    // read (#3633). One that resumes another conversation had its queue
+    // A conversation that goes on is given back the messages its provider
+    // never read (#3633). One that resumes another conversation had its queue
     // canceled above: a prompt written for one is never sent into another.
     // One turn runs at a time, whose start a runtime may write again: where
     // the turns of several messages stood open, none is read as unread.

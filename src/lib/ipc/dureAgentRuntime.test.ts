@@ -1895,6 +1895,7 @@ describe("DureAgentRuntimeSourceActiveError.waitable", () => {
 	it("waits when the stop kept the session without a cause", () => {
 		expect(kept().waitable).toBe(true);
 		expect(kept({}).waitable).toBe(true);
+		expect(kept({ keptCause: "host_reports_change" }).waitable).toBe(true);
 	});
 
 	it("doesn't wait when the stop kept the session for a cause it names", () => {

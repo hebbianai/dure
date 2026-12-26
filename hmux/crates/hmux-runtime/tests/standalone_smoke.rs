@@ -1,5 +1,10 @@
 #![cfg(unix)]
 
+// The control plane's tests write their fixtures the same way.
+#[path = "../../../../crates/dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
+
+use fixture_executable::write_fixture_executable;
 use hebbian_process_sampler::SharedProcessSampler;
 #[cfg(feature = "terminal-state-stream")]
 use hmux_client::ConnectionRecord;
@@ -9326,22 +9331,18 @@ fn assert_process_lifecycle_runtime_state(runtime: &hmux_client::AgentRuntimeSta
 fn recipe_sync_fault_runtime(
     state: &tempfile::TempDir,
 ) -> (std::path::PathBuf, std::path::PathBuf) {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
 
     let wrapper = state.path().join("recipe-sync-fault-hook");
     let runtime_link = wrapper.with_extension("runtime");
     let fault_marker = wrapper.with_extension("fault");
     symlink(env!("CARGO_BIN_EXE_hmux-runtime"), &runtime_link).unwrap();
-    fs::write(
+    write_fixture_executable(
         &wrapper,
         "#!/bin/sh\n\
          export HMUX_RUNTIME_TEST_RECIPE_DIRECTORY_SYNC_FAULT_MARKER=\"${0}.fault\"\n\
          exec \"${0}.runtime\" \"$@\"\n",
-    )
-    .unwrap();
-    let mut permissions = fs::metadata(&wrapper).unwrap().permissions();
-    permissions.set_mode(0o700);
-    fs::set_permissions(&wrapper, permissions).unwrap();
+    );
     (wrapper, fault_marker)
 }
 
@@ -9370,23 +9371,19 @@ fn ready_probe_after_match_fault_runtime(
 }
 
 fn host_ready_pause_runtime(state: &tempfile::TempDir) -> (std::path::PathBuf, std::path::PathBuf) {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
 
     let wrapper = state.path().join("host-ready-pause-hook");
     let runtime_link = wrapper.with_extension("runtime");
     let ready_marker = wrapper.with_extension("ready");
     symlink(env!("CARGO_BIN_EXE_hmux-runtime"), &runtime_link).unwrap();
-    fs::write(
+    write_fixture_executable(
         &wrapper,
         "#!/bin/sh\n\
          export HMUX_RUNTIME_TEST_GUARDIAN_CUT_PHASE=host_ready_published\n\
          export HMUX_RUNTIME_TEST_GUARDIAN_CUT_MARKER=\"${0}.ready\"\n\
          exec \"${0}.runtime\" \"$@\"\n",
-    )
-    .unwrap();
-    let mut permissions = fs::metadata(&wrapper).unwrap().permissions();
-    permissions.set_mode(0o700);
-    fs::set_permissions(&wrapper, permissions).unwrap();
+    );
     (wrapper, ready_marker)
 }
 
@@ -9397,7 +9394,7 @@ fn runtime_fault_wrapper(
     marker_extension: &str,
     additional_export: Option<(&str, &str)>,
 ) -> (std::path::PathBuf, std::path::PathBuf) {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
 
     let wrapper = state.path().join(name);
     let runtime_link = wrapper.with_extension("runtime");
@@ -9411,7 +9408,7 @@ fn runtime_fault_wrapper(
         .canonicalize()
         .expect("runtime fault fixture requires an existing runtime executable");
     symlink(runtime, &runtime_link).unwrap();
-    fs::write(
+    write_fixture_executable(
         &wrapper,
         format!(
             "#!/bin/sh\n\
@@ -9419,11 +9416,7 @@ fn runtime_fault_wrapper(
              {additional_export}\
              exec \"${{0}}.runtime\" \"$@\"\n"
         ),
-    )
-    .unwrap();
-    let mut permissions = fs::metadata(&wrapper).unwrap().permissions();
-    permissions.set_mode(0o700);
-    fs::set_permissions(&wrapper, permissions).unwrap();
+    );
     (wrapper, marker)
 }
 
@@ -9492,51 +9485,43 @@ fn resurrection_recipe_path(
 fn recipe_read_fault_runtime(
     state: &tempfile::TempDir,
 ) -> (std::path::PathBuf, std::path::PathBuf) {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
 
     let wrapper = state.path().join("recipe-read-fault-hook");
     let runtime_link = wrapper.with_extension("runtime");
     let fault_marker = wrapper.with_extension("fault");
     symlink(env!("CARGO_BIN_EXE_hmux-runtime"), &runtime_link).unwrap();
-    fs::write(
+    write_fixture_executable(
         &wrapper,
         "#!/bin/sh\n\
          export HMUX_RUNTIME_TEST_RECIPE_READ_FAULT_MARKER=\"${0}.fault\"\n\
          exec \"${0}.runtime\" \"$@\"\n",
-    )
-    .unwrap();
-    let mut permissions = fs::metadata(&wrapper).unwrap().permissions();
-    permissions.set_mode(0o700);
-    fs::set_permissions(&wrapper, permissions).unwrap();
+    );
     (wrapper, fault_marker)
 }
 
 fn retirement_policy_recipe_publish_pause_runtime(
     state: &tempfile::TempDir,
 ) -> (std::path::PathBuf, std::path::PathBuf) {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
 
     let wrapper = state.path().join("retirement-policy-recipe-publish-hook");
     let runtime_link = wrapper.with_extension("runtime");
     let published_marker = wrapper.with_extension("published");
     symlink(env!("CARGO_BIN_EXE_hmux-runtime"), &runtime_link).unwrap();
-    fs::write(
+    write_fixture_executable(
         &wrapper,
         "#!/bin/sh\n\
          export HMUX_RUNTIME_TEST_RETIREMENT_POLICY_RECIPE_PUBLISHED_MARKER=\"${0}.published\"\n\
          exec \"${0}.runtime\" \"$@\"\n",
-    )
-    .unwrap();
-    let mut permissions = fs::metadata(&wrapper).unwrap().permissions();
-    permissions.set_mode(0o700);
-    fs::set_permissions(&wrapper, permissions).unwrap();
+    );
     (wrapper, published_marker)
 }
 
 fn retirement_departure_before_transition_pause_runtime(
     state: &tempfile::TempDir,
 ) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
 
     let wrapper = state
         .path()
@@ -9545,16 +9530,12 @@ fn retirement_departure_before_transition_pause_runtime(
     let paused_marker = wrapper.with_extension("paused");
     let release_marker = paused_marker.with_extension("release");
     symlink(env!("CARGO_BIN_EXE_hmux-runtime"), &runtime_link).unwrap();
-    fs::write(
+    write_fixture_executable(
         &wrapper,
         "#!/bin/sh\n\
          export HMUX_RUNTIME_TEST_RETIREMENT_DEPARTURE_BEFORE_TRANSITION_MARKER=\"${0}.paused\"\n\
          exec \"${0}.runtime\" \"$@\"\n",
-    )
-    .unwrap();
-    let mut permissions = fs::metadata(&wrapper).unwrap().permissions();
-    permissions.set_mode(0o700);
-    fs::set_permissions(&wrapper, permissions).unwrap();
+    );
     (wrapper, paused_marker, release_marker)
 }
 
@@ -9575,22 +9556,18 @@ fn assert_no_pending_resurrection_recipe(discovery_root: &std::path::Path) {
 fn idle_retirement_freeze_hook_runtime(
     state: &tempfile::TempDir,
 ) -> (std::path::PathBuf, std::path::PathBuf) {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
 
     let wrapper = state.path().join("idle-retirement-hook");
     let runtime_link = wrapper.with_extension("runtime");
     let frozen_marker = wrapper.with_extension("frozen");
     symlink(env!("CARGO_BIN_EXE_hmux-runtime"), &runtime_link).unwrap();
-    fs::write(
+    write_fixture_executable(
         &wrapper,
         "#!/bin/sh\n\
          export HMUX_RUNTIME_TEST_IDLE_RETIREMENT_FROZEN_MARKER=\"${0}.frozen\"\n\
          exec \"${0}.runtime\" \"$@\"\n",
-    )
-    .unwrap();
-    let mut permissions = fs::metadata(&wrapper).unwrap().permissions();
-    permissions.set_mode(0o700);
-    fs::set_permissions(&wrapper, permissions).unwrap();
+    );
     (wrapper, frozen_marker)
 }
 
@@ -9598,7 +9575,7 @@ fn guardian_readiness_fault_runtime(
     state: &tempfile::TempDir,
     fault: &str,
 ) -> (std::path::PathBuf, std::path::PathBuf) {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
 
     assert!(matches!(fault, "exit" | "exit-once" | "timeout"));
     let wrapper = state
@@ -9607,7 +9584,7 @@ fn guardian_readiness_fault_runtime(
     let runtime_link = wrapper.with_extension("runtime");
     let observed_marker = wrapper.with_extension("observed");
     symlink(env!("CARGO_BIN_EXE_hmux-runtime"), &runtime_link).unwrap();
-    fs::write(
+    write_fixture_executable(
         &wrapper,
         format!(
             "#!/bin/sh\n\
@@ -9615,11 +9592,7 @@ fn guardian_readiness_fault_runtime(
              export HMUX_RUNTIME_TEST_IDLE_RETIREMENT_GUARDIAN_READY_FAULT_MARKER=\"${{0}}.observed\"\n\
              exec \"${{0}}.runtime\" \"$@\"\n"
         ),
-    )
-    .unwrap();
-    let mut permissions = fs::metadata(&wrapper).unwrap().permissions();
-    permissions.set_mode(0o700);
-    fs::set_permissions(&wrapper, permissions).unwrap();
+    );
     (wrapper, observed_marker)
 }
 

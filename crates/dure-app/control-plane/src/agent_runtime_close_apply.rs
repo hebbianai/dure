@@ -14,7 +14,7 @@ use super::{
     BackendDispatchError, BackendFailureDispositionV1, ServiceState, now_ms,
     structured_provider_runtime_error,
 };
-use crate::agent_runtime_stop_boundary::{SourceStopFailure, source_retained};
+use crate::agent_runtime_stop_boundary::{SourceStopFailure, log_kept, source_retained};
 use crate::managed_rehost_recovery::settle_restart_before_stop;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -111,7 +111,9 @@ pub(super) async fn drive_locked(
             {
                 Ok(turn) => turn,
                 Err(SourceStopFailure::SourceRetained(reason)) => {
-                    return retain_source(state, close, reason).await;
+                    let intent = &close.intent;
+                    log_kept(&intent.source.agent_id, &intent.operation_id, &reason);
+                    return retain_source(state, close, Some(reason)).await;
                 }
                 Err(SourceStopFailure::SourceRetainedFor { reason, .. }) => {
                     return retain_source(state, close, Some(reason)).await;

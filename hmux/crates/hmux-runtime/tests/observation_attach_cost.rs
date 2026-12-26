@@ -4,6 +4,11 @@
 //! The same isolated Host is sampled before and after deterministic history;
 //! its geometry and provider state remain the same. Only a phase marker changes.
 
+// The control plane's tests write their fixtures the same way.
+#[path = "../../../../crates/dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
+
+use fixture_executable::write_fixture_executable;
 use hmux_client::{
     ConnectionOptions, LocalAttachRole, LocalConnection, LocalProcessGenerationStatus,
     LocalSession, LocalSessionCatalog, SessionProbeStatus, SessionSelector,
@@ -17,7 +22,6 @@ use hmux_host::local_protocol::{
 use serde_json::json;
 use std::fs;
 use std::io::{Read, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -55,16 +59,14 @@ impl Fixture {
         let runtime = state.path().join("runtime");
         let quote =
             |value: &Path| format!("'{}'", value.display().to_string().replace('\'', "'\\''"));
-        fs::write(
+        write_fixture_executable(
             &runtime,
             format!(
                 "#!/bin/sh\nexport HOME={}\nexec {} \"$@\"\n",
                 quote(&home),
                 quote(Path::new(env!("CARGO_BIN_EXE_hmux-runtime"))),
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let root = state.path().join("discovery");
         let request = StandaloneCreateRequest::new(
             state.path().canonicalize().unwrap(),

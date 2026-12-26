@@ -77,7 +77,7 @@ const places: Record<string, string> = {
 	"secret-long": "design-studio-mac-mini-second-floor",
 	"secret-widest": "design-studio-mac-mini-second-floor-meeting-room-by-the-window",
 };
-const paired = ["secret-open", "secret-refused", "secret-unknown", "secret-held"].includes(scene);
+const paired = ["secret-open", "secret-refused", "secret-unknown", "secret-held", "secret-sent", "secret-until", "secret-expired", "secret-stopped"].includes(scene);
 const computer = paired ? "Work computer" : places[scene] ?? "MacBook Pro";
 const agentName = scene === "receipts" ? "phone-layout" : "login-fix";
 const now = Date.now();
@@ -154,6 +154,13 @@ const ASKED: Record<string, () => object[]> = {
 	"secret-refused": () => secret("open"),
 	"secret-unknown": () => secret("open"),
 	"secret-held": () => secret("answered"),
+	"secret-expired": () => secret("answered"),
+	"secret-stopped": () => secret("answered"),
+	"secret-until": () => ASKED["secret-sent"](),
+	"secret-sent": () => [
+		agent(4, "The release notes are ready."),
+		said("me", 2, "Sent for the release.", { clientId: "offer-" + "a".repeat(32) }),
+	],
 	"secret-long": () => secret("open"),
 	"secret-widest": () => secret("open"),
 	"secret-given": () => {
@@ -440,7 +447,12 @@ const view = createTalkView({
 	row,
 	...(paired ? { secrets: {
 		available: () => true,
-		inspect: async () => ({ result: "held", label: "Example only", source: { kind: "phone", name: "Study phone" } }),
+		inspect: async () => {
+			if (scene === "secret-expired") return { result: "expired" };
+			if (scene === "secret-stopped") return { result: "stopped", label: "Example only", agent: "release-review" };
+			return { result: "held", label: "Example only", source: { kind: "phone", name: "Study phone" },
+				deadlineMs: Date.now() + 3600000, repeated: scene === "secret-until" };
+		},
 		give: async () => scene === "secret-unknown" ? { result: "unknown" } : { result: "refused", reason: "no_room" },
 		takeBack: async () => ({ result: "taken_back" }),
 	} } : {}),

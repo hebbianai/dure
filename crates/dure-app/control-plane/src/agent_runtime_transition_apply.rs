@@ -738,7 +738,7 @@ fn structured_stop_failure(
     };
     match error.login {
         Some(login) => SourceStopFailure::SourceRetainedFor { reason, login },
-        None => SourceStopFailure::SourceRetained(Some(reason)),
+        None => SourceStopFailure::SourceRetained(reason),
     }
 }
 
@@ -1515,7 +1515,7 @@ mod tests {
 
         assert!(matches!(
             failure,
-            SourceStopFailure::SourceRetained(Some(reason)) if reason == "provider_runtime_conflict"
+            SourceStopFailure::SourceRetained(reason) if reason == "provider_runtime_conflict"
         ));
     }
 
@@ -1563,7 +1563,7 @@ mod tests {
         ] {
             assert!(matches!(
                 structured_stop_failure(busy(), reported),
-                SourceStopFailure::SourceRetained(Some(code)) if code == reason
+                SourceStopFailure::SourceRetained(code) if code == reason
             ));
         }
     }

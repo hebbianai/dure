@@ -34,7 +34,8 @@ const defaultDependencies: ManagedClosedLineageWakeDependencies = {
  * replacement then failed before publication), no retry can advance it. */
 export function isClosedManagedSourceLineage(error: unknown): boolean {
 	const message = error instanceof Error ? error.message : String(error);
-	return /^session_checkout_closing\b/.test(message);
+	// Over SSH the Host's helper puts its own code first.
+	return /^(session_checkout_failed: )?session_checkout_closing\b/.test(message);
 }
 
 /** Start the exact conversation on a new runtime root through the backend's

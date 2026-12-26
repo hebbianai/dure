@@ -6,7 +6,7 @@ import { secretWorkspaceOpened, useSecretEnd, whenShown } from "@/lib/team/direc
 
 vi.mock("@/lib/ipc/personalWorkspace", () => ({ secretCalls: { notices: vi.fn(), told: vi.fn() } }));
 
-it("leaves the queue on the cards until the corner is free and acknowledges only after display", async () => {
+it("leaves the queue on the cards until the corner is free and acknowledges only after input on a visible window", async () => {
 	const first = { conversation: "a", seq: 1, agent: "Writer" };
 	const second = { ...first, seq: 2, agent: "Editor" };
 	vi.mocked(secretCalls.notices).mockResolvedValueOnce({ notices: [first, second] })
@@ -32,8 +32,16 @@ it("leaves the queue on the cards until the corner is free and acknowledges only
 		scroll([{ isIntersecting: false }]);
 		scroll([{ isIntersecting: true }]);
 		expect(secretCalls.told).not.toHaveBeenCalled();
+		window.dispatchEvent(new Event("click"));
+		expect(secretCalls.told).not.toHaveBeenCalled();
 		visibility.mockReturnValue("visible");
+		scroll([{ isIntersecting: false }]);
+		window.dispatchEvent(new Event("wheel"));
+		expect(secretCalls.told).not.toHaveBeenCalled();
 		scroll([{ isIntersecting: true }]);
+		window.dispatchEvent(new Event("scroll"));
+		expect(secretCalls.told).not.toHaveBeenCalled();
+		window.dispatchEvent(new Event("keydown"));
 		expect(secretCalls.told).toHaveBeenCalledWith("a", 1);
 		notice?.shown();
 		expect(secretCalls.told).toHaveBeenCalledOnce();
@@ -51,4 +59,16 @@ it("leaves the queue on the cards until the corner is free and acknowledges only
 		visibility.mockRestore();
 		vi.unstubAllGlobals();
 	}
+});
+
+it("acknowledges a dismissal even before the window input handler", async () => {
+	vi.mocked(secretCalls.notices).mockResolvedValueOnce({ notices: [{ conversation: "b", seq: 3, agent: "Mint" }] })
+		.mockResolvedValue({ notices: [] });
+	vi.mocked(secretCalls.told).mockResolvedValue({ schemaVersion: 1 });
+	secretWorkspaceOpened();
+	const { result, unmount } = renderHook(() => useSecretEnd(true));
+	await waitFor(() => expect(result.current?.agent).toBe("Mint"));
+	await act(async () => result.current?.dismiss());
+	expect(secretCalls.told).toHaveBeenCalledWith("b", 3);
+	unmount();
 });

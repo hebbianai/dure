@@ -55,8 +55,9 @@ export interface AgentChatProjectedRow {
 	revision: string;
 	timeline: AgentTimelineRowV1;
 	/** The row is the failure of a turn whose message Dure queued again, and
-	 * shows as that turn's one line (`showInputOnce`). */
-	queuedAgain?: true;
+	 * shows as that turn's one line (`showInputOnce`): how many of the turn's
+	 * messages were. */
+	queuedAgain?: number;
 }
 
 export type AgentChatRowSegment =
@@ -461,7 +462,7 @@ function isTurnContent(row: AgentTimelineRowV1): boolean {
 /** `row` as a notice of its own, outside any turn. */
 function standaloneBlocks(
 	row: AgentTimelineRowV1,
-	queuedAgain = false,
+	queuedAgain?: number,
 ): AgentChatStandaloneRowBlock[] {
 	return foldToolSnapshots([row]).map((projected) => ({
 		kind: "row",
@@ -508,9 +509,10 @@ export function projectAgentChatTranscript(
 		const body = row.item.body;
 		// The turn this row failed left the page with its message, which Dure
 		// queued again: what else that turn held stands before the row.
-		if (queuedAgainRows.has(row.item.itemId)) {
+		const queuedAgain = queuedAgainRows.get(row.item.itemId);
+		if (queuedAgain) {
 			flushPartialRows();
-			blocks.push(...standaloneBlocks(row, true));
+			blocks.push(...standaloneBlocks(row, queuedAgain));
 			partialAnchor = timelineRevision(row);
 			continue;
 		}

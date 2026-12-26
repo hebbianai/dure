@@ -1,16 +1,28 @@
 import { agentLoginAccount } from "@/lib/agents/agentAccountChoices";
+import { computeTextDigest } from "@/lib/agents/promptIdentity";
 import {
 	isRemoteCredentialUnavailable,
 	prepareRemoteAccountLogin,
 } from "@/lib/agents/remoteAccountOverlay";
 import { hmuxStructuredTerminalAttachError } from "@/lib/hmux/failure/structuredTerminalAttachFailure";
+import {
+	hmuxManagedGeneration,
+	sameHmuxManagedGeneration,
+} from "@/lib/hmux/identity/hmuxManagedGeneration";
 import { resolveRemoteHmuxStandaloneController } from "@/lib/hmux/remote/remoteHmuxControllerResolution";
 import { t } from "@/lib/i18n";
 import { beginManagedRuntimeEnsure } from "@/lib/sessions/launch/managedRuntimeEnsure";
 import { MANAGED_BOOTSTRAP_GEOMETRY } from "@/lib/sessions/managed/managedAgentRuntime";
+import {
+	ManagedSessionAbsentError,
+	recordRemoteSessionEnd,
+	stopManagedAgentProvider,
+} from "@/lib/sessions/managed/managedAgentStop";
+import { isClosedManagedSourceLineage } from "@/lib/sessions/managed/managedClosedLineageWake";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { managedCreateSuccessorProjection } from "@/lib/sessions/managed/managedCreateSuccessorProjection";
 import { recoverPanesInTurn } from "@/lib/sessions/managed/recoverPanesInTurn";
+import type { RemoteHmuxManagedPaneBindingV1 } from "@/lib/terminal/terminalBinding";
 import { openAgentPanel, resolvePaneById } from "@/lib/workspace/dock";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import { openTerminal } from "@/lib/workspace/dock/terminalOpen";
@@ -67,20 +79,95 @@ export async function startManagedAgentFirstSession(
 		agent,
 		MANAGED_BOOTSTRAP_GEOMETRY,
 	);
-	await operation?.receipt;
+	try {
+		await operation?.receipt;
+	} catch (cause) {
+		if (!isClosedManagedSourceLineage(cause) || !appKeepsRemoteSession(agent)) {
+			throw cause;
+		}
+		// Nothing starts under a closed create again, but the Host closes it
+		// before it stops what runs there. Finishing that stop first is what
+		// keeps two sessions from one conversation.
+		await stopManagedAgentProvider(agent).catch((stopCause: unknown) => {
+			if (!(stopCause instanceof ManagedSessionAbsentError)) throw stopCause;
+		});
+		await takeNewRemoteSession(agentId, agent.sessionId, (current) => ({
+			pendingCmd: current.pendingCmd,
+		}));
+		const renewed = useStore
+			.getState()
+			.agents.find((candidate) => candidate.id === agentId);
+		if (!renewed) throw cause;
+		// Another press started it while this one waited for the stop.
+		if (!managedAgentAwaitsFirstStart(renewed)) return true;
+		await beginManagedRuntimeEnsure(renewed, MANAGED_BOOTSTRAP_GEOMETRY)
+			?.receipt;
+	}
 	return operation !== undefined;
+}
+
+/** Points an SSH Agent at a session of its own that no create has made yet, on
+ * the same Host, folder and account. The new ID follows from the ended one's,
+ * so presses in two windows ask the Host for one session, not two. Does nothing
+ * once the Agent has another session than `sessionId`: a second press joins the
+ * first one's start. */
+async function takeNewRemoteSession(
+	agentId: string,
+	sessionId: string,
+	carry: (current: Agent) => Partial<Agent>,
+): Promise<void> {
+	const digest = await computeTextDigest(`after\0${agentId}\0${sessionId}`);
+	const next = `session_${digest.replace(/^sha256:/, "").slice(0, 32)}`;
+	useStore.setState((state) => {
+		const current = state.agents.find((candidate) => candidate.id === agentId);
+		const binding = current?.runtimeBinding;
+		if (
+			!current ||
+			current.sessionId !== sessionId ||
+			binding?.runtime !== "hmux_managed_v1" ||
+			binding.source !== "ssh"
+		) {
+			return {};
+		}
+		const {
+			stopFence: _stopFence,
+			initialPromptDigest: _initialPromptDigest,
+			conversationIdentity: _conversationIdentity,
+			...kept
+		} = binding;
+		const projection = managedCreateSuccessorProjection(state, current, {
+			...kept,
+			sessionId: next,
+			createIdempotencyKey: next,
+			commandBridgeNonce: `bridge_${next}`,
+		});
+		return {
+			...projection,
+			agents: projection.agents.map((agent) =>
+				agent.id === agentId ? { ...agent, ...carry(current) } : agent,
+			),
+		};
+	});
 }
 
 /** An SSH Agent only this app keeps the session of. One a backend placed is
  * also in that backend's records: it would bring the ended session back over a
  * new one, and stop the ended one when the Agent is removed. */
-export function remoteAgentStartsFreshHere(agent: Agent): boolean {
+export function appKeepsRemoteSession(agent: Agent): boolean {
 	const binding = agent.runtimeBinding;
 	return (
 		binding?.runtime === "hmux_managed_v1" &&
 		binding.source === "ssh" &&
 		!binding.backendProfileId &&
-		!agent.canonicalSpawn &&
+		!agent.canonicalSpawn
+	);
+}
+
+/** Whether Start fresh of an ended SSH Agent is this app's to do. One with a
+ * conversation resumes it instead. */
+export function remoteAgentStartsFreshHere(agent: Agent): boolean {
+	return (
+		appKeepsRemoteSession(agent) &&
 		!managedConversationId(agent) &&
 		!agent.conversationId?.trim()
 	);
@@ -91,78 +178,116 @@ async function startShownInPane(
 	desktopId: string,
 	panelId: string,
 	start: () => Promise<boolean>,
-): Promise<void> {
+): Promise<boolean> {
+	let started = false;
 	await recoverPanesInTurn(
 		[{ desktopId, panelId }],
 		"first_start",
 		async (_pane, fail) => {
 			try {
-				return await start();
+				started = await start();
+				return started;
 			} catch (error) {
-				fail(error instanceof Error ? error.message : String(error));
+				fail(error instanceof Error ? error.message : String(error), {
+					sessionNeverStarted: true,
+				});
 				throw error;
 			}
 		},
 	);
+	return started;
 }
 
-/** Starts an SSH Agent again after its session ended before it had a
- * conversation (#4032). It gets a session of its own, and the first start
- * creates it: the ended one's create key can't be used again, since Hmux
- * continues a chain of sessions only from its first create. Only the Host's
- * word that the session ended counts, so none is left running unseen. A start
- * that fails is one that never happened, which the pane offers again. */
-export async function startEndedRemoteAgentFresh(
+/** Starts the Agent's never-created session as its pane shows it, so that a
+ * failure replaces what the last try left there. Work starts an Agent that may
+ * have no pane here. */
+export async function startAgentFirstSessionInPane(
 	agentId: string,
 	panelId: string,
+): Promise<boolean> {
+	const pane = await resolvePaneById(panelId).catch(() => undefined);
+	const start = () => startManagedAgentFirstSession(agentId);
+	return pane ? startShownInPane(pane.desktopId, panelId, start) : start();
+}
+
+/** Starts an SSH Agent again after its session ended: fresh when it had no
+ * conversation (#4032), else with `conversationId` (#4047). It gets a session
+ * of its own, and the first start creates it: the ended one's create key can't
+ * be used again, since Hmux continues a chain of sessions only from its first
+ * create. Only the Host's word that the session ended counts, so none is left
+ * running unseen. A session its listing leaves out is not known to have ended:
+ * the listing skips a record it can't read, and doesn't say so. A start that
+ * fails is one that never happened, which the pane offers again. */
+export async function startEndedRemoteAgent(
+	agentId: string,
+	panelId: string,
+	conversationId?: string,
 ): Promise<void> {
-	const { agents, sshHosts } = useStore.getState();
-	const binding = agents.find(
-		(candidate) => candidate.id === agentId,
-	)?.runtimeBinding;
-	if (binding?.runtime !== "hmux_managed_v1" || binding.source !== "ssh") {
+	const agent = useStore
+		.getState()
+		.agents.find((candidate) => candidate.id === agentId);
+	const binding = agent?.runtimeBinding;
+	if (
+		!agent ||
+		binding?.runtime !== "hmux_managed_v1" ||
+		binding.source !== "ssh"
+	) {
 		throw new Error("agent is not bound to a remote managed Hmux runtime");
 	}
-	const ended = await resolveRemoteHmuxStandaloneController(
-		sshHosts,
-		binding,
-	).then(
-		() => false,
-		(cause: unknown) => {
-			if (
-				hmuxStructuredTerminalAttachError(cause)?.code === "hmux_session_exited"
-			) {
-				return true;
-			}
-			throw cause;
-		},
+	await requireRemoteSessionEnded(agent, binding);
+	await takeNewRemoteSession(agentId, binding.sessionId, () =>
+		conversationId ? { conversationId } : {},
 	);
-	if (!ended) throw new Error("managed_exited_conversation_recovery_required");
-	const { desktopId } = await resolvePaneById(panelId);
-	const sessionId = `session_${crypto.randomUUID().replace(/-/g, "")}`;
-	useStore.setState((state) => {
-		const current = state.agents.find((candidate) => candidate.id === agentId);
-		// A second press finds the first one's session and joins its start.
-		if (!current || current.sessionId !== binding.sessionId) return {};
-		const {
-			stopFence: _stopFence,
-			initialPromptDigest: _initialPromptDigest,
-			conversationIdentity: _conversationIdentity,
-			...kept
-		} = binding;
-		return managedCreateSuccessorProjection(state, current, {
-			...kept,
-			sessionId,
-			createIdempotencyKey: sessionId,
-			commandBridgeNonce: `bridge_${sessionId}`,
-		});
-	});
 	// The pane turns to the new session here, and drops what it said of the
 	// ended one: the start speaks through the pane's health from now on.
-	await startShownInPane(desktopId, panelId, () =>
-		startManagedAgentFirstSession(agentId),
-	);
+	await startAgentFirstSessionInPane(agentId, panelId);
 }
+
+/** Resolves once the Host itself says that this session ended. A session
+ * whose Host process died, as in a reboot, stays listed as ready: the Host is
+ * then asked to record its end, which it does only when the agent and every
+ * process of its session are gone too. */
+export async function requireRemoteSessionEnded(
+	agent: Agent,
+	binding: RemoteHmuxManagedPaneBindingV1,
+): Promise<void> {
+	const listed = await resolveRemoteHmuxStandaloneController(
+		useStore.getState().sshHosts,
+		binding,
+	).catch((cause: unknown) => {
+		if (
+			hmuxStructuredTerminalAttachError(cause)?.code !== "hmux_session_exited"
+		) {
+			throw cause;
+		}
+	});
+	if (!listed) return;
+	const { session, target } = listed;
+	const generation = hmuxManagedGeneration(session);
+	// Only the Host's own "absent" counts, for the session this Agent ran. One
+	// whose Host process lives would take the stop as its own and end the agent.
+	if (
+		session.hostLiveness !== "absent" ||
+		!binding.stopFence ||
+		!sameHmuxManagedGeneration(generation, binding.stopFence)
+	) {
+		throw new Error(SESSION_END_UNCONFIRMED);
+	}
+	await recordRemoteSessionEnd(binding, target, generation, {
+		providerId: agent.provider,
+		conversationId: managedConversationId(agent) ?? null,
+	}).catch((cause: unknown) => {
+		// The Host answers the same for an agent that still runs and for one it
+		// can't tell about, so neither is said.
+		throw /managed_stop_outcome_unknown\b/.test(
+			cause instanceof Error ? cause.message : String(cause),
+		)
+			? new Error(SESSION_END_UNCONFIRMED)
+			: cause;
+	});
+}
+
+const SESSION_END_UNCONFIRMED = "managed_exited_conversation_recovery_required";
 
 async function openRemoteSignInForAgent(
 	desktopId: string,

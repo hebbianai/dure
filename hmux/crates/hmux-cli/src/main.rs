@@ -22,6 +22,10 @@ mod conversation_sessions;
 mod doctor;
 mod exact_probe_batch;
 mod exited_session_cleanup;
+// The control plane's tests write their fixtures the same way.
+#[cfg(all(test, unix))]
+#[path = "../../../../crates/dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
 mod key_removal;
 #[cfg(unix)]
 mod left_routes;
