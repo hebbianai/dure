@@ -604,7 +604,7 @@ impl SessionHost {
                 if replay.has_agent_runtime_state() {
                     replay.observe_agent_runtime_state(AgentRuntimeObservation::exited())?;
                 }
-                let mut final_snapshot = replay.exit_snapshot()?;
+                let mut final_snapshot = replay.snapshot(ScreenSnapshotProfile::Full)?;
                 // An exited provider has no load; its last reading must not
                 // outlive it in the retained epoch.
                 final_snapshot.process_load = None;
@@ -1253,33 +1253,107 @@ mod tests {
         );
     }
 
-    #[test]
-    fn provider_exit_does_not_wait_for_a_stalled_history_commit() {
-        let mut host = host();
-        let current = fence("runner-1", 1, "terminal-1");
-        let ProviderEpoch::Running { replay, .. } = &mut host.current else {
-            unreachable!()
-        };
-        let release = replay.block_history_commits();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            host.ingest_output(&current, &b"line\r\n".repeat(5_000))
-                .unwrap();
-            assert!(!host.reconcile_terminal_history(&current).unwrap());
-            let completed = host.complete_provider(&current, exit_status(ProviderExitKind::Normal));
-            tx.send(completed).unwrap();
-        });
+    fn during_stalled_history_sync<T: Send + 'static>(
+        run: impl FnOnce(SessionHost, SessionFence) -> T + Send + 'static,
+    ) -> T {
+        use crate::local_discovery::{DiscoveryKey, DiscoveryRoot};
+        use std::time::{Duration, Instant};
 
-        let result = rx.recv_timeout(std::time::Duration::from_secs(2));
-        release();
+        let directory = tempfile::tempdir().unwrap();
+        let root = DiscoveryRoot::create(directory.path().join("hmux")).unwrap();
+        let discovery = root
+            .session(DiscoveryKey::new("workspace", "session", "runner-1", 1).unwrap())
+            .unwrap();
+        let lock = Arc::new(discovery.acquire_lifetime_lock().unwrap());
+        let current = fence("runner-1", 1, "terminal-1");
+        let mut host = SessionHost::new_with_durable_terminal_history(
+            current.clone(),
+            process(11),
+            24,
+            80,
+            TerminalReplayLimits::default(),
+            2,
+            DurableTerminalHistory::new(&discovery, lock, None),
+        )
+        .unwrap();
+        let hold = root.path().join(".test-hold-history-sync");
+        std::fs::write(&hold, []).unwrap();
+        host.ingest_output(&current, &b"line\r\n".repeat(5_000))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !root.path().join(".test-history-sync-blocked").exists() {
+            assert!(Instant::now() < deadline, "no history chunk reached sync");
+            std::thread::yield_now();
+        }
+        assert!(!host.reconcile_terminal_history(&current).unwrap());
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || tx.send(run(host, current)).unwrap());
+        let result = rx.recv_timeout(Duration::from_secs(2));
+        std::fs::remove_file(hold).unwrap();
         worker.join().unwrap();
-        let completed = result.expect("exit must precede storage recovery").unwrap();
+        result.expect("Host must finish before storage recovers")
+    }
+
+    fn assert_full_history(completed: &CompletedProviderEpoch) {
         assert_eq!(completed.tombstone.exit.final_output_seq, 1);
         assert_eq!(completed.final_snapshot.sequence_through, 1);
+        assert_eq!(completed.final_snapshot.actual_profile, None);
         assert_eq!(
-            completed.final_snapshot.actual_profile,
-            Some(ScreenSnapshotProfile::ViewportOnly)
+            String::from_utf8_lossy(&completed.final_snapshot.repaint_bytes)
+                .matches("line")
+                .count(),
+            5_000
         );
+    }
+
+    #[test]
+    fn provider_exit_does_not_wait_for_a_stalled_history_commit() {
+        let completed = during_stalled_history_sync(|mut host, current| {
+            let mut view = host.attach_view_projection(&current).unwrap();
+            assert!(
+                host.capture_latest_viewport_frame(&current, &mut view)
+                    .unwrap()
+                    .is_some()
+            );
+            host.complete_provider(&current, exit_status(ProviderExitKind::Normal))
+                .unwrap()
+        });
+        assert_full_history(&completed);
+    }
+
+    #[test]
+    fn failed_completion_does_not_join_a_stalled_history_worker_on_drop() {
+        during_stalled_history_sync(|mut host, mut current| {
+            current.channel_epoch += 1;
+            assert!(matches!(
+                host.complete_provider(&current, exit_status(ProviderExitKind::Normal)),
+                Err(SessionHostError::FenceMismatch)
+            ));
+            drop(host);
+        });
+    }
+
+    #[test]
+    fn normal_exit_keeps_history_with_or_without_a_completion_poll() {
+        for drain in [false, true] {
+            let mut host = host();
+            let current = fence("runner-1", 1, "terminal-1");
+            host.ingest_output(&current, &b"line\r\n".repeat(5_000))
+                .unwrap();
+            // Windows goes straight to completion after the last output batch.
+            if drain {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                while !host.reconcile_terminal_history(&current).unwrap() {
+                    assert!(std::time::Instant::now() < deadline);
+                    std::thread::yield_now();
+                }
+            }
+            let completed = host
+                .complete_provider(&current, exit_status(ProviderExitKind::Normal))
+                .unwrap();
+            assert_full_history(&completed);
+        }
     }
 
     #[test]

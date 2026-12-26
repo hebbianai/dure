@@ -8748,6 +8748,76 @@ fn managed_identity_only_report_establishes_a_fresh_host_snapshot() {
     assert_eq!(stopped.outcome(), ManagedStopOutcome::Stopped);
 }
 
+#[cfg(all(debug_assertions, feature = "terminal-state-stream"))]
+#[test]
+fn attached_provider_exits_during_stalled_history_sync() {
+    exit_during_stalled_history_sync(false);
+}
+
+#[cfg(all(debug_assertions, feature = "terminal-state-stream"))]
+#[test]
+fn conversation_fenced_stop_during_stalled_history_sync() {
+    exit_during_stalled_history_sync(true);
+}
+
+#[cfg(all(debug_assertions, feature = "terminal-state-stream"))]
+fn exit_during_stalled_history_sync(stop: bool) {
+    let state = tempfile::tempdir().unwrap();
+    let cwd = state.path().canonicalize().unwrap();
+    let root = cwd.join("discovery");
+    let runtime = env!("CARGO_BIN_EXE_hmux-runtime");
+    let conversation = "conversation-history";
+    let created = ManagedSessionCreator::new(runtime)
+        .with_discovery_root(&root)
+        .create(conversation_writer_request(
+            &cwd,
+            "history",
+            "workspace-history",
+            conversation,
+            vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                "while [ ! -f start ]; do sleep 0.01; done; seq 5000; \
+                 while [ ! -f finish ]; do sleep 0.01; done; echo trailing"
+                    .into(),
+            ],
+        ))
+        .unwrap();
+    let session = created.session();
+    let descriptor = session.descriptor();
+    let _view = (!stop).then(|| {
+        let connection = session
+            .connect_with_options(TerminalSurfaceAttachment::connection_options(
+                TerminalSurfaceAccess::ReadOnly,
+                None,
+            ))
+            .unwrap();
+        TerminalSurfaceAttachment::from_connection(connection).unwrap()
+    });
+
+    fs::write(root.join(".test-hold-history-sync"), []).unwrap();
+    fs::write(cwd.join("start"), []).unwrap();
+    wait_for_file_content(&root.join(".test-history-sync-blocked"), b"");
+    if stop {
+        let request = exact_managed_stop_request("history-stop", descriptor)
+            .with_expected_conversation(
+                ManagedStopConversationFence::new("codex", Some(conversation.into())).unwrap(),
+            )
+            .unwrap();
+        let stopped = ManagedSessionStopper::new(runtime, &cwd)
+            .with_discovery_root(&root)
+            .stop(request)
+            .unwrap();
+        assert_eq!(stopped.outcome(), ManagedStopOutcome::Stopped);
+    } else {
+        // Force another projection after the commit has entered storage.
+        fs::write(cwd.join("finish"), []).unwrap();
+    }
+    wait_for_process_absent(&descriptor.provider_process);
+    wait_for_exited(&root, &descriptor.session_id, &descriptor.workspace_id);
+    wait_for_process_absent(&descriptor.host_process);
+}
+
 #[test]
 fn conversation_fenced_stop_refuses_an_identity_published_after_fresh_inspection() {
     let state = tempfile::tempdir().unwrap();

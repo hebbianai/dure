@@ -2648,6 +2648,8 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
         reserved_priority_connections: HOST_RESERVED_PRIORITY_CONNECTIONS,
         max_queued_bytes: HOST_MAX_SUBSCRIBER_QUEUED_BYTES,
     });
+    #[cfg(feature = "terminal-state-stream")]
+    session_host.activate_durable_terminal_history(&fence)?;
     let state = Arc::new(ServerState {
         common: common.clone(),
         discovery: discovery.clone(),
@@ -2729,8 +2731,6 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
         )),
         state.diagnostics.clone(),
     )?;
-    #[cfg(feature = "terminal-state-stream")]
-    lock(&state.host)?.activate_durable_terminal_history(&fence)?;
     discovery.publish_ready(&lifetime_lock, ready)?;
     pause_at_guardian_cut_for_test(TestGuardianCutPhase::HostReadyPublished)?;
     state.diagnostics.record_with_resources(
@@ -3449,10 +3449,10 @@ impl ServerState {
             }
         }
         if let Some(expected) = expected_conversation {
-            let snapshot = host
-                .current_snapshot(ScreenSnapshotProfile::ViewportOnly)
+            let (metadata, _) = host
+                .inspect_metadata(&self.fence)
                 .map_err(|_| OperationReceiptReason::AgentRuntimeChanged)?;
-            let actual = snapshot.provider_conversation_identity.as_deref();
+            let actual = metadata.provider_conversation_identity;
             if !managed_stop_fence::matches_provider_conversation(
                 &self.common.provider_id,
                 expected,
