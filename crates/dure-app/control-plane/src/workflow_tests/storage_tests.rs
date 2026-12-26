@@ -316,7 +316,7 @@ async fn a_resting_agent_keeps_its_worktree() {
     )
     .await;
     let agent = &run.plan.agent_id;
-    put_to_rest(&state, agent, "rest-in-worktree", "conversation-rests").await;
+    put_to_rest(&state, agent, "rest-in-worktree").await;
     let state = Arc::new(state);
     let inspected = storage_request(&state, "storage.inspect", json!({ "schemaVersion": 1 })).await;
     let checkouts = &inspected["result"]["repositories"][0]["storage"]["checkouts"];

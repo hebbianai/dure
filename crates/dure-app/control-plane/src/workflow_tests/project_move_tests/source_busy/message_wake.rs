@@ -26,7 +26,7 @@ async fn rested_with(provider: &'static str, inbox: bool) -> Rested {
         invoke_orchestration(&state, "rested-inbox", "run.create", run).await;
     }
     let agent = AgentIdV1::new("coordinator-1").unwrap();
-    let asleep = put_to_rest(&state, &agent, "rest-once", CONVERSATION).await;
+    let asleep = put_to_rest(&state, &agent, "rest-once").await;
     let operation_id = asleep.intent.operation_id.clone();
     write_restart_inspection(&mut state, provider, json!({}), false, Some(&operation_id));
     Rested {
