@@ -1,10 +1,6 @@
 // Which Agents of a backend have a provider conversation as their current one
 // (#4193): what the CLI asks before it continues one (conversation-holders.mjs).
-import { t } from "@/lib/i18n";
-import {
-	createDureBackendRequester,
-	DureBackendRequestError,
-} from "@/lib/ipc/dureBackend";
+import { createDureBackendRequester } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 import { readAgentRun, readRunLaunch } from "@/lib/ipc/dureRunLaunch";
@@ -13,14 +9,15 @@ import type { Provider } from "@/types";
 
 export interface ConversationHolderV1 {
 	readonly agentId: string;
-	/** The terminal session it is bound to; null for a Chat, or an Agent at rest
-	 * or in the middle of a change. */
+	/** The terminal session it is bound to; null for a Chat, for an Agent at rest
+	 * or in the middle of a change, and for one the backend doesn't manage. */
 	readonly session: { sessionId: string; workspaceId: string } | null;
 	/** Whether the backend stopped that session. One that exited by itself isn't
 	 * known here. */
 	readonly ended: boolean;
 }
 
+/** Undefined when the answer can't be read. */
 export async function readConversationHolders(input: {
 	providerId: Provider;
 	conversationId: string;
@@ -28,7 +25,7 @@ export async function readConversationHolders(input: {
 }): Promise<{
 	agents: readonly ConversationHolderV1[];
 	routeAuthority: DureBackendRouteAuthorityV1;
-}> {
+} | undefined> {
 	const request = createDureBackendRequester({
 		profileId: input.backendProfileId,
 		invalidResponseCode: "conversation_holders_response_invalid",
@@ -47,14 +44,9 @@ export async function readConversationHolders(input: {
 		},
 	);
 	const { agents } = result;
-	if (!Array.isArray(agents) || !agents.every(isHolder)) {
-		throw new DureBackendRequestError(
-			"conversation_holders_response_invalid",
-			t("ipc.dureRun.invalidResponse"),
-			{ kind: "contract" },
-		);
-	}
-	return { agents, routeAuthority };
+	return Array.isArray(agents) && agents.every(isHolder)
+		? { agents, routeAuthority }
+		: undefined;
 }
 
 function isHolder(value: unknown): value is ConversationHolderV1 {

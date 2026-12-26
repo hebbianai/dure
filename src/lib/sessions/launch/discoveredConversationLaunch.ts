@@ -179,7 +179,12 @@ export async function launchDiscoveredLocalConversationPane(input: {
 		// Its folder is on this computer.
 		backendProfileId: LOCAL_BACKEND_PROFILE,
 	});
-	if (ownership.state === "active" || ownership.state === "pending") {
+	// A Chat is shown where it is, also one Work listed without a project.
+	if (
+		ownership.state === "pending" ||
+		(ownership.state === "active" &&
+			ownership.agent.interactionProfile?.kind !== "structured_protocol")
+	) {
 		assertConversationOwnerLocation(ownership.agent, { cwd, workspaceRoot });
 	}
 	if (ownership.state === "active") {

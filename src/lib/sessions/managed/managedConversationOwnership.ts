@@ -14,6 +14,8 @@ import {
 	type HmuxSessionSummary,
 	hmux,
 } from "@/lib/ipc";
+import { createDureAgentRuntimeClient } from "@/lib/ipc/dureAgentRuntime";
+import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import {
 	type ConversationHolderV1,
 	readConversationHolderName,
@@ -83,6 +85,11 @@ interface OwnershipRuntime {
 	): Promise<{ session: { hostLiveness?: string } }>;
 	readHolders: typeof readConversationHolders;
 	readHolderName: typeof readConversationHolderName;
+	/** Whether the backend manages the Agent's runtime. */
+	isManaged(
+		agentId: string,
+		authority: DureBackendRouteAuthorityV1,
+	): Promise<boolean>;
 }
 
 const runtime: OwnershipRuntime = {
@@ -94,6 +101,12 @@ const runtime: OwnershipRuntime = {
 		resolveRemoteHmuxStandaloneController(useStore.getState().sshHosts, binding),
 	readHolders: readConversationHolders,
 	readHolderName: readConversationHolderName,
+	isManaged: async (agentId, authority) =>
+		(
+			await createDureAgentRuntimeClient({
+				profileId: authority.profileId,
+			}).inspectExact(agentId, authority)
+		).state !== "unmanaged",
 };
 
 interface ConversationCandidate {
@@ -562,12 +575,23 @@ async function backendHolder(
 		// A Chat keeps its conversation at rest too: it goes on there.
 		if (agent?.interactionProfile?.kind === "structured_protocol") return agent;
 		if (holder.ended) continue;
+		// Of one it doesn't manage the backend has only a record, which stays
+		// after the Agent ended.
+		if (
+			!holder.session &&
+			(await answerInTime(
+				deps.isManaged(holder.agentId, answer.routeAuthority),
+			)) === false
+		) {
+			continue;
+		}
 		const recorded = agent && managedConversationId(agent);
-		// Its Host's word here is newer than the backend's record, and a local
-		// terminal recorded on this conversation was inspected already.
+		// Its Host's word here is newer than the backend's record, and the session
+		// of a local terminal recorded on this conversation was inspected already.
 		if (
 			recorded &&
-			(recorded !== conversationId || agent.runtimeBinding?.source === "local")
+			(recorded !== conversationId ||
+				(holder.session && agent.runtimeBinding?.source === "local"))
 		) {
 			continue;
 		}
@@ -597,7 +621,11 @@ export async function resolveManagedConversationOwnership(
 	const recorded = await resolveWithRuntime(input, runtime);
 	if (recorded.state === "active") return recorded;
 	const agent = await backendHolder(input, runtime);
-	return agent ? { state: "active", agent } : recorded;
+	// An unfinished start of its own goes on.
+	return agent &&
+		!(recorded.state === "pending" && recorded.agent.id === agent.id)
+		? { state: "active", agent }
+		: recorded;
 }
 
 /** The other Agent that holds a conversation chosen for `agent`, which would

@@ -4,7 +4,7 @@ import { launchRecentSessionPane } from "@/lib/sessions/launch/recentSessionPane
 import { recentSessionDragPayload } from "@/lib/sessions/recentSessionDrag";
 import { projectRecentWork } from "@/lib/sessions/recentWork";
 import { useStore } from "@/store";
-import { managedAgentFixture } from "@/test/agentFixtures";
+import { agentFixture, managedAgentFixture } from "@/test/agentFixtures";
 import type { Agent, Project } from "@/types";
 
 const mocks = vi.hoisted(() => ({
@@ -323,6 +323,31 @@ describe("launchDiscoveredLocalConversationPane", () => {
 		expect(useStore.getState().ensureProjectForPath).not.toHaveBeenCalled();
 		expect(mocks.ensureManagedAgentRuntime).not.toHaveBeenCalled();
 		expect(mocks.openAgentPanel).not.toHaveBeenCalled();
+	});
+
+	it("returns a Chat that holds it, also one listed without a project", async () => {
+		const existing = agentFixture({
+			provider: "claude",
+			projectId: "not-registered",
+			interactionProfile: {
+				schemaVersion: 1,
+				kind: "structured_protocol",
+				backendProfileId: "local",
+				interactionSessionId: "interaction-1",
+			},
+		});
+		mocks.resolveOwnership.mockResolvedValue({ state: "active", agent: existing });
+		await expect(
+			launchDiscoveredLocalConversationPane({
+				provider: "claude",
+				conversationId: "conversation-1",
+				cwd: "/repo",
+				workspaceRoot: "/repo",
+				desktopId: "desktop-active",
+				existingOwner: "return",
+			}),
+		).resolves.toEqual(existing);
+		expect(mocks.ensureManagedAgentRuntime).not.toHaveBeenCalled();
 	});
 
 	it("rejects a different project root even when the working folder matches", async () => {

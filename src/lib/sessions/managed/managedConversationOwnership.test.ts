@@ -11,8 +11,13 @@ const mocks = vi.hoisted(() => ({
 	inspectWriter: vi.fn(),
 	invoke: vi.fn(),
 	remoteSession: vi.fn(),
+	inspectRuntime: vi.fn(),
 }));
 
+vi.mock("@/lib/ipc/dureAgentRuntime", async (original) => ({
+	...(await original<object>()),
+	createDureAgentRuntimeClient: () => ({ inspectExact: mocks.inspectRuntime }),
+}));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@/lib/hmux/remote/remoteHmuxControllerResolution", () => ({
 	resolveRemoteHmuxStandaloneController: mocks.remoteSession,
@@ -501,6 +506,7 @@ describe("the holder a backend names (#4193)", () => {
 	beforeEach(() => {
 		mocks.invoke.mockReset();
 		mocks.remoteSession.mockReset();
+		mocks.inspectRuntime.mockReset();
 	});
 
 	it("owns the conversation while its terminal runs, or can't be read", async () => {
@@ -523,6 +529,32 @@ describe("the holder a backend names (#4193)", () => {
 		answer([{ agentId: "terminal", session, ended }]);
 		if (agent.conversationId) mocks.inspectSession.mockResolvedValue(readySession());
 		await expect(resolveManagedConversationOwnership(choice)).resolves.toMatchObject({ state: "vacant" });
+	});
+
+	// A terminal recorded here whose session has ended, or one nobody lists.
+	const between = designLabsAgent({ id: "terminal" });
+	it.each([
+		["here", [between]],
+		["elsewhere", []],
+	])("without a session owns it only while its backend manages it, listed %s", async (_name, agents) => {
+		useStore.setState({ agents });
+		mocks.inspectSession.mockResolvedValue({ ...readySession(), lifecycle: "exited" });
+		mocks.resolveSuccessor.mockResolvedValue({
+			state: "not_found",
+			source: { sessionId: "agent-import", workspaceId: "workspace-design-labs" },
+		});
+		answer([{ agentId: "terminal", session: null, ended: false }]);
+		const choose = () => resolveManagedConversationOwnership(choice);
+		// The backend's record of an agent it doesn't manage outlives the agent.
+		mocks.inspectRuntime.mockResolvedValue({ state: "unmanaged" });
+		await expect(choose()).resolves.toMatchObject({ state: "vacant" });
+		expect(mocks.inspectRuntime).toHaveBeenCalledExactlyOnceWith("terminal", expect.objectContaining({ profileId: "local" }));
+		// Between two sessions, or not known.
+		for (const told of [() => Promise.resolve({ state: "transitioning" }), () => Promise.reject(new Error("no answer"))]) {
+			mocks.inspectRuntime.mockImplementation(told);
+			if (agents.length) await expect(choose()).resolves.toEqual({ state: "active", agent: between });
+			else await expect(choose()).rejects.toMatchObject({ agentId: "terminal" });
+		}
 	});
 
 	it("is asked for only by a choice whose backend is known, and once with the check before a start", async () => {
