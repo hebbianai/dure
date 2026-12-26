@@ -2856,6 +2856,18 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
         ..failure
     });
 
+    // Record it before the steps that wait, so it survives a Host that ends in one.
+    let record_exit = |tombstone: &hmux_host::provider_epoch::ExitTombstone| {
+        state.diagnostics.record(
+            RuntimeDiagnosticEvent::ProviderExit,
+            RuntimeDiagnosticFields::provider_exit(
+                tombstone.exit_kind.as_str(),
+                tombstone.exit.exit_code,
+                tombstone.exit.final_output_seq,
+            ),
+        );
+    };
+    let mut recorded = false;
     let mut final_output_seq = 0;
     let finish = || {
         let mut host = host?;
@@ -2867,6 +2879,8 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
             "complete_provider",
             host.complete_provider(&fence, status.clone()),
         )?;
+        record_exit(&completed.tombstone);
+        recorded = true;
         let broadcasts = completed
             .final_snapshot
             .agent_runtime_state
@@ -2913,16 +2927,11 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
             provider_exit::fallback(fence, provider_process, status, final_output_seq);
         tombstone.provider_conversation_identity =
             snapshot.and_then(|s| s.provider_conversation_identity);
+        if !recorded {
+            record_exit(&tombstone);
+        }
         tombstone
     });
-    state.diagnostics.record(
-        RuntimeDiagnosticEvent::ProviderExit,
-        RuntimeDiagnosticFields::provider_exit(
-            tombstone.exit_kind.as_str(),
-            tombstone.exit.exit_code,
-            tombstone.exit.final_output_seq,
-        ),
-    );
     let discovery_root_retired = root_retired();
     let published = if discovery_root_retired {
         Ok(())

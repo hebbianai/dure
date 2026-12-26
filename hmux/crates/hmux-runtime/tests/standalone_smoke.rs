@@ -782,7 +782,13 @@ mod provider_exit {
             vec![
                 "/bin/sh".into(),
                 "-c".into(),
-                "printf old; read -r line; printf private-output; exit 23".into(),
+                if fault == "held_terminal" {
+                    // A child in its own session keeps the terminal open past the drain.
+                    "printf old; read -r line; setsid sleep 4 & sleep 0.2; printf private-output; exit 23"
+                } else {
+                    "printf old; read -r line; printf private-output; exit 23"
+                }
+                .into(),
             ],
             &runtime,
         );
@@ -872,10 +878,10 @@ mod provider_exit {
         );
         let diagnostics =
             fs::read_to_string(root_path.join(".diagnostics/runtime-v1/runtime.jsonl")).unwrap();
-        let code = if fault == "exit_manifest_permanent" {
-            "exit_manifest_failed"
-        } else {
-            fault
+        let code = match fault {
+            "exit_manifest_permanent" => "exit_manifest_failed",
+            "held_terminal" => "output_drain",
+            _ => fault,
         };
         assert!(
             diagnostics.lines().any(|line| {
@@ -921,6 +927,8 @@ mod provider_exit {
         identity_worker,
         discovery_worker,
     );
+    #[cfg(target_os = "linux")]
+    exit_faults!(held_terminal);
     #[cfg(feature = "terminal-state-stream")]
     exit_faults!(history, viewport, viewport_worker, publication_seal);
 }

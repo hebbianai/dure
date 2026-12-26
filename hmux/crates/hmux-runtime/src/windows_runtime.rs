@@ -1659,12 +1659,18 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         }
         let now = Instant::now();
         if now >= next_agent_runtime_expiry {
-            state.expire_agent_runtime_state(now)?;
+            // A failed expiry must not end the wait: the exit still has to be recorded.
+            let _ = state.expire_agent_runtime_state(now);
             next_agent_runtime_expiry = now + AGENT_RUNTIME_EXPIRY_POLL;
         }
     };
     let exited_unix_ms = unix_time_ms();
-    let exit = provider_exit::Finalization(|code: &'static str| eprintln!("hmux-runtime: {code}"));
+    let exit = provider_exit::Finalization(|code: &'static str| {
+        use std::io::Write as _;
+        // Without HMUX_RUNTIME_LOG nobody reads this pipe once the Host is
+        // ready, and `eprintln!` panics on it before the exit is recorded.
+        let _ = writeln!(io::stderr(), "hmux-runtime: {code}");
+    });
     exit.best_effort("terminate_job", provider.terminate_job());
     let mut status = ProviderExitStatus {
         exit_code: Some(exit_code as i32),
@@ -1722,6 +1728,9 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         }
         if !drained {
             status.reason.push_str("; terminal output incomplete");
+            if matches!(status.kind, ProviderExitKind::Normal) {
+                status.kind = ProviderExitKind::ProviderError;
+            }
         }
         // Never wait on a stalled output worker to publish the exit.
         let sequence = state
