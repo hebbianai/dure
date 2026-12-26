@@ -72,10 +72,17 @@ describe("window durable-store synchronization", () => {
 	});
 
 	it.each([
+		[DURABLE_APP_STORE_NAME, useStore],
 		["agent-ide-hidden-panes", useHiddenPanes],
 		["agent-ide-hidden-file-panes", useHiddenFilePanes],
 	])("reads %s again when another window saved it, until the sync stops", async (key, store) => {
-		const rehydrate = vi.spyOn(store.persist, "rehydrate");
+		const reconcile = vi
+			.spyOn(durableAppStorage, "reconcile")
+			.mockResolvedValue(undefined);
+		const persisted = store as { persist: { rehydrate(): Promise<void> | void } };
+		const rehydrate = vi
+			.spyOn(persisted.persist, "rehydrate")
+			.mockResolvedValue(undefined);
 		const savedByAnotherWindow = () =>
 			window.dispatchEvent(new StorageEvent("storage", { key }));
 		const stop = startWindowSync();
@@ -93,5 +100,6 @@ describe("window durable-store synchronization", () => {
 		await new Promise((resolve) => setTimeout(resolve, 20));
 		expect(rehydrate).not.toHaveBeenCalled();
 		rehydrate.mockRestore();
+		reconcile.mockRestore();
 	});
 });
