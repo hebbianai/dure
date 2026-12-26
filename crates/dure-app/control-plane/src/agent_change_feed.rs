@@ -186,7 +186,24 @@ async fn stream(
     _subscription_permit: OwnedSemaphorePermit,
 ) -> io::Result<()> {
     let (mut reader, mut writer) = stream.into_split();
+    let mut catch_up = true;
     loop {
+        // A client cannot ask for the links of children it has never seen.
+        // Subscribe before this snapshot so a concurrent start is queued.
+        if catch_up && topic == state.agent_manager_changes.topic {
+            let Ok(children) = state.store.current_run_children().await else {
+                return Ok(()); // Reconnect, as after a lost feed.
+            };
+            for batch in children.chunks(MAX_EVENT_AGENTS) {
+                let event = AgentChangeEvent::Changed(batch.to_vec());
+                write_subscription_event(
+                    &mut writer,
+                    &state,
+                    event_body(topic, &request_id, event),
+                )
+                .await?;
+            }
+        }
         let event = tokio::select! {
             read = reader.read_u8() => {
                 let _ = read;
@@ -198,6 +215,7 @@ async fn stream(
         let Ok(event) = event else {
             return Ok(());
         };
+        catch_up = event == AgentChangeEvent::Resync;
         write_subscription_event(&mut writer, &state, event_body(topic, &request_id, event))
             .await?;
     }

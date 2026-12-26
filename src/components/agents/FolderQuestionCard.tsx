@@ -1,5 +1,7 @@
 import { FolderKey } from "lucide-react";
-import { Fragment, useId, useState } from "react";
+import { Fragment, useCallback, useId, useState } from "react";
+import { createPortal } from "react-dom";
+import { create } from "zustand";
 import { useFolderQuestionNames } from "@/components/agents/useFolderQuestionNames";
 import { CornerNotice } from "@/components/common/CornerNotice";
 import { FilePath } from "@/components/common/FilePath";
@@ -45,6 +47,12 @@ function trustEffect(
 /** Long enough to read a whole path. */
 export const FOLDER_NOTE_MS = 6_000;
 
+/** How far the answer to one question is: it is on its way, or the server went
+ *  by another computer's app. Kept outside the card, which is mounted anew
+ *  when it moves between the corner and the main area. */
+type AnswerProgress = { busy: boolean; taken: boolean };
+const UNANSWERED: AnswerProgress = { busy: false, taken: false };
+
 /** The corner card that asks the person whether a provider may trust the
  *  folder a start waits on. It never takes the focus, and Don't trust comes
  *  before Trust, so a key pressed for something else can't trust a folder; nor
@@ -56,13 +64,17 @@ export const FOLDER_NOTE_MS = 6_000;
 function FolderQuestionCard({
 	question,
 	waiting,
+	progress: { busy, taken },
+	onProgress,
 }: {
 	question: FolderQuestion;
 	/** Every question that waits, this one included. */
 	waiting: readonly FolderQuestion[];
+	progress: AnswerProgress;
+	onProgress: (next: Partial<AnswerProgress>) => void;
 }) {
-	const [busy, setBusy] = useState(false);
-	const [taken, setTaken] = useState(false);
+	const setBusy = (busy: boolean) => onProgress({ busy });
+	const setTaken = (taken: boolean) => onProgress({ taken });
 	const { answers, pressHandlers } = useHeldAnswers(undefined, taken);
 	const titleId = useId();
 	const effectId = useId();
@@ -266,10 +278,36 @@ function listStarted(agentId: string, profile: string): void {
 	}).catch((error) => console.error("[folder questions]", agentId, error));
 }
 
+const placeKey = (profile: string, agentId: string) => `${profile}\n${agentId}`;
+
+/** Where the main area shows agents whose start waits; it can show several. */
+const useQuestionPlaces = create<{ places: ReadonlyMap<string, HTMLElement> }>()(() => ({ places: new Map() }));
+
+/** The question of the start of this agent stands here instead of in the
+ *  corner while this is shown (#4086). Only the corner asks and answers. */
+export function FolderQuestionPlace({ profile, agentId }: { profile: string; agentId: string }) {
+	const ref = useCallback(
+		(element: HTMLElement | null) => {
+			if (!element) return;
+			const key = placeKey(profile, agentId);
+			const change = (edit: (places: Map<string, HTMLElement>) => void) =>
+				useQuestionPlaces.setState(({ places }) => {
+					const next = new Map(places);
+					edit(next);
+					return { places: next };
+				});
+			change((places) => places.set(key, element));
+			return () => change((places) => places.get(key) === element && places.delete(key));
+		},
+		[profile, agentId],
+	);
+	return <div ref={ref} />;
+}
+
 /** The corner's card for the oldest question, one at a time. `hidden` keeps
  *  the corner for a modal or a card that outranks it; the card is mounted
  *  again when it comes back, or when its start asks about another folder, and
- *  holds again. */
+ *  holds again. Questions whose agents are open in the main area are asked there. */
 export function FolderQuestionCorner({
 	waiting,
 	hidden,
@@ -277,15 +315,35 @@ export function FolderQuestionCorner({
 	waiting: readonly FolderQuestion[];
 	hidden: boolean;
 }) {
-	const first = waiting[0];
-	if (hidden || !first) return null;
-	return (
-		<CornerNotice>
+	const { places } = useQuestionPlaces();
+	const [answers, setAnswers] = useState<Readonly<Record<string, AnswerProgress>>>({});
+	const placeOf = ({ server, agentId }: FolderQuestion) =>
+		agentId ? places.get(placeKey(server ?? "local", agentId)) : undefined;
+	const first = waiting.find((question) => !placeOf(question));
+	const card = (question: FolderQuestion) => {
+		const key = `${question.server ?? ""} ${question.operationId} ${question.folder}`;
+		return (
 			<FolderQuestionCard
-				key={`${first.server ?? ""} ${first.operationId} ${first.folder}`}
-				question={first}
+				key={key}
+				question={question}
 				waiting={waiting}
+				progress={answers[key] ?? UNANSWERED}
+				onProgress={(next) =>
+					setAnswers(({ [key]: before = UNANSWERED, ...others }) => {
+						const after = { ...before, ...next };
+						return after.busy || after.taken ? { ...others, [key]: after } : others;
+					})
+				}
 			/>
-		</CornerNotice>
+		);
+	};
+	return (
+		<>
+			{waiting.map((question) => {
+				const place = placeOf(question);
+				return place && createPortal(card(question), place, placeKey(question.server ?? "", question.operationId));
+			})}
+			{first && !hidden && <CornerNotice>{card(first)}</CornerNotice>}
+		</>
 	);
 }

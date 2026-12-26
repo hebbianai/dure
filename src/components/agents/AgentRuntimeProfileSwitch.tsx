@@ -1,6 +1,6 @@
 import { MessageSquareText, SquareTerminal } from "lucide-react";
 import { DureLoader } from "@/components/ui/dure-loader";
-import { useId, useState } from "react";
+import { useContext, useId, useState } from "react";
 import { DialogActionFooter } from "@/components/common/DialogActionFooter";
 import {
 	Dialog,
@@ -11,6 +11,8 @@ import {
 } from "@/components/ui/dialog";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import type { ToolbarControlReveal } from "@/components/ui/toolbar-control";
+import { ToolbarNotice, ToolbarNoticeLine } from "@/components/ui/toolbar-notice";
+import { cn } from "@/lib/utils";
 import { ErrorText } from "@/components/ui/error-text";
 import { t } from "@/lib/i18n";
 import {
@@ -119,6 +121,7 @@ export function AgentRuntimeProfileSwitch({
 		current === "chat" ? "agents.runtime.chatTarget" : "common.terminal",
 	);
 	const viewLabel = t("agents.runtime.viewLabel");
+	const wordsBelow = useContext(ToolbarNoticeLine) !== undefined;
 	return (
 		<>
 			<div className="flex min-w-0 items-center gap-0.5">
@@ -150,11 +153,19 @@ export function AgentRuntimeProfileSwitch({
 					<SelectOption value="chat">{t("agents.runtime.chatTarget")}</SelectOption>
 					<SelectOption value="terminal">{t("common.terminal")}</SelectOption>
 				</SelectField>
+				{wordsBelow && switching && (
+					<ToolbarNotice>
+						<span role="status" className="text-[10px] text-muted-foreground">
+							{label}
+						</span>
+					</ToolbarNotice>
+				)}
 				{discardSource === null && (
 					// A session kept on its own login says so whole in the line,
 					// and why in its tooltip and description (#2662).
+					<ToolbarNotice>
 					<ErrorText
-						className="max-w-40 truncate text-[10px]"
+						className={cn("text-[10px]", !wordsBelow && "max-w-40 truncate")}
 						title={failed}
 						aria-describedby={failure?.sentence ? keptDetail : undefined}
 					>
@@ -164,6 +175,7 @@ export function AgentRuntimeProfileSwitch({
 								? failed
 								: undefined}
 					</ErrorText>
+					</ToolbarNotice>
 				)}
 				{discardSource === null && failure?.sentence && (
 					<span id={keptDetail} className="sr-only">

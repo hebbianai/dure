@@ -206,13 +206,13 @@ async fn schema_ninety_six_gains_the_changes_kept_for_rest() {
 /// A store from the step before gains the column, and the change it kept
 /// stays what it was: no move.
 #[tokio::test]
-async fn schema_ninety_seven_gains_the_move_into_chat() {
+async fn schema_ninety_eight_gains_the_move_into_chat() {
     let root = TempDir::new().unwrap();
     let store = store_keeping(&root, "first").await;
     for statement in [
         "ALTER TABLE agent_runtime_at_rest_changes DROP COLUMN interaction_profile",
-        "UPDATE store_metadata SET schema_version = 97, min_reader_version = 97, \
-         min_writer_version = 97",
+        "UPDATE store_metadata SET schema_version = 98, min_reader_version = 98, \
+         min_writer_version = 98",
     ] {
         sqlx::query(statement).execute(&store.pool).await.unwrap();
     }

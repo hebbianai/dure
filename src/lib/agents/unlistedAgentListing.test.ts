@@ -102,6 +102,15 @@ const chatDeps = (patch: Record<string, unknown> = {}) =>
 	});
 
 describe("listUnlistedAgent", () => {
+	it("does not present an exited child from a manager hint as an ended Work agent", async () => {
+		const child = { profile: "local", current: () => true, absent: vi.fn() };
+		const using = deps();
+		using.presentTerminal.mockRejectedValue({ code: "managed_session_exited" });
+		expect(await listUnlistedAgent("agent-area", { child }, using)).toBe(false);
+		expect(child.absent).toHaveBeenCalledWith("ended");
+		expect(using.presentEndedTerminal).not.toHaveBeenCalled();
+	});
+
 	it("reads a Work conversation's own backend even when the same path is also local", async () => {
 		const target = { source: "ssh", hostId: "remote", remote: { host: "example.test", port: 22, user: "dev" } };
 		const authority = { ...routeAuthority, profileId: "remote", target };

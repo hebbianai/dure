@@ -423,6 +423,10 @@ INSERT INTO agent_runtime_transition_requests (idempotency_key, agent_id, finger
 VALUES ('at-rest-5f2d0c1b9a7e4d3c8b6a5f4e3d2c1b0a9f8e7d6c5b4a39281706f5e4d3c2b1a0', 'agents.agent_id', 'at-rest-fingerprint', '{"kind":"at_rest","change":{"agentId":"agents.agent_id","changeId":"at-rest-5f2d0c1b9a7e4d3c8b6a5f4e3d2c1b0a9f8e7d6c5b4a39281706f5e4d3c2b1a0","askedRevision":7,"choice":{"account":{"id":"account-home"},"model":{"id":"sonnet"},"effort":{"id":"high"}},"sharesConversations":true,"askedAtMs":1699999980000,"deadlineMs":1700003580000},"reasonCode":"agent_background_work"}');
 
 -- step 97 -> 98
+INSERT INTO agents_kept_awake (agent_id)
+VALUES ('agents_kept_awake.agent_id');
+
+-- step 98 -> 99
 UPDATE agent_runtime_at_rest_changes SET interaction_profile = 'structured_protocol';
 INSERT INTO agent_runtime_transition_requests (idempotency_key, agent_id, fingerprint, outcome_json)
 VALUES ('at-rest-6a3e1d2c0b9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a3928170615', 'agents.agent_id', 'at-rest-chat-fingerprint', '{"kind":"at_rest","change":{"agentId":"agents.agent_id","changeId":"at-rest-6a3e1d2c0b9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a3928170615","askedRevision":7,"choice":{"interactionProfile":"structured_protocol"},"askedAtMs":1699999980000,"deadlineMs":1700003580000},"reasonCode":"agent_working"}');

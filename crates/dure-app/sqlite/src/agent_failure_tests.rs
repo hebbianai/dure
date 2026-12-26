@@ -299,19 +299,6 @@ async fn a_turn_its_runtime_replacement_closed_clears_once_the_replacement_is_re
                 .await
                 .unwrap();
         }
-        let replacement =
-            |source: u32, target: u32, revision: i64, at_ms: i64| AgentRuntimeReplacementV1 {
-                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-                interaction_session_id: interaction_binding().interaction_session_id,
-                expected_binding_revision: revision,
-                source: runtime(source),
-                source_execution_profile: interaction_binding().execution_profile,
-                target: runtime(target),
-                target_execution_profile: interaction_binding().execution_profile,
-                provider_conversation_ref: Some("conversation-1".into()),
-                replaced_at_ms: at_ms,
-                target_provider_id: None,
-            };
         store
             .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
             .await
@@ -396,18 +383,7 @@ async fn clean_session_exit_clears_runtime_replaced_but_preserves_provider_error
     let intent = start_turn();
     store.record_agent_turn_intent(&intent, None).await.unwrap();
     store
-        .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
-            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-            interaction_session_id: interaction_binding().interaction_session_id,
-            expected_binding_revision: 1,
-            source: runtime(1),
-            source_execution_profile: interaction_binding().execution_profile,
-            target: runtime(2),
-            target_execution_profile: interaction_binding().execution_profile,
-            provider_conversation_ref: Some("conversation-1".into()),
-            replaced_at_ms: 120,
-            target_provider_id: None,
-        })
+        .replace_agent_interaction_runtime(&replacement(1, 2, 1, 120))
         .await
         .unwrap();
     assert_eq!(
@@ -460,15 +436,25 @@ async fn clean_session_exit_clears_runtime_replaced_but_preserves_provider_error
     assert_eq!(tail(&store).await.latest_failure, None);
 
     // A genuine provider_error is NOT cleared by a subsequent clean exit.
+    // Its turn runs on the provider launched after the first: no turn starts
+    // on a process that has ended.
+    store
+        .replace_agent_interaction_runtime(&replacement(2, 3, 2, 150))
+        .await
+        .unwrap();
+    store
+        .apply_agent_provider_event(&on(3, 1, vec![start_session("ready-3", 155)]))
+        .await
+        .unwrap();
     let mut second = start_turn();
     second.client_message_id = AgentClientMessageIdV1::new("client-2").unwrap();
     second.turn_id = AgentTurnIdV1::new("turn-2").unwrap();
-    second.runtime = runtime(2);
+    second.runtime = runtime(3);
     store.record_agent_turn_intent(&second, None).await.unwrap();
     store
         .apply_agent_provider_event(&on(
-            2,
             3,
+            2,
             vec![
                 AgentTimelineMutationV1::Append {
                     item: AgentTimelineItemDraftV1 {

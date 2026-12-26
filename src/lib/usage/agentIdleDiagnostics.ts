@@ -36,6 +36,8 @@ export function idleObservationReason(reason: string): string {
 			return t("usage.cleanup.notQuiescent");
 		case "runtime_idle_agent_busy":
 			return t("usage.cleanup.busy");
+		case "runtime_idle_kept_awake":
+			return t("usage.cleanup.keptAwake");
 		case "runtime_idle_source_not_stable":
 			return t("usage.cleanup.notStable");
 		case "agent_runtime_provider_conversation_unavailable":

@@ -181,6 +181,7 @@ export const work: Record<string, string> = {
 	"work.review.pickLine": "引用する行を選択",
 	"work.review.quote": "{n} 行目をメッセージに追加",
 	"work.side.tab.about": "概要",
+	"work.side.more": "その他",
 	"work.side.files.empty": "まだファイルがありません。",
 	"work.side.files.links": "リンク",
 	"work.side.files.goToMessage": "メッセージへ移動",

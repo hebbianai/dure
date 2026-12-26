@@ -2127,6 +2127,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_start_names::CREATE_START_NAMES,
     crate::agent_last_starts::CREATE_LAST_STARTS,
     crate::agent_runtime_at_rest::CREATE_AT_REST_CHANGES,
+    crate::agent_kept_awake::CREATE_KEPT_AWAKE,
     crate::agent_runtime_at_rest::ADD_AT_REST_INTERACTION_PROFILE,
     CREATE_SESSION_BINDINGS,
     crate::session_checkout::CREATE_BINDINGS,
@@ -2279,6 +2280,7 @@ pub(crate) async fn open_database(
     // written for the new one ("table has 7 columns but 6 values were
     // supplied", "index already exists"). Migrating on its own pool, closed
     // before the store's pool opens, leaves no such connection behind.
+    create_private_file(&path)?;
     let migration_pool = connect_pool(&path).await?;
     let migrated = initialize_or_migrate(&migration_pool, &path).await;
     migration_pool.close().await;
@@ -2304,6 +2306,20 @@ pub(crate) async fn open_database(
     // no longer recovery points.
     prune_backups(&path);
     Ok((pool, path, metadata.schema_info))
+}
+
+/// Makes a missing database file its owner's only. SQLite would give it the
+/// umask's mode instead (#4085).
+fn create_private_file(path: &Path) -> Result<(), DomainStoreErrorV1> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    match options.open(path) {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(io("create_database", error)),
+    }
 }
 
 async fn connect_pool(path: &Path) -> Result<SqlitePool, DomainStoreErrorV1> {
@@ -4009,6 +4025,20 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 .await?;
             }
             97 => {
+                // The Agents that stay awake however long they are idle
+                // (#3928).
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    97,
+                    98,
+                    &[crate::agent_kept_awake::CREATE_KEPT_AWAKE],
+                    "migrate_v97_to_v98",
+                )
+                .await?;
+            }
+            98 => {
                 // A waiting change may hold a terminal Agent's move into
                 // Chat (#3902). Every row keeps NULL: no change of it. An
                 // older host refuses this store, so none applies a change
@@ -4028,10 +4058,10 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     pool,
                     &mut backup,
                     metadata.migration,
-                    97,
                     98,
+                    99,
                     &statements,
-                    "migrate_v97_to_v98",
+                    "migrate_v98_to_v99",
                 )
                 .await?;
             }

@@ -17,6 +17,17 @@ pub(super) fn write_restart_inspection(
     pending: bool,
     target: Option<&OperationIdV1>,
 ) {
+    write_restart_inspection_for(state, provider, runtime, pending, target, CONVERSATION);
+}
+
+pub(super) fn write_restart_inspection_for(
+    state: &mut ServiceState,
+    provider: &str,
+    runtime: Value,
+    pending: bool,
+    target: Option<&OperationIdV1>,
+    conversation: &str,
+) {
     let mut agent_state = json!({"terminal_epoch": "coordinator-terminal", "revision": "3",
         "observed_through_output_seq": "9", "lifecycle": "running", "activity": "waiting",
         "attention": "none", "attention_id": null, "source": "provider_event", "turn_completed_count": "1"});
@@ -38,7 +49,7 @@ pub(super) fn write_restart_inspection(
             "providerConversationIdentity": {"session_id": "coordinator-session", "workspace_id": "coordinator-workspace",
                 "runner_principal": "coordinator-runner", "runner_instance": "coordinator-instance", "channel_epoch": "1",
                 "host_instance_id": "coordinator-host", "terminal_epoch": "coordinator-terminal", "revision": "1",
-                "observed_through_output_seq": "9", "provider_id": provider, "conversation_id": CONVERSATION, "source": "provider_event"}
+                "observed_through_output_seq": "9", "provider_id": provider, "conversation_id": conversation, "source": "provider_event"}
         })),
     );
     let target = target.map_or(Value::Null, |operation| {
@@ -46,7 +57,7 @@ pub(super) fn write_restart_inspection(
         let generation = json!({"session_id": identity.session_id, "workspace_id": "workspace-1",
             "runner_principal": "worker-runner", "runner_instance": "worker-instance", "channel_epoch": "2",
             "host_instance_id": "worker-host", "terminal_epoch": "worker-terminal", "provider_id": provider,
-            "conversation_id": CONVERSATION});
+            "conversation_id": conversation});
         let mut target = generation.clone();
         target.as_object_mut().unwrap().extend(
             json!({"schema_version": 1, "session_class": "managed", "lifecycle": "ready", "health": "healthy",
@@ -482,6 +493,7 @@ async fn a_switch_goes_at_once_when_the_reading_says_its_model_is_used_up() {
             "claude",
             AgentInteractionProfileV1::NativeCli,
             model,
+            CONVERSATION,
         )
         .await;
         make_fixture_mutation_authority(&mut state);
@@ -632,6 +644,7 @@ async fn a_switch_counts_the_model_its_conversation_runs() {
             "claude",
             AgentInteractionProfileV1::NativeCli,
             selected,
+            CONVERSATION,
         )
         .await;
         make_fixture_mutation_authority(&mut state);
@@ -1044,6 +1057,32 @@ async fn an_idle_hibernation_takes_no_agent_whose_records_name_pending_work() {
             assert!(launcher.requests().is_empty(), "{label}");
         }
     }
+}
+
+/// An agent somebody keeps awake (#3928) is not even asked to rest, however
+/// long its Host has seen it idle.
+#[tokio::test]
+async fn an_idle_hibernation_takes_no_agent_kept_awake() {
+    use agent_runtime_transition_apply::deferred::idle::hibernate_if_host_idle;
+    let (_root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
+    make_fixture_mutation_authority(&mut state);
+    write_restart_inspection(&mut state, "claude", json!({}), false, None);
+    let agent_id = AgentIdV1::new("coordinator-1").unwrap();
+    let idle_after = std::time::Duration::from_secs(60);
+    state.store.keep_agent_awake(&agent_id, true).await.unwrap();
+    assert_eq!(
+        hibernate_if_host_idle(&state, &agent_id, 1, idle_after).await,
+        Err("runtime_idle_kept_awake".to_owned())
+    );
+    assert_eq!(active_switch(&state).await, None);
+
+    state
+        .store
+        .keep_agent_awake(&agent_id, false)
+        .await
+        .unwrap();
+    let _ = hibernate_if_host_idle(&state, &agent_id, 1, idle_after).await;
+    assert!(active_switch(&state).await.is_some());
 }
 
 /// Waiting for scheduled tasks is part of a restart's identity: the same
