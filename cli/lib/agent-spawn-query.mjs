@@ -1,10 +1,11 @@
+import { createPreviewWait, DEFAULT_AGENT_SPAWN_PREVIEW_DEADLINE_MS, MAX_AGENT_SPAWN_DEADLINE_MS } from "./agent-spawn-preview.mjs";
 import { spawnFailureDetail } from "./agent-spawn-refusals.mjs";
 import { startHandle, startPayload, startRequest, startSupport } from "./agent-start-query.mjs";
 import { isProviderModelSelection, isProviderEffortSelection } from "./contracts/provider-launch-selection.mjs";
 import { backendSourceSummary } from "./backend-source.mjs";
 import { createHash } from "node:crypto";
 import { backendCommandErrorReports } from "./backend-request-failure.mjs";
-import { BACKEND_WORKFLOW_DEADLINE_MS, BackendTransportError, performBackendProfileRequest } from "./backend-transport.mjs";
+import { BACKEND_WORKFLOW_DEADLINE_MS, performBackendProfileRequest } from "./backend-transport.mjs";
 import { CLIENT_OUTBOX_CAPABILITY } from "./client-outbox-send.mjs";
 import { isDureDomainIdV1, isDureProviderConversationRefV1, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { boundedText, exactKeys, exactKeysWithOptional, record } from "./contracts/wire-validation.mjs";
@@ -20,12 +21,10 @@ import {
 
 const AGENT_SPAWN_QUERY_SCHEMA_VERSION = 1;
 const DEFAULT_AGENT_SPAWN_STATUS_DEADLINE_MS = 2_500;
-const DEFAULT_AGENT_SPAWN_PREVIEW_DEADLINE_MS = 15_000;
 export const DEFAULT_AGENT_SPAWN_APPLY_DEADLINE_MS = BACKEND_WORKFLOW_DEADLINE_MS;
 // Preview can journal a plan. Apply provisions a worktree and launches a
 // provider, and its default must sit under its own cap (e4174111b raised the
 // default above the single 60s cap, refusing every apply before transport).
-const MAX_AGENT_SPAWN_DEADLINE_MS = 60_000;
 export const MAX_AGENT_SPAWN_APPLY_DEADLINE_MS = 300_000;
 const MAX_AGENT_SPAWN_OUTPUT_BYTES = 256 * 1024;
 const AGENT_SPAWN_PRESENTATION_PROJECT_CAPABILITY =
@@ -1274,6 +1273,8 @@ export async function collectAgentSpawnQuery({
   idempotencyKey,
   backend,
   deadlineMs,
+  json = false,
+  previewWait = createPreviewWait({ deadlineMs, json }),
   requestBackend = performBackendProfileRequest,
   verbose = false,
 } = {}) {
@@ -1357,9 +1358,6 @@ export async function collectAgentSpawnQuery({
     : action === "status"
       ? { schemaVersion: AGENT_SPAWN_QUERY_SCHEMA_VERSION, ...(operationId !== undefined ? { operationId } : { idempotencyKey }) }
       : request;
-  // Both previews journal at most one plan per key. Only prepareOnly: true
-  // makes start return before it keeps the note, creates a folder or launches.
-  const preview = operation === "agent_spawn.preview" || (operation === "agent_spawn.start" && body.prepareOnly === true);
   const envelope = {
     operation,
     body,
@@ -1381,24 +1379,24 @@ export async function collectAgentSpawnQuery({
         ]
       : [operation],
   };
-  // Transport takes the smaller deadline, even on a profile defaulting to 10s.
-  const target = preview ? { ...profile, deadlineMs: effectiveDeadlineMs } : profile;
+  // Both previews journal at most one plan per key. Only prepareOnly: true
+  // makes start return before it keeps the note, creates a folder or launches.
+  const isPreview = operation === "agent_spawn.preview" || (operation === "agent_spawn.start" && body.prepareOnly === true);
+  // Only preparation may exceed the profile deadline. Launch still uses the original profile.
+  const target = isPreview ? { ...profile, deadlineMs: effectiveDeadlineMs } : profile;
   const options = {
     ...backend.transportOptions,
     deadlineMs: effectiveDeadlineMs,
     maxResponseBytes: MAX_AGENT_SPAWN_OUTPUT_BYTES,
   };
+  const send = () => requestBackend(target, envelope, options);
   let response;
-  const attempts = preview && deadlineMs === undefined ? 2 : 1;
-  for (let attempt = 1; attempt <= attempts; attempt++) {
-    try {
-      response = await requestBackend(target, envelope, options);
-      break;
-    } catch (error) {
-      if (attempt === attempts || !(error instanceof BackendTransportError) || error.code !== "backend_transport_timeout") {
-        return failure(error);
-      }
-    }
+  try {
+    response = isPreview ? await previewWait.waitFor(send, { retry: deadlineMs === undefined }) : await send();
+  } catch (error) {
+    const report = failure(error);
+    if (isPreview) report.error = previewWait.timeout(report.error) ?? report.error;
+    return report;
   }
   const parsed = starts ? startPayload(response.result, request, agentNameSupplied && request.agentName === agentName, backendPayload, choice) : backendPayload(response.result, action, request);
   const observedAtMs = Date.now();

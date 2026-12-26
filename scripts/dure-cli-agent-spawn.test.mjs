@@ -2610,6 +2610,26 @@ describe("dure run and spawn CLI", () => {
       .toBe("provider_recovery.get");
   });
 
+  it("reports the explicit project deadline when spawn preview cannot resolve a name", async () => {
+    const root = temporaryRoot();
+    const { socketPath } = managedLocalCatalog(root, ["projects.list", "agent_spawn.preview.v2"], { backendId: "fixture" });
+    const operations = [];
+    const server = createTcpServer((socket) => {
+      socket.once("data", (bytes) => operations.push(JSON.parse(bytes).operation));
+    });
+    try {
+      await listen(server, socketPath);
+      const result = await runCliAsync(root, ["spawn", "preview", "--project", "Tools", "--provider", "codex",
+        "--name", "codex-1", "--idempotency-key", "spawn-request-1", "--no-worktree", "--no-parent",
+        "--deadline-ms", "100", "--json"], { HOME: root, HMUX_DISCOVERY_ROOT: join(root, "hmux") });
+      expect(result.status).toBe(2);
+      expect(operations).toEqual(["projects.list"]);
+      expect(result.stderr).toBe("");
+      expect(JSON.parse(result.stdout)).toMatchObject({ action: "preview", limits: { deadlineMs: 100 },
+        error: { code: "backend_transport_timeout", profileId: "local" } });
+    } finally { await new Promise((resolve) => server.close(resolve)); }
+  });
+
   it("plans a spawn preview on the model and effort dure run would use", () => {
     const root = temporaryRoot();
     const remote = installRemoteFixture(root);
@@ -3485,6 +3505,7 @@ describe("dure run and spawn CLI", () => {
     expect(result.stdout).toContain("A prompt holds at most 16,384 bytes (16 KiB)");
     expect(result.stdout).toContain("--deadline-ms");
     expect(result.stdout).toContain("15 seconds");
+    expect(result.stdout).toContain("profile's deadlineMs (10 seconds by default) still caps the launch");
     expect(existsSync(join(root, "backend-profiles.json"))).toBe(false);
     expect(existsSync(join(root, "backend"))).toBe(false);
   });
@@ -4362,9 +4383,10 @@ describe("Run preview deadlines", () => {
   afterEach(() => vi.useRealTimers());
 
   // Exercise the transport's profile cap as well as the command's deadline.
-  async function run(answers, { newAgent = true, ...options } = {}) {
+  async function run(answers, { newAgent = true, listProjects = false, ...options } = {}) {
     vi.useFakeTimers();
     const capabilities = newAgent ? ["agent_spawn.start.v1"] : ["agent_spawn.preview.v2", "agent_spawn.apply"];
+    if (listProjects) capabilities.push("projects.list");
     const { profile } = managedLocalCatalog(temporaryRoot(), capabilities);
     profile.deadlineMs = 10_000;
     const calls = [];
@@ -4388,7 +4410,9 @@ describe("Run preview deadlines", () => {
         schemaVersion: 1, apiVersion: "dure.backend-transport/v1", kind: "dure.backend.response", requestId,
         backend: { id: profile.expected.backendId, generation: profile.expected.generation,
           protocol: profile.expected.protocol.minimum, capabilities, observedAtMs: Date.now() },
-        result: { schemaVersion: 1, receipt: preview ? planned : launched,
+        result: operation === "projects.list" ? { schemaVersion: 1, complete: true, projects: [
+          { id: "dure", displayName: "Tools", rootId: `root_${"a".repeat(32)}`, repositoryId: `repo_${"b".repeat(32)}` },
+        ] } : { schemaVersion: 1, receipt: preview ? planned : launched,
           ...(newAgent ? { place: { kind: "project", projectId: "dure", path: "/repo/dure" },
             conversation: preview ? null : { conversation: "personal-start", seq: 1 } } : {}) },
       }) };
@@ -4441,8 +4465,8 @@ describe("Run preview deadlines", () => {
     expect(warnings).toEqual(waiting);
   });
 
-  it.each([false, true])("reports two preview timeouts once and never launches (json %s)", async (json) => {
-    const { calls, report, warnings } = await run(["timeout", "timeout"], { json });
+  it.each([false, true])("reports two preview timeouts with a generated key once and never launches (json %s)", async (json) => {
+    const { calls, report, warnings } = await run(["timeout", "timeout"], { json, generatedKey: true });
     expect(calls.map(({ body }) => body.prepareOnly)).toEqual([true, true]);
     expect(warnings).toEqual(json ? [] : waiting);
     expect(agentSpawnQueryExitCode(report)).toBe(2);
@@ -4452,6 +4476,65 @@ describe("Run preview deadlines", () => {
       limits: { deadlineMs: 15_000, maxOutputBytes: 262_144 },
       error: { code: "backend_transport_timeout", profileId: "local", message: "the backend request exceeded its deadline" },
     });
+  });
+
+  const suppliedKeyTimeout = "The backend did not answer in time. This command started nothing. Retry with the same --idempotency-key.";
+
+  it("limits the assurance to this command when an earlier launch may have used the key", async () => {
+    const { report } = await run(["timeout", "timeout"]);
+    expect(formatAgentRun(report)).toBe(suppliedKeyTimeout);
+    expect(JSON.parse(JSON.stringify(report)).error).toEqual({
+      code: "backend_transport_timeout", profileId: "local", message: "the backend request exceeded its deadline",
+    });
+    report.error.message = "A reworded transport timeout";
+    expect(formatAgentRun(report)).toBe(suppliedKeyTimeout);
+  });
+
+  it.each([false, true])("announces a standalone spawn preview once across its retry (json %s)", async (json) => {
+    vi.useFakeTimers();
+    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      const requestBackend = vi.fn(async () => {
+        vi.advanceTimersByTime(15_000);
+        throw new BackendTransportError("backend_transport_timeout");
+      });
+      const report = await collectAgentSpawnQuery({ ...request(), prompt, action: "preview", json,
+        backend: { profile: profile() }, requestBackend });
+      expect(requestBackend).toHaveBeenCalledTimes(2);
+      expect(stderr.mock.calls).toEqual(json ? [] : [[waiting[0].line]]);
+      expect(formatAgentSpawnQuery(report)).toBe(suppliedKeyTimeout);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { stderr.mockRestore(); }
+  });
+
+  it.each([true, false])("shares the preview wait with project selection (newAgent %s)", async (newAgent) => {
+    const { calls, warnings, report } = await run([2_000, 14_000], { newAgent, listProjects: true, projectId: "Tools" });
+    expect(calls[0]).toMatchObject({ operation: "projects.list", deadlineMs: 15_000 });
+    const place = { kind: "project", projectId: "dure" };
+    expect(calls[1]).toMatchObject({ body: newAgent ? { place, prepareOnly: true } : { projectId: "dure" }, deadlineMs: 15_000 });
+    expect(warnings).toEqual(waiting);
+    expect(report.receipt.state).toBe("succeeded");
+  });
+
+  it.each([undefined, 30, 60_000])("stops on project lookup timeout with deadline %s", async (deadlineMs) => {
+    const { calls, warnings, report } = await run(["timeout"], { deadlineMs, listProjects: true, projectId: "Tools" });
+    expect(calls.map((call) => [call.operation, call.deadlineMs])).toEqual([["projects.list", deadlineMs ?? 15_000]]);
+    expect(warnings).toEqual(deadlineMs === 30 ? [] : waiting);
+    expect(report.error.code).toBe("backend_transport_timeout");
+    expect(agentSpawnQueryExitCode(report)).toBe(2);
+    expect(formatAgentRun(report)).toBe(suppliedKeyTimeout);
+  });
+
+  it("keeps the typed ID after a non-timeout failure to list projects", async () => {
+    const { calls, report } = await run(["unavailable"], { listProjects: true });
+    expect(calls.map(({ operation }) => operation)).toEqual(["projects.list", "agent_spawn.start", "agent_spawn.start"]);
+    expect(report.receipt.state).toBe("succeeded");
+  });
+
+  it("keeps the launch profile cap even with a longer explicit preview deadline", async () => {
+    const { calls, report } = await run([11_000, 12_000, 0], { listProjects: true, projectId: "Tools", deadlineMs: 60_000 });
+    expect(calls.map(({ deadlineMs }) => deadlineMs)).toEqual([60_000, 60_000, 10_000]);
+    expect(report.receipt.state).toBe("succeeded");
   });
 
   it.each([1, 15_000, 60_000])("honours an explicit %i ms without retrying", async (deadlineMs) => {

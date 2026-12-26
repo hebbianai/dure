@@ -96,7 +96,8 @@ a person the waiting terminal, and what becomes of the task once they answer); a
 presentation and registration follow unchanged. source.backend carries the backend
 identity, protocol and capabilityCount; --verbose adds its full capabilities list.
 The preview waits up to 15 seconds and retries once on timeout with the same key.
---deadline-ms N (1 to 60000) sets the preview and launch deadlines and skips that retry.
+--deadline-ms N (1 to 60000) limits project lookup, preview and launch to N milliseconds
+each and skips that retry. The backend profile's deadlineMs (10 seconds by default) still caps the launch.
 The CLI never retries the launch automatically.
 Exit 0 the Run succeeded; 1 its receipt did not succeed; 2 the backend or request failed
 before a receipt confirmed a Run (retry with the same --idempotency-key, which resumes

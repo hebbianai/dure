@@ -5,6 +5,7 @@ import {
   agentSpawnQueryExitCode,
   collectAgentSpawnQuery,
 } from "./agent-spawn-query.mjs";
+import { createPreviewWait } from "./agent-spawn-preview.mjs";
 import { claimPlannedName } from "./agent-name.mjs";
 import { formatRunReceipt } from "./spawn-receipt-text.mjs";
 import { wholeProjectId } from "./project-selector.mjs";
@@ -280,6 +281,7 @@ async function startAgentRun({
   agentNameSupplied,
   prompt,
   idempotencyKey,
+  generatedKey = false,
   worktree = { kind: "project_root" },
   permissionOverride,
   model,
@@ -344,11 +346,13 @@ async function startAgentRun({
     const { code, ...details } = refused;
     return { report: failed("preview", code, { disposition: "terminal", ...details }), presentationProject: null };
   }
-  // A project as people type it (project-selector.mjs), read once for each preview below.
-  const project = await wholeProjectId(projectId, { backend, requestBackend });
+  // Resolve the typed project once for all previews, including a chat fallback.
+  const previewWait = createPreviewWait({ deadlineMs, generatedKey, json, warn });
+  const project = await wholeProjectId(projectId, { backend, requestBackend, previewWait });
   if (project.error) {
-    const { code, message } = project.error;
-    return { report: failed("preview", code, { disposition: "terminal", message }), presentationProject: null };
+    const { code, ...details } = project.error;
+    if (code === "backend_projects_request_invalid") details.disposition = "terminal";
+    return { report: failed("preview", code, details), presentationProject: null };
   }
   if (newAgent && worktree.kind === "cloud" && providerId === "codex") {
     const { selectCloudEnvironment } = await import("./run-cloud-environments.mjs");
@@ -360,8 +364,9 @@ async function startAgentRun({
     worktree = { kind: "cloud", ...choice };
   }
   const fixedAccount = !appSelected || noRecovery;
-  const preview = (selectedPreference, action = "preview", profile = executionProfile) => collectAgentSpawnQuery({
+  const spawn = (selectedPreference, action = "preview", profile = executionProfile) => collectAgentSpawnQuery({
     action,
+    previewWait,
     newAgent,
     implicitProject,
     projectId: project.projectId,
@@ -388,22 +393,13 @@ async function startAgentRun({
     requestBackend,
     verbose,
   });
-  // One notice covers the whole preview, including a retry or a chat fallback.
-  const timer = json ? undefined : setTimeout(() => warn("Waiting for the backend to preview the Run...\n"), 3_000);
-  timer?.unref();
-  let planned;
-  let refusal;
-  try {
-    planned = await preview(interactionPreference);
-    // A refused plan records nothing, so the same key can ask the backend for
-    // its default interface: the provider's chat runtime when it has one.
-    refusal = chatFallback && interactionPreference === "native_cli" && setupCommand === undefined
-      ? terminalOnlyRefusal(planned)
-      : null;
-    if (refusal) planned = await preview(undefined);
-  } finally {
-    clearTimeout(timer);
-  }
+  let planned = await spawn(interactionPreference);
+  // A refused plan records nothing, so the same key can ask the backend for
+  // its default interface: the provider's chat runtime when it has one.
+  const refusal = chatFallback && interactionPreference === "native_cli" && setupCommand === undefined
+    ? terminalOnlyRefusal(planned)
+    : null;
+  if (refusal) planned = await spawn(undefined);
   const interactionFallback = refusal
     ? { from: "native_cli", to: "structured_protocol", reasonCode: refusal }
     : undefined;
@@ -470,7 +466,7 @@ async function startAgentRun({
   if (previewReport.accountNotice) hostWarnings.unshift(launchAccountWarning(previewReport, executionProfile, fixedAccount));
   for (const { message } of hostWarnings) warn(`${message}\n`);
 
-  const started = newAgent ? await preview(refusal ? undefined : interactionPreference, "apply",
+  const started = newAgent ? await spawn(refusal ? undefined : interactionPreference, "apply",
     previewReport.receipt.plan.request.executionProfile) : await collectAgentSpawnQuery({
     action: "apply",
     operationId: previewReport.receipt.operationId,
