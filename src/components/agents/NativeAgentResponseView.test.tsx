@@ -46,6 +46,7 @@ import {
 } from "@/test/agentFixtures";
 import { seedAgentHostBuild } from "@/test/agentHostBuildFixtures";
 import type { Agent } from "@/types";
+import { buttonDisabled } from "@/qa/buttonDisabled";
 import type { ProviderConversationTranscriptV1 } from "../../../cli/lib/agent-transcript.mjs";
 import { NativeAgentResponseView } from "./NativeAgentResponseView";
 
@@ -437,6 +438,7 @@ describe("Pro conversation view", () => {
 		screen.getByRole("button", {
 			name: t("agents.chat.send"),
 		}) as HTMLButtonElement;
+	const sendDisabled = () => buttonDisabled(send());
 	// The pane toolbar's View menu writes the remembered view.
 	const showConversation = () =>
 		act(() => setNativeAgentView(agent.id, "conversation"));
@@ -563,7 +565,7 @@ describe("Pro conversation view", () => {
 		await screen.findByText(t("agents.nativeChat.reason.pending"));
 		expect(screen.getByText("Third question")).toBeTruthy();
 		expect(composer().value).toBe("");
-		expect(send().disabled).toBe(true);
+		expect(sendDisabled()).toBe(true);
 
 		runtime("working", "1");
 		await screen.findByText(t("agents.nativeChat.reason.working"));
@@ -582,7 +584,7 @@ describe("Pro conversation view", () => {
 			screen.queryByText(t("agents.nativeChat.reason.pending")),
 		).toBeNull();
 		fireEvent.change(composer(), { target: { value: "Fourth" } });
-		await waitFor(() => expect(send().disabled).toBe(false));
+		await waitFor(() => expect(sendDisabled()).toBe(false));
 		expect(mocks.send).toHaveBeenCalledTimes(1);
 	});
 
@@ -595,7 +597,7 @@ describe("Pro conversation view", () => {
 			screen.queryByText(t("agents.nativeChat.reason.attention")),
 		).toBeNull();
 		fireEvent.change(composer(), { target: { value: "retry" } });
-		await waitFor(() => expect(send().disabled).toBe(false));
+		await waitFor(() => expect(sendDisabled()).toBe(false));
 		fireEvent.click(send());
 
 		await waitFor(() =>
@@ -621,9 +623,9 @@ describe("Pro conversation view", () => {
 
 		mocks.send.mockRejectedValueOnce({ code: "hmux_agent_prompt_refused" });
 		fireEvent.change(composer(), { target: { value: "Try now" } });
-		expect(send().disabled).toBe(true);
+		expect(sendDisabled()).toBe(true);
 		runtime("waiting", "1");
-		await waitFor(() => expect(send().disabled).toBe(false));
+		await waitFor(() => expect(sendDisabled()).toBe(false));
 		fireEvent.click(send());
 		const alert = await screen.findByRole("alert");
 		expect(alert.textContent).toContain(t("agents.nativeChat.error.refused"));
@@ -901,7 +903,7 @@ describe("Pro conversation view", () => {
 			screen.getByText(t("agents.nativeChat.reason.hostOutdated")).id,
 		);
 		fireEvent.change(composer(), { target: { value: "Also check the logs" } });
-		expect(send().disabled).toBe(true);
+		expect(sendDisabled()).toBe(true);
 
 		const update = screen.getByRole("button", {
 			name: t("agents.update.paneAction", { version: "0.2.151" }),
@@ -1008,7 +1010,7 @@ describe("Pro conversation view", () => {
 			screen.queryByText(t("agents.nativeChat.reason.working")),
 		).toBeNull();
 		fireEvent.change(composer(), { target: { value: "Also check the logs" } });
-		expect(send().disabled).toBe(false);
+		expect(sendDisabled()).toBe(false);
 		fireEvent.click(send());
 
 		await screen.findByText(t("agents.chat.queuedInput"));
@@ -1054,7 +1056,7 @@ describe("Pro conversation view", () => {
 		];
 		for (const [index, text] of followUps.entries()) {
 			fireEvent.change(composer(), { target: { value: text } });
-			expect(send().disabled).toBe(false);
+			expect(sendDisabled()).toBe(false);
 			fireEvent.click(send());
 			await waitFor(() =>
 				expect(screen.getAllByText(t("agents.chat.queuedInput"))).toHaveLength(
@@ -1324,7 +1326,7 @@ describe("Pro conversation view", () => {
 			screen.queryByText(t("agents.nativeChat.reason.unreported")),
 		).toBeNull();
 		fireEvent.change(composer(), { target: { value: "Continue from here" } });
-		expect(send().disabled).toBe(false);
+		expect(sendDisabled()).toBe(false);
 	});
 
 	it("says an input that leaves no entry is queued only until the agent rests", async () => {
@@ -1368,7 +1370,7 @@ describe("Pro conversation view", () => {
 		await screen.findByText("The turn is over");
 		// It may still stand in the terminal, so Send waits with it.
 		expect(composer().value).toBe("Also check the logs");
-		expect(send().disabled).toBe(true);
+		expect(sendDisabled()).toBe(true);
 		// Nothing ever shows it: the idle grace opens Send, with the text.
 		vi.useFakeTimers({ shouldAdvanceTime: true });
 		try {
@@ -1377,7 +1379,7 @@ describe("Pro conversation view", () => {
 			await act(async () => {
 				vi.advanceTimersByTime(NATIVE_AGENT_PENDING_IDLE_GRACE_MS + 500);
 			});
-			await waitFor(() => expect(send().disabled).toBe(false));
+			await waitFor(() => expect(sendDisabled()).toBe(false));
 		} finally {
 			vi.useRealTimers();
 		}
@@ -1404,7 +1406,7 @@ describe("Pro conversation view", () => {
 		);
 		expect(screen.getAllByText(t("agents.chat.queuedInput"))).toHaveLength(1);
 		expect(composer().value).toBe("Then the metrics");
-		expect(send().disabled).toBe(false);
+		expect(sendDisabled()).toBe(false);
 	});
 
 	it("holds an unconfirmed send like a sent one so it is never queued twice", async () => {
@@ -1427,7 +1429,7 @@ describe("Pro conversation view", () => {
 		// draft kept in case it is not.
 		expect(screen.getByText(t("agents.chat.queuedInput"))).toBeTruthy();
 		expect(composer().value).toBe("Also check the logs");
-		expect(send().disabled).toBe(true);
+		expect(sendDisabled()).toBe(true);
 
 		// It did arrive: once the conversation shows it, the kept draft goes,
 		// so one click cannot queue it a second time.
@@ -1466,11 +1468,11 @@ describe("Pro conversation view", () => {
 		showConversation();
 		await screen.findByText("First answer");
 		fireEvent.change(composer(), { target: { value: "keep going" } });
-		expect(send().disabled).toBe(false);
+		expect(sendDisabled()).toBe(false);
 
 		runtime("blocked", "1");
 		await screen.findByText(t("agents.nativeChat.reason.attention"));
-		expect(send().disabled).toBe(true);
+		expect(sendDisabled()).toBe(true);
 		fireEvent.keyDown(composer(), { key: "Enter" });
 		expect(mocks.send).not.toHaveBeenCalled();
 	});
@@ -1834,12 +1836,12 @@ describe("Pro conversation view", () => {
 		expect(composer().disabled).toBe(false);
 		fireEvent.change(composer(), { target: { value: "Next step" } });
 		expect(composer().value).toBe("Next step");
-		expect(send().disabled).toBe(true);
+		expect(sendDisabled()).toBe(true);
 		fireEvent.keyDown(composer(), { key: "Enter" });
 		expect(mocks.send).not.toHaveBeenCalled();
 
 		runtime("waiting", "1");
-		await waitFor(() => expect(send().disabled).toBe(false));
+		await waitFor(() => expect(sendDisabled()).toBe(false));
 		fireEvent.keyDown(composer(), { key: "Enter" });
 		await waitFor(() =>
 			expect(mocks.send).toHaveBeenCalledWith(
@@ -1895,7 +1897,7 @@ describe("Pro conversation view", () => {
 			// The sent row stays; only the composer reopens.
 			expect(screen.getByText("/help")).toBeTruthy();
 			fireEvent.change(composer(), { target: { value: "/status" } });
-			expect(send().disabled).toBe(false);
+			expect(sendDisabled()).toBe(false);
 		} finally {
 			vi.useRealTimers();
 		}
@@ -1915,7 +1917,7 @@ describe("Pro conversation view", () => {
 		await screen.findByText(t("agents.nativeChat.reason.pending"));
 		expect(screen.getAllByText("First question")).toHaveLength(1);
 		fireEvent.change(composer(), { target: { value: "again" } });
-		expect(send().disabled).toBe(true);
+		expect(sendDisabled()).toBe(true);
 	});
 
 	it("does not settle a real prompt early while the agent works on it", async () => {
@@ -1974,7 +1976,7 @@ describe("Pro conversation view", () => {
 		await screen.findByText(t("agents.nativeChat.reason.pending"));
 		expect(screen.getByText("Only once")).toBeTruthy();
 		fireEvent.change(composer(), { target: { value: "Only once" } });
-		expect(send().disabled).toBe(true);
+		expect(sendDisabled()).toBe(true);
 		fireEvent.keyDown(composer(), { key: "Enter" });
 		expect(mocks.send).toHaveBeenCalledTimes(1);
 	});

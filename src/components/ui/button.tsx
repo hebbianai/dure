@@ -1,8 +1,7 @@
 import type * as React from "react"
 import { cva, type VariantProps } from "class-variance-authority"
 import { Slot } from "radix-ui"
-import { useState } from "react"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { Titled } from "@/components/ui/tooltip"
 
 import { cn } from "@/lib/utils"
 
@@ -80,50 +79,90 @@ const buttonVariants = cva(
   }
 )
 
+function cancelActivation(event: React.SyntheticEvent) {
+  event.preventDefault()
+  event.stopPropagation()
+}
+
+function blockActivationKey(event: React.KeyboardEvent) {
+  // A menu trigger also opens on the down arrow; elsewhere the arrow stays free.
+  const opens =
+    event.key === "ArrowDown" && event.currentTarget.hasAttribute("aria-haspopup")
+  if (event.key === "Enter" || event.key === " " || opens) cancelActivation(event)
+}
+
+const pointerFocus = { preventScroll: true, focusVisible: false }
+
+// Capture before a slotted child or a Radix trigger can act. Keep the submit
+// type so Enter in a text field also goes through the cancelled click.
+const disabledTrigger = {
+  "aria-disabled": true,
+  onClickCapture: cancelActivation,
+  // Prevent Radix activation but let the press reach the document. Restore
+  // focus on a primary press so a popover can dismiss on focus change.
+  // Radix otherwise waits for the click that we block above.
+  onPointerDownCapture: (event: React.PointerEvent<HTMLElement>) => {
+    event.preventDefault()
+    if (event.button === 0) event.currentTarget.focus(pointerFocus)
+  },
+  onKeyDownCapture: blockActivationKey,
+  onKeyUpCapture: blockActivationKey,
+}
+
+export function ButtonBase({
+  asChild,
+  title,
+  disabled,
+  className,
+  ...props
+}: React.ComponentProps<"button"> & { asChild?: boolean }) {
+  const Comp = asChild ? Slot.Root : "button"
+  const explain = disabled && !!title
+  return (
+    <Titled title={title}>
+      <Comp
+        {...props}
+        // Empty prevents an ancestor's native title from showing through.
+        title={title === undefined ? undefined : ""}
+        disabled={explain ? undefined : disabled}
+        {...(explain && disabledTrigger)}
+        // Keep pointer events without the variant's or caller's hover and press
+        // feedback. What says a toggle is on or a menu is open stays.
+        className={
+          explain
+            ? className?.split(" ")
+                .filter((token) => !/(^|:)(hover|active):/.test(token))
+                .join(" ")
+            : className
+        }
+      />
+    </Titled>
+  )
+}
+
 function Button({
   className,
   variant = "default",
   size = "default",
   wrap,
-  asChild = false,
   title,
-  disabled,
   "aria-label": ariaLabel,
   ...props
-}: React.ComponentProps<"button"> &
-  VariantProps<typeof buttonVariants> & {
-    asChild?: boolean
-  }) {
-  const Comp = asChild ? Slot.Root : "button"
-  const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null)
-  const button = (
-    <Comp
+}: React.ComponentProps<typeof ButtonBase> & VariantProps<typeof buttonVariants>) {
+  return (
+    <ButtonBase
       data-slot="button"
       data-variant={variant}
       data-size={size}
-      className={cn(buttonVariants({ variant, size, wrap, className }))}
-      // A `title` becomes the shared tooltip, as on IconButton: the native
-      // one is the OS's grey box, the one popover not in the app's glass
-      // (owner call 2026-09-15). Empty, not absent, so an ancestor's native
-      // title cannot show through. A disabled button keeps the native title:
-      // it fires no pointer events, so the tooltip could never open, and a
-      // title there is usually the reason it is disabled. An icon-size button
-      // has no text to be named by, so its title names it, as on IconButton.
-      title={title === undefined ? undefined : disabled ? title : ""}
+      className={cn(
+        buttonVariants({ variant, size, wrap }),
+        props.disabled && "aria-disabled:opacity-50",
+        className
+      )}
+      title={title}
       aria-label={ariaLabel ?? (size?.startsWith("icon") && title ? title : undefined)}
-      disabled={disabled}
       {...props}
     />
-  )
-  if (!title || disabled) return button
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild ref={setTrigger}>
-        {button}
-      </TooltipTrigger>
-      {/* Buttons also render in secondary-window documents. */}
-      <TooltipContent container={trigger?.ownerDocument.body}>{title}</TooltipContent>
-    </Tooltip>
   )
 }
 

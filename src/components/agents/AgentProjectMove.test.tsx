@@ -7,6 +7,7 @@ import {
 	screen,
 	waitFor,
 } from "@testing-library/react";
+import { focusByKeyboard } from "@/test/keyboardFocus";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentProjectMove } from "@/components/agents/AgentProjectMove";
 import { t } from "@/lib/i18n";
@@ -140,7 +141,9 @@ describe("a move that can't work whatever its destination (#3893)", () => {
 		);
 		fireEvent.pointerEnter(entry());
 		expect(readRefusal).not.toHaveBeenCalled();
-		expect(entry().title).toBe("source pane missing");
+		focusByKeyboard(entry());
+		expect(readRefusal).not.toHaveBeenCalled();
+		expect(screen.getByRole("tooltip").textContent).toBe("source pane missing");
 	});
 });
 describe("a preview refused for the Claude Code version (#3893)", () => {
