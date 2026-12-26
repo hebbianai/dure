@@ -1,6 +1,7 @@
 import { X } from "lucide-react";
 import { useContext } from "react";
 import { createPortal } from "react-dom";
+import { BackendSignInDialog } from "@/components/agents/BackendSignInDialog";
 import { TerminalView } from "@/components/terminal/TerminalView";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
@@ -19,12 +20,14 @@ export function WorkStartSignIn({ start, profile, busy }: {
 	const side = useContext(WorkSignInSide);
 	const { label, panel, open, close } = useWorkStartSignIn(start, profile);
 	if (!side || (!label && !panel)) return null;
+	const signedIn = () => useFailedStarts.getState().signedIn(start);
 	return (
 		<>
 			<Button size="xs" variant="outline" disabled={busy || !!panel} onClick={() => { if (side.current) void open(); }}>
 				{panel?.label ?? label}
 			</Button>
-			{panel && side.current && createPortal(
+			{panel?.dialog && <BackendSignInDialog target={panel.dialog} onSignedIn={signedIn} onClose={close} />}
+			{panel?.terminal && side.current && createPortal(
 				<aside aria-label={panel.label} className="flex min-h-0 w-[clamp(19rem,45%,28rem)] shrink-0 flex-col border-l border-glass-hairline">
 					<div className="flex items-center gap-2 border-b border-glass-hairline px-3 py-2">
 						<span className="flex-1 truncate text-xs">{panel.label}</span>
@@ -35,7 +38,7 @@ export function WorkStartSignIn({ start, profile, busy }: {
 							<TerminalView
 								kind="pty" sessionId={panel.shell.sessionId} surfaceId={panel.shell.ownerId} binding={panel.shell.binding}
 								onHmuxSessionExit={({ exitCode }) => {
-									if (exitCode === 0) useFailedStarts.getState().signedIn(start);
+									if (exitCode === 0) signedIn();
 								}}
 							/>
 						</div>

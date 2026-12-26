@@ -178,7 +178,22 @@ function StructuredAgentViewContent({
 		backend,
 		server: hostName,
 		accounts: accountChoices.choices,
+		onSignedIn: (account) => {
+			// The pane's parked change can go on once its own login is back.
+			if (
+				presentation.runtimeRepair &&
+				account &&
+				account.directory ===
+					backend?.loginDirectory(agentCredentialReferenceId(agent))
+			)
+				send({ kind: "signed_in" }, "conversation");
+		},
 	});
+	// A named login of a remote backend signs in again in this surface's
+	// dialog; the pane runs every other sign-in in a terminal.
+	const runSignIn =
+		(currentAccount && signIn.refused?.(currentAccount)) ??
+		(() => send({ kind: "sign_in" }, "conversation"));
 	// The account a failed switch was moving to signs in here when it is on
 	// this computer (#2662).
 	const failedTarget =
@@ -205,7 +220,7 @@ function StructuredAgentViewContent({
 		send({ kind: "dismiss_conversation_failure" }, "conversation");
 	};
 
-	// The pane runs Resume and sign-in; another account is this surface's own
+	// The pane runs Resume; another account is this surface's own
 	// account menu, whose choice the pane runs as a repair onto that account.
 	const runtimeRepair: ChatRuntimeRepairView | undefined =
 		presentation.runtimeRepair
@@ -214,11 +229,8 @@ function StructuredAgentViewContent({
 					signInLabel: presentation.recovery?.signIn ?? undefined,
 					run: (step) => {
 						if (step === "choose_account") setAccountMenuOpen(true);
-						else
-							send(
-								{ kind: step === "resume" ? "resume_runtime_repair" : "sign_in" },
-								"conversation",
-							);
+						else if (step === "sign_in") runSignIn();
+						else send({ kind: "resume_runtime_repair" }, "conversation");
 					},
 				}
 			: undefined;
@@ -257,7 +269,7 @@ function StructuredAgentViewContent({
 					? {
 							signIn: {
 								label: presentation.recovery.signIn,
-								run: () => send({ kind: "sign_in" }, "conversation"),
+								run: runSignIn,
 							},
 						}
 					: {}),

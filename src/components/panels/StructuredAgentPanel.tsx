@@ -666,7 +666,9 @@ export function StructuredAgentPanel({
 					runtimeRepair.resume();
 					return;
 				case "sign_in": {
-					if (!signIn || !signInLabel) throw new StructuredAgentPaneRefusal();
+					// A remote backend's login signs in on the surface that asks.
+					if (!signIn || !signInLabel || signIn.kind === "backend")
+						throw new StructuredAgentPaneRefusal();
 					const title = signInLabel;
 					if (signIn.kind === "command") {
 						openCommandTerminalOn(panelProps.containerApi, {
@@ -686,6 +688,9 @@ export function StructuredAgentPanel({
 					runtimeRepair?.noteSignIn();
 					return;
 				}
+				case "signed_in":
+					runtimeRepair?.noteSignIn();
+					return;
 			}
 		},
 	};

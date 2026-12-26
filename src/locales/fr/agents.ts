@@ -526,7 +526,6 @@ export const agents: Record<string, string> = {
 	"agents.account.keepOnAccountHint": "À une limite d’utilisation, attendre au lieu de changer de compte",
 	"agents.account.keepOnAccountFailed": "Impossible de modifier. Réessayez.",
 	"agents.account.interruptAndSwitchNow": "Interrompre le travail actuel et changer maintenant",
-	"agents.account.addHostLogin": "Ajoutez une connexion sur {host} avec :",
 	"agents.account.hostLoginsFailed": "Impossible de lire les comptes de {host}.",
 	"agents.account.loginOnHost": "Se connecter sur cet hôte",
 	"agents.account.unnamedLogin": "Connexion sans nom",

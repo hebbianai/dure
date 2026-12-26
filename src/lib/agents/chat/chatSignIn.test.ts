@@ -49,7 +49,7 @@ it("never signs the default login in for an account this app no longer lists", (
 	).toBeUndefined();
 });
 
-it("signs a remote login in again in its own folder, through its backend", () => {
+it("signs a remote login in again in its own folder, in the dialog of its backend", () => {
 	expect(
 		chatSignIn({
 			provider: "claude",
@@ -58,8 +58,8 @@ it("signs a remote login in again in its own folder, through its backend", () =>
 			remote,
 		}),
 	).toEqual({
-		kind: "command",
-		command: "dure accounts add claude --backend backend-1 --name work",
+		kind: "backend",
+		directory: "claude-work",
 	});
 });
 
@@ -85,7 +85,7 @@ it("signs a host's default login in on that host, with a code where a browser ca
 
 it.each([
 	["no ID names its folder", { ...remote, loginDirectory: undefined }],
-	["the CLI can't take its name", { ...remote, loginDirectory: "claude-Work" }],
+	["its backend can't take its name", { ...remote, loginDirectory: "claude-Work" }],
 	["its backend is unknown", { ...remote, backendProfileId: undefined }],
 ])("offers no sign-in rather than another login's when %s", (_, where) => {
 	expect(

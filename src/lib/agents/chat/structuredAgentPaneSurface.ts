@@ -171,6 +171,9 @@ export type StructuredAgentPaneCommand =
 	| { readonly kind: "recovery_switch_account" }
 	| { readonly kind: "recovery_move_provider" }
 	| { readonly kind: "sign_in" }
+	/** The Agent's login was signed in again on its backend, in the dialog of
+	 * the surface that says so. */
+	| { readonly kind: "signed_in" }
 	| { readonly kind: "resume_runtime_repair" };
 
 /** What a command reports back instead of throwing: a refused View switch
@@ -491,6 +494,7 @@ const PLAIN_COMMANDS = new Set([
 	"recovery_switch_account",
 	"recovery_move_provider",
 	"sign_in",
+	"signed_in",
 	"resume_runtime_repair",
 ]);
 

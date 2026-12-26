@@ -324,6 +324,7 @@ describe("structured Agent pane commands", () => {
 			{ kind: "recovery_switch_account" },
 			{ kind: "recovery_move_provider" },
 			{ kind: "sign_in" },
+			{ kind: "signed_in" },
 			{ kind: "resume_runtime_repair" },
 		]) {
 			expect(parseStructuredAgentPaneCommand(command)).toEqual(command);

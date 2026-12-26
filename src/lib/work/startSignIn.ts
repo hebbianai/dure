@@ -50,7 +50,8 @@ export function startSignIn(
 	const named = account ?? (referenceId
 		? registeredLoginChoice(provider, referenceId)
 		: { name: `${PROVIDERS[provider].label} · ${t("common.default")}` });
-	return { action, label: chatSignInLabel(provider, named, remote ? host?.name || profile : undefined) };
+	const server = host?.name || profile;
+	return { action, provider, account: named.name, server, label: chatSignInLabel(provider, named, remote ? server : undefined) };
 }
 
 /** Only the failed Run's own login can retire its question. A missing
@@ -80,7 +81,7 @@ export async function childNeedsSignIn(
 }
 
 /** A one-shot terminal owned solely by this click, even if closed during creation. */
-export async function openStartSignIn(action: ChatSignIn) {
+export async function openStartSignIn(action: Exclude<ChatSignIn, { kind: "backend" }>) {
 	const ownerId = createPersonalTerminalOwnerId();
 	if (action.kind === "host_terminal") {
 		const shell = await createRemoteHmuxShellSession({
