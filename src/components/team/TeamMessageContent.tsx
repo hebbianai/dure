@@ -132,7 +132,7 @@ const BLOCK: Renderers<ContentBlock> = {
 		return (
 			<List start={node.start}>
 				{node.items.map((item, index) => (
-					<li key={`${index}`}>{inlines(item, context)}</li>
+					<li key={`${index}`}>{Array.isArray(item) ? inlines(item, context) : blocks(item.blocks, context)}</li>
 				))}
 			</List>
 		);

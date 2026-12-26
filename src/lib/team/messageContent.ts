@@ -26,6 +26,9 @@ export type ContentInline =
 	| { type: "mention"; handle: string }
 	| { type: "break" };
 
+/** Only an item with a quote needs blocks. Ordinary items keep their inlines. */
+type ListItem = ContentInline[] | { blocks: ContentBlock[] };
+
 export type ContentBlock =
 	| { type: "paragraph"; children: ContentInline[] }
 	/** A `#` to `######` heading, its level as written. */
@@ -36,7 +39,7 @@ export type ContentBlock =
 			type: "list";
 			ordered: boolean;
 			start?: number;
-			items: ContentInline[][];
+			items: ListItem[];
 	  }
 	/** A table: its header's cells, each column's alignment (null where
 	 * none is asked), and its rows, each as wide as the header. */
@@ -66,7 +69,7 @@ const FENCE = /^( {0,3})(`{3,}|~{3,})(.*)$/;
 const LANGUAGE = /^[A-Za-z0-9_+#.-]{1,32}$/;
 const BULLET = /^ {0,3}[-*+] +(.*)$/;
 const ORDERED = /^ {0,3}(\d{1,9})[.)] +(.*)$/;
-const QUOTE = /^ {0,3}> ?(.*)$/;
+const QUOTE = /^ {0,3}>.*$/;
 /** At most six marks, then a space or the end of the line: `#hashtag` and
  * `#5` stay text, and so does a line of a thousand marks. */
 const HEADING = /^ {0,3}(#{1,6})(?=[ \t]|$)/;
@@ -142,28 +145,24 @@ function parseBlocks(lines: readonly string[], quotes: boolean): ContentBlock[] 
 			continue;
 		}
 		if (quotes && QUOTE.test(line)) {
-			const quoted: string[] = [];
-			while (index < lines.length) {
-				const match = QUOTE.exec(lines[index]);
-				if (!match) break;
-				quoted.push(match[1]);
-				index += 1;
-			}
-			blocks.push({ type: "quote", children: parseBlocks(quoted, false) });
+			const quote = quoteAt(lines, index);
+			blocks.push(quote.block);
+			index = quote.end;
 			continue;
 		}
 		const ordered = ORDERED.exec(line);
 		if (ordered || BULLET.test(line)) {
 			const pattern = ordered ? ORDERED : BULLET;
-			const items: string[] = [];
+			const items: string[][] = [];
 			while (index < lines.length) {
 				const next = lines[index];
 				const match = pattern.exec(next);
 				// `- - -` is a rule, not an item.
-				if (match && !isRule(next)) items.push(match[ordered ? 2 : 1]);
-				// An indented line under an item continues it.
+				if (match && !isRule(next)) items.push([match[ordered ? 2 : 1]]);
+				// An item's indent comes before the quote, however wide it is.
+				else if (/^[ \t]+>/.test(next)) items[items.length - 1].push(next.trimStart());
 				else if ((next[0] === " " || next[0] === "\t") && !startsBlock(lines, index, quotes))
-					items[items.length - 1] += `\n${trimSpaces(next)}`;
+					items[items.length - 1].push(trimSpaces(next));
 				else break;
 				index += 1;
 			}
@@ -172,7 +171,7 @@ function parseBlocks(lines: readonly string[], quotes: boolean): ContentBlock[] 
 				type: "list",
 				ordered: Boolean(ordered),
 				...(start !== 1 ? { start } : {}),
-				items: items.map(parseInlines),
+				items: items.map((item) => parseListItem(item, quotes)),
 			});
 			continue;
 		}
@@ -181,12 +180,71 @@ function parseBlocks(lines: readonly string[], quotes: boolean): ContentBlock[] 
 			paragraph.push(lines[index]);
 			index += 1;
 		}
-		blocks.push({
-			type: "paragraph",
-			children: parseInlines(paragraph.join("\n")),
-		});
+		blocks.push(paragraphBlock(paragraph));
 	}
 	return blocks;
+}
+
+function paragraphBlock(lines: readonly string[]): ContentBlock {
+	return { type: "paragraph", children: parseInlines(lines.join("\n")) };
+}
+
+/** Walk the prefix once, even for thousands of marks. Keep any indentation
+ * after the last marker's optional space for the block it introduces. */
+function quoteLine(line: string, limit = Infinity): { text: string; depth: number } {
+	let at = 0;
+	let depth = 0;
+	while (depth < limit) {
+		let mark = at;
+		while (line[mark] === " " || line[mark] === "\t") mark += 1;
+		if (line[mark] !== ">") break;
+		at = mark + 1;
+		if (line[at] === " ") at += 1;
+		depth += 1;
+	}
+	return { text: line.slice(at), depth };
+}
+
+/** Flatten all depths into one quote. Inside a fence only the opening line's
+ * quote prefix belongs to the quote. Further marks are code. */
+function quoteAt(lines: readonly string[], index: number): { block: ContentBlock; end: number } {
+	const quoted: string[] = [];
+	let fence: { marker: string; depth: number } | undefined;
+	while (index < lines.length && QUOTE.test(lines[index])) {
+		const { text, depth } = quoteLine(lines[index], fence?.depth);
+		if (fence) {
+			if (closesFence(text, fence.marker)) fence = undefined;
+		} else {
+			const opening = fenceOf(text);
+			if (opening) fence = { marker: opening.marker, depth };
+		}
+		quoted.push(text);
+		index += 1;
+	}
+	return { block: { type: "quote", children: parseBlocks(quoted, false) }, end: index };
+}
+
+function parseListItem(lines: readonly string[], quotes: boolean): ListItem {
+	// A list inside a quote already has its bar. Alternating list and
+	// quote markers must never re-enter the block parser.
+	if (!quotes) return parseInlines(lines.map((line) => quoteLine(line).text).join("\n"));
+
+	const blocks: ContentBlock[] = [];
+	let start = 0;
+	for (let index = 0; index < lines.length;) {
+		if (!QUOTE.test(lines[index])) {
+			index += 1;
+			continue;
+		}
+		if (start < index) blocks.push(paragraphBlock(lines.slice(start, index)));
+		const quote = quoteAt(lines, index);
+		blocks.push(quote.block);
+		index = quote.end;
+		start = index;
+	}
+	if (!blocks.length) return parseInlines(lines.join("\n"));
+	if (start < lines.length) blocks.push(paragraphBlock(lines.slice(start)));
+	return { blocks };
 }
 
 /** Whether the line at `index` ends a paragraph: a blank line, or the
@@ -377,8 +435,12 @@ export function mentionedHandles(blocks: readonly ContentBlock[]): Set<string> {
 	const visit = (list: readonly ContentBlock[]) => {
 		for (const block of list) {
 			if (block.type === "paragraph" || block.type === "heading") inlines(block.children);
-			else if (block.type === "list") block.items.forEach(inlines);
-			else if (block.type === "quote") visit(block.children);
+			else if (block.type === "list") {
+				for (const item of block.items) {
+					if (Array.isArray(item)) inlines(item);
+					else visit(item.blocks);
+				}
+			} else if (block.type === "quote") visit(block.children);
 			else if (block.type === "table") {
 				block.head.forEach(inlines);
 				for (const row of block.rows) row.forEach(inlines);
@@ -421,7 +483,9 @@ function blockLines(block: ContentBlock): string[] {
 		case "code_block":
 			return block.text.split("\n");
 		case "list":
-			return block.items.flatMap((item) => plainInline(item).split("\n"));
+			return block.items.flatMap((item) =>
+				Array.isArray(item) ? plainInline(item).split("\n") : plainLines(item.blocks),
+			);
 		case "table":
 			// A row reads as its cells with a dot between them.
 			return [block.head, ...block.rows].map((row) => row.map(plainInline).join(" · "));

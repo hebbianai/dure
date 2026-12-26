@@ -175,6 +175,18 @@ describe("an agent's message on the phone", () => {
 		expect(row("agent", "call snake_case_name or 2 * 3 * 4").querySelector("em")).toBeNull();
 	});
 
+	it("keeps a nested quote inside its numbered item and continues the list", () => {
+		const drawn = row("agent", "3. item\n    > outer\n    > > inner\n4. next");
+		const list = drawn.querySelector("ol.chat__list-block");
+		expect(list?.getAttribute("start")).toBe("3");
+		expect(list?.querySelectorAll(":scope > li")).toHaveLength(2);
+		const quote = list?.querySelector("li:first-child > blockquote.chat__quote");
+		expect(quote?.querySelectorAll("br")).toHaveLength(1);
+		expect(quote?.textContent).toBe("outerinner");
+		expect(drawn.querySelectorAll("blockquote")).toHaveLength(1);
+		expect(drawn.textContent).not.toContain(">");
+	});
+
 	it("draws Markdown quote blocks with inset blockquote elements and no raw > (#2321)", () => {
 		const drawn = row(
 			"agent",
@@ -197,5 +209,7 @@ describe("an agent's message on the phone", () => {
 		const nested = row("agent", "> outer\n> > inner");
 		expect(nested.querySelectorAll("blockquote.chat__quote")).toHaveLength(1);
 		expect(nested.querySelector("blockquote blockquote")).toBeNull();
+		expect(nested.querySelector("blockquote br")).not.toBeNull();
+		expect(nested.textContent).not.toContain(">");
 	});
 });

@@ -385,6 +385,16 @@ describe("TeamMessageContent", () => {
 		expect(container.querySelector("p:last-child")?.textContent).toBe("####### seven");
 	});
 
+	it("draws quotes inside their list items and keeps mentions marked", () => {
+		const { container } = render(
+			<TeamMessageContent body={"- item\n  > > ask @theo\n- > reply"} mentions={[THEO]} viewer="mina" />,
+		);
+		const quotes = container.querySelectorAll("ul > li > blockquote");
+		expect([...quotes].map((quote) => quote.textContent)).toEqual(["ask @theo", "reply"]);
+		expect(quotes[0].querySelector("[data-mention]")?.textContent).toBe("@theo");
+		expect(container.textContent).not.toContain(">");
+	});
+
 	it("marks a mention only for a principal the message names", () => {
 		const { container } = render(
 			<TeamMessageContent body="@theo and @ray" mentions={[THEO]} viewer="mina" />,

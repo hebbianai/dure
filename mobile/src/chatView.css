@@ -364,7 +364,8 @@ h2.chat__heading {
 
 /* A block that sets its own margins still keeps the gap between a message's
    blocks above it; a heading keeps a wider one. */
-.chat__bubble > * + :is(.chat__list-block, .chat__quote) {
+.chat__bubble > * + :is(.chat__list-block, .chat__quote),
+.chat__list-block > li > * + :is(.chat__p, .chat__quote) {
   margin-top: 8px;
 }
 
