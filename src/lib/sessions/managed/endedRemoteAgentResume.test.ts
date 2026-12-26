@@ -140,12 +140,27 @@ describe("resumeEndedRemoteAgent", () => {
 
 		it.each([
 			["still names the ended session", async () => ({ state: "stable", interactionProfile: "native_cli", sessionId: "session-1", providerConversationRef: "conversation-1" })],
+			["runs another conversation", async () => ({ state: "stable", interactionProfile: "native_cli", sessionId: "session-2", providerConversationRef: "conversation-2" })],
 			["can't be read", async () => Promise.reject(new Error("offline"))],
 		])("keeps the refusal when the runtime %s", async (_name, inspect) => {
 			mocks.inspect.mockImplementation(inspect);
 			await expect(resume(sshAgent("profile-1"))).rejects.toBe(refusal);
 			expect(mocks.follow).not.toHaveBeenCalled();
 		});
+	});
+
+	it("does not blame a parked change for another error", async () => {
+		const offline = new Error("offline");
+		mocks.stopped.mockResolvedValue(false);
+		mocks.wake.mockRejectedValue(offline);
+		mocks.inspect.mockResolvedValue({
+			state: "repair_required",
+			operationId: "operation-1",
+			failureKind: "launch_failed",
+			providerCode: "older_failure",
+			targetExecutionProfile: { kind: "provider_default" },
+		});
+		await expect(resume(sshAgent("profile-1"))).rejects.toBe(offline);
 	});
 
 	it("starts a session here when only this app keeps the Agent's", async () => {
