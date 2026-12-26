@@ -14,11 +14,21 @@ fn fingerprint(request: &impl serde::Serialize) -> String {
     format!("{:x}", Sha256::digest(serde_json::to_vec(request).unwrap()))
 }
 
-/// The state as the store returns it: interactions in the order of their IDs.
+/// The state in the order the store returns it: interactions by ID, and the
+/// deliveries of one Event by receipt.
 fn stored(mut state: StoreState) -> serde_json::Value {
     state
         .interactions
         .sort_by(|one, other| one.common().id.as_str().cmp(other.common().id.as_str()));
+    state.deliveries.sort_by(|one, other| {
+        let key = |delivery: &DeliveryReceipt| {
+            (
+                delivery.event_cursor,
+                delivery.receipt_id.as_str().to_owned(),
+            )
+        };
+        key(&one.receipt).cmp(&key(&other.receipt))
+    });
     serde_json::to_value(&state).unwrap()
 }
 
