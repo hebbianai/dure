@@ -510,10 +510,10 @@ describe("agent transcript policy", () => {
   });
 
   it.each([
-    ["chat_move_failed:agent_runtime_transition_conflict", "Dure stopped the chat to update it but couldn't start it again."],
-    ["chat_move_interrupted", "The chat update was interrupted."],
+    ["chat_move_failed:agent_runtime_transition_conflict", "Dure tried to restart the chat after a Dure update, but it didn't start."],
+    ["chat_move_interrupted", "Restarting the chat after a Dure update was interrupted."],
     ["sdk_stream_failed:initialize_cwd_mismatch", "Dure lost track of Claude."],
-    ["process_exit_invalid", "Claude stopped without a clear exit status."],
+    ["process_exit_invalid", "Claude stopped without saying why."],
     ["relay_transport_error", "Dure lost contact with Claude."],
     ["runtime_start_failed", "This session couldn't start several times in a row."],
     ["managed_provider_launch_failed: codex", "Codex couldn't restart the session."],
