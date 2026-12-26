@@ -1,3 +1,4 @@
+import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import {
 	EXPLICIT_RUNTIME_INSPECTION_LIMIT,
 	observeRuntimeChange,
@@ -718,7 +719,7 @@ export async function observeAgentRuntimeAction(
 		const current = resolveTargetAgent(agentId, backendProfileId);
 		if (
 			namedProfileId !== undefined &&
-			agentRuntimeTransitionBackendProfileId(current, project) !== namedProfileId
+			agentManagerBackendProfileId(current) !== namedProfileId
 		)
 			throw new Error("client_agent_runtime_transition_conflict");
 		assertConversation(
@@ -804,8 +805,7 @@ export async function observeAgentRuntimeAction(
 		backendProfileId,
 	);
 	const projectionContext = actionableObservation.projectionContext;
-	const routeLessAction =
-		initialRouteKey === undefined && projectionContext !== undefined;
+	const routeLessAction = !route && projectionContext !== undefined;
 	const assertCurrentSelectedAuthority = async () => {
 		const selectedAuthority =
 			await resolveSelectedDureBackendRouteAuthority(namedProfileId);

@@ -1356,6 +1356,30 @@ describe("StructuredAgentPanel mount", () => {
 		);
 	});
 
+	it("never signs in locally for a folderless SSH Chat without a known host", async () => {
+		mocks.project = undefined;
+		const remoteProfile = { ...profile, backendProfileId: "ssh-dev" };
+		render(
+			<StructuredAgentPanel
+				agent={{
+					...agent,
+					projectId: agent.id,
+					interactionProfile: remoteProfile,
+				}}
+				profile={remoteProfile}
+				panelProps={panelProps}
+				launchSelection={launchSelection}
+				onRuntimeInvalidated={vi.fn()}
+				switchCredential={vi.fn()}
+				switchToNativeTerminal={vi.fn()}
+			/>,
+		);
+		expect(mocks.published?.surface.presentation.recovery?.signIn).toBeNull();
+		await expect(
+			mocks.published!.surface.run({ kind: "sign_in" }),
+		).rejects.toMatchObject({ code: "client_chat_pane_action_unavailable" });
+	});
+
 	it("offers managing accounts, and no sign-in, for a login it can't tell (#1230)", async () => {
 		// The account left the app's list while its agent kept running on it.
 		mocks.accounts = [];

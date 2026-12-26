@@ -532,7 +532,7 @@ export function StructuredAgentPanel({
 		provider: agent.provider,
 		referenceId: credentialReferenceId,
 		localAccount: accountChoices.localAccount(credentialReferenceId),
-		...(project?.kind === "ssh"
+		...(accountChoices.backend || project?.kind === "ssh"
 			? {
 					remote: {
 						host: remoteHost,

@@ -22,6 +22,7 @@ import { createRuntimeMutationAdmissionFixture } from "@/test/agentRuntimeMutati
 import {
 	agentRuntimeBackendEnvelope,
 	agentRuntimeProjectionContext,
+	nativeRuntimeReceipt,
 } from "@/test/dureAgentRuntimeFixtures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 
@@ -63,6 +64,8 @@ describe("runtime changes for a Chat without a folder (#3926)", () => {
 		state: "stable",
 		projectionContext,
 	};
+	const terminal = (revision: number) =>
+		nativeRuntimeReceipt(stable.receipt.executionProfile, revision, "launch-1");
 	const change = {
 		agentId: agent.id,
 		targetInteractionProfile: "preserve",
@@ -121,7 +124,7 @@ describe("runtime changes for a Chat without a folder (#3926)", () => {
 					routeAuthority: authority,
 					result:
 						operation === "agent_runtime.transition"
-							? transition(route, body)
+							? await transition(route, body)
 							: inspect(route),
 				};
 			},
@@ -189,6 +192,62 @@ describe("runtime changes for a Chat without a folder (#3926)", () => {
 			routeAuthority: named,
 			selectionRevision: 2,
 			launchSelection: { effort: "high" },
+		});
+	});
+
+	it("edits the Terminal another client already switched to on the Chat's backend", async () => {
+		inspect.mockReturnValue({ ...stable, receipt: terminal(1) });
+		transition.mockReturnValue({
+			schemaVersion: 1,
+			receipt: { ...terminal(2), effort: "high" },
+		});
+		await expect(
+			transitionAgentRuntime({
+				...change,
+				targetLaunchSelectionUpdate: (source) => ({
+					...source,
+					effort: "high",
+				}),
+			}),
+		).resolves.toMatchObject({
+			interactionProfile: "native_cli",
+			selectionRevision: 2,
+		});
+		expect(transition).toHaveBeenCalledExactlyOnceWith(
+			{ kind: "exact", authority: named },
+			expect.objectContaining({
+				expectedSourceRevision: 1,
+				targetInteractionProfile: "native_cli",
+				targetLaunchSelection: { effort: "high", permissionMode: "default" },
+			}),
+		);
+	});
+
+	it("accepts a Terminal projected by pane recovery before the switch receipt arrives", async () => {
+		const receipt = terminal(2);
+		transition.mockImplementationOnce(async () => {
+			inspect.mockReturnValue({ ...stable, receipt });
+			const recovered = await createDureAgentRuntimeClient({
+				profileId: named.profileId,
+			}).inspectExact(agent.id, named);
+			if (recovered.state !== "stable") throw new Error("Expected a Terminal");
+			projectAgentRuntimeTransition(agent.id, recovered);
+			return { schemaVersion: 1, receipt };
+		});
+		await expect(
+			transitionAgentRuntime({
+				...change,
+				backendProfileId: named.profileId,
+				targetInteractionProfile: "native_cli",
+			}),
+		).resolves.toMatchObject({
+			interactionProfile: "native_cli",
+			selectionRevision: 2,
+		});
+		expect(transition).toHaveBeenCalledOnce();
+		expect(useStore.getState().agents[0].runtimeBinding).toMatchObject({
+			backendProfileId: named.profileId,
+			sessionId: "runtime-native-1",
 		});
 	});
 
