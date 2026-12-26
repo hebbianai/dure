@@ -6,6 +6,7 @@ use hmux_client::{
 };
 
 mod account_switch;
+pub(super) use account_switch::record_in_session_settings;
 mod deferred_resume;
 mod resume_all;
 
@@ -1210,6 +1211,9 @@ pub(super) async fn run_cli(
             .env("DURE_HMUX_BIN", &state.hmux_identity.executable_path)
             .env("HMUX_RUNTIME", runtime)
             .env("HMUX_DISCOVERY_ROOT", &state.hmux_identity.discovery_root);
+        if let Some(control_plane) = std::env::var_os("DURE_QA_CONTROL_PLANE_BIN") {
+            command.env("DURE_CONTROL_PLANE_BIN", control_plane);
+        }
     }
     let output = tokio::time::timeout(std::time::Duration::from_secs(60), command.output())
         .await
