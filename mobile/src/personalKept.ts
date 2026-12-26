@@ -176,9 +176,12 @@ export function keptDraft(storage: Storage, hubId: string, conversation: string)
 	return { text, ...(answer ? { answer } : {}), ...(items ? { items } : files ? { filesLost: files } : {}) };
 }
 
-/** Keeps it; an empty one is forgotten. */
-export function keepDraft(storage: Storage, hubId: string, conversation: string, draft: Draft): void {
-	if (isKnown(storage, hubId)) writeDraft(storage, hubId, conversation, draft);
+/** A paired place can open a conversation before its first list lands.
+ * Check again on each write: unpairing can leave a conversation open. */
+export function keepDraft(
+	storage: Storage, hubId: string, conversation: string, draft: Draft, paired?: (id: string) => boolean,
+): void {
+	if (isKnown(storage, hubId) || paired?.(hubId)) writeDraft(storage, hubId, conversation, draft);
 }
 
 function writeDraft(storage: Storage, hubId: string, conversation: string, draft: Draft): void {
