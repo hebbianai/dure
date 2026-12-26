@@ -195,8 +195,9 @@ it already runs (backendProjection, null otherwise; a backend reached over SSH
 is not asked, and dure runs show <session-id> names the Agent there). An Agent
 goes by the name its backend keeps for it, such as one dure runs rename gave
 (givenName on the Agent in --json), where the backend that owns the listing
-says it; that is asked once, for all rows. ACCOUNT shows unknown when no Agent
-is bound to the Session's exact runtime.`,
+says it; that is asked once, for all rows. A command that takes an Agent's name
+takes that name, and no longer one the Agent had before. ACCOUNT shows unknown
+when no Agent is bound to the Session's exact runtime.`,
     },
     {
       about: ["list"],

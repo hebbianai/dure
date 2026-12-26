@@ -7,6 +7,7 @@ import { agentDisplayName, agentNamedBackend, agentPlacement, candidateDetails, 
   from "./client-registry.mjs";
 import { exactKeys } from "./contracts/wire-validation.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
+import { underNamesNow } from "./listed-agent-names.mjs";
 import { checkedChoice, inspectAgentRuntime, resolveRunAgent, wholeAgentId } from "./run-agent-selection.mjs";
 import { shortForm } from "./short-id.mjs";
 
@@ -138,8 +139,14 @@ const failureOf = (error, backend) => isBackendRequestError(error) ? backendRequ
 /** Ends one Agent's session and keeps the Agent, or, for a plain stop until
  * STOP_KEEPS_AGENT_FROM, removes it unless that would lose something.
  * `backendId` is the --backend given. */
-export async function collectAgentStop({ selector, targetPanelId, keep = false, registry, appServer, backendId, resolveBackend,
-  requestApp, requestBackend = performBackendProfileRequest }) {
+export async function collectAgentStop({ selector, targetPanelId, keep = false, registry, appServer, backendId,
+  resolveBackend: selectBackend, requestApp, requestBackend = performBackendProfileRequest }) {
+  // One stop selects each backend once, however many of its steps ask.
+  const selected = new Map();
+  const resolveBackend = (id) => {
+    if (!selected.has(id)) selected.set(id, Promise.resolve().then(() => selectBackend(id)));
+    return selected.get(id);
+  };
   const base = { apiVersion: "dure.agent-stop/v1", ...(keep ? {} : { notice: NOTICE }) };
   const refuse = (error, details = {}) => ({ ...base, ok: false, ...details, error });
   const on = (backend) => (backend ? ["--backend", backend] : []);
@@ -147,25 +154,37 @@ export async function collectAgentStop({ selector, targetPanelId, keep = false, 
   /** The commands for this exact Agent, on the backend asked about it. A name
    * gets none: the app could take it for another Agent than the one meant. */
   const commands = (id, backend) => ({ keep: ["stop", id, "--keep", ...on(backend)], remove: ["remove", id, ...on(backend), "--yes"] });
-  // A beginning becomes the whole ID it selects, and a word that names one
-  // Agent and begins another's ID selects neither, as for dure remove. With
-  // the list read in part, any selector but an exact ID is refused below.
-  const whole = targetPanelId || !shortForm(selector) || ["partial", "invalid"].includes(registry?.state) ? {}
-    : await resolveBackend(backendId).then((backend) => wholeAgentId({ selector, registry, backend, requestBackend,
-      retry: (agentId) => retry(agentId, backendId) })).catch(() => ({}));
-  if (whole.error) return refuse(whole.error);
-  selector = whole.agentId ?? selector;
-  let listed;
-  let target;
-  try {
-    listed = listedTarget({ selector, targetPanelId, registry, backendId, retry });
-    target = await stopTarget({ listed, selector, byPane: Boolean(targetPanelId), registry, resolveBackend, requestBackend, retry });
-  } catch (error) {
-    const failure = failureOf(error);
-    if (keep || !isBackendRequestError(error)) return refuse(failure);
-    return listed?.agent ? refuse(unchecked(failure), { next: commands(listed.agent.id, listed.backendId) })
-      : refuse(unchecked(failure, NAME_THE_ID));
-  }
+  /** The Agent `typed` means in `listed`, the app's list: `{ target }`, or
+   * the `{ refused }` report. It only reads. */
+  const select = async (listed, typed) => {
+    // A beginning becomes the whole ID it selects, and a word that names one
+    // Agent and begins another's ID selects neither, as for dure remove. With
+    // the list read in part, any selector but an exact ID is refused below.
+    const whole = targetPanelId || !shortForm(typed) || ["partial", "invalid"].includes(listed?.state) ? {}
+      : await resolveBackend(backendId).then((backend) => wholeAgentId({ selector: typed, registry: listed, backend, requestBackend,
+        retry: (agentId) => retry(agentId, backendId) })).catch(() => ({}));
+    if (whole.error) return { refused: refuse(whole.error) };
+    const word = whole.agentId ?? typed;
+    let named;
+    try {
+      named = listedTarget({ selector: word, targetPanelId, registry: listed, backendId, retry });
+      return { target: await stopTarget({ listed: named, selector: word, byPane: Boolean(targetPanelId), registry: listed,
+        resolveBackend, requestBackend, retry }) };
+    } catch (error) {
+      const failure = failureOf(error);
+      if (keep || !isBackendRequestError(error)) return { refused: refuse(failure) };
+      return { refused: named?.agent ? refuse(unchecked(failure), { next: commands(named.agent.id, named.backendId) })
+        : refuse(unchecked(failure, NAME_THE_ID)) };
+    }
+  };
+  // The list's Agents go by the names kept now by the backend the stop asks:
+  // the one the list places an Agent on, unless --backend names one. A pane
+  // means the Agent it shows, by the list alone.
+  const { target, refused } = targetPanelId ? await select(registry, selector)
+    : await underNamesNow({ registry, selector, requestBackend,
+      backendOf: (listed) => resolveBackend(backendId ?? (listed ? agentPlacement(listed) ?? LOCAL_BACKEND : undefined)) },
+    (listed) => select(listed, selector));
+  if (refused) return refused;
   const { backend, agent, error, id, name } = target;
   const named = id && { agent: { id, name } };
   if (keep) {

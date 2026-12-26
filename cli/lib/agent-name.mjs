@@ -15,34 +15,46 @@ const AGENT_NAME_CAPABILITY = "agent_name.v1";
 /** The most Agents one request names; the backend refuses more. */
 const MAX_NAMED_AGENTS = 128;
 
+/** Whether `backend` keeps names for its Agents and says them. */
+export const keepsAgentNames = (backend) => Boolean(backend?.profile) && !backend.error &&
+  [AGENT_MANAGER_CAPABILITY, AGENT_NAME_CAPABILITY].every((capability) =>
+    backend.profile.expected?.capabilities?.includes(capability));
+
 /** What `backend` calls each of `agentIds` that somebody named or started
  * under a name, as a Map from Agent ID to name: the names come with the
- * Agents' manager links, in one request for all of them, as the app reads
- * them. Null when the backend cannot say: none, one that predates kept names,
- * which is never asked, or a request or answer that failed. Agents past the
- * most one request names are left out. */
+ * Agents' manager links, as the app reads them, in one request for up to 128
+ * Agents and as many as the rest need, all at once and each within
+ * `deadlineMs`. Null when the backend cannot say: none, one that predates
+ * kept names, which is never asked, or any request or answer that failed. */
 export async function readAgentNames(backend, agentIds, {
   requestBackend = performBackendProfileRequest, deadlineMs, signal,
 } = {}) {
-  const profile = backend?.profile;
-  const asked = [...new Set(agentIds.filter(isDureDomainIdV1))].slice(0, MAX_NAMED_AGENTS);
-  if (!profile || backend.error || asked.length === 0 ||
-      ![AGENT_MANAGER_CAPABILITY, AGENT_NAME_CAPABILITY].every((capability) =>
-        profile.expected?.capabilities?.includes(capability))) return null;
+  const asked = [...new Set(agentIds.filter(isDureDomainIdV1))];
+  if (!keepsAgentNames(backend) || asked.length === 0) return null;
+  const requests = [];
+  for (let start = 0; start < asked.length; start += MAX_NAMED_AGENTS) {
+    requests.push(asked.slice(start, start + MAX_NAMED_AGENTS));
+  }
   try {
-    const response = await requestBackend(profile, {
+    const answers = await Promise.all(requests.map((ids) => requestBackend(backend.profile, {
       requestId: randomUUID(), operation: LINKS_OPERATION, requiredCapabilities: [AGENT_MANAGER_CAPABILITY],
-      body: { schemaVersion: 1, agentIds: asked },
+      body: { schemaVersion: 1, agentIds: ids },
     }, {
       ...backend.transportOptions,
       ...(deadlineMs === undefined ? {} : { deadlineMs }),
       ...(signal ? { signal } : {}),
-    });
-    const names = response?.result?.names;
-    if (response?.result?.schemaVersion !== 1 || !record(names)) return null;
-    const called = asked.filter((agentId) => names[agentId] !== undefined && names[agentId] !== null);
-    return called.every((agentId) => typeof names[agentId] === "string")
-      ? new Map(called.map((agentId) => [agentId, names[agentId]])) : null;
+    })));
+    const called = new Map();
+    for (const [index, response] of answers.entries()) {
+      const names = response?.result?.names;
+      if (response?.result?.schemaVersion !== 1 || !record(names)) return null;
+      for (const agentId of requests[index]) {
+        if (names[agentId] === undefined || names[agentId] === null) continue;
+        if (typeof names[agentId] !== "string") return null;
+        called.set(agentId, names[agentId]);
+      }
+    }
+    return called;
   } catch {
     return null;
   }

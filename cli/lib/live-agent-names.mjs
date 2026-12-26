@@ -1,11 +1,14 @@
 import { agentDisplayName, agentNameKey } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
+import { calledNow } from "./run-agent-selection.mjs";
 import { namingProjection } from "./session-naming.mjs";
 import { sessionAgentState, settledStopReason } from "./session-runtime-projection.mjs";
 
 /** Count distinct agents, never retained sessions or stale bindings. Profiles
- * folded by the census can still contribute a better-named row to the same host. */
+ * folded by the census can still contribute a better-named row to the same host.
+ * An agent goes by the name its row shows (calledNow): the one its backend
+ * keeps for it, where the listing read it, before the list's. */
 export function liveAgentNames(report, excludeId) {
   const profiles = new Map(report.backends?.map((entry) => [entry.backendProfileId, entry]));
   const groups = new Map();
@@ -17,7 +20,7 @@ export function liveAgentNames(report, excludeId) {
     const backendProfileId = profiles.get(profile)?.sameBackendAs ?? profile;
     const source = profiles.get(backendProfileId) ?? report;
     for (const agent of named.agents) {
-      const name = agentDisplayName(agent);
+      const name = calledNow({ givenName: agent.givenName, name: agentDisplayName(agent) });
       const key = agentNameKey(name);
       if (!key || !isDureDomainIdV1(agent.id) || agent.id === excludeId) continue;
       const identity = JSON.stringify([backendProfileId, key]);

@@ -4,6 +4,7 @@ import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { agentDisplayName, loadSessionClientProjection, matchingAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { listedNow } from "./listed-agent-names.mjs";
 import { checkedChoice } from "./run-agent-selection.mjs";
 import { withAgentId } from "./run-reference.mjs";
 import { shortId } from "./short-id.mjs";
@@ -166,7 +167,10 @@ export async function collectManagedRehostPreview({
     return failure({ code: "rehost_name_projection_unavailable",
       message: "The complete client name projection is unavailable. Inspect an exact Agent with dure runtime get <agent-id>." });
   }
-  const matches = durableAgentId === undefined ? matchingAgents(registry, name) : [{ id: durableAgentId }];
+  // The list's Agents go by the names the backend keeps for them now.
+  const matches = durableAgentId === undefined
+    ? matchingAgents(await listedNow({ registry, selector: name, backendOf: () => resolveBackend(), requestBackend }), name)
+    : [{ id: durableAgentId }];
   if (matches.length === 0) {
     return failure({ code: "rehost_name_not_found",
       message: `No Agent named ${name} is in the app's name projection. A closed or dispatched Agent can leave it; ` +

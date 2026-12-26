@@ -9,6 +9,7 @@ import {
   projectCanonicalAgentStopV1,
 } from "./contracts/agent-dispatch-stop.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { underNamesNow } from "./listed-agent-names.mjs";
 import { loopbackFetch } from "./loopback-fetch.mjs";
 import { checkedChoice, listRunRecords, listedAgentsAmbiguity, selectRunRecord, wholeAgentId } from "./run-agent-selection.mjs";
 import { formatRunCandidates } from "./run-candidates.mjs";
@@ -140,28 +141,42 @@ export async function collectAgentRemoval(options) {
   if (options.agentId) return removeSelectedAgent(options);
   const { selector: typed, targetPanelId, resolveBackend, registry, backendId,
     requestBackend = performBackendProfileRequest, command = "remove" } = options;
-  // The app selects by name and whole ID, so the beginning of an ID first
-  // becomes the whole ID it selects among the app's list and the records. A
-  // backend that can't be reached leaves it as typed, and the removal below
-  // reports that backend as it does for any selector.
   const retry = (agentId) => [command, agentId, ...(backendId ? ["--backend", backendId] : []), "--yes"];
-  const whole = targetPanelId || !shortForm(typed) ? {} : await resolveBackend().then((backend) => wholeAgentId({
-    selector: typed, registry, backend, requestBackend, retry }))
-    .catch(() => ({}));
-  if (whole.error) return agentStopReport({ ok: false, error: whole.error }, true);
-  const backendOf = (agent) => resolveBackend(agentNamedBackend(agent));
-  const named = whole.agentId || targetPanelId ? [] : matchingAgents(registry, typed);
-  const choice = named.length === 1
-    ? await checkedChoice({ selector: typed, agent: named[0], resolveBackend: backendOf, requestBackend, retry, strict: true })
-    : severalMeanings(named, typed, agentDisplayName)
-      ? { error: await listedAgentsAmbiguity({ selector: typed, registry, agents: named, retry, backendOf, requestBackend }) } : null;
-  if (choice?.error) return agentStopReport({ ok: false, error: choice.error }, true);
-  // Another Agent's exact ID, where the app knows only the Agent named that.
-  if (choice && !choice.agent) {
+  const backendOf = (agent) => resolveBackend(agent ? agentNamedBackend(agent) : undefined);
+  /** What `typed` means in `listed`, the app's list: the `selector` to remove
+   * by, the Agent `named` that where the word is another Agent's exact ID, or
+   * the `error` that refuses it. It only reads. */
+  const select = async (listed) => {
+    // The app selects by name and whole ID, so the beginning of an ID first
+    // becomes the whole ID it selects among the app's list and the records. A
+    // backend that can't be reached leaves it as typed, and the removal below
+    // reports that backend as it does for any selector.
+    const whole = targetPanelId || !shortForm(typed) ? {} : await resolveBackend().then((backend) => wholeAgentId({
+      selector: typed, registry: listed, backend, requestBackend, retry }))
+      .catch(() => ({}));
+    if (whole.error) return { error: whole.error };
+    const named = whole.agentId || targetPanelId ? [] : matchingAgents(listed, typed);
+    const choice = named.length === 1
+      ? await checkedChoice({ selector: typed, agent: named[0], resolveBackend: backendOf, requestBackend, retry, strict: true })
+      : severalMeanings(named, typed, agentDisplayName)
+        ? { error: await listedAgentsAmbiguity({ selector: typed, registry: listed, agents: named, retry, backendOf, requestBackend }) } : null;
+    if (choice?.error) return { error: choice.error };
+    // Another Agent's exact ID, where the app knows only the Agent named that.
+    if (choice && !choice.agent) return { named: named[0] };
+    // An Agent the list still has under another name is removed by its ID:
+    // the app, or a reader of its list, could take the word for another.
+    const renamed = choice?.agent && !registry?.agents?.includes(choice.agent);
+    return { selector: renamed ? choice.agent.id : whole.agentId ?? typed };
+  };
+  // A pane means the Agent it shows, by the list alone.
+  const selected = targetPanelId ? await select(registry)
+    : await underNamesNow({ registry, selector: typed, backendOf, requestBackend }, select);
+  if (selected.error) return agentStopReport({ ok: false, error: selected.error }, true);
+  if (selected.named) {
     return agentStopReport(await collectRunRecordRemoval({ selector: typed, appReceipt: appServerMissingReceipt(),
-      resolveBackend: () => backendOf(named[0]), requestBackend, command }), true);
+      resolveBackend: () => backendOf(selected.named), requestBackend, command }), true);
   }
-  return removeSelectedAgent({ ...options, selector: whole.agentId ?? typed });
+  return removeSelectedAgent({ ...options, selector: selected.selector });
 }
 
 async function removeSelectedAgent(request) {

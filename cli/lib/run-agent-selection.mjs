@@ -10,6 +10,7 @@ import { agentRuntimeRestingSinceMs, agentRuntimeTerminalSession, agentRuntimeWa
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
+import { nameUnconfirmed, underNamesNow } from "./listed-agent-names.mjs";
 import { listProjects } from "./project-selector.mjs";
 import { backendPlace, formatRunCandidates } from "./run-candidates.mjs";
 import { existsNow, liveFirst, runningAgents } from "./running-agents.mjs";
@@ -238,14 +239,19 @@ export function uncheckedName(agent, name, retry, backend) {
  * `{ error }` when another Agent goes by the word the other way (clashRefusal),
  * for project/name one in the same project. Only a word that can be a handle
  * is checked. Where the records can't be read the list decides, or with
- * `strict`, for what can't be taken back, nothing is chosen. */
+ * `strict`, for what can't be taken back, nothing is chosen; nor is it by a
+ * name the Agent's backend could not confirm (nameUnconfirmed). The caller
+ * chose `agent` in the list under the names kept now (underNamesNow). */
 export async function checkedChoice({ selector, agent, retry, resolveBackend, strict = false,
   requestBackend = performBackendProfileRequest }) {
   if ([agent.id, agent.sessionId].includes(selector)) return { agent };
   const listed = { ...agent, agentId: agent.id, givenName: agentDisplayName(agent) };
   const byProject = !goesBy(listed, selector) && selector.startsWith(`${agent.project}/`);
   const name = byProject ? selector.slice(agent.project.length + 1) : selector;
-  if (!goesBy(listed, name) || !isDureDomainIdV1(name)) return { agent };
+  if (!goesBy(listed, name)) return { agent };
+  if (strict && await nameUnconfirmed(agent)) return { error: uncheckedName(agent, name, retry) };
+  // A name in plain words is no handle, so no record has it the other way.
+  if (!isDureDomainIdV1(name)) return { agent };
   let backend;
   try {
     backend = await resolveBackend(agent);
@@ -598,8 +604,16 @@ function uniqueAgents(candidates) {
  * An Agent without a Run record comes with the runtime get report its
  * selection read, as `runtime`; the refusal of the one such Agent it
  * selected, because the backend manages no runtime for it, carries that
- * candidate as `unmanaged`, for runtimeToActOn. */
-export async function resolveRunAgent({ selector, retry, registry, backend, requestBackend, workspaceId, live, strict }) {
+ * candidate as `unmanaged`, for runtimeToActOn. The list's Agents go by the
+ * names `backend` keeps for them now (underNamesNow). */
+export function resolveRunAgent(options) {
+  const { registry, selector, backend, requestBackend } = options;
+  return underNamesNow({ registry, selector, backendOf: async () => backend, requestBackend },
+    (listed) => resolveByList({ ...options, registry: listed }));
+}
+
+/** resolveRunAgent by the app's list as given. */
+async function resolveByList({ selector, retry, registry, backend, requestBackend, workspaceId, live, strict }) {
   let projected = clientAgentCandidates(registry, selector, backend, { beginnings: false });
   if (projected.length === 1) {
     const choice = await checkedChoice({ selector, agent: registry.agents.find(({ id }) => id === projected[0].agentId),

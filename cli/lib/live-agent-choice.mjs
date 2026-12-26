@@ -4,6 +4,7 @@ import { listedAgentBackend } from "./backend-query-context.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { agentDisplayName, agentMayRunOn, matchingAgents, severalMeanings } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { nameUnconfirmed, underNamesNow } from "./listed-agent-names.mjs";
 import {
   ambiguousSelectionText, calledNow, goesBy, isGone, listRunRecords, listedAgentsAmbiguity, placeRuns, runtimeReader, runtimeStateLabel, severalAgents,
   uncheckedName,
@@ -55,8 +56,21 @@ async function liveCandidates(agents, word, scope, alone) {
  * unlisted one stands against no listed one. With `strict`, for what can't be
  * taken back, nothing is chosen while any of them can't be read. When none
  * runs, the list decides, as it always does with `listedOnly`, for a command
- * that takes no other Agent. */
-export async function chooseLiveAgent({ selector, registry, callerSessionId, retry, strict = false, listedOnly = false,
+ * that takes no other Agent. The list's Agents go by the names their backends
+ * keep for them now (underNamesNow); with `strict`, none is chosen by a name
+ * its backend could not confirm. */
+export async function chooseLiveAgent(options) {
+  const { selector, registry, retry, strict = false, backendOf = listedAgentBackend,
+    requestBackend = performBackendProfileRequest } = options;
+  const choice = await underNamesNow({ registry, selector, backendOf, requestBackend },
+    (listed) => chooseListed({ ...options, registry: listed }));
+  const { agent } = choice;
+  return strict && agent && ![agent.id, agent.sessionId].includes(selector) && await nameUnconfirmed(agent)
+    ? { error: uncheckedName(agent, selector, retry) } : choice;
+}
+
+/** chooseLiveAgent by the app's list as given. */
+async function chooseListed({ selector, registry, callerSessionId, retry, strict = false, listedOnly = false,
   reaches = (backend) => backend.profile.transport?.kind !== "ssh",
   backendOf = listedAgentBackend, requestBackend = performBackendProfileRequest }) {
   const agents = matchingAgents(registry, selector, { callerSessionId });
