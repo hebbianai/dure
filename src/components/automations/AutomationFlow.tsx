@@ -54,6 +54,7 @@ function SentPromptFields({
 			</dl>
 			<FormField label={t("automations.agentPrompt.prompt")}>
 				<Textarea
+					holdsUnsent={false}
 					className="min-h-32 text-xs"
 					value={draft.agentPrompt.prompt}
 					onChange={(event) =>
@@ -291,6 +292,7 @@ export function AutomationFlow({
 							))}
 							<FormField label={t("automations.prompt")}>
 								<Textarea
+									holdsUnsent={false}
 									className="min-h-32 text-xs"
 									value={draft.runTemplate.prompt}
 									onChange={(event) =>
