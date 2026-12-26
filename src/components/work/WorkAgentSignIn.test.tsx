@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { StrictMode } from "react";
+import { type ReactNode, StrictMode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { AgentAccountPort } from "@/components/agents/useAgentAccountSwitch";
@@ -79,11 +79,18 @@ const show = (agent: Agent, inWork = true) => {
 	return render(
 		<StrictMode>
 			<TooltipProvider>
-				{inWork ? <WorkConversationArea rowKey="row">{conversation}</WorkConversationArea> : conversation}
+				{inWork ? <Column>{conversation}</Column> : conversation}
 			</TooltipProvider>
 		</StrictMode>,
 	);
 };
+/** A column that draws the side panel its store says is open, or one that
+ * `dialog` opens until it is put away, as Work's own does. */
+function Column({ dialog, children }: { dialog?: string; children?: ReactNode }) {
+	const side = useWorkSideStore((state) => state.byRow.get("row"));
+	const sideOpen = !!side?.open || (!!dialog && side?.dismissedDialog !== dialog);
+	return <WorkConversationArea rowKey="row" sideOpen={sideOpen} dialog={dialog}>{children}</WorkConversationArea>;
+}
 const signInButton = (name = t("agents.chat.recovery.signIn")) => screen.findByRole("button", { name });
 
 function showChatToRepair() {
@@ -163,7 +170,7 @@ it("offers a Chat agent's sign-in in Work, and Resume once it has started", asyn
 
 it("signs in the account a failed switch was moving to beside the conversation", async () => {
 	const [team] = useStore.getState().accounts;
-	render(<WorkConversationArea rowKey="row"><section><WorkAccount agent={ended} /></section></WorkConversationArea>);
+	render(<Column><section><WorkAccount agent={ended} /></section></Column>);
 	act(() => calls.port?.signIn?.(team!));
 	expect((await screen.findByText("login-1")).closest("aside")).not.toBeNull();
 	expect(JSON.stringify(calls.local.mock.calls)).toContain("/accounts/claude-team");
@@ -178,14 +185,14 @@ it("shows the sign-in in the side panel's place, and the panel again once it end
 	const side = () => useWorkSideStore.getState().byRow.get("row");
 	const aside = () => screen.getByText("login-1").closest("aside");
 	act(() => useWorkSideStore.getState().openTab("row", "about"));
-	const { rerender } = render(<WorkConversationArea rowKey="row"><WorkAccount agent={ended} /></WorkConversationArea>);
+	const { rerender } = render(<Column><WorkAccount agent={ended} /></Column>);
 	const [team] = useStore.getState().accounts;
 	const signIn = () => act(() => calls.port?.signIn?.(team!));
 	signIn();
 	await screen.findByText("login-1");
 	expect(side()?.open).toBe(false);
 	// What asked for it goes away with the panel; the sign-in goes on.
-	rerender(<WorkConversationArea rowKey="row"><WorkAccount agent={ended} /></WorkConversationArea>);
+	rerender(<Column><WorkAccount agent={ended} /></Column>);
 	act(() => useWorkSideStore.getState().openTab("row", "work"));
 	expect(aside()?.classList.contains("hidden")).toBe(true);
 	signIn();
@@ -199,11 +206,11 @@ it("shows the sign-in in the side panel's place, and the panel again once it end
 it("ends a sign-in for another login's, and one that is still asked for goes on", async () => {
 	const [team] = useStore.getState().accounts;
 	const spare = { ...team!, id: "acc-spare", name: "Spare", dir: "/accounts/claude-spare" };
-	const { rerender } = render(<WorkConversationArea rowKey="row"><WorkAccount agent={ended} /></WorkConversationArea>);
+	const { rerender } = render(<Column><WorkAccount agent={ended} /></Column>);
 	act(() => calls.port?.signIn?.(team!));
 	await screen.findByText("login-1");
 	const { port } = calls;
-	rerender(<WorkConversationArea rowKey="row">{null}</WorkConversationArea>);
+	rerender(<Column>{null}</Column>);
 	expect(screen.getByText("login-1")).toBeTruthy();
 	calls.local.mockResolvedValue({ ...shell, created: { sessionId: "login-2", workspaceId: "ws-login" } });
 	act(() => port?.signIn?.(spare));
@@ -224,7 +231,7 @@ it("still offers a Chat agent's sign-in when its terminal did not open", async (
 
 it("says nothing of a terminal that only took longer to end, and says it of one that did not", async () => {
 	const [team] = useStore.getState().accounts;
-	render(<WorkConversationArea rowKey="row"><WorkAccount agent={ended} /></WorkConversationArea>);
+	render(<Column><WorkAccount agent={ended} /></Column>);
 	const openAndClose = async () => {
 		act(() => calls.port?.signIn?.(team!));
 		await screen.findByText("login-1");
@@ -238,4 +245,43 @@ it("says nothing of a terminal that only took longer to end, and says it of one 
 	await openAndClose();
 	await waitFor(() => expect(calls.toast).toHaveBeenCalledExactlyOnceWith(t("terminal.failure.unavailable")));
 	expect(calls.end).toHaveBeenCalledTimes(4);
+});
+
+it("offers Resume again when the sign-in that still runs is asked for again", async () => {
+	showChatToRepair();
+	const name = t("agents.chat.recovery.signInTo", { account: "Team" });
+	fireEvent.click(await signInButton(name));
+	await screen.findByRole("button", { name: t("agents.chat.resumeSession") });
+	// Resumed too early, it failed on the same login.
+	const { chatty: repair } = useStore.getState().agentRuntimeRepair;
+	act(() => useStore.setState({ agentRuntimeRepair: { chatty: { ...repair!, operationId: crypto.randomUUID() } } }));
+	fireEvent.click(await signInButton(name));
+	expect(await screen.findByRole("button", { name: t("agents.chat.resumeSession") })).toBeTruthy();
+	expect(calls.local).toHaveBeenCalledOnce();
+});
+
+it("takes the place of a panel the agent's question opened, and one that comes later stands in front", async () => {
+	const aside = () => screen.getByText("login-1").closest("aside")!;
+	const [team] = useStore.getState().accounts;
+	const column = (dialog?: string) => <Column dialog={dialog}><WorkAccount agent={ended} /></Column>;
+	const { rerender } = render(column("first"));
+	act(() => calls.port?.signIn?.(team!));
+	await screen.findByText("login-1");
+	expect(aside().classList.contains("hidden")).toBe(false);
+	rerender(column("second"));
+	expect(aside().classList.contains("hidden")).toBe(true);
+	rerender(column());
+	expect(aside().classList.contains("hidden")).toBe(false);
+});
+
+it("gives the panel back when the column goes away with its sign-in", async () => {
+	const [team] = useStore.getState().accounts;
+	act(() => useWorkSideStore.getState().openTab("row", "about"));
+	const { unmount } = render(<StrictMode><Column><WorkAccount agent={ended} /></Column></StrictMode>);
+	act(() => calls.port?.signIn?.(team!));
+	await screen.findByText("login-1");
+	expect(useWorkSideStore.getState().byRow.get("row")?.open).toBe(false);
+	unmount();
+	expect(useWorkSideStore.getState().byRow.get("row")).toEqual({ open: true, tab: "about" });
+	expect(calls.end).toHaveBeenCalledExactlyOnceWith("login-1", "ws-login");
 });

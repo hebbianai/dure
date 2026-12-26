@@ -8,7 +8,7 @@ import { openStartSignIn } from "@/lib/work/startSignIn";
 type Shell = Awaited<ReturnType<typeof openStartSignIn>>;
 
 /** Which login to sign in, and the words on its button. */
-export interface WorkSignInTarget {
+interface WorkSignInTarget {
 	readonly action: ChatSignIn;
 	readonly label: string;
 	/** Runs once that sign-in worked. */
@@ -19,7 +19,8 @@ export interface WorkSignIn {
 	/** The sign-in under way; its terminal once that is there. */
 	readonly panel?: { readonly label: string; readonly shell?: Shell };
 	/** Signs `target` in; true once its terminal is there. The same login
-	 * again shows the terminal that already runs, and another one replaces it.
+	 * again shows the terminal that already runs, true too, and another one
+	 * replaces it.
 	 * `confirm` reads the login once more first: if it is another one by then,
 	 * nothing is signed in. */
 	open(
@@ -62,7 +63,9 @@ export function useWorkSignIn(onShow: () => void): WorkSignIn {
 	const open: WorkSignIn["open"] = async (target, confirm) => {
 		const running = current.current;
 		onShow();
-		if (running && !running.failed && sameLogin(running.target.action, target.action)) return false;
+		if (running && !running.failed && sameLogin(running.target.action, target.action)) {
+			return running.shell !== undefined;
+		}
 		end(running);
 		const attempt: Attempt = { target };
 		current.current = attempt;

@@ -48,7 +48,7 @@ const row = { key: "row", direct: { source: { profile: "build" } } } as WorkRow;
 const shell = { session: { sessionId: "login-1" }, binding: {}, depart: calls.depart };
 const show = () => render(
 	<StrictMode>
-		<WorkConversationArea rowKey={row.key}>
+		<WorkConversationArea rowKey={row.key} sideOpen={false}>
 			<section><WorkFailedStart row={row} name="review" line={null} /></section>
 		</WorkConversationArea>
 	</StrictMode>,

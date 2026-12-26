@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { OpenAgentTerminalProvider, OpenAgentWorkProvider } from "@/components/team/TeamAgentNow";
 import { WorkSignInPanel } from "@/components/work/WorkSignInPanel";
 import { WorkSignInPlace } from "@/components/work/useWorkSignIn";
-import { useWorkSignInBesideSide } from "@/components/work/useWorkSignInBesideSide";
+import { useWorkSignInBesideSide, type WorkSideDrawn } from "@/components/work/useWorkSignInBesideSide";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 
 /** The new Work screen's main area: the conversation, and the agent's work
@@ -10,25 +10,24 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
  * where the person can answer it — the interactive card at the top of the side
  * panel or the live terminal view in place (#2967, #2651). */
 export function WorkConversationArea({
-	rowKey,
 	openWork,
 	openTerminal,
 	children,
-}: {
-	rowKey: string;
+	...drawn
+}: WorkSideDrawn & {
 	openWork?: (display: AgentDisplayState) => void;
 	/** Shows the agent's own terminal, which a message that waits offers. */
 	openTerminal?: () => void;
 	children: ReactNode;
 }) {
-	const { signIn, behind } = useWorkSignInBesideSide(rowKey);
+	const signIn = useWorkSignInBesideSide(drawn);
 	return (
 		<OpenAgentWorkProvider value={openWork}>
 			<OpenAgentTerminalProvider value={openTerminal}>
 				<WorkSignInPlace.Provider value={signIn.open}>
 					<div className="flex min-h-0 min-w-0 flex-1">
 						{children}
-						<WorkSignInPanel signIn={signIn} behind={behind} />
+						<WorkSignInPanel signIn={signIn} behind={drawn.sideOpen} />
 					</div>
 				</WorkSignInPlace.Provider>
 			</OpenAgentTerminalProvider>
