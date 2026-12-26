@@ -238,5 +238,8 @@ function draw(): void {
 	root.replaceChildren(view);
 }
 draw();
+// `row=<agent>` stands that agent's row in the middle.
+const row = query.get("row");
+if (row) root.querySelector(`[data-session-id="${CSS.escape(`s-${row}`)}"]`)?.scrollIntoView({ block: "center" });
 // The servers' rows sort below the pinned and the waiting: the shot starts at them.
 if (scene === "servers") root.querySelector(".work-row__where")?.closest(".work-row")?.scrollIntoView({ block: "center" });

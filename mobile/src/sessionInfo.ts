@@ -22,7 +22,7 @@ import type { HubSessions, UnifiedRow } from "./allSessions";
 import { t } from "./i18n";
 import type { HubPlacement, HubProbeSession } from "./ipc";
 import { relativeTime } from "./relativeTime";
-import { RUN_STATE_LABEL } from "./sessionRows";
+import { RUN_STATE_LABEL, sessionRestingSince } from "./sessionRows";
 
 /** The last attach this phone saw refused, for one session. */
 interface AttachFailure {
@@ -96,7 +96,9 @@ export function sessionInfoFacts(input: SessionInfoInput): SessionInfoFact[] {
   // attention" may be starting or restoring, and an unknown state has nothing
   // else to say. "Running · running" would say one thing twice.
   const lifecycle = session.lifecycle.trim();
-  const restingSinceMs = row.state === "done" && !session.failure ? listed?.presentation?.restingSinceMs : undefined;
+  const restingSinceMs = row.source.reachable
+    ? sessionRestingSince({ ...session, presentation: listed?.presentation })
+    : undefined;
   const state = recoveryText({ restingSinceMs }, now) ?? t(RUN_STATE_LABEL[row.state]);
   const folded = row.state === "warn" || row.state === "blocked" || row.state === "unknown";
   add({

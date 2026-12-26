@@ -60,12 +60,15 @@ function recoveryField(text: string, pinned: boolean): HTMLElement {
  * line; the lifecycle word of a session that cannot be attached yet; the
  * words an unknown state is named by; and what the agent's recovery does on
  * its own. `namesState` says the words name the state, so its mark is not
- * named again. The open row (`current`) is not called unattachable.
+ * named again. The open row (`current`) is not called unattachable. While the
+ * person's message waits (`messageWaits`), the row says that its agent isn't
+ * running, so that it rests isn't said as well, as on the desktop.
  */
 export function rowStateWords(
 	view: HomeRow,
 	now: number,
 	current = false,
+	messageWaits = false,
 ): { readonly fields: HTMLElement[]; readonly namesState: boolean } {
 	const fields: HTMLElement[] = [];
 	// One whose provider exited on its own ended, whatever its last state read.
@@ -87,7 +90,8 @@ export function rowStateWords(
 	const namesState = !lifecycleWord && state === "unknown" && !view.computerSilent;
 	if (namesState)
 		fields.push(infoText(t(AGENT_STATUS_MARK.unknown.labelKey), false, "session-row__field"));
-	const recovery = view.agent && recoveryText(view.agent, now);
+	const agent = messageWaits && rests ? { ...view.agent, restingSinceMs: undefined } : view.agent;
+	const recovery = agent && recoveryText(agent, now);
 	if (recovery) fields.push(recoveryField(recovery, view.agent?.heldReason === "pinned"));
 	return { fields, namesState };
 }

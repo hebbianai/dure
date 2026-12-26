@@ -38,6 +38,8 @@ interface Agent {
 		readonly ko: string;
 		readonly unread?: number;
 		readonly asking?: number;
+		/** The person wrote it, and the agent has not read it yet. */
+		readonly mine?: true;
 	};
 }
 
@@ -315,7 +317,7 @@ function conversation(agent: Agent, ko: boolean, now: number): TeamRecentConvers
 		conversation: `cnv-${agent.id}`,
 		kind: "dm",
 		with: [{ principal: `prn-${agent.id}`, kind: "agent", agentId: agent.id, name: agent.name }],
-		newest: { seq: 9, atMs: now - agent.minutes * MINUTE, author: `prn-${agent.id}`, text: ko ? said.ko : said.en, files: 0 },
+		newest: { seq: 9, atMs: now - agent.minutes * MINUTE, author: said.mine ? "prn-me" : `prn-${agent.id}`, text: ko ? said.ko : said.en, files: 0 },
 		unread: said.unread ?? 0,
 		asking: said.asking ?? 0,
 		lastReadSeq: 9 - (said.unread ?? 0),
@@ -330,10 +332,18 @@ export const LIMITED: Readonly<Record<string, Partial<Agent>>> = {
 	"search-index": { state: "error", resetsIn: -5 },
 };
 
-/** Agents that rest (#3928): one that said something, one that said nothing,
- * and one that has just begun to. */
+/** Agents that rest (#3928): one that said something, one that said nothing
+ * and has nothing to open, one that has just begun to, and one that the
+ * person's message waits for. */
 export const RESTING: Readonly<Record<string, Partial<Agent>>> = {
 	"docs-lead": { state: "exited", ended: true, minutes: 3 * 24 * 60, restedFor: 2 * 24 * 60 },
+	"login-fix": {
+		state: "exited",
+		ended: true,
+		minutes: 1,
+		restedFor: 2 * 24 * 60,
+		said: { en: "Please add a test for the expired token too.", ko: "만료된 토큰 테스트도 추가해 주세요.", mine: true },
+	},
 	"search-index": { state: "exited", ended: true, minutes: 27 * 60, restedFor: 3 * 60 },
 	"certificate-check": { state: "exited", ended: true, minutes: 24 * 60, restedFor: 0.5 },
 };

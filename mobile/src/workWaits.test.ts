@@ -462,7 +462,8 @@ describe("what waits on the Work list", () => {
 			expect(words(id)).toContain(recoveryText({ restingSinceMs: since }, Date.now()));
 			expect(words(id)).not.toContain(t("common.exited"));
 		}
-		for (const id of ["ended", "crashed", "woken"]) expect(words(id) ?? "").not.toContain(t("home.row.resting"));	});
+		for (const id of ["ended", "crashed", "woken"]) expect(words(id) ?? "").not.toContain(t("home.row.resting"));
+	});
 
 	it("says on the agent's row when its limit is reached, only while the reset is in the future (#2170)", () => {
 		const future = Date.now() + 600_000;
