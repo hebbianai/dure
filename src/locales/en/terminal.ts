@@ -41,6 +41,7 @@ export const terminalEnglishTranslations = {
 	"terminal.recovery.resumeFailed": "That did not work — it is safe to try again.",
 	"terminal.recovery.startFailed": "The session didn't start.",
 	"terminal.recovery.sessionEndUnconfirmed": "The host doesn't confirm that this session ended.",
+	"terminal.recovery.backendOlder": "The Dure backend on the host is too old to start this agent again. Update Dure there, then try again.",
 	"terminal.recovery.resumeBusy": "Dure was busy and could not start the session yet. Nothing changed — try again in a moment.",
 	"terminal.recovery.worktreeMissingTitle": "Worktree missing",
 	"terminal.recovery.worktreeMissingBody": "The conversation is safe, but the saved worktree for {branch} was removed. Recreate it, or resume in the repository root.",

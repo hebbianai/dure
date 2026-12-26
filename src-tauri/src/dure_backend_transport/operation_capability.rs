@@ -96,7 +96,11 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
     },
     BodyCapability {
         operations: &["agent_spawn.status"],
-        applies: |body| body.get("includeStart").and_then(serde_json::Value::as_bool) == Some(true),
+        applies: |body| {
+            body.get("includeStart")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+        },
         capability: "agent_spawn.start.v1",
     },
     BodyCapability {
@@ -133,6 +137,14 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         operations: &["provider_recovery.get"],
         applies: |body| body.get("observeLogins").is_some(),
         capability: "account_recovery.login_observation.v1",
+    },
+    // A restart of an agent whose session already ended, on the conversation
+    // the app recorded or on a new one (#4047); an older backend refuses the
+    // field. Before `wakeAfterStop`: the first match wins.
+    BodyCapability {
+        operations: &["agent_runtime.hibernate"],
+        applies: |body| body.get("endedConversation").is_some(),
+        capability: "agent_runtime.hibernate.wake_after_stop.ended_conversation.v1",
     },
     // A restart that waits for an agent's scheduled tasks, as the automatic
     // "Update agents" run asks; an older backend refuses the field. Before
@@ -213,7 +225,10 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
     // Version 2 of the launch defaults carries launch features; an older
     // backend refuses it.
     BodyCapability {
-        operations: &["provider_launch_defaults.get", "provider_launch_defaults.put"],
+        operations: &[
+            "provider_launch_defaults.get",
+            "provider_launch_defaults.put",
+        ],
         applies: |body| {
             body.get("schemaVersion")
                 .and_then(serde_json::Value::as_u64)
@@ -379,16 +394,37 @@ const AGENT_TARGETS: &str = "schedule.agent_target_v1";
 const NEWER_FORMS: &[(&str, &str)] = &[
     // The activity feed's records say what a prompt waiting on a person
     // waits on (#3475); the app's parser reads that `wait`.
-    ("agent_conversation.activity.v1", "agent_conversation.activity.wait.v1"),
+    (
+        "agent_conversation.activity.v1",
+        "agent_conversation.activity.wait.v1",
+    ),
     ("agent_conversation.read.v7", "agent_conversation.read.v10"),
     ("agent_conversation.read.v7", "agent_conversation.read.v9"),
     ("agent_conversation.read.v7", "agent_conversation.read.v8"),
-    ("agent_conversation.subscribe.v7", "agent_conversation.subscribe.v10"),
-    ("agent_conversation.subscribe.v7", "agent_conversation.subscribe.v9"),
-    ("agent_conversation.subscribe.v7", "agent_conversation.subscribe.v8"),
-    ("agent_conversation.read_queue", "agent_conversation.read.v10"),
-    ("agent_conversation.read_queue", "agent_conversation.read.v9"),
-    ("agent_conversation.read_queue", "agent_conversation.read.v8"),
+    (
+        "agent_conversation.subscribe.v7",
+        "agent_conversation.subscribe.v10",
+    ),
+    (
+        "agent_conversation.subscribe.v7",
+        "agent_conversation.subscribe.v9",
+    ),
+    (
+        "agent_conversation.subscribe.v7",
+        "agent_conversation.subscribe.v8",
+    ),
+    (
+        "agent_conversation.read_queue",
+        "agent_conversation.read.v10",
+    ),
+    (
+        "agent_conversation.read_queue",
+        "agent_conversation.read.v9",
+    ),
+    (
+        "agent_conversation.read_queue",
+        "agent_conversation.read.v8",
+    ),
     // A backend that sends a schedule's prompt to an agent that exists is
     // asked for such schedules and their runs with every schedule request,
     // whatever else its body asks for (#3508): the app reads both kinds. One
@@ -467,7 +503,12 @@ mod tests {
     /// the newest it has; an older one keeps answering the form it has.
     #[test]
     fn a_conversation_read_asks_for_the_newest_form_the_backend_has() {
-        let declared = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+        let declared = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>()
+        };
         let v9 = [
             "agent_conversation.read.v7",
             "agent_conversation.read.v8",
@@ -477,20 +518,38 @@ mod tests {
             "agent_conversation.subscribe.v9",
         ];
         let newest = declared(
-            &[&v9[..], &["agent_conversation.read.v10", "agent_conversation.subscribe.v10"]]
-                .concat(),
+            &[
+                &v9[..],
+                &[
+                    "agent_conversation.read.v10",
+                    "agent_conversation.subscribe.v10",
+                ],
+            ]
+            .concat(),
         );
         for (capability, typed) in [
             ("agent_conversation.read.v7", "agent_conversation.read.v10"),
-            ("agent_conversation.subscribe.v7", "agent_conversation.subscribe.v10"),
-            ("agent_conversation.read_queue", "agent_conversation.read.v10"),
+            (
+                "agent_conversation.subscribe.v7",
+                "agent_conversation.subscribe.v10",
+            ),
+            (
+                "agent_conversation.read_queue",
+                "agent_conversation.read.v10",
+            ),
         ] {
             assert_eq!(super::declared_form(capability, &newest), typed);
         }
         for (capability, typed) in [
             ("agent_conversation.read.v7", "agent_conversation.read.v9"),
-            ("agent_conversation.subscribe.v7", "agent_conversation.subscribe.v9"),
-            ("agent_conversation.read_queue", "agent_conversation.read.v9"),
+            (
+                "agent_conversation.subscribe.v7",
+                "agent_conversation.subscribe.v9",
+            ),
+            (
+                "agent_conversation.read_queue",
+                "agent_conversation.read.v9",
+            ),
         ] {
             assert_eq!(super::declared_form(capability, &declared(&v9)), typed);
         }
@@ -500,18 +559,32 @@ mod tests {
     /// it; an older one keeps answering the form it has.
     #[test]
     fn a_conversation_read_asks_for_typed_notices_only_where_the_backend_has_them() {
-        let declared = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+        let declared = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>()
+        };
         let newer = declared(&[
             "agent_conversation.read.v7",
             "agent_conversation.read.v8",
             "agent_conversation.subscribe.v7",
             "agent_conversation.subscribe.v8",
         ]);
-        let older = declared(&["agent_conversation.read.v7", "agent_conversation.subscribe.v7"]);
+        let older = declared(&[
+            "agent_conversation.read.v7",
+            "agent_conversation.subscribe.v7",
+        ]);
         for (capability, typed) in [
             ("agent_conversation.read.v7", "agent_conversation.read.v8"),
-            ("agent_conversation.subscribe.v7", "agent_conversation.subscribe.v8"),
-            ("agent_conversation.read_queue", "agent_conversation.read.v8"),
+            (
+                "agent_conversation.subscribe.v7",
+                "agent_conversation.subscribe.v8",
+            ),
+            (
+                "agent_conversation.read_queue",
+                "agent_conversation.read.v8",
+            ),
         ] {
             assert_eq!(super::declared_form(capability, &newer), typed);
             assert_eq!(super::declared_form(capability, &older), capability);
@@ -899,7 +972,10 @@ mod tests {
                 "this build cannot send a remote terminal start or preview"
             );
             assert_eq!(
-                operation_body_capability(operation, &serde_json::json!({"worktree":{"kind":"cloud"}})),
+                operation_body_capability(
+                    operation,
+                    &serde_json::json!({"worktree":{"kind":"cloud"}})
+                ),
                 Some("agent_spawn.cloud.v1")
             );
             assert_eq!(
@@ -913,7 +989,10 @@ mod tests {
     fn a_servers_agents_need_the_backend_that_knows_their_managers_here() {
         for operation in ["agent_manager.links", "agent_manager.choose"] {
             for (body, capability) in [
-                (serde_json::json!({"profileId": "remote-a"}), super::ONLY_HERE),
+                (
+                    serde_json::json!({"profileId": "remote-a"}),
+                    super::ONLY_HERE,
+                ),
                 (serde_json::json!({}), "agent_manager.v1"),
             ] {
                 assert_eq!(
@@ -926,7 +1005,10 @@ mod tests {
 
     #[test]
     fn launch_defaults_with_features_need_the_backend_that_stores_them() {
-        for operation in ["provider_launch_defaults.get", "provider_launch_defaults.put"] {
+        for operation in [
+            "provider_launch_defaults.get",
+            "provider_launch_defaults.put",
+        ] {
             assert_eq!(
                 super::operation_body_capability(
                     operation,
@@ -1040,6 +1122,18 @@ mod tests {
             ),
             Some("agent_runtime.hibernate.wake_after_stop.stop_background.v1")
         );
+        // Also with `null`, the choice to start a new conversation.
+        for id in [serde_json::json!("conversation-1"), serde_json::Value::Null] {
+            assert_eq!(
+                operation_body_capability(
+                    "agent_runtime.hibernate",
+                    &serde_json::json!({
+                        "agentId": "a", "wakeAfterStop": true, "endedConversation": {"id": id}
+                    })
+                ),
+                Some("agent_runtime.hibernate.wake_after_stop.ended_conversation.v1")
+            );
+        }
     }
 
     #[test]
