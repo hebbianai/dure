@@ -498,13 +498,21 @@ describe("the terminal the agent runs in (#4106)", () => {
 					<WorkDirectConversation row={directRow(app)} />
 				</TeamChannelsProvider>,
 			);
+			const card = async () => {
+				const text = await screen.findByText(t("agents.nativeChat.approval.inTerminal"));
+				return within(text.closest<HTMLElement>('[data-slot="work-agent-asks"]')!);
+			};
+			const cardButton = { name: t("agents.nativeChat.answer.openTerminal") };
 			for (let time = 0; time < 2; time += 1) {
 				await ask(terminalOnly);
 				const aside = screen.getByRole("complementary", { name: t("work.side.label") });
 				expect(within(aside).getByTestId("terminal").textContent).toBe("s-d");
 				await waitFor(() => expect(document.activeElement).toBe(input()));
+				// The card still says where, and offers no way to what shows already.
+				expect((await card()).queryByRole("button", cardButton)).toBeNull();
 				fireEvent.click(within(aside).getByRole("button", { name: t("common.close") }));
 				expect(screen.queryByTestId("terminal")).toBeNull();
+				expect((await card()).getByRole("button", cardButton)).toBeTruthy();
 			}
 		});
 

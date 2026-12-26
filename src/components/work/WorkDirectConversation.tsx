@@ -318,7 +318,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 									// Keep the card once: at the top of the side panel while its Work tab shows it, else here.
 									asking={sideShowsTopCard ? undefined : agent}
 									sideOpen={Boolean(side?.open)}
-									onOpenTerminal={answerInTerminal}
+									onOpenTerminal={terminalShown ? null : answerInTerminal}
 									reviewAction={review.action}
 									fileContext={fileContext}
 								/>
@@ -759,7 +759,7 @@ function DirectTimeline({
 	name: string;
 	asking?: Agent;
 	sideOpen: boolean;
-	onOpenTerminal?: () => void;
+	onOpenTerminal?: (() => void) | null;
 	reviewAction?: ReactNode;
 	fileContext?: NativeSearchFileContext;
 }) {
