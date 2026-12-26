@@ -536,6 +536,18 @@ export async function collectRunAccountSwitch({
   // A busy source or a kept one changed nothing, so the switch can be named
   // again (#2662).
   if (report.unsent || isSourceBusyRefusal(report.error) || isSourceRetained(report.error)) {
+    // A switch that was under way held the Agent, so this one was asked
+    // without a wait. A busy answer can end that switch, as when its stop
+    // found the session at work: the Agent then runs as before, and the
+    // command starts over, to wait as for any Agent.
+    if (whenIdle && pending && !report.unsent && isSourceBusyRefusal(report.error) && !signal?.aborted) {
+      const again = await read();
+      if (again.ok && again.result.state === "stable") {
+        return collectRunAccountSwitch({ run, observation: again.result, account: requested, confirmRestart, backend,
+          requestBackend, native, shareConversations, signal,
+          whenIdle: { ...whenIdle, timeoutMs: Math.max(1, whenIdle.timeoutMs - (now() - startedAt)) } });
+      }
+    }
     const guided = withSwitchTargetGuidance(report.error, accountLabel ?? account) ??
       withSourceBusyGuidance(report.error, run.providerId, mode);
     // Its preview says what waits then, and how to take it back.
@@ -545,8 +557,12 @@ export async function collectRunAccountSwitch({
         "--account", sourceProfile?.reference_id ?? "default", "--backend", backend.profile.id]) } : guided;
     const holder = await writerNow({ run, sourceRevision, error: report.error, backend, requestBackend, native })
       .catch(() => undefined);
-    // A switch that is under way holds the Agent, and none waits beside it.
-    return { ...applied, ...(whenIdle && pending ? { asksOnce: true } : {}),
+    // A switch that is under way holds the Agent, and none waits beside it:
+    // canceling that one is the person's, and its preview says what it does.
+    const asksOnce = whenIdle && pending ? { asksOnce: true, continuation: { ...applied.continuation,
+      cancelPending: ["runs", "switch-account", run.agentId, "--account", sourceProfile?.reference_id ?? "default",
+        "--backend", backend.profile.id] } } : {};
+    return { ...applied, ...asksOnce,
       ok: false, state: "refused", execution: "refused", ...(holder ? {
       runningAgentId: holder, error: { ...error, message: `${error.message} Agent ${holder} runs this conversation ` +
         "now. Open that Agent, below, to continue the conversation there." } } : { error }) };
@@ -764,9 +780,10 @@ const NEXT_STEPS = {
       ? keptSourceSteps(report.error, switchCommandLine(reference, account, ...sharingFlag(report)),
         report.accountLabel ?? account)
       : [`Retry once the session is idle: ${switchCommandLine(reference, account, ...sharingFlag(report))}`,
-        report.asksOnce ? "--when-idle asked once: another switch is under way for this Agent, and none can wait beside it."
-          : `Or wait and switch as soon as it is idle: ${switchCommandLine(reference, account, ...sharingFlag(report),
-            "--when-idle")}`],
+        ...(report.asksOnce ? ["--when-idle asked once: another switch is under way for this Agent, and none can wait beside it.",
+          `To have this one wait, cancel that one first: ${dureCommandLine(report.continuation.cancelPending)}`]
+          : [`Or wait and switch as soon as it is idle: ${switchCommandLine(reference, account, ...sharingFlag(report),
+            "--when-idle")}`])],
   waiting: (report) => [`Status: ${dureCommandLine(report.continuation.status)}`,
     "Running the switch again is not needed.",
     ...formatLastTurnFailure(report.lastTurnFailure, { ahead: true })],
