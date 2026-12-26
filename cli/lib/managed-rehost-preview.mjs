@@ -4,6 +4,7 @@ import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { agentDisplayName, loadSessionClientProjection, matchingAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { PERMISSION_OVERRIDE_MODES } from "./permission-override.mjs";
 import { checkedChoice } from "./run-agent-selection.mjs";
 import { withAgentId } from "./run-reference.mjs";
 import { shortId } from "./short-id.mjs";
@@ -15,6 +16,7 @@ import { collectManagedRehostStatus, observeManagedRehostSource } from "./manage
 import {
   agentConversationResumeArgs,
   agentRuntimeChatBinding,
+  agentRuntimeLaunchSource,
   agentRuntimeRepairTarget,
   agentRuntimeRestartableClosedSource,
   agentRuntimeSourceUnavailableReason,
@@ -148,16 +150,53 @@ function notEnded(state, agentId) {
 export const nativeSourceUnavailable = (observation) => ({ code: "rehost_native_source_unavailable",
   message: `This observation does not provide a native source. ${agentRuntimeSourceUnavailableReason(observation)}` });
 
+/** What restarts an Agent in the permission mode `permissionOverride` names,
+ * from the `launchSelection` it had; undefined where that is its mode. The
+ * command is its own retry: once the Agent runs in the mode, it does nothing. */
+function permissionTarget({ agentId, permissionOverride, launchSelection, backendId }) {
+  const permissionMode = PERMISSION_OVERRIDE_MODES[permissionOverride];
+  if (launchSelection?.permissionMode === permissionMode) return undefined;
+  const start = ["runs", "resume", agentId, "--permission-override", permissionOverride,
+    "--confirm-restart", "--backend", backendId, "--json"];
+  return { permissionOverride, start, retry: [...start],
+    launchSelection: { ...launchSelection, permissionMode } };
+}
+
+/** The restart of the Agent `observation` shows in another permission mode,
+ * which keeps its login, model, effort and conversation. Undefined where a plain
+ * resume is that restart: the Agent has the mode already, or its unfinished
+ * change is repaired. */
+function permissionRestart({ agentId, observation, permissionOverride, backendId }) {
+  if (agentRuntimeRepairTarget(observation)) return undefined;
+  const source = agentRuntimeLaunchSource(observation);
+  if (!source) {
+    const resting = agentRuntimeWakeTarget(observation);
+    return { ok: false, error: { code: "rehost_native_source_unavailable",
+      message: "Only an Agent that runs or was stopped can restart with another permission mode. Nothing was restarted. " +
+        (resting ? `This one rests. Wake it with ${dureCommandLine(["runs", "resume", agentId, "--confirm-restart", "--backend", backendId])}, then run this command again.`
+          : agentRuntimeSourceUnavailableReason(observation)) } };
+  }
+  const target = permissionTarget({ agentId, permissionOverride, launchSelection: source.launchSelection, backendId });
+  if (!target) return undefined;
+  return { ok: true, state: "preview", backendExecution: "not_requested",
+    continuation: {
+      kind: "runtime_permission", ...target, targetInteractionProfile: source.interactionProfile,
+      expectedSourceRevision: source.selectionRevision, requestId: randomUUID(),
+      status: ["runtime", "get", agentId, "--backend", backendId, "--json"],
+    } };
+}
+
 /** The client owns the name; the backend supplies the source. This does not admit an operation.
  * With `onlyIfEnded` a native source that is not shown to have ended is refused.
  * `conversationId` is the conversation the caller continues: an ended source's
  * restart is fenced to it, also when nobody recorded one. `runtime` is the
  * runtime get report of the Agent (collectAgentRuntimeCommand's, with the
  * answering backend) that the caller just read on the same backend, which
- * this then does not read again. */
+ * this then does not read again. `permissionOverride` is the permission mode the
+ * Agent runs in afterwards. */
 export async function collectManagedRehostPreview({
   opts, registry, agentId: durableAgentId, resolveBackend, requestBackend, command, run, onlyIfEnded = false, conversationId,
-  runtime,
+  runtime, permissionOverride,
 }) {
   const name = (opts.name || opts.rest[1]).trim();
   const base = { schemaVersion: 1, name, nativeExecution: "not_requested" };
@@ -193,6 +232,9 @@ export async function collectManagedRehostPreview({
   });
   if (!report.ok) return failure(report.error, { agentId });
   const observation = report.result;
+  const changed = permissionOverride === undefined ? undefined
+    : permissionRestart({ agentId, observation, permissionOverride, backendId: backend.profile.id });
+  if (changed) return { ...base, agentId, backend: report.backend, observation, ...changed };
   // A hibernated Agent, terminal or Chat, wakes where it stopped.
   const wake = agentRuntimeWakeTarget(observation);
   if (wake) {
@@ -226,6 +268,8 @@ export async function collectManagedRehostPreview({
         kind: "runtime_repair", targetInteractionProfile: intent.sourceInteractionProfile,
         expectedSourceRevision: intent.sourceSelectionRevision, expectedOperationId: repair.operationId,
         requestId, start, retry: [...start],
+        ...(permissionOverride === undefined ? {} : permissionTarget({ agentId, permissionOverride,
+          launchSelection: intent.sourceLaunchSelection, backendId: backend.profile.id })),
         status: ["runtime", "get", agentId, "--backend", backend.profile.id, "--json"],
       },
     };
@@ -274,7 +318,9 @@ export async function collectManagedRehostPreview({
   }
   if (backend.profile.transport.kind !== "local") {
     return failure({ code: "rehost_preview_local_only",
-      message: "This Agent's native source runs on its backend's host, where Hmux starts and observes the " +
+      message: permissionOverride !== undefined
+        ? "This Agent is already set to this permission mode. Only its backend's host can show whether it runs. Nothing was restarted."
+        : "This Agent's native source runs on its backend's host, where Hmux starts and observes the " +
         `restart. Run dure runs resume ${agentId} on that host. Nothing was started.` }, { agentId, observation });
   }
   const sourceSessionId = binding.sessionId;
@@ -305,7 +351,13 @@ export async function collectManagedRehostPreview({
         (resume ? ` Continue its conversation in a new Agent with ${dureCommandLine(resume)}` : "") },
     { agentId, observation });
   }
-  if (onlyIfEnded && ["running", "unobserved"].includes(sourceHost?.state)) {
+  // It runs in the permission mode asked for, so repeating that restart does
+  // nothing.
+  if (permissionOverride !== undefined && sourceHost?.state === "running") {
+    return { ...base, ok: true, state: "unchanged", backendExecution: "not_requested",
+      agentId, backend: report.backend, observation };
+  }
+  if ((onlyIfEnded || permissionOverride !== undefined) && ["running", "unobserved"].includes(sourceHost?.state)) {
     return failure(notEnded(sourceHost.state, agentId), { agentId, observation });
   }
   const revision = observation.receipt?.selectionRevision;
@@ -388,6 +440,10 @@ export const BACKEND_RECOVERY = {
   runtime_restart: { subject: "stopped runtime", label: "Restart", transition: true,
     guidance: "This Agent is stopped. The backend restarts it with its retained conversation through the app's transition.",
     retain: "Retain this exact revision and request key." },
+  runtime_permission: { subject: "launch settings", label: "Restart", transition: true,
+    guidance: "The backend restarts this Agent with the permission mode you chose and keeps its conversation, account, " +
+      "model and effort. While it works the backend refuses and stops nothing. Background work it started ends with " +
+      "its old process." },
   runtime_repair: { subject: "unfinished runtime change", label: "Restart", transition: true,
     guidance: "A change to this Agent's runtime, such as an account switch, did not start its provider, so nothing is running and its queued input waits. The backend restarts it as it was before that change, with the same account, mode, folder and conversation, through the app's repair.",
     retain: "Retain this exact operation, revision and request key." },
@@ -399,9 +455,11 @@ export const BACKEND_RECOVERY = {
     guidance: "This is a Chat Agent. If its provider process ended, the backend relaunches it on the same conversation, through the same recover the app uses. A provider that is still running is left as it is, so repeating this never restarts it." },
 };
 
-/** What a completed Chat recover did: the backend relaunches only a provider it
- * no longer finds running. */
+/** What a recovery that can leave a running provider alone did: a permission
+ * mode it already runs in, or a Chat recover, which relaunches only a provider
+ * the backend no longer finds running. */
 export function formatRecoveryOutcome(report) {
+  if (report.state === "unchanged") return ["It already runs in this permission mode, so nothing was restarted."];
   if (report.continuation?.kind !== "runtime_recover" || report.state !== "completed") return [];
   return [report.relaunched
     ? "Its provider had ended. The backend relaunched it on the same conversation."
@@ -411,7 +469,11 @@ export function formatRecoveryOutcome(report) {
 /** What a recovery does, or undefined for a plain native rehost. */
 export function recoveryGuidance(continuation) {
   const held = continuation.retained;
-  if (BACKEND_RECOVERY[continuation.kind]) return BACKEND_RECOVERY[continuation.kind].guidance;
+  const kind = BACKEND_RECOVERY[continuation.kind];
+  if (kind) {
+    return kind === BACKEND_RECOVERY.runtime_repair && continuation.permissionOverride
+      ? `${kind.guidance} It starts in the permission mode you chose.` : kind.guidance;
+  }
   if (held) {
     return held.nativeState === "running"
       ? `Hmux is still applying a restart of this Agent (operation ${held.operationId}). Finish waits for it and publishes it once; do not start another operation.`

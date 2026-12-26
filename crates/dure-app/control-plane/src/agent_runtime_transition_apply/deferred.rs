@@ -291,29 +291,6 @@ pub(crate) async fn hibernate_locked(
             return Err("agent_runtime_transition_conflict".into());
         }
     }
-    let target_execution_profile = match (&*authority, &source.execution_profile) {
-        (
-            AgentRuntimeBindingAuthorityV1::NativeCli { .. },
-            AgentExecutionProfileV1::CredentialReference {
-                reference_id,
-                credential_generation: None,
-            },
-        ) => {
-            // Legacy adoption knows the logical account, not the generation
-            // used by the running process. Pin only its future resume target;
-            // normal admission and launch still verify the registered directory.
-            let registered = state
-                .credential_profiles
-                .registered_reference(&source.provider_id, reference_id)
-                .await
-                .map_err(|error| error.code().to_string())?;
-            Some(AgentExecutionProfileV1::CredentialReference {
-                reference_id: reference_id.clone(),
-                credential_generation: Some(registered.profile().credential_generation.clone()),
-            })
-        }
-        _ => None,
-    };
     let transition_body = AgentRuntimeTransitionApplyBodyV1 {
         schema_version: body.schema_version,
         agent_id: body.agent_id.clone(),
@@ -324,7 +301,7 @@ pub(crate) async fn hibernate_locked(
         only_if_ended: false,
         share_conversations: false,
         target_interaction_profile: source.interaction_profile,
-        target_execution_profile,
+        target_execution_profile: None,
         target_launch_selection: None,
         target_provider_id: None,
     };

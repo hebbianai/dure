@@ -176,6 +176,11 @@ async function parkedRestart(prepared, error, {
 const waitingRestart = (prepared, error, message) => ({ ...prepared, ok: false, state: "waiting",
   backendExecution: "admitted", publication: "unconfirmed", error: { ...error, message } });
 
+/** A restart the backend refused before it stopped anything, as the Agent works. */
+const busyRefusal = (prepared, error) => ({ ...prepared, ok: false, state: "refused", backendExecution: "refused",
+  publication: "unchanged", error: { ...error,
+    message: `Dure didn't restart this Agent, and nothing waits to try again. ${error.message}` } });
+
 /** One guarded restart of a running Agent, the one the app's Update agents
  * sends: the backend stops it once it rests and starts it on the installed
  * build, in the same conversation or fresh for one never given a message.
@@ -189,11 +194,7 @@ async function restartBetweenTurns({ prepared, backend, requestBackend, command,
     args: ["hibernate", prepared.agentId], expectedRevision: expectedSourceRevision,
     wakeAfterStop: true, resolveBackend: async () => backend, requestBackend,
   });
-  if (isSourceBusyRefusal(report.error)) {
-    return { ...prepared, ok: false, state: "refused", backendExecution: "refused", publication: "unchanged",
-      error: { ...report.error, message: "Dure didn't restart this Agent, and nothing waits to try again. " +
-        report.error.message } };
-  }
+  if (isSourceBusyRefusal(report.error)) return busyRefusal(prepared, report.error);
   if (restartRefusedBeforeStop(report.error)) {
     return { ...prepared, continuation: admitted, ok: false, state: "refused", backendExecution: "refused",
       publication: "unchanged", error: { ...report.error, message: `Dure didn't restart this Agent. ${report.error.message}` } };
@@ -238,25 +239,26 @@ async function restartBetweenTurns({ prepared, backend, requestBackend, command,
 /** Compose the existing owners once; publication failure never repeats native execution.
  * `onlyIfEnded`, `conversationId` and `runtime` are the preview's. */
 export async function collectManagedRehostNamed({
-  opts, registry, agentId, resolveBackend, requestBackend, command, run, settle, onlyIfEnded, conversationId, runtime,
+  opts, registry, agentId, resolveBackend, requestBackend, command, run, settle, onlyIfEnded, conversationId, runtime, permissionOverride,
 }) {
   let backend;
   const prepared = await collectManagedRehostPreview({
-    opts, registry, agentId, requestBackend, command, run, onlyIfEnded, conversationId, runtime,
+    opts, registry, agentId, requestBackend, command, run, onlyIfEnded, conversationId, runtime, permissionOverride,
     resolveBackend: async () => {
       backend = await resolveBackend();
       return backend;
     },
   });
-  if (!prepared.ok) return { ...prepared, publication: "not_requested" };
+  if (!prepared.ok || prepared.state === "unchanged") return { ...prepared, publication: "not_requested" };
   if (BACKEND_RECOVERY[prepared.continuation.kind]?.transition) {
     if (!opts.confirmRestart) return { ...prepared, publication: "not_requested" };
-    const { targetInteractionProfile, expectedSourceRevision, expectedOperationId, requestId } = prepared.continuation;
+    const { targetInteractionProfile, expectedSourceRevision, expectedOperationId, requestId, launchSelection } = prepared.continuation;
     const report = await collectAgentRuntimeCommand({
       args: ["switch", prepared.agentId, targetInteractionProfile === "native_cli" ? "terminal" : "chat"],
-      expectedRevision: expectedSourceRevision, expectedOperationId, requestId,
+      expectedRevision: expectedSourceRevision, expectedOperationId, requestId, launchSelection,
       resolveBackend: async () => backend, requestBackend,
     });
+    if (isSourceBusyRefusal(report.error)) return busyRefusal(prepared, report.error);
     if (report.error?.remoteCode === "cloud_not_resumable") {
       return { ok: false, state: "refused", agentId: prepared.agentId,
         error: { ...report.error, message: CLOUD_NOT_RESUMABLE } };
@@ -282,7 +284,8 @@ export async function collectManagedRehostNamed({
     }
     const receipt = report.ok ? report.result.receipt : undefined;
     if (!receipt || receipt.authority?.interactionProfile !== targetInteractionProfile ||
-        receipt.selectionRevision <= expectedSourceRevision) {
+        receipt.selectionRevision <= expectedSourceRevision ||
+        (launchSelection && receipt.permissionMode !== launchSelection.permissionMode)) {
       return { ...prepared, ok: false, state: "unknown", backendExecution: "unconfirmed", publication: "unconfirmed",
         error: report.ok ? { code: "rehost_restart_unconfirmed",
           message: "The backend did not confirm the restarted runtime. Inspect with the retained status command before retrying the original request." }

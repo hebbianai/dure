@@ -4,8 +4,9 @@
 //! ([`crate::refused_steer_queue_id`]): a notice whose steer its provider
 //! refused, and a message whose provider ended before reading it (#3633),
 //! with those steered into its turn. A notice of Dure's own in such a turn
-//! is one of its messages. The journal keeps the first row as well. The desktop chat reads the same rule (`showInputOnce` in
-//! `src/lib/agents/chat/showInputOnce.ts`), held with this one to
+//! is one of its messages. The journal keeps the first row as well. The
+//! desktop chat and `dure transcript` read the same rule (`showInputOnce` in
+//! `cli/lib/contracts/agent-input-shown-once.mjs`), held with this one to
 //! `testdata/input-shown-once-v1.json`.
 //!
 //! Where Dure could not tell whether the agent had begun on a cut turn's
