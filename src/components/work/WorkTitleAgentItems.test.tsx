@@ -163,7 +163,7 @@ describe("a Work title's Conversation history (#4172)", () => {
 	it("shows it beside what the two wrote to each other", async () => {
 		useAgentAttention.setState({ displayStates: { mine: "exited" } });
 		mocks.recover.mockResolvedValue("before");
-		fireEvent.click(await openHistory(agent, { direct: {} as WorkRow["direct"] }));
+		fireEvent.click(await openHistory(agent, { direct: { with: [] } as unknown as WorkRow["direct"] }));
 		await waitFor(() =>
 			expect(useWorkSideStore.getState().byRow.get("local\nmine")).toMatchObject({ open: true, tab: "work" }),
 		);
