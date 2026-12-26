@@ -604,6 +604,7 @@ export const en: Record<string, string> = {
   "chat.older": "Earlier messages are not shown on the phone.",
   "chat.ended": "This session ended",
   "chat.restingWake": "Wake it on the computer",
+  "chat.writeTo": "Write to {name}",
   "chat.ended.none": "No conversation record to show here.",
   "chat.ended.unread": "The computer could not read this conversation.",
   "chat.loading": "Loading the conversation…",

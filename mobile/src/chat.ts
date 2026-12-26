@@ -39,6 +39,7 @@ import type { AgentPromptAnswer } from "./agentPromptCommands";
 import type { PromptPicture } from "./promptPictures";
 import type { PromptAttachmentReference, WorkMessageReplyQuote } from "../../cli/lib/contracts/prompt-attachments.mjs";
 import type { RemoteSession } from "./sessions";
+import { sessionRestingSince } from "./sessionRows";
 
 export type SessionView = "chat" | "terminal";
 
@@ -128,6 +129,13 @@ export function opensChatOnly(
   session: Pick<RemoteSession, "ready"> & Partial<Pick<HubProbeSession, "agent_chat" | "last_conversation">>,
 ): boolean {
   return session.agent_chat === true || (session.last_conversation === true && !session.ready);
+}
+
+/** A resting terminal has no prompt. Only its computer's agent ID can open
+ * the person's conversation, whether or not it also serves a transcript. */
+export function restingAgentId(session: RemoteSession & Partial<HubProbeSession>, personal?: boolean): string | undefined {
+  if (!personal || session.ready || session.agent_chat || sessionRestingSince(session) === undefined) return undefined;
+  return session.presentation?.agentId?.trim() || undefined;
 }
 
 /** How often an open chat asks again while nothing else has told it to. */
