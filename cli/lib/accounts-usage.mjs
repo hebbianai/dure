@@ -1,3 +1,4 @@
+import { cellWidth, fitCells } from "./session-tui-model.mjs";
 import { backendCapabilityUnsupported, CAPABILITY_MISSING } from "./backend-request-failure.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 
@@ -13,7 +14,7 @@ function usageRow(row, provider, account) {
   if (!["claude", "codex"].includes(providerId) || (provider && providerId !== provider) ||
       (account && accountId !== account) || !(accountId === null || isDureDomainIdV1(accountId)) ||
       !(agentId === null ? agentName === null : isDureDomainIdV1(agentId) &&
-        typeof agentName === "string" && !/[\p{Cc}/\\]/u.test(agentName)) ||
+        typeof agentName === "string" && !/\p{Cc}/u.test(agentName)) ||
       ![calls, input, cached, output, firstAtMs, lastAtMs].every(count) || firstAtMs > lastAtMs ||
       !(cacheWrite === null || count(cacheWrite)) || typeof uncertain !== "boolean") return null;
   return { providerId, accountId, agentId, agentName, calls, input, cached, cacheWrite, output,
@@ -24,11 +25,11 @@ function table(rows) {
   const cells = [["AGENT", "CALLS", "INPUT", "CACHED", "OUTPUT"], ...rows.map((row) =>
     [(row.agentName ?? "Unknown agent") + (row.uncertain ? " ?" : ""),
       ...[row.calls, row.input, row.cached, row.output].map(short.format)])];
-  const widths = cells[0].map((_, i) => Math.max(...cells.map((line) => line[i].length)));
-  return cells.map((line) => line.map((cell, i) => i ? cell.padStart(widths[i]) : cell.padEnd(widths[i])).join("  "));
+  const widths = cells[0].map((_, i) => Math.max(...cells.map((line) => cellWidth(line[i]))));
+  return cells.map((line) => line.map((cell, i) => i ? cell.padStart(widths[i]) : fitCells(cell, widths[i])).join("  "));
 }
 
-function formatUsage(rows, hours, backend, complete) {
+function formatUsage(rows, hours, backend, complete, unknownAccountCalls) {
   const lines = [];
   const groups = new Map();
   for (const row of rows) {
@@ -39,10 +40,17 @@ function formatUsage(rows, hours, backend, complete) {
   for (const [title, entries] of groups) {
     lines.push(`${title} on ${backend} · last ${hours}h`, ...table(entries), "");
   }
-  if (!rows.length) lines.push(`No usage found on ${backend} in the last ${hours}h.`);
-  if (!complete) lines.push("Figures are incomplete. Some logs could not be read within the scan limits.");
+  if (!rows.length) {
+    lines.push(complete ? `No usage found on ${backend} in the last ${hours}h.`
+      : "Usage could not be read completely. Try again.");
+  } else if (!complete) {
+    lines.push("Some logs could not be read completely.");
+  }
   if (rows.some((row) => row.uncertain)) lines.push("? marks uncertain attribution.");
-  lines.push("Missing logs and activity on other computers are outside this count.");
+  if (unknownAccountCalls !== undefined) {
+    lines.push(`Left out ${unknownAccountCalls} ${unknownAccountCalls === 1 ? "call" : "calls"} with an unknown login.`);
+  }
+  lines.push("Not counted: deleted logs and work on other computers.");
   return lines.join("\n");
 }
 
@@ -54,15 +62,17 @@ export async function showUsage({ providerId, accountId, hours, json }, { backen
     body: { schemaVersion: 1, hours, ...(providerId && { providerId }), ...(accountId && { accountId }) },
   }, backend.transportOptions);
   const { complete, fromMs, toMs } = result ?? {};
+  const unknownAccountCalls = accountId ? result?.unknownAccountCalls : undefined;
   const rows = Array.isArray(result?.rows) && result.rows.map((row) => usageRow(row, providerId, accountId));
   if (result?.schemaVersion !== 1 || typeof complete !== "boolean" || !count(fromMs) || !count(toMs) ||
-      fromMs > toMs || !rows || rows.includes(null)) {
+      fromMs > toMs || (unknownAccountCalls !== undefined && !count(unknownAccountCalls)) || !rows || rows.includes(null)) {
     return refuse({ code: "backend_transport_malformed_response", message: "The backend returned invalid usage figures." });
   }
   rows.sort((a, b) => a.providerId.localeCompare(b.providerId) ||
     (a.accountId ?? "").localeCompare(b.accountId ?? "") || total(b) - total(a) || b.calls - a.calls);
   output(json ? JSON.stringify({ schemaVersion: 1, kind: "dure.accounts.usage", backend: backend.profile.id,
-    fromMs, toMs, complete, rows }) : formatUsage(rows, hours, backend.profile.id, complete));
+    fromMs, toMs, complete, rows, unknownAccountCalls })
+    : formatUsage(rows, hours, backend.profile.id, complete, unknownAccountCalls));
   return true;
 }
 

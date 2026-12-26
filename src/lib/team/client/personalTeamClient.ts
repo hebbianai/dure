@@ -64,9 +64,8 @@ export interface PersonalClientOptions {
 	visible?(): boolean;
 	/** Tells when the window is seen again; returns how it stops telling. */
 	onVisible?(seen: () => void): () => void;
-	/** A watch could not reach the host, or it would not be watched at all. It
-	 * is tried again all the same. */
-	onAway?(): void;
+	/** The caller can check the host after a missed watch. */
+	onAway?(failure: TeamRefused): void;
 	/** Where the person's posts are kept until the host answers them. Without
 	 * it a post without an answer stays with whoever wrote it. */
 	kept?: KeptPosts;
@@ -242,7 +241,11 @@ export function createPersonalTeamClient(
 		if (!page.gap && page.events.length === 0) return watcher.taking;
 		watcher.taking = watcher.taking
 			.then(() => watchers.has(watcher) && watcher.onWatched(page))
-			.catch((error: unknown) => console.error("[team] A watch's page was not taken in", error));
+			.catch((error: unknown) => {
+				// The shared cursor moved, but this reader still owes a read.
+				watcher.fresh = true;
+				console.error("[team] A watch's page was not taken in", error);
+			});
 		return watcher.taking;
 	};
 	/** Watches the host until it is stopped: one watch after another, each
@@ -274,7 +277,10 @@ export function createPersonalTeamClient(
 		const next = async () => {
 			if (stopped || running) return;
 			// Unseen, it waits to be seen; what came meanwhile is read then.
-			if (!visible()) return;
+			if (!visible()) {
+				answering = false;
+				return;
+			}
 			// It takes the place of one that waits its turn.
 			clearTimeout(timer);
 			timer = undefined;
@@ -293,13 +299,18 @@ export function createPersonalTeamClient(
 			let answered: unknown;
 			try {
 				answered = await calls.watch(cursor, WATCH_LIMIT);
-			} catch {
+			} catch (error) {
 				if (stopped) return;
 				answering = false;
-				later();
-				return options.onAway?.();
+				options.onAway?.(readTeamError(error));
+				if (visible()) later();
+				return;
 			}
 			if (stopped) return;
+			if (!visible()) {
+				answering = false;
+				return;
+			}
 			const early = (options.paceMs ?? 0) - (performance.now() - from);
 			const doc = record(answered);
 			const page = doc && doc.refused === undefined ? readHostWatched(doc.answer, mark) : UNREADABLE;
@@ -311,8 +322,11 @@ export function createPersonalTeamClient(
 				answering = false;
 				gapBefore = false;
 				later();
-				return anew ? undefined : options.onAway?.();
+				return anew ? undefined : options.onAway?.(page);
 			}
+			// Even an empty first page may start beyond what was last read.
+			// All existing readers need the gap, including an open timeline.
+			if (!answering) for (const watcher of watchers) watcher.fresh = true;
 			cursor = page.cursor;
 			answering = true;
 			// The host is there: what became of a post without an answer is
@@ -323,6 +337,11 @@ export function createPersonalTeamClient(
 			for (const told of watched.events) if ("message" in told) posts?.read({ messages: [told.message] });
 			await Promise.all([...watchers].map((watcher) => tell(watcher, watched)));
 			if (stopped) return;
+			// A read may have paused the shared watch to check the backend.
+			if (!visible()) {
+				answering = false;
+				return;
+			}
 			// A first watch, or one that was away, starts with a gap. A host
 			// that answers one again and again is asked only after a while,
 			// longer each time, as after a failure. Only a page that is no

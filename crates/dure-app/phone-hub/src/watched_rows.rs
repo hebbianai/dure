@@ -35,7 +35,7 @@
 //! desktop dates them by.
 
 use crate::agent_read::{Marks, read_of};
-use crate::attention::Reading;
+use crate::attention::{self, Reading};
 use crate::layout::{LayoutState, ScreenRows};
 use crate::row_state;
 use crate::seats::SessionKey;
@@ -50,7 +50,7 @@ use hmux_session_protocol::{
     is_program_status_format_char,
 };
 use serde::Deserialize as _;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -149,6 +149,28 @@ impl Writer {
     }
 }
 
+/// That an agent rests, by its backend's records (#3928).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rest {
+    /// Since when, in Unix milliseconds.
+    pub since_ms: u64,
+    /// Its last turn had failed, which its row goes on saying.
+    pub after_failure: bool,
+}
+
+impl Rest {
+    /// The state its row shows, in a word every phone knows: a phone that
+    /// doesn't know rests reads the agent as ended, or as failed.
+    #[must_use]
+    pub fn display_state(self) -> &'static str {
+        if self.after_failure {
+            "error"
+        } else {
+            "exited"
+        }
+    }
+}
+
 /// What the backend's account recovery does for this box's agents, by its own
 /// records and by Agent id, and which of them rest: what a row says beside its
 /// state (`row_state`). Empty where they were not read.
@@ -159,9 +181,20 @@ pub struct Recovery {
     /// When the same account continues the Agent after its usage limit
     /// resets, in Unix milliseconds, while recovery waits for that.
     pub continues_at_ms: HashMap<String, u64>,
-    /// The terminal Sessions whose Agent rests, and since when, in Unix
-    /// milliseconds (#3928). A chat agent's own listing says it.
-    pub resting_sessions: HashMap<SessionKey, u64>,
+    /// The terminal Sessions whose Agent rests (#3928). A chat agent's own
+    /// listing says it.
+    pub resting_sessions: HashMap<SessionKey, Rest>,
+    /// The Agents whose open request is still their lead's to answer (#4149).
+    pub wait_for_leads: HashSet<String>,
+}
+
+impl Recovery {
+    /// What the row of `agent_id` says of a lead it waits for, beside a
+    /// `reading` that still shows a request a lead can answer.
+    fn waits_for_lead(&self, agent_id: &str, reading: &Reading) -> Option<bool> {
+        (attention::lead_can_resolve(reading) && self.wait_for_leads.contains(agent_id))
+            .then_some(true)
+    }
 }
 
 /// The readings, by the agent's phone key. The pass's readers write it and
@@ -404,6 +437,23 @@ impl WatchedRows {
             .map_or(first_read, |since| since.min(first_read))
     }
 
+    /// The agents whose last reading shows a request a lead can answer: each
+    /// one's phone key, its id and that reading.
+    #[must_use]
+    pub fn asking(&self) -> Vec<(String, String, Reading)> {
+        let held = self.held();
+        let terminals = held
+            .by_key
+            .iter()
+            .map(|(key, row)| (key, &row.agent_id, &row.reading));
+        let chats = held.chats.iter().map(|(id, row)| (id, id, &row.reading));
+        terminals
+            .chain(chats)
+            .filter(|(_, _, reading)| attention::lead_can_resolve(reading))
+            .map(|(key, id, reading)| (key.clone(), id.clone(), reading.clone()))
+            .collect()
+    }
+
     /// Whether the last reading of the agent `agent_id` shows that it takes
     /// no message ([`row_state::takes_no_message`]). One that was not read
     /// proves nothing.
@@ -568,13 +618,17 @@ impl WatchedRows {
             let presentation = row
                 .presentation
                 .get_or_insert_with(SessionPresentation::default);
-            presentation.display_state = Some(shows.display_state.as_str().to_owned());
+            // One that rests after a failure still says so (`Rest`).
+            if presentation.resting_since_ms.is_none() {
+                presentation.display_state = Some(shows.display_state.as_str().to_owned());
+            }
             presentation.signed_out = None;
             presentation.switching_account = None;
             presentation.terminal_dialog = None;
             presentation.held_prompts = None;
             presentation.activity_at = chat.activity_at_ms;
             presentation.continues_at_ms = recovery.continues_at_ms.get(&row.agent_id).copied();
+            presentation.waits_for_lead = recovery.waits_for_lead(&row.agent_id, &chat.reading);
             presentation.read = marks.map(|marks| read_of(&chat.reading, &row.agent_id, marks));
         }
     }
@@ -699,6 +753,8 @@ impl WatchedRows {
                     watched.activity_at_ms
                 };
             presentation.continues_at_ms = recovery.continues_at_ms.get(&watched.agent_id).copied();
+            presentation.waits_for_lead =
+                recovery.waits_for_lead(&watched.agent_id, &watched.reading);
             // Only of the agent the row names, which the phone marks by.
             let same_agent = presentation
                 .agent_id
@@ -712,14 +768,16 @@ impl WatchedRows {
 }
 
 /// Says on a row since when its Agent rests, or that it doesn't.
-fn rests(presentation: &mut Option<SessionPresentation>, since_ms: Option<u64>) {
-    if let Some(presentation) = presentation {
-        presentation.resting_since_ms = since_ms;
-    } else if since_ms.is_some() {
-        presentation
-            .get_or_insert_with(SessionPresentation::default)
-            .resting_since_ms = since_ms;
-    }
+fn rests(presentation: &mut Option<SessionPresentation>, rest: Option<Rest>) {
+    let Some(rest) = rest else {
+        if let Some(presentation) = presentation {
+            presentation.resting_since_ms = None;
+        }
+        return;
+    };
+    let shown = presentation.get_or_insert_with(SessionPresentation::default);
+    shown.resting_since_ms = Some(rest.since_ms);
+    shown.display_state = Some(rest.display_state().to_owned());
 }
 
 /// The request `reading` holds that a person can answer now, under its

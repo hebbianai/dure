@@ -14,7 +14,13 @@ import {
 	agentTargetBackendProfileId,
 } from "@/lib/agents/agentBackendProfile";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
-import { cancelPendingLaunchSelectionChange } from "@/lib/agents/agentRuntimeLaunchSelectionChange";
+import {
+	applyWaitingChangeNow,
+	removeFromWaitingChange,
+	type WaitingChangeTarget,
+} from "@/lib/agents/agentRuntimeAtRestActions";
+import { pendingLaunchSelectionChange } from "@/lib/agents/agentRuntimeLaunchSelectionChange";
+import { agentRuntimeLaunchFailure } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { agentProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
 import { t } from "@/lib/i18n";
@@ -28,7 +34,6 @@ import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
 import {
 	type AboutComputerChoice,
 	type AboutLaunchFacts,
-	aboutKeptChange,
 	type InspectedAgentLaunchSelection,
 	inspectAgentLaunchSelection,
 	resolveAboutActionTarget,
@@ -137,7 +142,8 @@ export type AboutLaunchSelectResult =
 /** Model and Effort rows for About, driven by the launch selection change the
  * pane's pills share and the owning backend's provider catalog — works whether
  * or not the agent has an open pane in Spaces. A working agent's change is
- * kept until it rests: `kept` is that change, and `onCancelKept` drops it. */
+ * kept until it rests: `kept` is that change, `onCancelKept` drops it and
+ * `onApplyKept` applies it at once, as the pane's two acts for it do. */
 export function useWorkSideAboutLaunch(
 	agent: Agent,
 	selectedBackendProfileId?: string,
@@ -145,8 +151,11 @@ export function useWorkSideAboutLaunch(
 	readonly facts: AboutLaunchFacts;
 	readonly computerChoices?: readonly AboutComputerChoice[];
 	readonly duplicateTarget: boolean;
-	readonly kept?: ReturnType<typeof aboutKeptChange>;
+	readonly kept?: ReturnType<typeof pendingLaunchSelectionChange>;
+	readonly onApplyKept: () => void;
 	readonly onCancelKept: () => void;
+	/** An act on the kept change runs, or the change is being applied. */
+	readonly keptBusy: boolean;
 	readonly error?: string;
 	readonly errorTitle?: string;
 	readonly onOpenCatalog: () => void;
@@ -266,18 +275,18 @@ export function useWorkSideAboutLaunch(
 
 	const selection = storedSelection ?? inspected?.launchSelection;
 	// The store's entry, whatever copy of the agent this surface was given.
-	const pendingChange = useMemo(
+	const storedAgent = useMemo(
 		() =>
 			agents.find(
 				(each) =>
 					each.id === resolvedAgent.id &&
 					each.sessionId === resolvedAgent.sessionId,
-			)?.pendingCredentialSwitch,
+			),
 		[agents, resolvedAgent.id, resolvedAgent.sessionId],
 	);
 	const kept = useMemo(
-		() => aboutKeptChange({ pendingCredentialSwitch: pendingChange }),
-		[pendingChange],
+		() => pendingLaunchSelectionChange(storedAgent, selection),
+		[storedAgent, selection],
 	);
 	const facts = useMemo(
 		() =>
@@ -374,9 +383,38 @@ export function useWorkSideAboutLaunch(
 		void checkForAppUpdatesInSettings();
 	}, []);
 
-	const onCancelKept = useCallback(() => {
-		if (kept) cancelPendingLaunchSelectionChange(agent.id, kept.requestId);
-	}, [agent.id, kept]);
+	const actOnKept = useCallback(
+		(act: (target: WaitingChangeTarget) => Promise<unknown>) => {
+			// One act at a time, and none while the change is being applied:
+			// a second click asks for nothing.
+			if (!kept || switching) return;
+			setSwitching(true);
+			setFailure({});
+			void Promise.resolve()
+				.then(() =>
+					act({
+						agentId: agent.id,
+						...(resolvedProfileId !== undefined && {
+							backendProfileId: resolvedProfileId,
+						}),
+					}),
+				)
+				.catch((error) => {
+					const failure = agentRuntimeLaunchFailure(error);
+					setFailure({ error: failure.message, errorTitle: failure.detail });
+				})
+				.finally(() => setSwitching(false));
+		},
+		[agent.id, kept, resolvedProfileId, switching],
+	);
+	const onCancelKept = useCallback(
+		() => actOnKept((target) => removeFromWaitingChange(target, "settings")),
+		[actOnKept],
+	);
+	const onApplyKept = useCallback(
+		() => actOnKept((target) => applyWaitingChangeNow(target)),
+		[actOnKept],
+	);
 
 	return {
 		facts,
@@ -387,7 +425,9 @@ export function useWorkSideAboutLaunch(
 		duplicateTarget:
 			profileId !== undefined && launchTarget.kind === "duplicate_target",
 		...(kept ? { kept } : {}),
+		onApplyKept,
 		onCancelKept,
+		keptBusy: switching,
 		error: failure.error,
 		errorTitle: failure.errorTitle,
 		onOpenCatalog,

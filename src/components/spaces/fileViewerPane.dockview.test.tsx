@@ -8,7 +8,9 @@ import {
 } from "@testing-library/react";
 import { createDockview, type DockviewApi } from "dockview-react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HiddenFilePaneRows } from "@/components/spaces/HiddenFilePaneRows";
+import { SpacesPane } from "@/components/spaces/SpacesPane";
+import { useStore } from "@/store";
+
 import { withDesktopDockview } from "@/lib/workspace/dock";
 import {
 	dockviewRegistry,
@@ -26,6 +28,12 @@ import {
 	openFileViewerOn,
 	restoreHiddenFilePaneOn,
 } from "@/lib/files/fileViewerPane";
+
+function renderSpaces(desktopId: string) {
+	const spaces = [{id: desktopId, name: "Files"}];
+	useStore.setState({ spaces, desktops: spaces, activeDesktopId: desktopId, activeSpaceId: desktopId });
+	render(<SpacesPane />);
+}
 
 vi.mock("@/lib/workspace/dock", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/workspace/dock")>()),
@@ -265,7 +273,7 @@ describe("exact hidden file row restoration", () => {
 		vi.mocked(withDesktopDockview).mockImplementation((_id, action) => {
 			deliver = action;
 		});
-		render(<HiddenFilePaneRows desktopId={desktopId} />);
+		renderSpaces(desktopId);
 		fireEvent.click(screen.getByRole("button", { name: /notes.md/ }));
 		act(() => rememberHidden("another-space", "unrelated"));
 		expect(useHiddenFilePanes.getState().hidden["pane-hidden"]).toBe(record);
@@ -283,8 +291,8 @@ describe("exact hidden file row restoration", () => {
 			params: local,
 		});
 		rememberHidden(desktopId, "pane-hidden");
-		render(<HiddenFilePaneRows desktopId={desktopId} />);
-		fireEvent.click(screen.getByRole("button", { name: /notes.md/ }));
+		renderSpaces(desktopId);
+		fireEvent.click(document.querySelector('[data-space-key="pane-hidden"] button')!);
 		expect(api.panels).toHaveLength(2);
 		expect(api.getPanel(visible.id)).toBe(visible);
 		expect(api.activePanel?.id).toBe("pane-hidden");
@@ -296,11 +304,26 @@ describe("exact hidden file row restoration", () => {
 		const { api, desktopId } = fixture();
 		const id = `file:${fileDraftKey(mockup)}`;
 		rememberHidden(desktopId, id, mockup);
-		render(<HiddenFilePaneRows desktopId={desktopId} />);
+		renderSpaces(desktopId);
 		fireEvent.click(screen.getByRole("button", { name: /default.html/ }));
 		expect(api.activePanel?.id).toBe(id);
 		expect(api.activePanel?.api.component).toBe("fileviewer");
 		expect(api.activePanel?.params).toEqual(mockup);
+	});
+
+	it("ignores a stale file hint after the same pane opens a different document", () => {
+		const { api, desktopId } = fixture();
+		const current = api.addPanel({
+			id: "reused",
+			component: "fileviewer",
+			title: "changed.md",
+			params: { ...local, path: "/repo/changed.md" },
+		});
+		rememberHidden(desktopId, current.id);
+		renderSpaces(desktopId);
+		expect(document.querySelector('[data-space-key="reused"] button')?.textContent).toContain("changed.md");
+		expect(useHiddenFilePanes.getState().hidden[current.id]).toBeUndefined();
+		expect(api.getPanel(current.id)).toBe(current);
 	});
 
 	it("retires only an obsolete hidden record when its pane already has other content", () => {
@@ -312,8 +335,8 @@ describe("exact hidden file row restoration", () => {
 		});
 		rememberHidden(desktopId, current.id);
 		const before = api.toJSON();
-		render(<HiddenFilePaneRows desktopId={desktopId} />);
-		fireEvent.click(screen.getByRole("button", { name: /notes.md/ }));
+		renderSpaces(desktopId);
+		expect(screen.queryByText("notes.md")).toBeNull();
 		expect(api.toJSON()).toEqual(before);
 		expect(api.getPanel(current.id)).toBe(current);
 		expect(useHiddenFilePanes.getState().hidden[current.id]).toBeUndefined();
@@ -328,7 +351,7 @@ describe("exact hidden file row restoration", () => {
 			vi.mocked(withDesktopDockview).mockImplementation((_id, action) => {
 				deliver = action;
 			});
-			render(<HiddenFilePaneRows desktopId={desktopId} />);
+			renderSpaces(desktopId);
 			fireEvent.click(screen.getByRole("button", { name: /notes.md/ }));
 			act(() => {
 				if (change === "removed")

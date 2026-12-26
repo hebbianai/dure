@@ -96,6 +96,20 @@ describe("dure profiles messages", () => {
     await linked.result;
     expect(linked.output.join("")).toContain("Linked: last read 2026-12-14T01:00:00.000Z; since the link began, " +
       `1 message delivered, 2 messages not (no agent it names here that this consent opens up), 0 waiting. ${DELIVERED_AS}`);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const held = run(["build-box"], { consents: [{ consent, holds: true,
+      link: { phase: "reading", lastReadAtMs: Date.UTC(2026, 11, 14, 1), delivered: 0, notDelivered: 0, held: 21,
+        failuresInARow: 0, waiting: [
+          { agentId: "agent-0123456789abcdef0123456789abcdef", name: "lead", count: 17, oldestSentAtMs: now - 12 * 60_000 },
+          { agentId: "claude-7", on: "gpu-box", count: 2, oldestSentAtMs: now - 90_000 },
+          { name: "starting-1", count: 1, oldestSentAtMs: now },
+          { name: `agent-970661a0${"1".repeat(24)}`, count: 1, oldestSentAtMs: now },
+        ] } }] });
+    await held.result;
+    clock.mockRestore();
+    expect(held.output.join("")).toContain("21 waiting. Waiting for lead (17, the oldest sent 12m ago), " +
+      `claude-7 on gpu-box (2, the oldest sent 1m ago), starting-1 (1, the oldest sent 0s ago), 970661a0 (1, the oldest sent 0s ago). ${DELIVERED_AS}`);
     const parked = run(["build-box"], { consents: [{ consent, holds: true,
       link: { phase: "parked", lastFailure: "stale", failuresInARow: 1, delivered: 0, notDelivered: 0, held: 0 } }] });
     await parked.result;
@@ -334,7 +348,7 @@ describe("dure profiles messages", () => {
         "agent it names, as untrusted text from that backend's agent: it answers and approves nothing.",
       "A Chat agent gets one only in a turn of its own, once no question or approval waits for an answer.",
       "That backend may deliver 20 messages at once, then one every 5 seconds and 500 a day; each of your agents gets " +
-        "at most 6 a minute and 30 an hour from it.",
+        "at most 6 a minute and 120 an hour from it. What comes faster waits its turn, and is not lost.",
       "at the system's prompt (Touch ID or your password), naming the server's host, port and user, which of " +
         "your agents it opens up, and a code this command shows you once the prompt is showing. Confirm only a " +
         "prompt with that code.",

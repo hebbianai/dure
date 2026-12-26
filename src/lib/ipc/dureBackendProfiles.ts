@@ -33,6 +33,10 @@ export interface DureBackendProfileSummary extends DureBackendProfileChoice {
 	 * Host the profile was pinned for, as the CLI recorded it
 	 * (`backend-hosts.json`): absent for one pinned before that, or by hand. */
 	target: BackendPresentationTarget;
+	/** The file with the profile's link was there and could not be read: which
+	 * Host it was pinned for is not known, nor that it was pinned for none
+	 * (#4302). Whatever deletes by the link must not go on. */
+	hostLinkUnread?: true;
 	/** The update another computer made to its backend that this computer's
 	 * CLI followed by itself (`dure backend repin --if-updated`, #1995): the
 	 * release it runs since, and when it was pinned. Absent once a person
@@ -123,6 +127,7 @@ export async function listDureBackendProfiles(): Promise<
 			default: entry.default,
 			kind: target.source,
 			target,
+			...(entry.hostLinkUnread === true && { hostLinkUnread: true as const }),
 			...followedUpdate(entry.lastAutomaticRepin),
 			missingCapabilities,
 			protocolSupported: entry.protocolSupported,
@@ -146,7 +151,8 @@ export function backendProfileDeclares(
 }
 
 /** A computer whose backend was never set up has no catalog: it has no
- * profiles. A catalog that is there and can't be read stays an error. */
+ * profiles. A catalog that is there and can't be read stays an error, with a
+ * code of its own (`backend_transport_profile_unreadable`). */
 export async function listDureBackendProfilesIfAny(
 	list: typeof listDureBackendProfiles = listDureBackendProfiles,
 ): Promise<DureBackendProfileSummary[]> {
@@ -160,7 +166,10 @@ export async function listDureBackendProfilesIfAny(
 }
 
 /** What tells which registered SSH Host a profile is the backend of. */
-type ProfileHostEvidence = Pick<DureBackendProfileSummary, "id" | "target">;
+export type ProfileHostEvidence = Pick<
+	DureBackendProfileSummary,
+	"id" | "target" | "hostLinkUnread"
+>;
 
 /** The registered SSH Host `profile` was pinned for, as the CLI recorded it;
  * undefined for one it recorded none for. */
@@ -182,6 +191,22 @@ export type HostBackend =
 	| { readonly kind: "shared"; readonly twinHostId: string }
 	| { readonly kind: "ambiguous"; readonly profileIds: readonly string[] };
 
+/** The profiles that are SSH Host `hostId`'s, by `profiles`, the whole
+ * catalog: the one pinned for it, also while it still dials the address the
+ * Host had then, and each whose backend is the Host's (`sshHostOfProfile`).
+ * `hostBackend` picks the Host's backend from these. */
+export function profilesOfHost(
+	hostId: string,
+	profiles: readonly ProfileHostEvidence[],
+	hosts: readonly SshHostConfig[],
+): readonly ProfileHostEvidence[] {
+	return profiles.filter(
+		(profile) =>
+			linkedHostId(profile) === hostId ||
+			sshHostOfProfile(profile, profiles, hosts)?.id === hostId,
+	);
+}
+
 /** What runs on SSH Host `hostId`, by `profiles`, the whole catalog. The
  * one answer New agent, Settings → Backends and removing a Host act on. */
 export function hostBackend(
@@ -189,22 +214,20 @@ export function hostBackend(
 	profiles: readonly ProfileHostEvidence[],
 	hosts: readonly SshHostConfig[],
 ): HostBackend {
-	const pinned = profiles.find((profile) => linkedHostId(profile) === hostId);
+	const own = profilesOfHost(hostId, profiles, hosts);
+	const pinned = own.find((profile) => linkedHostId(profile) === hostId);
 	if (pinned)
 		return {
 			kind: pinnedForHost(pinned, hosts) ? "one" : "moved",
 			profileId: pinned.id,
 		};
-	const reaching = profiles.filter(
-		(profile) => sshHostOfProfile(profile, profiles, hosts)?.id === hostId,
-	);
-	if (reaching.length === 0) {
+	if (own.length === 0) {
 		const twin = twinOnBackend(hostId, profiles, hosts);
 		return twin ? { kind: "shared", twinHostId: twin.id } : { kind: "none" };
 	}
-	return reaching.length === 1
-		? { kind: "one", profileId: reaching[0].id }
-		: { kind: "ambiguous", profileIds: reaching.map((profile) => profile.id) };
+	return own.length === 1
+		? { kind: "one", profileId: own[0].id }
+		: { kind: "ambiguous", profileIds: own.map((profile) => profile.id) };
 }
 
 /** Another registered Host at SSH Host `hostId`'s address, when a backend
@@ -257,6 +280,20 @@ export function sshHostOfProfile(
 		!profiles.some((other) => pinnedForHost(other, [host]) !== undefined)
 		? host
 		: undefined;
+}
+
+/** The registered SSH Host of each of `profiles` that has one
+ * (`sshHostOfProfile`), by the profile's ID. */
+export function sshHostIdsByProfile(
+	profiles: readonly ProfileHostEvidence[],
+	hosts: readonly SshHostConfig[],
+): ReadonlyMap<string, string> {
+	return new Map(
+		profiles.flatMap((profile) => {
+			const host = sshHostOfProfile(profile, profiles, hosts);
+			return host ? [[profile.id, host.id] as const] : [];
+		}),
+	);
 }
 
 /** The Host a list names `profile`'s backend after: the one whose only backend

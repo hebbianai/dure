@@ -32,6 +32,7 @@ pub mod left_undone;
 pub mod login_usage;
 pub mod regenerated_copy;
 pub mod resume_settings;
+pub mod sign_in;
 mod trust_file;
 mod trust_grants;
 mod trust_ledger;

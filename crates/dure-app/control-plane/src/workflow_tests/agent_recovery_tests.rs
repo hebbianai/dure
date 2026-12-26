@@ -794,7 +794,11 @@ async fn queued_work_still_starts_an_ended_chat_on_the_recovered_account() {
     };
     state
         .agent_conversations
-        .queue_input(&message, None, Some(dure_app::AgentInputOriginV1::Person))
+        .queue_input(
+            &message,
+            dure_app::AgentQueuedInputRouteV1::Backend(None),
+            Some(dure_app::AgentInputOriginV1::Person),
+        )
         .await
         .unwrap();
     for _ in 0..3 {
@@ -1246,7 +1250,11 @@ async fn a_message_the_person_sent_before_the_switch_runs_instead_of_its_notice(
     };
     state
         .agent_conversations
-        .queue_input(&message, None, Some(dure_app::AgentInputOriginV1::Person))
+        .queue_input(
+            &message,
+            dure_app::AgentQueuedInputRouteV1::Backend(None),
+            Some(dure_app::AgentInputOriginV1::Person),
+        )
         .await
         .unwrap();
     let receipt = switch_to_first_account(&state, &agent_id, "a-person-switches").await;
@@ -3167,6 +3175,12 @@ async fn a_limited_turn_waits_for_its_reported_reset_without_sending() {
         waits["result"],
         json!({ "schemaVersion": 1, "waits": [wait], "limitNotices": false, "signedOutSwitches": [], "held": [], "pinned": [], "kept": [], "limitsReached": [] })
     );
+    // It stays awake for that (#3928), and rests once nothing continues it.
+    use crate::agent_runtime_transition_apply::deferred::idle::refuse_what_recovery_continues;
+    assert_eq!(
+        refuse_what_recovery_continues(&state, &agent_id).await,
+        Err("runtime_idle_recovery_continues".to_owned())
+    );
     // A stopped wait leaves the list, and its Agent's read omits it.
     state
         .store
@@ -3192,6 +3206,10 @@ async fn a_limited_turn_waits_for_its_reported_reset_without_sending() {
     )
     .await;
     assert!(read["result"].get("wait").is_none(), "{read}");
+    assert_eq!(
+        refuse_what_recovery_continues(&state, &agent_id).await,
+        Ok(())
+    );
     // A process that lost authority does not know what the native scanner
     // moves. It refuses for a retry instead of listing nothing, so a client
     // keeps the lists it last read rather than calling a person.
@@ -4623,6 +4641,7 @@ async fn agent_usage_follows_a_committed_login_change_and_keeps_unknown_calls_se
     let filtered =
         usage(json!({"schemaVersion":1,"hours":1,"providerId":"codex","accountId":"work"})).await;
     assert_eq!(filtered["result"]["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(filtered["result"]["unknownAccountCalls"], 1);
     let absent = usage(json!({"schemaVersion":1,"hours":1,"accountId":"missing"})).await;
     assert_eq!(absent["error"]["code"], "provider_account_not_found");
     let list = request_over_test_connection(
@@ -4636,4 +4655,70 @@ async fn agent_usage_follows_a_committed_login_change_and_keeps_unknown_calls_se
         list["result"]["agentNames"]["work"],
         json!(["Account recovery"])
     );
+}
+
+#[tokio::test]
+async fn agent_usage_waits_for_a_concurrent_scan_and_prefers_the_bound_claude_copy() {
+    let (_root, state, _, agent) = recovery_pool_fixture_on(
+        "claude",
+        None,
+        &["work"],
+        &[],
+        |state, home| {
+            state.account_usage =
+                crate::account_usage::AccountUsage::new(home, Some(home.to_owned()));
+            false
+        },
+        None,
+    )
+    .await;
+    let logs = state
+        .descriptor
+        .database_path
+        .parent()
+        .unwrap()
+        .join(".claude/projects");
+    fs::create_dir_all(&logs).unwrap();
+    let at = now_ms().unwrap() - 3000;
+    let stamp = chrono::DateTime::from_timestamp_millis(at)
+        .unwrap()
+        .to_rfc3339();
+    let write = |session: &str, name: &str, modified: i64| {
+        let record = json!({"type":"assistant","timestamp":stamp,"sessionId":session,
+            "message":{"id":"copied","usage":{"input_tokens":21,"output_tokens":8}}});
+        let file = fs::File::create(logs.join(name)).unwrap();
+        use std::io::Write;
+        writeln!(&file, "{record}").unwrap();
+        file.set_modified(
+            std::time::UNIX_EPOCH + std::time::Duration::from_millis(modified as u64),
+        )
+        .unwrap();
+    };
+    write("conversation-retained", "b.jsonl", at + 100);
+    write("copy", "a.jsonl", at + 200);
+    let read = || {
+        request_over_test_connection(
+            Arc::clone(&state),
+            "account_usage.by_agent",
+            "account_usage.by_agent.v1",
+            json!({"schemaVersion":1,"hours":1,"providerId":"claude"}),
+        )
+    };
+    let check = |reply: &serde_json::Value| {
+        let rows = reply["result"]["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["agentId"], agent.as_str());
+        assert_eq!(rows[0]["calls"], 1);
+        assert_eq!(rows[0]["uncertain"], false);
+        assert_eq!(reply["result"]["complete"], true);
+    };
+    // The shared fixture admits just one backend request. Admit both so
+    // they compete for the scan cache as they can on a running backend.
+    state.request_slots.add_permits(1);
+    let (a, b) = tokio::join!(read(), read());
+    check(&a);
+    check(&b);
+    // The bound session must also win when its file's mtime is newer.
+    write("conversation-retained", "b.jsonl", at + 300);
+    check(&read().await);
 }

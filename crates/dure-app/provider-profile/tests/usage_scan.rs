@@ -178,7 +178,7 @@ fn a_too_long_line_costs_only_that_line_and_a_partial_scan_says_so() {
     fs::create_dir_all(&dir).unwrap();
     fs::write(
         dir.join("session.jsonl"),
-        "x".repeat(5 * 1024 * 1024) + "\n" + &claude("good", 7),
+        "{\"usage\":".to_owned() + &"x".repeat(5 * 1024 * 1024) + "}\n" + &claude("good", 7),
     )
     .unwrap();
     let result = scan(&mut CallCache::default(), temp.path());
@@ -283,4 +283,276 @@ fn the_tail_of_an_oversized_partial_line_cannot_become_a_new_record() {
         .write_all(claude("tail", 1).as_bytes())
         .unwrap();
     assert!(scan(&mut cache, temp.path()).calls.is_empty());
+}
+
+// These envelopes mirror RolloutLineRef. SessionMeta identifies both the
+// root session and the local thread whose totals this writer publishes.
+fn thread_meta(thread: &str, root: &str, parent: Option<&str>) -> String {
+    let mut payload = json!({"id":thread, "session_id":root, "timestamp":"2026-01-01T00:00:00.000Z",
+        "originator":"codex_cli_rs","cli_version":"0.0.0","cwd":"/fixture","source":"cli"});
+    if let Some(parent) = parent {
+        payload["forked_from_id"] = json!(parent);
+    }
+    format!(
+        "{}\n",
+        json!({"timestamp":"2026-01-01T00:00:00.000Z","type":"session_meta","payload":payload})
+    )
+}
+
+fn token(second: u32, total: u64, last: u64) -> String {
+    let usage = |input: u64| {
+        json!({"input_tokens":input,"cached_input_tokens":input/2,"output_tokens":input/10,
+        "reasoning_output_tokens":0,"total_tokens":input+input/10})
+    };
+    format!(
+        "{}\n",
+        json!({"timestamp":format!("2026-01-01T00:00:{second:02}.123Z"),
+        "type":"event_msg","payload":{"type":"token_count","info":{
+            "total_token_usage":usage(total),"last_token_usage":usage(last),"model_context_window":200000},
+            "rate_limits":null}})
+    )
+}
+
+#[test]
+fn interleaved_subagents_have_independent_totals_but_the_same_agent_conversation() {
+    for parent in [None, Some("root")] {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join(".codex/sessions");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("a.jsonl"),
+            thread_meta("root", "root", None)
+                + &token(1, 1_000_000, 1_000_000)
+                + &token(3, 1_010_000, 10_000),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("b.jsonl"),
+            thread_meta("child", "root", parent)
+                + &token(2, 50_000, 50_000)
+                + &token(4, 70_000, 20_000),
+        )
+        .unwrap();
+        let mut calls = scan(&mut CallCache::default(), temp.path()).calls;
+        calls.sort_by_key(|c| c.at);
+        assert_eq!(
+            calls.iter().map(|c| c.input + c.cached).collect::<Vec<_>>(),
+            [1_000_000, 50_000, 10_000, 20_000]
+        );
+        assert!(
+            calls
+                .iter()
+                .all(|c| c.conversation == "root" && !c.uncertain)
+        );
+    }
+}
+
+#[test]
+fn copied_fork_rewrites_timestamps_and_only_its_matching_prefix_is_inherited() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join(".codex/sessions");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("a.jsonl"),
+        thread_meta("a", "a", None)
+            + &token(1, 100, 100)
+            + &token(2, 240, 140)
+            + &token(3, 400, 160),
+    )
+    .unwrap();
+    // Copied history is emitted by the new writer. A later independent
+    // total can coincide with the parent's next total after divergence.
+    fs::write(
+        dir.join("b.jsonl"),
+        thread_meta("b", "b", Some("a"))
+            + &token(5, 100, 100)
+            + &token(5, 240, 140)
+            + &token(6, 300, 60)
+            + &token(7, 400, 100),
+    )
+    .unwrap();
+    let mut cache = CallCache::default();
+    let answer = scan(&mut cache, temp.path());
+    assert_eq!(
+        answer
+            .calls
+            .iter()
+            .filter(|c| c.conversation == "b")
+            .map(|c| c.input + c.cached)
+            .collect::<Vec<_>>(),
+        [60, 100]
+    );
+    fs::remove_file(dir.join("a.jsonl")).unwrap();
+    let missing = scan(&mut cache, temp.path());
+    assert!(!missing.calls.is_empty());
+    assert!(missing.calls.iter().all(|c| c.uncertain));
+}
+
+#[test]
+fn a_referenced_fork_does_not_replay_the_parent_even_when_counts_match() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join(".codex/sessions");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("a.jsonl"),
+        thread_meta("a", "a", None) + &token(1, 100, 100),
+    )
+    .unwrap();
+    let mut meta: serde_json::Value =
+        serde_json::from_str(&thread_meta("b", "b", Some("a"))).unwrap();
+    meta["payload"]["history_base"] =
+        json!({"thread_id":"a","end_ordinal_exclusive":3,"end_byte_offset":900});
+    fs::write(
+        dir.join("b.jsonl"),
+        format!("{meta}\n{}", token(2, 100, 20)),
+    )
+    .unwrap();
+    let answer = scan(&mut CallCache::default(), temp.path());
+    let child = answer.calls.iter().find(|c| c.conversation == "b").unwrap();
+    assert_eq!(child.input + child.cached, 20);
+}
+
+#[test]
+fn empty_claude_usage_is_not_a_call_and_copied_messages_prefer_the_original_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join(".claude/projects");
+    fs::create_dir_all(&dir).unwrap();
+    let original = dir.join("original.jsonl");
+    let line = claude("message", 4);
+    fs::write(&original, &line).unwrap();
+    fs::File::open(original)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(FROM as u64 + 2000))
+        .unwrap();
+    fs::write(dir.join("a.jsonl"),line.replace("original","fork")+
+        "{\"timestamp\":\"2026-01-01T00:00:01Z\",\"message\":{\"id\":\"empty\",\"usage\":{\"input_tokens\":0}}}\n").unwrap();
+    let answer = scan(&mut CallCache::default(), temp.path());
+    assert_eq!(answer.calls.len(), 1);
+    assert_eq!(answer.calls[0].conversation, "original");
+}
+
+#[test]
+fn irrelevant_long_lines_do_not_hide_completeness_but_oversized_usage_does() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join(".claude/projects");
+    fs::create_dir_all(&dir).unwrap();
+    let line = "x".repeat(5 * 1024 * 1024);
+    let file = dir.join("a.jsonl");
+    fs::write(
+        &file,
+        format!(
+            "{{\"type\":\"user\",\"text\":\"{line}\"}}\n{}",
+            claude("good", 4)
+        ),
+    )
+    .unwrap();
+    let mut cache = CallCache::default();
+    let result = scan(&mut cache, temp.path());
+    assert!(result.complete);
+    assert_eq!(result.calls.len(), 1);
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&file)
+        .unwrap()
+        .write_all(format!("{{\"text\":\"{line}\",\"usage\":{{}}}}\n").as_bytes())
+        .unwrap();
+    assert!(!scan(&mut cache, temp.path()).complete);
+}
+
+#[test]
+#[ignore = "writes 3.9 GB of disposable provider logs for scan measurements"]
+fn measure_six_thousand_four_hundred_logs() {
+    use std::time::{Duration, UNIX_EPOCH};
+    const DAY: i64 = 86_400_000;
+    let temp = tempfile::tempdir().unwrap();
+    let end = FROM + 42 * DAY;
+    let dirs = [
+        temp.path().join(".claude/projects/fixture"),
+        temp.path().join(".codex/sessions"),
+    ];
+    for d in &dirs {
+        fs::create_dir_all(d).unwrap();
+    }
+    let padding = |size: usize| {
+        format!(
+            "{{\"type\":\"fixture\",\"text\":\"{}\"}}\n",
+            "x".repeat(size - 29)
+        )
+    };
+    let block = padding(65536);
+    assert_eq!(block.len(), 65536);
+    // 6,397 regular files and three 177+ MB files, one in each of the
+    // 24-hour, 30-day and older groups. Mix both providers over 42 days.
+    let mut sizes = [0u64; 2];
+    let mut expected = [0usize; 2];
+    let mut total = 0;
+    for i in 0..6400 {
+        let age = i as i64 * 42 * DAY / 6400;
+        let time = end - age;
+        let when = chrono::DateTime::from_timestamp_millis(time)
+            .unwrap()
+            .to_rfc3339();
+        let body = if i % 2 == 0 {
+            claude(&format!("m{i}"), 5).replace("2026-01-01T00:00:01Z", &when)
+        } else {
+            thread_meta(&format!("t{i}"), &format!("t{i}"), None)
+                + &token(1, 100, 100).replace("2026-01-01T00:00:01.123Z", &when)
+        };
+        let size = match i {
+            1 | 3000 => 178_392_000,
+            6001 => 178_394_000,
+            _ => 526_000,
+        };
+        total += size;
+        for (index, days) in [1, 30].into_iter().enumerate() {
+            if age <= days * DAY {
+                sizes[index] += size as u64;
+                expected[index] += 1;
+            }
+        }
+        let mut file = fs::File::create(dirs[i % 2].join(format!("{i}.jsonl"))).unwrap();
+        let mut remaining = size - body.len();
+        while remaining >= block.len() + 29 {
+            file.write_all(block.as_bytes()).unwrap();
+            remaining -= block.len();
+        }
+        file.write_all(padding(remaining).as_bytes()).unwrap();
+        file.write_all(body.as_bytes()).unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_millis(time as u64))
+            .unwrap();
+    }
+    assert_eq!(total, 3_900_000_000);
+    for (i, days) in [1, 30].into_iter().enumerate() {
+        let mut cache = CallCache::default();
+        let mut consumed = 0;
+        for turn in 1..=30 {
+            let start = Instant::now();
+            let result = cache.scan(temp.path(), None, end - days * DAY, end);
+            let elapsed = start.elapsed();
+            consumed += result.bytes;
+            println!(
+                "{days}d request {turn} {elapsed:?} {} bytes {} calls complete={}",
+                result.bytes,
+                result.calls.len(),
+                result.complete
+            );
+            if result.complete {
+                assert_eq!(result.calls.len(), expected[i]);
+                assert_eq!(consumed, sizes[i]);
+                let start = Instant::now();
+                let warm = cache.scan(temp.path(), None, end - days * DAY, end);
+                println!(
+                    "{days}d warm {:?} {} bytes {} calls",
+                    start.elapsed(),
+                    warm.bytes,
+                    warm.calls.len()
+                );
+                assert!(warm.complete);
+                assert_eq!(warm.bytes, 0);
+                assert_eq!(warm.calls.len(), expected[i]);
+                break;
+            }
+            assert!(turn < 30);
+        }
+    }
 }

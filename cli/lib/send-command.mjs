@@ -19,7 +19,7 @@ import { answerRoute, callerAsClient, identifyCaller, introduceCaller, messagesF
 import { isSendBackendUnavailable, requireSendBackend } from "./send-backend-refusal.mjs";
 import { sendTargetDelivery } from "./send-delivery.mjs";
 import {
-  extractToClient, formatToClient, sendToClient as sendToClientOutbox, sendToLinkedComputer,
+  extractToClient, formatMessageStatus, formatToClient, messageStatus, sendToClient as sendToClientOutbox, sendToLinkedComputer,
 } from "./client-outbox-send.mjs";
 import {
   ambiguousSendTarget, commandOn, findListedChatAgent, findUnlistedTarget, restingRefusal, sendThroughBackend, sendToRestingAgent,
@@ -44,6 +44,7 @@ Usage: dure send <name> [options] [--] <text...>
        dure send --to-client <agent> [--client ID] [--json] [--] <text...>
        dure send --to-client --parent [--json] [--] <text...>
        dure send --to-client --via <profile> <agent-id> [--client ID] [--json] [--] <text...>
+       dure send --to-client --status <entry-id> [--json]
 
 Options:
   --file PATH            Read exact UTF-8 text from a regular file (up to 64 KiB)
@@ -65,6 +66,7 @@ Options:
   --to-client AGENT      Leave the message for AGENT on a computer that uses this backend
   --to-client --parent   Leave it for the agent of a computer that started this one
   --to-client --via P ID Leave it for a computer to relay to Agent ID on its profile P
+  --to-client --status E Say what became of the message left as entry E; sends nothing
   --client ID            Another computer than the one whose agent started this one, or one
                          of several that take messages from this backend, by its ID or the
                          first 6 or more characters of it
@@ -232,6 +234,12 @@ Without --to-client, an Agent ID or its beginning that names nothing here goes t
 that Agent ID on another backend it reaches by PROFILE (names there aren't looked up). When a
 computer that doesn't relay reads, this backend settles it unsupported. Nothing is written
 to a terminal.
+The receipt of --to-client says, when others wait too, how many messages wait in this backend
+for the agent as you named it and how old the oldest is, and gives the command that looks the message up:
+--to-client --status ENTRY_ID says whether it is waiting, was delivered, or was not. Inside
+the agent that sent it, the first 6 or more characters of the ID do. It never says why: that
+is the computer's to know. A settled message is forgotten within 7 days. A send refused
+because too many wait says which limit that is, what waits there and when that computer last read.
 A target whose dure ls ACTIVITY shows error:usage_limit or error:rate_limit
 stopped at its provider's limit: a message sent before the limit resets starts a
 turn that stops the same way. On current Hosts a tracked message waits instead
@@ -246,8 +254,10 @@ usage limit or signed out leaves it unread. When you need to know, send with --t
 wake held, or read, and without --timeout 0 it waits until the agent reads it.
 Chat messages go to the conversation on its backend even when the app lists the Agent.
 Only a draft needs the app. Its receipt says drafted.
-If a Chat provider has exited, the conversation can queue the message and restart it; the receipt says
-when it couldn't restart or waits for its sign-in. A message queued for a Chat agent that hibernated wakes it on a current backend.
+A receipt that says queued also says what the message waits for, and prints the command that shows when
+a turn took it (Track:); do not send it again. --json gives both as diagnostic.message and
+diagnostic.follow. If a Chat provider has exited, the conversation can queue the message and restart it;
+the receipt says when it couldn't restart or waits for its sign-in. A message queued for a Chat agent that hibernated wakes it on a current backend.
 With --no-enter, review the structured chat draft and use Send when ready.
 Errors go to stderr with non-zero exit status; uncertain delivery is not retried, only
 checked: a Chat send asks again for the same message, which never arrives twice. With
@@ -377,9 +387,10 @@ export function warnUnguarded(command, agent, input, draftGuard) {
 const receiptName = (agent) => nameOrShortId(qualifiedAgentName(agent), agent.id);
 
 /** The stdout report of one accepted send. A durable message whose wake the
- * Host held, and a Chat message queued behind what only a person ends, carry
- * the diagnostic `dure wait --message` gives. Terminal input carries no read
- * signal, so its receipt names the tracked path when `opts.trackable` says so. */
+ * Host held carries the diagnostic `dure wait --message` gives. A queued Chat
+ * message carries what it waits for and the command that follows it. Terminal
+ * input carries no read signal, so its receipt names the tracked path when
+ * `opts.trackable` says so. */
 export function formatDelivery(agent, input, opts) {
   const diagnostic = input?.receipt?.kind === "durable_message" ? deferredWake(input.receipt.deliveries) : input?.diagnostic;
   if (opts.json) {
@@ -396,7 +407,8 @@ export function formatDelivery(agent, input, opts) {
   if (input?.receipt?.kind === "structured_chat") {
     const woke = input.receipt.woke ? " after waking it" : "";
     const track = input.receipt.receiptPath
-      ? `Track: dure wait --message ${JSON.stringify(input.receipt.receiptPath)} --json\n` : "";
+      ? `Track: dure wait --message ${JSON.stringify(input.receipt.receiptPath)} --json\n`
+      : diagnostic?.follow ? `Track: ${diagnostic.follow}\n` : "";
     return `\x1b[32m✓\x1b[0m ${receiptName(agent)} chat · ${input.receipt.delivery}${woke}\n${diagnostic ? `${diagnostic.message}\n` : ""}${track}`;
   }
   if (input?.receipt?.kind === "resting_agent") {
@@ -502,6 +514,7 @@ const printSendHelp = () => void process.stdout.write(SEND_HELP);
 
 export async function runSendCommand(args, dependencies) {
   try {
+    if (args[0] === "--to-client" && args[1] === "--status") return await runMessageStatus(args.slice(2), dependencies);
     const asked = checkMessageArgs(args, {
       leadingPositionals: args[0] === "--to-client" && args[1] === "--parent" ? 0 : 1, help: true,
     });
@@ -823,6 +836,26 @@ function elsewhere(backend) {
  * sender is the agent this runs in, and no terminal is involved. */
 const NOT_FOR_CLIENT = ["--track", "--from", "--replaces", "--workspace", "--backend", "--no-enter",
   "--draft-wait", "--ignore-draft", "--window-label", "--idempotency-key"];
+
+/** `dure send --to-client --status ENTRY_ID [--json]`: reads, and sends nothing. */
+async function runMessageStatus(args, { targetBackend, fail, readStatus = messageStatus }) {
+  if (args.some(isHelpFlag)) return printSendHelp();
+  const [entryId, ...extra] = args.filter((arg) => arg !== "--json");
+  if (!entryId || extra.length > 0) return fail("--to-client --status takes one entry ID, and --json.", 2);
+  const json = args.includes("--json");
+  let message;
+  try {
+    message = await readStatus({ entryId, backend: await targetBackend() });
+  } catch (error) {
+    // Not a send's report: that would say whether sending again is safe.
+    if (json) {
+      const { code = "dure_send_failed", message: said } = error;
+      process.stdout.write(`${JSON.stringify({ schemaVersion: 1, kind: "dure.send.to_client.status", error: { code, message: said } })}\n`);
+    }
+    return fail(error.message);
+  }
+  process.stdout.write(formatMessageStatus(message, { json }));
+}
 
 /** `dure send --to-client AGENT|--parent|--via PROFILE AGENT_ID [--client ID] <text...>`. */
 async function runSendToClient({ toClient, clientId, remaining }, { parseOptions, targetBackend, sendToClient }) {

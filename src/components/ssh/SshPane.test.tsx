@@ -53,6 +53,11 @@ vi.mock("@/lib/ipc/remotePorts", async (original) => ({
 }));
 const backendHosts = vi.hoisted(() => new Set<string>());
 const messagesStopFor = vi.hoisted(() => ({ hosts: undefined as string[] | undefined }));
+const catalog = vi.hoisted(() => ({ profiles: [] as unknown[], read: vi.fn() }));
+vi.mock("@/lib/ipc/dureBackendProfiles", async (original) => ({
+  ...(await original<typeof import("@/lib/ipc/dureBackendProfiles")>()),
+  listDureBackendProfilesIfAny: catalog.read,
+}));
 vi.mock("@/lib/agents/sshHostRemovalPlan", async (original) => ({
   ...(await original<typeof import("@/lib/agents/sshHostRemovalPlan")>()),
   sshHostHasBackendProfile: async (hostId: string) => backendHosts.has(hostId),
@@ -78,6 +83,8 @@ import {
   normalizePersistedState,
   persistedSlice,
 } from "@/lib/persistence/persistedAppState";
+import { agentFixture } from "@/test/agentFixtures";
+import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 import {
   DURABLE_APP_STORE_NAME,
   durableAppStorage,
@@ -182,6 +189,7 @@ async function writeDurableSshProjection(update: {
 describe("SshPane — ~/.ssh/config 호스트", () => {
   beforeEach(async () => {
     vi.clearAllMocks();
+    catalog.read.mockImplementation(async () => catalog.profiles);
     mocks.sshConfigHosts.mockResolvedValue(scan);
     mocks.sshCredentialClaimActivate.mockResolvedValue(undefined);
     mocks.sshCredentialClaimRetire.mockResolvedValue(undefined);
@@ -406,7 +414,7 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     const removal = async (address: string) => {
       fireEvent.contextMenu(row(address));
       fireEvent.click(await screen.findByRole("menuitem", { name: "호스트 제거" }));
-      return screen.getByRole("alertdialog").getAttribute("aria-label");
+      return (await screen.findByRole("alertdialog")).getAttribute("aria-label");
     };
     expect(await removal("me@db.example.com:2222")).toBe(
       "'Database'를 제거하고 키 신뢰도 중단할까요? 원격 폴더와 워크트리는 삭제하지 않습니다.",
@@ -415,6 +423,133 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     expect(await removal("me@web.example.com:2222")).toBe(
       "'Web' 호스트를 제거할까요? 원격 폴더와 워크트리는 삭제하지 않습니다.",
     );
+  });
+
+  it("counts a Chat agent of no project here in the removal of the Host its backend is on", async () => {
+    const host: SshHostConfig = {
+      id: "ssh-build",
+      name: "Build",
+      host: "build.example.com",
+      port: 22,
+      user: "me",
+      auth: "auto",
+    };
+    const chat = (id: string, backendProfileId: string) =>
+      agentFixture({
+        id,
+        projectId: id,
+        sessionId: id,
+        sessionKind: "ssh",
+        interactionProfile: {
+          schemaVersion: 1,
+          kind: "structured_protocol",
+          backendProfileId,
+          interactionSessionId: `interaction-${id}`,
+        },
+      });
+    useStore.setState({
+      sshHosts: [host],
+      agents: [chat("there", "build-backend"), chat("unknown", "ssh-build")],
+    });
+    catalog.profiles = [
+      testDureBackendProfile("build-backend", "ssh", {
+        target: {
+          source: "ssh",
+          hostId: "build-backend",
+          appHostId: host.id,
+          remote: { host: host.host, port: host.port, user: host.user },
+        },
+      }),
+    ];
+    try {
+      render(<SshPane />);
+      fireEvent.contextMenu(
+        document.querySelector<HTMLElement>('[data-ssh-host="me@build.example.com:22"]')!,
+      );
+      fireEvent.click(await screen.findByRole("menuitem", { name: "호스트 제거" }));
+      expect((await screen.findByRole("alertdialog")).getAttribute("aria-label")).toContain(
+        t("ssh.removeHost.cleanupSummary", { projects: 0, agents: 1, sessions: 1 }),
+      );
+    } finally {
+      catalog.profiles = [];
+    }
+  });
+
+  describe("while the backend profiles can't be read", () => {
+    const host: SshHostConfig = {
+      id: "ssh-build",
+      name: "Build",
+      host: "build.example.com",
+      port: 22,
+      user: "me",
+      auth: "auto",
+    };
+    const chatOn = (backendProfileId: string) =>
+      agentFixture({
+        id: "chat",
+        projectId: "chat",
+        sessionId: "chat",
+        sessionKind: "ssh",
+        interactionProfile: {
+          schemaVersion: 1,
+          kind: "structured_protocol",
+          backendProfileId,
+          interactionSessionId: "interaction-chat",
+        },
+      });
+    const askToRemove = async () => {
+      // As the app's native side rejects: no Error.
+      catalog.read.mockRejectedValue({
+        code: "backend_transport_profile_invalid",
+        message: "the profiles can't be read",
+      });
+      render(<SshPane />);
+      fireEvent.contextMenu(
+        document.querySelector<HTMLElement>('[data-ssh-host="me@build.example.com:22"]')!,
+      );
+      fireEvent.click(await screen.findByRole("menuitem", { name: "호스트 제거" }));
+    };
+
+    it("keeps the Host and says so when a Chat agent's server is not known", async () => {
+      const { message } = await import("@tauri-apps/plugin-dialog");
+      useStore.setState({ sshHosts: [host], agents: [chatOn("build-backend")] });
+      await askToRemove();
+
+      await waitFor(() =>
+        expect(message).toHaveBeenCalledExactlyOnceWith(
+          t("ssh.removeHost.cleanupFailed", { error: "Error: the profiles can't be read" }),
+          { title: t("ssh.removeHost.failedTitle"), kind: "error" },
+        ),
+      );
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      expect(useStore.getState().sshHosts).toEqual([host]);
+    });
+
+    it("asks at once, without reading them, when every agent's place is known", async () => {
+      const { message } = await import("@tauri-apps/plugin-dialog");
+      useStore.setState({ sshHosts: [host], agents: [chatOn("local")] });
+      await askToRemove();
+
+      expect(await screen.findByRole("alertdialog")).toBeTruthy();
+      expect(catalog.read).not.toHaveBeenCalled();
+      expect(message).not.toHaveBeenCalled();
+    });
+
+    it("keeps the Host and says so once the removal is confirmed, also without any agent", async () => {
+      const { message } = await import("@tauri-apps/plugin-dialog");
+      useStore.setState({ sshHosts: [host], agents: [] });
+      await askToRemove();
+      await screen.findByRole("alertdialog");
+      fireEvent.click(screen.getByRole("button", { name: t("ssh.removeHost.confirmLabel") }));
+
+      await waitFor(() =>
+        expect(message).toHaveBeenCalledExactlyOnceWith(
+          t("ssh.removeHost.cleanupFailed", { error: "Error: the profiles can't be read" }),
+          { title: t("ssh.removeHost.failedTitle"), kind: "error" },
+        ),
+      );
+      expect(useStore.getState().sshHosts).toEqual([host]);
+    });
   });
 
   it.each([

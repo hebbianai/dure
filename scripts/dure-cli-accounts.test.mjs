@@ -471,8 +471,8 @@ test("usage requests a bounded backend window and sorts each login by tokens", a
   assert.deepEqual(f.requests.map(({ request }) => request), [{ operation: "account_usage.by_agent",
     requiredCapabilities: [usageCapability], body: { schemaVersion: 1, hours: 24 } }]);
   assert.match(f.output[0], /claude.*work[\s\S]+AGENT\s+CALLS\s+INPUT\s+CACHED\s+OUTPUT[\s\S]+Worker\s+2\s+12\.3K\s+1M\s+12[\s\S]+Unknown agent[\s\S]+codex.*default/u);
-  assert.match(f.output[0], /incomplete/iu);
-  assert.match(f.output[0], /missing logs.*other computers/iu);
+  assert.match(f.output[0], /Some logs could not be read completely\./u);
+  assert.match(f.output[0], /Not counted: deleted logs and work on other computers\.$/u);
   assert.doesNotMatch(f.output[0], /%/u);
   for (const hours of ["0", "-1", "1.5", "721", "1e2"]) {
     assert.throws(() => parseAccountsCommand(["usage", "--hours", hours]));
@@ -526,4 +526,30 @@ test("usage rejects figures for a different login without repeating the offendin
   assert.equal(await runAccountsCommand(["usage", "--account", "work", "--json"], f.options), false);
   assert.equal(JSON.parse(f.output[0]).error.code, "backend_transport_malformed_response");
   assert.doesNotMatch(f.output[0], /another|private message|home/u);
+});
+
+test("usage distinguishes unreadable logs from no calls and explains account omissions", async () => {
+  const unreadable = usageFixture([], false);
+  assert.equal(await runAccountsCommand(["usage"], unreadable.options), true);
+  assert.equal(unreadable.output[0], "Usage could not be read completely. Try again.\nNot counted: deleted logs and work on other computers.");
+  const f = fixture(() => ({ result: { schemaVersion: 1, rows: [sample], complete: true, fromMs: NOW - MINUTE, toMs: NOW,
+    unknownAccountCalls: 15 } }), "vm", [usageCapability]);
+  await runAccountsCommand(["usage", "--account", "work"], f.options);
+  assert.match(f.output[0], /15 calls.*unknown login/iu);
+  await runAccountsCommand(["usage", "--account", "work", "--json"], f.options);
+  assert.equal(JSON.parse(f.output[1]).unknownAccountCalls, 15);
+  assert.match(ACCOUNTS_HELP, /\/clear[\s\S]*removed[\s\S]*Unknown agent/u);
+  assert.match(ACCOUNTS_HELP, /--account[\s\S]*unknown login/u);
+});
+
+test("account names with slash and wide characters survive both tables, control characters do not", async () => {
+  const names = ["한글/검토", "Repo\\Lead", "bad\u001b"];
+  const list = fixture(servesListings({ codex: { ...listed("codex", [["work", "g"]]), agentNames: {work: names} } }));
+  await runAccountsCommand(["list", "codex", "--json"], list.options);
+  assert.deepEqual(JSON.parse(list.output[0]).providers[0].registeredAccounts[0].agentNames, names.slice(0, 2));
+  const usage = usageFixture([{...sample, agentName: names[0]}, {...sample,agentName:"Lead", agentId:"lead"}]);
+  assert.equal(await runAccountsCommand(["usage"], usage.options), true);
+  assert.match(usage.output[0], /한글\/검토 {6}2.*\nLead {11}2/u);
+  const bad = usageFixture([{...sample, agentName: names[2]}]);
+  assert.equal(await runAccountsCommand(["usage"], bad.options), false);
 });

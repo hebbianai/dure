@@ -10,8 +10,8 @@
 //! Clients that predate the field ignore it.
 
 use dure_app::{
-    AgentExecutionProfileV1, AgentInteractionBindingV1, DomainStore as _, ProviderIdV1,
-    WorkflowSessionGenerationV1,
+    AgentExecutionProfileV1, AgentInteractionBindingV1, AgentQueuedInputWaitV1,
+    AgentQueuedTurnStore as _, DomainStore as _, ProviderIdV1, WorkflowSessionGenerationV1,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -44,6 +44,10 @@ struct SessionChatRuntimeV1 {
     name: Option<String>,
     /// The account the runtime was started on.
     execution_profile: AgentExecutionProfileV1,
+    /// The messages that wait in its conversation's queue. Absent when none
+    /// does, and when the store cannot say (#4189).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    queued_inputs: Option<AgentQueuedInputWaitV1>,
     /// Why its last turn failed, while it waits on that error, as a terminal
     /// row's Host names it (#2672).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -79,6 +83,17 @@ pub(crate) async fn attach(state: &ServiceState, rows: &mut [Value]) {
         .structured_runtimes
         .hosted_bindings(&state.store, &sessions)
         .await;
+    // Read at once for all the rows.
+    let conversations: Vec<_> = bindings
+        .iter()
+        .flatten()
+        .map(|binding| binding.interaction_session_id.clone())
+        .collect();
+    let mut waits = state
+        .store
+        .queued_input_waits(&conversations)
+        .await
+        .unwrap_or_default();
     let mut added = 0;
     // One answer waits on its rows' providers for one read's time in all; a
     // row whose provider hasn't answered by then leaves the fact out.
@@ -87,7 +102,8 @@ pub(crate) async fn attach(state: &ServiceState, rows: &mut [Value]) {
         let Some(binding) = binding else {
             continue;
         };
-        let Some(chat) = chat_runtime(state, binding, deadline).await else {
+        let queued = waits.remove(&binding.interaction_session_id);
+        let Some(chat) = chat_runtime(state, binding, queued, deadline).await else {
             continue;
         };
         added += chat.to_string().len();
@@ -101,6 +117,7 @@ pub(crate) async fn attach(state: &ServiceState, rows: &mut [Value]) {
 async fn chat_runtime(
     state: &ServiceState,
     binding: AgentInteractionBindingV1,
+    queued_inputs: Option<AgentQueuedInputWaitV1>,
     deadline: Instant,
 ) -> Option<Value> {
     let mut activity = observe(
@@ -151,6 +168,7 @@ async fn chat_runtime(
         activity,
         name: name.map(|agent| agent.display_name),
         execution_profile: binding.execution_profile,
+        queued_inputs,
         turn_failure: failure.map(|failure| failure.reason.as_token()),
         limit_resets_at_ms,
         reason_code,

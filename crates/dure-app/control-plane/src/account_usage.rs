@@ -82,7 +82,7 @@ pub(crate) fn checks<R: AccountUsageReader>() -> bool {
 /// refresh asks for too. Each is `None` in a build that does not check that
 /// provider's ([`checks`]).
 pub(crate) struct AccountUsage {
-    calls: Arc<std::sync::Mutex<dure_provider_profile::usage_scan::CallCache>>,
+    calls: Arc<tokio::sync::Mutex<dure_provider_profile::usage_scan::CallCache>>,
     claude: Option<Arc<ProviderAccounts<ClaudeUsage>>>,
     codex: Option<Arc<ProviderAccounts<CodexUsage>>>,
     /// Registered accounts only: the person's own agy login is in their

@@ -193,7 +193,7 @@ pub fn for_each_marked_line_from<F>(path: &Path, from: u64, marker: &str, mut f:
 where
     F: FnMut(&str),
 {
-    read_lines(path, from, u64::MAX, u64::MAX, |line| {
+    read_lines(path, from, u64::MAX, u64::MAX, &mut None, |line| {
         if let Some(line) = line.filter(|l| l.contains(marker)) {
             f(line);
         }
@@ -202,13 +202,15 @@ where
     .unwrap_or(from)
 }
 
-// Stop at the stamped size even if the provider is still appending. Only
-// advance over complete lines. Skip overlong lines without allocating them.
+// Stop at the stamped size. A partial ordinary record is replayed from
+// its start. For an oversized record retain only whether a usage marker
+// was seen, so even a record larger than one scan can be skipped in chunks.
 fn read_lines(
     path: &Path,
     from: u64,
     bytes: u64,
     line_limit: u64,
+    oversized: &mut Option<bool>,
     mut visit: impl FnMut(Option<&str>) -> bool,
 ) -> std::io::Result<u64> {
     let mut file = fs::File::open(path)?;
@@ -220,84 +222,91 @@ fn read_lines(
     let mut buf = Vec::new();
     loop {
         buf.clear();
-        let mut n = match reader.by_ref().take(line_limit).read_until(b'\n', &mut buf) {
+        let n = match reader.by_ref().take(line_limit).read_until(b'\n', &mut buf) {
             Ok(0) | Err(_) => break,
             Ok(n) => n,
         };
-        let line = if buf.ends_with(b"\n") {
+        let ends = buf.ends_with(b"\n");
+        let mut next = None;
+        let line = if oversized.is_some() || (!ends && n as u64 == line_limit) {
+            let marked = oversized.unwrap_or(false)
+                || std::str::from_utf8(&buf).is_ok_and(|s| {
+                    s.contains("\"usage\"")
+                        || s.contains("token_count")
+                        || s.contains("session_meta")
+                });
+            if !ends {
+                next = Some(marked);
+            }
+            (!ends || !marked).then_some("")
+        } else if ends {
             std::str::from_utf8(&buf[..n - 1])
                 .ok()
                 .map(|l| l.strip_suffix('\r').unwrap_or(l))
         } else {
-            if n as u64 != line_limit {
-                break;
-            }
-            // A partial oversized line is still partial. Never resume
-            // inside it, even if a later write looks like valid JSON.
-            while !buf.ends_with(b"\n") {
-                buf.clear();
-                let skipped = reader
-                    .by_ref()
-                    .take(line_limit)
-                    .read_until(b'\n', &mut buf)?;
-                if skipped == 0 {
-                    return Ok(consumed);
-                }
-                n += skipped;
-            }
-            None
+            break;
         };
         if !visit(line) {
             break;
         }
+        *oversized = next;
         consumed += n as u64;
     }
     Ok(consumed)
 }
 
-/// The desktop follows linked project directories. Backend reads are bounded
-/// and skip links, including overlays pointing back to the same shared logs.
+/// The desktop follows linked project directories. Backend reads skip
+/// links, including overlays pointing back to the same shared logs.
 pub fn recent_jsonl(dir: &Path, since: SystemTime, out: &mut Vec<PathBuf>) {
-    recent_files(dir, since, None, &mut |path, _| out.push(path));
+    let mut walk = RecentFiles::new(dir);
+    walk.visit(since, None, &mut |path, _| out.push(path));
 }
 
-fn recent_files(
-    dir: &Path,
-    since: SystemTime,
-    mut budget: Option<&mut calls::Budget>,
-    visit: &mut impl FnMut(PathBuf, FileStamp),
-) {
-    let mut dirs = vec![dir.to_path_buf()];
-    while let Some(folder) = dirs.pop() {
-        if budget.as_deref_mut().is_some_and(|b| !b.enter()) {
-            return;
+// Keep the directory cursor if a backend request runs out of entries or
+// time. Restarting at the first entry would starve every later directory.
+struct RecentFiles {
+    stack: Vec<fs::ReadDir>,
+    failed: bool,
+}
+
+impl RecentFiles {
+    fn new(dir: &Path) -> Self {
+        match fs::read_dir(dir) {
+            Ok(entries) => Self {
+                stack: vec![entries],
+                failed: false,
+            },
+            Err(e) => Self {
+                stack: vec![],
+                failed: e.kind() != std::io::ErrorKind::NotFound,
+            },
         }
-        let entries = match fs::read_dir(&folder) {
-            Ok(rd) => rd,
-            Err(e) => {
-                if let Some(b) = budget.as_deref_mut()
-                    && (folder != dir || e.kind() != std::io::ErrorKind::NotFound)
-                {
-                    b.complete = false
-                }
-                continue;
-            }
-        };
-        for item in entries {
+    }
+
+    fn visit(
+        &mut self,
+        since: SystemTime,
+        mut budget: Option<&mut calls::Budget>,
+        visit: &mut impl FnMut(PathBuf, FileStamp),
+    ) {
+        while let Some(entries) = self.stack.last_mut() {
             if budget.as_deref_mut().is_some_and(|b| !b.enter()) {
                 return;
             }
+            let Some(item) = entries.next() else {
+                self.stack.pop();
+                continue;
+            };
             let Ok((path, kind)) = item.and_then(|e| Ok((e.path(), e.file_type()?))) else {
-                if let Some(b) = budget.as_deref_mut() {
-                    b.complete = false
-                }
+                self.failed = true;
                 continue;
             };
             if kind.is_dir() || (budget.is_none() && kind.is_symlink() && path.is_dir()) {
-                if budget.is_none() {
-                    recent_files(&path, since, None, visit);
-                } else {
-                    dirs.push(path)
+                match fs::read_dir(path) {
+                    Ok(entries) if budget.is_none() || self.stack.len() < 128 => {
+                        self.stack.push(entries)
+                    }
+                    _ => self.failed = true,
                 }
             } else if (kind.is_file() || budget.is_none())
                 && path.extension().is_some_and(|x| x == "jsonl")
@@ -306,14 +315,13 @@ fn recent_files(
                     if UNIX_EPOCH + std::time::Duration::from_nanos(stamp.mtime) >= since {
                         visit(path, stamp)
                     }
-                } else if let Some(b) = budget.as_deref_mut() {
-                    b.complete = false
+                } else {
+                    self.failed = true;
                 }
             }
         }
     }
 }
-
 fn u64_at(v: &serde_json::Value, key: &str) -> u64 {
     v.get(key).and_then(|x| x.as_u64()).unwrap_or(0)
 }
@@ -661,7 +669,7 @@ mod tests {
         fs::write(&file, "one\ntwo\n").unwrap();
         let size = FileStamp::of(&file).unwrap().size;
         let mut seen = Vec::new();
-        let end = read_lines(&file, 0, size, 512, |line| {
+        let end = read_lines(&file, 0, size, 512, &mut None, |line| {
             seen.push(line.unwrap().to_owned());
             if seen.len() == 1 {
                 fs::OpenOptions::new()

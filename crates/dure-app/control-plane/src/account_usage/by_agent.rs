@@ -55,6 +55,8 @@ impl History {
             return (None, true);
         };
         let end = points.partition_point(|p| p.at <= call.at);
+        // No receipt survived for a call before the first known selection.
+        // Show the earliest possible login with '?' instead of claiming it.
         let index = end.saturating_sub(1);
         let point = &points[index];
         let ambiguous = index > 0 && points[index - 1].at == point.at;
@@ -63,10 +65,7 @@ impl History {
 }
 
 pub(crate) fn safe_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 256
-        && !name.contains(['/', '\\'])
-        && !name.chars().any(char::is_control)
+    !name.chars().any(char::is_control)
 }
 
 fn report(
@@ -77,6 +76,7 @@ fn report(
     to: i64,
 ) -> Value {
     let mut rows = BTreeMap::new();
+    let mut unknown_account_calls = 0_u64;
     let mut complete = scan.complete;
     for call in scan.calls {
         let history = &histories[call.provider];
@@ -91,6 +91,9 @@ fn report(
             })
             .or(call.account.as_deref());
         if account.is_some() && account != login {
+            if login.is_none() {
+                unknown_account_calls += 1;
+            }
             continue;
         }
         let key = (
@@ -133,7 +136,14 @@ fn report(
         row.last_at_ms = row.last_at_ms.max(call.at);
         row.uncertain |= uncertain;
     }
-    json!({"schemaVersion":1,"fromMs":from,"toMs":to,"complete":complete,"rows":rows.into_values().collect::<Vec<_>>()})
+    let mut answer = json!({
+        "schemaVersion":1, "fromMs":from, "toMs":to, "complete":complete,
+        "rows":rows.into_values().collect::<Vec<_>>()
+    });
+    if account.is_some() {
+        answer["unknownAccountCalls"] = json!(unknown_account_calls);
+    }
+    answer
 }
 
 pub(crate) async fn read(
@@ -248,22 +258,31 @@ async fn collect(
         return Err("provider_account_not_found".into());
     }
     let home = state.account_usage.person_home.clone();
-    let cache = Arc::clone(&state.account_usage.calls);
+    // Wait inside the request deadline without occupying a blocking worker.
+    let mut cache = Arc::clone(&state.account_usage.calls).lock_owned().await;
     tokio::task::spawn_blocking(move || {
-        let mut scan = match (home, cache.try_lock()) {
-            (Some(home), Ok(mut cache)) => cache.scan_folders(
+        let mut scan = match home {
+            Some(home) => cache.scan_bound(
                 &home,
                 request.provider_id.as_ref().map(ProviderIdV1::as_str),
                 from,
                 to,
                 &folders,
+                &|conversation, at| {
+                    histories
+                        .get("claude")
+                        .and_then(|h| h.by_conversation.get(conversation))
+                        .and_then(|points| points.first())
+                        .is_some_and(|p| p.at <= at)
+                },
             ),
-            _ => Scan {
+            None => Scan {
                 calls: vec![],
                 bytes: 0,
                 complete: false,
             },
         };
+        drop(cache);
         scan.complete &= complete;
         report(scan, histories, request.account_id.as_deref(), from, to)
     })
@@ -274,6 +293,12 @@ async fn collect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_names_allow_slashes_but_reject_control_characters() {
+        assert!(safe_name("서울/QA\\Lead"));
+        assert!(!safe_name("line\nbreak"));
+    }
 
     #[test]
     fn unknown_agents_stay_on_their_own_login_and_an_early_call_is_uncertain() {

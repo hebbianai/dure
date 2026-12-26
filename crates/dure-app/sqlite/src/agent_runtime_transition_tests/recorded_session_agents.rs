@@ -255,3 +255,87 @@ async fn sessions_named_before_the_upgrade_still_name_their_lead_after_two_resta
     expected.sort();
     assert_eq!(recorded(&store, &sessions).await, expected);
 }
+
+#[tokio::test]
+async fn usage_keeps_the_observed_selection_through_restarts_and_an_account_move() {
+    let root = TempDir::new().unwrap();
+    let store = initialized_store(&database_path(&root)).await;
+    let first = store
+        .initialize_agent_runtime_selection(&native_selection())
+        .await
+        .unwrap();
+    store
+        .record_agent_runtime_unchanged_request(
+            "check-work",
+            "fingerprint",
+            &first,
+            &native_authority(),
+            None,
+        )
+        .await
+        .unwrap();
+    let (second, authority) =
+        rehost(&store, "restart", &first, native(&native_authority()), 105).await;
+    let (third, target) = switch_account(&store, &second, &authority).await;
+    rehost(&store, "restart-again", &third, &target, 200).await;
+    let points = store.usage_bindings(&first.provider_id, 100).await.unwrap();
+    let at = |time| {
+        points
+            .iter()
+            .filter(|b| b.conversation == "conversation-1" && b.at <= time)
+            .max_by_key(|b| b.at)
+            .map(|b| b.account.as_str())
+    };
+    assert_eq!(at(101), Some("account-work"));
+    assert_eq!(at(139), Some("account-work"));
+    assert_eq!(at(140), Some("account-home"));
+    assert_eq!(at(199), Some("account-home"));
+}
+
+#[tokio::test]
+async fn usage_does_not_recognize_an_agent_after_its_removal_finishes() {
+    let root = TempDir::new().unwrap();
+    let store = initialized_store(&database_path(&root)).await;
+    let selection = store
+        .initialize_agent_runtime_selection(&native_selection())
+        .await
+        .unwrap();
+    let provider = &selection.provider_id;
+    sqlx::query("INSERT INTO agent_runtime_closes (operation_id,idempotency_key,agent_id,state,journal_revision,record_json,removal_json,created_at_ms,updated_at_ms)
+        VALUES ('remove','remove','agent-1','stopped',2,'{}','{}',101,101)").execute(&store.pool).await.unwrap();
+    assert_eq!(store.usage_bindings(provider, 10).await.unwrap().len(), 1);
+    store
+        .finish_agent_runtime_removal(&OperationIdV1::new("remove").unwrap(), 110)
+        .await
+        .unwrap();
+    assert!(store.usage_bindings(provider, 10).await.unwrap().is_empty());
+    assert!(store.login_agent_names(provider).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn usage_does_not_restore_the_old_conversation_from_a_receipt_after_clear() {
+    let root = TempDir::new().unwrap();
+    let store = initialized_store(&database_path(&root)).await;
+    let selection = store
+        .initialize_agent_runtime_selection(&native_selection())
+        .await
+        .unwrap();
+    store
+        .record_agent_runtime_unchanged_request(
+            "check",
+            "fingerprint",
+            &selection,
+            &native_authority(),
+            None,
+        )
+        .await
+        .unwrap();
+    sqlx::query("UPDATE session_bindings SET provider_conversation_id='new-conversation' WHERE agent_id='agent-1'")
+        .execute(&store.pool).await.unwrap();
+    let bindings = store
+        .usage_bindings(&selection.provider_id, 10)
+        .await
+        .unwrap();
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(bindings[0].conversation, "new-conversation");
+}

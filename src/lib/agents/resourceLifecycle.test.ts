@@ -90,6 +90,12 @@ vi.mock("@/lib/ipc/dureAgentRuntime", () => ({
   createDureAgentRuntimeClient: mocks.createRuntimeClient,
 }));
 
+// A computer without a backend profile file, which every Host removal reads.
+vi.mock("@/lib/ipc/dureBackendProfiles", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/ipc/dureBackendProfiles")>()),
+	listDureBackendProfilesIfAny: async () => [],
+}));
+
 vi.mock("@/lib/ipc/dureAgentStop", () => ({
 	createDureAgentStopClient: mocks.createCanonicalStopClient,
 }));
@@ -3037,6 +3043,7 @@ describe("resource lifecycle for managed Hmux agents", () => {
 					hostId: "remote-1",
 					projects: [],
 					agents: [],
+					backendProfileIds: [],
 				},
 				projectIds: [],
 				agents: [agent],

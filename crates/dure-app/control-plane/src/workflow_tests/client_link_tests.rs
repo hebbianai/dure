@@ -1234,6 +1234,10 @@ enum Remote {
     /// sequences 1 to 23, read in pages of 16 and 7; after them the remote
     /// waits.
     Flooding,
+    /// 40 messages for the terminal agent `coordinator-1` wait at sequences 1
+    /// to 40, then one for `chat-coordinator` at 41, read in pages of 16;
+    /// after them the remote waits.
+    Crowding,
     /// As `Flooding`, each message from an agent of its own there,
     /// `agent-remote-1` to `agent-remote-23`.
     FloodingFromMany,
@@ -1375,17 +1379,28 @@ impl crate::client_link::RemoteOutbox for FakeRemote {
             let many = matches!(self.remote, Remote::FloodingFromMany);
             let message = |n: u64| {
                 let sender = if many { n } else { 1 };
+                let crowded = matches!(self.remote, Remote::Crowding) && n <= 40;
+                let recipient = if crowded {
+                    "coordinator-1"
+                } else {
+                    "chat-coordinator"
+                };
                 json!({
                     "schemaVersion": 1,
                     "entryId": carried(n),
                     "sequence": n,
                     "clientId": request.client.client_id,
-                    "recipient": { "name": "chat-coordinator" },
+                    "recipient": { "name": recipient },
                     "sender": { "agentId": format!("agent-remote-{sender}") },
                     "content": { "kind": "message", "text": "hi" },
                     "createdAtMs": 1,
                     "expiresAtMs": i64::MAX,
                 })
+            };
+            let waiting = if matches!(self.remote, Remote::Crowding) {
+                41
+            } else {
+                23
             };
             let answer = match self.remote {
                 // Only A, remote-a, holds relays; B's own outbox is empty.
@@ -1423,15 +1438,17 @@ impl crate::client_link::RemoteOutbox for FakeRemote {
                         more: last < 20,
                     }
                 }
-                Remote::Flooding | Remote::FloodingFromMany if request.after_sequence < 23 => {
+                Remote::Flooding | Remote::FloodingFromMany | Remote::Crowding
+                    if request.after_sequence < waiting =>
+                {
                     let first = request.after_sequence + 1;
-                    let last = (first + 15).min(23);
+                    let last = (first + 15).min(waiting);
                     dure_app::ClientOutboxPageV1 {
                         schema_version: 1,
                         epoch: "e".repeat(32),
                         entries: (first..=last).map(message).collect(),
                         next_sequence: last,
-                        more: last < 23,
+                        more: last < waiting,
                     }
                 }
                 Remote::Carrying if request.after_sequence < 3 => {
@@ -1519,6 +1536,7 @@ impl crate::client_link::RemoteOutbox for FakeRemote {
                 Remote::Carrying
                 | Remote::Flooding
                 | Remote::FloodingFromMany
+                | Remote::Crowding
                 | Remote::Reporting
                 | Remote::Finishing
                 | Remote::Relaying => {
@@ -2174,23 +2192,136 @@ async fn what_a_failed_report_carried_is_reported_on_the_next_connection() {
     keeper.abort();
 }
 
-/// One agent that can't take its messages holds at most 16; the next ones
-/// for it are reported as not delivered, so the link reads on for others.
+/// However many messages one agent can't take yet, they wait: none is
+/// reported as not delivered, and the link reads on for others.
 #[tokio::test]
-async fn one_agent_holds_no_more_than_its_share() {
-    flood_holds_the_recipients_share(Remote::Flooding).await;
+async fn messages_an_agent_cant_take_yet_all_wait() {
+    a_flood_waits_for_its_recipient(Remote::Flooding).await;
+}
+
+/// Messages for an agent that is starting wait together, and it is looked for
+/// again in the next pass: once it turns out not to be here, each is reported
+/// as not delivered, in order.
+#[tokio::test]
+async fn messages_for_a_starting_agent_wait_until_it_is_known() {
+    use super::client_link_delivery_tests::{consented, namesake};
+    let (_root, mut state, _deliverer, _context, _consent) = consented("any").await;
+    make_fixture_mutation_authority(&mut state);
+    let starting = namesake(&state, "chat-coordinator").await;
+    let log = Arc::new(Mutex::new(RemoteLog::default()));
+    state.client_links = Arc::new(crate::client_link::Links::new(
+        FAST,
+        crate::client_link::Rates::STANDARD,
+    ));
+    state.remote_outboxes = Arc::new(FakeRemotes {
+        remote: Remote::Flooding,
+        log: Arc::clone(&log),
+    });
+    let state = Arc::new(state);
+    let launch = state.agent_operations.acquire(&starting).await;
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    holds_entries(&state, 23).await;
+    let link = state.client_links.state("remote-a").unwrap();
+    let waiting = serde_json::to_value(&link.waiting).unwrap();
+    assert_eq!(waiting[0]["name"], "chat-coordinator", "{waiting}");
+    assert_eq!(waiting[0]["count"], 23, "{waiting}");
+    assert_eq!(waiting.as_array().map(Vec::len), Some(1), "{waiting}");
+    assert_eq!(log.lock().unwrap().settled, vec![]);
+    drop(launch);
+    clock_advances(Duration::from_secs(40)).await;
+    eventually(async || log.lock().unwrap().settled.len() == 23)
+        .await
+        .unwrap();
+    keeper.abort();
+    let refused = |n: u64| (carried(n), dure_app::ClientOutboxOutcomeV1::NotDelivered);
+    assert_eq!(
+        log.lock().unwrap().settled,
+        (1..=23).map(refused).collect::<Vec<_>>()
+    );
+}
+
+/// 40 messages at once for one agent all reach its inbox, in order, at the
+/// pace its budget allows, and a message for another agent, sent after them,
+/// doesn't wait for the last of them.
+#[tokio::test]
+async fn forty_messages_at_once_all_arrive_and_hold_back_no_other_agent() {
+    use super::client_link_delivery_tests::{consented, coordinator};
+    let (_root, mut state, _deliverer, context, _consent) = consented("any").await;
+    make_fixture_mutation_authority(&mut state);
+    let (_chat, _provider) = super::child_result_delivery_tests::chat_coordinator(&state).await;
+    let log = Arc::new(Mutex::new(RemoteLog::default()));
+    state.client_links = Arc::new(crate::client_link::Links::new(
+        FAST,
+        crate::client_link::Rates::STANDARD,
+    ));
+    state.remote_outboxes = Arc::new(FakeRemotes {
+        remote: Remote::Crowding,
+        log: Arc::clone(&log),
+    });
+    let state = Arc::new(state);
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    // The agent reads its inbox as it goes, and the clock moves on for the
+    // budgets: 6 at once, then one every 10 s.
+    let deadline = std::time::Instant::now() + super::convergence::HANG_DEADLINE;
+    let mut after = json!(0);
+    let mut step = 0;
+    while log.lock().unwrap().settled.len() < 41 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "settled {:?}, {:?}",
+            log.lock().unwrap().settled,
+            state.client_links.state("remote-a")
+        );
+        step += 1;
+        let read = super::inbox_digest_tests::worker_read(
+            &state,
+            &context,
+            &format!("crowd-{step}"),
+            &after,
+            128,
+            (after != json!(0)).then_some(&after),
+        )
+        .await;
+        after = read["nextCursor"].clone();
+        clock_advances(Duration::from_secs(10)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    keeper.abort();
+    let settled = log.lock().unwrap().settled.clone();
+    assert!(
+        settled
+            .iter()
+            .all(|(_, outcome)| *outcome == dure_app::ClientOutboxOutcomeV1::Delivered),
+        "{settled:?}"
+    );
+    let order: Vec<String> = settled.into_iter().map(|(entry, _)| entry).collect();
+    let crowd: Vec<String> = order
+        .iter()
+        .filter(|id| **id != carried(41))
+        .cloned()
+        .collect();
+    assert_eq!(crowd, (1..=40).map(carried).collect::<Vec<_>>());
+    assert_ne!(order.last(), Some(&carried(41)), "{order:?}");
+    // Each is in the agent's inbox, not only reported.
+    for n in 1..=40 {
+        let id = crate::client_link::EntryKey::of("remote-a", &"e".repeat(32), &carried(n))
+            .ids_for(&coordinator(), crate::client_link::Kind::Message)
+            .interaction_id;
+        let message =
+            super::child_result_delivery_tests::parent_message(&state, &context, &id).await;
+        assert_eq!(message["kind"], "message", "{n}");
+    }
 }
 
 /// Each remote agent is its own sender here, for grouping its Messages
 /// (#1799), and never its own allowance: a flood from 23 agents of one
-/// backend is read, held and refused exactly as one from a single agent,
-/// within the budgets of the profile and of the agent it is for.
+/// backend is read and held exactly as one from a single agent, within the budgets of the profile and of the agent it is for.
 #[tokio::test]
 async fn many_remote_agents_of_one_backend_share_its_budgets() {
-    flood_holds_the_recipients_share(Remote::FloodingFromMany).await;
+    a_flood_waits_for_its_recipient(Remote::FloodingFromMany).await;
 }
 
-async fn flood_holds_the_recipients_share(remote: Remote) {
+async fn a_flood_waits_for_its_recipient(remote: Remote) {
     let (_root, state, log) = linked(remote).await;
     let (mut chat, provider) = super::child_result_delivery_tests::chat_coordinator(&state).await;
     provider.lack_steering();
@@ -2203,25 +2334,30 @@ async fn flood_holds_the_recipients_share(remote: Remote) {
     );
     chat.commit(&state, vec![started]).await;
     let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
-    eventually(async || log.lock().unwrap().settled.len() == 2 + 5)
-        .await
-        .expect("the link did not settle two deliveries and five refusals");
-    let settled = log.lock().unwrap().settled.clone();
+    holds_entries(&state, 21).await;
+    // The second page left the profile's budget 3 in debt: 20 s.
+    clock_advances(Duration::from_secs(20)).await;
+    held_entries_decided_again(&log, 23).await;
+    assert_eq!(state.client_links.state("remote-a").unwrap().held, 21);
+    // This computer's own consents say for whom, and since when.
+    let consents = link_request(
+        &state,
+        "client_link.consents",
+        json!({ "schemaVersion": 1 }),
+    )
+    .await
+    .unwrap();
+    let waiting = &consents["consents"][0]["link"]["waiting"];
+    assert_eq!(waiting.as_array().map(Vec::len), Some(1), "{waiting}");
+    assert_eq!(waiting[0]["agentId"], json!(chat.binding.agent_id));
+    assert!(waiting[0]["name"].is_string(), "{waiting}");
+    assert_eq!(waiting[0]["count"], 21);
+    assert!(waiting[0]["oldestSentAtMs"].is_i64(), "{waiting}");
     let delivered = |n: u64| (carried(n), dure_app::ClientOutboxOutcomeV1::Delivered);
-    let refused = |n: u64| (carried(n), dure_app::ClientOutboxOutcomeV1::NotDelivered);
     assert_eq!(
-        settled,
-        vec![
-            delivered(1),
-            delivered(2),
-            refused(19),
-            refused(20),
-            refused(21),
-            refused(22),
-            refused(23)
-        ]
+        log.lock().unwrap().settled,
+        vec![delivered(1), delivered(2)]
     );
-    assert_eq!(state.client_links.state("remote-a").unwrap().held, 16);
     keeper.abort();
 }
 
@@ -2364,7 +2500,7 @@ async fn an_agents_links_say_whether_its_reports_reach_its_parent_here() {
 
 /// A parent without steering, busy while 20 of its Runs there end, holds every
 /// result: two wait as its queued input, the other 18 are held, none is
-/// refused. Only messages are refused past an agent's share.
+/// refused.
 #[tokio::test]
 async fn a_busy_parent_holds_the_result_of_every_run() {
     let (_root, state, log) = linked(Remote::Finishing).await;
@@ -2393,14 +2529,7 @@ async fn a_busy_parent_holds_the_result_of_every_run() {
     );
     chat.commit(&state, vec![started]).await;
     let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
-    eventually(async || {
-        state
-            .client_links
-            .state("remote-a")
-            .is_some_and(|link| link.held == 18)
-    })
-    .await
-    .expect("the link did not hold the other 18 results");
+    holds_entries(&state, 18).await;
     let settled = log.lock().unwrap().settled.clone();
     assert_eq!(
         settled,
@@ -2410,6 +2539,14 @@ async fn a_busy_parent_holds_the_result_of_every_run() {
         ]
     );
     keeper.abort();
+}
+
+/// Waits until `remote-a`'s link holds `count` entries.
+async fn holds_entries(state: &ServiceState, count: u32) {
+    let held = || state.client_links.state("remote-a").map(|link| link.held);
+    eventually(async || held() == Some(count))
+        .await
+        .unwrap_or_else(|_| panic!("the link holds {:?} entries, not {count}", held()));
 }
 
 async fn introduce(
@@ -3075,21 +3212,22 @@ async fn relay_budgets_refill() {
     clock_advances(RELAY_REFILL).await;
 }
 
-/// Waits until the link has decided once more on all it holds of A's 20
-/// relays, and has reported it. It does both between two reads past them, and
-/// the first of the two here may follow a look that had begun before.
-async fn held_relays_decided_again(log: &Mutex<RemoteLog>) {
+/// Waits until `remote-a`'s link has decided once more on all it holds of the
+/// `waiting` entries there, and has reported it. It does both between two
+/// reads past them, and the first of the two here may follow a look that had
+/// begun before.
+async fn held_entries_decided_again(log: &Mutex<RemoteLog>, waiting: u64) {
     let reads = || {
         let log = log.lock().unwrap();
         log.reads
             .iter()
-            .filter(|(profile, after)| profile == "remote-a" && *after == 20)
+            .filter(|(profile, after)| profile == "remote-a" && *after == waiting)
             .count()
     };
     let before = reads();
     eventually(async || reads() >= before + 2)
         .await
-        .expect("the link did not read on past the relays it holds");
+        .expect("the link did not read on past the entries it holds");
 }
 
 /// `state` as a computer that reads `remote`, where B answers relays with
@@ -3436,7 +3574,7 @@ async fn a_relay_goes_to_the_agent_on_b_within_its_budgets() {
     assert!(log.lock().unwrap().accepts.is_empty());
     let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
     wait_for_settlements(&log, ClientOutboxOutcomeV1::Delivered, 6).await;
-    held_relays_decided_again(&log).await;
+    held_entries_decided_again(&log, 20).await;
     assert_eq!(settled_as(&log, ClientOutboxOutcomeV1::Delivered), 6);
     assert!(log.lock().unwrap().accepts[0].contains(&"relay".to_owned()));
     let given = inboxes.given();
@@ -3451,7 +3589,7 @@ async fn a_relay_goes_to_the_agent_on_b_within_its_budgets() {
     assert_ne!(first.digest, given[1].digest);
     relay_budgets_refill().await;
     wait_for_settlements(&log, ClientOutboxOutcomeV1::Delivered, 7).await;
-    held_relays_decided_again(&log).await;
+    held_entries_decided_again(&log, 20).await;
     assert_eq!(settled_as(&log, ClientOutboxOutcomeV1::Delivered), 7);
     let given = inboxes.given();
     assert_eq!(given.len(), 7);
@@ -3558,8 +3696,7 @@ async fn withdrawing_one_side_mid_hold_settles_the_held_relays_not_delivered() {
         eventually(async || !inboxes.given().is_empty())
             .await
             .expect("B did not receive a relay attempt before withdrawal");
-        // Past the cap of 16 held for one backend, 4 settled at once.
-        wait_for_settlements(&log, ClientOutboxOutcomeV1::NotDelivered, 4).await;
+        holds_entries(&state, 20).await;
         if withdrawn == "remote-b" {
             link_request(
                 &state,
@@ -3596,41 +3733,73 @@ async fn an_older_b_settles_relays_unsupported() {
     keeper.abort();
 }
 
-/// With expiry beyond the test deadline, only the four relays past the
-/// limit of 16 can settle while B keeps answering Later.
+/// Relays that wait only for the pace are never reported as not delivered,
+/// however long they wait: the limit in age is for a B that can't take them.
 #[tokio::test]
-async fn held_relays_are_bounded_in_number() {
+async fn relays_that_wait_for_the_pace_are_not_let_go() {
     use crate::client_link::Relayed;
     use dure_app::{ClientLinkRelayOutcomeV1, ClientOutboxOutcomeV1};
+    let timing = crate::client_link::LinkTiming {
+        relay_held_at_most: Duration::from_millis(50),
+        ..FAST
+    };
     let (_root, state, log, _) = relaying(
         Remote::Relaying,
         true,
-        Relayed::Outcome(ClientLinkRelayOutcomeV1::Later),
-        FAST,
+        Relayed::Outcome(ClientLinkRelayOutcomeV1::Delivered),
+        timing,
     )
     .await;
     let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
-    // The link reads past both pages only after reporting every decision
-    // from the drain. Check the exact count there, even if it overshot four.
-    eventually(async || {
-        let log = log.lock().unwrap();
-        log.settled.len() >= 4
-            && log
-                .reads
-                .iter()
-                .any(|(profile, after)| profile == "remote-a" && *after == 20)
-    })
-    .await
-    .expect("A did not receive the four overflow settlements and a read past both pages");
-    let settled = log.lock().unwrap().settled.len();
-    assert_eq!(settled, 4);
-    assert_eq!(state.client_links.state("remote-a").unwrap().held, 16);
-    assert_eq!(settled_as(&log, ClientOutboxOutcomeV1::NotDelivered), 4);
+    holds_entries(&state, 14).await;
+    // A relay ages by the wall clock.
+    tokio::time::sleep(timing.relay_held_at_most * 2).await;
+    held_entries_decided_again(&log, 20).await;
+    assert_eq!(settled_as(&log, ClientOutboxOutcomeV1::Delivered), 6);
+    assert_eq!(log.lock().unwrap().settled.len(), 6);
     keeper.abort();
 }
 
-/// Each held relay ages from the read that handed it out. The first page
-/// may have expired by the time the link decides the second page.
+/// A relay is given up only when B, asked again, still can't take it: one
+/// that B couldn't take once and then waited for the pace is not let go, and
+/// each one B takes starts the time over.
+#[tokio::test]
+async fn a_relay_b_could_not_take_once_is_not_let_go_for_the_pace() {
+    use crate::client_link::Relayed;
+    use dure_app::{ClientLinkRelayOutcomeV1, ClientOutboxOutcomeV1};
+    const LATER: Relayed = Relayed::Outcome(ClientLinkRelayOutcomeV1::Later);
+    const TAKEN: Relayed = Relayed::Outcome(ClientLinkRelayOutcomeV1::Delivered);
+    let timing = crate::client_link::LinkTiming {
+        relay_held_at_most: Duration::from_secs(2),
+        ..FAST
+    };
+    let (_root, state, log, inboxes) = relaying(Remote::Relaying, true, LATER, timing).await;
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    eventually(async || !inboxes.given().is_empty())
+        .await
+        .expect("B was not asked");
+    *inboxes.answer.lock().unwrap() = TAKEN;
+    wait_for_settlements(&log, ClientOutboxOutcomeV1::Delivered, 6).await;
+    // The rest wait past the limit, for the pace alone. A relay ages by the
+    // wall clock too.
+    tokio::time::sleep(timing.relay_held_at_most).await;
+    held_entries_decided_again(&log, 20).await;
+    // B can't take the next at first, and then does.
+    let asked = inboxes.given().len();
+    *inboxes.answer.lock().unwrap() = LATER;
+    relay_budgets_refill().await;
+    eventually(async || inboxes.given().len() > asked)
+        .await
+        .expect("B was not asked again");
+    *inboxes.answer.lock().unwrap() = TAKEN;
+    clock_advances(timing.relay_held_at_most).await;
+    wait_for_settlements(&log, ClientOutboxOutcomeV1::Delivered, 7).await;
+    assert_eq!(settled_as(&log, ClientOutboxOutcomeV1::NotDelivered), 0);
+    keeper.abort();
+}
+
+/// A relay B can't take is held only so long, from the read that handed it
+/// out at the earliest, and then reported as not delivered.
 #[tokio::test]
 async fn held_relays_are_bounded_in_age() {
     use crate::client_link::Relayed;
@@ -3653,18 +3822,9 @@ async fn held_relays_are_bounded_in_age() {
     let log = std::mem::take(&mut *log.lock().unwrap());
     assert_eq!(log.settled.len(), 20);
     let hold_ms = i64::try_from(timing.relay_held_at_most.as_millis()).unwrap();
-    let mut pending: Vec<_> = (1..=20).map(carried).collect();
     for (id, _) in &log.settled {
-        // Only a relay with 16 others still ahead of it can overflow.
-        let ahead = pending
-            .iter()
-            .position(|entry| entry == id)
-            .expect("each relay settles once");
-        pending.remove(ahead);
-        if ahead < 16 {
-            let age_ms = log.relay_settled_ms[id] - log.relay_read_ms[id];
-            assert!(age_ms >= hold_ms, "relay {id} settled after {age_ms} ms");
-        }
+        let age_ms = log.relay_settled_ms[id] - log.relay_read_ms[id];
+        assert!(age_ms >= hold_ms, "relay {id} settled after {age_ms} ms");
     }
 }
 
