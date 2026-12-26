@@ -1,12 +1,16 @@
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
-import { readerMessageWaits } from "@/lib/team/recentConversations";
+import { newestIsReaders, readerMessageWaits } from "@/lib/team/recentConversations";
 import type { WorkConversationRow } from "@/lib/work/conversationList";
 import { rowChoices, type WorkListChoices } from "@/lib/work/workSections";
 
 /** The app lists no agent for the row, and its backend says the agent was
- * removed: nobody is left to work or to answer there. */
+ * removed: nobody is left to work or to answer there. A backend says the same
+ * of one whose start it is still preparing, so a conversation that holds only
+ * the person's first message is no proof. */
 function agentRemoved(row: WorkConversationRow): boolean {
-	const agents = row.agent ? [] : (row.direct?.with.filter(({ kind }) => kind === "agent") ?? []);
+	const { direct } = row;
+	if (row.agent || !direct || (direct.newest.seq === 1 && newestIsReaders(direct))) return false;
+	const agents = direct.with.filter(({ kind }) => kind === "agent");
 	return agents.length > 0 && agents.every(({ here }) => here === false);
 }
 

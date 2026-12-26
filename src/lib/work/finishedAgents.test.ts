@@ -119,6 +119,15 @@ describe("finishedAgents", () => {
 			expect(isFinishedWorkRow(startWaits, noChoices, {}, new Set())).toBe(false);
 		});
 
+		it("stays with only the person's first message, which its agent's start may still carry", () => {
+			const starting = unlisted("starting", false, { newestAuthor: "person-me" });
+			const first = { ...starting, direct: { ...starting.direct, newest: { ...starting.direct.newest, seq: 1 } } };
+			expect(isFinishedWorkRow(first, noChoices, {}, new Set())).toBe(false);
+			// The agent's own words show that it ran.
+			const wrote = { ...first, direct: { ...first.direct, newest: { ...first.direct.newest, author: "agent-starting" } } };
+			expect(isFinishedWorkRow(wrote, noChoices, {}, new Set())).toBe(true);
+		});
+
 		it("stays while something in it is for the person, or they gave it a place", () => {
 			const removed = unlisted("removed", false);
 			for (const row of [
