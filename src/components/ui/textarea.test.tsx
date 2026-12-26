@@ -6,7 +6,9 @@ import { hasUnsentText } from "@/lib/ui/unsentText";
 
 afterEach(cleanup);
 
-const box = (value: string) => <Textarea value={value} onChange={() => {}} />;
+const box = (value: string, holdsUnsent?: boolean) => (
+	<Textarea value={value} holdsUnsent={holdsUnsent} onChange={() => {}} />
+);
 const write = (value: string) =>
 	fireEvent.change(screen.getByRole("textbox"), { target: { value } });
 
@@ -24,5 +26,12 @@ it("says that it holds what the person wrote until it is sent or closed, but not
 	rerender(box("more"));
 	expect(hasUnsentText()).toBe(true);
 	unmount();
+	expect(hasUnsentText()).toBe(false);
+});
+
+it("leaves it to an owner that knows better", () => {
+	const { rerender } = render(box("", false));
+	write("a prompt its editor saves");
+	rerender(box("a prompt its editor saves", false));
 	expect(hasUnsentText()).toBe(false);
 });

@@ -7,13 +7,19 @@ import { cn } from "@/lib/utils";
 function Textarea({
   className,
   onChange,
+  holdsUnsent = true,
   ...props
-}: React.ComponentProps<"textarea">) {
-  // Only what the person wrote here counts, not a saved text it opened with,
-  // and no longer once its owner clears the field.
+}: React.ComponentProps<"textarea"> & {
+  /** Whether what the person writes here is unsent until the field is cleared
+   * or gone. False where its owner says so itself, or keeps text to use again. */
+  holdsUnsent?: boolean;
+}) {
+  // Only what the person wrote here counts, not a saved text it opened with.
   const [written, setWritten] = React.useState(false);
   useUnsentText(
-    written && (props.value === undefined || String(props.value).trim() !== ""),
+    holdsUnsent &&
+      written &&
+      (props.value === undefined || String(props.value).trim() !== ""),
   );
   return (
     <textarea
