@@ -534,6 +534,22 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
       expect(catalog.read).not.toHaveBeenCalled();
       expect(message).not.toHaveBeenCalled();
     });
+
+    it("keeps the Host and says so once the removal is confirmed, also without any agent", async () => {
+      const { message } = await import("@tauri-apps/plugin-dialog");
+      useStore.setState({ sshHosts: [host], agents: [] });
+      await askToRemove();
+      await screen.findByRole("alertdialog");
+      fireEvent.click(screen.getByRole("button", { name: t("ssh.removeHost.confirmLabel") }));
+
+      await waitFor(() =>
+        expect(message).toHaveBeenCalledExactlyOnceWith(
+          t("ssh.removeHost.cleanupFailed", { error: "Error: the profiles can't be read" }),
+          { title: t("ssh.removeHost.failedTitle"), kind: "error" },
+        ),
+      );
+      expect(useStore.getState().sshHosts).toEqual([host]);
+    });
   });
 
   it.each([
