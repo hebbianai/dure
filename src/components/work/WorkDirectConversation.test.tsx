@@ -409,7 +409,9 @@ describe("the terminal the agent runs in (#4106)", () => {
 		expect(input()).toBeTruthy();
 		expect(document.activeElement).toBe(work);
 		expect(useStore.getState().agents[0].nativeView).toBe("conversation");
-		// Asked for again, it takes the keyboard again.
+		// Put away and asked for again, it takes the keyboard again.
+		fireEvent.click(screen.getByRole("button", openTerminal));
+		expect(screen.queryByTestId("terminal")).toBeNull();
 		fireEvent.click(screen.getByRole("button", openTerminal));
 		expect(document.activeElement).toBe(input());
 	});
