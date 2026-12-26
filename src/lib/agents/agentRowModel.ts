@@ -173,6 +173,8 @@ export interface AgentRowFacts extends AgentRecoveryNote {
 		readonly app?: string;
 		readonly message?: string;
 	};
+	/** The provider's name, for a wait that no report of its program names. */
+	readonly providerName?: string;
 	/** Why the Host itself waits on the person, for a row the needs-person
 	 * authority put here: a dialog the program shows in its terminal, or the
 	 * messages its unsent text holds. */
@@ -341,6 +343,14 @@ function agentRowActivity(
 			reason: notice ? WAIT_REASON[notice.kind] : "dialog",
 			...app,
 			...message,
+		};
+	}
+	// Only a terminal's Host says that its provider is signed out.
+	if (status?.kind === "sign_in") {
+		return {
+			kind: "terminal_wait",
+			reason: "auth",
+			...(facts.providerName ? { app: facts.providerName } : {}),
 		};
 	}
 	const prompt = facts.prompt && oneLine(markdownPlainText(facts.prompt));

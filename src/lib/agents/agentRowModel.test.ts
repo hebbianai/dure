@@ -341,6 +341,17 @@ describe("the activity line", () => {
 				programNotice: { kind: "question", app: "Claude Code" },
 			}).activity,
 		).toEqual({ kind: "terminal_wait", reason: "start" });
+		// A provider that is signed out waits in its terminal too.
+		const signedOut = { ...base, needsPerson: { reason: "sign_in" as const } };
+		expect(agentRowModel({ ...signedOut, providerName: "Claude" }).activity).toEqual({
+			kind: "terminal_wait",
+			reason: "auth",
+			app: "Claude",
+		});
+		expect(agentRowModel(signedOut).activity).toEqual({
+			kind: "terminal_wait",
+			reason: "auth",
+		});
 		// A failure keeps the program's words, attributed.
 		expect(
 			agentRowModel({
