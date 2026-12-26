@@ -12,6 +12,7 @@ import { RESTART_WOULD_INTERRUPT } from "@/lib/workspace/window/appRestartProtoc
 
 const restartErrors: Record<string, string> = {
 	app_restart_draft_conflict: "platform.updater.draftConflict",
+	file_draft_too_large: "panels.fileViewer.draftTooLarge",
 	app_restart_documents_changed: "platform.updater.documentsChanged",
 	app_restart_window_unresponsive: "platform.updater.windowUnresponsive",
 	app_restart_windows_changed: "platform.updater.windowChanged",
