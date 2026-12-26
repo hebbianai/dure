@@ -159,6 +159,15 @@ pub struct Rest {
 }
 
 impl Rest {
+    /// A failed turn supersedes any confirmation kept from the last screen.
+    pub(crate) fn present(self, shown: &mut SessionPresentation) {
+        shown.resting_since_ms = Some(self.since_ms);
+        shown.display_state = Some(self.display_state().to_owned());
+        if self.after_failure {
+            shown.settled_at_ms = None;
+        }
+    }
+
     /// The state its row shows, in a word every phone knows: a phone that
     /// doesn't know rests reads the agent as ended, or as failed.
     #[must_use]
@@ -775,9 +784,7 @@ fn rests(presentation: &mut Option<SessionPresentation>, rest: Option<Rest>) {
         }
         return;
     };
-    let shown = presentation.get_or_insert_with(SessionPresentation::default);
-    shown.resting_since_ms = Some(rest.since_ms);
-    shown.display_state = Some(rest.display_state().to_owned());
+    rest.present(presentation.get_or_insert_with(SessionPresentation::default));
 }
 
 /// The request `reading` holds that a person can answer now, under its

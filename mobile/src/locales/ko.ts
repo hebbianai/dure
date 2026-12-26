@@ -371,6 +371,7 @@ export const ko: Record<string, string> = {
   "home.phoneUpdate.empty": "이 폰의 Dure를 업데이트하면 세션이 여기에 나타납니다.",
   "settings.update.available": "업데이트 가능",
   "settings.privacyPolicy": "개인정보 처리방침",
+  "work.list.finished.label": "완료됨",
   "work.row.other": "기타",
   "work.row.notRunning": "실행 중이 아님",
   "work.row.notRunningMessageWaits": "실행 중이 아님 · 메시지가 기다리는 중",

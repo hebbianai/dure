@@ -2393,7 +2393,7 @@ export function startApp(root: HTMLElement): () => void {
           if (opening) queueMicrotask(() => view.querySelector<HTMLInputElement>(".work-search__input")?.focus());
         },
         typed: (workSearch) => writeState({ workSearch }),
-        refresh: () => void census(),
+        refresh: () => void census(), finishAt: sessionCensus.finishAt,
         hold: (row, anchor) => setState({ rowMenu: { sessionId: row.sessionId, anchor } }),
         info: (row) => setState({ rowInfo: { sessionId: row.sessionId } }),
         answerApproval: (card, choice) => void answerHomeCard(card, choice), answerQuestion: (card, option) => void answerHomeCard(card, { option }), answerChat: (card, id, answer) => void home.answerChat(card, id, answer), answerKey: asks.keys.answer, answerFolder: asks.folders.answer,

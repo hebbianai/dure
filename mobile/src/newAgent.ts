@@ -1,4 +1,6 @@
 /** The phone's closed adapter for agent_spawn.start.v1; no launch fallback. */
+import { keptNote, startSettled } from "@/lib/work/startOutcome";
+
 export const NEW_CAPABILITY = "agent_spawn.start.v1";
 export const NEW_DRAFT_KEY = "dure.phone.new.v1";
 /** The provider New last started an agent with, by computer. */
@@ -42,7 +44,8 @@ export interface NewResult {
 		recovery?: {
 			kind: string;
 			stage?: string;
-			error_code?: string;
+			/** Null while no reason is recorded. */
+			error_code?: string | null;
 			error_detail?: string;
 		};
 		terminalCode?: string | null;
@@ -282,8 +285,9 @@ export function inProgress({ state }: { state: string }): boolean {
 	return state === "applying" || state === "ready_to_succeed";
 }
 
+/** New can open the start's conversation, by the rule the desktop's New uses. */
 export function finished(result: NewResult): boolean {
-	return result.receipt?.state === "succeeded" && !!result.conversation;
+	return startSettled(result) && keptNote(result) !== undefined;
 }
 
 /** Whoever removed the agent ended its Run, so this key starts nothing more. */
@@ -318,7 +322,8 @@ export async function recoverNew(
 		start(hubId: string, input: NewInput): Promise<NewAnswer<NewResult>>;
 	},
 ): Promise<NewAnswer<NewResult>> {
-	if (attempt.result && finished(attempt.result))
+	// Any other kept answer can be out of date: a delivery may have ended since.
+	if (attempt.result?.receipt?.state === "succeeded" && finished(attempt.result))
 		return { hub_agent_spawn_version: 1, result: attempt.result };
 	const status = await askStatus(attempt, ports.status);
 	if (
