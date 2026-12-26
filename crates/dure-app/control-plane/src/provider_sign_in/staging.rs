@@ -1,8 +1,9 @@
 //! Codex removes a login before asking the person to sign in. Use a private
 //! home inside the prepared account for file storage, including auto with an
 //! existing file. Keyring entries depend on the home path, so keyring and
-//! auto without a file run directly in the account, with Codex's own logout
-//! behavior. No temporary keyring entry can replace the account's entry.
+//! auto without a file run directly in the account: there, canceling still
+//! loses the login, because Codex signs out first. An account set to auto that
+//! has both a file and a keyring entry gets the new login in its file only.
 
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Write};
@@ -42,7 +43,13 @@ impl Stage {
                 .get("CODEX_HOME")
                 .ok_or_else(unavailable)?,
         );
-        let lock = lock_account(&account).map_err(|_| unavailable())?;
+        let lock = lock_account(&account).map_err(|error| {
+            let running = error.kind() == io::ErrorKind::WouldBlock;
+            SignInFailureV1::new(
+                "provider_sign_in_unavailable",
+                running.then(|| "A sign-in for this account is already running.".into()),
+            )
+        })?;
         let has_login = check_destination(&account).map_err(|_| {
             SignInFailureV1::new(
                 "provider_sign_in_unavailable",
@@ -72,7 +79,9 @@ impl Stage {
                 .map_err(|_| unavailable())?;
         }
         for input in settings.inputs {
-            stage.link_input(&input).map_err(|_| unavailable())?;
+            // Two names can be one file on a Mac. Codex itself says so if a
+            // file it needs is missing.
+            let _ = stage.link_input(&input);
         }
         if settings.force_file {
             command.args(["-c", r#"cli_auth_credentials_store="file""#]);

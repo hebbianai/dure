@@ -393,6 +393,27 @@ async fn startup_keeps_two_running_sign_ins_and_their_logins() {
 }
 
 #[tokio::test]
+async fn a_second_backend_says_that_a_sign_in_already_runs() {
+    let home = tempfile::tempdir().unwrap();
+    seed(home.path());
+    let first = ProviderSignIns::default();
+    let program = finishing(home.path(), "sleep 30");
+    let running = start(&first, "codex", "codex-work", program, home.path()).await;
+    let other = tempfile::tempdir().unwrap();
+    let second = ProviderSignIns::default();
+    let program = finishing(other.path(), "printf replacement > auth.json");
+    let refused = start(&second, "codex", "codex-work", program, home.path()).await;
+    let failure = refused.failure.unwrap();
+    assert_eq!(failure.code, "provider_sign_in_unavailable");
+    assert_eq!(
+        failure.message.as_deref(),
+        Some("A sign-in for this account is already running.")
+    );
+    assert!(!running.stage.finished());
+    assert!(unchanged(home.path()));
+}
+
+#[tokio::test]
 async fn startup_removes_only_abandoned_stages() {
     let home = tempfile::tempdir().unwrap();
     let home = home.path().canonicalize().unwrap();
