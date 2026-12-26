@@ -35,6 +35,7 @@ import { startApp } from "./app";
 import { t } from "./i18n";
 import { keptDraft } from "./personalKept";
 import type { PushActivation } from "./pushActivation";
+import { NEW_CARD_HOLD_MS } from "./requestPress";
 
 const HUB = { id: "hub-1", box_label: "Laptop", endpoint: "a:0", relay_offered: true };
 const AGENT = "prn-agent";
@@ -512,10 +513,13 @@ describe("an alert about what an agent asks", () => {
 	afterEach(() => {
 		dispose?.();
 		dispose = undefined;
+		vi.useRealTimers();
 		root.remove();
 	});
 
 	it("opens on the approval above the box, answers it there, and the card goes once the computer took it", async () => {
+		// The test moves the clock; `vi.waitFor` moves it too as it looks again.
+		vi.useFakeTimers();
 		const kept = await started(agent("blocked", { approval }));
 		tap(kept);
 		await vi.waitFor(() => expect(button(t("home.needsYou.approve"))).toBeDefined());
@@ -523,7 +527,8 @@ describe("an alert about what an agent asks", () => {
 		expect(asked()?.textContent).toContain("cargo test -p dure");
 		expect(attached()).toBe(false);
 
-		await vi.waitFor(() => expect(button(t("home.needsYou.approve"))?.disabled).toBe(false));
+		await vi.advanceTimersByTimeAsync(NEW_CARD_HOLD_MS);
+		expect(button(t("home.needsYou.approve"))?.disabled).toBe(false);
 		kept.session = agent("working");
 		button(t("home.needsYou.approve"))?.click();
 		await vi.waitFor(() =>
