@@ -288,6 +288,27 @@ function rowMatchesTurn(row: AgentTimelineRowV1, turn: PendingTurn): boolean {
 	);
 }
 
+/** How a turn shows whose session ended under it. The row that ends it comes
+ * after, when Dure replaces the runtime: a turn its person had asked to stop
+ * ends there as stopped (#3633), and shows as any stopped turn does. */
+function interruptedTurnState(
+	later: readonly AgentTimelineRowV1[],
+	turn: PendingTurn,
+): "canceled" | "interrupted" {
+	// Its start written again is the turn running again: what ends it there
+	// is not how it ended here.
+	const next = later.find(
+		(row) =>
+			rowMatchesTurn(row, turn) &&
+			(terminalTurnState(row) !== undefined ||
+				(row.item.body.type === "lifecycle" &&
+					row.item.body.state === "turn_started")),
+	);
+	return next && terminalTurnState(next) === "canceled"
+		? "canceled"
+		: "interrupted";
+}
+
 function repeatsActiveTurnStart(
 	row: AgentTimelineRowV1,
 	turn: PendingTurn,
@@ -505,7 +526,7 @@ export function projectAgentChatTranscript(
 	// The /compact a summary holds shows as that summary's row.
 	const summarized = summarizedPrompt(rows);
 	const skippedHooks = currentSkippedHooksRow(rows);
-	for (const row of rows) {
+	for (const [at, row] of rows.entries()) {
 		const body = row.item.body;
 		// The turn this row failed left the page with its message, which Dure
 		// queued again: what else that turn held stands before the row.
@@ -550,7 +571,9 @@ export function projectAgentChatTranscript(
 				active &&
 				sessionTransitionInterruptsTurn(body.state, active.session)
 			) {
-				blocks.push(finishTurn(active, "interrupted"));
+				blocks.push(
+					finishTurn(active, interruptedTurnState(rows.slice(at + 1), active)),
+				);
 				active = undefined;
 			} else if (active) {
 				active.session.sawSpawn = true;

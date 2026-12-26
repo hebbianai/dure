@@ -450,6 +450,9 @@ impl AgentProviderCommands for ClaudeCloud {
             ))
         })
     }
+    fn stops(&self) -> bool {
+        false
+    }
     fn interrupt_turn<'a>(
         &'a self,
         _: &'a AgentInteractionBindingV1,

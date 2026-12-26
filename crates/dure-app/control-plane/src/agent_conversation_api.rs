@@ -1208,10 +1208,18 @@ where
         request
             .validate()
             .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)?;
-        let commands = self.commands(&request.interaction_session_id).await?;
+        let commands = self.commands(&request.interaction_session_id).await;
+        if matches!(
+            commands,
+            Err(AgentConversationApiErrorV1::RuntimeUnavailable)
+        ) {
+            // No provider is there to ask. The Stop is the person's word for
+            // the turn all the same (#3633).
+            self.service.keep_stop_asked(&request).await;
+        }
         let receipt = self
             .service
-            .interrupt_turn(commands.as_ref(), &request)
+            .interrupt_turn(commands?.as_ref(), &request)
             .await?;
         Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
     }

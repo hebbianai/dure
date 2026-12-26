@@ -5,8 +5,9 @@
 // `waits` a queued message that waits on a Resume; `unread` a message whose
 // provider ended before reading it, waiting again (#3633), `given` the same
 // Chat once it ran that message, `told` a Chat whose provider Dure only
-// lost, once it ran Dure's notice of the cut, which holds the message, and
-// `both` a Chat that ran two messages its provider ended on in one turn.
+// lost, once it ran Dure's notice of the cut, which holds the message,
+// `both` a Chat that ran two messages its provider ended on in one turn, and
+// `stopped` a Chat whose person pressed Stop in the turn its provider ended on.
 // `-narrow` draws it in a narrow pane.
 // The session is a fixture: nothing runs behind it.
 import { useState } from "react";
@@ -168,7 +169,28 @@ const both = [
 		"qa-message-queued",
 	),
 ];
-const SCENES: Record<string, AgentTimelineRowV1[]> = { unread, given, told, both };
+// The person pressed Stop in the turn, and the provider, frozen, never acted
+// on it. Dure kept the Stop, which draws nothing: the turn ends as stopped
+// when its runtime is replaced, and the message is not given again.
+const stopped = [
+	...both.slice(0, 2),
+	row(
+		6,
+		{ type: "provider_evidence", namespace: "dure", kind: "turn_stop_asked", value: {} },
+		"qa-message",
+		"qa-turn",
+	),
+	both[3],
+	row(8, { type: "lifecycle", state: "turn_canceled", detail: null }, "qa-message", "qa-turn"),
+	row(9, { type: "lifecycle", state: "session_ready", detail: null }),
+];
+const SCENES: Record<string, AgentTimelineRowV1[]> = {
+	unread,
+	given,
+	told,
+	both,
+	stopped,
+};
 const givenAgain = Object.hasOwn(SCENES, scene);
 const waits = scene === "waits" || scene === "unread";
 const base = qaChatSessionView({
