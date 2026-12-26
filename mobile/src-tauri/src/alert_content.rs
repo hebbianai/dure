@@ -115,7 +115,11 @@ fn read_before(payload: &[u8], root: &Path, deadline: Instant) -> Option<AlertTe
         return message_alert(&probe, row, &context, generic, said);
     }
     let detail = match kind {
-        PushKind::Approval | PushKind::Input | PushKind::Done if row.agent_chat => {
+        // An alert of a terminal's request or turn, whose agent moved to a
+        // Chat meanwhile, is not about what stands in the Chat now.
+        PushKind::Approval | PushKind::Input | PushKind::Done
+            if row.agent_chat && context.approval.is_none() && context.reply.is_none() =>
+        {
             chat_detail(&entry, row, kind, deadline)
         }
         PushKind::Approval => approval_detail(row, context.approval.as_ref(), actions.more()),
@@ -209,8 +213,8 @@ fn chat_request(page: &AgentChatTimeline, kind: PushKind) -> Option<String> {
     }
 }
 
-/// A done alert has no turn id. As in the Chat card's finalAnswer, stop at
-/// the newest message or turn boundary, even if that message has no text.
+/// A done alert has no turn id. Only a message that ends the page can be the
+/// answer: anything after it, a tool row too, is newer work.
 fn chat_answer(page: &AgentChatTimeline) -> Option<String> {
     if page.turn.is_some()
         || page.live_text.is_some()
@@ -1400,6 +1404,17 @@ mod tests {
         check_chat(kind, answer, expected, Duration::ZERO, None);
     }
 
+    fn chat_catalog(state: &str) -> Value {
+        json!({
+            "hub_catalog_version": HUB_CATALOG_VERSION, "sessions": [], "unreachable": [],
+            "chat_sessions": [{
+                "agent_id": "agent-1", "provider_id": "codex", "display_title": "Fix the login",
+                "box_id": "this-laptop", "box_label": "Laptop",
+                "presentation": { "projectName": "dure", "displayState": state },
+            }],
+        })
+    }
+
     fn check_chat(
         kind: &str,
         answer: Vec<u8>,
@@ -1413,14 +1428,7 @@ mod tests {
             "done" => ("waiting", "An agent finished its turn."),
             _ => unreachable!(),
         };
-        let catalog = json!({
-            "hub_catalog_version": HUB_CATALOG_VERSION, "sessions": [], "unreachable": [],
-            "chat_sessions": [{
-                "agent_id": "agent-1", "provider_id": "codex", "display_title": "Fix the login",
-                "box_id": "this-laptop", "box_label": "Laptop",
-                "presentation": { "projectName": "dure", "displayState": catalog_state.unwrap_or(state) },
-            }],
-        });
+        let catalog = chat_catalog(catalog_state.unwrap_or(state));
         let (send, asked) = std::sync::mpsc::channel();
         let (relay, hub, served) = serve(catalog, 2, move |request| {
             send.send(request).unwrap();
@@ -1441,7 +1449,7 @@ mod tests {
         let text = if delay.is_zero() {
             read(&payload, root.path())
         } else {
-            read_before(&payload, root.path(), started + Duration::from_millis(600))
+            read_before(&payload, root.path(), started + Duration::from_secs(3))
         }
         .expect("a named Chat agent");
         if !delay.is_zero() {
@@ -1531,6 +1539,36 @@ mod tests {
         }]}));
         chat_alert("input", page.clone(), Some("Which database?"));
         chat_alert("approval", page, None);
+    }
+
+    /// The agent moved from its terminal to a Chat before the alert was read.
+    /// The Chat isn't even asked: what stands there is something else.
+    #[test]
+    fn chat_never_speaks_for_a_terminal_request_or_turn() {
+        for (kind, state, field, value) in [
+            (
+                "approval",
+                "blocked",
+                "approval",
+                json!({ "terminalEpoch": "7", "attentionId": "attention-3" }),
+            ),
+            ("done", "waiting", "reply", json!({ "terminalEpoch": "7" })),
+        ] {
+            let (relay, hub, served) =
+                serve(chat_catalog(state), 1, |_| ("other".into(), Vec::new()));
+            let mut payload = json!({
+                "aps": { "alert": { "title": "Dure", "body": "Generic." }, "mutable-content": 1 },
+                "dure": { "session": "agent-1", "kind": kind, "hub": hub },
+            });
+            payload["dure"][field] = value;
+            let context = PushAlertContext::from_payload(&serde_json::to_vec(&payload).unwrap());
+            assert!(context.approval.is_some() || context.reply.is_some());
+            let root = tempfile::tempdir().unwrap();
+            paired_with(root.path(), &relay, &hub, true);
+            let text = read(&serde_json::to_vec(&payload).unwrap(), root.path()).unwrap();
+            assert_eq!((text.body.as_str(), text.subtitle), ("Generic.", None));
+            assert_eq!(served.join().unwrap(), ["catalog"]);
+        }
     }
 
     #[test]
@@ -1660,7 +1698,7 @@ mod tests {
 
     #[test]
     fn chat_silent_computer_does_not_get_a_second_budget() {
-        check_chat("done", Vec::new(), None, Duration::from_millis(1500), None);
+        check_chat("done", Vec::new(), None, Duration::from_secs(6), None);
     }
 
     #[test]
