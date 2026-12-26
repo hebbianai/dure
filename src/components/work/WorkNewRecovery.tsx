@@ -59,18 +59,20 @@ export function WorkNewRecovery({
 					/>
 				</div>
 			) : cause !== undefined && (
-				<ProviderInstallGuidance
-					failure={{
-						cause,
-						guide: providerInstallGuidanceForRun(cause, {
-							provider: state.choices.provider,
-							source: host ? "ssh" : "local",
-						}),
-					}}
-					hostName={host?.name}
-					hostId={host?.id}
-					onInstall={install}
-				/>
+				<div className="pb-2">
+					<ProviderInstallGuidance
+						failure={{
+							cause,
+							guide: providerInstallGuidanceForRun(cause, {
+								provider: state.choices.provider,
+								source: host ? "ssh" : "local",
+							}),
+						}}
+						hostName={host?.name}
+						hostId={host?.id}
+						onInstall={install}
+					/>
+				</div>
 			)}
 			{intents
 				.filter((intent) => intent.state === "failed")
