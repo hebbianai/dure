@@ -283,12 +283,7 @@ impl ClaudeStructuredRuntimeManager<SqliteDomainStore> {
         if journal.sequence().await == 0 {
             journal.start_session().await.map_err(|_| unavailable())?;
         }
-        let mut monitor = Monitor::new(
-            journal,
-            context.cwd,
-            Forge::on_path().in_background(),
-            &binding,
-        );
+        let mut monitor = Monitor::new(journal, context.cwd, Forge::on_path(), &binding);
         monitor.restore().await.map_err(|_| unavailable())?;
         let commands = ClaudeCloud {
             profiles: self.credential_profiles.clone(),
