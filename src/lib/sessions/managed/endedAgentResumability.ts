@@ -1,4 +1,7 @@
-import { managedAgentAwaitsFirstStart } from "@/lib/sessions/launch/managedAgentFirstStart";
+import {
+	appKeepsRemoteSession,
+	managedAgentAwaitsFirstStart,
+} from "@/lib/sessions/launch/managedAgentFirstStart";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import type { Agent, Project } from "@/types";
 
@@ -14,8 +17,9 @@ export function chatProfileOf(agent: Agent): Agent["interactionProfile"] {
 /** Whether an ended Agent still has the facts required to resume or start it:
  * its registered project still exists (when it belongs to one), and it holds
  * either a Chat interaction profile, a managed binding awaiting its first
- * start, or a local managed runtime binding with both a recorded provider
- * conversation and a checkout path. */
+ * start, or a managed runtime binding, here or over SSH, with both a recorded
+ * provider conversation and a checkout path. One a backend placed on an SSH
+ * Host is that backend's to resume. */
 export function canResumeEndedAgent(
 	agent: Agent,
 	projects: readonly Pick<Project, "id">[],
@@ -34,7 +38,7 @@ export function canResumeEndedAgent(
 	}
 	if (
 		agent.runtimeBinding?.runtime !== "hmux_managed_v1" ||
-		agent.runtimeBinding.source !== "local"
+		(agent.runtimeBinding.source === "ssh" && !appKeepsRemoteSession(agent))
 	) {
 		return false;
 	}

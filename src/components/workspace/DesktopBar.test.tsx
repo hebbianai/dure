@@ -468,6 +468,23 @@ describe("DesktopBar tab menu", () => {
 		fireEvent.keyDown(input, { key: "Enter" });
 		expect(useStore.getState().spaces[1]?.name).toBe("Renamed");
 	});
+
+	// A popout Space is in its own window and has no tab here.
+	it("does not offer to close the only tab while a pane is in its own window", () => {
+		useStore.setState({
+			spaces: [
+				{ id: "menu-only", name: "Only" },
+				{ id: "menu-held", name: "chat-a", kind: "popout", originSpaceId: "menu-only" },
+			],
+			activeSpaceId: "menu-only",
+		});
+		render(<DesktopBar />);
+		expect(stripTabs()).toHaveLength(1);
+		expect(screen.queryByRole("button", { name: "Close desktop" })).toBeNull();
+		fireEvent.contextMenu(stripTabs()[0]);
+		expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy();
+		expect(screen.queryByRole("menuitem", { name: "Close desktop" })).toBeNull();
+	});
 });
 
 describe("DesktopBar new-desktop affordance", () => {

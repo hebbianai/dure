@@ -353,6 +353,7 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
             Box::new(phone_hub::LiveStates::new()),
             Box::new(state.child_hosts.reader()),
             Box::new(state.wake_watch.reader()),
+            Box::new(state.at_rest.reader()),
             Box::new(host_pass::ProviderConversations),
         ],
         state.phone_hub.nudges(),

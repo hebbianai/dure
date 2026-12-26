@@ -4,6 +4,7 @@ pub(crate) async fn admit(
     pool: &SqlitePool,
     intent: &AgentRuntimeTransitionIntentV1,
     deferred: Option<AgentRuntimeDeferredTargetV1>,
+    ends_at_rest: Option<&dure_app::AgentRuntimeAtRestEndV1>,
 ) -> Result<AgentRuntimeTransitionRecordV1, DomainStoreErrorV1> {
     let mut connection = pool
         .acquire()
@@ -67,13 +68,18 @@ pub(crate) async fn admit(
                     intent.requested_at_ms,
                 )
                 .await?;
+                // A stop removed the change a closed source kept, so this
+                // mark names none. It still says what the request was: the
+                // same request sent again reads as the same.
                 AgentRuntimeTransitionRecordV1::after_stopped_source(
                     intent.clone(),
                     close.intent.operation_id,
                 )?
+                .ending_at_rest(ends_at_rest)
             }
             None => {
                 AgentRuntimeTransitionRecordV1::admitted_with_activation(intent.clone(), deferred)?
+                    .ending_at_rest(ends_at_rest)
             }
         };
         workspace_move::prepare(&mut connection, intent).await?;
@@ -91,6 +97,7 @@ pub(crate) async fn admit(
 pub(crate) async fn commit_in_place(
     pool: &SqlitePool,
     intent: &AgentRuntimeTransitionIntentV1,
+    ends_at_rest: Option<&dure_app::AgentRuntimeAtRestEndV1>,
 ) -> Result<AgentRuntimeTransitionRecordV1, DomainStoreErrorV1> {
     let mut connection = pool
         .acquire()
@@ -145,12 +152,14 @@ pub(crate) async fn commit_in_place(
                 "a closed source cannot change in place",
             ));
         }
-        let committed = AgentRuntimeTransitionRecordV1::committed_in_place(intent.clone())?;
+        let committed = AgentRuntimeTransitionRecordV1::committed_in_place(intent.clone())?
+            .ending_at_rest(ends_at_rest);
         let target = committed
             .intent
             .target_selection_at(committed.updated_at_ms)?;
         insert_transition(&mut connection, &committed).await?;
         update_selection(&mut connection, &intent.source, &target).await?;
+        crate::agent_runtime_at_rest::settle_committed_on(&mut connection, &committed).await?;
         Ok(committed)
     }
     .await;

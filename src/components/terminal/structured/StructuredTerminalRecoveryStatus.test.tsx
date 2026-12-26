@@ -582,6 +582,52 @@ it("offers Close without Resume when an ended session cannot be resumed (#2181)"
 	expect(resume).not.toHaveBeenCalled();
 });
 
+it.each([
+	["remote_hmux_session_not_found", "terminal.recovery.sessionEndUnconfirmed"],
+	["hmux_managed_conversation_writer_conflict: owner", "terminal.recovery.heldElsewhere"],
+	["managed_exited_conversation_recovery_required", "terminal.recovery.sessionEndUnconfirmed"],
+	["ssh: connection refused", undefined],
+])("says why an SSH Agent's Resume failed: %s", async (cause, sentence) => {
+	const recovery = {
+		ownerKey: "fixture-remote",
+		intent: "resume" as const,
+		context: "pane=agent:remote",
+		resume: async () => {
+			throw new Error(cause);
+		},
+	};
+	const press = () =>
+		act(async () =>
+			screen.getByRole("button", { name: t("terminal.recovery.resume") }).click(),
+		);
+	const view = render(
+		<StructuredTerminalRecoveryStatus
+			paneId="agent:remote"
+			error="session_exited"
+			attachRecovery={{ ...recovery, remote: true }}
+		/>,
+	);
+	await press();
+	const status = screen.getByRole("status").textContent;
+	expect(status).toContain(t("terminal.recovery.startFailed"));
+	expect(status).toContain(sentence ? t(sentence) : cause);
+	expect(status).not.toContain(t("terminal.recovery.resumeFailed"));
+	view.unmount();
+
+	// One on this computer keeps its cause in the details.
+	render(
+		<StructuredTerminalRecoveryStatus
+			paneId="agent:local"
+			error="session_exited"
+			attachRecovery={recovery}
+		/>,
+	);
+	await press();
+	expect(screen.getByRole("status").textContent).toContain(
+		t("terminal.recovery.resumeFailed"),
+	);
+});
+
 it("shows a failed first start's cause in the pane body after Resume from Spaces and after Reconnect", async () => {
 	const healthId = hmuxPaneHealthId(undefined, "agent:first-start");
 	const missingCli = "Claude Code isn't installed on Build box.";

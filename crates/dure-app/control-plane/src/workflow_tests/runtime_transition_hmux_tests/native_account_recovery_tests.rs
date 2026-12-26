@@ -1894,11 +1894,11 @@ async fn a_passed_reset_continues_in_the_same_terminal_once() {
 
 /// A Claude terminal Agent whose attempt waits for the reset of the limit it
 /// stopped at.
-struct ClaudeAtALimit {
-    hmux: RealHmux,
-    state: ServiceState,
-    agent_id: AgentIdV1,
-    source: WorkflowSessionGenerationV1,
+pub(super) struct ClaudeAtALimit {
+    pub(super) hmux: RealHmux,
+    pub(super) state: ServiceState,
+    pub(super) agent_id: AgentIdV1,
+    pub(super) source: WorkflowSessionGenerationV1,
     prompts: FakePromptDeliverer,
     waiting: dure_app::AgentNativeRecoveryRecordV1,
     /// The profile directory of its account.
@@ -1907,11 +1907,38 @@ struct ClaudeAtALimit {
 
 impl ClaudeAtALimit {
     /// Writes the conversation's records, one line each.
-    fn write_records(&self, records: &[serde_json::Value]) {
+    pub(super) fn write_records(&self, records: &[serde_json::Value]) {
         let project = self.account.join("projects").join("-work-project");
         fs::create_dir_all(&project).unwrap();
         let lines: String = records.iter().map(|record| format!("{record}\n")).collect();
         fs::write(project.join(format!("{CONVERSATION}.jsonl")), lines).unwrap();
+    }
+
+    /// Has Dure prepare the account's folder, as the launch of a session on
+    /// it does. The folder then links the conversations the accounts share,
+    /// which is where the records written after this go.
+    pub(super) async fn prepare_account(&self) {
+        let selection = self
+            .state
+            .store
+            .agent_runtime_selection(&self.agent_id)
+            .await
+            .unwrap()
+            .unwrap();
+        self.state
+            .credential_profiles
+            .prepare_for_launch(&selection.provider_id, &selection.execution_profile)
+            .await
+            .unwrap();
+        let shared = fs::read_link(self.account.join("projects"))
+            .expect("a prepared account folder links the shared conversations");
+        fs::create_dir_all(shared).unwrap();
+    }
+
+    /// Removes the conversation's records.
+    pub(super) fn remove_records(&self) {
+        let project = self.account.join("projects").join("-work-project");
+        fs::remove_file(project.join(format!("{CONVERSATION}.jsonl"))).unwrap();
     }
 
     /// Turns account switching on, with one more account to move to.
@@ -1963,7 +1990,7 @@ impl ClaudeAtALimit {
             .unwrap();
     }
 
-    async fn close(&self, key: &str) {
+    pub(super) async fn close(&self, key: &str) {
         agent_runtime_close_apply::apply(
             &self.state,
             &format!("close-{key}-fixture"),
@@ -1977,13 +2004,13 @@ impl ClaudeAtALimit {
     }
 }
 
-fn iso_now() -> String {
+pub(super) fn iso_now() -> String {
     iso_ms(u64::try_from(now_ms().unwrap()).unwrap())
 }
 
 /// A Claude terminal that stopped at a limit whose reset is `resets_in_ms` from
 /// now.
-async fn claude_at_a_limit(key: &str, resets_in_ms: i64) -> ClaudeAtALimit {
+pub(super) async fn claude_at_a_limit(key: &str, resets_in_ms: i64) -> ClaudeAtALimit {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     make_fixture_mutation_authority(&mut state);
     let executable = root.path().join("claude-fixture");

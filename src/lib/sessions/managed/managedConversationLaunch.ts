@@ -44,6 +44,7 @@ import {
 	revalidateManagedConversationLaunchPermit,
 } from "@/lib/sessions/managed/managedConversationOwnership";
 import { admitManagedCreateRegistration } from "@/lib/sessions/managed/managedCreateRegistrationAdmission";
+import { resumeEndedRemoteAgent } from "@/lib/sessions/managed/endedRemoteAgentResume";
 import { resumeExactManagedAgentPane } from "@/lib/sessions/managed/managedExactConversationResume";
 import { recordManagedRecoveryFailure } from "@/lib/sessions/managed/managedRecoveryDiagnostics";
 import { useContinuedConversations } from "@/lib/sessions/recovery/continuedConversations";
@@ -490,13 +491,23 @@ export async function recoverExitedManagedConversationPane(
 		const agent = useStore.getState().agents.find(
 			(candidate) => candidate.id === input.agentId,
 		);
-		const { managedAgentAwaitsFirstStart, startManagedAgentFirstSession } =
-			await import("@/lib/sessions/launch/managedAgentFirstStart");
+		const {
+			managedAgentAwaitsFirstStart,
+			remoteAgentStartsFreshHere,
+			startEndedRemoteAgent,
+			startAgentFirstSessionInPane,
+		} = await import("@/lib/sessions/launch/managedAgentFirstStart");
 		if (agent && managedAgentAwaitsFirstStart(agent)) {
 			// A start that never reached the Host (a failed preflight, a login
 			// it waited for) still owns its original Agent and create key.
 			lease?.checkpoint();
-			await startManagedAgentFirstSession(agent.id);
+			await startAgentFirstSessionInPane(agent.id, input.panelId);
+			return null;
+		}
+		// The journaled replacement below is for this computer's sessions.
+		if (agent && remoteAgentStartsFreshHere(agent)) {
+			lease?.checkpoint();
+			await startEndedRemoteAgent(agent.id, input.panelId);
 			return null;
 		}
 		const { startFreshManagedAgentPane } = await import(
@@ -510,14 +521,22 @@ export async function recoverExitedManagedConversationPane(
 		throw new Error("managed_exact_or_fresh_conversation_required");
 	}
 	if (input.panelId) {
-		const committed = await resumeExactManagedAgentPane(
-			input.agentId,
-			input.panelId,
-			input.target.id,
-		).catch((cause: unknown) => {
+		const { panelId, target } = input;
+		const failed = (cause: unknown): never => {
 			recordManagedRecoveryFailure("exact_resume", input.agentId, cause);
 			throw cause;
-		});
+		};
+		const remote = await resumeEndedRemoteAgent(
+			input.agentId,
+			panelId,
+			target.id,
+		).catch(failed);
+		if (remote) return target.id.trim();
+		const committed = await resumeExactManagedAgentPane(
+			input.agentId,
+			panelId,
+			target.id,
+		).catch(failed);
 		return committed.payload.conversationId ?? input.target.id.trim();
 	}
 	const initialState = useStore.getState();

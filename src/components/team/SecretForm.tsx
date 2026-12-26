@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { type ReactNode, useCallback, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { FormField } from "@/components/common/FormField";
@@ -13,10 +13,11 @@ const VALUE_PROBLEM = {
 	long: "team.secret.valueLong",
 } as const;
 
-export function SecretForm({ label, off, ready = true, give, cancel, cancelText }: {
+export function SecretForm({ label, off, ready = true, give, giveText, cancel, cancelText }: {
 	label: string;
 	off: boolean;
 	ready?: boolean;
+	giveText?: ReactNode;
 	give: (value: string) => void;
 	cancel: () => void;
 	cancelText: string;
@@ -75,15 +76,15 @@ export function SecretForm({ label, off, ready = true, give, cancel, cancelText 
 			{problem !== undefined && (
 				<p className="m-0 text-muted-foreground">{t(VALUE_PROBLEM[problem])}</p>
 			)}
-			<div className="flex flex-wrap gap-1.5">
+			<div className="@container flex flex-wrap gap-1.5">
 				<Button
 					type="submit"
 					size="xs"
-					wrap
+					wrap={!giveText}
 					className="text-[length:inherit] leading-[inherit]"
 					disabled={off || !ready || !typed.filled || problem !== undefined}
 				>
-					{t("team.secret.give")}
+					{giveText ?? t("team.secret.give")}
 				</Button>
 				<Button
 					type="button"

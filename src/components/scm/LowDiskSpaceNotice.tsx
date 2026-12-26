@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { CornerNotice } from "@/components/common/CornerNotice";
 import { useLocalRepositoryProjects } from "@/components/scm/useLocalRepositoryProjects";
 import { FLOATING_CARD } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -33,7 +34,7 @@ export function LowDiskSpaceNotice({ hidden = false }: { hidden?: boolean }) {
 		projects.find((candidate) => candidate.path === offer.projectPaths[0])
 			?.name ?? offer.projectPaths[0];
 	return (
-		<div className="fixed right-5 bottom-5 z-[100] w-[min(24rem,calc(100vw-2.5rem))]">
+		<CornerNotice>
 			<section
 				aria-labelledby="low-disk-space-title"
 				className={`pointer-events-auto p-4 text-foreground ${FLOATING_CARD}`}
@@ -72,6 +73,6 @@ export function LowDiskSpaceNotice({ hidden = false }: { hidden?: boolean }) {
 					</Button>
 				</div>
 			</section>
-		</div>
+		</CornerNotice>
 	);
 }

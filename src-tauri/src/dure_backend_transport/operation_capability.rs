@@ -41,6 +41,14 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
     BodyCapability {
         operations: &["team.personal_secret"],
         applies: |body| {
+            body.pointer("/sendFirst/deadlineMs").is_some()
+                || body.pointer("/offer/until").is_some()
+        },
+        capability: "agent_secret.send_first_until.v1",
+    },
+    BodyCapability {
+        operations: &["team.personal_secret"],
+        applies: |body| {
             body.pointer("/give/deadlineMs").is_some()
                 || body.pointer("/held/until").is_some()
                 || body.get("notices").is_some()
@@ -156,6 +164,15 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         operations: &["sessions.list"],
         applies: |body| body.get("prioritized").is_some(),
         capability: "sessions.list.bounded_catalog_v1",
+    },
+    // A change that waits for its agent's rest instead of being refused
+    // while the agent is busy (#3902); an older backend refuses the field.
+    // Before the two entries below, whose fields the same body may carry:
+    // the first match wins.
+    BodyCapability {
+        operations: &["agent_runtime.transition"],
+        applies: |body| body.get("atRest").is_some(),
+        capability: "agent_runtime.transition.at_rest.v1",
     },
     // The login an agent still runs on, chosen while a switch to another
     // waits, keeps it and ends that switch (#3836); an older backend refuses
@@ -408,6 +425,15 @@ mod tests {
     #[test]
     fn only_the_single_card_read_requires_release_once() {
         let operation = "team.personal_secret";
+        for body in [
+            serde_json::json!({"sendFirst":{"deadlineMs":7}}),
+            serde_json::json!({"offer":{"seq":1,"until":true}}),
+        ] {
+            assert_eq!(
+                super::operation_body_capability(operation, &body),
+                Some("agent_secret.send_first_until.v1")
+            );
+        }
         for key in ["preview", "sendFirst", "offer"] {
             assert_eq!(
                 super::operation_body_capability(operation, &serde_json::json!({(key):{}})),
@@ -599,6 +625,7 @@ mod tests {
             "agent_secret.release_once.v1",
             "agent_secret.send_first.v1",
             "agent_secret.until.v1",
+            "agent_secret.send_first_until.v1",
             super::CLOUD,
             super::CLOUD_ENVIRONMENTS,
             super::REMOTE_CLOUD,
@@ -729,6 +756,25 @@ mod tests {
         assert_eq!(super::operation_capability("phone_hub.disable"), None);
         // A maintainer's, from the CLI: never the app's.
         assert_eq!(super::operation_capability("phone_hub.team_trial"), None);
+    }
+
+    #[test]
+    fn a_change_that_waits_for_rest_needs_the_backend_that_keeps_it() {
+        let operation = "agent_runtime.transition";
+        // Whatever else the body carries: the first match decides.
+        for body in [
+            serde_json::json!({"agentId": "agent-1", "atRest": {}}),
+            serde_json::json!({"agentId": "agent-1", "atRest": {}, "targetProviderId": "codex"}),
+        ] {
+            assert_eq!(
+                super::operation_body_capability(operation, &body),
+                Some("agent_runtime.transition.at_rest.v1")
+            );
+        }
+        assert_eq!(
+            super::operation_body_capability(operation, &serde_json::json!({"agentId": "agent-1"})),
+            super::operation_capability(operation)
+        );
     }
 
     #[test]

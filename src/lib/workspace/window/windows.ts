@@ -17,6 +17,7 @@ import {
   PRESENTATION_WINDOW_MIN_SIZE,
   presentationWindowGeometry,
 } from "@/lib/workspace/window/presentationWindowGeometry";
+import { visibleActiveDesktopId } from "@/lib/workspace/desktop/activeDesktop";
 import { isMacPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import {
   SHELL_CORNER_RADIUS,
@@ -66,6 +67,8 @@ import {
 	currentWindowRole,
 	windowRoleUrl,
 } from "@/lib/workspace/window/windowRole";
+import { onSpaceWindowRequest } from "@/lib/workspace/window/spaceWindow";
+import type { Space } from "@/types";
 
 export { SECONDARY_WINDOW_LABEL_PREFIX } from "@/lib/workspace/window/windowLabel";
 export {
@@ -107,6 +110,19 @@ export function rememberMainDesktopId(desktopId: string): void {
   } catch {
     /* localStorage unavailable — keep the runtime selection only */
   }
+}
+
+/** The Space this window opens on: the one its address names or, in the main
+ *  window, the one it last showed, displayed as any active Space is
+ *  (`visibleActiveDesktopId`): when this window can show it, otherwise the
+ *  first Space it can show. */
+export function openingSpaceId(
+	spaces: readonly Pick<Space, "id" | "kind">[],
+): string | undefined {
+	return visibleActiveDesktopId(
+		spaces,
+		initialDesktopId() ?? rememberedMainDesktopId() ?? undefined,
+	);
 }
 
 /** Whether this is the main window, where backend services run once. The
@@ -518,6 +534,16 @@ export async function openPopoutWindow(
     },
     failureLog: "Failed to open the popout window:",
   });
+}
+
+/** Takes a person to the window of a popout Space that they went to from
+ *  this window (`requestSpaceWindow`): it comes forward, or opens when it is
+ *  not there, and takes the keyboard. */
+export function startSpaceWindowRequests(): () => void {
+	return onSpaceWindowRequest((spaceId) => {
+		const space = useStore.getState().spaces.find(({ id }) => id === spaceId);
+		if (space?.kind === "popout") void openPopoutWindow(space.id, space.name);
+	});
 }
 
 /** Closes the window of a popout Space once it is there. A failed move looks

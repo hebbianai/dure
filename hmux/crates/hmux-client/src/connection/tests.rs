@@ -191,6 +191,8 @@ fn attach_handshake_deadline_bounds_a_peer_that_sends_no_first_byte() {
             ..
         }
     ));
+    // The peer may only be busy, so a pane attaches again (#4036).
+    assert_eq!(error.retry_directive(), crate::RetryDirective::Reconnect);
     assert!(started.elapsed() < Duration::from_secs(1));
 }
 

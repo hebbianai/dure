@@ -195,7 +195,7 @@ impl Opened {
         agent: Option<AgentRef>,
         conversation: ResourceId,
         client_id: ClientId,
-        label: String,
+        (label, deadline_ms): (String, Option<i64>),
         reserve: impl FnOnce(&Message, AgentRef, &str) -> Result<(T, Option<String>), SecretRefusal>
         + Send
         + 'static,
@@ -249,11 +249,16 @@ impl Opened {
                 {
                     return refuse(SecretRefusal::LabelUnavailable);
                 }
+                let use_for = if deadline_ms.is_some() {
+                    "for repeated use until the time I chose"
+                } else {
+                    "for one command within an hour"
+                };
                 let post = Command::Post {
                     conversation,
                     thread: None,
                     body: format!(
-                        "I sent a password labelled {label:?} for one command within an hour. \
+                        "I sent a password labelled {label:?} {use_for}. \
                      Use dure secret run NAME=LABEL -- COMMAND with that label."
                     ),
                     mentions: Vec::new(),
@@ -281,18 +286,24 @@ impl Opened {
                     Ok(slot) => slot,
                     Err(reason) => return refuse(reason),
                 };
-                let keep = HomeChange::SecretOffer {
+                let mut keep = vec![HomeChange::SecretOffer {
                     message: message.id.clone(),
                     label,
                     phone_name,
-                };
+                }];
+                if let Some(deadline_ms) = deadline_ms {
+                    keep.push(HomeChange::SecretDeadline {
+                        message: message.id.clone(),
+                        deadline_ms,
+                    });
+                }
                 (
                     Served {
                         answer: Ok(Offered::New(slot)),
                         changes,
                         effects,
                     },
-                    vec![keep],
+                    keep,
                 )
             })
             .await

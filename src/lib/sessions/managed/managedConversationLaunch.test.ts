@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 	inspectStructuredProjectionContext: vi.fn(),
 	startFreshManagedAgentPane: vi.fn(),
 	ensureRemoteManagedAgentRuntime: vi.fn(),
+	resolveRemoteSession: vi.fn(),
 	appendPaneRecoveryDiagnostic: vi.fn(),
 }));
 vi.mock("@/lib/ipc/paneRecoveryDiagnostics", () => ({
@@ -27,6 +28,7 @@ vi.mock("@/lib/agents/addAgentCanonicalRun", () => ({
 	runCanonicalAddAgentPresenting: mocks.runCanonicalAddAgentPresenting,
 }));
 vi.mock("@/lib/workspace/dock", () => ({
+	resolvePaneById: async (panelId: string) => ({ desktopId: "desktop-1", panelId }),
 	openAgentPanel: mocks.openAgentPanel,
 }));
 vi.mock("@/lib/sessions/managed/managedAgentRuntime", () => ({
@@ -41,6 +43,9 @@ vi.mock("@/lib/sessions/managed/managedAgentFreshStart", () => ({
 }));
 vi.mock("@/lib/sessions/launch/remoteManagedAgentRuntime", () => ({
 	ensureRemoteManagedAgentRuntime: mocks.ensureRemoteManagedAgentRuntime,
+}));
+vi.mock("@/lib/hmux/remote/remoteHmuxControllerResolution", () => ({
+	resolveRemoteHmuxStandaloneController: mocks.resolveRemoteSession,
 }));
 vi.mock("@/lib/sessions/managed/managedConversationOwnership", () => ({
 	ManagedConversationOwnershipUnavailableError: class extends Error {
@@ -58,6 +63,7 @@ vi.mock("@/lib/agents/agentRuntimeProjectionRecovery", () => ({
 		mocks.inspectStructuredProjectionContext,
 }));
 
+import { HmuxStructuredTerminalAttachError } from "@/lib/hmux/failure/structuredTerminalAttachFailure";
 import { t } from "@/lib/i18n";
 import { DureAgentRunError } from "@/lib/ipc/dureAgentRun";
 import { ProviderPreflightError } from "@/lib/agents/providerPreflight";
@@ -818,6 +824,46 @@ describe("managed conversation history launch", () => {
 		expect(mocks.startFreshManagedAgentPane).not.toHaveBeenCalled();
 		expect(mocks.runCanonicalAddAgentPresenting).not.toHaveBeenCalled();
 		expect(useStore.getState().agents).toEqual([agent]);
+	});
+
+	it("starts an ended SSH Agent fresh over SSH, and only one without a conversation", async () => {
+		const ended = sourceAgent({
+			sessionId: "remote-ended",
+			sessionKind: "ssh",
+			conversationId: undefined,
+			runtimeBinding: {
+				schemaVersion: 1, runtime: "hmux_managed_v1", source: "ssh",
+				hostId: "host-remote", sessionId: "remote-ended", workspaceId: "workspace-remote",
+				createIdempotencyKey: "original-create", commandBridgeNonce: "original-bridge",
+				stopFence: {
+					runnerPrincipal: "runner", runnerInstance: "instance", channelEpoch: "1",
+					hostInstanceId: "host", terminalEpoch: "1",
+				},
+			},
+		});
+		const request = { agentId: ended.id, panelId: `agent:${ended.id}`, target: { kind: "fresh" as const } };
+		useStore.setState({ agents: [ended] });
+		mocks.resolveRemoteSession.mockRejectedValue(
+			new HmuxStructuredTerminalAttachError({
+				code: "hmux_session_exited", message: "remote_hmux_session_exited", retryDirective: "never",
+			}),
+		);
+		mocks.ensureRemoteManagedAgentRuntime.mockResolvedValue({ agent: ended });
+		await expect(recoverExitedManagedConversationPane(request)).resolves.toBeNull();
+		expect(mocks.ensureRemoteManagedAgentRuntime).toHaveBeenCalledOnce();
+		expect(mocks.startFreshManagedAgentPane).not.toHaveBeenCalled();
+
+		useStore.setState({ agents: [{ ...ended, conversationId: "conversation-ended" }] });
+		await recoverExitedManagedConversationPane(request);
+		expect(mocks.ensureRemoteManagedAgentRuntime).toHaveBeenCalledOnce();
+		expect(mocks.startFreshManagedAgentPane).toHaveBeenCalledOnce();
+
+		// Its conversation is started by its ID instead (#4047).
+		await expect(
+			recoverExitedManagedConversationPane({ ...request, target: { kind: "id", id: "conversation-ended" } }),
+		).resolves.toBe("conversation-ended");
+		expect(mocks.ensureRemoteManagedAgentRuntime).toHaveBeenCalledTimes(2);
+		expect(mocks.ensureRemoteManagedAgentRuntime.mock.lastCall?.[0]).toMatchObject({ conversationId: "conversation-ended" });
 	});
 
 	it("rechecks the exited-runtime lease after loading fresh-start code", async () => {

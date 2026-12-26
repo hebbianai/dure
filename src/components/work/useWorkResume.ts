@@ -4,7 +4,11 @@ import { resumeEndedAgent } from "@/components/sessions/useEndedSessionRecovery"
 import { t } from "@/lib/i18n";
 import { checkConversationWriter } from "@/lib/sessions/recovery/conversationWriterCheck";
 import { inspectAgentWorktree } from "@/lib/sessions/managed/managedRestoreAll";
-import { terminalRecoveryFailure, terminalRecoveryFailureMessageId } from "@/lib/terminal/terminalRecoveryFailure";
+import {
+	sessionStartFailureReason,
+	terminalRecoveryFailure,
+	terminalRecoveryFailureMessageId,
+} from "@/lib/terminal/terminalRecoveryFailure";
 import { showErrorToast } from "@/lib/toast";
 import type { Agent } from "@/types";
 
@@ -13,7 +17,8 @@ import type { Agent } from "@/types";
  * offered as its end bar offers it: not while another session holds the
  * conversation or goes on with it, or before that is known. A saved worktree
  * that is gone leaves the choice to that end bar, as Restore all does. One at
- * a time; a failure says why in a toast, in the end bar's words. */
+ * a time; a failure says why in a toast, in the end bar's words, which name
+ * the reason for an agent on another computer. */
 export function useWorkResume(agent: Agent | undefined): { resume?: () => void; resuming: boolean } {
 	const continuation = useConversationContinuation(agent);
 	// Whether another session writes its conversation: asked once.
@@ -34,7 +39,13 @@ export function useWorkResume(agent: Agent | undefined): { resume?: () => void; 
 				}
 				await resumeEndedAgent(agent);
 			} catch (cause) {
-				showErrorToast(t(terminalRecoveryFailureMessageId(terminalRecoveryFailure("resume", cause), false)));
+				const failure = terminalRecoveryFailure("resume", cause);
+				const remote = agent.runtimeBinding?.source === "ssh";
+				showErrorToast(
+					remote && !failure.busy && !failure.heldElsewhere
+						? `${t("terminal.recovery.startFailed")} ${sessionStartFailureReason(failure.detail)}`
+						: t(terminalRecoveryFailureMessageId(failure, false)),
+				);
 			} finally {
 				setResuming(false);
 			}

@@ -317,7 +317,9 @@ statements! {
          WHERE id = ?1 AND secret_wait IS NOT NULL AND json_extract(secret_wait, '$.end') IS NULL";
     UNTOLD =
         "SELECT m.conversation, m.seq, coalesce(n.name, a.agent)
-         FROM message m JOIN agent a ON a.principal = m.author
+         FROM message m JOIN conversation c ON c.id = m.conversation
+         JOIN agent a ON a.principal = CASE WHEN m.secret_offer IS NULL THEN m.author
+             WHEN m.author = c.party THEN c.other_party ELSE c.party END
          LEFT JOIN home_agent_name n ON n.agent = a.agent
          WHERE json_extract(m.secret_wait, '$.told') = 0
          ORDER BY m.conversation, m.seq LIMIT ?1";
@@ -327,12 +329,25 @@ statements! {
     AGE_ENDS =
         "UPDATE message SET secret_wait = json_set(secret_wait, '$.told', 1)
          WHERE json_extract(secret_wait, '$.told') = 0 AND json_extract(secret_wait, '$.endedAtMs') < ?1";
+    /// Keep the latest use readable by the first step-18 reader. Only
+    /// timed offers also append to the bounded list, oldest first.
     RELEASE_OFFER =
-        "UPDATE message SET secret_offer = json_set(secret_offer, '$.command', ?3, '$.usedAtMs', ?2)
+        "UPDATE message SET secret_offer = json_set(
+            CASE WHEN secret_wait IS NULL THEN secret_offer ELSE
+              json_set(secret_offer,
+                '$.earlier', coalesce(json_extract(secret_offer, '$.earlier'), 0)
+                    + (coalesce(json_array_length(secret_offer, '$.uses'), 0) >= ?4),
+                '$.uses', json_insert(
+                    CASE WHEN json_array_length(secret_offer, '$.uses') >= ?4
+                         THEN json_remove(json_extract(secret_offer, '$.uses'), '$[0]')
+                         ELSE coalesce(json_extract(secret_offer, '$.uses'), '[]') END,
+                    '$[#]', json_object('atMs', ?2, 'command', ?3)))
+            END, '$.command', ?3, '$.usedAtMs', ?2)
          WHERE id = ?1 AND deleted_at_ms IS NULL AND secret_offer IS NOT NULL
-         AND json_extract(secret_offer, '$.usedAtMs') IS NULL";
+         AND json_extract(secret_wait, '$.end') IS NULL
+         AND (secret_wait IS NOT NULL OR json_extract(secret_offer, '$.usedAtMs') IS NULL)";
     SECRET_OFFER =
-        "SELECT secret_offer FROM message WHERE id = ?1 AND deleted_at_ms IS NULL
+        "SELECT secret_offer, secret_wait FROM message WHERE id = ?1 AND deleted_at_ms IS NULL
          AND secret_offer IS NOT NULL";
     USED_SECRETS =
         "SELECT seq, json_extract(ask, '$.settledAtMs'), secret_used_at_ms FROM message

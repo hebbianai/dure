@@ -1,13 +1,44 @@
 use super::*;
 use dure_app::{AgentRuntimeRequestOutcomeV1, AgentRuntimeRequestReceiptV1};
 
+/// A person's change, as a client asks for it.
 pub(crate) async fn apply(
     state: &ServiceState,
     attempt_id: &str,
     body: AgentRuntimeTransitionApplyBodyV1,
 ) -> Result<AgentRuntimeTransitionApplyReceiptV1, crate::BackendDispatchError> {
     let _agent_guard = state.agent_operations.acquire(&body.agent_id).await;
-    apply_locked(state, attempt_id, body).await
+    let at_rest = at_rest::AtRest::ended_by_a_person(state, &body.agent_id).await?;
+    let applied = apply_marked(
+        state,
+        attempt_id,
+        body,
+        admission::TargetActivation::Immediate,
+        &at_rest,
+    )
+    .await?;
+    applied.receipt()
+}
+
+/// What an apply came to.
+pub(super) enum Applied {
+    Receipt(Box<AgentRuntimeTransitionApplyReceiptV1>),
+    /// A request that asked to wait found its source busy (#3902).
+    Kept(Box<at_rest::KeptSource>),
+    /// A waiting change applying itself found its target refused (#3902).
+    TargetRefused(crate::BackendDispatchError),
+}
+
+impl Applied {
+    /// The answer of a request that neither asked to wait nor applies a
+    /// waiting change: its receipt, or the refusal it was given.
+    fn receipt(self) -> Result<AgentRuntimeTransitionApplyReceiptV1, crate::BackendDispatchError> {
+        match self {
+            Self::Receipt(receipt) => Ok(*receipt),
+            Self::Kept(kept) => Err(kept.refusal),
+            Self::TargetRefused(error) => Err(error),
+        }
+    }
 }
 
 pub(crate) fn apply_locked<'a>(
@@ -47,12 +78,34 @@ pub(crate) fn apply_recovery_locked<'a>(
     )
 }
 
+/// The backend's own change: the change its Agent keeps for its rest is
+/// carried over it.
 async fn apply_with_activation(
     state: &ServiceState,
     attempt_id: &str,
     body: AgentRuntimeTransitionApplyBodyV1,
     activation: admission::TargetActivation,
 ) -> Result<AgentRuntimeTransitionApplyReceiptV1, crate::BackendDispatchError> {
+    apply_marked(
+        state,
+        attempt_id,
+        body,
+        activation,
+        &at_rest::AtRest::none(),
+    )
+    .await?
+    .receipt()
+}
+
+/// Applies `body` as `at_rest` says it stands to the change its Agent
+/// keeps for its rest.
+pub(super) async fn apply_marked(
+    state: &ServiceState,
+    attempt_id: &str,
+    body: AgentRuntimeTransitionApplyBodyV1,
+    activation: admission::TargetActivation,
+    at_rest: &at_rest::AtRest,
+) -> Result<Applied, crate::BackendDispatchError> {
     if body.schema_version != AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1
         || body
             .expected_source_revision
@@ -73,14 +126,16 @@ async fn apply_with_activation(
         _ => dure_app::AgentStartCauseV1::Request,
     };
     let (operation_id, idempotency_key) = runtime_transition_identity(attempt_id)?;
-    let fingerprint = fingerprint(&body)?;
+    let fingerprint = at_rest.fingerprint(&body)?;
     if let Some(receipt) = state
         .store
         .agent_runtime_request_receipt(&idempotency_key)
         .await
         .map_err(store_error)?
     {
-        return respond(state, &fingerprint, receipt).await;
+        return respond(state, &fingerprint, receipt)
+            .await
+            .map(Applied::from);
     }
     let admission = if let Some(existing) = state
         .store
@@ -93,7 +148,9 @@ async fn apply_with_activation(
         }
         validate_replay(state, &existing, &body, &operation_id).await?;
         if existing.predecessor_operation_id.is_some() {
-            return observe_replayed_repair(state, &existing).await;
+            return observe_replayed_repair(state, &existing)
+                .await
+                .map(Applied::from);
         }
         AdmissionOutcome::Transition(Box::new(existing), None)
     } else {
@@ -104,6 +161,7 @@ async fn apply_with_activation(
             idempotency_key.clone(),
             &fingerprint,
             activation,
+            at_rest,
         )
         .await?
     };
@@ -125,12 +183,18 @@ async fn apply_with_activation(
                 release_unused_handoffs(state, Some(&selection.agent_id)).await;
                 crate::agent_runtime_changes::announce(state, &selection.agent_id).await;
             }
-            return respond(state, &fingerprint, receipt).await;
+            return respond(state, &fingerprint, receipt)
+                .await
+                .map(Applied::from);
         }
         AdmissionOutcome::Transition(transition, prepared) => (*transition, prepared),
         AdmissionOutcome::Replayed(transition) => {
-            return observe_replayed_repair(state, &transition).await;
+            return observe_replayed_repair(state, &transition)
+                .await
+                .map(Applied::from);
         }
+        AdmissionOutcome::Kept(kept) => return Ok(Applied::Kept(kept)),
+        AdmissionOutcome::TargetRefused(error) => return Ok(Applied::TargetRefused(*error)),
     };
 
     state.agent_runtime_recovery_wake.notify_one();
@@ -143,6 +207,13 @@ async fn apply_with_activation(
         )
         .await?,
     )
+    .map(Applied::from)
+}
+
+impl From<AgentRuntimeTransitionApplyReceiptV1> for Applied {
+    fn from(receipt: AgentRuntimeTransitionApplyReceiptV1) -> Self {
+        Self::Receipt(Box::new(receipt))
+    }
 }
 
 pub(super) fn fingerprint(body: &AgentRuntimeTransitionApplyBodyV1) -> Result<String, String> {
@@ -189,6 +260,11 @@ pub(super) async fn respond(
             receipt.scheduled_before_restart = None;
             receipt.continues_turn_stopped_by = None;
             Ok(receipt)
+        }
+        // The answer of a request that asked to wait is kept under its
+        // change's ID, which no request's own key is.
+        AgentRuntimeRequestOutcomeV1::AtRest { .. } => {
+            Err("agent_runtime_transition_idempotency_conflict".into())
         }
     }
 }

@@ -31,9 +31,8 @@ export function startPopoutWindowReopening(): () => void {
  *  app starts, opens the window of each popout Space that holds panes and
  *  removes each popout Space whose saved layout holds no pane. With another
  *  such window open nothing changes: it may show one of these Spaces, or be
- *  moving panes into one. A popout Space this window shows itself, which a
- *  person can turn it to from the Space list, is left alone. A window that
- *  comes back takes no keyboard: the person did not ask for it just now. */
+ *  moving panes into one. A window that comes back takes no keyboard: the
+ *  person did not ask for it just now. */
 export async function reopenPopoutWindows(): Promise<void> {
 	if (!useStore.getState().spaces.some(({ kind }) => kind === "popout")) return;
 	let labels: string[];
@@ -54,7 +53,6 @@ export async function reopenPopoutWindows(): Promise<void> {
 		if (kind !== "popout") continue;
 		try {
 			const state = useStore.getState();
-			if (state.activeSpaceId === id) continue;
 			const layout = state.layouts[id];
 			if (panelsFromLayout(layout).length > 0)
 				await openPopoutWindow(id, name, { focus: false });

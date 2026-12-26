@@ -769,6 +769,14 @@ pub(crate) async fn advance(
     }
     // Recovery and manual runtime changes use the same per-Agent order.
     let _agent_guard = state.agent_operations.acquire(agent_id).await;
+    // What a person chose for this Agent's rest goes before what recovery
+    // would do by itself (#3902). Recovery then reads the runtime it left.
+    crate::agent_runtime_transition_apply::try_at_rest_locked(
+        state,
+        agent_id,
+        crate::agent_runtime_transition_apply::Look::AtRest,
+    )
+    .await;
     let before = state
         .store
         .latest_agent_recovery(agent_id)
