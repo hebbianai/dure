@@ -82,9 +82,9 @@ const INPUT_ERROR_COPY: Record<string, string> = {
 };
 
 /** Whether the agent's process runs and rests, as far as the Host can tell,
- * and its provider has reported nothing since it started. A refusal then
- * doesn't end by waiting: a sign-in or another startup question may be open
- * that nothing reports (#4104). */
+ * and its provider has reported nothing since it started. A refusal then may
+ * not end by waiting: a sign-in or another startup question may be open that
+ * nothing reports (#4104). */
 export function nativeAgentUnreportedSinceStart({
 	lifecycle,
 	activity,
@@ -117,6 +117,8 @@ interface NativeAgentInputNotice extends ActionErrorPresentation {
 	readonly startCurrent?: string;
 	/** What failed it is over: sending it again gets through. */
 	readonly over?: true;
+	/** The remedy is to write in the agent's terminal. */
+	readonly inTerminal?: true;
 }
 
 const ACTIVATE_COMMAND = "dure backend activate";
@@ -178,10 +180,16 @@ export function presentNativeAgentInputFailure(
 			...(startCurrent && { startCurrent }),
 		};
 	}
-	const key =
-		unreported && code === "agent_runtime_native_not_idle"
-			? "agents.nativeChat.error.notReported"
-			: INPUT_ERROR_COPY[code];
+	if (unreported && code === "agent_runtime_native_not_idle") {
+		return {
+			message: t("agents.nativeChat.error.notReported"),
+			detail: code,
+			atMs,
+			retry: false,
+			inTerminal: true,
+		};
+	}
+	const key = INPUT_ERROR_COPY[code];
 	if (key) return { message: t(key), detail: code, atMs, retry: false };
 	return message && message !== code
 		? { message, detail: code, atMs, retry: false }

@@ -281,6 +281,23 @@ describe("QuickMessagePromptSender", () => {
 		expect(port()?.held).toBeUndefined();
 	});
 
+	it("leads into Dure where the agent has reported nothing since its start (#4104)", async () => {
+		mocks.send.mockRejectedValue({ code: "agent_runtime_native_not_idle" });
+		render(<QuickMessagePromptSender />);
+		useStore.setState({
+			sessionAgentRuntimeState: {
+				[agent.sessionId]: { ...runtimeOf("waiting"), source: "process_lifecycle" },
+			},
+		});
+		wantAgent();
+		const { submit } = await composer();
+		write("Ship it");
+		expect(await sendBy(submit)).toBe("failed");
+		await waitFor(() => expect(port()?.inDure).toBe(t("agents.nativeChat.error.notReported")));
+		expect(port()?.failure).toBeUndefined();
+		expect(draftText()).toBe("Ship it");
+	});
+
 	// Nothing the composer runs marks an agent read today. This guards
 	// against a later addition, by the function the agent's pane acknowledges
 	// with (useAgentPaneAttentionAck) and by the marks themselves.

@@ -60,8 +60,10 @@ describe("a send to an agent that has reported nothing since it started (#4104)"
 		source: "process_lifecycle",
 	} as const;
 
-	it("leads to the terminal only while waiting does not help", () => {
+	it("is told from one that reported, works or doesn't run", () => {
 		expect(nativeAgentUnreportedSinceStart(RESTS)).toBe(true);
+		// The person answered a startup question.
+		expect(nativeAgentUnreportedSinceStart({ ...RESTS, source: "controller_input" })).toBe(true);
 		for (const other of [
 			{ source: "provider_event" },
 			{ activity: "working", source: "controller_input" },
@@ -73,13 +75,14 @@ describe("a send to an agent that has reported nothing since it started (#4104)"
 	});
 
 	it("changes the words of that refusal and of no other", () => {
-		const message = (code: string) =>
-			presentNativeAgentInputFailure(failed(code), {}, false, true).message;
-		expect(message("agent_runtime_native_not_idle")).toBe(
-			t("agents.nativeChat.error.notReported"),
-		);
-		expect(message("hmux_input_draft_pending")).toBe(
-			t("agents.nativeChat.error.terminalDraft"),
+		const notice = (code: string) =>
+			presentNativeAgentInputFailure(failed(code), {}, false, true);
+		expect(notice("agent_runtime_native_not_idle")).toMatchObject({
+			message: t("agents.nativeChat.error.notReported"),
+			inTerminal: true,
+		});
+		expect(notice("hmux_input_draft_pending")).toEqual(
+			presentNativeAgentInputFailure(failed("hmux_input_draft_pending")),
 		);
 	});
 });
