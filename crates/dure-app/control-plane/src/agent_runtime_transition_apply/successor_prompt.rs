@@ -154,28 +154,29 @@ fn stopped_turn_notice(reason: AgentTurnFailureReasonV1) -> String {
 }
 
 /// Whether `committed` started a Claude Terminal conversation whose earlier
-/// messages are gone, as once Claude has deleted its old transcript
-/// (#4047). Not so for one in which nothing was ever said: its Host, which
-/// hears the conversation's name with the first turn, still says that it
-/// heard none. Where that can't be read, they count as gone.
-/// `started_at_ms` is when the journal saw the new session start.
+/// messages are gone, as once Claude has deleted its old transcript (#4047).
+/// One in which nothing was ever said has none to lose. Where that can't be
+/// told, they count as gone. `launched_at_ms` is what its launch compared
+/// the transcript with, so both read the same.
 async fn conversation_is_gone(
     state: &ServiceState,
     committed: &AgentRuntimeTransitionRecordV1,
-    started_at_ms: i64,
+    launched_at_ms: i64,
 ) -> bool {
     let intent = &committed.intent;
     let source = &intent.source;
-    let AgentRuntimeBindingAuthorityV1::NativeCli { authority } = &intent.source_authority else {
-        return false;
-    };
-    let home = provider_home(state, source).await;
-    if !unwritten_before(intent, home, started_at_ms).await {
+    let home = provider_home(state, &source.provider_id, &intent.target_execution_profile).await;
+    if !unwritten_before(intent, home, launched_at_ms).await {
         return false;
     }
+    let AgentRuntimeBindingAuthorityV1::NativeCli { authority } = &intent.source_authority else {
+        return true;
+    };
     !super::inspect_native_source(state, source, authority)
         .await
-        .is_ok_and(|host| host.provider_conversation_identity.is_none())
+        .is_ok_and(|record| {
+            record.nothing_was_said(authority.binding.provider_conversation_id.as_deref())
+        })
 }
 
 /// What a session is told that started without the messages of its
@@ -184,12 +185,12 @@ async fn conversation_is_gone(
 fn gone_conversation_notice() -> SuccessorNotice {
     SuccessorNotice {
         title: "The earlier messages of this conversation are gone",
-        text: "Dure started this conversation again in a new session, but Claude's record of its \
-            earlier messages is no longer on this computer. You start without them, and any cron \
-            job, wakeup or background task from before is gone too. Do not guess what it was \
-            about. Answer now, and begin by saying that the earlier conversation is gone and that \
-            you started empty. Then say what you need to know to go on. If a message is waiting \
-            for you, do what it asks after that."
+        text: "Dure started this conversation again in a new session, but Claude has no record of \
+            earlier messages on this computer any more. You start without them, and without the \
+            cron jobs and wakeups set in it. Do not guess what it was about. Answer now, and \
+            begin by saying that the earlier conversation is gone and that you started empty. \
+            Then say what you need to know to go on. If a message is waiting for you, do what it \
+            asks too, and begin your answer to it the same way."
             .into(),
         chat_notice: None,
     }
@@ -197,11 +198,11 @@ fn gone_conversation_notice() -> SuccessorNotice {
 
 /// Tells the session or Chat that `committed` started what its change
 /// recorded for it, or that its earlier messages are gone; nothing
-/// otherwise. `started_at_ms` is when the journal saw it start.
+/// otherwise. `launched_at_ms` is the time its launch went by.
 pub(super) async fn tell_committed_target(
     state: &ServiceState,
     committed: &AgentRuntimeTransitionRecordV1,
-    started_at_ms: i64,
+    launched_at_ms: i64,
 ) {
     if committed.intent.moves_provider() {
         tell_moved_target(state, committed).await;
@@ -210,7 +211,7 @@ pub(super) async fn tell_committed_target(
     let intent = &committed.intent;
     if let Some(AgentRuntimeBindingAuthorityV1::NativeCli { authority }) =
         &committed.target_authority
-        && conversation_is_gone(state, committed, started_at_ms).await
+        && conversation_is_gone(state, committed, launched_at_ms).await
     {
         // One that reached nobody is logged there.
         let _ = send_successor_prompt(

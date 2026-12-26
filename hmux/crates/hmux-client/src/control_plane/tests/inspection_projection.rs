@@ -73,6 +73,7 @@ fn fresh_observation_projects_only_the_matching_host_generation() {
                 window_ms: 3_000,
             }),
             recovered_presentation: None,
+            exit_reason: None,
         }),
     );
 

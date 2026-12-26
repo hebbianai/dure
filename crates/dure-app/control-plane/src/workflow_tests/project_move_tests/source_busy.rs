@@ -1545,20 +1545,7 @@ async fn a_restart_is_told_what_carried_over_through_the_host_never_its_command_
 }
 
 async fn restart_over_schedules(state: &mut ServiceState) -> AgentRuntimeTransitionRecordV1 {
-    let _ = agent_runtime_transition_apply::apply(
-        state,
-        "scheduled-inbox",
-        agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
-            target_execution_profile: None,
-            target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
-                model: Some(dure_app::AgentSpawnModelSelectionV1::parse("fixture-model").unwrap()),
-                effort: None,
-                permission_mode: None,
-            }),
-            ..switch_to(AgentInteractionProfileV1::NativeCli)
-        },
-    )
-    .await;
+    let _ = agent_runtime_transition_apply::apply(state, "scheduled-inbox", another_model()).await;
     let admitted = active_switch(state).await.unwrap();
     write_restart_inspection(
         state,
@@ -1605,53 +1592,71 @@ async fn a_restart_that_finds_no_transcript_is_told_that_its_messages_are_gone()
     let told = deliverer.requests();
     assert_eq!(told.len(), 1);
     assert_eq!(told[0].session.session_id, launches[0].session_id);
-    let handoff = &told[0].handoff;
+    assert_told_gone(&told[0].handoff);
+}
+
+/// An agent whose session ended is told so by what the record of that end
+/// says: nothing where only its launch ever named the conversation, for then
+/// nothing was said in it.
+#[tokio::test]
+async fn an_ended_session_is_told_of_gone_messages_unless_nothing_was_said() {
+    for (named_by, told) in [("launch_request", false), ("provider_event", true)] {
+        let (root, _destination, mut state, launcher) =
+            setup_provider(vec![LaunchOutcome::Succeed], "claude").await;
+        make_fixture_mutation_authority(&mut state);
+        let deliverer = FakePromptDeliverer::new(told.then_some(DeliveryOutcome::Succeed));
+        state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
+        delete_transcript(root.path());
+        let (operation, _) = dure_app::agent_runtime_transition_identity("ended-gone").unwrap();
+        write_restart_inspection(&mut state, "claude", json!({}), false, Some(&operation));
+        let record = json!({
+            "exitReason": "provider_exit",
+            "providerConversationIdentity": {"session_id": "coordinator-session", "workspace_id": "coordinator-workspace",
+                "runner_principal": "coordinator-runner", "runner_instance": "coordinator-instance", "channel_epoch": "1",
+                "host_instance_id": "coordinator-host", "terminal_epoch": "coordinator-terminal", "revision": "1",
+                "observed_through_output_seq": "9", "provider_id": "claude", "conversation_id": CONVERSATION, "source": named_by}
+        });
+        fs::write(
+            state
+                .hmux_identity
+                .discovery_root
+                .join("session-coordinator-session.json"),
+            source_inspection("claude", "exited", Some(record)).to_string(),
+        )
+        .unwrap();
+        agent_runtime_transition_apply::apply(&state, "ended-gone", another_model())
+            .await
+            .unwrap();
+        let launches = launcher.requests();
+        assert_eq!(launches.len(), 1, "{named_by}");
+        assert_starts_empty(&launches[0]);
+        let sent = deliverer.requests();
+        assert_eq!(sent.len(), usize::from(told), "{named_by}");
+        if let Some(sent) = sent.first() {
+            assert_told_gone(&sent.handoff);
+        }
+    }
+}
+
+/// A restart on the same account, with another model.
+fn another_model() -> agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+    agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+        target_execution_profile: None,
+        target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
+            model: Some(dure_app::AgentSpawnModelSelectionV1::parse("fixture-model").unwrap()),
+            effort: None,
+            permission_mode: None,
+        }),
+        ..switch_to(AgentInteractionProfileV1::NativeCli)
+    }
+}
+
+fn assert_told_gone(handoff: &str) {
     assert!(
         handoff.contains("the earlier conversation is gone"),
         "{handoff}"
     );
     assert!(!handoff.contains("carried over"), "{handoff}");
-}
-
-/// Where the Host never heard a conversation named, nothing was said in it,
-/// so an empty start is what it always was.
-#[tokio::test]
-async fn a_start_of_a_conversation_nobody_wrote_in_is_told_nothing() {
-    let (root, _destination, mut state, launcher) =
-        setup_provider(vec![LaunchOutcome::Succeed], "claude").await;
-    make_fixture_mutation_authority(&mut state);
-    let deliverer = FakePromptDeliverer::new([]);
-    state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
-    delete_transcript(root.path());
-    let (operation, _) = dure_app::agent_runtime_transition_identity("never-written").unwrap();
-    write_restart_inspection(&mut state, "claude", json!({}), false, Some(&operation));
-    fs::write(
-        state
-            .hmux_identity
-            .discovery_root
-            .join("session-coordinator-session.json"),
-        source_inspection("claude", "exited", None).to_string(),
-    )
-    .unwrap();
-    agent_runtime_transition_apply::apply(
-        &state,
-        "never-written",
-        agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
-            target_execution_profile: None,
-            target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
-                model: Some(dure_app::AgentSpawnModelSelectionV1::parse("fixture-model").unwrap()),
-                effort: None,
-                permission_mode: None,
-            }),
-            ..switch_to(AgentInteractionProfileV1::NativeCli)
-        },
-    )
-    .await
-    .unwrap();
-    let launches = launcher.requests();
-    assert_eq!(launches.len(), 1);
-    assert_starts_empty(&launches[0]);
-    assert!(deliverer.requests().is_empty());
 }
 
 fn delete_transcript(root: &std::path::Path) {

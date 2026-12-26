@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 
 use dure_agent_transcripts::TranscriptLocations;
 use dure_app::{
-    AgentRuntimeLaunchSelectionV1, AgentRuntimeSelectionV1, AgentRuntimeTransitionIntentV1,
-    AgentRuntimeTransitionRecordV1, AgentSpawnEffortSelectionV1, AgentSpawnModelSelectionV1,
-    ProviderIdV1,
+    AgentExecutionProfileV1, AgentRuntimeLaunchSelectionV1, AgentRuntimeSelectionV1,
+    AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionRecordV1, AgentSpawnEffortSelectionV1,
+    AgentSpawnModelSelectionV1, ProviderIdV1,
 };
 use dure_provider_profile::transcript::{
     ProviderSessionSettings, SessionModel, TranscriptRoots, bounded_prefix,
@@ -183,20 +183,18 @@ fn carry_session_settings(
     }
 }
 
-/// The folder in which `source`'s provider keeps the state of its account.
+/// The folder in which the provider keeps the state of this account.
 pub(super) async fn provider_home(
     state: &ServiceState,
-    source: &AgentRuntimeSelectionV1,
+    provider_id: &ProviderIdV1,
+    execution_profile: &AgentExecutionProfileV1,
 ) -> Option<PathBuf> {
     let resolved = state
         .credential_profiles
-        .resolve_bound(&source.provider_id, &source.execution_profile)
+        .resolve_bound(provider_id, execution_profile)
         .await
         .ok()?;
-    crate::provider_credential_profile::provider_state_directory(
-        &source.provider_id,
-        resolved.as_ref(),
-    )
+    crate::provider_credential_profile::provider_state_directory(provider_id, resolved.as_ref())
 }
 
 /// The model `conversation` runs on `source`'s account (#2662): the one
@@ -216,7 +214,8 @@ pub(super) async fn running_model(
     let Some(conversation) = conversation else {
         return selected;
     };
-    let Some(home) = provider_home(state, source).await else {
+    let Some(home) = provider_home(state, &source.provider_id, &source.execution_profile).await
+    else {
         return selected;
     };
     let provider = source.provider_id.as_str().to_owned();
