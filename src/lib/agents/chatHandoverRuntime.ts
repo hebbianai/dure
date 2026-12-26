@@ -32,13 +32,25 @@ export function localNativeAgentViewPort(
 }
 
 /** The move into Chat that waits for the agent's rest, or the one that ended
- * without applying and still shows why. */
+ * without applying and still shows why. `scheduledOnly`: its Host reports
+ * nothing but prompts scheduled for later, which hold the move and only it. */
 export function waitingChatMove(
 	agent: Pick<Agent, "atRest"> | undefined,
+	scheduledOnly = false,
 ): WaitingChatMove | undefined {
 	const change = agentWaitingChange(agent);
 	if (!change?.chat) return undefined;
-	return change.cause === undefined ? {} : { cause: change.cause };
+	if (change.cause !== undefined) return { cause: change.cause };
+	return scheduledOnly ? { scheduled: true } : {};
+}
+
+/** The same for a View control, which reads the agent's Host state too. */
+export function useWaitingChatMove(agent: Agent): WaitingChatMove | undefined {
+	const scheduledOnly = useStore(
+		(state) =>
+			state.sessionAgentRuntimeState[agent.sessionId]?.scheduledOnly === true,
+	);
+	return waitingChatMove(agent, scheduledOnly);
 }
 
 /** The pane's last observer view, remembered per Agent across remounts and

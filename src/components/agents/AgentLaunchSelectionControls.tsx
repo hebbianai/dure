@@ -55,6 +55,7 @@ import type {
 } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { agentRuntimeSettingActions } from "@/lib/agents/agentRuntimeSettingActions";
 import type { ObservedTurnSettings } from "@/lib/agents/chat/observedRuntimeFacts";
+import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
 import type { ProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
 import {
 	type LaunchRuntime,
@@ -576,7 +577,11 @@ export function AgentLaunchSelectionSurfaceControls({
 						</p>
 						{launch.pending.error && (
 							<ErrorText className="px-2 py-1" title={launch.pending.error}>
-								{t("agents.runtime.pendingSettingsFailed")}
+								{t("agents.runtime.pendingSettingsFailed", {
+									error:
+										credentialSwitchFailureDescription(launch.pending.error) ??
+										"",
+								})}
 							</ErrorText>
 						)}
 						<DropdownMenuItem

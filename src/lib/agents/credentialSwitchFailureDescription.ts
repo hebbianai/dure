@@ -6,6 +6,10 @@ export function credentialSwitchFailureDescription(
 	failure: string | undefined,
 ): string | undefined {
 	if (!failure) return failure;
+	// A change that waited for the agent's rest ended at its deadline (#3902).
+	if (failure === "deadline_passed") {
+		return t("agents.runtime.restDeadlinePassed");
+	}
 	if (/\bagent_runtime_provider_conversation_unavailable\b/.test(failure)) {
 		return t("agents.account.conversationUnavailable");
 	}

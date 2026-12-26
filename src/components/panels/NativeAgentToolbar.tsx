@@ -27,7 +27,7 @@ import type { AgentProjectMovePort } from "@/lib/agents/agentProjectMoveTypes";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { agentWaitingChange } from "@/lib/agents/agentRuntimeAtRest";
 import type { NativeAgentViewPort } from "@/lib/agents/chatHandover";
-import { waitingChatMove } from "@/lib/agents/chatHandoverRuntime";
+import { useWaitingChatMove } from "@/lib/agents/chatHandoverRuntime";
 import { nativeConversationViewAvailability } from "@/lib/agents/nativeConversationView";
 import { supportsStructuredChat } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
@@ -98,7 +98,7 @@ function NativeAgentToolbarControls({
 	runtime: NativeAgentToolbarRuntime;
 }) {
 	const runtimeOwnerKey = agentRuntimePresentationOwnerKey(agent);
-	const waitingChat = waitingChatMove(agent);
+	const waitingChat = useWaitingChatMove(agent);
 	const { project, agentRuntimeState } = useNativeAgentToolbarState(agent);
 	const toolbarControls = useAgentToolbarControls();
 	const windowActionsPresentation = useAgentToolbarGroupPresentation(

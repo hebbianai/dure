@@ -18,6 +18,9 @@ export interface NativeAgentViewPort {
  * agent's rest. One with a `cause` ended without applying. */
 export interface WaitingChatMove {
 	readonly cause?: string;
+	/** Nothing runs, and it waits for the prompts the agent scheduled: a
+	 * move into Chat would end them, so only its person decides that. */
+	readonly scheduled?: true;
 }
 
 export function normalizeNativeAgentView(

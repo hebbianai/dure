@@ -39,14 +39,24 @@ import type {
 	WaitingChatMove,
 } from "@/lib/agents/chatHandover";
 import { useChatHandoverInFlight } from "@/lib/agents/chatHandoverRuntime";
+import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
 import { t } from "@/lib/i18n";
 import {
 	agentRuntimeTransitionFailure,
+	DureAgentRuntimeSourceActiveError,
 	type DureAgentRuntimeTransitionFailureV1,
 } from "@/lib/ipc/dureAgentRuntime";
 import { cn } from "@/lib/utils";
 
 type ViewChoice = NativeAgentViewV1 | "chat";
+
+/** A backend that keeps no move for an agent's rest refuses a working
+ * agent's: that is said as busy, and nothing is shown waiting (#3902). */
+function moveFailure(cause: unknown): DureAgentRuntimeTransitionFailureV1 {
+	return cause instanceof DureAgentRuntimeSourceActiveError && cause.waitable
+		? { sentence: t("agents.runtime.busyRefusedDetail") }
+		: agentRuntimeTransitionFailure(cause);
+}
 
 function failureText(failure: DureAgentRuntimeTransitionFailureV1): string {
 	if (failure.sentence) return failure.sentence;
@@ -112,7 +122,7 @@ export function AgentViewControl({
 		setFailure(null);
 		void action()
 			.then(() => onDone?.())
-			.catch((cause) => setFailure(agentRuntimeTransitionFailure(cause)))
+			.catch((cause) => setFailure(moveFailure(cause)))
 			.finally(() => {
 				setRequesting(false);
 				onSwitchingChange?.(false);
@@ -130,7 +140,7 @@ export function AgentViewControl({
 		setFailure(null);
 		void (pending ? port.cancelChat() : Promise.resolve())
 			.then(() => port.setView(next))
-			.catch((cause) => setFailure(agentRuntimeTransitionFailure(cause)));
+			.catch((cause) => setFailure(moveFailure(cause)));
 	};
 
 	const viewLabel = t("agents.runtime.viewLabel");
@@ -145,16 +155,20 @@ export function AgentViewControl({
 		: pending
 			? pendingFailed
 				? t("agents.runtime.scheduledSwitchFailedStatus")
-				: t("agents.runtime.switchesWhenIdle")
+				: pending.scheduled
+					? t("agents.runtime.waitsForScheduledPrompts")
+					: t("agents.runtime.switchesWhenIdle")
 			: undefined;
 	const title = switching
 		? t("agents.runtime.switchingToChat")
 		: pending
 			? pendingFailed
 				? t("agents.runtime.scheduledSwitchFailed", {
-						error: pending.cause ?? "",
+						error: credentialSwitchFailureDescription(pending.cause) ?? "",
 					})
-				: t("agents.runtime.chatWhenIdleTitle")
+				: pending.scheduled
+					? t("agents.runtime.chatWaitsForScheduledTitle")
+					: t("agents.runtime.chatWhenIdleTitle")
 			: failure
 				? failureText(failure)
 				: (disabledTitle ?? `${viewLabel}: ${viewName}`);
@@ -298,7 +312,7 @@ export function AgentViewControl({
 										void port
 											.cancelChat()
 											.catch((cause) =>
-												setFailure(agentRuntimeTransitionFailure(cause)),
+												setFailure(moveFailure(cause)),
 											);
 									}}
 								>

@@ -8,11 +8,9 @@ import {
 	agentTargetBackendProfileId,
 	resolveBackendAgentTarget,
 } from "@/lib/agents/agentBackendProfile";
-import { isSwitchUnderWay } from "@/lib/agents/accountSwitchFailure";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
 import { agentRuntimeLaunchFailure } from "@/lib/agents/agentRuntimeLaunchSelection";
 import {
-	pendingLaunchSelectionChange,
 	requestAgentLaunchSelectionChange,
 } from "@/lib/agents/agentRuntimeLaunchSelectionChange";
 import {
@@ -60,18 +58,6 @@ type AboutLaunchSelection = Pick<
 	DureAgentRuntimeLaunchSelectionV1,
 	"model" | "effort"
 >;
-
-/** The settings change kept for a working agent until it rests (#3902), as
- * About shows it: the one the pane's pills show. A change its backend already
- * admitted is under way rather than kept: the account row says what that one
- * waits on. */
-export function aboutKeptChange(
-	agent: Pick<Agent, "atRest" | "pendingCredentialSwitch"> | undefined,
-	current: DureAgentRuntimeLaunchSelectionV1,
-) {
-	const pending = pendingLaunchSelectionChange(agent, current);
-	return pending && !isSwitchUnderWay(pending.error) ? pending : undefined;
-}
 
 export interface AboutLaunchFacts {
 	readonly model?: AboutLaunchField;

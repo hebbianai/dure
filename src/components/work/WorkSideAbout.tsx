@@ -29,6 +29,7 @@ import {
 	AmbiguousAgentRuntimeTargetError,
 } from "@/lib/agents/agentBackendProfile";
 import { openAgentUpdate } from "@/lib/agents/agentUpdateRun";
+import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
 import type {
@@ -493,7 +494,9 @@ function KeptChange({
 		>
 			{failure ? (
 				<ErrorText title={failure}>
-					{t("agents.runtime.pendingSettingsFailed")}
+					{t("agents.runtime.pendingSettingsFailed", {
+						error: credentialSwitchFailureDescription(failure) ?? "",
+					})}
 				</ErrorText>
 			) : (
 				<p

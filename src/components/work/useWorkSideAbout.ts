@@ -14,6 +14,7 @@ import {
 } from "@/lib/agents/agentBackendProfile";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
 import { removeFromWaitingChange } from "@/lib/agents/agentRuntimeAtRestActions";
+import { pendingLaunchSelectionChange } from "@/lib/agents/agentRuntimeLaunchSelectionChange";
 import { agentRuntimeLaunchFailure } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { agentProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
@@ -28,7 +29,6 @@ import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
 import {
 	type AboutComputerChoice,
 	type AboutLaunchFacts,
-	aboutKeptChange,
 	type InspectedAgentLaunchSelection,
 	inspectAgentLaunchSelection,
 	resolveAboutActionTarget,
@@ -145,7 +145,7 @@ export function useWorkSideAboutLaunch(
 	readonly facts: AboutLaunchFacts;
 	readonly computerChoices?: readonly AboutComputerChoice[];
 	readonly duplicateTarget: boolean;
-	readonly kept?: ReturnType<typeof aboutKeptChange>;
+	readonly kept?: ReturnType<typeof pendingLaunchSelectionChange>;
 	readonly onCancelKept: () => void;
 	readonly error?: string;
 	readonly errorTitle?: string;
@@ -274,7 +274,10 @@ export function useWorkSideAboutLaunch(
 		[agents, resolvedAgent.id, resolvedAgent.sessionId],
 	);
 	const kept = useMemo(
-		() => (selection ? aboutKeptChange(storedAgent, selection) : undefined),
+		() =>
+			selection
+				? pendingLaunchSelectionChange(storedAgent, selection)
+				: undefined,
 		[storedAgent, selection],
 	);
 	const facts = useMemo(

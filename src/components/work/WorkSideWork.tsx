@@ -22,7 +22,7 @@ import {
 	agentWaitingChange,
 } from "@/lib/agents/agentRuntimeAtRest";
 import type { NativeAgentViewV1 } from "@/lib/agents/chatHandover";
-import { waitingChatMove } from "@/lib/agents/chatHandoverRuntime";
+import { useWaitingChatMove } from "@/lib/agents/chatHandoverRuntime";
 import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import type { Agent } from "@/types";
@@ -87,6 +87,7 @@ export function WorkSideWorkActions({
 	});
 	const runtimeOwnerKey = agentRuntimePresentationOwnerKey(agent);
 	const changeWaits = agentChangeWaits(agent);
+	const waitingChat = useWaitingChatMove(agent);
 	return (
 		<>
 			{surface.kind === "chat" && surface.canSwitchToTerminal && (
@@ -111,7 +112,7 @@ export function WorkSideWorkActions({
 					key={`work-side-view:${runtimeOwnerKey}`}
 					agentId={agent.id}
 					view={terminalAlone ? "terminal" : surface.presentedView}
-					pending={waitingChatMove(agent)}
+					pending={waitingChat}
 					conversationOffered={surface.conversationOffered}
 					conversationAvailable={surface.conversationAvailable && !terminalAlone}
 					chatAvailable={surface.chatAvailable}
