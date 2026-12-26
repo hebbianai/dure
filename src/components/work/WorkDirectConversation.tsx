@@ -61,7 +61,6 @@ import { WorkSide, type WorkSideAttentionRequest } from "@/components/work/WorkS
 import type { WorkSideTab } from "@/lib/work/workSideState";
 import type { WorkSideTerminalShown } from "@/components/work/WorkSideWork";
 import { WorkWriteFirst } from "@/components/work/WorkWriteFirst";
-import { useAgentLaunchPaneId } from "@/components/work/useAgentLaunchPaneId";
 import { useWorkAttentionRouting } from "@/components/work/useWorkSideWork";
 import { useWorkPersonalShell } from "@/components/work/useWorkSideTerminal";
 import { useWorkAgentFileContext } from "@/components/work/useWorkFileMentions";
@@ -432,7 +431,6 @@ function AgentWork({
 	const agentIds = useMemo(() => [agent.id], [agent.id]);
 	const target = useAgentRevealTargets(agentIds).get(agent.id);
 	const pane = target?.kind === "pane" ? target : undefined;
-	const launchPaneId = useAgentLaunchPaneId(agent.id, pane?.panelId);
 	const paneOwnerId = pane ? `${pane.desktopId}:${pane.panelId}` : undefined;
 	const openLargeWindow = agentSessionWindowTarget(agent)
 		? () => void openAgentSessionWindow(agent.id, name, paneOwnerId)
@@ -460,7 +458,6 @@ function AgentWork({
 					agent={agent}
 					firstMessage={row.agent && { profile: row.agent.profile, name }}
 					paneId={pane?.panelId}
-					launchPaneId={launchPaneId}
 					onOpenLargeWindow={openLargeWindow}
 					forceTerminal={terminalOpen}
 					onShowTerminal={showTerminal}
