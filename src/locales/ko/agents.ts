@@ -115,6 +115,7 @@ export const agents: Record<string, string> = {
 	"agents.nativeChat.error.changed": "에이전트의 터미널이 바뀌었습니다. 대화를 확인한 뒤 다시 시도하세요.",
 	"agents.nativeChat.error.attentionPending": "에이전트가 요청에 대한 답을 기다리고 있습니다. 답한 뒤 다시 보내세요.",
 	"agents.nativeChat.error.notIdle": "에이전트가 지금은 메시지를 받지 않습니다. 잠시 후 다시 보내세요.",
+	"agents.nativeChat.error.notReported": "에이전트가 메시지를 받을 준비가 됐는지 Dure가 아직 알 수 없습니다. 에이전트의 터미널에서 직접 입력하세요.",
 	"agents.nativeChat.error.conversationMissing": "이 에이전트에는 아직 이어갈 대화가 없습니다.",
 	"agents.nativeChat.error.refused": "에이전트가 메시지를 받지 않았습니다. 작업 중이거나 프롬프트에서 대기 중이 아닐 수 있습니다.",
 	"agents.nativeChat.error.terminalDraft": "터미널에 보내지 않은 입력이 있습니다. 먼저 터미널에서 보내거나 지우세요.",

@@ -115,6 +115,7 @@ export const agents: Record<string, string> = {
 	"agents.nativeChat.error.changed": "代理的终端已变更。请查看对话后重试。",
 	"agents.nativeChat.error.attentionPending": "代理正在等待你回复它的请求。请先回复，再重新发送。",
 	"agents.nativeChat.error.notIdle": "代理现在不接收消息。请稍后重新发送。",
+	"agents.nativeChat.error.notReported": "Dure 尚无法确定代理是否已准备好接收消息。请直接在代理的终端中输入。",
 	"agents.nativeChat.error.conversationMissing": "该代理还没有可继续的对话。",
 	"agents.nativeChat.error.refused": "代理未接受该消息，可能正忙或未处于提示符状态。",
 	"agents.nativeChat.error.terminalDraft": "终端中有未发送的文本。请先在终端中发送或清除。",

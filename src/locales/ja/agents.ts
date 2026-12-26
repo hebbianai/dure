@@ -115,6 +115,7 @@ export const agents: Record<string, string> = {
 	"agents.nativeChat.error.changed": "エージェントのターミナルが変わりました。会話を確認してもう一度お試しください。",
 	"agents.nativeChat.error.attentionPending": "エージェントがリクエストへの回答を待っています。回答してからもう一度送信してください。",
 	"agents.nativeChat.error.notIdle": "エージェントは今メッセージを受け付けていません。少ししてからもう一度送信してください。",
+	"agents.nativeChat.error.notReported": "エージェントがメッセージを受け取れる状態かどうか、Dureではまだ確認できません。エージェントのターミナルで直接入力してください。",
 	"agents.nativeChat.error.conversationMissing": "このエージェントには続行できる会話がまだありません。",
 	"agents.nativeChat.error.refused": "エージェントがメッセージを受け付けませんでした。作業中か、プロンプトで待機していない可能性があります。",
 	"agents.nativeChat.error.terminalDraft": "ターミナルに未送信のテキストがあります。先にターミナルで送信するか消去してください。",

@@ -25,6 +25,7 @@ import {
 	nativeAgentInputFailure,
 	nativeAgentInputFailureOver,
 	nativeAgentInputMayHaveBeenWritten,
+	nativeAgentUnreportedSinceStart,
 	presentNativeAgentInputFailure,
 } from "@/lib/agents/chat/nativeAgentInputFailure";
 import { createPromptAttachmentSave } from "@/lib/agents/promptAttachmentSave";
@@ -145,6 +146,7 @@ export function useNativeAgentPromptSend({
 					sendError,
 					backend,
 					startsBackend ?? isFullWindow(),
+					nativeAgentUnreportedSinceStart(runtime),
 				)
 			: undefined;
 	const current = useStartCurrentBackend(error?.startCurrent);
