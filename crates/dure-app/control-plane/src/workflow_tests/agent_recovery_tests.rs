@@ -610,6 +610,7 @@ async fn an_ended_chat_rebinds_after_a_limit_without_starting_or_resending() {
             operation_id: transition.intent.operation_id,
             expected_journal_revision: transition.journal_revision,
             expected_provider_conversation_ref: None,
+            message: None,
         },
     )
     .await
@@ -757,6 +758,7 @@ async fn closing_an_ended_chat_discards_its_deferred_recovery_account() {
                 operation_id: transition.intent.operation_id,
                 expected_journal_revision: transition.journal_revision,
                 expected_provider_conversation_ref: None,
+                message: None,
             }
         )
         .await

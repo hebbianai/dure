@@ -5,8 +5,9 @@ import { extractDraftGuard } from "./draft-guard-options.mjs";
 import { chooseLiveAgent } from "./live-agent-choice.mjs";
 import { isHelpFlag } from "./message-arguments.mjs";
 import { ambiguousSelectionText } from "./run-agent-selection.mjs";
-import { followingSuccessor, warnUnguarded } from "./send-command.mjs";
+import { warnUnguarded } from "./send-command.mjs";
 import { SendFailure } from "./send-failure.mjs";
+import { followingSuccessor } from "./send-successor.mjs";
 
 const ENTER_HELP = `dure enter — Submit what stands at an agent's prompt
 
