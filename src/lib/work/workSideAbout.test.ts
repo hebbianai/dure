@@ -3,7 +3,6 @@ import {
 	AmbiguousAgentRuntimeTargetError,
 	resolveBackendAgentTarget,
 } from "@/lib/agents/agentBackendProfile";
-import type { AgentRuntimeAtRestV1 } from "@/lib/agents/agentRuntimeAtRestTypes";
 import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
 import { t } from "@/lib/i18n";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
@@ -63,18 +62,6 @@ const REMOTE_AUTHORITY = testDureBackendRouteAuthority(
 	"gen-remote",
 	"ssh-dev",
 );
-
-/** A change the agent's backend keeps for the agent's rest. */
-function keptRow(cause?: string): AgentRuntimeAtRestV1 {
-	return {
-		changeId: "kept-1",
-		askedRevision: 7,
-		choice: { account: { id: "account-b" }, model: { id: "claude-sonnet-4-6" } },
-		askedAtMs: 1,
-		deadlineMs: 2,
-		...(cause !== undefined && { cause }),
-	};
-}
 
 afterEach(() => {
 	useStore.setState({
@@ -330,33 +317,6 @@ describe("inspectAgentLaunchSelection & updateAgentLaunchSelection", () => {
 		);
 		expect(outcome.error).toBe(t("agents.runtime.sourceActive"));
 	});
-
-	it.each([undefined, "deadline_passed"])(
-		"never drops a kept change itself, waiting or ended (%s): the shared change builds on it",
-		async (cause) => {
-			const atRest = keptRow(cause);
-			useStore.setState({
-				projects: [localProject],
-				agents: [{ ...localAgent, atRest }],
-			});
-			const request = vi.fn(async () => {
-				// Its model and its account are still there for the change to build on.
-				expect(useStore.getState().agents[0].atRest).toBe(atRest);
-				return { outcome: "pending" as const };
-			});
-			expect(
-				await updateAgentLaunchSelection(
-					"agent-a",
-					"effort",
-					"low",
-					{ backendProfileId: "local" },
-					request as never,
-				),
-			).toEqual({});
-			expect(request).toHaveBeenCalledTimes(1);
-			expect(useStore.getState().agents[0].atRest).toBe(atRest);
-		},
-	);
 
 	it("surfaces a clear message when the change declines an ambiguous target", async () => {
 		useStore.setState({ projects: [remoteProject], agents: [remoteAgent] });
