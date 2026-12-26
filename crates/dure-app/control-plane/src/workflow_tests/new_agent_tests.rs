@@ -5,7 +5,7 @@ use std::sync::Weak;
 #[path = "folder_question_tests.rs"]
 mod folder_questions;
 #[path = "team_personal_initial_reply_tests.rs"]
-mod personal_replies;
+pub(super) mod personal_replies;
 
 struct StartedLauncher(FakeLauncher);
 impl workflow_launch::CredentialAwareWorkflowSessionLauncher for StartedLauncher {
@@ -115,8 +115,12 @@ fn note(key: &str, place: Value) -> Value {
         "worktree":{"kind":"project_root"}})
 }
 
-fn child_note(key: &str) -> Value {
-    let mut request = note(key, json!({"kind":"no_project"}));
+fn cli_note(key: &str, root: &TempDir) -> Value {
+    note(key, json!({"kind":"current_directory","path":root.path()}))
+}
+
+fn child_note(key: &str, root: &TempDir) -> Value {
+    let mut request = cli_note(key, root);
     request["parentClaim"] = json!({"agentId":"agent-lead"});
     request
 }
@@ -175,7 +179,7 @@ async fn a_registered_project_uses_run_and_keeps_the_persons_first_note_once() {
 #[tokio::test]
 async fn an_agent_nobody_named_is_called_by_its_task() {
     let launches = vec![LaunchOutcome::Succeed, LaunchOutcome::Succeed];
-    let (_root, state, _, _) = backend_launching(launches).await;
+    let (root, state, _, _) = backend_launching(launches).await;
     let given = async |sent: &Value| {
         let agent = sent["receipt"]["plan"]["agentId"].as_str().unwrap();
         let agent = dure_app::AgentIdV1::new(agent).unwrap();
@@ -208,9 +212,8 @@ async fn an_agent_nobody_named_is_called_by_its_task() {
     assert_eq!(suggested["name"], "Check the login page");
 
     // The handle an agent gave another is its name already.
-    let mut named = note("titled", json!({"kind":"no_project"}));
+    let mut named = child_note("titled", &root);
     named["name"] = json!("release-notes");
-    named["parentClaim"] = json!({"agentId":"agent-lead"});
     let sent = start(&state, named).await.unwrap();
     assert_eq!(given(&sent).await.1, None);
 }
@@ -235,8 +238,8 @@ async fn a_name_in_plain_words_is_kept_and_makes_the_handle() {
         ("phone-messages", "phone-messages", None, true),
         ("Phone messages", "phone-messages", Some(lead), false),
     ] {
-        let (_root, state, _, _) = backend().await;
-        let mut request = note("words", json!({"kind":"no_project"}));
+        let (root, state, _, _) = backend().await;
+        let mut request = cli_note("words", &root);
         request["name"] = json!(words);
         if let Some(claim) = claim {
             request["parentClaim"] = claim;
@@ -692,15 +695,57 @@ async fn a_current_directory_under_a_linked_agents_folder_stays_no_project() {
     );
 }
 
+fn client_note(key: &str, place: Value) -> Value {
+    let mut request = note(key, place);
+    request["parentClient"] = json!({
+        "clientId":super::client_outbox_tests::COMPUTER,"agentId":"agent-on-the-computer"
+    });
+    request
+}
+
+#[tokio::test]
+async fn a_parent_client_owns_the_order_and_name_even_in_a_desktop_place() {
+    let folder = tempfile::tempdir().unwrap();
+    for place in [
+        json!({"kind":"no_project"}),
+        json!({"kind":"folder","path":folder.path()}),
+    ] {
+        let (_root, state, _, _) = backend().await;
+        trust_in_codex(&state.home, folder.path());
+        let mut request = client_note("remote", place);
+        request["name"] = json!("Release notes");
+        let sent = start(&state, request).await.unwrap();
+        assert_eq!(sent["receipt"]["state"], "succeeded");
+        let run = recorded(&state, "remote").await;
+        assert!(run.plan.request.parent_client.is_some());
+        assert!(run.plan.request.parent_agent.is_none());
+        assert_eq!(sent.get("conversation"), Some(&Value::Null));
+        assert!(!agent_start::note_exists(&state, &run).await.unwrap());
+        let other = dure_app::AgentNameInputV1::new("Other").unwrap();
+        let renamed = state
+            .store
+            .rename_agent(
+                &run.plan.agent_id,
+                Some(&other),
+                dure_app::AgentNamedByV1::Agent,
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(renamed, dure_app::AgentRenameV1::Renamed { changed: true });
+    }
+}
+
 #[tokio::test]
 async fn a_client_child_receives_the_original_file_without_a_work_note() {
     let (root, state, launcher, _) = backend().await;
     let file = root.path().join("notes.txt");
     fs::write(&file, b"release context\n").unwrap();
-    let mut request = note("client-file", json!({"kind":"no_project"}));
-    request["parentClient"] = json!({
-        "clientId":super::client_outbox_tests::COMPUTER,"agentId":"agent-on-the-computer"
-    });
+    let repo = super::child_result_delivery_tests::register_child_project(&state).await;
+    let mut request = client_note(
+        "client-file",
+        json!({"kind":"registered_path","path":repo.path()}),
+    );
     request["attachments"] = json!([file]);
     let sent = start(&state, request.clone()).await.unwrap();
     assert_eq!(sent["receipt"]["state"], "succeeded");
@@ -1180,12 +1225,10 @@ async fn a_person_names_a_planned_agent_that_reports_to_another() {
     }
 
     on_store(&state, NO_REGISTRATION).await;
-    let failed = start(&state, request.clone()).await.unwrap();
+    let failed = start(&state, request).await.unwrap();
     assert_eq!(failed["receipt"]["state"], "retry_required", "{failed}");
-    assert_eq!(failed.get("conversation"), Some(&Value::Null));
     on_store(&state, "DROP TRIGGER no_registration").await;
-    // Only the original caller has this child's prompt to retry with.
-    let again = start(&state, request).await.unwrap();
+    let (again, _) = again_from_work(&state, &failed).await;
     assert_eq!(again["receipt"]["state"], "succeeded", "{again}");
     let asked = std::slice::from_ref(agent);
     let named = state.store.given_agent_names(asked).await.unwrap();
@@ -1247,7 +1290,12 @@ async fn an_abandoned_start_leaves_no_name() {
 async fn a_failed_child_can_be_discarded_without_a_work_note() {
     let (_root, state, launcher, _) =
         backend_launching(vec![LaunchOutcome::Fail("launch_failed")]).await;
-    let request = child_note("discard-child");
+    let _repo = super::child_result_delivery_tests::register_child_project(&state).await;
+    let mut request = note(
+        "discard-child",
+        json!({"kind":"project","projectId":"child-result-project"}),
+    );
+    request["parentClaim"] = json!({"agentId":"agent-lead"});
     let failed = start(&state, request.clone()).await.unwrap();
     assert_eq!(failed["receipt"]["state"], "retry_required");
     let operation = &failed["receipt"]["operationId"];

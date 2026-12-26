@@ -2544,7 +2544,7 @@ async fn apply_agent_spawn_once(
     let receipt = agent_spawn_apply::authorize(&state.store, &authority.backend_id, &body).await?;
     let start = agent_start::is_start(&receipt);
     let has_note = start && agent_start::note_exists(state, &receipt).await?;
-    if start && !has_note && !agent_start::started_by_agent(&receipt) {
+    if start && !has_note && !agent_start::has_agent_parent(&receipt) {
         return Err(
             BackendDispatchError::terminal("agent_spawn_request_invalid")
                 .with_message("Complete this New request through agent_spawn.start."),
@@ -4556,7 +4556,15 @@ async fn dispatch_authorized(
             if request.operation == agent_start::SUGGEST_NAME {
                 boxed_operation(|| agent_start::suggest_name(state, &request.body)).await
             } else {
-                boxed_operation(|| agent_start::start(state, &authority, &request.body)).await
+                boxed_operation(|| {
+                    agent_start::start(
+                        state,
+                        &authority,
+                        agent_start::Source::DesktopOrCli,
+                        &request.body,
+                    )
+                })
+                .await
             }
         }
         "agent_spawn.preview" => {

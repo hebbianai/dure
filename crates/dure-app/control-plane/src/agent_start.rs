@@ -27,6 +27,11 @@ pub(crate) use environments::{CLOUD_ENVIRONMENTS, cloud_environments};
 mod place;
 use place::Place;
 
+pub(crate) enum Source {
+    DesktopOrCli,
+    Phone,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Start {
@@ -220,6 +225,7 @@ fn planned_prompt(
 pub(crate) async fn start(
     state: &ServiceState,
     authority: &BackendRequestAuthority,
+    source: Source,
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
     let incoming: Start = serde_json::from_value(body.clone()).map_err(|_| invalid())?;
@@ -368,10 +374,11 @@ pub(crate) async fn start(
         return Ok(result);
     }
     let request = &receipt.plan.request;
+    let kept = kept_note(state, &receipt).await?;
+    let by_agent = started_by_agent(&receipt, source, &incoming.place, kept.as_ref());
     // Kept before the launch, so the Agent has it once it is registered,
     // whoever tries a failed launch again. An agent's handle is all the
     // name it gave.
-    let by_agent = started_by_agent(&receipt);
     let named_by = if named && !by_agent {
         AgentNamedByV1::Person
     } else {
@@ -398,9 +405,8 @@ pub(crate) async fn start(
             )
             .await;
     }
-    // A replay keeps an earlier version's note, even for a child. Only the
-    // person's own start creates one, before launch so it survives a retry.
-    let note = match kept_note(state, &receipt).await? {
+    // Keep the person's own note before launch so it survives a retry.
+    let note = match kept {
         Some(kept) => Some(kept),
         None if by_agent => None,
         None => {
@@ -459,9 +465,35 @@ pub(crate) async fn start(
     Ok(result)
 }
 
-/// Only the accepted plan knows whether the caller's Session had an Agent.
-/// A terminal pane with just a parent Session belongs to the person.
-pub(crate) fn started_by_agent(receipt: &AgentSpawnJournalReceiptV1) -> bool {
+/// Only an agent on another computer sends a parent client, in any place.
+/// A local parent agent can also mean a person chose "Reports to". The phone
+/// has its own entry point and desktop sends only Folder or NoProject. Keep
+/// a local agent's `dure run` with NoProject on the person's side too, so
+/// an ambiguous start never loses the person's first message and reply.
+///
+/// A kept note wins on replay, including one from an earlier version. The
+/// plan doesn't store the original place, so otherwise use this request's.
+fn started_by_agent(
+    receipt: &AgentSpawnJournalReceiptV1,
+    source: Source,
+    place: &Place,
+    kept: Option<&(ResourceId, u64)>,
+) -> bool {
+    if kept.is_some() || !has_agent_parent(receipt) {
+        return false;
+    }
+    if receipt.plan.request.parent_client.is_some() {
+        return true;
+    }
+    matches!(source, Source::DesktopOrCli)
+        && matches!(
+            place,
+            Place::Project { .. } | Place::CurrentDirectory { .. } | Place::RegisteredPath { .. }
+        )
+}
+
+/// Only the accepted plan knows whether a parent Session had an Agent.
+pub(crate) fn has_agent_parent(receipt: &AgentSpawnJournalReceiptV1) -> bool {
     let request = &receipt.plan.request;
     request.parent_agent.is_some() || request.parent_client.is_some()
 }

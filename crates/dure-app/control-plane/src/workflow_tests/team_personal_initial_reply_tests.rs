@@ -20,6 +20,90 @@ fn first_turn(run: &dure_app::AgentSpawnJournalReceiptV1) -> Completed {
     }
 }
 
+pub(in crate::workflow_tests) async fn assert_personal_start(state: &ServiceState, sent: &Value) {
+    assert_eq!(sent["receipt"]["state"], "succeeded", "{sent}");
+    let run: dure_app::AgentSpawnJournalReceiptV1 =
+        serde_json::from_value(sent["receipt"].clone()).unwrap();
+    assert!(run.plan.request.parent_agent.is_some());
+    // No separate initial rename here. The start itself must protect the person's name.
+    let agent = &run.plan.agent_id;
+    let names = state
+        .store
+        .given_agent_names(std::slice::from_ref(agent))
+        .await
+        .unwrap();
+    assert_eq!(names[0].1.as_deref(), Some("Release notes"));
+    let other = dure_app::AgentNameInputV1::new("Other").unwrap();
+    assert_eq!(
+        state
+            .store
+            .rename_agent(agent, Some(&other), dure_app::AgentNamedByV1::Agent, false)
+            .await
+            .unwrap(),
+        dure_app::AgentRenameV1::NamedByPerson
+    );
+
+    let kept = &sent["conversation"];
+    assert_eq!(kept["seq"], 1, "{sent}");
+    let conversation = &kept["conversation"];
+    let (opened, home) = personal_ops::opened(state, None).await.unwrap();
+    assert!(
+        answer(state, &opened, &home, agent, &first_turn(&run))
+            .await
+            .unwrap()
+    );
+    let page = kept_notice_tests::recent(state).await;
+    let row = &page["items"][0];
+    assert_eq!(row["conversation"], *conversation);
+    assert_eq!(row["unread"], 1);
+    let kept = messages(state, conversation.clone()).await;
+    assert_eq!(kept.len(), 2);
+    assert_eq!(kept[0]["author"], json!(opened.person));
+    assert_eq!(kept[0]["body"], "Write release notes");
+    assert_eq!(kept[1]["body"], "The release notes are ready.");
+}
+
+#[tokio::test]
+async fn a_person_in_work_keeps_their_note_and_reply_when_they_choose_reports_to() {
+    let folder = tempfile::tempdir().unwrap();
+    for place in [
+        json!({"kind":"folder","path":folder.path()}),
+        json!({"kind":"no_project"}),
+    ] {
+        let (_root, state, _, _) = backend().await;
+        trust_in_codex(&state.home, folder.path());
+        let mut request = note("reports", place);
+        request["parentClaim"] = json!({"agentId":"agent-lead"});
+        request["name"] = json!("Release notes");
+        let sent = start(&state, request).await.unwrap();
+        assert_personal_start(&state, &sent).await;
+    }
+}
+
+#[tokio::test]
+async fn a_replay_uses_its_own_place_until_the_person_has_a_note() {
+    let (_root, state, launcher, _) = backend().await;
+    let repo = children::register_child_project(&state).await;
+    let mut request = note(
+        "replay",
+        json!({"kind":"project","projectId":"child-result-project"}),
+    );
+    request["parentClaim"] = json!({"agentId":"agent-lead"});
+    request["name"] = json!("Release notes");
+    let mut preview = request.clone();
+    preview["prepareOnly"] = json!(true);
+    let planned = start(&state, preview).await.unwrap();
+    assert!(planned["conversation"].is_null());
+    let mut desktop = request.clone();
+    desktop["place"] = json!({"kind":"folder","path":repo.path()});
+    let sent = start(&state, desktop).await.unwrap();
+    assert_eq!(planned["receipt"]["plan"], sent["receipt"]["plan"]);
+    assert_personal_start(&state, &sent).await;
+    let again = start(&state, request).await.unwrap();
+    assert_eq!(again["conversation"], sent["conversation"]);
+    assert_eq!(launcher.requests().len(), 1);
+}
+
 #[tokio::test]
 async fn a_child_reports_to_its_parent_without_a_work_message_or_alert() {
     use crate::child_result_delivery::{self, ChildParent, ChildResultDeliveries};
@@ -30,7 +114,7 @@ async fn a_child_reports_to_its_parent_without_a_work_message_or_alert() {
     let (_subscriber, mut alerts) = state.phone_hub.notices.join().unwrap();
     let (context, _) = prepare_exact_session_run(&state).await;
     // Only the recorded plan knows the agent in this pane.
-    let mut request = note("from-pane", json!({"kind":"no_project"}));
+    let mut request = cli_note("from-pane", &root);
     request["parentClaim"] =
         json!({"session":{"sessionId":PARENT_SESSION,"workspaceId":PARENT_WORKSPACE}});
     let sent = start(&state, request).await.unwrap();
@@ -109,8 +193,8 @@ async fn check_first_message(during_first_turn: bool) {
     use dure_provider_profile::transcript::{final_turn::InputOrigin, inbox_wake::InboxWake};
     use team_personal_tests::{command, post, request};
 
-    let (_root, state, _, wakes) = backend().await;
-    start(&state, child_note("during")).await.unwrap();
+    let (root, state, _, wakes) = backend().await;
+    start(&state, child_note("during", &root)).await.unwrap();
     let run = recorded(&state, "during").await;
     let agent = &run.plan.agent_id;
     let authority = state
@@ -190,7 +274,7 @@ async fn a_child_can_open_work_with_a_question() {
     let (root, mut state, _, _) = backend().await;
     state.phone_hub.notices = crate::phone_hub::notices::Notices::new(root.path(), true);
     let state = Arc::new(state);
-    start(&state, child_note("asks")).await.unwrap();
+    start(&state, child_note("asks", &root)).await.unwrap();
     let run = recorded(&state, "asks").await;
     let ask = kept_notice_tests::asking(run.plan.agent_id.as_str(), "Which way?");
     let reply = kept_notice_tests::notify(&state, ask).await;
@@ -205,8 +289,8 @@ async fn a_child_can_open_work_with_a_question() {
 async fn replay_settles_a_childs_first_note_kept_before_the_update() {
     use dure_team::id::{AgentRef, ClientId};
 
-    let (_root, state, _, _) = backend().await;
-    let request = child_note("old-key");
+    let (root, state, _, _) = backend().await;
+    let request = child_note("old-key", &root);
     let mut plan = request.clone();
     plan["prepareOnly"] = json!(true);
     start(&state, plan).await.unwrap();

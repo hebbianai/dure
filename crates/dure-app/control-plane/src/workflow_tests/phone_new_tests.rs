@@ -131,21 +131,43 @@ async fn a_same_key_retry_returns_the_same_agent_and_conversation() {
 }
 
 #[tokio::test]
-async fn a_phone_can_start_a_child_and_read_its_status_without_a_note() {
-    let (_root, state, launcher) = backend().await;
-    let mut body = note();
-    body["parentClaim"] = json!({"agentId":"coordinator-1"});
-    let sent = ask(&state, Ask::Start, body, PhonePermission::always())
-        .await
+async fn a_phone_keeps_the_persons_note_and_reply_when_they_choose_reports_to() {
+    let folder = tempfile::tempdir().unwrap();
+    for place in [
+        json!({"kind":"project","projectId":"phone-project"}),
+        json!({"kind":"folder","path":folder.path()}),
+        json!({"kind":"no_project"}),
+    ] {
+        let (_root, state, launcher) = backend().await;
+        trust_in_codex(&state.home, folder.path());
+        register_project(
+            &state.projects_catalog_path,
+            "phone-project".into(),
+            "Phone project".into(),
+            folder
+                .path()
+                .canonicalize()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .into(),
+        )
         .unwrap();
-    assert_eq!(sent["receipt"]["state"], "succeeded");
-    assert_eq!(sent.get("conversation"), Some(&Value::Null));
-    let read = ask(&state, Ask::Status, status(), PhonePermission::always())
-        .await
-        .unwrap();
-    assert_eq!(read["receipt"], sent["receipt"]);
-    assert_eq!(read.get("conversation"), Some(&Value::Null));
-    assert_eq!(launcher.requests().len(), 1);
+        let mut body = note();
+        body["place"] = place;
+        body["parentClaim"] = json!({"agentId":"coordinator-1"});
+        body["name"] = json!("Release notes");
+        let sent = ask(&state, Ask::Start, body, PhonePermission::always())
+            .await
+            .unwrap();
+        super::new_agent_tests::personal_replies::assert_personal_start(&state, &sent).await;
+        let read = ask(&state, Ask::Status, status(), PhonePermission::always())
+            .await
+            .unwrap();
+        assert_eq!(read["receipt"], sent["receipt"]);
+        assert_eq!(read["conversation"], sent["conversation"]);
+        assert_eq!(launcher.requests().len(), 1);
+    }
 }
 
 #[tokio::test]

@@ -254,6 +254,7 @@ async fn a_child_waits_for_folder_trust_and_resumes_without_a_work_note() {
     let state = &on.state;
     let mut changes = state.folder_questions.changes().feed();
     let mut request = claude("child-folder", &on.folder);
+    request["place"]["kind"] = json!("current_directory");
     request["parentClaim"] = json!({"agentId":"agent-lead"});
     let waiting = start(state, request).await.unwrap();
     assert_eq!(waiting["receipt"]["recovery"]["error_code"], WAITING);
