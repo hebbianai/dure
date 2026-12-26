@@ -1,27 +1,25 @@
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
-import { newestIsReaders, readerMessageWaits } from "@/lib/team/recentConversations";
+import { readerMessageWaits } from "@/lib/team/recentConversations";
 import type { WorkConversationRow } from "@/lib/work/conversationList";
 import { rowChoices, type WorkListChoices } from "@/lib/work/workSections";
 
 /** The app lists no agent for the row, and its backend says the agent was
- * removed: nobody is left to work or to answer there. A backend says the same
- * of one whose start it is still preparing, so a conversation that holds only
- * the person's first message is no proof. */
+ * removed: nobody is left to work there. A backend says the same of one whose
+ * start it is still preparing; the person's message then waits, which keeps
+ * the row (`personMessageWaits`). */
 function agentRemoved(row: WorkConversationRow): boolean {
-	const { direct } = row;
-	if (row.agent || !direct || (direct.newest.seq === 1 && newestIsReaders(direct))) return false;
-	const agents = direct.with.filter(({ kind }) => kind === "agent");
+	const agents = row.agent ? [] : (row.direct?.with.filter(({ kind }) => kind === "agent") ?? []);
 	return agents.length > 0 && agents.every(({ here }) => here === false);
 }
 
 /** Returns whether a row's direct conversation has an unanswered message or
- * pending prompt from the person. A removed agent leaves none to wait for. */
+ * pending prompt from the person. */
 function personMessageWaits(row: WorkConversationRow): boolean {
 	if (row.startWaits) return true;
 	const direct = row.direct;
 	if (!direct) return false;
 	return (
-		(readerMessageWaits(direct) && !agentRemoved(row)) ||
+		readerMessageWaits(direct) ||
 		Boolean(direct.notSent) ||
 		direct.unread > 0 ||
 		(direct.asking ?? 0) > 0

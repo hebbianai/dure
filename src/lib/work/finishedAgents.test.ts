@@ -103,12 +103,10 @@ describe("finishedAgents", () => {
 			return { ...row, direct: { ...row.direct!, with: [{ ...party, ...(here === undefined ? {} : { here }) }] } };
 		}
 
-		it("folds, also when the person had the last word, and has nothing left to clean up", () => {
+		it("folds, and has nothing left to clean up", () => {
 			const removed = unlisted("removed", false);
-			const lastWord = unlisted("last-word", false, { newestAuthor: "person-me" });
 			expect(isFinishedWorkRow(removed, noChoices, {}, new Set())).toBe(true);
-			expect(isFinishedWorkRow(lastWord, noChoices, {}, new Set())).toBe(true);
-			expect(removableFinishedAgentIds([removed, lastWord])).toEqual([]);
+			expect(removableFinishedAgentIds([removed])).toEqual([]);
 		});
 
 		it("stays where it is when its backend doesn't say the agent is gone", () => {
@@ -119,13 +117,11 @@ describe("finishedAgents", () => {
 			expect(isFinishedWorkRow(startWaits, noChoices, {}, new Set())).toBe(false);
 		});
 
-		it("stays with only the person's first message, which its agent's start may still carry", () => {
-			const starting = unlisted("starting", false, { newestAuthor: "person-me" });
-			const first = { ...starting, direct: { ...starting.direct, newest: { ...starting.direct.newest, seq: 1 } } };
-			expect(isFinishedWorkRow(first, noChoices, {}, new Set())).toBe(false);
-			// The agent's own words show that it ran.
-			const wrote = { ...first, direct: { ...first.direct, newest: { ...first.direct.newest, author: "agent-starting" } } };
-			expect(isFinishedWorkRow(wrote, noChoices, {}, new Set())).toBe(true);
+		it("stays while the person has the last word, which its agent's start may still carry", () => {
+			const lastWord = unlisted("last-word", false, { newestAuthor: "person-me" });
+			expect(isFinishedWorkRow(lastWord, noChoices, {}, new Set())).toBe(false);
+			const withdrawn = { ...lastWord, direct: { ...lastWord.direct, messagesWithdrawn: true as const } };
+			expect(isFinishedWorkRow(withdrawn, noChoices, {}, new Set())).toBe(true);
 		});
 
 		it("stays while something in it is for the person, or they gave it a place", () => {
