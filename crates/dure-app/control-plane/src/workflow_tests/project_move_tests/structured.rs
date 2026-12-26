@@ -246,6 +246,12 @@ async fn a_chat_that_goes_to_terminal_without_its_transcript_is_told_so() {
     let (root, _destination, mut state, _runtime, launcher) =
         fixture_launching(vec![LaunchOutcome::Succeed], "claude", false, false).await;
     make_fixture_mutation_authority(&mut state);
+    // The Terminal program it goes to.
+    state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
+        "claude",
+        root.path().join("codex-fixture").to_str().unwrap(),
+        false,
+    ));
     let deliverer = FakePromptDeliverer::new([DeliveryOutcome::Succeed]);
     state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
     fs::remove_file(root.path().join(format!(
