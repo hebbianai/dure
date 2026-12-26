@@ -1416,6 +1416,83 @@
       ]
     },
     {
+      "name": "a quote after a blank line still belongs to its item",
+      "body": "1. one\n\n   > quoted\n2. two",
+      "blocks": [
+        {
+          "type": "list",
+          "ordered": true,
+          "items": [
+            {
+              "blocks": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "one"
+                    }
+                  ]
+                },
+                {
+                  "type": "quote",
+                  "children": [
+                    {
+                      "type": "paragraph",
+                      "children": [
+                        {
+                          "type": "text",
+                          "text": "quoted"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            [
+              {
+                "type": "text",
+                "text": "two"
+              }
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a quote at the edge after a blank line is its own",
+      "body": "- one\n\n> quoted",
+      "blocks": [
+        {
+          "type": "list",
+          "ordered": false,
+          "items": [
+            [
+              {
+                "type": "text",
+                "text": "one"
+              }
+            ]
+          ]
+        },
+        {
+          "type": "quote",
+          "children": [
+            {
+              "type": "paragraph",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "quoted"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "a quote right after the bullet",
       "body": "- > quoted",
       "blocks": [

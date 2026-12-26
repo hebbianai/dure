@@ -69,7 +69,11 @@ const FENCE = /^( {0,3})(`{3,}|~{3,})(.*)$/;
 const LANGUAGE = /^[A-Za-z0-9_+#.-]{1,32}$/;
 const BULLET = /^ {0,3}[-*+] +(.*)$/;
 const ORDERED = /^ {0,3}(\d{1,9})[.)] +(.*)$/;
-const QUOTE = /^ {0,3}>.*$/;
+const QUOTE = /^ {0,3}>/;
+/** A quote under a list item, however far it is indented. */
+const LISTED_QUOTE = /^[ \t]+>/;
+/** The same after a blank line, where one space no longer reaches the item. */
+const LOOSE_LISTED_QUOTE = /^(?: {2,}|\t[ \t]*)>/;
 /** At most six marks, then a space or the end of the line: `#hashtag` and
  * `#5` stay text, and so does a line of a thousand marks. */
 const HEADING = /^ {0,3}(#{1,6})(?=[ \t]|$)/;
@@ -159,11 +163,10 @@ function parseBlocks(lines: readonly string[], quotes: boolean): ContentBlock[] 
 				const match = pattern.exec(next);
 				// `- - -` is a rule, not an item.
 				if (match && !isRule(next)) items.push([match[ordered ? 2 : 1]]);
-				// An item's indent comes before the quote, however wide it is.
-				else if (/^[ \t]+>/.test(next)) items[items.length - 1].push(next.trimStart());
+				else if (LISTED_QUOTE.test(next)) items[items.length - 1].push(next.trimStart());
 				else if ((next[0] === " " || next[0] === "\t") && !startsBlock(lines, index, quotes))
 					items[items.length - 1].push(trimSpaces(next));
-				else break;
+				else if (next.trim() !== "" || !LOOSE_LISTED_QUOTE.test(lines[index + 1] ?? "")) break;
 				index += 1;
 			}
 			const start = ordered ? Number(ordered[1]) : 1;
