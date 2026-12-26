@@ -1,3 +1,4 @@
+use crate::error::GRANT_TIMEOUT_CODE;
 use crate::runtime_broker::RuntimeBroker;
 use crate::{
     ClientError, LocalSession, LocalSessionCatalog, LocalSessionController, SessionClass,
@@ -44,6 +45,19 @@ pub fn prepare_managed_attach_receipt(
         authorization_proof_reference,
     )
     .map_err(protocol_error)
+}
+
+/// The code a runtime's attach broker refuses with after `error`. A grant the
+/// Host did not answer in time keeps the code that says so, because its
+/// caller may ask again; the message says why anything else failed.
+#[doc(hidden)]
+#[must_use]
+pub fn managed_attach_refusal_code(error: &ClientError) -> &'static str {
+    if error.missed_deadline() {
+        GRANT_TIMEOUT_CODE
+    } else {
+        "hmux_managed_attach_unavailable"
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -120,6 +134,10 @@ impl ManagedSessionAttacher {
             ManagedAttachBrokerResponse::Refused(failure) => {
                 broker.close_input();
                 broker.finish()?;
+                // The Host refused nothing here: it did not answer in time.
+                if failure.code == GRANT_TIMEOUT_CODE {
+                    return Err(ClientError::transport(GRANT_TIMEOUT_CODE, failure.message));
+                }
                 return Err(ClientError::transport(
                     "hmux_managed_attach_refused",
                     format!("{}: {}", failure.code, failure.message),
@@ -217,7 +235,7 @@ fn runtime_error(error: impl fmt::Display) -> ClientError {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use hmux_host::local_discovery::{
         ClaimLinkage, DiscoveryManifest, HostLifetimeIdentity, LocalEndpoint, LocalEndpointKind,
@@ -345,7 +363,7 @@ mod tests {
         host.join().unwrap();
     }
 
-    fn managed_manifest(socket_path: &std::path::Path) -> DiscoveryManifest {
+    pub(crate) fn managed_manifest(socket_path: &std::path::Path) -> DiscoveryManifest {
         DiscoveryManifest::Ready(ReadyManifest {
             common: ManifestCommon {
                 launch_program: None,
@@ -394,7 +412,7 @@ mod tests {
         })
     }
 
-    fn fence(manifest: &DiscoveryManifest) -> SessionFence {
+    pub(crate) fn fence(manifest: &DiscoveryManifest) -> SessionFence {
         let common = manifest.common();
         SessionFence {
             workspace_id: common.lifetime.workspace_id.clone(),
