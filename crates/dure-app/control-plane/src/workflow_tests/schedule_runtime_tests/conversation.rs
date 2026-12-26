@@ -76,7 +76,9 @@ async fn chat_agent_with(conversation: Option<&str>) -> ChatAgent {
     runtimes
         .register(
             source.provider_id.clone(),
-            Arc::new(RepairableReplacementRuntime {
+            Arc::new(AnsweringRuntime {
+                works_on: false,
+                inner: RepairableReplacementRuntime {
                 store: Arc::clone(&state.store),
                 stop_count: Arc::clone(&stops),
                 open_count: Arc::new(AtomicUsize::new(0)),
@@ -84,6 +86,7 @@ async fn chat_agent_with(conversation: Option<&str>) -> ChatAgent {
                     structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::RuntimeUnavailable,
                 second_failure_kind: None,
                 succeed_on_retry: true,
+            },
             }),
         )
         .unwrap();
@@ -532,11 +535,13 @@ async fn idle_row(state: &ServiceState, agent: &AgentIdV1) -> Option<Value> {
 /// A Chat runtime whose provider reports background work after its turn,
 /// as the Claude SDK Host does for a shell still running; the rest is
 /// `inner`'s.
-struct BackgroundWorkRuntime {
+struct AnsweringRuntime {
+    /// Whether work goes on after the turn.
+    works_on: bool,
     inner: RepairableReplacementRuntime,
 }
 
-impl structured_provider_runtime::StructuredProviderRuntime for BackgroundWorkRuntime {
+impl structured_provider_runtime::StructuredProviderRuntime for AnsweringRuntime {
     fn open(
         &self,
         request: structured_provider_runtime::StructuredProviderOpenRequestV1,
@@ -596,10 +601,10 @@ impl structured_provider_runtime::StructuredProviderRuntime for BackgroundWorkRu
         'a,
         Option<crate::hmux_session_inspection::AgentActivityEvidence>,
     > {
-        Box::pin(async {
+        Box::pin(async move {
             Ok(Some(
                 crate::hmux_session_inspection::AgentActivityEvidence {
-                    background_work: Some(true),
+                    background_work: Some(self.works_on),
                     ..Default::default()
                 },
             ))
@@ -616,7 +621,8 @@ async fn chat_with_background_work() -> (ChatAgent, Arc<AtomicUsize>) {
     runtimes
         .register(
             chat.binding.provider_id.clone(),
-            Arc::new(BackgroundWorkRuntime {
+            Arc::new(AnsweringRuntime {
+                works_on: true,
                 inner: RepairableReplacementRuntime {
                     store: Arc::clone(&chat.state.store),
                     stop_count: Arc::clone(&stops),
