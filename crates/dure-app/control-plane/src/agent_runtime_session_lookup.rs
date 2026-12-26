@@ -4,6 +4,7 @@
 //! authority and callers re-read the Agent's runtime projection before acting.
 use super::*;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
+use dure_app::{AgentRuntimeBindingAuthorityV1, AgentSpawnJournalStore as _};
 use futures_util::{StreamExt as _, stream};
 
 pub(super) const OPERATION: &str = "agent_runtime.native_session.resolve.v1";
