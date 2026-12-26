@@ -808,7 +808,6 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.status.unknown": "Status unavailable",
 	"agents.status.awaitingResponse": "Waiting for response",
 	"agents.status.error": "Error",
-	"agents.worktree.isolateDedicated": "Isolate in a dedicated worktree",
 	"agents.worktree.notGitRepo": "Not a git repository — cannot create a worktree",
 	"agents.worktree.repositoryChecking": "Checking Git repository…",
 	"agents.worktree.repositoryUnknown": "Could not verify this Git repository. Check the folder and Git installation, then retry.",

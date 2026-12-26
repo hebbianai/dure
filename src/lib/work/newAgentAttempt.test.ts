@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import { chosenCheckout } from "./newAgentCheckout";
 import {
 	keepNewAgentAttempt,
 	readNewAgentAttempt,
@@ -60,6 +61,14 @@ describe("an unsettled New request across reloads", () => {
 		expect(readNewAgentAttempt()).not.toBeNull();
 		await forgetNewAgentAttempt(pending.request.requestId);
 		expect(readNewAgentAttempt()).toBeNull();
+	});
+	it("reads a start kept by an earlier version in the project's own checkout", async () => {
+		const pending = attempt();
+		await keepNewAgentAttempt({
+			...pending,
+			request: { ...pending.request, projectId: "cedar", useWorktree: false },
+		} as NewAgentAttempt);
+		expect(chosenCheckout(readNewAgentAttempt()!.request)).toEqual({ kind: "own" });
 	});
 	it("does not replace another window's unsettled request", async () => {
 		await keepNewAgentAttempt(attempt());

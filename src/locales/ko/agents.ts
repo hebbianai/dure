@@ -806,7 +806,6 @@ export const agents: Record<string, string> = {
 	"agents.status.unknown": "상태 확인 불가",
 	"agents.status.awaitingResponse": "응답 대기",
 	"agents.status.error": "오류",
-	"agents.worktree.isolateDedicated": "전용 워크트리에 격리",
 	"agents.worktree.notGitRepo": "git 저장소가 아니어서 워크트리를 만들 수 없습니다",
 	"agents.worktree.repositoryChecking": "Git 저장소 확인 중…",
 	"agents.worktree.repositoryUnknown": "Git 저장소를 확인하지 못했습니다. 폴더와 Git 설치 상태를 확인한 뒤 다시 시도하세요.",
