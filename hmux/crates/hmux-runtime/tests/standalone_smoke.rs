@@ -77,6 +77,7 @@ const SEMANTIC_AGENT_SESSION_NAME: &str = "semantic-state-canary";
 const TERMINAL_TEXT_AUTHORITY_SESSION_NAME: &str = "terminal-text-authority-canary";
 const OSC7_CWD_AUTHORITY_SESSION_NAME: &str = "osc7-cwd-authority-canary";
 const PROGRAM_STATUS_SESSION_NAME: &str = "program-status-canary";
+const COMMAND_AGENT_SESSION_NAME: &str = "command-agent-canary";
 #[cfg(feature = "terminal-state-stream")]
 const COALESCED_INPUT_FIRST: &str = "첫 번째 입력";
 #[cfg(feature = "terminal-state-stream")]
@@ -8289,6 +8290,75 @@ fn terminal_output_never_mutates_host_working_directory() {
         std::thread::sleep(Duration::from_millis(50));
     }
     fixture.terminate_and_verify();
+}
+
+/// An installer or a sign-in ends this way: it runs an agent's CLI, which
+/// leaves, and then the command itself ends.
+#[test]
+fn a_command_that_ran_an_agent_ends_with_its_exit() {
+    let state = tempfile::tempdir().unwrap();
+    let fake_agent = state.path().join("codex-command-canary");
+    std::os::unix::fs::symlink(std::env::current_exe().unwrap(), &fake_agent).unwrap();
+    let fixture = IdleRetirementFixture::create(
+        &state,
+        COMMAND_AGENT_SESSION_NAME,
+        vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "\"$0\" --ignored --exact command_agent_fixture_provider --nocapture; read -r _".into(),
+            fake_agent.to_string_lossy().into_owned(),
+        ],
+    );
+    let mut observer = LocalSessionObserver::connect(
+        &fixture.catalog,
+        &SessionSelector::new(
+            fixture.descriptor.session_id.clone(),
+            Some(fixture.descriptor.workspace_id.clone()),
+        ),
+        ObserverAttachOptions::default(),
+    )
+    .unwrap();
+    let mut lifecycle = observer
+        .attachment()
+        .initial_snapshot
+        .agent_runtime_state
+        .as_ref()
+        .map(|runtime| runtime.lifecycle);
+    // One line ends the agent, and the next one the command.
+    for reached in [
+        hmux_client::AgentRuntimeLifecycle::Running,
+        hmux_client::AgentRuntimeLifecycle::Exited,
+    ] {
+        while lifecycle != Some(reached) {
+            match observer.read_event().unwrap() {
+                Some(ObserverEvent::AgentRuntimeState(runtime)) => {
+                    lifecycle = Some(runtime.lifecycle);
+                }
+                Some(ObserverEvent::Exit(exit)) => panic!("ended early: {}", exit.reason),
+                Some(_) => {}
+                None => panic!("disconnected before the agent was {reached:?}"),
+            }
+        }
+        let receipt = fixture.session.send_input(b"\r".to_vec()).unwrap();
+        assert_eq!(receipt.state, InputReceiptState::WrittenToPty);
+    }
+    loop {
+        match observer.read_event().unwrap() {
+            Some(ObserverEvent::Exit(_)) => break,
+            Some(_) => {}
+            None => panic!("disconnected before the command's exit"),
+        }
+    }
+}
+
+#[test]
+#[ignore = "launched as the agent a command runs by the command exit smoke"]
+fn command_agent_fixture_provider() {
+    if std::env::var("HMUX_SESSION_NAME").as_deref() != Ok(COMMAND_AGENT_SESSION_NAME) {
+        return;
+    }
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).unwrap();
 }
 
 #[test]
