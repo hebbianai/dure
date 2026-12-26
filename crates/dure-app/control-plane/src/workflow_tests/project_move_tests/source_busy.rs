@@ -1073,6 +1073,48 @@ async fn an_idle_hibernation_takes_no_agent_whose_records_name_pending_work() {
     }
 }
 
+/// #3928: an agent whose last turn failed rests too, and its rest keeps why.
+/// Its idle time is counted from when this backend saw the failure: a Host
+/// counts none after one, so nothing it says about that is used.
+#[tokio::test]
+async fn an_idle_hibernation_after_a_failed_turn_keeps_the_failure() {
+    use agent_runtime_transition_apply::deferred::idle::hibernate_if_host_idle;
+    use std::time::Duration;
+    for (attention, failure) in [
+        (json!({}), None),
+        (
+            json!({"attention": "error", "attention_id": "attention-3", "turn_failure": "provider_error"}),
+            Some(dure_app::AgentRestAfterFailureV1 {
+                reason: Some(dure_app::AgentTurnFailureReasonV1::ProviderError),
+            }),
+        ),
+    ] {
+        let (_root, _destination, mut state, _launcher) =
+            setup_provider(Vec::new(), "claude").await;
+        make_fixture_mutation_authority(&mut state);
+        write_restart_inspection(&mut state, "claude", attention, false, None);
+        let agent_id = AgentIdV1::new("coordinator-1").unwrap();
+        // Its Host says two minutes, which count for no failed turn.
+        let _ = hibernate_if_host_idle(&state, &agent_id, 1, Duration::from_secs(60)).await;
+        if failure.is_some() {
+            assert_eq!(active_switch(&state).await, None);
+            // A newer Host says when the failure began.
+            let error = |since: i64| {
+                json!({"attention": "error", "attention_id": "attention-3", "turn_failure": "provider_error",
+                    "attention_since_unix_ms": since})
+            };
+            let now = now_ms().unwrap();
+            write_restart_inspection(&mut state, "claude", error(now - 30_000), false, None);
+            let _ = hibernate_if_host_idle(&state, &agent_id, 1, Duration::from_secs(60)).await;
+            assert_eq!(active_switch(&state).await, None);
+            write_restart_inspection(&mut state, "claude", error(now - 90_000), false, None);
+            let _ = hibernate_if_host_idle(&state, &agent_id, 1, Duration::from_secs(60)).await;
+        }
+        let admitted = active_switch(&state).await.unwrap();
+        assert_eq!(admitted.rests_after_failure, failure);
+    }
+}
+
 /// An agent somebody keeps awake (#3928) is not even asked to rest, however
 /// long its Host has seen it idle.
 #[tokio::test]
