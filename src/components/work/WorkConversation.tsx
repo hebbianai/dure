@@ -63,6 +63,7 @@ export function WorkConversation({
 	onShowTerminal,
 	hideRequestCards = false,
 	focusTerminalToken,
+	onTranscriptShown,
 }: {
 	agent: Agent;
 	/** The agent's pane in a Space of this window; absent when it has none. */
@@ -90,6 +91,9 @@ export function WorkConversation({
 	/** Incremented when an explicit action opens the terminal view in place to
 	 * answer a dialog, moving keyboard focus onto the terminal input. */
 	focusTerminalToken?: number;
+	/** Says whether a live terminal agent's transcript is what shows here,
+	 * rather than its terminal. Keep it stable. */
+	onTranscriptShown?: (shown: boolean) => void;
 }) {
 	const target = agentSessionWindowTarget(agent);
 	return (
@@ -120,6 +124,7 @@ export function WorkConversation({
 						onShowTerminal={onShowTerminal}
 						hideRequestCards={hideRequestCards}
 						focusTerminalToken={focusTerminalToken}
+						onTranscriptShown={onTranscriptShown}
 					/>
 				)}
 			</ChatFileLinks>
@@ -252,6 +257,7 @@ function WorkNativeConversation({
 	onShowTerminal,
 	hideRequestCards,
 	focusTerminalToken,
+	onTranscriptShown,
 }: {
 	agent: Agent;
 	paneId?: string;
@@ -263,6 +269,7 @@ function WorkNativeConversation({
 	onShowTerminal?: () => void;
 	hideRequestCards: boolean;
 	focusTerminalToken?: number;
+	onTranscriptShown?: (shown: boolean) => void;
 }) {
 	// The Host's runtime and display state, as the pane's own Conversation
 	// view reads them.
@@ -305,6 +312,7 @@ function WorkNativeConversation({
 			onShowTerminal={onShowTerminal}
 			hideRequestCards={hideRequestCards}
 			focusTerminalToken={focusTerminalToken}
+			onTranscriptShown={onTranscriptShown}
 		/>
 	) : (
 		<>
@@ -337,6 +345,7 @@ function WorkNativeTranscript({
 	onShowTerminal,
 	hideRequestCards,
 	focusTerminalToken,
+	onTranscriptShown,
 }: {
 	agent: Agent;
 	record: NativeConversationRecordV1;
@@ -354,6 +363,7 @@ function WorkNativeTranscript({
 	onShowTerminal?: () => void;
 	hideRequestCards: boolean;
 	focusTerminalToken?: number;
+	onTranscriptShown?: (shown: boolean) => void;
 }) {
 	const { ownerKey, snapshot, readFailure, livePending } = chat;
 	const live = record.kind === "live" ? record : undefined;
@@ -374,6 +384,11 @@ function WorkNativeTranscript({
 	// first page replaces it without reopening the side view. The quick
 	// message box offers the agent's composer by the same two rules.
 	const shown = workPromptShown(page, !!readFailure);
+	const readsLive = !!live && !!page && shown === true;
+	useEffect(() => {
+		onTranscriptShown?.(readsLive);
+		return () => onTranscriptShown?.(false);
+	}, [onTranscriptShown, readsLive]);
 	if (!page || shown !== true) {
 		const pending = shown === "reading";
 		if (live) {

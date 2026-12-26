@@ -50,6 +50,10 @@ const TAB_LABEL_KEY: Readonly<Record<WorkSideHeaderTab, string>> = {
 export interface WorkSideAttentionRequest {
 	readonly kind: "work_card" | "terminal";
 	readonly token: number;
+	/** Answering in the terminal also turns the agent's pane to it. */
+	readonly turnsPane?: boolean;
+	/** Shown already: the panel keeps its view, and takes no focus again. */
+	readonly settled?: boolean;
 }
 
 /** The right side of a Work conversation (#2651): one header aligned with the
@@ -70,6 +74,7 @@ export function WorkSide({
 	attentionRequest,
 	showDialog,
 	onSelectTab: selectTab,
+	onShowConversation,
 	onOpenFilePreview,
 	onClearFilePreview,
 	onClose,
@@ -91,6 +96,8 @@ export function WorkSide({
 	/** A live Host dialog temporarily shows the terminal without a focus or preference change. */
 	showDialog?: boolean;
 	onSelectTab: (tab: WorkSideTab) => void;
+	/** The person turned the Work tab back to its conversation. */
+	onShowConversation?: () => void;
 	onOpenFilePreview?: (target: WorkSidePreviewTarget) => void;
 	onClearFilePreview?: () => void;
 	onClose: () => void;
@@ -136,14 +143,20 @@ export function WorkSide({
 	}, [agent.id]);
 
 	useEffect(() => {
-		if (!attentionRequest) return;
+		if (!attentionRequest || attentionRequest.settled) return;
 		if (attentionRequest.kind === "terminal") {
-			setNativeAgentView(agent.id, "terminal");
+			if (attentionRequest.turnsPane) setNativeAgentView(agent.id, "terminal");
 			setWorkNativeView("terminal");
 		} else {
 			setWorkNativeView("conversation");
 		}
 	}, [agent.id, attentionRequest]);
+
+	const selectView = (view: NativeAgentViewV1) => {
+		setWorkNativeView(view);
+		if (view === "conversation") onShowConversation?.();
+	};
+	const focusToken = attentionRequest?.settled ? undefined : attentionRequest?.token;
 
 	const onAsideKeyDown = (event: KeyboardEvent<HTMLElement>) => {
 		if (!isUnclaimedEscape(event.nativeEvent)) return;
@@ -219,7 +232,7 @@ export function WorkSide({
 							agent={agent}
 							nativeView={workNativeView}
 							transitioning={workTransitioning}
-							onSelectNativeView={setWorkNativeView}
+							onSelectNativeView={selectView}
 							onTransitioningChange={setWorkTransitioning}
 							reveal={0}
 						/>
@@ -250,16 +263,12 @@ export function WorkSide({
 						agent={agent}
 						nativeView={workNativeView}
 						transitioning={workTransitioning}
-						onSelectNativeView={setWorkNativeView}
+						onSelectNativeView={selectView}
 						focusCardToken={
-							attentionRequest?.kind === "work_card"
-								? attentionRequest.token
-								: undefined
+							attentionRequest?.kind === "work_card" ? focusToken : undefined
 						}
 						focusTerminalToken={
-							attentionRequest?.kind === "terminal"
-								? attentionRequest.token
-								: undefined
+							attentionRequest?.kind === "terminal" ? focusToken : undefined
 						}
 					/>
 				) : active === "team" ? (

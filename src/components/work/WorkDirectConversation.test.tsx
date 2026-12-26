@@ -49,7 +49,12 @@ vi.mock("@/lib/ipc/conversations", () => ({
 vi.mock("@/components/terminal/TerminalView", () => ({
 	TerminalView: (props: { sessionId: string }) => {
 		mocks.terminal(props);
-		return <div data-testid="terminal">{props.sessionId}</div>;
+		return (
+			<div data-testid="terminal">
+				{props.sessionId}
+				<textarea data-terminal-input="" aria-label="terminal input" />
+			</div>
+		);
 	},
 }));
 vi.mock("@/components/agents/chat/ChatMarkdown", () => ({
@@ -359,6 +364,87 @@ describe("the terminal the agent runs in (#4106)", () => {
 		const line = (await screen.findByText(t("team.notDelivered.waiting", { agent: "Agent solo" }))).closest("li")!;
 		fireEvent.click(within(line).getByRole("button", openTerminal));
 		expect(screen.getByTestId("terminal").textContent).toBe("s-solo");
+	});
+
+	it("takes the keyboard once, and leaves the agent's pane on the view it had", () => {
+		const app = agent("solo", { worktreePath: "/app", nativeView: "conversation" });
+		useStore.setState({ agents: [app] });
+		render(<WorkDirectConversation row={directRow(app)} />);
+		fireEvent.click(screen.getByRole("button", openTerminal));
+		const input = () => screen.getByRole("textbox", { name: "terminal input" });
+		expect(document.activeElement).toBe(input());
+		const about = screen.getByRole("tab", { name: t("work.side.tab.about") });
+		about.focus();
+		fireEvent.click(about);
+		const work = screen.getByRole("tab", { name: t("work.side.tab.work") });
+		work.focus();
+		fireEvent.click(work);
+		expect(input()).toBeTruthy();
+		expect(document.activeElement).toBe(work);
+		expect(useStore.getState().agents[0].nativeView).toBe("conversation");
+		// Asked for again, it takes the keyboard again.
+		fireEvent.click(screen.getByRole("button", openTerminal));
+		expect(document.activeElement).toBe(input());
+	});
+
+	it("leaves an approval's one card in the side panel once that is back on its conversation", async () => {
+		const [app] = useStore.getState().agents;
+		render(
+			<TeamChannelsProvider source={directSource(app, "dm")}>
+				<WorkDirectConversation row={directRow(app)} />
+			</TeamChannelsProvider>,
+		);
+		fireEvent.click(screen.getByRole("button", openTerminal));
+		fireEvent.keyDown(screen.getByRole("button", { name: t("agents.runtime.viewLabel") }), { key: "Enter" });
+		fireEvent.click(await screen.findByRole("menuitemradio", { name: t("agents.nativeChat.conversation") }));
+		await waitFor(() => expect(screen.queryByTestId("terminal")).toBeNull());
+		act(() =>
+			useStore.setState({
+				sessionAgentRuntimeState: {
+					"s-d": {
+						...idleRuntime,
+						attention: "approval_required",
+						attentionId: "att-1",
+						approvalRequest: {
+							toolName: "Bash",
+							summary: "pnpm test",
+							choices: ["approve", "deny"],
+							dialogName: "approve Bash",
+						},
+					},
+				},
+			}),
+		);
+		act(() => useAgentAttention.setState({ displayStates: { d: "blocked" } }));
+		expect(await screen.findAllByRole("button", { name: t("agents.chat.allow") })).toHaveLength(1);
+	});
+
+	it("only takes the keyboard where the column shows the terminal already", async () => {
+		mocks.read.mockResolvedValue({ ...transcript, finalResponse: null, entries: [] });
+		useWorkConversationStore.setState({ selected: "local\nd", all: false });
+		render(<WorkMain />);
+		const terminal = await screen.findByTestId("terminal");
+		fireEvent.click(screen.getByRole("button", openTerminal));
+		expect(screen.getByTestId("terminal")).toBe(terminal);
+		expect(document.activeElement).toBe(within(terminal).getByRole("textbox"));
+		expect(screen.queryByRole("button", { name: t("agents.nativeChat.conversation") })).toBeNull();
+	});
+
+	it("is not offered in the place of work that has ended", async () => {
+		useWorkConversationStore.setState({ selected: "local\nd", all: false });
+		render(<WorkMain />);
+		expect(await screen.findByText("Fix the flaky test")).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", openTerminal));
+		const runtime = (patch: Partial<HmuxAgentRuntimeState>) =>
+			act(() => {
+				useStore.setState({ sessionAgentRuntimeState: { "s-d": { ...idleRuntime, ...patch } } });
+				useAgentAttention.setState({ displayStates: { d: patch.lifecycle ? "exited" : "waiting" } });
+			});
+		runtime({ lifecycle: "exited" });
+		expect(screen.queryByRole("button", openTerminal)).toBeNull();
+		runtime({});
+		expect(screen.queryByTestId("terminal")).toBeNull();
+		expect(screen.getByRole("button", openTerminal)).toBeTruthy();
 	});
 });
 

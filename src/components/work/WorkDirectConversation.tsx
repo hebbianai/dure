@@ -70,7 +70,6 @@ import {
 	type WorkRow,
 } from "@/components/work/useWorkConversations";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
-import { nativeConversationViewAvailability } from "@/lib/agents/nativeConversationView";
 import { t } from "@/lib/i18n";
 import type { NativeSearchFileContext } from "@/lib/search/nativeSearchCatalog";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
@@ -170,6 +169,16 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 		void row.key;
 		setAttentionRequest(undefined);
 	}, [row.key]);
+	const requests = useRef(0);
+	/** Shows what was asked for in the side panel's Work tab, once. */
+	const requestInSide = useCallback(
+		(request: Omit<WorkSideAttentionRequest, "token">) => {
+			openSideTab(row.key, "work");
+			requests.current += 1;
+			setAttentionRequest({ ...request, token: requests.current });
+		},
+		[openSideTab, row.key],
+	);
 	const closeSideAndFocusTrigger = useCallback(() => {
 		flushSync(() => {
 			setAttentionRequest(undefined);
@@ -185,29 +194,24 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 	const fileContext = useWorkAgentFileContext(agent, row.direct);
 	const shell = useWorkPersonalShell(row);
 	const showWork = agent ? () => openSideTab(row.key, "work") : undefined;
-	const openAgentTerminal = useCallback(() => {
-		if (!agent) return;
-		openSideTab(row.key, "work");
-		setAttentionRequest((previous) => ({
-			kind: "terminal",
-			token: (previous?.token ?? 0) + 1,
-		}));
-	}, [agent, openSideTab, row.key]);
-	const openOwnTerminal = agent && runsInTerminal(agent) ? openAgentTerminal : undefined;
+	// To answer the agent, its pane turns to the terminal too; a look at it
+	// leaves the pane as the person set it.
+	const answerInTerminal = useCallback(
+		() => requestInSide({ kind: "terminal", turnsPane: true }),
+		[requestInSide],
+	);
+	const openOwnTerminal =
+		agent && runsInTerminal(agent) ? () => requestInSide({ kind: "terminal" }) : undefined;
 	const openAttention = useMemo(() => {
 		if (!agent || attentionRoute.kind === "none") return undefined;
 		return (clickedDisplay: AgentDisplayState) => {
 			const route = attentionRouteFor(clickedDisplay);
 			if (route.kind === "work_card") {
-				openSideTab(row.key, "work");
-				setAttentionRequest((previous) => ({
-					kind: "work_card",
-					token: (previous?.token ?? 0) + 1,
-				}));
+				requestInSide({ kind: "work_card" });
 				return;
 			}
 			if (route.kind === "terminal") {
-				openAgentTerminal();
+				answerInTerminal();
 				return;
 			}
 			if (route.kind === "reveal_pane") {
@@ -218,9 +222,8 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 		agent,
 		attentionRoute.kind,
 		attentionRouteFor,
-		openSideTab,
-		openAgentTerminal,
-		row.key,
+		requestInSide,
+		answerInTerminal,
 	]);
 	const sideShowsTopCard = Boolean(
 		agent &&
@@ -267,7 +270,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 									// Keep the card once: at the top of the side panel while its Work tab shows it, else here.
 									asking={sideShowsTopCard ? undefined : agent}
 									sideOpen={Boolean(side?.open)}
-									onOpenTerminal={openAgentTerminal}
+									onOpenTerminal={answerInTerminal}
 									reviewAction={review.action}
 									fileContext={fileContext}
 								/>
@@ -298,7 +301,12 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 					review={review.panel}
 					attentionRequest={attentionRequest}
 					showDialog={showDialog}
-					onSelectTab={(tab) => openSideTab(row.key, tab)}
+					onSelectTab={(tab) => {
+						// Back on the Work tab, what was asked for is not asked again.
+						setAttentionRequest((asked) => asked && { ...asked, settled: true });
+						openSideTab(row.key, tab);
+					}}
+					onShowConversation={() => setAttentionRequest(undefined)}
 					onOpenFilePreview={(target) => openFilePreview(row.key, target)}
 					onClearFilePreview={() => clearFilePreview(row.key)}
 					onClose={closeSideAndFocusTrigger}
@@ -329,16 +337,31 @@ function AgentWork({
 	const openSideTab = useWorkSideStore((state) => state.openTab);
 	const closeSide = useWorkSideStore((state) => state.close);
 	const shell = useWorkPersonalShell(row);
-	const { runtime } = useNativeAgentResponseState(agent);
-	const [terminal, setTerminal] = useState<{ shown: boolean; token?: number }>({ shown: false });
-	const showTerminal = runsInTerminal(agent)
-		? () => setTerminal(({ token = 0 }) => ({ shown: true, token: token + 1 }))
-		: undefined;
-	// Without a conversation to go back to, the terminal is all the column shows.
-	const showConversation =
-		showTerminal && terminal.shown && nativeConversationViewAvailability(agent, runtime).available
-			? () => setTerminal(({ token }) => ({ shown: false, token }))
+	const { observed, state } = useNativeAgentResponseState(agent);
+	const ended = observed && state === "exited";
+	const [transcriptShown, setTranscriptShown] = useState(false);
+	const [terminal, setTerminal] = useState<{ shown: boolean; focusToken?: number }>({ shown: false });
+	const presses = useRef(0);
+	// A session resumed here starts on its conversation again.
+	useEffect(() => {
+		if (ended) setTerminal({ shown: false });
+	}, [ended]);
+	const onTranscriptShown = useCallback((shown: boolean) => {
+		setTranscriptShown(shown);
+		if (shown) setTerminal({ shown: false });
+	}, []);
+	// Where the column shows the terminal already, for want of anything to
+	// read, the button only puts the keyboard in it.
+	const showTerminal =
+		runsInTerminal(agent) && !ended
+			? () => {
+					presses.current += 1;
+					const focusToken = presses.current;
+					setTerminal(({ shown }) => ({ shown: shown || transcriptShown, focusToken }));
+				}
 			: undefined;
+	const showConversation =
+		showTerminal && terminal.shown ? () => setTerminal({ shown: false }) : undefined;
 	const headRef = useRef<HTMLElement>(null);
 	const agentIds = useMemo(() => [agent.id], [agent.id]);
 	const target = useAgentRevealTargets(agentIds).get(agent.id);
@@ -373,7 +396,8 @@ function AgentWork({
 					onOpenLargeWindow={openLargeWindow}
 					forceTerminal={terminal.shown}
 					onShowTerminal={showTerminal}
-					focusTerminalToken={terminal.shown ? terminal.token : undefined}
+					focusTerminalToken={terminal.focusToken}
+					onTranscriptShown={onTranscriptShown}
 				/>
 			</section>
 			{side?.open && (
