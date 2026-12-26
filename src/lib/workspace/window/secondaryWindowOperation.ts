@@ -15,12 +15,12 @@ export const SECONDARY_WINDOW_EVENT_TIMEOUT_MS = 1_000;
 export const SECONDARY_WINDOW_LOOKUP_TIMEOUT_MS = 1_000;
 export const SECONDARY_WINDOW_REVEAL_TIMEOUT_MS = 1_500;
 export const SECONDARY_WINDOW_CLOSE_TIMEOUT_MS = 1_500;
-/** How long an opening waits for its window in all: to look for it, for its
- *  creation and to show it (`secondaryWindowOpening`). One limit for the
- *  three: on a busy machine an answer can take seconds, and with a short
- *  limit for each, an opening that was only slow failed (#3635). The limits
- *  above are what a step gets when it is asked outside an opening, such as
- *  the last steps of a window that closes. */
+/** How long the steps of an opening may take together: looking for the
+ *  window, waiting for its creation and showing it
+ *  (`secondaryWindowOpening`). On a busy machine an answer can take seconds,
+ *  and with a short limit for each step, an opening that was only slow
+ *  failed (#3635). The limits above are each step's default, as for the last
+ *  steps of a window that closes. */
 export const SECONDARY_WINDOW_OPEN_TIMEOUT_MS = 10_000;
 
 export class SecondaryWindowOperationTimeout extends Error {
@@ -88,8 +88,10 @@ export async function pollForWindow<T>(
 
 /** Waits for creation, then recovers a missed Tauri event by stable label.
  *  Within `timeoutMs` in all: once the event has been waited for, the window
- *  is looked for by its label for the rest of that time, and an event that
- *  still arrives ends the wait at once. */
+ *  is also looked for by its label, for the rest of that time. A creation
+ *  that fails is believed only when the window is not there: a second
+ *  creation under one label fails once the first window is there, and then
+ *  that window is the answer. */
 export async function waitForSecondaryWindowCreation<T extends CreatedSecondaryWindow>(
 	window: T,
 	find: () => Promise<T | null>,
@@ -98,9 +100,11 @@ export async function waitForSecondaryWindowCreation<T extends CreatedSecondaryW
 ): Promise<T> {
 	const deadline = Date.now() + timeoutMs;
 	let over = false;
+	// A look that fails found nothing yet.
+	const look = () => find().catch(() => null);
 	let settle: (() => void) | undefined;
 	let fail: ((error: unknown) => void) | undefined;
-	const created = new Promise<void>((resolve, reject) => {
+	const heard = new Promise<void>((resolve, reject) => {
 		settle = resolve;
 		fail = reject;
 	});
@@ -108,27 +112,25 @@ export async function waitForSecondaryWindowCreation<T extends CreatedSecondaryW
 	const errorUnlisten = window.once<unknown>("tauri://error", (event) =>
 		fail?.(event.payload),
 	);
+	const created = heard.then(
+		() => window,
+		async (failure) => {
+			const there = await look();
+			if (there) return there;
+			throw failure;
+		},
+	);
 	try {
-		await withSecondaryWindowTimeout(
+		return await withSecondaryWindowTimeout(
 			"secondary window creation",
 			created,
 			Math.min(SECONDARY_WINDOW_EVENT_TIMEOUT_MS, timeoutMs),
 		);
-		return window;
 	} catch (error) {
 		if (!(error instanceof SecondaryWindowOperationTimeout)) throw error;
 		const recovered = await Promise.race([
-			pollForWindow(find, Math.max(1, deadline - Date.now()), 200, () => over),
-			created.then(
-				() => window,
-				// A creation also fails when a window with its label is there
-				// already: then that window is the answer.
-				async (failure) => {
-					const there = await find().catch(() => null);
-					if (there) return there;
-					throw failure;
-				},
-			),
+			pollForWindow(look, Math.max(1, deadline - Date.now()), 200, () => over),
+			created,
 		]);
 		if (recovered) return recovered;
 		throw error;

@@ -152,14 +152,50 @@ describe("a secondary window that opens on a busy machine", () => {
 		expect(found).toBe(window);
 	});
 
-	it("is the window that is there when a late failure says it could not be created", async () => {
+	it.each([
+		["at once", 0],
+		["seconds later", 3_000],
+	])(
+		"is the window that is there when a failure says %s that it could not be created",
+		async (_when, afterMs) => {
+			vi.useFakeTimers();
+			const { window, send } = slowWindow();
+			let there = false;
+			let found: CreatedSecondaryWindow | undefined;
+			void waitForSecondaryWindowCreation(
+				window,
+				async () => (there ? window : null),
+				SECONDARY_WINDOW_OPEN_TIMEOUT_MS,
+			).then(
+				(value) => {
+					found = value;
+				},
+				() => {},
+			);
+			await vi.advanceTimersByTimeAsync(afterMs);
+			// A second creation under one label fails once the first window is there.
+			there = true;
+			send.error?.("a window with this label already exists");
+			await vi.advanceTimersByTimeAsync(0);
+
+			expect(found).toBe(window);
+		},
+	);
+
+	it("is still found after a look for it failed", async () => {
 		vi.useFakeTimers();
-		const { window, send } = slowWindow();
+		const { window } = slowWindow();
 		let there = false;
+		setTimeout(() => {
+			there = true;
+		}, 4_000);
 		let found: CreatedSecondaryWindow | undefined;
 		void waitForSecondaryWindowCreation(
 			window,
-			async () => (there ? window : null),
+			async () => {
+				if (!there) throw new Error("the windows could not be listed");
+				return window;
+			},
 			SECONDARY_WINDOW_OPEN_TIMEOUT_MS,
 		).then(
 			(value) => {
@@ -167,13 +203,25 @@ describe("a secondary window that opens on a busy machine", () => {
 			},
 			() => {},
 		);
-		await vi.advanceTimersByTimeAsync(3_000);
-		// A second creation under one label fails once the first window is there.
-		there = true;
-		send.error?.("a window with this label already exists");
-		await vi.advanceTimersByTimeAsync(0);
+		await vi.advanceTimersByTimeAsync(4_300);
 
 		expect(found).toBe(window);
+	});
+
+	it("is asked for five times a second, not twenty, while it is waited for", async () => {
+		vi.useFakeTimers();
+		const { window } = slowWindow();
+		const find = vi.fn(async () => null);
+		void waitForSecondaryWindowCreation(
+			window,
+			find,
+			SECONDARY_WINDOW_OPEN_TIMEOUT_MS,
+		).catch(() => {});
+		// One second for the event, then two of looking.
+		await vi.advanceTimersByTimeAsync(SECONDARY_WINDOW_EVENT_TIMEOUT_MS + 2_000);
+
+		expect(find.mock.calls.length).toBeGreaterThanOrEqual(9);
+		expect(find.mock.calls.length).toBeLessThanOrEqual(12);
 	});
 
 	it("is given up in the time it has when that is less than the wait for its event", async () => {
