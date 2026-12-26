@@ -501,6 +501,70 @@ async fn a_held_turn_finished_just_before_stop_answers_from_the_closed_runtime()
     assert_eq!(page[1]["body"], "Done");
 }
 
+/// A message that waits for a stopped agent doesn't end the search for the
+/// answer it gave before it stopped, when one read of that answer fails.
+#[tokio::test]
+async fn a_stopped_agents_answer_is_read_again_while_a_message_waits_for_it() {
+    let start = TerminalStart::held().await;
+    let run = recorded(&start.state, "terminal-start").await;
+    let agent = &run.plan.agent_id;
+    let authority = start
+        .state
+        .store
+        .agent_checkpoint_binding_authority(agent)
+        .await
+        .unwrap()
+        .unwrap();
+    start
+        .state
+        .store
+        .converge_agent_checkpoint_provider_conversation(&authority, "first-conversation")
+        .await
+        .unwrap();
+    let mut route = Route::default();
+    start.report("working", "none", 0);
+    start.history(&["Write release notes"]);
+    start.pass_with(&mut route).await;
+    start.pass_with(&mut route).await;
+    assert_eq!(start.delivery().await, DeliveryState::Taken);
+
+    crate::workflow_tests::agent_stake_tests::stop_and_keep(&start.state, agent).await;
+    let conversation =
+        serde_json::from_value(start.sent["conversation"]["conversation"].clone()).unwrap();
+    let next = dure_team::host::Command::Post {
+        conversation,
+        thread: None,
+        body: "And the changelog".into(),
+        mentions: Vec::new(),
+        attachments: Vec::new(),
+        client_id: dure_team::id::ClientId::new("next-message").unwrap(),
+        ask: None,
+        answers: None,
+        signed: None,
+    };
+    team_personal_tests::command(&start.state, None, &next)
+        .await
+        .unwrap();
+    // The transcript can't be read in this pass.
+    let project = start
+        .root
+        .path()
+        .join("accounts/claude-start/projects/project");
+    fs::remove_file(project.join("first-conversation.jsonl")).unwrap();
+    assert!(start.pass_with(&mut route).await.waiting);
+
+    start.turns(&[("Write release notes", Some("Done"))]);
+    start.pass_with(&mut route).await;
+    let page = start.page().await;
+    assert!(
+        page.iter().any(|message| message["body"] == "Done"),
+        "{page:?}"
+    );
+    // The new message waits for the agent to run again, and the route rests.
+    start.pass_with(&mut route).await;
+    assert!(!start.pass_with(&mut route).await.waiting);
+}
+
 #[tokio::test]
 async fn a_stopped_or_chat_agent_has_no_terminal_wait_or_late_handoff() {
     for chat in [false, true] {

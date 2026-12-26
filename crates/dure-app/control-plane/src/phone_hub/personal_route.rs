@@ -249,6 +249,9 @@ pub(crate) struct Route {
     /// changes, as its Resume or Start does, or after the route wakes for
     /// the workspace.
     stopped: BTreeSet<AgentRef>,
+    /// The stopped agents whose reply was looked for and isn't there yet:
+    /// each stays in `replying`, unread, until it may run again.
+    asleep: BTreeSet<AgentRef>,
     /// The route woke for the workspace: the next pass reads the stopped
     /// agents first.
     recheck: bool,
@@ -273,20 +276,29 @@ impl Route {
     /// stopped, so what waits for it may go now. After a resync, the next
     /// pass reads them all first.
     pub(crate) fn runtime_changed(&mut self, changed: &AgentChangeEvent) -> bool {
-        let before = self.stopped.len();
         match changed {
             // Any of them may run again: the next pass reads them first.
             AgentChangeEvent::Resync => {
                 self.recheck = true;
-                return !self.stopped.is_empty();
+                self.awaits_a_run()
             }
-            AgentChangeEvent::Changed(agents) => self.stopped.retain(|agent| {
-                !agents
-                    .iter()
-                    .any(|changed| changed.as_str() == agent.as_str())
-            }),
+            AgentChangeEvent::Changed(agents) => {
+                let before = self.stopped.len() + self.asleep.len();
+                let same = |agent: &AgentRef| {
+                    !agents
+                        .iter()
+                        .any(|changed| changed.as_str() == agent.as_str())
+                };
+                self.stopped.retain(same);
+                self.asleep.retain(same);
+                self.stopped.len() + self.asleep.len() != before
+            }
         }
-        self.stopped.len() != before
+    }
+
+    /// Whether anything waits for a stopped agent to run again.
+    fn awaits_a_run(&self) -> bool {
+        !self.stopped.is_empty() || !self.asleep.is_empty()
     }
 
     pub(crate) async fn discover_replies(
@@ -433,7 +445,7 @@ pub(super) async fn follow(
                 Ok(changed) = changes.next() => changed,
                 notification = conversations.recv(), if conversations_open => match notification {
                     // Only a stopped agent's conversation is looked up.
-                    Ok(_) if route.stopped.is_empty() => continue,
+                    Ok(_) if !route.awaits_a_run() => continue,
                     Ok(notification) => {
                         let Some(state) = backend.upgrade() else {
                             return;
@@ -587,7 +599,7 @@ pub(crate) async fn pass(
     // After a wake, an agent that runs again without a word of it gets what
     // waits for it in this pass, ahead of the page it would fill.
     if std::mem::take(&mut route.recheck) {
-        for agent in route.stopped.clone() {
+        for agent in &route.stopped | &route.asleep {
             let Ok(agent_id) = AgentIdV1::new(agent.as_str()) else {
                 continue;
             };
@@ -597,6 +609,7 @@ pub(crate) async fn pass(
                 AgentTurns::Ended | AgentTurns::Unknown
             ) {
                 route.stopped.remove(&agent);
+                route.asleep.remove(&agent);
             }
         }
     }
@@ -623,7 +636,7 @@ pub(crate) async fn pass(
     let waited_for: BTreeSet<AgentRef> = pending.iter().map(|(_, agent)| agent.clone()).collect();
     let mut agents: BTreeSet<AgentRef> = busy.into_iter().collect();
     agents.extend(route.live.iter().cloned());
-    agents.extend(route.replying.difference(&route.stopped).cloned());
+    agents.extend(route.replying.difference(&route.asleep).cloned());
     agents.extend(pending.iter().map(|(_, agent)| agent.clone()));
     let mut passed = Passed::default();
     // Each agent read in this pass, and whether it is still here.
@@ -645,6 +658,8 @@ pub(crate) async fn pass(
             continue;
         };
         let here = !matches!(reading, Reading::Exited | Reading::Removed);
+        // Only what the reply comes to in this pass lets it sleep.
+        route.asleep.remove(agent);
         if matches!(reading, Reading::Exited) {
             if waited_for.contains(agent) {
                 route.stopped.insert(agent.clone());
@@ -685,7 +700,7 @@ pub(crate) async fn pass(
                         // Held notes have no pending delivery to rediscover
                         // on Resume. Keep the reply, asleep until then.
                         if !finished.posted && matches!(reading, Reading::Exited) {
-                            route.stopped.insert(agent.clone());
+                            route.asleep.insert(agent.clone());
                         }
                     } else {
                         route.replying.remove(agent);
@@ -767,7 +782,7 @@ pub(crate) async fn pass(
     // is waited for only as the pages come to it.
     passed.waiting |= past_a_page
         || !route.live.is_empty()
-        || !route.replying.is_subset(&route.stopped)
+        || !route.replying.is_subset(&route.asleep)
         || route.busy_after.is_some()
         || route.pending_after.is_some();
     // The questions whose time came pass; the route wakes for the next.
