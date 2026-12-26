@@ -81,6 +81,9 @@ mod person_enter;
 #[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/own_enter_wait.rs"]
 mod own_enter_wait;
+#[cfg(feature = "terminal-state-stream")]
+#[path = "managed_smoke/before_first_report.rs"]
+mod before_first_report;
 
 #[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/provider_limit.rs"]
