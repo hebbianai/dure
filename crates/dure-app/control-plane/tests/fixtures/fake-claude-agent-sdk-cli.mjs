@@ -24,8 +24,8 @@ if (failStartOnceFile) {
 }
 
 function argumentValue(name) {
-	const index = process.argv.indexOf(name);
-	return index === -1 ? undefined : process.argv[index + 1];
+	const prefix = `${name}=`;
+	return process.argv.find((argument) => argument.startsWith(prefix))?.slice(prefix.length);
 }
 
 function requireExpectedLaunchOptions() {

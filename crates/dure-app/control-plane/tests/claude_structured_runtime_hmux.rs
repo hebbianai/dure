@@ -733,7 +733,9 @@ async fn replacement_manager_reconciles_one_hmux_relay_and_replaces_one_credenti
         recovery.launch.runtime_generation,
         source_runtime.runtime_generation
     );
-    assert_eq!(host.host_launch_count().unwrap(), 1);
+    // The SDK Host outlives its controller while it holds what no controller has
+    // read yet, here the end of its Claude: this one adopts it, starting none.
+    assert_eq!(host.host_launch_count().unwrap(), 0);
     assert_eq!(host.client_attach_count(), 1);
     let recovered = service
         .binding(&interaction_session_id)
@@ -828,7 +830,7 @@ async fn replacement_manager_reconciles_one_hmux_relay_and_replaces_one_credenti
         credential_runtime.launch.runtime_generation,
         target_runtime.runtime_generation
     );
-    assert_eq!(host.host_launch_count().unwrap(), 1);
+    assert_eq!(host.host_launch_count().unwrap(), 0);
     assert_eq!(host.client_attach_count(), 1);
 
     let turn = api

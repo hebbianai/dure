@@ -2,8 +2,8 @@
 // control plane's `tests/` folder: those `cargo test` leaves out, marked
 // `#[ignore]`. The rest of that folder isn't among them: Dure's browser and the
 // Team host's long tests. The nightly run of main runs all of them (#4006), so a
-// new one is covered the day it is written. Only what that run can't give a test is named here, by the
-// test's full name, with the reason.
+// new one is covered the day it is written. Only what that run can't give a test
+// is named here, by the test's full name, with the reason.
 export const LIBRARIES = Object.freeze(["dure-control-plane", "dure-session-runtime"]);
 export const TEST_FILES = "claude_*";
 
