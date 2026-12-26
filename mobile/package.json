@@ -2,7 +2,7 @@
   "name": "dure-mobile",
   "license": "Apache-2.0",
   "private": true,
-  "version": "0.2.1",
+  "version": "0.2.2",
   "type": "module",
   "scripts": {
     "dev": "vite",

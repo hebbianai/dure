@@ -38,6 +38,31 @@ async fn a_new_store_file_is_its_owners_only() {
     store.close().await;
 }
 
+#[tokio::test]
+async fn open_waits_for_a_busy_schema_past_one_sqlite_timeout() {
+    let temp_dir = TempDir::new().unwrap();
+    let path = database_path(&temp_dir);
+    SqliteDomainStore::open(&path).await.unwrap().close().await;
+
+    // An ordinary WAL writer allows readers. Take an exclusive lock to
+    // force the read-only schema inspection to encounter SQLITE_BUSY.
+    let options = SqliteConnectOptions::new()
+        .filename(&path)
+        .locking_mode(sqlx::sqlite::SqliteLockingMode::Exclusive);
+    let mut holder = SqliteConnection::connect_with(&options).await.unwrap();
+    sqlx::query("BEGIN EXCLUSIVE")
+        .execute(&mut holder)
+        .await
+        .unwrap();
+
+    let release = async {
+        tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+        holder.close().await.unwrap();
+    };
+    let (opened, ()) = tokio::join!(SqliteDomainStore::open(&path), release);
+    opened.unwrap().close().await;
+}
+
 fn project() -> ProjectRecordV1 {
     ProjectRecordV1 {
         project_id: ProjectIdV1::new("project-1").unwrap(),

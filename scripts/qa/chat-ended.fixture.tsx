@@ -6,7 +6,8 @@
 // provider ended before reading it, waiting again (#3633), `given` the same
 // Chat once it ran that message, `told` a Chat whose provider Dure only
 // lost, once it ran Dure's notice of the cut, which holds the message,
-// `both` a Chat that ran two messages its provider ended on in one turn, and
+// `both` a Chat that ran two messages its provider ended on in one turn,
+// `toldBoth` a Chat that ran Dure's notice of the cut of such a turn, and
 // `stopped` a Chat whose person pressed Stop in the turn its provider ended on.
 // `-narrow` draws it in a narrow pane.
 // The session is a fixture: nothing runs behind it.
@@ -169,6 +170,25 @@ const both = [
 		"qa-message-queued",
 	),
 ];
+// Dure only lost the provider of that turn of two messages: no exit row, and
+// the copy that runs is Dure's notice of the cut, which holds both in the
+// order sent. Those words are the agent's.
+const toldBoth = [
+	...both.slice(0, 3),
+	both[4],
+	both[5],
+	...both.slice(7, 10),
+	row(
+		14,
+		{
+			type: "message",
+			role: "user",
+			markdown: `Your last turn was cut off before it finished: Dure restarted this conversation's runtime. Nothing shows that you began on the messages of that turn, so here they are again:\n\n${UNREAD}\n\nThe message sent after it:\n\n${ALSO}\n\nIf you had begun on them, check what already happened before you repeat a step that changes something.`,
+		},
+		"qa-message-queued",
+	),
+	...both.slice(-2),
+];
 // The person pressed Stop in the turn, and the provider, frozen, never acted
 // on it. Dure kept the Stop, which draws nothing: the turn ends as stopped
 // when its runtime is replaced, and the message is not given again.
@@ -189,6 +209,7 @@ const SCENES: Record<string, AgentTimelineRowV1[]> = {
 	given,
 	told,
 	both,
+	toldBoth,
 	stopped,
 };
 const givenAgain = Object.hasOwn(SCENES, scene);

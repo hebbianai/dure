@@ -2,7 +2,7 @@ use dure_app::{
     AgentExecutionProfileV1, AgentIdV1, AgentInteractionProfileV1, AgentRuntimeBindingAuthorityV1,
     AgentRuntimeCloseOwnerV1, AgentRuntimeCloseRecordV1, AgentRuntimeCloseStateV1,
     AgentRuntimeCloseStoppedTransitionV1, AgentRuntimeLaunchSelectionV1, AgentRuntimeSelectionV1,
-    AgentRuntimeTransitionRecordV1,
+    AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use serde::Serialize;
@@ -38,6 +38,15 @@ impl AgentRuntimeObservedV1 {
             } if transition.is_resting() => Some(transition.updated_at_ms),
             _ => None,
         }
+    }
+
+    /// Whether nothing runs the Agent until something other than a message
+    /// starts it: a runtime change stopped for repair, or it waits for its
+    /// account's limit. One that rests is not parked.
+    pub(super) fn is_parked(&self) -> bool {
+        matches!(self, Self::Transitioning { transition, .. }
+            if transition.state == AgentRuntimeTransitionStateV1::RepairRequired
+                || (transition.is_dormant() && !transition.is_resting()))
     }
 }
 
