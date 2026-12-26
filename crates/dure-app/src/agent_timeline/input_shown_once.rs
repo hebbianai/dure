@@ -40,8 +40,10 @@ pub struct InputShownOnce {
     given: BTreeSet<String>,
     /// A person's messages whose steer their provider refused: each joined a
     /// turn it did not begin, and waits, or waited, under its second ID
-    /// since. One that began its turn is none, whatever an older backend
-    /// queued under its second ID.
+    /// since. It stays out whatever became of that copy, for its agent never
+    /// had it there. One that began its turn, as the turn's start row on the
+    /// page says, is none, whatever an older backend queued under its second
+    /// ID.
     refused: BTreeSet<String>,
     /// The failure rows of the turns their runtime's replacement cut, whose
     /// message Dure queued again since, where that copy still waits or a turn
@@ -184,6 +186,11 @@ pub fn input_shown_once<'a>(
                     continue;
                 };
                 copies.insert(first.to_string());
+                // A refused steer waits by the refusal, not by a cut of its
+                // turn: what becomes of its copy after one changes nothing.
+                if refused.contains(first) {
+                    continue;
+                }
                 if !failed.contains_key(first) {
                     if steered.contains(first) {
                         refused.insert(first.to_string());
@@ -206,7 +213,6 @@ pub fn input_shown_once<'a>(
         .filter_map(|id| refused_steer_original_id(id.as_str()))
     {
         copies.insert(first.to_string());
-        // A refused steer waits by the refusal, not by a cut of its turn.
         if refused.contains(first) {
             continue;
         }
@@ -231,6 +237,31 @@ pub fn input_shown_once<'a>(
         copies,
         given,
         refused,
+    }
+}
+
+/// [`input_shown_once`] for a reader that holds one page of a journal at a
+/// time, as the phone hub does. A page of older rows may end before the row
+/// that says what became of a copy, so a row that only says a cut turn's
+/// message was queued proves nothing there: the queue, which every page
+/// carries, says what waits. A refused steer needs no more than that row,
+/// for it stays out whatever became of its copy.
+#[must_use]
+pub fn input_shown_once_on_page<'a>(
+    rows: &'a [AgentTimelineRowV1],
+    queued: impl IntoIterator<Item = &'a AgentClientMessageIdV1> + Clone,
+) -> InputShownOnce {
+    let says_more = |row: &&AgentTimelineRowV1| {
+        !matches!(
+            row.item.body,
+            AgentTimelineItemBodyV1::QueuedInput {
+                state: AgentQueuedTurnStateV1::Queued
+            }
+        )
+    };
+    InputShownOnce {
+        refused: input_shown_once(rows, queued.clone()).refused,
+        ..input_shown_once(rows.iter().filter(says_more), queued)
     }
 }
 

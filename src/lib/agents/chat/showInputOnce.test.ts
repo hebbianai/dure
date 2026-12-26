@@ -254,6 +254,20 @@ describe("a follow-up its provider refused as a steer", () => {
 		expect(drawn(cut, waiting)).toEqual(["session_exited", "queued again"]);
 	});
 
+	it("stays none of them once turns took both copies", () => {
+		const taken = page(
+			"turns took the copies of a cut turn's message and of a follow-up refused in that turn before",
+		);
+		expect([...showInputOnce(taken, []).queuedAgainRows]).toEqual([["item-6", 1]]);
+		const shows = drawn(taken);
+		expect(shows.slice(0, 3)).toEqual([
+			"session_exited",
+			"queued again",
+			{ turn: "completed", holds: ["What is the capital of France?", "Paris."] },
+		]);
+		expect(shows.slice(3)).toMatchObject([{ holds: ["And of Italy?"] }]);
+	});
+
 	it("leaves the turn when it was sent while the turn ran, by the queue alone", () => {
 		const sent = page(
 			"a message sent while a turn ran and refused as a steer, by the queue alone",

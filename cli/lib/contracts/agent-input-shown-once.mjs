@@ -36,8 +36,10 @@ function noticeGivenAgain(body) {
  * the turn held stays.
  *
  * A person's message is a refused steer where it joined a turn it did not
- * begin and waits, or waited, under its second ID since. One that began its
- * turn stays, whatever an older backend queued under its second ID.
+ * begin and waits, or waited, under its second ID since: it stays out
+ * whatever became of that copy, for its agent never had it there. One that
+ * began its turn, as the turn's start row on the page says, stays, whatever
+ * an older backend queued under its second ID.
  *
  * A message steered into that turn went unread with the one that began it,
  * and Dure queues each again: a steered one whose copy waits or ran leaves
@@ -55,7 +57,8 @@ function noticeGivenAgain(body) {
  * the failure counts: an older backend's earlier retry under the same ID is
  * given by no reader. And a copy that left the queue unsent, taken back by
  * its person or dropped, shows nowhere else. Either way the cut turn stays as
- * it was, a notice in it too.
+ * it was, a notice in it too, and a steer refused in it before the cut stays
+ * out.
  *
  * The desktop chat and `dure transcript` read the rule from here. The phone
  * hub leaves the same rows out (`dure_app::input_shown_once`), held with this
@@ -121,6 +124,9 @@ export function showInputOnce(rows, queued) {
 			const first = firstId(clientMessageId);
 			if (first === undefined) continue;
 			copies.add(first);
+			// A refused steer waits by the refusal, not by a cut of its turn:
+			// what becomes of its copy after one changes nothing.
+			if (refused.has(first)) continue;
 			if (!failed.has(first)) {
 				if (steered.has(first)) refused.add(first);
 				continue;
@@ -136,7 +142,6 @@ export function showInputOnce(rows, queued) {
 		const first = firstId(input.clientMessageId);
 		if (first === undefined) continue;
 		copies.add(first);
-		// A refused steer waits by the refusal, not by a cut of its turn.
 		if (refused.has(first)) continue;
 		if (failed.has(first)) given.add(first);
 		else if (steered.has(first)) refused.add(first);
@@ -177,16 +182,26 @@ const NONE = new Set();
  * gives evidence in its place. A refused steer of a person's message keeps
  * its row, and the message prints there until a turn takes its copy. */
 export function inputTakenAgain(rows) {
+	// Second IDs an older backend queued for input its provider may have
+	// taken: no copy, as the evidence the store's read gives for them says.
+	const unconfirmed = new Set();
 	// What a turn took, as the queue of a reader that shows one would name it.
 	const took = [];
 	for (const { item } of rows) {
 		const { body, clientMessageId } = item;
+		if (typeof clientMessageId !== "string") continue;
+		if (
+			body.type === "provider_evidence" &&
+			body.namespace === "dure.delivery" &&
+			body.kind === "unconfirmed"
+		)
+			unconfirmed.add(clientMessageId);
 		const input =
 			(body.type === "message" && body.role === "user") ||
 			noticeGivenAgain(body);
-		if (typeof clientMessageId !== "string" || !input) continue;
+		if (!input) continue;
 		for (let id = clientMessageId; firstId(id) !== undefined; id = firstId(id))
-			took.push({ clientMessageId: id });
+			if (!unconfirmed.has(id)) took.push({ clientMessageId: id });
 	}
 	if (took.length === 0) return NONE;
 	const read = rows.filter(({ item }) => item.body.type !== "queued_input");

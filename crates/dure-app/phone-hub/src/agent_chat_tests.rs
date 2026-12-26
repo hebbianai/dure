@@ -887,6 +887,18 @@ fn a_follow_up_refused_as_a_steer_crosses_once() {
         AgentChatItem::Message { sequence: 7, .. }
     ));
     assert!(taken.queued.is_empty());
+
+    // A page that ends before the row that says what became of the copy:
+    // that it was queued is proof enough, for a refused steer stays out
+    // whatever became of its copy.
+    let queued = at(
+        6,
+        None,
+        "follow-1-queued",
+        json!({"type": "queued_input", "state": "queued"}),
+    );
+    let older = shown(json!([began, first, steer, queued]), json!([]));
+    assert_eq!(older.items, steered.items[..1]);
 }
 
 #[test]

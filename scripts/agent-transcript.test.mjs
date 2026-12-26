@@ -1054,6 +1054,29 @@ describe("a message Dure gave again after its turn was cut (#3633)", () => {
     ]);
   });
 
+  it("prints input an older backend sent again both times, for its provider may have taken the first", async () => {
+    const at = (sequence, turnId, clientMessageId, body) => turnRow(sequence, turnId, clientMessageId, body);
+    const said = (markdown, role = "user") => ({ type: "message", role, markdown });
+    const start = { type: "lifecycle", state: "turn_started", detail: null };
+    // The store's read gives the queue rows of such a second ID as this evidence.
+    const unconfirmed = { type: "provider_evidence", namespace: "dure.delivery", kind: "unconfirmed",
+      value: { queuedClientMessageId: "d1-queued" } };
+    const rows = [
+      at(1, "turn-1", "m0", start),
+      at(2, "turn-1", "m0", said("Run the tests.")),
+      at(3, "turn-1", "d1", said("And the linter.")),
+      at(4, null, "d1-queued", unconfirmed),
+      at(5, "turn-1", null, said("All passed.", "assistant")),
+      at(6, null, "d1-queued", unconfirmed),
+      at(7, "d1-queued", "d1-queued", start),
+      at(8, "d1-queued", "d1-queued", said("And the linter.")),
+      at(9, "d1-queued", null, said("Clean.", "assistant")),
+    ];
+    expect(await printed(async () => page(rows))).toEqual([
+      "user: Run the tests.", "user: And the linter.", "assistant: All passed.", "user: And the linter.", "assistant: Clean.",
+    ]);
+  });
+
   it("prints a message whose ID is not a string as it did", async () => {
     const rows = [turnRow(1, "turn-1", 7, { type: "message", role: "user", markdown: "hello" })];
     expect(await printed(async () => page(rows))).toEqual(["user: hello"]);
