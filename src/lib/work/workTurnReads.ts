@@ -1,4 +1,4 @@
-import { isAgentUnread, type useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { isAgentUnread, useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { readAgentChatTail } from "@/lib/agents/chat/agentChatSessionRuntime";
 import { nativeAgentChatRefreshCursor } from "@/lib/agents/chat/nativeAgentChat";
@@ -17,6 +17,7 @@ type Attention = Pick<ReturnType<typeof useAgentAttention.getState>,
 type Runtime = Pick<AppState, "sessionAgentRuntimeState" | "structuredAgentRuntimeTiers">;
 
 interface TurnRead {
+	agentId: string;
 	kind: "chat" | "terminal";
 	session: string;
 	version: string;
@@ -34,6 +35,7 @@ function turnRead(agent: Agent, runtime: Runtime, resting: boolean, ended: boole
 			activity.lifecycle === "starting")) return false;
 		if (!ended && (activity?.attention !== "none" || activity.wait)) return false;
 		return {
+			agentId: agent.id,
 			kind: "chat",
 			session,
 			version: JSON.stringify([session, activity?.timelineEpoch, activity?.turnCompletedSequence,
@@ -52,6 +54,7 @@ function turnRead(agent: Agent, runtime: Runtime, resting: boolean, ended: boole
 	if (!record) return false;
 	const { source, terminalEpoch } = record;
 	return {
+		agentId: agent.id,
 		kind: "terminal",
 		session: JSON.stringify([agent.sessionId, source.provider, source.conversationId]),
 		version: nativeAgentChatRefreshCursor({
@@ -93,6 +96,7 @@ export function workTurnReads(
 }
 
 interface Verdict {
+	agentId: string;
 	session: string;
 	version: string;
 	finished: boolean;
@@ -137,7 +141,7 @@ async function drain() {
 			active.delete(key);
 			next.delete(key);
 			next.set(key, {
-				session: request.session, version: request.version, finished: finished === true,
+				agentId: request.agentId, session: request.session, version: request.version, finished: finished === true,
 				...(finished === undefined && { retryAt: Date.now() + 60_000 }),
 			});
 		}
@@ -177,6 +181,20 @@ function schedule() {
 	if (next) publish(next);
 	if (!running && (chats.length || terminals.length)) void drain();
 }
+
+/** Only completed turns are counted, so a turn that was cut off leaves the
+ * version as it was. Seeing the agent at work drops its result, also while no
+ * list is open. */
+useAgentAttention.subscribe(({ displayStates }, previous) => {
+	if (displayStates === previous.displayStates || (!verdicts.size && !active.size)) return;
+	const rests = ({ agentId }: { agentId: string }) => {
+		const state = displayStates[agentId];
+		return !state || state === "waiting" || state === "exited";
+	};
+	for (const [key, request] of active) if (!rests(request)) active.delete(key);
+	const next = new Map([...verdicts].filter(([, verdict]) => verdict.retryAt !== undefined || rests(verdict)));
+	if (next.size < verdicts.size) publish(next);
+});
 
 /** A list change is the only retry trigger. An idle list never polls. */
 export function watchWorkTurns(reads: WorkTurnReads, notify: () => void) {

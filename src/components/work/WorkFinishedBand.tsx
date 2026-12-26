@@ -39,7 +39,7 @@ export function WorkFinishedBand({
 	readonly rows: readonly WorkRow[];
 	readonly renderRow: (row: WorkRow) => ReactNode;
 	readonly rowNameOf: (row: WorkRow) => string;
-	readonly stillFinished: (row: WorkRow) => boolean;
+	readonly stillFinished: (row: WorkRow) => boolean | Promise<boolean>;
 	readonly removeAgent?: (agentId: string) => Promise<void>;
 }) {
 	const [open, setOpen] = useState(false);

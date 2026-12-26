@@ -150,7 +150,7 @@ describe("Work conversations with an agent", () => {
 		const { result, rerender } = renderHook(useList);
 		await act(async () => {});
 		expect(result.current.projected.finished).toHaveLength(1);
-		expect(result.current.stillFinished(result.current.projected.finished[0])).toBe(true);
+		expect(await result.current.stillFinished(result.current.projected.finished[0])).toBe(true);
 		act(() => useAgentAttention.setState({ waitsForLead: { watched: true } }));
 		expect(result.current.projected.finished).toHaveLength(0);
 		listed.rows = [{ ...listed.rows[0], unread: 1 }];
@@ -165,7 +165,7 @@ describe("Work conversations with an agent", () => {
 		const { result } = renderHook(useList);
 		await act(async () => {});
 		expect(result.current.projected.finished).toHaveLength(1);
-		expect(result.current.stillFinished(result.current.projected.finished[0])).toBe(true);
+		expect(await result.current.stillFinished(result.current.projected.finished[0])).toBe(true);
 	});
 
 	it("protects a result only Spaces can mark read when there is no direct conversation", () => {
@@ -219,7 +219,8 @@ describe("Work conversations with an agent", () => {
 		await act(async () => fireEvent.click(screen.getByRole("button", { name: t("work.list.finished.confirmAction") })));
 		expect(remove).toHaveBeenCalledTimes(300);
 		expect(hide).toHaveBeenCalledTimes(300);
-		expect(listed.tail).toHaveBeenCalledTimes(300);
+		// Each Chat is asked once more right before its removal.
+		expect(listed.tail).toHaveBeenCalledTimes(600);
 	});
 
 	it("reopens the list with its verdict on the first render and no second read", async () => {
@@ -231,6 +232,34 @@ describe("Work conversations with an agent", () => {
 		const second = renderHook(useList);
 		expect(second.result.current.projected.finished).toHaveLength(1);
 		expect(listed.tail).toHaveBeenCalledTimes(1);
+	});
+
+	it("reads again after a turn that was cut off while the list was closed", async () => {
+		chats("cut-off");
+		const first = renderHook(useList);
+		await act(async () => {});
+		expect(first.result.current.projected.finished).toHaveLength(1);
+		first.unmount();
+		// The feed counts completed turns only: the sequence stays the same.
+		useAgentAttention.setState({ displayStates: { "cut-off": "working" } });
+		useAgentAttention.setState({ displayStates: { "cut-off": "waiting" } });
+		listed.tail.mockResolvedValue(answer("cut-off", "turn_canceled"));
+		const second = renderHook(useList);
+		await act(async () => {});
+		expect(listed.tail).toHaveBeenCalledTimes(2);
+		expect(second.result.current.projected.finished).toHaveLength(0);
+	});
+
+	it("asks the Chat itself right before a removal", async () => {
+		chats("missed");
+		const { result } = renderHook(useList);
+		await act(async () => {});
+		const row = result.current.projected.finished[0];
+		listed.tail.mockResolvedValueOnce(answer("missed", "turn_canceled"));
+		expect(await result.current.stillFinished(row)).toBe(false);
+		listed.tail.mockRejectedValueOnce(new Error("offline"));
+		await expect(result.current.stillFinished(row)).rejects.toThrow("offline");
+		expect(await result.current.stillFinished(row)).toBe(true);
 	});
 
 	it("keeps a quiet verdict during a refresh but requires the current turn for removal", async () => {
@@ -247,8 +276,8 @@ describe("Work conversations with an agent", () => {
 			refresh: { ...local.refresh, turnCompletedSequence: "2" },
 		} } }));
 		expect(result.current.projected.finished).toEqual([row]);
-		expect(check(row)).toBe(false);
-		expect(result.current.stillFinished(row)).toBe(false);
+		expect(await check(row)).toBe(false);
+		expect(await result.current.stillFinished(row)).toBe(false);
 		await act(async () => release());
 		expect(result.current.projected.finished).toHaveLength(0);
 	});
@@ -348,10 +377,10 @@ describe("Work conversations with an agent", () => {
 		expect(listed.tail).toHaveBeenCalledTimes(1);
 		const confirmed = result.current.stillFinished;
 		const row = projection.finished[0];
-		expect(confirmed(row)).toBe(true);
+		expect(await confirmed(row)).toBe(true);
 		act(() => useStore.setState({ structuredAgentRuntimeTiers: { local: { cloud: { ...cloud, activity: "working" } } } }));
 		expect(finished()).toEqual([]);
-		expect(confirmed(row)).toBe(false);
+		expect(await confirmed(row)).toBe(false);
 		await act(async () => useStore.setState({ structuredAgentRuntimeTiers: { local: { cloud } } }));
 		expect(finished()).toEqual([key]);
 		act(() => useAgentAttention.setState({
@@ -361,7 +390,7 @@ describe("Work conversations with an agent", () => {
 		await act(async () => useAgentAttention.setState({ readMarks: { cloud: { epoch: 1 } } }));
 		expect(finished()).toEqual([key]);
 		listed.rows = [{ ...dm, newest: { ...dm.newest, author: "person", seq: 3, atMs: Date.now() } }];
-		expect(confirmed(row)).toBe(false);
+		expect(await confirmed(row)).toBe(false);
 		rerender();
 		expect(finished()).toEqual([]);
 	});

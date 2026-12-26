@@ -41,7 +41,7 @@ export function useWorkListProjection(list: WorkListProjectionInput): {
 	readonly projected: WorkProjectedView<WorkRow>;
 	readonly projectOf: (row: WorkRow) => WorkRowProject | undefined;
 	readonly nameOf: (row: WorkRow) => string;
-	readonly stillFinished: (row: WorkRow) => boolean;
+	readonly stillFinished: (row: WorkRow) => Promise<boolean>;
 } {
 	const organizeBy = useWorkListViewStore((state) => state.organizeBy);
 	const sortBy = useWorkListViewStore((state) => state.sortBy);
@@ -149,26 +149,35 @@ export function useWorkListProjection(list: WorkListProjectionInput): {
 
 	// Cleanup can span many awaits. Read the stores directly, even if React
 	// hasn't committed a render yet, using only the turns confirmed up front.
-	const stillFinished = (target: WorkRow) => {
+	const listedFinished = (target: WorkRow) => {
 		const current = readWorkConversationList().every;
 		const row = current.find((item) => item.key === target.key);
 		if (!row || row.direct?.conversation !== target.direct?.conversation ||
-			row.direct?.newest.seq !== target.direct?.newest.seq || row.atMs !== target.atMs) return false;
+			row.direct?.newest.seq !== target.direct?.newest.seq || row.atMs !== target.atMs) return;
 		const app = useStore.getState();
 		if (target.agent) {
 			// The remover takes a bare ID. Never let a twin on another
 			// backend or a new registration take the confirmed one's place.
 			const match = resolveBackendAgentTarget(app.agents, app.projects, target.agent.id);
 			if (!row.agent || match.kind !== "match" ||
-				!sameAgentRemovalTarget(match.agent, agentRemovalRegistrationIdentity(target.agent.app))) return false;
-		} else if (row.agent) return false;
+				!sameAgentRemovalTarget(match.agent, agentRemovalRegistrationIdentity(target.agent.app))) return;
+		} else if (row.agent) return;
 		const prefs = useWorkListChoices.getState();
 		const latest = useAgentAttention.getState();
 		const states = listedDisplayStates(latest);
 		const nowMs = Date.now();
 		const wanted = workTurnReads(current, prefs, states, nowMs, app, latest);
 		const facts = { nowMs, turns: confirmedTurns(wanted, workTurnVerdicts(), completed) };
-		return isFinishedWorkRow(row, prefs, states, collectActiveLeadKeys(current, prefs, states, facts), facts);
+		const finished = isFinishedWorkRow(row, prefs, states, collectActiveLeadKeys(current, prefs, states, facts), facts);
+		return finished ? { read: wanted.get(row.key) } : undefined;
+	};
+	/** Ask the Chat itself once more: the feed can miss a turn that was cut
+	 * off, and a cloud turn may still run. A failed read rejects. */
+	const stillFinished = async (target: WorkRow) => {
+		const listed = listedFinished(target);
+		if (!listed) return false;
+		if (!listed.read || listed.read.kind !== "chat") return true;
+		return (await listed.read.read()) === true && !!listedFinished(target);
 	};
 	return { view, projected, projectOf, nameOf, stillFinished };
 }

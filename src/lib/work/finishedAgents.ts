@@ -151,7 +151,7 @@ export async function cleanupFinishedAgents(
 	agentIds: readonly string[],
 	removeAgent: (agentId: string) => Promise<void>,
 	onProgress?: (done: number, total: number) => void,
-	stillFinished: (agentId: string) => boolean = () => true,
+	stillFinished: (agentId: string) => boolean | Promise<boolean> = () => true,
 ): Promise<FinishedCleanupResult> {
 	const removed: string[] = [];
 	const failed: { agentId: string; error: unknown }[] = [];
@@ -159,7 +159,7 @@ export async function cleanupFinishedAgents(
 	for (let index = 0; index < total; index += 1) {
 		const agentId = agentIds[index];
 		try {
-			if (stillFinished(agentId)) {
+			if (await stillFinished(agentId)) {
 				await removeAgent(agentId);
 				removed.push(agentId);
 			}
