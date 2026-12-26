@@ -116,6 +116,32 @@ fn a_provider_that_reported_its_state_alone_names_no_conversation() {
     assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
 }
 
+/// The person opened another conversation in the agent. Its report is refused
+/// as a whole, as before, and the launch's word on the conversation ends with
+/// it, until the provider names that conversation itself.
+#[test]
+fn a_report_that_names_another_conversation_ends_the_launchs_word() {
+    let mut replay = started_again();
+    program_says(&mut replay, IDLE);
+    assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
+    assert_eq!(
+        replay.apply_agent_state_report_with_identity(
+            state_report(
+                AgentRuntimeActivity::Waiting,
+                AgentRuntimeAttention::None,
+                false,
+            ),
+            Some(ProviderConversationIdentityObservation::new(
+                "codex",
+                "conversation-2",
+                ProviderConversationIdentitySource::ProviderEvent,
+            )),
+        ),
+        Err(TerminalReplayError::ProviderConversationIdentityConflict)
+    );
+    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+}
+
 /// The person's answer to a startup question, or the prompt just sent, may
 /// have started a turn that this provider has not reported yet.
 #[test]

@@ -607,6 +607,11 @@ pub struct TerminalReplay {
     /// report, including idle announcements (`causal_identity_matches`) that
     /// leave `report_causality` untouched.
     conversation_identity_sequence: Option<u64>,
+    /// The provider named a conversation other than the one the launch named.
+    /// That report is refused as a whole, and this alone stays of it: the
+    /// launch's word on the conversation no longer counts
+    /// (`rests_before_its_first_report`).
+    launch_conversation_left: bool,
     process_load: Option<ProcessLoadObservation>,
     recovered_presentation: Option<RecoveredPresentation>,
     recovered_history_boundary: Option<RecoveredHistoryBoundary>,
@@ -1022,6 +1027,7 @@ impl TerminalReplay {
             begun_turns: Default::default(),
             provider_conversation_identity: None,
             conversation_identity_sequence: None,
+            launch_conversation_left: false,
             process_load: None,
             recovered_presentation: None,
             recovered_history_boundary: None,
@@ -1420,6 +1426,8 @@ impl TerminalReplay {
                 || observation.previous_conversation_id.as_deref()
                     != Some(current.conversation_id.as_str())
             {
+                self.launch_conversation_left |= current.provider_id == observation.provider_id
+                    && observation.source == ProviderConversationIdentitySource::ProviderEvent;
                 return Err(TerminalReplayError::ProviderConversationIdentityConflict);
             }
         } else if observation.previous_conversation_id.is_some() {
@@ -1636,9 +1644,11 @@ impl TerminalReplay {
     /// it rests at its prompt: one that says nothing may show a sign-in or a
     /// question to trust its folder. An Enter of the person's, which may only
     /// have answered such a question, counts as work until its lease ends. A
+    /// provider that has named another conversation since left the launch's. A
     /// fresh brief still waits for the provider's report.
     fn rests_before_its_first_report(&self, target: &AgentPromptTarget) -> bool {
         !target.is_fresh()
+            && !self.launch_conversation_left
             && matches!(
                 self.program_state(),
                 Some(ProgramStatusState::Idle | ProgramStatusState::Done)
