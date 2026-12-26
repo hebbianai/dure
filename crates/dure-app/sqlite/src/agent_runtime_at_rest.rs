@@ -6,8 +6,8 @@
 
 use dure_app::{
     AgentIdV1, AgentRuntimeAtRestChangeV1, AgentRuntimeAtRestChoiceV1, AgentRuntimeAtRestEndV1,
-    AgentRuntimeAtRestPickV1, AgentRuntimeAtRestPutV1, AgentRuntimeAtRestStore,
-    AgentRuntimeRequestOutcomeV1, AgentRuntimeRequestReceiptV1,
+    AgentRuntimeAtRestPickV1, AgentRuntimeAtRestPutV1, AgentRuntimeAtRestRowV1,
+    AgentRuntimeAtRestStore, AgentRuntimeRequestOutcomeV1, AgentRuntimeRequestReceiptV1,
     AgentRuntimeTransitionEffectAuthorizationV1, AgentRuntimeTransitionIntentV1,
     AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionSupersedeRequestV1,
     AgentSpawnEffortSelectionV1, AgentSpawnModelSelectionV1, DomainStoreErrorV1, DomainStoreFuture,
@@ -99,8 +99,8 @@ fn change_from_row(row: &SqliteRow) -> Result<AgentRuntimeAtRestChangeV1, Domain
     Ok(change)
 }
 
-/// A row the listing can't read, named by its Agent: the listing reads each
-/// row by itself, and its caller says which one it passed over.
+/// A row that can't be read, named by its Agent: each row is read by
+/// itself, and its reader says which one it passed over.
 fn unread_row(row: &SqliteRow, error: &DomainStoreErrorV1) -> DomainStoreErrorV1 {
     let agent_id = row.try_get::<String, _>("agent_id").unwrap_or_default();
     storage(
@@ -112,15 +112,22 @@ fn unread_row(row: &SqliteRow, error: &DomainStoreErrorV1) -> DomainStoreErrorV1
 pub(crate) async fn read_on(
     connection: &mut SqliteConnection,
     agent_id: &AgentIdV1,
-) -> Result<Option<AgentRuntimeAtRestChangeV1>, DomainStoreErrorV1> {
-    sqlx::query(select_changes!("WHERE agent_id = ?1"))
+) -> Result<Option<AgentRuntimeAtRestRowV1>, DomainStoreErrorV1> {
+    let Some(row) = sqlx::query(select_changes!("WHERE agent_id = ?1"))
         .bind(agent_id.as_str())
         .fetch_optional(&mut *connection)
         .await
         .map_err(|error| map_sqlx("read_agent_runtime_at_rest_change", error))?
-        .as_ref()
-        .map(change_from_row)
-        .transpose()
+    else {
+        return Ok(None);
+    };
+    Ok(Some(match change_from_row(&row) {
+        Ok(change) => AgentRuntimeAtRestRowV1::Change(change),
+        Err(error) => AgentRuntimeAtRestRowV1::Unread {
+            change_id: row.try_get("change_id").unwrap_or_default(),
+            error: unread_row(&row, &error),
+        },
+    }))
 }
 
 /// Removes the Agent's change if it is `change_id`, in the caller's
@@ -268,23 +275,22 @@ impl SqliteDomainStore {
                 "a stopped Agent keeps no change",
             ));
         }
-        let held = read_on(&mut transaction, &change.agent_id).await?;
+        // A row no client could read is none a request has to name.
+        let held = read_on(&mut transaction, &change.agent_id)
+            .await?
+            .and_then(AgentRuntimeAtRestRowV1::into_change);
         if held.map(|held| held.change_id) != put.replaces {
             return Err(fenced(&change.agent_id));
         }
         let choice = &change.choice;
         sqlx::query(
-            "INSERT INTO agent_runtime_at_rest_changes (agent_id, change_id, asked_revision, \
-            changes_account, account_id, changes_model, model, changes_effort, effort, \
-            shares_conversations, asked_at_ms, deadline_ms, cause, tries) \
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14) \
-            ON CONFLICT(agent_id) DO UPDATE SET change_id = excluded.change_id, \
-            asked_revision = excluded.asked_revision, changes_account = excluded.changes_account, \
-            account_id = excluded.account_id, changes_model = excluded.changes_model, \
-            model = excluded.model, changes_effort = excluded.changes_effort, \
-            effort = excluded.effort, shares_conversations = excluded.shares_conversations, \
-            asked_at_ms = excluded.asked_at_ms, deadline_ms = excluded.deadline_ms, \
-            cause = excluded.cause, tries = excluded.tries",
+            // The whole row is replaced, so a column a newer build added
+            // goes back to its default: what that build kept there is not
+            // joined to this change.
+            "INSERT OR REPLACE INTO agent_runtime_at_rest_changes (agent_id, change_id, \
+            asked_revision, changes_account, account_id, changes_model, model, changes_effort, \
+            effort, shares_conversations, asked_at_ms, deadline_ms, cause, tries) \
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         )
         .bind(change.agent_id.as_str())
         .bind(&change.change_id)
@@ -337,10 +343,10 @@ impl SqliteDomainStore {
 }
 
 impl AgentRuntimeAtRestStore for SqliteDomainStore {
-    fn agent_runtime_at_rest_change<'a>(
+    fn agent_runtime_at_rest_row<'a>(
         &'a self,
         agent_id: &'a AgentIdV1,
-    ) -> DomainStoreFuture<'a, Option<AgentRuntimeAtRestChangeV1>> {
+    ) -> DomainStoreFuture<'a, Option<AgentRuntimeAtRestRowV1>> {
         Box::pin(async move {
             let mut connection = self
                 .pool

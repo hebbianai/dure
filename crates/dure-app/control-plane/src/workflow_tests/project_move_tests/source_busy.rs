@@ -728,11 +728,7 @@ async fn a_change_that_waits_for_rest_goes_over_a_used_up_reading_only_to_anothe
         request.body["atRest"] = json!({});
         let answer = dispatch(&state, &request).await;
         assert!(launcher.requests().is_empty(), "{label}");
-        let waits = state
-            .store
-            .agent_runtime_at_rest_change(&agent)
-            .await
-            .unwrap();
+        let waits = state.store.agent_runtime_at_rest_row(&agent).await.unwrap();
         if to_another_account {
             // The fake Host stops nothing, so the switch goes no further.
             let admitted = active_switch(&state)

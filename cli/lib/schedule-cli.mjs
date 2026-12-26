@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { commandGroupHelp, commandUsage, hasCommand, unknownCommand } from "./command-help.mjs";
+import { classifyMessageArgs, flagTakenAsMessage, misplacedMessageOption, unknownMessageFlag } from "./message-arguments.mjs";
 import { SCHEDULE_COMMANDS } from "./schedule-commands-help.mjs";
 
-export const SCHEDULE_MESSAGE_OPTIONS = {
+const SCHEDULE_MESSAGE_OPTIONS = {
   "--id": 1, "--name": 1, "--project": 1, "-p": 1, "--path": 1, "--provider": 1, "--agent": 1,
   "--cron": 1, "--timezone": 1, "--model": 1, "--effort": 1, "--no-worktree": 0,
   "--base-commit": 1, "--credential-reference": 1, "--credential-generation": 1,
@@ -58,13 +59,24 @@ async function agentRefusalText({ code, message, candidates }) {
   return ambiguousSelectionText({ message, candidates }, "No schedule was saved.");
 }
 
-export async function runScheduleCli(_sub, opts, { backendProfileQueryContext, backendProjectPathSelector, fail, loadRegistry, removeAgent }) {
+export async function runScheduleCli(args, opts, { backendProfileQueryContext, backendProjectPathSelector, fail, loadRegistry, removeAgent }) {
+  const sub = opts.rest[0];
+  if (sub === "create" || sub === "put") {
+    const settings = { options: SCHEDULE_MESSAGE_OPTIONS, leadingPositionals: 1 };
+    const first = classifyMessageArgs(args, { ...settings, help: true });
+    if (first.outcome === "error") fail(misplacedMessageOption(first.token), 2);
+    if (first.outcome !== "help") {
+      const literal = classifyMessageArgs(opts.rest, { ...settings, literal: true });
+      if (literal.outcome === "error") fail(misplacedMessageOption(literal.token), 2);
+      const flag = flagTakenAsMessage(opts, 1, Object.keys(SCHEDULE_MESSAGE_OPTIONS));
+      if (flag) fail(unknownMessageFlag(flag, Object.keys(SCHEDULE_MESSAGE_OPTIONS)), 2);
+    }
+  }
   const help = commandGroupHelp(SCHEDULE_COMMANDS, opts.rest.slice(0, opts.literalStart));
   if (help !== undefined) {
     process.stdout.write(`${help}\n`);
     return;
   }
-  const sub = opts.rest[0];
   if (!hasCommand(SCHEDULE_COMMANDS, sub)) fail(unknownCommand(SCHEDULE_COMMANDS, sub));
   if (sub === "prune") {
     await runSchedulePrune(opts, { backendProfileQueryContext, fail, removeAgent });

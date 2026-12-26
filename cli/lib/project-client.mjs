@@ -90,6 +90,7 @@ export async function collectProjectCommand({
   displayName,
   backend,
   deadlineMs = DEFAULT_PROJECT_COMMAND_DEADLINE_MS,
+  maxListDeadlineMs = MAX_PROJECT_COMMAND_DEADLINE_MS,
   requestBackend = performBackendProfileRequest,
   verbose = false,
 } = {}) {
@@ -101,7 +102,7 @@ export async function collectProjectCommand({
       (!validProjectPath(projectPath) || !boundedText(displayName, 256))) ||
     !Number.isSafeInteger(deadlineMs) ||
     deadlineMs < 1 ||
-    deadlineMs > MAX_PROJECT_COMMAND_DEADLINE_MS;
+    deadlineMs > (action === "list" ? maxListDeadlineMs : MAX_PROJECT_COMMAND_DEADLINE_MS);
   if (invalid) {
     return errorReport(
       action,

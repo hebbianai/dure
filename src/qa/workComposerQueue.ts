@@ -8,6 +8,7 @@ import { createDureAgentRuntimeClient } from "@/lib/ipc/dureAgentRuntime";
 import { readFile } from "@/lib/ipc/files";
 import { openWorkForQa } from "@/lib/qa/openWorkForQa";
 import { qaLog } from "@/lib/qa/qaLog";
+import { buttonDisabled } from "@/qa/buttonDisabled";
 import {
 	type AttachmentsFixture,
 	runAttachments,
@@ -308,7 +309,7 @@ async function runTurnFailure(agentId: string, step: Step, fixture: Fixture) {
 		attention: runtimeOf(agentId)?.attention ?? null,
 		display: useAgentAttention.getState().displayStates[agentId] ?? null,
 		status: column(agentId).status ?? null,
-		sendDisabled: column(agentId).send?.disabled ?? null,
+		sendDisabled: buttonDisabled(column(agentId).send),
 		answered: column(agentId).transcript.includes(fixture.failure.answer),
 	});
 	await waitFor(
@@ -323,7 +324,7 @@ async function runTurnFailure(agentId: string, step: Step, fixture: Fixture) {
 	const submit = type(agentId, fixture.failure.retry, "click");
 	await waitFor(
 		"The composer did not offer Send after the failed turn",
-		() => column(agentId).send?.disabled === false && !column(agentId).status,
+		() => buttonDisabled(column(agentId).send) === false && !column(agentId).status,
 		30_000,
 		() => describe(agentId),
 	);
@@ -364,7 +365,7 @@ async function runBackgroundWork(
 			program: runtime?.programStatus?.state ?? null,
 			display: useAgentAttention.getState().displayStates[agentId] ?? null,
 			status: column(agentId).status ?? null,
-			sendDisabled: column(agentId).send?.disabled ?? null,
+			sendDisabled: buttonDisabled(column(agentId).send),
 			queuedAfterSend,
 			answered:
 				column(agentId).transcript.includes(background.followUpAnswer) &&
@@ -402,7 +403,7 @@ async function runBackgroundWork(
 		queuedAfterSend = false;
 		await captureBoth(step, phase.name, facts);
 		check(
-			column(agentId).send?.disabled === false && !column(agentId).status,
+			buttonDisabled(column(agentId).send) === false && !column(agentId).status,
 			`The composer stayed closed during background work (${phase.name}): ${JSON.stringify(facts())}`,
 		);
 		submit();
@@ -478,7 +479,7 @@ function describe(agentId: string) {
 		activity: state.agentActivity[agentId] ?? null,
 		draftMove: state.chatDraftMoves[agentId] ?? null,
 		drafts: state.chatDrafts[agentId] ?? null,
-		send: send ? { disabled: send.disabled, html: send.outerHTML } : null,
+		send: send ? { disabled: buttonDisabled(send), html: send.outerHTML } : null,
 		transcript: transcript.slice(-600),
 		composer: composer?.textContent?.slice(-300) ?? null,
 		status: status ?? null,
@@ -678,7 +679,7 @@ async function run(report: Report) {
 			parts?.text.includes(hostOutdated) &&
 				parts.text.includes(t("agents.update.refreshNow")) &&
 				!parts.stripAction &&
-				parts.send?.disabled === true,
+				buttonDisabled(parts.send) === true,
 		);
 	const workParts = () =>
 		column(id).conversation
@@ -706,19 +707,19 @@ async function run(report: Report) {
 	);
 	await captureBoth(step, "host-outdated", () => ({
 		working: working(id),
-		sendEnabled: column(id).send?.disabled === false,
+		sendEnabled: buttonDisabled(column(id).send) === false,
 		draft: column(id).input?.value,
 	}));
 	// Once the Host takes a message while the agent works, Send opens.
 	hostRestored();
 	await waitFor(
 		"Send did not open while the agent works",
-		() => column(id).send?.disabled === false,
+		() => buttonDisabled(column(id).send) === false,
 		10_000,
 		() => describe(id),
 	);
 	await captureBoth(step, "working", () => ({
-		sendEnabled: column(id).send?.disabled === false,
+		sendEnabled: buttonDisabled(column(id).send) === false,
 		working: working(id),
 	}));
 
@@ -732,7 +733,7 @@ async function run(report: Report) {
 			const submit = type(id, text, "click");
 			await waitFor(
 				`Send did not open for queued message ${index + 1}`,
-				() => column(id).send?.disabled === false,
+				() => buttonDisabled(column(id).send) === false,
 				10_000,
 				() => describe(id),
 			);
@@ -797,7 +798,7 @@ async function run(report: Report) {
 	type(id, fixture.approval.typed, "enter")();
 	await new Promise((done) => setTimeout(done, 500));
 	check(
-		column(id).send?.disabled === true &&
+		buttonDisabled(column(id).send) === true &&
 			column(id).status === t("agents.nativeChat.reason.request"),
 		`The composer stayed open during the approval: ${JSON.stringify(describe(id))}`,
 	);

@@ -608,6 +608,7 @@ export const en: Record<string, string> = {
   "chat.loading": "Loading the conversation…",
   "chat.empty": "No messages yet. Send the agent a prompt below.",
   "chat.truncated": "This message was shortened. The full text is in the terminal.",
+  "chat.quoteEarlier": "An earlier message",
   "chat.summary.label": "Conversation summarized",
   "chat.tools.read.one": "1 read",
   "chat.tools.read.other": "{n} reads",

@@ -109,10 +109,11 @@ export function UserBubble({
 		() => presentBubble(markdown, images, filesHost),
 		[markdown, images, filesHost],
 	);
+	const quote = message.replyTo && (message.replyTo.words ?? t("team.message.quoteEarlier"));
 	const frame = queued
 		? "queued"
 		: !sent &&
-				!message.replyTo &&
+				!quote &&
 				!message.text &&
 				message.files.length === 0 &&
 				message.images.length > 0
@@ -144,13 +145,13 @@ export function UserBubble({
 					</span>
 				)}
 				{sent && <DureSendCaption header={sent} className={words} />}
-				{message.replyTo && (
+				{quote && (
 					<span
 						data-work-reply-quote
-						lang={messageLang(message.replyTo.words)}
+						lang={messageLang(quote)}
 						className={`mb-1.5 block truncate border-l-2 border-foreground/25 pl-2 text-[0.85em] text-muted-foreground ${words}`}
 					>
-						{message.replyTo.words}
+						{quote}
 					</span>
 				)}
 				{message.images.length > 0 ||

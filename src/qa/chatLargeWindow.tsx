@@ -33,6 +33,7 @@ import {
 } from "@/lib/workspace/window/windowRole";
 import { startWindowSync } from "@/lib/workspace/window/windows";
 import { durableAppStorage, useStore } from "@/store";
+import { buttonDisabled } from "@/qa/buttonDisabled";
 import { qaLaunchSelection } from "@/qa/chatSessionViewFixture";
 import { agentFixture } from "@/test/agentFixtures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
@@ -280,7 +281,7 @@ export function prepareChatLargeWindowQa(sourceWindowLabel: string): void {
 				textarea.form?.querySelector<HTMLButtonElement>(
 					'button[type="submit"]',
 				);
-			await waitFor("the send button is enabled", () => !submit()?.disabled);
+			await waitFor("the send button is enabled", () => buttonDisabled(submit()) === false);
 			submit()!.click();
 			await waitFor("the message reaches the conversation", () =>
 				sent.includes(TYPED),

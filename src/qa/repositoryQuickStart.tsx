@@ -10,6 +10,7 @@ import { qaLog } from "@/lib/qa/qaLog";
 import { findAgentPanel } from "@/lib/workspace/dock/dockPanelParameters";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import { openSplitLauncherPanel } from "@/lib/workspace/pane/paneSplit";
+import { buttonDisabled } from "@/qa/buttonDisabled";
 import { durableAppStorage, useStore } from "@/store";
 import { PROVIDERS } from "@/types";
 import { observeQuickStartPresentation } from "./repositoryQuickStartPresentation";
@@ -162,7 +163,7 @@ export function RepositoryQuickStartQaRoot() {
 				);
 				const firstFailure = {
 					elapsedMs: Math.round(performance.now() - started),
-					busy: button.disabled,
+					busy: buttonDisabled(button),
 					feedbackVisible,
 					settled: settled.current,
 				};
@@ -172,7 +173,7 @@ export function RepositoryQuickStartQaRoot() {
 					invalidProfile &&
 					settled.current > 0 &&
 					feedbackVisible &&
-					!button.disabled
+					!buttonDisabled(button)
 				) {
 					const wait = async (
 						description: string,
@@ -342,7 +343,7 @@ export function RepositoryQuickStartQaRoot() {
 					launcher,
 					feedbackVisible,
 					result: invalidProfile
-						? settled.current > 0 && feedbackVisible && !button.disabled
+						? settled.current > 0 && feedbackVisible && !buttonDisabled(button)
 							? "passed"
 							: "failed"
 						: settled.current === 0
@@ -353,7 +354,7 @@ export function RepositoryQuickStartQaRoot() {
 									? "passed"
 									: "pane_missing",
 					buttonConnected: button.isConnected,
-					busy: button.disabled,
+					busy: buttonDisabled(button),
 					error,
 					panes: useStore.getState().agents.map((agent) => ({
 						provider: agent.provider,
