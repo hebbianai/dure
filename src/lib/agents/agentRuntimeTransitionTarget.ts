@@ -66,9 +66,11 @@ export function backendNamedWithoutProject(agent: Agent) {
 	return { profileId, assertStillNamed };
 }
 
-/** Refuses what a backend answered before anything is written there, when this
- * window has no project of the Agent and so could not show the result
- * (#4225). With a project, the projection decides afterwards, as before. */
+/** Refuses what a backend answered about a Terminal, when this window has no
+ * project of the Agent and so could not move its pane to the result (#4225).
+ * Callers ask before they write there. With a project, the projection decides
+ * afterwards, as before. So it does for a Chat: its page follows its
+ * conversation, which a wake leaves as it is. */
 export function assertShowableWithoutProject(
 	agentId: string,
 	observed: ObservedRuntime,
@@ -78,6 +80,7 @@ export function assertShowableWithoutProject(
 	const withoutProject = agents.filter(
 		(agent) =>
 			agent.id === agentId &&
+			agent.interactionProfile === undefined &&
 			agentTargetBackendProfileId(agent, projects) === backendProfileId &&
 			!projects.some((candidate) => candidate.id === agent.projectId),
 	);

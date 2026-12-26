@@ -3,6 +3,7 @@
 // adoption (#4225). Only the transport is faked: the clients, the validation
 // and the store projection are the app's own.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { startStoppedAgentRuntime } from "@/lib/agents/agentRuntimeStart";
 import { transitionAgentRuntime } from "@/lib/agents/agentRuntimeTransitionAction";
 import { BACKEND_FEATURES, type TauriCoreModule } from "@/lib/ipc/core";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
@@ -365,6 +366,30 @@ describe.each(["local", "ssh"] as const)(
 		});
 	},
 );
+
+it("refuses the session another window resumed when this one can't show it", async () => {
+	open("ssh", { registeredProjectId: "backend-project", session: 2 });
+	const before = shown();
+	await expectRefusal(resume());
+	expect(writes).toEqual([]);
+	expect(shown()).toBe(before);
+});
+
+it("wakes a resting Chat registered under another project ID, as before", async () => {
+	open("local");
+	await transitionAgentRuntime({
+		agentId: "agent-1",
+		targetInteractionProfile: "structured_protocol",
+	});
+	backend.state = "dormant";
+	backend.registeredProjectId = "backend-project";
+	writes = [];
+	await expect(startStoppedAgentRuntime("agent-1", "local")).resolves.toBe(
+		true,
+	);
+	expect(operations()).toEqual(["agent_runtime.wake"]);
+	expect(shown().interactionProfile?.kind).toBe("structured_protocol");
+});
 
 it("leaves the project of this window to answer as before", async () => {
 	open("local", { runtimeWorkspaceId: "workspace-2" });
