@@ -120,8 +120,8 @@ whose runtime change, such as an account switch, did not start its provider
 With --permission-override, resume restarts an Agent that runs or was stopped in
 that permission mode, as the app's permission choice does, and keeps its
 conversation, account, model and effort. While it works the backend refuses and
-stops nothing; an Agent already in that mode is left as it is. The person chooses
-the mode.
+stops nothing. An Agent already in that mode resumes as without the option; one
+in the cloud keeps its mode. The person chooses the mode.
 All preserve the conversation without an open app. On an SSH backend, wake,
 restart, repair and Chat recover run from here; a native rehost runs on the backend's host. An
 Agent removed with dure remove cannot restart in place; resume
@@ -504,7 +504,7 @@ export async function collectRunsCommand({
     if (action === "resume") {
       const { permissionOverride } = opts;
       const refused = await cloudResumeRefusal({ run: resolved.run, backend, requestBackend }, resolved.runtime?.result,
-        { stopping: permissionOverride !== undefined });
+        { changesPermission: permissionOverride !== undefined });
       if (refused) return failure(refused, owner());
       const recover = opts.confirmRestart ? collectManagedRehostNamed : collectManagedRehostPreview;
       const recovery = withTypedRunsError(await recover({ opts: { rest: ["rehost", selector], confirmRestart: opts.confirmRestart },

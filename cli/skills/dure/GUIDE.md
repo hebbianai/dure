@@ -492,7 +492,8 @@ person can change the mode later in the app, which restarts the agent on the sam
 conversation. When they ask you to,
 `dure runs resume AGENT --permission-override MODE --confirm-restart` does the same:
 between turns, with its conversation, account, model and effort. While the agent works
-the backend refuses and stops nothing. One that is already in that mode is left alone.
+the backend refuses and stops nothing. A resting agent is woken first; a cloud agent
+keeps its mode.
 
 A Codex agent that asks even before `ls` or `git rev-parse` runs on a host where
 Codex can't start its sandbox, so every command in it fails. Ubuntu 24.04 is one

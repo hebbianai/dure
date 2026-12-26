@@ -176,6 +176,11 @@ async function parkedRestart(prepared, error, {
 const waitingRestart = (prepared, error, message) => ({ ...prepared, ok: false, state: "waiting",
   backendExecution: "admitted", publication: "unconfirmed", error: { ...error, message } });
 
+/** A restart the backend refused before it stopped anything, as the Agent works. */
+const busyRefusal = (prepared, error) => ({ ...prepared, ok: false, state: "refused", backendExecution: "refused",
+  publication: "unchanged", error: { ...error,
+    message: `Dure didn't restart this Agent, and nothing waits to try again. ${error.message}` } });
+
 /** One guarded restart of a running Agent, the one the app's Update agents
  * sends: the backend stops it once it rests and starts it on the installed
  * build, in the same conversation or fresh for one never given a message.
@@ -189,11 +194,7 @@ async function restartBetweenTurns({ prepared, backend, requestBackend, command,
     args: ["hibernate", prepared.agentId], expectedRevision: expectedSourceRevision,
     wakeAfterStop: true, resolveBackend: async () => backend, requestBackend,
   });
-  if (isSourceBusyRefusal(report.error)) {
-    return { ...prepared, ok: false, state: "refused", backendExecution: "refused", publication: "unchanged",
-      error: { ...report.error, message: "Dure didn't restart this Agent, and nothing waits to try again. " +
-        report.error.message } };
-  }
+  if (isSourceBusyRefusal(report.error)) return busyRefusal(prepared, report.error);
   if (restartRefusedBeforeStop(report.error)) {
     return { ...prepared, continuation: admitted, ok: false, state: "refused", backendExecution: "refused",
       publication: "unchanged", error: { ...report.error, message: `Dure didn't restart this Agent. ${report.error.message}` } };
@@ -257,6 +258,7 @@ export async function collectManagedRehostNamed({
       expectedRevision: expectedSourceRevision, expectedOperationId, requestId, launchSelection,
       resolveBackend: async () => backend, requestBackend,
     });
+    if (isSourceBusyRefusal(report.error)) return busyRefusal(prepared, report.error);
     if (report.error?.remoteCode === "cloud_not_resumable") {
       return { ok: false, state: "refused", agentId: prepared.agentId,
         error: { ...report.error, message: CLOUD_NOT_RESUMABLE } };
