@@ -538,6 +538,19 @@ function protectForOwner(folder, { run, systemRoot }) {
   if (granted.status !== 0) throw appRootError("dure_root_protect_failed", folder);
 }
 
+/** A new private folder, with the same inheritable Windows ACL as the app root. */
+export function createPrivateFolder(folder) {
+  if (process.platform !== "win32") return mkdirSync(folder, { mode: 0o700 });
+  createProtected(folder, { run: spawnSync, systemRoot: process.env.SystemRoot, realpath: realpathSync.native });
+}
+
+/** Deletion requires the actual owner's identity, even inside the user's profile. */
+export function ownsFolder(folder, stat) {
+  if (process.platform !== "win32") return stat.uid === process.geteuid();
+  const read = readWindowsSecurity(folder, { run: spawnSync, systemRoot: process.env.SystemRoot });
+  return Boolean(read && read.owner === read.user);
+}
+
 export function loadAppControlDescriptor(directory) {
   try { return JSON.parse(readFileSync(join(directory, "server.json"), "utf8")); }
   catch { return null; }
