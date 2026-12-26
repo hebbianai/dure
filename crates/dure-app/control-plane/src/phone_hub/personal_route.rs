@@ -391,15 +391,10 @@ pub(super) async fn follow(
     let mut conversations_open = true;
     let mut route = Route::default();
     let mut rest = FIRST_REST;
-    loop {
+    while !workspace.stopping() {
         let Some(state) = backend.upgrade() else {
             return;
         };
-        #[cfg(test)]
-        if let Some(started) = &state.phone_hub.stall_route {
-            started.notify_one();
-            std::future::pending::<()>().await;
-        }
         // Nothing waits in a workspace never founded: founding it wakes this.
         let passed = match workspace.opened_if_kept().await {
             Ok(Some(opened)) => pass(&state, &opened, &mut route, &Runtimes).await,
@@ -408,6 +403,9 @@ pub(super) async fn follow(
             Err(error) => Err(error),
         };
         drop(state);
+        if workspace.stopping() {
+            return;
+        }
         // How long to wait, and how long after that if nothing moves.
         let (wait, next) = match passed {
             Ok(Passed { moved: true, .. }) => (Some(FIRST_REST), FIRST_REST),
@@ -531,6 +529,9 @@ pub(super) async fn sweep_files(
         };
         match workspace.opened_if_kept().await {
             Ok(Some(opened)) => {
+                let Ok(_sweep) = opened.begin_work() else {
+                    return;
+                };
                 if let Err(error) = opened.sweep_files().await
                     && !error.is_let_go()
                 {
@@ -821,6 +822,7 @@ async fn hand_on(
         return Ok(false);
     }
     for mention in &planned.inbox {
+        let _delivery = opened.begin_work()?;
         if let Err(error) = give(state, opened, mention).await {
             if Away::of(&error).is_none() {
                 let agent = AgentIdV1::new(mention.item.agent.as_str()).ok();

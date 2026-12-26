@@ -313,8 +313,8 @@ const LAST_WORDS: Duration = Duration::from_secs(45);
 /// this after that.
 const FOLLOW_PACE: Duration = Duration::from_secs(2);
 
-/// Allow one second for a pass in progress, then one for cancellation.
-const PERSONAL_TASK_GRACE: Duration = Duration::from_secs(1);
+/// Allow one second for delivery and recording, then one for cancellation.
+pub(crate) const PERSONAL_TASK_GRACE: Duration = Duration::from_secs(1);
 
 /// How often a stop that could not be saved is tried again.
 const SAVED_AGAIN: Duration = Duration::from_secs(30);
@@ -349,8 +349,6 @@ pub(crate) struct PhoneHubService {
     /// The pace of [`Self::host_while`]: [`FOLLOW_PACE`], but in a test.
     follow_pace: Duration,
     hosting: Mutex<Option<Hosting>>,
-    #[cfg(test)]
-    stall_route: Option<Notify>,
     /// What the watch raises through, kept beside `hosting` for a reader
     /// that cannot wait for it.
     alerting: std::sync::Mutex<Option<Alerting>>,
@@ -722,19 +720,24 @@ impl Hosting {
         .await;
     }
 
-    /// Closing wakes the route, but a pass may still be delivering to an
-    /// agent's inbox. Wake the hourly sweep too and let both finish before
-    /// handing over. A task still in a synchronous call at the cancellation
-    /// deadline keeps its own reference to the host lock until it returns.
+    /// A prompt that finishes during the grace must still be recorded. After
+    /// close, let an outstanding delivery finish under the host lock: aborting
+    /// would drop the typing claim while the blocking Host call still runs,
+    /// or leave a Chat steer Prepared before a refusal can be queued.
     async fn stop_personal(&mut self) {
         self.stop_sweep.notify_one();
-        self.personal.close().await;
         let drain = async { while self.personal_tasks.join_next().await.is_some() {} };
-        if tokio::time::timeout(PERSONAL_TASK_GRACE, drain)
+        let drained = tokio::time::timeout(PERSONAL_TASK_GRACE, drain)
             .await
-            .is_err()
-        {
-            let _ = tokio::time::timeout(PERSONAL_TASK_GRACE, self.personal_tasks.shutdown()).await;
+            .is_ok();
+        self.personal.close().await;
+        if !drained {
+            if self.personal.work_in_flight() {
+                self.personal_tasks.detach_all();
+            } else {
+                let _ =
+                    tokio::time::timeout(PERSONAL_TASK_GRACE, self.personal_tasks.shutdown()).await;
+            }
         }
     }
 
@@ -803,8 +806,6 @@ impl PhoneHubService {
             generation: generation.to_string(),
             follow_pace: FOLLOW_PACE,
             hosting: Mutex::new(None),
-            #[cfg(test)]
-            stall_route: None,
             alerting: std::sync::Mutex::new(None),
             layout: std::sync::Mutex::new(None),
             nudges: Nudges::default(),
@@ -1803,18 +1804,15 @@ impl PhoneHubService {
             .permit_nothing(nothing);
     }
 
-    /// Stop hosting. The watch raises nothing more here, and the screen goes
-    /// first, which answers every phone that waits for it. The relay link then
-    /// stops and is joined before the lock goes, so the next host's
-    /// registration is the relay's route, the team organizations and the
-    /// personal workspace are closed and its tasks stopped before the
-    /// next host can open them, and
-    /// the alert record and the kept layout are written, so the next host
-    /// reads them.
+    /// Stop new deliveries and close the screen first to answer waiting
+    /// phones. Join both relay links and close the stores before releasing
+    /// the host lock. The next host reads the final alerts and layout once
+    /// any outstanding delivery has also released its share of the lock.
     pub(crate) async fn shutdown(&self) {
         let Some(mut hosting) = self.hosting.lock().await.take() else {
             return;
         };
+        hosting.personal.stop_route();
         self.hold_readers(None);
         hosting.screen.close();
         hosting.reach.close();
