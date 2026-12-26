@@ -7,6 +7,7 @@
 // same entries, they just live inside the menu's lifetime.
 
 import {
+	ArrowLeftRight,
 	Bell,
 	BellOff,
 	Check,
@@ -55,6 +56,7 @@ const MENU_ICONS: Partial<Record<string, React.ReactNode>> = {
 	pin: <Pin />,
 	unpin: <PinOff />,
 	"promote-managed": <ShieldCheck />,
+	"move-to-new-desktop": <ArrowLeftRight />,
 	close: <X />,
 };
 
@@ -78,6 +80,9 @@ function renderMenuEntries(
 			return (
 				<ContextMenuSub key={entry.id}>
 					<ContextMenuSubTrigger>
+						<span className="flex size-3 shrink-0 items-center justify-center [&_svg]:size-3">
+							<ArrowLeftRight />
+						</span>
 						<span className="min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]">{entry.label}</span>
 					</ContextMenuSubTrigger>
 					<ContextMenuSubContent>

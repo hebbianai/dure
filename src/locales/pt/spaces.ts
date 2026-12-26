@@ -46,7 +46,7 @@ export const spaces: Record<string, string> = {
 	"spaces.actions.terminalWarning": "Os programas em execução serão interrompidos e não poderão ser recuperados.",
 	"spaces.actions.agentsContinue": "Os agentes continuarão em execução.",
 	"spaces.actions.confirm": "Confirmar",
-	"spaces.actions.closeFailed": "Não foi possível concluir a ação em {n} painéis.",
+	"spaces.actions.closeFailed": "Não foi possível fechar {n} painéis. Você ainda pode fechar cada um com o X dele.",
 	"spaces.session.shell": "shell",
 	"spaces.pane.pinned": "Fixados",
 	"spaces.pane.branch": "Branch",

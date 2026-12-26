@@ -46,7 +46,7 @@ export const spaces: Record<string, string> = {
 	"spaces.actions.terminalWarning": "终端中运行的程序将停止，且无法恢复。",
 	"spaces.actions.agentsContinue": "代理会继续运行。",
 	"spaces.actions.confirm": "确认",
-	"spaces.actions.closeFailed": "无法完成对 {n} 个窗格的操作。",
+	"spaces.actions.closeFailed": "无法关闭 {n} 个窗格。您仍可以用窗格上的 X 逐个关闭。",
 	"spaces.session.shell": "Shell",
 	"spaces.pane.pinned": "已固定",
 	"spaces.pane.branch": "分支",

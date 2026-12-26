@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => {
   const state = {
     addSpace: vi.fn(),
     agents: [agent],
+    uiPrefs: undefined as { confirmClosePinnedTab: boolean } | undefined,
   };
   return {
     agent,
@@ -57,6 +58,7 @@ describe("useSpacesSelection agent removal", () => {
     mocks.confirmDialog.mockReset();
     mocks.closeSpacePanes.mockReset();
     mocks.state.agents = [mocks.agent];
+    mocks.state.uiPrefs = undefined;
   });
 
 
@@ -95,6 +97,23 @@ describe("useSpacesSelection agent removal", () => {
       expect.objectContaining({ panelId: "slot", desktopId: "d1", agentId: "agent-1" }),
       expect.objectContaining({ panelId: "slot", desktopId: "d2", localShellRuntime: "hmux_standalone_v1" as const }),
     ]);
+  });
+
+  it("asks before it closes a pinned agent's pane, unless the person turned that off", async () => {
+    const spaces = [
+      { key: "one", panelId: "slot", desktopId: "d1", kind: "agent", agentId: "agent-1", pinned: true },
+    ] as unknown as SpaceRow[];
+    const { result } = renderHook(() => useSpacesSelection({
+      spaces, selectionOrder: ["one"], diffCapabilities: new Map(), probeDiffCapability: vi.fn(),
+    }));
+    mocks.closeSpacePanes.mockResolvedValue({ failed: [] });
+    act(() => result.current.menuHandlers.onClose("one"));
+    expect(result.current.closeConfirm?.question).toContain("에이전트는 계속 실행");
+    expect(mocks.closeSpacePanes).not.toHaveBeenCalled();
+    act(() => result.current.cancelCloseConfirm());
+    mocks.state.uiPrefs = { confirmClosePinnedTab: false };
+    await act(async () => { result.current.menuHandlers.onClose("one"); });
+    expect(mocks.closeSpacePanes).toHaveBeenCalledOnce();
   });
 
   it("moves the whole selection to a specific desktop, skipping rows already there", async () => {

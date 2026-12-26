@@ -10,14 +10,15 @@ export function paneRemovalLabel(count: number, terminals: number): string {
 	return t("spaces.actions.closeMixed", { panes, terminals });
 }
 
-/** A single agent close only dismisses a view. For mixed selections,
- * describe both lifetimes in the same question. */
+/** A single agent close only dismisses a view, so only a protected pin asks.
+ * For mixed selections, describe both lifetimes in the same question. */
 export function paneRemovalQuestion(
 	count: number,
 	terminals: number,
 	agents: number,
+	pinProtected = false,
 ): string | null {
-	if (count === 1 && agents === 1) return null;
+	if (count === 1 && agents === 1 && !pinProtected) return null;
 	const panes = count - terminals;
 	const question =
 		terminals === 0
@@ -32,7 +33,7 @@ export function paneRemovalQuestion(
 	return [
 		question,
 		terminals > 0 && t("spaces.actions.terminalWarning"),
-		agents > 0 && agents < count && t("spaces.actions.agentsContinue"),
+		agents > 0 && (agents < count || pinProtected) && t("spaces.actions.agentsContinue"),
 	]
 		.filter(Boolean)
 		.join(" ");

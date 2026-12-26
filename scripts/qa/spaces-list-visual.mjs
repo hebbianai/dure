@@ -255,7 +255,8 @@ export async function captureSpacesList(page, capture) {
                 (r) => r.querySelector("[data-agent-tone]")?.dataset.agentTone,
               ),
             placeholder: search.placeholder,
-            fits: pen.measureText(search.placeholder).width <= width,
+            needs: pen.measureText(search.placeholder).width,
+            has: width,
             count: list.querySelectorAll("[data-space-desktop-section]").length,
             folded: list
               .querySelector("[aria-expanded]:has(#unopened-agents-heading)")
@@ -282,7 +283,10 @@ export async function captureSpacesList(page, capture) {
           facts.placeholder,
           lang === "en" ? "Search panes" : "pane 검색",
         );
-        assert.ok(facts.fits, "Search placeholder must fit");
+        assert.ok(
+          facts.needs <= facts.has,
+          `Search placeholder must fit: ${name} needs ${facts.needs}, has ${facts.has}`,
+        );
         assert.match(await row("tests").innerText(), /build-box/);
         const clip = {
           x: 0,

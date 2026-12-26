@@ -45,6 +45,7 @@ import {
   rowPicksTargets,
   rowPicksWithin,
 } from "@/lib/ui/rowPicks";
+import { DEFAULT_UI_PREFS } from "@/lib/settings/uiPrefs";
 import { paneRemovalQuestion } from "@/lib/spaces/spacesRemovalAction";
 import type { SpaceMenuHandlers } from "@/components/spaces/SpacesRows";
 import type { PaneRow as SpaceRow } from "./spacesRowTypes";
@@ -345,7 +346,8 @@ export function useSpacesSelection({
         setSelected(new Set());
       },
       onClose: (key) => {
-        const items = targetSpacesFor(key).map((space) => ({
+        const spaces = targetSpacesFor(key);
+        const items = spaces.map((space) => ({
           panelId: space.panelId ?? space.key,
           desktopId: space.desktopId,
           kind: space.kind,
@@ -362,7 +364,14 @@ export function useSpacesSelection({
         const agents = items.filter(
           (row) => row.kind === "agent" || row.agentId,
         ).length;
-        const question = paneRemovalQuestion(items.length, terminals, agents);
+        const question = paneRemovalQuestion(
+          items.length,
+          terminals,
+          agents,
+          spaces.some((space) => space.pinned) &&
+            (useStore.getState().uiPrefs?.confirmClosePinnedTab ??
+              DEFAULT_UI_PREFS.confirmClosePinnedTab),
+        );
         if (!question) {
           setCloseConfirm(null);
           void runClose(items);
