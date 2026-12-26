@@ -1476,7 +1476,10 @@ fn map_event(
         "query_exited" => {
             // A close Dure asked for (a switch, an idle stop) is a clean end,
             // which says nothing to act on; any other end keeps its status
-            // (#2790).
+            // (#2790). An exit status closes the start of turns in the store
+            // until a session start follows it, so a provider that records
+            // its process exit writes its session start at every launch
+            // (#3633).
             let closed = event.payload.get("reason").and_then(Value::as_str) == Some("closed");
             mutations.push(AgentTimelineMutationV1::Append {
                 item: item(

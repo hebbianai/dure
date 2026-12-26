@@ -281,7 +281,7 @@ impl ClaudeDch1Client {
         })
     }
 
-    fn from_stream(
+    pub(crate) fn from_stream(
         stream: UnixStream,
         host_generation: &str,
     ) -> (
