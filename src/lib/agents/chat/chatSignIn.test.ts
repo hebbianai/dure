@@ -1,7 +1,9 @@
 import { expect, it } from "vitest";
+import { agentSignIn } from "@/lib/agents/chat/agentSignIn";
 import { chatSignIn, chatSignInLabel } from "@/lib/agents/chat/chatSignIn";
 import { providerLoginCmd } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
+import { agentFixture } from "@/test/agentFixtures";
 import type { AccountProfile, SshHostConfig } from "@/types";
 
 const account: AccountProfile = {
@@ -49,7 +51,7 @@ it("never signs the default login in for an account this app no longer lists", (
 	).toBeUndefined();
 });
 
-it("signs a remote login in again in its own folder, through its backend", () => {
+it("signs a remote login in again in its own folder, in the dialog of its backend", () => {
 	expect(
 		chatSignIn({
 			provider: "claude",
@@ -58,8 +60,8 @@ it("signs a remote login in again in its own folder, through its backend", () =>
 			remote,
 		}),
 	).toEqual({
-		kind: "command",
-		command: "dure accounts add claude --backend backend-1 --name work",
+		kind: "backend",
+		directory: "claude-work",
 	});
 });
 
@@ -85,7 +87,7 @@ it("signs a host's default login in on that host, with a code where a browser ca
 
 it.each([
 	["no ID names its folder", { ...remote, loginDirectory: undefined }],
-	["the CLI can't take its name", { ...remote, loginDirectory: "claude-Work" }],
+	["its backend can't take its name", { ...remote, loginDirectory: "claude-Work" }],
 	["its backend is unknown", { ...remote, backendProfileId: undefined }],
 ])("offers no sign-in rather than another login's when %s", (_, where) => {
 	expect(
@@ -119,4 +121,21 @@ it("names the account, its provider for the default login, and another computer"
 			host: "build-box",
 		}),
 	);
+});
+
+it("names the login an agent's dialog signs in, on its server", () => {
+	const agent = agentFixture({ id: "agent-a", provider: "claude", credentialId: "claude-work" });
+	const logins = {
+		current: (id: string | undefined) => (id ? { id, name: "Work" } : undefined),
+		localAccount: () => undefined,
+		backend: { profileId: "backend-1", loginDirectory: () => "claude-work" },
+	};
+	expect(agentSignIn(agent, logins, { host })).toMatchObject({
+		action: { kind: "backend", directory: "claude-work" },
+		login: { profileId: "backend-1", provider: "claude", server: "build-box", account: "Work" },
+	});
+	// Its default login has no folder there: a terminal on the Host signs it in.
+	const usual = agentSignIn({ ...agent, credentialId: undefined }, logins, { host });
+	expect(usual?.action.kind).toBe("host_terminal");
+	expect(usual).not.toHaveProperty("login");
 });

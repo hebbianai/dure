@@ -4,9 +4,9 @@
 
 /** This realm's localStorage, when it can be used at all. */
 export function browserLocalStorage(): Storage | undefined {
-	if (typeof localStorage === "undefined") return undefined;
 	try {
 		// Access itself can throw when Web Storage is unavailable.
+		if (typeof localStorage === "undefined") return undefined;
 		void localStorage.length;
 		return localStorage;
 	} catch {

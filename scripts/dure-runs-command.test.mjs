@@ -4029,6 +4029,158 @@ describe("Closed Agents", () => {
     expect(f.run).not.toHaveBeenCalled();
   });
 
+  describe("with --permission-override (#4102)", () => {
+    const resume = (f, permissionOverride, { command, run, ...rest } = {}) => collectRunsCommand({ ...f,
+      ...(run && { command, run }), opts: { rest: ["resume", f.entry.name], permissionOverride, ...rest } });
+    const transitions = (f) => f.requestBackend.mock.calls.map((call) => call[1])
+      .filter((request) => request.operation === "agent_runtime.transition");
+    /** closedFixture whose Agent runs, in `receipt`; a transition answers with the mode asked for. */
+    function runningFixture(receipt = {}) {
+      const f = closedFixture();
+      Object.assign(f.runtime.receipt, { selectionRevision: 4, model: "opus", effort: "high", permissionMode: "default" }, receipt);
+      const answer = f.requestBackend.getMockImplementation();
+      f.requestBackend.mockImplementation(async (backend, request) => {
+        if (request.operation === "agent_runtime.projection.inspect") return { result: f.runtime };
+        if (request.operation === "agent_runtime.transition") return { result: { schemaVersion: 1, receipt: {
+          ...f.runtime.receipt, selectionRevision: 5, ...request.body.targetLaunchSelection } } };
+        return answer(backend, request);
+      });
+      return f;
+    }
+
+    it("previews, then restarts a running Agent once in that mode with its model and effort", async () => {
+      const f = runningFixture();
+      const preview = await resume(f, "bypass_approvals");
+      expect(preview).toMatchObject({ ok: true, recovery: { state: "preview", backendExecution: "not_requested",
+        continuation: { kind: "runtime_permission", expectedSourceRevision: 4 } } });
+      expect(transitions(f)).toEqual([]);
+      expect(formatRunsCommand(preview)).toContain(
+        `Restart: dure runs resume ${f.entry.name} --permission-override bypass_approvals --confirm-restart`);
+      const applied = await resume(f, "bypass_approvals", { confirmRestart: true });
+      expect(applied).toMatchObject({ ok: true, recovery: { state: "completed" } });
+      expect(transitions(f)).toEqual([{ requestId: applied.recovery.continuation.requestId,
+        operation: "agent_runtime.transition", requiredCapabilities: ["agent_runtime.transition"],
+        body: { schemaVersion: 1, agentId: f.entry.agentId, targetInteractionProfile: "native_cli", expectedSourceRevision: 4,
+          targetLaunchSelection: { model: "opus", effort: "high", permissionMode: "skip_permissions" } } }]);
+      expect(f.run).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["auto_edit", "auto_edit", { permissionMode: "auto_edit" }],
+      ["the mode it had", "bypass_approvals", undefined],
+    ])("restarts a stopped Agent in %s", async (_name, permissionOverride, targetLaunchSelection) => {
+      const f = closedFixture();
+      f.runtime.receipt.permissionMode = targetLaunchSelection?.permissionMode ?? "skip_permissions";
+      expect(await resume(f, permissionOverride, { confirmRestart: true })).toMatchObject({ ok: true, recovery: { state: "completed" } });
+      expect(transitions(f).map(({ body }) => body)).toEqual([{ schemaVersion: 1, agentId: f.entry.agentId,
+        targetInteractionProfile: "native_cli", expectedSourceRevision: 4, ...(targetLaunchSelection && { targetLaunchSelection }) }]);
+    });
+
+    it("keeps a Chat Agent in Chat", async () => {
+      const f = runningFixture({ authority: { interactionProfile: "structured_protocol", binding: { agentId: "agent" } } });
+      expect(await resume(f, "auto_edit", { confirmRestart: true })).toMatchObject({ ok: true });
+      expect(transitions(f)).toMatchObject([{ body: { targetInteractionProfile: "structured_protocol",
+        targetLaunchSelection: { permissionMode: "auto_edit" } } }]);
+    });
+
+    it("recovers a Chat Agent that already has the mode as without the option", async () => {
+      const f = runningFixture({ authority: { interactionProfile: "structured_protocol", binding: { agentId: "agent" } } });
+      const plain = await collectRunsCommand({ ...f, opts: { rest: ["resume", f.entry.name] } });
+      const same = await resume(f, "require_approvals");
+      const without = ({ recovery: { continuation: { requestId, start, retry, ...rest } = {}, ...recovery }, ...report }) =>
+        ({ ...report, recovery, rest });
+      expect(without(same)).toEqual(without(plain));
+      expect(JSON.stringify(same)).not.toContain("runtime_permission");
+    });
+
+    it("leaves a terminal Agent alone that runs in that mode, so the command can be repeated", async () => {
+      const f = fixture();
+      f.runtime.receipt.permissionMode = "auto_edit";
+      const hmux = fakeHmuxJournal();
+      const watch = vi.fn();
+      const same = await resume({ ...f, watch }, "auto_edit", { confirmRestart: true, command: "hmux", run: hmux.run });
+      expect(same).toMatchObject({ ok: true, recovery: { state: "unchanged" } });
+      expect(watch).not.toHaveBeenCalled();
+      expect(runsCommandExitCode(same)).toBe(0);
+      expect(formatRunsCommand(same)).toContain("It already runs in this permission mode, so nothing was restarted.");
+      expect(operations(f)).toEqual(["agent_spawn.list", "agent_runtime.projection.inspect", "agent_spawn.status"]);
+      expect(hmux.calls.every((argv) => readOnlyNative(["hmux", ...argv]))).toBe(true);
+    });
+
+    it.each([
+      ["Hmux doesn't answer", "local", "rehost_source_unobserved", "so nothing was stopped or started"],
+      ["it runs on another host", "ssh", "rehost_preview_local_only", "already set to this permission mode"],
+    ])("restarts nothing in that mode while %s", async (_name, kind, code, says) => {
+      const f = fixture();
+      f.runtime.receipt.permissionMode = "auto_edit";
+      f.backend.profile = { ...f.backend.profile, transport: { kind } };
+      const hmux = fakeHmuxJournal();
+      const run = vi.fn(async (argv) => argv[3] === "show" ? { kind: "timeout" } : hmux.run(argv));
+      const refused = await resume(f, "auto_edit", { confirmRestart: true, command: "hmux", run });
+      expect(refused).toMatchObject({ ok: false, error: { code } });
+      expect(refused.error.message).toContain(says);
+      expect(run.mock.calls.every(([argv]) => readOnlyNative(argv))).toBe(true);
+      expect(transitions(f)).toEqual([]);
+    });
+
+    it("says that a working Agent was refused, with nothing stopped", async () => {
+      const f = runningFixture();
+      const answer = f.requestBackend.getMockImplementation();
+      f.requestBackend.mockImplementation(async (backend, request) => {
+        if (request.operation === "agent_runtime.transition") throw new BackendTransportError("backend_transport_remote_error",
+          { details: { code: "agent_runtime_source_busy", disposition: "terminal" } });
+        return answer(backend, request);
+      });
+      const refused = await resume(f, "auto_edit", { confirmRestart: true });
+      expect(refused).toMatchObject({ ok: false, recovery: { state: "refused", publication: "unchanged" } });
+      const text = formatRunsCommand(refused);
+      expect(text).toContain("Dure didn't restart this Agent, and nothing waits to try again.");
+      expect(text).not.toContain("unconfirmed");
+    });
+
+    it("refuses a cloud Agent, which keeps its mode, before it offers a restart", async () => {
+      const f = runningFixture({ authority: { interactionProfile: "structured_protocol",
+        binding: { agentId: "agent", providerConversationRef: "conversation-closed" } } });
+      const receipt = succeededStructuredReceipt(spawnRequest({ providerId: "codex", worktree: { kind: "cloud" } }));
+      f.entry.providerId = f.runtime.projectionContext.agent.providerId = f.runtime.receipt.providerId = "codex";
+      const answer = f.requestBackend.getMockImplementation();
+      f.requestBackend.mockImplementation(async (backend, request) => request.operation === "agent_spawn.status"
+        ? { result: { schemaVersion: 1, receipt } } : answer(backend, request));
+      expect(await resume(f, "auto_edit")).toMatchObject({ ok: false, error: { code: "cloud_not_resumable",
+        message: "A cloud agent keeps the permission mode it started with. Nothing was restarted." } });
+    });
+
+    it("doesn't call it done when the backend answers with another mode", async () => {
+      const f = runningFixture();
+      const answer = f.requestBackend.getMockImplementation();
+      f.requestBackend.mockImplementation(async (backend, request) => request.operation === "agent_runtime.transition"
+        ? { result: { schemaVersion: 1, receipt: { ...f.runtime.receipt, selectionRevision: 5 } } } : answer(backend, request));
+      expect(await resume(f, "auto_edit", { confirmRestart: true })).toMatchObject({ ok: false,
+        recovery: { state: "unknown" }, error: { code: "rehost_restart_unconfirmed" } });
+    });
+
+    it("sends a resting Agent to its wake first", async () => {
+      const f = dormantFixture();
+      const refused = await resume(f, "auto_edit", { confirmRestart: true });
+      expect(refused).toMatchObject({ ok: false, error: { code: "rehost_native_source_unavailable" } });
+      expect(refused.error.message).toContain(
+        `Wake it with dure runs resume ${f.entry.agentId} --confirm-restart --backend local, then run this command again.`);
+      expect(transitions(f)).toEqual([]);
+    });
+
+    it.each([
+      ["an unknown mode", ["resume", "agent", "--permission-override", "skip_permissions"]],
+      ["an empty mode", ["resume", "agent", "--permission-override", ""]],
+      ["another action", ["show", "agent", "--permission-override", "auto_edit"]],
+      ["a conversation resume", ["resume", "--conversation", "c", "--provider", "claude", "--permission-override", "auto_edit"]],
+    ])("refuses %s before it asks the backend", async (_name, args) => {
+      const f = fixture();
+      expect(await collectRunsCommand({ ...f, opts: parseRunsOptions(args) })).toMatchObject({ ok: false,
+        error: { code: "runs_request_invalid" } });
+      expect(f.requestBackend).not.toHaveBeenCalled();
+    });
+  });
+
   it("restarts a stopped Agent with another account through the same transition", async () => {
     const f = closedFixture();
     const preview = await collectRunsCommand({ ...f, opts: { rest: ["switch-account", f.entry.name], account: "work" } });
@@ -4202,6 +4354,30 @@ describe("Unfinished runtime changes", () => {
       body: { schemaVersion: 1, agentId: f.entry.agentId, targetInteractionProfile: "structured_protocol",
         expectedSourceRevision: 1, expectedOperationId: "switch-operation" } });
     expect(f.run).not.toHaveBeenCalled();
+  });
+
+  it("puts the failed change's source back in the permission mode asked for, and says so again when that fails", async () => {
+    const f = parkedFixture();
+    const answer = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (profile, request) => {
+      if (request.operation === "agent_runtime.transition") {
+        throw new BackendTransportError("backend_transport_remote_error",
+          { details: { code: "agent_runtime_repair_required", disposition: "terminal" } });
+      }
+      return answer(profile, request);
+    });
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, permissionOverride: "auto_edit", confirmRestart: true } });
+    const asked = f.requestBackend.mock.calls.map((call) => call[1])
+      .filter((request) => request.operation === "agent_runtime.transition");
+    expect(asked).toMatchObject([{ body: { targetInteractionProfile: "structured_protocol", expectedSourceRevision: 1,
+      expectedOperationId: "switch-operation",
+      targetLaunchSelection: { permissionMode: "auto_edit" } } }]);
+    expect(formatRunsCommand(report)).toContain(
+      `Resume again: dure runs resume ${f.entry.name} --permission-override auto_edit --confirm-restart`);
+    // The mode the source had is asked for by naming none, which keeps the session's own model.
+    await collectRunsCommand({ ...f, opts: { ...f.opts, permissionOverride: "bypass_approvals", confirmRestart: true } });
+    expect(f.requestBackend.mock.calls.map((call) => call[1])
+      .filter((request) => request.operation === "agent_runtime.transition").at(-1).body).not.toHaveProperty("targetLaunchSelection");
   });
 
   it.each([
