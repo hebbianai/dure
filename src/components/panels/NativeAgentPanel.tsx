@@ -39,9 +39,9 @@ import {
 import { openCommandTerminalOn } from "@/lib/workspace/dock/openCommandTerminal";
 import { isRemoteCredentialUnavailable } from "@/lib/agents/remoteAccountOverlay";
 import {
-  applyDeferredCredentialSwitchNow,
-  cancelDeferredCredentialSwitch,
-} from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
+  applyWaitingChangeNow,
+  removeFromWaitingChange,
+} from "@/lib/agents/agentRuntimeAtRestActions";
 import { recoverExitedManagedConversationPane } from "@/lib/sessions/managed/managedConversationLaunch";
 import {
   managedAgentAwaitsFirstStart,
@@ -557,8 +557,11 @@ export function NativeAgentPanel({
               ),
             account: {
               switch: switchAccount,
-              applyPending: () => applyDeferredCredentialSwitchNow(agent.id),
-              cancelPending: async () => cancelDeferredCredentialSwitch(agent.id),
+              // The switch that waits, whoever keeps it: applied with
+              // whatever else waits, and taken out alone (#3902).
+              applyPending: () => applyWaitingChangeNow({ agentId: agent.id }),
+              cancelPending: () =>
+                removeFromWaitingChange({ agentId: agent.id }, "account"),
               menu: { open: accountMenuOpen, onOpenChange: setAccountMenuOpen },
               remote: {
                 hostName: remoteAgentHost?.name,

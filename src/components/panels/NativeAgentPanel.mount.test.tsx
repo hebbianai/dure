@@ -1220,6 +1220,54 @@ describe("NativeAgentPanel mount", () => {
 		);
 	});
 
+	// A change the agent's backend keeps is no intent of this app: the pane's
+	// account control asks that backend, as every other surface does (#3902).
+	it("applies and cancels a waiting account change by asking the agent's backend", async () => {
+		const agent = {
+			...mountedAgent(0),
+			atRest: {
+				changeId: "change-1",
+				askedRevision: 2,
+				choice: { account: { id: "account-b" } },
+				askedAtMs: 1_000,
+				deadlineMs: 2_000,
+			},
+		};
+		useStore.setState({ agents: [agent] });
+		render(
+			<NativeAgentPanel
+				agent={agent}
+				backendManaged
+				panelProps={panelProps(agent.id)}
+				launchSelection={launchSelection()}
+				switchCredential={vi.fn()}
+				switchToStructuredChat={vi.fn()}
+			/>,
+		);
+		const control = mocks.credentialSwitcherProps as {
+			pending?: { targetCredentialId: string | null };
+			onApplyNow(): void;
+			onCancel(): void;
+		};
+		expect(control.pending?.targetCredentialId).toBe("account-b");
+
+		control.onCancel();
+		await waitFor(() =>
+			expect(mocks.moveToChat).toHaveBeenCalledWith({
+				agentId: agent.id,
+				edit: { account: "drop" },
+			}),
+		);
+		control.onApplyNow();
+		await waitFor(() =>
+			expect(mocks.moveToChat).toHaveBeenCalledWith({
+				agentId: agent.id,
+				edit: {},
+				now: true,
+			}),
+		);
+	});
+
 	it("clears a transient Recent Work error after a successful retry", async () => {
 		mocks.listConversations
 			.mockRejectedValueOnce(new Error("history temporarily unavailable"))
