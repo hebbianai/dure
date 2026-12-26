@@ -1,12 +1,28 @@
 //! The newest completed turn and the inputs it received, using the
 //! provider's final markers. Hidden provider input still separates turns;
 //! the visible transcript's last user entry is not a turn boundary.
+use std::{
+    collections::VecDeque,
+    fs,
+    path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
+    time::SystemTime,
+};
+
 use serde_json::Value;
 
 use crate::{
-    ConversationTurnRole, InboxWake, Limits, TranscriptRoots, TurnParser, conversation_path,
-    provider_parsers, read_window,
+    ConversationTurnRole, InboxWake, Limits, MAX_TRANSCRIPT_SOURCE_BYTES, TranscriptRoots,
+    TurnParser, conversation_path, follows_branch, provider_parsers, read_window,
 };
+
+/// How much of a transcript's end is read for its last finished turn, until
+/// a read holds that turn whole. The last is all a read may take.
+const WINDOWS: [u64; 3] = [1024 * 1024, 8 * 1024 * 1024, MAX_TRANSCRIPT_SOURCE_BYTES];
+/// Conversations whose last read is kept, the latest asked about first.
+const MAX_KEPT: usize = 32;
+/// A longer answer is read again rather than kept in memory.
+const MAX_KEPT_RESPONSE_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum InputOrigin {
@@ -53,20 +69,92 @@ pub fn read_for_reply(
 ) -> Result<Option<FinalTurn>, String> {
     let (parse, _) = provider_parsers(provider)?;
     let path = conversation_path(roots, provider, conversation)?;
-    read_window(
-        &path,
-        provider,
-        conversation,
-        parse,
-        None,
-        Limits {
-            initial_prompt_at,
-            ..Limits::DEFAULT
-        },
-        None,
-        0,
-    )
-    .map(|window| window.final_turn)
+    KEPT.read(&path, initial_prompt_at, || {
+        // The first prompt and a branch are told only from the whole file.
+        let whole = initial_prompt_at.is_some() || follows_branch(provider);
+        let windows = if whole {
+            &WINDOWS[WINDOWS.len() - 1..]
+        } else {
+            &WINDOWS[..]
+        };
+        let mut turn = None;
+        for source in windows {
+            let window = read_window(
+                &path,
+                provider,
+                conversation,
+                parse,
+                None,
+                Limits {
+                    initial_prompt_at,
+                    source: *source,
+                    ..Limits::DEFAULT
+                },
+                None,
+                0,
+            )?;
+            turn = window.final_turn;
+            if window.final_turn_settled || window.from_start {
+                break;
+            }
+        }
+        Ok(turn)
+    })
+}
+
+/// The last finished turns read in this process. Whoever waits for an answer
+/// asks every few seconds, mostly about a file nothing was written to since.
+static KEPT: Kept = Kept(Mutex::new(VecDeque::new()));
+
+struct Kept(Mutex<VecDeque<KeptTurn>>);
+
+struct KeptTurn {
+    path: PathBuf,
+    initial_prompt_at: Option<u64>,
+    len: u64,
+    modified: SystemTime,
+    turn: Option<FinalTurn>,
+}
+
+impl Kept {
+    fn read(
+        &self,
+        path: &Path,
+        initial_prompt_at: Option<u64>,
+        read: impl FnOnce() -> Result<Option<FinalTurn>, String>,
+    ) -> Result<Option<FinalTurn>, String> {
+        // Taken before the read: what is written during it is read next time.
+        let stamp = fs::metadata(path)
+            .and_then(|file| Ok((file.len(), file.modified()?)))
+            .ok();
+        let lock = || self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let earlier = {
+            let mut kept = lock();
+            kept.iter()
+                .position(|it| it.path == path && it.initial_prompt_at == initial_prompt_at)
+                .and_then(|index| kept.remove(index))
+        };
+        let turn = match earlier {
+            Some(it) if Some((it.len, it.modified)) == stamp => it.turn,
+            _ => read()?,
+        };
+        let small = turn
+            .as_ref()
+            .and_then(|turn| turn.response.as_ref())
+            .is_none_or(|text| text.len() <= MAX_KEPT_RESPONSE_BYTES);
+        if let Some((len, modified)) = stamp.filter(|_| small) {
+            let mut kept = lock();
+            kept.push_front(KeptTurn {
+                path: path.to_owned(),
+                initial_prompt_at,
+                len,
+                modified,
+                turn: turn.clone(),
+            });
+            kept.truncate(MAX_KEPT);
+        }
+        Ok(turn)
+    }
 }
 
 #[derive(Default)]
@@ -82,6 +170,10 @@ pub(crate) struct Collector {
     first_turn: bool,
     initial_prompt: Option<String>,
     saw_input: bool,
+    /// The turn being read began in these records, after an earlier one: any
+    /// longer read tells the same of it.
+    settled: bool,
+    last_settled: bool,
 }
 
 impl Collector {
@@ -147,6 +239,7 @@ impl Collector {
             if self.turn_key.is_some() || self.after_completion || self.saw_input {
                 self.first_turn = false;
                 self.initial_prompt = None;
+                self.settled = true;
             }
             self.inputs.clear();
             self.started_at = timestamp(value);
@@ -203,6 +296,7 @@ impl Collector {
         }
         if ended(provider, value) {
             self.after_completion = true;
+            self.last_settled = self.settled;
             // A provider can record both a final message and its turn's
             // completion. They describe one turn with the same inputs.
             let Some(key) = self.turn_key.clone() else {
@@ -228,8 +322,9 @@ impl Collector {
         }
     }
 
-    pub(crate) fn finish(self) -> Option<FinalTurn> {
-        self.last_finished
+    /// The last finished turn, and whether a longer read would tell the same.
+    pub(crate) fn finish(self) -> (Option<FinalTurn>, bool) {
+        (self.last_finished, self.last_settled)
     }
 }
 
@@ -317,7 +412,7 @@ mod tests {
         for (index, value) in records.iter().enumerate() {
             collector.record("claude", value, index as u64, crate::claude_turn);
         }
-        collector.finish()
+        collector.finish().0
     }
 
     fn input(text: &str) -> Value {
@@ -409,7 +504,7 @@ mod tests {
             120,
             crate::claude_turn,
         );
-        assert!(collector.finish().unwrap().inputs_complete);
+        assert!(collector.finish().0.unwrap().inputs_complete);
     }
 
     #[test]
@@ -469,5 +564,153 @@ mod tests {
         .unwrap();
         assert_eq!(turn.key, "prompt-First");
         assert_eq!(turn.response.as_deref(), Some("Old answer"));
+    }
+
+    /// The last turn as one read of the whole file tells it.
+    fn whole_read(path: &Path) -> Option<FinalTurn> {
+        read_window(
+            path,
+            "claude",
+            "test",
+            crate::claude_turn,
+            None,
+            Limits::DEFAULT,
+            None,
+            0,
+        )
+        .unwrap()
+        .final_turn
+    }
+
+    #[test]
+    fn a_read_of_the_end_tells_what_the_whole_transcript_does() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("test.jsonl");
+        let work =
+            |bytes: usize| json!({"type":"assistant", "message":{"content":"x".repeat(bytes)}});
+        let mib = 1024 * 1024;
+        // How much the first and the last turn write before they end, and
+        // whether another turn began since.
+        for (first, last, open) in [
+            (3 * mib, 10, false),
+            (10, 3 * mib, false),
+            (3 * mib, 3 * mib, true),
+            (10, 9 * mib, true),
+            (9 * mib, 10, true),
+        ] {
+            let mut records = vec![
+                input("One"),
+                work(first),
+                done("one", "First answer"),
+                input("Two"),
+                input("Steered"),
+                work(last),
+                done("two", "Second answer"),
+            ];
+            if open {
+                records.extend([input("Three"), work(2 * mib)]);
+            }
+            let text: String = records.iter().map(|record| format!("{record}\n")).collect();
+            fs::write(&path, text).unwrap();
+            let mut turn = None;
+            for source in WINDOWS {
+                let window = read_window(
+                    &path,
+                    "claude",
+                    "test",
+                    crate::claude_turn,
+                    None,
+                    Limits {
+                        source,
+                        ..Limits::DEFAULT
+                    },
+                    None,
+                    0,
+                )
+                .unwrap();
+                turn = window.final_turn;
+                if window.final_turn_settled {
+                    // The first window that settles it says all of it.
+                    break;
+                }
+            }
+            let whole = whole_read(&path);
+            assert_eq!(whole.as_ref().unwrap().inputs.len(), 2);
+            assert_eq!(turn, whole, "{first} {last} {open}");
+        }
+    }
+
+    #[test]
+    fn a_conversations_only_turn_keeps_its_first_prompt_however_long_it_is() {
+        let root = tempfile::tempdir().unwrap();
+        let roots = TranscriptRoots::in_state_directory(root.path());
+        let project = roots.claude_projects.join("project");
+        fs::create_dir_all(&project).unwrap();
+        let path = project.join("only.jsonl");
+        let work = json!({"type":"assistant", "message":{"content":"x".repeat(3 * 1024 * 1024)}});
+        fs::write(
+            &path,
+            format!("{}\n{work}\n{}\n", input("One"), done("one", "Answer")),
+        )
+        .unwrap();
+        let turn = read(&roots, "claude", "only").unwrap().unwrap();
+        assert_eq!(turn.initial_prompt.as_deref(), Some("One"));
+        assert_eq!(turn.key, "prompt-One");
+    }
+
+    #[test]
+    fn a_transcript_is_read_again_only_once_something_was_written_to_it() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("test.jsonl");
+        let kept = Kept(Mutex::new(VecDeque::new()));
+        let reads = std::cell::Cell::new(0);
+        let look = |at: Option<u64>| {
+            kept.read(&path, at, || {
+                reads.set(reads.get() + 1);
+                Ok(whole_read(&path))
+            })
+        };
+        fs::write(&path, format!("{}\n", input("One"))).unwrap();
+        // That there is no answer yet is kept too.
+        assert_eq!((look(None).unwrap(), look(None).unwrap()), (None, None));
+        assert_eq!(reads.get(), 1);
+        let answered = format!("{}\n{}\n", input("One"), done("one", "Answer"));
+        fs::write(&path, &answered).unwrap();
+        let turn = look(None).unwrap();
+        assert_eq!(turn.as_ref().unwrap().response.as_deref(), Some("Answer"));
+        assert_eq!(look(None).unwrap(), turn);
+        assert_eq!(reads.get(), 2);
+        // A look for the first prompt's answer is one of its own.
+        look(Some(0)).unwrap();
+        assert_eq!((look(None).unwrap(), reads.get()), (turn, 3));
+        // What can't be read is asked about again.
+        fs::remove_file(&path).unwrap();
+        assert!(kept.read(&path, None, || Err("gone".to_owned())).is_err());
+        assert!(kept.read(&path, None, || Err("gone".to_owned())).is_err());
+    }
+
+    #[test]
+    fn only_so_many_answers_and_no_long_one_are_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let kept = Kept(Mutex::new(VecDeque::new()));
+        for index in 0..=MAX_KEPT {
+            let path = root.path().join(index.to_string());
+            fs::write(&path, "").unwrap();
+            kept.read(&path, None, || Ok(None)).unwrap();
+        }
+        assert_eq!(kept.0.lock().unwrap().len(), MAX_KEPT);
+        let long = root.path().join("long");
+        let answer = "x".repeat(MAX_KEPT_RESPONSE_BYTES + 1);
+        fs::write(
+            &long,
+            format!("{}\n{}\n", input("One"), done("one", &answer)),
+        )
+        .unwrap();
+        assert!(
+            kept.read(&long, None, || Ok(whole_read(&long)))
+                .unwrap()
+                .is_some()
+        );
+        assert!(kept.0.lock().unwrap().iter().all(|it| it.path != long));
     }
 }

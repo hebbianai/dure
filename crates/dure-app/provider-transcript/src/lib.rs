@@ -820,6 +820,9 @@ struct WindowRecord {
 
 struct TranscriptWindow {
     final_turn: Option<final_turn::FinalTurn>,
+    /// A read that starts earlier would tell the same final turn.
+    final_turn_settled: bool,
+    from_start: bool,
     transcript: ProviderConversationTranscript,
     tools: Vec<ProviderToolCall>,
     older_cursor: Option<u64>,
@@ -1101,8 +1104,11 @@ fn read_window(
         )
         .map_err(read_error)?;
     }
+    let (final_turn, final_turn_settled) = final_turn.finish();
     Ok(TranscriptWindow {
-        final_turn: final_turn.finish(),
+        final_turn,
+        final_turn_settled,
+        from_start: start == 0,
         transcript: ProviderConversationTranscript {
             schema_version: 1,
             provider: provider.to_string(),
