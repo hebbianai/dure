@@ -23,13 +23,13 @@
 use std::path::Path;
 
 use dure_app::{
-    AgentInteractionBindingV1, AgentRuntimeScheduledPromptV1, AgentRuntimeSelectionV1,
-    AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStore as _,
+    AgentExecutionProfileV1, AgentInteractionBindingV1, AgentRuntimeScheduledPromptV1,
+    AgentRuntimeSelectionV1, AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStore as _,
 };
 use dure_provider_profile::background_work::{
-    BackgroundWorkList, PendingWakeup, ScheduledPrompt, last_claude_message_before,
-    last_claude_turn_finished_at, only_scheduled_claude_turns_since, read_claude_background_work,
-    read_claude_pending_wakeup, read_claude_scheduled_prompts,
+    BackgroundWorkList, PendingWakeup, ScheduledPrompt, claude_records_readable,
+    last_claude_message_before, last_claude_turn_finished_at, only_scheduled_claude_turns_since,
+    read_claude_background_work, read_claude_pending_wakeup, read_claude_scheduled_prompts,
 };
 use dure_provider_profile::transcript::{find_claude_conversation, safe_id};
 use hmux_client::ManagedStopQuiescenceFence;
@@ -122,6 +122,29 @@ pub(crate) async fn pending_scheduled_prompts(
     .await
 }
 
+/// Whether the records that name what a conversation left running or scheduled
+/// for itself can be read. Only Claude keeps any: another provider's Host says
+/// it all.
+pub(crate) async fn work_records_readable(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    conversation: &str,
+) -> bool {
+    if source.provider_id.as_str() != "claude" {
+        return true;
+    }
+    let conversation = conversation.to_owned();
+    read_records(state, source, move |projects| {
+        if !safe_id(&conversation) {
+            return None;
+        }
+        let (_, file) = find_claude_conversation(projects, &conversation)?;
+        claude_records_readable(&file).then_some(())
+    })
+    .await
+    .is_some()
+}
+
 /// Refuses to take a source nobody asked to end now, an idle hibernation's
 /// or a waiting restart's, when the records of the account it runs on name
 /// work its Host can't report. A turn's end alone tells the Host what is
@@ -130,7 +153,8 @@ pub(crate) async fn pending_scheduled_prompts(
 /// earlier processes' jobs count. An idle hibernation gives `running_since`,
 /// when its session started: what it left running since then holds it too, and
 /// so does a wakeup the records name, though a resume may have dropped that
-/// one, until its time has passed. Records that can't be read hold nothing.
+/// one, until its time has passed. Records that can't be read hold nothing
+/// here; an idle rule asks [`work_records_readable`] first.
 pub(super) async fn refuse_recorded_work(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
@@ -713,9 +737,30 @@ async fn read_records<T: Send + 'static>(
     if source.provider_id.as_str() != "claude" {
         return None;
     }
+    // An adopted session's account can lack its generation: it runs on the
+    // folder registered for that account.
+    let account = match &source.execution_profile {
+        AgentExecutionProfileV1::CredentialReference {
+            reference_id,
+            credential_generation: None,
+        } => AgentExecutionProfileV1::CredentialReference {
+            reference_id: reference_id.clone(),
+            credential_generation: Some(
+                state
+                    .credential_profiles
+                    .registered_reference(&source.provider_id, reference_id)
+                    .await
+                    .ok()?
+                    .profile()
+                    .credential_generation
+                    .clone(),
+            ),
+        },
+        known => known.clone(),
+    };
     let resolved = state
         .credential_profiles
-        .resolve(&source.provider_id, &source.execution_profile)
+        .resolve_bound(&source.provider_id, &account)
         .await
         .ok()?;
     let home = provider_state_directory(&source.provider_id, resolved.as_ref())?;

@@ -12,6 +12,13 @@ beforeAll(() => {
 });
 afterEach(cleanup);
 
+it("takes focus when read-only, as only then a selection there can be copied", () => {
+	const view = render(<CodeEditor value={"one\ntwo"} fileName="notes.txt" readOnly />);
+	const content = view.container.querySelector<HTMLElement>(".cm-content")!;
+	content.focus();
+	expect(document.activeElement).toBe(content);
+});
+
 describe("CodeEditor reveal", () => {
 	it("puts the cursor on the requested line and column once per request", async () => {
 		const onCursor = vi.fn();

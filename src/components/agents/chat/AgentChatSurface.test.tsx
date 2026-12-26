@@ -1182,6 +1182,51 @@ describe("AgentChatSurface", () => {
 		expect(notice.querySelector("[data-selectable] code")?.textContent).toBe(reason);
 	});
 
+	it.each([
+		[true, "check", "startNew"],
+		[false, "startNew", "check"],
+	] as const)("says calmly that contact with a cloud turn was lost, resumable %s", (resumable, next, other) => {
+		const value = session();
+		const page = value.page!;
+		page.binding.providerId = "codex";
+		const cause = "Dure restarted while the turn was running.";
+		const states = [
+			["turn_started", null],
+			[
+				"session_exited",
+				JSON.stringify({
+					kind: "codex_cloud_contact_lost",
+					reason: "The whole reason in English",
+					cause,
+					resumable,
+				}),
+			],
+			["session_ready", null],
+		] as const;
+		page.rows = states.map(([state, detail], index) => ({
+			cursor: { epoch: "timeline-1", sequence: index + 1 },
+			item: {
+				...page.rows[0].item,
+				itemId: state,
+				turnId: "turn-1",
+				clientMessageId: "prompt-1",
+				body: { type: "lifecycle", state, detail },
+			},
+		}));
+		page.activeTurn = null;
+		page.finalCursor = page.rows[2].cursor;
+		const { container } = render(<AgentChatSurface session={value} />);
+		const text = container.textContent;
+		expect(text).toContain(t("agents.chat.cloudContactLost.said"));
+		expect(screen.getByText(cause)).toBeTruthy();
+		expect(text).toContain(t(`agents.chat.cloudContactLost.${next}`));
+		expect(text).not.toContain(t(`agents.chat.cloudContactLost.${other}`));
+		expect(text).not.toContain("The whole reason in English");
+		expect(text).not.toContain(t("agents.chat.lifecycle.session_exited"));
+		expect(text).not.toContain(t("agents.chat.lifecycle.turn_interrupted"));
+		expect(screen.queryByRole("alert")).toBeNull();
+	});
+
 	it("quiets expected lifecycle rows and humanizes exit payloads", () => {
 		const value = session();
 		if (!value.page) throw new Error("expected a timeline page");

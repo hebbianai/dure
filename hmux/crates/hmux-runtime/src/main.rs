@@ -9,6 +9,7 @@ mod controller_input_effect;
 mod direct_launch;
 mod input_receipt;
 mod input_transaction;
+mod provider_exit;
 mod provider_start;
 #[cfg(feature = "terminal-state-stream")]
 mod structured_upstream;
