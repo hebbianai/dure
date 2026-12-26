@@ -278,6 +278,100 @@ async fn fake_provider_conformance_commits_before_effect_and_never_replays_a_pro
     assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
 }
 
+/// A provider that says when it was asked to stop.
+struct StopsWhenAsked {
+    asked: tokio::sync::Notify,
+}
+
+impl AgentProviderCommands for StopsWhenAsked {
+    fn start_turn<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+        _intent: &'a AgentStartTurnIntentV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        Box::pin(async { Ok(Value::Null) })
+    }
+
+    fn answer_pending<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+        _intent: &'a AgentPendingAnswerIntentV1,
+        _request: &'a AgentPendingRequestV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        Box::pin(async { Ok(Value::Null) })
+    }
+
+    fn interrupt_turn<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+        _request: &'a AgentInterruptTurnRequestV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        self.asked.notify_one();
+        Box::pin(async { Ok(Value::Null) })
+    }
+}
+
+/// A Stop does not wait for the store (#3633). While another connection
+/// holds the store's write lock, the provider is asked at once, and the Stop
+/// is kept when the lock is free.
+#[tokio::test]
+async fn a_stop_is_asked_of_the_provider_while_the_store_is_busy() {
+    let temp_dir = TempDir::new().unwrap();
+    let store = fixture(&temp_dir.path().join("domain.sqlite")).await;
+    let service = AgentConversationService::new(Arc::clone(&store));
+    let turn = intent();
+    store.record_agent_turn_intent(&turn, None).await.unwrap();
+    let request = AgentInterruptTurnRequestV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: turn.interaction_session_id,
+        runtime: runtime(),
+        turn_id: turn.turn_id,
+        client_message_id: turn.client_message_id,
+        interrupt_request_id: "stop-while-busy".into(),
+        requested_at_ms: 11,
+    };
+    let provider = StopsWhenAsked {
+        asked: tokio::sync::Notify::new(),
+    };
+    let other = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(store.database_path()),
+    )
+    .await
+    .unwrap();
+    let mut writer = other.acquire().await.unwrap();
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+
+    let stop = service.interrupt_turn(&provider, &request);
+    tokio::pin!(stop);
+    let mut answered = None;
+    // Well inside the time a write waits for the store's lock.
+    let asked = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        tokio::select! {
+            answer = &mut stop => {
+                answered = Some(answer);
+                false
+            }
+            () = provider.asked.notified() => true,
+        }
+    })
+    .await;
+    sqlx::query("ROLLBACK").execute(&mut *writer).await.unwrap();
+    let answer = match answered {
+        Some(answer) => answer,
+        None => stop.await,
+    };
+
+    assert!(matches!(asked, Ok(true)), "the Stop waited for the store");
+    answer.unwrap();
+    assert!(
+        !store.record_agent_turn_stop_asked(&request).await.unwrap(),
+        "the Stop was not kept once the store was free"
+    );
+}
+
 #[tokio::test]
 async fn competing_start_never_reaches_provider_or_changes_the_running_turn() {
     let temp_dir = TempDir::new().unwrap();
