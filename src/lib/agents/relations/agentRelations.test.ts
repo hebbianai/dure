@@ -25,6 +25,19 @@ function walk(relations: ReturnType<typeof buildAgentRelations>): string[] {
 }
 
 describe("buildAgentRelations", () => {
+	it("names missing children of a listed lead without inserting them into the forest", () => {
+		const forest = buildAgentRelations(["lead"], [
+			edge("child", "lead", "run_parent_agent"),
+			edge("moved", "lead", "run_parent_agent"),
+			edge("moved", "elsewhere", "person_chosen"),
+			edge("top", "lead"),
+			edge("other", "elsewhere"),
+		], ["top"]);
+		expect(forest.unlistedChildren).toEqual(new Map([["child", "lead"]]));
+		expect(forest.managedBy("lead")).toEqual([]);
+		expect(forest.unlistedManagers).toEqual([]);
+	});
+
 	it("resolves a chain of any depth, outermost manager first", () => {
 		const nodes = ["a", "b", "c", "d", "e", "f"];
 		const relations = buildAgentRelations(nodes, [

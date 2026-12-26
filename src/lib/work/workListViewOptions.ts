@@ -244,6 +244,7 @@ interface WorkProjectedBand<R> {
 
 export interface WorkProjectedView<R> {
 	readonly urgent: readonly R[];
+	readonly under: ReadonlySet<string>;
 	readonly pinnedGroup?: WorkProjectedGroup<R>;
 	readonly sectionGroups: readonly WorkProjectedGroup<R>[];
 	readonly groupedBand?: WorkProjectedBand<R>;
@@ -318,6 +319,12 @@ export function projectWorkListView<R extends WorkConversationRow>({
 		);
 	};
 
+	// Keep the lead with a child that needs the person, once, without
+	// making the lead itself count as waiting.
+	const waitingLeads = new Set(list.rows.flatMap((row) =>
+		row.child?.lead && rowMatchesFilter(row, rowChoices(row, choices).markedUnread, view.filterBy, displayStates)
+			? [row.child.lead] : [],
+	));
 	const urgent: R[] = [];
 	const pins: R[] = [];
 	const finished: R[] = [];
@@ -378,7 +385,7 @@ export function projectWorkListView<R extends WorkConversationRow>({
 			continue;
 		}
 
-		if (isUrgent) {
+		if (isUrgent || waitingLeads.has(row.key)) {
 			urgent.push(row);
 			continue;
 		}
@@ -593,8 +600,11 @@ export function projectWorkListView<R extends WorkConversationRow>({
 		finished.length +
 		sectionGroups.filter((group) => group.rows.length === 0).length;
 
+	const sorted = sortRows(urgent);
+	const waiting = waitingLeads.size ? leadsFirst(sorted) : { rows: sorted, under: new Set<string>() };
 	return {
-		urgent: sortRows(urgent),
+		urgent: waiting.rows,
+		under: waiting.under,
 		...(pinnedGroup ? { pinnedGroup } : {}),
 		sectionGroups,
 		...(groupedBand ? { groupedBand } : {}),

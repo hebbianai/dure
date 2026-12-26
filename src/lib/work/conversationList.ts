@@ -58,6 +58,8 @@ export interface WorkConversationRow<A extends ListAgent = ListAgent, D extends 
 	/** Its agent has not started: the person's message waits for another try
 	 * (#3532), or the start for their answer about its folder (#3460). */
 	startWaits?: boolean;
+	/** A child that needs a sign-in or folder answer before it can run. */
+	child?: { agentId: string; name: string; profile: string; lead?: string };
 	/** When its newest word came. */
 	atMs?: number;
 }
@@ -80,7 +82,7 @@ export function workAgentName(party: Pick<TeamParty, "name" | "agentId"> | undef
 }
 
 export function workRowName(row: WorkConversationRow | undefined, title: string | undefined): string {
-	return workAgentName(row?.direct && recentAgent(row.direct), title);
+	return workAgentName(row?.direct ? recentAgent(row.direct) : row?.child, title);
 }
 
 /** An agent among all backends': two may have the same id. */
@@ -115,7 +117,7 @@ export function workConversationList<A extends ListAgent, D extends ListDirect>(
 	directs: readonly D[],
 	startedKey?: string,
 	/** The rows whose agent never started and whose message waits, by key. */
-	failedStarts?: { has(key: string): boolean },
+	failedStarts?: ReadonlyMap<string, { child?: WorkConversationRow["child"]; sinceMs: number }>,
 ): WorkConversationList<A, D> {
 	const byAgent = new Map<string, D>();
 	const unmatched: D[] = [];
@@ -140,6 +142,10 @@ export function workConversationList<A extends ListAgent, D extends ListDirect>(
 		const agentId = partyAgentId(direct);
 		const key = agentId === undefined ? direct.key : agentKey(direct.source.profile, agentId);
 		rows.push(row<A, D>(key, undefined, direct, failedStarts?.has(key)));
+		known.add(key);
+	}
+	for (const [key, { child, sinceMs }] of failedStarts ?? []) {
+		if (child && !known.has(key)) rows.push({ key, child, startWaits: true, waits: true, atMs: sinceMs });
 	}
 	rows.sort((a, b) => compareRows(a, b, startedKey));
 	return {
