@@ -54,6 +54,7 @@ export const agents: Record<string, string> = {
 	"agents.row.limitReached": "上限に達しました · {time} にリセット",
 	"agents.row.unexpectedExit": "予期せず終了しました",
 	"agents.row.signInExit": "もう一度サインイン",
+	"agents.row.stoppedAtSignIn": "サインインで停止",
 	"agents.row.asked": "依頼: {prompt}",
 	"agents.row.asks": "質問: {question}",
 	"agents.row.asksMore": "ほか{n}件",

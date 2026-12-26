@@ -114,7 +114,7 @@ function SignedOutBar({ agent, reported }: { agent: Agent; reported?: string }) 
 }
 
 /** An ended agent's line while its login needs a sign-in: that comes first,
- * and the Resume stays beside it unless it would stop at the sign-in again. */
+ * and the Resume stays beside it unless it would stop there again. */
 function EndedLine({ agent, state, resume }: { agent: Agent; state: ReactNode; resume: (second?: boolean) => ReactNode }) {
 	const needed = useWorkNeedsSignIn(agent);
 	const signIn = useWorkAgentSignIn(agent);
@@ -127,7 +127,9 @@ function EndedLine({ agent, state, resume }: { agent: Agent; state: ReactNode; r
 		);
 	return (
 		<>
-			<span className="shrink-0">{t("agents.status.signedOut")}</span>
+			<span className="shrink-0">
+				{t(needed.signedOut ? "agents.status.signedOut" : "agents.row.stoppedAtSignIn")}
+			</span>
 			<Button
 				type="button"
 				size="xs"
@@ -137,7 +139,7 @@ function EndedLine({ agent, state, resume }: { agent: Agent; state: ReactNode; r
 			>
 				{t("agents.row.signInExit")}
 			</Button>
-			{needed.resume && resume(true)}
+			{!needed.signedOut && resume(true)}
 		</>
 	);
 }

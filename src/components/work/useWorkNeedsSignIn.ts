@@ -6,22 +6,26 @@ import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata"
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
-const SETTLED = { signIn: false, resume: true };
-
-/** The login `agent` runs on, as its sign-in is noted. */
+/** The login `agent` runs on, as its sign-in is noted; undefined for an account
+ * this app no longer lists. */
 export function useWorkAgentLogin(agent: Agent) {
 	const accounts = useStore((state) => state.accounts);
 	const { provider, runtimeBinding } = agent;
 	const referenceId = agentCredentialReferenceId(agent);
 	if (runtimeBinding?.source === "ssh") return { provider, dir: undefined, server: { id: runtimeBinding.hostId, referenceId } };
-	return { provider, server: undefined, dir: referenceId ? loginAccount(provider, referenceId, accounts, false)?.dir : undefined };
+	if (!referenceId) return { provider, dir: undefined, server: undefined };
+	const account = loginAccount(provider, referenceId, accounts, false);
+	return account && { provider, dir: account.dir, server: undefined };
 }
 
 /** What an ended agent needs first. One that ended at its provider's sign-in
  * screen needs a sign-in, until one to its login has worked since. A stored
- * login can be expired, and one on a server isn't read, so only a login that
- * is known to be signed out rules a Resume out meanwhile. */
-export function useWorkNeedsSignIn(agent: Agent): { readonly signIn: boolean; readonly resume: boolean } {
+ * login can be expired, and one on a server isn't read, so that says nothing. */
+export function useWorkNeedsSignIn(agent: Agent): {
+	readonly signIn: boolean;
+	/** The login is known to be signed out: a Resume would stop there again. */
+	readonly signedOut: boolean;
+} {
 	const exited = useExitedAtSignIn(agent);
 	const binding = agent.runtimeBinding;
 	const exitedAtMs = useStore((state) =>
@@ -32,10 +36,8 @@ export function useWorkNeedsSignIn(agent: Agent): { readonly signIn: boolean; re
 	const login = useWorkAgentLogin(agent);
 	const signedInAtMs = useLoginSignedInAt(login);
 	const signIn = exited && !(signedInAtMs !== undefined && signedInAtMs > exitedAtMs);
-	const referenceId = agentCredentialReferenceId(agent);
-	const readable = !login.server && (!referenceId || login.dir !== undefined);
-	const read = signIn && readable ? agent.provider : undefined;
-	const { dir } = login;
+	const read = signIn && login && !login.server ? agent.provider : undefined;
+	const dir = login?.dir;
 	const identity = useLoginIdentity(read, dir);
 	// It can be signed in outside Dure, in another window.
 	useEffect(() => {
@@ -44,6 +46,5 @@ export function useWorkNeedsSignIn(agent: Agent): { readonly signIn: boolean; re
 		window.addEventListener("focus", reread);
 		return () => window.removeEventListener("focus", reread);
 	}, [read, dir]);
-	if (!signIn) return SETTLED;
-	return { signIn, resume: !read || (identity !== null && identity.status !== "unauthenticated") };
+	return { signIn, signedOut: signIn && identity?.status === "unauthenticated" };
 }

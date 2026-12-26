@@ -25,9 +25,9 @@ const ended = (id: string, binding: Partial<NonNullable<Agent["runtimeBinding"]>
 	return agent;
 };
 const needs = (agent: Agent) => renderHook(() => useWorkNeedsSignIn(agent)).result;
-const SIGN_IN_ONLY = { signIn: true, resume: false };
-const EITHER = { signIn: true, resume: true };
-const RESUME_ONLY = { signIn: false, resume: true };
+const SIGN_IN_ONLY = { signIn: true, signedOut: true };
+const EITHER = { signIn: true, signedOut: false };
+const RESUME_ONLY = { signIn: false, signedOut: false };
 
 beforeEach(() => {
 	clock += 60_000;
@@ -49,8 +49,8 @@ it("keeps the sign-in for a stored login, which may have expired, with the Resum
 
 it("notices a sign-in made outside Dure when the person comes back to the window", async () => {
 	const result = needs(ended("a"));
-	await waitFor(() => expect(read).toHaveBeenCalledOnce());
-	expect(result.current).toEqual(SIGN_IN_ONLY);
+	await waitFor(() => expect(result.current).toEqual(SIGN_IN_ONLY));
+	expect(read).toHaveBeenCalledOnce();
 	read.mockResolvedValue({ status: "authenticated" });
 	act(() => void window.dispatchEvent(new Event("focus")));
 	await waitFor(() => expect(result.current).toEqual(EITHER));
@@ -80,6 +80,14 @@ it("reads no login of a server: both ways on, until a sign-in to it there worked
 	act(() => noteLoginSignedIn({ provider: "codex", server: { id: "host-1", referenceId: "team" } }));
 	expect(one.current).toEqual(RESUME_ONLY);
 	expect(other.current).toEqual(RESUME_ONLY);
+	expect(read).not.toHaveBeenCalled();
+});
+
+it("doesn't take the default login's sign-in for one of an account that is gone", () => {
+	const result = needs({ ...ended("a"), credentialId: "gone" });
+	vi.setSystemTime(clock + 1_000);
+	act(() => clearLoginIdentityCache("codex", undefined));
+	expect(result.current).toEqual(EITHER);
 	expect(read).not.toHaveBeenCalled();
 });
 
