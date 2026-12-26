@@ -244,6 +244,16 @@ describe("a follow-up its provider refused as a steer", () => {
 		]);
 	});
 
+	it("is none of the messages a later cut of that turn queued again", () => {
+		const cut = page(
+			"a follow-up refused as a steer stays out of a turn that was cut afterwards, and that turn's message waits again",
+		);
+		// Both wait: the follow-up by the refusal, the turn's own message by the cut.
+		const waiting = [{ clientMessageId: "d1-queued" }, { clientMessageId: "m1-queued" }];
+		expect([...showInputOnce(cut, waiting).queuedAgainRows]).toEqual([["item-6", 1]]);
+		expect(drawn(cut, waiting)).toEqual(["session_exited", "queued again"]);
+	});
+
 	it("leaves the turn when it was sent while the turn ran, by the queue alone", () => {
 		const sent = page(
 			"a message sent while a turn ran and refused as a steer, by the queue alone",

@@ -65,6 +65,26 @@ async fn a_refused_drain_keeps_origin_and_notice_through_retry_and_recovery() {
                     == Some(&fallback.client_message_id)
                     && matches!(row.item.body, AgentTimelineItemBodyV1::QueuedInput { .. }))
         );
+        if person {
+            // What the clients' shared rule makes of the rows written here:
+            // the steer's row leaves the turn that never took it, so the
+            // follow-up shows once, where it waits.
+            let waits = page.queued_inputs.inputs.iter();
+            let once =
+                dure_app::input_shown_once(&page.rows, waits.map(|input| &input.client_message_id));
+            let left: Vec<_> = page
+                .rows
+                .iter()
+                .filter(|row| once.leaves_out(row))
+                .map(|row| {
+                    (
+                        row.item.client_message_id.as_ref(),
+                        row.item.body.is_turn_input(),
+                    )
+                })
+                .collect();
+            assert_eq!(left, [(Some(&input.client_message_id), true)]);
+        }
         for at in [205, 210] {
             let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
             crate::agent_queued_steer::requeue_refused_on(
