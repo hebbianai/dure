@@ -79,7 +79,9 @@ pub(crate) fn exact_plan(
 }
 
 /// A new conversation with the history of `source`. `conversation_id` is its
-/// own ID, for a provider that takes one.
+/// own ID, for a provider that takes one. Only the library's SSH fork calls
+/// it; the Windows program, which compiles this file too, does not.
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn fork_plan(
     provider_id: &str,
     permission_mode: PermissionMode,
