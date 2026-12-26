@@ -10,7 +10,6 @@ import {
 	type ProviderInstallCommand,
 	providerInstallUsesNpm,
 } from "@/lib/agents/providerInstallCommand";
-import { Disclosure } from "@/components/ui/disclosure";
 import { t } from "@/lib/i18n";
 import { errorMessage } from "@/lib/payloadGuards";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
@@ -67,20 +66,7 @@ export function ProviderInstallGuidance({
 					</p>
 				)}
 			</SshFailure>
-			{failure.guide && (
-				<Disclosure
-					size="meta"
-					label={t("agents.add.installationGuide")}
-					bodyClassName="mt-1.5 space-y-2"
-				>
-					<p className="text-muted-foreground">
-						{hostName
-							? t("agents.add.installationGuideHintHost", { host: hostName })
-							: t("agents.add.installationGuideHint")}
-					</p>
-					<ProviderInstallList entries={[failure.guide]} onInstall={onInstall} />
-				</Disclosure>
-			)}
+			{failure.guide && <ProviderInstallList entries={[failure.guide]} onInstall={onInstall} />}
 		</div>
 	);
 }

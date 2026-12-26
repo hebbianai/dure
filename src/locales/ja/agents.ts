@@ -157,9 +157,6 @@ export const agents: Record<string, string> = {
 
 	"agents.remove.confirmationUpdated": "削除対象の情報が変わりました。更新された対象を確認し、もう一度削除を選んでください。",
 	"agents.remove.worktreeAlreadyAbsent": "ワークツリーはすでに存在しません。選択したエージェントとセッションのみ削除します。",
-	"agents.add.installationGuide": "インストールガイド",
-	"agents.add.installationGuideHint": "「インストール」を押すと、このコマンドがターミナル pane で実行され、このダイアログは閉じます。同じリクエストを維持するには、コマンドをコピーしてローカルのターミナルで実行し、ここで再試行してください。",
-	"agents.add.installationGuideHintHost": "「インストール」を押すと、このコマンドが {host} のターミナルで実行されます。コマンドをコピーして {host} で実行することもできます。完了したら「再試行」を押してください。このエージェントと worktree はそのまま使われます。",
 	"agents.account.switchInProgress": "アカウントを切り替え中…",
 	"agents.chat.draftMovePending": "{name} の下書きの移動を確認中です。",
 	"agents.chat.draftMoveCheck": "移動を確認",
@@ -642,7 +639,6 @@ export const agents: Record<string, string> = {
 	"agents.servers.why.changed": "表示した後に変更されました。",
 	"agents.servers.why.notWritten": "そのアカウントの設定ファイルに書き込めませんでした。",
 	"agents.servers.why.failed": "コピーできませんでした。もう一度お試しください。",
-	"agents.add.remoteLoginRequired": "{host} で {account} としてログインした後、既存の Agent ペインを開始してください。Worktree と設定は保持されます。",
 	"agents.hostBackend.unreachable": "{host} の Dure バックエンドに接続できません。状態は「設定」→「サーバー」で確認できます。",
 	"agents.hostBackend.gone": "{host} には Dure バックエンドがもうありません。設定 → サーバーで設定し直してください。",
 	"agents.hostBackend.replaced": "{host} では現在別のバックエンドが動作しています。「設定」→「サーバー」で固定し直してから、もう一度お試しください。",

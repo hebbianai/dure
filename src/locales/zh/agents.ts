@@ -157,9 +157,6 @@ export const agents: Record<string, string> = {
 
 	"agents.remove.confirmationUpdated": "删除目标信息已更改。请核对更新后的目标，然后再次选择删除。",
 	"agents.remove.worktreeAlreadyAbsent": "工作树已不存在。只会删除所选代理及其会话。",
-	"agents.add.installationGuide": "安装指南",
-	"agents.add.installationGuideHint": "点击“安装”会在终端 pane 中运行此命令并关闭此对话框。若要保留同一请求，请复制命令，在本地终端中运行，然后在此处重试。",
-	"agents.add.installationGuideHintHost": "点击“安装”会在 {host} 的终端中运行此命令；也可以复制命令后在 {host} 上运行。完成后请点击“重试”：此代理及其 worktree 会保留。",
 	"agents.account.switchInProgress": "正在切换账户…",
 	"agents.chat.draftMovePending": "正在确认 {name} 的草稿移动。",
 	"agents.chat.draftMoveCheck": "检查移动",
@@ -641,7 +638,6 @@ export const agents: Record<string, string> = {
 	"agents.servers.why.changed": "在显示之后发生了变化。",
 	"agents.servers.why.notWritten": "Dure 无法写入该账户的设置文件。",
 	"agents.servers.why.failed": "复制失败，请重试。",
-	"agents.add.remoteLoginRequired": "在 {host} 上以 {account} 登录，然后启动现有的 Agent 面板。Worktree 和设置会保留。",
 	"agents.hostBackend.unreachable": "无法连接 {host} 上的 Dure 后端。可在“设置”→“服务器”中查看其状态。",
 	"agents.hostBackend.gone": "{host} 上已没有 Dure 后端。请在设置 → 服务器中重新设置。",
 	"agents.hostBackend.replaced": "{host} 上现在运行的是另一个后端。请在“设置”→“服务器”中重新固定它，然后重试。",

@@ -338,12 +338,6 @@ function NewComposer({
 							state={state}
 							cause={cause}
 							failure={failureDetails && error ? { text: error, details: failureDetails } : undefined}
-							busy={draft.sending}
-							onBusyChange={(sending) => changeDraft({ sending })}
-							onError={(cause) => {
-								setCause(cause);
-								setError(launchErrorText(cause, hostName));
-							}}
 							onInstalled={() => {
 								setCause(undefined);
 								setError(undefined);

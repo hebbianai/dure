@@ -56,15 +56,12 @@ function New({ hostId = null, inWork = true }: { hostId?: string | null; inWork?
 	} as unknown as ReturnType<typeof useWorkNew>;
 	return (
 		<WorkSignInPlace.Provider value={inWork ? setup.open : null}>
-			<WorkNewRecovery state={state} cause={missing} busy={false} onBusyChange={vi.fn()} onError={vi.fn()} onInstalled={installed} />
+			<WorkNewRecovery state={state} cause={missing} onInstalled={installed} />
 			<WorkSignInPanel signIn={setup} behind={false} />
 		</WorkSignInPlace.Provider>
 	);
 }
-const install = () => {
-	fireEvent.click(screen.getByText(t("agents.add.installationGuide")));
-	fireEvent.click(screen.getByRole("button", { name: new RegExp(`${t("common.install")}$`) }));
-};
+const install = () => fireEvent.click(screen.getByRole("button", { name: new RegExp(`${t("common.install")}$`) }));
 
 beforeEach(() => {
 	calls.local.mockResolvedValue({ created: { sessionId: "install-1", workspaceId: "ws-1" }, binding: {} });
