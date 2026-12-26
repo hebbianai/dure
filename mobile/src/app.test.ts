@@ -5697,7 +5697,8 @@ describe("페어링한 컴퓨터", () => {
     const opened = { result: { conversation: "cnv-menu", principal: "prn-menu" } };
     const write = (root: HTMLElement) => pick(root, ".chat__closed button");
 
-    async function listed({ transcript = true, personal = true, agentId = "agent-menu", chat = false, rests = true, two = false, host = false } = {}) {
+    async function listed({ transcript = true, personal = true, agentId = "agent-menu", chat = false, rests = true,
+      two = false, host = false, inferred = false, old = "" } = {}) {
       const [{ ipc }, { personalCommands }, { watchCommands }] = await Promise.all([
         import("./ipc"), import("./personalCommands"), import("./watchCommands"),
       ]);
@@ -5706,9 +5707,17 @@ describe("페어링한 컴퓨터", () => {
       const account = { user: "dev", host_key_fingerprints: ["build-key"] };
       const build = { ...hubRow(), id: other, box_label: "Build", account };
       if (host) hubRows.push(build);
-      const probe = vi.spyOn(ipc, "hubOpen").mockImplementation(async (id) => ({
+      // Only the second computer knows whose account the first one's session is on.
+      const namedBy = inferred ? "SHA256:mac" : HUB_ID;
+      if (inferred) hubRows.push({ ...hubRow(), id: namedBy });
+      if (old) {
+        const live = { ...hubRow(), account };
+        const away = { ...live, id: old };
+        hubRows = [away, live];
+      }
+      const probe = vi.spyOn(ipc, "hubOpen").mockImplementation(async (id) => id === old ? Promise.reject(new Error("offline")) : ({
         ...hubProbe(), id, personal, agent_spawn: undefined,
-        boxes: host && id === HUB_ID ? [{ ...account, box_id: "build" }] : [],
+        boxes: host && id === namedBy ? [{ ...account, box_id: "build" }] : [],
         sessions: host && id === other ? [] : [{
           ...remoteSession(), session_id: id === other ? "second" : "first", session_name: "Menu",
           box_id: host ? "build" : "this-laptop", box_label: id === other ? "Studio" : "Laptop", provider_id: "claude",
@@ -5734,11 +5743,24 @@ describe("페어링한 컴퓨터", () => {
 
     afterEach(() => vi.restoreAllMocks());
 
-    it.each([true, false])("writes through the paired Host when only the computer lists the resting session (transcript %s)", async (transcript) => {
-      const { root, row, command, query, watch } = await listed({ host: true, transcript });
+    it.each(["SHA256:a-old", "SHA256:z-old"])("writes through the answering pairing after replacing %s", async (old) => {
+      const { row, command, root } = await listed({ old, transcript: false });
+      expect(row.disabled).toBe(false);
+      row.click();
+      await settle();
+      expect(command.mock.calls).toEqual([[HUB_ID, { do: "open", agentId: "agent-menu" }]]);
+      expect(root.querySelector(".talk .chat__input:enabled")).not.toBeNull();
+    });
+
+    it.each([
+      { transcript: true, inferred: false }, { transcript: false, inferred: false },
+      { transcript: true, inferred: true }, { transcript: false, inferred: true },
+    ])("writes through the paired Host when only computers list the resting session %o", async ({ transcript, inferred }) => {
+      const { root, row, command, query, watch } = await listed({ host: true, transcript, inferred });
       row.click();
       if (transcript) write(root).click();
       await settle();
+      if (transcript) expect(invocations.find(({ command }) => command === "hub_conversation_transcript")?.args).toMatchObject({ id: HUB_ID });
       expect(command.mock.calls).toEqual([[other, { do: "open", agentId: "agent-menu" }]]);
       expect(query).toHaveBeenCalledWith(other, expect.objectContaining({ read: "timeline", conversation: "cnv-menu" }));
       expect(root.querySelector(".talk .chat__input:enabled")).not.toBeNull();

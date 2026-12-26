@@ -17,7 +17,7 @@ import {
 	workScopes,
 } from "./workList";
 import { waitingElsewhere } from "./workDrawer";
-import { heldAccounts } from "./hostAccounts";
+import { heldAccounts, oneOfEachAccount } from "./hostAccounts";
 import { agentWay } from "./homeListing";
 import { talkAskCard } from "./talkAsk";
 
@@ -104,7 +104,7 @@ function said(id: string, label: string, rows: TeamRecentConversation[]): Recent
 	return { id, label, reachable: true, readAtMs: now, rows };
 }
 
-function model(hubs: HubSessions[], sources: RecentSource[] = [], placed = false): CensusModel {
+function model(hubs: HubSessions[], sources: readonly RecentSource[] = [], placed = false): CensusModel {
 	const sessions = hubs.flatMap((each) => each.sessions);
 	return {
 		census: [],
@@ -326,6 +326,50 @@ describe("the Work list's groups", () => {
 });
 
 describe("the Work list's conversations", () => {
+	it.each([
+		["a-old", false, "b-new"],
+		["z-old", false, "b-new"],
+		["a-old", true, "b-new"],
+		["a-old", true, "a-old"],
+		["z-old", true, "b-new"],
+		["z-old", true, "z-old"],
+	] as const)("matches one Host across pairings (old %s, reachable %s, last read %s)", (old, reachable, last) => {
+		const account = { user: "dev", host_key_fingerprints: ["key"] };
+		const hubs = [old, "b-new"].map((id) => ({
+			...hub(id, id, [agent("worker", "input")], id !== old || reachable), account,
+		}));
+		const held = heldAccounts(hubs.map(({ hubId }) => ({ id: hubId, account })), [], hubs, (hub) => hub.id);
+		const sources = hubs.map(({ hubId, reachable }) => ({
+			...said(hubId, hubId, [talk("worker", 1, "Check?", { unread: 1 })]), reachable, readAtMs: hubId === last ? now : now - 1,
+		}));
+		const listing = { ...model(hubs, oneOfEachAccount(sources, held.hubs)), held };
+		const { list, rows } = projectWork(listing);
+		expect(list.waiting).toBe(1);
+		expect(workItems(list)).toHaveLength(1);
+		expect(list.top[0].talk?.source.id).toBe(last);
+		expect(list.top[0].card?.status.kind).toBe("input");
+		const asks = { listing: () => listing, answers: () => ({}), open: vi.fn(), answer: vi.fn() };
+		expect(talkAskCard(asks, { key: recentKey(last, "cnv-worker") })).toBeDefined();
+		// A later inbox read through the other pairing must not lose an open conversation's card.
+		const other = last === old ? "b-new" : old;
+		if (reachable) expect(talkAskCard(asks, { key: recentKey(other, "cnv-worker") })).toBeDefined();
+		expect(talkAskCard(asks, { key: recentKey("unrelated", "cnv-worker") })).toBeUndefined();
+		expect(agentWay(rows, "agent-worker", vi.fn(), last).project).toBe("Atlas");
+	});
+
+	it.each([false, true])("prefers the writable resting row only when SSH cannot open (SSH ready %s)", (ready) => {
+		const resting = agent("worker", "exited", { patch: {
+			box_id: "build", ready: false, lifecycle: "exited", presentation: { restingSinceMs: now - MINUTE },
+		} });
+		const ssh = { ...resting, presentation: undefined, ready, lifecycle: ready ? "ready" : "exited" };
+		const list = listOf({
+			...model([{ ...hub("mac", "Mac", [resting]), personal: true }]),
+			census: [{ serverId: "build", serverLabel: "Build", reachable: true, session: ssh }],
+		});
+		expect(workItems(list)).toHaveLength(1);
+		expect(workItemOpens(workItems(list)[0])).toMatchObject({ source: { kind: ready ? "ssh" : "hub" } });
+	});
+
 	it("keeps a server Chat agent, its question and its unread message on one row", () => {
 		const place = JSON.stringify(["mac", "build"]);
 		const chat = agent("chat", "input", { patch: { agent_chat: true, box_id: "this-laptop", runs_on: "build" } });

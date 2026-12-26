@@ -23,6 +23,7 @@ import {
   allSessionRows,
   flattenRows,
   hubKnowing,
+  hubSessionOrigin,
   mergeLayouts,
   notificationsMutedFor,
   sourceOpenable,
@@ -398,7 +399,7 @@ type Screen =
 
 type SessionSource =
   | { kind: "ssh"; id: string; label: string }
-  | { kind: "hub"; id: string; label: string; boxId: string };
+  | ReturnType<typeof hubSessionOrigin>;
 
 /**
  * Where the person came from, so cancelling gives their input back.
@@ -2442,12 +2443,7 @@ export function startApp(root: HTMLElement): () => void {
     const origin: SessionSource =
       source.kind === "ssh"
         ? { kind: "ssh", id: source.serverId, label: source.serverLabel }
-        : {
-            kind: "hub",
-            id: source.hubId,
-            label: source.session.box_label.trim() || source.hubLabel,
-            boxId: source.session.box_id,
-          };
+        : hubSessionOrigin(source);
     void openSession(origin, source.session, { kind: "sessions" }, intent);
   }
 

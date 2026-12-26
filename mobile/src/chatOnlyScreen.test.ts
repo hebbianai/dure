@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RecentListRow } from "@/lib/team/recentConversations";
 import { RESTING, workFixture } from "../qa/workFixture";
+import { hubSessionOrigin } from "./allSessions";
 import { createChatOnlyScreens } from "./chatOnlyScreen";
 import type { TalkController } from "./talkView";
 
@@ -53,8 +54,9 @@ describe("the conversation on screen", () => {
 		const listing = workFixture(false, Date.now(), RESTING);
 		const hub = listing.hubs.find((each) => each.sessions.some((row) => row.presentation?.restingSinceMs))!;
 		const session = { ...hub.sessions.find((row) => row.presentation?.restingSinceMs)!, last_conversation: true };
-		const screen = { source: { id: hub.hubId, label: hub.hubLabel, boxId: session.box_id }, session };
 		let reachable = false;
+		const source = hubSessionOrigin({ kind: "hub", hubId: hub.hubId, hubLabel: hub.hubLabel, reachable, session });
+		const screen = { source, session };
 		const screens = createChatOnlyScreens({
 			copyText: async () => true, openLink: vi.fn(), holdBack: vi.fn(), agent: () => ({}),
 			talking: vi.fn(), approvalGate: vi.fn(), write: vi.fn(),

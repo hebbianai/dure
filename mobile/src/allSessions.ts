@@ -29,11 +29,12 @@
  */
 
 import type { CensusRow } from "./census";
+import { opensChatOnly, restingAgentId } from "./chat";
 import { queueKey } from "./chatQueue";
 import { type HeldAccounts, type HostAccount, type Holder, heldRowKey, type ListedBoxes } from "./hostAccounts";
 import { type Arrangements, arrangementsOf } from "./hostArrangement";
 import { hostListing, type HostListing } from "./hostListing";
-import { agentPlace, placeOf } from "./personalPlaces";
+import { agentPlace, writablePlace } from "./personalPlaces";
 import type { HubLayout, HubPlacement, HubProbeSession } from "./ipc";
 import type { HubFolderQuestion } from "./folderQuestionWire";
 import type { HubKeyAsk } from "./keyAskWire";
@@ -128,6 +129,23 @@ export function heldAgentKey(
  */
 export function sourceOpenable(source: UnifiedSource): boolean {
   return source.reachable && source.session.ready;
+}
+
+/** A route into Work can open a chat even when no terminal remains. */
+export function opensFromWork(source: UnifiedSource): boolean {
+  return source.reachable && (source.session.ready || opensChatOnly(source.session) ||
+    (source.kind === "hub" && !!restingAgentId(source.session, source.personal)));
+}
+
+/** Keep both the route to the transcript and the account for messages. */
+export function hubSessionOrigin(source: Extract<UnifiedSource, { kind: "hub" }>) {
+  return {
+    kind: "hub" as const,
+    id: source.hubId,
+    label: source.session.box_label.trim() || source.hubLabel,
+    boxId: source.session.box_id,
+    place: agentPlace(source),
+  };
 }
 
 /** 합친 목록의 한 줄. */
@@ -300,7 +318,6 @@ export interface ListingInput {
  * computer's row gives way to the one the Host answers with (`hostListing.ts`).
  */
 function preferredSources(input: ListingInput, hosts: HostListing): UnifiedSource[] {
-  const personal = new Set(input.hubs.filter((hub) => hub.reachable && hub.personal).map((hub) => hub.hubId));
   const sources: UnifiedSource[] = [
     ...input.census.flatMap((row): UnifiedSource[] => {
       const holder = input.held?.servers.get(row.serverId);
@@ -331,7 +348,7 @@ function preferredSources(input: ListingInput, hosts: HostListing): UnifiedSourc
           ...(holder ? { holder } : {}),
           ...(account ? { account } : {}),
         };
-        if (personal.has(placeOf(agentPlace(source)).hubId)) source.personal = true;
+        if (writablePlace(agentPlace(source), input)) source.personal = true;
         return [source];
       }),
     ),
@@ -340,6 +357,7 @@ function preferredSources(input: ListingInput, hosts: HostListing): UnifiedSourc
   return sources.sort(
     (left, right) =>
       Number(sourceOpenable(right)) - Number(sourceOpenable(left)) ||
+      Number(opensFromWork(right)) - Number(opensFromWork(left)) ||
       sourceRank(left, own) - sourceRank(right, own),
   );
 }

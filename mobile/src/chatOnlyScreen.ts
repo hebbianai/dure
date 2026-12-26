@@ -11,6 +11,7 @@
 import { recentKey } from "@/lib/team/recentConversations";
 import { AGENT_CHAT_PAGE } from "./agentChat";
 import { createAgentChatView, renderAgentChatScreen } from "./agentChatView";
+import type { hubSessionOrigin } from "./allSessions";
 import { recoveryText } from "./agentRowText";
 import { allowRefusals } from "./allowRefusals";
 import { sendChatAction } from "./approvalAnswers";
@@ -22,7 +23,7 @@ import { t } from "./i18n";
 import { type HubProbeSession, ipc } from "./ipc";
 import { type PersonalTalk, personalCommands, talkAgent } from "./personalCommands";
 import { keepDraft, keepTalk, keptDraft, keptTalk, putBack, type Unsent } from "./personalKept";
-import { agentPlace, isServer, placeOf } from "./personalPlaces";
+import { isServer, placeOf, writablePlace } from "./personalPlaces";
 import { sessionRestingSince } from "./sessionRows";
 import { type RemoteSession, sessionTitle } from "./sessions";
 import { type TalkAskApp, talkAskCard } from "./talkAsk";
@@ -33,7 +34,7 @@ import { createTalkView } from "./talkView";
 
 /** The computer's row a chat-only screen opened from. */
 interface SessionChat {
-  readonly source: { readonly id: string; readonly label: string; readonly boxId: string };
+  readonly source: ReturnType<typeof hubSessionOrigin>;
   readonly session: RemoteSession & Partial<HubProbeSession>;
 }
 
@@ -115,17 +116,13 @@ export function limitedPlace(place: string, presentation: HubProbeSession["prese
 function restingWrite({ source, session }: SessionChat, deps: ChatOnlyDeps) {
   const listing = deps.asks?.listing();
   if (!listing) return undefined;
-  const place = agentPlace({
-    kind: "hub", hubId: source.id, session: { box_id: source.boxId, runs_on: session.runs_on },
-  }, listing.held);
-  const { hubId } = placeOf(place);
-  const hub = listing.hubs.find((hub) => hub.hubId === hubId);
-  const agentId = restingAgentId(session, hub?.reachable && hub.personal);
+  const place = writablePlace(source.place, listing);
+  const agentId = restingAgentId(session, !!place);
   const write = deps.write;
-  if (!hub || !agentId || !write) return undefined;
+  if (!place || !agentId || !write) return undefined;
   const name = sessionTitle(session);
-  const label = hubId === source.id ? source.label : hub.hubLabel;
-  return { name, open: () => write(place, agentId, { name, label }) };
+  const label = place.hubId === source.id ? source.label : place.label;
+  return { name, open: () => write(place.id, agentId, { name, label }) };
 }
 
 /** The chat a chat-only screen shows, made for its row. */

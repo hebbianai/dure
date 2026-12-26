@@ -11,7 +11,7 @@ import type { ApprovalGate } from "./approvalGate";
 import { mergeSessions } from "./census";
 import { createHomeChatRequests } from "./homeChatRequests";
 import { type HomeRow, homeRowDisplayState, homeRows, markedAgentId, needsYou } from "./homeProjection";
-import { heldAccounts, oneOfEachAccount } from "./hostAccounts";
+import { accountId, heldAccounts, oneOfEachAccount } from "./hostAccounts";
 import { arrangementsOf, createHostArrangements } from "./hostArrangement";
 import { hubTitle } from "./hubs";
 import { t } from "./i18n";
@@ -35,7 +35,7 @@ export function agentWay(
 	place?: string,
 ): { readonly project?: string; readonly open?: () => void; readonly works?: true } {
 	const view = rows.find((view) =>
-		markedAgentId(view) === agentId && (place === undefined || agentPlace(view.row.source) === place),
+		markedAgentId(view) === agentId && (place === undefined || agentPlace(view.row.source) === accountId(place, view.pairings)),
 	);
 	if (!view) return {};
 	const { source } = view.row;

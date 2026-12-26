@@ -36,12 +36,12 @@ import {
 import { type RowAgentNow, rowAgentNow } from "@/lib/work/rowAgentNow";
 import { messageWaitsOn, needsPersonOnWork } from "@/lib/work/workNeedsPerson";
 import { noChoices, organizeWorkRows, type WorkRowProject } from "@/lib/work/workSections";
-import type { UnifiedSource } from "./allSessions";
-import { opensChatOnly, restingAgentId } from "./chat";
+import { opensFromWork, type UnifiedSource } from "./allSessions";
 import type { CensusModel } from "./censusView";
 import { type FolderCard, folderCards } from "./homeFolderQuestion";
 import { type KeyAskCard, keyAskCards } from "./homeKeyAsk";
 import { homeNodeOf, managerNodeOf } from "./homeRelations";
+import { accountId, type HeldAccounts } from "./hostAccounts";
 import { agentPlace } from "./personalPlaces";
 import {
 	type HomeRow,
@@ -132,6 +132,7 @@ function workList(
 	said: readonly RecentSource[],
 	cards: readonly NeedsYouCard[],
 	{ first }: WorkListOptions = {},
+	held?: HeldAccounts["hubs"],
 ): WorkList {
 	const cardOf = new Map(cards.map((card) => [card.view.row.key, card]));
 	// Agent IDs belong to a place. A conversation elsewhere must not take
@@ -180,7 +181,7 @@ function workList(
 	const talks = new Map<string, RecentListRow>();
 	const directs = talked.map((talk): ListDirect => {
 		talks.set(talk.key, talk);
-		return { ...talk.row, key: talk.key, source: { profile: talk.source.id } };
+		return { ...talk.row, key: talk.key, source: { profile: accountId(talk.source.id, held) } };
 	});
 	const list = workConversationList(agents, directs);
 	const shown = new Set<string>();
@@ -331,9 +332,7 @@ export function workItemOpens(
 ): { readonly talk: RecentListRow } | { readonly source: UnifiedSource } | undefined {
 	if (item.talk) return { talk: item.talk };
 	const source = item.view?.row.source;
-	if (!source?.reachable) return undefined;
-	if (source.session.ready || opensChatOnly(source.session)) return { source };
-	return source.kind === "hub" && restingAgentId(source.session, source.personal) ? { source } : undefined;
+	return source && opensFromWork(source) ? { source } : undefined;
 }
 
 /** A quick scope of Search. */
@@ -442,7 +441,7 @@ export function projectWork(
 	const { rows } = homeRows(model);
 	return {
 		rows,
-		list: workList(rows, model.said ?? [], needsYou(rows, model.chatPending), options),
+		list: workList(rows, model.said ?? [], needsYou(rows, model.chatPending), options, model.held?.hubs),
 		keys: keyAskCards(model.hubs),
 		folders: folderCards(model.hubs),
 	};
