@@ -112,7 +112,8 @@ export interface HubComputer {
 	readonly label: string;
 }
 
-/** One agent only a person can move forward, in home's Needs you section. */
+/** What one agent asks or stopped on (`openRequests`). It needs the person
+ * where its view has a `need`. */
 export interface NeedsYouCard {
 	readonly view: HomeRow;
 	/** Why, as the shared needs-person authority and row model name it. */
@@ -234,7 +235,9 @@ function questionToAnswer(view: HomeRow): PendingQuestion | undefined {
 
 /**
  * Every agent only a person can move forward — an approval, an answer, an
- * error or an unexpected exit — newest wait first.
+ * error or an unexpected exit — and each whose lead may still answer what it
+ * asks (`asksLead`), which a person who opens it sees and may answer too.
+ * Newest first.
  *
  * Membership is the shared needs-person authority's (`homeRows` puts its
  * verdict on each row), read across every group and filter: a wait in another
@@ -243,12 +246,6 @@ function questionToAnswer(view: HomeRow): PendingQuestion | undefined {
  * too, except an unexpected exit: the exit is why it cannot be opened, and its
  * card leads to the session's details instead.
  */
-export function needsYou(...listed: Parameters<typeof openRequests>): NeedsYouCard[] {
-	return openRequests(...listed).filter((card) => card.view.need);
-}
-
-/** Those of `needsYou`, and the requests an agent's lead may still answer
- * (`asksLead`): what a person who opens the agent sees and answers. */
 export function openRequests(
 	rows: readonly HomeRow[],
 	chatPending?: Readonly<Record<string, readonly AgentChatPending[]>>,

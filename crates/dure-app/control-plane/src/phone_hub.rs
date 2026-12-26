@@ -840,11 +840,6 @@ impl PhoneHubService {
         self.nudges.clone()
     }
 
-    /// What the hub's readers read of each agent, while it hosts.
-    fn rows(&self) -> Option<Arc<WatchedRows>> {
-        self.alerting().map(|alerting| alerting.rows)
-    }
-
     /// What the watch raises through now: none without a home, or with a
     /// copied one, which sends nothing.
     fn alerting(&self) -> Option<Alerting> {

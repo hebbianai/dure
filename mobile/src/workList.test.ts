@@ -20,7 +20,7 @@ import {
 import { waitingElsewhere } from "./workDrawer";
 import { heldAccounts, oneOfEachAccount } from "./hostAccounts";
 import { agentWay } from "./homeListing";
-import { type HomeRow, needsYou } from "./homeProjection";
+import { type HomeRow, openRequests } from "./homeProjection";
 import { rowStateWords } from "./homeSessionRow";
 import { t } from "./i18n";
 import { talkAskCard } from "./talkAsk";
@@ -761,7 +761,7 @@ describe("an ended agent on the Work list", () => {
 		const { list, rows } = projectWork(listing(true));
 		expect(list.top).toEqual([]);
 		expect(list.waiting).toBe(0);
-		expect(needsYou(rows)).toEqual([]);
+		expect(openRequests(rows).map((card) => [card.status.kind, card.view.need])).toEqual([["approval", undefined]]);
 		const row = workItems(list).find((item) => workItemName(item) === "Agent worker") as WorkItem;
 		expect(list.groups.some((group) => group.under.has(row.key))).toBe(true);
 		expect([row.card, row.waits, workRowState(row.view as HomeRow)]).toEqual([undefined, false, "waiting"]);
@@ -778,7 +778,7 @@ describe("an ended agent on the Work list", () => {
 		expect(asks(listing())).toBeDefined();
 
 		// An exit is the person's, whatever the last state said.
-		expect(needsYou(projectWork(listing(true, "exit")).rows).map((card) => card.status.kind)).toEqual(["unexpected_exit"]);
+		expect(openRequests(projectWork(listing(true, "exit")).rows).map((card) => card.status.kind)).toEqual(["unexpected_exit"]);
 	});
 
 	it("puts a running agent whose turn failed on top, waiting, as the desktop does", () => {

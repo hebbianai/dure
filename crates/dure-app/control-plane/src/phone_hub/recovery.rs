@@ -26,16 +26,15 @@ impl AgentRecovery for BackendChats {
         let Ok(backend) = self.backend() else {
             return Recovery::default();
         };
-        // A list that takes long costs only itself. Without the last one, a
-        // worker's request shows as the person's.
+        // A list that takes long costs only itself.
         let read = async {
             let resting = tokio::time::timeout(within / 2, resting_sessions(&backend.store));
-            let leads = tokio::time::timeout(within / 2, wait_for_leads(&backend));
+            let leads = wait_for_leads(&backend, within / 2);
             let recovery = recovery(&backend.store, super::alerts::now_ms());
             let (recovery, resting, leads) = tokio::join!(recovery, resting, leads);
             Recovery {
                 resting_sessions: resting.unwrap_or_default(),
-                wait_for_leads: leads.unwrap_or_default(),
+                wait_for_leads: leads,
                 ..recovery
             }
         };

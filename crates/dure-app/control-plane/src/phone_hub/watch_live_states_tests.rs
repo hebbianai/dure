@@ -404,7 +404,8 @@ impl Watched {
         )
         .await;
         recovery.wait_for_leads =
-            crate::phone_hub::lead_wait::wait_for_leads(&self.hosts.state).await;
+            crate::phone_hub::lead_wait::wait_for_leads(&self.hosts.state, Duration::from_secs(10))
+                .await;
         let sessions = {
             let hosting = self.hosts.state.phone_hub.hosting.lock().await;
             let hosting = hosting.as_ref().expect("the hub hosts");
@@ -564,18 +565,32 @@ async fn a_row_says_that_a_worker_waits_for_its_lead() {
         (blocked(), Some(true))
     );
 
+    watched.later(SECOND);
+    assert_eq!(said(watched.listing("worker").await), (blocked(), None));
+
+    // The next request is its lead's again, until the lead fails.
+    let mut next = state(
+        "worker-terminal",
+        0,
+        Some(("approval_required", "attention-2")),
+    );
+    next["attention_since_unix_ms"] = watched.clock.load(Ordering::SeqCst).into();
+    next["revision"] = "3".into();
+    watched.hosts.show("worker", next);
+    watched.pass_of(&mut [&mut live]).await;
+    assert_eq!(
+        said(watched.listing("worker").await),
+        (blocked(), Some(true))
+    );
     let mut failed = state("lead-terminal", 0, Some(("error", "failed-1")));
     failed["revision"] = "3".into();
     watched.hosts.show("lead", failed);
     watched.pass_of(&mut [&mut live]).await;
     assert_eq!(said(watched.listing("worker").await), (blocked(), None));
 
+    // The person was called for it: it stays theirs once the lead works again.
+    watched.pass().await;
     watched.hosts.show("lead", shows("lead", 4, "working", 0));
     watched.pass_of(&mut [&mut live]).await;
-    assert_eq!(
-        said(watched.listing("worker").await),
-        (blocked(), Some(true))
-    );
-    watched.later(SECOND);
     assert_eq!(said(watched.listing("worker").await), (blocked(), None));
 }

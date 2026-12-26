@@ -6,8 +6,8 @@
  *
  * Its rows are the agents home lists (`homeRows`) and the conversations their
  * computers keep (`personalInbox.ts`, #2824). An agent only a person can move
- * forward carries its Needs you card (`needsYou`), whose approval the row
- * answers in place. `needsYou` makes a card from the needs-person authority
+ * forward carries its card (`openRequests`), whose approval the row
+ * answers in place. `openRequests` makes a card from the needs-person authority
  * (`needsPersonOf`) for an agent on a computer that answers, and the row
  * waits on it as the desktop's does (`needsPersonOnWork`, #3407): an exit
  * its Host recorded for the process only while the person's message is the

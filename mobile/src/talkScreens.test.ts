@@ -379,6 +379,15 @@ describe("an alert about what an agent asks", () => {
 		root.remove();
 	});
 
+	it("takes the card away once somebody else answered, with the conversation still open (#4149)", async () => {
+		const kept = await started(agent("blocked", { approval }));
+		tap(kept);
+		await vi.waitFor(() => expect(button(t("home.needsYou.approve"))).toBeDefined());
+		kept.session = agent("working");
+		await vi.waitFor(() => expect(asked()?.hidden).toBe(true), { timeout: 15_000 });
+		expect(root.querySelector(".talk")).not.toBeNull();
+	}, 20_000);
+
 	it("opens on the approval above the box, answers it there, and the card goes once the computer took it", async () => {
 		const kept = await started(agent("blocked", { approval }));
 		tap(kept);

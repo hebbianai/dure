@@ -1091,7 +1091,9 @@ export function startApp(root: HTMLElement): () => void {
     root,
     current: () => state,
     epoch: () => connectionEpoch,
-    home: () => homeVisible() || (state.screen.kind === "agent-chat" && chatOnly.needsListing()),
+    home: () => homeVisible() || (state.screen.kind === "agent-chat" && chatOnly.needsListing()) ||
+      // Another agent or the computer may answer what the open conversation asks.
+      view.querySelector(".talk__asks:not([hidden])") !== null,
     detached: () => dispose(),
     publish: publishHome,
     reconcile: async (publish) => { await Promise.all([refreshHubs(publish), refresh(publish)]); },

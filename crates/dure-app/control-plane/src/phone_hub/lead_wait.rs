@@ -3,12 +3,14 @@
 //! that the agent waits for its lead while it is so.
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use dure_app::AgentIdV1;
 use dure_app_sqlite::SqliteDomainStore;
 use dure_phone_hub::attention::{self, Reading};
 use dure_phone_hub::watched_rows::WatchedRows;
 
+use super::alerts::{AlertOwner, Runtime};
 use crate::ServiceState;
 use crate::agent_runtime_projection;
 use crate::agent_spawn_parents::{RunParent, run_parents};
@@ -63,26 +65,52 @@ pub(super) async fn lead_answers_until(
 }
 
 /// The agents, by id, whose open request is still their lead's to answer.
-pub(super) async fn wait_for_leads(state: &ServiceState) -> HashSet<String> {
+/// One not read `within` this time is left out, so it shows as the person's.
+pub(super) async fn wait_for_leads(state: &ServiceState, within: Duration) -> HashSet<String> {
+    let deadline = tokio::time::Instant::now() + within;
     let mut waiting = HashSet::new();
-    let Some(rows) = state.phone_hub.rows() else {
+    let Some(alerting) = state.phone_hub.alerting() else {
         return waiting;
     };
+    let rows = &alerting.rows;
     let now_ms = rows.now_ms();
     for (key, agent_id, reading) in rows.asking() {
         let Ok(id) = AgentIdV1::new(&agent_id) else {
             continue;
         };
+        if was_called(&alerting.owner, &key, &agent_id, &reading) {
+            continue;
+        }
         let asking = Asking {
             key: &key,
             agent_id: &id,
             reading: &reading,
         };
-        let until =
-            lead_answers_until(&state.store, &state.host_absences, &rows, asking, now_ms).await;
+        let until = lead_answers_until(&state.store, &state.host_absences, rows, asking, now_ms);
+        let Ok(until) = tokio::time::timeout_at(deadline, until).await else {
+            break;
+        };
         if until.is_some_and(|until| until > now_ms) {
             waiting.insert(agent_id);
         }
     }
     waiting
+}
+
+/// Whether the watch dealt with the request `reading` shows: it hears one
+/// only once the person was called for it, and it stays theirs then.
+fn was_called(owner: &AlertOwner, key: &str, agent_id: &str, reading: &Reading) -> bool {
+    // A Chat agent's key is its id.
+    let runtime = if key == agent_id {
+        Runtime::Chat
+    } else {
+        Runtime::Terminal
+    };
+    owner.heard(runtime, key).is_some_and(|heard| {
+        heard.epoch == reading.terminal_epoch
+            && reading
+                .attention_id
+                .as_ref()
+                .is_some_and(|id| heard.waits.contains(id))
+    })
 }

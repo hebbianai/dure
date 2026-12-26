@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CensusModel } from "./censusView";
-import { homeRows, needsYou } from "./homeProjection";
+import { homeRows, openRequests } from "./homeProjection";
 import type { HubProbeSession } from "./ipc";
 
 const now = 1_700_000_000_000;
@@ -85,7 +85,7 @@ describe("home relations", () => {
 	});
 
 	it("puts the path on the Needs you card, whatever order the waits came in", () => {
-		const cards = needsYou(rowsOf(team()));
+		const cards = openRequests(rowsOf(team()));
 		expect(cards.map((card) => [card.view.row.title, card.view.agent?.path])).toEqual([
 			["Agent helper", ["Agent coordinator", "Agent lead", "Agent worker"]],
 			["Agent reviewer", ["Agent coordinator"]],
@@ -117,7 +117,7 @@ describe("home relations", () => {
 			expect(agentOf(sessions, id)?.path).toBeUndefined();
 			expect(agentOf(sessions, id)?.managed).toBeUndefined();
 		}
-		expect(needsYou(rowsOf(sessions)).map((card) => card.view.row.title)).toEqual([
+		expect(openRequests(rowsOf(sessions)).map((card) => card.view.row.title)).toEqual([
 			"Agent older",
 			"Agent orphan",
 		]);
@@ -150,6 +150,6 @@ describe("home relations", () => {
 			failure: { code: "provider_exited", terminal_epoch: "epoch-crashed", occurred_unix_ms: String(now) },
 		});
 		const rows = rowsOf([exited, session("done", "waiting")]);
-		expect(needsYou(rows).map((card) => card.status.kind)).toEqual(["unexpected_exit"]);
+		expect(openRequests(rows).map((card) => card.status.kind)).toEqual(["unexpected_exit"]);
 	});
 });
