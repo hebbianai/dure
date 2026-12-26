@@ -5,10 +5,8 @@ import {
 import { agentChangeWaits } from "@/lib/agents/agentRuntimeAtRest";
 import { agentRuntimeWorkspaceRepairMatches } from "@/lib/agents/agentRuntimeReplacementTarget";
 import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
-import {
-	observeAgentRuntimeAction,
-	transitionAgentRuntime,
-} from "@/lib/agents/agentRuntimeTransitionAction";
+import { observeAgentRuntimeAction } from "@/lib/agents/agentRuntimeActionObservation";
+import { transitionAgentRuntime } from "@/lib/agents/agentRuntimeTransitionAction";
 import {
 	type AgentProjectMovePlan,
 	createAgentProjectMoveClient,
