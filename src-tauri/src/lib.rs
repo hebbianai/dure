@@ -1,58 +1,51 @@
 #![cfg(not(windows))]
 
-mod account_usage_collector;
 mod accounts;
+mod resources;
 mod agent_naming;
 mod agent_notice;
 mod agent_registry;
-mod antigravity_usage_reader;
 mod app_channel;
-mod app_home;
 mod app_instance;
-mod app_run_record;
-mod app_state_snapshot;
 mod app_update;
+mod app_run_record;
+mod worktree_release;
+mod app_home;
+#[cfg(test)]
+mod test_environment;
+mod app_state_snapshot;
 mod backdrop_blur;
+mod account_usage_collector;
+mod antigravity_usage_reader;
 mod claude_collector;
 mod claude_usage_reader;
-mod codex_trust;
 mod codex_usage_reader;
+mod codex_trust;
 mod conv;
 mod conversation_commands;
 mod design_mode;
+mod mobile_simulator;
+mod screen_capture;
+mod webview_storage;
 mod desktop_notification;
 mod diff;
+mod review_budget;
+mod forge;
 mod diff_review_store;
 mod discover;
 mod dropped_files;
 mod durable_window_exit;
 mod durable_writes;
+mod dure_cli_install;
 mod dure_backend_coordinator;
 mod dure_backend_transport;
-mod dure_cli_install;
 mod dure_client_view_identity;
 mod error_report;
 mod existing_worktree;
 mod external_workspace;
 mod feedback_capture;
 mod files;
-mod forge;
-mod mobile_simulator;
-mod resources;
-mod review_budget;
-mod screen_capture;
-#[cfg(test)]
-mod test_environment;
-mod webview_storage;
-mod worktree_release;
 // The control plane's tests write their fixtures the same way.
-#[cfg(target_os = "macos")]
-mod app_bundle_location;
-#[cfg(any(target_os = "linux", test))]
-mod appimage_launcher;
-mod conversation_account;
-#[cfg(test)]
-mod disposable_launch_home;
 #[cfg(all(test, unix))]
 #[path = "../../crates/dure-app/control-plane/src/fixture_executable.rs"]
 mod fixture_executable;
@@ -60,32 +53,43 @@ mod folder_trust;
 #[cfg(not(target_os = "macos"))]
 mod freedesktop_notifications;
 mod full_window;
+mod presented_media;
+mod local_directories;
 mod ghx;
-mod git_availability;
 mod git_checkout_instance;
-mod git_repository;
 mod gitx;
+mod git_availability;
+mod git_repository;
 mod hardware_profile;
 mod hmux;
-mod hmux_diagnostics;
 mod hmux_exact_termination;
 mod hmux_input_contract;
 mod hub;
+mod hmux_diagnostics;
+mod pane_recovery_diagnostics;
+mod webview_diagnostics;
+mod webview_recovery;
+mod conversation_account;
 mod launch_answers;
-mod launch_environment;
 mod launch_features;
-mod local_directories;
-mod login_identity;
+#[cfg(test)]
+mod disposable_launch_home;
+mod launch_environment;
+#[cfg(any(target_os = "linux", test))]
+mod appimage_launcher;
 mod login_shell;
+mod login_identity;
+#[cfg(target_os = "macos")]
+mod app_bundle_location;
 #[cfg(target_os = "macos")]
 mod macos_dev_bundle;
 #[cfg(target_os = "macos")]
 mod macos_notification_bridge;
 #[cfg(target_os = "macos")]
 mod macos_notification_center;
-mod managed_create_resolution;
 mod managed_hook_rendering;
 mod managed_hooks;
+mod managed_create_resolution;
 #[path = "hmux/managed_provider_launch.rs"]
 mod managed_provider_launch;
 mod menu_bar;
@@ -93,74 +97,70 @@ mod mobile_pairing;
 mod native_title_bar;
 mod notification_click_qa;
 mod notification_withdrawal;
-mod pane_recovery_diagnostics;
-mod plugin_bundled_package;
-pub mod plugin_catalog;
-mod plugin_installed_package_source;
-mod plugin_issue_tracker;
-pub mod plugin_native_apply_executor;
-pub mod plugin_native_cli;
-pub mod plugin_native_cli_inspect;
-pub mod plugin_native_cli_state;
-#[cfg(all(test, unix, feature = "provider-conformance-test-support"))]
-mod plugin_native_provider_route_conformance_tests;
-pub mod plugin_native_target_binding;
-#[cfg(all(unix, any(test, feature = "provider-conformance-test-support")))]
-mod plugin_package_materialization;
-mod plugin_permission_commands;
-mod plugin_permissions;
-mod presented_media;
-mod process_liveness;
 mod provider_extension;
 mod provider_preflight;
 mod provider_wiring;
+mod plugin_bundled_package;
+mod plugin_installed_package_source;
+#[cfg(all(unix, any(test, feature = "provider-conformance-test-support")))]
+mod plugin_package_materialization;
+pub mod plugin_native_cli;
+pub mod plugin_native_apply_executor;
+pub mod plugin_native_cli_inspect;
+pub mod plugin_native_cli_state;
+pub mod plugin_native_target_binding;
+#[cfg(all(test, unix, feature = "provider-conformance-test-support"))]
+mod plugin_native_provider_route_conformance_tests;
+pub mod plugin_catalog;
+mod plugin_permission_commands;
+mod plugin_issue_tracker;
+mod plugin_permissions;
+mod process_liveness;
 #[cfg(debug_assertions)]
 mod qa;
 mod quick_message;
 mod remote_accounts;
 mod remote_git_checkout_helper;
-mod remote_github;
-mod remote_hmux;
-mod remote_hmux_install;
 mod remote_login;
+mod remote_hmux;
+mod scm_write;
+mod remote_hmux_install;
 mod remote_path;
+mod remote_provider_runtime;
+mod remote_github;
 mod remote_platform;
 mod remote_ports;
-mod remote_provider_runtime;
-mod scm_write;
 mod secrets;
-mod server;
-mod session_checkout;
+mod ssh_credential_registry;
 mod session_credentials;
+mod session_checkout;
+mod standalone_create_request;
+mod server;
 mod share;
 mod shell_corner;
-mod ssh_credential_registry;
-mod standalone_create_request;
-mod webview_diagnostics;
-mod webview_recovery;
 use dure_app::shell_words;
 // A team member device: its keys, where they are kept and what it records of
 // each organization (#1422). The device client and the team commands are its
 // callers; until they land, this surface is the library's.
-mod random_token;
+pub mod team;
+mod telemetry;
+mod traffic_lights;
+mod window_resize;
 mod spawn;
+mod random_token;
 mod ssh;
 mod ssh_directory_commands;
 mod sshconfig;
 mod structured_terminal_access;
-pub mod team;
-mod telemetry;
-mod traffic_lights;
 mod usage;
 mod usage_cache;
 mod usage_cache_runtime;
 mod usage_launch;
 mod usage_recent_runtime;
 mod volume_identity;
-mod window_resize;
+mod working_directory;
 #[cfg(test)]
 mod windows_managed_provider_launch;
-mod working_directory;
 
 #[cfg(test)]
 mod capabilities_tests;
@@ -377,8 +377,8 @@ async fn list_existing_worktrees(
     tauri::async_runtime::spawn_blocking(move || {
         existing_worktree::list(&repo, preferred_path.as_deref())
     })
-    .await
-    .map_err(|error| format!("list existing worktrees task failed: {error}"))?
+        .await
+        .map_err(|error| format!("list existing worktrees task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -459,7 +459,13 @@ async fn hmux_managed_conversation_identity(
 ) -> Result<hmux::ManagedConversationIdentity, String> {
     let hmux = Arc::clone(&state.hmux);
     tauri::async_runtime::spawn_blocking(move || {
-        hmux.inspect_managed_conversation_identity(&app, session_id, workspace_id, provider_id, cwd)
+        hmux.inspect_managed_conversation_identity(
+            &app,
+            session_id,
+            workspace_id,
+            provider_id,
+            cwd,
+        )
     })
     .await
     .map_err(|error| format!("inspect managed conversation identity task failed: {error}"))?
@@ -596,7 +602,7 @@ async fn hmux_upgrade_standalone(
     let hmux = Arc::clone(&state.hmux);
     tauri::async_runtime::spawn_blocking(move || hmux.upgrade_standalone(&app, request))
         .await
-        .map_err(|error| format!("Hmux standalone upgrade task failed: {error}"))?
+    .map_err(|error| format!("Hmux standalone upgrade task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -607,8 +613,8 @@ async fn hmux_standalone_create(
 ) -> Result<hmux::SessionSummary, String> {
     let hmux = Arc::clone(&state.hmux);
     tauri::async_runtime::spawn_blocking(move || hmux.create_app_standalone(&app, request))
-        .await
-        .map_err(|error| format!("create standalone Hmux session task failed: {error}"))?
+    .await
+    .map_err(|error| format!("create standalone Hmux session task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -705,7 +711,12 @@ fn prepare_local_managed_create_launch(
                 (
                     None,
                     None,
-                    accounts::prepare_managed_provider_profile(&provider_id, &home, None, None)?,
+                    accounts::prepare_managed_provider_profile(
+                        &provider_id,
+                        &home,
+                        None,
+                        None,
+                    )?,
                 )
             }
             Err(error) => return Err(error),
@@ -816,9 +827,11 @@ async fn hmux_promote_app_standalone_shell(
     request: hmux::ManagedShellPromotionRequest,
 ) -> Result<hmux::ManagedShellPromotionSummary, String> {
     let hmux = Arc::clone(&state.hmux);
-    tauri::async_runtime::spawn_blocking(move || hmux.promote_app_standalone_shell(&app, request))
-        .await
-        .map_err(|error| format!("promote standalone Hmux shell task failed: {error}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        hmux.promote_app_standalone_shell(&app, request)
+    })
+    .await
+    .map_err(|error| format!("promote standalone Hmux shell task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -900,7 +913,13 @@ async fn hmux_managed_stop(
 ) -> Result<hmux_client::ManagedStopReceipt, String> {
     let hmux = Arc::clone(&state.hmux);
     tauri::async_runtime::spawn_blocking(move || {
-        hmux.stop_managed_session(&app, &stop_id, &session_id, &workspace_id, expected_fence)
+        hmux.stop_managed_session(
+            &app,
+            &stop_id,
+            &session_id,
+            &workspace_id,
+            expected_fence,
+        )
     })
     .await
     .map_err(|error| format!("stop managed Hmux session task failed: {error}"))?
@@ -916,7 +935,12 @@ async fn hmux_managed_create_chain_stop_v2(
 ) -> Result<hmux_client::ManagedCreateChainStopReceiptV2, String> {
     let hmux = Arc::clone(&state.hmux);
     tauri::async_runtime::spawn_blocking(move || {
-        hmux.stop_managed_create_chain_v2(&app, &idempotency_key, &session_id, &workspace_id)
+        hmux.stop_managed_create_chain_v2(
+            &app,
+            &idempotency_key,
+            &session_id,
+            &workspace_id,
+        )
     })
     .await
     .map_err(|error| format!("stop managed Hmux create chain task failed: {error}"))?
@@ -1072,7 +1096,10 @@ fn agent_set_reviewers(
 
 /// 커밋 하나의 본문과 바뀐 파일들. 폰이 커밋 목록의 한 줄을 눌렀을 때 온다.
 #[tauri::command(async)]
-fn agent_commit_detail(path: String, commit: String) -> Result<diff::AgentCommitDetail, String> {
+fn agent_commit_detail(
+    path: String,
+    commit: String,
+) -> Result<diff::AgentCommitDetail, String> {
     diff::agent_commit_detail(&path, &commit)
 }
 
@@ -1081,7 +1108,10 @@ fn agent_commit_detail(path: String, commit: String) -> Result<diff::AgentCommit
 /// 명령 하나에 닫힌 갈래 하나. 넷으로 나누면 각각의 인증·검증 자리가 넷이 되고,
 /// 그중 하나에서 검사를 빠뜨려도 나머지 셋은 멀쩡해 보인다.
 #[tauri::command(async)]
-fn agent_scm_write(path: String, action: scm_write::Action) -> Result<scm_write::Receipt, String> {
+fn agent_scm_write(
+    path: String,
+    action: scm_write::Action,
+) -> Result<scm_write::Receipt, String> {
     scm_write::apply(&path, &action)
 }
 
@@ -1121,11 +1151,7 @@ fn run_shell(cmd: String) -> gitx::ExecOut {
             stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
             code: out.status.code().unwrap_or(-1),
         },
-        Err(e) => gitx::ExecOut {
-            stdout: String::new(),
-            stderr: format!("shell: {e}"),
-            code: -1,
-        },
+        Err(e) => gitx::ExecOut { stdout: String::new(), stderr: format!("shell: {e}"), code: -1 },
     }
 }
 
@@ -1236,11 +1262,7 @@ fn save_temp_image(data_b64: String, ext: String) -> Result<String, String> {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis())
             .unwrap_or(0),
-        if safe_ext.is_empty() {
-            "png".to_string()
-        } else {
-            safe_ext
-        }
+        if safe_ext.is_empty() { "png".to_string() } else { safe_ext }
     );
     let path = std::env::temp_dir().join(name);
     std::fs::write(&path, data).map_err(|e| e.to_string())?;
@@ -1282,11 +1304,7 @@ fn ssh_write_file(
     content: String,
 ) -> Result<u64, String> {
     if let Some(opts) = opts {
-        files::write_remote(
-            |cmd| ssh::exec_once(&opts, cmd).map(|r| r.stdout),
-            &path,
-            &content,
-        )
+        files::write_remote(|cmd| ssh::exec_once(&opts, cmd).map(|r| r.stdout), &path, &content)
     } else {
         Err("An SSH session or connection options are required".into())
     }
@@ -1388,11 +1406,7 @@ async fn usage_recent(
         let snapshot = tauri::async_runtime::spawn_blocking(move || runtime.snapshot())
             .await
             .map_err(|error| format!("usage snapshot task failed: {error}"))?;
-        if hours == 5 {
-            snapshot.five_hours
-        } else {
-            snapshot.twenty_four_hours
-        }
+        if hours == 5 { snapshot.five_hours } else { snapshot.twenty_four_hours }
     } else {
         tauri::async_runtime::spawn_blocking(move || usage::usage_recent(hours))
             .await
@@ -1471,14 +1485,15 @@ fn capture_authorization(media_type: &str) -> Option<bool> {
 
     let class = AnyClass::get(c"AVCaptureDevice")?;
     let media: Retained<NSString> = NSString::from_str(media_type);
-    let status: isize = unsafe { msg_send![class, authorizationStatusForMediaType: &*media] };
+    let status: isize =
+        unsafe { msg_send![class, authorizationStatusForMediaType: &*media] };
     authorization_to_option(status)
 }
 
 #[cfg(target_os = "macos")]
 fn bluetooth_authorization() -> Option<bool> {
-    use objc2::msg_send;
     use objc2::runtime::AnyClass;
+    use objc2::msg_send;
 
     // CBManager.authorization 은 클래스 프로퍼티(macOS 10.15+). 인스턴스를 만들면
     // 그 자체로 권한 프롬프트가 뜨므로 절대 만들지 않는다.
@@ -1593,10 +1608,11 @@ fn load_font_families() -> Vec<FontFamily> {
         return Vec::new();
     }
     // Copy 함수가 준 +1 소유권을 그대로 넘겨받는다(추가 retain 없음).
-    let families: Retained<NSArray<NSString>> = match unsafe { Retained::from_raw(raw.cast()) } {
-        Some(array) => array,
-        None => return Vec::new(),
-    };
+    let families: Retained<NSArray<NSString>> =
+        match unsafe { Retained::from_raw(raw.cast()) } {
+            Some(array) => array,
+            None => return Vec::new(),
+        };
 
     let mut out: Vec<FontFamily> = Vec::with_capacity(families.len());
     for family in families.iter() {
@@ -1769,12 +1785,12 @@ fn hex_lower(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::{
+        app_caps, create_account_dir, prepare_local_managed_create_launch, APP_FEATURES,
+        APP_PROTOCOL_VERSION,
+    };
     #[cfg(target_os = "macos")]
     use super::macos_permissions;
-    use super::{
-        APP_FEATURES, APP_PROTOCOL_VERSION, app_caps, create_account_dir,
-        prepare_local_managed_create_launch,
-    };
 
     #[test]
     fn account_profile_creation_honors_dure_home_override() {
@@ -1830,29 +1846,22 @@ mod tests {
                 fingerprint
             );
         }
-        assert!(
-            caps.features
-                .contains(&"hmux.standalone-terminal-surface-v1")
-        );
-        assert!(
-            !caps
-                .features
-                .contains(&"hmux.standalone-controller-canary-v1")
-        );
+        assert!(caps
+            .features
+            .contains(&"hmux.standalone-terminal-surface-v1"));
+        assert!(!caps
+            .features
+            .contains(&"hmux.standalone-controller-canary-v1"));
         assert!(!caps.features.contains(&"hmux.remote-controller-v1"));
         assert!(caps.features.contains(&"hmux.remote-catalog-v1"));
         assert!(caps.features.contains(&"hmux.remote-pane-departure-v1"));
         assert!(caps.features.contains(&"hmux.remote-exact-input-v1"));
-        assert!(
-            caps.features
-                .contains(&"hmux.remote-initial-agent-prompt-v1")
-        );
+        assert!(caps
+            .features
+            .contains(&"hmux.remote-initial-agent-prompt-v1"));
         assert!(caps.features.contains(&"hmux.remote-known-host-trust-v1"));
         assert!(caps.features.contains(&"hmux.remote-create-v1"));
-        assert!(
-            caps.features
-                .contains(&"hmux.remote-managed-create-advance-v1")
-        );
+        assert!(caps.features.contains(&"hmux.remote-managed-create-advance-v1"));
         assert!(
             caps.features
                 .contains(&"hmux.remote-managed-create-chain-stop-v2")
@@ -1909,10 +1918,7 @@ mod tests {
     fn an_antigravity_exact_resume_never_falls_back_to_the_person_s_own_login() {
         for (credential_id, credential_directory) in [
             (Some("acc-agy"), None),
-            (
-                Some("acc-agy"),
-                Some("/nonexistent/.dure/accounts/antigravity-work"),
-            ),
+            (Some("acc-agy"), Some("/nonexistent/.dure/accounts/antigravity-work")),
         ] {
             let refused = prepare_local_managed_create_launch(
                 super::managed_create_resolution::ManagedCreateCommandPayload {
@@ -1941,8 +1947,8 @@ mod tests {
 
     #[test]
     fn initial_prompt_stays_separate_from_managed_command_preparation() {
-        let payload =
-            |command: &str| super::managed_create_resolution::ManagedCreateCommandPayload {
+        let payload = |command: &str| {
+            super::managed_create_resolution::ManagedCreateCommandPayload {
                 replace_current: false,
                 idempotency_key: "create-prompt".into(),
                 session_id: "prompt-session".into(),
@@ -1960,13 +1966,17 @@ mod tests {
                 columns: 80,
                 terminal_env: None,
                 terminal_default_colors: Default::default(),
-            };
+            }
+        };
 
         let launch = prepare_local_managed_create_launch(payload(
             "codex -c check_for_update_on_startup=false",
         ))
         .unwrap();
-        assert_eq!(launch.command, "codex -c check_for_update_on_startup=false");
+        assert_eq!(
+            launch.command,
+            "codex -c check_for_update_on_startup=false"
+        );
         assert_eq!(launch.initial_prompt.as_deref(), Some("ship 'it'"));
     }
 
@@ -2114,9 +2124,7 @@ fn migrate_legacy_app_identity_data() {
             continue;
         }
         if let Err(error) = copy_dir_recursive(&old, &new) {
-            eprintln!(
-                "[identity-migration] Could not copy {base}; starting with fresh state: {error}"
-            );
+            eprintln!("[identity-migration] Could not copy {base}; starting with fresh state: {error}");
             let _ = std::fs::remove_dir_all(&new);
         }
     }
@@ -2206,10 +2214,7 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init());
-    let builder = if worktree_release::profile()
-        .expect("invalid worktree release profile")
-        .is_none()
-    {
+    let builder = if worktree_release::profile().expect("invalid worktree release profile").is_none() {
         builder.plugin(tauri_plugin_updater::Builder::new().build())
     } else {
         builder
@@ -2269,8 +2274,7 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             {
                 macos_notification_center::register_app_handle(app.handle());
-                let main =
-                    objc2::MainThreadMarker::new().expect("app setup runs on the main thread");
+                let main = objc2::MainThreadMarker::new().expect("app setup runs on the main thread");
                 if let Err(error) = durable_window_exit::quit_request::observe(main) {
                     eprintln!("[quit-request] quit requests will not name their sender: {error}");
                 }
@@ -2279,20 +2283,20 @@ pub fn run() {
             #[cfg(debug_assertions)]
             qa::configure_activation_policy(app.handle())?;
             let app_handle = app.handle().clone();
-            let backend_coordinator =
-                app.state::<dure_backend_coordinator::DureBackendCoordinator>();
-            backend_coordinator.handle().tell_each_change(
-                dure_cli_install::previous_backend::tell_windows(app.handle()),
-            );
+            let backend_coordinator = app.state::<dure_backend_coordinator::DureBackendCoordinator>();
+            backend_coordinator
+                .handle()
+                .tell_each_change(dure_cli_install::previous_backend::tell_windows(app.handle()));
             tauri::async_runtime::spawn(
                 app.state::<account_usage_collector::AccountUsageCollector>()
                     .follow(backend_coordinator.handle()),
             );
-            backend_coordinator.start(app.path().resource_dir()?, app_instance, move || {
-                if !notification_click_qa {
-                    server::start(app_handle, cli_request_broker, app_instance);
-                }
-            })?;
+            backend_coordinator
+                .start(app.path().resource_dir()?, app_instance, move || {
+                    if !notification_click_qa {
+                        server::start(app_handle, cli_request_broker, app_instance);
+                    }
+                })?;
             if let Err(error) = hub::host::start(app.handle()) {
                 eprintln!("[hub] The phone connection is off until Dure starts again: {error}");
             }

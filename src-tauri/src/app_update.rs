@@ -84,7 +84,7 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
-    use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
+    use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
 
     /// A feed server on 127.0.0.1: each path in `routes` answers its JSON,
     /// any other path a 404, as a feed that doesn't exist yet.
@@ -112,10 +112,8 @@ mod tests {
                         "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                         body.len()
                     ),
-                    None => {
-                        "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
-                            .to_string()
-                    }
+                    None => "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                        .to_string(),
                 };
                 let _ = stream.write_all(response.as_bytes());
             }
