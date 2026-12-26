@@ -11,7 +11,9 @@ import type {
 	AgentRecoveryNote,
 	AgentRowStatus,
 } from "@/lib/agents/agentRowModel";
+import { restedFor } from "@/lib/agents/restedFor";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
+import { compactDurationIn } from "@/lib/ui/compactDuration";
 import { currentLanguage, t } from "./i18n";
 import { partsAround, type TextPart } from "./textParts";
 
@@ -70,7 +72,7 @@ const HELD_TEXT: Readonly<
 	other_organization: "home.row.heldOtherOrganization",
 };
 
-/** What the agent's recovery does by itself, in the desktop's words: when
+/** That the agent rests and for how long (#3928), or what its recovery does by itself, in the desktop's words: when
  * it continues after its usage limit resets (the time alone today, with the
  * weekday on another day) and, when recovery keeps it on its account, which
  * account and, for another organization, why; or that it is switching
@@ -82,6 +84,12 @@ export function recoveryText(
 	nowMs: number,
 ): string | undefined {
 	if (note.switchingAccount) return t("home.row.switchingAccount");
+	if (note.restingSinceMs !== undefined) {
+		const rested = restedFor(note.restingSinceMs, nowMs);
+		return rested
+			? t("home.row.restingFor", { time: compactDurationIn(currentLanguage(), rested) })
+			: t("home.row.resting");
+	}
 	if (note.limitResetsAtMs !== undefined && note.limitResetsAtMs > nowMs) {
 		return t("home.row.limitReached", {
 			time: clockTimeLabel(note.limitResetsAtMs, currentLanguage(), nowMs),
