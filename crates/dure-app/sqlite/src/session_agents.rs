@@ -16,6 +16,17 @@ use crate::agent_runtime_close::{EFFECTIVE_CLOSE, REMOVAL_OWNS_CLOSE};
 use crate::checkpoint_bindings::AUTHORITY_TABLES;
 use crate::error::{corrupt_identifier, map_sqlx, serialization};
 
+/// The one Agent other than the child recorded on its parent Session.
+/// A new Run has no child ID yet. Ambiguous Sessions have no known lead.
+pub fn sole_lead<'a>(
+    owners: impl IntoIterator<Item = &'a AgentIdV1>,
+    child: Option<&AgentIdV1>,
+) -> Option<&'a AgentIdV1> {
+    let mut others = owners.into_iter().filter(|owner| Some(*owner) != child);
+    let lead = others.next()?;
+    others.next().is_none().then_some(lead)
+}
+
 /// The Sessions of `lineage_json`, bound as the first parameter.
 const LINEAGE: &str = "WITH lineage(session_id, workspace_id) AS ( \
     SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?1))";

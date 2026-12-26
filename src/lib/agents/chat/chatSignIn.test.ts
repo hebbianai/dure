@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { agentSignIn } from "@/lib/agents/chat/agentSignIn";
 import { chatSignIn, chatSignInLabel } from "@/lib/agents/chat/chatSignIn";
-import { providerLoginCmd } from "@/lib/agents/providers";
+import { providerDefaultRemoteLoginCmd, providerLoginCmd } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
 import { agentFixture } from "@/test/agentFixtures";
 import type { AccountProfile, SshHostConfig } from "@/types";
@@ -81,7 +81,7 @@ it("signs a host's default login in on that host, with a code where a browser ca
 	expect(signIn("codex")).toEqual({
 		kind: "host_terminal",
 		host,
-		commandLine: "env -u CODEX_HOME codex login --device-auth",
+		commandLine: providerDefaultRemoteLoginCmd("codex"),
 	});
 });
 

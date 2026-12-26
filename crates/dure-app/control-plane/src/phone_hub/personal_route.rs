@@ -54,7 +54,7 @@ use crate::team::{
 };
 use crate::{BackendDispatchError, ServiceState};
 
-use super::personal_replies::how_to_answer;
+use super::personal_replies::{Failure, how_to_answer};
 
 /// How many waiting deliveries, and agents whose turn it follows, one pass
 /// takes up besides those it reads at every pass: the next pass goes on
@@ -234,6 +234,12 @@ pub(crate) struct Route {
     /// The questions whose time came that the rules would not pass.
     passes_refused: BTreeSet<(ResourceId, u64)>,
     replying: BTreeSet<AgentRef>,
+    /// Opaque, process-local keys only. No conversation content enters
+    /// the log, and a polling pass does not repeat a turn's failure.
+    reported_replies: std::collections::VecDeque<[u8; 32]>,
+    /// A still-running turn can append more history. Once a read hit
+    /// the limit, wait for a new completion or wake before trying again.
+    exhausted: BTreeSet<AgentRef>,
     /// The last of the busy agents the last pass took up, while more follow.
     busy_after: Option<AgentRef>,
     /// The last of the waiting deliveries the last pass took up, while more
@@ -265,9 +271,48 @@ enum Count {
 }
 
 impl Route {
+    fn reply_failed(
+        &mut self,
+        agent: &AgentRef,
+        count: &Count,
+        key: Option<&str>,
+        code: &'static str,
+    ) {
+        use crate::backend_log::{
+            event::{Reason, work_step_failed},
+            record,
+        };
+        let mut hash = Sha256::new();
+        hash.update(code);
+        hash.update([0]);
+        hash.update(agent.as_str());
+        hash.update([0]);
+        if let Some(key) = key {
+            hash.update(key);
+        } else if let Count::Set(epoch, finished) = count {
+            hash.update(epoch);
+            hash.update(finished.to_le_bytes());
+        }
+        let id = hash.finalize().into();
+        if self.reported_replies.contains(&id) {
+            return;
+        }
+        if self.reported_replies.len() >= 1024 {
+            self.reported_replies.pop_front();
+        }
+        self.reported_replies.push_back(id);
+        record(work_step_failed(
+            WorkStep::Route,
+            None,
+            Reason::of(code),
+            None,
+        ));
+    }
+
     /// A workspace change is a discovery trigger; timed turn checks are not.
     /// The stopped agents are read again after it.
     pub(crate) fn woken(&mut self) {
+        self.exhausted.clear();
         self.reply_scanned = false;
         self.recheck = true;
     }
@@ -672,9 +717,12 @@ pub(crate) async fn pass(
         let may_have_finished = matches!(&count, Count::Set(_, finished) if *finished > 0)
             || has_background_work
             || matches!(&reading, Reading::Exited | Reading::Waiting { .. });
-        if may_have_finished
-            || matches!(reading, Reading::Working(_)) && route.replying.contains(agent)
-        {
+        let working = matches!(reading, Reading::Working(_));
+        let unchanged = working
+            && route.exhausted.contains(agent)
+            && matches!((&count, route.counted.get(agent)), (Count::Set(epoch, n), Some((old, last))) if old == epoch && last == n);
+        if !unchanged && (may_have_finished || working && route.replying.contains(agent)) {
+            route.exhausted.remove(agent);
             match super::personal_replies::finish(
                 state,
                 opened,
@@ -685,6 +733,18 @@ pub(crate) async fn pass(
             .await
             {
                 Ok(finished) => {
+                    if finished.missing && !working && !matches!(count, Count::Set(_, 0)) {
+                        route.reply_failed(agent, &count, None, "reply_unreadable");
+                    }
+                    if finished.limited {
+                        route.reply_failed(agent, &count, None, "reply_history_limit");
+                    }
+                    for key in &finished.expired {
+                        route.reply_failed(agent, &count, Some(key), "reply_expired");
+                    }
+                    for key in &finished.skipped {
+                        route.reply_failed(agent, &count, Some(key), "reply_skipped");
+                    }
                     passed.moved |= finished.posted;
                     if finished.unanswered
                         && !finished.posted
@@ -695,7 +755,11 @@ pub(crate) async fn pass(
                             Err(_) => passed.waiting = true,
                         }
                     }
-                    if finished.waiting {
+                    let exhausted = finished.limited || !finished.expired.is_empty();
+                    if working && exhausted && !finished.waiting {
+                        route.exhausted.insert(agent.clone());
+                    }
+                    if finished.waiting || working && exhausted {
                         route.replying.insert(agent.clone());
                         // Held notes have no pending delivery to rediscover
                         // on Resume. Keep the reply, asleep until then.
@@ -706,7 +770,14 @@ pub(crate) async fn pass(
                         route.replying.remove(agent);
                     }
                 }
-                Err(_) => {
+                Err(failure) => {
+                    let (key, code) = match &failure {
+                        Failure::Unreadable => (None, "reply_unreadable"),
+                        Failure::Post(key) => (Some(key.as_str()), "reply_post_failed"),
+                    };
+                    if !working || matches!(failure, Failure::Post(_)) {
+                        route.reply_failed(agent, &count, key, code);
+                    }
                     // Retry the reply without holding new input behind
                     // a temporarily unavailable completed-turn history.
                     passed.waiting = true;
@@ -1170,6 +1241,18 @@ fn message(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reply_failures_are_deduplicated_by_turn_and_code() {
+        let mut route = Route::default();
+        let agent = AgentRef::new("agent").unwrap();
+        let _ = crate::backend_log::take_recorded();
+        for _ in 0..2 {
+            route.reply_failed(&agent, &Count::Keep, Some("turn"), "reply_skipped");
+            route.reply_failed(&agent, &Count::Keep, Some("turn"), "reply_post_failed");
+        }
+        assert_eq!(crate::backend_log::take_recorded().len(), 2);
+    }
 
     /// The route rests until just after a question's time, and a minute at
     /// most, so that a computer that slept reads the wall clock again (#2843).

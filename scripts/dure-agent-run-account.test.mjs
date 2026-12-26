@@ -273,13 +273,19 @@ describe("a new Run on a registered login at its limit", () => {
 
   const weekly = { window: "weekly", scope: "Fable", resetsAtMs: new Date(2030, 0, 1, 9).getTime() };
 
-  async function launch({ limit = weekly, appSelected = true, noRecovery = false, chosen = profile, notice = "limit", alternative, older = false, source = profile, v2 = false, shared = false } = {}) {
+  async function launch({
+    limit = weekly, appSelected = true, noRecovery = false, chosen = profile, notice = "limit",
+    alternative, older = false, source = profile, v2 = false, shared = false, lead = shared, providerId = "codex",
+  } = {}) {
     const capabilities = ["agent_spawn.start.v1", "account_recovery.boundary.v1", ...(older ? [] : [feature]), ...(v2 ? ["agent_spawn.account_choice.v2"] : [])];
     if (shared) capabilities.push("agent_spawn.host_check.v1");
+    const parent = lead ? { agentId: "lead" } : undefined;
+    let hostChecks = 0;
     const calls = [];
     const warn = vi.fn();
     const requestBackend = async (_, { operation, body, requiredCapabilities }) => {
       if (operation === "agent_spawn.host_check") {
+        hostChecks++;
         return { result: { schemaVersion: 1, operationId: body.operationId, warnings: [{ code: "parent_account" }] } };
       }
       if (operation === "agent_recovery.pin.put") {
@@ -288,6 +294,12 @@ describe("a new Run on a registered login at its limit", () => {
       calls.push({ body, requiredCapabilities });
       const receipt = body.prepareOnly ? canonicalNativeReceipt() : succeededNativeReceipt();
       receipt.plan.request.agentNameSupplied = true;
+      receipt.plan.request.providerId = providerId;
+      if (!body.prepareOnly) {
+        receipt.completed[1].inputs.provider_id = providerId;
+        receipt.completed[1].evidence.session.providerId = providerId;
+      }
+      if (parent) receipt.plan.request.parentAgent = parent;
       receipt.plan.request.executionProfile = body.prepareOnly ? chosen : body.executionProfile;
       return {
         backend: { id: "fixture", generation: "fixture-1", protocol: { major: 1, minor: 0 }, capabilities, observedAtMs: Date.now() },
@@ -295,10 +307,10 @@ describe("a new Run on a registered login at its limit", () => {
           ...(body.prepareOnly && notice ? { accountNotice: { reason: notice, ...(notice === "limit" ? { limit } : {}), ...(alternative ? { alternative } : {}) } } : {}) },
       };
     };
-    const { report } = await collectAgentRun({ ...request(), newAgent: true, appSelected, noRecovery, warn, requestBackend,
+    const { report } = await collectAgentRun({ ...request({ providerId }), parent, newAgent: true, appSelected, noRecovery, warn, requestBackend,
       executionProfile: source, prompt: "never serialize this prompt",
       backend: { profile: { id: "remote", transport: { kind: "ssh" }, expected: { capabilities } } } });
-    return { report, calls, warn };
+    return { report, calls, warn, hostChecks };
   }
 
   it("requires the cloud writer and v2 together even with a registered login", () => {
@@ -372,13 +384,30 @@ describe("a new Run on a registered login at its limit", () => {
   it("explains sharing the lead’s account only when Dure chose the fallback", async () => {
     const { report, warn } = await launch({ chosen: home, shared: true });
     expect(warn).toHaveBeenCalledWith("work is at its weekly limit for Fable until Tue 09:00. " +
-      "Using home, the lead’s account, because no other eligible account has room.\n");
+      "Using home, the lead’s account, because no other eligible account was known to have room.\n");
     expect(report.hostWarnings).toHaveLength(1);
     expect(report.hostWarnings[0].message).toBe(warn.mock.calls[0][0].trim());
     for (const options of [{ appSelected: false }, { notice: null }, { notice: "planned", chosen: home }]) {
       const kept = await launch({ ...options, shared: true });
       expect(kept.warn.mock.calls.flat().join("")).not.toContain("lead");
     }
+  });
+
+  it("checks a Claude host only for a new account change with a local lead", async () => {
+    const run = async (options) => {
+      const result = await launch({ shared: true, providerId: "claude", ...options });
+      expect(result.report.receipt?.state, JSON.stringify(result.report)).toBe("succeeded");
+      return result;
+    };
+    for (const options of [{}, { appSelected: false }, { chosen: home, notice: "planned" }, { chosen: home, lead: false }]) {
+      const { hostChecks, warn } = await run(options);
+      expect(hostChecks).toBe(0);
+      expect(warn).toHaveBeenCalledOnce();
+      expect(warn.mock.calls[0][0]).not.toContain("lead");
+    }
+    const { hostChecks, warn } = await run({ chosen: home });
+    expect(hostChecks).toBe(1);
+    expect(warn.mock.calls[0][0]).toContain("the lead’s account");
   });
 
   it("tells a retry which login the plan already recorded", async () => {

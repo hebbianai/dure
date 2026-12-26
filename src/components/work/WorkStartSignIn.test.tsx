@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { providerDefaultRemoteLoginCmd } from "@/lib/agents/providers";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { WorkDirectConversation } from "@/components/work/WorkDirectConversation";
 import { WorkFailedStart } from "@/components/work/WorkFailedStart";
@@ -100,7 +101,7 @@ it("opens one separate terminal beside the conversation on the Run's host and ne
 	expect(terminal.closest("aside")).not.toBeNull();
 	expect(terminal.closest("section")).toBeNull();
 	expect(calls.remote).toHaveBeenCalledExactlyOnceWith({
-		hostId: host.id, ownerId: expect.any(String), commandLine: "env -u CODEX_HOME codex login --device-auth",
+		hostId: host.id, ownerId: expect.any(String), commandLine: providerDefaultRemoteLoginCmd("codex"),
 	});
 	expect(calls.local).not.toHaveBeenCalled();
 	act(() => calls.exit(0));

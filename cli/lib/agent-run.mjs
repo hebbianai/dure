@@ -259,7 +259,7 @@ function launchAccountWarning({ receipt, accountNotice }, selectedProfile, fixed
   const reasonKept = worktree?.kind === "cloud" && worktree.environmentId
     ? ", because this cloud environment belongs to it"
     : fixed ? ", as you chose it" : "";
-  const move = shared ? `Using ${chosen}, the lead’s account, because no other eligible account has room.`
+  const move = shared ? `Using ${chosen}, the lead’s account, because no other eligible account was known to have room.`
     : `Using ${chosen} for this Run.`;
   const action = executionProfile.reference_id !== selectedProfile.reference_id ? move
     : `Keeping ${chosen}${reasonKept}. ` +
@@ -463,9 +463,14 @@ async function startAgentRun({
   }
 
   // Said before the start makes a worktree, and kept in the report.
-  const hostWarnings = await readHostWarnings({ backend, requestBackend, receipt: previewReport.receipt, deadlineMs,
-    accountWarning: previewReport.accountNotice
-      ? (shared) => launchAccountWarning(previewReport, executionProfile, fixedAccount, shared) : undefined });
+  const { receipt, accountNotice } = previewReport;
+  const request = receipt.plan.request;
+  const checkLead = accountNotice?.reason === "limit" && (request.parentAgent || request.parent) &&
+    request.executionProfile.reference_id !== executionProfile.reference_id;
+  const accountWarning = (shared) => launchAccountWarning(previewReport, executionProfile, fixedAccount, shared);
+  const hostWarnings = await readHostWarnings({ backend, requestBackend, receipt, deadlineMs,
+    accountWarning: checkLead ? accountWarning : undefined });
+  if (accountNotice && !checkLead) hostWarnings.unshift(accountWarning(false));
   for (const { message } of hostWarnings) warn(`${message}\n`);
 
   const started = newAgent ? await spawn(refusal ? undefined : interactionPreference, "apply",

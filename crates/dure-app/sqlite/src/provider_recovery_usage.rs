@@ -236,45 +236,41 @@ impl Run<'_> {
                 let owners = crate::session_agents::recorded_agents(&mut *connection, &[session?])
                     .await
                     .ok()?;
-                let mut others = owners
-                    .into_iter()
-                    .map(|(_, id)| id)
-                    .filter(|id| Some(id) != child);
-                let lead = others.next()?;
-                if others.next().is_some() {
-                    return None;
-                }
-                lead
+                crate::sole_lead(owners.iter().map(|(_, id)| id), child)?.clone()
             }
         };
         if Some(&parent) == child {
             return None;
         }
-        let selection = crate::agent_runtime_transition::selection_on(connection, &parent)
+        if !crate::agent_runtime_close::is_open_on(connection, &parent)
             .await
-            .ok()??;
-        if &selection.provider_id != provider
-            || !crate::agent_runtime_close::is_open_on(connection, &parent)
-                .await
-                .ok()?
-            || crate::agent_runtime_transition::active_transition_on(connection, &parent)
-                .await
-                .ok()?
-                .is_some()
+            .ok()?
         {
             return None;
         }
-        if selection.interaction_profile == dure_app::AgentInteractionProfileV1::StructuredProtocol
-            && let Some(binding) = crate::agent_timeline::binding_for_agent_on(connection, &parent)
+        // An open Run keeps its login across provider process exits. During
+        // a move, deferred wake or repair, leave the intended target free.
+        let (login_provider, profile) =
+            match crate::agent_runtime_transition::active_transition_on(connection, &parent)
                 .await
                 .ok()?
-            && crate::agent_timeline::provider_process_ended_on(connection, &binding)
-                .await
-                .ok()?
-        {
+            {
+                Some(change) => (
+                    change.intent.target_provider_id().clone(),
+                    change.intent.target_execution_profile,
+                ),
+                None => {
+                    let selected =
+                        crate::agent_runtime_transition::selection_on(connection, &parent)
+                            .await
+                            .ok()??;
+                    (selected.provider_id, selected.execution_profile)
+                }
+            };
+        if &login_provider != provider {
             return None;
         }
-        RegisteredLogin::read_on(connection, provider, &selection.execution_profile)
+        RegisteredLogin::read_on(connection, provider, &profile)
             .await
             .ok()
     }
@@ -434,7 +430,7 @@ fn recent(at: i64, observed_at_ms: i64) -> bool {
 
 impl crate::SqliteDomainStore {
     pub const PARENT_ACCOUNT_NOTICE: &str =
-        "Dure used the lead’s account because no other eligible account had room.";
+        "Dure used the lead’s account because no other eligible account was known to have room.";
 
     /// A notice describes the selected login, without choosing again.
     pub async fn shares_parent_account(

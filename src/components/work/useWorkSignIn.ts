@@ -17,6 +17,9 @@ interface WorkSignInTarget {
 	readonly login?: Pick<BackendSignInDialogTarget, "profileId" | "provider" | "server"> & { readonly account: string };
 	/** Runs once that sign-in worked. */
 	readonly onSignedIn?: () => void;
+	/** Its command ends without the person, as an installer's does: it goes on
+	 * when the column goes away. */
+	readonly finishesAlone?: boolean;
 }
 
 export interface WorkSignIn {
@@ -50,6 +53,8 @@ interface Attempt {
 	shell?: Shell;
 	failed?: boolean;
 	signedIn?: boolean;
+	/** The column went away while it goes on by itself. */
+	left?: boolean;
 	/** Answers `open` once the dialog closes. */
 	dialogClosed?: (signedIn: boolean) => void;
 }
@@ -67,7 +72,9 @@ export function useWorkSignIn(onShow: () => void): WorkSignIn {
 	const [panel, setPanel] = useState<WorkSignIn["panel"]>();
 	const [dialog, setDialog] = useState<BackendSignInDialogTarget>();
 	useEffect(() => () => {
-		end(current.current);
+		const attempt = current.current;
+		if (attempt?.target.finishesAlone) attempt.left = true;
+		else end(attempt);
 		current.current = null;
 	}, []);
 	const close = () => {
@@ -107,7 +114,7 @@ export function useWorkSignIn(onShow: () => void): WorkSignIn {
 			}
 			const shell = await openStartSignIn(action);
 			if (current.current !== attempt) {
-				end({ target, shell });
+				if (!attempt.left) end({ target, shell });
 				return false;
 			}
 			attempt.shell = shell;

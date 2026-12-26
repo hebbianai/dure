@@ -89,8 +89,6 @@ export interface TalkViewOptions {
 	readonly asks?: () => HTMLElement | undefined;
 	/** Resolve the agent's terminal from the current listing, including at tap time. */
 	readonly terminal?: () => (() => void) | undefined;
-	/** Recheck the census timer when the conversation gains or loses a live action. */
-	readonly syncListing?: () => void;
 }
 
 export interface TalkController {
@@ -100,7 +98,6 @@ export interface TalkController {
 	setVisible(visible: boolean): void;
 	/** Its computer told of a change, or can be reached again, or no longer. */
 	told(): void;
-	needsListing(): boolean;
 	/** The terminal or the agent's request may have changed. */
 	listed(): void;
 	/** What its agent asks, or whether its computer takes answers, may have
@@ -439,7 +436,6 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			paintTerminal();
 			images.prune();
 		});
-		if (visible) options.syncListing?.();
 	}
 
 	function paint(): void {
@@ -764,7 +760,6 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			asks.replaceChildren(...(card ? [card] : []));
 			asks.hidden = !card;
 		});
-		if (visible) options.syncListing?.();
 	}
 
 	return {
@@ -784,9 +779,6 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		},
 		told() {
 			if (visible) void refresh();
-		},
-		needsListing() {
-			return visible && (asks.childElementCount > 0 || !!frame.list.querySelector("[data-terminal-wait]"));
 		},
 		listed() {
 			if (!visible) return;

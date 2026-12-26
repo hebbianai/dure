@@ -9,6 +9,7 @@ import {
 	within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { providerLoginCmd } from "@/lib/agents/providers";
 import type { AccountLoginUsage } from "@/lib/ipc";
 import type { CodexAccountUsage } from "@/lib/usage/usageAccounts";
 import { refreshProviderUsage } from "@/lib/usage/providerUsageRefresh";
@@ -927,8 +928,9 @@ describe("UsageBadge", () => {
 			dockview,
 			expect.objectContaining({
 				title: "로그인 · logged-out",
-				command:
-					"env CODEX_HOME='/accounts/logged-out' CODEX_SQLITE_HOME=\"$HOME/.codex\" codex login",
+				command: providerLoginCmd("codex", {
+					id: "acc-logged-out", provider: "codex", name: "logged-out", dir: "/accounts/logged-out",
+				}),
 				closeOnSuccess: true,
 			}),
 		);

@@ -67,9 +67,9 @@ useStore.setState((state) => ({
 fixtureWindow.__DURE_PROVIDER_GUIDE__ = {
 	receipt,
 	labels: {
-		submit: t("agents.chat.send"), guide: t("agents.add.installationGuide"),
+		submit: t("agents.chat.send"),
 		retry: t("common.retry"),
-		failure: t("ipc.dureRun.providerNotFound"),
+		failure: t("agents.install.missingHere", { provider: "Claude Code" }),
 		provider: t("common.agent"),
 		copy: t("onboarding.checklist.copyCommand", { command: providerInstallCommand("claude")! }),
 	},

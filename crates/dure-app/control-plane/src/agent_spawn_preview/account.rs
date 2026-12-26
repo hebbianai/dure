@@ -177,9 +177,13 @@ pub(crate) async fn candidate(
                 .resolve(provider, &target)
                 .await
                 .ok()??;
-            crate::claude_structured_runtime::cloud::trusted(root, Some(credential.directory()))
+            if crate::claude_structured_runtime::cloud::trusted(root, Some(credential.directory()))
                 .await
-                .ok()?;
+                .is_err()
+            {
+                excluded.push(account.profile);
+                continue;
+            }
         }
         let observed = state
             .credential_profiles
